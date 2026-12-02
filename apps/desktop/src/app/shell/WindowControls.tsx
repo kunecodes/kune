@@ -4,7 +4,6 @@ import type { ComponentProps } from "react";
 import { useWindowState } from "@/hooks/useWindowState";
 import { cn } from "@/lib/cn";
 import { isTauri } from "@/lib/platform";
-import { iconButtonClassName } from "@/ui";
 
 type AppWindow = ReturnType<typeof getCurrentWindow>;
 
@@ -45,7 +44,7 @@ function ControlButton({ label, className, ...props }: ComponentProps<"button"> 
             aria-label={label}
             title={label}
             tabIndex={-1}
-            className={cn(iconButtonClassName, className)}
+            className={cn(className)}
             {...props}
         />
     );

@@ -12,6 +12,25 @@
     --text-md: 14px;   --text-md--line-height: 22px;
     --text-lg: 16px;   --text-lg--line-height: 24px;
     --text-xl: 20px;   --text-xl--line-height: 28px;
+
+    --animate-skeleton-shimmer: skeleton-shimmer 2s cubic-bezier(0.4, 0, 0.2, 1) infinite;
+    --animate-skeleton-pulse: skeleton-pulse 1.6s ease-in-out infinite;
+
+    /* Gradient tile is 200vw wide with the highlight at its center: sweeps across the viewport, then rests offscreen. */
+    @keyframes skeleton-shimmer {
+        from {
+            background-position: -200vw 0;
+        }
+        to {
+            background-position: 0 0;
+        }
+    }
+
+    @keyframes skeleton-pulse {
+        50% {
+            opacity: 0.45;
+        }
+    }
 }
 
 /* Temporary default palette; will be replaced by a proper theme system. */
@@ -40,6 +59,11 @@
 
 :root {
     color-scheme: dark;
+}
+
+/* Base UI: portaled popups stack above app content */
+#root {
+    isolation: isolate;
 }
 
 body {
