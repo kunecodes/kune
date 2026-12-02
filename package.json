@@ -9,6 +9,7 @@
     "scripts": {
         "dev": "bun run --cwd apps/desktop dev",
         "build": "bun run --filter '*' build",
-        "desktop": "bun run --cwd apps/desktop"
+        "desktop": "bun run --cwd apps/desktop",
+        "server": "bun run --cwd apps/server"
     }
 }
