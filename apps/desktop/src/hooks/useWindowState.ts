@@ -1,6 +1,6 @@
-import { isTauri } from "@tauri-apps/api/core";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { useEffect, useState } from "react";
+import { isTauri } from "@/lib/platform";
 
 export type WindowState = {
     maximized: boolean;
@@ -11,7 +11,7 @@ export function useWindowState(): WindowState {
     const [state, setState] = useState<WindowState>({ maximized: false, fullscreen: false });
 
     useEffect(() => {
-        if (!isTauri()) return;
+        if (!isTauri) return;
 
         const win = getCurrentWindow();
         let cancelled = false;

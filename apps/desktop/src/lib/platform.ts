@@ -1,3 +1,5 @@
+import { isTauri as detectTauri } from "@tauri-apps/api/core";
+
 export type Platform = "macos" | "windows" | "linux";
 
 function detectPlatform(): Platform {
@@ -11,3 +13,4 @@ export const platform = detectPlatform();
 export const isMac = platform === "macos";
 export const isWindows = platform === "windows";
 export const isLinux = platform === "linux";
+export const isTauri = detectTauri();
