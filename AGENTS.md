@@ -21,6 +21,8 @@ Bun workspaces monorepo (`apps/*`, `packages/*`). One lockfile (`bun.lock`) at t
 
 Apps depend on internal packages with `"workspace:*"`. Package manager: bun.
 
+Inside each app, `@/*` maps to `src/*` (tsconfig `paths`; Vite reads it via `resolve.tsconfigPaths`, Bun natively). Use `@/` imports over relative `./`/`../` paths.
+
 ## Stack (apps/desktop)
 
 - Tauri 2 desktop shell (Rust, `apps/desktop/src-tauri/`, identifier `codes.kune.desktop`)
