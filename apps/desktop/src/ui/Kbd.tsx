@@ -17,7 +17,7 @@ export function Kbd({ size = "sm", className, ...props }: KbdProps) {
         <kbd
             data-slot="kbd"
             className={cn(
-                "inline-flex shrink-0 select-none items-center justify-center gap-1 rounded border border-border bg-surface font-sans font-medium text-muted",
+                "inline-flex shrink-0 select-none items-center justify-center gap-1 rounded border border-b-2 border-border bg-surface font-sans font-medium text-muted",
                 "[&_svg]:pointer-events-none [&_svg]:shrink-0",
                 sizes[size],
                 className,
