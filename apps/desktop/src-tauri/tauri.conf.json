@@ -4,7 +4,7 @@
     "version": "0.0.1",
     "identifier": "codes.kune.desktop",
     "build": {
-        "beforeDevCommand": "bun run dev",
+        "beforeDevCommand": "bun run dev:web",
         "devUrl": "http://localhost:1420",
         "beforeBuildCommand": "bun run build",
         "frontendDist": "../build"

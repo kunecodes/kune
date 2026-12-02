@@ -6,7 +6,7 @@
  *
  * Sources:
  *   src-tauri/icons/icon.svg      -> icons/prod  (dark, shipped builds)
- *   src-tauri/icons/icon.dev.svg  -> icons/dev   (light, `bun run dev:app`)
+ *   src-tauri/icons/icon.dev.svg  -> icons/dev   (light, `bun dev`)
  *
  * Every platform but macOS wants the artwork full-bleed: Windows and Linux draw
  * their own frame around it, so padding the source just shrinks the icon inside

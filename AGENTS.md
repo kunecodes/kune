@@ -11,20 +11,30 @@ Kune ("together" in Esperanto) is a desktop app for running multiple coding agen
 - Remote: `origin` → https://github.com/kunecodes/kune.git
 - Default branch: `main`
 
-## Stack
+## Layout
 
-- Tauri 2 desktop shell (Rust, `src-tauri/`, identifier `codes.kune.app`)
-- Frontend: React 19 + Vite + TypeScript (`src/`), dev server on port 1420
-- Styling: Tailwind CSS v4 via `@tailwindcss/vite` (no config file; entry `src/index.css`)
+Bun workspaces monorepo (`apps/*`, `packages/*`). One lockfile (`bun.lock`) at the root.
+
+- `apps/desktop` (`@kunecodes/desktop`) — the Tauri desktop app
+
+## Stack (apps/desktop)
+
+- Tauri 2 desktop shell (Rust, `apps/desktop/src-tauri/`, identifier `codes.kune.desktop`)
+- Frontend: React 19 + Vite + TypeScript (`apps/desktop/src/`), dev server on port 1420
+- Styling: Tailwind CSS v4 via `@tailwindcss/vite` (no config file; entry `apps/desktop/src/index.css`)
 - Package manager: bun
 
 ## Commands
 
-- `bun install` — install deps
-- `bun run tauri dev` — run the app with hot reload
-- `bun run tauri build` — production build/installer
-- `bun run build` — frontend only (`tsc && vite build`)
-- `cargo check --manifest-path src-tauri/Cargo.toml` — check Rust side
+Run from the repo root. `bun desktop <script> [args]` runs any `apps/desktop` script.
+
+- `bun install` — install deps for all workspaces
+- `bun dev` — run the desktop app with hot reload (dev config/icons)
+- `bun run build` — build every workspace (`tsc && vite build` for desktop)
+- `bun desktop tauri build` — production build/installer
+- `bun desktop icons` — regenerate app icons
+- `bun desktop dev:web` — Vite dev server only, no Tauri shell
+- `cargo check --manifest-path apps/desktop/src-tauri/Cargo.toml` — check Rust side
 
 ## Git
 
