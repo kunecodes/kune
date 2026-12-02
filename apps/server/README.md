@@ -1,23 +1,19 @@
-# server
+# @kunecodes/server
 
-To install dependencies:
+Hono server running on Bun.
 
-```bash
-bun install
-```
+## Scripts
 
-To run:
+Run from the repo root with `bun server <script>`:
 
-```bash
-bun run index.ts
-```
+- `dev`: start with watch mode
+- `start`: start
+- `typecheck`: type check
 
-To type check:
+## Environment
 
-```bash
-bun check
-```
-
-Run `bun fmt` to format the code.
-
-This project was created using `bun init` in bun v1.4.4. [Bun](https://bun.com) is a fast all-in-one JavaScript runtime.
+| Variable   | Default       |
+| ---------- | ------------- |
+| `NODE_ENV` | `development` |
+| `HOST`     | `127.0.0.1`   |
+| `PORT`     | `3000`        |
