@@ -23,6 +23,9 @@ Apps depend on internal packages with `"workspace:*"`.
 
 Inside each app, `@/*` maps to `src/*` (tsconfig `paths`; Vite reads it via `resolve.tsconfigPaths`, Bun natively). Use `@/` imports over relative `./`/`../` paths.
 
+## Code style
+
+- Don't write comments by default. Add one only when the code can't explain itself: a constraint, a quirk of an external API, or an invariant. Keep it to 1–4 lines.
 ## Docs
 
 Read the relevant doc before working in an area:
