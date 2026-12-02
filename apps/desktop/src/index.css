@@ -14,7 +14,37 @@
     --text-xl: 20px;   --text-xl--line-height: 28px;
 }
 
+/* Temporary default palette; will be replaced by a proper theme system. */
+@theme static {
+    --color-*: initial;
+
+    --color-bg: #131315;
+    --color-surface: #18181a;
+    --color-raised: #1e1e21;
+    --color-hover: #252528;
+    --color-border: #2e2e32;
+    --color-text: #ededee;
+    --color-muted: #8e8e94;
+    --color-accent: #e6eeee;
+    --color-accent-fg: #131315;
+    --color-success: #8fd68b;
+    --color-danger: #ff6b6b;
+    --color-warning: #f5b85c;
+    --color-info: #7cb7ff;
+    --color-shadow: rgb(0 0 0 / 0.5);
+    --color-black: #000;
+    --color-white: #fff;
+    --color-transparent: transparent;
+    --color-current: currentColor;
+}
+
+:root {
+    color-scheme: dark;
+}
+
 body {
+    background: var(--color-bg);
+    color: var(--color-text);
     font: 400 var(--text-base)/var(--text-base--line-height) var(--font-sans);
     -webkit-font-smoothing: antialiased;
 }
