@@ -1,0 +1,25 @@
+{
+    "$schema": "https://schema.tauri.app/config/2",
+    "app": {
+        "windows": [
+            {
+                "title": "Kune",
+                "width": 1200,
+                "height": 800,
+                "minWidth": 900,
+                "minHeight": 600,
+                "decorations": true,
+                "titleBarStyle": "Overlay",
+                "hiddenTitle": true,
+                "trafficLightPosition": { "x": 14, "y": 20 },
+                "dragDropEnabled": false,
+                "zoomHotkeysEnabled": true
+            }
+        ]
+    },
+    "bundle": {
+        "macOS": {
+            "signingIdentity": "-"
+        }
+    }
+}

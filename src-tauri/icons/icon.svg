@@ -1,0 +1,8 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512">
+  <title>Kune</title>
+  <rect width="512" height="512" rx="117" fill="#131315"/>
+  <g transform="translate(90.5 90.5) scale(2.758)" fill="none" stroke="#e6eeee" stroke-width="16" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M34 24V96"/>
+    <path d="M90 24L56 60L90 96"/>
+  </g>
+</svg>

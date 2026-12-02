@@ -30,4 +30,8 @@ export default defineConfig(() => ({
       ignored: ["**/src-tauri/**"],
     },
   },
+
+  build: {
+    outDir: "build"
+  }
 }));
