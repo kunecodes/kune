@@ -11,9 +11,19 @@ Kune ("together" in Esperanto) is a desktop app for running multiple coding agen
 - Remote: `origin` → https://github.com/kunecodes/kune.git
 - Default branch: `main`
 
-## Status
+## Stack
 
-The repository is empty: no source, build config, or tooling yet. Rerun `/init` or update this file once the stack and structure are in place.
+- Tauri 2 desktop shell (Rust, `src-tauri/`, identifier `codes.kune.app`)
+- Frontend: React 19 + Vite + TypeScript (`src/`), dev server on port 1420
+- Package manager: bun
+
+## Commands
+
+- `bun install` — install deps
+- `bun run tauri dev` — run the app with hot reload
+- `bun run tauri build` — production build/installer
+- `bun run build` — frontend only (`tsc && vite build`)
+- `cargo check --manifest-path src-tauri/Cargo.toml` — check Rust side
 
 ## Git
 
