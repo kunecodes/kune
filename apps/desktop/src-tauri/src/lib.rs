@@ -8,6 +8,7 @@ use crate::home::Home;
 pub fn run() {
     tauri::Builder::default()
         .plugin(tauri_plugin_opener::init())
+        .plugin(tauri_plugin_window_state::Builder::default().build())
         .setup(|app| {
             let home = Home::init(app.handle())?;
             app.manage(home);
