@@ -15,6 +15,7 @@ Kune ("together" in Esperanto) is a desktop app for running multiple coding agen
 
 - Tauri 2 desktop shell (Rust, `src-tauri/`, identifier `codes.kune.app`)
 - Frontend: React 19 + Vite + TypeScript (`src/`), dev server on port 1420
+- Styling: Tailwind CSS v4 via `@tailwindcss/vite` (no config file; entry `src/index.css`)
 - Package manager: bun
 
 ## Commands
