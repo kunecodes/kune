@@ -1,1 +1,28 @@
 @import "tailwindcss";
+@import "@fontsource-variable/geist";
+@import "@fontsource-variable/geist-mono";
+
+@theme {
+    --font-sans: "Geist Variable", system-ui, sans-serif;
+    --font-mono: "Geist Mono Variable", ui-monospace, monospace;
+
+    --text-xs: 11px;   --text-xs--line-height: 16px;
+    --text-sm: 12px;   --text-sm--line-height: 16px;
+    --text-base: 13px; --text-base--line-height: 20px;
+    --text-md: 14px;   --text-md--line-height: 22px;
+    --text-lg: 16px;   --text-lg--line-height: 24px;
+    --text-xl: 20px;   --text-xl--line-height: 28px;
+}
+
+body {
+    font: 400 var(--text-base)/var(--text-base--line-height) var(--font-sans);
+    -webkit-font-smoothing: antialiased;
+}
+
+code, pre, .terminal {
+    font: 400 var(--text-base)/var(--text-base--line-height) var(--font-mono);
+}
+
+@utility tabular {
+    font-variant-numeric: tabular-nums;
+}
