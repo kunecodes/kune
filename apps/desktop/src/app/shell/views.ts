@@ -1,6 +1,6 @@
 import type { ComponentType } from "react";
 import { ChatsCircleIcon, type Icon } from "@phosphor-icons/react";
-import { ChatsPanel } from "@/features/chats/components/ChatsPanel";
+import { ThreadsPanel } from "@/features/threads/components/ThreadsPanel";
 
 export interface SidebarView {
     id: string;
@@ -9,7 +9,7 @@ export interface SidebarView {
     panel: ComponentType;
 }
 
-export const SIDEBAR_VIEWS: SidebarView[] = [{ id: "chats", title: "Chats", icon: ChatsCircleIcon, panel: ChatsPanel }];
+export const SIDEBAR_VIEWS: SidebarView[] = [{ id: "threads", title: "Threads", icon: ChatsCircleIcon, panel: ThreadsPanel }];
 
 export function getSidebarView(id: string): SidebarView {
     return SIDEBAR_VIEWS.find((view) => view.id === id) ?? SIDEBAR_VIEWS[0];

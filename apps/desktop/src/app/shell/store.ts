@@ -14,7 +14,7 @@ export const useLayout = create<LayoutState>()(
     persist(
         (set) => ({
             sidebarOpen: true,
-            sidebarView: "chats",
+            sidebarView: "threads",
             inspectorOpen: false,
             toggleSidebar: () => set((s) => ({ sidebarOpen: !s.sidebarOpen })),
             toggleInspector: () => set((s) => ({ inspectorOpen: !s.inspectorOpen })),

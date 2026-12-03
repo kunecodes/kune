@@ -4,7 +4,7 @@ import { Sidebar } from "@/app/shell/Sidebar";
 import { Stage } from "@/app/shell/Stage";
 import { useLayout } from "@/app/shell/store";
 import { Titlebar } from "@/app/shell/Titlebar";
-import { NewChatView } from "@/features/chats/components/NewChatView";
+import { NewThreadView } from "@/features/threads/components/NewThreadView";
 import { SettingsModal } from "@/features/settings/components/SettingsModal";
 
 export function AppShell() {
@@ -19,7 +19,7 @@ export function AppShell() {
                 <main className="mr-1.5 mb-1.5 flex min-w-0 flex-1 overflow-hidden rounded-lg border border-border bg-bg">
                     {sidebarOpen && <Sidebar />}
                     <Stage>
-                        <NewChatView />
+                        <NewThreadView />
                     </Stage>
                     {inspectorOpen && <Inspector />}
                 </main>
