@@ -1,3 +1,4 @@
+import { useLayout } from "@/app/shell/store";
 import { useSettings } from "@/features/settings/store";
 import { isMac } from "@/lib/platform";
 
@@ -22,6 +23,14 @@ export const COMMANDS: Command[] = [
             const { modalOpen, setModalOpen } = useSettings.getState();
             setModalOpen(!modalOpen);
         }
+    },
+    {
+        id: "sidebar.toggle",
+        title: "Toggle sidebar",
+        description: "Show or hide the sidebar",
+        category: "View",
+        keybinding: "Mod+B",
+        run: () => useLayout.getState().toggleSidebar()
     }
 ];
 

@@ -1,6 +1,6 @@
 import { GearSixIcon, UserIcon } from "@phosphor-icons/react";
 import { useCommandChord } from "@/features/keybindings/bindings";
-import { Shortcut } from "@/features/keybindings/components/Shortcut";
+import { ShortcutText } from "@/features/keybindings/components/ShortcutText";
 import { useSettings } from "@/features/settings/store";
 import { Button, Tooltip } from "@/ui";
 
@@ -15,7 +15,7 @@ export function Rail() {
                 content={
                     <span className="flex items-center gap-2">
                         Settings
-                        {settingsChord && <Shortcut chord={settingsChord} />}
+                        {settingsChord && <ShortcutText chord={settingsChord} />}
                     </span>
                 }
             >
