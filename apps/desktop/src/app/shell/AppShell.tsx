@@ -1,5 +1,6 @@
 import { Rail } from "@/app/shell/Rail";
 import { Titlebar } from "@/app/shell/Titlebar";
+import { SettingsModal } from "@/features/settings/SettingsModal";
 
 export function AppShell() {
     return (
@@ -9,6 +10,7 @@ export function AppShell() {
                 <Rail />
                 <main className="mr-1.5 mb-1.5 min-w-0 flex-1 overflow-hidden rounded-lg border border-border bg-bg" />
             </div>
+            <SettingsModal />
         </div>
     );
 }

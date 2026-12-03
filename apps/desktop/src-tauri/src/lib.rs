@@ -1,4 +1,6 @@
+mod commands;
 mod home;
+mod settings;
 
 use tauri::Manager;
 
@@ -14,6 +16,10 @@ pub fn run() {
             app.manage(home);
             Ok(())
         })
+        .invoke_handler(tauri::generate_handler![
+            commands::settings::settings_read,
+            commands::settings::settings_write,
+        ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");
 }
