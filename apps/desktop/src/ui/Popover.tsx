@@ -51,7 +51,7 @@ function PopoverContent({
                     className={withBase(
                         cn(
                             "relative flex max-h-(--available-height) w-72 max-w-(--available-width) flex-col gap-2 rounded-md border border-border bg-surface p-2 text-sm text-text shadow-lg shadow-black/40 outline-none",
-                            "origin-(--transform-origin) transition-[opacity,scale] duration-150 ease-out",
+                            "origin-(--transform-origin) transition-[opacity,scale]",
                             "data-starting-style:scale-95 data-starting-style:opacity-0",
                             "data-ending-style:scale-95 data-ending-style:opacity-0",
                             showCloseButton && "[&_[data-slot=popover-header]]:pr-7",

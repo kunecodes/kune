@@ -40,7 +40,7 @@ function CategoryNavItem({
             aria-current={current ? "page" : undefined}
             className={cn(
                 "flex h-8 cursor-pointer items-center gap-2 rounded-md px-2 text-left text-base text-muted outline-none",
-                "transition-[color,background-color] duration-150 ease-out",
+                "transition-[color,background-color]",
                 "hover:bg-raised hover:text-text focus-visible:bg-raised focus-visible:text-text",
                 "aria-[current=page]:bg-raised aria-[current=page]:text-text"
             )}

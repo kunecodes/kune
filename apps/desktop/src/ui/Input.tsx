@@ -35,7 +35,7 @@ export function Input({ size = "sm", className, ...props }: InputProps) {
             data-slot="input"
             className={(state) =>
                 cn(
-                    "w-full min-w-0 rounded-md border border-border bg-transparent text-text outline-none transition-[border-color] duration-150 ease-out",
+                    "w-full min-w-0 rounded-md border border-border bg-transparent text-text outline-none transition-[border-color]",
                     "placeholder:text-muted selection:bg-accent selection:text-accent-fg",
                     "focus-visible:border-muted",
                     "aria-invalid:border-danger aria-invalid:focus-visible:border-danger",
@@ -62,7 +62,7 @@ function InputGroup({ size = "sm", className, ...props }: InputGroupProps) {
             <div
                 data-slot="input-group"
                 className={cn(
-                    "flex w-full min-w-0 cursor-text items-center rounded-md border border-border text-text transition-[border-color] duration-150 ease-out",
+                    "flex w-full min-w-0 cursor-text items-center rounded-md border border-border text-text transition-[border-color]",
                     "has-[[data-slot=input]:focus-visible]:border-muted",
                     "has-[[data-slot=input][aria-invalid=true]]:border-danger has-[[data-slot=input][data-invalid]]:border-danger",
                     "has-[[data-slot=input]:disabled]:cursor-not-allowed has-[[data-slot=input]:disabled]:opacity-50",

@@ -29,7 +29,7 @@ export function Textarea({ size = "sm", autoResize = false, className, ...props 
             render={<textarea />}
             className={(state) =>
                 cn(
-                    "field-sizing-fixed min-h-16 w-full min-w-0 rounded-md border border-border bg-transparent text-text outline-none transition-[border-color] duration-150 ease-out",
+                    "field-sizing-fixed min-h-16 w-full min-w-0 rounded-md border border-border bg-transparent text-text outline-none transition-[border-color]",
                     "placeholder:text-muted selection:bg-accent selection:text-accent-fg",
                     "focus-visible:border-muted",
                     "aria-invalid:border-danger aria-invalid:focus-visible:border-danger",

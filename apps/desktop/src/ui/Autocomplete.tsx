@@ -60,7 +60,7 @@ function AutocompleteInput({
         <AutocompletePrimitive.InputGroup
             data-slot="autocomplete-input"
             className={cn(
-                "flex w-full min-w-0 cursor-text items-center rounded-md border border-border text-text transition-[border-color] duration-150 ease-out",
+                "flex w-full min-w-0 cursor-text items-center rounded-md border border-border text-text transition-[border-color]",
                 "has-[input:focus-visible]:border-muted data-popup-open:border-muted",
                 "has-[input[aria-invalid=true]]:border-danger data-invalid:border-danger",
                 "data-disabled:cursor-not-allowed data-disabled:opacity-50",
@@ -95,7 +95,7 @@ function AutocompleteInput({
 }
 
 const actionButton = cn(
-    "flex cursor-default items-center justify-center rounded-sm text-muted outline-none transition-[color,background-color,opacity] duration-150 ease-out",
+    "flex cursor-default items-center justify-center rounded-sm text-muted outline-none transition-[color,background-color,opacity]",
     "hover:bg-raised hover:text-text focus-visible:bg-raised focus-visible:text-text",
     "data-disabled:pointer-events-none",
 );
@@ -137,7 +137,7 @@ function AutocompleteContent({
                     className={withBase(
                         cn(
                             "flex max-h-[min(20rem,var(--available-height))] w-(--anchor-width) max-w-(--available-width) flex-col overflow-hidden rounded-md border border-border bg-raised text-text shadow-lg shadow-black/40 outline-none",
-                            "origin-(--transform-origin) transition-[opacity,scale] duration-150 ease-out",
+                            "origin-(--transform-origin) transition-[opacity,scale]",
                             "data-starting-style:scale-95 data-starting-style:opacity-0",
                             "data-ending-style:scale-95 data-ending-style:opacity-0",
                         ),

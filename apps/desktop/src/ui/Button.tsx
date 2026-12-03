@@ -70,7 +70,7 @@ export function Button({
             aria-busy={loading || undefined}
             className={(state) =>
                 cn(
-                    "inline-flex shrink-0 cursor-pointer select-none items-center justify-center whitespace-nowrap rounded-md font-medium transition-[color,background-color,border-color,scale] duration-150 ease-out",
+                    "inline-flex shrink-0 cursor-pointer select-none items-center justify-center whitespace-nowrap rounded-md font-medium transition-[color,background-color,border-color,scale]",
                     variant !== "link" && "motion-safe:active:scale-97",
                     "focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent",
                     "data-disabled:pointer-events-none data-disabled:not-aria-busy:opacity-50",

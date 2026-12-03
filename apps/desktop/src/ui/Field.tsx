@@ -51,7 +51,7 @@ function FieldError({ className, ...props }: FieldPrimitive.Error.Props) {
         <FieldPrimitive.Error
             className={(state) =>
                 cn(
-                    "text-xs text-danger transition-opacity duration-150 ease-out",
+                    "text-xs text-danger transition-opacity",
                     "data-starting-style:opacity-0 data-ending-style:opacity-0",
                     typeof className === "function" ? className(state) : className,
                 )

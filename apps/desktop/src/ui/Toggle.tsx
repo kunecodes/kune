@@ -45,7 +45,7 @@ export function Toggle<Value extends string = string>({ variant, size, className
             data-slot="toggle"
             className={(state) =>
                 cn(
-                    "inline-flex shrink-0 cursor-pointer select-none items-center justify-center whitespace-nowrap rounded-md font-medium transition-[color,background-color,border-color,scale] duration-150 ease-out motion-safe:active:scale-97",
+                    "inline-flex shrink-0 cursor-pointer select-none items-center justify-center whitespace-nowrap rounded-md font-medium transition-[color,background-color,border-color,scale] motion-safe:active:scale-97",
                     "focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent",
                     "data-disabled:pointer-events-none data-disabled:opacity-50",
                     "[&_svg]:pointer-events-none [&_svg]:shrink-0",

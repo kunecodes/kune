@@ -41,7 +41,7 @@ function ModalContent({
         <DialogPrimitive.Portal container={container}>
             <DialogPrimitive.Backdrop
                 className={cn(
-                    "fixed inset-0 bg-black/60 transition-opacity duration-150 ease-out",
+                    "fixed inset-0 bg-black/60 transition-opacity",
                     "data-starting-style:opacity-0 data-ending-style:opacity-0",
                 )}
             />
@@ -51,11 +51,11 @@ function ModalContent({
                     className={withBase(
                         cn(
                             "relative flex max-h-full w-full flex-col gap-4 rounded-md border border-border bg-surface p-4 text-text shadow-2xl shadow-black/50 outline-none",
-                            "transition-[opacity,scale] duration-150 ease-out",
+                            "transition-[opacity,scale]",
                             "data-starting-style:scale-95 data-starting-style:opacity-0",
                             "data-ending-style:scale-95 data-ending-style:opacity-0",
                             "data-nested-dialog-open:scale-[calc(1-0.04*var(--nested-dialogs))]",
-                            "after:pointer-events-none after:absolute after:inset-0 after:rounded-[inherit] after:bg-black/0 after:transition-colors after:duration-150",
+                            "after:pointer-events-none after:absolute after:inset-0 after:rounded-[inherit] after:bg-black/0 after:transition-colors",
                             "data-nested-dialog-open:after:bg-black/40",
                             showCloseButton && "[&_[data-slot=modal-header]]:pr-8",
                             sizes[size],

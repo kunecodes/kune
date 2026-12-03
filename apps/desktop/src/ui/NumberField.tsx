@@ -19,7 +19,7 @@ export interface NumberFieldProps extends NumberFieldPrimitive.Root.Props {
 
 const stepperClass = cn(
     "flex h-full shrink-0 cursor-pointer select-none items-center justify-center text-muted outline-none",
-    "transition-[background-color,color] duration-150 ease-out",
+    "transition-[background-color,color]",
     "hover:bg-raised hover:text-text focus-visible:bg-raised focus-visible:text-text",
     "data-disabled:cursor-not-allowed data-disabled:hover:bg-transparent data-disabled:hover:text-muted",
     "group-not-data-disabled/number-field:data-disabled:opacity-50",
@@ -50,7 +50,7 @@ export function NumberField({
             <NumberFieldPrimitive.Group
                 data-slot="number-field-group"
                 className={cn(
-                    "group/number-field flex w-full min-w-0 overflow-hidden rounded-md border border-border text-text transition-[border-color] duration-150 ease-out",
+                    "group/number-field flex w-full min-w-0 overflow-hidden rounded-md border border-border text-text transition-[border-color]",
                     "has-[input:focus-visible]:border-muted",
                     "data-invalid:border-danger data-invalid:has-[input:focus-visible]:border-danger",
                     "data-disabled:cursor-not-allowed data-disabled:opacity-50",

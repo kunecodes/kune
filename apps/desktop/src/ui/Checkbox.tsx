@@ -24,7 +24,7 @@ export function Checkbox({ size = "md", className, ...props }: CheckboxProps) {
             className={(state) =>
                 cn(
                     "inline-flex shrink-0 cursor-pointer items-center justify-center border border-border bg-transparent text-accent-fg",
-                    "transition-[background-color,border-color] duration-150 ease-out",
+                    "transition-[background-color,border-color]",
                     "hover:border-muted",
                     "data-checked:border-accent data-checked:bg-accent data-indeterminate:border-accent data-indeterminate:bg-accent",
                     "focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent",
@@ -40,7 +40,7 @@ export function Checkbox({ size = "md", className, ...props }: CheckboxProps) {
             <CheckboxPrimitive.Indicator
                 data-slot="checkbox-indicator"
                 className={cn(
-                    "flex items-center justify-center transition-[scale,opacity] duration-150 ease-out motion-reduce:transition-none",
+                    "flex items-center justify-center transition-[scale,opacity] motion-reduce:transition-none",
                     "data-starting-style:scale-50 data-starting-style:opacity-0 data-ending-style:scale-50 data-ending-style:opacity-0",
                 )}
             >

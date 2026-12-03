@@ -52,7 +52,7 @@ function SelectTrigger({ className, children, ...props }: SelectPrimitive.Trigge
             data-slot="select-trigger"
             className={withBase(
                 cn(
-                    "flex w-full min-w-0 cursor-pointer items-center justify-between rounded-md border border-border bg-transparent text-left text-text outline-none select-none transition-[border-color] duration-150 ease-out",
+                    "flex w-full min-w-0 cursor-pointer items-center justify-between rounded-md border border-border bg-transparent text-left text-text outline-none select-none transition-[border-color]",
                     "focus-visible:border-muted data-popup-open:border-muted",
                     "aria-invalid:border-danger data-invalid:border-danger",
                     "data-disabled:cursor-not-allowed data-disabled:opacity-50",
@@ -116,7 +116,7 @@ function SelectContent({
                     className={withBase(
                         cn(
                             "relative flex max-h-(--available-height) min-w-(--anchor-width) flex-col overflow-hidden rounded-md border border-border bg-raised text-text shadow-lg shadow-black/40 outline-none",
-                            "origin-(--transform-origin) transition-[opacity,scale] duration-150 ease-out",
+                            "origin-(--transform-origin) transition-[opacity,scale]",
                             "data-starting-style:scale-95 data-starting-style:opacity-0",
                             "data-ending-style:scale-95 data-ending-style:opacity-0",
                             "data-[side=none]:data-starting-style:scale-100 data-[side=none]:data-ending-style:scale-100",

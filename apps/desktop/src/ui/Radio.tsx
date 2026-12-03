@@ -23,7 +23,7 @@ export function Radio<Value>({ size = "md", className, ...props }: RadioProps<Va
             className={(state) =>
                 cn(
                     "inline-flex shrink-0 cursor-pointer items-center justify-center rounded-full border border-border bg-transparent",
-                    "transition-[background-color,border-color] duration-150 ease-out",
+                    "transition-[background-color,border-color]",
                     "hover:border-muted",
                     "data-checked:border-accent data-checked:bg-accent",
                     "focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent",
@@ -39,7 +39,7 @@ export function Radio<Value>({ size = "md", className, ...props }: RadioProps<Va
             <RadioPrimitive.Indicator
                 data-slot="radio-indicator"
                 className={cn(
-                    "block rounded-full bg-accent-fg transition-[scale,opacity] duration-150 ease-out motion-reduce:transition-none",
+                    "block rounded-full bg-accent-fg transition-[scale,opacity] motion-reduce:transition-none",
                     "data-starting-style:scale-0 data-starting-style:opacity-0 data-ending-style:scale-0 data-ending-style:opacity-0",
                     sizes[size].dot,
                 )}

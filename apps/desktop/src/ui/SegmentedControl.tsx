@@ -103,7 +103,7 @@ export function SegmentedControl<Value = string>({ size = "sm", className, child
                     data-slot="segmented-control-indicator"
                     className={cn(
                         "pointer-events-none invisible absolute top-0 left-0 rounded-sm bg-border shadow-sm shadow-black/10",
-                        "transition-[translate,width,height] duration-200 ease-out motion-reduce:transition-none",
+                        "transition-[translate,width,height] motion-reduce:transition-none",
                         "group-data-disabled/segmented-control:opacity-50",
                     )}
                 />
@@ -126,7 +126,7 @@ function SegmentedControlItem<Value = string>({ iconOnly, className, ...props }:
             className={(state) =>
                 cn(
                     "relative inline-flex flex-1 cursor-pointer select-none items-center justify-center whitespace-nowrap rounded-sm font-medium text-muted",
-                    "transition-[color] duration-150 ease-out hover:text-text data-checked:text-text",
+                    "transition-[color] hover:text-text data-checked:text-text",
                     "focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-accent",
                     "data-readonly:cursor-default data-readonly:hover:text-muted data-readonly:data-checked:hover:text-text",
                     "data-disabled:cursor-not-allowed data-disabled:opacity-50 data-disabled:hover:text-muted data-disabled:data-checked:hover:text-text",

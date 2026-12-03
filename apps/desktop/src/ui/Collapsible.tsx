@@ -34,7 +34,7 @@ function CollapsibleTrigger({ showIcon = true, className, children, ...props }: 
             {showIcon && (
                 <CaretDownIcon
                     className={cn(
-                        "size-3.5 shrink-0 text-muted transition-transform duration-200 ease-out motion-reduce:transition-none",
+                        "size-3.5 shrink-0 text-muted transition-transform motion-reduce:transition-none",
                         "group-data-panel-open/collapsible:rotate-180",
                     )}
                 />
@@ -49,7 +49,7 @@ function CollapsiblePanel({ className, ...props }: CollapsiblePrimitive.Panel.Pr
             data-slot="collapsible-panel"
             className={withBase(
                 cn(
-                    "h-(--collapsible-panel-height) overflow-hidden transition-[height] duration-200 ease-out motion-reduce:transition-none",
+                    "h-(--collapsible-panel-height) overflow-hidden transition-[height] motion-reduce:transition-none",
                     "data-starting-style:h-0 data-ending-style:h-0",
                 ),
                 className,

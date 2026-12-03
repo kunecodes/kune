@@ -36,7 +36,7 @@ export function Switch({ size = "md", className, ...props }: SwitchProps) {
             data-slot="switch"
             className={(state) =>
                 cn(
-                    "group relative inline-flex shrink-0 cursor-pointer items-center rounded-full p-0.5 transition-[background-color] duration-150 ease-out",
+                    "group relative inline-flex shrink-0 cursor-pointer items-center rounded-full p-0.5 transition-[background-color]",
                     "bg-hover hover:bg-border data-checked:bg-accent data-checked:hover:bg-accent/85",
                     "focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent",
                     "data-invalid:ring-1 data-invalid:ring-danger",
@@ -52,7 +52,7 @@ export function Switch({ size = "md", className, ...props }: SwitchProps) {
                 data-slot="switch-thumb"
                 className={cn(
                     "pointer-events-none block rounded-full bg-text shadow-sm shadow-black/30 data-checked:bg-accent-fg",
-                    "transition-[translate,width,background-color] duration-150 ease-out motion-reduce:transition-none",
+                    "transition-[translate,width,background-color] motion-reduce:transition-none",
                     sizes[size].thumb,
                 )}
             />

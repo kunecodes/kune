@@ -40,7 +40,7 @@ export function ShortcutButton({ binding, recorder }: ShortcutButtonProps) {
             aria-pressed={recording}
             className={cn(
                 "flex h-8 w-36 shrink-0 items-center justify-end gap-2 rounded-md border px-2 text-sm outline-none",
-                "transition-[background-color,border-color] duration-150 ease-out",
+                "transition-[background-color,border-color]",
                 recording
                     ? "border-border"
                     : "border-transparent hover:border-border cursor-pointer"
