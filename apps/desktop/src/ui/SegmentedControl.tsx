@@ -102,7 +102,7 @@ export function SegmentedControl<Value = string>({ size = "sm", className, child
                     aria-hidden
                     data-slot="segmented-control-indicator"
                     className={cn(
-                        "pointer-events-none invisible absolute top-0 left-0 rounded-sm bg-border shadow-sm shadow-black/10",
+                        "pointer-events-none invisible absolute top-0 left-0 rounded-sm bg-border shadow-sm shadow-shadow/20",
                         "transition-[translate,width,height] motion-reduce:transition-none",
                         "group-data-disabled/segmented-control:opacity-50",
                     )}

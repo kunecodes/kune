@@ -3,7 +3,7 @@ import { cn } from "@/lib/cn";
 
 const animations = {
     shimmer: cn(
-        "bg-linear-90 from-transparent from-35% via-white/10 via-50% to-transparent to-65%",
+        "bg-linear-90 from-transparent from-35% via-shimmer via-50% to-transparent to-65%",
         "bg-fixed bg-size-[200vw_100%] bg-no-repeat animate-skeleton-shimmer",
         "motion-reduce:animate-none motion-reduce:bg-none",
     ),

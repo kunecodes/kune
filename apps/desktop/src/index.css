@@ -33,32 +33,32 @@
     }
 }
 
-/* Temporary default palette; will be replaced by a proper theme system. */
-@theme static {
+/* Theme colors: values come from the active theme (features/theme/themes), set as --theme-* on :root.
+   `inline` makes utilities read --theme-* directly, so a theme can also be scoped to one element. */
+@theme static inline {
     --color-*: initial;
 
-    --color-bg: #131315;
-    --color-surface: #18181a;
-    --color-raised: #1e1e21;
-    --color-hover: #252528;
-    --color-border: #2e2e32;
-    --color-text: #ededee;
-    --color-muted: #8e8e94;
-    --color-accent: #e6eeee;
-    --color-accent-fg: #131315;
-    --color-success: #8fd68b;
-    --color-danger: #ff6b6b;
-    --color-warning: #f5b85c;
-    --color-info: #7cb7ff;
-    --color-shadow: rgb(0 0 0 / 0.5);
+    --color-bg: var(--theme-bg);
+    --color-surface: var(--theme-surface);
+    --color-raised: var(--theme-raised);
+    --color-hover: var(--theme-hover);
+    --color-border: var(--theme-border);
+    --color-text: var(--theme-text);
+    --color-muted: var(--theme-muted);
+    --color-accent: var(--theme-accent);
+    --color-accent-fg: var(--theme-accent-fg);
+    --color-success: var(--theme-success);
+    --color-danger: var(--theme-danger);
+    --color-warning: var(--theme-warning);
+    --color-info: var(--theme-info);
+    --color-shadow: var(--theme-shadow);
+    --color-overlay: var(--theme-overlay);
+    --color-shimmer: var(--theme-shimmer);
+
     --color-black: #000;
     --color-white: #fff;
     --color-transparent: transparent;
     --color-current: currentColor;
-}
-
-:root {
-    color-scheme: dark;
 }
 
 /* Base UI: portaled popups stack above app content */

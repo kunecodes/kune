@@ -16,7 +16,19 @@ export const Keybindings = z.preprocess(
 );
 export type Keybindings = z.infer<typeof Keybindings>;
 
+// A missing or malformed category falls back to its defaults; every field must have a `.catch`.
+function category<T extends z.ZodObject>(schema: T) {
+    return schema.catch(() => schema.parse({}));
+}
+
+export const Appearance = z.object({
+    // A theme id; themes are defined in the desktop app.
+    theme: z.string().catch("kune-dark")
+});
+export type Appearance = z.infer<typeof Appearance>;
+
 export const Settings = z.object({
+    appearance: category(Appearance),
     keybindings: Keybindings
 });
 export type Settings = z.infer<typeof Settings>;

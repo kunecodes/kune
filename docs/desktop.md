@@ -20,6 +20,15 @@ Stored in `<home>/settings.json` (`~/.kune`, or `~/.kune.dev` in dev) as `{ "ver
 - Read in components with `useSettings((s) => s.settings.<category>.<key>)`; write with `useSettings.getState().mutate((draft) => { ... })`. Changes save automatically (debounced).
 - Rust side (`src-tauri/src/settings.rs`) only reads/writes JSON; an unparseable file is moved to `settings.invalid.json`.
 
+## Themes
+
+- Themes live in `features/theme/themes/` (one file per theme, e.g. `kune-dark.ts`) as typed `Theme` objects (`id`, `name`, `appearance: "dark" | "light"` for native `color-scheme`, `colors`); `ThemeColors` in `features/theme/types.ts` is the token contract, so a theme missing a token won't compile. Register new ones in `THEMES` (`features/theme/registry.ts`); they show up in the Settings → Appearance → Theme select automatically.
+- Each token is applied as `--theme-<token>` on `:root` and exposed to Tailwind as `--color-<token>` in `index.css` (`@theme static inline`). Adding a token means adding it to `ThemeColors`, every theme, and `index.css`.
+- Use the token utilities (`bg-surface`, `shadow-shadow/80`, `bg-overlay`), never raw `black`/`white` or hex values, so components work in every theme.
+- Setting: `appearance.theme` is a theme id (default `kune-dark`). Unknown ids fall back to the default.
+- `useTheme()` returns the active `Theme` (for JS consumers like a terminal).
+- The last theme id is cached in localStorage and applied in `main.tsx` before the first render so startup doesn't flash the wrong theme.
+
 ## Commands and keybindings
 
 - Commands live in `features/commands/registry.ts`: `{ id, title, description, category, keybinding?, run }`. Add one there and it shows up in Settings → Keybindings and becomes bindable.

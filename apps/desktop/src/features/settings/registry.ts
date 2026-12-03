@@ -1,5 +1,6 @@
 import type { Settings, SettingsCategory } from "@kunecodes/shared";
 import { matchesQuery } from "@/features/settings/search";
+import { THEMES } from "@/features/theme/registry";
 
 // Plain value settings (switch/number/select rows). Keybindings have their own page.
 export type ValueCategory = Exclude<SettingsCategory, "keybindings">;
@@ -40,7 +41,16 @@ export function setting<C extends ValueCategory, K extends keyof Settings[C] & s
     return def as AnySettingDef;
 }
 
-export const SETTINGS: AnySettingDef[] = [];
+export const SETTINGS: AnySettingDef[] = [
+    setting({
+        category: "appearance",
+        key: "theme",
+        label: "Theme",
+        description: "Colors used across the app",
+        keywords: ["color", "dark", "light"],
+        control: { type: "select", options: THEMES.map((theme) => ({ value: theme.id, label: theme.name })) }
+    })
+];
 
 export function filterSettings(category: ValueCategory, query: string, pageLabel: string): AnySettingDef[] {
     return SETTINGS.filter(
