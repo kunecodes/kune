@@ -73,6 +73,33 @@ body {
     -webkit-font-smoothing: antialiased;
 }
 
+/* All three Tauri webviews honor ::-webkit-scrollbar. Chromium ignores it on elements that set
+   scrollbar-width or scrollbar-color, so don't use those. */
+::-webkit-scrollbar {
+    width: 10px;
+    height: 10px;
+}
+
+::-webkit-scrollbar-track,
+::-webkit-scrollbar-corner {
+    background: transparent;
+}
+
+::-webkit-scrollbar-thumb {
+    background: color-mix(in srgb, var(--color-text) 20%, transparent);
+    background-clip: padding-box;
+    border: 3px solid transparent;
+    border-radius: 999px;
+}
+
+::-webkit-scrollbar-thumb:hover {
+    background-color: color-mix(in srgb, var(--color-text) 36%, transparent);
+}
+
+::-webkit-scrollbar-thumb:active {
+    background-color: color-mix(in srgb, var(--color-text) 48%, transparent);
+}
+
 code, pre, .terminal {
     font: 400 var(--text-base)/var(--text-base--line-height) var(--font-mono);
 }
