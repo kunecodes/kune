@@ -46,6 +46,7 @@ function ModalContent({
                 )}
             />
             <DialogPrimitive.Viewport className="fixed inset-0 flex items-center justify-center p-4">
+                <div data-tauri-drag-region className="absolute inset-x-0 top-0 h-9 select-none" />
                 <DialogPrimitive.Popup
                     className={withBase(
                         cn(
