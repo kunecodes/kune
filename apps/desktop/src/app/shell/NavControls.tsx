@@ -17,7 +17,7 @@ export function NavControls() {
             >
                 <Button
                     variant="ghost"
-                    size="icon-xs"
+                    size="icon-sm"
                     aria-label="Toggle sidebar"
                     aria-pressed={sidebarOpen}
                     onClick={toggleSidebar}
@@ -26,10 +26,10 @@ export function NavControls() {
                     <SidebarSimpleIcon weight={sidebarOpen ? "fill" : "regular"} />
                 </Button>
             </Tooltip>
-            <Button variant="ghost" size="icon-xs" aria-label="Back" disabled className="size-6 text-muted hover:text-text">
+            <Button variant="ghost" size="icon-sm" aria-label="Back" disabled className="size-6 text-muted hover:text-text">
                 <ArrowLeftIcon />
             </Button>
-            <Button variant="ghost" size="icon-xs" aria-label="Forward" disabled className="size-6 text-muted hover:text-text">
+            <Button variant="ghost" size="icon-sm" aria-label="Forward" disabled className="size-6 text-muted hover:text-text">
                 <ArrowRightIcon />
             </Button>
         </div>

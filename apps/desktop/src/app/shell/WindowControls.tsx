@@ -41,7 +41,7 @@ function ControlButton({ label, className, ...props }: Omit<ButtonProps, "classN
     return (
         <Button
             variant="ghost"
-            size="icon-xs"
+            size="icon-sm"
             aria-label={label}
             tabIndex={-1}
             className={cn("text-muted hover:text-text size-6", className)}
