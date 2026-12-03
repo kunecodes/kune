@@ -46,7 +46,7 @@ export function ResizablePanel({
 }: ResizablePanelProps) {
     const [size, setSize] = useState(() => clamp(readStoredSize(storageKey) ?? defaultSize, minSize, maxSize));
     const [dragging, setDragging] = useState(false);
-    const drag = useRef<{ start: number; size: number } | null>(null);
+    const drag = useRef<{ start: number; size: number; max: number } | null>(null);
 
     useEffect(() => {
         if (storageKey && !dragging) localStorage.setItem(storageId(storageKey), String(size));
@@ -56,9 +56,23 @@ export function ResizablePanel({
     const horizontal = axis === "x";
     const cursor = horizontal ? "cursor-ew-resize" : "cursor-ns-resize";
     const coord = (e: PointerEvent) => (horizontal ? e.clientX : e.clientY);
+    const extent = (el: Element) => el.getBoundingClientRect()[horizontal ? "width" : "height"];
 
-    const resize = (next: number) => {
-        const clamped = clamp(Math.round(next), minSize, maxSize);
+    // Panels flex-shrink toward minSize when space runs out, so the rendered size can be below `size`.
+    // Growth is capped by the slack non-panel siblings (e.g. Stage) have above their own min size.
+    const measure = (handle: HTMLElement) => {
+        const panel = handle.parentElement as HTMLElement;
+        const room = Array.from(panel.parentElement?.children ?? []).reduce((sum, el) => {
+            if (el === panel || (el as HTMLElement).dataset.slot === "resizable-panel") return sum;
+            const min = Number.parseFloat(getComputedStyle(el)[horizontal ? "minWidth" : "minHeight"]);
+            return Number.isNaN(min) ? sum : sum + Math.max(0, extent(el) - min);
+        }, 0);
+        const current = extent(panel);
+        return { current, max: Math.max(minSize, Math.min(maxSize, Math.floor(current + room))) };
+    };
+
+    const resize = (next: number, max = maxSize) => {
+        const clamped = clamp(Math.round(next), minSize, max);
         if (clamped === size) return;
         setSize(clamped);
         onSizeChange?.(clamped);
@@ -68,13 +82,14 @@ export function ResizablePanel({
         if (e.button !== 0) return;
         e.preventDefault();
         e.currentTarget.setPointerCapture(e.pointerId);
-        drag.current = { start: coord(e), size };
+        const { current, max } = measure(e.currentTarget);
+        drag.current = { start: coord(e), size: current, max };
         setDragging(true);
     };
 
     const onPointerMove = (e: PointerEvent<HTMLDivElement>) => {
         if (!drag.current) return;
-        resize(drag.current.size + (coord(e) - drag.current.start) * sign);
+        resize(drag.current.size + (coord(e) - drag.current.start) * sign, drag.current.max);
     };
 
     const endDrag = () => {
@@ -84,10 +99,11 @@ export function ResizablePanel({
 
     const onKeyDown = (e: KeyboardEvent<HTMLDivElement>) => {
         const [back, forward] = horizontal ? ["ArrowLeft", "ArrowRight"] : ["ArrowUp", "ArrowDown"];
-        if (e.key === back) resize(size - KEY_STEP * sign);
-        else if (e.key === forward) resize(size + KEY_STEP * sign);
-        else if (e.key === "Home") resize(minSize);
-        else if (e.key === "End") resize(maxSize);
+        const { current, max } = measure(e.currentTarget);
+        if (e.key === back) resize(current - KEY_STEP * sign, max);
+        else if (e.key === forward) resize(current + KEY_STEP * sign, max);
+        else if (e.key === "Home") resize(minSize, max);
+        else if (e.key === "End") resize(max, max);
         else return;
         e.preventDefault();
     };
@@ -95,8 +111,8 @@ export function ResizablePanel({
     return (
         <div
             data-slot="resizable-panel"
-            className={cn("relative shrink-0 border-border", border, className)}
-            style={{ ...style, [horizontal ? "width" : "height"]: size }}
+            className={cn("relative border-border", border, className)}
+            style={{ ...style, flex: `0 1 ${size}px`, [horizontal ? "minWidth" : "minHeight"]: minSize }}
             {...props}
         >
             {children}
@@ -112,7 +128,7 @@ export function ResizablePanel({
                 onPointerMove={onPointerMove}
                 onLostPointerCapture={endDrag}
                 onKeyDown={onKeyDown}
-                onDoubleClick={() => resize(defaultSize)}
+                onDoubleClick={(e) => resize(defaultSize, measure(e.currentTarget).max)}
                 className={cn(
                     "group/handle absolute z-10 flex touch-none justify-center outline-none",
                     horizontal ? "flex-row" : "flex-col",
