@@ -31,6 +31,14 @@ export const COMMANDS: Command[] = [
         category: "View",
         keybinding: "Mod+B",
         run: () => useLayout.getState().toggleSidebar()
+    },
+    {
+        id: "window.refresh",
+        title: "Refresh window",
+        description: "Reload the app window",
+        category: "View",
+        keybinding: "Mod+R",
+        run: () => window.location.reload()
     }
 ];
 

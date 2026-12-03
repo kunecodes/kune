@@ -37,6 +37,12 @@ Stored in `<home>/settings.json` (`~/.kune`, or `~/.kune.dev` in dev) as `{ "ver
 - `features/keybindings/chord.ts` parses, formats and displays shortcuts and maps key events. Letters and digits follow the keyboard layout; other keys use the physical key.
 - `useKeybindingDispatcher` (mounted in `App`) runs the command for a pressed shortcut. Show a command's shortcut with `useCommandChord(id)` + `<Shortcut chord={...} />`.
 
+## Context menu
+
+- `app/AppContextMenu.tsx` wraps the whole app and replaces the webview's native menu: Cut/Copy/Paste where they apply, Refresh, and Inspect in dev builds.
+- A `ContextMenu` inside it takes over its own area (Base UI stops propagation), so feature menus just nest.
+- Use `@/lib/clipboard` rather than `navigator.clipboard`: WebView2 blocks reading it.
+
 ## Commands
 
 Run from the repo root.
