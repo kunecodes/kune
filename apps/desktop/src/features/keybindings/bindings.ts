@@ -57,6 +57,11 @@ export function useCommandChord(commandId: string): Chord | null {
     return useKeybindings().byCommand.get(commandId)?.chord ?? null;
 }
 
+export function useShortcutText(commandId: string): string | null {
+    const chord = useCommandChord(commandId);
+    return chord && chordText(chord);
+}
+
 export function conflictsOf(index: KeybindingIndex, commandId: string, chord: Chord | null): Command[] {
     if (!chord) return [];
     return (index.byChord.get(formatChord(chord)) ?? [])

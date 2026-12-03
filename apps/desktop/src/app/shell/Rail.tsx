@@ -1,24 +1,15 @@
 import { GearSixIcon, UserIcon } from "@phosphor-icons/react";
-import { useCommandChord } from "@/features/keybindings/bindings";
-import { ShortcutText } from "@/features/keybindings/components/ShortcutText";
+import { useShortcutText } from "@/features/keybindings/bindings";
 import { useSettings } from "@/features/settings/store";
 import { Button, Tooltip } from "@/ui";
 
 export function Rail() {
     const openSettings = useSettings((s) => s.setModalOpen);
-    const settingsChord = useCommandChord("settings.open");
+    const settingsShortcut = useShortcutText("settings.open");
 
     return (
         <nav className="flex w-12 shrink-0 flex-col items-center gap-1 pb-1.5">
-            <Tooltip
-                side="right"
-                content={
-                    <span className="flex items-center gap-2">
-                        Settings
-                        {settingsChord && <ShortcutText chord={settingsChord} />}
-                    </span>
-                }
-            >
+            <Tooltip side="right" content="Settings" shortcut={settingsShortcut}>
                 <Button
                     variant="ghost"
                     size="icon-sm"

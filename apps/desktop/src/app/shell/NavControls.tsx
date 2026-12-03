@@ -1,24 +1,19 @@
 import { ArrowLeftIcon, ArrowRightIcon, SidebarSimpleIcon } from "@phosphor-icons/react";
 import { useLayout } from "@/app/shell/store";
-import { useCommandChord } from "@/features/keybindings/bindings";
-import { ShortcutText } from "@/features/keybindings/components/ShortcutText";
+import { useShortcutText } from "@/features/keybindings/bindings";
 import { Button, Tooltip } from "@/ui";
 
 export function NavControls() {
     const sidebarOpen = useLayout((s) => s.sidebarOpen);
     const toggleSidebar = useLayout((s) => s.toggleSidebar);
-    const sidebarChord = useCommandChord("sidebar.toggle");
+    const sidebarShortcut = useShortcutText("sidebar.toggle");
 
     return (
         <div className="flex h-full shrink-0 items-center gap-0.5 pl-2">
             <Tooltip
                 side="bottom"
-                content={
-                    <span className="flex items-center gap-2">
-                        {sidebarOpen ? "Hide sidebar" : "Show sidebar"}
-                        {sidebarChord && <ShortcutText chord={sidebarChord} />}
-                    </span>
-                }
+                content={sidebarOpen ? "Hide sidebar" : "Show sidebar"}
+                shortcut={sidebarShortcut}
             >
                 <Button
                     variant="ghost"

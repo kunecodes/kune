@@ -15,6 +15,7 @@ export interface TooltipProps
         TriggerOptions,
         Pick<TooltipContentProps, "side" | "align" | "sideOffset" | "arrow"> {
     content?: ReactNode;
+    shortcut?: string | null;
 }
 
 export function Tooltip({
@@ -22,6 +23,7 @@ export function Tooltip({
     closeDelay,
     closeOnClick,
     content,
+    shortcut,
     side,
     align,
     sideOffset,
@@ -38,7 +40,14 @@ export function Tooltip({
                     <>
                         <TooltipTrigger render={children as ReactElement} />
                         <TooltipContent side={side} align={align} sideOffset={sideOffset} arrow={arrow}>
-                            {content}
+                            {shortcut ? (
+                                <span className="flex items-center gap-2">
+                                    {content}
+                                    <span className="text-muted">{shortcut}</span>
+                                </span>
+                            ) : (
+                                content
+                            )}
                         </TooltipContent>
                     </>
                 )}
