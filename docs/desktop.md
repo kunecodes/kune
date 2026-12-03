@@ -12,11 +12,21 @@
 
 Stored in `<home>/settings.json` (`~/.kune`, or `~/.kune.dev` in dev) as `{ "version": N, ...categories }`.
 
-- Schema, defaults and `SETTINGS_VERSION`: `packages/shared/src/settings/schema.ts`. Every field uses `.catch(default)`, so bad or missing values fall back per field.
-- Add a setting: add the field to the schema, then an entry in `SETTINGS` in `apps/desktop/src/features/settings/registry.ts` (label, description, search keywords, control). New categories go in `CATEGORIES`.
+- Schema, defaults and `SETTINGS_VERSION`: `packages/shared/src/settings/schema.ts`. Give every value field a `.catch(default)` so bad or missing values fall back per field.
+- Add a value setting: add the category/field to the schema, add a `setting({...})` entry to `SETTINGS` in `apps/desktop/src/features/settings/registry.ts` (label, description, search keywords, control), and give a new category a sidebar page in `features/settings/pages.tsx` with `valueSettingsPage(category, label, icon)`.
+- Every setting row renders its title with `SettingLabel`, which shows a reset-to-default button next to the title once the value differs from the default.
+- Custom pages (like Keybindings) are `{ id, label, icon, render(query), count(query) }` entries in `PAGES`; search shows every page whose `count(query) > 0`.
 - Breaking change (rename/restructure): bump `SETTINGS_VERSION` and add `migrations[oldVersion]` in `features/settings/persist.ts`.
-- Read in components with `useSettings((s) => s.settings.<category>.<key>)`; changes save automatically (debounced).
+- Read in components with `useSettings((s) => s.settings.<category>.<key>)`; write with `useSettings.getState().mutate((draft) => { ... })`. Changes save automatically (debounced).
 - Rust side (`src-tauri/src/settings.rs`) only reads/writes JSON; an unparseable file is moved to `settings.invalid.json`.
+
+## Commands and keybindings
+
+- Commands live in `features/commands/registry.ts`: `{ id, title, description, category, keybinding?, run }`. Add one there and it shows up in Settings → Keybindings and becomes bindable.
+- Default shortcuts use `Mod` for the primary modifier (⌘ on macOS, Ctrl elsewhere), e.g. `"Mod+Shift+P"`, or `{ mac, other }` for per-platform defaults.
+- `settings.json` only stores overrides: `"keybindings": { "<command id>": "Mod+K" | null }` (`null` unbinds). Resetting removes the entry.
+- `features/keybindings/chord.ts` parses, formats and displays shortcuts and maps key events. Letters and digits follow the keyboard layout; other keys use the physical key.
+- `useKeybindingDispatcher` (mounted in `App`) runs the command for a pressed shortcut. Show a command's shortcut with `useCommandChord(id)` + `<Shortcut chord={...} />`.
 
 ## Commands
 

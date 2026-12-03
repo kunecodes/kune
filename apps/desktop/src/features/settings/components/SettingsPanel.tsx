@@ -1,18 +1,16 @@
 import { useState } from "react";
-import type { SettingsCategory } from "@kunecodes/shared";
 import { SettingsContent } from "@/features/settings/components/SettingsContent";
 import { SettingsSidebar } from "@/features/settings/components/SettingsSidebar";
-import { searchSettings } from "@/features/settings/registry";
+import { PAGES } from "@/features/settings/pages";
 
 export function SettingsPanel() {
     const [query, setQuery] = useState("");
-    const [category, setCategory] = useState<SettingsCategory>("general");
+    const [pageId, setPageId] = useState(PAGES[0].id);
 
     const searching = query.trim() !== "";
-    const results = searchSettings(query);
 
-    function selectCategory(id: SettingsCategory) {
-        setCategory(id);
+    function selectPage(id: string) {
+        setPageId(id);
         setQuery("");
     }
 
@@ -21,11 +19,11 @@ export function SettingsPanel() {
             <SettingsSidebar
                 query={query}
                 onQueryChange={setQuery}
-                category={category}
-                onCategoryChange={selectCategory}
+                pageId={pageId}
+                onPageChange={selectPage}
                 searching={searching}
             />
-            <SettingsContent query={query} category={category} searching={searching} results={results} />
+            <SettingsContent query={query} pageId={pageId} searching={searching} />
         </>
     );
 }

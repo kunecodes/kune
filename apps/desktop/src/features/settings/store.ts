@@ -1,4 +1,5 @@
 import { DEFAULT_SETTINGS, type Settings, type SettingsCategory } from "@kunecodes/shared";
+import { produce } from "immer";
 import { create } from "zustand";
 import { readSettings, writeSettings } from "@/features/settings/persist";
 
@@ -9,10 +10,11 @@ interface SettingsState {
     loaded: boolean;
     modalOpen: boolean;
     setModalOpen: (open: boolean) => void;
+    mutate: (recipe: (draft: Settings) => void) => void;
     update: <C extends SettingsCategory, K extends keyof Settings[C]>(
         category: C,
         key: K,
-        value: Settings[C][K],
+        value: Settings[C][K]
     ) => void;
 }
 
@@ -21,11 +23,17 @@ export const useSettings = create<SettingsState>()((set, get) => ({
     loaded: false,
     modalOpen: false,
     setModalOpen: (modalOpen) => set({ modalOpen }),
-    update: (category, key, value) => {
-        const { settings } = get();
-        set({ settings: { ...settings, [category]: { ...settings[category], [key]: value } } });
+    mutate: (recipe) => {
+        const current = get().settings;
+        const settings = produce(current, recipe);
+        if (settings === current) return;
+        set({ settings });
         scheduleSave();
     },
+    update: (category, key, value) =>
+        get().mutate((draft) => {
+            draft[category][key] = value as (typeof draft)[typeof category][typeof key];
+        })
 }));
 
 let saveTimer: ReturnType<typeof setTimeout> | undefined;

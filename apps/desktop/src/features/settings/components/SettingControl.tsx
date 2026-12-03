@@ -1,27 +1,15 @@
 import { NumberSetting } from "@/features/settings/components/NumberSetting";
 import type { AnySettingDef } from "@/features/settings/registry";
-import { useSettings } from "@/features/settings/store";
 import { Select, Switch } from "@/ui";
 
 interface SettingControlProps {
     def: AnySettingDef;
     labelId: string;
+    value: unknown;
+    onChange: (value: unknown) => void;
 }
 
-export function SettingControl({ def, labelId }: SettingControlProps) {
-    const value = useSettings(
-        (s) =>
-            (s.settings[def.category] as Record<string, unknown>)[
-                def.key as string
-            ]
-    );
-    const update = useSettings((s) => s.update) as (
-        category: string,
-        key: string,
-        value: unknown
-    ) => void;
-    const set = (next: unknown) =>
-        update(def.category, def.key as string, next);
+export function SettingControl({ def, labelId, value, onChange: set }: SettingControlProps) {
     const { control } = def;
 
     switch (control.type) {

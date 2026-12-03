@@ -1,22 +1,21 @@
-import type { SettingsCategory } from "@kunecodes/shared";
-import { CATEGORIES, type CategoryDef } from "@/features/settings/registry";
+import { PAGES, type SettingsPage } from "@/features/settings/pages";
 import { cn } from "@/lib/cn";
 
 interface CategoryNavProps {
-    active: SettingsCategory;
-    onSelect: (category: SettingsCategory) => void;
+    active: string;
+    onSelect: (pageId: string) => void;
     searching: boolean;
 }
 
 export function CategoryNav({ active, onSelect, searching }: CategoryNavProps) {
     return (
         <nav className="flex flex-col gap-0.5">
-            {CATEGORIES.map((category) => (
+            {PAGES.map((page) => (
                 <CategoryNavItem
-                    key={category.id}
-                    category={category}
-                    current={!searching && category.id === active}
-                    onSelect={() => onSelect(category.id)}
+                    key={page.id}
+                    page={page}
+                    current={!searching && page.id === active}
+                    onSelect={() => onSelect(page.id)}
                 />
             ))}
         </nav>
@@ -24,13 +23,13 @@ export function CategoryNav({ active, onSelect, searching }: CategoryNavProps) {
 }
 
 interface CategoryNavItemProps {
-    category: CategoryDef;
+    page: SettingsPage;
     current: boolean;
     onSelect: () => void;
 }
 
 function CategoryNavItem({
-    category: { label, icon: Icon },
+    page: { label, icon: Icon },
     current,
     onSelect
 }: CategoryNavItemProps) {

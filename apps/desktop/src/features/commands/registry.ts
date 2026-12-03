@@ -1,0 +1,44 @@
+import { useSettings } from "@/features/settings/store";
+import { isMac } from "@/lib/platform";
+
+export interface Command {
+    id: string;
+    title: string;
+    description: string;
+    category: string;
+    keybinding?: string | { mac?: string; other?: string };
+    repeat?: boolean;
+    run: () => unknown;
+}
+
+export const COMMANDS: Command[] = [
+    {
+        id: "settings.open",
+        title: "Open settings",
+        description: "Show or hide this settings window",
+        category: "General",
+        keybinding: "Mod+,",
+        run: () => {
+            const { modalOpen, setModalOpen } = useSettings.getState();
+            setModalOpen(!modalOpen);
+        }
+    }
+];
+
+const COMMANDS_BY_ID = new Map(COMMANDS.map((command) => [command.id, command]));
+
+export function getCommand(id: string): Command | undefined {
+    return COMMANDS_BY_ID.get(id);
+}
+
+export function defaultKeybinding(command: Command): string | null {
+    const { keybinding } = command;
+    if (typeof keybinding === "string") return keybinding;
+    return (isMac ? keybinding?.mac : keybinding?.other) ?? null;
+}
+
+export function runCommand(command: Command): void {
+    Promise.resolve()
+        .then(command.run)
+        .catch((err) => console.error(`command ${command.id} failed`, err));
+}
