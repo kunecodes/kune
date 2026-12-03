@@ -33,6 +33,14 @@ export const COMMANDS: Command[] = [
         run: () => useLayout.getState().toggleSidebar()
     },
     {
+        id: "inspector.toggle",
+        title: "Toggle inspector",
+        description: "Show or hide the inspector on the right",
+        category: "View",
+        keybinding: "Mod+Alt+B",
+        run: () => useLayout.getState().toggleInspector()
+    },
+    {
         id: "window.refresh",
         title: "Refresh window",
         description: "Reload the app window",

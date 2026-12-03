@@ -1,3 +1,4 @@
+import { InspectorToggle } from "@/app/shell/InspectorToggle";
 import { NavControls } from "@/app/shell/NavControls";
 import { WindowControls } from "@/app/shell/WindowControls";
 import { useWindowState } from "@/hooks/useWindowState";
@@ -11,6 +12,7 @@ export function Titlebar() {
             {isMac && !fullscreen && <div data-tauri-drag-region className="h-full shrink-0 w-19" />}
             <NavControls />
             <div data-tauri-drag-region className="h-full min-w-0 flex-1" />
+            <InspectorToggle />
             {!isMac && <WindowControls />}
         </header>
     );

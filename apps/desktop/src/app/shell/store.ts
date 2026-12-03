@@ -4,7 +4,9 @@ import { persist } from "zustand/middleware";
 interface LayoutState {
     sidebarOpen: boolean;
     sidebarView: string;
+    inspectorOpen: boolean;
     toggleSidebar: () => void;
+    toggleInspector: () => void;
     showView: (id: string) => void;
 }
 
@@ -13,7 +15,9 @@ export const useLayout = create<LayoutState>()(
         (set) => ({
             sidebarOpen: true,
             sidebarView: "chats",
+            inspectorOpen: false,
             toggleSidebar: () => set((s) => ({ sidebarOpen: !s.sidebarOpen })),
+            toggleInspector: () => set((s) => ({ inspectorOpen: !s.inspectorOpen })),
             showView: (id) =>
                 set((s) =>
                     s.sidebarOpen && s.sidebarView === id
@@ -23,7 +27,7 @@ export const useLayout = create<LayoutState>()(
         }),
         {
             name: "kune.layout",
-            partialize: ({ sidebarOpen, sidebarView }) => ({ sidebarOpen, sidebarView }),
+            partialize: ({ sidebarOpen, sidebarView, inspectorOpen }) => ({ sidebarOpen, sidebarView, inspectorOpen }),
         },
     ),
 );
