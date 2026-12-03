@@ -1,6 +1,6 @@
 import { Rail } from "@/app/shell/Rail";
 import { Titlebar } from "@/app/shell/Titlebar";
-import { SettingsModal } from "@/features/settings/SettingsModal";
+import { SettingsModal } from "@/features/settings/components/SettingsModal";
 
 export function AppShell() {
     return (
