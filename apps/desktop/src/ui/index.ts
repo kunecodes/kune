@@ -13,6 +13,7 @@ export * from "./NumberField";
 export * from "./Popover";
 export * from "./Portal";
 export * from "./Radio";
+export * from "./ResizablePanel";
 export * from "./SegmentedControl";
 export * from "./Select";
 export * from "./Separator";
