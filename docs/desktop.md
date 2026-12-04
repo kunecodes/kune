@@ -53,6 +53,12 @@ A project is a local folder; threads run in it and are grouped under it in the T
 - A `ContextMenu` inside it takes over its own area (Base UI stops propagation), so feature menus just nest.
 - Use `@/lib/clipboard` rather than `navigator.clipboard`: WebView2 blocks reading it.
 
+## Toasts
+
+- `toast(title, opts)` / `toast.success|error|warning|info|loading(...)` / `toast.promise(p, { loading, success, error })` / `toast.dismiss(id)` from `@/ui`. Callable from anywhere (global manager), not just components.
+- Options: `description`, `timeout` (ms, `0` = sticky), `action: { label, onClick }`, `id` (reuse to update in place).
+- Built on Base UI Toast (`ui/Toast.tsx`); `ToastProvider` is mounted in `App`. Stack sits bottom-right, expands on hover, swipe right/down to dismiss.
+
 ## Commands
 
 Run from the repo root.

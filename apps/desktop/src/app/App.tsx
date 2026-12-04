@@ -5,7 +5,7 @@ import { useKeybindingDispatcher } from "@/features/keybindings/hooks/useKeybind
 import { loadProjects, refreshMissing } from "@/features/projects/store";
 import { loadSettings } from "@/features/settings/store";
 import { useThemeSync } from "@/features/theme/hooks/useThemeSync";
-import { ModalStack } from "@/ui";
+import { ModalStack, ToastProvider } from "@/ui";
 
 export function App() {
     useEffect(() => {
@@ -20,9 +20,11 @@ export function App() {
 
     return (
         <AppContextMenu>
-            <ModalStack>
-                <AppShell />
-            </ModalStack>
+            <ToastProvider>
+                <ModalStack>
+                    <AppShell />
+                </ModalStack>
+            </ToastProvider>
         </AppContextMenu>
     );
 }
