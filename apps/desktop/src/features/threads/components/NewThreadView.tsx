@@ -1,3 +1,4 @@
+import { ProjectPicker } from "@/features/projects/components/ProjectPicker";
 import { Composer } from "@/features/threads/components/Composer";
 
 export function NewThreadView() {
@@ -9,7 +10,12 @@ export function NewThreadView() {
                         What are we building?
                     </h1>
                 </div>
-                <Composer />
+                <div className="flex flex-col gap-1.5">
+                    <Composer />
+                    <div className="flex min-w-0 px-1.5">
+                        <ProjectPicker />
+                    </div>
+                </div>
             </div>
         </div>
     );

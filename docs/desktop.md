@@ -18,7 +18,16 @@ Stored in `<home>/settings.json` (`~/.kune`, or `~/.kune.dev` in dev) as `{ "ver
 - Custom pages (like Keybindings) are `{ id, label, icon, render(query), count(query) }` entries in `PAGES`; search shows every page whose `count(query) > 0`.
 - Breaking change (rename/restructure): bump `SETTINGS_VERSION` and add `migrations[oldVersion]` in `features/settings/persist.ts`.
 - Read in components with `useSettings((s) => s.settings.<category>.<key>)`; write with `useSettings.getState().mutate((draft) => { ... })`. Changes save automatically (debounced).
-- Rust side (`src-tauri/src/settings.rs`) only reads/writes JSON; an unparseable file is moved to `settings.invalid.json`.
+- Rust side (`src-tauri/src/json_file.rs`) only reads/writes JSON; an unparseable file is moved to `settings.invalid.json`.
+
+## Projects
+
+A project is a local folder; threads run in it and are grouped under it in the Threads sidebar.
+
+- Stored in `<home>/projects.json` as `{ "version": N, "projects": [...] }`. Schema (`Project`, `PROJECTS_VERSION`): `packages/shared/src/projects/schema.ts`; malformed entries are dropped.
+- `features/projects/store.ts` owns the list (`useProjects`, `addProject`, `loadProjects`). Selection and collapsed groups are UI state in localStorage (`kune.projects.ui`).
+- Folders are picked with `tauri-plugin-dialog`; adding an already-added path just selects it. `projects_missing` flags folders that no longer exist (checked on load and window focus).
+- Rust side reuses `json_file.rs` (same read/write/invalid-file handling as settings).
 
 ## Themes
 

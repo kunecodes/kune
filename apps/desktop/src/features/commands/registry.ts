@@ -1,4 +1,5 @@
 import { useLayout } from "@/app/shell/store";
+import { addProject } from "@/features/projects/store";
 import { useSettings } from "@/features/settings/store";
 import { isMac } from "@/lib/platform";
 
@@ -23,6 +24,14 @@ export const COMMANDS: Command[] = [
             const { modalOpen, setModalOpen } = useSettings.getState();
             setModalOpen(!modalOpen);
         }
+    },
+    {
+        id: "project.add",
+        title: "Add project",
+        description: "Pick a folder to start threads in",
+        category: "Projects",
+        keybinding: "Mod+O",
+        run: () => addProject()
     },
     {
         id: "sidebar.toggle",

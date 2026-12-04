@@ -1,6 +1,6 @@
 mod commands;
 mod home;
-mod settings;
+mod json_file;
 
 use tauri::Manager;
 
@@ -10,6 +10,7 @@ use crate::home::Home;
 pub fn run() {
     tauri::Builder::default()
         .plugin(tauri_plugin_clipboard_manager::init())
+        .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_window_state::Builder::default().build())
         .setup(|app| {
@@ -19,6 +20,9 @@ pub fn run() {
         })
         .invoke_handler(tauri::generate_handler![
             commands::devtools::devtools_open,
+            commands::projects::projects_missing,
+            commands::projects::projects_read,
+            commands::projects::projects_write,
             commands::settings::settings_read,
             commands::settings::settings_write,
         ])
