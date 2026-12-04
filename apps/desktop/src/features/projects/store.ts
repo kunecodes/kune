@@ -1,7 +1,7 @@
 import type { Project } from "@kunecodes/shared";
 import { create } from "zustand";
 import { persist } from "zustand/middleware";
-import { findMissing, pickFolder, readProjects, writeProjects } from "@/features/projects/persist";
+import { findIcons, findMissing, pickFolder, readProjects, writeProjects } from "@/features/projects/persist";
 import { folderName, samePath } from "@/features/projects/paths";
 
 interface ProjectsState {
@@ -10,6 +10,8 @@ interface ProjectsState {
     selectedId: string | null;
     collapsed: Record<string, boolean>;
     missing: Record<string, boolean>;
+    // Icon data URLs by project id, found on startup and when a project is added.
+    icons: Record<string, string>;
     select: (id: string) => void;
     setCollapsed: (id: string, collapsed: boolean) => void;
     remove: (id: string) => void;
@@ -23,6 +25,7 @@ export const useProjects = create<ProjectsState>()(
             selectedId: null,
             collapsed: {},
             missing: {},
+            icons: {},
             select: (selectedId) => set({ selectedId }),
             setCollapsed: (id, value) =>
                 set((s) => {
@@ -30,12 +33,14 @@ export const useProjects = create<ProjectsState>()(
                     return { collapsed: value ? { ...collapsed, [id]: true } : collapsed };
                 }),
             remove: (id) => {
-                const { projects, selectedId, collapsed } = get();
+                const { projects, selectedId, collapsed, icons } = get();
                 const next = projects.filter((project) => project.id !== id);
                 const { [id]: _, ...rest } = collapsed;
+                const { [id]: __, ...restIcons } = icons;
                 set({
                     projects: next,
                     collapsed: rest,
+                    icons: restIcons,
                     selectedId: selectedId === id ? (next[0]?.id ?? null) : selectedId,
                 });
                 save();
@@ -63,6 +68,7 @@ export function loadProjects(): Promise<void> {
     loading ??= readProjects()
         .then((projects) => {
             useProjects.setState({ projects, loaded: true });
+            void loadIcons(projects);
             return refreshMissing();
         })
         .catch((err) => {
@@ -70,6 +76,16 @@ export function loadProjects(): Promise<void> {
             useProjects.setState({ loaded: true });
         });
     return loading;
+}
+
+async function loadIcons(projects: Project[]): Promise<void> {
+    try {
+        const byPath = await findIcons(projects.map((project) => project.path));
+        const found = projects.flatMap((p) => (byPath[p.path] ? [[p.id, byPath[p.path]] as const] : []));
+        useProjects.setState((s) => ({ icons: { ...s.icons, ...Object.fromEntries(found) } }));
+    } catch (err) {
+        console.error("projects: icon lookup failed", err);
+    }
 }
 
 export async function refreshMissing(): Promise<void> {
@@ -97,4 +113,5 @@ export async function addProject(): Promise<void> {
     useProjects.setState({ projects: [...projects, project], selectedId: project.id });
     save();
     void refreshMissing();
+    void loadIcons([project]);
 }

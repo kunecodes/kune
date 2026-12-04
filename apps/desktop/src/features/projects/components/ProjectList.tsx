@@ -1,5 +1,6 @@
 import type { Project } from "@kunecodes/shared";
-import { CaretRightIcon, FolderIcon, FolderPlusIcon, NotePencilIcon, WarningIcon } from "@phosphor-icons/react";
+import { CaretRightIcon, FolderPlusIcon, NotePencilIcon, WarningIcon } from "@phosphor-icons/react";
+import { ProjectIcon } from "@/features/projects/components/ProjectIcon";
 import { ProjectMenuItems } from "@/features/projects/components/ProjectMenuItems";
 import { addProject, useProjects } from "@/features/projects/store";
 import { useShortcutText } from "@/features/keybindings/bindings";
@@ -42,7 +43,10 @@ function ProjectGroup({ project }: { project: Project }) {
                             )}
                         >
                             <span className="relative flex size-4 shrink-0 items-center justify-center">
-                                <FolderIcon className="size-4 group-hover/project:opacity-0 group-focus-visible/collapsible:opacity-0" />
+                                <ProjectIcon
+                                    id={project.id}
+                                    className="size-4 group-hover/project:opacity-0 group-focus-visible/collapsible:opacity-0"
+                                />
                                 <CaretRightIcon
                                     weight="bold"
                                     className={cn(

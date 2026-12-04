@@ -1,4 +1,5 @@
-import { CaretUpDownIcon, FolderIcon, FolderPlusIcon } from "@phosphor-icons/react";
+import { CaretUpDownIcon, FolderPlusIcon } from "@phosphor-icons/react";
+import { ProjectIcon } from "@/features/projects/components/ProjectIcon";
 import { addProject, useProjects, useSelectedProject } from "@/features/projects/store";
 import { cn } from "@/lib/cn";
 import { Menu } from "@/ui";
@@ -29,7 +30,7 @@ export function ProjectPicker() {
     return (
         <Menu>
             <Menu.Trigger className={triggerClass}>
-                <FolderIcon className="size-3.5 shrink-0" />
+                <ProjectIcon id={selected.id} className="size-3.5" />
                 <span className="truncate">{selected.name}</span>
                 <CaretUpDownIcon className="size-3 shrink-0" />
             </Menu.Trigger>

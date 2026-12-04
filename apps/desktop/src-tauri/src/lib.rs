@@ -1,6 +1,7 @@
 mod commands;
 mod home;
 mod json_file;
+mod project_icon;
 
 use tauri::Manager;
 
@@ -20,6 +21,7 @@ pub fn run() {
         })
         .invoke_handler(tauri::generate_handler![
             commands::devtools::devtools_open,
+            commands::projects::projects_icons,
             commands::projects::projects_missing,
             commands::projects::projects_read,
             commands::projects::projects_write,

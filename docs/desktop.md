@@ -27,6 +27,7 @@ A project is a local folder; threads run in it and are grouped under it in the T
 - Stored in `<home>/projects.json` as `{ "version": N, "projects": [...] }`. Schema (`Project`, `PROJECTS_VERSION`): `packages/shared/src/projects/schema.ts`; malformed entries are dropped.
 - `features/projects/store.ts` owns the list (`useProjects`, `addProject`, `loadProjects`). Selection and collapsed groups are UI state in localStorage (`kune.projects.ui`).
 - Folders are picked with `tauri-plugin-dialog`; adding an already-added path just selects it. `projects_missing` flags folders that no longer exist (checked on load and window focus).
+- Project icons: `projects_icons` (`src-tauri/src/project_icon.rs`) looks for a favicon/icon/logo in common spots (`public/`, `app/`, `src-tauri/icons/`, …), then one level into `apps/*` and `packages/*`, and returns data URLs. Looked up on startup and when a project is added; not persisted. `ProjectIcon` falls back to a folder icon.
 - Rust side reuses `json_file.rs` (same read/write/invalid-file handling as settings).
 
 ## Themes

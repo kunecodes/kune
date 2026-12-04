@@ -24,6 +24,10 @@ export function findMissing(paths: string[]): Promise<string[]> {
     return backend<string[]>("projects_missing", { paths }, () => []);
 }
 
+export function findIcons(paths: string[]): Promise<Record<string, string>> {
+    return backend<Record<string, string>>("projects_icons", { paths }, () => ({}));
+}
+
 export async function pickFolder(): Promise<string | null> {
     if (!isTauri) return window.prompt("Project folder path")?.trim() || null;
     const picked = await open({ directory: true, multiple: false, title: "Add project" });
