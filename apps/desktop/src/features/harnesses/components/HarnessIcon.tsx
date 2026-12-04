@@ -1,0 +1,15 @@
+import type { ComponentType, SVGProps } from "react";
+import { ClaudeIcon } from "@/features/harnesses/icons/ClaudeIcon";
+import { cn } from "@/lib/cn";
+
+// Brand colors stay the same in every theme, so they're not theme tokens.
+const icons = {
+    claude: { label: "Claude", icon: ClaudeIcon, color: "text-[#D97757]" },
+} satisfies Record<string, { label: string; icon: ComponentType<SVGProps<SVGSVGElement>>; color: string }>;
+
+export type HarnessId = keyof typeof icons;
+
+export function HarnessIcon({ harness, className }: { harness: HarnessId; className?: string }) {
+    const { label, icon: Icon, color } = icons[harness];
+    return <Icon role="img" aria-label={label} className={cn("shrink-0", color, className)} />;
+}
