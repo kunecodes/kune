@@ -21,7 +21,7 @@ async fn claude_answers_and_reports_its_session() {
             RunEvent::Session(id) => session = Some(id),
             RunEvent::Agent(AgentEvent::TextDelta { text: part }) => text.push_str(&part),
             RunEvent::Agent(AgentEvent::Error { message }) => panic!("{message}"),
-            RunEvent::Agent(AgentEvent::Done) => break,
+            RunEvent::Agent(AgentEvent::Done { .. }) => break,
             RunEvent::Agent(_) => {}
         }
     }

@@ -11,7 +11,7 @@ import { toast } from "@/ui";
 
 type Block = {
     key: number;
-    kind: "prompt" | "text" | "error" | "tool" | "permission";
+    kind: "prompt" | "text" | "error" | "tool" | "permission" | "status";
     text: string;
     id?: string;
     input?: unknown;
@@ -145,6 +145,9 @@ function fold(events: ThreadEvent[]): Block[] {
             );
             if (request) request.allowed = event.allowed;
         }
+        if (event.type === "done" && event.status === "interrupted") {
+            blocks.push({ key: seq, kind: "status", text: "Stopped" });
+        }
     }
     return blocks;
 }
@@ -183,6 +186,8 @@ function BlockRow({ block }: { block: Block }) {
             );
         case "permission":
             return null;
+        case "status":
+            return <p className="text-sm text-muted">{block.text}</p>;
     }
 }
 

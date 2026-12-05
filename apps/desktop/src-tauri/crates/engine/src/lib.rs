@@ -9,7 +9,7 @@ use std::{
 };
 
 use kune_harness::{Events, Harness, HarnessError, Input, RunEvent, Session, StartRequest};
-use kune_proto::{AgentEvent, Thread, ThreadEvent};
+use kune_proto::{AgentEvent, DoneStatus, Thread, ThreadEvent};
 use kune_store::{Store, StoreError};
 use tokio::sync::{broadcast, mpsc};
 
@@ -188,7 +188,7 @@ impl Engine {
                         .set_session_id(&thread_id, &id)
                         .map_err(EngineError::from),
                     RunEvent::Agent(event) => {
-                        let done = matches!(event, AgentEvent::Done);
+                        let done = matches!(event, AgentEvent::Done { .. });
                         let result = inner.publish(&thread_id, event);
                         if done {
                             inner.idle(&thread_id, generation);
@@ -220,7 +220,12 @@ impl Inner {
 
     fn fail(&self, thread_id: &str, message: String) -> Result<()> {
         self.publish(thread_id, AgentEvent::Error { message })?;
-        self.publish(thread_id, AgentEvent::Done)
+        self.publish(
+            thread_id,
+            AgentEvent::Done {
+                status: DoneStatus::Failed,
+            },
+        )
     }
 
     fn idle(&self, thread_id: &str, generation: u64) {
@@ -278,7 +283,7 @@ mod tests {
     async fn run_to_done(engine: &Engine, thread_id: &str, prompt: &str) {
         let mut rx = engine.subscribe();
         engine.send(thread_id, prompt.into()).unwrap();
-        while !matches!(rx.recv().await.unwrap().event, AgentEvent::Done) {}
+        while !matches!(rx.recv().await.unwrap().event, AgentEvent::Done { .. }) {}
     }
 
     #[tokio::test]
@@ -319,6 +324,36 @@ mod tests {
         assert!(matches!(
             engine.send(&thread.id, "two".into()),
             Err(EngineError::Busy)
+        ));
+    }
+
+    struct Broken;
+
+    impl Harness for Broken {
+        fn id(&self) -> &'static str {
+            "broken"
+        }
+
+        fn start(&self, _request: StartRequest) -> std::result::Result<Session, HarnessError> {
+            Err(HarnessError::NotInstalled("broken"))
+        }
+    }
+
+    #[tokio::test]
+    async fn a_harness_that_cant_start_ends_the_turn_failed() {
+        let engine = Engine::new(Store::in_memory().unwrap(), vec![Arc::new(Broken)]);
+        let thread = engine
+            .create_thread("/tmp".into(), "broken".into())
+            .unwrap();
+
+        engine.send(&thread.id, "hi".into()).unwrap();
+
+        let history = engine.history(&thread.id, 0).unwrap();
+        assert!(matches!(
+            history.last().unwrap().event,
+            AgentEvent::Done {
+                status: DoneStatus::Failed
+            }
         ));
     }
 }

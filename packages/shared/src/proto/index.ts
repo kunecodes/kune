@@ -1,3 +1,4 @@
 export type * from "./AgentEvent";
+export type * from "./DoneStatus";
 export type * from "./Thread";
 export type * from "./ThreadEvent";

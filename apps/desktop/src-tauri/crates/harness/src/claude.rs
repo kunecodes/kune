@@ -5,7 +5,7 @@ use std::{
     time::Duration,
 };
 
-use kune_proto::AgentEvent;
+use kune_proto::{AgentEvent, DoneStatus};
 use serde_json::{Value, json};
 use tokio::{
     io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader},
@@ -121,10 +121,14 @@ impl Harness for Claude {
                         }
                         let interrupted = interrupt_deadline.is_some();
                         for event in normalize(&frame) {
-                            // An interrupted turn's result reports an error; stopping isn't one.
-                            if interrupted && matches!(event, RunEvent::Agent(AgentEvent::Error { .. })) {
-                                continue;
-                            }
+                            let event = match event {
+                                // An interrupted turn's result reports an error; stopping isn't one.
+                                RunEvent::Agent(AgentEvent::Error { .. }) if interrupted => continue,
+                                RunEvent::Agent(AgentEvent::Done { .. }) if interrupted => {
+                                    RunEvent::Agent(AgentEvent::Done { status: DoneStatus::Interrupted })
+                                }
+                                event => event,
+                            };
                             let _ = events_tx.send(event);
                         }
                         if frame["type"] == "result" {
@@ -141,10 +145,12 @@ impl Harness for Claude {
             }
             drop(stdin);
 
-            let status = child.wait().await.ok();
+            let exit = child.wait().await.ok();
             if turn_open {
-                if interrupt_deadline.is_none() {
-                    let code = status
+                let status = if interrupt_deadline.is_some() {
+                    DoneStatus::Interrupted
+                } else {
+                    let code = exit
                         .and_then(|s| s.code())
                         .map_or("unknown".to_owned(), |c| c.to_string());
                     let stderr = stderr.await.unwrap_or_default();
@@ -154,8 +160,9 @@ impl Harness for Claude {
                         message.push_str(stderr.trim());
                     }
                     let _ = events_tx.send(RunEvent::Agent(AgentEvent::Error { message }));
-                }
-                let _ = events_tx.send(RunEvent::Agent(AgentEvent::Done));
+                    DoneStatus::Failed
+                };
+                let _ = events_tx.send(RunEvent::Agent(AgentEvent::Done { status }));
             }
         });
 
@@ -268,8 +275,9 @@ fn normalize(frame: &Value) -> Vec<RunEvent> {
             .into_iter()
             .collect(),
         Some("result") => {
+            let failed = frame["is_error"].as_bool().unwrap_or(false);
             let mut events = Vec::new();
-            if frame["is_error"].as_bool().unwrap_or(false) {
+            if failed {
                 let message = frame["result"]
                     .as_str()
                     .or(frame["subtype"].as_str())
@@ -277,7 +285,12 @@ fn normalize(frame: &Value) -> Vec<RunEvent> {
                     .to_owned();
                 events.push(RunEvent::Agent(AgentEvent::Error { message }));
             }
-            events.push(RunEvent::Agent(AgentEvent::Done));
+            let status = if failed {
+                DoneStatus::Failed
+            } else {
+                DoneStatus::Completed
+            };
+            events.push(RunEvent::Agent(AgentEvent::Done { status }));
             events
         }
         _ => Vec::new(),
@@ -423,14 +436,27 @@ mod tests {
     }
 
     #[test]
-    fn failed_results_end_with_an_error() {
+    fn failed_results_end_failed() {
         let failed = json!({ "type": "result", "is_error": true, "result": "boom" });
         assert!(matches!(
             normalize(&failed).as_slice(),
             [
                 RunEvent::Agent(AgentEvent::Error { .. }),
-                RunEvent::Agent(AgentEvent::Done)
+                RunEvent::Agent(AgentEvent::Done {
+                    status: DoneStatus::Failed
+                })
             ]
+        ));
+    }
+
+    #[test]
+    fn successful_results_end_completed() {
+        let ok = json!({ "type": "result", "is_error": false, "result": "hi" });
+        assert!(matches!(
+            normalize(&ok).as_slice(),
+            [RunEvent::Agent(AgentEvent::Done {
+                status: DoneStatus::Completed
+            })]
         ));
     }
 }

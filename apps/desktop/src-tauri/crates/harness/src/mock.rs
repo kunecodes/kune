@@ -1,4 +1,4 @@
-use kune_proto::AgentEvent;
+use kune_proto::{AgentEvent, DoneStatus};
 use tokio::sync::mpsc;
 
 use crate::{Harness, HarnessError, Input, RunEvent, Session, StartRequest};
@@ -20,7 +20,9 @@ impl Harness for Mock {
                     let _ = events_tx.send(RunEvent::Agent(AgentEvent::Text {
                         text: format!("echo: {prompt}"),
                     }));
-                    let _ = events_tx.send(RunEvent::Agent(AgentEvent::Done));
+                    let _ = events_tx.send(RunEvent::Agent(AgentEvent::Done {
+                        status: DoneStatus::Completed,
+                    }));
                 }
             }
         });
