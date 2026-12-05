@@ -4,7 +4,7 @@ import { backend } from "@/lib/backend";
 
 export const listThreads = () => backend<Thread[]>("threads_list");
 
-export const createThread = (projectPath: string, harness = "mock") =>
+export const createThread = (projectPath: string, harness = "claude") =>
     backend<Thread>("threads_create", { projectPath, harness });
 
 export const sendPrompt = (threadId: string, prompt: string) =>

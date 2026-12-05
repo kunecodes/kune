@@ -5,7 +5,7 @@ use std::{
     time::{SystemTime, UNIX_EPOCH},
 };
 
-use kune_harness::{Harness, HarnessError, RunRequest};
+use kune_harness::{Harness, HarnessError, RunEvent, RunRequest};
 use kune_proto::{AgentEvent, Thread, ThreadEvent};
 use kune_store::{Store, StoreError};
 use tokio::sync::broadcast;
@@ -37,9 +37,18 @@ struct Inner {
 
 impl Engine {
     pub fn new(store: Store, harnesses: Vec<Arc<dyn Harness>>) -> Self {
-        let harnesses = harnesses.into_iter().map(|harness| (harness.id(), harness)).collect();
+        let harnesses = harnesses
+            .into_iter()
+            .map(|harness| (harness.id(), harness))
+            .collect();
         let (events, _) = broadcast::channel(1024);
-        Self { inner: Arc::new(Inner { store, harnesses, events }) }
+        Self {
+            inner: Arc::new(Inner {
+                store,
+                harnesses,
+                events,
+            }),
+        }
     }
 
     pub fn subscribe(&self) -> broadcast::Receiver<ThreadEvent> {
@@ -81,14 +90,44 @@ impl Engine {
             .get(thread.harness.as_str())
             .cloned()
             .ok_or_else(|| EngineError::UnknownHarness(thread.harness.clone()))?;
+        let resume = self.inner.store.session_id(&thread.id)?;
 
-        self.inner.publish(&thread.id, AgentEvent::Prompt { text: prompt.clone() })?;
-        let mut events = harness.run(RunRequest { cwd: PathBuf::from(&thread.project_path), prompt })?;
+        self.inner.publish(
+            &thread.id,
+            AgentEvent::Prompt {
+                text: prompt.clone(),
+            },
+        )?;
+        let request = RunRequest {
+            cwd: PathBuf::from(&thread.project_path),
+            prompt,
+            resume,
+        };
+        let mut events = match harness.run(request) {
+            Ok(events) => events,
+            Err(err) => {
+                self.inner.publish(
+                    &thread.id,
+                    AgentEvent::Error {
+                        message: err.to_string(),
+                    },
+                )?;
+                self.inner.publish(&thread.id, AgentEvent::Done)?;
+                return Ok(());
+            }
+        };
 
         let inner = self.inner.clone();
         tokio::spawn(async move {
             while let Some(event) = events.recv().await {
-                if let Err(err) = inner.publish(&thread.id, event) {
+                let result = match event {
+                    RunEvent::Session(id) => inner
+                        .store
+                        .set_session_id(&thread.id, &id)
+                        .map_err(EngineError::from),
+                    RunEvent::Agent(event) => inner.publish(&thread.id, event),
+                };
+                if let Err(err) = result {
                     eprintln!("engine: {err}");
                     break;
                 }
@@ -124,16 +163,43 @@ mod tests {
 
     use super::*;
 
+    async fn run_to_done(engine: &Engine, thread_id: &str, prompt: &str) {
+        let mut rx = engine.subscribe();
+        engine.send(thread_id, prompt.into()).unwrap();
+        while !matches!(rx.recv().await.unwrap().event, AgentEvent::Done) {}
+    }
+
     #[tokio::test]
     async fn mock_run_is_stored_in_order() {
         let engine = Engine::new(Store::in_memory().unwrap(), vec![Arc::new(Mock)]);
         let thread = engine.create_thread("/tmp".into(), "mock".into()).unwrap();
-        let mut rx = engine.subscribe();
 
-        engine.send(&thread.id, "hi".into()).unwrap();
-        while !matches!(rx.recv().await.unwrap().event, AgentEvent::Done) {}
+        run_to_done(&engine, &thread.id, "hi").await;
 
-        let seqs: Vec<u64> = engine.history(&thread.id, 0).unwrap().iter().map(|event| event.seq).collect();
+        let seqs: Vec<u64> = engine
+            .history(&thread.id, 0)
+            .unwrap()
+            .iter()
+            .map(|event| event.seq)
+            .collect();
         assert_eq!(seqs, [1, 2, 3]);
+    }
+
+    #[tokio::test]
+    async fn session_is_kept_for_the_next_run() {
+        let engine = Engine::new(Store::in_memory().unwrap(), vec![Arc::new(Mock)]);
+        let thread = engine.create_thread("/tmp".into(), "mock".into()).unwrap();
+
+        run_to_done(&engine, &thread.id, "hi").await;
+
+        assert_eq!(
+            engine
+                .inner
+                .store
+                .session_id(&thread.id)
+                .unwrap()
+                .as_deref(),
+            Some("mock-session")
+        );
     }
 }

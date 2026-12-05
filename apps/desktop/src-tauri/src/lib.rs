@@ -7,7 +7,7 @@ mod project_icon;
 use std::sync::Arc;
 
 use kune_engine::Engine;
-use kune_harness::Mock;
+use kune_harness::{Claude, Harness, Mock};
 use kune_store::Store;
 use tauri::Manager;
 
@@ -22,8 +22,8 @@ pub fn run() {
         .plugin(tauri_plugin_window_state::Builder::default().build())
         .setup(|app| {
             let home = Home::init(app.handle())?;
-            let store = Store::open(&home.root().join("kune.db"))?;
-            let engine = Engine::new(store, vec![Arc::new(Mock)]);
+            let harnesses: Vec<Arc<dyn Harness>> = vec![Arc::new(Claude), Arc::new(Mock)];
+            let engine = Engine::new(Store::open(&home.root().join("kune.db"))?, harnesses);
             events::forward(app.handle().clone(), engine.subscribe());
             app.manage(engine);
             app.manage(home);

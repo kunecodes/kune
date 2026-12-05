@@ -1,7 +1,7 @@
 use std::{path::Path, sync::Mutex};
 
 use kune_proto::{Thread, ThreadEvent};
-use rusqlite::{params, Connection, OptionalExtension, Row};
+use rusqlite::{Connection, OptionalExtension, Row, params};
 
 #[derive(Debug, thiserror::Error)]
 pub enum StoreError {
@@ -13,20 +13,22 @@ pub enum StoreError {
 
 pub type Result<T> = std::result::Result<T, StoreError>;
 
-const SCHEMA: &str = "
-CREATE TABLE IF NOT EXISTS threads (
-    id TEXT PRIMARY KEY,
-    project_path TEXT NOT NULL,
-    harness TEXT NOT NULL,
-    title TEXT,
-    created_at INTEGER NOT NULL
-);
-CREATE TABLE IF NOT EXISTS events (
-    thread_id TEXT NOT NULL REFERENCES threads(id) ON DELETE CASCADE,
-    seq INTEGER NOT NULL,
-    event TEXT NOT NULL,
-    PRIMARY KEY (thread_id, seq)
-);";
+const MIGRATIONS: &[&str] = &[
+    "CREATE TABLE IF NOT EXISTS threads (
+        id TEXT PRIMARY KEY,
+        project_path TEXT NOT NULL,
+        harness TEXT NOT NULL,
+        title TEXT,
+        created_at INTEGER NOT NULL
+    );
+    CREATE TABLE IF NOT EXISTS events (
+        thread_id TEXT NOT NULL REFERENCES threads(id) ON DELETE CASCADE,
+        seq INTEGER NOT NULL,
+        event TEXT NOT NULL,
+        PRIMARY KEY (thread_id, seq)
+    );",
+    "ALTER TABLE threads ADD COLUMN session_id TEXT;",
+];
 
 pub struct Store {
     db: Mutex<Connection>,
@@ -43,7 +45,11 @@ impl Store {
 
     fn init(db: Connection) -> Result<Self> {
         db.execute_batch("PRAGMA journal_mode = WAL; PRAGMA foreign_keys = ON;")?;
-        db.execute_batch(SCHEMA)?;
+        let version: i64 = db.pragma_query_value(None, "user_version", |row| row.get(0))?;
+        for (index, sql) in MIGRATIONS.iter().enumerate().skip(version as usize) {
+            db.execute_batch(sql)?;
+            db.pragma_update(None, "user_version", (index + 1) as i64)?;
+        }
         Ok(Self { db: Mutex::new(db) })
     }
 
@@ -70,6 +76,26 @@ impl Store {
             .query_row("SELECT * FROM threads WHERE id = ?1", [id], thread_row)
             .optional()?;
         Ok(thread)
+    }
+
+    pub fn session_id(&self, thread_id: &str) -> Result<Option<String>> {
+        let db = self.db.lock().unwrap();
+        let session = db
+            .query_row(
+                "SELECT session_id FROM threads WHERE id = ?1",
+                [thread_id],
+                |row| row.get(0),
+            )
+            .optional()?;
+        Ok(session.flatten())
+    }
+
+    pub fn set_session_id(&self, thread_id: &str, session_id: &str) -> Result<()> {
+        self.db.lock().unwrap().execute(
+            "UPDATE threads SET session_id = ?2 WHERE id = ?1",
+            params![thread_id, session_id],
+        )?;
+        Ok(())
     }
 
     pub fn append(&self, event: &ThreadEvent) -> Result<()> {
