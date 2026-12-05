@@ -5,7 +5,14 @@ import { Composer } from "@/features/threads/components/Composer";
 import { useThreadEvents } from "@/features/threads/store";
 import { toast } from "@/ui";
 
-type Block = { key: number; kind: "prompt" | "text" | "error"; text: string };
+type Block = {
+    key: number;
+    kind: "prompt" | "text" | "error" | "tool";
+    text: string;
+    id?: string;
+    input?: unknown;
+    output?: string;
+};
 
 const PIN_SLACK = 40;
 
@@ -46,7 +53,7 @@ export function ThreadView({ threadId }: { threadId: string }) {
                 onScroll={onScroll}
                 className="min-h-0 flex-1 overflow-y-auto"
             >
-                <div className="mx-auto flex w-full max-w-2xl flex-col gap-4 px-6 py-6">
+                <div className="mx-auto flex w-full max-w-2xl flex-col gap-3 px-6 py-6">
                     {blocks.map((block) => (
                         <BlockRow key={block.key} block={block} />
                     ))}
@@ -62,7 +69,6 @@ export function ThreadView({ threadId }: { threadId: string }) {
     );
 }
 
-// Consecutive deltas build one block; any other event closes it.
 function fold(events: ThreadEvent[]): Block[] {
     const blocks: Block[] = [];
     let streaming: Block | null = null;
@@ -76,16 +82,22 @@ function fold(events: ThreadEvent[]): Block[] {
             continue;
         }
         streaming = null;
-        switch (event.type) {
-            case "prompt":
-                blocks.push({ key: seq, kind: "prompt", text: event.text });
-                break;
-            case "text":
-                blocks.push({ key: seq, kind: "text", text: event.text });
-                break;
-            case "error":
-                blocks.push({ key: seq, kind: "error", text: event.message });
-                break;
+        if (event.type === "prompt" || event.type === "text")
+            blocks.push({ key: seq, kind: event.type, text: event.text });
+        if (event.type === "error")
+            blocks.push({ key: seq, kind: "error", text: event.message });
+        if (event.type === "toolCall") {
+            blocks.push({
+                key: seq,
+                kind: "tool",
+                text: event.name,
+                id: event.id,
+                input: event.input
+            });
+        }
+        if (event.type === "toolResult") {
+            const tool = blocks.find((block) => block.id === event.id);
+            if (tool) tool.output = event.output;
         }
     }
     return blocks;
@@ -110,6 +122,18 @@ function BlockRow({ block }: { block: Block }) {
                 <p className="text-md whitespace-pre-wrap text-danger">
                     {block.text}
                 </p>
+            );
+        case "tool":
+            return (
+                <details className="text-sm text-muted">
+                    <summary className="cursor-pointer">{block.text}</summary>
+                    <pre className="max-h-60 overflow-auto text-xs whitespace-pre-wrap">
+                        {JSON.stringify(block.input, null, 2)}
+                    </pre>
+                    <pre className="max-h-60 overflow-auto text-xs whitespace-pre-wrap">
+                        {block.output ?? "…"}
+                    </pre>
+                </details>
             );
     }
 }

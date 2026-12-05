@@ -1,13 +1,34 @@
 use serde::{Deserialize, Serialize};
+use serde_json::Value;
 use ts_rs::TS;
 
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]
 #[serde(tag = "type", rename_all = "camelCase")]
 pub enum AgentEvent {
-    Prompt { text: String },
-    Text { text: String },
-    TextDelta { text: String },
-    Error { message: String },
+    Prompt {
+        text: String,
+    },
+    Text {
+        text: String,
+    },
+    TextDelta {
+        text: String,
+    },
+    ToolCall {
+        id: String,
+        name: String,
+        #[ts(type = "unknown")]
+        input: Value,
+    },
+    ToolResult {
+        id: String,
+        output: String,
+        #[serde(rename = "isError")]
+        is_error: bool,
+    },
+    Error {
+        message: String,
+    },
     Done,
 }
 

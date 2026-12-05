@@ -115,14 +115,15 @@ fn user_line(prompt: &str) -> String {
 }
 
 fn normalize(frame: &Value) -> Vec<RunEvent> {
+    // Subagents' frames carry their parent's tool call id; only the main agent's are shown for now.
+    let main = frame["parent_tool_use_id"].is_null();
     match frame["type"].as_str() {
         Some("system") if frame["subtype"] == "init" => frame["session_id"]
             .as_str()
             .map(|id| RunEvent::Session(id.to_owned()))
             .into_iter()
             .collect(),
-        // Subagents' frames carry their parent's tool call id; only the main agent's are shown for now.
-        Some("stream_event") if frame["parent_tool_use_id"].is_null() => {
+        Some("stream_event") if main => {
             let event = &frame["event"];
             match (
                 event["type"].as_str(),
@@ -139,6 +140,27 @@ fn normalize(frame: &Value) -> Vec<RunEvent> {
                 _ => Vec::new(),
             }
         }
+        // Text already came as deltas; whole messages only add their tool calls.
+        Some("assistant") if main => content(frame)
+            .filter(|block| block["type"] == "tool_use")
+            .filter_map(|block| {
+                Some(RunEvent::Agent(AgentEvent::ToolCall {
+                    id: block["id"].as_str()?.to_owned(),
+                    name: block["name"].as_str()?.to_owned(),
+                    input: block["input"].clone(),
+                }))
+            })
+            .collect(),
+        Some("user") if main => content(frame)
+            .filter(|block| block["type"] == "tool_result")
+            .filter_map(|block| {
+                Some(RunEvent::Agent(AgentEvent::ToolResult {
+                    id: block["tool_use_id"].as_str()?.to_owned(),
+                    output: result_text(&block["content"]),
+                    is_error: block["is_error"].as_bool().unwrap_or(false),
+                }))
+            })
+            .collect(),
         Some("result") => {
             let mut events = Vec::new();
             if frame["is_error"].as_bool().unwrap_or(false) {
@@ -153,6 +175,23 @@ fn normalize(frame: &Value) -> Vec<RunEvent> {
             events
         }
         _ => Vec::new(),
+    }
+}
+
+fn content(frame: &Value) -> impl Iterator<Item = &Value> {
+    frame["message"]["content"].as_array().into_iter().flatten()
+}
+
+// A result is a string or a list of blocks; only the text blocks are kept for now.
+fn result_text(content: &Value) -> String {
+    match content {
+        Value::String(text) => text.clone(),
+        Value::Array(blocks) => blocks
+            .iter()
+            .filter_map(|block| block["text"].as_str())
+            .collect::<Vec<_>>()
+            .join("\n"),
+        _ => String::new(),
     }
 }
 
@@ -211,13 +250,48 @@ mod tests {
     }
 
     #[test]
-    fn whole_messages_are_skipped_since_deltas_carry_the_text() {
+    fn whole_messages_give_only_their_tool_calls() {
         let message = json!({
             "type": "assistant",
             "parent_tool_use_id": null,
-            "message": { "content": [{ "type": "text", "text": "hi" }] },
+            "message": { "content": [
+                { "type": "text", "text": "reading it" },
+                { "type": "tool_use", "id": "t1", "name": "Read", "input": { "file_path": "a.rs" } },
+            ] },
         });
-        assert!(normalize(&message).is_empty());
+        assert!(matches!(
+            normalize(&message).as_slice(),
+            [RunEvent::Agent(AgentEvent::ToolCall { id, name, input })]
+                if id == "t1" && name == "Read" && input["file_path"] == "a.rs"
+        ));
+    }
+
+    #[test]
+    fn tool_results_keep_their_text() {
+        let result = json!({
+            "type": "user",
+            "parent_tool_use_id": null,
+            "message": { "content": [{
+                "type": "tool_result",
+                "tool_use_id": "t1",
+                "is_error": true,
+                "content": [{ "type": "text", "text": "denied" }],
+            }] },
+        });
+        assert!(matches!(
+            normalize(&result).as_slice(),
+            [RunEvent::Agent(AgentEvent::ToolResult { id, output, is_error: true })] if id == "t1" && output == "denied"
+        ));
+    }
+
+    #[test]
+    fn subagent_frames_are_skipped() {
+        let nested = json!({
+            "type": "assistant",
+            "parent_tool_use_id": "t0",
+            "message": { "content": [{ "type": "tool_use", "id": "t1", "name": "Read", "input": {} }] },
+        });
+        assert!(normalize(&nested).is_empty());
     }
 
     #[test]
