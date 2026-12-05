@@ -141,6 +141,14 @@ impl Store {
             })
             .collect()
     }
+
+    pub fn set_title(&self, thread_id: &str, title: &str) -> Result<()> {
+        self.db.lock().unwrap().execute(
+            "UPDATE threads SET title = ?2 WHERE id = ?1",
+            params![thread_id, title],
+        )?;
+        Ok(())
+    }
 }
 
 fn thread_row(row: &Row) -> rusqlite::Result<Thread> {

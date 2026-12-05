@@ -8,6 +8,9 @@ pub enum AgentEvent {
     Prompt {
         text: String,
     },
+    Title {
+        title: String,
+    },
     Text {
         text: String,
     },

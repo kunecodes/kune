@@ -115,6 +115,13 @@ impl Engine {
             },
         )?;
 
+        if thread.title.is_none() {
+            let title = title_from(&prompt);
+            self.inner.store.set_title(&thread.id, &title)?;
+            self.inner
+                .publish(&thread.id, AgentEvent::Title { title })?;
+        }
+
         if !live.contains_key(&thread.id) {
             match self.start(&thread) {
                 Ok(session) => {
@@ -256,6 +263,22 @@ fn now_ms() -> i64 {
         .unwrap_or(0)
 }
 
+const TITLE_MAX: usize = 60;
+
+fn title_from(prompt: &str) -> String {
+    let line = prompt
+        .lines()
+        .map(str::trim)
+        .find(|line| !line.is_empty())
+        .unwrap_or("New thread");
+    let title = line.split_whitespace().collect::<Vec<_>>().join(" ");
+    if title.chars().count() <= TITLE_MAX {
+        return title;
+    }
+    let cut: String = title.chars().take(TITLE_MAX - 1).collect();
+    format!("{}…", cut.trim_end())
+}
+
 #[cfg(test)]
 mod tests {
     use kune_harness::Mock;
@@ -300,7 +323,7 @@ mod tests {
             .iter()
             .map(|event| event.seq)
             .collect();
-        assert_eq!(seqs, [1, 2, 3, 4, 5, 6]);
+        assert_eq!(seqs, [1, 2, 3, 4, 5, 6, 7]);
         assert_eq!(
             engine
                 .inner
@@ -355,5 +378,38 @@ mod tests {
                 status: DoneStatus::Failed
             }
         ));
+    }
+
+    #[test]
+    fn titles_take_the_first_line() {
+        assert_eq!(
+            title_from("\n  fix   the login bug \nmore details"),
+            "fix the login bug"
+        );
+    }
+
+    #[test]
+    fn long_titles_are_cut() {
+        let title = title_from(&"word ".repeat(30));
+        assert!(title.chars().count() <= TITLE_MAX);
+        assert!(title.ends_with('…'));
+    }
+
+    #[tokio::test]
+    async fn the_first_prompt_titles_the_thread_once() {
+        let engine = Engine::new(Store::in_memory().unwrap(), vec![Arc::new(Mock)]);
+        let thread = engine.create_thread("/tmp".into(), "mock".into()).unwrap();
+
+        run_to_done(&engine, &thread.id, "first").await;
+        run_to_done(&engine, &thread.id, "second").await;
+
+        assert_eq!(engine.threads().unwrap()[0].title.as_deref(), Some("first"));
+        let titles = engine
+            .history(&thread.id, 0)
+            .unwrap()
+            .into_iter()
+            .filter(|event| matches!(event.event, AgentEvent::Title { .. }))
+            .count();
+        assert_eq!(titles, 1);
     }
 }

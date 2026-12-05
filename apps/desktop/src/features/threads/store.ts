@@ -96,8 +96,23 @@ function ingest(threadId: string, incoming: ThreadEvent[]): void {
             added.push(event);
             last = event.seq;
         }
-        return added.length
-            ? { events: { ...s.events, [threadId]: [...list, ...added] } }
-            : s;
+        if (added.length === 0) return s;
+
+        const titled = added.findLast(
+            (event) => event.event.type === "title"
+        )?.event;
+        const threads =
+            titled?.type === "title"
+                ? s.threads.map((thread) =>
+                      thread.id === threadId
+                          ? { ...thread, title: titled.title }
+                          : thread
+                  )
+                : s.threads;
+
+        return {
+            events: { ...s.events, [threadId]: [...list, ...added] },
+            threads
+        };
     });
 }
