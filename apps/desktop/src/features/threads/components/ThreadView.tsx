@@ -11,7 +11,14 @@ import { toast } from "@/ui";
 
 type Block = {
     key: number;
-    kind: "prompt" | "text" | "error" | "tool" | "permission" | "status";
+    kind:
+        | "prompt"
+        | "text"
+        | "reasoning"
+        | "error"
+        | "tool"
+        | "permission"
+        | "status";
     text: string;
     id?: string;
     input?: unknown;
@@ -100,12 +107,13 @@ export function ThreadView({ threadId }: { threadId: string }) {
 
 function fold(events: ThreadEvent[]): Block[] {
     const blocks: Block[] = [];
-    let streaming: Block | null = null;
+    let streaming = null as Block | null;
     for (const { seq, event } of events) {
-        if (event.type === "textDelta") {
-            if (streaming) streaming.text += event.text;
+        if (event.type === "textDelta" || event.type === "reasoningDelta") {
+            const kind = event.type === "textDelta" ? "text" : "reasoning";
+            if (streaming?.kind === kind) streaming.text += event.text;
             else {
-                streaming = { key: seq, kind: "text", text: event.text };
+                streaming = { key: seq, kind, text: event.text };
                 blocks.push(streaming);
             }
             continue;
@@ -165,6 +173,13 @@ function BlockRow({ block }: { block: Block }) {
                 <p className="text-md leading-6 whitespace-pre-wrap text-text">
                     {block.text}
                 </p>
+            );
+        case "reasoning":
+            return (
+                <details className="text-sm text-muted">
+                    <summary className="cursor-pointer">Thinking</summary>
+                    <p className="whitespace-pre-wrap">{block.text}</p>
+                </details>
             );
         case "error":
             return (

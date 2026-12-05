@@ -44,6 +44,8 @@ impl Harness for Claude {
             // Routes permission checks to us as `can_use_tool` control requests.
             "--permission-prompt-tool",
             "stdio",
+            "--thinking-display",
+            "summarized",
         ])
         .current_dir(&request.cwd)
         .env_remove("CLAUDECODE")
@@ -223,22 +225,24 @@ fn normalize(frame: &Value) -> Vec<RunEvent> {
             .map(|id| RunEvent::Session(id.to_owned()))
             .into_iter()
             .collect(),
-        Some("stream_event") if main => {
-            let event = &frame["event"];
-            match (
-                event["type"].as_str(),
-                event["delta"]["type"].as_str(),
-                event["delta"]["text"].as_str(),
+        Some("stream_event") if main && frame["event"]["type"] == "content_block_delta" => {
+            let delta = &frame["event"]["delta"];
+            let event = match (
+                delta["type"].as_str(),
+                delta["text"].as_str(),
+                delta["thinking"].as_str(),
             ) {
-                (Some("content_block_delta"), Some("text_delta"), Some(text))
-                    if !text.is_empty() =>
-                {
-                    vec![RunEvent::Agent(AgentEvent::TextDelta {
+                (Some("text_delta"), Some(text), _) if !text.is_empty() => AgentEvent::TextDelta {
+                    text: text.to_owned(),
+                },
+                (Some("thinking_delta"), _, Some(text)) if !text.is_empty() => {
+                    AgentEvent::ReasoningDelta {
                         text: text.to_owned(),
-                    })]
+                    }
                 }
-                _ => Vec::new(),
-            }
+                _ => return Vec::new(),
+            };
+            vec![RunEvent::Agent(event)]
         }
         // Text already came as deltas; whole messages only add their tool calls.
         Some("assistant") if main => content(frame)
@@ -366,6 +370,19 @@ mod tests {
         assert!(
             matches!(normalize(&delta).as_slice(), [RunEvent::Agent(AgentEvent::TextDelta { text })] if text == "hi")
         );
+    }
+
+    #[test]
+    fn thinking_deltas_stream_as_reasoning() {
+        let delta = json!({
+            "type": "stream_event",
+            "parent_tool_use_id": null,
+            "event": { "type": "content_block_delta", "index": 0, "delta": { "type": "thinking_delta", "thinking": "hmm" } },
+        });
+        assert!(matches!(
+            normalize(&delta).as_slice(),
+            [RunEvent::Agent(AgentEvent::ReasoningDelta { text })] if text == "hmm"
+        ));
     }
 
     #[test]

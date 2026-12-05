@@ -14,6 +14,9 @@ pub enum AgentEvent {
     TextDelta {
         text: String,
     },
+    ReasoningDelta {
+        text: String,
+    },
     ToolCall {
         id: String,
         name: String,
