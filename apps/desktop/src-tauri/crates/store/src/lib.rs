@@ -1,6 +1,6 @@
 use std::{path::Path, sync::Mutex};
 
-use kune_proto::{Thread, ThreadEvent};
+use kune_proto::{AgentEvent, Thread, ThreadEvent};
 use rusqlite::{Connection, OptionalExtension, Row, params};
 
 #[derive(Debug, thiserror::Error)]
@@ -148,6 +148,27 @@ impl Store {
             params![thread_id, title],
         )?;
         Ok(())
+    }
+
+    pub fn open_turns(&self) -> Result<Vec<String>> {
+        let db = self.db.lock().unwrap();
+        let mut stmt = db.prepare(
+            "SELECT e.thread_id, e.event FROM events e
+             JOIN (SELECT thread_id, MAX(seq) AS seq FROM events GROUP BY thread_id) last
+               ON last.thread_id = e.thread_id AND last.seq = e.seq",
+        )?;
+        let rows: Vec<(String, String)> = stmt
+            .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?
+            .collect::<rusqlite::Result<_>>()?;
+
+        let mut open = Vec::new();
+        for (thread_id, json) in rows {
+            let event: AgentEvent = serde_json::from_str(&json)?;
+            if !matches!(event, AgentEvent::Done { .. }) {
+                open.push(thread_id);
+            }
+        }
+        Ok(open)
     }
 }
 

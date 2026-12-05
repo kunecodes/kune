@@ -164,6 +164,22 @@ impl Engine {
         }
     }
 
+    pub fn recover(&self) -> Result<usize> {
+        let open = self.inner.store.open_turns()?;
+        let live = self.inner.live.lock().unwrap();
+        let mut closed = 0;
+        for thread_id in open.iter().filter(|id| !live.contains_key(*id)) {
+            self.inner.publish(
+                thread_id,
+                AgentEvent::Done {
+                    status: DoneStatus::Interrupted,
+                },
+            )?;
+            closed += 1;
+        }
+        Ok(closed)
+    }
+
     fn start(&self, thread: &Thread) -> Result<Live> {
         let harness = self
             .inner
@@ -348,6 +364,28 @@ mod tests {
             engine.send(&thread.id, "two".into()),
             Err(EngineError::Busy)
         ));
+    }
+
+    #[tokio::test]
+    async fn recovery_closes_turns_left_open() {
+        let engine = Engine::new(Store::in_memory().unwrap(), vec![Arc::new(Silent)]);
+        let thread = engine
+            .create_thread("/tmp".into(), "silent".into())
+            .unwrap();
+        engine.send(&thread.id, "hi".into()).unwrap();
+
+        // A live session is never closed under it.
+        assert_eq!(engine.recover().unwrap(), 0);
+
+        engine.inner.live.lock().unwrap().clear();
+        assert_eq!(engine.recover().unwrap(), 1);
+        assert!(matches!(
+            engine.history(&thread.id, 0).unwrap().last().unwrap().event,
+            AgentEvent::Done {
+                status: DoneStatus::Interrupted
+            }
+        ));
+        assert_eq!(engine.recover().unwrap(), 0);
     }
 
     struct Broken;
