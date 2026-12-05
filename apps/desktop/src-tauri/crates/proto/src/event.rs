@@ -6,6 +6,7 @@ use ts_rs::TS;
 pub enum AgentEvent {
     Prompt { text: String },
     Text { text: String },
+    TextDelta { text: String },
     Error { message: String },
     Done,
 }

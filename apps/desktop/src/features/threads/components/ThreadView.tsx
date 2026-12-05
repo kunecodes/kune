@@ -1,22 +1,39 @@
 import type { ThreadEvent } from "@kunecodes/shared";
-import { useEffect, useRef } from "react";
+import { useLayoutEffect, useMemo, useRef } from "react";
 import { sendPrompt } from "@/features/threads/api";
 import { Composer } from "@/features/threads/components/Composer";
 import { useThreadEvents } from "@/features/threads/store";
 import { toast } from "@/ui";
 
+type Block = { key: number; kind: "prompt" | "text" | "error"; text: string };
+
+const PIN_SLACK = 40;
+
 export function ThreadView({ threadId }: { threadId: string }) {
     const events = useThreadEvents(threadId);
-    const endRef = useRef<HTMLDivElement>(null);
+    const blocks = useMemo(() => fold(events), [events]);
+    const scrollerRef = useRef<HTMLDivElement>(null);
+    const pinnedRef = useRef(true);
     const lastType = events.at(-1)?.event.type;
     const running =
         lastType !== undefined && lastType !== "done" && lastType !== "error";
 
-    useEffect(() => {
-        endRef.current?.scrollIntoView({ block: "end" });
-    }, [events.length]);
+    useLayoutEffect(() => {
+        const scroller = scrollerRef.current;
+        if (scroller && pinnedRef.current)
+            scroller.scrollTop = scroller.scrollHeight;
+    }, [events]);
+
+    const onScroll = () => {
+        const scroller = scrollerRef.current;
+        if (!scroller) return;
+        pinnedRef.current =
+            scroller.scrollHeight - scroller.scrollTop - scroller.clientHeight <
+            PIN_SLACK;
+    };
 
     const send = (prompt: string) => {
+        pinnedRef.current = true;
         sendPrompt(threadId, prompt).catch((err) =>
             toast.error("Couldn't send", { description: String(err) })
         );
@@ -24,13 +41,18 @@ export function ThreadView({ threadId }: { threadId: string }) {
 
     return (
         <div className="flex min-h-0 flex-1 flex-col">
-            <div className="min-h-0 flex-1 overflow-y-auto">
+            <div
+                ref={scrollerRef}
+                onScroll={onScroll}
+                className="min-h-0 flex-1 overflow-y-auto"
+            >
                 <div className="mx-auto flex w-full max-w-2xl flex-col gap-4 px-6 py-6">
-                    {events.map((event) => (
-                        <EventRow key={event.seq} event={event} />
+                    {blocks.map((block) => (
+                        <BlockRow key={block.key} block={block} />
                     ))}
-                    {running && <p className="text-sm text-muted">Working…</p>}
-                    <div ref={endRef} />
+                    {running && lastType !== "textDelta" && (
+                        <p className="text-sm text-muted">Working…</p>
+                    )}
                 </div>
             </div>
             <div className="mx-auto w-full max-w-2xl px-6 pb-4">
@@ -40,24 +62,54 @@ export function ThreadView({ threadId }: { threadId: string }) {
     );
 }
 
-function EventRow({ event }: { event: ThreadEvent }) {
-    const e = event.event;
-    switch (e.type) {
+// Consecutive deltas build one block; any other event closes it.
+function fold(events: ThreadEvent[]): Block[] {
+    const blocks: Block[] = [];
+    let streaming: Block | null = null;
+    for (const { seq, event } of events) {
+        if (event.type === "textDelta") {
+            if (streaming) streaming.text += event.text;
+            else {
+                streaming = { key: seq, kind: "text", text: event.text };
+                blocks.push(streaming);
+            }
+            continue;
+        }
+        streaming = null;
+        switch (event.type) {
+            case "prompt":
+                blocks.push({ key: seq, kind: "prompt", text: event.text });
+                break;
+            case "text":
+                blocks.push({ key: seq, kind: "text", text: event.text });
+                break;
+            case "error":
+                blocks.push({ key: seq, kind: "error", text: event.message });
+                break;
+        }
+    }
+    return blocks;
+}
+
+function BlockRow({ block }: { block: Block }) {
+    switch (block.kind) {
         case "prompt":
             return (
                 <div className="max-w-[80%] self-end rounded-2xl bg-surface px-3.5 py-2 text-md whitespace-pre-wrap text-text">
-                    {e.text}
+                    {block.text}
                 </div>
             );
         case "text":
             return (
                 <p className="text-md leading-6 whitespace-pre-wrap text-text">
-                    {e.text}
+                    {block.text}
                 </p>
             );
         case "error":
-            return <p className="text-md text-danger">{e.message}</p>;
-        case "done":
-            return null;
+            return (
+                <p className="text-md whitespace-pre-wrap text-danger">
+                    {block.text}
+                </p>
+            );
     }
 }

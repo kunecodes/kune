@@ -34,6 +34,7 @@ impl Harness for Claude {
             "--output-format",
             "stream-json",
             "--verbose",
+            "--include-partial-messages",
             "--permission-mode",
             PERMISSION_MODE,
         ])
@@ -120,20 +121,24 @@ fn normalize(frame: &Value) -> Vec<RunEvent> {
             .map(|id| RunEvent::Session(id.to_owned()))
             .into_iter()
             .collect(),
-        // Subagents' messages carry their parent's tool call id; only the main agent's are shown for now.
-        Some("assistant") if frame["parent_tool_use_id"].is_null() => frame["message"]["content"]
-            .as_array()
-            .into_iter()
-            .flatten()
-            .filter(|block| block["type"] == "text")
-            .filter_map(|block| block["text"].as_str())
-            .filter(|text| !text.trim().is_empty())
-            .map(|text| {
-                RunEvent::Agent(AgentEvent::Text {
-                    text: text.to_owned(),
-                })
-            })
-            .collect(),
+        // Subagents' frames carry their parent's tool call id; only the main agent's are shown for now.
+        Some("stream_event") if frame["parent_tool_use_id"].is_null() => {
+            let event = &frame["event"];
+            match (
+                event["type"].as_str(),
+                event["delta"]["type"].as_str(),
+                event["delta"]["text"].as_str(),
+            ) {
+                (Some("content_block_delta"), Some("text_delta"), Some(text))
+                    if !text.is_empty() =>
+                {
+                    vec![RunEvent::Agent(AgentEvent::TextDelta {
+                        text: text.to_owned(),
+                    })]
+                }
+                _ => Vec::new(),
+            }
+        }
         Some("result") => {
             let mut events = Vec::new();
             if frame["is_error"].as_bool().unwrap_or(false) {
@@ -188,19 +193,35 @@ mod tests {
     use super::*;
 
     #[test]
-    fn frames_normalize() {
+    fn init_reports_the_session() {
         let init = json!({ "type": "system", "subtype": "init", "session_id": "abc" });
         assert!(matches!(normalize(&init).as_slice(), [RunEvent::Session(id)] if id == "abc"));
+    }
 
-        let text = json!({
-            "type": "assistant",
+    #[test]
+    fn text_deltas_stream() {
+        let delta = json!({
+            "type": "stream_event",
             "parent_tool_use_id": null,
-            "message": { "content": [{ "type": "text", "text": "hi" }, { "type": "tool_use", "name": "Read" }] },
+            "event": { "type": "content_block_delta", "index": 0, "delta": { "type": "text_delta", "text": "hi" } },
         });
         assert!(
-            matches!(normalize(&text).as_slice(), [RunEvent::Agent(AgentEvent::Text { text })] if text == "hi")
+            matches!(normalize(&delta).as_slice(), [RunEvent::Agent(AgentEvent::TextDelta { text })] if text == "hi")
         );
+    }
 
+    #[test]
+    fn whole_messages_are_skipped_since_deltas_carry_the_text() {
+        let message = json!({
+            "type": "assistant",
+            "parent_tool_use_id": null,
+            "message": { "content": [{ "type": "text", "text": "hi" }] },
+        });
+        assert!(normalize(&message).is_empty());
+    }
+
+    #[test]
+    fn failed_results_end_with_an_error() {
         let failed = json!({ "type": "result", "is_error": true, "result": "boom" });
         assert!(matches!(
             normalize(&failed).as_slice(),
