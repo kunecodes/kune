@@ -6,7 +6,7 @@ import {
     sendPrompt
 } from "@/features/threads/api";
 import { Composer } from "@/features/threads/components/Composer";
-import { useThreadEvents } from "@/features/threads/store";
+import { isRunning, useThreadEvents } from "@/features/threads/store";
 import { toast } from "@/ui";
 
 type Block = {
@@ -34,8 +34,7 @@ export function ThreadView({ threadId }: { threadId: string }) {
     const scrollerRef = useRef<HTMLDivElement>(null);
     const pinnedRef = useRef(true);
     const lastType = events.at(-1)?.event.type;
-    const running =
-        lastType !== undefined && lastType !== "done" && lastType !== "error";
+    const running = isRunning(events);
 
     useLayoutEffect(() => {
         const scroller = scrollerRef.current;

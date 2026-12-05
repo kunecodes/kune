@@ -1,6 +1,10 @@
-import type { Project } from "@kunecodes/shared";
+import type { Project, Thread } from "@kunecodes/shared";
 import { samePath } from "@/features/projects/paths";
-import { openThread, useThreads } from "@/features/threads/store";
+import {
+    openThread,
+    useThreads,
+    useThreadStatus
+} from "@/features/threads/store";
 import { cn } from "@/lib/cn";
 
 export function ProjectThreads({ project }: { project: Project }) {
@@ -22,22 +26,39 @@ export function ProjectThreads({ project }: { project: Project }) {
         <ul className="flex flex-col gap-0.5 py-0.5">
             {threads.map((thread) => (
                 <li key={thread.id}>
-                    <button
-                        type="button"
-                        onClick={() => openThread(thread.id)}
-                        data-active={thread.id === activeId || undefined}
-                        className={cn(
-                            "flex h-7 w-full min-w-0 items-center rounded-md pr-2 pl-7 text-left text-base text-muted",
-                            "transition-[color,background-color] hover:bg-raised hover:text-text",
-                            "data-active:bg-raised data-active:text-text"
-                        )}
-                    >
-                        <span className="truncate">
-                            {thread.title ?? "New thread"}
-                        </span>
-                    </button>
+                    <ThreadRow
+                        thread={thread}
+                        active={thread.id === activeId}
+                    />
                 </li>
             ))}
         </ul>
+    );
+}
+
+function ThreadRow({ thread, active }: { thread: Thread; active: boolean }) {
+    const status = useThreadStatus(thread.id);
+
+    return (
+        <button
+            type="button"
+            onClick={() => openThread(thread.id)}
+            data-active={active || undefined}
+            className={cn(
+                "flex h-7 w-full min-w-0 items-center gap-2 rounded-md pr-2 pl-7 text-left text-base text-muted",
+                "transition-[color,background-color] hover:bg-raised hover:text-text",
+                "data-active:bg-raised data-active:text-text"
+            )}
+        >
+            <span className="min-w-0 flex-1 truncate">
+                {thread.title ?? "New thread"}
+            </span>
+            {status === "running" && (
+                <span className="size-1.5 shrink-0 animate-pulse rounded-full bg-muted" />
+            )}
+            {status === "unread" && (
+                <span className="size-1.5 shrink-0 rounded-full bg-accent" />
+            )}
+        </button>
     );
 }

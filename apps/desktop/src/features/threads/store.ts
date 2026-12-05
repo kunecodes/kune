@@ -1,5 +1,6 @@
 import type { Thread, ThreadEvent } from "@kunecodes/shared";
 import { create } from "zustand";
+import { persist } from "zustand/middleware";
 import {
     createThread,
     listThreads,
@@ -8,22 +9,51 @@ import {
     threadHistory
 } from "@/features/threads/api";
 
+export type ThreadStatus = "idle" | "running" | "unread";
+
 interface ThreadsState {
     threads: Thread[];
     activeId: string | null;
     events: Record<string, ThreadEvent[]>;
+    // Last seq seen per thread; device-local.
+    seen: Record<string, number>;
 }
 
-export const useThreads = create<ThreadsState>()(() => ({
-    threads: [],
-    activeId: null,
-    events: {}
-}));
+export const useThreads = create<ThreadsState>()(
+    persist(
+        (): ThreadsState => ({
+            threads: [],
+            activeId: null,
+            events: {},
+            seen: {}
+        }),
+        {
+            name: "kune.threads.ui",
+            partialize: ({ seen }) => ({ seen })
+        }
+    )
+);
 
 const NO_EVENTS: ThreadEvent[] = [];
 
 export function useThreadEvents(threadId: string): ThreadEvent[] {
     return useThreads((s) => s.events[threadId] ?? NO_EVENTS);
+}
+
+export function isRunning(events: ThreadEvent[]): boolean {
+    const last = events.at(-1);
+    return last !== undefined && last.event.type !== "done";
+}
+
+export function useThreadStatus(threadId: string): ThreadStatus {
+    return useThreads((s) => {
+        const events = s.events[threadId] ?? NO_EVENTS;
+        if (isRunning(events)) return "running";
+        const last = events.at(-1)?.seq ?? 0;
+        return s.activeId !== threadId && last > (s.seen[threadId] ?? 0)
+            ? "unread"
+            : "idle";
+    });
 }
 
 export async function loadThreads(): Promise<void> {
@@ -35,7 +65,10 @@ export async function loadThreads(): Promise<void> {
 }
 
 export function openThread(threadId: string): void {
-    useThreads.setState({ activeId: threadId });
+    useThreads.setState((s) => ({
+        activeId: threadId,
+        seen: { ...s.seen, [threadId]: s.events[threadId]?.at(-1)?.seq ?? 0 }
+    }));
     void catchUp(threadId);
 }
 
@@ -109,10 +142,13 @@ function ingest(threadId: string, incoming: ThreadEvent[]): void {
                           : thread
                   )
                 : s.threads;
+        const seen =
+            s.activeId === threadId ? { ...s.seen, [threadId]: last } : s.seen;
 
         return {
             events: { ...s.events, [threadId]: [...list, ...added] },
-            threads
+            threads,
+            seen
         };
     });
 }
