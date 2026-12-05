@@ -1,5 +1,5 @@
 import type { Project } from "@kunecodes/shared";
-import { CaretRightIcon, FolderPlusIcon, NotePencilIcon, WarningIcon } from "@phosphor-icons/react";
+import { CaretRightIcon, FolderPlusIcon, NotePencilIcon } from "@phosphor-icons/react";
 import { ProjectIcon } from "@/features/projects/components/ProjectIcon";
 import { ProjectMenuItems } from "@/features/projects/components/ProjectMenuItems";
 import { addProject, useProjects } from "@/features/projects/store";
@@ -42,28 +42,25 @@ function ProjectGroup({ project }: { project: Project }) {
                                 "focus-visible:bg-raised focus-visible:text-text focus-visible:outline-none",
                             )}
                         >
-                            <span className="relative flex size-4 shrink-0 items-center justify-center">
-                                <ProjectIcon
-                                    id={project.id}
-                                    className="size-4 group-hover/project:opacity-0 group-focus-visible/collapsible:opacity-0"
-                                />
-                                <CaretRightIcon
-                                    weight="bold"
-                                    className={cn(
-                                        "absolute size-3 opacity-0 transition-transform motion-reduce:transition-none",
-                                        "group-hover/project:opacity-100 group-focus-visible/collapsible:opacity-100",
-                                        "group-data-panel-open/collapsible:rotate-90",
-                                    )}
-                                />
-                            </span>
+                            <Tooltip content="Folder not found" disabled={!missing}>
+                                <span className="relative flex size-4 shrink-0 items-center justify-center">
+                                    <ProjectIcon
+                                        id={project.id}
+                                        className="size-4 group-hover/project:opacity-0 group-focus-visible/collapsible:opacity-0"
+                                    />
+                                    <CaretRightIcon
+                                        weight="bold"
+                                        className={cn(
+                                            "absolute size-3 opacity-0 transition-transform motion-reduce:transition-none",
+                                            "group-hover/project:opacity-100 group-focus-visible/collapsible:opacity-100",
+                                            "group-data-panel-open/collapsible:rotate-90",
+                                        )}
+                                    />
+                                </span>
+                            </Tooltip>
                             <span className={cn("min-w-0 flex-1 truncate", missing && "line-through decoration-muted/60")}>
                                 {project.name}
                             </span>
-                            {missing && (
-                                <Tooltip content="Folder not found">
-                                    <WarningIcon className="size-3.5 shrink-0 text-warning" />
-                                </Tooltip>
-                            )}
                         </Collapsible.Trigger>
                         {!missing && (
                             <Tooltip content="New thread">
