@@ -1,0 +1,128 @@
+use std::{path::Path, sync::Mutex};
+
+use kune_proto::{Thread, ThreadEvent};
+use rusqlite::{params, Connection, OptionalExtension, Row};
+
+#[derive(Debug, thiserror::Error)]
+pub enum StoreError {
+    #[error(transparent)]
+    Sqlite(#[from] rusqlite::Error),
+    #[error(transparent)]
+    Json(#[from] serde_json::Error),
+}
+
+pub type Result<T> = std::result::Result<T, StoreError>;
+
+const SCHEMA: &str = "
+CREATE TABLE IF NOT EXISTS threads (
+    id TEXT PRIMARY KEY,
+    project_path TEXT NOT NULL,
+    harness TEXT NOT NULL,
+    title TEXT,
+    created_at INTEGER NOT NULL
+);
+CREATE TABLE IF NOT EXISTS events (
+    thread_id TEXT NOT NULL REFERENCES threads(id) ON DELETE CASCADE,
+    seq INTEGER NOT NULL,
+    event TEXT NOT NULL,
+    PRIMARY KEY (thread_id, seq)
+);";
+
+pub struct Store {
+    db: Mutex<Connection>,
+}
+
+impl Store {
+    pub fn open(path: &Path) -> Result<Self> {
+        Self::init(Connection::open(path)?)
+    }
+
+    pub fn in_memory() -> Result<Self> {
+        Self::init(Connection::open_in_memory()?)
+    }
+
+    fn init(db: Connection) -> Result<Self> {
+        db.execute_batch("PRAGMA journal_mode = WAL; PRAGMA foreign_keys = ON;")?;
+        db.execute_batch(SCHEMA)?;
+        Ok(Self { db: Mutex::new(db) })
+    }
+
+    pub fn insert_thread(&self, thread: &Thread) -> Result<()> {
+        self.db.lock().unwrap().execute(
+            "INSERT INTO threads (id, project_path, harness, title, created_at) VALUES (?1, ?2, ?3, ?4, ?5)",
+            params![thread.id, thread.project_path, thread.harness, thread.title, thread.created_at],
+        )?;
+        Ok(())
+    }
+
+    pub fn threads(&self) -> Result<Vec<Thread>> {
+        let db = self.db.lock().unwrap();
+        let mut stmt = db.prepare("SELECT * FROM threads ORDER BY created_at DESC")?;
+        let threads: Vec<Thread> = stmt
+            .query_map([], thread_row)?
+            .collect::<rusqlite::Result<_>>()?;
+        Ok(threads)
+    }
+
+    pub fn thread(&self, id: &str) -> Result<Option<Thread>> {
+        let db = self.db.lock().unwrap();
+        let thread = db
+            .query_row("SELECT * FROM threads WHERE id = ?1", [id], thread_row)
+            .optional()?;
+        Ok(thread)
+    }
+
+    pub fn append(&self, event: &ThreadEvent) -> Result<()> {
+        self.db.lock().unwrap().execute(
+            "INSERT INTO events (thread_id, seq, event) VALUES (?1, ?2, ?3)",
+            params![
+                event.thread_id,
+                event.seq as i64,
+                serde_json::to_string(&event.event)?
+            ],
+        )?;
+        Ok(())
+    }
+
+    pub fn last_seq(&self, thread_id: &str) -> Result<u64> {
+        let db = self.db.lock().unwrap();
+        let seq: i64 = db.query_row(
+            "SELECT COALESCE(MAX(seq), 0) FROM events WHERE thread_id = ?1",
+            [thread_id],
+            |row| row.get(0),
+        )?;
+        Ok(seq as u64)
+    }
+
+    pub fn events_after(&self, thread_id: &str, after: u64) -> Result<Vec<ThreadEvent>> {
+        let db = self.db.lock().unwrap();
+        let mut stmt = db.prepare(
+            "SELECT seq, event FROM events WHERE thread_id = ?1 AND seq > ?2 ORDER BY seq",
+        )?;
+        let rows: Vec<(i64, String)> = stmt
+            .query_map(params![thread_id, after as i64], |row| {
+                Ok((row.get(0)?, row.get(1)?))
+            })?
+            .collect::<rusqlite::Result<_>>()?;
+
+        rows.into_iter()
+            .map(|(seq, json)| {
+                Ok(ThreadEvent {
+                    thread_id: thread_id.to_owned(),
+                    seq: seq as u64,
+                    event: serde_json::from_str(&json)?,
+                })
+            })
+            .collect()
+    }
+}
+
+fn thread_row(row: &Row) -> rusqlite::Result<Thread> {
+    Ok(Thread {
+        id: row.get("id")?,
+        project_path: row.get("project_path")?,
+        harness: row.get("harness")?,
+        title: row.get("title")?,
+        created_at: row.get("created_at")?,
+    })
+}

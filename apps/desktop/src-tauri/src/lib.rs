@@ -1,8 +1,14 @@
 mod commands;
+mod events;
 mod home;
 mod json_file;
 mod project_icon;
 
+use std::sync::Arc;
+
+use kune_engine::Engine;
+use kune_harness::Mock;
+use kune_store::Store;
 use tauri::Manager;
 
 use crate::home::Home;
@@ -16,6 +22,10 @@ pub fn run() {
         .plugin(tauri_plugin_window_state::Builder::default().build())
         .setup(|app| {
             let home = Home::init(app.handle())?;
+            let store = Store::open(&home.root().join("kune.db"))?;
+            let engine = Engine::new(store, vec![Arc::new(Mock)]);
+            events::forward(app.handle().clone(), engine.subscribe());
+            app.manage(engine);
             app.manage(home);
             Ok(())
         })
@@ -27,6 +37,10 @@ pub fn run() {
             commands::projects::projects_write,
             commands::settings::settings_read,
             commands::settings::settings_write,
+            commands::threads::threads_create,
+            commands::threads::threads_history,
+            commands::threads::threads_list,
+            commands::threads::threads_send,
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");

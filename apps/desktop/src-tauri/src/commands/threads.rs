@@ -1,0 +1,40 @@
+use kune_engine::Engine;
+use kune_proto::{Thread, ThreadEvent};
+use tauri::State;
+
+#[tauri::command]
+pub fn threads_list(engine: State<'_, Engine>) -> Result<Vec<Thread>, String> {
+    engine.threads().map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub fn threads_create(
+    engine: State<'_, Engine>,
+    project_path: String,
+    harness: String,
+) -> Result<Thread, String> {
+    engine
+        .create_thread(project_path, harness)
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub fn threads_history(
+    engine: State<'_, Engine>,
+    thread_id: String,
+    after_seq: u64,
+) -> Result<Vec<ThreadEvent>, String> {
+    engine
+        .history(&thread_id, after_seq)
+        .map_err(|e| e.to_string())
+}
+
+// async so it runs on the tokio runtime; Engine::send spawns a task.
+#[tauri::command]
+pub async fn threads_send(
+    engine: State<'_, Engine>,
+    thread_id: String,
+    prompt: String,
+) -> Result<(), String> {
+    engine.send(&thread_id, prompt).map_err(|e| e.to_string())
+}

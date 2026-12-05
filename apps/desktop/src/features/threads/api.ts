@@ -1,0 +1,19 @@
+import type { Thread, ThreadEvent } from "@kunecodes/shared";
+import { listen, type UnlistenFn } from "@tauri-apps/api/event";
+import { backend } from "@/lib/backend";
+
+export const listThreads = () => backend<Thread[]>("threads_list");
+
+export const createThread = (projectPath: string, harness = "mock") =>
+    backend<Thread>("threads_create", { projectPath, harness });
+
+export const sendPrompt = (threadId: string, prompt: string) =>
+    backend<void>("threads_send", { threadId, prompt });
+
+export const threadHistory = (threadId: string, afterSeq = 0) =>
+    backend<ThreadEvent[]>("threads_history", { threadId, afterSeq });
+
+export const onThreadEvent = (
+    handler: (event: ThreadEvent) => void
+): Promise<UnlistenFn> =>
+    listen<ThreadEvent>("thread-event", ({ payload }) => handler(payload));
