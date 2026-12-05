@@ -1,7 +1,7 @@
 use kune_proto::AgentEvent;
 use tokio::sync::mpsc;
 
-use crate::{Events, Harness, HarnessError, RunEvent, RunRequest};
+use crate::{Harness, HarnessError, Input, RunEvent, Session, StartRequest};
 
 pub struct Mock;
 
@@ -10,13 +10,20 @@ impl Harness for Mock {
         "mock"
     }
 
-    fn run(&self, request: RunRequest) -> Result<Events, HarnessError> {
-        let (tx, rx) = mpsc::unbounded_channel();
-        let _ = tx.send(RunEvent::Session("mock-session".into()));
-        let _ = tx.send(RunEvent::Agent(AgentEvent::Text {
-            text: format!("echo: {}", request.prompt),
-        }));
-        let _ = tx.send(RunEvent::Agent(AgentEvent::Done));
-        Ok(rx)
+    fn start(&self, _request: StartRequest) -> Result<Session, HarnessError> {
+        let (events_tx, events) = mpsc::unbounded_channel();
+        let (input, mut input_rx) = mpsc::unbounded_channel();
+        tokio::spawn(async move {
+            let _ = events_tx.send(RunEvent::Session("mock-session".into()));
+            while let Some(input) = input_rx.recv().await {
+                if let Input::Prompt(prompt) = input {
+                    let _ = events_tx.send(RunEvent::Agent(AgentEvent::Text {
+                        text: format!("echo: {prompt}"),
+                    }));
+                    let _ = events_tx.send(RunEvent::Agent(AgentEvent::Done));
+                }
+            }
+        });
+        Ok(Session { events, input })
     }
 }

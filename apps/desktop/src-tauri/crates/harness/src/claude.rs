@@ -1,21 +1,25 @@
 use std::{
     path::{Path, PathBuf},
     process::Stdio,
+    time::Duration,
 };
 
 use kune_proto::AgentEvent;
 use serde_json::{Value, json};
 use tokio::{
     io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader},
-    process::Command,
+    process::{ChildStdin, Command},
     sync::mpsc,
+    time::Instant,
 };
 
-use crate::{Events, Harness, HarnessError, RunEvent, RunRequest};
+use crate::{Harness, HarnessError, Input, RunEvent, Session, StartRequest};
 
 const NAME: &str = "claude";
 // Headless runs can't ask yet, so anything beyond edits (e.g. Bash) is denied until permission prompts exist.
 const PERMISSION_MODE: &str = "acceptEdits";
+// How long an interrupted turn gets to report its end before the process is killed.
+const INTERRUPT_SETTLE: Duration = Duration::from_secs(5);
 
 pub struct Claude;
 
@@ -24,7 +28,7 @@ impl Harness for Claude {
         NAME
     }
 
-    fn run(&self, request: RunRequest) -> Result<Events, HarnessError> {
+    fn start(&self, request: StartRequest) -> Result<Session, HarnessError> {
         let exe = find().ok_or(HarnessError::NotInstalled(NAME))?;
         let mut cmd = command(&exe);
         cmd.args([
@@ -53,7 +57,9 @@ impl Harness for Claude {
         let stdout = child.stdout.take().expect("piped stdout");
         let mut stderr = child.stderr.take().expect("piped stderr");
 
-        let (tx, rx) = mpsc::unbounded_channel();
+        let (events_tx, events) = mpsc::unbounded_channel();
+        let (input, mut input_rx) = mpsc::unbounded_channel();
+
         tokio::spawn(async move {
             let stderr = tokio::spawn(async move {
                 let mut text = String::new();
@@ -61,45 +67,86 @@ impl Harness for Claude {
                 text
             });
 
-            // Stays open until the turn's `result`: closing it is what lets the CLI exit.
             let mut stdin = Some(stdin);
-            if let Some(pipe) = stdin.as_mut() {
-                let _ = pipe.write_all(user_line(&request.prompt).as_bytes()).await;
-                let _ = pipe.flush().await;
-            }
+            let mut requests = 0u64;
+            requests += 1;
+            write(&mut stdin, &control_line("initialize", requests)).await;
 
-            let mut finished = false;
             let mut lines = BufReader::new(stdout).lines();
-            while let Ok(Some(line)) = lines.next_line().await {
-                let Ok(frame) = serde_json::from_str::<Value>(&line) else {
-                    continue;
-                };
-                for event in normalize(&frame) {
-                    let _ = tx.send(event);
-                }
-                if frame["type"] == "result" {
-                    finished = true;
-                    stdin = None;
+            let mut listening = true;
+            let mut turn_open = false;
+            let mut interrupt_deadline: Option<Instant> = None;
+
+            loop {
+                tokio::select! {
+                    input = input_rx.recv(), if listening => match input {
+                        Some(Input::Prompt(text)) => {
+                            write(&mut stdin, &user_line(&text)).await;
+                            turn_open = true;
+                        }
+                        Some(Input::Interrupt) => {
+                            if turn_open && interrupt_deadline.is_none() {
+                                requests += 1;
+                                write(&mut stdin, &control_line("interrupt", requests)).await;
+                                interrupt_deadline = Some(Instant::now() + INTERRUPT_SETTLE);
+                            }
+                        }
+                        // Closing stdin lets the CLI finish and exit; stdout then ends the loop.
+                        None => {
+                            listening = false;
+                            stdin = None;
+                        }
+                    },
+                    line = lines.next_line() => {
+                        let Ok(Some(line)) = line else { break };
+                        let Ok(frame) = serde_json::from_str::<Value>(&line) else { continue };
+                        let interrupted = interrupt_deadline.is_some();
+                        for event in normalize(&frame) {
+                            // An interrupted turn's result reports an error; stopping isn't one.
+                            if interrupted && matches!(event, RunEvent::Agent(AgentEvent::Error { .. })) {
+                                continue;
+                            }
+                            let _ = events_tx.send(event);
+                        }
+                        if frame["type"] == "result" {
+                            turn_open = false;
+                            interrupt_deadline = None;
+                        }
+                    },
+                    _ = tokio::time::sleep_until(interrupt_deadline.unwrap_or_else(Instant::now)), if interrupt_deadline.is_some() => {
+                        let _ = child.start_kill();
+                        break;
+                    }
                 }
             }
             drop(stdin);
 
             let status = child.wait().await.ok();
-            if !finished {
-                let code = status
-                    .and_then(|s| s.code())
-                    .map_or("unknown".to_owned(), |c| c.to_string());
-                let stderr = stderr.await.unwrap_or_default();
-                let mut message = format!("claude exited unexpectedly (exit code {code})");
-                if !stderr.trim().is_empty() {
-                    message.push('\n');
-                    message.push_str(stderr.trim());
+            if turn_open {
+                if interrupt_deadline.is_none() {
+                    let code = status
+                        .and_then(|s| s.code())
+                        .map_or("unknown".to_owned(), |c| c.to_string());
+                    let stderr = stderr.await.unwrap_or_default();
+                    let mut message = format!("claude exited unexpectedly (exit code {code})");
+                    if !stderr.trim().is_empty() {
+                        message.push('\n');
+                        message.push_str(stderr.trim());
+                    }
+                    let _ = events_tx.send(RunEvent::Agent(AgentEvent::Error { message }));
                 }
-                let _ = tx.send(RunEvent::Agent(AgentEvent::Error { message }));
-                let _ = tx.send(RunEvent::Agent(AgentEvent::Done));
+                let _ = events_tx.send(RunEvent::Agent(AgentEvent::Done));
             }
         });
-        Ok(rx)
+
+        Ok(Session { events, input })
+    }
+}
+
+async fn write(stdin: &mut Option<ChildStdin>, line: &str) {
+    let Some(pipe) = stdin.as_mut() else { return };
+    if pipe.write_all(line.as_bytes()).await.is_err() || pipe.flush().await.is_err() {
+        *stdin = None;
     }
 }
 
@@ -108,6 +155,17 @@ fn user_line(prompt: &str) -> String {
         "type": "user",
         "message": { "role": "user", "content": prompt },
         "parent_tool_use_id": null,
+    })
+    .to_string();
+    line.push('\n');
+    line
+}
+
+fn control_line(subtype: &str, id: u64) -> String {
+    let mut line = json!({
+        "type": "control_request",
+        "request_id": format!("kune-{id}"),
+        "request": { "subtype": subtype },
     })
     .to_string();
     line.push('\n');

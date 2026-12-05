@@ -10,7 +10,7 @@ export function NewThreadView() {
     const start = (prompt: string) => {
         if (!project) {
             toast.error("Add a project first");
-            return;
+            return false;
         }
         startThread(project.path, prompt).catch((err) =>
             toast.error("Couldn't start thread", { description: String(err) })

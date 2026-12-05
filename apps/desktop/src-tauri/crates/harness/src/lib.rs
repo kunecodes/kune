@@ -9,10 +9,14 @@ use tokio::sync::mpsc;
 pub use claude::Claude;
 pub use mock::Mock;
 
-pub struct RunRequest {
+pub struct StartRequest {
     pub cwd: PathBuf,
-    pub prompt: String,
     pub resume: Option<String>,
+}
+
+pub enum Input {
+    Prompt(String),
+    Interrupt,
 }
 
 pub enum RunEvent {
@@ -21,6 +25,12 @@ pub enum RunEvent {
 }
 
 pub type Events = mpsc::UnboundedReceiver<RunEvent>;
+
+// Dropping every `input` sender ends the session; `events` closes once the agent is gone.
+pub struct Session {
+    pub events: Events,
+    pub input: mpsc::UnboundedSender<Input>,
+}
 
 #[derive(Debug, thiserror::Error)]
 pub enum HarnessError {
@@ -32,5 +42,5 @@ pub enum HarnessError {
 
 pub trait Harness: Send + Sync {
     fn id(&self) -> &'static str;
-    fn run(&self, request: RunRequest) -> Result<Events, HarnessError>;
+    fn start(&self, request: StartRequest) -> Result<Session, HarnessError>;
 }

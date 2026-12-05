@@ -1,6 +1,6 @@
 import type { ThreadEvent } from "@kunecodes/shared";
 import { useLayoutEffect, useMemo, useRef } from "react";
-import { sendPrompt } from "@/features/threads/api";
+import { interruptThread, sendPrompt } from "@/features/threads/api";
 import { Composer } from "@/features/threads/components/Composer";
 import { useThreadEvents } from "@/features/threads/store";
 import { toast } from "@/ui";
@@ -40,6 +40,12 @@ export function ThreadView({ threadId }: { threadId: string }) {
     };
 
     const send = (prompt: string) => {
+        if (running) {
+            toast("Still working", {
+                description: "Stop it or wait for it to finish."
+            });
+            return false;
+        }
         pinnedRef.current = true;
         sendPrompt(threadId, prompt).catch((err) =>
             toast.error("Couldn't send", { description: String(err) })
@@ -57,8 +63,19 @@ export function ThreadView({ threadId }: { threadId: string }) {
                     {blocks.map((block) => (
                         <BlockRow key={block.key} block={block} />
                     ))}
-                    {running && lastType !== "textDelta" && (
-                        <p className="text-sm text-muted">Working…</p>
+                    {running && (
+                        <div className="flex items-center gap-3 text-sm text-muted">
+                            {lastType !== "textDelta" && (
+                                <span>Working...</span>
+                            )}
+                            <button
+                                type="button"
+                                onClick={() => void interruptThread(threadId)}
+                                className="hover:text-text"
+                            >
+                                Stop
+                            </button>
+                        </div>
                     )}
                 </div>
             </div>

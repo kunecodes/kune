@@ -1,4 +1,10 @@
-import { type KeyboardEvent, useEffect, useLayoutEffect, useRef, useState } from "react";
+import {
+    type KeyboardEvent,
+    useEffect,
+    useLayoutEffect,
+    useRef,
+    useState
+} from "react";
 import { ArrowUpIcon, PaperclipIcon } from "@phosphor-icons/react";
 import { useResizeObserver } from "@/hooks/useResizeObserver";
 import { cn } from "@/lib/cn";
@@ -10,11 +16,15 @@ const MIN_MODEL_NAME = 56;
 
 export interface ComposerProps {
     placeholder?: string;
-    onSend?: (prompt: string) => void;
+    onSend?: (prompt: string) => boolean | void;
     className?: string;
 }
 
-export function Composer({ placeholder = "Ask anything", onSend, className }: ComposerProps) {
+export function Composer({
+    placeholder = "Ask anything",
+    onSend,
+    className
+}: ComposerProps) {
     const [draft, setDraft] = useState("");
     const [tall, setTall] = useState(false);
     const [morphing, setMorphing] = useState(false);
@@ -28,7 +38,9 @@ export function Composer({ placeholder = "Ask anything", onSend, className }: Co
     const chromeRef = useRef(0);
     // Widest the deck has been while the controls overflowed the one-row shape; at or below it, stay two rows.
     const crampedAtRef = useRef(0);
-    const slotRef = useRef<{ tall: boolean; x: number; y: number } | null>(null);
+    const slotRef = useRef<{ tall: boolean; x: number; y: number } | null>(
+        null
+    );
 
     // The room the field gets is only measurable in the one-row shape, so it's remembered from there.
     const measure = () => {
@@ -44,14 +56,30 @@ export function Composer({ placeholder = "Ask anything", onSend, className }: Co
             const buttons = controls.querySelectorAll(":scope > button");
             const overflowing =
                 controls.scrollWidth > controls.clientWidth ||
-                Array.from(buttons).some((button) => button.scrollWidth > button.clientWidth);
-            if (overflowing) crampedAtRef.current = Math.max(crampedAtRef.current, deckWidth);
+                Array.from(buttons).some(
+                    (button) => button.scrollWidth > button.clientWidth
+                );
+            if (overflowing)
+                crampedAtRef.current = Math.max(
+                    crampedAtRef.current,
+                    deckWidth
+                );
             const name = controls.querySelector("[data-model-name]");
-            const lacks = name ? Math.min(name.scrollWidth, MIN_MODEL_NAME) - name.clientWidth : 0;
-            if (lacks > 0) crampedAtRef.current = Math.max(crampedAtRef.current, deckWidth + lacks - 1);
+            const lacks = name
+                ? Math.min(name.scrollWidth, MIN_MODEL_NAME) - name.clientWidth
+                : 0;
+            if (lacks > 0)
+                crampedAtRef.current = Math.max(
+                    crampedAtRef.current,
+                    deckWidth + lacks - 1
+                );
         }
         const style = getComputedStyle(field);
-        const room = deckWidth - chromeRef.current - parseFloat(style.paddingLeft) - parseFloat(style.paddingRight);
+        const room =
+            deckWidth -
+            chromeRef.current -
+            parseFloat(style.paddingLeft) -
+            parseFloat(style.paddingRight);
         const next =
             deckWidth <= crampedAtRef.current ||
             draft.includes("\n") ||
@@ -70,16 +98,23 @@ export function Composer({ placeholder = "Ask anything", onSend, className }: Co
         if (!deck || !field) return;
         const slot = {
             tall,
-            x: field.offsetLeft + parseFloat(getComputedStyle(field).paddingLeft),
-            y: field.offsetTop - deck.offsetHeight,
+            x:
+                field.offsetLeft +
+                parseFloat(getComputedStyle(field).paddingLeft),
+            y: field.offsetTop - deck.offsetHeight
         };
         const previous = slotRef.current;
         slotRef.current = slot;
         if (!previous || previous.tall === tall) return;
         if (matchMedia("(prefers-reduced-motion: reduce)").matches) return;
         field.animate(
-            [{ transform: `translate(${previous.x - slot.x}px, ${previous.y - slot.y}px)` }, { transform: "none" }],
-            { duration: MORPH_MS, easing: MORPH_EASING },
+            [
+                {
+                    transform: `translate(${previous.x - slot.x}px, ${previous.y - slot.y}px)`
+                },
+                { transform: "none" }
+            ],
+            { duration: MORPH_MS, easing: MORPH_EASING }
         );
     });
 
@@ -103,12 +138,17 @@ export function Composer({ placeholder = "Ask anything", onSend, className }: Co
 
     const submit = () => {
         if (!prompt) return;
-        onSend?.(prompt);
+        if (onSend?.(prompt) === false) return;
         setDraft("");
     };
 
     const onKeyDown = (event: KeyboardEvent<HTMLTextAreaElement>) => {
-        if (event.key !== "Enter" || event.shiftKey || event.nativeEvent.isComposing) return;
+        if (
+            event.key !== "Enter" ||
+            event.shiftKey ||
+            event.nativeEvent.isComposing
+        )
+            return;
         event.preventDefault();
         submit();
     };
@@ -122,7 +162,7 @@ export function Composer({ placeholder = "Ask anything", onSend, className }: Co
             className={cn(
                 "relative flex w-full flex-col rounded-[22px] border border-border bg-surface p-1.5 transition-colors",
                 "focus-within:border-[color-mix(in_srgb,var(--color-border)_75%,var(--color-muted))]",
-                className,
+                className
             )}
         >
             {/* Anchored to the bottom so the height animation reveals the top row and the controls never move. */}
@@ -132,7 +172,7 @@ export function Composer({ placeholder = "Ask anything", onSend, className }: Co
                 className={cn(
                     "-m-1.5 box-content flex flex-col justify-end overflow-hidden p-1.5",
                     "transition-[height] duration-0 ease-[cubic-bezier(0.22,1,0.36,1)]",
-                    "data-morph:duration-200 motion-reduce:transition-none",
+                    "data-morph:duration-200 motion-reduce:transition-none"
                 )}
             >
                 <div
@@ -140,7 +180,11 @@ export function Composer({ placeholder = "Ask anything", onSend, className }: Co
                     data-tall={tall || undefined}
                     className="group/deck relative grid shrink-0 grid-cols-[auto_minmax(8rem,1fr)_minmax(0,auto)] items-end gap-x-1 data-tall:gap-y-1.5"
                 >
-                    <span ref={measureRef} aria-hidden="true" className="invisible absolute text-md leading-6 whitespace-pre">
+                    <span
+                        ref={measureRef}
+                        aria-hidden="true"
+                        className="invisible absolute text-md leading-6 whitespace-pre"
+                    >
                         {draft === "" ? placeholder : draft}
                     </span>
 
@@ -150,7 +194,7 @@ export function Composer({ placeholder = "Ask anything", onSend, className }: Co
                             aria-label="Attach files"
                             className={cn(
                                 "col-start-1 row-start-1 inline-flex size-8 items-center justify-center rounded-full text-muted outline-none transition-colors duration-150 select-none",
-                                "hover:bg-hover hover:text-text group-data-tall/deck:row-start-2",
+                                "hover:bg-hover hover:text-text group-data-tall/deck:row-start-2"
                             )}
                         >
                             <PaperclipIcon className="size-4" />
@@ -170,7 +214,7 @@ export function Composer({ placeholder = "Ask anything", onSend, className }: Co
                         className={cn(
                             "col-start-2 row-start-1 block field-sizing-content max-h-74 min-h-8 w-full min-w-0 resize-none overflow-y-auto overscroll-contain bg-transparent px-2 py-1 text-md leading-6 text-text outline-none",
                             "placeholder:text-muted/75 selection:bg-accent selection:text-accent-fg",
-                            "group-data-tall/deck:col-span-3 group-data-tall/deck:col-start-1 group-data-tall/deck:px-2.5",
+                            "group-data-tall/deck:col-span-3 group-data-tall/deck:col-start-1 group-data-tall/deck:px-2.5"
                         )}
                     />
 
@@ -184,13 +228,15 @@ export function Composer({ placeholder = "Ask anything", onSend, className }: Co
                             className={cn(
                                 "inline-flex h-8 min-w-0 items-center gap-1.5 rounded-full px-2.5",
                                 "text-md text-muted outline-none transition-colors duration-150 select-none",
-                                "hover:bg-hover hover:text-text data-popup-open:bg-hover data-popup-open:text-text",
+                                "hover:bg-hover hover:text-text data-popup-open:bg-hover data-popup-open:text-text"
                             )}
                         >
                             <span data-model-name className="truncate">
                                 Opus 5.5
                             </span>
-                            <span className="min-w-0 shrink-1000 truncate text-muted/75">High</span>
+                            <span className="min-w-0 shrink-1000 truncate text-muted/75">
+                                High
+                            </span>
                         </button>
                         <Tooltip content="Send" shortcut="Enter">
                             <button
@@ -201,7 +247,7 @@ export function Composer({ placeholder = "Ask anything", onSend, className }: Co
                                     "ml-1 inline-flex size-8 shrink-0 items-center justify-center rounded-full outline-none select-none",
                                     "transition-[color,background-color,scale,opacity] duration-200 ease-out active:scale-[0.96]",
                                     "bg-accent text-accent-fg hover:opacity-90",
-                                    "disabled:bg-hover disabled:text-muted/75 disabled:hover:opacity-100 disabled:active:scale-100",
+                                    "disabled:bg-hover disabled:text-muted/75 disabled:hover:opacity-100 disabled:active:scale-100"
                                 )}
                             >
                                 <ArrowUpIcon className="size-4" weight="bold" />

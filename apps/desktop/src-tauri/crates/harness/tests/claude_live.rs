@@ -1,15 +1,17 @@
-use kune_harness::{Claude, Harness, RunEvent, RunRequest};
+use kune_harness::{Claude, Harness, Input, RunEvent, Session, StartRequest};
 use kune_proto::AgentEvent;
 
 #[tokio::test]
 #[ignore = "runs the real claude CLI"]
 async fn claude_answers_and_reports_its_session() {
-    let mut events = Claude
-        .run(RunRequest {
+    let Session { mut events, input } = Claude
+        .start(StartRequest {
             cwd: std::env::temp_dir(),
-            prompt: "Reply with exactly: pong".into(),
             resume: None,
         })
+        .unwrap();
+    input
+        .send(Input::Prompt("Reply with exactly: pong".into()))
         .unwrap();
 
     let mut session = None;
@@ -17,7 +19,7 @@ async fn claude_answers_and_reports_its_session() {
     while let Some(event) = events.recv().await {
         match event {
             RunEvent::Session(id) => session = Some(id),
-            RunEvent::Agent(AgentEvent::Text { text: part }) => text.push_str(&part),
+            RunEvent::Agent(AgentEvent::TextDelta { text: part }) => text.push_str(&part),
             RunEvent::Agent(AgentEvent::Error { message }) => panic!("{message}"),
             RunEvent::Agent(AgentEvent::Done) => break,
             RunEvent::Agent(_) => {}

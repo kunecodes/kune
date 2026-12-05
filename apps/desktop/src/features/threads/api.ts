@@ -17,3 +17,6 @@ export const onThreadEvent = (
     handler: (event: ThreadEvent) => void
 ): Promise<UnlistenFn> =>
     listen<ThreadEvent>("thread-event", ({ payload }) => handler(payload));
+
+export const interruptThread = (threadId: string) =>
+    backend<void>("threads_interrupt", { threadId });

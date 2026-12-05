@@ -38,3 +38,8 @@ pub async fn threads_send(
 ) -> Result<(), String> {
     engine.send(&thread_id, prompt).map_err(|e| e.to_string())
 }
+
+#[tauri::command]
+pub fn threads_interrupt(engine: State<'_, Engine>, thread_id: String) {
+    engine.interrupt(&thread_id);
+}

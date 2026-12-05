@@ -39,6 +39,7 @@ pub fn run() {
             commands::settings::settings_write,
             commands::threads::threads_create,
             commands::threads::threads_history,
+            commands::threads::threads_interrupt,
             commands::threads::threads_list,
             commands::threads::threads_send,
         ])
