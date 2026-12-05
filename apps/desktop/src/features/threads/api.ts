@@ -20,3 +20,9 @@ export const onThreadEvent = (
 
 export const interruptThread = (threadId: string) =>
     backend<void>("threads_interrupt", { threadId });
+
+export const answerPermission = (
+    threadId: string,
+    requestId: string,
+    allow: boolean
+) => backend<void>("threads_answer", { threadId, requestId, allow });

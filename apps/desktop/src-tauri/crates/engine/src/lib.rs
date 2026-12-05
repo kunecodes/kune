@@ -147,6 +147,16 @@ impl Engine {
         }
     }
 
+    pub fn answer(&self, thread_id: &str, request_id: String, allow: bool) {
+        let live = self.inner.live.lock().unwrap();
+        if let Some(session) = live.get(thread_id) {
+            let _ = session.input.send(Input::Answer {
+                id: request_id,
+                allow,
+            });
+        }
+    }
+
     fn start(&self, thread: &Thread) -> Result<Live> {
         let harness = self
             .inner

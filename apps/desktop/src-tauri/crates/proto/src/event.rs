@@ -26,6 +26,16 @@ pub enum AgentEvent {
         #[serde(rename = "isError")]
         is_error: bool,
     },
+    PermissionRequest {
+        id: String,
+        tool: String,
+        #[ts(type = "unknown")]
+        input: Value,
+    },
+    PermissionResolved {
+        id: String,
+        allowed: bool,
+    },
     Error {
         message: String,
     },

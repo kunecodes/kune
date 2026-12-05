@@ -1,17 +1,22 @@
 import type { ThreadEvent } from "@kunecodes/shared";
 import { useLayoutEffect, useMemo, useRef } from "react";
-import { interruptThread, sendPrompt } from "@/features/threads/api";
+import {
+    answerPermission,
+    interruptThread,
+    sendPrompt
+} from "@/features/threads/api";
 import { Composer } from "@/features/threads/components/Composer";
 import { useThreadEvents } from "@/features/threads/store";
 import { toast } from "@/ui";
 
 type Block = {
     key: number;
-    kind: "prompt" | "text" | "error" | "tool";
+    kind: "prompt" | "text" | "error" | "tool" | "permission";
     text: string;
     id?: string;
     input?: unknown;
     output?: string;
+    allowed?: boolean;
 };
 
 const PIN_SLACK = 40;
@@ -60,14 +65,21 @@ export function ThreadView({ threadId }: { threadId: string }) {
                 className="min-h-0 flex-1 overflow-y-auto"
             >
                 <div className="mx-auto flex w-full max-w-2xl flex-col gap-3 px-6 py-6">
-                    {blocks.map((block) => (
-                        <BlockRow key={block.key} block={block} />
-                    ))}
+                    {blocks.map((block) =>
+                        block.kind === "permission" ? (
+                            <PermissionRow
+                                key={block.key}
+                                block={block}
+                                threadId={threadId}
+                                running={running}
+                            />
+                        ) : (
+                            <BlockRow key={block.key} block={block} />
+                        )
+                    )}
                     {running && (
                         <div className="flex items-center gap-3 text-sm text-muted">
-                            {lastType !== "textDelta" && (
-                                <span>Working...</span>
-                            )}
+                            {lastType !== "textDelta" && <span>Working…</span>}
                             <button
                                 type="button"
                                 onClick={() => void interruptThread(threadId)}
@@ -113,8 +125,25 @@ function fold(events: ThreadEvent[]): Block[] {
             });
         }
         if (event.type === "toolResult") {
-            const tool = blocks.find((block) => block.id === event.id);
+            const tool = blocks.find(
+                (block) => block.kind === "tool" && block.id === event.id
+            );
             if (tool) tool.output = event.output;
+        }
+        if (event.type === "permissionRequest") {
+            blocks.push({
+                key: seq,
+                kind: "permission",
+                text: event.tool,
+                id: event.id,
+                input: event.input
+            });
+        }
+        if (event.type === "permissionResolved") {
+            const request = blocks.find(
+                (block) => block.kind === "permission" && block.id === event.id
+            );
+            if (request) request.allowed = event.allowed;
         }
     }
     return blocks;
@@ -152,5 +181,65 @@ function BlockRow({ block }: { block: Block }) {
                     </pre>
                 </details>
             );
+        case "permission":
+            return null;
     }
+}
+
+function PermissionRow({
+    block,
+    threadId,
+    running
+}: {
+    block: Block;
+    threadId: string;
+    running: boolean;
+}) {
+    const open = block.allowed === undefined && running;
+
+    if (!open) {
+        const status =
+            block.allowed === undefined
+                ? "not answered"
+                : block.allowed
+                  ? "allowed"
+                  : "denied";
+        return (
+            <p className="text-sm text-muted">
+                {block.text} {status}
+            </p>
+        );
+    }
+
+    const answer = (allow: boolean) => {
+        if (!block.id) return;
+        answerPermission(threadId, block.id, allow).catch((err) =>
+            toast.error("Couldn't answer", { description: String(err) })
+        );
+    };
+
+    return (
+        <div className="flex flex-col gap-2 text-sm">
+            <span className="text-text">Allow {block.text}?</span>
+            <pre className="max-h-60 overflow-auto text-xs whitespace-pre-wrap text-muted">
+                {JSON.stringify(block.input, null, 2)}
+            </pre>
+            <div className="flex gap-3">
+                <button
+                    type="button"
+                    onClick={() => answer(true)}
+                    className="text-text hover:underline"
+                >
+                    Allow
+                </button>
+                <button
+                    type="button"
+                    onClick={() => answer(false)}
+                    className="text-muted hover:text-text"
+                >
+                    Deny
+                </button>
+            </div>
+        </div>
+    );
 }

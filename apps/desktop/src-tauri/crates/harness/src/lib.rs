@@ -17,6 +17,7 @@ pub struct StartRequest {
 pub enum Input {
     Prompt(String),
     Interrupt,
+    Answer { id: String, allow: bool },
 }
 
 pub enum RunEvent {

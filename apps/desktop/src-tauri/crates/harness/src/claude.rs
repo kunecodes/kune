@@ -1,4 +1,5 @@
 use std::{
+    collections::HashMap,
     path::{Path, PathBuf},
     process::Stdio,
     time::Duration,
@@ -16,10 +17,9 @@ use tokio::{
 use crate::{Harness, HarnessError, Input, RunEvent, Session, StartRequest};
 
 const NAME: &str = "claude";
-// Headless runs can't ask yet, so anything beyond edits (e.g. Bash) is denied until permission prompts exist.
-const PERMISSION_MODE: &str = "acceptEdits";
 // How long an interrupted turn gets to report its end before the process is killed.
 const INTERRUPT_SETTLE: Duration = Duration::from_secs(5);
+const DENIED: &str = "The user denied this";
 
 pub struct Claude;
 
@@ -40,7 +40,10 @@ impl Harness for Claude {
             "--verbose",
             "--include-partial-messages",
             "--permission-mode",
-            PERMISSION_MODE,
+            "default",
+            // Routes permission checks to us as `can_use_tool` control requests.
+            "--permission-prompt-tool",
+            "stdio",
         ])
         .current_dir(&request.cwd)
         .env_remove("CLAUDECODE")
@@ -76,6 +79,8 @@ impl Harness for Claude {
             let mut listening = true;
             let mut turn_open = false;
             let mut interrupt_deadline: Option<Instant> = None;
+            // Open permission requests by id, with the input an allow sends back.
+            let mut pending: HashMap<String, Value> = HashMap::new();
 
             loop {
                 tokio::select! {
@@ -91,6 +96,17 @@ impl Harness for Claude {
                                 interrupt_deadline = Some(Instant::now() + INTERRUPT_SETTLE);
                             }
                         }
+                        Some(Input::Answer { id, allow }) => {
+                            if let Some(tool_input) = pending.remove(&id) {
+                                let response = if allow {
+                                    json!({ "behavior": "allow", "updatedInput": tool_input })
+                                } else {
+                                    json!({ "behavior": "deny", "message": DENIED })
+                                };
+                                write(&mut stdin, &control_response_line(&id, response)).await;
+                                let _ = events_tx.send(RunEvent::Agent(AgentEvent::PermissionResolved { id, allowed: allow }));
+                            }
+                        }
                         // Closing stdin lets the CLI finish and exit; stdout then ends the loop.
                         None => {
                             listening = false;
@@ -100,6 +116,9 @@ impl Harness for Claude {
                     line = lines.next_line() => {
                         let Ok(Some(line)) = line else { break };
                         let Ok(frame) = serde_json::from_str::<Value>(&line) else { continue };
+                        if let Some(id) = permission_id(&frame) {
+                            pending.insert(id.to_owned(), frame["request"]["input"].clone());
+                        }
                         let interrupted = interrupt_deadline.is_some();
                         for event in normalize(&frame) {
                             // An interrupted turn's result reports an error; stopping isn't one.
@@ -111,6 +130,7 @@ impl Harness for Claude {
                         if frame["type"] == "result" {
                             turn_open = false;
                             interrupt_deadline = None;
+                            pending.clear();
                         }
                     },
                     _ = tokio::time::sleep_until(interrupt_deadline.unwrap_or_else(Instant::now)), if interrupt_deadline.is_some() => {
@@ -151,25 +171,40 @@ async fn write(stdin: &mut Option<ChildStdin>, line: &str) {
 }
 
 fn user_line(prompt: &str) -> String {
-    let mut line = json!({
+    line(json!({
         "type": "user",
         "message": { "role": "user", "content": prompt },
         "parent_tool_use_id": null,
-    })
-    .to_string();
+    }))
+}
+
+fn control_line(subtype: &str, id: u64) -> String {
+    line(json!({
+        "type": "control_request",
+        "request_id": format!("kune-{id}"),
+        "request": { "subtype": subtype },
+    }))
+}
+
+fn control_response_line(request_id: &str, response: Value) -> String {
+    line(json!({
+        "type": "control_response",
+        "response": { "subtype": "success", "request_id": request_id, "response": response },
+    }))
+}
+
+fn line(value: Value) -> String {
+    let mut line = value.to_string();
     line.push('\n');
     line
 }
 
-fn control_line(subtype: &str, id: u64) -> String {
-    let mut line = json!({
-        "type": "control_request",
-        "request_id": format!("kune-{id}"),
-        "request": { "subtype": subtype },
-    })
-    .to_string();
-    line.push('\n');
-    line
+fn permission_id(frame: &Value) -> Option<&str> {
+    if frame["type"] == "control_request" && frame["request"]["subtype"] == "can_use_tool" {
+        frame["request_id"].as_str()
+    } else {
+        None
+    }
 }
 
 fn normalize(frame: &Value) -> Vec<RunEvent> {
@@ -218,6 +253,19 @@ fn normalize(frame: &Value) -> Vec<RunEvent> {
                     is_error: block["is_error"].as_bool().unwrap_or(false),
                 }))
             })
+            .collect(),
+        Some("control_request") => permission_id(frame)
+            .map(|id| {
+                RunEvent::Agent(AgentEvent::PermissionRequest {
+                    id: id.to_owned(),
+                    tool: frame["request"]["tool_name"]
+                        .as_str()
+                        .unwrap_or("tool")
+                        .to_owned(),
+                    input: frame["request"]["input"].clone(),
+                })
+            })
+            .into_iter()
             .collect(),
         Some("result") => {
             let mut events = Vec::new();
@@ -340,6 +388,28 @@ mod tests {
             normalize(&result).as_slice(),
             [RunEvent::Agent(AgentEvent::ToolResult { id, output, is_error: true })] if id == "t1" && output == "denied"
         ));
+    }
+
+    #[test]
+    fn permission_requests_ask() {
+        let request = json!({
+            "type": "control_request",
+            "request_id": "r1",
+            "request": { "subtype": "can_use_tool", "tool_name": "Bash", "input": { "command": "ls" } },
+        });
+        assert_eq!(permission_id(&request), Some("r1"));
+        assert!(matches!(
+            normalize(&request).as_slice(),
+            [RunEvent::Agent(AgentEvent::PermissionRequest { id, tool, input })]
+                if id == "r1" && tool == "Bash" && input["command"] == "ls"
+        ));
+    }
+
+    #[test]
+    fn other_control_requests_are_ignored() {
+        let other = json!({ "type": "control_request", "request_id": "r2", "request": { "subtype": "hook_callback" } });
+        assert_eq!(permission_id(&other), None);
+        assert!(normalize(&other).is_empty());
     }
 
     #[test]

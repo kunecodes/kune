@@ -43,3 +43,13 @@ pub async fn threads_send(
 pub fn threads_interrupt(engine: State<'_, Engine>, thread_id: String) {
     engine.interrupt(&thread_id);
 }
+
+#[tauri::command]
+pub fn threads_answer(
+    engine: State<'_, Engine>,
+    thread_id: String,
+    request_id: String,
+    allow: bool,
+) {
+    engine.answer(&thread_id, request_id, allow);
+}
