@@ -30,6 +30,9 @@ const MIGRATIONS: &[&str] = &[
     "ALTER TABLE threads ADD COLUMN session_id TEXT;",
 ];
 
+const THREAD_COLUMNS: &str = "id, project_path, harness, title, created_at,
+    (SELECT COALESCE(MAX(seq), 0) FROM events WHERE events.thread_id = threads.id) AS last_seq";
+
 pub struct Store {
     db: Mutex<Connection>,
 }
@@ -63,7 +66,9 @@ impl Store {
 
     pub fn threads(&self) -> Result<Vec<Thread>> {
         let db = self.db.lock().unwrap();
-        let mut stmt = db.prepare("SELECT * FROM threads ORDER BY created_at DESC")?;
+        let mut stmt = db.prepare(&format!(
+            "SELECT {THREAD_COLUMNS} FROM threads ORDER BY created_at DESC"
+        ))?;
         let threads: Vec<Thread> = stmt
             .query_map([], thread_row)?
             .collect::<rusqlite::Result<_>>()?;
@@ -73,7 +78,11 @@ impl Store {
     pub fn thread(&self, id: &str) -> Result<Option<Thread>> {
         let db = self.db.lock().unwrap();
         let thread = db
-            .query_row("SELECT * FROM threads WHERE id = ?1", [id], thread_row)
+            .query_row(
+                &format!("SELECT {THREAD_COLUMNS} FROM threads WHERE id = ?1"),
+                [id],
+                thread_row,
+            )
             .optional()?;
         Ok(thread)
     }
@@ -179,5 +188,6 @@ fn thread_row(row: &Row) -> rusqlite::Result<Thread> {
         harness: row.get("harness")?,
         title: row.get("title")?,
         created_at: row.get("created_at")?,
+        last_seq: row.get::<_, i64>("last_seq")? as u64,
     })
 }

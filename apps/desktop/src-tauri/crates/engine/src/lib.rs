@@ -91,6 +91,7 @@ impl Engine {
             harness,
             title: None,
             created_at: now_ms(),
+            last_seq: 0,
         };
         self.inner.store.insert_thread(&thread)?;
         Ok(thread)
@@ -355,6 +356,7 @@ mod tests {
             .map(|event| event.seq)
             .collect();
         assert_eq!(seqs, [1, 2, 3, 4, 5, 6, 7]);
+        assert_eq!(engine.threads().unwrap()[0].last_seq, 7);
         assert_eq!(
             engine
                 .inner

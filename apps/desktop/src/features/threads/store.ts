@@ -49,7 +49,9 @@ export function useThreadStatus(threadId: string): ThreadStatus {
     return useThreads((s) => {
         const events = s.events[threadId] ?? NO_EVENTS;
         if (isRunning(events)) return "running";
-        const last = events.at(-1)?.seq ?? 0;
+        const stored =
+            s.threads.find((thread) => thread.id === threadId)?.lastSeq ?? 0;
+        const last = Math.max(events.at(-1)?.seq ?? 0, stored);
         return s.activeId !== threadId && last > (s.seen[threadId] ?? 0)
             ? "unread"
             : "idle";
@@ -58,7 +60,13 @@ export function useThreadStatus(threadId: string): ThreadStatus {
 
 export async function loadThreads(): Promise<void> {
     try {
-        useThreads.setState({ threads: await listThreads() });
+        const threads = await listThreads();
+        useThreads.setState((s) => {
+            // Threads this device has never tracked start as seen, so old ones don't all light up.
+            const seen = { ...s.seen };
+            for (const thread of threads) seen[thread.id] ??= thread.lastSeq;
+            return { threads, seen };
+        });
     } catch (err) {
         console.error("threads: load failed", err);
     }
