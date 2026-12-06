@@ -42,7 +42,7 @@ function CategoryNavItem({
                 "flex h-7 cursor-pointer items-center gap-2 rounded-md px-2 text-left text-sm text-muted outline-none",
                 "transition-[color,background-color]",
                 "hover:bg-raised hover:text-text focus-visible:bg-raised focus-visible:text-text",
-                "aria-[current=page]:bg-raised aria-[current=page]:font-medium aria-[current=page]:text-text"
+                "aria-[current=page]:bg-raised aria-[current=page]:text-text"
             )}
         >
             <Icon className="size-3.5 shrink-0" />
