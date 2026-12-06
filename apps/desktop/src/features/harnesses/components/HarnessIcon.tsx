@@ -9,7 +9,9 @@ const icons = {
 
 export type HarnessId = keyof typeof icons;
 
-export function HarnessIcon({ harness, className }: { harness: HarnessId; className?: string }) {
-    const { label, icon: Icon, color } = icons[harness];
+export function HarnessIcon({ harness, className }: { harness: HarnessId | (string & {}); className?: string }) {
+    const entry = icons[harness as HarnessId];
+    if (!entry) return null;
+    const { label, icon: Icon, color } = entry;
     return <Icon role="img" aria-label={label} className={cn("shrink-0", color, className)} />;
 }

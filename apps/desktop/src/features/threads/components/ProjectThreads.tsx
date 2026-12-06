@@ -1,4 +1,5 @@
 import type { Project, Thread } from "@kunecodes/shared";
+import { HarnessIcon } from "@/features/harnesses/components/HarnessIcon";
 import { samePath } from "@/features/projects/paths";
 import {
     openThread,
@@ -49,11 +50,14 @@ function ThreadRow({ thread, active }: { thread: Thread; active: boolean }) {
                     onClick={() => openThread(thread.id)}
                     data-active={active || undefined}
                     className={cn(
-                        "flex h-7 w-full min-w-0 items-center gap-2 rounded-md pr-2 pl-7 text-left text-base text-muted",
+                        "flex h-7 w-full min-w-0 items-center gap-1.5 rounded-md pr-2 pl-1.5 text-left text-base text-muted",
                         "transition-[color,background-color] hover:bg-raised hover:text-text",
                         "data-active:bg-raised data-active:text-text"
                     )}
                 >
+                    <span className="flex size-4 shrink-0 items-center justify-center">
+                        <HarnessIcon harness={thread.harness} className="size-3" />
+                    </span>
                     <span className="min-w-0 flex-1 truncate">
                         {thread.title ?? "New thread"}
                     </span>
