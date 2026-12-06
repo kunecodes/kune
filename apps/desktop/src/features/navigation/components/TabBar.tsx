@@ -136,8 +136,8 @@ function TabItem({ tab, active, closable, dropBefore, dropAfter, ...drag }: TabI
                 {...drag}
                 className={cn(
                     "group/tab relative flex h-7 w-44 min-w-24 shrink rounded-md text-sm text-muted",
-                    "transition-[color,background-color] hover:bg-raised hover:text-text",
-                    active && "bg-raised text-text",
+                    "transition-[color,background-color]",
+                    active ? "bg-raised text-text" : "hover:bg-raised/50 hover:text-text",
                     "before:absolute before:inset-y-1 before:-left-0.5 before:w-0.5 before:rounded-full before:bg-accent before:opacity-0",
                     "after:absolute after:inset-y-1 after:-right-0.5 after:w-0.5 after:rounded-full after:bg-accent after:opacity-0",
                     dropBefore && "before:opacity-100",
