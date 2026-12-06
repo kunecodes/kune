@@ -164,6 +164,21 @@ impl Engine {
         }
     }
 
+    pub fn answer_questions(
+        &self,
+        thread_id: &str,
+        request_id: String,
+        answers: Option<Vec<String>>,
+    ) {
+        let live = self.inner.live.lock().unwrap();
+        if let Some(session) = live.get(thread_id) {
+            let _ = session.input.send(Input::Answers {
+                id: request_id,
+                answers,
+            });
+        }
+    }
+
     pub fn recover(&self) -> Result<usize> {
         let open = self.inner.store.open_turns()?;
         let live = self.inner.live.lock().unwrap();

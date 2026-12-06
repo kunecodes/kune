@@ -53,3 +53,13 @@ pub fn threads_answer(
 ) {
     engine.answer(&thread_id, request_id, allow);
 }
+
+#[tauri::command]
+pub fn threads_answer_questions(
+    engine: State<'_, Engine>,
+    thread_id: String,
+    request_id: String,
+    answers: Option<Vec<String>>,
+) {
+    engine.answer_questions(&thread_id, request_id, answers);
+}

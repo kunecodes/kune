@@ -26,3 +26,10 @@ export const answerPermission = (
     requestId: string,
     allow: boolean
 ) => backend<void>("threads_answer", { threadId, requestId, allow });
+
+export const answerQuestions = (
+    threadId: string,
+    requestId: string,
+    answers: string[] | null
+) =>
+    backend<void>("threads_answer_questions", { threadId, requestId, answers });

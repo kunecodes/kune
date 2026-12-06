@@ -42,6 +42,14 @@ pub enum AgentEvent {
         id: String,
         allowed: bool,
     },
+    Questions {
+        id: String,
+        questions: Vec<UserQuestion>,
+    },
+    QuestionsAnswered {
+        id: String,
+        answers: Option<Vec<String>>,
+    },
     Error {
         message: String,
     },
@@ -66,4 +74,19 @@ pub struct ThreadEvent {
     pub thread_id: String,
     pub seq: u64,
     pub event: AgentEvent,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct UserQuestion {
+    pub question: String,
+    pub header: String,
+    pub options: Vec<UserOption>,
+    pub multi_select: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+pub struct UserOption {
+    pub label: String,
+    pub description: String,
 }

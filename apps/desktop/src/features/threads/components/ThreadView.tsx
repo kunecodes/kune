@@ -1,7 +1,8 @@
-import type { ThreadEvent } from "@kunecodes/shared";
-import { useLayoutEffect, useMemo, useRef } from "react";
+import type { ThreadEvent, UserQuestion } from "@kunecodes/shared";
+import { useLayoutEffect, useMemo, useRef, useState } from "react";
 import {
     answerPermission,
+    answerQuestions,
     interruptThread,
     sendPrompt
 } from "@/features/threads/api";
@@ -18,12 +19,15 @@ type Block = {
         | "error"
         | "tool"
         | "permission"
+        | "questions"
         | "status";
     text: string;
     id?: string;
     input?: unknown;
     output?: string;
     allowed?: boolean;
+    questions?: UserQuestion[];
+    answers?: string[] | null;
 };
 
 const PIN_SLACK = 40;
@@ -71,18 +75,29 @@ export function ThreadView({ threadId }: { threadId: string }) {
                 className="min-h-0 flex-1 overflow-y-auto"
             >
                 <div className="mx-auto flex w-full max-w-2xl flex-col gap-3 px-6 py-6">
-                    {blocks.map((block) =>
-                        block.kind === "permission" ? (
-                            <PermissionRow
-                                key={block.key}
-                                block={block}
-                                threadId={threadId}
-                                running={running}
-                            />
-                        ) : (
-                            <BlockRow key={block.key} block={block} />
-                        )
-                    )}
+                    {blocks.map((block) => {
+                        if (block.kind === "permission") {
+                            return (
+                                <PermissionRow
+                                    key={block.key}
+                                    block={block}
+                                    threadId={threadId}
+                                    running={running}
+                                />
+                            );
+                        }
+                        if (block.kind === "questions") {
+                            return (
+                                <QuestionsRow
+                                    key={block.key}
+                                    block={block}
+                                    threadId={threadId}
+                                    running={running}
+                                />
+                            );
+                        }
+                        return <BlockRow key={block.key} block={block} />;
+                    })}
                     {running && (
                         <div className="flex items-center gap-3 text-sm text-muted">
                             {lastType !== "textDelta" && <span>Working…</span>}
@@ -152,6 +167,21 @@ function fold(events: ThreadEvent[]): Block[] {
             );
             if (request) request.allowed = event.allowed;
         }
+        if (event.type === "questions") {
+            blocks.push({
+                key: seq,
+                kind: "questions",
+                text: "",
+                id: event.id,
+                questions: event.questions
+            });
+        }
+        if (event.type === "questionsAnswered") {
+            const asked = blocks.find(
+                (block) => block.kind === "questions" && block.id === event.id
+            );
+            if (asked) asked.answers = event.answers;
+        }
         if (event.type === "done" && event.status === "interrupted") {
             blocks.push({ key: seq, kind: "status", text: "Stopped" });
         }
@@ -199,6 +229,7 @@ function BlockRow({ block }: { block: Block }) {
                 </details>
             );
         case "permission":
+        case "questions":
             return null;
         case "status":
             return <p className="text-sm text-muted">{block.text}</p>;
@@ -257,6 +288,129 @@ function PermissionRow({
                     className="text-muted hover:text-text"
                 >
                     Deny
+                </button>
+            </div>
+        </div>
+    );
+}
+
+function QuestionsRow({
+    block,
+    threadId,
+    running
+}: {
+    block: Block;
+    threadId: string;
+    running: boolean;
+}) {
+    const questions = block.questions ?? [];
+    const [picked, setPicked] = useState<string[][]>(() =>
+        questions.map(() => [])
+    );
+    const [other, setOther] = useState<string[]>(() => questions.map(() => ""));
+
+    if (block.answers !== undefined || !running) {
+        return (
+            <div className="flex flex-col gap-1 text-sm text-muted">
+                {questions.map((question, i) => (
+                    <p key={i}>
+                        {question.question}{" "}
+                        <span className="text-text">
+                            {block.answers === undefined
+                                ? "not answered"
+                                : block.answers === null
+                                  ? "dismissed"
+                                  : block.answers[i]}
+                        </span>
+                    </p>
+                ))}
+            </div>
+        );
+    }
+
+    const pick = (i: number, label: string, multi: boolean) =>
+        setPicked((prev) =>
+            prev.map((labels, j) => {
+                if (j !== i) return labels;
+                if (!multi) return [label];
+                return labels.includes(label)
+                    ? labels.filter((l) => l !== label)
+                    : [...labels, label];
+            })
+        );
+
+    const answers = questions.map((_, i) =>
+        [...picked[i], other[i].trim()].filter(Boolean).join(", ")
+    );
+    const complete = answers.every(Boolean);
+
+    const submit = (value: string[] | null) => {
+        if (!block.id) return;
+        answerQuestions(threadId, block.id, value).catch((err) =>
+            toast.error("Couldn't answer", { description: String(err) })
+        );
+    };
+
+    return (
+        <div className="flex flex-col gap-3 text-sm">
+            {questions.map((question, i) => (
+                <fieldset key={i} className="flex flex-col gap-1">
+                    <legend className="mb-1 text-text">
+                        {question.question}
+                    </legend>
+                    {question.options.map((option) => (
+                        <label
+                            key={option.label}
+                            className="flex items-start gap-2 text-muted"
+                        >
+                            <input
+                                type={
+                                    question.multiSelect ? "checkbox" : "radio"
+                                }
+                                name={`${block.id}-${i}`}
+                                checked={picked[i].includes(option.label)}
+                                onChange={() =>
+                                    pick(i, option.label, question.multiSelect)
+                                }
+                            />
+                            <span>
+                                <span className="text-text">
+                                    {option.label}
+                                </span>
+                                {option.description &&
+                                    ` — ${option.description}`}
+                            </span>
+                        </label>
+                    ))}
+                    <input
+                        value={other[i]}
+                        onChange={(event) =>
+                            setOther((prev) =>
+                                prev.map((v, j) =>
+                                    j === i ? event.target.value : v
+                                )
+                            )
+                        }
+                        placeholder="Other…"
+                        className="bg-transparent text-text outline-none placeholder:text-muted/75"
+                    />
+                </fieldset>
+            ))}
+            <div className="flex gap-3">
+                <button
+                    type="button"
+                    disabled={!complete}
+                    onClick={() => submit(answers)}
+                    className="text-text hover:underline disabled:opacity-50"
+                >
+                    Answer
+                </button>
+                <button
+                    type="button"
+                    onClick={() => submit(null)}
+                    className="text-muted hover:text-text"
+                >
+                    Dismiss
                 </button>
             </div>
         </div>

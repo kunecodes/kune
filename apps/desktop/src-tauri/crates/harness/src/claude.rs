@@ -5,7 +5,7 @@ use std::{
     time::Duration,
 };
 
-use kune_proto::{AgentEvent, DoneStatus};
+use kune_proto::{AgentEvent, DoneStatus, UserOption, UserQuestion};
 use serde_json::{Value, json};
 use tokio::{
     io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader},
@@ -20,6 +20,7 @@ const NAME: &str = "claude";
 // How long an interrupted turn gets to report its end before the process is killed.
 const INTERRUPT_SETTLE: Duration = Duration::from_secs(5);
 const DENIED: &str = "The user denied this";
+const DISMISSED: &str = "The user dismissed the questions";
 
 pub struct Claude;
 
@@ -107,6 +108,16 @@ impl Harness for Claude {
                                 };
                                 write(&mut stdin, &control_response_line(&id, response)).await;
                                 let _ = events_tx.send(RunEvent::Agent(AgentEvent::PermissionResolved { id, allowed: allow }));
+                            }
+                        }
+                        Some(Input::Answers { id, answers }) => {
+                            if let Some(tool_input) = pending.remove(&id) {
+                                let response = match &answers {
+                                    Some(answers) => json!({ "behavior": "allow", "updatedInput": with_answers(&tool_input, answers) }),
+                                    None => json!({ "behavior": "deny", "message": DISMISSED }),
+                                };
+                                write(&mut stdin, &control_response_line(&id, response)).await;
+                                let _ = events_tx.send(RunEvent::Agent(AgentEvent::QuestionsAnswered { id, answers }));
                             }
                         }
                         // Closing stdin lets the CLI finish and exit; stdout then ends the loop.
@@ -267,14 +278,20 @@ fn normalize(frame: &Value) -> Vec<RunEvent> {
             .collect(),
         Some("control_request") => permission_id(frame)
             .map(|id| {
-                RunEvent::Agent(AgentEvent::PermissionRequest {
-                    id: id.to_owned(),
-                    tool: frame["request"]["tool_name"]
-                        .as_str()
-                        .unwrap_or("tool")
-                        .to_owned(),
-                    input: frame["request"]["input"].clone(),
-                })
+                let request = &frame["request"];
+                let event = if request["tool_name"] == "AskUserQuestion" {
+                    AgentEvent::Questions {
+                        id: id.to_owned(),
+                        questions: parse_questions(&request["input"]),
+                    }
+                } else {
+                    AgentEvent::PermissionRequest {
+                        id: id.to_owned(),
+                        tool: request["tool_name"].as_str().unwrap_or("tool").to_owned(),
+                        input: request["input"].clone(),
+                    }
+                };
+                RunEvent::Agent(event)
             })
             .into_iter()
             .collect(),
@@ -316,6 +333,57 @@ fn result_text(content: &Value) -> String {
             .join("\n"),
         _ => String::new(),
     }
+}
+
+// Options come as `{ label, description }` objects, or plain strings.
+fn parse_questions(input: &Value) -> Vec<UserQuestion> {
+    input["questions"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .map(|question| UserQuestion {
+            question: question["question"].as_str().unwrap_or_default().to_owned(),
+            header: question["header"].as_str().unwrap_or_default().to_owned(),
+            options: question["options"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .map(|option| match option.as_str() {
+                    Some(label) => UserOption {
+                        label: label.to_owned(),
+                        description: String::new(),
+                    },
+                    None => UserOption {
+                        label: option["label"].as_str().unwrap_or_default().to_owned(),
+                        description: option["description"]
+                            .as_str()
+                            .unwrap_or_default()
+                            .to_owned(),
+                    },
+                })
+                .collect(),
+            multi_select: question["multiSelect"].as_bool().unwrap_or(false),
+        })
+        .collect()
+}
+
+// The tool's input plus `answers`, keyed by question text, as the CLI expects back.
+fn with_answers(input: &Value, answers: &[String]) -> Value {
+    let mut updated = input.as_object().cloned().unwrap_or_default();
+    let by_question: serde_json::Map<String, Value> = input["questions"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .zip(answers)
+        .filter_map(|(question, answer)| {
+            Some((
+                question["question"].as_str()?.to_owned(),
+                Value::from(answer.as_str()),
+            ))
+        })
+        .collect();
+    updated.insert("answers".into(), Value::Object(by_question));
+    Value::Object(updated)
 }
 
 fn find() -> Option<PathBuf> {
@@ -475,5 +543,41 @@ mod tests {
                 status: DoneStatus::Completed
             })]
         ));
+    }
+
+    #[test]
+    fn ask_user_question_becomes_questions() {
+        let request = json!({
+            "type": "control_request",
+            "request_id": "r1",
+            "request": {
+                "subtype": "can_use_tool",
+                "tool_name": "AskUserQuestion",
+                "input": { "questions": [
+                    { "header": "DB", "question": "Which db?", "options": [{ "label": "SQLite", "description": "local" }, "Postgres"] },
+                    { "question": "Extras?", "options": ["Auth", "Logs"], "multiSelect": true },
+                ] },
+            },
+        });
+        let events = normalize(&request);
+        let [RunEvent::Agent(AgentEvent::Questions { id, questions })] = events.as_slice() else {
+            panic!("expected questions");
+        };
+        assert_eq!(id, "r1");
+        assert_eq!(questions[0].options[0].description, "local");
+        assert_eq!(questions[0].options[1].label, "Postgres");
+        assert!(questions[1].multi_select);
+    }
+
+    #[test]
+    fn answers_are_keyed_by_question_text() {
+        let input =
+            json!({ "questions": [{ "question": "Which db?" }, { "question": "Extras?" }] });
+        let updated = with_answers(&input, &["SQLite".into(), "Auth, Logs".into()]);
+        assert_eq!(
+            updated["answers"],
+            json!({ "Which db?": "SQLite", "Extras?": "Auth, Logs" })
+        );
+        assert!(updated["questions"].is_array());
     }
 }

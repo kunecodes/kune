@@ -17,7 +17,14 @@ pub struct StartRequest {
 pub enum Input {
     Prompt(String),
     Interrupt,
-    Answer { id: String, allow: bool },
+    Answer {
+        id: String,
+        allow: bool,
+    },
+    Answers {
+        id: String,
+        answers: Option<Vec<String>>,
+    },
 }
 
 pub enum RunEvent {
