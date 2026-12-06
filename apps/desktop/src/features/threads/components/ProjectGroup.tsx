@@ -8,8 +8,9 @@ import { newThread } from "@/features/threads/store";
 import { cn } from "@/lib/cn";
 import { Button, Collapsible, ContextMenu, Tooltip } from "@/ui";
 
-export function ProjectGroup({ project }: { project: Project }) {
-    const open = useProjects((s) => !s.collapsed[project.id]);
+export function ProjectGroup({ project, query }: { project: Project; query: string }) {
+    const expanded = useProjects((s) => !s.collapsed[project.id]);
+    const open = expanded || query !== "";
     const missing = useProjects((s) => s.missing[project.id] ?? false);
     const setCollapsed = useProjects((s) => s.setCollapsed);
     const startThread = () => newThread(project.id);
@@ -82,7 +83,7 @@ export function ProjectGroup({ project }: { project: Project }) {
                     </ContextMenu.Content>
                 </ContextMenu>
                 <Collapsible.Panel>
-                    <ProjectThreads project={project} />
+                    <ProjectThreads project={project} query={query} />
                 </Collapsible.Panel>
             </Collapsible>
         </li>

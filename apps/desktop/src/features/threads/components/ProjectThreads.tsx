@@ -4,6 +4,11 @@ import { HarnessIcon } from "@/features/harnesses/components/HarnessIcon";
 import { samePath } from "@/features/projects/paths";
 import { ThreadMenuItems } from "@/features/threads/components/ThreadMenuItems";
 import {
+    projectNameMatches,
+    threadMatches,
+    threadTitle
+} from "@/features/threads/search";
+import {
     openThread,
     type PendingRequest,
     useLiveTurn,
@@ -15,11 +20,17 @@ import { cn } from "@/lib/cn";
 import { formatAgo, formatElapsed, useNow } from "@/lib/time";
 import { ContextMenu, Tooltip } from "@/ui";
 
-export function ProjectThreads({ project }: { project: Project }) {
+export function ProjectThreads({ project, query }: { project: Project; query: string }) {
     const all = useThreads((s) => s.threads);
     const activeId = useThreads((s) => s.activeId);
+    // A project whose name matches shows all its threads.
+    const filter = query && !projectNameMatches(project, query) ? query : "";
     const threads = all
-        .filter((thread) => samePath(thread.projectPath, project.path))
+        .filter(
+            (thread) =>
+                samePath(thread.projectPath, project.path) &&
+                threadMatches(thread, filter)
+        )
         .sort((a, b) => Number(b.pinned) - Number(a.pinned));
 
     if (threads.length === 0) {
@@ -80,7 +91,7 @@ function ThreadRow({ thread, active }: { thread: Thread; active: boolean }) {
                             status === "running" && "shimmer text-muted"
                         )}
                     >
-                        {thread.title ?? "New thread"}
+                        {threadTitle(thread)}
                     </span>
                     {thread.pinned && (
                         <PushPinIcon
