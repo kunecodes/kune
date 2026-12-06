@@ -17,7 +17,7 @@ export function SettingsSidebar({
     searching
 }: SettingsSidebarProps) {
     return (
-        <aside className="flex w-60 shrink-0 flex-col gap-3 border-r border-border bg-bg p-2">
+        <aside className="flex w-52 shrink-0 flex-col gap-2 border-r border-border bg-bg p-2">
             <SettingsSearch value={query} onChange={onQueryChange} />
             <CategoryNav
                 active={pageId}

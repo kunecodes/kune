@@ -12,7 +12,7 @@ export function SearchResults({ query }: { query: string }) {
     }
 
     return matches.map((page) => (
-        <div key={page.id} className="pt-2">
+        <div key={page.id} className="pt-4 first:pt-1">
             <h3 className="text-xs font-medium tracking-wide text-muted uppercase">
                 {page.label}
             </h3>

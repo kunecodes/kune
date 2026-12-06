@@ -13,8 +13,8 @@ export function SettingsContent({ query, pageId, searching }: SettingsContentPro
 
     return (
         <section className="flex min-w-0 flex-1 flex-col">
-            <div className="px-6 pt-5 pb-2 pr-12">
-                <Modal.Title>{searching ? "Search results" : page.label}</Modal.Title>
+            <div className="px-6 pt-3 pb-2 pr-12">
+                <Modal.Title className="text-lg leading-8">{searching ? "Search results" : page.label}</Modal.Title>
             </div>
             <div className="min-h-0 flex-1 overflow-y-auto px-6 pb-6">
                 {searching ? <SearchResults query={query} /> : page.render("")}
