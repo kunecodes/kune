@@ -5,7 +5,9 @@ import {
     useThreads,
     useThreadStatus
 } from "@/features/threads/store";
+import { ThreadMenuItems } from "@/features/threads/components/ThreadMenuItems";
 import { cn } from "@/lib/cn";
+import { ContextMenu } from "@/ui";
 
 export function ProjectThreads({ project }: { project: Project }) {
     const all = useThreads((s) => s.threads);
@@ -40,25 +42,32 @@ function ThreadRow({ thread, active }: { thread: Thread; active: boolean }) {
     const status = useThreadStatus(thread.id);
 
     return (
-        <button
-            type="button"
-            onClick={() => openThread(thread.id)}
-            data-active={active || undefined}
-            className={cn(
-                "flex h-7 w-full min-w-0 items-center gap-2 rounded-md pr-2 pl-7 text-left text-base text-muted",
-                "transition-[color,background-color] hover:bg-raised hover:text-text",
-                "data-active:bg-raised data-active:text-text"
-            )}
-        >
-            <span className="min-w-0 flex-1 truncate">
-                {thread.title ?? "New thread"}
-            </span>
-            {status === "running" && (
-                <span className="size-1.5 shrink-0 animate-pulse rounded-full bg-muted" />
-            )}
-            {status === "unread" && (
-                <span className="size-1.5 shrink-0 rounded-full bg-accent" />
-            )}
-        </button>
+        <ContextMenu>
+            <ContextMenu.Trigger>
+                <button
+                    type="button"
+                    onClick={() => openThread(thread.id)}
+                    data-active={active || undefined}
+                    className={cn(
+                        "flex h-7 w-full min-w-0 items-center gap-2 rounded-md pr-2 pl-7 text-left text-base text-muted",
+                        "transition-[color,background-color] hover:bg-raised hover:text-text",
+                        "data-active:bg-raised data-active:text-text"
+                    )}
+                >
+                    <span className="min-w-0 flex-1 truncate">
+                        {thread.title ?? "New thread"}
+                    </span>
+                    {status === "running" && (
+                        <span className="size-1.5 shrink-0 animate-pulse rounded-full bg-muted" />
+                    )}
+                    {status === "unread" && (
+                        <span className="size-1.5 shrink-0 rounded-full bg-accent" />
+                    )}
+                </button>
+            </ContextMenu.Trigger>
+            <ContextMenu.Content>
+                <ThreadMenuItems thread={thread} />
+            </ContextMenu.Content>
+        </ContextMenu>
     );
 }
