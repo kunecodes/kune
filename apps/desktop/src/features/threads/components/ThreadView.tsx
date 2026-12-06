@@ -1,3 +1,4 @@
+import { ArrowDownIcon } from "@phosphor-icons/react";
 import { useMemo, useRef } from "react";
 import {
     answerPermission,
@@ -13,7 +14,26 @@ import { toastError } from "@/features/threads/errors";
 import { useStickToBottom } from "@/features/threads/hooks/useStickToBottom";
 import { isRunning, useThreadEvents, useThreads } from "@/features/threads/store";
 import { toBlocks, toTurns } from "@/features/threads/timeline";
+import { cn } from "@/lib/cn";
 import { toast } from "@/ui";
+
+function JumpToLatest({ visible, onJump }: { visible: boolean; onJump: () => void }) {
+    return (
+        <button
+            type="button"
+            onClick={onJump}
+            tabIndex={visible ? 0 : -1}
+            aria-hidden={!visible}
+            className={cn(
+                "absolute bottom-3 left-1/2 flex h-7 -translate-x-1/2 cursor-pointer items-center gap-1.5 rounded-full border border-border bg-raised pr-3 pl-2.5 text-sm text-text shadow-lg shadow-shadow/40 outline-none transition-[opacity,translate] duration-150 hover:bg-hover focus-visible:ring-1 focus-visible:ring-accent motion-reduce:transition-none",
+                visible ? "opacity-100" : "pointer-events-none translate-y-2 opacity-0"
+            )}
+        >
+            <ArrowDownIcon weight="bold" className="size-3" />
+            Jump to latest
+        </button>
+    );
+}
 
 export function ThreadView({ threadId }: { threadId: string }) {
     const events = useThreadEvents(threadId);
@@ -26,7 +46,14 @@ export function ThreadView({ threadId }: { threadId: string }) {
         [thread?.projectPath, thread?.harness]
     );
     const scrollerRef = useRef<HTMLDivElement>(null);
-    const { onScroll, pin } = useStickToBottom(scrollerRef, events);
+    const contentRef = useRef<HTMLDivElement>(null);
+    const { onScroll, pin, jumpToEnd, away } = useStickToBottom({
+        id: threadId,
+        scrollerRef,
+        contentRef,
+        content: events,
+        live: running
+    });
 
     const send = (prompt: string) => {
         if (running) {
@@ -41,28 +68,34 @@ export function ThreadView({ threadId }: { threadId: string }) {
 
     return (
         <div className="flex min-h-0 flex-1 flex-col">
-            <div
-                ref={scrollerRef}
-                onScroll={onScroll}
-                className="min-h-0 flex-1 overflow-y-auto"
-            >
-                <ThreadContext value={context}>
-                    <div className="mx-auto flex w-full max-w-2xl flex-col gap-6 px-6 py-6">
-                        {turns.map((turn, i) => (
-                            <div key={turn.key} className="flex flex-col gap-6">
-                                {turn.prompt && (
-                                    <div className="max-w-[80%] self-end rounded-2xl rounded-br-md bg-surface px-3.5 py-2 text-md whitespace-pre-wrap text-text">
-                                        {turn.prompt.text}
-                                    </div>
-                                )}
-                                <AssistantTurn
-                                    turn={turn}
-                                    live={running && i === turns.length - 1}
-                                />
-                            </div>
-                        ))}
-                    </div>
-                </ThreadContext>
+            <div className="relative flex min-h-0 flex-1 flex-col">
+                <div
+                    ref={scrollerRef}
+                    onScroll={onScroll}
+                    className="min-h-0 flex-1 overflow-y-auto"
+                >
+                    <ThreadContext value={context}>
+                        <div
+                            ref={contentRef}
+                            className="mx-auto flex w-full max-w-2xl flex-col gap-6 px-6 py-6"
+                        >
+                            {turns.map((turn, i) => (
+                                <div key={turn.key} className="flex flex-col gap-6">
+                                    {turn.prompt && (
+                                        <div className="max-w-[80%] self-end rounded-2xl rounded-br-md bg-surface px-3.5 py-2 text-md whitespace-pre-wrap text-text">
+                                            {turn.prompt.text}
+                                        </div>
+                                    )}
+                                    <AssistantTurn
+                                        turn={turn}
+                                        live={running && i === turns.length - 1}
+                                    />
+                                </div>
+                            ))}
+                        </div>
+                    </ThreadContext>
+                </div>
+                <JumpToLatest visible={away} onJump={jumpToEnd} />
             </div>
             <div className="mx-auto w-full max-w-2xl px-6 pb-4">
                 <ThreadShelf
