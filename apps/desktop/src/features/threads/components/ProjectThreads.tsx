@@ -1,5 +1,6 @@
 import type { Project, Thread } from "@kunecodes/shared";
 import { ArrowSquareOutIcon, PushPinIcon } from "@phosphor-icons/react";
+import { useState } from "react";
 import { HarnessIcon } from "@/features/harnesses/components/HarnessIcon";
 import { samePath } from "@/features/projects/paths";
 import { ThreadMenuItems } from "@/features/threads/components/ThreadMenuItems";
@@ -21,6 +22,7 @@ import { formatAgo, formatElapsed, useNow } from "@/lib/time";
 import { ContextMenu, Skeleton, Tooltip } from "@/ui";
 
 const TITLE_WIDTHS = ["w-3/5", "w-4/5", "w-1/2", "w-2/3"];
+const VISIBLE_THREADS = 8;
 
 export function ThreadRowsSkeleton({ count = 2 }: { count?: number }) {
     return (
@@ -48,6 +50,7 @@ export function ProjectThreads({ project, query }: { project: Project; query: st
     const activeId = useThreads((s) => s.activeId);
     // A project whose name matches shows all its threads.
     const filter = query && !projectNameMatches(project, query) ? query : "";
+    const [showAll, setShowAll] = useState(false);
     const threads = all
         .filter(
             (thread) =>
@@ -55,6 +58,11 @@ export function ProjectThreads({ project, query }: { project: Project; query: st
                 threadMatches(thread, filter)
         )
         .sort((a, b) => Number(b.pinned) - Number(a.pinned));
+    const collapsible = !filter && threads.length > VISIBLE_THREADS;
+    const shown =
+        collapsible && !showAll
+            ? threads.filter((thread, i) => i < VISIBLE_THREADS || thread.id === activeId)
+            : threads;
 
     if (!loaded && threads.length === 0) {
         return (
@@ -74,7 +82,7 @@ export function ProjectThreads({ project, query }: { project: Project; query: st
 
     return (
         <ul className="flex flex-col gap-0.5 py-0.5">
-            {threads.map((thread) => (
+            {shown.map((thread) => (
                 <li key={thread.id}>
                     <ThreadRow
                         thread={thread}
@@ -82,6 +90,17 @@ export function ProjectThreads({ project, query }: { project: Project; query: st
                     />
                 </li>
             ))}
+            {collapsible && (
+                <li>
+                    <button
+                        type="button"
+                        onClick={() => setShowAll(!showAll)}
+                        className="flex h-6 cursor-pointer items-center rounded-md pr-2 pl-7 text-xs text-muted/75 transition-colors hover:text-text"
+                    >
+                        {showAll ? "Show less" : `Show ${threads.length - shown.length} more`}
+                    </button>
+                </li>
+            )}
         </ul>
     );
 }
