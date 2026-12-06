@@ -18,10 +18,33 @@ import {
 } from "@/features/threads/store";
 import { cn } from "@/lib/cn";
 import { formatAgo, formatElapsed, useNow } from "@/lib/time";
-import { ContextMenu, Tooltip } from "@/ui";
+import { ContextMenu, Skeleton, Tooltip } from "@/ui";
+
+const TITLE_WIDTHS = ["w-3/5", "w-4/5", "w-1/2", "w-2/3"];
+
+export function ThreadRowsSkeleton({ count = 2 }: { count?: number }) {
+    return (
+        <ul aria-busy aria-label="Loading threads" className="flex flex-col gap-0.5 py-0.5">
+            {Array.from({ length: count }, (_, i) => (
+                <li key={i} className="flex h-7 items-center gap-1.5 pr-2 pl-1.5">
+                    <span className="flex size-4 shrink-0 items-center justify-center">
+                        <Skeleton className="size-3 rounded-sm" />
+                    </span>
+                    <span className="min-w-0 flex-1">
+                        <Skeleton
+                            className={cn("h-2.5 rounded-sm", TITLE_WIDTHS[i % TITLE_WIDTHS.length])}
+                        />
+                    </span>
+                    <Skeleton className="h-2.5 w-5 rounded-sm" />
+                </li>
+            ))}
+        </ul>
+    );
+}
 
 export function ProjectThreads({ project, query }: { project: Project; query: string }) {
     const all = useThreads((s) => s.threads);
+    const loaded = useThreads((s) => s.loaded);
     const activeId = useThreads((s) => s.activeId);
     // A project whose name matches shows all its threads.
     const filter = query && !projectNameMatches(project, query) ? query : "";
@@ -32,6 +55,14 @@ export function ProjectThreads({ project, query }: { project: Project; query: st
                 threadMatches(thread, filter)
         )
         .sort((a, b) => Number(b.pinned) - Number(a.pinned));
+
+    if (!loaded && threads.length === 0) {
+        return (
+            <Skeleton.Delay>
+                <ThreadRowsSkeleton />
+            </Skeleton.Delay>
+        );
+    }
 
     if (threads.length === 0) {
         return (

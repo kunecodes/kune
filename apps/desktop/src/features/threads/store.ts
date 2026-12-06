@@ -25,6 +25,7 @@ export interface LiveTurn {
 
 interface ThreadsState {
     threads: Thread[];
+    loaded: boolean;
     activeId: string | null;
     events: Record<string, ThreadEvent[]>;
     live: Record<string, LiveTurn>;
@@ -36,6 +37,7 @@ export const useThreads = create<ThreadsState>()(
     persist(
         (): ThreadsState => ({
             threads: [],
+            loaded: false,
             activeId: null,
             events: {},
             live: {},
@@ -52,6 +54,11 @@ const NO_EVENTS: ThreadEvent[] = [];
 
 export function useThreadEvents(threadId: string): ThreadEvent[] {
     return useThreads((s) => s.events[threadId] ?? NO_EVENTS);
+}
+
+// A thread's events are only ever a complete prefix, so having a list at all means its history is in.
+export function useHistoryLoaded(threadId: string): boolean {
+    return useThreads((s) => s.events[threadId] !== undefined);
 }
 
 export function isRunning(events: ThreadEvent[]): boolean {
@@ -93,6 +100,8 @@ export async function loadThreads(): Promise<void> {
         });
     } catch (err) {
         console.error("threads: load failed", err);
+    } finally {
+        useThreads.setState({ loaded: true });
     }
 }
 
@@ -136,7 +145,8 @@ export async function startThread(
     const thread = await createThread(projectPath);
     useThreads.setState((s) => ({
         threads: [thread, ...s.threads],
-        activeId: thread.id
+        activeId: thread.id,
+        events: { ...s.events, [thread.id]: s.events[thread.id] ?? [] }
     }));
     await sendPrompt(thread.id, prompt);
 }
@@ -168,6 +178,12 @@ async function catchUp(threadId: string): Promise<void> {
         ingest(threadId, await threadHistory(threadId, lastSeq(threadId)));
     } catch (err) {
         console.error("threads: history failed", err);
+    } finally {
+        useThreads.setState((s) =>
+            s.events[threadId]
+                ? s
+                : { events: { ...s.events, [threadId]: [] } }
+        );
     }
 }
 

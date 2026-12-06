@@ -1,4 +1,4 @@
-import type { ComponentProps } from "react";
+import { type ComponentProps, type ReactNode, useEffect, useState } from "react";
 import { cn } from "@/lib/cn";
 
 const animations = {
@@ -47,4 +47,21 @@ function SkeletonText({ lines = 3, animation, className, ...props }: SkeletonTex
     );
 }
 
+export interface SkeletonDelayProps {
+    ms?: number;
+    children: ReactNode;
+}
+
+// Holds children back for `ms` after mount, so loads that finish quickly never flash a skeleton.
+function SkeletonDelay({ ms = 150, children }: SkeletonDelayProps) {
+    const [shown, setShown] = useState(ms <= 0);
+    useEffect(() => {
+        if (ms <= 0) return;
+        const timer = setTimeout(() => setShown(true), ms);
+        return () => clearTimeout(timer);
+    }, [ms]);
+    return shown ? children : null;
+}
+
 Skeleton.Text = SkeletonText;
+Skeleton.Delay = SkeletonDelay;

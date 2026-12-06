@@ -12,10 +12,34 @@ import { AssistantTurn } from "@/features/threads/components/timeline/AssistantT
 import { ThreadContext } from "@/features/threads/context";
 import { toastError } from "@/features/threads/errors";
 import { useStickToBottom } from "@/features/threads/hooks/useStickToBottom";
-import { isRunning, useThreadEvents, useThreads } from "@/features/threads/store";
+import {
+    isRunning,
+    useHistoryLoaded,
+    useThreadEvents,
+    useThreads
+} from "@/features/threads/store";
 import { toBlocks, toTurns } from "@/features/threads/timeline";
 import { cn } from "@/lib/cn";
-import { toast } from "@/ui";
+import { Skeleton, toast } from "@/ui";
+
+function TimelineSkeleton() {
+    return (
+        <div aria-busy aria-label="Loading messages" className="flex flex-col gap-6">
+            {[
+                { prompt: "w-2/5", lines: 3 },
+                { prompt: "w-1/3", lines: 4 },
+                { prompt: "w-1/2", lines: 2 }
+            ].map((turn, i) => (
+                <div key={i} className="flex flex-col gap-6">
+                    <Skeleton
+                        className={cn("h-9 self-end rounded-2xl rounded-br-md", turn.prompt)}
+                    />
+                    <Skeleton.Text lines={turn.lines} />
+                </div>
+            ))}
+        </div>
+    );
+}
 
 function JumpToLatest({ visible, onJump }: { visible: boolean; onJump: () => void }) {
     return (
@@ -37,6 +61,7 @@ function JumpToLatest({ visible, onJump }: { visible: boolean; onJump: () => voi
 
 export function ThreadView({ threadId }: { threadId: string }) {
     const events = useThreadEvents(threadId);
+    const loaded = useHistoryLoaded(threadId);
     const blocks = useMemo(() => toBlocks(events), [events]);
     const turns = useMemo(() => toTurns(blocks), [blocks]);
     const running = isRunning(events);
@@ -79,6 +104,11 @@ export function ThreadView({ threadId }: { threadId: string }) {
                             ref={contentRef}
                             className="mx-auto flex w-full max-w-2xl flex-col gap-6 px-6 py-6"
                         >
+                            {!loaded && (
+                                <Skeleton.Delay>
+                                    <TimelineSkeleton />
+                                </Skeleton.Delay>
+                            )}
                             {turns.map((turn, i) => (
                                 <div key={turn.key} className="flex flex-col gap-6">
                                     {turn.prompt && (

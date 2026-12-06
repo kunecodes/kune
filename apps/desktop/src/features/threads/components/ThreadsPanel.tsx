@@ -4,13 +4,15 @@ import { useShortcutText } from "@/features/keybindings/bindings";
 import { samePath } from "@/features/projects/paths";
 import { addProject, useProjects } from "@/features/projects/store";
 import { ProjectGroup } from "@/features/threads/components/ProjectGroup";
+import { ThreadRowsSkeleton } from "@/features/threads/components/ProjectThreads";
 import {
     normalizeQuery,
     projectNameMatches,
     threadMatches
 } from "@/features/threads/search";
 import { useThreads } from "@/features/threads/store";
-import { Button, Input, Tooltip } from "@/ui";
+import { cn } from "@/lib/cn";
+import { Button, Input, Skeleton, Tooltip } from "@/ui";
 
 export function ThreadsPanel() {
     const addShortcut = useShortcutText("project.add");
@@ -71,7 +73,13 @@ function ProjectList({ query }: { query: string }) {
     const loaded = useProjects((s) => s.loaded);
     const threads = useThreads((s) => s.threads);
 
-    if (!loaded) return null;
+    if (!loaded) {
+        return (
+            <Skeleton.Delay>
+                <ProjectListSkeleton />
+            </Skeleton.Delay>
+        );
+    }
     if (projects.length === 0) return <EmptyProjects />;
 
     const visible = query
@@ -98,6 +106,22 @@ function ProjectList({ query }: { query: string }) {
         <ul className="flex flex-col gap-0.5 px-1.5 pb-2">
             {visible.map((project) => (
                 <ProjectGroup key={project.id} project={project} query={query} />
+            ))}
+        </ul>
+    );
+}
+
+function ProjectListSkeleton() {
+    return (
+        <ul aria-busy aria-label="Loading projects" className="flex flex-col gap-0.5 px-1.5 pb-2">
+            {["w-1/3", "w-2/5"].map((width, i) => (
+                <li key={i}>
+                    <div className="flex h-7 items-center gap-1.5 pr-7 pl-1.5">
+                        <Skeleton className="size-4 rounded-sm" />
+                        <Skeleton className={cn("h-3 rounded-sm", width)} />
+                    </div>
+                    <ThreadRowsSkeleton count={3 - i} />
+                </li>
             ))}
         </ul>
     );
