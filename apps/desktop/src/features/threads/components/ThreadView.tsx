@@ -48,17 +48,8 @@ export function ThreadView({ threadId }: { threadId: string }) {
                             running={running}
                         />
                     ))}
-                    {running && (
-                        <div className="flex items-center gap-3 text-sm text-muted">
-                            {!streaming && <span>Working…</span>}
-                            <button
-                                type="button"
-                                onClick={() => void interruptThread(threadId)}
-                                className="hover:text-text"
-                            >
-                                Stop
-                            </button>
-                        </div>
+                    {running && !streaming && (
+                        <div className="text-sm text-muted">Working…</div>
                     )}
                 </div>
             </div>
@@ -77,7 +68,15 @@ export function ThreadView({ threadId }: { threadId: string }) {
                         )
                     }
                 />
-                <Composer onSend={send} />
+                <Composer
+                    running={running}
+                    onSend={send}
+                    onStop={() =>
+                        interruptThread(threadId).catch(
+                            toastError("Couldn't stop")
+                        )
+                    }
+                />
             </div>
         </div>
     );

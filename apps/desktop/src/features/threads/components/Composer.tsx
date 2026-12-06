@@ -5,7 +5,7 @@ import {
     useRef,
     useState
 } from "react";
-import { ArrowUpIcon, PaperclipIcon } from "@phosphor-icons/react";
+import { ArrowUpIcon, PaperclipIcon, StopIcon } from "@phosphor-icons/react";
 import { useResizeObserver } from "@/hooks/useResizeObserver";
 import { cn } from "@/lib/cn";
 import { Tooltip } from "@/ui";
@@ -14,15 +14,24 @@ const MORPH_MS = 200;
 const MORPH_EASING = "cubic-bezier(0.22,1,0.36,1)";
 const MIN_MODEL_NAME = 56;
 
+const sendButton = cn(
+    "ml-1 inline-flex size-8 shrink-0 items-center justify-center rounded-full outline-none select-none",
+    "transition-[color,background-color,scale,opacity] duration-200 ease-out active:scale-[0.96] hover:opacity-90"
+);
+
 export interface ComposerProps {
     placeholder?: string;
+    running?: boolean;
     onSend?: (prompt: string) => boolean | void;
+    onStop?: () => void;
     className?: string;
 }
 
 export function Composer({
     placeholder = "Ask anything",
+    running = false,
     onSend,
+    onStop,
     className
 }: ComposerProps) {
     const [draft, setDraft] = useState("");
@@ -238,21 +247,33 @@ export function Composer({
                                 High
                             </span>
                         </button>
-                        <Tooltip content="Send" shortcut="Enter">
-                            <button
-                                type="submit"
-                                aria-label="Send"
-                                disabled={!prompt}
-                                className={cn(
-                                    "ml-1 inline-flex size-8 shrink-0 items-center justify-center rounded-full outline-none select-none",
-                                    "transition-[color,background-color,scale,opacity] duration-200 ease-out active:scale-[0.96]",
-                                    "bg-accent text-accent-fg hover:opacity-90",
-                                    "disabled:bg-hover disabled:text-muted/75 disabled:hover:opacity-100 disabled:active:scale-100"
-                                )}
-                            >
-                                <ArrowUpIcon className="size-4" weight="bold" />
-                            </button>
-                        </Tooltip>
+                        {running ? (
+                            <Tooltip content="Stop">
+                                <button
+                                    type="button"
+                                    aria-label="Stop"
+                                    onClick={onStop}
+                                    className={cn(sendButton, "bg-text text-surface")}
+                                >
+                                    <StopIcon className="size-3.5" weight="fill" />
+                                </button>
+                            </Tooltip>
+                        ) : (
+                            <Tooltip content="Send" shortcut="Enter">
+                                <button
+                                    type="submit"
+                                    aria-label="Send"
+                                    disabled={!prompt}
+                                    className={cn(
+                                        sendButton,
+                                        "bg-accent text-accent-fg",
+                                        "disabled:bg-hover disabled:text-muted/75 disabled:hover:opacity-100 disabled:active:scale-100"
+                                    )}
+                                >
+                                    <ArrowUpIcon className="size-4" weight="bold" />
+                                </button>
+                            </Tooltip>
+                        )}
                     </div>
                 </div>
             </div>
