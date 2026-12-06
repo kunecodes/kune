@@ -4,13 +4,15 @@ import { samePath } from "@/features/projects/paths";
 import { ThreadMenuItems } from "@/features/threads/components/ThreadMenuItems";
 import {
     openThread,
+    type PendingRequest,
+    useLiveTurn,
     useThreadLastAt,
     useThreads,
     useThreadStatus
 } from "@/features/threads/store";
 import { cn } from "@/lib/cn";
-import { formatAgo, useNow } from "@/lib/time";
-import { ContextMenu } from "@/ui";
+import { formatAgo, formatElapsed, useNow } from "@/lib/time";
+import { ContextMenu, Tooltip } from "@/ui";
 
 export function ProjectThreads({ project }: { project: Project }) {
     const all = useThreads((s) => s.threads);
@@ -41,10 +43,18 @@ export function ProjectThreads({ project }: { project: Project }) {
     );
 }
 
+function waitingLabel(pending: PendingRequest[]): string {
+    const first = pending[0];
+    const more = pending.length > 1 ? ` (+${pending.length - 1} more)` : "";
+    if (first?.kind === "permission") return `Needs permission: ${first.tool}${more}`;
+    return `Has a question for you${more}`;
+}
+
 function ThreadRow({ thread, active }: { thread: Thread; active: boolean }) {
     const status = useThreadStatus(thread.id);
+    const live = useLiveTurn(thread.id);
     const lastAt = useThreadLastAt(thread);
-    const now = useNow(30_000);
+    const now = useNow(live ? 1000 : 30_000);
 
     return (
         <ContextMenu>
@@ -62,21 +72,36 @@ function ThreadRow({ thread, active }: { thread: Thread; active: boolean }) {
                     <span className="flex size-4 shrink-0 items-center justify-center">
                         <HarnessIcon harness={thread.harness} className="size-3" />
                     </span>
-                    <span className="min-w-0 flex-1 truncate">
+                    <span
+                        className={cn(
+                            "min-w-0 flex-1 truncate",
+                            // The shimmer highlight is text-colored, so it'd vanish on a hovered or active row.
+                            status === "running" && "shimmer text-muted"
+                        )}
+                    >
                         {thread.title ?? "New thread"}
                     </span>
-                    {status === "running" && (
-                        <span className="size-1.5 shrink-0 animate-pulse rounded-full bg-muted" />
-                    )}
                     {status === "unread" && (
                         <span className="size-1.5 shrink-0 rounded-full bg-accent" />
                     )}
-                    <time
-                        dateTime={new Date(lastAt).toISOString()}
-                        className="shrink-0 text-xs text-muted/75 tabular-nums"
-                    >
-                        {formatAgo(now - lastAt)}
-                    </time>
+                    {status === "input" && live ? (
+                        <Tooltip content={waitingLabel(live.pending)}>
+                            <span className="shrink-0 text-xs font-medium text-warning">
+                                Needs input
+                            </span>
+                        </Tooltip>
+                    ) : live ? (
+                        <span className="shrink-0 text-xs text-muted/75 tabular-nums">
+                            {formatElapsed(now - live.since)}
+                        </span>
+                    ) : (
+                        <time
+                            dateTime={new Date(lastAt).toISOString()}
+                            className="shrink-0 text-xs text-muted/75 tabular-nums"
+                        >
+                            {formatAgo(now - lastAt)}
+                        </time>
+                    )}
                 </button>
             </ContextMenu.Trigger>
             <ContextMenu.Content>

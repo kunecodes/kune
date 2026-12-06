@@ -10,12 +10,23 @@ import {
     threadHistory
 } from "@/features/threads/api";
 
-export type ThreadStatus = "idle" | "running" | "unread";
+export type ThreadStatus = "idle" | "running" | "input" | "unread";
+
+export type PendingRequest =
+    | { kind: "permission"; id: string; tool: string }
+    | { kind: "questions"; id: string };
+
+// A turn that hasn't hit `done`: when it started and what it's waiting on the user for.
+export interface LiveTurn {
+    since: number;
+    pending: PendingRequest[];
+}
 
 interface ThreadsState {
     threads: Thread[];
     activeId: string | null;
     events: Record<string, ThreadEvent[]>;
+    live: Record<string, LiveTurn>;
     // Last seq seen per thread; device-local.
     seen: Record<string, number>;
 }
@@ -26,6 +37,7 @@ export const useThreads = create<ThreadsState>()(
             threads: [],
             activeId: null,
             events: {},
+            live: {},
             seen: {}
         }),
         {
@@ -46,13 +58,18 @@ export function isRunning(events: ThreadEvent[]): boolean {
     return last !== undefined && last.event.type !== "done";
 }
 
+export function useLiveTurn(threadId: string): LiveTurn | undefined {
+    return useThreads((s) => s.live[threadId]);
+}
+
+// Most urgent first: waiting on the user, then working, then new since last opened.
 export function useThreadStatus(threadId: string): ThreadStatus {
     return useThreads((s) => {
-        const events = s.events[threadId] ?? NO_EVENTS;
-        if (isRunning(events)) return "running";
+        const live = s.live[threadId];
+        if (live) return live.pending.length > 0 ? "input" : "running";
         const stored =
             s.threads.find((thread) => thread.id === threadId)?.lastSeq ?? 0;
-        const last = Math.max(events.at(-1)?.seq ?? 0, stored);
+        const last = Math.max(s.events[threadId]?.at(-1)?.seq ?? 0, stored);
         return s.activeId !== threadId && last > (s.seen[threadId] ?? 0)
             ? "unread"
             : "idle";
@@ -161,10 +178,48 @@ function ingest(threadId: string, incoming: ThreadEvent[]): void {
         const seen =
             s.activeId === threadId ? { ...s.seen, [threadId]: last } : s.seen;
 
+        const live = { ...s.live };
+        const turn = added.reduce(advance, live[threadId]);
+        if (turn) live[threadId] = turn;
+        else delete live[threadId];
+
         return {
             events: { ...s.events, [threadId]: [...list, ...added] },
+            live,
             threads,
             seen
         };
     });
+}
+
+function advance(
+    turn: LiveTurn | undefined,
+    { at, event }: ThreadEvent
+): LiveTurn | undefined {
+    if (event.type === "done") return undefined;
+    const current: LiveTurn = event.type === "prompt" || !turn ? { since: at, pending: [] } : turn;
+    switch (event.type) {
+        case "permissionRequest":
+            return {
+                ...current,
+                pending: [...current.pending, { kind: "permission", id: event.id, tool: event.tool }]
+            };
+        case "questions":
+            return {
+                ...current,
+                pending: [...current.pending, { kind: "questions", id: event.id }]
+            };
+        case "permissionResolved":
+            return {
+                ...current,
+                pending: current.pending.filter((r) => r.kind !== "permission" || r.id !== event.id)
+            };
+        case "questionsAnswered":
+            return {
+                ...current,
+                pending: current.pending.filter((r) => r.kind !== "questions" || r.id !== event.id)
+            };
+        default:
+            return current;
+    }
 }
