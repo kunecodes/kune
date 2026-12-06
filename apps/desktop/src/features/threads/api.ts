@@ -2,7 +2,12 @@ import type { Thread, ThreadEvent } from "@kunecodes/shared";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import { backend } from "@/lib/backend";
 
-export const listThreads = () => backend<Thread[]>("threads_list");
+const demo = () => import("@/features/threads/demo");
+
+export const listThreads = () =>
+    backend<Thread[]>("threads_list", undefined, () =>
+        demo().then((d) => d.demoThreads())
+    );
 
 export const createThread = (projectPath: string, harness = "claude") =>
     backend<Thread>("threads_create", { projectPath, harness });
@@ -11,7 +16,11 @@ export const sendPrompt = (threadId: string, prompt: string) =>
     backend<void>("threads_send", { threadId, prompt });
 
 export const threadHistory = (threadId: string, afterSeq = 0) =>
-    backend<ThreadEvent[]>("threads_history", { threadId, afterSeq });
+    backend<ThreadEvent[]>("threads_history", { threadId, afterSeq }, () =>
+        demo().then((d) =>
+            threadId === d.DEMO_THREAD_ID ? d.demoEvents(afterSeq) : []
+        )
+    );
 
 export const onThreadEvent = (
     handler: (event: ThreadEvent) => void

@@ -1,43 +1,53 @@
-import type { ThreadEvent, UserQuestion } from "@kunecodes/shared";
+import type { DoneStatus, ThreadEvent, UserQuestion } from "@kunecodes/shared";
+
+type TextKind = "prompt" | "text" | "reasoning" | "error";
 
 type TextBlock = {
-    kind: "prompt" | "text" | "reasoning" | "error" | "status";
-    key: number;
-    text: string;
-};
+    [K in TextKind]: { kind: K; key: number; at: number; text: string };
+}[TextKind];
 
 export type Block =
     | TextBlock
     | {
           kind: "tool";
           key: number;
+          at: number;
           id: string;
           name: string;
           input: unknown;
           output?: string;
+          isError?: boolean;
+          endedAt?: number;
+          permission?: BlockOf<"permission">;
       }
     | {
           kind: "permission";
           key: number;
+          at: number;
           id: string;
           tool: string;
           input: unknown;
           allowed?: boolean;
           open: boolean;
+          // Shown on the line of the call it asked about.
+          linked: boolean;
       }
     | {
           kind: "questions";
           key: number;
+          at: number;
           id: string;
           questions: UserQuestion[];
           answers?: string[] | null;
           open: boolean;
-      };
+      }
+    | { kind: "done"; key: number; at: number; status: DoneStatus };
 
-export type BlockOf<K extends "tool" | "permission" | "questions"> = Extract<
-    Block,
-    { kind: K }
->;
+export type BlockOf<K extends Block["kind"]> = Extract<Block, { kind: K }>;
+
+const sameCall = (tool: BlockOf<"tool">, request: BlockOf<"permission">) =>
+    tool.name === request.tool &&
+    JSON.stringify(tool.input) === JSON.stringify(request.input);
 
 // Folds a thread's events into what the timeline shows: deltas merge into one block,
 // and results and answers attach to the block that asked for them. A request stays open
@@ -55,16 +65,20 @@ export function toBlocks(events: ThreadEvent[]): Block[] {
     const find = <K extends "tool" | "permission" | "questions">(
         kind: K,
         id: string
-    ) =>
-        requests.get(`${kind}:${id}`) as BlockOf<K> | undefined;
+    ) => requests.get(`${kind}:${id}`) as BlockOf<K> | undefined;
+    const link = (tool: BlockOf<"tool">, request: BlockOf<"permission">) => {
+        tool.permission = request;
+        request.linked = true;
+    };
 
-    for (const { seq: key, event } of events) {
+    for (const { seq: key, at, event } of events) {
         if (event.type === "textDelta" || event.type === "reasoningDelta") {
             const kind = event.type === "textDelta" ? "text" : "reasoning";
             if (streaming?.kind === kind) streaming.text += event.text;
             else {
-                streaming = { kind, key, text: event.text };
-                push(streaming);
+                const block: TextBlock = { kind, key, at, text: event.text };
+                streaming = block;
+                push(block);
             }
             continue;
         }
@@ -73,34 +87,58 @@ export function toBlocks(events: ThreadEvent[]): Block[] {
         switch (event.type) {
             case "prompt":
             case "text":
-                push({ kind: event.type, key, text: event.text });
+                push({ kind: event.type, key, at, text: event.text });
                 break;
             case "error":
-                push({ kind: "error", key, text: event.message });
+                push({ kind: "error", key, at, text: event.message });
                 break;
-            case "toolCall":
-                push({
+            case "toolCall": {
+                const tool: BlockOf<"tool"> = {
                     kind: "tool",
                     key,
+                    at,
                     id: event.id,
                     name: event.name,
                     input: event.input
-                });
+                };
+                const request = [...open].find(
+                    (r): r is BlockOf<"permission"> =>
+                        r.kind === "permission" &&
+                        !r.linked &&
+                        sameCall(tool, r)
+                );
+                if (request) link(tool, request);
+                push(tool);
                 break;
+            }
             case "toolResult": {
                 const tool = find("tool", event.id);
-                if (tool) tool.output = event.output;
+                if (tool) {
+                    tool.output = event.output;
+                    tool.isError = event.isError;
+                    tool.endedAt = at;
+                }
                 break;
             }
             case "permissionRequest": {
                 const request: BlockOf<"permission"> = {
                     kind: "permission",
                     key,
+                    at,
                     id: event.id,
                     tool: event.tool,
                     input: event.input,
-                    open: true
+                    open: true,
+                    linked: false
                 };
+                const tool = blocks.findLast(
+                    (b): b is BlockOf<"tool"> =>
+                        b.kind === "tool" &&
+                        b.output === undefined &&
+                        !b.permission &&
+                        sameCall(b, request)
+                );
+                if (tool) link(tool, request);
                 push(request);
                 open.add(request);
                 break;
@@ -118,6 +156,7 @@ export function toBlocks(events: ThreadEvent[]): Block[] {
                 const asked: BlockOf<"questions"> = {
                     kind: "questions",
                     key,
+                    at,
                     id: event.id,
                     questions: event.questions,
                     open: true
@@ -138,10 +177,35 @@ export function toBlocks(events: ThreadEvent[]): Block[] {
             case "done":
                 for (const request of open) request.open = false;
                 open.clear();
-                if (event.status === "interrupted")
-                    push({ kind: "status", key, text: "Stopped" });
+                push({ kind: "done", key, at, status: event.status });
                 break;
         }
     }
     return blocks;
+}
+
+export type Turn = {
+    key: number;
+    prompt?: BlockOf<"prompt">;
+    // What the agent did and said, in order.
+    parts: Block[];
+    done?: BlockOf<"done">;
+};
+
+export function toTurns(blocks: Block[]): Turn[] {
+    const turns: Turn[] = [];
+    for (const block of blocks) {
+        if (block.kind === "prompt") {
+            turns.push({ key: block.key, prompt: block, parts: [] });
+            continue;
+        }
+        let turn = turns.at(-1);
+        if (!turn || turn.done) {
+            turn = { key: block.key, parts: [] };
+            turns.push(turn);
+        }
+        if (block.kind === "done") turn.done = block;
+        else turn.parts.push(block);
+    }
+    return turns;
 }

@@ -4,6 +4,7 @@ export * from "./Checkbox";
 export * from "./Collapsible";
 export * from "./ContextMenu";
 export * from "./Field";
+export * from "./FileIcon";
 export * from "./Input";
 export * from "./Kbd";
 export * from "./Menu";
