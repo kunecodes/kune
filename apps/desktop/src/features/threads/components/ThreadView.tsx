@@ -1,6 +1,12 @@
 import { useMemo, useRef } from "react";
-import { interruptThread, sendPrompt } from "@/features/threads/api";
+import {
+    answerPermission,
+    answerQuestions,
+    interruptThread,
+    sendPrompt
+} from "@/features/threads/api";
 import { Composer } from "@/features/threads/components/Composer";
+import { ThreadShelf } from "@/features/threads/components/shelf/ThreadShelf";
 import { ThreadBlock } from "@/features/threads/components/ThreadBlock";
 import { toastError } from "@/features/threads/errors";
 import { useStickToBottom } from "@/features/threads/hooks/useStickToBottom";
@@ -39,7 +45,6 @@ export function ThreadView({ threadId }: { threadId: string }) {
                         <ThreadBlock
                             key={block.key}
                             block={block}
-                            threadId={threadId}
                             running={running}
                         />
                     ))}
@@ -58,6 +63,20 @@ export function ThreadView({ threadId }: { threadId: string }) {
                 </div>
             </div>
             <div className="mx-auto w-full max-w-2xl px-6 pb-4">
+                <ThreadShelf
+                    blocks={blocks}
+                    running={running}
+                    onPermission={(requestId, allow) =>
+                        answerPermission(threadId, requestId, allow).catch(
+                            toastError("Couldn't answer")
+                        )
+                    }
+                    onQuestions={(requestId, answers) =>
+                        answerQuestions(threadId, requestId, answers).catch(
+                            toastError("Couldn't answer")
+                        )
+                    }
+                />
                 <Composer onSend={send} />
             </div>
         </div>

@@ -43,6 +43,13 @@ The agent runtime is Rust crates under `src-tauri/crates/` (workspace root `src-
 
 Frontend: `features/threads/timeline.ts` folds events into display blocks; `ThreadBlock` renders them. The Threads sidebar (projects with their threads) lives in `features/threads`; `features/projects` stays independent of threads.
 
+## Shelf
+
+The tray tucked under the composer's top edge (`features/shelf/`). Place `<Shelf entries={...} />` right before a `Composer`; it hides itself when empty.
+
+- An entry is `{ id, priority, urgent?, render(openness) }`. Entries sort by priority (`SHELF_PRIORITY`: `request` > `notice` > `progress`); only one is open at a time. `urgent` ones open by themselves; folding the open one keeps the rest folded until a new urgent one arrives.
+- Render items with `ShelfItem` (built on `Collapsible`): folded it's one row (`icon`, muted `label`, `summary`, `meta`, and an `action` like "Review" or a caret); open, its `title` takes the row and its children show below. Use `shelfBodyClassName` / `shelfActionsClassName` / `shelfBoxClassName` to line content up with the title.
+- Threads build their entries in `features/threads/components/shelf/ThreadShelf.tsx` (pending permissions and questions, the TodoWrite task list).
 ## Themes
 
 - Themes live in `features/theme/themes/` (one file per theme, e.g. `kune-dark.ts`) as typed `Theme` objects (`id`, `name`, `appearance: "dark" | "light"` for native `color-scheme`, `colors`); `ThemeColors` in `features/theme/types.ts` is the token contract, so a theme missing a token won't compile. Register new ones in `THEMES` (`features/theme/registry.ts`); they show up in the Settings → Appearance → Theme select automatically.

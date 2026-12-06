@@ -1,14 +1,12 @@
-import { PermissionPrompt } from "@/features/threads/components/PermissionPrompt";
-import { QuestionsPrompt } from "@/features/threads/components/QuestionsPrompt";
+import { PermissionRecord } from "@/features/threads/components/PermissionRecord";
+import { QuestionsRecord } from "@/features/threads/components/QuestionsRecord";
 import type { Block } from "@/features/threads/timeline";
 
 export function ThreadBlock({
     block,
-    threadId,
     running
 }: {
     block: Block;
-    threadId: string;
     running: boolean;
 }) {
     switch (block.kind) {
@@ -52,20 +50,8 @@ export function ThreadBlock({
                 </details>
             );
         case "permission":
-            return (
-                <PermissionPrompt
-                    block={block}
-                    threadId={threadId}
-                    running={running}
-                />
-            );
+            return <PermissionRecord block={block} running={running} />;
         case "questions":
-            return (
-                <QuestionsPrompt
-                    block={block}
-                    threadId={threadId}
-                    running={running}
-                />
-            );
+            return <QuestionsRecord block={block} running={running} />;
     }
 }
