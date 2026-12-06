@@ -1,7 +1,7 @@
 import type { Project } from "@kunecodes/shared";
 import { create } from "zustand";
 import { persist } from "zustand/middleware";
-import { findIcons, findMissing, pickFolder, readProjects, writeProjects } from "@/features/projects/persist";
+import { findHome, findIcons, findMissing, pickFolder, readProjects, writeProjects } from "@/features/projects/persist";
 import { folderName, samePath } from "@/features/projects/paths";
 
 interface ProjectsState {
@@ -12,6 +12,7 @@ interface ProjectsState {
     missing: Record<string, boolean>;
     // Icon data URLs by project id, found on startup and when a project is added.
     icons: Record<string, string>;
+    home: string | null;
     select: (id: string) => void;
     setCollapsed: (id: string, collapsed: boolean) => void;
     remove: (id: string) => void;
@@ -26,6 +27,7 @@ export const useProjects = create<ProjectsState>()(
             collapsed: {},
             missing: {},
             icons: {},
+            home: null,
             select: (selectedId) => set({ selectedId }),
             setCollapsed: (id, value) =>
                 set((s) => {
@@ -69,6 +71,7 @@ export function loadProjects(): Promise<void> {
         .then((projects) => {
             useProjects.setState({ projects, loaded: true });
             void loadIcons(projects);
+            void findHome().then((home) => useProjects.setState({ home }));
             return refreshMissing();
         })
         .catch((err) => {
