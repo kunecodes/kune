@@ -1,3 +1,8 @@
+mod title;
+
+#[cfg(test)]
+mod tests;
+
 use std::{
     collections::HashMap,
     path::PathBuf,
@@ -12,6 +17,11 @@ use kune_harness::{Events, Harness, HarnessError, Input, RunEvent, Session, Star
 use kune_proto::{AgentEvent, DoneStatus, Thread, ThreadEvent};
 use kune_store::{Store, StoreError};
 use tokio::sync::{broadcast, mpsc};
+
+use crate::title::title_from;
+
+// How long a session may sit between turns before its agent is shut down.
+const IDLE_TIMEOUT: Duration = Duration::from_secs(5 * 60);
 
 #[derive(Debug, thiserror::Error)]
 pub enum EngineError {
@@ -39,9 +49,9 @@ struct Inner {
     harnesses: HashMap<&'static str, Arc<dyn Harness>>,
     events: broadcast::Sender<ThreadEvent>,
     live: Mutex<HashMap<String, Live>>,
+    // Held from numbering an event to broadcasting it, so events go out in seq order.
     publishing: Mutex<()>,
     generations: AtomicU64,
-    idle_timeout: Duration,
 }
 
 // A thread's running agent. `generation` tells a restarted session's pump from the old one's;
@@ -55,14 +65,6 @@ struct Live {
 
 impl Engine {
     pub fn new(store: Store, harnesses: Vec<Arc<dyn Harness>>) -> Self {
-        Self::with_idle_timeout(store, harnesses, IDLE_TIMEOUT)
-    }
-
-    pub fn with_idle_timeout(
-        store: Store,
-        harnesses: Vec<Arc<dyn Harness>>,
-        idle_timeout: Duration,
-    ) -> Self {
         let harnesses = harnesses
             .into_iter()
             .map(|harness| (harness.id(), harness))
@@ -76,7 +78,6 @@ impl Engine {
                 live: Mutex::default(),
                 publishing: Mutex::default(),
                 generations: AtomicU64::new(0),
-                idle_timeout,
             }),
         }
     }
@@ -110,72 +111,61 @@ impl Engine {
     }
 
     pub fn send(&self, thread_id: &str, prompt: String) -> Result<()> {
-        let thread = self
-            .inner
+        let inner = &self.inner;
+        let thread = inner
             .store
             .thread(thread_id)?
             .ok_or_else(|| EngineError::UnknownThread(thread_id.to_owned()))?;
 
-        let mut live = self.inner.live.lock().unwrap();
+        let mut live = inner.live.lock().unwrap();
         if live.get(&thread.id).is_some_and(|session| session.busy) {
             return Err(EngineError::Busy);
         }
 
-        self.inner.publish(
+        inner.publish(
             &thread.id,
             AgentEvent::Prompt {
                 text: prompt.clone(),
             },
         )?;
-
         if thread.title.is_none() {
             let title = title_from(&prompt);
-            self.inner.store.set_title(&thread.id, &title)?;
-            self.inner
-                .publish(&thread.id, AgentEvent::Title { title })?;
+            inner.store.set_title(&thread.id, &title)?;
+            inner.publish(&thread.id, AgentEvent::Title { title })?;
         }
 
         if !live.contains_key(&thread.id) {
-            match self.start(&thread) {
-                Ok(session) => {
-                    live.insert(thread.id.clone(), session);
-                }
-                Err(err) => return self.inner.fail(&thread.id, err.to_string()),
-            }
+            match inner.start(&thread) {
+                Ok(session) => live.insert(thread.id.clone(), session),
+                Err(err) => return inner.fail(&thread.id, err.to_string()),
+            };
         }
 
-        let sent = live
-            .get(&thread.id)
-            .is_some_and(|session| session.input.send(Input::Prompt(prompt)).is_ok());
-        if !sent {
+        let session = live.get_mut(&thread.id).expect("started above");
+        if session.input.send(Input::Prompt(prompt)).is_err() {
             live.remove(&thread.id);
-            return self.inner.fail(
+            return inner.fail(
                 &thread.id,
                 "The agent stopped. Send again to restart it.".into(),
             );
         }
-        if let Some(session) = live.get_mut(&thread.id) {
-            session.busy = true;
-            session.turns += 1;
-        }
+        session.busy = true;
+        session.turns += 1;
         Ok(())
     }
 
     pub fn interrupt(&self, thread_id: &str) {
-        let live = self.inner.live.lock().unwrap();
-        if let Some(session) = live.get(thread_id).filter(|session| session.busy) {
-            let _ = session.input.send(Input::Interrupt);
-        }
+        self.deliver(thread_id, Input::Interrupt);
     }
 
-    pub fn answer(&self, thread_id: &str, request_id: String, allow: bool) {
-        let live = self.inner.live.lock().unwrap();
-        if let Some(session) = live.get(thread_id) {
-            let _ = session.input.send(Input::Answer {
+    pub fn answer_permission(&self, thread_id: &str, request_id: String, allow: bool) {
+        self.deliver(
+            thread_id,
+            Input::Permission {
                 id: request_id,
                 allow,
-            });
-        }
+            },
+        );
     }
 
     pub fn answer_questions(
@@ -184,15 +174,16 @@ impl Engine {
         request_id: String,
         answers: Option<Vec<String>>,
     ) {
-        let live = self.inner.live.lock().unwrap();
-        if let Some(session) = live.get(thread_id) {
-            let _ = session.input.send(Input::Answers {
+        self.deliver(
+            thread_id,
+            Input::Answers {
                 id: request_id,
                 answers,
-            });
-        }
+            },
+        );
     }
 
+    // Ends turns a previous run left open, so their threads don't look stuck working.
     pub fn recover(&self) -> Result<usize> {
         let open = self.inner.store.open_turns()?;
         let live = self.inner.live.lock().unwrap();
@@ -209,19 +200,24 @@ impl Engine {
         Ok(closed)
     }
 
-    fn start(&self, thread: &Thread) -> Result<Live> {
+    fn deliver(&self, thread_id: &str, input: Input) {
+        if let Some(session) = self.inner.live.lock().unwrap().get(thread_id) {
+            let _ = session.input.send(input);
+        }
+    }
+}
+
+impl Inner {
+    fn start(self: &Arc<Self>, thread: &Thread) -> Result<Live> {
         let harness = self
-            .inner
             .harnesses
             .get(thread.harness.as_str())
-            .cloned()
             .ok_or_else(|| EngineError::UnknownHarness(thread.harness.clone()))?;
-        let resume = self.inner.store.session_id(&thread.id)?;
         let Session { events, input } = harness.start(StartRequest {
             cwd: PathBuf::from(&thread.project_path),
-            resume,
+            resume: self.store.session_id(&thread.id)?,
         })?;
-        let generation = self.inner.generations.fetch_add(1, Ordering::Relaxed);
+        let generation = self.generations.fetch_add(1, Ordering::Relaxed);
         self.pump(thread.id.clone(), generation, events);
         Ok(Live {
             input,
@@ -231,8 +227,8 @@ impl Engine {
         })
     }
 
-    fn pump(&self, thread_id: String, generation: u64, mut events: Events) {
-        let inner = self.inner.clone();
+    fn pump(self: &Arc<Self>, thread_id: String, generation: u64, mut events: Events) {
+        let inner = self.clone();
         tokio::spawn(async move {
             while let Some(event) = events.recv().await {
                 let result = match event {
@@ -256,17 +252,10 @@ impl Engine {
             inner.forget(&thread_id, generation);
         });
     }
-}
 
-impl Inner {
     fn publish(&self, thread_id: &str, event: AgentEvent) -> Result<()> {
         let _publishing = self.publishing.lock().unwrap();
-        let event = ThreadEvent {
-            thread_id: thread_id.to_owned(),
-            seq: self.store.last_seq(thread_id)? + 1,
-            event,
-        };
-        self.store.append(&event)?;
+        let event = self.store.append(thread_id, event)?;
         let _ = self.events.send(event);
         Ok(())
     }
@@ -295,7 +284,7 @@ impl Inner {
     fn close_when_idle(self: &Arc<Self>, thread_id: String, generation: u64, turns: u64) {
         let inner = self.clone();
         tokio::spawn(async move {
-            tokio::time::sleep(inner.idle_timeout).await;
+            tokio::time::sleep(IDLE_TIMEOUT).await;
             let mut live = inner.live.lock().unwrap();
             let still_idle = live.get(&thread_id).is_some_and(|session| {
                 session.generation == generation && !session.busy && session.turns == turns
@@ -322,198 +311,4 @@ fn now_ms() -> i64 {
         .duration_since(UNIX_EPOCH)
         .map(|duration| duration.as_millis() as i64)
         .unwrap_or(0)
-}
-
-const TITLE_MAX: usize = 60;
-const IDLE_TIMEOUT: Duration = Duration::from_secs(5 * 60);
-
-fn title_from(prompt: &str) -> String {
-    let line = prompt
-        .lines()
-        .map(str::trim)
-        .find(|line| !line.is_empty())
-        .unwrap_or("New thread");
-    let title = line.split_whitespace().collect::<Vec<_>>().join(" ");
-    if title.chars().count() <= TITLE_MAX {
-        return title;
-    }
-    let cut: String = title.chars().take(TITLE_MAX - 1).collect();
-    format!("{}…", cut.trim_end())
-}
-
-#[cfg(test)]
-mod tests {
-    use kune_harness::Mock;
-
-    use super::*;
-
-    struct Silent;
-
-    impl Harness for Silent {
-        fn id(&self) -> &'static str {
-            "silent"
-        }
-
-        fn start(&self, _request: StartRequest) -> std::result::Result<Session, HarnessError> {
-            let (events_tx, events) = mpsc::unbounded_channel();
-            let (input, mut input_rx) = mpsc::unbounded_channel::<Input>();
-            tokio::spawn(async move {
-                let _keep_open = events_tx;
-                while input_rx.recv().await.is_some() {}
-            });
-            Ok(Session { events, input })
-        }
-    }
-
-    async fn run_to_done(engine: &Engine, thread_id: &str, prompt: &str) {
-        let mut rx = engine.subscribe();
-        engine.send(thread_id, prompt.into()).unwrap();
-        while !matches!(rx.recv().await.unwrap().event, AgentEvent::Done { .. }) {}
-    }
-
-    #[tokio::test]
-    async fn prompts_share_one_session_and_number_in_order() {
-        let engine = Engine::new(Store::in_memory().unwrap(), vec![Arc::new(Mock)]);
-        let thread = engine.create_thread("/tmp".into(), "mock".into()).unwrap();
-
-        run_to_done(&engine, &thread.id, "one").await;
-        run_to_done(&engine, &thread.id, "two").await;
-
-        let seqs: Vec<u64> = engine
-            .history(&thread.id, 0)
-            .unwrap()
-            .iter()
-            .map(|event| event.seq)
-            .collect();
-        assert_eq!(seqs, [1, 2, 3, 4, 5, 6, 7]);
-        assert_eq!(engine.threads().unwrap()[0].last_seq, 7);
-        assert_eq!(
-            engine
-                .inner
-                .store
-                .session_id(&thread.id)
-                .unwrap()
-                .as_deref(),
-            Some("mock-session")
-        );
-    }
-
-    #[tokio::test]
-    async fn a_busy_thread_refuses_another_prompt() {
-        let engine = Engine::new(Store::in_memory().unwrap(), vec![Arc::new(Silent)]);
-        let thread = engine
-            .create_thread("/tmp".into(), "silent".into())
-            .unwrap();
-
-        engine.send(&thread.id, "one".into()).unwrap();
-
-        assert!(matches!(
-            engine.send(&thread.id, "two".into()),
-            Err(EngineError::Busy)
-        ));
-    }
-
-    #[tokio::test]
-    async fn recovery_closes_turns_left_open() {
-        let engine = Engine::new(Store::in_memory().unwrap(), vec![Arc::new(Silent)]);
-        let thread = engine
-            .create_thread("/tmp".into(), "silent".into())
-            .unwrap();
-        engine.send(&thread.id, "hi".into()).unwrap();
-
-        // A live session is never closed under it.
-        assert_eq!(engine.recover().unwrap(), 0);
-
-        engine.inner.live.lock().unwrap().clear();
-        assert_eq!(engine.recover().unwrap(), 1);
-        assert!(matches!(
-            engine.history(&thread.id, 0).unwrap().last().unwrap().event,
-            AgentEvent::Done {
-                status: DoneStatus::Interrupted
-            }
-        ));
-        assert_eq!(engine.recover().unwrap(), 0);
-    }
-
-    struct Broken;
-
-    impl Harness for Broken {
-        fn id(&self) -> &'static str {
-            "broken"
-        }
-
-        fn start(&self, _request: StartRequest) -> std::result::Result<Session, HarnessError> {
-            Err(HarnessError::NotInstalled("broken"))
-        }
-    }
-
-    #[tokio::test]
-    async fn a_harness_that_cant_start_ends_the_turn_failed() {
-        let engine = Engine::new(Store::in_memory().unwrap(), vec![Arc::new(Broken)]);
-        let thread = engine
-            .create_thread("/tmp".into(), "broken".into())
-            .unwrap();
-
-        engine.send(&thread.id, "hi".into()).unwrap();
-
-        let history = engine.history(&thread.id, 0).unwrap();
-        assert!(matches!(
-            history.last().unwrap().event,
-            AgentEvent::Done {
-                status: DoneStatus::Failed
-            }
-        ));
-    }
-
-    #[test]
-    fn titles_take_the_first_line() {
-        assert_eq!(
-            title_from("\n  fix   the login bug \nmore details"),
-            "fix the login bug"
-        );
-    }
-
-    #[test]
-    fn long_titles_are_cut() {
-        let title = title_from(&"word ".repeat(30));
-        assert!(title.chars().count() <= TITLE_MAX);
-        assert!(title.ends_with('…'));
-    }
-
-    #[tokio::test]
-    async fn the_first_prompt_titles_the_thread_once() {
-        let engine = Engine::new(Store::in_memory().unwrap(), vec![Arc::new(Mock)]);
-        let thread = engine.create_thread("/tmp".into(), "mock".into()).unwrap();
-
-        run_to_done(&engine, &thread.id, "first").await;
-        run_to_done(&engine, &thread.id, "second").await;
-
-        assert_eq!(engine.threads().unwrap()[0].title.as_deref(), Some("first"));
-        let titles = engine
-            .history(&thread.id, 0)
-            .unwrap()
-            .into_iter()
-            .filter(|event| matches!(event.event, AgentEvent::Title { .. }))
-            .count();
-        assert_eq!(titles, 1);
-    }
-
-    #[tokio::test]
-    async fn idle_sessions_close_and_the_next_prompt_restarts_them() {
-        let engine = Engine::with_idle_timeout(
-            Store::in_memory().unwrap(),
-            vec![Arc::new(Mock)],
-            Duration::from_millis(50),
-        );
-        let thread = engine.create_thread("/tmp".into(), "mock".into()).unwrap();
-
-        run_to_done(&engine, &thread.id, "one").await;
-        assert!(engine.inner.live.lock().unwrap().contains_key(&thread.id));
-
-        tokio::time::sleep(Duration::from_millis(150)).await;
-        assert!(!engine.inner.live.lock().unwrap().contains_key(&thread.id));
-
-        run_to_done(&engine, &thread.id, "two").await;
-        assert!(engine.inner.live.lock().unwrap().contains_key(&thread.id));
-    }
 }

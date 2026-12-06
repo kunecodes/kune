@@ -1,6 +1,7 @@
 import { ProjectPicker } from "@/features/projects/components/ProjectPicker";
 import { useSelectedProject } from "@/features/projects/store";
 import { Composer } from "@/features/threads/components/Composer";
+import { toastError } from "@/features/threads/errors";
 import { startThread } from "@/features/threads/store";
 import { toast } from "@/ui";
 
@@ -12,8 +13,8 @@ export function NewThreadView() {
             toast.error("Add a project first");
             return false;
         }
-        startThread(project.path, prompt).catch((err) =>
-            toast.error("Couldn't start thread", { description: String(err) })
+        startThread(project.path, prompt).catch(
+            toastError("Couldn't start thread")
         );
     };
 

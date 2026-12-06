@@ -87,6 +87,14 @@ impl Store {
         Ok(thread)
     }
 
+    pub fn set_title(&self, thread_id: &str, title: &str) -> Result<()> {
+        self.db.lock().unwrap().execute(
+            "UPDATE threads SET title = ?2 WHERE id = ?1",
+            params![thread_id, title],
+        )?;
+        Ok(())
+    }
+
     pub fn session_id(&self, thread_id: &str) -> Result<Option<String>> {
         let db = self.db.lock().unwrap();
         let session = db
@@ -107,26 +115,21 @@ impl Store {
         Ok(())
     }
 
-    pub fn append(&self, event: &ThreadEvent) -> Result<()> {
-        self.db.lock().unwrap().execute(
-            "INSERT INTO events (thread_id, seq, event) VALUES (?1, ?2, ?3)",
-            params![
-                event.thread_id,
-                event.seq as i64,
-                serde_json::to_string(&event.event)?
-            ],
-        )?;
-        Ok(())
-    }
-
-    pub fn last_seq(&self, thread_id: &str) -> Result<u64> {
-        let db = self.db.lock().unwrap();
-        let seq: i64 = db.query_row(
-            "SELECT COALESCE(MAX(seq), 0) FROM events WHERE thread_id = ?1",
-            [thread_id],
+    // Numbers the event after the thread's last one.
+    pub fn append(&self, thread_id: &str, event: AgentEvent) -> Result<ThreadEvent> {
+        let json = serde_json::to_string(&event)?;
+        let seq: i64 = self.db.lock().unwrap().query_row(
+            "INSERT INTO events (thread_id, seq, event)
+             VALUES (?1, (SELECT COALESCE(MAX(seq), 0) + 1 FROM events WHERE thread_id = ?1), ?2)
+             RETURNING seq",
+            params![thread_id, json],
             |row| row.get(0),
         )?;
-        Ok(seq as u64)
+        Ok(ThreadEvent {
+            thread_id: thread_id.to_owned(),
+            seq: seq as u64,
+            event,
+        })
     }
 
     pub fn events_after(&self, thread_id: &str, after: u64) -> Result<Vec<ThreadEvent>> {
@@ -151,14 +154,7 @@ impl Store {
             .collect()
     }
 
-    pub fn set_title(&self, thread_id: &str, title: &str) -> Result<()> {
-        self.db.lock().unwrap().execute(
-            "UPDATE threads SET title = ?2 WHERE id = ?1",
-            params![thread_id, title],
-        )?;
-        Ok(())
-    }
-
+    // Threads whose last event isn't `done`: a turn the app quit or crashed during.
     pub fn open_turns(&self) -> Result<Vec<String>> {
         let db = self.db.lock().unwrap();
         let mut stmt = db.prepare(

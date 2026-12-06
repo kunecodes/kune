@@ -45,13 +45,13 @@ pub fn threads_interrupt(engine: State<'_, Engine>, thread_id: String) {
 }
 
 #[tauri::command]
-pub fn threads_answer(
+pub fn threads_answer_permission(
     engine: State<'_, Engine>,
     thread_id: String,
     request_id: String,
     allow: bool,
 ) {
-    engine.answer(&thread_id, request_id, allow);
+    engine.answer_permission(&thread_id, request_id, allow);
 }
 
 #[tauri::command]

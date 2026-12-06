@@ -30,6 +30,19 @@ A project is a local folder; threads run in it and are grouped under it in the T
 - Project icons: `projects_icons` (`src-tauri/src/project_icon.rs`) looks for a favicon/icon/logo in common spots (`public/`, `app/`, `src-tauri/icons/`, …), then one level into `apps/*` and `packages/*`, and returns data URLs. Looked up on startup and when a project is added; not persisted. `ProjectIcon` falls back to a folder icon.
 - Rust side reuses `json_file.rs` (same read/write/invalid-file handling as settings).
 
+## Threads and agents
+
+The agent runtime is Rust crates under `src-tauri/crates/` (workspace root `src-tauri/Cargo.toml`):
+
+- `proto` — wire types (`Thread`, `ThreadEvent`, `AgentEvent`). `bun desktop proto` regenerates their TypeScript in `packages/shared/src/proto/`; never edit those by hand.
+- `harness` — the `Harness` trait and one module per agent CLI (`claude/`: `driver.rs` speaks the stream-json protocol, `normalize.rs` maps CLI frames to `AgentEvent`s). `process.rs` finds and spawns executables.
+- `store` — SQLite at `<home>/kune.db`: threads plus their append-only, per-thread numbered event log. Migrations are the `MIGRATIONS` list; only ever append to it.
+- `engine` — owns live sessions: numbers and stores events, broadcasts them, closes idle agents after 5 minutes and resumes them on the next prompt, and on startup ends turns left open.
+
+`src-tauri/src/engine.rs` starts the engine and emits every event as `thread-event`; `commands/threads.rs` is the command surface. The UI only consumes events (`features/threads/store.ts` fills seq gaps from `threads_history`) and sends commands, so a remote device could consume the same stream.
+
+Frontend: `features/threads/timeline.ts` folds events into display blocks; `ThreadBlock` renders them. The Threads sidebar (projects with their threads) lives in `features/threads`; `features/projects` stays independent of threads.
+
 ## Themes
 
 - Themes live in `features/theme/themes/` (one file per theme, e.g. `kune-dark.ts`) as typed `Theme` objects (`id`, `name`, `appearance: "dark" | "light"` for native `color-scheme`, `colors`); `ThemeColors` in `features/theme/types.ts` is the token contract, so a theme missing a token won't compile. Register new ones in `THEMES` (`features/theme/registry.ts`); they show up in the Settings → Appearance → Theme select automatically.
@@ -68,3 +81,5 @@ Run from the repo root.
 - `bun desktop tauri build` — production build/installer
 - `bun desktop icons` — regenerate app icons
 - `cargo check --manifest-path apps/desktop/src-tauri/Cargo.toml` — check Rust side
+- `bun desktop test:rust` — Rust tests (the live Claude test is `#[ignore]`d; run it with `cargo test --manifest-path apps/desktop/src-tauri/Cargo.toml -p kune-harness -- --ignored`)
+- `bun desktop proto` — regenerate the TypeScript protocol types

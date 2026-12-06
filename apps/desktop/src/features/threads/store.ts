@@ -1,6 +1,7 @@
 import type { Thread, ThreadEvent } from "@kunecodes/shared";
 import { create } from "zustand";
 import { persist } from "zustand/middleware";
+import { useProjects } from "@/features/projects/store";
 import {
     createThread,
     listThreads,
@@ -80,7 +81,9 @@ export function openThread(threadId: string): void {
     void catchUp(threadId);
 }
 
-export function newThread(): void {
+// Shows the new thread view, for `projectId` if given.
+export function newThread(projectId?: string): void {
+    if (projectId) useProjects.getState().select(projectId);
     useThreads.setState({ activeId: null });
 }
 

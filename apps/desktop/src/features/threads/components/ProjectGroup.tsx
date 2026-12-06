@@ -1,39 +1,18 @@
 import type { Project } from "@kunecodes/shared";
-import {
-    CaretRightIcon,
-    FolderPlusIcon,
-    NotePencilIcon
-} from "@phosphor-icons/react";
+import { CaretRightIcon, NotePencilIcon } from "@phosphor-icons/react";
 import { ProjectIcon } from "@/features/projects/components/ProjectIcon";
 import { ProjectMenuItems } from "@/features/projects/components/ProjectMenuItems";
-import { addProject, useProjects } from "@/features/projects/store";
-import { useShortcutText } from "@/features/keybindings/bindings";
+import { useProjects } from "@/features/projects/store";
 import { ProjectThreads } from "@/features/threads/components/ProjectThreads";
 import { newThread } from "@/features/threads/store";
 import { cn } from "@/lib/cn";
 import { Button, Collapsible, ContextMenu, Tooltip } from "@/ui";
 
-export function ProjectList() {
-    const projects = useProjects((s) => s.projects);
-    const loaded = useProjects((s) => s.loaded);
-
-    if (!loaded) return null;
-    if (projects.length === 0) return <EmptyProjects />;
-
-    return (
-        <ul className="flex flex-col gap-0.5 px-1.5 pb-2">
-            {projects.map((project) => (
-                <ProjectGroup key={project.id} project={project} />
-            ))}
-        </ul>
-    );
-}
-
-function ProjectGroup({ project }: { project: Project }) {
+export function ProjectGroup({ project }: { project: Project }) {
     const open = useProjects((s) => !s.collapsed[project.id]);
     const missing = useProjects((s) => s.missing[project.id] ?? false);
     const setCollapsed = useProjects((s) => s.setCollapsed);
-    const select = useProjects((s) => s.select);
+    const startThread = () => newThread(project.id);
 
     return (
         <li>
@@ -86,10 +65,7 @@ function ProjectGroup({ project }: { project: Project }) {
                                     variant="ghost"
                                     size="icon-xs"
                                     aria-label={`New thread in ${project.name}`}
-                                    onClick={() => {
-                                        select(project.id);
-                                        newThread();
-                                    }}
+                                    onClick={startThread}
                                     className="absolute right-0.5 size-6 text-muted opacity-0 group-hover/project:opacity-100 focus-visible:opacity-100 hover:bg-hover hover:text-text"
                                 >
                                     <NotePencilIcon />
@@ -98,7 +74,11 @@ function ProjectGroup({ project }: { project: Project }) {
                         )}
                     </ContextMenu.Trigger>
                     <ContextMenu.Content>
-                        <ProjectMenuItems project={project} missing={missing} />
+                        <ProjectMenuItems
+                            project={project}
+                            missing={missing}
+                            onNewThread={startThread}
+                        />
                     </ContextMenu.Content>
                 </ContextMenu>
                 <Collapsible.Panel>
@@ -106,27 +86,5 @@ function ProjectGroup({ project }: { project: Project }) {
                 </Collapsible.Panel>
             </Collapsible>
         </li>
-    );
-}
-
-function EmptyProjects() {
-    const shortcut = useShortcutText("project.add");
-
-    return (
-        <div className="flex flex-col items-center gap-3 px-4 pt-10 text-center">
-            <p className="text-xs text-muted">
-                Add a project folder to start a thread in it.
-            </p>
-            <Tooltip content="Add project" shortcut={shortcut}>
-                <Button
-                    variant="secondary"
-                    size="xs"
-                    onClick={() => void addProject()}
-                >
-                    <FolderPlusIcon />
-                    Add project
-                </Button>
-            </Tooltip>
-        </div>
     );
 }

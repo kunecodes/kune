@@ -8,10 +8,18 @@ import { ContextMenu } from "@/ui";
 
 const REVEAL_LABEL = isMac ? "Reveal in Finder" : isWindows ? "Show in File Explorer" : "Show in file manager";
 
-export function ProjectMenuItems({ project, missing }: { project: Project; missing: boolean }) {
+export function ProjectMenuItems({
+    project,
+    missing,
+    onNewThread
+}: {
+    project: Project;
+    missing: boolean;
+    onNewThread: () => void;
+}) {
     return (
         <>
-            <ContextMenu.Item disabled={missing} onClick={() => useProjects.getState().select(project.id)}>
+            <ContextMenu.Item disabled={missing} onClick={onNewThread}>
                 <NotePencilIcon />
                 New thread
             </ContextMenu.Item>

@@ -1,14 +1,9 @@
 mod commands;
-mod events;
+mod engine;
 mod home;
 mod json_file;
 mod project_icon;
 
-use std::sync::Arc;
-
-use kune_engine::Engine;
-use kune_harness::{Claude, Harness, Mock};
-use kune_store::Store;
 use tauri::Manager;
 
 use crate::home::Home;
@@ -22,15 +17,7 @@ pub fn run() {
         .plugin(tauri_plugin_window_state::Builder::default().build())
         .setup(|app| {
             let home = Home::init(app.handle())?;
-            let harnesses: Vec<Arc<dyn Harness>> = vec![Arc::new(Claude), Arc::new(Mock)];
-            let engine = Engine::new(Store::open(&home.root().join("kune.db"))?, harnesses);
-            match engine.recover() {
-                Ok(0) => {}
-                Ok(closed) => eprintln!("engine: closed {closed} turn(s) left open"),
-                Err(err) => eprintln!("engine: recovery failed: {err}"),
-            }
-            events::forward(app.handle().clone(), engine.subscribe());
-            app.manage(engine);
+            app.manage(engine::start(app.handle(), &home)?);
             app.manage(home);
             Ok(())
         })
@@ -42,7 +29,7 @@ pub fn run() {
             commands::projects::projects_write,
             commands::settings::settings_read,
             commands::settings::settings_write,
-            commands::threads::threads_answer,
+            commands::threads::threads_answer_permission,
             commands::threads::threads_answer_questions,
             commands::threads::threads_create,
             commands::threads::threads_history,
