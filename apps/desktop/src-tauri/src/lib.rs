@@ -2,6 +2,8 @@ mod commands;
 mod engine;
 mod home;
 mod json_file;
+#[cfg(target_os = "macos")]
+mod menu;
 mod project_icon;
 
 use tauri::Manager;
@@ -10,7 +12,10 @@ use crate::home::Home;
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
-    tauri::Builder::default()
+    let builder = tauri::Builder::default();
+    #[cfg(target_os = "macos")]
+    let builder = builder.menu(menu::app_menu);
+    builder
         .plugin(tauri_plugin_clipboard_manager::init())
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_opener::init())
