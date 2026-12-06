@@ -73,6 +73,8 @@ pub enum DoneStatus {
 pub struct ThreadEvent {
     pub thread_id: String,
     pub seq: u64,
+    // Unix ms when it was stored; 0 for events stored before timestamps were kept.
+    pub at: i64,
     pub event: AgentEvent,
 }
 

@@ -1,4 +1,8 @@
-use std::{path::Path, sync::Mutex};
+use std::{
+    path::Path,
+    sync::Mutex,
+    time::{SystemTime, UNIX_EPOCH},
+};
 
 use kune_proto::{AgentEvent, Thread, ThreadEvent};
 use rusqlite::{Connection, OptionalExtension, Row, params};
@@ -28,6 +32,7 @@ const MIGRATIONS: &[&str] = &[
         PRIMARY KEY (thread_id, seq)
     );",
     "ALTER TABLE threads ADD COLUMN session_id TEXT;",
+    "ALTER TABLE events ADD COLUMN at INTEGER NOT NULL DEFAULT 0;",
 ];
 
 const THREAD_COLUMNS: &str = "id, project_path, harness, title, created_at,
@@ -118,16 +123,18 @@ impl Store {
     // Numbers the event after the thread's last one.
     pub fn append(&self, thread_id: &str, event: AgentEvent) -> Result<ThreadEvent> {
         let json = serde_json::to_string(&event)?;
+        let at = now_ms();
         let seq: i64 = self.db.lock().unwrap().query_row(
-            "INSERT INTO events (thread_id, seq, event)
-             VALUES (?1, (SELECT COALESCE(MAX(seq), 0) + 1 FROM events WHERE thread_id = ?1), ?2)
+            "INSERT INTO events (thread_id, seq, event, at)
+             VALUES (?1, (SELECT COALESCE(MAX(seq), 0) + 1 FROM events WHERE thread_id = ?1), ?2, ?3)
              RETURNING seq",
-            params![thread_id, json],
+            params![thread_id, json, at],
             |row| row.get(0),
         )?;
         Ok(ThreadEvent {
             thread_id: thread_id.to_owned(),
             seq: seq as u64,
+            at,
             event,
         })
     }
@@ -135,19 +142,20 @@ impl Store {
     pub fn events_after(&self, thread_id: &str, after: u64) -> Result<Vec<ThreadEvent>> {
         let db = self.db.lock().unwrap();
         let mut stmt = db.prepare(
-            "SELECT seq, event FROM events WHERE thread_id = ?1 AND seq > ?2 ORDER BY seq",
+            "SELECT seq, at, event FROM events WHERE thread_id = ?1 AND seq > ?2 ORDER BY seq",
         )?;
-        let rows: Vec<(i64, String)> = stmt
+        let rows: Vec<(i64, i64, String)> = stmt
             .query_map(params![thread_id, after as i64], |row| {
-                Ok((row.get(0)?, row.get(1)?))
+                Ok((row.get(0)?, row.get(1)?, row.get(2)?))
             })?
             .collect::<rusqlite::Result<_>>()?;
 
         rows.into_iter()
-            .map(|(seq, json)| {
+            .map(|(seq, at, json)| {
                 Ok(ThreadEvent {
                     thread_id: thread_id.to_owned(),
                     seq: seq as u64,
+                    at,
                     event: serde_json::from_str(&json)?,
                 })
             })
@@ -175,6 +183,12 @@ impl Store {
         }
         Ok(open)
     }
+}
+
+fn now_ms() -> i64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |elapsed| elapsed.as_millis() as i64)
 }
 
 fn thread_row(row: &Row) -> rusqlite::Result<Thread> {
