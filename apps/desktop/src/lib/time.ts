@@ -9,6 +9,20 @@ export function formatElapsed(ms: number): string {
     return `${Math.floor(minutes / 60)}h ${minutes % 60}m`;
 }
 
+// "now", "5m", "2h", "3d", "2w", "4mo", "1y".
+export function formatAgo(ms: number): string {
+    const minutes = Math.floor(Math.max(0, ms) / 60_000);
+    if (minutes < 1) return "now";
+    if (minutes < 60) return `${minutes}m`;
+    const hours = Math.floor(minutes / 60);
+    if (hours < 24) return `${hours}h`;
+    const days = Math.floor(hours / 24);
+    if (days < 7) return `${days}d`;
+    if (days < 30) return `${Math.floor(days / 7)}w`;
+    if (days < 365) return `${Math.floor(days / 30)}mo`;
+    return `${Math.floor(days / 365)}y`;
+}
+
 export function useNow(intervalMs = 1000, active = true): number {
     const [now, setNow] = useState(Date.now);
     useEffect(() => {

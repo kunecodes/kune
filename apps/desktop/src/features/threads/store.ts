@@ -59,6 +59,11 @@ export function useThreadStatus(threadId: string): ThreadStatus {
     });
 }
 
+export function useThreadLastAt(thread: Thread): number {
+    const live = useThreads((s) => s.events[thread.id]?.at(-1)?.at ?? 0);
+    return Math.max(thread.lastAt, live);
+}
+
 export async function loadThreads(): Promise<void> {
     try {
         const threads = await listThreads();

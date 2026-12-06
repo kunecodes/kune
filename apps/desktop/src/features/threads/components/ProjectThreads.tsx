@@ -1,13 +1,15 @@
 import type { Project, Thread } from "@kunecodes/shared";
 import { HarnessIcon } from "@/features/harnesses/components/HarnessIcon";
 import { samePath } from "@/features/projects/paths";
+import { ThreadMenuItems } from "@/features/threads/components/ThreadMenuItems";
 import {
     openThread,
+    useThreadLastAt,
     useThreads,
     useThreadStatus
 } from "@/features/threads/store";
-import { ThreadMenuItems } from "@/features/threads/components/ThreadMenuItems";
 import { cn } from "@/lib/cn";
+import { formatAgo, useNow } from "@/lib/time";
 import { ContextMenu } from "@/ui";
 
 export function ProjectThreads({ project }: { project: Project }) {
@@ -41,6 +43,8 @@ export function ProjectThreads({ project }: { project: Project }) {
 
 function ThreadRow({ thread, active }: { thread: Thread; active: boolean }) {
     const status = useThreadStatus(thread.id);
+    const lastAt = useThreadLastAt(thread);
+    const now = useNow(30_000);
 
     return (
         <ContextMenu>
@@ -67,6 +71,12 @@ function ThreadRow({ thread, active }: { thread: Thread; active: boolean }) {
                     {status === "unread" && (
                         <span className="size-1.5 shrink-0 rounded-full bg-accent" />
                     )}
+                    <time
+                        dateTime={new Date(lastAt).toISOString()}
+                        className="shrink-0 text-xs text-muted/75 tabular-nums"
+                    >
+                        {formatAgo(now - lastAt)}
+                    </time>
                 </button>
             </ContextMenu.Trigger>
             <ContextMenu.Content>

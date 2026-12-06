@@ -36,7 +36,8 @@ const MIGRATIONS: &[&str] = &[
 ];
 
 const THREAD_COLUMNS: &str = "id, project_path, harness, title, created_at,
-    (SELECT COALESCE(MAX(seq), 0) FROM events WHERE events.thread_id = threads.id) AS last_seq";
+    (SELECT COALESCE(MAX(seq), 0) FROM events WHERE events.thread_id = threads.id) AS last_seq,
+    MAX(created_at, (SELECT COALESCE(MAX(at), 0) FROM events WHERE events.thread_id = threads.id)) AS last_at";
 
 pub struct Store {
     db: Mutex<Connection>,
@@ -199,5 +200,6 @@ fn thread_row(row: &Row) -> rusqlite::Result<Thread> {
         title: row.get("title")?,
         created_at: row.get("created_at")?,
         last_seq: row.get::<_, i64>("last_seq")? as u64,
+        last_at: row.get("last_at")?,
     })
 }

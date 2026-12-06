@@ -10,4 +10,5 @@ pub struct Thread {
     pub title: Option<String>,
     pub created_at: i64,
     pub last_seq: u64,
+    pub last_at: i64,
 }

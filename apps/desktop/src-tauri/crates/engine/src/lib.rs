@@ -98,13 +98,15 @@ impl Engine {
         if !self.inner.harnesses.contains_key(harness.as_str()) {
             return Err(EngineError::UnknownHarness(harness));
         }
+        let now = now_ms();
         let thread = Thread {
             id: uuid::Uuid::new_v4().to_string(),
             project_path,
             harness,
             title: None,
-            created_at: now_ms(),
+            created_at: now,
             last_seq: 0,
+            last_at: now,
         };
         self.inner.store.insert_thread(&thread)?;
         Ok(thread)
