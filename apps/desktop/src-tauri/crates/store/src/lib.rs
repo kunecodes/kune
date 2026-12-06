@@ -4,7 +4,7 @@ use std::{
     time::{SystemTime, UNIX_EPOCH},
 };
 
-use kune_proto::{AgentEvent, ModelChoice, Thread, ThreadEvent};
+use kune_proto::{AgentEvent, ModelChoice, PermissionMode, Thread, ThreadEvent};
 use rusqlite::{Connection, OptionalExtension, Row, params};
 
 #[derive(Debug, thiserror::Error)]
@@ -36,9 +36,10 @@ const MIGRATIONS: &[&str] = &[
     "ALTER TABLE threads ADD COLUMN pinned INTEGER NOT NULL DEFAULT 0;",
     "ALTER TABLE threads ADD COLUMN model TEXT; ALTER TABLE threads ADD COLUMN effort TEXT;",
     "ALTER TABLE threads ADD COLUMN fast INTEGER NOT NULL DEFAULT 0;",
+    "ALTER TABLE threads ADD COLUMN permission_mode TEXT NOT NULL DEFAULT 'default';",
 ];
 
-const THREAD_COLUMNS: &str = "id, project_path, harness, title, created_at, pinned, model, effort, fast,
+const THREAD_COLUMNS: &str = "id, project_path, harness, title, created_at, pinned, model, effort, fast, permission_mode,
     (SELECT COALESCE(MAX(seq), 0) FROM events WHERE events.thread_id = threads.id) AS last_seq,
     MAX(created_at, (SELECT COALESCE(MAX(at), 0) FROM events WHERE events.thread_id = threads.id)) AS last_at";
 
@@ -67,8 +68,8 @@ impl Store {
 
     pub fn insert_thread(&self, thread: &Thread) -> Result<()> {
         self.db.lock().unwrap().execute(
-            "INSERT INTO threads (id, project_path, harness, title, created_at, model, effort, fast)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+            "INSERT INTO threads (id, project_path, harness, title, created_at, model, effort, fast, permission_mode)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
             params![
                 thread.id,
                 thread.project_path,
@@ -77,7 +78,8 @@ impl Store {
                 thread.created_at,
                 thread.choice.model,
                 thread.choice.effort,
-                thread.choice.fast
+                thread.choice.fast,
+                thread.permission_mode.as_str()
             ],
         )?;
         Ok(())
@@ -126,6 +128,14 @@ impl Store {
         self.db.lock().unwrap().execute(
             "UPDATE threads SET model = ?2, effort = ?3, fast = ?4 WHERE id = ?1",
             params![thread_id, choice.model, choice.effort, choice.fast],
+        )?;
+        Ok(())
+    }
+
+    pub fn set_permission_mode(&self, thread_id: &str, mode: PermissionMode) -> Result<()> {
+        self.db.lock().unwrap().execute(
+            "UPDATE threads SET permission_mode = ?2 WHERE id = ?1",
+            params![thread_id, mode.as_str()],
         )?;
         Ok(())
     }
@@ -236,5 +246,6 @@ fn thread_row(row: &Row) -> rusqlite::Result<Thread> {
             effort: row.get("effort")?,
             fast: row.get("fast")?,
         },
+        permission_mode: PermissionMode::parse(&row.get::<_, String>("permission_mode")?),
     })
 }

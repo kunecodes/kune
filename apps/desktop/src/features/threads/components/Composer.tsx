@@ -7,7 +7,8 @@ import {
 } from "react";
 import { ArrowUpIcon, PaperclipIcon, StopIcon } from "@phosphor-icons/react";
 import { ModelPicker } from "@/features/harnesses/components/ModelPicker";
-import type { ModelChoice } from "@kunecodes/shared";
+import { PermissionPicker } from "@/features/harnesses/components/PermissionPicker";
+import type { ModelChoice, PermissionMode } from "@kunecodes/shared";
 import { setDraft, useDraft } from "@/features/threads/drafts";
 import { useResizeObserver } from "@/hooks/useResizeObserver";
 import { cn } from "@/lib/cn";
@@ -27,6 +28,8 @@ export interface ComposerProps {
     harness: string;
     model: ModelChoice;
     onModelChange: (choice: ModelChoice) => void;
+    permissionMode: PermissionMode;
+    onPermissionModeChange: (mode: PermissionMode) => void;
     placeholder?: string;
     running?: boolean;
     onSend?: (prompt: string) => boolean | void;
@@ -39,6 +42,8 @@ export function Composer({
     harness,
     model,
     onModelChange,
+    permissionMode,
+    onPermissionModeChange,
     placeholder = "Ask anything",
     running = false,
     onSend,
@@ -247,6 +252,10 @@ export function Composer({
                         ref={controlsRef}
                         className="col-start-3 row-start-1 flex min-w-0 items-center justify-end gap-0.5 group-data-tall/deck:col-span-2 group-data-tall/deck:col-start-2 group-data-tall/deck:row-start-2"
                     >
+                        <PermissionPicker
+                            value={permissionMode}
+                            onChange={onPermissionModeChange}
+                        />
                         <ModelPicker
                             harness={harness}
                             value={model}

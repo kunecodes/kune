@@ -14,7 +14,7 @@ use std::{
 };
 
 use kune_harness::{Events, Harness, HarnessError, Input, RunEvent, Session, StartRequest};
-use kune_proto::{AgentEvent, DoneStatus, Model, ModelChoice, Thread, ThreadEvent};
+use kune_proto::{AgentEvent, DoneStatus, Model, ModelChoice, PermissionMode, Thread, ThreadEvent};
 use kune_store::{Store, StoreError};
 use tokio::sync::{Mutex as AsyncMutex, broadcast, mpsc};
 
@@ -119,6 +119,7 @@ impl Engine {
         project_path: String,
         harness: String,
         choice: ModelChoice,
+        permission_mode: PermissionMode,
     ) -> Result<Thread> {
         if !self.inner.harnesses.contains_key(harness.as_str()) {
             return Err(EngineError::UnknownHarness(harness));
@@ -134,6 +135,7 @@ impl Engine {
             last_at: now,
             pinned: false,
             choice,
+            permission_mode,
         };
         self.inner.store.insert_thread(&thread)?;
         Ok(thread)
@@ -148,14 +150,25 @@ impl Engine {
         Ok(self.inner.store.set_choice(thread_id, choice)?)
     }
 
+    // Applies to a live session right away, even mid-turn.
+    pub fn set_permission_mode(&self, thread_id: &str, mode: PermissionMode) -> Result<()> {
+        let live = self.inner.live.lock().unwrap();
+        self.inner.store.set_permission_mode(thread_id, mode)?;
+        if let Some(session) = live.get(thread_id) {
+            let _ = session.input.send(Input::PermissionMode(mode));
+        }
+        Ok(())
+    }
+
     pub fn send(&self, thread_id: &str, prompt: String) -> Result<()> {
         let inner = &self.inner;
+        // Read under the lock, so a mode set meanwhile either starts the session or reaches it.
+        let mut live = inner.live.lock().unwrap();
         let thread = inner
             .store
             .thread(thread_id)?
             .ok_or_else(|| EngineError::UnknownThread(thread_id.to_owned()))?;
 
-        let mut live = inner.live.lock().unwrap();
         if live.get(&thread.id).is_some_and(|session| session.busy) {
             return Err(EngineError::Busy);
         }
@@ -262,6 +275,7 @@ impl Inner {
             cwd: PathBuf::from(&thread.project_path),
             resume: self.store.session_id(&thread.id)?,
             choice: thread.choice.clone(),
+            permission_mode: thread.permission_mode,
         })?;
         let generation = self.generations.fetch_add(1, Ordering::Relaxed);
         self.pump(thread.id.clone(), generation, events);
@@ -285,7 +299,14 @@ impl Inner {
                         .map_err(EngineError::from),
                     RunEvent::Agent(event) => {
                         let done = matches!(event, AgentEvent::Done { .. });
-                        let result = inner.publish(&thread_id, event);
+                        let result = match &event {
+                            AgentEvent::PermissionMode { mode } => inner
+                                .store
+                                .set_permission_mode(&thread_id, *mode)
+                                .map_err(EngineError::from),
+                            _ => Ok(()),
+                        }
+                        .and_then(|()| inner.publish(&thread_id, event));
                         if done && let Some(turns) = inner.idle(&thread_id, generation) {
                             inner.close_when_idle(thread_id.clone(), generation, turns);
                         }

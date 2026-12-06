@@ -1,5 +1,5 @@
 use kune_engine::Engine;
-use kune_proto::{Model, ModelChoice, Thread, ThreadEvent};
+use kune_proto::{Model, ModelChoice, PermissionMode, Thread, ThreadEvent};
 use tauri::State;
 
 #[tauri::command]
@@ -21,9 +21,10 @@ pub fn threads_create(
     project_path: String,
     harness: String,
     choice: ModelChoice,
+    permission_mode: PermissionMode,
 ) -> Result<Thread, String> {
     engine
-        .create_thread(project_path, harness, choice)
+        .create_thread(project_path, harness, choice, permission_mode)
         .map_err(|e| e.to_string())
 }
 
@@ -93,4 +94,15 @@ pub fn threads_answer_questions(
     answers: Option<Vec<String>>,
 ) {
     engine.answer_questions(&thread_id, request_id, answers);
+}
+
+#[tauri::command]
+pub fn threads_set_permission_mode(
+    engine: State<'_, Engine>,
+    thread_id: String,
+    mode: PermissionMode,
+) -> Result<(), String> {
+    engine
+        .set_permission_mode(&thread_id, mode)
+        .map_err(|e| e.to_string())
 }

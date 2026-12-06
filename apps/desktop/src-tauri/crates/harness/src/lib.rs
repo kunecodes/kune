@@ -3,7 +3,7 @@ mod process;
 
 use std::{future::Future, path::PathBuf, pin::Pin};
 
-use kune_proto::{AgentEvent, Model, ModelChoice};
+use kune_proto::{AgentEvent, Model, ModelChoice, PermissionMode};
 use tokio::sync::mpsc;
 
 pub use claude::Claude;
@@ -23,6 +23,7 @@ pub struct StartRequest {
     pub cwd: PathBuf,
     pub resume: Option<String>,
     pub choice: ModelChoice,
+    pub permission_mode: PermissionMode,
 }
 
 // Dropping every `input` sender ends the session; `events` closes once the agent is gone.
@@ -36,6 +37,7 @@ pub type Events = mpsc::UnboundedReceiver<RunEvent>;
 pub enum Input {
     Prompt(String),
     Interrupt,
+    PermissionMode(PermissionMode),
     Permission {
         id: String,
         allow: bool,

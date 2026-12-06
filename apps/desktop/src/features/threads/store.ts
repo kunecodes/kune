@@ -1,7 +1,8 @@
-import type { ModelChoice, Thread, ThreadEvent } from "@kunecodes/shared";
+import type { ModelChoice, PermissionMode, Thread, ThreadEvent } from "@kunecodes/shared";
 import { create } from "zustand";
 import { persist } from "zustand/middleware";
 import { fitChoice, modelsOf, rememberChoice, sameChoice } from "@/features/harnesses/models";
+import { rememberPermissionMode } from "@/features/harnesses/permissions";
 import { useProjects } from "@/features/projects/store";
 import {
     createThread,
@@ -10,6 +11,7 @@ import {
     pinThread,
     sendPrompt,
     setThreadChoice,
+    setThreadPermissionMode,
     threadHistory
 } from "@/features/threads/api";
 
@@ -160,6 +162,25 @@ export async function chooseModel(threadId: string, choice: ModelChoice): Promis
     }
 }
 
+// Applied to the thread right away; a live session switches too, even mid-turn.
+export async function choosePermissionMode(threadId: string, mode: PermissionMode): Promise<void> {
+    const thread = useThreads.getState().threads.find((t) => t.id === threadId);
+    if (!thread) return;
+    const previous = thread.permissionMode;
+    const apply = (next: PermissionMode) =>
+        useThreads.setState((s) => ({
+            threads: s.threads.map((t) => (t.id === threadId ? { ...t, permissionMode: next } : t))
+        }));
+    apply(mode);
+    rememberPermissionMode(mode);
+    try {
+        await setThreadPermissionMode(threadId, mode);
+    } catch (err) {
+        apply(previous);
+        throw err;
+    }
+}
+
 // Pins down what the picker shows (a default effort, say) before the agent runs on it.
 export async function sendToThread(threadId: string, prompt: string): Promise<void> {
     const thread = useThreads.getState().threads.find((t) => t.id === threadId);
@@ -174,9 +195,15 @@ export async function startThread(
     projectPath: string,
     harness: string,
     choice: ModelChoice,
+    permissionMode: PermissionMode,
     prompt: string
 ): Promise<void> {
-    const thread = await createThread(projectPath, harness, fitChoice(modelsOf(harness), choice));
+    const thread = await createThread(
+        projectPath,
+        harness,
+        fitChoice(modelsOf(harness), choice),
+        permissionMode
+    );
     useThreads.setState((s) => ({
         threads: [thread, ...s.threads],
         activeId: thread.id,
@@ -237,11 +264,24 @@ function ingest(threadId: string, incoming: ThreadEvent[]): void {
         const titled = added.findLast(
             (event) => event.event.type === "title"
         )?.event;
+        const stored = s.threads.find((thread) => thread.id === threadId);
+        // The listed thread already reflects mode changes up to its lastSeq; only later ones apply.
+        const moded = added.findLast(
+            (event) =>
+                event.event.type === "permissionMode" &&
+                event.seq > (stored?.lastSeq ?? 0)
+        )?.event;
         const threads =
-            titled?.type === "title"
+            titled?.type === "title" || moded?.type === "permissionMode"
                 ? s.threads.map((thread) =>
                       thread.id === threadId
-                          ? { ...thread, title: titled.title }
+                          ? {
+                                ...thread,
+                                ...(titled?.type === "title" && { title: titled.title }),
+                                ...(moded?.type === "permissionMode" && {
+                                    permissionMode: moded.mode
+                                })
+                            }
                           : thread
                   )
                 : s.threads;

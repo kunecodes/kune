@@ -39,6 +39,7 @@ pub fn run() {
             commands::threads::threads_pin,
             commands::threads::threads_send,
             commands::threads::threads_set_choice,
+            commands::threads::threads_set_permission_mode,
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");

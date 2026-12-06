@@ -4,7 +4,7 @@ use std::{
 };
 
 use kune_harness::{Harness, HarnessError, Input, ModelsFuture, RunEvent, Session, StartRequest};
-use kune_proto::{AgentEvent, DoneStatus, Model, ModelChoice, Thread};
+use kune_proto::{AgentEvent, DoneStatus, Model, ModelChoice, PermissionMode, Thread};
 use kune_store::Store;
 use tokio::sync::mpsc;
 
@@ -43,6 +43,7 @@ impl Harness for Fake {
 struct Recorder {
     starts: Arc<Mutex<Vec<ModelChoice>>>,
     listings: Arc<Mutex<usize>>,
+    modes: Arc<Mutex<Vec<PermissionMode>>>,
 }
 
 impl Harness for Recorder {
@@ -52,6 +53,7 @@ impl Harness for Recorder {
 
     fn start(&self, request: StartRequest) -> Result<Session, HarnessError> {
         self.starts.lock().unwrap().push(request.choice);
+        self.modes.lock().unwrap().push(request.permission_mode);
         Ok(fake_session(true))
     }
 
@@ -95,7 +97,12 @@ fn engine_with(fake: impl Harness + 'static) -> (Engine, Thread) {
     let harness = fake.id();
     let engine = Engine::new(Store::in_memory().unwrap(), vec![Arc::new(fake)]);
     let thread = engine
-        .create_thread("/tmp".into(), harness.into(), ModelChoice::default())
+        .create_thread(
+            "/tmp".into(),
+            harness.into(),
+            ModelChoice::default(),
+            PermissionMode::default(),
+        )
         .unwrap();
     (engine, thread)
 }
@@ -268,4 +275,27 @@ async fn models_are_listed_once() {
         engine.models("nope").await,
         Err(EngineError::UnknownHarness(_))
     ));
+}
+
+#[tokio::test]
+async fn a_new_session_starts_in_the_threads_permission_mode() {
+    let recorder = Recorder::default();
+    let modes = recorder.modes.clone();
+    let (engine, thread) = engine_with(recorder);
+
+    engine
+        .set_permission_mode(&thread.id, PermissionMode::Plan)
+        .unwrap();
+    run_to_done(&engine, &thread, "one").await;
+    engine
+        .set_permission_mode(&thread.id, PermissionMode::AcceptEdits)
+        .unwrap();
+    run_to_done(&engine, &thread, "two").await;
+
+    assert_eq!(
+        engine.threads().unwrap()[0].permission_mode,
+        PermissionMode::AcceptEdits
+    );
+    // The live session switched in place rather than restarting.
+    assert_eq!(*modes.lock().unwrap(), [PermissionMode::Plan]);
 }

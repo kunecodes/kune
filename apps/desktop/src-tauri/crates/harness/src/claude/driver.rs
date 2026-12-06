@@ -1,6 +1,6 @@
 use std::{collections::HashMap, time::Duration};
 
-use kune_proto::{AgentEvent, DoneStatus};
+use kune_proto::{AgentEvent, DoneStatus, PermissionMode};
 use serde_json::{Value, json};
 use tokio::{
     io::{AsyncBufRead, AsyncBufReadExt, AsyncWrite, AsyncWriteExt},
@@ -17,6 +17,8 @@ use crate::{
 const INTERRUPT_SETTLE: Duration = Duration::from_secs(5);
 const DENIED: &str = "The user denied this";
 const DISMISSED: &str = "The user dismissed the questions";
+// Approving its call is approving the plan, which ends plan mode.
+const EXIT_PLAN: &str = "ExitPlanMode";
 
 #[derive(Debug, PartialEq, Eq)]
 pub enum Ended {
@@ -35,8 +37,8 @@ pub struct Driver<W> {
     requests: u64,
     turn_open: bool,
     interrupt_deadline: Option<Instant>,
-    // Open permission requests by id, with the tool input an allow sends back.
-    pending: HashMap<String, Value>,
+    // Open permission requests by id, with the tool and the input an allow sends back.
+    pending: HashMap<String, (String, Value)>,
 }
 
 impl<W: AsyncWrite + Unpin> Driver<W> {
@@ -56,7 +58,7 @@ impl<W: AsyncWrite + Unpin> Driver<W> {
         stdout: impl AsyncBufRead + Unpin,
         mut input: mpsc::UnboundedReceiver<Input>,
     ) -> Ended {
-        self.control("initialize").await;
+        self.control(json!({ "subtype": "initialize" })).await;
         let mut lines = stdout.lines();
         let mut listening = true;
         loop {
@@ -99,24 +101,42 @@ impl<W: AsyncWrite + Unpin> Driver<W> {
             }
             Input::Interrupt => {
                 if self.turn_open && self.interrupt_deadline.is_none() {
-                    self.control("interrupt").await;
+                    self.control(json!({ "subtype": "interrupt" })).await;
                     self.interrupt_deadline = Some(Instant::now() + INTERRUPT_SETTLE);
                 }
             }
+            Input::PermissionMode(mode) => {
+                self.control(json!({ "subtype": "set_permission_mode", "mode": mode.as_str() }))
+                    .await;
+            }
             Input::Permission { id, allow } => {
-                let Some(tool_input) = self.pending.remove(&id) else {
+                let Some((tool, tool_input)) = self.pending.remove(&id) else {
                     return;
                 };
-                let response = if allow {
-                    json!({ "behavior": "allow", "updatedInput": tool_input })
-                } else {
-                    json!({ "behavior": "deny", "message": DENIED })
+                let leaves_plan = allow && tool == EXIT_PLAN;
+                let response = match (allow, leaves_plan) {
+                    (true, true) => json!({
+                        "behavior": "allow",
+                        "updatedInput": tool_input,
+                        "updatedPermissions": [{
+                            "type": "setMode",
+                            "mode": PermissionMode::Default.as_str(),
+                            "destination": "session",
+                        }],
+                    }),
+                    (true, false) => json!({ "behavior": "allow", "updatedInput": tool_input }),
+                    (false, _) => json!({ "behavior": "deny", "message": DENIED }),
                 };
                 self.respond(&id, response).await;
                 self.emit(AgentEvent::PermissionResolved { id, allowed: allow });
+                if leaves_plan {
+                    self.emit(AgentEvent::PermissionMode {
+                        mode: PermissionMode::Default,
+                    });
+                }
             }
             Input::Answers { id, answers } => {
-                let Some(tool_input) = self.pending.remove(&id) else {
+                let Some((_, tool_input)) = self.pending.remove(&id) else {
                     return;
                 };
                 let response = match &answers {
@@ -137,8 +157,10 @@ impl<W: AsyncWrite + Unpin> Driver<W> {
             return;
         };
         if let Some(id) = permission_id(&frame) {
+            let request = &frame["request"];
+            let tool = request["tool_name"].as_str().unwrap_or_default().to_owned();
             self.pending
-                .insert(id.to_owned(), frame["request"]["input"].clone());
+                .insert(id.to_owned(), (tool, request["input"].clone()));
         }
         let interrupted = self.interrupt_deadline.is_some();
         for event in normalize(&frame) {
@@ -164,13 +186,13 @@ impl<W: AsyncWrite + Unpin> Driver<W> {
         let _ = self.events.send(event.into());
     }
 
-    async fn control(&mut self, subtype: &str) {
+    async fn control(&mut self, request: Value) {
         self.requests += 1;
         let request_id = format!("kune-{}", self.requests);
         self.write(json!({
             "type": "control_request",
             "request_id": request_id,
-            "request": { "subtype": subtype },
+            "request": request,
         }))
         .await;
     }
@@ -311,6 +333,38 @@ mod tests {
         assert!(matches!(
             cli.event().await,
             AgentEvent::PermissionResolved { allowed: false, .. }
+        ));
+    }
+
+    #[tokio::test]
+    async fn the_mode_switches_live_and_an_approved_plan_ends_plan_mode() {
+        let mut cli = Cli::start().await;
+        cli.input
+            .send(Input::PermissionMode(PermissionMode::Plan))
+            .unwrap();
+        assert_eq!(
+            cli.read().await["request"],
+            json!({ "subtype": "set_permission_mode", "mode": "plan" })
+        );
+
+        cli.prompt("plan it").await;
+        cli.ask("r1", EXIT_PLAN, json!({ "plan": "1. do it" }))
+            .await;
+        cli.event().await;
+        cli.input
+            .send(Input::Permission {
+                id: "r1".into(),
+                allow: true,
+            })
+            .unwrap();
+        let reply = cli.read().await["response"]["response"].take();
+        assert_eq!(reply["updatedPermissions"][0]["mode"], "default");
+        cli.event().await;
+        assert!(matches!(
+            cli.event().await,
+            AgentEvent::PermissionMode {
+                mode: PermissionMode::Default
+            }
         ));
     }
 

@@ -1,6 +1,6 @@
 use std::{fmt::Write as _, fs, path::PathBuf};
 
-use kune_proto::{Model, ModelChoice, Thread, ThreadEvent};
+use kune_proto::{Model, ModelChoice, PermissionMode, Thread, ThreadEvent};
 use ts_rs::{Config, TS};
 
 // Regenerates the TypeScript types in `packages/shared/src/proto` (`bun desktop proto`).
@@ -15,6 +15,7 @@ fn export_bindings() {
 
     Model::export_all(&cfg).unwrap();
     ModelChoice::export_all(&cfg).unwrap();
+    PermissionMode::export_all(&cfg).unwrap();
     Thread::export_all(&cfg).unwrap();
     ThreadEvent::export_all(&cfg).unwrap();
 

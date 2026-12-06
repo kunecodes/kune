@@ -1,7 +1,7 @@
 use serde::{Deserialize, Serialize};
 use ts_rs::TS;
 
-use crate::ModelChoice;
+use crate::{ModelChoice, PermissionMode};
 
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]
 #[serde(rename_all = "camelCase")]
@@ -15,4 +15,5 @@ pub struct Thread {
     pub last_at: i64,
     pub pinned: bool,
     pub choice: ModelChoice,
+    pub permission_mode: PermissionMode,
 }

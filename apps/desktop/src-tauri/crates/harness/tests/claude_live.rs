@@ -9,6 +9,7 @@ async fn claude_answers_and_reports_its_session() {
             cwd: std::env::temp_dir(),
             resume: None,
             choice: Default::default(),
+            permission_mode: Default::default(),
         })
         .unwrap();
     input

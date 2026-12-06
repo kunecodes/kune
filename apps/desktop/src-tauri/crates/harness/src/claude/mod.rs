@@ -37,7 +37,7 @@ impl Harness for Claude {
             "--verbose",
             "--include-partial-messages",
             "--permission-mode",
-            "default",
+            request.permission_mode.as_str(),
             // Routes permission checks to us as `can_use_tool` control requests.
             "--permission-prompt-tool",
             "stdio",

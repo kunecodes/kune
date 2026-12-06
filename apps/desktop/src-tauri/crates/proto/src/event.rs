@@ -2,6 +2,8 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use ts_rs::TS;
 
+use crate::PermissionMode;
+
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]
 #[serde(tag = "type", rename_all = "camelCase")]
 pub enum AgentEvent {
@@ -49,6 +51,10 @@ pub enum AgentEvent {
     QuestionsAnswered {
         id: String,
         answers: Option<Vec<String>>,
+    },
+    // The agent changed its own mode, like leaving plan mode once a plan is approved.
+    PermissionMode {
+        mode: PermissionMode,
     },
     Error {
         message: String,

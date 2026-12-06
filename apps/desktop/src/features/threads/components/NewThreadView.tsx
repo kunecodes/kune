@@ -1,4 +1,5 @@
 import { rememberChoice, useLastChoice } from "@/features/harnesses/models";
+import { rememberPermissionMode, useLastPermissionMode } from "@/features/harnesses/permissions";
 import { ProjectPicker } from "@/features/projects/components/ProjectPicker";
 import { useSelectedProject } from "@/features/projects/store";
 import { Composer } from "@/features/threads/components/Composer";
@@ -12,13 +13,14 @@ const HARNESS = "claude";
 export function NewThreadView() {
     const project = useSelectedProject();
     const model = useLastChoice(HARNESS);
+    const permissionMode = useLastPermissionMode();
 
     const start = (prompt: string) => {
         if (!project) {
             toast.error("Add a project first");
             return false;
         }
-        startThread(project.path, HARNESS, model, prompt).catch(
+        startThread(project.path, HARNESS, model, permissionMode, prompt).catch(
             toastError("Couldn't start thread")
         );
     };
@@ -37,6 +39,8 @@ export function NewThreadView() {
                         harness={HARNESS}
                         model={model}
                         onModelChange={(choice) => rememberChoice(HARNESS, choice)}
+                        permissionMode={permissionMode}
+                        onPermissionModeChange={rememberPermissionMode}
                         onSend={start}
                     />
                     <div className="flex min-w-0 px-1.5">

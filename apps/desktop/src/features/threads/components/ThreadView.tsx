@@ -15,6 +15,7 @@ import { toastError } from "@/features/threads/errors";
 import { useStickToBottom } from "@/features/threads/hooks/useStickToBottom";
 import {
     chooseModel,
+    choosePermissionMode,
     isRunning,
     sendToThread,
     useHistoryLoaded,
@@ -152,6 +153,12 @@ export function ThreadView({ threadId }: { threadId: string }) {
                     onModelChange={(choice) =>
                         chooseModel(threadId, choice).catch(
                             toastError("Couldn't change model")
+                        )
+                    }
+                    permissionMode={thread?.permissionMode ?? "default"}
+                    onPermissionModeChange={(mode) =>
+                        choosePermissionMode(threadId, mode).catch(
+                            toastError("Couldn't change permissions")
                         )
                     }
                     running={running}
