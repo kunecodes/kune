@@ -1,10 +1,10 @@
 import type { Project } from "@kunecodes/shared";
 import { CaretRightIcon, NotePencilIcon } from "@phosphor-icons/react";
+import { newThread } from "@/features/navigation/store";
 import { ProjectIcon } from "@/features/projects/components/ProjectIcon";
 import { ProjectMenuItems } from "@/features/projects/components/ProjectMenuItems";
 import { useProjects } from "@/features/projects/store";
 import { ProjectThreads } from "@/features/threads/components/ProjectThreads";
-import { newThread } from "@/features/threads/store";
 import { cn } from "@/lib/cn";
 import { Button, Collapsible, ContextMenu, Tooltip } from "@/ui";
 

@@ -1,6 +1,7 @@
 import { ProjectPicker } from "@/features/projects/components/ProjectPicker";
 import { useSelectedProject } from "@/features/projects/store";
 import { Composer } from "@/features/threads/components/Composer";
+import { NEW_THREAD_DRAFT } from "@/features/threads/drafts";
 import { toastError } from "@/features/threads/errors";
 import { startThread } from "@/features/threads/store";
 import { toast } from "@/ui";
@@ -27,7 +28,7 @@ export function NewThreadView() {
                     </h1>
                 </div>
                 <div className="flex flex-col gap-1.5">
-                    <Composer onSend={start} />
+                    <Composer draftKey={NEW_THREAD_DRAFT} onSend={start} />
                     <div className="flex min-w-0 px-1.5">
                         <ProjectPicker />
                     </div>

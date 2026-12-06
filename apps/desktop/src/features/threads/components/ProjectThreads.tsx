@@ -8,8 +8,8 @@ import {
     threadMatches,
     threadTitle
 } from "@/features/threads/search";
+import { openThread } from "@/features/navigation/store";
 import {
-    openThread,
     type PendingRequest,
     useLiveTurn,
     useThreadLastAt,

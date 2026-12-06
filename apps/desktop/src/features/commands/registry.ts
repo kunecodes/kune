@@ -1,4 +1,5 @@
 import { useLayout } from "@/app/shell/store";
+import { goBack, goForward } from "@/features/navigation/store";
 import { addProject } from "@/features/projects/store";
 import { useSettings } from "@/features/settings/store";
 import { isMac } from "@/lib/platform";
@@ -48,6 +49,24 @@ export const COMMANDS: Command[] = [
         category: "View",
         keybinding: "Mod+Alt+B",
         run: () => useLayout.getState().toggleInspector()
+    },
+    {
+        id: "nav.back",
+        title: "Go back",
+        description: "Return to the previous thread or view",
+        category: "Navigation",
+        keybinding: { mac: "Mod+[", other: "Alt+Left" },
+        repeat: true,
+        run: goBack
+    },
+    {
+        id: "nav.forward",
+        title: "Go forward",
+        description: "Go forward again after going back",
+        category: "Navigation",
+        keybinding: { mac: "Mod+]", other: "Alt+Right" },
+        repeat: true,
+        run: goForward
     },
     {
         id: "window.refresh",

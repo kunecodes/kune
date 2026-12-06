@@ -6,6 +6,7 @@ import {
     useState
 } from "react";
 import { ArrowUpIcon, PaperclipIcon, StopIcon } from "@phosphor-icons/react";
+import { setDraft, useDraft } from "@/features/threads/drafts";
 import { useResizeObserver } from "@/hooks/useResizeObserver";
 import { cn } from "@/lib/cn";
 import { Tooltip } from "@/ui";
@@ -20,6 +21,7 @@ const sendButton = cn(
 );
 
 export interface ComposerProps {
+    draftKey: string;
     placeholder?: string;
     running?: boolean;
     onSend?: (prompt: string) => boolean | void;
@@ -28,13 +30,14 @@ export interface ComposerProps {
 }
 
 export function Composer({
+    draftKey,
     placeholder = "Ask anything",
     running = false,
     onSend,
     onStop,
     className
 }: ComposerProps) {
-    const [draft, setDraft] = useState("");
+    const draft = useDraft(draftKey);
     const [tall, setTall] = useState(false);
     const [morphing, setMorphing] = useState(false);
     const [, setWidth] = useState(0);
@@ -130,6 +133,11 @@ export function Composer({
     useLayoutEffect(measure);
 
     useEffect(() => {
+        const field = fieldRef.current;
+        field?.setSelectionRange(field.value.length, field.value.length);
+    }, [draftKey]);
+
+    useEffect(() => {
         if (!morphing) return;
         const timer = window.setTimeout(() => setMorphing(false), MORPH_MS);
         return () => window.clearTimeout(timer);
@@ -148,7 +156,7 @@ export function Composer({
     const submit = () => {
         if (!prompt) return;
         if (onSend?.(prompt) === false) return;
-        setDraft("");
+        setDraft(draftKey, "");
     };
 
     const onKeyDown = (event: KeyboardEvent<HTMLTextAreaElement>) => {
@@ -218,7 +226,7 @@ export function Composer({
                         spellCheck={false}
                         value={draft}
                         placeholder={placeholder}
-                        onChange={(event) => setDraft(event.target.value)}
+                        onChange={(event) => setDraft(draftKey, event.target.value)}
                         onKeyDown={onKeyDown}
                         className={cn(
                             "col-start-2 row-start-1 block field-sizing-content max-h-74 min-h-8 w-full min-w-0 resize-none overflow-y-auto overscroll-contain bg-transparent px-2 py-1 text-md leading-6 text-text outline-none",

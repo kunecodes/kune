@@ -124,7 +124,8 @@ export async function setPinned(
     }
 }
 
-export function openThread(threadId: string): void {
+// Bypasses navigation history; UI should go through `@/features/navigation/store`.
+export function showThread(threadId: string): void {
     useThreads.setState((s) => ({
         activeId: threadId,
         seen: { ...s.seen, [threadId]: s.events[threadId]?.at(-1)?.seq ?? 0 }
@@ -132,9 +133,9 @@ export function openThread(threadId: string): void {
     void catchUp(threadId);
 }
 
-// Shows the new thread view, for `projectId` if given.
-export function newThread(projectId?: string): void {
-    if (projectId) useProjects.getState().select(projectId);
+export function showNewThread(projectId: string | null): void {
+    const { projects, select } = useProjects.getState();
+    if (projectId && projects.some((project) => project.id === projectId)) select(projectId);
     useThreads.setState({ activeId: null });
 }
 

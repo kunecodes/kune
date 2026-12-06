@@ -10,6 +10,7 @@ import { Composer } from "@/features/threads/components/Composer";
 import { ThreadShelf } from "@/features/threads/components/shelf/ThreadShelf";
 import { AssistantTurn } from "@/features/threads/components/timeline/AssistantTurn";
 import { ThreadContext } from "@/features/threads/context";
+import { threadDraftKey } from "@/features/threads/drafts";
 import { toastError } from "@/features/threads/errors";
 import { useStickToBottom } from "@/features/threads/hooks/useStickToBottom";
 import {
@@ -143,6 +144,7 @@ export function ThreadView({ threadId }: { threadId: string }) {
                     }
                 />
                 <Composer
+                    draftKey={threadDraftKey(threadId)}
                     running={running}
                     onSend={send}
                     onStop={() =>

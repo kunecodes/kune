@@ -43,6 +43,13 @@ The agent runtime is Rust crates under `src-tauri/crates/` (workspace root `src-
 
 Frontend: `features/threads/timeline.ts` folds events into display blocks; `ThreadBlock` renders them. Agent text and thoughts render through `components/Markdown.tsx` (react-markdown + GFM incl. footnotes, ids prefixed per message; links open in the system browser via `@/lib/links`, images show as links). Code blocks are highlighted by Shiki (`features/threads/highlight.ts`: JS regex engine, GitHub default dark/light picked by theme appearance, grammars lazy-loaded per language). `hooks/useStickToBottom.ts` keeps the transcript at the end while pinned: only scrolling up lets go, growth is followed only while a turn runs, each thread's scroll position is kept when switching, and "Jump to latest" shows while scrolled away. The Threads sidebar (projects with their threads) lives in `features/threads`; `features/projects` stays independent of threads.
 
+## Navigation
+
+- `features/navigation/store.ts` owns Back/Forward. A location is a thread or the new thread view for a project. Only the `back`/`forward` stacks are stored (session-only, capped at 50); the current location is read from `useThreads.activeId` and `useProjects.selectedId`.
+- UI moves with `openThread(id)` / `newThread(projectId?)` from there, which add a history step. `showThread` / `showNewThread` in `features/threads/store.ts` bypass history, so changing state directly (starting a thread, picking a project in the new thread view) replaces the current location instead.
+- Inputs: the titlebar arrows, `nav.back` / `nav.forward` commands (`Alt+Left`/`Alt+Right`, `⌘[`/`⌘]` on macOS) and mouse side buttons. Entries for threads that no longer exist are skipped.
+- Composer drafts are kept per location in `features/threads/drafts.ts` (localStorage `kune.drafts`): `thread:<id>` per thread, one shared `new` draft for the new thread view.
+
 ## Shelf
 
 The tray tucked under the composer's top edge (`features/shelf/`). Place `<Shelf entries={...} />` right before a `Composer`; it hides itself when empty.
