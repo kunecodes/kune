@@ -25,7 +25,7 @@ export function ThreadShelf({
 
     if (running) {
         for (const block of blocks) {
-            if (block.kind === "permission" && block.allowed === undefined) {
+            if (block.kind === "permission" && block.open) {
                 entries.push({
                     id: `permission:${block.id}`,
                     priority: SHELF_PRIORITY.request,
@@ -43,7 +43,7 @@ export function ThreadShelf({
                     )
                 });
             }
-            if (block.kind === "questions" && block.answers === undefined) {
+            if (block.kind === "questions" && block.open) {
                 entries.push({
                     id: `questions:${block.id}`,
                     priority: SHELF_PRIORITY.request,

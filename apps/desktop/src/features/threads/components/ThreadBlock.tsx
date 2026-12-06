@@ -2,17 +2,11 @@ import { PermissionRecord } from "@/features/threads/components/PermissionRecord
 import { QuestionsRecord } from "@/features/threads/components/QuestionsRecord";
 import type { Block } from "@/features/threads/timeline";
 
-export function ThreadBlock({
-    block,
-    running
-}: {
-    block: Block;
-    running: boolean;
-}) {
+export function ThreadBlock({ block }: { block: Block }) {
     switch (block.kind) {
         case "prompt":
             return (
-                <div className="max-w-[80%] self-end rounded-2xl bg-surface px-3.5 py-2 text-md whitespace-pre-wrap text-text">
+                <div className="max-w-[80%] self-end rounded-2xl rounded-br-md bg-surface px-3.5 py-2 text-md whitespace-pre-wrap text-text">
                     {block.text}
                 </div>
             );
@@ -50,8 +44,8 @@ export function ThreadBlock({
                 </details>
             );
         case "permission":
-            return <PermissionRecord block={block} running={running} />;
+            return <PermissionRecord block={block} />;
         case "questions":
-            return <QuestionsRecord block={block} running={running} />;
+            return <QuestionsRecord block={block} />;
     }
 }

@@ -42,11 +42,7 @@ export function ThreadView({ threadId }: { threadId: string }) {
             >
                 <div className="mx-auto flex w-full max-w-2xl flex-col gap-3 px-6 py-6">
                     {blocks.map((block) => (
-                        <ThreadBlock
-                            key={block.key}
-                            block={block}
-                            running={running}
-                        />
+                        <ThreadBlock key={block.key} block={block} />
                     ))}
                     {running && !streaming && (
                         <div className="text-sm text-muted">Working…</div>

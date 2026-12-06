@@ -1,12 +1,6 @@
 import type { BlockOf } from "@/features/threads/timeline";
 
-export function QuestionsRecord({
-    block,
-    running
-}: {
-    block: BlockOf<"questions">;
-    running: boolean;
-}) {
+export function QuestionsRecord({ block }: { block: BlockOf<"questions"> }) {
     const { answers } = block;
 
     return (
@@ -16,7 +10,7 @@ export function QuestionsRecord({
                     {question.question}{" "}
                     <span className="text-text">
                         {answers === undefined
-                            ? running
+                            ? block.open
                                 ? "waiting for an answer"
                                 : "not answered"
                             : answers === null

@@ -1,15 +1,9 @@
 import type { BlockOf } from "@/features/threads/timeline";
 
-export function PermissionRecord({
-    block,
-    running
-}: {
-    block: BlockOf<"permission">;
-    running: boolean;
-}) {
+export function PermissionRecord({ block }: { block: BlockOf<"permission"> }) {
     const status =
         block.allowed === undefined
-            ? running
+            ? block.open
                 ? "waiting for approval"
                 : "not answered"
             : block.allowed

@@ -23,6 +23,7 @@ export type Block =
           tool: string;
           input: unknown;
           allowed?: boolean;
+          open: boolean;
       }
     | {
           kind: "questions";
@@ -30,6 +31,7 @@ export type Block =
           id: string;
           questions: UserQuestion[];
           answers?: string[] | null;
+          open: boolean;
       };
 
 export type BlockOf<K extends "tool" | "permission" | "questions"> = Extract<
@@ -38,10 +40,12 @@ export type BlockOf<K extends "tool" | "permission" | "questions"> = Extract<
 >;
 
 // Folds a thread's events into what the timeline shows: deltas merge into one block,
-// and results and answers attach to the block that asked for them.
+// and results and answers attach to the block that asked for them. A request stays open
+// until it's answered or its turn ends; the agent can't take an answer after that.
 export function toBlocks(events: ThreadEvent[]): Block[] {
     const blocks: Block[] = [];
     const requests = new Map<string, Block>();
+    const open = new Set<BlockOf<"permission" | "questions">>();
     let streaming = null as TextBlock | null;
 
     const push = (block: Block) => {
@@ -88,34 +92,52 @@ export function toBlocks(events: ThreadEvent[]): Block[] {
                 if (tool) tool.output = event.output;
                 break;
             }
-            case "permissionRequest":
-                push({
+            case "permissionRequest": {
+                const request: BlockOf<"permission"> = {
                     kind: "permission",
                     key,
                     id: event.id,
                     tool: event.tool,
-                    input: event.input
-                });
-                break;
-            case "permissionResolved": {
-                const request = find("permission", event.id);
-                if (request) request.allowed = event.allowed;
+                    input: event.input,
+                    open: true
+                };
+                push(request);
+                open.add(request);
                 break;
             }
-            case "questions":
-                push({
+            case "permissionResolved": {
+                const request = find("permission", event.id);
+                if (request) {
+                    request.allowed = event.allowed;
+                    request.open = false;
+                    open.delete(request);
+                }
+                break;
+            }
+            case "questions": {
+                const asked: BlockOf<"questions"> = {
                     kind: "questions",
                     key,
                     id: event.id,
-                    questions: event.questions
-                });
+                    questions: event.questions,
+                    open: true
+                };
+                push(asked);
+                open.add(asked);
                 break;
+            }
             case "questionsAnswered": {
                 const asked = find("questions", event.id);
-                if (asked) asked.answers = event.answers;
+                if (asked) {
+                    asked.answers = event.answers;
+                    asked.open = false;
+                    open.delete(asked);
+                }
                 break;
             }
             case "done":
+                for (const request of open) request.open = false;
+                open.clear();
                 if (event.status === "interrupted")
                     push({ kind: "status", key, text: "Stopped" });
                 break;
