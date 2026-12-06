@@ -11,4 +11,5 @@ pub struct Thread {
     pub created_at: i64,
     pub last_seq: u64,
     pub last_at: i64,
+    pub pinned: bool,
 }

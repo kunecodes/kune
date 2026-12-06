@@ -33,9 +33,10 @@ const MIGRATIONS: &[&str] = &[
     );",
     "ALTER TABLE threads ADD COLUMN session_id TEXT;",
     "ALTER TABLE events ADD COLUMN at INTEGER NOT NULL DEFAULT 0;",
+    "ALTER TABLE threads ADD COLUMN pinned INTEGER NOT NULL DEFAULT 0;",
 ];
 
-const THREAD_COLUMNS: &str = "id, project_path, harness, title, created_at,
+const THREAD_COLUMNS: &str = "id, project_path, harness, title, created_at, pinned,
     (SELECT COALESCE(MAX(seq), 0) FROM events WHERE events.thread_id = threads.id) AS last_seq,
     MAX(created_at, (SELECT COALESCE(MAX(at), 0) FROM events WHERE events.thread_id = threads.id)) AS last_at";
 
@@ -97,6 +98,14 @@ impl Store {
         self.db.lock().unwrap().execute(
             "UPDATE threads SET title = ?2 WHERE id = ?1",
             params![thread_id, title],
+        )?;
+        Ok(())
+    }
+
+    pub fn set_pinned(&self, thread_id: &str, pinned: bool) -> Result<()> {
+        self.db.lock().unwrap().execute(
+            "UPDATE threads SET pinned = ?2 WHERE id = ?1",
+            params![thread_id, pinned],
         )?;
         Ok(())
     }
@@ -201,5 +210,6 @@ fn thread_row(row: &Row) -> rusqlite::Result<Thread> {
         created_at: row.get("created_at")?,
         last_seq: row.get::<_, i64>("last_seq")? as u64,
         last_at: row.get("last_at")?,
+        pinned: row.get("pinned")?,
     })
 }

@@ -1,4 +1,5 @@
 import type { Project, Thread } from "@kunecodes/shared";
+import { PushPinIcon } from "@phosphor-icons/react";
 import { HarnessIcon } from "@/features/harnesses/components/HarnessIcon";
 import { samePath } from "@/features/projects/paths";
 import { ThreadMenuItems } from "@/features/threads/components/ThreadMenuItems";
@@ -17,9 +18,9 @@ import { ContextMenu, Tooltip } from "@/ui";
 export function ProjectThreads({ project }: { project: Project }) {
     const all = useThreads((s) => s.threads);
     const activeId = useThreads((s) => s.activeId);
-    const threads = all.filter((thread) =>
-        samePath(thread.projectPath, project.path)
-    );
+    const threads = all
+        .filter((thread) => samePath(thread.projectPath, project.path))
+        .sort((a, b) => Number(b.pinned) - Number(a.pinned));
 
     if (threads.length === 0) {
         return (
@@ -64,7 +65,7 @@ function ThreadRow({ thread, active }: { thread: Thread; active: boolean }) {
                     onClick={() => openThread(thread.id)}
                     data-active={active || undefined}
                     className={cn(
-                        "flex h-7 w-full min-w-0 items-center gap-1.5 rounded-md pr-2 pl-1.5 text-left text-base text-muted",
+                        "flex h-7 w-full min-w-0 cursor-pointer items-center gap-1.5 rounded-md pr-2 pl-1.5 text-left text-sm text-muted",
                         "transition-[color,background-color] hover:bg-raised hover:text-text",
                         "data-active:bg-raised data-active:text-text"
                     )}
@@ -81,6 +82,13 @@ function ThreadRow({ thread, active }: { thread: Thread; active: boolean }) {
                     >
                         {thread.title ?? "New thread"}
                     </span>
+                    {thread.pinned && (
+                        <PushPinIcon
+                            weight="fill"
+                            aria-label="Pinned"
+                            className="size-3 shrink-0 text-muted/75"
+                        />
+                    )}
                     {status === "unread" && (
                         <span className="size-1.5 shrink-0 rounded-full bg-accent" />
                     )}

@@ -6,6 +6,7 @@ import {
     createThread,
     listThreads,
     onThreadEvent,
+    pinThread,
     sendPrompt,
     threadHistory
 } from "@/features/threads/api";
@@ -92,6 +93,25 @@ export async function loadThreads(): Promise<void> {
         });
     } catch (err) {
         console.error("threads: load failed", err);
+    }
+}
+
+export async function setPinned(
+    threadId: string,
+    pinned: boolean
+): Promise<void> {
+    const apply = (value: boolean) =>
+        useThreads.setState((s) => ({
+            threads: s.threads.map((thread) =>
+                thread.id === threadId ? { ...thread, pinned: value } : thread
+            )
+        }));
+    apply(pinned);
+    try {
+        await pinThread(threadId, pinned);
+    } catch (err) {
+        apply(!pinned);
+        console.error("threads: pin failed", err);
     }
 }
 

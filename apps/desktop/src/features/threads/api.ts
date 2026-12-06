@@ -12,6 +12,9 @@ export const listThreads = () =>
 export const createThread = (projectPath: string, harness = "claude") =>
     backend<Thread>("threads_create", { projectPath, harness });
 
+export const pinThread = (threadId: string, pinned: boolean) =>
+    backend<void>("threads_pin", { threadId, pinned }, () => undefined);
+
 export const sendPrompt = (threadId: string, prompt: string) =>
     backend<void>("threads_send", { threadId, prompt });
 

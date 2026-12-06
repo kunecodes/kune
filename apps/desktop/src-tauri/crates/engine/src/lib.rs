@@ -107,9 +107,14 @@ impl Engine {
             created_at: now,
             last_seq: 0,
             last_at: now,
+            pinned: false,
         };
         self.inner.store.insert_thread(&thread)?;
         Ok(thread)
+    }
+
+    pub fn set_pinned(&self, thread_id: &str, pinned: bool) -> Result<()> {
+        Ok(self.inner.store.set_pinned(thread_id, pinned)?)
     }
 
     pub fn send(&self, thread_id: &str, prompt: String) -> Result<()> {

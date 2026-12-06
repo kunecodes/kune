@@ -178,3 +178,15 @@ async fn idle_sessions_close_and_the_next_prompt_restarts_them() {
     run_to_done(&engine, &thread, "three").await;
     assert!(is_live(&engine, &thread));
 }
+
+#[test]
+fn pinning_persists_on_the_thread() {
+    let (engine, thread) = engine_with(Fake::Silent);
+    assert!(!engine.threads().unwrap()[0].pinned);
+
+    engine.set_pinned(&thread.id, true).unwrap();
+    assert!(engine.threads().unwrap()[0].pinned);
+
+    engine.set_pinned(&thread.id, false).unwrap();
+    assert!(!engine.threads().unwrap()[0].pinned);
+}

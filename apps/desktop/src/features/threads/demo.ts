@@ -26,7 +26,8 @@ export function demoThreads(): Thread[] {
             title: "Retry fetchJson with backoff",
             createdAt: Date.now() - 20 * MINUTE,
             lastSeq: demoEvents().length,
-            lastAt: demoEvents().at(-1)?.at ?? Date.now() - 20 * MINUTE
+            lastAt: demoEvents().at(-1)?.at ?? Date.now() - 20 * MINUTE,
+            pinned: false
         }
     ];
 }

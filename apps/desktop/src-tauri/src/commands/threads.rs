@@ -19,6 +19,17 @@ pub fn threads_create(
 }
 
 #[tauri::command]
+pub fn threads_pin(
+    engine: State<'_, Engine>,
+    thread_id: String,
+    pinned: bool,
+) -> Result<(), String> {
+    engine
+        .set_pinned(&thread_id, pinned)
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
 pub fn threads_history(
     engine: State<'_, Engine>,
     thread_id: String,

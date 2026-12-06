@@ -35,6 +35,7 @@ pub fn run() {
             commands::threads::threads_history,
             commands::threads::threads_interrupt,
             commands::threads::threads_list,
+            commands::threads::threads_pin,
             commands::threads::threads_send,
         ])
         .run(tauri::generate_context!())
