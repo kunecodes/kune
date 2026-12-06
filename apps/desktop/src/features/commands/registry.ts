@@ -1,5 +1,13 @@
 import { useLayout } from "@/app/shell/store";
-import { goBack, goForward } from "@/features/navigation/store";
+import {
+    activateLastTab,
+    activateTabAt,
+    closeActiveTab,
+    cycleTab,
+    goBack,
+    goForward,
+    newThread
+} from "@/features/navigation/store";
 import { addProject } from "@/features/projects/store";
 import { useSettings } from "@/features/settings/store";
 import { isMac } from "@/lib/platform";
@@ -53,7 +61,7 @@ export const COMMANDS: Command[] = [
     {
         id: "nav.back",
         title: "Go back",
-        description: "Return to the previous thread or view",
+        description: "Return to the previous thread or view in this tab",
         category: "Navigation",
         keybinding: { mac: "Mod+[", other: "Alt+Left" },
         repeat: true,
@@ -62,11 +70,61 @@ export const COMMANDS: Command[] = [
     {
         id: "nav.forward",
         title: "Go forward",
-        description: "Go forward again after going back",
+        description: "Go forward again after going back in this tab",
         category: "Navigation",
         keybinding: { mac: "Mod+]", other: "Alt+Right" },
         repeat: true,
         run: goForward
+    },
+    {
+        id: "tab.new",
+        title: "New thread tab",
+        description: "Open the new thread view in a tab",
+        category: "Tabs",
+        keybinding: "Mod+T",
+        run: () => newThread()
+    },
+    {
+        id: "tab.close",
+        title: "Close tab",
+        description: "Close the current tab",
+        category: "Tabs",
+        keybinding: "Mod+W",
+        run: closeActiveTab
+    },
+    {
+        id: "tab.next",
+        title: "Next tab",
+        description: "Switch to the tab on the right",
+        category: "Tabs",
+        keybinding: "Ctrl+Tab",
+        repeat: true,
+        run: () => cycleTab(1)
+    },
+    {
+        id: "tab.previous",
+        title: "Previous tab",
+        description: "Switch to the tab on the left",
+        category: "Tabs",
+        keybinding: "Ctrl+Shift+Tab",
+        repeat: true,
+        run: () => cycleTab(-1)
+    },
+    ...Array.from({ length: 8 }, (_, i): Command => ({
+        id: `tab.${i + 1}`,
+        title: `Go to tab ${i + 1}`,
+        description: `Switch to tab ${i + 1}`,
+        category: "Tabs",
+        keybinding: `Mod+${i + 1}`,
+        run: () => activateTabAt(i)
+    })),
+    {
+        id: "tab.last",
+        title: "Go to last tab",
+        description: "Switch to the last tab",
+        category: "Tabs",
+        keybinding: "Mod+9",
+        run: activateLastTab
     },
     {
         id: "window.refresh",

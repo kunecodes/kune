@@ -1,5 +1,5 @@
 import type { Project, Thread } from "@kunecodes/shared";
-import { PushPinIcon } from "@phosphor-icons/react";
+import { ArrowSquareOutIcon, PushPinIcon } from "@phosphor-icons/react";
 import { HarnessIcon } from "@/features/harnesses/components/HarnessIcon";
 import { samePath } from "@/features/projects/paths";
 import { ThreadMenuItems } from "@/features/threads/components/ThreadMenuItems";
@@ -104,7 +104,15 @@ function ThreadRow({ thread, active }: { thread: Thread; active: boolean }) {
             <ContextMenu.Trigger>
                 <button
                     type="button"
-                    onClick={() => openThread(thread.id)}
+                    onClick={(event) =>
+                        openThread(thread.id, { newTab: event.ctrlKey || event.metaKey })
+                    }
+                    onMouseDown={(event) => {
+                        if (event.button === 1) event.preventDefault();
+                    }}
+                    onAuxClick={(event) => {
+                        if (event.button === 1) openThread(thread.id, { newTab: true });
+                    }}
                     data-active={active || undefined}
                     className={cn(
                         "flex h-7 w-full min-w-0 cursor-pointer items-center gap-1.5 rounded-md pr-2 pl-1.5 text-left text-sm text-muted",
@@ -155,6 +163,11 @@ function ThreadRow({ thread, active }: { thread: Thread; active: boolean }) {
                 </button>
             </ContextMenu.Trigger>
             <ContextMenu.Content>
+                <ContextMenu.Item onClick={() => openThread(thread.id, { newTab: true })}>
+                    <ArrowSquareOutIcon />
+                    Open in new tab
+                </ContextMenu.Item>
+                <ContextMenu.Separator />
                 <ThreadMenuItems thread={thread} />
             </ContextMenu.Content>
         </ContextMenu>

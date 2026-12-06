@@ -7,7 +7,9 @@ interface DraftsState {
 
 const useDrafts = create<DraftsState>()(persist((): DraftsState => ({ drafts: {} }), { name: "kune.drafts" }));
 
-export const NEW_THREAD_DRAFT = "new";
+export function newThreadDraftKey(tabId: string): string {
+    return `new:${tabId}`;
+}
 
 export function threadDraftKey(threadId: string): string {
     return `thread:${threadId}`;

@@ -45,12 +45,14 @@ Each thread stores a model choice and a permission mode (`PermissionMode`: `defa
 
 Frontend: `features/threads/timeline.ts` folds events into display blocks; `ThreadBlock` renders them. Agent text and thoughts render through `components/Markdown.tsx` (react-markdown + GFM incl. footnotes, ids prefixed per message; links open in the system browser via `@/lib/links`, images show as links). Code blocks are highlighted by Shiki (`features/threads/highlight.ts`: JS regex engine, GitHub default dark/light picked by theme appearance, grammars lazy-loaded per language). `hooks/useStickToBottom.ts` keeps the transcript at the end while pinned: only scrolling up lets go, growth is followed only while a turn runs, each thread's scroll position is kept when switching, and "Jump to latest" shows while scrolled away. The Threads sidebar (projects with their threads) lives in `features/threads`; `features/projects` stays independent of threads.
 
-## Navigation
+## Navigation and tabs
 
-- `features/navigation/store.ts` owns Back/Forward. A location is a thread or the new thread view for a project. Only the `back`/`forward` stacks are stored (session-only, capped at 50); the current location is read from `useThreads.activeId` and `useProjects.selectedId`.
-- UI moves with `openThread(id)` / `newThread(projectId?)` from there, which add a history step. `showThread` / `showNewThread` in `features/threads/store.ts` bypass history, so changing state directly (starting a thread, picking a project in the new thread view) replaces the current location instead.
-- Inputs: the titlebar arrows, `nav.back` / `nav.forward` commands (`Alt+Left`/`Alt+Right`, `⌘[`/`⌘]` on macOS) and mouse side buttons. Entries for threads that no longer exist are skipped.
-- Composer drafts are kept per location in `features/threads/drafts.ts` (localStorage `kune.drafts`): `thread:<id>` per thread, one shared `new` draft for the new thread view.
+- `features/navigation/store.ts` owns tabs and Back/Forward. A location is a thread or the new thread view for a project. Each tab has a location and its own `back`/`forward` stacks (session-only, capped at 50). Open tabs persist in localStorage (`kune.tabs`); there's always at least one.
+- `useThreads.activeId` and `useProjects.selectedId` remain what's on screen. `listenTabs()` (mounted in `App`) shows the active tab on startup and writes changes to those stores back into the active tab's location. Switching tabs calls `showThread` / `showNewThread`.
+- UI moves with `openThread(id, { newTab? })` / `newThread(projectId?)`, which add a history step in the active tab. `openThread` focuses the thread's tab if it's already open. `newThread` reuses a tab already on the new thread view, else opens one. `showThread` / `showNewThread` in `features/threads/store.ts` bypass history, so changing state directly (starting a thread, picking a project in the new thread view) replaces the current location instead.
+- Tab bar: `features/navigation/components/TabBar.tsx`, in the titlebar after Back/Forward. Tabs shrink, then scroll; the drag spacer after them keeps a minimum width so the window stays draggable. Middle-click closes, drag reorders, the context menu closes tabs and has the thread's actions. In the sidebar, Ctrl/⌘-click or middle-click opens a thread in a new tab.
+- Inputs: the titlebar arrows, `nav.back` / `nav.forward` (`Alt+Left`/`Alt+Right`, `⌘[`/`⌘]` on macOS), mouse side buttons, and the `tab.*` commands (`Mod+T`, `Mod+W`, `Ctrl+Tab` / `Ctrl+Shift+Tab`, `Mod+1`–`Mod+9`). History entries for threads that no longer exist are skipped; tabs for them close once threads load.
+- Composer drafts live in `features/threads/drafts.ts` (localStorage `kune.drafts`): `thread:<id>` per thread, `new:<tabId>` per tab for the new thread view (cleared when the tab closes).
 
 ## Shelf
 
@@ -74,6 +76,7 @@ The tray tucked under the composer's top edge (`features/shelf/`). Place `<Shelf
 - Default shortcuts use `Mod` for the primary modifier (⌘ on macOS, Ctrl elsewhere), e.g. `"Mod+Shift+P"`, or `{ mac, other }` for per-platform defaults.
 - `settings.json` only stores overrides: `"keybindings": { "<command id>": "Mod+K" | null }` (`null` unbinds). Resetting removes the entry.
 - `features/keybindings/chord.ts` parses, formats and displays shortcuts and maps key events. Letters and digits follow the keyboard layout; other keys use the physical key.
+- On macOS the native menu (`src-tauri/src/menu.rs`) is Tauri's default without Close Window, so `⌘W` reaches the app. Native menu shortcuts fire before the webview sees the key, so don't give menu items shortcuts the app uses.
 - `useKeybindingDispatcher` (mounted in `App`) runs the command for a pressed shortcut. Show a command's shortcut with `useCommandChord(id)` + `<Shortcut chord={...} />`.
 
 ## Context menu

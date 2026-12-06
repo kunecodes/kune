@@ -3,14 +3,13 @@ import { rememberPermissionMode, useLastPermissionMode } from "@/features/harnes
 import { ProjectPicker } from "@/features/projects/components/ProjectPicker";
 import { useSelectedProject } from "@/features/projects/store";
 import { Composer } from "@/features/threads/components/Composer";
-import { NEW_THREAD_DRAFT } from "@/features/threads/drafts";
 import { toastError } from "@/features/threads/errors";
 import { startThread } from "@/features/threads/store";
 import { toast } from "@/ui";
 
 const HARNESS = "claude";
 
-export function NewThreadView() {
+export function NewThreadView({ draftKey }: { draftKey: string }) {
     const project = useSelectedProject();
     const model = useLastChoice(HARNESS);
     const permissionMode = useLastPermissionMode();
@@ -35,7 +34,7 @@ export function NewThreadView() {
                 </div>
                 <div className="flex flex-col gap-1.5">
                     <Composer
-                        draftKey={NEW_THREAD_DRAFT}
+                        draftKey={draftKey}
                         harness={HARNESS}
                         model={model}
                         onModelChange={(choice) => rememberChoice(HARNESS, choice)}

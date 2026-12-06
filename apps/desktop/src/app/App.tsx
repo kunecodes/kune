@@ -2,7 +2,7 @@ import { useEffect } from "react";
 import { AppContextMenu } from "@/app/AppContextMenu";
 import { AppShell } from "@/app/shell/AppShell";
 import { useKeybindingDispatcher } from "@/features/keybindings/hooks/useKeybindingDispatcher";
-import { listenMouseNavigation } from "@/features/navigation/store";
+import { listenMouseNavigation, listenTabs } from "@/features/navigation/store";
 import { loadProjects, refreshMissing } from "@/features/projects/store";
 import { loadSettings } from "@/features/settings/store";
 import { useThemeSync } from "@/features/theme/hooks/useThemeSync";
@@ -16,11 +16,13 @@ export function App() {
         void loadThreads();
         const stopEvents = listenThreadEvents();
         const stopMouse = listenMouseNavigation();
+        const stopTabs = listenTabs();
         const onFocus = () => void refreshMissing();
         window.addEventListener("focus", onFocus);
         return () => {
             stopEvents();
             stopMouse();
+            stopTabs();
             window.removeEventListener("focus", onFocus);
         };
     }, []);
