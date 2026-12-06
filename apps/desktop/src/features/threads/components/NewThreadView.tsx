@@ -1,3 +1,4 @@
+import { rememberChoice, useLastChoice } from "@/features/harnesses/models";
 import { ProjectPicker } from "@/features/projects/components/ProjectPicker";
 import { useSelectedProject } from "@/features/projects/store";
 import { Composer } from "@/features/threads/components/Composer";
@@ -6,15 +7,18 @@ import { toastError } from "@/features/threads/errors";
 import { startThread } from "@/features/threads/store";
 import { toast } from "@/ui";
 
+const HARNESS = "claude";
+
 export function NewThreadView() {
     const project = useSelectedProject();
+    const model = useLastChoice(HARNESS);
 
     const start = (prompt: string) => {
         if (!project) {
             toast.error("Add a project first");
             return false;
         }
-        startThread(project.path, prompt).catch(
+        startThread(project.path, HARNESS, model, prompt).catch(
             toastError("Couldn't start thread")
         );
     };
@@ -28,7 +32,13 @@ export function NewThreadView() {
                     </h1>
                 </div>
                 <div className="flex flex-col gap-1.5">
-                    <Composer draftKey={NEW_THREAD_DRAFT} onSend={start} />
+                    <Composer
+                        draftKey={NEW_THREAD_DRAFT}
+                        harness={HARNESS}
+                        model={model}
+                        onModelChange={(choice) => rememberChoice(HARNESS, choice)}
+                        onSend={start}
+                    />
                     <div className="flex min-w-0 px-1.5">
                         <ProjectPicker />
                     </div>

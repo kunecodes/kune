@@ -1,6 +1,7 @@
-import type { Thread, ThreadEvent } from "@kunecodes/shared";
+import type { ModelChoice, Thread, ThreadEvent } from "@kunecodes/shared";
 import { create } from "zustand";
 import { persist } from "zustand/middleware";
+import { fitChoice, modelsOf, rememberChoice, sameChoice } from "@/features/harnesses/models";
 import { useProjects } from "@/features/projects/store";
 import {
     createThread,
@@ -8,6 +9,7 @@ import {
     onThreadEvent,
     pinThread,
     sendPrompt,
+    setThreadChoice,
     threadHistory
 } from "@/features/threads/api";
 
@@ -139,11 +141,42 @@ export function showNewThread(projectId: string | null): void {
     useThreads.setState({ activeId: null });
 }
 
+// Applied to the thread right away; a live session switches on its next prompt.
+export async function chooseModel(threadId: string, choice: ModelChoice): Promise<void> {
+    const thread = useThreads.getState().threads.find((t) => t.id === threadId);
+    if (!thread) return;
+    const previous = thread.choice;
+    const apply = (next: ModelChoice) =>
+        useThreads.setState((s) => ({
+            threads: s.threads.map((t) => (t.id === threadId ? { ...t, choice: next } : t))
+        }));
+    apply(choice);
+    rememberChoice(thread.harness, choice);
+    try {
+        await setThreadChoice(threadId, choice);
+    } catch (err) {
+        apply(previous);
+        throw err;
+    }
+}
+
+// Pins down what the picker shows (a default effort, say) before the agent runs on it.
+export async function sendToThread(threadId: string, prompt: string): Promise<void> {
+    const thread = useThreads.getState().threads.find((t) => t.id === threadId);
+    if (thread) {
+        const fitted = fitChoice(modelsOf(thread.harness), thread.choice);
+        if (!sameChoice(fitted, thread.choice)) await chooseModel(threadId, fitted);
+    }
+    await sendPrompt(threadId, prompt);
+}
+
 export async function startThread(
     projectPath: string,
+    harness: string,
+    choice: ModelChoice,
     prompt: string
 ): Promise<void> {
-    const thread = await createThread(projectPath);
+    const thread = await createThread(projectPath, harness, fitChoice(modelsOf(harness), choice));
     useThreads.setState((s) => ({
         threads: [thread, ...s.threads],
         activeId: thread.id,

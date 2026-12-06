@@ -1,4 +1,5 @@
 mod driver;
+mod models;
 mod normalize;
 
 use std::process::{ExitStatus, Stdio};
@@ -10,7 +11,7 @@ use tokio::{
 };
 
 use crate::{
-    Harness, HarnessError, Session, StartRequest,
+    Harness, HarnessError, ModelsFuture, Session, StartRequest,
     claude::driver::{Driver, Ended},
     process,
 };
@@ -52,6 +53,7 @@ impl Harness for Claude {
         if let Some(session) = &request.resume {
             cmd.args(["--resume", session]);
         }
+        cmd.args(models::args(&request.choice));
 
         let mut child = cmd.spawn().map_err(|e| HarnessError::Spawn(NAME, e))?;
         let stdin = child.stdin.take().expect("piped stdin");
@@ -84,6 +86,10 @@ impl Harness for Claude {
         });
 
         Ok(Session { events, input })
+    }
+
+    fn models(&self) -> ModelsFuture {
+        Box::pin(models::list())
     }
 }
 

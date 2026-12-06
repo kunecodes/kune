@@ -1,7 +1,10 @@
-use std::{sync::Arc, time::Duration};
+use std::{
+    sync::{Arc, Mutex},
+    time::Duration,
+};
 
-use kune_harness::{Harness, HarnessError, Input, RunEvent, Session, StartRequest};
-use kune_proto::{AgentEvent, DoneStatus, Thread};
+use kune_harness::{Harness, HarnessError, Input, ModelsFuture, RunEvent, Session, StartRequest};
+use kune_proto::{AgentEvent, DoneStatus, Model, ModelChoice, Thread};
 use kune_store::Store;
 use tokio::sync::mpsc;
 
@@ -31,30 +34,69 @@ impl Harness for Fake {
             Fake::Silent => false,
             Fake::Broken => return Err(HarnessError::NotInstalled("broken")),
         };
-        let (events_tx, events) = mpsc::unbounded_channel();
-        let (input, mut input_rx) = mpsc::unbounded_channel();
-        tokio::spawn(async move {
-            let _ = events_tx.send(RunEvent::Session("fake-session".into()));
-            while let Some(input) = input_rx.recv().await {
-                if let (true, Input::Prompt(text)) = (echo, input) {
-                    let _ = events_tx.send(AgentEvent::TextDelta { text }.into());
-                    let _ = events_tx.send(
-                        AgentEvent::Done {
-                            status: DoneStatus::Completed,
-                        }
-                        .into(),
-                    );
-                }
-            }
-        });
-        Ok(Session { events, input })
+        Ok(fake_session(echo))
     }
 }
 
-fn engine_with(fake: Fake) -> (Engine, Thread) {
+// Echoes, and records what each session started on and how often models were listed.
+#[derive(Default)]
+struct Recorder {
+    starts: Arc<Mutex<Vec<ModelChoice>>>,
+    listings: Arc<Mutex<usize>>,
+}
+
+impl Harness for Recorder {
+    fn id(&self) -> &'static str {
+        "recorder"
+    }
+
+    fn start(&self, request: StartRequest) -> Result<Session, HarnessError> {
+        self.starts.lock().unwrap().push(request.choice);
+        Ok(fake_session(true))
+    }
+
+    fn models(&self) -> ModelsFuture {
+        let listings = self.listings.clone();
+        Box::pin(async move {
+            *listings.lock().unwrap() += 1;
+            Ok(vec![Model {
+                id: "opus".into(),
+                name: "Opus".into(),
+                description: String::new(),
+                efforts: vec!["high".into()],
+                default: true,
+                fast: true,
+            }])
+        })
+    }
+}
+
+fn fake_session(echo: bool) -> Session {
+    let (events_tx, events) = mpsc::unbounded_channel();
+    let (input, mut input_rx) = mpsc::unbounded_channel();
+    tokio::spawn(async move {
+        let _ = events_tx.send(RunEvent::Session("fake-session".into()));
+        while let Some(input) = input_rx.recv().await {
+            if let (true, Input::Prompt(text)) = (echo, input) {
+                let _ = events_tx.send(AgentEvent::TextDelta { text }.into());
+                let _ = events_tx.send(
+                    AgentEvent::Done {
+                        status: DoneStatus::Completed,
+                    }
+                    .into(),
+                );
+            }
+        }
+    });
+    Session { events, input }
+}
+
+fn engine_with(fake: impl Harness + 'static) -> (Engine, Thread) {
     let harness = fake.id();
     let engine = Engine::new(Store::in_memory().unwrap(), vec![Arc::new(fake)]);
-    let thread = engine.create_thread("/tmp".into(), harness.into()).unwrap();
+    let thread = engine
+        .create_thread("/tmp".into(), harness.into(), ModelChoice::default())
+        .unwrap();
     (engine, thread)
 }
 
@@ -189,4 +231,41 @@ fn pinning_persists_on_the_thread() {
 
     engine.set_pinned(&thread.id, false).unwrap();
     assert!(!engine.threads().unwrap()[0].pinned);
+}
+
+#[tokio::test]
+async fn a_new_model_restarts_the_session_on_the_next_prompt() {
+    let recorder = Recorder::default();
+    let starts = recorder.starts.clone();
+    let (engine, thread) = engine_with(recorder);
+
+    run_to_done(&engine, &thread, "one").await;
+    run_to_done(&engine, &thread, "two").await;
+    let sonnet = ModelChoice {
+        model: Some("sonnet".into()),
+        effort: Some("low".into()),
+        fast: true,
+    };
+    engine.set_choice(&thread.id, &sonnet).unwrap();
+    run_to_done(&engine, &thread, "three").await;
+
+    assert_eq!(engine.threads().unwrap()[0].choice, sonnet);
+    assert_eq!(*starts.lock().unwrap(), [ModelChoice::default(), sonnet]);
+}
+
+#[tokio::test]
+async fn models_are_listed_once() {
+    let recorder = Recorder::default();
+    let listings = recorder.listings.clone();
+    let (engine, _) = engine_with(recorder);
+
+    let first = engine.models("recorder").await.unwrap();
+    let second = engine.models("recorder").await.unwrap();
+
+    assert_eq!(first, second);
+    assert_eq!(*listings.lock().unwrap(), 1);
+    assert!(matches!(
+        engine.models("nope").await,
+        Err(EngineError::UnknownHarness(_))
+    ));
 }

@@ -14,9 +14,9 @@ use std::{
 };
 
 use kune_harness::{Events, Harness, HarnessError, Input, RunEvent, Session, StartRequest};
-use kune_proto::{AgentEvent, DoneStatus, Thread, ThreadEvent};
+use kune_proto::{AgentEvent, DoneStatus, Model, ModelChoice, Thread, ThreadEvent};
 use kune_store::{Store, StoreError};
-use tokio::sync::{broadcast, mpsc};
+use tokio::sync::{Mutex as AsyncMutex, broadcast, mpsc};
 
 use crate::title::title_from;
 
@@ -47,6 +47,8 @@ pub struct Engine {
 struct Inner {
     store: Store,
     harnesses: HashMap<&'static str, Arc<dyn Harness>>,
+    // Held while listing, so concurrent asks share one probe.
+    models: AsyncMutex<HashMap<&'static str, Vec<Model>>>,
     events: broadcast::Sender<ThreadEvent>,
     live: Mutex<HashMap<String, Live>>,
     // Held from numbering an event to broadcasting it, so events go out in seq order.
@@ -61,6 +63,7 @@ struct Live {
     busy: bool,
     generation: u64,
     turns: u64,
+    choice: ModelChoice,
 }
 
 impl Engine {
@@ -74,6 +77,7 @@ impl Engine {
             inner: Arc::new(Inner {
                 store,
                 harnesses,
+                models: AsyncMutex::default(),
                 events,
                 live: Mutex::default(),
                 publishing: Mutex::default(),
@@ -94,7 +98,28 @@ impl Engine {
         Ok(self.inner.store.events_after(thread_id, after_seq)?)
     }
 
-    pub fn create_thread(&self, project_path: String, harness: String) -> Result<Thread> {
+    // Asks the harness once; later calls get the same list.
+    pub async fn models(&self, harness: &str) -> Result<Vec<Model>> {
+        let (&id, agent) = self
+            .inner
+            .harnesses
+            .get_key_value(harness)
+            .ok_or_else(|| EngineError::UnknownHarness(harness.to_owned()))?;
+        let mut cache = self.inner.models.lock().await;
+        if let Some(models) = cache.get(id) {
+            return Ok(models.clone());
+        }
+        let models = agent.models().await?;
+        cache.insert(id, models.clone());
+        Ok(models)
+    }
+
+    pub fn create_thread(
+        &self,
+        project_path: String,
+        harness: String,
+        choice: ModelChoice,
+    ) -> Result<Thread> {
         if !self.inner.harnesses.contains_key(harness.as_str()) {
             return Err(EngineError::UnknownHarness(harness));
         }
@@ -108,6 +133,7 @@ impl Engine {
             last_seq: 0,
             last_at: now,
             pinned: false,
+            choice,
         };
         self.inner.store.insert_thread(&thread)?;
         Ok(thread)
@@ -115,6 +141,11 @@ impl Engine {
 
     pub fn set_pinned(&self, thread_id: &str, pinned: bool) -> Result<()> {
         Ok(self.inner.store.set_pinned(thread_id, pinned)?)
+    }
+
+    // A live session keeps its model until the next prompt, which restarts it on the new one.
+    pub fn set_choice(&self, thread_id: &str, choice: &ModelChoice) -> Result<()> {
+        Ok(self.inner.store.set_choice(thread_id, choice)?)
     }
 
     pub fn send(&self, thread_id: &str, prompt: String) -> Result<()> {
@@ -141,6 +172,13 @@ impl Engine {
             inner.publish(&thread.id, AgentEvent::Title { title })?;
         }
 
+        // Not busy, so dropping a session on another model ends it between turns.
+        if live
+            .get(&thread.id)
+            .is_some_and(|session| session.choice != thread.choice)
+        {
+            live.remove(&thread.id);
+        }
         if !live.contains_key(&thread.id) {
             match inner.start(&thread) {
                 Ok(session) => live.insert(thread.id.clone(), session),
@@ -223,6 +261,7 @@ impl Inner {
         let Session { events, input } = harness.start(StartRequest {
             cwd: PathBuf::from(&thread.project_path),
             resume: self.store.session_id(&thread.id)?,
+            choice: thread.choice.clone(),
         })?;
         let generation = self.generations.fetch_add(1, Ordering::Relaxed);
         self.pump(thread.id.clone(), generation, events);
@@ -231,6 +270,7 @@ impl Inner {
             busy: false,
             generation,
             turns: 0,
+            choice: thread.choice.clone(),
         })
     }
 

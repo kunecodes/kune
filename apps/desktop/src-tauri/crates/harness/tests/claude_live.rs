@@ -8,6 +8,7 @@ async fn claude_answers_and_reports_its_session() {
         .start(StartRequest {
             cwd: std::env::temp_dir(),
             resume: None,
+            choice: Default::default(),
         })
         .unwrap();
     input
@@ -28,4 +29,12 @@ async fn claude_answers_and_reports_its_session() {
 
     assert!(session.is_some());
     assert!(text.to_lowercase().contains("pong"), "got: {text}");
+}
+
+#[tokio::test]
+#[ignore = "runs the real claude CLI"]
+async fn claude_lists_its_models_with_one_default() {
+    let models = Claude.models().await.unwrap();
+
+    assert_eq!(models.iter().filter(|model| model.default).count(), 1);
 }

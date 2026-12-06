@@ -29,6 +29,7 @@ pub fn run() {
             commands::projects::projects_write,
             commands::settings::settings_read,
             commands::settings::settings_write,
+            commands::threads::harness_models,
             commands::threads::threads_answer_permission,
             commands::threads::threads_answer_questions,
             commands::threads::threads_create,
@@ -37,6 +38,7 @@ pub fn run() {
             commands::threads::threads_list,
             commands::threads::threads_pin,
             commands::threads::threads_send,
+            commands::threads::threads_set_choice,
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");

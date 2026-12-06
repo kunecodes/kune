@@ -6,6 +6,8 @@ import {
     useState
 } from "react";
 import { ArrowUpIcon, PaperclipIcon, StopIcon } from "@phosphor-icons/react";
+import { ModelPicker } from "@/features/harnesses/components/ModelPicker";
+import type { ModelChoice } from "@kunecodes/shared";
 import { setDraft, useDraft } from "@/features/threads/drafts";
 import { useResizeObserver } from "@/hooks/useResizeObserver";
 import { cn } from "@/lib/cn";
@@ -22,6 +24,9 @@ const sendButton = cn(
 
 export interface ComposerProps {
     draftKey: string;
+    harness: string;
+    model: ModelChoice;
+    onModelChange: (choice: ModelChoice) => void;
     placeholder?: string;
     running?: boolean;
     onSend?: (prompt: string) => boolean | void;
@@ -31,6 +36,9 @@ export interface ComposerProps {
 
 export function Composer({
     draftKey,
+    harness,
+    model,
+    onModelChange,
     placeholder = "Ask anything",
     running = false,
     onSend,
@@ -239,22 +247,11 @@ export function Composer({
                         ref={controlsRef}
                         className="col-start-3 row-start-1 flex min-w-0 items-center justify-end gap-0.5 group-data-tall/deck:col-span-2 group-data-tall/deck:col-start-2 group-data-tall/deck:row-start-2"
                     >
-                        <button
-                            type="button"
-                            aria-label="Model: Opus 5.5"
-                            className={cn(
-                                "inline-flex h-8 min-w-0 items-center gap-1.5 rounded-full px-2.5",
-                                "text-md text-muted outline-none transition-colors duration-150 select-none",
-                                "hover:bg-hover hover:text-text data-popup-open:bg-hover data-popup-open:text-text"
-                            )}
-                        >
-                            <span data-model-name className="truncate">
-                                Opus 5.5
-                            </span>
-                            <span className="min-w-0 shrink-1000 truncate text-muted/75">
-                                High
-                            </span>
-                        </button>
+                        <ModelPicker
+                            harness={harness}
+                            value={model}
+                            onChange={onModelChange}
+                        />
                         {running ? (
                             <Tooltip content="Stop">
                                 <button

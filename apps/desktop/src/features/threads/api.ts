@@ -1,4 +1,4 @@
-import type { Thread, ThreadEvent } from "@kunecodes/shared";
+import type { ModelChoice, Thread, ThreadEvent } from "@kunecodes/shared";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import { backend } from "@/lib/backend";
 
@@ -9,8 +9,11 @@ export const listThreads = () =>
         demo().then((d) => d.demoThreads())
     );
 
-export const createThread = (projectPath: string, harness = "claude") =>
-    backend<Thread>("threads_create", { projectPath, harness });
+export const createThread = (projectPath: string, harness: string, choice: ModelChoice) =>
+    backend<Thread>("threads_create", { projectPath, harness, choice });
+
+export const setThreadChoice = (threadId: string, choice: ModelChoice) =>
+    backend<void>("threads_set_choice", { threadId, choice }, () => undefined);
 
 export const pinThread = (threadId: string, pinned: boolean) =>
     backend<void>("threads_pin", { threadId, pinned }, () => undefined);

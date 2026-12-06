@@ -1,21 +1,28 @@
 mod claude;
 mod process;
 
-use std::path::PathBuf;
+use std::{future::Future, path::PathBuf, pin::Pin};
 
-use kune_proto::AgentEvent;
+use kune_proto::{AgentEvent, Model, ModelChoice};
 use tokio::sync::mpsc;
 
 pub use claude::Claude;
 
+pub type ModelsFuture = Pin<Box<dyn Future<Output = Result<Vec<Model>, HarnessError>> + Send>>;
+
 pub trait Harness: Send + Sync {
     fn id(&self) -> &'static str;
     fn start(&self, request: StartRequest) -> Result<Session, HarnessError>;
+
+    fn models(&self) -> ModelsFuture {
+        Box::pin(async { Ok(Vec::new()) })
+    }
 }
 
 pub struct StartRequest {
     pub cwd: PathBuf,
     pub resume: Option<String>,
+    pub choice: ModelChoice,
 }
 
 // Dropping every `input` sender ends the session; `events` closes once the agent is gone.
@@ -56,4 +63,6 @@ pub enum HarnessError {
     NotInstalled(&'static str),
     #[error("failed to start {0}: {1}")]
     Spawn(&'static str, std::io::Error),
+    #[error("couldn't list {0}'s models: {1}")]
+    Models(&'static str, String),
 }

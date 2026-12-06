@@ -3,9 +3,9 @@ import { useMemo, useRef } from "react";
 import {
     answerPermission,
     answerQuestions,
-    interruptThread,
-    sendPrompt
+    interruptThread
 } from "@/features/threads/api";
+import { AGENT_DEFAULT } from "@/features/harnesses/models";
 import { Composer } from "@/features/threads/components/Composer";
 import { ThreadShelf } from "@/features/threads/components/shelf/ThreadShelf";
 import { AssistantTurn } from "@/features/threads/components/timeline/AssistantTurn";
@@ -14,7 +14,9 @@ import { threadDraftKey } from "@/features/threads/drafts";
 import { toastError } from "@/features/threads/errors";
 import { useStickToBottom } from "@/features/threads/hooks/useStickToBottom";
 import {
+    chooseModel,
     isRunning,
+    sendToThread,
     useHistoryLoaded,
     useThreadEvents,
     useThreads
@@ -89,7 +91,7 @@ export function ThreadView({ threadId }: { threadId: string }) {
             return false;
         }
         pin();
-        sendPrompt(threadId, prompt).catch(toastError("Couldn't send"));
+        sendToThread(threadId, prompt).catch(toastError("Couldn't send"));
     };
 
     return (
@@ -145,6 +147,13 @@ export function ThreadView({ threadId }: { threadId: string }) {
                 />
                 <Composer
                     draftKey={threadDraftKey(threadId)}
+                    harness={thread?.harness ?? "claude"}
+                    model={thread?.choice ?? AGENT_DEFAULT}
+                    onModelChange={(choice) =>
+                        chooseModel(threadId, choice).catch(
+                            toastError("Couldn't change model")
+                        )
+                    }
                     running={running}
                     onSend={send}
                     onStop={() =>

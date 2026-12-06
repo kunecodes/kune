@@ -1,6 +1,6 @@
 use std::{fmt::Write as _, fs, path::PathBuf};
 
-use kune_proto::{Thread, ThreadEvent};
+use kune_proto::{Model, ModelChoice, Thread, ThreadEvent};
 use ts_rs::{Config, TS};
 
 // Regenerates the TypeScript types in `packages/shared/src/proto` (`bun desktop proto`).
@@ -13,6 +13,8 @@ fn export_bindings() {
     }
     let cfg = Config::new().with_out_dir(&dir).with_large_int("number");
 
+    Model::export_all(&cfg).unwrap();
+    ModelChoice::export_all(&cfg).unwrap();
     Thread::export_all(&cfg).unwrap();
     ThreadEvent::export_all(&cfg).unwrap();
 

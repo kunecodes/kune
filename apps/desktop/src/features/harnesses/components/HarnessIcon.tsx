@@ -9,6 +9,10 @@ const icons = {
 
 export type HarnessId = keyof typeof icons;
 
+export function harnessLabel(harness: string): string {
+    return icons[harness as HarnessId]?.label ?? harness;
+}
+
 export function HarnessIcon({ harness, className }: { harness: HarnessId | (string & {}); className?: string }) {
     const entry = icons[harness as HarnessId];
     if (!entry) return null;

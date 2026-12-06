@@ -1,5 +1,5 @@
 use kune_engine::Engine;
-use kune_proto::{Thread, ThreadEvent};
+use kune_proto::{Model, ModelChoice, Thread, ThreadEvent};
 use tauri::State;
 
 #[tauri::command]
@@ -8,13 +8,33 @@ pub fn threads_list(engine: State<'_, Engine>) -> Result<Vec<Thread>, String> {
 }
 
 #[tauri::command]
+pub async fn harness_models(
+    engine: State<'_, Engine>,
+    harness: String,
+) -> Result<Vec<Model>, String> {
+    engine.models(&harness).await.map_err(|e| e.to_string())
+}
+
+#[tauri::command]
 pub fn threads_create(
     engine: State<'_, Engine>,
     project_path: String,
     harness: String,
+    choice: ModelChoice,
 ) -> Result<Thread, String> {
     engine
-        .create_thread(project_path, harness)
+        .create_thread(project_path, harness, choice)
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub fn threads_set_choice(
+    engine: State<'_, Engine>,
+    thread_id: String,
+    choice: ModelChoice,
+) -> Result<(), String> {
+    engine
+        .set_choice(&thread_id, &choice)
         .map_err(|e| e.to_string())
 }
 
