@@ -41,7 +41,7 @@ The agent runtime is Rust crates under `src-tauri/crates/` (workspace root `src-
 
 `src-tauri/src/engine.rs` starts the engine and emits every event as `thread-event`; `commands/threads.rs` is the command surface. The UI only consumes events (`features/threads/store.ts` fills seq gaps from `threads_history`) and sends commands, so a remote device could consume the same stream.
 
-Frontend: `features/threads/timeline.ts` folds events into display blocks; `ThreadBlock` renders them. The Threads sidebar (projects with their threads) lives in `features/threads`; `features/projects` stays independent of threads.
+Frontend: `features/threads/timeline.ts` folds events into display blocks; `ThreadBlock` renders them. Agent text and thoughts render through `components/Markdown.tsx` (react-markdown + GFM incl. footnotes, ids prefixed per message; links open in the system browser via `@/lib/links`, images show as links). Code blocks are highlighted by Shiki (`features/threads/highlight.ts`: JS regex engine, GitHub default dark/light picked by theme appearance, grammars lazy-loaded per language). `hooks/useStickToBottom.ts` keeps the transcript at the end while pinned: only scrolling up lets go, growth is followed only while a turn runs, each thread's scroll position is kept when switching, and "Jump to latest" shows while scrolled away. The Threads sidebar (projects with their threads) lives in `features/threads`; `features/projects` stays independent of threads.
 
 ## Shelf
 

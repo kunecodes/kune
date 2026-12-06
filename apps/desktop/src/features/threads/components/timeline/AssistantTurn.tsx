@@ -1,6 +1,7 @@
 import { Collapsible } from "@base-ui/react/collapsible";
 import { CaretRightIcon, WarningCircleIcon } from "@phosphor-icons/react";
 import { useState } from "react";
+import { Markdown } from "@/features/threads/components/Markdown";
 import { PermissionRecord } from "@/features/threads/components/PermissionRecord";
 import { QuestionsRecord } from "@/features/threads/components/QuestionsRecord";
 import { ThoughtIcon } from "@/features/threads/components/ThoughtIcon";
@@ -41,7 +42,7 @@ function ItemView({ item, live }: { item: Item; live: boolean }) {
         case "agents":
             return <Subagents tools={item.tools} live={live} />;
         case "text":
-            return <p className="text-md leading-6 whitespace-pre-wrap text-text">{item.block.text}</p>;
+            return <Markdown text={item.block.text} className="text-md leading-6 text-text" />;
         case "error":
             return <ErrorLine text={item.block.text} />;
         case "questions":

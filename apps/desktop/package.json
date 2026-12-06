@@ -28,6 +28,9 @@
         "material-icon-theme": "^5.41.0",
         "react": "^19.1.0",
         "react-dom": "^19.1.0",
+        "react-markdown": "^10.1.0",
+        "remark-gfm": "^4.0.1",
+        "shiki": "^4.6.0",
         "tailwind-merge": "^3.7.3",
         "zustand": "^5.1.0"
     },

@@ -99,7 +99,20 @@ export function demoEvents(afterSeq = 0): ThreadEvent[] {
     push({ type: "questionsAnswered", id: "q1", answers: ["Normal quit"] }, 6000);
     say("lastSeen is persisted from the store, but the write is debounced. Checking what's on disk after a quit.");
     call("Bash", { command: "bun run scripts/dump-unread.ts", description: "Dump persisted unread state" }, "thread 3f2c  lastSeen 1204  last event 1207\nthread 9b6a  lastSeen 88    last event 88", { took: 4200 });
-    say("The last-seen marker is written through a 500 ms debounce, so quitting right after reading a thread drops the final write. On the next launch the thread's last event is newer than the stored marker, and it shows as unread.\n\nFlushing the debounce on beforeunload fixes it. Want me to make that change?");
+    say(
+        [
+            "## Cause",
+            "The **last-seen marker** is written through a 500 ms debounce[^debounce], so quitting right after reading a thread drops the final write. On the next launch the thread's last event is newer than the stored marker, and it shows as unread.",
+            "| Thread | `lastSeen` | Last event |\n| --- | ---: | ---: |\n| 3f2c | 1204 | 1207 |\n| 9b6a | 88 | 88 |",
+            "## Fix",
+            "1. Flush the debounce on `beforeunload`.\n2. Keep the debounce for normal writes.\n   - it still batches rapid selection changes",
+            "```ts\n// Flush pending writes before the window goes away.\nconst saveSeen = debounce((seen: Record<string, number>) => persist(\"seen\", seen), 500);\n\nwindow.addEventListener(\"beforeunload\", () => saveSeen.flush());\n```",
+            "> Tauri fires `beforeunload` on window close, so this covers quitting from the tray too.",
+            "- [x] Found the cause\n- [ ] Make the change",
+            "Want me to make that change? See [MDN](https://developer.mozilla.org/en-US/docs/Web/API/Window/beforeunload_event).",
+            "[^debounce]: Set in `features/threads/store.ts`, shared with the other UI state writes."
+        ].join("\n\n")
+    );
     push({ type: "done", status: "completed" }, 600);
 
     push({ type: "prompt", text: "Yes, do it." }, 2 * MINUTE);

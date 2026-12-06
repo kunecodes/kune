@@ -192,7 +192,7 @@ function ActionButton({ label, onClick, children }: { label: string; onClick: ()
             type="button"
             aria-label={label}
             onClick={onClick}
-            className="inline-flex size-5 items-center justify-center rounded-[5px] text-muted outline-none transition-colors hover:bg-hover hover:text-text focus-visible:ring-1 focus-visible:ring-accent"
+            className="inline-flex size-5 cursor-pointer items-center justify-center rounded-[5px] text-muted outline-none transition-colors hover:bg-hover hover:text-text focus-visible:ring-1 focus-visible:ring-accent"
         >
             {children}
         </button>

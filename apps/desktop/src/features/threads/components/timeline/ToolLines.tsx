@@ -12,6 +12,7 @@ import {
     TerminalWindowIcon
 } from "@phosphor-icons/react";
 import { use, useLayoutEffect, useRef } from "react";
+import { Markdown } from "@/features/threads/components/Markdown";
 import { ThoughtIcon } from "@/features/threads/components/ThoughtIcon";
 import { callBody } from "@/features/threads/components/timeline/bodies";
 import {
@@ -42,7 +43,7 @@ import {
     type ToolBlock,
     type ToolKind
 } from "@/features/threads/tools";
-import { isTauri } from "@/lib/platform";
+import { openLink } from "@/lib/links";
 import { formatElapsed, useNow } from "@/lib/time";
 import { cn } from "@/lib/cn";
 
@@ -79,11 +80,6 @@ function Duration({ tool, running }: { tool: ToolBlock; running: boolean }) {
     if (!tool.endedAt) return null;
     const ms = tool.endedAt - tool.at;
     return ms >= SLOW_MS ? <Note>{formatElapsed(ms)}</Note> : null;
-}
-
-function openLink(url: string) {
-    if (isTauri) void import("@tauri-apps/plugin-opener").then(({ openUrl }) => openUrl(url));
-    else window.open(url, "_blank", "noopener");
 }
 
 function Actions({ tool }: { tool: ToolBlock }) {
@@ -277,24 +273,9 @@ function ThoughtBody({ text, live }: { text: string; live: boolean }) {
                 const el = e.currentTarget;
                 atEdge.current = el.scrollHeight - el.scrollTop - el.clientHeight <= LIVE_EDGE;
             }}
-            className="flex max-h-96 flex-col gap-2 overflow-auto pt-1 pb-2 text-base text-text/80"
+            className="max-h-96 overflow-auto pt-1 pb-2"
         >
-            {text
-                .trim()
-                .split(/\n\s*\n/)
-                .map((paragraph, i) => (
-                    <p key={i} className="whitespace-pre-wrap">
-                        {paragraph.split(/\*\*(.+?)\*\*/g).map((part, j) =>
-                            j % 2 ? (
-                                <b key={j} className="font-semibold text-text">
-                                    {part}
-                                </b>
-                            ) : (
-                                part
-                            )
-                        )}
-                    </p>
-                ))}
+            <Markdown text={text} className="gap-2 text-base text-text/80" />
         </div>
     );
 }
