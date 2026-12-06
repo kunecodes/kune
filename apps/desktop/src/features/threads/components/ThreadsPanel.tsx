@@ -20,11 +20,9 @@ export function ThreadsPanel() {
 
     return (
         <div className="flex h-full flex-col">
-            <header className="flex h-9 shrink-0 items-center gap-1 px-1.5">
-                <Input.Group size="xs" className="flex-1">
-                    <Input.Addon>
-                        <MagnifyingGlassIcon />
-                    </Input.Addon>
+            <header className="mb-1.5 flex h-10 shrink-0 items-center gap-1 border-b border-border pr-1.5 pl-3">
+                <label className="flex h-full min-w-0 flex-1 cursor-text items-center gap-2 text-muted">
+                    <MagnifyingGlassIcon className="size-3.5 shrink-0" />
                     <Input
                         value={search}
                         onValueChange={setSearch}
@@ -34,21 +32,20 @@ export function ThreadsPanel() {
                         placeholder="Search threads"
                         aria-label="Search threads"
                         spellCheck={false}
+                        className="h-full rounded-none border-0 px-0 text-sm"
                     />
-                    {search && (
-                        <Input.Addon>
-                            <Button
-                                variant="ghost"
-                                size="icon-xs"
-                                aria-label="Clear search"
-                                onClick={() => setSearch("")}
-                                className="size-5 text-muted hover:text-text"
-                            >
-                                <XIcon />
-                            </Button>
-                        </Input.Addon>
-                    )}
-                </Input.Group>
+                </label>
+                {search && (
+                    <Button
+                        variant="ghost"
+                        size="icon-xs"
+                        aria-label="Clear search"
+                        onClick={() => setSearch("")}
+                        className="size-6 text-muted hover:text-text"
+                    >
+                        <XIcon />
+                    </Button>
+                )}
                 <Tooltip content="Add project" shortcut={addShortcut}>
                     <Button
                         variant="ghost"
@@ -103,7 +100,7 @@ function ProjectList({ query }: { query: string }) {
     }
 
     return (
-        <ul className="flex flex-col gap-0.5 px-1.5 pb-2">
+        <ul className="flex flex-col gap-2 px-1.5 pb-2">
             {visible.map((project) => (
                 <ProjectGroup key={project.id} project={project} query={query} />
             ))}
@@ -113,7 +110,7 @@ function ProjectList({ query }: { query: string }) {
 
 function ProjectListSkeleton() {
     return (
-        <ul aria-busy aria-label="Loading projects" className="flex flex-col gap-0.5 px-1.5 pb-2">
+        <ul aria-busy aria-label="Loading projects" className="flex flex-col gap-2 px-1.5 pb-2">
             {["w-1/3", "w-2/5"].map((width, i) => (
                 <li key={i}>
                     <div className="flex h-7 items-center gap-1.5 pr-7 pl-1.5">

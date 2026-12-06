@@ -26,7 +26,7 @@ export function ProjectGroup({ project, query }: { project: Project; query: stri
                         <Collapsible.Trigger
                             showIcon={false}
                             className={cn(
-                                "flex h-7 w-full min-w-0 gap-1.5 rounded-md pr-7 pl-1.5 text-left text-base font-normal text-muted",
+                                "flex h-7 w-full min-w-0 gap-1.5 rounded-md pr-7 pl-1.5 text-left text-sm font-medium text-text",
                                 "transition-[color,background-color] hover:bg-raised hover:text-text",
                                 "focus-visible:bg-raised focus-visible:text-text focus-visible:outline-none"
                             )}
