@@ -5,7 +5,7 @@ use std::{
         Arc, Mutex,
         atomic::{AtomicU64, Ordering},
     },
-    time::{SystemTime, UNIX_EPOCH},
+    time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
 use kune_harness::{Events, Harness, HarnessError, Input, RunEvent, Session, StartRequest};
@@ -41,17 +41,28 @@ struct Inner {
     live: Mutex<HashMap<String, Live>>,
     publishing: Mutex<()>,
     generations: AtomicU64,
+    idle_timeout: Duration,
 }
 
-// A thread's running agent. `generation` tells a restarted session's pump from the old one's.
+// A thread's running agent. `generation` tells a restarted session's pump from the old one's;
+// `turns` tells an idle timer whether a prompt came since it started.
 struct Live {
     input: mpsc::UnboundedSender<Input>,
     busy: bool,
     generation: u64,
+    turns: u64,
 }
 
 impl Engine {
     pub fn new(store: Store, harnesses: Vec<Arc<dyn Harness>>) -> Self {
+        Self::with_idle_timeout(store, harnesses, IDLE_TIMEOUT)
+    }
+
+    pub fn with_idle_timeout(
+        store: Store,
+        harnesses: Vec<Arc<dyn Harness>>,
+        idle_timeout: Duration,
+    ) -> Self {
         let harnesses = harnesses
             .into_iter()
             .map(|harness| (harness.id(), harness))
@@ -65,6 +76,7 @@ impl Engine {
                 live: Mutex::default(),
                 publishing: Mutex::default(),
                 generations: AtomicU64::new(0),
+                idle_timeout,
             }),
         }
     }
@@ -144,6 +156,7 @@ impl Engine {
         }
         if let Some(session) = live.get_mut(&thread.id) {
             session.busy = true;
+            session.turns += 1;
         }
         Ok(())
     }
@@ -214,6 +227,7 @@ impl Engine {
             input,
             busy: false,
             generation,
+            turns: 0,
         })
     }
 
@@ -229,8 +243,8 @@ impl Engine {
                     RunEvent::Agent(event) => {
                         let done = matches!(event, AgentEvent::Done { .. });
                         let result = inner.publish(&thread_id, event);
-                        if done {
-                            inner.idle(&thread_id, generation);
+                        if done && let Some(turns) = inner.idle(&thread_id, generation) {
+                            inner.close_when_idle(thread_id.clone(), generation, turns);
                         }
                         result
                     }
@@ -267,14 +281,29 @@ impl Inner {
         )
     }
 
-    fn idle(&self, thread_id: &str, generation: u64) {
+    // Marks the session idle and returns its turn count, if it's still this generation's.
+    fn idle(&self, thread_id: &str, generation: u64) -> Option<u64> {
         let mut live = self.live.lock().unwrap();
-        if let Some(session) = live
+        let session = live
             .get_mut(thread_id)
-            .filter(|session| session.generation == generation)
-        {
-            session.busy = false;
-        }
+            .filter(|session| session.generation == generation)?;
+        session.busy = false;
+        Some(session.turns)
+    }
+
+    // Dropping the session's input ends the agent; the next prompt resumes it in a new one.
+    fn close_when_idle(self: &Arc<Self>, thread_id: String, generation: u64, turns: u64) {
+        let inner = self.clone();
+        tokio::spawn(async move {
+            tokio::time::sleep(inner.idle_timeout).await;
+            let mut live = inner.live.lock().unwrap();
+            let still_idle = live.get(&thread_id).is_some_and(|session| {
+                session.generation == generation && !session.busy && session.turns == turns
+            });
+            if still_idle {
+                live.remove(&thread_id);
+            }
+        });
     }
 
     fn forget(&self, thread_id: &str, generation: u64) {
@@ -296,6 +325,7 @@ fn now_ms() -> i64 {
 }
 
 const TITLE_MAX: usize = 60;
+const IDLE_TIMEOUT: Duration = Duration::from_secs(5 * 60);
 
 fn title_from(prompt: &str) -> String {
     let line = prompt
@@ -466,5 +496,24 @@ mod tests {
             .filter(|event| matches!(event.event, AgentEvent::Title { .. }))
             .count();
         assert_eq!(titles, 1);
+    }
+
+    #[tokio::test]
+    async fn idle_sessions_close_and_the_next_prompt_restarts_them() {
+        let engine = Engine::with_idle_timeout(
+            Store::in_memory().unwrap(),
+            vec![Arc::new(Mock)],
+            Duration::from_millis(50),
+        );
+        let thread = engine.create_thread("/tmp".into(), "mock".into()).unwrap();
+
+        run_to_done(&engine, &thread.id, "one").await;
+        assert!(engine.inner.live.lock().unwrap().contains_key(&thread.id));
+
+        tokio::time::sleep(Duration::from_millis(150)).await;
+        assert!(!engine.inner.live.lock().unwrap().contains_key(&thread.id));
+
+        run_to_done(&engine, &thread.id, "two").await;
+        assert!(engine.inner.live.lock().unwrap().contains_key(&thread.id));
     }
 }
