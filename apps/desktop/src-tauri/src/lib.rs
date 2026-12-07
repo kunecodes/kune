@@ -28,13 +28,15 @@ pub fn run() {
         })
         .invoke_handler(tauri::generate_handler![
             commands::devtools::devtools_open,
+            commands::harnesses::harness_list,
+            commands::harnesses::harness_models,
+            commands::harnesses::harness_update,
             commands::projects::projects_icons,
             commands::projects::projects_missing,
             commands::projects::projects_read,
             commands::projects::projects_write,
             commands::settings::settings_read,
             commands::settings::settings_write,
-            commands::threads::harness_models,
             commands::threads::threads_answer_permission,
             commands::threads::threads_answer_questions,
             commands::threads::threads_archive,

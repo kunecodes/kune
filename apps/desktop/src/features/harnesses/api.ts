@@ -1,4 +1,4 @@
-import type { Model } from "@kunecodes/shared";
+import type { HarnessInfo, Model } from "@kunecodes/shared";
 import { backend } from "@/lib/backend";
 
 const EFFORTS = ["low", "medium", "high", "xhigh", "max"];
@@ -24,5 +24,21 @@ const DEV_MODELS: Model[] = (
     fast
 }));
 
-export const listModels = (harness: string) =>
-    backend<Model[]>("harness_models", { harness }, () => DEV_MODELS);
+const DEV_HARNESSES: HarnessInfo[] = [
+    {
+        id: "claude",
+        path: "/usr/local/bin/claude",
+        version: "2.1.0",
+        latest: "2.1.4",
+        updateAvailable: true,
+        updatable: true
+    }
+];
+
+export const listModels = (harness: string, refresh = false) =>
+    backend<Model[]>("harness_models", { harness, refresh }, () => DEV_MODELS);
+
+export const listHarnesses = () => backend<HarnessInfo[]>("harness_list", undefined, () => DEV_HARNESSES);
+
+export const updateHarness = (harness: string) =>
+    backend<string>("harness_update", { harness }, () => "Already up to date");

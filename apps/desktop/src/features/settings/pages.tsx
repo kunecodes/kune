@@ -1,5 +1,11 @@
 import type { ReactNode } from "react";
-import { ArchiveIcon, KeyboardIcon, PaintBrushIcon, type Icon } from "@phosphor-icons/react";
+import { ArchiveIcon, KeyboardIcon, PaintBrushIcon, PlugsConnectedIcon, type Icon } from "@phosphor-icons/react";
+import {
+    filterProviders,
+    providerIds,
+    PROVIDERS_LABEL,
+    ProvidersPage
+} from "@/features/harnesses/components/ProvidersPage";
 import { currentKeybindings, filterKeybindings } from "@/features/keybindings/bindings";
 import { KeybindingsPage } from "@/features/keybindings/components/KeybindingsPage";
 import { SettingList } from "@/features/settings/components/SettingList";
@@ -31,6 +37,13 @@ export function valueSettingsPage(category: ValueCategory, label: string, icon: 
 
 export const PAGES: SettingsPage[] = [
     valueSettingsPage("appearance", "Appearance", PaintBrushIcon),
+    {
+        id: "providers",
+        label: PROVIDERS_LABEL,
+        icon: PlugsConnectedIcon,
+        render: (query) => <ProvidersPage query={query} />,
+        count: (query) => filterProviders(providerIds(), query).length
+    },
     {
         id: "keybindings",
         label: "Keybindings",

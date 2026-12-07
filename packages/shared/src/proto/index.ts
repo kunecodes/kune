@@ -1,5 +1,6 @@
 export type * from "./AgentEvent";
 export type * from "./DoneStatus";
+export type * from "./HarnessInfo";
 export type * from "./Model";
 export type * from "./ModelChoice";
 export type * from "./PermissionMode";

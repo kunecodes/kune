@@ -2,21 +2,29 @@ mod driver;
 mod models;
 mod normalize;
 
-use std::process::{ExitStatus, Stdio};
+use std::{
+    path::PathBuf,
+    process::{ExitStatus, Stdio},
+    time::Duration,
+};
 
-use kune_proto::{AgentEvent, DoneStatus};
+use kune_proto::{AgentEvent, DoneStatus, HarnessInfo};
+use serde_json::Value;
 use tokio::{
     io::{AsyncRead, AsyncReadExt, BufReader},
     sync::mpsc,
 };
 
 use crate::{
-    Harness, HarnessError, ModelsFuture, Session, StartRequest,
+    Harness, HarnessError, InfoFuture, ModelsFuture, Session, StartRequest, UpdateFuture,
     claude::driver::{Driver, Ended},
-    process,
+    process, release,
 };
 
 const NAME: &str = "claude";
+const PACKAGE: &str = "@anthropic-ai/claude-code";
+const VERSION_TIMEOUT: Duration = Duration::from_secs(15);
+const UPDATE_TIMEOUT: Duration = Duration::from_secs(5 * 60);
 
 pub struct Claude;
 
@@ -91,6 +99,63 @@ impl Harness for Claude {
     fn models(&self) -> ModelsFuture {
         Box::pin(models::list())
     }
+
+    fn info(&self) -> InfoFuture {
+        Box::pin(async {
+            let Some(exe) = process::find_on_path(NAME) else {
+                return HarnessInfo {
+                    id: NAME.to_owned(),
+                    path: None,
+                    version: None,
+                    latest: None,
+                    update_available: false,
+                    updatable: false,
+                };
+            };
+            let installed = async {
+                process::output(&exe, &["--version"], VERSION_TIMEOUT)
+                    .await
+                    .ok()
+                    .and_then(|text| process::version(&text))
+            };
+            let (version, latest) =
+                tokio::join!(installed, release::npm_version(PACKAGE, update_channel()));
+            let update_available = matches!(
+                (&version, &latest),
+                (Some(version), Some(latest)) if release::is_newer(latest, version)
+            );
+            HarnessInfo {
+                id: NAME.to_owned(),
+                path: Some(exe.display().to_string()),
+                version,
+                latest,
+                update_available,
+                updatable: true,
+            }
+        })
+    }
+
+    // `claude update` checks for a newer release and installs it the way the CLI was installed.
+    fn update(&self) -> UpdateFuture {
+        Box::pin(async {
+            let exe = process::find_on_path(NAME).ok_or(HarnessError::NotInstalled(NAME))?;
+            process::output(&exe, &["update"], UPDATE_TIMEOUT)
+                .await
+                .map_err(|e| HarnessError::Update(NAME, e))
+        })
+    }
+}
+
+// `claude update` installs from the `autoUpdatesChannel` its settings name, so checks follow it too.
+fn update_channel() -> &'static str {
+    let dir = std::env::var_os("CLAUDE_CONFIG_DIR")
+        .map(PathBuf::from)
+        .or_else(|| std::env::home_dir().map(|home| home.join(".claude")));
+    let stable = dir
+        .and_then(|dir| std::fs::read_to_string(dir.join("settings.json")).ok())
+        .and_then(|text| serde_json::from_str::<Value>(&text).ok())
+        .is_some_and(|settings| settings["autoUpdatesChannel"] == "stable");
+    if stable { "stable" } else { "latest" }
 }
 
 fn crash_message(exit: Option<ExitStatus>, stderr: &str) -> String {

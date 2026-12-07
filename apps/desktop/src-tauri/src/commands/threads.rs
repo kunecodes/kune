@@ -1,18 +1,10 @@
 use kune_engine::Engine;
-use kune_proto::{Model, ModelChoice, PermissionMode, Thread, ThreadEvent};
+use kune_proto::{ModelChoice, PermissionMode, Thread, ThreadEvent};
 use tauri::State;
 
 #[tauri::command]
 pub fn threads_list(engine: State<'_, Engine>) -> Result<Vec<Thread>, String> {
     engine.threads().map_err(|e| e.to_string())
-}
-
-#[tauri::command]
-pub async fn harness_models(
-    engine: State<'_, Engine>,
-    harness: String,
-) -> Result<Vec<Model>, String> {
-    engine.models(&harness).await.map_err(|e| e.to_string())
 }
 
 #[tauri::command]

@@ -14,7 +14,9 @@ use std::{
 };
 
 use kune_harness::{Events, Harness, HarnessError, Input, RunEvent, Session, StartRequest};
-use kune_proto::{AgentEvent, DoneStatus, Model, ModelChoice, PermissionMode, Thread, ThreadEvent};
+use kune_proto::{
+    AgentEvent, DoneStatus, HarnessInfo, Model, ModelChoice, PermissionMode, Thread, ThreadEvent,
+};
 use kune_store::{Store, StoreError};
 use tokio::sync::{Mutex as AsyncMutex, broadcast, mpsc};
 
@@ -100,13 +102,35 @@ impl Engine {
         Ok(self.inner.store.events_after(thread_id, after_seq)?)
     }
 
-    // Asks the harness once; later calls get the same list.
-    pub async fn models(&self, harness: &str) -> Result<Vec<Model>> {
-        let (&id, agent) = self
-            .inner
+    fn harness(&self, harness: &str) -> Result<(&'static str, &Arc<dyn Harness>)> {
+        self.inner
             .harnesses
             .get_key_value(harness)
-            .ok_or_else(|| EngineError::UnknownHarness(harness.to_owned()))?;
+            .map(|(&id, agent)| (id, agent))
+            .ok_or_else(|| EngineError::UnknownHarness(harness.to_owned()))
+    }
+
+    // Every registered harness, probed at once, sorted by id.
+    pub async fn harnesses(&self) -> Vec<HarnessInfo> {
+        let probes: Vec<_> = self
+            .inner
+            .harnesses
+            .values()
+            .map(|agent| tokio::spawn(agent.info()))
+            .collect();
+        let mut infos = Vec::with_capacity(probes.len());
+        for probe in probes {
+            if let Ok(info) = probe.await {
+                infos.push(info);
+            }
+        }
+        infos.sort_by(|a, b| a.id.cmp(&b.id));
+        infos
+    }
+
+    // Asks the harness once; later calls get the same list.
+    pub async fn models(&self, harness: &str) -> Result<Vec<Model>> {
+        let (id, agent) = self.harness(harness)?;
         let mut cache = self.inner.models.lock().await;
         if let Some(models) = cache.get(id) {
             return Ok(models.clone());
@@ -114,6 +138,20 @@ impl Engine {
         let models = agent.models().await?;
         cache.insert(id, models.clone());
         Ok(models)
+    }
+
+    pub async fn refresh_models(&self, harness: &str) -> Result<Vec<Model>> {
+        let (id, _) = self.harness(harness)?;
+        self.inner.models.lock().await.remove(id);
+        self.models(harness).await
+    }
+
+    // A new version may bring new models, so the cached list is dropped.
+    pub async fn update(&self, harness: &str) -> Result<String> {
+        let (id, agent) = self.harness(harness)?;
+        let output = agent.update().await?;
+        self.inner.models.lock().await.remove(id);
+        Ok(output)
     }
 
     pub fn create_thread(

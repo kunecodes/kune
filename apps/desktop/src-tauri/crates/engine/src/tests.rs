@@ -323,6 +323,34 @@ async fn models_are_listed_once() {
 }
 
 #[tokio::test]
+async fn refreshing_lists_models_again() {
+    let recorder = Recorder::default();
+    let listings = recorder.listings.clone();
+    let (engine, _) = engine_with(recorder);
+
+    engine.models("recorder").await.unwrap();
+    engine.refresh_models("recorder").await.unwrap();
+    engine.models("recorder").await.unwrap();
+
+    assert_eq!(*listings.lock().unwrap(), 2);
+}
+
+#[tokio::test]
+async fn harnesses_without_a_probe_report_nothing_installed() {
+    let (engine, _) = engine_with(Recorder::default());
+
+    let infos = engine.harnesses().await;
+
+    assert_eq!(infos.len(), 1);
+    assert_eq!(infos[0].id, "recorder");
+    assert_eq!(infos[0].path, None);
+    assert!(matches!(
+        engine.update("recorder").await,
+        Err(EngineError::Harness(HarnessError::Update("recorder", _)))
+    ));
+}
+
+#[tokio::test]
 async fn a_new_session_starts_in_the_threads_permission_mode() {
     let recorder = Recorder::default();
     let modes = recorder.modes.clone();

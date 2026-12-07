@@ -1,6 +1,7 @@
 import { useEffect } from "react";
 import { AppContextMenu } from "@/app/AppContextMenu";
 import { AppShell } from "@/app/shell/AppShell";
+import { checkHarnesses } from "@/features/harnesses/store";
 import { useKeybindingDispatcher } from "@/features/keybindings/hooks/useKeybindingDispatcher";
 import { listenMouseNavigation, listenTabs } from "@/features/navigation/store";
 import { loadProjects, refreshMissing } from "@/features/projects/store";
@@ -14,6 +15,7 @@ export function App() {
         void loadSettings();
         void loadProjects();
         void loadThreads();
+        void checkHarnesses();
         const stopEvents = listenThreadEvents();
         const stopMouse = listenMouseNavigation();
         const stopTabs = listenTabs();

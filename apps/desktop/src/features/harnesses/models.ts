@@ -26,14 +26,15 @@ const useModelsStore = create<ModelsState>()(
     })
 );
 
-export async function loadModels(harness: string, retry = false): Promise<void> {
+// `retry` asks again after a failure; `refresh` also makes the agent list its models anew.
+export async function loadModels(harness: string, retry = false, refresh = false): Promise<void> {
     const status = useModelsStore.getState().status[harness];
-    if (status === "loading" || (status && !retry)) return;
+    if (status === "loading" || (status && !retry && !refresh)) return;
     const mark = (next: "loading" | "loaded" | "failed") =>
         useModelsStore.setState((s) => ({ status: { ...s.status, [harness]: next } }));
     mark("loading");
     try {
-        const models = await listModels(harness);
+        const models = await listModels(harness, refresh);
         useModelsStore.setState((s) => ({ lists: { ...s.lists, [harness]: models } }));
         mark("loaded");
     } catch (err) {

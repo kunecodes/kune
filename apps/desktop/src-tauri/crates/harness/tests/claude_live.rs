@@ -39,3 +39,13 @@ async fn claude_lists_its_models_with_one_default() {
 
     assert_eq!(models.iter().filter(|model| model.default).count(), 1);
 }
+
+#[tokio::test]
+#[ignore = "runs the real claude CLI and asks the npm registry"]
+async fn claude_reports_its_version_and_the_latest_release() {
+    let info = Claude.info().await;
+
+    assert!(info.path.is_some());
+    assert!(info.version.is_some(), "{info:?}");
+    assert!(info.latest.is_some(), "{info:?}");
+}
