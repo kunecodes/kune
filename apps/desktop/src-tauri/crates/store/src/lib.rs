@@ -37,9 +37,10 @@ const MIGRATIONS: &[&str] = &[
     "ALTER TABLE threads ADD COLUMN model TEXT; ALTER TABLE threads ADD COLUMN effort TEXT;",
     "ALTER TABLE threads ADD COLUMN fast INTEGER NOT NULL DEFAULT 0;",
     "ALTER TABLE threads ADD COLUMN permission_mode TEXT NOT NULL DEFAULT 'default';",
+    "ALTER TABLE threads ADD COLUMN archived INTEGER NOT NULL DEFAULT 0;",
 ];
 
-const THREAD_COLUMNS: &str = "id, project_path, harness, title, created_at, pinned, model, effort, fast, permission_mode,
+const THREAD_COLUMNS: &str = "id, project_path, harness, title, created_at, pinned, archived, model, effort, fast, permission_mode,
     (SELECT COALESCE(MAX(seq), 0) FROM events WHERE events.thread_id = threads.id) AS last_seq,
     MAX(created_at, (SELECT COALESCE(MAX(at), 0) FROM events WHERE events.thread_id = threads.id)) AS last_at";
 
@@ -121,6 +122,23 @@ impl Store {
             "UPDATE threads SET pinned = ?2 WHERE id = ?1",
             params![thread_id, pinned],
         )?;
+        Ok(())
+    }
+
+    pub fn set_archived(&self, thread_id: &str, archived: bool) -> Result<()> {
+        self.db.lock().unwrap().execute(
+            "UPDATE threads SET archived = ?2 WHERE id = ?1",
+            params![thread_id, archived],
+        )?;
+        Ok(())
+    }
+
+    // Its events go with it (ON DELETE CASCADE).
+    pub fn delete_thread(&self, thread_id: &str) -> Result<()> {
+        self.db
+            .lock()
+            .unwrap()
+            .execute("DELETE FROM threads WHERE id = ?1", [thread_id])?;
         Ok(())
     }
 
@@ -241,6 +259,7 @@ fn thread_row(row: &Row) -> rusqlite::Result<Thread> {
         last_seq: row.get::<_, i64>("last_seq")? as u64,
         last_at: row.get("last_at")?,
         pinned: row.get("pinned")?,
+        archived: row.get("archived")?,
         choice: ModelChoice {
             model: row.get("model")?,
             effort: row.get("effort")?,

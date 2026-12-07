@@ -240,6 +240,51 @@ fn pinning_persists_on_the_thread() {
     assert!(!engine.threads().unwrap()[0].pinned);
 }
 
+#[test]
+fn archiving_persists_on_the_thread() {
+    let (engine, thread) = engine_with(Fake::Silent);
+    assert!(!engine.threads().unwrap()[0].archived);
+
+    engine.set_archived(&thread.id, true).unwrap();
+    assert!(engine.threads().unwrap()[0].archived);
+
+    engine.set_archived(&thread.id, false).unwrap();
+    assert!(!engine.threads().unwrap()[0].archived);
+}
+
+#[test]
+fn renaming_trims_and_refuses_an_empty_title() {
+    let (engine, thread) = engine_with(Fake::Silent);
+
+    engine.rename(&thread.id, "  Fix the build  ").unwrap();
+    assert_eq!(
+        engine.threads().unwrap()[0].title.as_deref(),
+        Some("Fix the build")
+    );
+
+    assert!(matches!(
+        engine.rename(&thread.id, "   "),
+        Err(EngineError::EmptyTitle)
+    ));
+    assert_eq!(
+        engine.threads().unwrap()[0].title.as_deref(),
+        Some("Fix the build")
+    );
+}
+
+#[tokio::test]
+async fn deleting_stops_the_agent_and_drops_the_thread_and_its_events() {
+    let (engine, thread) = engine_with(Fake::Silent);
+    engine.send(&thread.id, "hello".into()).unwrap();
+    assert!(is_live(&engine, &thread));
+
+    engine.delete_thread(&thread.id).unwrap();
+
+    assert!(!is_live(&engine, &thread));
+    assert!(engine.threads().unwrap().is_empty());
+    assert!(engine.history(&thread.id, 0).unwrap().is_empty());
+}
+
 #[tokio::test]
 async fn a_new_model_restarts_the_session_on_the_next_prompt() {
     let recorder = Recorder::default();

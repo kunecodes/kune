@@ -25,7 +25,16 @@ export const setThreadPermissionMode = (threadId: string, mode: PermissionMode) 
 export const pinThread = (threadId: string, pinned: boolean) =>
     backend<void>("threads_pin", { threadId, pinned }, () => undefined);
 
-export const sendPrompt = (threadId: string, prompt: string) =>
+export const renameThread = (threadId: string, title: string) =>
+    backend<void>("threads_rename", { threadId, title }, () => undefined);
+
+export const archiveThread = (threadId: string, archived: boolean) =>
+    backend<void>("threads_archive", { threadId, archived }, () => undefined);
+
+export const deleteThread = (threadId: string) =>
+    backend<void>("threads_delete", { threadId }, () => undefined);
+
+export const sendPrompt =(threadId: string, prompt: string) =>
     backend<void>("threads_send", { threadId, prompt });
 
 export const threadHistory = (threadId: string, afterSeq = 0) =>

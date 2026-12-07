@@ -14,6 +14,7 @@ pub struct Thread {
     pub last_seq: u64,
     pub last_at: i64,
     pub pinned: bool,
+    pub archived: bool,
     pub choice: ModelChoice,
     pub permission_mode: PermissionMode,
 }

@@ -121,6 +121,15 @@ export function closeTabsToRight(tabId: string): void {
     closeTabs(tabs.slice(tabs.findIndex((tab) => tab.id === tabId) + 1).map((tab) => tab.id));
 }
 
+export function closeThreadTabs(threadId: string): void {
+    closeTabs(
+        useNavigation
+            .getState()
+            .tabs.filter((tab) => tab.location.kind === "thread" && tab.location.threadId === threadId)
+            .map((tab) => tab.id)
+    );
+}
+
 // The last tab can't close while it shows the new thread view; that's already the empty state.
 export function canClose(tabs: Tab[], tab: Tab): boolean {
     return tabs.length > 1 || tab.location.kind !== "new";
@@ -214,7 +223,7 @@ function closeTabs(ids: string[]): void {
     show(next.location);
 }
 
-// Threads only ever disappear when the database is reset, so an empty (or failed) load keeps the tabs.
+// For threads gone after a database reset (deleting one closes its own tabs), so an empty (or failed) load keeps the tabs.
 function dropMissingThreads(): void {
     const { threads, loaded } = useThreads.getState();
     if (!loaded || threads.length === 0) return;

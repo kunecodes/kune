@@ -28,6 +28,7 @@ export function demoThreads(): Thread[] {
             lastSeq: demoEvents().length,
             lastAt: demoEvents().at(-1)?.at ?? Date.now() - 20 * MINUTE,
             pinned: false,
+            archived: false,
             choice: { model: null, effort: null, fast: false },
             permissionMode: "default"
         }

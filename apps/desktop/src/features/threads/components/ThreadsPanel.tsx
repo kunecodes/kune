@@ -85,6 +85,7 @@ function ProjectList({ query }: { query: string }) {
                   projectNameMatches(project, query) ||
                   threads.some(
                       (thread) =>
+                          !thread.archived &&
                           samePath(thread.projectPath, project.path) &&
                           threadMatches(thread, query)
                   )

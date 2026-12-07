@@ -54,6 +54,7 @@ export function ProjectThreads({ project, query }: { project: Project; query: st
     const threads = all
         .filter(
             (thread) =>
+                !thread.archived &&
                 samePath(thread.projectPath, project.path) &&
                 threadMatches(thread, filter)
         )

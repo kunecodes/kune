@@ -5,10 +5,13 @@ import { fitChoice, modelsOf, rememberChoice, sameChoice } from "@/features/harn
 import { rememberPermissionMode } from "@/features/harnesses/permissions";
 import { useProjects } from "@/features/projects/store";
 import {
+    archiveThread,
     createThread,
+    deleteThread,
     listThreads,
     onThreadEvent,
     pinThread,
+    renameThread,
     sendPrompt,
     setThreadChoice,
     setThreadPermissionMode,
@@ -109,23 +112,57 @@ export async function loadThreads(): Promise<void> {
     }
 }
 
-export async function setPinned(
+// Applies `change` right away and rolls it back if `save` fails.
+async function patchThread(
     threadId: string,
-    pinned: boolean
+    change: Partial<Thread>,
+    save: () => Promise<void>
 ): Promise<void> {
-    const apply = (value: boolean) =>
+    const thread = useThreads.getState().threads.find((t) => t.id === threadId);
+    if (!thread) return;
+    const previous = Object.fromEntries(
+        Object.keys(change).map((key) => [key, thread[key as keyof Thread]])
+    ) as Partial<Thread>;
+    const apply = (values: Partial<Thread>) =>
         useThreads.setState((s) => ({
-            threads: s.threads.map((thread) =>
-                thread.id === threadId ? { ...thread, pinned: value } : thread
-            )
+            threads: s.threads.map((t) => (t.id === threadId ? { ...t, ...values } : t))
         }));
-    apply(pinned);
+    apply(change);
     try {
-        await pinThread(threadId, pinned);
+        await save();
     } catch (err) {
-        apply(!pinned);
-        console.error("threads: pin failed", err);
+        apply(previous);
+        throw err;
     }
+}
+
+export function setPinned(threadId: string, pinned: boolean): Promise<void> {
+    return patchThread(threadId, { pinned }, () => pinThread(threadId, pinned));
+}
+
+export function setArchived(threadId: string, archived: boolean): Promise<void> {
+    return patchThread(threadId, { archived }, () => archiveThread(threadId, archived));
+}
+
+export function setTitle(threadId: string, title: string): Promise<void> {
+    const trimmed = title.trim();
+    if (!trimmed) return Promise.resolve();
+    return patchThread(threadId, { title: trimmed }, () => renameThread(threadId, trimmed));
+}
+
+export async function removeThread(threadId: string): Promise<void> {
+    await deleteThread(threadId);
+    useThreads.setState((s) => {
+        const { [threadId]: _events, ...events } = s.events;
+        const { [threadId]: _live, ...live } = s.live;
+        const { [threadId]: _seen, ...seen } = s.seen;
+        return {
+            threads: s.threads.filter((thread) => thread.id !== threadId),
+            events,
+            live,
+            seen
+        };
+    });
 }
 
 // Bypasses navigation history; UI should go through `@/features/navigation/store`.

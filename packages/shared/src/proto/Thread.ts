@@ -2,4 +2,4 @@
 import type { ModelChoice } from "./ModelChoice";
 import type { PermissionMode } from "./PermissionMode";
 
-export type Thread = { id: string, projectPath: string, harness: string, title: string | null, createdAt: number, lastSeq: number, lastAt: number, pinned: boolean, choice: ModelChoice, permissionMode: PermissionMode, };
+export type Thread = { id: string, projectPath: string, harness: string, title: string | null, createdAt: number, lastSeq: number, lastAt: number, pinned: boolean, archived: boolean, choice: ModelChoice, permissionMode: PermissionMode, };

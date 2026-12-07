@@ -51,6 +51,31 @@ pub fn threads_pin(
 }
 
 #[tauri::command]
+pub fn threads_rename(
+    engine: State<'_, Engine>,
+    thread_id: String,
+    title: String,
+) -> Result<(), String> {
+    engine.rename(&thread_id, &title).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub fn threads_archive(
+    engine: State<'_, Engine>,
+    thread_id: String,
+    archived: bool,
+) -> Result<(), String> {
+    engine
+        .set_archived(&thread_id, archived)
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub fn threads_delete(engine: State<'_, Engine>, thread_id: String) -> Result<(), String> {
+    engine.delete_thread(&thread_id).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
 pub fn threads_history(
     engine: State<'_, Engine>,
     thread_id: String,

@@ -35,6 +35,8 @@ pub enum EngineError {
     UnknownHarness(String),
     #[error("the thread is still working")]
     Busy,
+    #[error("a thread title can't be empty")]
+    EmptyTitle,
 }
 
 pub type Result<T> = std::result::Result<T, EngineError>;
@@ -134,6 +136,7 @@ impl Engine {
             last_seq: 0,
             last_at: now,
             pinned: false,
+            archived: false,
             choice,
             permission_mode,
         };
@@ -143,6 +146,27 @@ impl Engine {
 
     pub fn set_pinned(&self, thread_id: &str, pinned: bool) -> Result<()> {
         Ok(self.inner.store.set_pinned(thread_id, pinned)?)
+    }
+
+    pub fn rename(&self, thread_id: &str, title: &str) -> Result<()> {
+        let title = title.trim();
+        if title.is_empty() {
+            return Err(EngineError::EmptyTitle);
+        }
+        Ok(self.inner.store.set_title(thread_id, title)?)
+    }
+
+    pub fn set_archived(&self, thread_id: &str, archived: bool) -> Result<()> {
+        Ok(self.inner.store.set_archived(thread_id, archived)?)
+    }
+
+    // Stops its agent first; dropping the session's input ends it.
+    pub fn delete_thread(&self, thread_id: &str) -> Result<()> {
+        let mut live = self.inner.live.lock().unwrap();
+        if let Some(session) = live.remove(thread_id) {
+            let _ = session.input.send(Input::Interrupt);
+        }
+        Ok(self.inner.store.delete_thread(thread_id)?)
     }
 
     // A live session keeps its model until the next prompt, which restarts it on the new one.
@@ -314,6 +338,10 @@ impl Inner {
                     }
                 };
                 if let Err(err) = result {
+                    // A deleted thread's agent may still be winding down; its events have nowhere to go.
+                    if matches!(inner.store.thread(&thread_id), Ok(None)) {
+                        break;
+                    }
                     eprintln!("engine: {err}");
                 }
             }
