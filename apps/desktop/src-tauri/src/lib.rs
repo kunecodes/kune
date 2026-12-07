@@ -27,6 +27,8 @@ pub fn run() {
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
+            commands::attachments::attachments_preview,
+            commands::attachments::attachments_save,
             commands::devtools::devtools_open,
             commands::harnesses::harness_list,
             commands::harnesses::harness_models,

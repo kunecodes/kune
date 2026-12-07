@@ -1,6 +1,6 @@
-import type { DoneStatus, ThreadEvent, UserQuestion } from "@kunecodes/shared";
+import type { Attachment, DoneStatus, ThreadEvent, UserQuestion } from "@kunecodes/shared";
 
-type TextKind = "prompt" | "text" | "reasoning" | "error";
+type TextKind = "text" | "reasoning" | "error";
 
 type TextBlock = {
     [K in TextKind]: { kind: K; key: number; at: number; text: string };
@@ -8,6 +8,7 @@ type TextBlock = {
 
 export type Block =
     | TextBlock
+    | { kind: "prompt"; key: number; at: number; text: string; attachments: Attachment[] }
     | {
           kind: "tool";
           key: number;
@@ -86,8 +87,16 @@ export function toBlocks(events: ThreadEvent[]): Block[] {
 
         switch (event.type) {
             case "prompt":
+                push({
+                    kind: "prompt",
+                    key,
+                    at,
+                    text: event.text,
+                    attachments: event.attachments ?? []
+                });
+                break;
             case "text":
-                push({ kind: event.type, key, at, text: event.text });
+                push({ kind: "text", key, at, text: event.text });
                 break;
             case "error":
                 push({ kind: "error", key, at, text: event.message });

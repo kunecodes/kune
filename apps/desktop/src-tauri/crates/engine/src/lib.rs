@@ -15,7 +15,7 @@ use std::{
 
 use kune_harness::{Events, Harness, HarnessError, Input, RunEvent, Session, StartRequest};
 use kune_proto::{
-    AgentEvent, DoneStatus, HarnessInfo, Model, ModelChoice, PermissionMode, Thread, ThreadEvent,
+    AgentEvent, Attachment, DoneStatus, HarnessInfo, Model, ModelChoice, PermissionMode, Thread, ThreadEvent,
 };
 use kune_store::{Store, StoreError};
 use tokio::sync::{Mutex as AsyncMutex, broadcast, mpsc};
@@ -222,7 +222,7 @@ impl Engine {
         Ok(())
     }
 
-    pub fn send(&self, thread_id: &str, prompt: String) -> Result<()> {
+    pub fn send(&self, thread_id: &str, prompt: String, attachments: Vec<Attachment>) -> Result<()> {
         let inner = &self.inner;
         // Read under the lock, so a mode set meanwhile either starts the session or reaches it.
         let mut live = inner.live.lock().unwrap();
@@ -239,10 +239,14 @@ impl Engine {
             &thread.id,
             AgentEvent::Prompt {
                 text: prompt.clone(),
+                attachments: attachments.clone(),
             },
         )?;
         if thread.title.is_none() {
-            let title = title_from(&prompt);
+            let title = match attachments.first() {
+                Some(attachment) if prompt.trim().is_empty() => attachment.name.clone(),
+                _ => title_from(&prompt),
+            };
             inner.store.set_title(&thread.id, &title)?;
             inner.publish(&thread.id, AgentEvent::Title { title })?;
         }
@@ -262,7 +266,11 @@ impl Engine {
         }
 
         let session = live.get_mut(&thread.id).expect("started above");
-        if session.input.send(Input::Prompt(prompt)).is_err() {
+        let input = Input::Prompt {
+            text: prompt,
+            attachments,
+        };
+        if session.input.send(input).is_err() {
             live.remove(&thread.id);
             return inner.fail(
                 &thread.id,

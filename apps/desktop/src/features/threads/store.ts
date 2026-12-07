@@ -219,13 +219,17 @@ export async function choosePermissionMode(threadId: string, mode: PermissionMod
 }
 
 // Pins down what the picker shows (a default effort, say) before the agent runs on it.
-export async function sendToThread(threadId: string, prompt: string): Promise<void> {
+export async function sendToThread(
+    threadId: string,
+    prompt: string,
+    attachments: string[]
+): Promise<void> {
     const thread = useThreads.getState().threads.find((t) => t.id === threadId);
     if (thread) {
         const fitted = fitChoice(modelsOf(thread.harness), thread.choice);
         if (!sameChoice(fitted, thread.choice)) await chooseModel(threadId, fitted);
     }
-    await sendPrompt(threadId, prompt);
+    await sendPrompt(threadId, prompt, attachments);
 }
 
 export async function startThread(
@@ -233,7 +237,8 @@ export async function startThread(
     harness: string,
     choice: ModelChoice,
     permissionMode: PermissionMode,
-    prompt: string
+    prompt: string,
+    attachments: string[]
 ): Promise<void> {
     const thread = await createThread(
         projectPath,
@@ -246,7 +251,7 @@ export async function startThread(
         activeId: thread.id,
         events: { ...s.events, [thread.id]: s.events[thread.id] ?? [] }
     }));
-    await sendPrompt(thread.id, prompt);
+    await sendPrompt(thread.id, prompt, attachments);
 }
 
 export function listenThreadEvents(): () => void {

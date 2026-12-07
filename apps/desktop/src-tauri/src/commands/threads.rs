@@ -1,5 +1,5 @@
 use kune_engine::Engine;
-use kune_proto::{ModelChoice, PermissionMode, Thread, ThreadEvent};
+use kune_proto::{Attachment, ModelChoice, PermissionMode, Thread, ThreadEvent};
 use tauri::State;
 
 #[tauri::command]
@@ -84,8 +84,12 @@ pub async fn threads_send(
     engine: State<'_, Engine>,
     thread_id: String,
     prompt: String,
+    attachments: Vec<String>,
 ) -> Result<(), String> {
-    engine.send(&thread_id, prompt).map_err(|e| e.to_string())
+    let attachments = attachments.into_iter().map(Attachment::from_path).collect();
+    engine
+        .send(&thread_id, prompt, attachments)
+        .map_err(|e| e.to_string())
 }
 
 #[tauri::command]

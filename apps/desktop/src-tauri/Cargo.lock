@@ -2200,6 +2200,7 @@ dependencies = [
  "kune-harness",
  "kune-proto",
  "kune-store",
+ "percent-encoding",
  "serde",
  "serde_json",
  "tauri",
@@ -2209,6 +2210,7 @@ dependencies = [
  "tauri-plugin-opener",
  "tauri-plugin-window-state",
  "tokio",
+ "uuid",
 ]
 
 [[package]]
@@ -2227,6 +2229,7 @@ dependencies = [
 name = "kune-harness"
 version = "0.1.0"
 dependencies = [
+ "base64 0.22.1",
  "kune-proto",
  "reqwest",
  "serde_json",

@@ -1,4 +1,6 @@
 import {
+    type ClipboardEvent,
+    type DragEvent,
     type KeyboardEvent,
     useEffect,
     useLayoutEffect,
@@ -9,7 +11,16 @@ import { ArrowUpIcon, PaperclipIcon, StopIcon } from "@phosphor-icons/react";
 import { ModelPicker } from "@/features/harnesses/components/ModelPicker";
 import { PermissionPicker } from "@/features/harnesses/components/PermissionPicker";
 import type { ModelChoice, PermissionMode } from "@kunecodes/shared";
-import { setDraft, useDraft } from "@/features/threads/drafts";
+import { pickAttachments, saveAttachments } from "@/features/threads/attachments";
+import { AttachmentChip } from "@/features/threads/components/AttachmentChip";
+import {
+    clearDraft,
+    setDraft,
+    setDraftAttachments,
+    useDraft,
+    useDraftAttachments
+} from "@/features/threads/drafts";
+import { toastError } from "@/features/threads/errors";
 import { useResizeObserver } from "@/hooks/useResizeObserver";
 import { cn } from "@/lib/cn";
 import { Tooltip } from "@/ui";
@@ -32,7 +43,7 @@ export interface ComposerProps {
     onPermissionModeChange: (mode: PermissionMode) => void;
     placeholder?: string;
     running?: boolean;
-    onSend?: (prompt: string) => boolean | void;
+    onSend?: (prompt: string, attachments: string[]) => boolean | void;
     onStop?: () => void;
     className?: string;
 }
@@ -51,6 +62,8 @@ export function Composer({
     className
 }: ComposerProps) {
     const draft = useDraft(draftKey);
+    const attachments = useDraftAttachments(draftKey);
+    const [dragging, setDragging] = useState(false);
     const [tall, setTall] = useState(false);
     const [morphing, setMorphing] = useState(false);
     const [, setWidth] = useState(0);
@@ -165,11 +178,56 @@ export function Composer({
     });
 
     const prompt = draft.trim();
+    const sendable = prompt !== "" || attachments.length > 0;
 
     const submit = () => {
-        if (!prompt) return;
-        if (onSend?.(prompt) === false) return;
-        setDraft(draftKey, "");
+        if (!sendable) return;
+        if (onSend?.(prompt, attachments) === false) return;
+        clearDraft(draftKey);
+    };
+
+    const attach = (paths: string[]) =>
+        setDraftAttachments(draftKey, (current) => [
+            ...current,
+            ...paths.filter((path) => !current.includes(path))
+        ]);
+
+    const detach = (path: string) =>
+        setDraftAttachments(draftKey, (current) => current.filter((p) => p !== path));
+
+    const attachFiles = (files: FileList) => {
+        if (files.length === 0) return false;
+        saveAttachments(files).then(attach, toastError("Couldn't attach"));
+        return true;
+    };
+
+    const browse = () => {
+        pickAttachments().then(attach, toastError("Couldn't attach"));
+    };
+
+    const onPaste = (event: ClipboardEvent<HTMLTextAreaElement>) => {
+        if (attachFiles(event.clipboardData.files)) event.preventDefault();
+    };
+
+    const carriesFiles = (event: DragEvent) => event.dataTransfer.types.includes("Files");
+
+    const onDragOver = (event: DragEvent<HTMLFormElement>) => {
+        if (!carriesFiles(event)) return;
+        event.preventDefault();
+        event.dataTransfer.dropEffect = "copy";
+        setDragging(true);
+    };
+
+    const onDragLeave = (event: DragEvent<HTMLFormElement>) => {
+        if (!event.currentTarget.contains(event.relatedTarget as Node | null)) setDragging(false);
+    };
+
+    const onDrop = (event: DragEvent<HTMLFormElement>) => {
+        setDragging(false);
+        if (!carriesFiles(event)) return;
+        event.preventDefault();
+        attachFiles(event.dataTransfer.files);
+        fieldRef.current?.focus();
     };
 
     const onKeyDown = (event: KeyboardEvent<HTMLTextAreaElement>) => {
@@ -189,12 +247,25 @@ export function Composer({
                 event.preventDefault();
                 submit();
             }}
+            onDragOver={onDragOver}
+            onDragLeave={onDragLeave}
+            onDrop={onDrop}
+            data-dragging={dragging || undefined}
             className={cn(
                 "relative flex w-full flex-col rounded-[22px] border border-border bg-surface p-1.5 transition-colors",
                 "focus-within:border-[color-mix(in_srgb,var(--color-border)_75%,var(--color-muted))]",
+                "data-dragging:border-accent",
                 className
             )}
         >
+            {attachments.length > 0 && (
+                <div className="flex flex-wrap items-end gap-2 px-1 pt-1 pb-3">
+                    {attachments.map((path) => (
+                        <AttachmentChip key={path} path={path} onRemove={() => detach(path)} />
+                    ))}
+                </div>
+            )}
+
             {/* Anchored to the bottom so the height animation reveals the top row and the controls never move. */}
             <div
                 ref={frameRef}
@@ -222,6 +293,7 @@ export function Composer({
                         <button
                             type="button"
                             aria-label="Attach files"
+                            onClick={browse}
                             className={cn(
                                 "col-start-1 row-start-1 inline-flex size-8 items-center justify-center rounded-full text-muted outline-none transition-colors duration-150 select-none",
                                 "hover:bg-hover hover:text-text group-data-tall/deck:row-start-2"
@@ -241,6 +313,7 @@ export function Composer({
                         placeholder={placeholder}
                         onChange={(event) => setDraft(draftKey, event.target.value)}
                         onKeyDown={onKeyDown}
+                        onPaste={onPaste}
                         className={cn(
                             "col-start-2 row-start-1 block field-sizing-content max-h-74 min-h-8 w-full min-w-0 resize-none overflow-y-auto overscroll-contain bg-transparent px-2 py-1 text-md leading-6 text-text outline-none",
                             "placeholder:text-muted/75 selection:bg-accent selection:text-accent-fg",
@@ -277,7 +350,7 @@ export function Composer({
                                 <button
                                     type="submit"
                                     aria-label="Send"
-                                    disabled={!prompt}
+                                    disabled={!sendable}
                                     className={cn(
                                         sendButton,
                                         "bg-accent text-accent-fg",

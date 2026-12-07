@@ -79,7 +79,7 @@ fn fake_session(echo: bool) -> Session {
     tokio::spawn(async move {
         let _ = events_tx.send(RunEvent::Session("fake-session".into()));
         while let Some(input) = input_rx.recv().await {
-            if let (true, Input::Prompt(text)) = (echo, input) {
+            if let (true, Input::Prompt { text, .. }) = (echo, input) {
                 let _ = events_tx.send(AgentEvent::TextDelta { text }.into());
                 let _ = events_tx.send(
                     AgentEvent::Done {
@@ -109,7 +109,7 @@ fn engine_with(fake: impl Harness + 'static) -> (Engine, Thread) {
 
 async fn run_to_done(engine: &Engine, thread: &Thread, prompt: &str) {
     let mut rx = engine.subscribe();
-    engine.send(&thread.id, prompt.into()).unwrap();
+    engine.send(&thread.id, prompt.into(), Vec::new()).unwrap();
     while !matches!(rx.recv().await.unwrap().event, AgentEvent::Done { .. }) {}
 }
 
@@ -168,10 +168,10 @@ async fn turns_share_one_session_in_seq_order_and_title_the_thread_once() {
 async fn a_busy_thread_refuses_another_prompt() {
     let (engine, thread) = engine_with(Fake::Silent);
 
-    engine.send(&thread.id, "one".into()).unwrap();
+    engine.send(&thread.id, "one".into(), Vec::new()).unwrap();
 
     assert!(matches!(
-        engine.send(&thread.id, "two".into()),
+        engine.send(&thread.id, "two".into(), Vec::new()),
         Err(EngineError::Busy)
     ));
 }
@@ -180,7 +180,7 @@ async fn a_busy_thread_refuses_another_prompt() {
 async fn a_harness_that_cant_start_fails_the_turn() {
     let (engine, thread) = engine_with(Fake::Broken);
 
-    engine.send(&thread.id, "hi".into()).unwrap();
+    engine.send(&thread.id, "hi".into(), Vec::new()).unwrap();
 
     assert!(matches!(
         last_event(&engine, &thread),
@@ -194,7 +194,7 @@ async fn a_harness_that_cant_start_fails_the_turn() {
 #[tokio::test]
 async fn recovery_closes_only_turns_without_a_live_session() {
     let (engine, thread) = engine_with(Fake::Silent);
-    engine.send(&thread.id, "hi".into()).unwrap();
+    engine.send(&thread.id, "hi".into(), Vec::new()).unwrap();
 
     assert_eq!(engine.recover().unwrap(), 0);
 
@@ -275,7 +275,7 @@ fn renaming_trims_and_refuses_an_empty_title() {
 #[tokio::test]
 async fn deleting_stops_the_agent_and_drops_the_thread_and_its_events() {
     let (engine, thread) = engine_with(Fake::Silent);
-    engine.send(&thread.id, "hello".into()).unwrap();
+    engine.send(&thread.id, "hello".into(), Vec::new()).unwrap();
     assert!(is_live(&engine, &thread));
 
     engine.delete_thread(&thread.id).unwrap();

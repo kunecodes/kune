@@ -13,7 +13,10 @@ async fn claude_answers_and_reports_its_session() {
         })
         .unwrap();
     input
-        .send(Input::Prompt("Reply with exactly: pong".into()))
+        .send(Input::Prompt {
+            text: "Reply with exactly: pong".into(),
+            attachments: Vec::new(),
+        })
         .unwrap();
 
     let mut session = None;

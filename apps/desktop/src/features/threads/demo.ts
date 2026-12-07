@@ -74,7 +74,7 @@ export function demoEvents(afterSeq = 0): ThreadEvent[] {
     };
     const say = (text: string) => push({ type: "text", text });
 
-    push({ type: "prompt", text: "Why do threads sometimes come back as unread after a restart?" }, 0);
+    push({ type: "prompt", text: "Why do threads sometimes come back as unread after a restart?", attachments: [] }, 0);
     think("**Tracing unread state**\n\nUnread is tracked per thread. If it survives a restart wrongly, either the last-seen marker isn't saved, or it's saved before the final event lands. I should find where lastSeen is written.");
     call("Grep", { pattern: "lastSeen", path: root, output_mode: "content", "-n": true }, [
         `${abs("src/features/threads/store.ts")}:42:    seen: Record<string, number>;`,
@@ -118,13 +118,13 @@ export function demoEvents(afterSeq = 0): ThreadEvent[] {
     );
     push({ type: "done", status: "completed" }, 600);
 
-    push({ type: "prompt", text: "Yes, do it." }, 2 * MINUTE);
+    push({ type: "prompt", text: "Yes, do it.", attachments: [] }, 2 * MINUTE);
     call("Edit", { file_path: abs("src/features/threads/store.ts"), old_string: "persist(", new_string: "persist(\n    flushOnUnload," }, "ok");
     call("Bash", { command: "git push origin main" }, " ! [rejected]        main -> main (fetch first)\nerror: failed to push some refs to 'github.com:kunecodes/kune.git'\nExit code 1", { isError: true });
     push({ type: "error", message: "Rate limit reached. Usage resets in about a minute." });
     push({ type: "done", status: "failed" });
 
-    push({ type: "prompt", text: "Add retry with backoff to fetchJson, then make sure the tests pass." }, 3 * MINUTE);
+    push({ type: "prompt", text: "Add retry with backoff to fetchJson, then make sure the tests pass.", attachments: [] }, 3 * MINUTE);
     think("**Planning the retry**\n\nThey want retries on fetchJson. Retrying every error would be wrong: a 4xx won't succeed on a second try, so only network errors and 5xx should retry.\n\n**Timeouts**\n\nA hung request never reaches the retry, so each attempt needs AbortSignal.timeout.");
     call("Grep", { pattern: "fetchJson", path: root, output_mode: "content", "-n": true }, [
         `${abs(API)}:4:async function fetchJson<T>(path: string, init?: RequestInit): Promise<T> {`,

@@ -4,7 +4,7 @@ mod release;
 
 use std::{future::Future, path::PathBuf, pin::Pin};
 
-use kune_proto::{AgentEvent, HarnessInfo, Model, ModelChoice, PermissionMode};
+use kune_proto::{AgentEvent, Attachment, HarnessInfo, Model, ModelChoice, PermissionMode};
 use tokio::sync::mpsc;
 
 pub use claude::Claude;
@@ -58,7 +58,10 @@ pub struct Session {
 pub type Events = mpsc::UnboundedReceiver<RunEvent>;
 
 pub enum Input {
-    Prompt(String),
+    Prompt {
+        text: String,
+        attachments: Vec<Attachment>,
+    },
     Interrupt,
     PermissionMode(PermissionMode),
     Permission {

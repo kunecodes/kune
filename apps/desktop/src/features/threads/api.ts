@@ -34,8 +34,17 @@ export const archiveThread = (threadId: string, archived: boolean) =>
 export const deleteThread = (threadId: string) =>
     backend<void>("threads_delete", { threadId }, () => undefined);
 
-export const sendPrompt =(threadId: string, prompt: string) =>
-    backend<void>("threads_send", { threadId, prompt });
+export const sendPrompt = (threadId: string, prompt: string, attachments: string[]) =>
+    backend<void>("threads_send", { threadId, prompt, attachments });
+
+// Pasted and dropped files have no path of their own, so they're kept on disk for the agent to read.
+export const saveAttachment = async (file: File) =>
+    backend<string>("attachments_save", new Uint8Array(await file.arrayBuffer()), undefined, {
+        headers: { "x-name": encodeURIComponent(file.name) }
+    });
+
+export const attachmentPreview = (path: string) =>
+    backend<string | null>("attachments_preview", { path }, () => null);
 
 export const threadHistory = (threadId: string, afterSeq = 0) =>
     backend<ThreadEvent[]>("threads_history", { threadId, afterSeq }, () =>

@@ -9,6 +9,8 @@ use crate::PermissionMode;
 pub enum AgentEvent {
     Prompt {
         text: String,
+        #[serde(default)]
+        attachments: Vec<Attachment>,
     },
     Title {
         title: String,
@@ -82,6 +84,39 @@ pub struct ThreadEvent {
     // Unix ms when it was stored; 0 for events stored before timestamps were kept.
     pub at: i64,
     pub event: AgentEvent,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+pub struct Attachment {
+    pub name: String,
+    pub path: String,
+    // Set when the agent can be shown it as an image; other files it reads from `path` itself.
+    pub mime: Option<String>,
+}
+
+impl Attachment {
+    pub fn from_path(path: impl Into<String>) -> Self {
+        let path = path.into();
+        let file = std::path::Path::new(&path);
+        let name = file
+            .file_name()
+            .map_or_else(|| path.clone(), |name| name.to_string_lossy().into_owned());
+        let extension = file
+            .extension()
+            .map(|ext| ext.to_string_lossy().to_ascii_lowercase());
+        let mime = match extension.as_deref() {
+            Some("png") => Some("image/png"),
+            Some("jpg" | "jpeg") => Some("image/jpeg"),
+            Some("gif") => Some("image/gif"),
+            Some("webp") => Some("image/webp"),
+            _ => None,
+        };
+        Self {
+            name,
+            path,
+            mime: mime.map(str::to_owned),
+        }
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]

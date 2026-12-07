@@ -6,6 +6,7 @@ import {
     interruptThread
 } from "@/features/threads/api";
 import { AGENT_DEFAULT } from "@/features/harnesses/models";
+import { AttachmentChip } from "@/features/threads/components/AttachmentChip";
 import { Composer } from "@/features/threads/components/Composer";
 import { ThreadShelf } from "@/features/threads/components/shelf/ThreadShelf";
 import { AssistantTurn } from "@/features/threads/components/timeline/AssistantTurn";
@@ -84,7 +85,7 @@ export function ThreadView({ threadId }: { threadId: string }) {
         live: running
     });
 
-    const send = (prompt: string) => {
+    const send = (prompt: string, attachments: string[]) => {
         if (running) {
             toast("Still working", {
                 description: "Stop it or wait for it to finish."
@@ -92,7 +93,7 @@ export function ThreadView({ threadId }: { threadId: string }) {
             return false;
         }
         pin();
-        sendToThread(threadId, prompt).catch(toastError("Couldn't send"));
+        sendToThread(threadId, prompt, attachments).catch(toastError("Couldn't send"));
     };
 
     return (
@@ -116,8 +117,24 @@ export function ThreadView({ threadId }: { threadId: string }) {
                             {turns.map((turn, i) => (
                                 <div key={turn.key} className="flex flex-col gap-6">
                                     {turn.prompt && (
-                                        <div className="max-w-[80%] self-end rounded-2xl rounded-br-md bg-surface px-3.5 py-2 text-md whitespace-pre-wrap text-text">
-                                            {turn.prompt.text}
+                                        <div className="flex max-w-[80%] flex-col items-end gap-1.5 self-end">
+                                            {turn.prompt.attachments.length > 0 && (
+                                                <div className="flex flex-wrap items-end justify-end gap-1.5">
+                                                    {turn.prompt.attachments.map((attachment) => (
+                                                        <AttachmentChip
+                                                            key={attachment.path}
+                                                            path={attachment.path}
+                                                            name={attachment.name}
+                                                            image={attachment.mime !== null}
+                                                        />
+                                                    ))}
+                                                </div>
+                                            )}
+                                            {turn.prompt.text && (
+                                                <div className="rounded-2xl rounded-br-md bg-surface px-3.5 py-2 text-md whitespace-pre-wrap text-text">
+                                                    {turn.prompt.text}
+                                                </div>
+                                            )}
                                         </div>
                                     )}
                                     <AssistantTurn

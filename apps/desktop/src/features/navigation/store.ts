@@ -1,7 +1,7 @@
 import { create } from "zustand";
 import { persist } from "zustand/middleware";
 import { useProjects } from "@/features/projects/store";
-import { newThreadDraftKey, setDraft } from "@/features/threads/drafts";
+import { clearDraft, newThreadDraftKey } from "@/features/threads/drafts";
 import { showNewThread, showThread, useThreads } from "@/features/threads/store";
 
 export type Location = { kind: "thread"; threadId: string } | { kind: "new"; projectId: string | null };
@@ -203,7 +203,7 @@ function closeTabs(ids: string[]): void {
     const { tabs, activeTabId } = useNavigation.getState();
     const closing = tabs.filter((tab) => ids.includes(tab.id) && canClose(tabs, tab));
     if (closing.length === 0) return;
-    for (const tab of closing) setDraft(newThreadDraftKey(tab.id), "");
+    for (const tab of closing) clearDraft(newThreadDraftKey(tab.id));
 
     const rest = tabs.filter((tab) => !closing.includes(tab));
     if (rest.length === 0) {

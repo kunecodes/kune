@@ -1,6 +1,7 @@
 use std::{collections::HashMap, time::Duration};
 
-use kune_proto::{AgentEvent, DoneStatus, PermissionMode};
+use base64::{Engine as _, engine::general_purpose::STANDARD};
+use kune_proto::{AgentEvent, Attachment, DoneStatus, PermissionMode};
 use serde_json::{Value, json};
 use tokio::{
     io::{AsyncBufRead, AsyncBufReadExt, AsyncWrite, AsyncWriteExt},
@@ -19,6 +20,8 @@ const DENIED: &str = "The user denied this";
 const DISMISSED: &str = "The user dismissed the questions";
 // Approving its call is approving the plan, which ends plan mode.
 const EXIT_PLAN: &str = "ExitPlanMode";
+// The API takes images up to 5 MB once base64-encoded.
+const MAX_IMAGE_BYTES: usize = 3_750_000;
 
 #[derive(Debug, PartialEq, Eq)]
 pub enum Ended {
@@ -90,10 +93,11 @@ impl<W: AsyncWrite + Unpin> Driver<W> {
 
     async fn input(&mut self, input: Input) {
         match input {
-            Input::Prompt(text) => {
+            Input::Prompt { text, attachments } => {
+                let content = content(text, &attachments).await;
                 self.write(json!({
                     "type": "user",
-                    "message": { "role": "user", "content": text },
+                    "message": { "role": "user", "content": content },
                     "parent_tool_use_id": null,
                 }))
                 .await;
@@ -217,6 +221,47 @@ impl<W: AsyncWrite + Unpin> Driver<W> {
     }
 }
 
+// Images it can see go in as image blocks; anything else, or an image too big to send, by path.
+async fn content(text: String, attachments: &[Attachment]) -> Value {
+    if attachments.is_empty() {
+        return Value::String(text);
+    }
+    let mut images = Vec::new();
+    let mut files = Vec::new();
+    for attachment in attachments {
+        let image = match &attachment.mime {
+            Some(mime) => tokio::fs::read(&attachment.path)
+                .await
+                .ok()
+                .filter(|bytes| bytes.len() <= MAX_IMAGE_BYTES)
+                .map(|bytes| {
+                    json!({
+                        "type": "image",
+                        "source": { "type": "base64", "media_type": mime, "data": STANDARD.encode(bytes) },
+                    })
+                }),
+            None => None,
+        };
+        match image {
+            Some(image) => images.push(image),
+            None => files.push(format!("- {}", attachment.path)),
+        }
+    }
+    let mut text = text;
+    if !files.is_empty() {
+        if !text.is_empty() {
+            text.push_str("\n\n");
+        }
+        text.push_str("Attached files:\n");
+        text.push_str(&files.join("\n"));
+    }
+    let mut blocks = images;
+    if !text.is_empty() {
+        blocks.push(json!({ "type": "text", "text": text }));
+    }
+    Value::Array(blocks)
+}
+
 #[cfg(test)]
 mod tests {
     use tokio::{
@@ -275,7 +320,12 @@ mod tests {
         }
 
         async fn prompt(&mut self, text: &str) {
-            self.input.send(Input::Prompt(text.into())).unwrap();
+            self.input
+                .send(Input::Prompt {
+                    text: text.into(),
+                    attachments: Vec::new(),
+                })
+                .unwrap();
             assert_eq!(self.read().await["message"]["content"], text);
         }
 
@@ -415,6 +465,38 @@ mod tests {
                 ..
             }
         ));
+    }
+
+    #[tokio::test]
+    async fn images_go_inline_and_other_files_by_path() {
+        let dir = std::env::temp_dir().join(format!("kune-driver-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let image = dir.join("shot.png");
+        std::fs::write(&image, [1u8, 2, 3]).unwrap();
+        let image = image.to_string_lossy().into_owned();
+        let missing = dir.join("gone.png").to_string_lossy().into_owned();
+
+        let mut cli = Cli::start().await;
+        cli.input
+            .send(Input::Prompt {
+                text: "look".into(),
+                attachments: vec![
+                    Attachment::from_path(image),
+                    Attachment::from_path("/repo/notes.md"),
+                    Attachment::from_path(missing.clone()),
+                ],
+            })
+            .unwrap();
+        let content = cli.read().await["message"]["content"].take();
+        assert_eq!(
+            content[0]["source"],
+            json!({ "type": "base64", "media_type": "image/png", "data": "AQID" })
+        );
+        assert_eq!(
+            content[1]["text"],
+            format!("look\n\nAttached files:\n- /repo/notes.md\n- {missing}")
+        );
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[tokio::test]

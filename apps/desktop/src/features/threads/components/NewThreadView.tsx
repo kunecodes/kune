@@ -14,12 +14,12 @@ export function NewThreadView({ draftKey }: { draftKey: string }) {
     const model = useLastChoice(HARNESS);
     const permissionMode = useLastPermissionMode();
 
-    const start = (prompt: string) => {
+    const start = (prompt: string, attachments: string[]) => {
         if (!project) {
             toast.error("Add a project first");
             return false;
         }
-        startThread(project.path, HARNESS, model, permissionMode, prompt).catch(
+        startThread(project.path, HARNESS, model, permissionMode, prompt, attachments).catch(
             toastError("Couldn't start thread")
         );
     };

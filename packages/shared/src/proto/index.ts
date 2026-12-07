@@ -1,4 +1,5 @@
 export type * from "./AgentEvent";
+export type * from "./Attachment";
 export type * from "./DoneStatus";
 export type * from "./HarnessInfo";
 export type * from "./Model";
