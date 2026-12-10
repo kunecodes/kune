@@ -1,6 +1,9 @@
+// Hide the console window in release builds; debug builds keep it for logs and panics.
+#![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
+
 use gpui::{
-    div, px, rgb, size, App, AppContext, Bounds, Context, IntoElement, ParentElement, QuitMode,
-    Render, SharedString, Styled, TaskExt, Window, WindowBounds, WindowOptions,
+    App, AppContext, Bounds, Context, IntoElement, ParentElement, QuitMode, Render, SharedString,
+    Styled, TaskExt, Window, WindowBounds, WindowOptions, div, px, rgb, size,
 };
 use gpui_platform::application;
 
