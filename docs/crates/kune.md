@@ -4,20 +4,20 @@ The desktop app binary. Entry point: `crates/kune/src/main.rs`.
 
 ## Responsibilities
 
-- Boots the GPUI application via `gpui_platform::application()`.
+- Boots the GPUI application via `gpui_platform::application()` with `assets::Assets` as the asset source.
 - Calls each crate's `init(cx)` before opening windows (currently `theme::init`).
-- Opens the main window (500×500, centered) and activates the app.
+- Opens the main window (500×500, centered, min 360×240) with `title_bar::window_options()` and activates the app.
 - Quits when the last window closes (`QuitMode::LastWindowClosed`).
 
 ## Notes
 
 - Release builds on Windows use `windows_subsystem = "windows"` to hide the console; debug builds keep it for logs and panics.
-- The root view is a placeholder (`HelloWorld`) that reads colors via `cx.theme()`.
+- The root view is a placeholder (`HelloWorld`): a `TitleBar` on top, content below, and `title_bar::resize_handles` overlaid for Linux.
 
 ## Dependencies
 
 - `gpui`, `gpui_platform`
-- [`theme`](theme.md)
+- [`assets`](assets.md), [`theme`](theme.md), [`title_bar`](title_bar.md)
 
 ## Run
 

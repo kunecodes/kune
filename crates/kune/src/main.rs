@@ -1,36 +1,48 @@
 // Hide the console window in release builds; debug builds keep it for logs and panics.
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 
+use assets::Assets;
 use gpui::{
     App, AppContext, Bounds, Context, IntoElement, ParentElement, QuitMode, Render, SharedString,
     Styled, TaskExt, Window, WindowBounds, WindowOptions, div, px, size,
 };
 use gpui_platform::application;
 use theme::ActiveTheme;
+use title_bar::TitleBar;
 
 struct HelloWorld {
     text: SharedString,
 }
 
 impl Render for HelloWorld {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let colors = &cx.theme().colors;
         div()
+            .relative()
             .size_full()
             .flex()
-            .justify_center()
-            .items_center()
+            .flex_col()
             .bg(colors.bg)
             .border_1()
             .border_color(colors.border)
-            .text_xl()
             .text_color(colors.text)
-            .child(format!("Hello, {}!", self.text))
+            .child(TitleBar::new())
+            .child(
+                div()
+                    .flex_1()
+                    .flex()
+                    .justify_center()
+                    .items_center()
+                    .text_xl()
+                    .child(format!("Hello, {}!", self.text)),
+            )
+            .children(title_bar::resize_handles(window))
     }
 }
 
 fn main() {
     application()
+        .with_assets(Assets)
         .with_quit_mode(QuitMode::LastWindowClosed)
         .run(|cx: &mut App| {
             theme::init(cx);
@@ -38,7 +50,8 @@ fn main() {
             cx.open_window(
                 WindowOptions {
                     window_bounds: Some(WindowBounds::Windowed(bounds)),
-                    ..Default::default()
+                    window_min_size: Some(size(px(360.0), px(240.0))),
+                    ..title_bar::window_options()
                 },
                 |_, cx| {
                     cx.new(|_| HelloWorld {
