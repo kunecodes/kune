@@ -1,7 +1,9 @@
 [package]
-name = "ui"
+name = "theme"
 version = "0.1.0"
 edition.workspace = true
 
 [dependencies]
 gpui.workspace = true
+serde.workspace = true
+serde_json.workspace = true

@@ -6,4 +6,4 @@ edition.workspace = true
 [dependencies]
 gpui.workspace = true
 gpui_platform.workspace = true
-ui = { path = "../ui" }
+theme = { path = "../theme" }

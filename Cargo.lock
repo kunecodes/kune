@@ -2391,7 +2391,7 @@ version = "0.1.0"
 dependencies = [
  "gpui",
  "gpui_platform",
- "ui",
+ "theme",
 ]
 
 [[package]]
@@ -4408,6 +4408,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "theme"
+version = "0.1.0"
+dependencies = [
+ "gpui",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "thiserror"
 version = "2.0.21"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -4655,13 +4664,6 @@ dependencies = [
  "memoffset",
  "tempfile",
  "windows-sys 0.61.2",
-]
-
-[[package]]
-name = "ui"
-version = "0.1.0"
-dependencies = [
- "gpui",
 ]
 
 [[package]]

@@ -6,7 +6,7 @@ use gpui::{
     Styled, TaskExt, Window, WindowBounds, WindowOptions, div, px, size,
 };
 use gpui_platform::application;
-use ui::ActiveTheme;
+use theme::ActiveTheme;
 
 struct HelloWorld {
     text: SharedString,
@@ -33,7 +33,7 @@ fn main() {
     application()
         .with_quit_mode(QuitMode::LastWindowClosed)
         .run(|cx: &mut App| {
-            ui::init(cx);
+            theme::init(cx);
             let bounds = Bounds::centered(None, size(px(500.0), px(500.0)), cx);
             cx.open_window(
                 WindowOptions {

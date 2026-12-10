@@ -1,0 +1,18 @@
+{
+  "name": "Kune Dark",
+  "colors": {
+    "bg": "#131315",
+    "surface": "#18181a",
+    "raised": "#1e1e21",
+    "hover": "#252528",
+    "border": "#2e2e32",
+    "text": "#ededee",
+    "muted": "#8e8e94",
+    "accent": "#e6eeee",
+    "accentFg": "#131315",
+    "success": "#8fd68b",
+    "danger": "#ff6b6b",
+    "warning": "#f5b85c",
+    "info": "#6fb3f2"
+  }
+}
