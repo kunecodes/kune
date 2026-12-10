@@ -21,6 +21,10 @@ Workspace crates live in `crates/`. Each has a doc in `docs/crates/`; read it be
 - `theme` — global color theme loaded from `assets/themes/*.json`. [docs/crates/theme.md](docs/crates/theme.md)
 - `title_bar` — custom window title bar and window controls per platform. [docs/crates/title_bar.md](docs/crates/title_bar.md)
 
+## Dev loop
+
+`bun scripts/dev.ts` rebuilds and relaunches the app on every change under `crates/` or `assets/`; theme JSON reloads live without a restart. If it's running, don't `cargo run` yourself.
+
 ## Server
 
 `server/` is a separate Bun + Hono app. [docs/server.md](docs/server.md)

@@ -47,6 +47,41 @@ impl ActiveTheme for App {
 
 pub fn init(cx: &mut App) {
     cx.set_global(Theme::dark());
+    #[cfg(debug_assertions)]
+    watch(cx);
+}
+
+#[cfg(debug_assertions)]
+fn watch(cx: &mut App) {
+    use std::{fs, time::Duration};
+
+    const PATH: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../assets/themes/dark.json");
+    let modified = || fs::metadata(PATH).and_then(|m| m.modified()).ok();
+
+    cx.spawn(async move |cx| {
+        let mut last = modified();
+        loop {
+            cx.background_executor()
+                .timer(Duration::from_millis(250))
+                .await;
+            let now = modified();
+            if now == last {
+                continue;
+            }
+            last = now;
+            let parsed = fs::read_to_string(PATH)
+                .map_err(|e| e.to_string())
+                .and_then(|json| serde_json::from_str::<Theme>(&json).map_err(|e| e.to_string()));
+            match parsed {
+                Ok(theme) => cx.update(|cx| {
+                    cx.set_global(theme);
+                    cx.refresh_windows();
+                }),
+                Err(e) => eprintln!("theme reload failed: {e}"),
+            }
+        }
+    })
+    .detach();
 }
 
 #[cfg(test)]

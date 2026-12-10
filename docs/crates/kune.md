@@ -24,3 +24,5 @@ The desktop app binary. Entry point: `crates/kune/src/main.rs`.
 ```sh
 cargo run -p kune
 ```
+
+Dev loop: `bun scripts/dev.ts` rebuilds and relaunches on changes under `crates/` or `assets/`. It runs a copy (`target/debug/kune-dev`) so Windows can rebuild while the app is open; a failed build keeps the previous app running. Theme JSON edits skip the restart and reload live.
