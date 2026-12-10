@@ -23,6 +23,10 @@ Workspace crates live in `crates/`. Each has a doc in `docs/crates/`; read it be
 
 `server/` is a separate Bun + Hono app. [docs/server.md](docs/server.md)
 
+## Icons
+
+Icons are [Solar](https://icon-sets.iconify.design/solar/) SVGs in `assets/icons/`. Add only the ones you use: `bun scripts/icon.ts <icon>[=<file-name>] ...` (e.g. `home-2-linear`).
+
 ## Code style
 
 - Don't write comments by default. Add one only when the code can't explain itself: a constraint, a quirk of an external API, or an invariant. Keep it to 1–4 lines.
