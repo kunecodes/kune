@@ -11,6 +11,18 @@ Kune ("together" in Esperanto) is a desktop app for running multiple coding agen
 - Default branch: `main`
 - Stack: Rust + GPUI
 
+## Crates
+
+Workspace crates live in `crates/`. Each has a doc in `docs/crates/`; read it before working on that crate, and update it when you change the crate's API or behavior. New crates get a new doc and an entry here.
+
+- `kune` — app binary; boots GPUI and opens the main window. [docs/crates/kune.md](docs/crates/kune.md)
+- `paths` — filesystem locations (`~/.kune`, `~/.kune.dev` in debug). [docs/crates/paths.md](docs/crates/paths.md)
+- `theme` — global color theme loaded from `assets/themes/*.json`. [docs/crates/theme.md](docs/crates/theme.md)
+
+## Server
+
+`server/` is a separate Bun + Hono app. [docs/server.md](docs/server.md)
+
 ## Code style
 
 - Don't write comments by default. Add one only when the code can't explain itself: a constraint, a quirk of an external API, or an invariant. Keep it to 1–4 lines.
