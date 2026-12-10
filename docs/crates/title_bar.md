@@ -32,9 +32,10 @@ div()
 - Interactive children of `TitleBar` must call `.occlude()`. On Windows the drag area is a native caption, and an element that doesn't occlude it loses its clicks to window dragging.
 - On Windows the control clicks never reach GPUI; Windows handles them. Don't add `on_click` behavior there that must run.
 - Control buttons are 28px rounded squares; close hovers `danger` at 50% opacity.
-- Icons: `assets/icons/window-{minimize,maximize,restore,close}.svg` (Solar), loaded via [`assets`](assets.md).
+- Icons: `IconName::Window{Minimize,Maximize,Restore,Close}` via [`ui`](ui.md).
 
 ## Dependencies
 
 - `gpui`
 - [`theme`](theme.md)
+- [`ui`](ui.md)

@@ -2,9 +2,10 @@ use gpui::{
     AnyElement, App, Decorations, Hsla, InteractiveElement, IntoElement, MouseButton,
     MouseMoveEvent, ParentElement, Pixels, RenderOnce, ResizeEdge, SharedString,
     StatefulInteractiveElement, Styled, TitlebarOptions, Window, WindowControlArea,
-    WindowDecorations, WindowOptions, div, point, prelude::FluentBuilder, px, svg,
+    WindowDecorations, WindowOptions, div, point, prelude::FluentBuilder, px,
 };
 use theme::ActiveTheme;
+use ui::{Icon, IconName, IconSize};
 
 pub const HEIGHT: Pixels = px(40.);
 
@@ -125,9 +126,9 @@ fn window_controls(window: &Window, cx: &App) -> Option<impl IntoElement> {
         return None;
     }
     let (max_icon, max_label) = if window.is_maximized() {
-        ("icons/window-restore.svg", "Restore")
+        (IconName::WindowRestore, "Restore")
     } else {
-        ("icons/window-maximize.svg", "Maximize")
+        (IconName::WindowMaximize, "Maximize")
     };
     Some(
         div()
@@ -137,15 +138,15 @@ fn window_controls(window: &Window, cx: &App) -> Option<impl IntoElement> {
             .items_center()
             .gap(px(4.))
             .pr(px(8.))
-            .child(control(WindowControlArea::Min, "icons/window-minimize.svg", "Minimize", cx))
+            .child(control(WindowControlArea::Min, IconName::WindowMinimize, "Minimize", cx))
             .child(control(WindowControlArea::Max, max_icon, max_label, cx))
-            .child(control(WindowControlArea::Close, "icons/window-close.svg", "Close", cx)),
+            .child(control(WindowControlArea::Close, IconName::WindowClose, "Close", cx)),
     )
 }
 
 fn control(
     area: WindowControlArea,
-    icon: &'static str,
+    icon: IconName,
     label: &'static str,
     cx: &App,
 ) -> impl IntoElement {
@@ -167,9 +168,8 @@ fn control(
         .rounded(px(6.))
         .hover(move |style| style.bg(hover_bg))
         .child(
-            svg()
-                .path(icon)
-                .size(px(14.))
+            Icon::new(icon)
+                .icon_size(IconSize::Small)
                 .text_color(colors.muted)
                 .group_hover(group, move |style| style.text_color(hover_fg)),
         )
