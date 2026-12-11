@@ -11,6 +11,7 @@ theme = { path = "../theme" }
 title_bar = { path = "../title_bar" }
 ui = { path = "../ui" }
 
-# Compile Metal shaders at startup so builds don't need Xcode's Metal Toolchain.
+# `font-kit` is required for text rendering on macOS; it's off by default.
+# `runtime_shaders` compiles Metal shaders at startup so builds don't need Xcode's Metal Toolchain.
 [target.'cfg(target_os = "macos")'.dependencies]
-gpui_platform = { workspace = true, features = ["runtime_shaders"] }
+gpui_platform = { workspace = true, features = ["font-kit", "runtime_shaders"] }
