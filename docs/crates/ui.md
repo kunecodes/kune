@@ -39,6 +39,34 @@ Text::new(agent.name.clone())
 
 - `Divider::horizontal()` / `Divider::vertical()` — a 1px line in the theme's `border` color, spanning the parent's width / height. Implements `Styled`: `.w(...)`, `.mx_2()`, `.bg(...)` override the defaults.
 
+### Tooltip
+
+- `Tooltip::new(title)` — builder. `.meta(text)` adds a second line in muted `XSmall`; `.side(Side)` (default `Top`); `.keybinding(keys)` (e.g. `"ctrl-n"`) is stored but not rendered until the `Kbd` component exists.
+- `.with_tooltip(Tooltip)` from `TooltipExt` — attaches it to a `Button` or any `div().id(...)`. It opens after GPUI's 500ms delay, 4px off the control on `side`, centred on it; flips to the other side if it would come within 8px of the window edge, then shifts along the edge to stay 8px inside.
+- Rendering a `Tooltip` directly draws just the bubble (galleries, previews).
+- Text doesn't wrap: GPUI lays tooltips out at minimum width, where wrapping breaks at every word. Keep titles and meta short.
+- Built on [Placement](#placement): `with_tooltip` adds an `Anchor` probe to the control and the tooltip view draws a `Placement` at its bounds.
+
+```rust
+Button::new("new-agent")
+    .icon(IconName::Plus)
+    .with_tooltip(Tooltip::new("New agent").meta("Starts Claude Code in this folder"))
+```
+
+### Placement
+
+Positions floating UI (tooltips, popovers, menus) beside a control.
+
+- `Anchor::new()` — handle to a control's window bounds. Add `anchor.probe()` as a child of the control (an absolutely positioned `canvas` that records the parent's bounds every frame); read with `anchor.bounds()`. Clones share the bounds, and they live in the control's element state, so a handle from an earlier render keeps updating.
+- `Placement::new(target_bounds, child)` — draws `child` beside `target_bounds` (window coordinates) wherever the element itself sits; absolutely positioned, takes no space. `.side(Side)` (default `Top`), `.align(Align::{Start, Center, End})` (default `Center`), `.offset(px)` gap from the control (default 4px), `.padding(px)` minimum distance to the window edge (default 8px).
+- If the element would cross the padding on its side and fits on the opposite one, it flips; then it shifts along the edge to stay inside.
+- Outside a tooltip, wrap it in `gpui::deferred(...)` so it paints above the rest of the window instead of in tree order (where later siblings cover it).
+
+```rust
+// A menu below its trigger, left edges lined up:
+Placement::new(anchor.bounds()?, menu).side(Side::Bottom).align(Align::Start)
+```
+
 ### Button
 
 - `Button::new(id)` — builder. `.label(text)`, `.icon(IconName)`, `.icon_position(IconPosition::{Start, End})`, `.variant(ButtonVariant)`, `.size(ButtonSize)`, `.disabled(bool)`, `.selected(bool)`, `.full_width(bool)`, `.on_click(|event, window, cx| ...)`.
@@ -46,7 +74,7 @@ Text::new(agent.name.clone())
 - Variants: `Default` (raised fill), `Accent` (accent fill), `Destructive` (danger at 15% opacity, danger text), `Outline` (border, no fill), `Ghost` (no fill, muted text).
 - Sizes (height / text / icon): `XSmall` 20/12/12, `Small` 24/12/14, `Medium` 28/13/16 (default), `Large` 32/14/20.
 - `selected` gives a persistent highlight (toggles, tabs). Enabled buttons show a pointer cursor. `disabled` is 50% opacity, drops the pointer and hover/active and never calls `on_click`.
-- Implements `Styled`, `InteractiveElement` and `StatefulInteractiveElement`; styles set through them override the button's own (`.w(...)`, `.occlude()`, `.tooltip(...)`).
+- Implements `Styled`, `InteractiveElement` and `StatefulInteractiveElement`; styles set through them override the button's own (`.w(...)`, `.occlude()`). Tooltips: `.with_tooltip(Tooltip)`.
 
 ```rust
 Button::new("new-agent")

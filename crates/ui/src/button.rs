@@ -8,7 +8,7 @@ use gpui::{
 };
 use theme::{ActiveTheme, ThemeColors};
 
-use crate::{Icon, IconName, IconSize};
+use crate::{Icon, IconName, IconSize, Tooltip, TooltipExt};
 
 const GROUP: &str = "ui-button";
 
@@ -273,5 +273,12 @@ impl RenderOnce for Button {
         base.children(start_icon)
             .children(self.label)
             .children(end_icon)
+    }
+}
+
+impl TooltipExt for Button {
+    fn with_tooltip(mut self, tooltip: Tooltip) -> Self {
+        self.base = self.base.with_tooltip(tooltip);
+        self
     }
 }
