@@ -16,7 +16,26 @@ Icon::new(IconName::WindowClose)
     .text_color(colors.muted)
 ```
 
+### Button
+
+- `Button::new(id)` — builder. `.label(text)`, `.icon(IconName)`, `.icon_position(IconPosition::{Start, End})`, `.variant(ButtonVariant)`, `.size(ButtonSize)`, `.disabled(bool)`, `.selected(bool)`, `.full_width(bool)`, `.on_click(|event, window, cx| ...)`.
+- Without a label it renders as a square icon button.
+- Variants: `Default` (raised fill), `Accent` (accent fill), `Destructive` (danger at 15% opacity, danger text), `Outline` (border, no fill), `Ghost` (no fill, muted text).
+- Sizes (height / text / icon): `XSmall` 20/12/12, `Small` 24/12/14, `Medium` 28/13/16 (default), `Large` 32/14/20.
+- `selected` shows the hover state permanently (toggles, tabs). Enabled buttons show a pointer cursor. `disabled` is 50% opacity, drops the pointer and hover/active and never calls `on_click`.
+- Implements `Styled`, `InteractiveElement` and `StatefulInteractiveElement`; styles set through them override the button's own (`.w(...)`, `.occlude()`, `.tooltip(...)`).
+
+```rust
+Button::new("new-agent")
+    .variant(ButtonVariant::Accent)
+    .icon(IconName::Plus)
+    .label("New agent")
+    .on_click(cx.listener(|this, _, _, cx| this.new_agent(cx)))
+```
+
 ## Notes
+
+- Inside `TitleBar`, call `.occlude()` on buttons (see [`title_bar`](title_bar.md)).
 
 - Add an icon with `bun scripts/icon.ts`; the variant appears on the next build. A deleted or renamed file breaks every use at compile time.
 - File names must start with a letter; any non-alphanumeric character splits words.
