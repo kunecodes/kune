@@ -32,7 +32,7 @@ A `bare` `ui::Modal`, `XLarge` (880px) by 600px, split in two:
 
 - Sidebar (220px, `surface`, border on the right, scrolls): a clearable search input, then the categories under group headings (muted, 16px between groups). Category rows are 32px: muted icon and `Large` label; hovered or selected rows get the `hover` background and the selected one's icon brightens.
 - Content (`bg`): a 56px header with the title (16px semibold) and a ghost × on the right, a border below, then the settings as rows (label and muted description on the left, control on the right) split by dividers. Scrolls with a `Scrollbar`.
-- A setting that differs from its `SyncedSettings::default()` value shows a 6px `text` dot 6px after its label. Hovering it swaps the dot for the `reset` icon ("Reset to default" tooltip); clicking writes the default back.
+- A setting that differs from its `SyncedSettings::default()` value shows a 6px `text` dot 6px after its label. Hovering it swaps the dot for the `reset` icon ("Reset to default" tooltip); clicking writes the default back. Both moves run on a spring (the same feel as `ui`'s toggles): the dot grows in or shrinks away, and the icon fades in while scaling up from 60% and turning back from 45°. The slot stays mounted while unmodified so a reset can animate out. A newly shown dialog starts settled.
 - The state (`SettingsView`: search input, selected category, scroll) lives in element state under the modal's id, so it survives closing. Each time it opens the search is cleared and focused; the category stays.
 
 ## Search
@@ -50,7 +50,7 @@ A `bare` `ui::Modal`, `XLarge` (880px) by 600px, split in two:
 | Developer | Files | Settings file | Open: `settings::ensure_settings_file` then `open_with_system` | — |
 | Developer | Files | Data folder | Open: `open_with_system(paths::home_dir())` | — |
 
-Everything lives in `categories.rs`. To add a setting, add an `Item { label, keywords, row }` to its category in `Category::items`; `row` builds the whole row, usually with the `row(label, description, control)` helper, or `setting_row(label, description, modified, reset, control, cx)` for a setting with a default (it adds the reset dot). A new category is a `Category` variant (label, icon, items) listed in a `Group` in `GROUPS`.
+Everything lives in `categories.rs`. To add a setting, add an `Item { label, keywords, row }` to its category in `Category::items`; `row` builds the whole row, usually with the `row(label, description, control)` helper, or `setting_row(label, description, modified, reset, control)` for a setting with a default (it adds the reset dot). A new category is a `Category` variant (label, icon, items) listed in a `Group` in `GROUPS`.
 
 Groups with `dev_only: true` (Developer) show in debug builds only, in the sidebar and in search.
 

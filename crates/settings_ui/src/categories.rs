@@ -1,8 +1,9 @@
-use std::path::Path;
+use std::{path::Path, rc::Rc};
 
 use gpui::{
-    AnyElement, App, FontWeight, InteractiveElement, IntoElement, ParentElement, SharedString,
-    StatefulInteractiveElement, Styled, div, prelude::FluentBuilder, px,
+    AnimationExt, AnyElement, App, Div, FontWeight, InteractiveElement, IntoElement, ParentElement,
+    RenderOnce, SharedString, SpringAnimation, SpringConfig, StatefulInteractiveElement, Styled,
+    Transformation, Window, div, prelude::FluentBuilder, px, radians, size,
 };
 use settings::{Settings, SyncedSettings};
 use theme::{ActiveTheme, Theme};
@@ -131,44 +132,109 @@ fn setting_row(
     modified: bool,
     reset: impl Fn(&mut App) + 'static,
     control: impl IntoElement,
-    cx: &App,
 ) -> AnyElement {
-    let reset = modified.then(|| reset_button(label, reset, cx));
-    row_with_reset(label.into(), description.into(), reset, control)
+    let reset = ResetDot {
+        label,
+        modified,
+        on_reset: Rc::new(reset),
+    };
+    row_with_reset(
+        label.into(),
+        description.into(),
+        Some(reset.into_any_element()),
+        control,
+    )
 }
 
-fn reset_button(label: &'static str, reset: impl Fn(&mut App) + 'static, cx: &App) -> AnyElement {
-    const GROUP: &str = "settings-reset";
+/// Same feel as `ui`'s toggles: critically damped, settles in about 150ms.
+fn spring(on: bool) -> SpringAnimation<f32> {
+    SpringAnimation::new(SpringConfig::new(900., 60., 1.)).to(if on { 1. } else { 0. })
+}
+
+#[derive(IntoElement)]
+struct ResetDot {
+    label: &'static str,
+    modified: bool,
+    on_reset: Rc<dyn Fn(&mut App)>,
+}
+
+impl RenderOnce for ResetDot {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let id = format!("settings-reset-{}", self.label);
+        let hovered =
+            window.use_keyed_state(SharedString::from(format!("{id}-hover")), cx, |_, _| false);
+        let hover = self.modified && *hovered.read(cx);
+        let dot_color = cx.theme().colors.text;
+        let on_reset = self.on_reset;
+
+        // Kept mounted while unmodified so it can shrink away after a reset.
+        div()
+            .id(SharedString::from(id))
+            .size(px(16.))
+            .flex_none()
+            .on_hover(move |over, _, cx| {
+                hovered.update(cx, |hovered, cx| {
+                    if hovered != over {
+                        *hovered = *over;
+                        cx.notify();
+                    }
+                })
+            })
+            .when(self.modified, |this| {
+                this.cursor_pointer()
+                    .on_click(move |_, _, cx| on_reset(cx))
+                    .with_tooltip(Tooltip::new("Reset to default"))
+            })
+            .child(div().size_full().with_spring(
+                "shown",
+                spring(self.modified),
+                move |this, shown| {
+                    this.child(div().size_full().relative().with_spring(
+                        "hover",
+                        spring(hover),
+                        move |this, hover| {
+                            let shown = shown.clamp(0., 1.);
+                            let hover = hover.clamp(0., 1.);
+                            let dot = shown * (1. - hover);
+                            let icon = shown * hover;
+                            this.child(
+                                centered().child(
+                                    div()
+                                        .size(px(6.) * dot)
+                                        .rounded_full()
+                                        .bg(dot_color)
+                                        .opacity(dot),
+                                ),
+                            )
+                            .child(
+                                centered().opacity(icon).child(
+                                    Icon::new(IconName::Reset)
+                                        .icon_size(IconSize::Small)
+                                        .transform(
+                                            Transformation::scale(size(
+                                                0.6 + 0.4 * icon,
+                                                0.6 + 0.4 * icon,
+                                            ))
+                                            .with_rotation(radians(
+                                                (1. - icon) * std::f32::consts::FRAC_PI_4,
+                                            )),
+                                        ),
+                                ),
+                            )
+                        },
+                    ))
+                },
+            ))
+    }
+}
+
+fn centered() -> Div {
     div()
-        .id(SharedString::from(format!("settings-reset-{label}")))
-        .group(GROUP)
-        .relative()
-        .size(px(16.))
+        .absolute()
+        .inset_0()
         .flex()
         .items_center()
         .justify_center()
-        .cursor_pointer()
-        .child(
-            div()
-                .size(px(6.))
-                .rounded_full()
-                .bg(cx.theme().colors.text)
-                .group_hover(GROUP, |style| style.opacity(0.)),
-        )
-        .child(
-            div()
-                .absolute()
-                .inset_0()
-                .flex()
-                .items_center()
-                .justify_center()
-                .opacity(0.)
-                .group_hover(GROUP, |style| style.opacity(1.))
-                .child(Icon::new(IconName::Reset).icon_size(IconSize::Small)),
-        )
-        .on_click(move |_, _, cx| reset(cx))
-        .with_tooltip(Tooltip::new("Reset to default"))
-        .into_any_element()
 }
 
 fn row_with_reset(
@@ -237,7 +303,6 @@ fn theme_row(cx: &App) -> AnyElement {
                     cx.update_settings(|settings| settings.theme = stem);
                 }),
         ),
-        cx,
     )
 }
 
