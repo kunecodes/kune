@@ -1,0 +1,249 @@
+mod device;
+mod file;
+mod synced;
+
+use std::{path::Path, time::Duration};
+
+use gpui::{App, Global, Task};
+use serde::de::DeserializeOwned;
+
+pub use device::{DeviceSettings, DisplayState, Rect, WindowMode, WindowState};
+pub use synced::SyncedSettings;
+
+use file::Loaded;
+
+/// Current schema version of both settings files.
+pub const VERSION: u32 = 1;
+
+const POLL_INTERVAL: Duration = Duration::from_millis(250);
+const DEVICE_SAVE_DELAY: Duration = Duration::from_millis(500);
+
+pub trait Settings {
+    fn settings(&self) -> &SyncedSettings;
+    fn device_settings(&self) -> &DeviceSettings;
+    /// Applies `f` and saves `settings.json` right away if anything changed.
+    fn update_settings(&mut self, f: impl FnOnce(&mut SyncedSettings));
+    /// Applies `f` and saves `device.json` after a short delay, coalescing bursts of updates.
+    fn update_device_settings(&mut self, f: impl FnOnce(&mut DeviceSettings));
+}
+
+impl Settings for App {
+    fn settings(&self) -> &SyncedSettings {
+        self.global::<SyncedSettings>()
+    }
+
+    fn device_settings(&self) -> &DeviceSettings {
+        self.global::<DeviceSettings>()
+    }
+
+    fn update_settings(&mut self, f: impl FnOnce(&mut SyncedSettings)) {
+        let mut settings = self.settings().clone();
+        f(&mut settings);
+        if settings == *self.settings() {
+            return;
+        }
+        set_settings(settings, self);
+        save_settings(self);
+    }
+
+    fn update_device_settings(&mut self, f: impl FnOnce(&mut DeviceSettings)) {
+        let mut settings = self.device_settings().clone();
+        f(&mut settings);
+        if settings == *self.device_settings() {
+            return;
+        }
+        self.set_global(settings);
+
+        let timer = self.background_executor().timer(DEVICE_SAVE_DELAY);
+        // On the main thread so it can't race the quit flush.
+        let task = self.spawn(async move |cx| {
+            timer.await;
+            cx.update(save_device_settings);
+        });
+        let store = self.global_mut::<DeviceStore>();
+        store.dirty = true;
+        store.save = Some(task);
+    }
+}
+
+/// Loads both settings files and starts watching `settings.json`. Call once at startup, before
+/// anything reads settings.
+pub fn init(cx: &mut App) {
+    let path = paths::settings_file();
+    let stamp = file::stamp(path);
+    let (settings, writable) = load::<SyncedSettings>(path);
+    cx.set_global(settings);
+    cx.set_global(SyncedStore { writable });
+
+    let (settings, writable) = load::<DeviceSettings>(paths::device_settings_file());
+    cx.set_global(settings);
+    cx.set_global(DeviceStore {
+        writable,
+        dirty: false,
+        save: None,
+    });
+    cx.on_app_quit(|cx| {
+        cx.global_mut::<DeviceStore>().save = None;
+        save_device_settings(cx);
+        async {}
+    })
+    .detach();
+
+    watch(stamp, cx);
+}
+
+struct SyncedStore {
+    /// False while the file on disk is broken, so we don't clobber the user's edit.
+    writable: bool,
+}
+
+impl Global for SyncedStore {}
+
+struct DeviceStore {
+    writable: bool,
+    dirty: bool,
+    save: Option<Task<()>>,
+}
+
+impl Global for DeviceStore {}
+
+fn load<T: DeserializeOwned + Default>(path: &Path) -> (T, bool) {
+    match file::load(path) {
+        Loaded::Missing => (T::default(), true),
+        Loaded::Parsed(value) => (value, true),
+        Loaded::Broken => (T::default(), false),
+    }
+}
+
+fn set_settings(settings: SyncedSettings, cx: &mut App) {
+    cx.set_global(settings);
+    cx.refresh_windows();
+}
+
+fn save_settings(cx: &App) {
+    let path = paths::settings_file();
+    if !cx.global::<SyncedStore>().writable {
+        tracing::warn!("not saving {}: fix its errors first", path.display());
+        return;
+    }
+    if let Err(err) = file::save(path, cx.settings()) {
+        tracing::warn!("failed to save {}: {err}", path.display());
+    }
+}
+
+fn save_device_settings(cx: &mut App) {
+    let path = paths::device_settings_file();
+    let store = cx.global_mut::<DeviceStore>();
+    if !std::mem::take(&mut store.dirty) {
+        return;
+    }
+    if !store.writable {
+        tracing::warn!("not saving {}: fix its errors first", path.display());
+        return;
+    }
+    if let Err(err) = file::save(path, cx.device_settings()) {
+        tracing::warn!("failed to save {}: {err}", path.display());
+    }
+}
+
+fn watch(mut last: Option<(std::time::SystemTime, u64)>, cx: &mut App) {
+    let path = paths::settings_file();
+    cx.spawn(async move |cx| {
+        loop {
+            cx.background_executor().timer(POLL_INTERVAL).await;
+            let now = file::stamp(path);
+            if now == last {
+                continue;
+            }
+            last = now;
+            cx.update(reload_settings);
+        }
+    })
+    .detach();
+}
+
+fn reload_settings(cx: &mut App) {
+    let path = paths::settings_file();
+    let settings = match file::load(path) {
+        Loaded::Missing => SyncedSettings::default(),
+        Loaded::Parsed(settings) => settings,
+        // Keep the last good settings while the user is mid-edit.
+        Loaded::Broken => {
+            cx.global_mut::<SyncedStore>().writable = false;
+            return;
+        }
+    };
+    cx.global_mut::<SyncedStore>().writable = true;
+    if settings != *cx.settings() {
+        tracing::info!("reloaded {}", path.display());
+        set_settings(settings, cx);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::fs;
+
+    use super::*;
+
+    #[test]
+    fn missing_file_uses_defaults() {
+        let dir = tempfile::tempdir().unwrap();
+        let (settings, writable) = load::<SyncedSettings>(&dir.path().join("settings.json"));
+        assert_eq!(settings, SyncedSettings::default());
+        assert!(writable);
+    }
+
+    #[test]
+    fn file_layers_over_defaults() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("settings.json");
+        fs::write(
+            &path,
+            r#"{ "keybindings": { "cmd-k": "clear" }, "unknown_key": 1 }"#,
+        )
+        .unwrap();
+        let (settings, writable) = load::<SyncedSettings>(&path);
+        assert_eq!(settings.keybindings["cmd-k"], "clear");
+        assert_eq!(settings.theme, "dark");
+        assert_eq!(settings.version, VERSION);
+        assert!(writable);
+    }
+
+    #[test]
+    fn broken_file_uses_defaults_and_is_read_only() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("settings.json");
+        fs::write(&path, r#"{ "theme": "#).unwrap();
+        let (settings, writable) = load::<SyncedSettings>(&path);
+        assert_eq!(settings, SyncedSettings::default());
+        assert!(!writable);
+
+        fs::write(&path, r#"{ "theme": 3 }"#).unwrap();
+        assert!(!load::<SyncedSettings>(&path).1);
+    }
+
+    #[test]
+    fn save_round_trips_without_leftovers() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("device.json");
+        let settings = DeviceSettings {
+            window: Some(WindowState {
+                mode: WindowMode::Maximized,
+                bounds: Rect {
+                    x: 10.0,
+                    y: 20.0,
+                    width: 1200.0,
+                    height: 800.0,
+                },
+                display: None,
+            }),
+            ..DeviceSettings::default()
+        };
+        file::save(&path, &settings).unwrap();
+        file::save(&path, &settings).unwrap();
+        assert_eq!(load::<DeviceSettings>(&path), (settings, true));
+        let entries: Vec<_> = fs::read_dir(dir.path()).unwrap().collect();
+        assert_eq!(entries.len(), 1);
+    }
+}

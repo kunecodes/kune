@@ -4,10 +4,11 @@ Global color theme for the UI.
 
 ## API
 
-- `theme::init(cx)` — installs the built-in dark theme as a GPUI global. Call once at startup. In debug builds it also polls `assets/themes/dark.json` and reloads the theme live on save (parse errors are logged with `tracing::warn!` and the old theme stays).
+- `theme::init(cx)` — installs the built-in theme named by [`settings`](settings.md) `theme` as a GPUI global, and switches when that setting changes. An unknown name logs a warning and falls back to `dark`. Call once at startup, after `settings::init`. In debug builds it also polls the active theme's file in `assets/themes/` and reloads it live on save (parse errors are logged with `tracing::warn!` and the old theme stays).
 - `cx.theme() -> &Theme` — via the `ActiveTheme` trait (implemented for `App`; `Context<T>` derefs to it).
 - `Theme { name, colors: ThemeColors }`
-- `Theme::dark()` — parses the embedded dark theme.
+- `Theme::builtin(name) -> Option<Theme>` — the embedded theme `assets/themes/<name>.json`.
+- `Theme::dark()` — the embedded dark theme, the default.
 
 ```rust
 use theme::ActiveTheme;
@@ -18,7 +19,7 @@ div().bg(colors.bg).text_color(colors.text)
 
 ## Theme files
 
-Themes live in `assets/themes/*.json` and are embedded with `include_str!`. Keys are camelCase; values are hex colors deserialized into `Hsla`.
+Themes live in `assets/themes/*.json` and are embedded with `include_str!` in the `THEMES` table in `crates/theme/src/lib.rs`. A theme is selected by file stem (`"dark"`), not by its `name`. To add a theme, add the file and a `THEMES` entry. Keys are camelCase; values are hex colors deserialized into `Hsla`.
 
 | Key        | Use                                  |
 | ---------- | ------------------------------------ |
@@ -37,4 +38,10 @@ Themes live in `assets/themes/*.json` and are embedded with `include_str!`. Keys
 
 1. Add the field to `ThemeColors` in `crates/theme/src/lib.rs`.
 2. Add the camelCase key to every file in `assets/themes/`.
-3. Run `cargo test -p theme`; `dark_theme_parses` fails if a key is missing.
+3. Run `cargo test -p theme`; `builtin_themes_parse` fails if a key is missing.
+
+## Dependencies
+
+- `gpui`
+- `serde`, `serde_json`, `tracing`
+- [`settings`](settings.md)

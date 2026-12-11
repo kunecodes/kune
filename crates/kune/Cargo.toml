@@ -12,6 +12,7 @@ identity = { path = "../identity" }
 logging = { path = "../logging" }
 paths = { path = "../paths" }
 platform = { path = "../platform" }
+settings = { path = "../settings" }
 theme = { path = "../theme" }
 ui = { path = "../ui" }
 tracing.workspace = true

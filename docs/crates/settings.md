@@ -1,0 +1,61 @@
+# settings
+
+User settings, split into two typed scopes, each with its own JSON file.
+
+| Scope | Type | File | Synced |
+| --- | --- | --- | --- |
+| Synced | `SyncedSettings` | `paths::settings_file()` (`settings.json`) | Yes (later) |
+| Device | `DeviceSettings` | `paths::device_settings_file()` (`device.json`) | Never |
+
+## API
+
+- `settings::init(cx)`: loads both files into GPUI globals, watches `settings.json`, and flushes pending device saves on quit. Call once at startup, before anything reads settings (`theme::init` does).
+- The `Settings` trait (implemented for `App`; `Context<T>` derefs to it):
+  - `cx.settings() -> &SyncedSettings`
+  - `cx.device_settings() -> &DeviceSettings`
+  - `cx.update_settings(|s| ...)`: applies the change and saves `settings.json` right away. No-op if nothing changed.
+  - `cx.update_device_settings(|s| ...)`: applies the change and saves `device.json` 500ms after the last update, and on quit. No-op if nothing changed.
+- To react to changes, use `cx.observe_global::<SyncedSettings>(...)` (or `DeviceSettings`). Changes also call `refresh_windows()`.
+- `settings::VERSION`: the current schema version of both files.
+
+```rust
+use settings::Settings;
+
+let theme = &cx.settings().theme;
+cx.update_settings(|s| s.theme = "dark".into());
+```
+
+## Schema
+
+Keys are snake_case. `#[serde(default)]` on each struct fills every missing key from that struct's `Default`, and unknown keys are ignored. Old and new files load as long as each value they do have is valid. `version` is there for future migrations.
+
+`SyncedSettings`. Keep it close to flat key/value pairs, since sync merges it last-write-wins per key. Sync timestamps will live outside this file.
+
+| Key | Type | Default |
+| --- | --- | --- |
+| `version` | `u32` | `VERSION` |
+| `theme` | file stem in `assets/themes/` | `"dark"` |
+| `keybindings` | keystroke → action | `{}` |
+
+`DeviceSettings`. Things that differ between machines:
+
+| Key | Type | Default |
+| --- | --- | --- |
+| `version` | `u32` | `VERSION` |
+| `window` | `WindowState { mode, bounds, display }`, written by `platform` | none |
+
+`Rect` converts to and from `gpui::Bounds<Pixels>`.
+
+## Behavior
+
+- **Loading**: a missing file gives the defaults. If the file can't be read or parsed, the error is logged, the defaults are used, and that file is marked read-only for this session.
+- **Broken files are never overwritten.** While a file is read-only, updates still apply in memory, but saving logs a warning and skips the write.
+- **Saving**: writes `<file>.tmp`, fsyncs it, then renames it over the file, so a crash can't leave a half-written file. Output is pretty-printed JSON. Unknown keys are not preserved.
+- **Watching**: `settings.json` is polled every 250ms (mtime and size), in release builds too. When it changes, the file is reloaded. A valid file replaces the settings (if they differ) and becomes writable again. A broken file is logged and the last good settings stay. A deleted file resets to defaults. The app's own saves trigger a reload too, but the reloaded settings equal the current ones, so nothing changes. `device.json` is not watched.
+
+## Dependencies
+
+- `gpui`
+- [`paths`](paths.md)
+- `serde`, `serde_json`, `tracing`
+- dev: `tempfile`

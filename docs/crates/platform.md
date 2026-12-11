@@ -8,16 +8,15 @@ Per-platform window chrome and window state. The native title bar is hidden on e
 - `title_bar` — `TitleBar` element: drag area, double-click, traffic-light inset.
 - `window_controls` — minimize/maximize/close for Windows and Linux (crate-private, used by `TitleBar`).
 - `resize_handles` — Linux resize edges.
-- `window_state` — saves and restores the main window's position, size and mode.
+- `window_state` — saves and restores the main window's position, size and mode, via [`settings`](settings.md) `DeviceSettings::window`.
 
 ## API
 
 - `platform::window_options() -> WindowOptions` — chrome options for a window using `TitleBar`. Spread it: `WindowOptions { window_bounds, ..platform::window_options() }`.
 - `TitleBar::new().child(...)` — the top row (`platform::TITLE_BAR_HEIGHT`, 40px). Drags the window; children fill the space between the traffic lights / window controls.
 - `platform::resize_handles(window) -> Option<impl IntoElement>` — Linux resize edges. Render last, as a child of a `relative()` root.
-- `platform::init(cx)` — call once at startup, before opening windows.
-- `platform::restore_window_bounds(default_size, cx) -> (WindowBounds, Option<DisplayId>)` — where to open the main window. Pass both into `WindowOptions`.
-- `platform::persist_window_state(window, cx: &mut Context<V>)` — call from the root view's constructor; saves the window state to `paths::window_state_file()` whenever it moves or resizes.
+- `platform::restore_window_bounds(default_size, cx) -> (WindowBounds, Option<DisplayId>)` — where to open the main window. Pass both into `WindowOptions`. Needs `settings::init`.
+- `platform::persist_window_state(window, cx: &mut Context<V>)` — call from the root view's constructor; stores the window state in the device settings whenever it moves or resizes.
 
 ```rust
 div()
@@ -43,9 +42,9 @@ cx.open_window(
 
 ## Window state
 
-- Saved: mode (`windowed`, `maximized`, `fullscreen`), restore bounds, and the display's UUID and bounds. Written as JSON, 500ms after the last move/resize and on app quit, via a temp file + rename.
+- Saved: mode (`windowed`, `maximized`, `fullscreen`), restore bounds, and the display's UUID and bounds, as `window` in `device.json`. Writing is the `settings` crate's job: debounced 500ms, flushed on quit, temp file + rename.
 - Restore: if the saved display is connected and its bounds are unchanged, the saved bounds are used as-is (they're in the platform's own coordinates, so only valid for the same arrangement). Otherwise the saved size, clamped to the display's visible area, is centered on that display or the primary one. The mode is kept either way.
-- No file or an unreadable one: `default_size`, centered on the primary display. Read/write errors are logged, never fatal.
+- No saved state: `default_size`, centered on the primary display.
 - macOS never reports `maximized`; a zoomed window is saved as `windowed` with its full frame.
 - One state for the main window. Multiple windows will need a key per window.
 
@@ -67,7 +66,6 @@ cx.open_window(
 ## Dependencies
 
 - `gpui`
-- [`paths`](paths.md)
-- `serde`, `serde_json`, `tracing`
+- [`settings`](settings.md)
 - [`theme`](theme.md)
 - [`ui`](ui.md)

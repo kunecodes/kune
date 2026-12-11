@@ -16,9 +16,9 @@ fn main() {
         .with_assets(Assets)
         .with_quit_mode(QuitMode::LastWindowClosed)
         .run(|cx: &mut App| {
+            settings::init(cx);
             theme::init(cx);
             ui::init(cx);
-            platform::init(cx);
             let (window_bounds, display_id) =
                 platform::restore_window_bounds(size(px(1200.0), px(800.0)), cx);
             cx.open_window(

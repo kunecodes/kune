@@ -1,7 +1,10 @@
 use gpui::{App, Global, Hsla};
 use serde::Deserialize;
+use settings::{Settings, SyncedSettings};
 
-const DARK: &str = include_str!("../../../assets/themes/dark.json");
+/// Built-in themes by file stem, the name `settings.theme` refers to.
+const THEMES: &[(&str, &str)] = &[("dark", include_str!("../../../assets/themes/dark.json"))];
+const DEFAULT: &str = "dark";
 
 #[derive(Clone, Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -31,7 +34,16 @@ impl Global for Theme {}
 
 impl Theme {
     pub fn dark() -> Self {
-        serde_json::from_str(DARK).expect("invalid built-in theme: dark.json")
+        Self::builtin(DEFAULT).expect("missing built-in theme: dark")
+    }
+
+    /// The built-in theme `assets/themes/<name>.json`, if there is one.
+    pub fn builtin(name: &str) -> Option<Self> {
+        let (_, json) = THEMES.iter().find(|(stem, _)| *stem == name)?;
+        Some(
+            serde_json::from_str(json)
+                .unwrap_or_else(|e| panic!("invalid built-in theme {name}: {e}")),
+        )
     }
 }
 
@@ -45,31 +57,58 @@ impl ActiveTheme for App {
     }
 }
 
+/// Installs the theme named by `settings.theme` and switches whenever it changes. Call after
+/// `settings::init`.
 pub fn init(cx: &mut App) {
-    cx.set_global(Theme::dark());
+    let mut active = cx.settings().theme.clone();
+    cx.set_global(resolve(&active));
+    cx.observe_global::<SyncedSettings>(move |cx| {
+        if cx.settings().theme == active {
+            return;
+        }
+        active = cx.settings().theme.clone();
+        cx.set_global(resolve(&active));
+        cx.refresh_windows();
+    })
+    .detach();
     #[cfg(debug_assertions)]
     watch(cx);
 }
 
+fn resolve(name: &str) -> Theme {
+    Theme::builtin(name).unwrap_or_else(|| {
+        tracing::warn!("unknown theme {name:?}, using {DEFAULT:?}");
+        Theme::dark()
+    })
+}
+
+/// Reloads the active theme from `assets/themes/` whenever its file changes on disk.
 #[cfg(debug_assertions)]
 fn watch(cx: &mut App) {
-    use std::{fs, time::Duration};
+    use std::{fs, path::PathBuf, time::Duration};
 
-    const PATH: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../assets/themes/dark.json");
-    let modified = || fs::metadata(PATH).and_then(|m| m.modified()).ok();
+    const DIR: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../assets/themes");
+    let path = |name: &str| PathBuf::from(DIR).join(format!("{name}.json"));
+    let modified = |path: &PathBuf| fs::metadata(path).and_then(|m| m.modified()).ok();
 
+    let name = cx.settings().theme.clone();
+    let mut last = (modified(&path(&name)), name);
     cx.spawn(async move |cx| {
-        let mut last = modified();
         loop {
             cx.background_executor()
                 .timer(Duration::from_millis(250))
                 .await;
-            let now = modified();
+            let name = cx.update(|cx| cx.settings().theme.clone());
+            let file = path(&name);
+            let now = (modified(&file), name);
             if now == last {
                 continue;
             }
             last = now;
-            let parsed = fs::read_to_string(PATH)
+            if last.0.is_none() {
+                continue;
+            }
+            let parsed = fs::read_to_string(&file)
                 .map_err(|e| e.to_string())
                 .and_then(|json| serde_json::from_str::<Theme>(&json).map_err(|e| e.to_string()));
             match parsed {
@@ -89,7 +128,9 @@ mod tests {
     use super::*;
 
     #[test]
-    fn dark_theme_parses() {
-        Theme::dark();
+    fn builtin_themes_parse() {
+        for (name, _) in THEMES {
+            Theme::builtin(name);
+        }
     }
 }
