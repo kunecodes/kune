@@ -12,10 +12,10 @@ pub const HEIGHT: Pixels = px(40.);
 const MAC: bool = cfg!(target_os = "macos");
 const WINDOWS: bool = cfg!(target_os = "windows");
 
-// AppKit's default close-button inset; three 14px buttons 9px apart end at x = 69.
-const TRAFFIC_LIGHT_X: f32 = 9.;
+// Matches the vertical inset ((40 - 14) / 2); three 14px buttons 9px apart end at x = 73.
+const TRAFFIC_LIGHT_X: f32 = 13.;
 const TRAFFIC_LIGHT_SIZE: f32 = 14.;
-const TRAFFIC_LIGHTS_INSET: Pixels = px(80.);
+const TRAFFIC_LIGHTS_INSET: Pixels = px(84.);
 
 /// Window options for a window whose title bar is drawn by [`TitleBar`].
 pub fn window_options() -> WindowOptions {

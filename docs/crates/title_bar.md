@@ -23,7 +23,7 @@ div()
 
 | Platform | Title bar | Controls | Drag / double-click | Resize |
 | -------- | --------- | -------- | ------------------- | ------ |
-| macOS    | Transparent, native traffic lights centred in the bar; row is inset 80px (not in fullscreen) | Native | `start_window_move` / `titlebar_double_click` (`app_owns_titlebar_drag`) | Native |
+| macOS    | Transparent, native traffic lights centred in the bar; row is inset 84px (not in fullscreen) | Native | `start_window_move` / `titlebar_double_click` (`app_owns_titlebar_drag`) | Native |
 | Windows  | Hidden (`appears_transparent`) | Ours, mapped to native caption buttons via `WindowControlArea` (snap layouts work) | Native (`HTCAPTION`) | Native |
 | Linux    | Client-side decorations | Ours, with click handlers; only when the compositor grants CSD | `start_window_move` / `zoom_window`; right-click opens the window menu | `resize_handles` |
 
