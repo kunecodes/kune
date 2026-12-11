@@ -20,7 +20,7 @@ div().bg(colors.bg).text_color(colors.text)
 
 ## Theme files
 
-Themes live in `assets/themes/*.json` and are embedded with `include_str!` in the `THEMES` table in `crates/theme/src/lib.rs`. A theme is selected by file stem (`"dark"`), not by its `name`. To add a theme, add the file and a `THEMES` entry. Keys are camelCase; values are hex colors deserialized into `Hsla`.
+Themes live in `assets/themes/*.json` and are embedded with `include_str!` in the `THEMES` table in `crates/theme/src/lib.rs`. A theme is selected by file stem (`"dark"`, `"light"`), not by its `name`; the settings picker shows the `name`. To add a theme, add the file and a `THEMES` entry. Keys are camelCase; values are hex colors deserialized into `Hsla`.
 
 | Key        | Use                                  |
 | ---------- | ------------------------------------ |

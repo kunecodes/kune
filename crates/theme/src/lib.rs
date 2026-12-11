@@ -3,7 +3,10 @@ use serde::Deserialize;
 use settings::{Settings, SyncedSettings};
 
 /// Built-in themes by file stem, the name `settings.theme` refers to.
-const THEMES: &[(&str, &str)] = &[("dark", include_str!("../../../assets/themes/dark.json"))];
+const THEMES: &[(&str, &str)] = &[
+    ("dark", include_str!("../../../assets/themes/dark.json")),
+    ("light", include_str!("../../../assets/themes/light.json")),
+];
 const DEFAULT: &str = "dark";
 
 #[derive(Clone, Debug, Deserialize)]

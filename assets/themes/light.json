@@ -1,0 +1,18 @@
+{
+  "name": "Kune Light",
+  "colors": {
+    "bg": "#ffffff",
+    "surface": "#f7f7f7",
+    "raised": "#ffffff",
+    "hover": "#efefef",
+    "border": "#ebebeb",
+    "text": "#0d0d0d",
+    "muted": "#6e6e6e",
+    "accent": "#0d0d0d",
+    "accentFg": "#ffffff",
+    "success": "#00a240",
+    "danger": "#e02e2a",
+    "warning": "#d97706",
+    "info": "#0169cc"
+  }
+}
