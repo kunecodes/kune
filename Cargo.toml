@@ -7,11 +7,13 @@ edition = "2024"
 
 [workspace.dependencies]
 anyhow = "1.0.105"
+futures = "0.3.34"
 gethostname = "1.1.0"
 getrandom = { version = "0.4", features = ["sys_rng"] }
 gpui = "0.3.0"
 gpui_platform = "0.3.0"
 hex = "0.4.3"
+interprocess = "2.4.11"
 rand_core = "0.10"
 rust-embed = { version = "8.14.0", features = ["include-exclude"] }
 serde = { version = "1.0.230", features = ["derive"] }

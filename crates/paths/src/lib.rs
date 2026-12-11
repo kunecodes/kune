@@ -57,12 +57,12 @@ pub fn data_dir() -> &'static Path {
 }
 
 pub fn lock_file() -> &'static Path {
-    static PATH: LazyLock<PathBuf> = LazyLock::new(|| home_dir().join("kune.lock"));
+    static PATH: LazyLock<PathBuf> = LazyLock::new(|| home_dir().join("app.lock"));
     &PATH
 }
 
 pub fn socket_path() -> &'static Path {
-    static PATH: LazyLock<PathBuf> = LazyLock::new(|| home_dir().join("kune.sock"));
+    static PATH: LazyLock<PathBuf> = LazyLock::new(|| home_dir().join("app.sock"));
     &PATH
 }
 

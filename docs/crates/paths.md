@@ -20,8 +20,8 @@ Every other location lives directly under `home_dir()`, and each is computed onc
 | `identity_dir()` | `identity/` | Device ID and keys (`0700` on Unix) |
 | `logs_dir()` | `logs/` | Log files |
 | `data_dir()` | `data/` | SQLite databases |
-| `lock_file()` | `kune.lock` | Single-instance lock |
-| `socket_path()` | `kune.sock` | Single-instance IPC socket |
+| `lock_file()` | `app.lock` | Single-instance lock for the app (the daemon will use its own `host.lock`) |
+| `socket_path()` | `app.sock` | Single-instance IPC socket (on Windows, the named pipe name is derived from it) |
 
 - `paths::ensure_dirs() -> io::Result<()>` — creates `home_dir()`, `identity_dir()`, `logs_dir()` and `data_dir()` if missing, and sets `identity_dir()` to `0700` on Unix on every call. Idempotent. Files are not created. `kune` calls it once at startup, before booting GPUI, and panics on error.
 

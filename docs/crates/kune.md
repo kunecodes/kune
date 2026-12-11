@@ -6,11 +6,23 @@ The desktop app binary. Entry point: `crates/kune/src/main.rs`.
 
 - Calls `paths::ensure_dirs()` first, before anything else, and panics if the data directories can't be created.
 - Then calls `logging::init("kune")` and holds the returned guard for the life of `main`.
+- Then runs the single-instance check (`src/single_instance.rs`), see below.
 - Then calls `identity::Identity::load_or_create()` and logs the device ID. It panics if the identity is corrupt or incomplete, rather than generating a new one.
 - Boots the GPUI application via `gpui_platform::application()` with `assets::Assets` as the asset source.
-- Calls each crate's `init(cx)` before opening windows, `settings::init` first (`theme::init` reads it), then `theme::init`, `ui::init`, `keymap::init` and `app_shell::init` (registers its shortcuts).
+- Inside GPUI, first calls `Primary::serve(cx)`, then each crate's `init(cx)` before opening windows, `settings::init` first (`theme::init` reads it), then `theme::init`, `ui::init`, `keymap::init` and `app_shell::init` (registers its shortcuts).
 - Opens the main window (min 800×500) with `platform::window_options()` at its last position from `platform::restore_window_bounds` (first launch: 1200×800, centered), and activates the app. The root view calls `platform::persist_window_state`.
 - Quits when the last window closes (`QuitMode::LastWindowClosed`).
+
+## Single instance
+
+Only one app process runs per Kune home directory. Debug and release builds use different homes, so `bun scripts/dev.ts` and an installed release copy don't block each other.
+
+- `single_instance::acquire(Message)` opens `paths::lock_file()` and takes an exclusive `File::try_lock()`.
+  - Got the lock: this is the primary. It listens on a local socket ([`interprocess`](https://docs.rs/interprocess)): a Unix socket at `paths::socket_path()`, or on Windows a named pipe whose name is derived from that path. A leftover socket file is stale, because we hold the lock, so it's overwritten. Returns `Some(Primary)`.
+  - Lock is taken: connects to the socket, sends the message, and returns `None`; `main` then exits with status 0. Until a 5 s deadline it retries both the connection and the lock, in case the primary isn't listening yet or is shutting down. If the primary still doesn't respond, it logs the error and exits with status 1.
+- A failure to listen is logged, not fatal: the app runs, but later launches can't reach it.
+- `Primary::serve(cx)` keeps the lock in a GPUI global for the life of the app and handles incoming messages on the main thread. A background thread accepts connections and forwards messages over a channel.
+- Protocol: one JSON object per line, `Message` tagged by `type`. Currently there is only `{"type":"activate"}`, which calls `cx.activate(true)` and activates the first window. New messages (such as opening a path) are new `Message` variants.
 
 ## Notes
 
@@ -22,7 +34,7 @@ The desktop app binary. Entry point: `crates/kune/src/main.rs`.
 ## Dependencies
 
 - `gpui`, `gpui_platform`
-- `tracing`
+- `anyhow`, `futures`, `interprocess`, `serde`, `serde_json`, `tracing`
 - [`app_shell`](app_shell.md), [`assets`](assets.md), [`identity`](identity.md), [`keymap`](keymap.md), [`logging`](logging.md), [`paths`](paths.md), [`platform`](platform.md), [`settings`](settings.md), [`theme`](theme.md), [`ui`](ui.md)
 
 ## Run

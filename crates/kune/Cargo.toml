@@ -6,6 +6,11 @@ edition.workspace = true
 [dependencies]
 gpui.workspace = true
 gpui_platform.workspace = true
+anyhow.workspace = true
+futures.workspace = true
+interprocess.workspace = true
+serde.workspace = true
+serde_json.workspace = true
 app_shell = { path = "../app_shell" }
 assets = { path = "../assets" }
 identity = { path = "../identity" }

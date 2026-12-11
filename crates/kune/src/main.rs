@@ -6,16 +6,30 @@ use assets::Assets;
 use gpui::{App, AppContext, QuitMode, TaskExt, WindowOptions, px, size};
 use gpui_platform::application;
 
+mod single_instance;
+
 fn main() {
     paths::ensure_dirs().expect("failed to create Kune data directories");
     let _log_guard = logging::init("kune");
+    let instance = match single_instance::acquire(single_instance::Message::Activate) {
+        Ok(Some(instance)) => instance,
+        Ok(None) => {
+            tracing::info!("Kune is already running; activated it");
+            return;
+        }
+        Err(err) => {
+            tracing::error!("{err:#}");
+            std::process::exit(1);
+        }
+    };
     let identity = identity::Identity::load_or_create().expect("failed to load device identity");
     tracing::info!(device_id = %identity.id(), name = identity.name(), "loaded device identity");
 
     application()
         .with_assets(Assets)
         .with_quit_mode(QuitMode::LastWindowClosed)
-        .run(|cx: &mut App| {
+        .run(move |cx: &mut App| {
+            instance.serve(cx);
             settings::init(cx);
             theme::init(cx);
             ui::init(cx);
