@@ -5,9 +5,14 @@ use std::{
 
 pub fn home_dir() -> &'static Path {
     static DIR: LazyLock<PathBuf> = LazyLock::new(|| {
-        std::env::home_dir()
-            .expect("no home directory")
-            .join(dir_name())
+        std::env::var_os("KUNE_HOME")
+            .filter(|dir| !dir.is_empty())
+            .map(PathBuf::from)
+            .unwrap_or_else(|| {
+                std::env::home_dir()
+                    .expect("no home directory")
+                    .join(dir_name())
+            })
     });
     &DIR
 }

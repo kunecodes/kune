@@ -4,11 +4,12 @@ Filesystem locations used by Kune. No dependencies.
 
 ## API
 
-- `paths::home_dir() -> &'static Path` — Kune's data directory under the user's home. Computed once (`LazyLock`).
-  - Debug builds: `~/.kune.dev`
-  - Release builds: `~/.kune`
+- `paths::home_dir() -> &'static Path` — Kune's data directory. Computed once (`LazyLock`).
+  - `KUNE_HOME`, if set and non-empty, is used as-is (in both debug and release builds).
+  - Otherwise, debug builds: `~/.kune.dev`
+  - Otherwise, release builds: `~/.kune`
 
-Panics if the OS reports no home directory.
+Panics if `KUNE_HOME` is unset and the OS reports no home directory.
 
 ## Conventions
 
