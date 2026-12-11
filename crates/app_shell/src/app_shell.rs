@@ -22,7 +22,7 @@ impl AppShell {
         // With nothing focused GPUI dispatches actions at the window root, above this view's
         // handlers.
         window.focus(&focus_handle, cx);
-        let workbench = cx.new(|_| Workbench::new());
+        let workbench = cx.new(Workbench::new);
         let _workbench_observer = cx.observe(&workbench, |_, _, cx| cx.notify());
         Self {
             focus_handle,

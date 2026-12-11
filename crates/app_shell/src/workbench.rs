@@ -2,24 +2,54 @@ use gpui::{
     Context, IntoElement, ParentElement, Pixels, Render, SharedString, Styled, Window, div,
     prelude::FluentBuilder, px,
 };
+use settings::{Settings, WorkbenchState};
 use theme::ActiveTheme;
-use ui::{Color, Text, TextSize};
+use ui::{Color, ResizablePanel, Side, Text, TextSize};
 
-const LEFT_SIDEBAR_WIDTH: Pixels = px(256.);
-const RIGHT_SIDEBAR_WIDTH: Pixels = px(320.);
+const LEFT_SIDEBAR: SidebarSize = SidebarSize {
+    default: px(256.),
+    min: px(180.),
+    max: px(480.),
+};
+const RIGHT_SIDEBAR: SidebarSize = SidebarSize {
+    default: px(320.),
+    min: px(280.),
+    max: px(960.),
+};
+
+struct SidebarSize {
+    default: Pixels,
+    min: Pixels,
+    max: Pixels,
+}
+
+impl SidebarSize {
+    fn restore(&self, saved: Option<f32>) -> Pixels {
+        saved
+            .filter(|width| width.is_finite())
+            .map_or(self.default, px)
+            .clamp(self.min, self.max)
+    }
+}
 
 /// The main area beside the rail: left sidebar, the conversation in the center and the right
 /// sidebar (file tree and the like).
 pub struct Workbench {
     left_sidebar_open: bool,
     right_sidebar_open: bool,
+    left_sidebar_width: Pixels,
+    right_sidebar_width: Pixels,
 }
 
 impl Workbench {
-    pub fn new() -> Self {
+    /// Sidebar widths come from the device settings, as last left.
+    pub fn new(cx: &mut Context<Self>) -> Self {
+        let saved = &cx.device_settings().workbench;
         Self {
             left_sidebar_open: true,
             right_sidebar_open: true,
+            left_sidebar_width: LEFT_SIDEBAR.restore(saved.left_sidebar_width),
+            right_sidebar_width: RIGHT_SIDEBAR.restore(saved.right_sidebar_width),
         }
     }
 
@@ -31,6 +61,14 @@ impl Workbench {
         self.right_sidebar_open
     }
 
+    pub fn left_sidebar_width(&self) -> Pixels {
+        self.left_sidebar_width
+    }
+
+    pub fn right_sidebar_width(&self) -> Pixels {
+        self.right_sidebar_width
+    }
+
     pub fn toggle_left_sidebar(&mut self, cx: &mut Context<Self>) {
         self.left_sidebar_open = !self.left_sidebar_open;
         cx.notify();
@@ -40,49 +78,83 @@ impl Workbench {
         self.right_sidebar_open = !self.right_sidebar_open;
         cx.notify();
     }
-}
 
-impl Default for Workbench {
-    fn default() -> Self {
-        Self::new()
+    pub fn set_left_sidebar_width(&mut self, width: Pixels, cx: &mut Context<Self>) {
+        self.left_sidebar_width = width.clamp(LEFT_SIDEBAR.min, LEFT_SIDEBAR.max);
+        self.save_widths(cx);
+    }
+
+    pub fn set_right_sidebar_width(&mut self, width: Pixels, cx: &mut Context<Self>) {
+        self.right_sidebar_width = width.clamp(RIGHT_SIDEBAR.min, RIGHT_SIDEBAR.max);
+        self.save_widths(cx);
+    }
+
+    fn save_widths(&self, cx: &mut Context<Self>) {
+        let state = WorkbenchState {
+            left_sidebar_width: Some(self.left_sidebar_width.as_f32()),
+            right_sidebar_width: Some(self.right_sidebar_width.as_f32()),
+        };
+        cx.update_device_settings(|settings| settings.workbench = state);
+        cx.notify();
     }
 }
 
 impl Render for Workbench {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let colors = &cx.theme().colors;
+        let this = cx.entity().downgrade();
 
         div()
             .size_full()
             .flex()
-            .when(self.left_sidebar_open, |this| {
-                this.child(
-                    placeholder("Sidebar")
-                        .w(LEFT_SIDEBAR_WIDTH)
-                        .flex_none()
+            .when(self.left_sidebar_open, |el| {
+                let this = this.clone();
+                el.child(
+                    ResizablePanel::new("left-sidebar", Side::Right)
+                        .size(self.left_sidebar_width)
+                        .min_size(LEFT_SIDEBAR.min)
+                        .max_size(LEFT_SIDEBAR.max)
+                        .on_resize(move |width, _, cx| {
+                            this.update(cx, |this, cx| this.set_left_sidebar_width(width, cx))
+                                .ok();
+                        })
+                        .h_full()
                         .bg(colors.surface)
                         .border_r_1()
-                        .border_color(colors.border),
+                        .border_color(colors.border)
+                        .child(placeholder("Sidebar")),
                 )
             })
             .child(placeholder("Conversation").flex_1().min_w_0())
-            .when(self.right_sidebar_open, |this| {
-                this.child(
-                    placeholder("Right sidebar")
-                        .w(RIGHT_SIDEBAR_WIDTH)
-                        .flex_none()
+            .when(self.right_sidebar_open, |el| {
+                el.child(
+                    ResizablePanel::new("right-sidebar", Side::Left)
+                        .size(self.right_sidebar_width)
+                        .min_size(RIGHT_SIDEBAR.min)
+                        .max_size(RIGHT_SIDEBAR.max)
+                        .on_resize(move |width, _, cx| {
+                            this.update(cx, |this, cx| this.set_right_sidebar_width(width, cx))
+                                .ok();
+                        })
+                        .h_full()
                         .bg(colors.surface)
                         .border_l_1()
-                        .border_color(colors.border),
+                        .border_color(colors.border)
+                        .child(placeholder("Right sidebar")),
                 )
             })
     }
 }
 
 fn placeholder(label: impl Into<SharedString>) -> gpui::Div {
-    div().h_full().flex().items_center().justify_center().child(
-        Text::new(label.into())
-            .size(TextSize::Small)
-            .color(Color::Muted),
-    )
+    div()
+        .size_full()
+        .flex()
+        .items_center()
+        .justify_center()
+        .child(
+            Text::new(label.into())
+                .size(TextSize::Small)
+                .color(Color::Muted),
+        )
 }

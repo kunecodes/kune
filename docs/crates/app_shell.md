@@ -18,7 +18,9 @@ The window's layout: the top bar, the rail and the workbench. Named `app_shell` 
 - `AppShell::new(window, cx)` — the root view. Focuses itself so its actions dispatch.
   - `.workbench() -> &Entity<Workbench>`
 - `Workbench` — entity for the main area: left sidebar, center, right sidebar.
+  - `Workbench::new(cx)` restores the sidebar widths from the device settings.
   - `.left_sidebar_open()`, `.right_sidebar_open()`, `.toggle_left_sidebar(cx)`, `.toggle_right_sidebar(cx)`.
+  - `.left_sidebar_width()`, `.right_sidebar_width()`, `.set_left_sidebar_width(px, cx)`, `.set_right_sidebar_width(px, cx)`; setters clamp and save.
 - Actions: `ToggleLeftSidebar`, `ToggleRightSidebar`. The top bar's toggles dispatch them; no key bindings yet (shortcuts will come from settings).
 
 ```rust
@@ -29,16 +31,23 @@ cx.open_window(options, |window, cx| cx.new(|cx| AppShell::new(window, cx)))
 
 - Top bar (`top_bar.rs`): `platform::TitleBar` with the left sidebar toggle and back / forward on the left, a `tabs` slot filling the middle (drag area for now), and the right sidebar toggle on the right. Buttons are ghost, 28px, and `.occlude()` (Windows drag area). Tooltips open below. A sidebar toggle shows its `-filled` icon while that sidebar is open.
 - Rail (`rail.rs`): `TITLE_BAR_HEIGHT` wide (40px), border on the right. Category buttons go in the top stack; settings is pinned to the bottom. Tooltips open to the right.
-- Workbench (`workbench.rs`): left sidebar 256px and right sidebar 320px on `surface` with a border toward the center; the center fills the rest on `bg`. Both sidebars start open.
+- Workbench (`workbench.rs`): both sidebars are `ui::ResizablePanel`s on `surface` with a border toward the center, resized by dragging that border; the center fills the rest on `bg`. Both sidebars start open.
+
+| Sidebar | Default | Min | Max |
+| --- | --- | --- | --- |
+| Left | 256px | 180px | 480px |
+| Right | 320px | 280px | 960px |
+
+- Widths are saved as `workbench` in `device.json` (see [`settings`](settings.md)) while dragging; the settings crate debounces the write. Missing or out-of-range values fall back to the default or get clamped on load.
 - The top bar and the rest are split by a 1px `border`. When the traffic lights aren't shown (Windows, Linux, macOS fullscreen), the top bar's left cluster is inset 6px so the sidebar toggle lines up with the rail's buttons.
 
 ## Not yet
 
 - Tabs, back / forward history (buttons are disabled), rail categories, settings (the button does nothing).
 - Every region is a muted placeholder label.
-- Sidebar widths are fixed (no resizing) and their open state isn't saved.
+- The sidebars' open state isn't saved. Nothing stops the two sidebars from squeezing the center to nothing in a narrow window.
 
 ## Dependencies
 
 - `gpui`
-- [`platform`](platform.md), [`theme`](theme.md), [`ui`](ui.md)
+- [`platform`](platform.md), [`settings`](settings.md), [`theme`](theme.md), [`ui`](ui.md)

@@ -11,6 +11,8 @@ pub struct DeviceSettings {
     /// The main window as it was last left.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub window: Option<WindowState>,
+    #[serde(skip_serializing_if = "WorkbenchState::is_empty")]
+    pub workbench: WorkbenchState,
 }
 
 impl Default for DeviceSettings {
@@ -18,11 +20,28 @@ impl Default for DeviceSettings {
         Self {
             version: VERSION,
             window: None,
+            workbench: WorkbenchState::default(),
         }
     }
 }
 
 impl Global for DeviceSettings {}
+
+/// Sidebar sizes, in logical pixels. `None` uses the app's default.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct WorkbenchState {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub left_sidebar_width: Option<f32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub right_sidebar_width: Option<f32>,
+}
+
+impl WorkbenchState {
+    fn is_empty(&self) -> bool {
+        *self == Self::default()
+    }
+}
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct WindowState {

@@ -145,6 +145,28 @@ div()
     .child(Scrollbar::vertical(&self.scroll))
 ```
 
+### ResizablePanel
+
+- `ResizablePanel::new(id, edge: Side)` — a `div` with a drag handle on `edge` that resizes it: `Left` / `Right` change its width, `Top` / `Bottom` its height. Builder: `.size(px)` (default 240px), `.min_size(px)` (default 120px), `.max_size(px)` (default unbounded), `.on_resize(|size, window, cx| ...)`. Implements `Styled` and `ParentElement`.
+- Controlled: it shows `size`, clamped to min / max, and `on_resize` reports the new size (rounded, clamped) on every move of a drag; the parent stores it, and persists it if it wants to.
+- It's `flex_none`, so it keeps its size in a flex row.
+- The handle is 6px, centred on the edge, so half of it lies over the neighbour. It's `deferred` (priority 0) to stay on top of that neighbour while popovers and modals still cover it. It shows a resize cursor, and a 2px `muted` line over the edge, at 30% while hovered and 50% while dragged. Give the panel its own 1px border on that edge; the line covers it.
+- Built on GPUI's `on_drag` / `on_drag_move`. The size follows the pointer, minus where on the handle it grabbed, measured from the panel's far edge, so a panel that's been squeezed still tracks the pointer.
+
+```rust
+ResizablePanel::new("left-sidebar", Side::Right)
+    .size(self.width)
+    .min_size(px(180.))
+    .max_size(px(480.))
+    .on_resize(move |width, _, cx| {
+        view.update(cx, |this, cx| this.set_width(width, cx)).ok();
+    })
+    .bg(colors.surface)
+    .border_r_1()
+    .border_color(colors.border)
+    .child(sidebar)
+```
+
 ### Kbd
 
 - `Kbd::new(keys)` — a shortcut in GPUI's keystroke syntax: keys joined by `-` (`"ctrl-shift-n"`), chords by spaces (`"cmd-k cmd-s"`); the `-` key itself is an empty segment (`"ctrl--"`). Builder: `.size(KbdSize)`, `.variant(KbdVariant)`, `.platform_symbols(bool)` (default `true`).

@@ -7,7 +7,7 @@ use std::{path::Path, time::Duration};
 use gpui::{App, Global, Task};
 use serde::de::DeserializeOwned;
 
-pub use device::{DeviceSettings, DisplayState, Rect, WindowMode, WindowState};
+pub use device::{DeviceSettings, DisplayState, Rect, WindowMode, WindowState, WorkbenchState};
 pub use synced::SyncedSettings;
 
 use file::Loaded;
@@ -238,6 +238,10 @@ mod tests {
                 },
                 display: None,
             }),
+            workbench: WorkbenchState {
+                left_sidebar_width: Some(300.0),
+                right_sidebar_width: None,
+            },
             ..DeviceSettings::default()
         };
         file::save(&path, &settings).unwrap();
