@@ -145,9 +145,22 @@ div()
     .child(Scrollbar::vertical(&self.scroll))
 ```
 
+### Kbd
+
+- `Kbd::new(keys)` — a shortcut in GPUI's keystroke syntax: keys joined by `-` (`"ctrl-shift-n"`), chords by spaces (`"cmd-k cmd-s"`); the `-` key itself is an empty segment (`"ctrl--"`). Builder: `.size(KbdSize)`, `.variant(KbdVariant)`, `.platform_symbols(bool)` (default `true`).
+- Sizes (height / text): `XSmall` 16 / 10px, `Small` 20 / 11px (default).
+- Variants: `Outline` (default) draws a keycap per key (`raised`, `border` with a 2px bottom edge, at least square) with 2px between keys and 6px between chords. `Ghost` is plain text: keys joined with `+`, or run together for macOS symbols (`⌘⇧N`).
+- Names: modifiers are `⌘ ⇧ ⌥ ⌃` on macOS and `Ctrl`, `Shift`, `Alt`, `Win` (cmd / super) elsewhere; `secondary` / `mod` is cmd on macOS and ctrl elsewhere, like key bindings. Enter, backspace, delete, tab and escape get symbols on macOS (`↩ ⌫ ⌦ ⇥ ⎋`), words elsewhere (`Enter`, `Backspace`, `Del`, `Tab`, `Esc`). Arrows are `← → ↑ ↓` everywhere; other keys are capitalised (`K`, `F2`).
+- `platform_symbols(false)` spells keys out on macOS too (`Cmd`, `Option`, `Shift`, `Ctrl`).
+- Medium weight, `muted` text.
+
+```rust
+Kbd::new("secondary-shift-n").size(KbdSize::XSmall)
+```
+
 ### Tooltip
 
-- `Tooltip::new(title)` — builder. `.meta(text)` adds a second line in muted `XSmall`; `.side(Side)` (default `Top`); `.keybinding(keys)` (e.g. `"ctrl-n"`) is stored but not rendered until the `Kbd` component exists.
+- `Tooltip::new(title)` — builder. `.meta(text)` adds a second line in muted `XSmall`; `.side(Side)` (default `Top`); `.keybinding(keys)` (e.g. `"ctrl-shift-n"`, `Kbd` syntax) shows muted after the title, 8px away, as plain text joined with `+` (`Ctrl+Shift+N`; chords separated by a space) with `Kbd`'s key names.
 - `.with_tooltip(Tooltip)` from `TooltipExt` — attaches it to a `Button` or any `div().id(...)`. It opens after GPUI's 500ms delay, 4px off the control on `side`, centred on it; flips to the other side if it would come within 8px of the window edge, then shifts along the edge to stay 8px inside.
 - Rendering a `Tooltip` directly draws just the bubble (galleries, previews).
 - Text doesn't wrap: GPUI lays tooltips out at minimum width, where wrapping breaks at every word. Keep titles and meta short.

@@ -5,7 +5,7 @@ use gpui::{
 };
 use theme::ActiveTheme;
 
-use crate::{Anchor, Color, Placement, Side, Text, TextSize};
+use crate::{Anchor, Color, Placement, Side, Text, TextSize, kbd::keys_text};
 
 /// A tooltip anchored to its control: 4px off `side`, centred on it, flipped or shifted to stay
 /// 8px inside the window. Attach with [`TooltipExt::with_tooltip`]; render it directly to get the
@@ -33,7 +33,7 @@ impl Tooltip {
         self
     }
 
-    /// Not rendered yet; waits on the `Kbd` component.
+    /// Shown muted after the title as plain text (`"ctrl-shift-n"` reads "Ctrl+Shift+N").
     pub fn keybinding(mut self, keybinding: impl Into<SharedString>) -> Self {
         self.keybinding = Some(keybinding.into());
         self
@@ -63,7 +63,18 @@ impl RenderOnce for Tooltip {
             .border_color(colors.border)
             .shadow_md()
             .whitespace_nowrap()
-            .child(Text::new(self.title).size(TextSize::Small))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(8.))
+                    .child(Text::new(self.title).size(TextSize::Small))
+                    .children(self.keybinding.map(|keys| {
+                        Text::new(keys_text(&keys))
+                            .size(TextSize::Small)
+                            .color(Color::Muted)
+                    })),
+            )
             .when_some(self.meta, |this, meta| {
                 this.child(Text::new(meta).size(TextSize::XSmall).color(Color::Muted))
             })
