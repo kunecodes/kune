@@ -1,6 +1,6 @@
 use gpui::{
     App, InteractiveElement, Interactivity, IntoElement, Pixels, RenderOnce, StyleRefinement,
-    Styled, Svg, Window, px, svg,
+    Styled, Svg, TimedTransformation, Transformation, Window, px, svg,
 };
 
 use crate::Color;
@@ -52,6 +52,19 @@ impl Icon {
 
     pub fn color(mut self, color: Color) -> Self {
         self.color = color;
+        self
+    }
+
+    /// Rotates or scales the drawn icon around its centre; layout and hit testing are unchanged.
+    pub fn transform(mut self, transformation: Transformation) -> Self {
+        self.svg = self.svg.with_transformation(transformation);
+        self
+    }
+
+    /// Animates the transformation on GPUI's shared clock without re-rendering the view each
+    /// frame. Replaces [`Icon::transform`].
+    pub fn timed_transform(mut self, transformation: TimedTransformation) -> Self {
+        self.svg = self.svg.with_timed_transformation(transformation);
         self
     }
 }

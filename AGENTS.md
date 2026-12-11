@@ -20,7 +20,7 @@ Workspace crates live in `crates/`. Each has a doc in `docs/crates/`; read it be
 - `paths` — filesystem locations (`~/.kune`, `~/.kune.dev` in debug). [docs/crates/paths.md](docs/crates/paths.md)
 - `theme` — global color theme loaded from `assets/themes/*.json`. [docs/crates/theme.md](docs/crates/theme.md)
 - `title_bar` — custom window title bar and window controls per platform. [docs/crates/title_bar.md](docs/crates/title_bar.md)
-- `ui` — shared UI components: `Button`, `Text`, `Divider`, `Tooltip`, `Placement` (floating positioning), `Color`, and `Icon` with a generated `IconName` per file in `assets/icons`. [docs/crates/ui.md](docs/crates/ui.md)
+- `ui` — shared UI components: `Button`, `Text`, `Divider`, `Spinner`, `Tooltip`, `Placement` (floating positioning), `Color`, and `Icon` with a generated `IconName` per file in `assets/icons`. [docs/crates/ui.md](docs/crates/ui.md)
 
 ## Dev loop
 
@@ -32,7 +32,7 @@ Workspace crates live in `crates/`. Each has a doc in `docs/crates/`; read it be
 
 ## Icons
 
-Icons are [Solar](https://icon-sets.iconify.design/solar/) SVGs in `assets/icons/`. Add only the ones you use: `bun scripts/icon.ts <icon>[=<file-name>] ...` (e.g. `home-2-linear`).
+Icons are [Solar](https://icon-sets.iconify.design/solar/) SVGs in `assets/icons/`. Add only the ones you use: `bun scripts/icon.ts <icon>[=<file-name>] ...` (e.g. `home-2-linear`). `spinner.svg` is our own (Solar has no loading arc).
 
 ## Code style
 
