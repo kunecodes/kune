@@ -1,12 +1,11 @@
 use crate::OpenSettings;
-use gpui::{Action, App, IntoElement, ParentElement, Styled, div, px};
+use gpui::{Action, IntoElement, ParentElement, Styled, div, px};
 use platform::TITLE_BAR_HEIGHT;
-use theme::ActiveTheme;
 use ui::{Button, ButtonVariant, IconName, Side, Tooltip, TooltipExt};
 
 /// The narrow strip down the left edge, as wide as the title bar is tall. Categories stack at
 /// the top; settings sits at the bottom.
-pub(crate) fn rail(cx: &App) -> impl IntoElement {
+pub(crate) fn rail() -> impl IntoElement {
     div()
         .w(TITLE_BAR_HEIGHT)
         .h_full()
@@ -15,8 +14,6 @@ pub(crate) fn rail(cx: &App) -> impl IntoElement {
         .flex_col()
         .items_center()
         .py(px(6.))
-        .border_r_1()
-        .border_color(cx.theme().colors.border)
         .child(
             div()
                 .flex_1()

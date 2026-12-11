@@ -1,6 +1,6 @@
 use gpui::{
     AppContext, Context, Entity, FocusHandle, InteractiveElement, IntoElement, ParentElement,
-    Render, Styled, Subscription, Window, div,
+    Render, Styled, Subscription, Window, div, px,
 };
 use settings_ui::SettingsModal;
 use theme::ActiveTheme;
@@ -94,14 +94,14 @@ impl Render for AppShell {
                     .flex_1()
                     .min_h_0()
                     .flex()
-                    .border_t_1()
-                    .border_color(colors.border)
-                    .child(rail(cx))
+                    .child(rail())
                     .child(
                         div()
                             .flex_1()
                             .min_w_0()
                             .h_full()
+                            .pr(px(6.))
+                            .pb(px(6.))
                             .child(self.workbench.clone()),
                     ),
             )

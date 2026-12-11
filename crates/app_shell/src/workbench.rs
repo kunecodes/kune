@@ -6,6 +6,8 @@ use settings::{Settings, WorkbenchState};
 use theme::ActiveTheme;
 use ui::{Color, ResizablePanel, Side, Text, TextSize};
 
+const RADIUS: Pixels = px(10.);
+
 const LEFT_SIDEBAR: SidebarSize = SidebarSize {
     default: px(256.),
     min: px(180.),
@@ -109,6 +111,11 @@ impl Render for Workbench {
         div()
             .size_full()
             .flex()
+            .bg(colors.bg)
+            .border_1()
+            .border_color(colors.border)
+            .rounded(RADIUS)
+            .overflow_hidden()
             .when(self.left_sidebar_open, |el| {
                 let this = this.clone();
                 el.child(
@@ -121,7 +128,6 @@ impl Render for Workbench {
                                 .ok();
                         })
                         .h_full()
-                        .bg(colors.surface)
                         .border_r_1()
                         .border_color(colors.border)
                         .child(placeholder("Sidebar")),
@@ -139,7 +145,6 @@ impl Render for Workbench {
                                 .ok();
                         })
                         .h_full()
-                        .bg(colors.surface)
                         .border_l_1()
                         .border_color(colors.border)
                         .child(placeholder("Right sidebar")),
