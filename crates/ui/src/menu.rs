@@ -4,7 +4,7 @@ use gpui::{
     AnyElement, App, Bounds, Div, ElementId, Entity, FocusHandle, FontWeight, InteractiveElement,
     Interactivity, IntoElement, KeyBinding, MouseButton, MouseDownEvent, ParentElement, Pixels,
     Point, RenderOnce, ScrollHandle, SharedString, Size, Stateful, StatefulInteractiveElement,
-    StyleRefinement, Styled, Window, actions, deferred, div, prelude::FluentBuilder, px,
+    StyleRefinement, Styled, TextRun, Window, actions, deferred, div, prelude::FluentBuilder, px,
 };
 use theme::{ActiveTheme, ThemeColors};
 
@@ -14,6 +14,12 @@ use crate::{
 };
 
 const CONTEXT: &str = "Menu";
+const ROW_TEXT: Pixels = px(13.);
+const ROW_PAD: Pixels = px(8.);
+const ROW_GAP: Pixels = px(8.);
+const TRAILING_PAD: Pixels = px(16.);
+const TRAILING_GAP: Pixels = px(6.);
+const PANEL_PAD: Pixels = px(4.);
 /// Panel padding plus border: how far a submenu's first item sits below its panel's top.
 const PANEL_INSET: Pixels = px(5.);
 
@@ -54,6 +60,7 @@ type MenuBuilder = Rc<dyn Fn(&mut Window, &mut App) -> Menu>;
 #[derive(Clone)]
 pub struct MenuItem {
     label: SharedString,
+    description: Option<SharedString>,
     icon: Option<IconName>,
     keybinding: Option<SharedString>,
     checked: bool,
@@ -67,6 +74,7 @@ impl MenuItem {
     pub fn new(label: impl Into<SharedString>) -> Self {
         Self {
             label: label.into(),
+            description: None,
             icon: None,
             keybinding: None,
             checked: false,
@@ -79,6 +87,12 @@ impl MenuItem {
 
     pub fn icon(mut self, icon: IconName) -> Self {
         self.icon = Some(icon);
+        self
+    }
+
+    /// A muted second line under the label.
+    pub fn description(mut self, description: impl Into<SharedString>) -> Self {
+        self.description = Some(description.into());
         self
     }
 
@@ -139,7 +153,11 @@ struct Overlay {
 pub struct Menu {
     entries: Vec<Entry>,
     min_width: Pixels,
+    /// Exact width, set by `DropdownMenu::match_trigger_width`; long labels truncate.
+    width: Option<Pixels>,
     max_height: Option<Pixels>,
+    /// Highlighted and scrolled into view when the menu opens.
+    initial: Option<usize>,
     overlay: Option<Overlay>,
 }
 
@@ -155,6 +173,8 @@ impl Menu {
             entries: Vec::new(),
             min_width: px(160.),
             max_height: None,
+            width: None,
+            initial: None,
             overlay: None,
         }
     }
@@ -186,6 +206,12 @@ impl Menu {
         self
     }
 
+    /// Opens with the `ix`th entry highlighted and scrolled into view.
+    pub(crate) fn initial(mut self, ix: Option<usize>) -> Self {
+        self.initial = ix;
+        self
+    }
+
     fn overlay(mut self, overlay: Overlay) -> Self {
         self.overlay = Some(overlay);
         self
@@ -211,6 +237,68 @@ impl Menu {
             Some(Entry::Item(item)) => Some(item),
             _ => None,
         }
+    }
+
+    /// The width that fits every row without truncating, as if each item were checked when
+    /// `reserve_check` (a select, whose check moves between items).
+    pub(crate) fn natural_width(&self, reserve_check: bool, window: &Window) -> Pixels {
+        let measure = |text: &SharedString, size: Pixels| {
+            let style = window.text_style();
+            let run = TextRun {
+                len: text.len(),
+                font: style.font(),
+                color: style.color,
+                background_color: None,
+                underline: None,
+                strikethrough: None,
+            };
+            window
+                .text_system()
+                .shape_line(text.clone(), size, &[run], None)
+                .width
+        };
+        let icons = self
+            .entries
+            .iter()
+            .any(|entry| matches!(entry, Entry::Item(item) if item.icon.is_some()));
+        let rows = self.entries.iter().filter_map(|entry| match entry {
+            Entry::Item(item) => Some(item),
+            _ => None,
+        });
+        let widest = rows
+            .map(|item| {
+                let mut text = measure(&item.label, ROW_TEXT);
+                if let Some(description) = &item.description {
+                    text = text.max(measure(description, TextSize::XSmall.px()));
+                }
+                let mut trailing: Vec<Pixels> = Vec::new();
+                if let Some(keys) = &item.keybinding {
+                    trailing.push(measure(keys, TextSize::Small.px()));
+                }
+                if item.checked || reserve_check {
+                    trailing.push(IconSize::Small.px());
+                }
+                if item.submenu.is_some() {
+                    trailing.push(IconSize::XSmall.px());
+                }
+                let trailing = match trailing.len() {
+                    0 => Pixels::ZERO,
+                    n => {
+                        ROW_GAP
+                            + TRAILING_PAD
+                            + trailing.into_iter().fold(Pixels::ZERO, |sum, w| sum + w)
+                            + TRAILING_GAP * (n - 1) as f32
+                    }
+                };
+                let icon = match icons {
+                    true => IconSize::Medium.px() + ROW_GAP,
+                    false => Pixels::ZERO,
+                };
+                icon + text + trailing
+            })
+            .fold(Pixels::ZERO, Pixels::max);
+        // Row padding, panel padding and border, both sides; a pixel spare for rounding.
+        widest + (ROW_PAD + PANEL_PAD + px(1.)) * 2. + px(1.)
     }
 
     /// The next enabled item after `from` (or the first, without one), wrapping around.
@@ -431,7 +519,10 @@ impl Ctx {
             .flex()
             .flex_col()
             .flex_none()
-            .min_w(menu.min_width)
+            .map(|this| match menu.width {
+                Some(width) => this.w(width),
+                None => this.min_w(menu.min_width),
+            })
             .bg(colors.raised)
             .border_1()
             .border_color(colors.border)
@@ -443,7 +534,7 @@ impl Ctx {
                     .id("menu-list")
                     .flex()
                     .flex_col()
-                    .p(px(4.))
+                    .p(PANEL_PAD)
                     .when_some(menu.max_height, |this, height| this.max_h(height - px(2.)))
                     .overflow_y_scroll()
                     .track_scroll(&scroll)
@@ -474,11 +565,14 @@ impl Ctx {
             .flex()
             .flex_none()
             .items_center()
-            .gap(px(8.))
-            .h(px(28.))
-            .px(px(8.))
+            .gap(ROW_GAP)
+            .map(|this| match item.description {
+                Some(_) => this.min_h(px(28.)).py(px(6.)),
+                None => this.h(px(28.)),
+            })
+            .px(ROW_PAD)
             .rounded(px(5.))
-            .text_size(px(13.))
+            .text_size(ROW_TEXT)
             .text_color(fg)
             .whitespace_nowrap()
             .when(row.highlighted || row.open, |this| this.bg(highlight_bg))
@@ -492,15 +586,29 @@ impl Ctx {
                         .children(item.icon.map(|icon| Icon::new(icon).text_color(icon_fg))),
                 )
             })
-            .child(div().flex_1().child(item.label.clone()))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .flex()
+                    .flex_col()
+                    .gap(px(2.))
+                    .child(div().truncate().child(item.label.clone()))
+                    .children(item.description.clone().map(|description| {
+                        Text::new(description)
+                            .size(TextSize::XSmall)
+                            .color(Color::Muted)
+                            .truncate(true)
+                    })),
+            )
             .when(trailing, |this| {
                 this.child(
                     div()
                         .flex()
                         .flex_none()
                         .items_center()
-                        .gap(px(6.))
-                        .pl(px(16.))
+                        .gap(TRAILING_GAP)
+                        .pl(TRAILING_PAD)
                         .children(
                             item.keybinding.clone().map(|keys| {
                                 Text::new(keys).size(TextSize::Small).color(Color::Muted)
@@ -572,7 +680,16 @@ impl RenderOnce for Menu {
         let state = window.use_keyed_state(
             ElementId::NamedInteger("ui-menu".into(), key),
             cx,
-            |_, cx| State::new(cx),
+            |_, cx| {
+                let state = State::new(cx);
+                if let Some(ix) = self.initial {
+                    state.scroll[0].scroll_to_item(ix);
+                }
+                State {
+                    highlight: vec![self.initial],
+                    ..state
+                }
+            },
         );
         let root = Rc::new(self);
 
@@ -775,11 +892,15 @@ fn sync(state: &Entity<OverlayState>, window: &mut Window, cx: &mut App) -> Opti
 #[derive(IntoElement)]
 pub struct DropdownMenu {
     id: ElementId,
-    trigger: Option<AnyElement>,
+    trigger: Option<TriggerBuilder>,
     menu: Option<MenuBuilder>,
     side: Side,
     align: Align,
+    full_width: bool,
+    match_trigger_width: bool,
 }
+
+type TriggerBuilder = Box<dyn FnOnce(bool) -> AnyElement>;
 
 impl DropdownMenu {
     pub fn new(id: impl Into<ElementId>) -> Self {
@@ -789,11 +910,35 @@ impl DropdownMenu {
             menu: None,
             side: Side::Bottom,
             align: Align::Start,
+            full_width: false,
+            match_trigger_width: false,
         }
     }
 
     pub fn trigger(mut self, trigger: impl IntoElement) -> Self {
-        self.trigger = Some(trigger.into_any_element());
+        let trigger = trigger.into_any_element();
+        self.trigger = Some(Box::new(move |_| trigger));
+        self
+    }
+
+    /// A trigger drawn knowing whether the menu is open.
+    pub(crate) fn trigger_with(
+        mut self,
+        trigger: impl FnOnce(bool) -> AnyElement + 'static,
+    ) -> Self {
+        self.trigger = Some(Box::new(trigger));
+        self
+    }
+
+    /// Makes the menu exactly as wide as the trigger (otherwise at least as wide).
+    pub(crate) fn match_trigger_width(mut self, matched: bool) -> Self {
+        self.match_trigger_width = matched;
+        self
+    }
+
+    /// Stretches the trigger to the parent's width.
+    pub(crate) fn full_width(mut self, full_width: bool) -> Self {
+        self.full_width = full_width;
         self
     }
 
@@ -821,13 +966,19 @@ impl RenderOnce for DropdownMenu {
         let state = window.use_keyed_state(self.id.clone(), cx, |_, cx| OverlayState::new(cx));
         let overlay = sync(&state, window, cx);
         let trigger = state.read(cx).trigger.clone();
+        let open = overlay.is_some();
 
-        div()
+        // A stretching parent (a flex column) stretches the outer box; the inner one hugs the
+        // trigger, so only the trigger toggles and the menu measures the trigger itself.
+        let inner = div()
             .id(self.id)
             .relative()
             .flex()
-            .flex_none()
-            .children(self.trigger)
+            .map(|this| match self.full_width {
+                true => this.flex_1(),
+                false => this.flex_none(),
+            })
+            .children(self.trigger.map(|trigger| trigger(open)))
             .child(trigger.probe())
             .on_click({
                 let state = state.clone();
@@ -837,7 +988,14 @@ impl RenderOnce for DropdownMenu {
                 }
             })
             .when_some(self.menu.zip(overlay), |this, (menu, overlay)| {
-                let menu = menu(window, cx).overlay(Overlay {
+                let mut menu = menu(window, cx);
+                if let Some(bounds) = trigger.bounds() {
+                    match self.match_trigger_width {
+                        true => menu.width = Some(bounds.size.width),
+                        false => menu.min_width = menu.min_width.max(bounds.size.width),
+                    }
+                }
+                let menu = menu.overlay(Overlay {
                     ignore: Some(trigger),
                     ..overlay
                 });
@@ -849,7 +1007,13 @@ impl RenderOnce for DropdownMenu {
                     )
                     .with_priority(1),
                 )
-            })
+            });
+
+        div()
+            .flex()
+            .flex_none()
+            .when(self.full_width, |this| this.w_full())
+            .child(inner)
     }
 }
 

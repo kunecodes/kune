@@ -162,7 +162,7 @@ fn key_bindings() -> Vec<KeyBinding> {
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub enum TextInputSize {
+pub enum InputSize {
     XSmall,
     Small,
     #[default]
@@ -170,23 +170,23 @@ pub enum TextInputSize {
     Large,
 }
 
-struct Metrics {
-    height: Pixels,
-    padding_x: Pixels,
-    gap: Pixels,
-    radius: Pixels,
-    text: Pixels,
-    line_height: Pixels,
-    icon: IconSize,
+pub(crate) struct Metrics {
+    pub(crate) height: Pixels,
+    pub(crate) padding_x: Pixels,
+    pub(crate) gap: Pixels,
+    pub(crate) radius: Pixels,
+    pub(crate) text: Pixels,
+    pub(crate) line_height: Pixels,
+    pub(crate) icon: IconSize,
 }
 
-impl TextInputSize {
-    fn metrics(self) -> Metrics {
+impl InputSize {
+    pub(crate) fn metrics(self) -> Metrics {
         let (height, padding_x, gap, radius, text, line_height, icon) = match self {
-            TextInputSize::XSmall => (20., 6., 4., 4., 12., 16., IconSize::XSmall),
-            TextInputSize::Small => (24., 8., 6., 5., 12., 16., IconSize::XSmall),
-            TextInputSize::Medium => (28., 10., 6., 6., 13., 18., IconSize::Small),
-            TextInputSize::Large => (32., 12., 8., 7., 14., 20., IconSize::Medium),
+            InputSize::XSmall => (20., 6., 4., 4., 12., 16., IconSize::XSmall),
+            InputSize::Small => (24., 8., 6., 5., 12., 16., IconSize::XSmall),
+            InputSize::Medium => (28., 10., 6., 6., 13., 18., IconSize::Small),
+            InputSize::Large => (32., 12., 8., 7., 14., 20., IconSize::Medium),
         };
         Metrics {
             height: px(height),
@@ -247,7 +247,7 @@ pub struct TextInput {
     focus_handle: FocusHandle,
     content: SharedString,
     placeholder: SharedString,
-    size: TextInputSize,
+    size: InputSize,
     bordered: bool,
     filled: bool,
     start_icon: Option<IconName>,
@@ -313,7 +313,7 @@ impl TextInput {
             focus_handle,
             content: SharedString::default(),
             placeholder: SharedString::default(),
-            size: TextInputSize::default(),
+            size: InputSize::default(),
             bordered: true,
             filled: true,
             start_icon: None,
@@ -354,7 +354,7 @@ impl TextInput {
         self
     }
 
-    pub fn size(mut self, size: TextInputSize) -> Self {
+    pub fn size(mut self, size: InputSize) -> Self {
         self.size = size;
         self
     }
@@ -1422,7 +1422,7 @@ impl Render for TextInput {
 struct TextLayout {
     text: SharedString,
     lines: Vec<LaidLine>,
-    line_height: Pixels,
+    pub(crate) line_height: Pixels,
 }
 
 struct LaidLine {

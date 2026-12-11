@@ -8,6 +8,7 @@ mod modal;
 mod placement;
 mod popover;
 mod scrollbar;
+mod select;
 mod spinner;
 mod switch;
 mod text;
@@ -24,10 +25,11 @@ pub use modal::{Modal, ModalWidth};
 pub use placement::{Align, Anchor, Placement, Side};
 pub use popover::Popover;
 pub use scrollbar::{Scrollbar, ScrollbarSize};
+pub use select::{Select, SelectOption};
 pub use spinner::Spinner;
 pub use switch::{LabelPosition, Switch, SwitchSize};
 pub use text::{Text, TextSize};
-pub use text_input::{TextInput, TextInputEvent, TextInputSize};
+pub use text_input::{InputSize, TextInput, TextInputEvent};
 pub use tooltip::{Tooltip, TooltipExt};
 
 /// Registers the components' key bindings. Call once at startup.

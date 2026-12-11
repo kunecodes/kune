@@ -90,7 +90,7 @@ Checkbox::new("all")
 
 A text input, single-line by default or multi-line with `.multiline(true)`. It owns its text, selection and focus, so it lives in an entity.
 
-- `cx.new(|cx| TextInput::new(window, cx)...)` — builder: `.placeholder(text)`, `.text(text)` (initial value), `.size(TextInputSize)` (`XSmall` 20px, `Small` 24px, `Medium` 28px default, `Large` 32px; same text sizes as `Button`), `.bordered(bool)` (default `true`), `.filled(bool)` (raised background, default `true`; independent of the border), `.start_icon(IconName)` (muted), `.disabled(bool)`, `.invalid(bool)` (danger border), `.masked(bool)`, `.max_length(chars)`.
+- `cx.new(|cx| TextInput::new(window, cx)...)` — builder: `.placeholder(text)`, `.text(text)` (initial value), `.size(InputSize)` (`XSmall` 20px, `Small` 24px, `Medium` 28px default, `Large` 32px; same text sizes as `Button`), `.bordered(bool)` (default `true`), `.filled(bool)` (raised background, default `true`; independent of the border), `.start_icon(IconName)` (muted), `.disabled(bool)`, `.invalid(bool)` (danger border), `.masked(bool)`, `.max_length(chars)`.
 - Multi-line: `.multiline(bool)`, `.min_rows(n)` (default 3), `.max_rows(n)` (default 10), `.submit_on_enter(bool)` (default `false`).
   - Long lines wrap at the input's width. The input grows with its text (or placeholder) from `min_rows` to `max_rows`, then scrolls: with the wheel, and to keep the caret in view. At either end the wheel goes on to whatever scrolls around the input.
   - The first row lines up with a single-line input of the same size, and the start icon stays beside it.
@@ -182,12 +182,12 @@ Popover::new("agent-menu")
 A list of actions in a floating panel. `Menu` is only the contents; `DropdownMenu` and `ContextMenu` open it.
 
 - `Menu::new()` — builder: `.item(MenuItem)`, `.separator()`, `.header(title)` (muted `XSmall` label), `.min_width(px)` (default 160px; grows to fit the widest row), `.max_height(px)` (scrolls past it, with a small `Scrollbar`; no limit by default).
-- `MenuItem::new(label)` — builder: `.icon(IconName)`, `.keybinding(text)` (shown muted at the end, as given), `.checked(bool)` (check mark at the end), `.disabled(bool)`, `.destructive(bool)` (danger text and highlight), `.submenu(Menu)`, `.on_click(|window, cx| ...)`.
-- `DropdownMenu::new(id)` — `.trigger(element)`, `.menu(|window, cx| Menu)` (built only while open, so it reflects current state), `.side(Side)` (default `Bottom`), `.align(Align)` (default `Start`). Clicking the trigger toggles it; it sits 4px off the trigger and flips / shifts like a `Popover`.
+- `MenuItem::new(label)` — builder: `.icon(IconName)`, `.description(text)` (muted `XSmall` second line; the row grows to fit), `.keybinding(text)` (shown muted at the end, as given), `.checked(bool)` (check mark at the end), `.disabled(bool)`, `.destructive(bool)` (danger text and highlight), `.submenu(Menu)`, `.on_click(|window, cx| ...)`.
+- `DropdownMenu::new(id)` — `.trigger(element)`, `.menu(|window, cx| Menu)` (built only while open, so it reflects current state), `.side(Side)` (default `Bottom`), `.align(Align)` (default `Start`). Clicking the trigger toggles it; it sits 4px off the trigger and flips / shifts like a `Popover`. The menu is at least as wide as the trigger. The trigger sits in an inner box that hugs it, so a stretching parent (a flex column) doesn't widen the clickable area or the menu.
 - `ContextMenu::new(id)` — wraps children (`ParentElement`, `Styled`, `InteractiveElement`; a plain `div` otherwise) and opens `.menu(|window, cx| Menu)` with its top-left corner at the pointer on right mouse down. Right-clicking elsewhere inside reopens it there; nested context menus open only the innermost.
 - Both keep their open state under `id`. Opening moves focus into the menu; closing hands it back if focus was still inside.
 - Clicking an item closes the menu, then calls `on_click`. Disabled items do nothing. Items with a submenu open it instead.
-- Rows are 28px with 4px panel padding. If any item in a menu has an icon, every row reserves the icon's 16px so labels line up. The panel looks like a `Popover`'s.
+- Rows are 28px (more with a description) with 4px panel padding; labels truncate only when the menu has a fixed width (a `Select`'s). If any item in a menu has an icon, every row reserves the icon's 16px so labels line up. The panel looks like a `Popover`'s.
 - Hover highlights an item and opens its submenu (closing any other at that level). A submenu opens to the right of its item with its first row level with it, flipping left at the window edge.
 - Keys (needs `ui::init(cx)`): up / down move through enabled items and wrap, home / end (and page up / down) jump to the ends, enter / space activate, right opens a submenu and highlights its first item, left closes it. Escape closes the deepest submenu, then the menu. The keyboard acts on the level last hovered or navigated; moving within a level closes the submenus below it.
 - A mouse down outside every open panel closes the menu (except on a dropdown's trigger, whose click toggles).
@@ -207,6 +207,26 @@ DropdownMenu::new("agent-menu")
 ContextMenu::new("agent-row")
     .child(row)
     .menu(|_, _| agent_menu())
+```
+
+### Select
+
+Picks one value from a list, in a `DropdownMenu` under a trigger styled like a `TextInput`.
+
+- `Select::new(id, options: Vec<SelectOption<T>>)` with `T: Clone + PartialEq + 'static` — builder: `.value(Option<T>)`, `.placeholder(text)` (default "Select…"), `.size(InputSize)`, `.icon(IconName)`, `.full_width(bool)`, `.disabled(bool)`, `.invalid(bool)`, `.max_height(px)` (the menu scrolls past it), `.on_change(|value: &T, window, cx| ...)`.
+- `SelectOption::new(value, label)` — builder: `.icon(IconName)`, `.description(text)` (menu only), `.disabled(bool)`.
+- Controlled: it shows `value` and calls `on_change` with the picked option's value, even if it's already selected. A `value` matching no option shows the placeholder.
+- Trigger: same heights, padding, corners, text and `raised` fill as a `TextInput` of the same `InputSize`, with a border that's `danger` when `invalid`, lighter on hover and `muted` while open. It shows the selected option's icon (or `.icon`), its label (or the muted placeholder) and an up-down chevron. `disabled` is 50% opacity and doesn't open.
+- Width: like a native select, the trigger is at least wide enough for any option, and the menu is exactly the trigger's width. With `full_width` it fills the parent, and the menu follows.
+- The menu checks the selected option and opens with it highlighted and scrolled into view. Keys, hover and dismissal are `Menu`'s.
+
+```rust
+Select::new("model", vec![
+    SelectOption::new(Model::Opus, "Opus 5.5").description("Most capable"),
+    SelectOption::new(Model::Sonnet, "Sonnet 5.5").description("Balanced"),
+])
+.value(Some(self.model))
+.on_change(move |model, _, cx| view.update(cx, |this, cx| this.set_model(*model, cx)))
 ```
 
 ### Modal
