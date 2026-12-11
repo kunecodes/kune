@@ -1,12 +1,13 @@
 use std::rc::Rc;
 
 use gpui::{
-    App, ElementId, InteractiveElement, IntoElement, ParentElement, Pixels, RenderOnce,
-    SharedString, StatefulInteractiveElement, Styled, Window, div, prelude::FluentBuilder, px,
+    AnimationExt, App, ElementId, InteractiveElement, IntoElement, ParentElement, Pixels,
+    RenderOnce, SharedString, StatefulInteractiveElement, Styled, Window, div,
+    prelude::FluentBuilder, px,
 };
 use theme::ActiveTheme;
 
-use crate::{Icon, IconName, LabelPosition, Text, TextSize};
+use crate::{Icon, IconName, LabelPosition, Text, TextSize, animation::toggle};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum CheckState {
@@ -136,17 +137,16 @@ impl RenderOnce for Checkbox {
         let enabled = !self.disabled;
         let state = self.checked;
         let filled = state != CheckState::Unchecked;
-        let (border, border_hover) = if filled {
-            (colors.accent, colors.accent.opacity(0.9))
-        } else {
-            (colors.muted.opacity(0.5), colors.muted)
+        let (border_off, border_on) = (colors.muted.opacity(0.5), colors.accent);
+        let (bg_off, bg_on) = (colors.raised, colors.accent);
+        let (border_hover, bg_hover) = match filled {
+            true => (colors.accent.opacity(0.9), colors.accent.opacity(0.9)),
+            false => (colors.muted, colors.hover),
         };
-        let (bg, bg_hover) = if filled {
-            (colors.accent, colors.accent.opacity(0.9))
-        } else {
-            (colors.raised, colors.hover)
-        };
+        let mark_color = colors.accent_fg;
 
+        // The fill and mark fade on a spring; unchecked keeps the check, invisible, so it fades
+        // out too. A newly shown checkbox starts settled.
         let checkbox = div()
             .flex()
             .flex_none()
@@ -155,27 +155,34 @@ impl RenderOnce for Checkbox {
             .size(size)
             .rounded(radius)
             .border_1()
-            .border_color(border)
-            .bg(bg)
             .when(enabled, |this| {
                 this.group_hover(GROUP, move |style| {
                     style.border_color(border_hover).bg(bg_hover)
                 })
             })
-            .map(|this| match state {
-                CheckState::Checked => this.child(
-                    Icon::new(IconName::Check)
-                        .size(size)
-                        .text_color(colors.accent_fg),
-                ),
-                CheckState::Indeterminate => this.child(
-                    div()
+            .with_spring("checkbox-box", toggle(filled), move |this, phase| {
+                let mark = match state {
+                    CheckState::Indeterminate => div()
                         .w(dash)
                         .h(px(2.))
                         .rounded_full()
-                        .bg(colors.accent_fg),
-                ),
-                CheckState::Unchecked => this,
+                        .bg(mark_color)
+                        .into_any_element(),
+                    _ => Icon::new(IconName::Check)
+                        .size(size)
+                        .text_color(mark_color)
+                        .into_any_element(),
+                };
+                this.border_color(phase.interpolate_clamped(border_off, border_on))
+                    .bg(phase.interpolate_clamped(bg_off, bg_on))
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .opacity(phase.0.clamp(0., 1.))
+                            .child(mark),
+                    )
             });
         let label = self
             .label

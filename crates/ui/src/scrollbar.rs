@@ -17,6 +17,9 @@ const INSET: Pixels = px(2.);
 const MIN_THUMB: Pixels = px(24.);
 /// How long an auto-hiding scrollbar stays after the last scroll.
 const HIDE_DELAY: Duration = Duration::from_millis(1000);
+/// How long showing or hiding takes.
+const FADE: Duration = Duration::from_millis(150);
+const MAX_FRAME: Duration = Duration::from_millis(32);
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum ScrollbarSize {
@@ -206,13 +209,36 @@ struct State {
     last_offset: Option<Point<Pixels>>,
     active_until: Option<Instant>,
     hide: Option<Task<()>>,
+    /// 0 hidden, 1 shown; eases toward `visible` over [`FADE`].
+    fade: f32,
+    faded_at: Option<Instant>,
+}
+
+impl State {
+    /// Moves `fade` toward shown or hidden by the time since the last frame. Steps are capped at
+    /// a frame's worth, so a fade that starts after an idle stretch doesn't jump.
+    fn step_fade(&mut self, visible: bool, now: Instant, reduce_motion: bool) -> f32 {
+        let target = if visible { 1. } else { 0. };
+        let elapsed = self.faded_at.map_or(Duration::ZERO, |at| now - at);
+        self.faded_at = Some(now);
+        let step = match reduce_motion {
+            true => 1.,
+            false => elapsed.min(MAX_FRAME).as_secs_f32() / FADE.as_secs_f32(),
+        };
+        self.fade = if self.fade < target {
+            (self.fade + step).min(target)
+        } else {
+            (self.fade - step).max(target)
+        };
+        self.fade
+    }
 }
 
 pub struct ScrollbarPrepaint {
     geometry: Geometry,
     hitbox: Hitbox,
     state: Rc<RefCell<State>>,
-    visible: bool,
+    fade: f32,
     pointer_inside: bool,
 }
 
@@ -284,6 +310,10 @@ impl Element for Scrollbar {
             || pointer_inside
             || s.grab.is_some()
             || s.active_until.is_some_and(|until| now < until);
+        let fade = s.step_fade(visible, now, cx.reduce_motion());
+        if fade != f32::from(u8::from(visible)) {
+            window.request_animation_frame();
+        }
         drop(s);
 
         let hitbox = window.insert_hitbox(geometry.track, HitboxBehavior::BlockMouseExceptScroll);
@@ -291,7 +321,7 @@ impl Element for Scrollbar {
             geometry,
             hitbox,
             state,
-            visible,
+            fade,
             pointer_inside,
         })
     }
@@ -313,17 +343,17 @@ impl Element for Scrollbar {
             geometry,
             hitbox,
             state,
-            visible,
+            fade,
             pointer_inside,
         } = prepaint;
         let dragging = state.borrow().grab.is_some();
         let track_hovered = hitbox.is_hovered(window);
 
-        if visible {
+        if fade > 0. {
             let colors = &cx.theme().colors;
             let radius = self.size.thickness() / 2.;
             if track_hovered || dragging {
-                window.paint_quad(fill(geometry.track, colors.muted.opacity(0.08)));
+                window.paint_quad(fill(geometry.track, colors.muted.opacity(0.08 * fade)));
             }
             let opacity = if dragging {
                 0.7
@@ -333,7 +363,7 @@ impl Element for Scrollbar {
                 0.35
             };
             window.paint_quad(
-                fill(geometry.thumb, colors.muted.opacity(opacity)).corner_radii(radius),
+                fill(geometry.thumb, colors.muted.opacity(opacity * fade)).corner_radii(radius),
             );
         }
         window.set_cursor_style(CursorStyle::Arrow, &hitbox);

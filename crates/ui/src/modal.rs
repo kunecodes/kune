@@ -1,7 +1,7 @@
-use std::rc::Rc;
+use std::{rc::Rc, sync::Arc};
 
 use gpui::{
-    AnyElement, App, Bounds, Element, ElementId, FocusHandle, FontWeight, GlobalElementId,
+    AnyElement, App, Bounds, Element, ElementId, Empty, FocusHandle, FontWeight, GlobalElementId,
     InspectorElementId, InteractiveElement, IntoElement, KeyBinding, LayoutId, MouseButton,
     ParentElement, Pixels, Point, RenderOnce, ScrollHandle, SharedString,
     StatefulInteractiveElement, Style, Styled, Window, actions, black, deferred, div,
@@ -9,9 +9,14 @@ use gpui::{
 };
 use theme::ActiveTheme;
 
-use crate::{Button, ButtonSize, ButtonVariant, Color, IconName, Scrollbar, Text, TextSize};
+use crate::{
+    Button, ButtonSize, ButtonVariant, Color, IconName, Scrollbar, Text, TextSize,
+    animation::{Presence, inert},
+};
 
 const CONTEXT: &str = "Modal";
+/// How far the panel rises as it appears.
+const RISE: Pixels = px(6.);
 
 actions!(modal, [Dismiss, FocusNext, FocusPrev]);
 
@@ -57,6 +62,7 @@ pub struct Modal {
     dismiss_on_overlay_click: bool,
     dismiss_on_escape: bool,
     on_dismiss: Option<Handler>,
+    open: bool,
 }
 
 impl Modal {
@@ -72,7 +78,15 @@ impl Modal {
             dismiss_on_overlay_click: true,
             dismiss_on_escape: true,
             on_dismiss: None,
+            open: true,
         }
+    }
+
+    /// Default `true`. Keep rendering it with `open(false)` to let it animate out; a modal
+    /// that simply stops being rendered disappears at once.
+    pub fn open(mut self, open: bool) -> Self {
+        self.open = open;
+        self
     }
 
     pub fn title(mut self, title: impl Into<SharedString>) -> Self {
@@ -121,7 +135,7 @@ impl Modal {
         self
     }
 
-    /// Called by the close button, an overlay click and escape. Stop rendering the modal here.
+    /// Called by the close button, an overlay click and escape. Close the modal here.
     pub fn on_dismiss(mut self, handler: impl Fn(&mut Window, &mut App) + 'static) -> Self {
         self.on_dismiss = Some(Rc::new(handler));
         self
@@ -138,9 +152,24 @@ struct State {
     /// Whether the last tab was shift-tab, to wrap focus the same way when it leaves.
     backward: bool,
     scroll: ScrollHandle,
+    closing: bool,
 }
 
 impl State {
+    /// Hands focus back as it starts closing (or once it's gone), unless something else
+    /// has taken it.
+    fn restore_focus(&mut self, window: &mut Window, cx: &mut App) {
+        let focused = window.focused(cx);
+        if let Some(restore) = self.restore.take()
+            && (focused.is_none()
+                || focused == self.last_inside
+                || self.focus.contains_focused(window, cx))
+        {
+            window.focus(&restore, cx);
+        }
+        self.last_inside = None;
+    }
+
     /// Keeps focus inside: tabbing past either end wraps around, and anything that pulls focus
     /// out (besides closing) is undone.
     fn trap_focus(&mut self, window: &mut Window, cx: &mut App) {
@@ -172,6 +201,19 @@ impl State {
 
 impl RenderOnce for Modal {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        // Separate from `State`, which is dropped once it's gone so a reopened modal starts
+        // fresh.
+        let presence = window.use_keyed_state(
+            ElementId::NamedChild(Arc::new(self.id.clone()), "presence".into()),
+            cx,
+            |_, _| Presence::default(),
+        );
+        let open = self.open;
+        let shown = presence.update(cx, |presence, cx| presence.step(open, window, cx));
+        if shown == 0. {
+            return Empty.into_any_element();
+        }
+
         let state = window.use_keyed_state(self.id.clone(), cx, |window, cx| {
             let handle = window.window_handle();
             cx.on_release(move |state: &mut State, cx| {
@@ -196,10 +238,23 @@ impl RenderOnce for Modal {
                 last_inside: None,
                 backward: false,
                 scroll: ScrollHandle::new(),
+                closing: false,
             }
         });
         let (focus, scroll) = state.update(cx, |state, cx| {
-            state.trap_focus(window, cx);
+            match (open, state.closing) {
+                (false, false) => state.restore_focus(window, cx),
+                // Reopened while closing: take focus again.
+                (true, true) => {
+                    state.opened = false;
+                    state.restore = window.focused(cx);
+                }
+                _ => {}
+            }
+            state.closing = !open;
+            if open {
+                state.trap_focus(window, cx);
+            }
             (state.focus.clone(), state.scroll.clone())
         });
 
@@ -307,7 +362,6 @@ impl RenderOnce for Modal {
             .flex()
             .items_center()
             .justify_center()
-            .bg(black().opacity(0.5))
             .occlude()
             .when_some(
                 dismiss.filter(|_| self.dismiss_on_overlay_click),
@@ -315,9 +369,13 @@ impl RenderOnce for Modal {
                     this.on_mouse_down(MouseButton::Left, move |_, window, cx| dismiss(window, cx))
                 },
             )
-            .child(panel);
+            .bg(black().opacity(0.5 * shown))
+            // A centred item moves half its top margin: it rises 6px into place.
+            .child(panel.opacity(shown).mt(RISE * 2. * (1. - shown)));
 
-        deferred(FillWindow(backdrop.into_any_element())).with_priority(1)
+        deferred(inert(FillWindow(backdrop.into_any_element()), !open))
+            .with_priority(1)
+            .into_any_element()
     }
 }
 

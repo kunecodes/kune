@@ -7,7 +7,10 @@ use gpui::{
 };
 use theme::ActiveTheme;
 
-use crate::{Align, Anchor, Placement, Side};
+use crate::{
+    Align, Anchor, Placement, Side,
+    animation::{Presence, inert, slide},
+};
 
 const CONTEXT: &str = "Popover";
 
@@ -59,7 +62,7 @@ impl Popover {
         self
     }
 
-    /// Builds the panel's contents; called only while it's open.
+    /// Builds the panel's contents; called only while it shows (open or closing).
     pub fn content<E: IntoElement>(
         mut self,
         content: impl Fn(&mut Window, &mut App) -> E + 'static,
@@ -124,6 +127,7 @@ struct State {
     /// What had focus when it opened, to hand focus back on close.
     restore: Option<FocusHandle>,
     anchor: Anchor,
+    presence: Presence,
 }
 
 impl RenderOnce for Popover {
@@ -134,6 +138,7 @@ impl RenderOnce for Popover {
             focus: cx.focus_handle(),
             restore: None,
             anchor: Anchor::new(),
+            presence: Presence::default(),
         });
         let controlled = self.open.is_some();
         let open = self.open.unwrap_or(state.read(cx).open);
@@ -156,7 +161,7 @@ impl RenderOnce for Popover {
 
         // Focus moves into the panel so escape and keyboard use reach it, and goes back to
         // where it was when the panel closes with focus inside.
-        let (focus, anchor) = state.update(cx, |state, cx| {
+        let (focus, anchor, shown) = state.update(cx, |state, cx| {
             if open && !state.was_open {
                 state.restore = window.focused(cx);
                 window.focus(&state.focus, cx);
@@ -169,7 +174,8 @@ impl RenderOnce for Popover {
                 state.restore = None;
             }
             state.was_open = open;
-            (state.focus.clone(), state.anchor.clone())
+            let shown = state.presence.step(open, window, cx);
+            (state.focus.clone(), state.anchor.clone(), shown)
         });
 
         let target = anchor.bounds();
@@ -191,7 +197,7 @@ impl RenderOnce for Popover {
                 move |_, window, cx| set_open(!open, window, cx)
             })
             .when_some(
-                target.filter(|_| open).zip(self.content),
+                target.filter(|_| shown > 0.).zip(self.content),
                 |this, (target, content)| {
                     let panel = div()
                         .id("popover-panel")
@@ -203,13 +209,14 @@ impl RenderOnce for Popover {
                         .border_color(colors.border)
                         .rounded(px(8.))
                         .shadow_lg()
-                        .when(self.dismiss_on_escape, |this| {
+                        .opacity(shown)
+                        .when(open && self.dismiss_on_escape, |this| {
                             let set_open = set_open.clone();
                             this.on_action(move |_: &Dismiss, window, cx| {
                                 set_open(false, window, cx)
                             })
                         })
-                        .when(self.dismiss_on_outside_click, |this| {
+                        .when(open && self.dismiss_on_outside_click, |this| {
                             let set_open = set_open.clone();
                             // A press on the trigger is left to its click, which toggles.
                             this.on_mouse_down_out(move |event, window, cx| {
@@ -219,15 +226,11 @@ impl RenderOnce for Popover {
                             })
                         })
                         .child(content(window, cx));
-                    this.child(
-                        deferred(
-                            Placement::new(target, panel)
-                                .side(self.side)
-                                .align(self.align)
-                                .offset(self.offset),
-                        )
-                        .with_priority(1),
-                    )
+                    let placement = Placement::new(target, panel)
+                        .side(self.side)
+                        .align(self.align)
+                        .offset(self.offset);
+                    this.child(deferred(inert(slide(placement, shown), !open)).with_priority(1))
                 },
             )
     }

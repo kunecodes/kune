@@ -1,3 +1,4 @@
+mod animation;
 mod button;
 mod checkbox;
 mod color;

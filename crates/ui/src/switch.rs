@@ -1,12 +1,13 @@
 use std::rc::Rc;
 
 use gpui::{
-    App, ElementId, InteractiveElement, IntoElement, ParentElement, Pixels, RenderOnce,
-    SharedString, StatefulInteractiveElement, Styled, Window, div, prelude::FluentBuilder, px,
+    AnimationExt, App, ElementId, InteractiveElement, IntoElement, ParentElement, Pixels,
+    RenderOnce, SharedString, StatefulInteractiveElement, Styled, Window, div,
+    prelude::FluentBuilder, px,
 };
 use theme::ActiveTheme;
 
-use crate::{Text, TextSize};
+use crate::{Text, TextSize, animation::toggle};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum LabelPosition {
@@ -111,13 +112,15 @@ impl RenderOnce for Switch {
         let knob = height - INSET * 2.;
         let enabled = !self.disabled;
         let checked = self.checked;
-        let (track, track_hover, fill) = if checked {
-            (colors.accent, colors.accent.opacity(0.9), colors.accent_fg)
-        } else {
-            (colors.border, colors.border, colors.muted)
+        let (track_off, track_on) = (colors.border, colors.accent);
+        let (knob_off, knob_on) = (colors.muted, colors.accent_fg);
+        let (track_hover, knob_hover) = match checked {
+            true => (colors.accent.opacity(0.9), colors.accent_fg),
+            false => (colors.border, colors.text),
         };
-        let fill_hover = if checked { fill } else { colors.text };
+        let travel = width - INSET * 2. - knob;
 
+        // The knob slides and the colours blend on a spring; a newly shown switch starts settled.
         let switch = div()
             .flex()
             .flex_none()
@@ -126,20 +129,24 @@ impl RenderOnce for Switch {
             .h(height)
             .px(INSET)
             .rounded_full()
-            .bg(track)
-            .when(checked, |this| this.justify_end())
             .when(enabled, |this| {
                 this.group_hover(GROUP, move |style| style.bg(track_hover))
             })
-            .child(
-                div()
-                    .size(knob)
-                    .rounded_full()
-                    .bg(fill)
-                    .when(enabled, |this| {
-                        this.group_hover(GROUP, move |style| style.bg(fill_hover))
-                    }),
-            );
+            .with_spring("switch-track", toggle(checked), move |this, phase| {
+                let progress = phase.0.clamp(0., 1.);
+                this.bg(phase.interpolate_clamped(track_off, track_on))
+                    .child(
+                        div()
+                            .flex_none()
+                            .size(knob)
+                            .ml(travel * progress)
+                            .rounded_full()
+                            .bg(phase.interpolate_clamped(knob_off, knob_on))
+                            .when(enabled, |this| {
+                                this.group_hover(GROUP, move |style| style.bg(knob_hover))
+                            }),
+                    )
+            });
         let label = self
             .label
             .map(|label| Text::new(label).size(self.size.text()));

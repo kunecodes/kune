@@ -5,7 +5,11 @@ use gpui::{
 };
 use theme::ActiveTheme;
 
-use crate::{Anchor, Color, Placement, Side, Text, TextSize, kbd::keys_text};
+use crate::{
+    Anchor, Color, Placement, Side, Text, TextSize,
+    animation::{fade_in, slide_in},
+    kbd::keys_text,
+};
 
 /// A tooltip anchored to its control: 4px off `side`, centred on it, flipped or shifted to stay
 /// 8px inside the window. Attach with [`TooltipExt::with_tooltip`]; render it directly to get the
@@ -111,6 +115,10 @@ impl Render for TooltipView {
             .anchor
             .bounds()
             .unwrap_or_else(|| Bounds::new(self.pointer, Size::default()));
-        Placement::new(target, self.tooltip.clone()).side(self.tooltip.side)
+        let bubble = fade_in(div().child(self.tooltip.clone()), "tooltip-fade");
+        slide_in(
+            Placement::new(target, bubble).side(self.tooltip.side),
+            "tooltip-slide",
+        )
     }
 }

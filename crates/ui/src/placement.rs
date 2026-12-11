@@ -97,6 +97,7 @@ pub struct Placement {
     align: Align,
     offset: Pixels,
     padding: Pixels,
+    slide: Pixels,
 }
 
 impl Placement {
@@ -108,6 +109,7 @@ impl Placement {
             align: Align::default(),
             offset: px(4.),
             padding: px(8.),
+            slide: Pixels::ZERO,
         }
     }
 
@@ -133,6 +135,13 @@ impl Placement {
     /// Gap between the control and the placed element (default 4px).
     pub fn offset(mut self, offset: Pixels) -> Self {
         self.offset = offset;
+        self
+    }
+
+    /// Draws it this much closer to the control than its resting place, on whichever side
+    /// it ended up (for entrance animations).
+    pub(crate) fn slide(mut self, slide: Pixels) -> Self {
+        self.slide = slide;
         self
     }
 
@@ -190,6 +199,12 @@ impl Placement {
         match side {
             Side::Top | Side::Bottom => origin.x = clamp(origin.x, size.width, viewport.width),
             Side::Left | Side::Right => origin.y = clamp(origin.y, size.height, viewport.height),
+        }
+        match side {
+            Side::Top => origin.y += self.slide,
+            Side::Bottom => origin.y -= self.slide,
+            Side::Left => origin.x += self.slide,
+            Side::Right => origin.x -= self.slide,
         }
         origin
     }

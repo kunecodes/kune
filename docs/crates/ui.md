@@ -176,7 +176,7 @@ Button::new("new-agent")
 
 A panel that opens beside its trigger on click; the base for menus, pickers and the like.
 
-- `Popover::new(id)` — builder: `.trigger(element)`, `.content(|window, cx| element)` (built only while open), `.side(Side)` (default `Bottom`), `.align(Align)` (default `Start`), `.offset(px)` (default 4px), `.open(bool)`, `.on_open_change(|open, window, cx| ...)`, `.dismiss_on_outside_click(bool)` (default `true`), `.dismiss_on_escape(bool)` (default `true`).
+- `Popover::new(id)` — builder: `.trigger(element)`, `.content(|window, cx| element)` (built only while it shows, closing included), `.side(Side)` (default `Bottom`), `.align(Align)` (default `Start`), `.offset(px)` (default 4px), `.open(bool)`, `.on_open_change(|open, window, cx| ...)`, `.dismiss_on_outside_click(bool)` (default `true`), `.dismiss_on_escape(bool)` (default `true`).
 - Uncontrolled by default: it keeps its own open state (keyed by `id`) and still reports changes to `on_open_change`. With `.open(bool)` it's controlled: it only asks through `on_open_change`, and the parent decides (and can close it from inside the content).
 - Clicking the trigger toggles. A mouse down outside the panel and the trigger closes it; escape closes it while focus is inside (including from a `TextInput` in it, whose escape passes on).
 - Opening moves focus into the panel; closing with focus inside hands it back to whatever had it before.
@@ -196,7 +196,7 @@ A list of actions in a floating panel. `Menu` is only the contents; `DropdownMen
 
 - `Menu::new()` — builder: `.item(MenuItem)`, `.separator()`, `.header(title)` (muted `XSmall` label), `.min_width(px)` (default 160px; grows to fit the widest row), `.max_height(px)` (scrolls past it, with a small `Scrollbar`; no limit by default).
 - `MenuItem::new(label)` — builder: `.icon(IconName)`, `.description(text)` (muted `XSmall` second line; the row grows to fit), `.keybinding(text)` (shown muted at the end, as given), `.checked(bool)` (check mark at the end), `.disabled(bool)`, `.destructive(bool)` (danger text and highlight), `.submenu(Menu)`, `.on_click(|window, cx| ...)`.
-- `DropdownMenu::new(id)` — `.trigger(element)`, `.menu(|window, cx| Menu)` (built only while open, so it reflects current state), `.side(Side)` (default `Bottom`), `.align(Align)` (default `Start`). Clicking the trigger toggles it; it sits 4px off the trigger and flips / shifts like a `Popover`. The menu is at least as wide as the trigger. The trigger sits in an inner box that hugs it, so a stretching parent (a flex column) doesn't widen the clickable area or the menu.
+- `DropdownMenu::new(id)` — `.trigger(element)`, `.menu(|window, cx| Menu)` (built only while it shows, closing included, so it reflects current state), `.side(Side)` (default `Bottom`), `.align(Align)` (default `Start`). Clicking the trigger toggles it; it sits 4px off the trigger and flips / shifts like a `Popover`. The menu is at least as wide as the trigger. The trigger sits in an inner box that hugs it, so a stretching parent (a flex column) doesn't widen the clickable area or the menu.
 - `ContextMenu::new(id)` — wraps children (`ParentElement`, `Styled`, `InteractiveElement`; a plain `div` otherwise) and opens `.menu(|window, cx| Menu)` with its top-left corner at the pointer on right mouse down. Right-clicking elsewhere inside reopens it there; nested context menus open only the innermost.
 - Both keep their open state under `id`. Opening moves focus into the menu; closing hands it back if focus was still inside.
 - Clicking an item closes the menu, then calls `on_click`. Disabled items do nothing. Items with a submenu open it instead.
@@ -244,33 +244,32 @@ Select::new("model", vec![
 
 ### Modal
 
-A dialog centred over the dimmed window. It has no open state: render it while it's open and stop in `on_dismiss`.
+A dialog centred over the dimmed window. Render it with `.open(bool)` from your state and set that to `false` in `on_dismiss`; it animates out, then renders nothing. Rendering it only while open also works, without the exit animation.
 
-- `Modal::new(id)` — builder: `.title(text)`, `.description(text)`, `.content(element)`, `.footer(element)`, `.width(ModalWidth)` (`Small` 360px, `Medium` 480px default, `Large` 640px), `.show_close(bool)`, `.dismiss_on_overlay_click(bool)`, `.dismiss_on_escape(bool)` (all default `true`), `.on_dismiss(|window, cx| ...)`.
+- `Modal::new(id)` — builder: `.open(bool)` (default `true`), `.title(text)`, `.description(text)`, `.content(element)`, `.footer(element)`, `.width(ModalWidth)` (`Small` 360px, `Medium` 480px default, `Large` 640px), `.show_close(bool)`, `.dismiss_on_overlay_click(bool)`, `.dismiss_on_escape(bool)` (all default `true`), `.on_dismiss(|window, cx| ...)`.
 - `on_dismiss` is called by the × button, a mouse down on the overlay and escape. Footer buttons close it themselves.
 - Layout: 20px padding, 16px between header, content and footer. The title is `Large` semibold and the description muted, with room kept for the × (top-right, ghost). The footer is right-aligned; pass one element (a `div` of buttons).
 - It stays 32px narrower and 64px shorter than the window; past that the content scrolls with a `Scrollbar`, keeping header and footer in view.
 - It can sit anywhere in the tree: it's drawn with `deferred` over the whole window, title bar included, with a 50% black overlay that blocks the mouse and wheel. Popovers and menus inside it draw above it.
-- Focus: opening focuses the panel (focus an input inside on a later frame). Tab and shift-tab cycle through the tab stops inside it and wrap; anything that pulls focus out is undone. Once it's gone, focus goes back to what had it before, unless something else has taken it since.
+- Focus: opening focuses the panel (focus an input inside on a later frame). Tab and shift-tab cycle through the tab stops inside it and wrap; anything that pulls focus out is undone. Once it closes (or is gone), focus goes back to what had it before, unless something else has taken it since.
 - Needs `ui::init(cx)` for escape and tab.
 
 ```rust
-.when(self.renaming, |this| {
-    this.child(
-        Modal::new("rename")
-            .width(ModalWidth::Small)
-            .title("Rename agent")
-            .content(self.name.clone())
-            .footer(div().flex().gap_2().child(cancel).child(save))
-            .on_dismiss({
-                let view = cx.entity();
-                move |_, cx| view.update(cx, |this, cx| {
-                    this.renaming = false;
-                    cx.notify();
-                })
-            }),
-    )
-})
+.child(
+    Modal::new("rename")
+        .open(self.renaming)
+        .width(ModalWidth::Small)
+        .title("Rename agent")
+        .content(self.name.clone())
+        .footer(div().flex().gap_2().child(cancel).child(save))
+        .on_dismiss({
+            let view = cx.entity();
+            move |_, cx| view.update(cx, |this, cx| {
+                this.renaming = false;
+                cx.notify();
+            })
+        }),
+)
 ```
 
 ### Placement
@@ -304,6 +303,17 @@ Button::new("new-agent")
     .label("New agent")
     .on_click(cx.listener(|this, _, _, cx| this.new_agent(cx)))
 ```
+
+## Motion
+
+Shared timings live in `animation.rs` (crate-private). Everything is static when the app has reduce motion on.
+
+- Floating panels (`Tooltip`, `Popover`, `Menu` and its submenus, `Select`'s menu) fade in and slide 4px from the trigger's side over 140ms (ease-out quint). The slide is applied by `Placement` after flipping, so it always moves away from the control and never changes the final position.
+- `Popover`, `DropdownMenu`, `ContextMenu` and `Select` also close that way, over 100ms. Reopening mid-way continues from where it is. A closing panel is inert: it hands focus back at once and is left out of hit testing (no hover, clicks or occlusion), so it never gets in the way. Submenus switching on hover, and tooltips (GPUI drops them at once), close instantly.
+- `Modal`: the overlay fades to 50% black and the panel fades in while rising 12px, over the same 140ms. It animates out only when kept rendered with `.open(false)`; one that stops being rendered disappears at once.
+- Panels use `animation::Presence` (a value from 0 to 1 kept in element state that asks for frames only while it moves) and `animation::inert` for the way out.
+- `Switch` and `Checkbox` animate toggles with a stiff, critically damped spring (no overshoot): the knob slides and the track and knob colors blend; the checkbox's fill and border blend and its mark fades. A spring keeps its velocity if toggled mid-flight; a newly rendered control starts at rest.
+- `Scrollbar` fades in and out over 150ms instead of popping.
 
 ## Notes
 

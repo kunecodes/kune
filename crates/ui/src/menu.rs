@@ -1,16 +1,18 @@
 use std::rc::Rc;
 
 use gpui::{
-    AnyElement, App, Bounds, Div, ElementId, Entity, FocusHandle, FontWeight, InteractiveElement,
-    Interactivity, IntoElement, KeyBinding, MouseButton, MouseDownEvent, ParentElement, Pixels,
-    Point, RenderOnce, ScrollHandle, SharedString, Size, Stateful, StatefulInteractiveElement,
-    StyleRefinement, Styled, TextRun, Window, actions, deferred, div, prelude::FluentBuilder, px,
+    AnimationExt, AnyElement, App, Bounds, Div, ElementId, Entity, FocusHandle, FontWeight,
+    InteractiveElement, Interactivity, IntoElement, KeyBinding, MouseButton, MouseDownEvent,
+    ParentElement, Pixels, Point, RenderOnce, ScrollHandle, SharedString, Size, Stateful,
+    StatefulInteractiveElement, StyleRefinement, Styled, TextRun, Window, actions, deferred, div,
+    prelude::FluentBuilder, px,
 };
 use theme::{ActiveTheme, ThemeColors};
 
 use crate::{
     Align, Anchor, Color, Icon, IconName, IconSize, Placement, Scrollbar, ScrollbarSize, Side,
     Text, TextSize,
+    animation::{Presence, enter, inert, slide, slide_in},
 };
 
 const CONTEXT: &str = "Menu";
@@ -145,6 +147,9 @@ struct Overlay {
     /// Mouse downs here don't dismiss (the trigger, which toggles).
     ignore: Option<Anchor>,
     key: u64,
+    /// How much it shows (see `Presence`); still drawn, but inert, while closing.
+    shown: f32,
+    closing: bool,
 }
 
 /// The contents of a menu: items, separators and headers. Open it with [`DropdownMenu`] or
@@ -372,6 +377,8 @@ struct Ctx {
     state: Entity<State>,
     root: Rc<Menu>,
     dismiss: Option<Handler>,
+    shown: f32,
+    closing: bool,
 }
 
 impl Ctx {
@@ -454,6 +461,10 @@ impl Ctx {
     }
 
     fn unhover(&self, level: usize, ix: usize, cx: &mut App) {
+        // Going inert unhovers everything; keep the picked row lit while it fades.
+        if self.closing {
+            return;
+        }
         self.state.update(cx, |state, cx| {
             if state.highlight.get(level) == Some(&Some(ix)) && state.open.get(level) != Some(&ix) {
                 state.highlight[level] = None;
@@ -649,13 +660,21 @@ impl Ctx {
             .when_some(
                 item.submenu.as_ref().filter(|_| row.open),
                 |this, submenu| {
-                    let panel = self.panel(submenu, level + 1, window, cx);
+                    // Deferred draws don't inherit opacity or inertness from the root panel.
+                    let shown = self.shown;
+                    let panel = self.panel(submenu, level + 1, window, cx).with_animation(
+                        ("submenu-fade", ix),
+                        enter(),
+                        move |panel, delta| panel.opacity(delta * shown),
+                    );
+                    let placement = Placement::beside_parent(PANEL_INSET, panel)
+                        .side(Side::Right)
+                        .align(Align::Start);
                     this.child(
-                        deferred(
-                            Placement::beside_parent(PANEL_INSET, panel)
-                                .side(Side::Right)
-                                .align(Align::Start),
-                        )
+                        deferred(inert(
+                            slide_in(placement, ("submenu-slide", ix)),
+                            self.closing,
+                        ))
                         .with_priority(level + 2),
                     )
                 },
@@ -716,10 +735,10 @@ impl RenderOnce for Menu {
             state,
             root: root.clone(),
             dismiss: overlay.as_ref().map(|overlay| overlay.dismiss.clone()),
+            shown: overlay.as_ref().map_or(1., |overlay| overlay.shown),
+            closing: overlay.as_ref().is_some_and(|overlay| overlay.closing),
         };
-        let panel = ctx.panel(&root, 0, window, cx);
-
-        panel
+        ctx.panel(&root, 0, window, cx)
             .key_context(CONTEXT)
             .track_focus(&focus)
             .on_action({
@@ -798,21 +817,25 @@ impl RenderOnce for Menu {
                     }
                 }
             })
-            .when_some(overlay, |this, overlay| {
-                let state = ctx.state.clone();
-                this.on_mouse_down_out(move |event: &MouseDownEvent, window, cx| {
-                    let inside = |anchor: &Anchor| {
-                        anchor
-                            .bounds()
-                            .is_some_and(|bounds| bounds.contains(&event.position))
-                    };
-                    if !state.read(cx).panels.iter().any(inside)
-                        && !overlay.ignore.as_ref().is_some_and(inside)
-                    {
-                        (overlay.dismiss)(window, cx);
-                    }
-                })
-            })
+            .opacity(ctx.shown)
+            .when_some(
+                overlay.filter(|overlay| !overlay.closing),
+                |this, overlay| {
+                    let state = ctx.state.clone();
+                    this.on_mouse_down_out(move |event: &MouseDownEvent, window, cx| {
+                        let inside = |anchor: &Anchor| {
+                            anchor
+                                .bounds()
+                                .is_some_and(|bounds| bounds.contains(&event.position))
+                        };
+                        if !state.read(cx).panels.iter().any(inside)
+                            && !overlay.ignore.as_ref().is_some_and(inside)
+                        {
+                            (overlay.dismiss)(window, cx);
+                        }
+                    })
+                },
+            )
     }
 }
 
@@ -826,6 +849,7 @@ struct OverlayState {
     focus: FocusHandle,
     restore: Option<FocusHandle>,
     trigger: Anchor,
+    presence: Presence,
 }
 
 impl OverlayState {
@@ -838,6 +862,7 @@ impl OverlayState {
             focus: cx.focus_handle(),
             restore: None,
             trigger: Anchor::new(),
+            presence: Presence::default(),
         }
     }
 }
@@ -861,7 +886,7 @@ fn set_open(
 }
 
 /// Focus moves into the menu when it opens, and back to where it was when it closes with focus
-/// inside. Returns the overlay for an open menu.
+/// inside. Returns the overlay while the menu shows (open or closing).
 fn sync(state: &Entity<OverlayState>, window: &mut Window, cx: &mut App) -> Option<Overlay> {
     state.update(cx, |this, cx| {
         if this.open && !this.was_open {
@@ -876,7 +901,8 @@ fn sync(state: &Entity<OverlayState>, window: &mut Window, cx: &mut App) -> Opti
             this.restore = None;
         }
         this.was_open = this.open;
-        this.open.then(|| Overlay {
+        let shown = this.presence.step(this.open, window, cx);
+        (shown > 0.).then(|| Overlay {
             focus: this.focus.clone(),
             dismiss: Rc::new({
                 let state = state.clone();
@@ -884,6 +910,8 @@ fn sync(state: &Entity<OverlayState>, window: &mut Window, cx: &mut App) -> Opti
             }),
             ignore: None,
             key: this.key,
+            shown,
+            closing: !this.open,
         })
     })
 }
@@ -942,7 +970,7 @@ impl DropdownMenu {
         self
     }
 
-    /// Builds the menu; called only while it's open.
+    /// Builds the menu; called only while it shows (open or closing).
     pub fn menu(mut self, menu: impl Fn(&mut Window, &mut App) -> Menu + 'static) -> Self {
         self.menu = Some(Rc::new(menu));
         self
@@ -966,7 +994,7 @@ impl RenderOnce for DropdownMenu {
         let state = window.use_keyed_state(self.id.clone(), cx, |_, cx| OverlayState::new(cx));
         let overlay = sync(&state, window, cx);
         let trigger = state.read(cx).trigger.clone();
-        let open = overlay.is_some();
+        let open = overlay.as_ref().is_some_and(|overlay| !overlay.closing);
 
         // A stretching parent (a flex column) stretches the outer box; the inner one hugs the
         // trigger, so only the trigger toggles and the menu measures the trigger itself.
@@ -988,6 +1016,7 @@ impl RenderOnce for DropdownMenu {
                 }
             })
             .when_some(self.menu.zip(overlay), |this, (menu, overlay)| {
+                let (shown, closing) = (overlay.shown, overlay.closing);
                 let mut menu = menu(window, cx);
                 if let Some(bounds) = trigger.bounds() {
                     match self.match_trigger_width {
@@ -999,14 +1028,10 @@ impl RenderOnce for DropdownMenu {
                     ignore: Some(trigger),
                     ..overlay
                 });
-                this.child(
-                    deferred(
-                        Placement::beside_parent(px(0.), menu)
-                            .side(self.side)
-                            .align(self.align),
-                    )
-                    .with_priority(1),
-                )
+                let placement = Placement::beside_parent(px(0.), menu)
+                    .side(self.side)
+                    .align(self.align);
+                this.child(deferred(inert(slide(placement, shown), closing)).with_priority(1))
             });
 
         div()
@@ -1035,7 +1060,7 @@ impl ContextMenu {
         }
     }
 
-    /// Builds the menu; called only while it's open.
+    /// Builds the menu; called only while it shows (open or closing).
     pub fn menu(mut self, menu: impl Fn(&mut Window, &mut App) -> Menu + 'static) -> Self {
         self.menu = Some(Rc::new(menu));
         self
@@ -1075,16 +1100,13 @@ impl RenderOnce for ContextMenu {
                 }
             })
             .when_some(self.menu.zip(overlay), |this, (menu, overlay)| {
+                let (shown, closing) = (overlay.shown, overlay.closing);
                 let menu = menu(window, cx).overlay(overlay);
-                this.child(
-                    deferred(
-                        Placement::new(Bounds::new(position, Size::default()), menu)
-                            .side(Side::Bottom)
-                            .align(Align::Start)
-                            .offset(px(0.)),
-                    )
-                    .with_priority(1),
-                )
+                let placement = Placement::new(Bounds::new(position, Size::default()), menu)
+                    .side(Side::Bottom)
+                    .align(Align::Start)
+                    .offset(px(0.));
+                this.child(deferred(inert(slide(placement, shown), closing)).with_priority(1))
             })
     }
 }
