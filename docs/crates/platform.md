@@ -1,12 +1,19 @@
-# title_bar
+# platform
 
-Custom window title bar. The native title bar is hidden on every platform; the app draws its own row and its content extends to the top of the window.
+Per-platform window chrome. The native title bar is hidden on every platform; the app draws its own row and its content extends to the top of the window.
+
+## Modules
+
+- `window_options` — `WindowOptions` for a window drawing its own title bar.
+- `title_bar` — `TitleBar` element: drag area, double-click, traffic-light inset.
+- `window_controls` — minimize/maximize/close for Windows and Linux (crate-private, used by `TitleBar`).
+- `resize_handles` — Linux resize edges.
 
 ## API
 
-- `title_bar::window_options() -> WindowOptions` — chrome options for a window using `TitleBar`. Spread it: `WindowOptions { window_bounds, ..title_bar::window_options() }`.
-- `TitleBar::new().child(...)` — the top row (`title_bar::HEIGHT`, 40px). Drags the window; children fill the space between the traffic lights / window controls.
-- `title_bar::resize_handles(window) -> Option<impl IntoElement>` — Linux resize edges. Render last, as a child of a `relative()` root.
+- `platform::window_options() -> WindowOptions` — chrome options for a window using `TitleBar`. Spread it: `WindowOptions { window_bounds, ..platform::window_options() }`.
+- `TitleBar::new().child(...)` — the top row (`platform::TITLE_BAR_HEIGHT`, 40px). Drags the window; children fill the space between the traffic lights / window controls.
+- `platform::resize_handles(window) -> Option<impl IntoElement>` — Linux resize edges. Render last, as a child of a `relative()` root.
 
 ```rust
 div()
@@ -16,7 +23,7 @@ div()
     .flex_col()
     .child(TitleBar::new())
     .child(content)
-    .children(title_bar::resize_handles(window))
+    .children(platform::resize_handles(window))
 ```
 
 ## Per platform

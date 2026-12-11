@@ -317,7 +317,7 @@ Shared timings live in `animation.rs` (crate-private). Everything is static when
 
 ## Notes
 
-- Inside `TitleBar`, call `.occlude()` on buttons (see [`title_bar`](title_bar.md)).
+- Inside `TitleBar`, call `.occlude()` on buttons (see [`platform`](platform.md)).
 - Add an icon with `bun scripts/icon.ts`; the variant appears on the next build. A deleted or renamed file breaks every use at compile time.
 - Icon file names must start with a letter; any non-alphanumeric character splits words.
 - Icons load through the app's `AssetSource` ([`assets`](assets.md)); a test checks every `IconName` is embedded.

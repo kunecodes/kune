@@ -9,8 +9,8 @@ gpui_platform.workspace = true
 assets = { path = "../assets" }
 logging = { path = "../logging" }
 paths = { path = "../paths" }
+platform = { path = "../platform" }
 theme = { path = "../theme" }
-title_bar = { path = "../title_bar" }
 ui = { path = "../ui" }
 
 # `font-kit` is required for text rendering on macOS; it's off by default.

@@ -7,8 +7,8 @@ use gpui::{
     Styled, TaskExt, Window, WindowBounds, WindowOptions, div, px, size,
 };
 use gpui_platform::application;
+use platform::TitleBar;
 use theme::ActiveTheme;
-use title_bar::TitleBar;
 
 struct HelloWorld {
     text: SharedString,
@@ -36,7 +36,7 @@ impl Render for HelloWorld {
                     .text_xl()
                     .child(format!("Hello, {}!", self.text)),
             )
-            .children(title_bar::resize_handles(window))
+            .children(platform::resize_handles(window))
     }
 }
 
@@ -55,7 +55,7 @@ fn main() {
                 WindowOptions {
                     window_bounds: Some(WindowBounds::Windowed(bounds)),
                     window_min_size: Some(size(px(800.0), px(500.0))),
-                    ..title_bar::window_options()
+                    ..platform::window_options()
                 },
                 |_, cx| {
                     cx.new(|_| HelloWorld {

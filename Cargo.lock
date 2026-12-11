@@ -2435,8 +2435,8 @@ dependencies = [
  "gpui_platform",
  "logging",
  "paths",
+ "platform",
  "theme",
- "title_bar",
  "ui",
 ]
 
@@ -3469,6 +3469,15 @@ name = "pkg-config"
 version = "0.3.34"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "f6b464fbc74e149a392436b17d523f769e057cb6877f6a5c4618bc6f11800548"
+
+[[package]]
+name = "platform"
+version = "0.1.0"
+dependencies = [
+ "gpui",
+ "theme",
+ "ui",
+]
 
 [[package]]
 name = "png"
@@ -4673,15 +4682,6 @@ name = "tinyvec"
 version = "1.13.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "fd3ca314f692efd6c868f8408f53fe444634a845f96c028b97d35f6a1f79f0ee"
-
-[[package]]
-name = "title_bar"
-version = "0.1.0"
-dependencies = [
- "gpui",
- "theme",
- "ui",
-]
 
 [[package]]
 name = "tokio"
