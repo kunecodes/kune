@@ -4,7 +4,7 @@ Shared UI components.
 
 ## Setup
 
-Call `ui::init(cx)` once at startup; it registers the components' key bindings (`TextInput`, `Popover`).
+Call `ui::init(cx)` once at startup; it registers the components' key bindings (`TextInput`, `Popover`, `Menu`).
 
 ## API
 
@@ -143,6 +143,38 @@ A panel that opens beside its trigger on click; the base for menus, pickers and 
 Popover::new("agent-menu")
     .trigger(Button::new("agent-menu-trigger").icon(IconName::Menu))
     .content(|_, _| div().p_3().child(Text::new("Settings")))
+```
+
+### Menu
+
+A list of actions in a floating panel. `Menu` is only the contents; `DropdownMenu` and `ContextMenu` open it.
+
+- `Menu::new()` — builder: `.item(MenuItem)`, `.separator()`, `.header(title)` (muted `XSmall` label), `.min_width(px)` (default 160px; grows to fit the widest row), `.max_height(px)` (scrolls past it, with a small `Scrollbar`; no limit by default).
+- `MenuItem::new(label)` — builder: `.icon(IconName)`, `.keybinding(text)` (shown muted at the end, as given), `.checked(bool)` (check mark at the end), `.disabled(bool)`, `.destructive(bool)` (danger text and highlight), `.submenu(Menu)`, `.on_click(|window, cx| ...)`.
+- `DropdownMenu::new(id)` — `.trigger(element)`, `.menu(|window, cx| Menu)` (built only while open, so it reflects current state), `.side(Side)` (default `Bottom`), `.align(Align)` (default `Start`). Clicking the trigger toggles it; it sits 4px off the trigger and flips / shifts like a `Popover`.
+- `ContextMenu::new(id)` — wraps children (`ParentElement`, `Styled`, `InteractiveElement`; a plain `div` otherwise) and opens `.menu(|window, cx| Menu)` with its top-left corner at the pointer on right mouse down. Right-clicking elsewhere inside reopens it there; nested context menus open only the innermost.
+- Both keep their open state under `id`. Opening moves focus into the menu; closing hands it back if focus was still inside.
+- Clicking an item closes the menu, then calls `on_click`. Disabled items do nothing. Items with a submenu open it instead.
+- Rows are 28px with 4px panel padding. If any item in a menu has an icon, every row reserves the icon's 16px so labels line up. The panel looks like a `Popover`'s.
+- Hover highlights an item and opens its submenu (closing any other at that level). A submenu opens to the right of its item with its first row level with it, flipping left at the window edge.
+- Keys (needs `ui::init(cx)`): up / down move through enabled items and wrap, home / end (and page up / down) jump to the ends, enter / space activate, right opens a submenu and highlights its first item, left closes it. Escape closes the deepest submenu, then the menu. The keyboard acts on the level last hovered or navigated; moving within a level closes the submenus below it.
+- A mouse down outside every open panel closes the menu (except on a dropdown's trigger, whose click toggles).
+- Rendered on its own, a `Menu` is just the panel: it focuses itself once for the keys, and clicks run `on_click` without closing anything.
+
+```rust
+DropdownMenu::new("agent-menu")
+    .trigger(Button::new("agent-menu-trigger").label("Agent"))
+    .menu(move |_, _| {
+        Menu::new()
+            .item(MenuItem::new("Rename").keybinding("F2").on_click(|_, _| rename()))
+            .item(MenuItem::new("Move to").submenu(workspaces_menu()))
+            .separator()
+            .item(MenuItem::new("Delete").destructive(true).on_click(|_, _| delete()))
+    })
+
+ContextMenu::new("agent-row")
+    .child(row)
+    .menu(|_, _| agent_menu())
 ```
 
 ### Placement

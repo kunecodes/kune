@@ -7,8 +7,8 @@ use std::{
 };
 
 use gpui::{
-    AnyElement, App, Bounds, Element, ElementId, GlobalElementId, InspectorElementId, IntoElement,
-    LayoutId, Pixels, Point, Size, Style, Styled, Window, canvas, point, px,
+    AnyElement, App, Bounds, Edges, Element, ElementId, GlobalElementId, InspectorElementId,
+    IntoElement, LayoutId, Pixels, Point, Size, Style, Styled, Window, canvas, point, px,
 };
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -82,11 +82,17 @@ impl Anchor {
     }
 }
 
+enum Target {
+    Bounds(Bounds<Pixels>),
+    /// The parent's bounds grown by this much on every side, taken during layout.
+    Parent(Pixels),
+}
+
 /// Draws `child` beside `target` (window coordinates), wherever this element itself sits.
 /// Absolutely positioned, so it takes no space in its parent.
 pub struct Placement {
     child: AnyElement,
-    target: Bounds<Pixels>,
+    target: Target,
     side: Side,
     align: Align,
     offset: Pixels,
@@ -97,11 +103,20 @@ impl Placement {
     pub fn new(target: Bounds<Pixels>, child: impl IntoElement) -> Self {
         Self {
             child: child.into_any_element(),
-            target,
+            target: Target::Bounds(target),
             side: Side::default(),
             align: Align::default(),
             offset: px(4.),
             padding: px(8.),
+        }
+    }
+
+    /// Places `child` beside the parent element grown by `outset`, measured in the same frame
+    /// (an `Anchor` lags one behind).
+    pub(crate) fn beside_parent(outset: Pixels, child: impl IntoElement) -> Self {
+        Self {
+            target: Target::Parent(outset),
+            ..Self::new(Bounds::default(), child)
         }
     }
 
@@ -127,8 +142,13 @@ impl Placement {
         self
     }
 
-    fn origin(&self, size: Size<Pixels>, viewport: Size<Pixels>) -> Point<Pixels> {
-        let (target, offset, pad) = (self.target, self.offset, self.padding);
+    fn origin(
+        &self,
+        target: Bounds<Pixels>,
+        size: Size<Pixels>,
+        viewport: Size<Pixels>,
+    ) -> Point<Pixels> {
+        let (offset, pad) = (self.offset, self.padding);
         let along = |start: Pixels, length: Pixels, size: Pixels| match self.align {
             Align::Start => start,
             Align::Center => start + (length - size) / 2.,
@@ -200,20 +220,36 @@ impl Element for Placement {
             display: gpui::Display::Flex,
             ..Style::default()
         };
-        (window.request_layout(style, [child], cx), child)
+        let layout = window.request_layout(style, [child], cx);
+        let Target::Parent(outset) = self.target else {
+            return (layout, child);
+        };
+        // An absolute box pinned to the parent's edges takes the parent's size; the child sits
+        // in its own absolute box inside so it keeps its natural size.
+        let inset = (-outset).into();
+        let style = Style {
+            position: gpui::Position::Absolute,
+            inset: Edges::all(inset),
+            ..Style::default()
+        };
+        (window.request_layout(style, [layout], cx), child)
     }
 
     fn prepaint(
         &mut self,
         _: Option<&GlobalElementId>,
         _: Option<&InspectorElementId>,
-        _: Bounds<Pixels>,
+        bounds: Bounds<Pixels>,
         child: &mut LayoutId,
         window: &mut Window,
         cx: &mut App,
     ) {
         let child_bounds = window.layout_bounds(*child);
-        let origin = self.origin(child_bounds.size, window.viewport_size());
+        let target = match self.target {
+            Target::Bounds(target) => target,
+            Target::Parent(_) => bounds,
+        };
+        let origin = self.origin(target, child_bounds.size, window.viewport_size());
         window.with_element_offset(origin - child_bounds.origin, |window| {
             self.child.prepaint(window, cx)
         });
@@ -245,7 +281,7 @@ mod tests {
         Placement::new(target, div())
             .side(side)
             .align(align)
-            .origin(size(px(w), px(h)), VIEWPORT)
+            .origin(target, size(px(w), px(h)), VIEWPORT)
     }
 
     fn bounds(x: f32, y: f32, w: f32, h: f32) -> Bounds<Pixels> {
