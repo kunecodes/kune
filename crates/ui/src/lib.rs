@@ -3,6 +3,7 @@ mod color;
 mod divider;
 mod icon;
 mod placement;
+mod popover;
 mod scrollbar;
 mod spinner;
 mod text;
@@ -14,6 +15,7 @@ pub use color::Color;
 pub use divider::Divider;
 pub use icon::{Icon, IconName, IconSize};
 pub use placement::{Align, Anchor, Placement, Side};
+pub use popover::Popover;
 pub use scrollbar::{Scrollbar, ScrollbarSize};
 pub use spinner::Spinner;
 pub use text::{Text, TextSize};
@@ -23,4 +25,5 @@ pub use tooltip::{Tooltip, TooltipExt};
 /// Registers the components' key bindings. Call once at startup.
 pub fn init(cx: &mut gpui::App) {
     text_input::bind_keys(cx);
+    popover::bind_keys(cx);
 }

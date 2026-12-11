@@ -4,7 +4,7 @@ Shared UI components.
 
 ## Setup
 
-Call `ui::init(cx)` once at startup; it registers the components' key bindings (`TextInput`).
+Call `ui::init(cx)` once at startup; it registers the components' key bindings (`TextInput`, `Popover`).
 
 ## API
 
@@ -125,6 +125,24 @@ div()
 Button::new("new-agent")
     .icon(IconName::Plus)
     .with_tooltip(Tooltip::new("New agent").meta("Starts Claude Code in this folder"))
+```
+
+### Popover
+
+A panel that opens beside its trigger on click; the base for menus, pickers and the like.
+
+- `Popover::new(id)` — builder: `.trigger(element)`, `.content(|window, cx| element)` (built only while open), `.side(Side)` (default `Bottom`), `.align(Align)` (default `Start`), `.offset(px)` (default 4px), `.open(bool)`, `.on_open_change(|open, window, cx| ...)`, `.dismiss_on_outside_click(bool)` (default `true`), `.dismiss_on_escape(bool)` (default `true`).
+- Uncontrolled by default: it keeps its own open state (keyed by `id`) and still reports changes to `on_open_change`. With `.open(bool)` it's controlled: it only asks through `on_open_change`, and the parent decides (and can close it from inside the content).
+- Clicking the trigger toggles. A mouse down outside the panel and the trigger closes it; escape closes it while focus is inside (including from a `TextInput` in it, whose escape passes on).
+- Opening moves focus into the panel; closing with focus inside hands it back to whatever had it before.
+- The panel is raised with a border, 8px corners and a large shadow, and no padding: the content sets its own. It's drawn with `deferred` over the rest of the window, placed by [Placement](#placement) (flips and shifts to stay 8px inside the window), and occludes what's under it.
+- The trigger sits in a flex wrapper `div` with the popover's `id` that also records its bounds; a stretching parent stretches the wrapper (and the alignment target) too.
+- Needs `ui::init(cx)` for escape.
+
+```rust
+Popover::new("agent-menu")
+    .trigger(Button::new("agent-menu-trigger").icon(IconName::Menu))
+    .content(|_, _| div().p_3().child(Text::new("Settings")))
 ```
 
 ### Placement
