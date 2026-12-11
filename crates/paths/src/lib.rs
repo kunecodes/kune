@@ -1,7 +1,12 @@
 use std::{
+    fs, io,
     path::{Path, PathBuf},
     sync::LazyLock,
 };
+
+pub fn ensure_dirs() -> io::Result<()> {
+    fs::create_dir_all(home_dir())
+}
 
 pub fn home_dir() -> &'static Path {
     static DIR: LazyLock<PathBuf> = LazyLock::new(|| {

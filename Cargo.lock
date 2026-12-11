@@ -2424,6 +2424,7 @@ dependencies = [
  "assets",
  "gpui",
  "gpui_platform",
+ "paths",
  "theme",
  "title_bar",
  "ui",

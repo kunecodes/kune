@@ -41,6 +41,8 @@ impl Render for HelloWorld {
 }
 
 fn main() {
+    paths::ensure_dirs().expect("failed to create Kune data directories");
+
     application()
         .with_assets(Assets)
         .with_quit_mode(QuitMode::LastWindowClosed)

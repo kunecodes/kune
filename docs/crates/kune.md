@@ -4,6 +4,7 @@ The desktop app binary. Entry point: `crates/kune/src/main.rs`.
 
 ## Responsibilities
 
+- Calls `paths::ensure_dirs()` first, before anything else, and panics if the data directories can't be created.
 - Boots the GPUI application via `gpui_platform::application()` with `assets::Assets` as the asset source.
 - Calls each crate's `init(cx)` before opening windows (`theme::init`, `ui::init`).
 - Opens the main window (1200×800, centered, min 800×500) with `title_bar::window_options()` and activates the app.
@@ -19,7 +20,7 @@ The desktop app binary. Entry point: `crates/kune/src/main.rs`.
 ## Dependencies
 
 - `gpui`, `gpui_platform`
-- [`assets`](assets.md), [`theme`](theme.md), [`title_bar`](title_bar.md), [`ui`](ui.md)
+- [`assets`](assets.md), [`paths`](paths.md), [`theme`](theme.md), [`title_bar`](title_bar.md), [`ui`](ui.md)
 
 ## Run
 
