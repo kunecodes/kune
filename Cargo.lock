@@ -2426,6 +2426,7 @@ dependencies = [
  "gpui_platform",
  "theme",
  "title_bar",
+ "ui",
 ]
 
 [[package]]
@@ -4768,6 +4769,7 @@ dependencies = [
  "assets",
  "gpui",
  "theme",
+ "unicode-segmentation",
 ]
 
 [[package]]

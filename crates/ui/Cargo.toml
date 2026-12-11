@@ -6,6 +6,7 @@ edition.workspace = true
 [dependencies]
 gpui.workspace = true
 theme = { path = "../theme" }
+unicode-segmentation.workspace = true
 
 [dev-dependencies]
 assets = { path = "../assets" }

@@ -2,6 +2,10 @@
 
 Shared UI components.
 
+## Setup
+
+Call `ui::init(cx)` once at startup; it registers the components' key bindings (`TextInput`).
+
 ## API
 
 ### Color
@@ -49,6 +53,34 @@ Text::new(agent.name.clone())
 ### Divider
 
 - `Divider::horizontal()` / `Divider::vertical()` — a 1px line in the theme's `border` color, spanning the parent's width / height. Implements `Styled`: `.w(...)`, `.mx_2()`, `.bg(...)` override the defaults.
+
+### TextInput
+
+A single-line text input. It owns its text, selection and focus, so it lives in an entity.
+
+- `cx.new(|cx| TextInput::new(window, cx)...)` — builder: `.placeholder(text)`, `.text(text)` (initial value), `.size(TextInputSize)` (`XSmall` 20px, `Small` 24px, `Medium` 28px default, `Large` 32px; same text sizes as `Button`), `.bordered(bool)` (default `true`), `.filled(bool)` (raised background, default `true`; independent of the border), `.start_icon(IconName)` (muted), `.disabled(bool)`, `.invalid(bool)` (danger border), `.masked(bool)`, `.max_length(chars)`.
+- At runtime: `.value()`, `.set_text(text, cx)` (clears undo history), `.select_all_text(cx)`, `.set_disabled(bool, window, cx)` (blurs if focused), `.set_invalid(bool, cx)`, `.set_masked(bool, cx)`.
+- Emits `TextInputEvent`: `Changed` (user edits, including undo; not `set_text`), `Submitted` (enter), `Cancelled` (escape; the keystroke still reaches parents), `Focused`, `Blurred`. Subscribe with `cx.subscribe(&input, |this, input, event: &TextInputEvent, cx| ...)`.
+- Implements `Focusable` and is a tab stop; focus it with `window.focus(&input.focus_handle(cx), cx)`.
+- `masked` draws one bullet per character, blocks copy and cut, and treats the text as one word. `max_length` counts characters and cuts off typing, pastes and IME input past it. Pasted newlines become spaces.
+- Keys (needs `ui::init(cx)`; "mod" is cmd on macOS, ctrl elsewhere):
+  - Moving: arrows, home / end, word left / right (ctrl-arrows; alt-arrows on macOS), cmd-arrows on macOS. Add shift to select. mod-a selects all.
+  - Deleting: backspace / delete, a word at a time with ctrl (alt on macOS), to the start with cmd-backspace on macOS.
+  - Clipboard: mod-c / x / v, plus ctrl-insert / shift-delete / shift-insert off macOS. Copy with nothing selected passes the keystroke on.
+  - Undo: mod-z; redo: mod-shift-z (and ctrl-y off macOS). Typing or deleting in one run within a second undoes as one step; a space, a caret jump, paste or cut starts a new one. Up to 200 steps.
+  - enter / escape emit `Submitted` / `Cancelled`; tab / shift-tab move focus.
+- Mouse: click places the caret, shift-click extends, drag selects. Double-click selects a word and dragging then extends by words; triple-click selects everything.
+- The 2px caret blinks every 530ms, stays solid while you type or move, and hides when the window isn't active. IME composition is underlined.
+- Long text scrolls horizontally to keep the caret in view. The selection shows only while focused.
+- Not yet: multi-line, right-click menu.
+
+```rust
+let search = cx.new(|cx| {
+    TextInput::new(window, cx)
+        .placeholder("Search agents")
+        .start_icon(IconName::Search)
+});
+```
 
 ### Tooltip
 
@@ -107,6 +139,6 @@ Button::new("new-agent")
 
 ## Dependencies
 
-- `gpui`
+- `gpui`, `unicode-segmentation`
 - [`theme`](theme.md)
 - dev: [`assets`](assets.md)

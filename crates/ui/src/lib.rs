@@ -5,6 +5,7 @@ mod icon;
 mod placement;
 mod spinner;
 mod text;
+mod text_input;
 mod tooltip;
 
 pub use button::{Button, ButtonSize, ButtonVariant, IconPosition};
@@ -14,4 +15,10 @@ pub use icon::{Icon, IconName, IconSize};
 pub use placement::{Align, Anchor, Placement, Side};
 pub use spinner::Spinner;
 pub use text::{Text, TextSize};
+pub use text_input::{TextInput, TextInputEvent, TextInputSize};
 pub use tooltip::{Tooltip, TooltipExt};
+
+/// Registers the components' key bindings. Call once at startup.
+pub fn init(cx: &mut gpui::App) {
+    text_input::bind_keys(cx);
+}

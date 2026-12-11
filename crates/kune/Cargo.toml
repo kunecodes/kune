@@ -9,3 +9,4 @@ gpui_platform.workspace = true
 assets = { path = "../assets" }
 theme = { path = "../theme" }
 title_bar = { path = "../title_bar" }
+ui = { path = "../ui" }
