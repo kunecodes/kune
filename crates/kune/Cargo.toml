@@ -10,3 +10,7 @@ assets = { path = "../assets" }
 theme = { path = "../theme" }
 title_bar = { path = "../title_bar" }
 ui = { path = "../ui" }
+
+# Compile Metal shaders at startup so builds don't need Xcode's Metal Toolchain.
+[target.'cfg(target_os = "macos")'.dependencies]
+gpui_platform = { workspace = true, features = ["runtime_shaders"] }
