@@ -5,7 +5,16 @@ use std::{
 };
 
 pub fn ensure_dirs() -> io::Result<()> {
-    fs::create_dir_all(home_dir())
+    fs::create_dir_all(home_dir())?;
+    fs::create_dir_all(logs_dir())?;
+    fs::create_dir_all(data_dir())?;
+    fs::create_dir_all(identity_dir())?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(identity_dir(), fs::Permissions::from_mode(0o700))?;
+    }
+    Ok(())
 }
 
 pub fn home_dir() -> &'static Path {
@@ -20,6 +29,41 @@ pub fn home_dir() -> &'static Path {
             })
     });
     &DIR
+}
+
+pub fn settings_file() -> &'static Path {
+    static PATH: LazyLock<PathBuf> = LazyLock::new(|| home_dir().join("settings.json"));
+    &PATH
+}
+
+pub fn device_settings_file() -> &'static Path {
+    static PATH: LazyLock<PathBuf> = LazyLock::new(|| home_dir().join("device.json"));
+    &PATH
+}
+
+pub fn identity_dir() -> &'static Path {
+    static PATH: LazyLock<PathBuf> = LazyLock::new(|| home_dir().join("identity"));
+    &PATH
+}
+
+pub fn logs_dir() -> &'static Path {
+    static PATH: LazyLock<PathBuf> = LazyLock::new(|| home_dir().join("logs"));
+    &PATH
+}
+
+pub fn data_dir() -> &'static Path {
+    static PATH: LazyLock<PathBuf> = LazyLock::new(|| home_dir().join("data"));
+    &PATH
+}
+
+pub fn lock_file() -> &'static Path {
+    static PATH: LazyLock<PathBuf> = LazyLock::new(|| home_dir().join("kune.lock"));
+    &PATH
+}
+
+pub fn socket_path() -> &'static Path {
+    static PATH: LazyLock<PathBuf> = LazyLock::new(|| home_dir().join("kune.sock"));
+    &PATH
 }
 
 fn dir_name() -> &'static str {

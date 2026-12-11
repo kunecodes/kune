@@ -9,9 +9,21 @@ Filesystem locations used by Kune. No dependencies.
   - Otherwise, debug builds: `~/.kune.dev`
   - Otherwise, release builds: `~/.kune`
 
-Panics if `KUNE_HOME` is unset and the OS reports no home directory.
+  - Panics if `KUNE_HOME` is unset and the OS reports no home directory.
 
-- `paths::ensure_dirs() -> io::Result<()>` — creates Kune's directories (currently just `home_dir()`) if missing. Idempotent. `kune` calls it once at startup, before booting GPUI, and panics on error.
+Every other location lives directly under `home_dir()`, and each is computed once:
+
+| Function | Path | Purpose |
+| --- | --- | --- |
+| `settings_file()` | `settings.json` | Synced settings scope |
+| `device_settings_file()` | `device.json` | Device-only settings scope |
+| `identity_dir()` | `identity/` | Device ID and keys (`0700` on Unix) |
+| `logs_dir()` | `logs/` | Log files |
+| `data_dir()` | `data/` | SQLite databases |
+| `lock_file()` | `kune.lock` | Single-instance lock |
+| `socket_path()` | `kune.sock` | Single-instance IPC socket |
+
+- `paths::ensure_dirs() -> io::Result<()>` — creates `home_dir()`, `identity_dir()`, `logs_dir()` and `data_dir()` if missing, and sets `identity_dir()` to `0700` on Unix on every call. Idempotent. Files are not created. `kune` calls it once at startup, before booting GPUI, and panics on error.
 
 ## Conventions
 
