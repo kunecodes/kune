@@ -31,12 +31,15 @@ impl Spinner {
 
 impl RenderOnce for Spinner {
     fn render(self, _: &mut Window, _: &mut App) -> impl IntoElement {
-        Icon::new(IconName::Spinner)
-            .icon_size(self.size)
-            .color(self.color)
-            .timed_transform(TimedTransformation::rotation(
-                TURN,
-                Transformation::default(),
-            ))
+        spinning_icon(self.size).color(self.color)
     }
+}
+
+pub(crate) fn spinning_icon(size: IconSize) -> Icon {
+    Icon::new(IconName::Spinner)
+        .icon_size(size)
+        .timed_transform(TimedTransformation::rotation(
+            TURN,
+            Transformation::default(),
+        ))
 }

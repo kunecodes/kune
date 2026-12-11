@@ -8,7 +8,7 @@ use gpui::{
 };
 use theme::{ActiveTheme, ThemeColors};
 
-use crate::{Icon, IconName, IconSize, Tooltip, TooltipExt};
+use crate::{Icon, IconName, IconSize, Tooltip, TooltipExt, spinner::spinning_icon};
 
 const GROUP: &str = "ui-button";
 
@@ -125,6 +125,7 @@ pub struct Button {
     icon: Option<IconName>,
     icon_position: IconPosition,
     disabled: bool,
+    loading: bool,
     selected: bool,
     full_width: bool,
     on_click: Option<ClickHandler>,
@@ -140,6 +141,7 @@ impl Button {
             icon: None,
             icon_position: IconPosition::default(),
             disabled: false,
+            loading: false,
             selected: false,
             full_width: false,
             on_click: None,
@@ -173,6 +175,12 @@ impl Button {
 
     pub fn disabled(mut self, disabled: bool) -> Self {
         self.disabled = disabled;
+        self
+    }
+
+    /// Shows a spinner in place of the icon (or before the label) and ignores clicks.
+    pub fn loading(mut self, loading: bool) -> Self {
+        self.loading = loading;
         self
     }
 
@@ -213,7 +221,7 @@ impl RenderOnce for Button {
     fn render(mut self, _: &mut Window, cx: &mut App) -> impl IntoElement {
         let m = self.size.metrics();
         let c = self.variant.colors(&cx.theme().colors);
-        let enabled = !self.disabled;
+        let enabled = !self.disabled && !self.loading;
         let (bg, fg) = if self.selected {
             (c.selected_bg, c.hover_fg)
         } else {
@@ -221,15 +229,23 @@ impl RenderOnce for Button {
         };
 
         // An svg doesn't inherit text color, so the icon tracks the button's hover itself.
-        let icon = self.icon.map(|name| {
-            Icon::new(name)
-                .icon_size(m.icon)
-                .text_color(fg)
-                .when(enabled, |icon| {
-                    icon.group_hover(GROUP, move |style| style.text_color(c.hover_fg))
-                })
-        });
-        let (start_icon, end_icon) = match self.icon_position {
+        let icon = if self.loading {
+            Some(spinning_icon(m.icon).text_color(fg))
+        } else {
+            self.icon.map(|name| {
+                Icon::new(name)
+                    .icon_size(m.icon)
+                    .text_color(fg)
+                    .when(enabled, |icon| {
+                        icon.group_hover(GROUP, move |style| style.text_color(c.hover_fg))
+                    })
+            })
+        };
+        let position = match self.icon {
+            Some(_) => self.icon_position,
+            None => IconPosition::Start,
+        };
+        let (start_icon, end_icon) = match position {
             IconPosition::Start => (icon, None),
             IconPosition::End => (None, icon),
         };
@@ -259,7 +275,7 @@ impl RenderOnce for Button {
             .when_some(c.border, |this, border| {
                 this.border_1().border_color(border)
             })
-            .when(self.disabled, |this| this.opacity(0.5))
+            .when(self.disabled || self.loading, |this| this.opacity(0.5))
             .when(enabled, |this| {
                 this.cursor_pointer()
                     .hover(move |style| style.bg(c.hover_bg).text_color(c.hover_fg))

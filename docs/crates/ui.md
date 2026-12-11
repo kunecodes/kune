@@ -80,11 +80,12 @@ Placement::new(anchor.bounds()?, menu).side(Side::Bottom).align(Align::Start)
 
 ### Button
 
-- `Button::new(id)` — builder. `.label(text)`, `.icon(IconName)`, `.icon_position(IconPosition::{Start, End})`, `.variant(ButtonVariant)`, `.size(ButtonSize)`, `.disabled(bool)`, `.selected(bool)`, `.full_width(bool)`, `.on_click(|event, window, cx| ...)`.
+- `Button::new(id)` — builder. `.label(text)`, `.icon(IconName)`, `.icon_position(IconPosition::{Start, End})`, `.variant(ButtonVariant)`, `.size(ButtonSize)`, `.disabled(bool)`, `.loading(bool)`, `.selected(bool)`, `.full_width(bool)`, `.on_click(|event, window, cx| ...)`.
 - Without a label it renders as a square icon button.
 - Variants: `Default` (raised fill), `Accent` (accent fill), `Destructive` (danger at 15% opacity, danger text), `Outline` (border, no fill), `Ghost` (no fill, muted text).
 - Sizes (height / text / icon): `XSmall` 20/12/12, `Small` 24/12/14, `Medium` 28/13/16 (default), `Large` 32/14/20.
 - `selected` gives a persistent highlight (toggles, tabs). Enabled buttons show a pointer cursor. `disabled` is 50% opacity, drops the pointer and hover/active and never calls `on_click`.
+- `loading` swaps the icon for a spinner in the same spot (or puts one before the label if there's no icon) and, like `disabled`, is 50% opacity without the pointer, hover/active or `on_click`.
 - Implements `Styled`, `InteractiveElement` and `StatefulInteractiveElement`; styles set through them override the button's own (`.w(...)`, `.occlude()`). Tooltips: `.with_tooltip(Tooltip)`.
 
 ```rust
