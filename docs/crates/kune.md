@@ -6,7 +6,7 @@ The desktop app binary. Entry point: `crates/kune/src/main.rs`.
 
 - Boots the GPUI application via `gpui_platform::application()` with `assets::Assets` as the asset source.
 - Calls each crate's `init(cx)` before opening windows (currently `theme::init`).
-- Opens the main window (500×500, centered, min 360×240) with `title_bar::window_options()` and activates the app.
+- Opens the main window (1200×800, centered, min 800×500) with `title_bar::window_options()` and activates the app.
 - Quits when the last window closes (`QuitMode::LastWindowClosed`).
 
 ## Notes

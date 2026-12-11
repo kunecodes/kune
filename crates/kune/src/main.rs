@@ -46,11 +46,11 @@ fn main() {
         .with_quit_mode(QuitMode::LastWindowClosed)
         .run(|cx: &mut App| {
             theme::init(cx);
-            let bounds = Bounds::centered(None, size(px(500.0), px(500.0)), cx);
+            let bounds = Bounds::centered(None, size(px(1200.0), px(800.0)), cx);
             cx.open_window(
                 WindowOptions {
                     window_bounds: Some(WindowBounds::Windowed(bounds)),
-                    window_min_size: Some(size(px(360.0), px(240.0))),
+                    window_min_size: Some(size(px(800.0), px(500.0))),
                     ..title_bar::window_options()
                 },
                 |_, cx| {
