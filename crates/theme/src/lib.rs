@@ -47,6 +47,11 @@ impl Theme {
     }
 }
 
+/// File stems of the built-in themes, the values `settings.theme` accepts.
+pub fn builtin_names() -> impl Iterator<Item = &'static str> {
+    THEMES.iter().map(|(stem, _)| *stem)
+}
+
 pub trait ActiveTheme {
     fn theme(&self) -> &Theme;
 }

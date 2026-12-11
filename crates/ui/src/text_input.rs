@@ -251,6 +251,7 @@ pub struct TextInput {
     bordered: bool,
     filled: bool,
     start_icon: Option<IconName>,
+    clearable: bool,
     disabled: bool,
     invalid: bool,
     masked: bool,
@@ -317,6 +318,7 @@ impl TextInput {
             bordered: true,
             filled: true,
             start_icon: None,
+            clearable: false,
             disabled: false,
             invalid: false,
             masked: false,
@@ -372,6 +374,12 @@ impl TextInput {
 
     pub fn start_icon(mut self, icon: IconName) -> Self {
         self.start_icon = Some(icon);
+        self
+    }
+
+    /// An × at the end, while there's text, that clears it (one undo step). Default `false`.
+    pub fn clearable(mut self, clearable: bool) -> Self {
+        self.clearable = clearable;
         self
     }
 
@@ -1413,6 +1421,39 @@ impl Render for TextInput {
                     .flex_1()
                     .min_w_0()
                     .child(TextElement { input: cx.entity() }),
+            )
+            .when(
+                self.clearable && enabled && !self.content.is_empty(),
+                |this| {
+                    let hover = colors.text;
+                    this.child(
+                        div()
+                            .id("clear")
+                            .group("ui-text-input-clear")
+                            .flex_none()
+                            .flex()
+                            .items_center()
+                            .h(m.line_height)
+                            .cursor_pointer()
+                            .child(
+                                Icon::new(IconName::WindowClose)
+                                    .icon_size(m.icon)
+                                    .color(Color::Muted)
+                                    .group_hover("ui-text-input-clear", move |style| {
+                                        style.text_color(hover)
+                                    }),
+                            )
+                            .on_mouse_down(
+                                MouseButton::Left,
+                                cx.listener(|this, _, window, cx| {
+                                    cx.stop_propagation();
+                                    let all = 0..this.content.len();
+                                    this.edit(all, "", EditKind::Other, window, cx);
+                                    window.focus(&this.focus_handle, cx);
+                                }),
+                            ),
+                    )
+                },
             )
     }
 }

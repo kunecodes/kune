@@ -34,6 +34,7 @@ pub enum ModalWidth {
     #[default]
     Medium,
     Large,
+    XLarge,
 }
 
 impl ModalWidth {
@@ -42,6 +43,7 @@ impl ModalWidth {
             ModalWidth::Small => px(360.),
             ModalWidth::Medium => px(480.),
             ModalWidth::Large => px(640.),
+            ModalWidth::XLarge => px(880.),
         }
     }
 }
@@ -58,6 +60,8 @@ pub struct Modal {
     content: Option<AnyElement>,
     footer: Option<AnyElement>,
     width: ModalWidth,
+    height: Option<Pixels>,
+    bare: bool,
     show_close: bool,
     dismiss_on_overlay_click: bool,
     dismiss_on_escape: bool,
@@ -74,6 +78,8 @@ impl Modal {
             content: None,
             footer: None,
             width: ModalWidth::default(),
+            height: None,
+            bare: false,
             show_close: true,
             dismiss_on_overlay_click: true,
             dismiss_on_escape: true,
@@ -114,6 +120,19 @@ impl Modal {
     /// Default `Medium`.
     pub fn width(mut self, width: ModalWidth) -> Self {
         self.width = width;
+        self
+    }
+
+    /// A fixed height, still kept 64px shorter than the window. Default: fits the content.
+    pub fn height(mut self, height: Pixels) -> Self {
+        self.height = Some(height);
+        self
+    }
+
+    /// The content fills the panel and draws everything itself: no padding, header, footer,
+    /// close button or scrolling. Default `false`.
+    pub fn bare(mut self, bare: bool) -> Self {
+        self.bare = bare;
         self
     }
 
@@ -200,7 +219,7 @@ impl State {
 }
 
 impl RenderOnce for Modal {
-    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+    fn render(mut self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         // Separate from `State`, which is dropped once it's gone so a reopened modal starts
         // fresh.
         let presence = window.use_keyed_state(
@@ -261,7 +280,9 @@ impl RenderOnce for Modal {
         let colors = cx.theme().colors.clone();
         let viewport = window.viewport_size();
         let dismiss = self.on_dismiss;
-        let has_header = self.title.is_some() || self.description.is_some();
+        let bare = self.bare;
+        let has_header = !bare && (self.title.is_some() || self.description.is_some());
+        let show_close = !bare && self.show_close;
 
         let panel = div()
             .id("modal-panel")
@@ -271,8 +292,8 @@ impl RenderOnce for Modal {
             .relative()
             .flex()
             .flex_col()
-            .gap(px(16.))
-            .py(px(20.))
+            .when(!bare, |this| this.gap(px(16.)).py(px(20.)))
+            .when_some(self.height, |this, height| this.h(height))
             .w(self.width.px())
             .max_w(viewport.width - px(32.))
             .max_h(viewport.height - px(64.))
@@ -304,7 +325,7 @@ impl RenderOnce for Modal {
                         .flex_col()
                         .gap(px(4.))
                         .px(px(20.))
-                        .when(self.show_close, |this| this.pr(px(52.)))
+                        .when(show_close, |this| this.pr(px(52.)))
                         .children(self.title.map(|title| {
                             Text::new(title)
                                 .size(TextSize::Large)
@@ -316,20 +337,23 @@ impl RenderOnce for Modal {
                         ),
                 )
             })
+            .when_some(self.content.take().filter(|_| bare), |this, content| {
+                this.child(div().flex_1().min_h(px(0.)).flex().child(content))
+            })
             .when_some(self.content, |this, content| {
                 this.child(
                     div()
                         .id("modal-content")
                         .min_h(px(0.))
                         .px(px(20.))
-                        .when(self.show_close && !has_header, |this| this.pr(px(52.)))
+                        .when(show_close && !has_header, |this| this.pr(px(52.)))
                         .overflow_y_scroll()
                         .track_scroll(&scroll)
                         .child(content),
                 )
                 .child(Scrollbar::vertical(&scroll))
             })
-            .when_some(self.footer, |this, footer| {
+            .when_some(self.footer.filter(|_| !bare), |this, footer| {
                 this.child(
                     div()
                         .flex()
@@ -339,7 +363,7 @@ impl RenderOnce for Modal {
                         .child(footer),
                 )
             })
-            .when(self.show_close, |this| {
+            .when(show_close, |this| {
                 let dismiss = dismiss.clone();
                 this.child(
                     div().absolute().top(px(14.)).right(px(14.)).child(

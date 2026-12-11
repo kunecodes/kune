@@ -2,10 +2,12 @@ use gpui::{
     AppContext, Context, Entity, FocusHandle, InteractiveElement, IntoElement, ParentElement,
     Render, Styled, Subscription, Window, div,
 };
+use settings_ui::SettingsModal;
 use theme::ActiveTheme;
 
 use crate::{
-    ToggleLeftSidebar, ToggleRightSidebar, rail::rail, top_bar::top_bar, workbench::Workbench,
+    OpenSettings, ToggleLeftSidebar, ToggleRightSidebar, rail::rail, top_bar::top_bar,
+    workbench::Workbench,
 };
 
 /// The window's root view: the top bar across the top, the rail down the left and the
@@ -13,6 +15,7 @@ use crate::{
 pub struct AppShell {
     focus_handle: FocusHandle,
     workbench: Entity<Workbench>,
+    settings_open: bool,
     _workbench_observer: Subscription,
 }
 
@@ -27,12 +30,18 @@ impl AppShell {
         Self {
             focus_handle,
             workbench,
+            settings_open: false,
             _workbench_observer,
         }
     }
 
     pub fn workbench(&self) -> &Entity<Workbench> {
         &self.workbench
+    }
+
+    fn open_settings(&mut self, _: &OpenSettings, _: &mut Window, cx: &mut Context<Self>) {
+        self.settings_open = true;
+        cx.notify();
     }
 
     fn toggle_left_sidebar(
@@ -66,6 +75,7 @@ impl Render for AppShell {
             .track_focus(&self.focus_handle)
             .on_action(cx.listener(Self::toggle_left_sidebar))
             .on_action(cx.listener(Self::toggle_right_sidebar))
+            .on_action(cx.listener(Self::open_settings))
             .relative()
             .size_full()
             .flex()
@@ -94,6 +104,20 @@ impl Render for AppShell {
                             .h_full()
                             .child(self.workbench.clone()),
                     ),
+            )
+            .child(
+                SettingsModal::new("settings")
+                    .open(self.settings_open)
+                    .on_dismiss({
+                        let this = cx.entity().downgrade();
+                        move |_, cx| {
+                            this.update(cx, |this, cx| {
+                                this.settings_open = false;
+                                cx.notify();
+                            })
+                            .ok();
+                        }
+                    }),
             )
             .children(platform::resize_handles(window))
     }

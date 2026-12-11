@@ -8,4 +8,7 @@ use gpui::actions;
 pub use app_shell::AppShell;
 pub use workbench::Workbench;
 
-actions!(app_shell, [ToggleLeftSidebar, ToggleRightSidebar]);
+actions!(
+    app_shell,
+    [ToggleLeftSidebar, ToggleRightSidebar, OpenSettings]
+);

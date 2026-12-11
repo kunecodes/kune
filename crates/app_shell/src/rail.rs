@@ -1,4 +1,5 @@
-use gpui::{App, IntoElement, ParentElement, Styled, div, px};
+use crate::OpenSettings;
+use gpui::{Action, App, IntoElement, ParentElement, Styled, div, px};
 use platform::TITLE_BAR_HEIGHT;
 use theme::ActiveTheme;
 use ui::{Button, ButtonVariant, IconName, Side, Tooltip, TooltipExt};
@@ -29,6 +30,7 @@ pub(crate) fn rail(cx: &App) -> impl IntoElement {
             Button::new("rail-settings")
                 .icon(IconName::Settings)
                 .variant(ButtonVariant::Ghost)
-                .with_tooltip(Tooltip::new("Settings").side(Side::Right)),
+                .with_tooltip(Tooltip::new("Settings").side(Side::Right))
+                .on_click(|_, window, cx| window.dispatch_action(OpenSettings.boxed_clone(), cx)),
         )
 }

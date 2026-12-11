@@ -16,6 +16,7 @@ User settings, split into two typed scopes, each with its own JSON file.
   - `cx.update_settings(|s| ...)`: applies the change and saves `settings.json` right away. No-op if nothing changed.
   - `cx.update_device_settings(|s| ...)`: applies the change and saves `device.json` 500ms after the last update, and on quit. No-op if nothing changed.
 - To react to changes, use `cx.observe_global::<SyncedSettings>(...)` (or `DeviceSettings`). Changes also call `refresh_windows()`.
+- `settings::ensure_settings_file(cx)`: writes `settings.json` with the current settings if it doesn't exist, so there's a file to open in an editor.
 - `settings::VERSION`: the current schema version of both files.
 
 ```rust

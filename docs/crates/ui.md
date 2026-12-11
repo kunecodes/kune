@@ -90,7 +90,7 @@ Checkbox::new("all")
 
 A text input, single-line by default or multi-line with `.multiline(true)`. It owns its text, selection and focus, so it lives in an entity.
 
-- `cx.new(|cx| TextInput::new(window, cx)...)` — builder: `.placeholder(text)`, `.text(text)` (initial value), `.size(InputSize)` (`XSmall` 20px, `Small` 24px, `Medium` 28px default, `Large` 32px; same text sizes as `Button`), `.bordered(bool)` (default `true`), `.filled(bool)` (raised background, default `true`; independent of the border), `.start_icon(IconName)` (muted), `.disabled(bool)`, `.invalid(bool)` (danger border), `.masked(bool)`, `.max_length(chars)`.
+- `cx.new(|cx| TextInput::new(window, cx)...)` — builder: `.placeholder(text)`, `.text(text)` (initial value), `.size(InputSize)` (`XSmall` 20px, `Small` 24px, `Medium` 28px default, `Large` 32px; same text sizes as `Button`), `.bordered(bool)` (default `true`), `.filled(bool)` (raised background, default `true`; independent of the border), `.start_icon(IconName)` (muted), `.clearable(bool)` (an × at the end while there's text; clicking it clears the text as one undo step, emits `Changed` and keeps focus), `.disabled(bool)`, `.invalid(bool)` (danger border), `.masked(bool)`, `.max_length(chars)`.
 - Multi-line: `.multiline(bool)`, `.min_rows(n)` (default 3), `.max_rows(n)` (default 10), `.submit_on_enter(bool)` (default `false`).
   - Long lines wrap at the input's width. The input grows with its text (or placeholder) from `min_rows` to `max_rows`, then scrolls: with the wheel, and to keep the caret in view. At either end the wheel goes on to whatever scrolls around the input.
   - The first row lines up with a single-line input of the same size, and the start icon stays beside it.
@@ -268,7 +268,8 @@ Select::new("model", vec![
 
 A dialog centred over the dimmed window. Render it with `.open(bool)` from your state and set that to `false` in `on_dismiss`; it animates out, then renders nothing. Rendering it only while open also works, without the exit animation.
 
-- `Modal::new(id)` — builder: `.open(bool)` (default `true`), `.title(text)`, `.description(text)`, `.content(element)`, `.footer(element)`, `.width(ModalWidth)` (`Small` 360px, `Medium` 480px default, `Large` 640px), `.show_close(bool)`, `.dismiss_on_overlay_click(bool)`, `.dismiss_on_escape(bool)` (all default `true`), `.on_dismiss(|window, cx| ...)`.
+- `Modal::new(id)` — builder: `.open(bool)` (default `true`), `.title(text)`, `.description(text)`, `.content(element)`, `.footer(element)`, `.width(ModalWidth)` (`Small` 360px, `Medium` 480px default, `Large` 640px, `XLarge` 880px), `.height(px)` (fixed, still kept 64px shorter than the window; default fits the content), `.bare(bool)`, `.show_close(bool)`, `.dismiss_on_overlay_click(bool)`, `.dismiss_on_escape(bool)` (all default `true`), `.on_dismiss(|window, cx| ...)`.
+- `bare`: the content fills the panel and draws everything itself (no padding, header, footer, × or scrolling). Overlay, animation, focus trapping and escape still apply. Children don't get clipped to the 12px corners, so round their outer corners to 11px.
 - `on_dismiss` is called by the × button, a mouse down on the overlay and escape. Footer buttons close it themselves.
 - Layout: 20px padding, 16px between header, content and footer. The title is `Large` semibold and the description muted, with room kept for the × (top-right, ghost). The footer is right-aligned; pass one element (a `div` of buttons).
 - It stays 32px narrower and 64px shorter than the window; past that the content scrolls with a `Scrollbar`, keeping header and footer in view.

@@ -7,5 +7,6 @@ edition.workspace = true
 gpui.workspace = true
 platform = { path = "../platform" }
 settings = { path = "../settings" }
+settings_ui = { path = "../settings_ui" }
 theme = { path = "../theme" }
 ui = { path = "../ui" }

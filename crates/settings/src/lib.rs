@@ -92,6 +92,14 @@ pub fn init(cx: &mut App) {
     watch(stamp, cx);
 }
 
+/// Writes `settings.json` with the current settings if it doesn't exist yet, so there's a file
+/// to open in an editor.
+pub fn ensure_settings_file(cx: &App) {
+    if !paths::settings_file().exists() {
+        save_settings(cx);
+    }
+}
+
 struct SyncedStore {
     /// False while the file on disk is broken, so we don't clobber the user's edit.
     writable: bool,

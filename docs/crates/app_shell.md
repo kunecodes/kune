@@ -21,7 +21,7 @@ The window's layout: the top bar, the rail and the workbench. Named `app_shell` 
   - `Workbench::new(cx)` restores the sidebars' open state and widths from the device settings.
   - `.left_sidebar_open()`, `.right_sidebar_open()`, `.toggle_left_sidebar(cx)`, `.toggle_right_sidebar(cx)`; toggles save.
   - `.left_sidebar_width()`, `.right_sidebar_width()`, `.set_left_sidebar_width(px, cx)`, `.set_right_sidebar_width(px, cx)`; setters clamp and save.
-- Actions: `ToggleLeftSidebar`, `ToggleRightSidebar`. The top bar's toggles dispatch them; no key bindings yet (shortcuts will come from settings).
+- Actions: `ToggleLeftSidebar`, `ToggleRightSidebar`, `OpenSettings`. The top bar's toggles and the rail's settings button dispatch them; no key bindings yet (shortcuts will come from settings).
 
 ```rust
 cx.open_window(options, |window, cx| cx.new(|cx| AppShell::new(window, cx)))
@@ -30,7 +30,7 @@ cx.open_window(options, |window, cx| cx.new(|cx| AppShell::new(window, cx)))
 ## Layout
 
 - Top bar (`top_bar.rs`): `platform::TitleBar` with the left sidebar toggle and back / forward on the left, a `tabs` slot filling the middle (drag area for now), and the right sidebar toggle on the right. Buttons are ghost, 28px, and `.occlude()` (Windows drag area). Tooltips open below. A sidebar toggle shows its `-filled` icon while that sidebar is open.
-- Rail (`rail.rs`): `TITLE_BAR_HEIGHT` wide (40px), border on the right. Category buttons go in the top stack; settings is pinned to the bottom. Tooltips open to the right.
+- Rail (`rail.rs`): `TITLE_BAR_HEIGHT` wide (40px), border on the right. Category buttons go in the top stack; settings is pinned to the bottom and opens the [`SettingsModal`](settings_ui.md), which `AppShell` renders and closes on dismiss. Tooltips open to the right.
 - Workbench (`workbench.rs`): both sidebars are `ui::ResizablePanel`s on `surface` with a border toward the center, resized by dragging that border; the center fills the rest on `bg`. Both sidebars are open by default.
 
 | Sidebar | Default | Min | Max |
@@ -43,11 +43,11 @@ cx.open_window(options, |window, cx| cx.new(|cx| AppShell::new(window, cx)))
 
 ## Not yet
 
-- Tabs, back / forward history (buttons are disabled), rail categories, settings (the button does nothing).
+- Tabs, back / forward history (buttons are disabled), rail categories.
 - Every region is a muted placeholder label.
 - Nothing stops the two sidebars from squeezing the center to nothing in a narrow window.
 
 ## Dependencies
 
 - `gpui`
-- [`platform`](platform.md), [`settings`](settings.md), [`theme`](theme.md), [`ui`](ui.md)
+- [`platform`](platform.md), [`settings`](settings.md), [`settings_ui`](settings_ui.md), [`theme`](theme.md), [`ui`](ui.md)

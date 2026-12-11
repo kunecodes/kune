@@ -9,6 +9,7 @@ Global color theme for the UI.
 - `Theme { name, colors: ThemeColors }`
 - `Theme::builtin(name) -> Option<Theme>` — the embedded theme `assets/themes/<name>.json`.
 - `Theme::dark()` — the embedded dark theme, the default.
+- `theme::builtin_names()` — file stems of the built-in themes, the values `settings.theme` accepts.
 
 ```rust
 use theme::ActiveTheme;

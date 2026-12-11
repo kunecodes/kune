@@ -1,0 +1,63 @@
+# settings_ui
+
+The settings dialog. A separate crate because `settings` sits below `theme` and `ui`, so it can't render anything itself.
+
+```
+┌──────────────────┬───────────────────────────────────────────┐
+│ [⌕ Search    ×]  │ Appearance                              × │
+│                  ├───────────────────────────────────────────┤
+│ Interface        │ Theme                       [ Dark    ⇅ ] │
+│ ◐ Appearance     │ Colors for the whole app.                 │
+│                  │                                           │
+│ Developer        │                                           │
+│ ▢ Files          │                                           │
+└──────────────────┴───────────────────────────────────────────┘
+```
+
+## API
+
+- `SettingsModal::new(id)` — builder: `.open(bool)` (default `true`), `.on_dismiss(|window, cx| ...)`. Controlled like `ui::Modal`: render it with `open` from your state and set that to `false` in `on_dismiss`, which the ×, an overlay click and escape call. It can sit anywhere in the tree.
+
+```rust
+.child(
+    SettingsModal::new("settings")
+        .open(self.settings_open)
+        .on_dismiss(move |_, cx| view.update(cx, |this, cx| this.close_settings(cx)).ok()),
+)
+```
+
+## Layout
+
+A `bare` `ui::Modal`, `XLarge` (880px) by 600px, split in two:
+
+- Sidebar (220px, `surface`, border on the right, scrolls): a clearable search input, then the categories under group headings (muted, 16px between groups). Category rows are 32px: muted icon and `Large` label; hovered or selected rows get the `hover` background and the selected one's icon brightens.
+- Content (`bg`): a 56px header with the title (16px semibold) and a ghost × on the right, a border below, then the settings as rows (label and muted description on the left, control on the right) split by dividers. Scrolls with a `Scrollbar`.
+- The state (`SettingsView`: search input, selected category, scroll) lives in element state under the modal's id, so it survives closing. Each time it opens the search is cleared and focused; the category stays.
+
+## Search
+
+- Case-insensitive substring match against the category name, each setting's label and its keywords.
+- While searching, the header says "Search results", no category is highlighted, and the content lists the matches from every category under its name. A category whose name matches shows all its settings.
+- No matches: a muted search icon and "No settings match".
+- Clicking a category clears the search and shows that category.
+
+## Categories
+
+| Group | Category | Setting | Control | Writes |
+| --- | --- | --- | --- | --- |
+| Interface | Appearance | Theme | `Select` of `theme::builtin_names()`, labeled by each theme's `name` | `settings.theme` |
+| Developer | Files | Settings file | Open: `settings::ensure_settings_file` then `open_with_system` | — |
+| Developer | Files | Data folder | Open: `open_with_system(paths::home_dir())` | — |
+
+Everything lives in `categories.rs`. To add a setting, add an `Item { label, keywords, row }` to its category in `Category::items`; `row` builds the whole row, usually with the `row(label, description, control)` helper. A new category is a `Category` variant (label, icon, items) listed in a `Group` in `GROUPS`.
+
+Groups with `dev_only: true` (Developer) show in debug builds only, in the sidebar and in search.
+
+## Not yet
+
+- Keybindings: nothing applies them yet, so they're only editable in `settings.json`.
+
+## Dependencies
+
+- `gpui`
+- [`paths`](paths.md), [`settings`](settings.md), [`theme`](theme.md), [`ui`](ui.md)
