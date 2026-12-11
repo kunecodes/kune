@@ -1,11 +1,15 @@
 use std::path::Path;
 
 use gpui::{
-    AnyElement, App, FontWeight, IntoElement, ParentElement, SharedString, Styled, div, px,
+    AnyElement, App, FontWeight, InteractiveElement, IntoElement, ParentElement, SharedString,
+    StatefulInteractiveElement, Styled, div, prelude::FluentBuilder, px,
 };
-use settings::Settings;
-use theme::Theme;
-use ui::{Button, Color, IconName, Select, SelectOption, Text, TextSize};
+use settings::{Settings, SyncedSettings};
+use theme::{ActiveTheme, Theme};
+use ui::{
+    Button, Color, Icon, IconName, IconSize, Select, SelectOption, Text, TextSize, Tooltip,
+    TooltipExt,
+};
 
 /// A heading in the sidebar and the categories under it.
 pub(crate) struct Group {
@@ -116,6 +120,63 @@ fn row(
     description: impl Into<SharedString>,
     control: impl IntoElement,
 ) -> AnyElement {
+    row_with_reset(label.into(), description.into(), None, control)
+}
+
+/// A `row` for a setting with a default: while `modified`, a dot after the label turns into a
+/// reset button on hover.
+fn setting_row(
+    label: &'static str,
+    description: impl Into<SharedString>,
+    modified: bool,
+    reset: impl Fn(&mut App) + 'static,
+    control: impl IntoElement,
+    cx: &App,
+) -> AnyElement {
+    let reset = modified.then(|| reset_button(label, reset, cx));
+    row_with_reset(label.into(), description.into(), reset, control)
+}
+
+fn reset_button(label: &'static str, reset: impl Fn(&mut App) + 'static, cx: &App) -> AnyElement {
+    const GROUP: &str = "settings-reset";
+    div()
+        .id(SharedString::from(format!("settings-reset-{label}")))
+        .group(GROUP)
+        .relative()
+        .size(px(16.))
+        .flex()
+        .items_center()
+        .justify_center()
+        .cursor_pointer()
+        .child(
+            div()
+                .size(px(6.))
+                .rounded_full()
+                .bg(cx.theme().colors.text)
+                .group_hover(GROUP, |style| style.opacity(0.)),
+        )
+        .child(
+            div()
+                .absolute()
+                .inset_0()
+                .flex()
+                .items_center()
+                .justify_center()
+                .opacity(0.)
+                .group_hover(GROUP, |style| style.opacity(1.))
+                .child(Icon::new(IconName::Reset).icon_size(IconSize::Small)),
+        )
+        .on_click(move |_, _, cx| reset(cx))
+        .with_tooltip(Tooltip::new("Reset to default"))
+        .into_any_element()
+}
+
+fn row_with_reset(
+    label: SharedString,
+    description: SharedString,
+    reset: Option<AnyElement>,
+    control: impl IntoElement,
+) -> AnyElement {
     div()
         .flex()
         .items_center()
@@ -129,9 +190,16 @@ fn row(
                 .flex()
                 .flex_col()
                 .gap(px(2.))
-                .child(Text::new(label.into()).weight(FontWeight::MEDIUM))
                 .child(
-                    Text::new(description.into())
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(px(6.))
+                        .child(Text::new(label).weight(FontWeight::MEDIUM))
+                        .when_some(reset, |this, reset| this.child(reset)),
+                )
+                .child(
+                    Text::new(description)
                         .size(TextSize::Small)
                         .color(Color::Muted)
                         .truncate(true),
@@ -149,10 +217,17 @@ fn theme_row(cx: &App) -> AnyElement {
         })
         .collect();
     let current = SharedString::from(cx.settings().theme.clone());
+    let default = SyncedSettings::default().theme;
+    let modified = cx.settings().theme != default;
 
-    row(
+    setting_row(
         "Theme",
         "Colors for the whole app",
+        modified,
+        move |cx| {
+            let default = default.clone();
+            cx.update_settings(|settings| settings.theme = default);
+        },
         div().w(px(180.)).child(
             Select::new("settings-theme", options)
                 .value(Some(current))
@@ -162,6 +237,7 @@ fn theme_row(cx: &App) -> AnyElement {
                     cx.update_settings(|settings| settings.theme = stem);
                 }),
         ),
+        cx,
     )
 }
 
