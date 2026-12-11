@@ -27,10 +27,15 @@ impl Default for DeviceSettings {
 
 impl Global for DeviceSettings {}
 
-/// Sidebar sizes, in logical pixels. `None` uses the app's default.
+/// Sidebar state. `None` uses the app's default.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct WorkbenchState {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub left_sidebar_open: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub right_sidebar_open: Option<bool>,
+    /// In logical pixels.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub left_sidebar_width: Option<f32>,
     #[serde(skip_serializing_if = "Option::is_none")]

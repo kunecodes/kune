@@ -239,8 +239,9 @@ mod tests {
                 display: None,
             }),
             workbench: WorkbenchState {
+                left_sidebar_open: Some(false),
                 left_sidebar_width: Some(300.0),
-                right_sidebar_width: None,
+                ..WorkbenchState::default()
             },
             ..DeviceSettings::default()
         };

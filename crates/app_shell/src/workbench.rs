@@ -42,12 +42,12 @@ pub struct Workbench {
 }
 
 impl Workbench {
-    /// Sidebar widths come from the device settings, as last left.
+    /// The sidebars come back from the device settings as they were last left.
     pub fn new(cx: &mut Context<Self>) -> Self {
         let saved = &cx.device_settings().workbench;
         Self {
-            left_sidebar_open: true,
-            right_sidebar_open: true,
+            left_sidebar_open: saved.left_sidebar_open.unwrap_or(true),
+            right_sidebar_open: saved.right_sidebar_open.unwrap_or(true),
             left_sidebar_width: LEFT_SIDEBAR.restore(saved.left_sidebar_width),
             right_sidebar_width: RIGHT_SIDEBAR.restore(saved.right_sidebar_width),
         }
@@ -71,26 +71,28 @@ impl Workbench {
 
     pub fn toggle_left_sidebar(&mut self, cx: &mut Context<Self>) {
         self.left_sidebar_open = !self.left_sidebar_open;
-        cx.notify();
+        self.save(cx);
     }
 
     pub fn toggle_right_sidebar(&mut self, cx: &mut Context<Self>) {
         self.right_sidebar_open = !self.right_sidebar_open;
-        cx.notify();
+        self.save(cx);
     }
 
     pub fn set_left_sidebar_width(&mut self, width: Pixels, cx: &mut Context<Self>) {
         self.left_sidebar_width = width.clamp(LEFT_SIDEBAR.min, LEFT_SIDEBAR.max);
-        self.save_widths(cx);
+        self.save(cx);
     }
 
     pub fn set_right_sidebar_width(&mut self, width: Pixels, cx: &mut Context<Self>) {
         self.right_sidebar_width = width.clamp(RIGHT_SIDEBAR.min, RIGHT_SIDEBAR.max);
-        self.save_widths(cx);
+        self.save(cx);
     }
 
-    fn save_widths(&self, cx: &mut Context<Self>) {
+    fn save(&self, cx: &mut Context<Self>) {
         let state = WorkbenchState {
+            left_sidebar_open: Some(self.left_sidebar_open),
+            right_sidebar_open: Some(self.right_sidebar_open),
             left_sidebar_width: Some(self.left_sidebar_width.as_f32()),
             right_sidebar_width: Some(self.right_sidebar_width.as_f32()),
         };
