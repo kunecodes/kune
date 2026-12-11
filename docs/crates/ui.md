@@ -35,6 +35,10 @@ Text::new(agent.name.clone())
     .truncate(true)
 ```
 
+### Divider
+
+- `Divider::horizontal()` / `Divider::vertical()` — a 1px line in the theme's `border` color, spanning the parent's width / height. Implements `Styled`: `.w(...)`, `.mx_2()`, `.bg(...)` override the defaults.
+
 ### Button
 
 - `Button::new(id)` — builder. `.label(text)`, `.icon(IconName)`, `.icon_position(IconPosition::{Start, End})`, `.variant(ButtonVariant)`, `.size(ButtonSize)`, `.disabled(bool)`, `.selected(bool)`, `.full_width(bool)`, `.on_click(|event, window, cx| ...)`.
