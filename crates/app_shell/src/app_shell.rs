@@ -80,7 +80,7 @@ impl Render for AppShell {
             .size_full()
             .flex()
             .flex_col()
-            .bg(colors.bg)
+            .bg(colors.surface)
             .border_1()
             .border_color(colors.border)
             .text_color(colors.text)

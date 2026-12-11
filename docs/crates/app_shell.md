@@ -31,7 +31,7 @@ cx.open_window(options, |window, cx| cx.new(|cx| AppShell::new(window, cx)))
 
 - Top bar (`top_bar.rs`): `platform::TitleBar` with the left sidebar toggle and back / forward on the left, a `tabs` slot filling the middle (drag area for now), and the right sidebar toggle on the right. Buttons are ghost, 28px, and `.occlude()` (Windows drag area). Tooltips open below. A sidebar toggle shows its `-filled` icon while that sidebar is open.
 - Rail (`rail.rs`): `TITLE_BAR_HEIGHT` wide (40px), no border. Category buttons go in the top stack; settings is pinned to the bottom and opens the [`SettingsModal`](settings_ui.md), which `AppShell` renders and closes on dismiss. Tooltips open to the right.
-- Workbench (`workbench.rs`): a framed box (1px `border`, 10px radius, `bg`) inset 6px from the window's right and bottom edges; the top bar and rail sit outside it on the window `bg` with no dividers. Both sidebars are `ui::ResizablePanel`s on the same `bg` as the center, split from it by a border, resized by dragging that border; the center fills the rest. Both sidebars are open by default.
+- Workbench (`workbench.rs`): a framed box (1px `border`, 10px radius, `bg`) inset 6px from the window's right and bottom edges; the top bar and rail sit outside it on `surface` with no dividers. Both sidebars are `ui::ResizablePanel`s on the same `bg` as the center, split from it by a border, resized by dragging that border; the center fills the rest. Both sidebars are open by default.
 
 | Sidebar | Default | Min | Max |
 | --- | --- | --- | --- |
