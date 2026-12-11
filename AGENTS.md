@@ -39,6 +39,12 @@ Icons are [Solar](https://icon-sets.iconify.design/solar/) SVGs in `assets/icons
 
 - Don't write comments by default. Add one only when the code can't explain itself: a constraint, a quirk of an external API, or an invariant. Keep it to 1–4 lines.
 
+## Errors
+
+- Library crates use `thiserror` enums when callers need to match on the error, e.g. `SettingsError::Parse` or `IdentityError::Corrupt`. Each crate owns its error type.
+- Binaries and other top-level code use `anyhow` and add `.context(...)` to errors.
+- No shared error crate; it turns into a dumping ground.
+
 ## Git
 
 - Commit messages follow Conventional Commits (`feat:`, `chore:`, `fix:`, …) with short subjects. Keep messages brief: a short subject line, body only when truly needed.
