@@ -1,0 +1,73 @@
+use gpui::{
+    Action, InteractiveElement, ParentElement, Styled, Window, div, prelude::FluentBuilder, px,
+};
+use platform::TitleBar;
+use ui::{Button, ButtonVariant, IconName, Side, Tooltip, TooltipExt};
+
+use crate::{ToggleLeftSidebar, ToggleRightSidebar};
+
+/// The title bar's contents: navigation on the left, tabs in the middle, panel toggles on the
+/// right.
+pub(crate) fn top_bar(left_open: bool, right_open: bool, window: &Window) -> TitleBar {
+    let traffic_lights = cfg!(target_os = "macos") && !window.is_fullscreen();
+
+    TitleBar::new()
+        .child(
+            div()
+                .flex_none()
+                .flex()
+                .items_center()
+                .gap(px(2.))
+                // Lines the sidebar toggle up with the rail's buttons below it.
+                .when(!traffic_lights, |this| this.pl(px(6.)))
+                .child(
+                    button(
+                        "toggle-left-sidebar",
+                        if left_open { IconName::SidebarLeftFilled } else { IconName::SidebarLeft },
+                    )
+                    .with_tooltip(
+                        Tooltip::new(if left_open { "Hide sidebar" } else { "Show sidebar" })
+                            .side(Side::Bottom),
+                    )
+                    .on_click(|_, window, cx| {
+                        window.dispatch_action(ToggleLeftSidebar.boxed_clone(), cx)
+                    }),
+                )
+                .child(
+                    button("go-back", IconName::ArrowLeft)
+                        .disabled(true)
+                        .with_tooltip(Tooltip::new("Back").side(Side::Bottom)),
+                )
+                .child(
+                    button("go-forward", IconName::ArrowRight)
+                        .disabled(true)
+                        .with_tooltip(Tooltip::new("Forward").side(Side::Bottom)),
+                ),
+        )
+        // Tabs go here. Until then it's part of the drag area.
+        .child(div().id("tabs").flex_1().min_w_0().h_full())
+        .child(
+            div().flex_none().flex().items_center().gap(px(2.)).pr(px(6.)).child(
+                button(
+                    "toggle-right-sidebar",
+                    if right_open { IconName::SidebarRightFilled } else { IconName::SidebarRight },
+                )
+                .with_tooltip(
+                    Tooltip::new(if right_open {
+                        "Hide right sidebar"
+                    } else {
+                        "Show right sidebar"
+                    })
+                    .side(Side::Bottom),
+                )
+                .on_click(|_, window, cx| {
+                    window.dispatch_action(ToggleRightSidebar.boxed_clone(), cx)
+                }),
+            ),
+        )
+}
+
+fn button(id: &'static str, icon: IconName) -> Button {
+    // `occlude` keeps Windows from treating the button as part of the native drag area.
+    Button::new(id).icon(icon).variant(ButtonVariant::Ghost).occlude()
+}

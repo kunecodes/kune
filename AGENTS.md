@@ -16,6 +16,7 @@ Kune ("together" in Esperanto) is a desktop app for running multiple coding agen
 Workspace crates live in `crates/`. Each has a doc in `docs/crates/`; read it before working on that crate, and update it when you change the crate's API or behavior. New crates get a new doc and an entry here.
 
 - `kune` — app binary; boots GPUI and opens the main window. [docs/crates/kune.md](docs/crates/kune.md)
+- `app_shell` — window layout: top bar, rail, and the `Workbench` (left sidebar, center, right sidebar). [docs/crates/app_shell.md](docs/crates/app_shell.md)
 - `assets` — embeds `assets/icons` and serves them as GPUI's `AssetSource`. [docs/crates/assets.md](docs/crates/assets.md)
 - `logging` — `tracing` setup: daily log file in `logs_dir()`, stderr in debug, `KUNE_LOG` filter, `log` bridge, panic hook. [docs/crates/logging.md](docs/crates/logging.md)
 - `paths` — filesystem locations (`~/.kune`, `~/.kune.dev` in debug). [docs/crates/paths.md](docs/crates/paths.md)
@@ -33,7 +34,7 @@ Workspace crates live in `crates/`. Each has a doc in `docs/crates/`; read it be
 
 ## Icons
 
-Icons are [Solar](https://icon-sets.iconify.design/solar/) SVGs in `assets/icons/`. Add only the ones you use: `bun scripts/icon.ts <icon>[=<file-name>] ...` (e.g. `home-2-linear`). `spinner.svg` is our own (Solar has no loading arc).
+Icons are [Solar](https://icon-sets.iconify.design/solar/) SVGs in `assets/icons/`. Add only the ones you use: `bun scripts/icon.ts [--flip] <icon>[=<file-name>] ...` (e.g. `home-2-linear`); `--flip` mirrors horizontally (`sidebar-left` is a flipped `sidebar-minimalistic-linear`). `spinner.svg` is our own (Solar has no loading arc), and `sidebar-{left,right}-filled.svg` are `sidebar-minimalistic-linear` with the panel filled in (from its `bold-duotone`).
 
 ## Code style
 

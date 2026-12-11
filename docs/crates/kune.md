@@ -16,12 +16,12 @@ The desktop app binary. Entry point: `crates/kune/src/main.rs`.
 - Release builds on Windows use `windows_subsystem = "windows"` to hide the console; debug builds keep it for logs and panics.
 - On macOS, `gpui_platform` needs the `font-kit` feature or no text renders (it's off by default and only logs a warning).
 - On macOS, `gpui_platform` is built with `runtime_shaders`, so Metal shaders compile at app startup instead of at build time. This lets the app build without Xcode's Metal Toolchain, at a small startup cost.
-- The root view is a placeholder (`HelloWorld`): a `TitleBar` on top, content below, and `platform::resize_handles` overlaid for Linux.
+- The root view is [`AppShell`](app_shell.md).
 
 ## Dependencies
 
 - `gpui`, `gpui_platform`
-- [`assets`](assets.md), [`logging`](logging.md), [`paths`](paths.md), [`platform`](platform.md), [`theme`](theme.md), [`ui`](ui.md)
+- [`app_shell`](app_shell.md), [`assets`](assets.md), [`logging`](logging.md), [`paths`](paths.md), [`platform`](platform.md), [`theme`](theme.md), [`ui`](ui.md)
 
 ## Run
 

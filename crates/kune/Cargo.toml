@@ -6,6 +6,7 @@ edition.workspace = true
 [dependencies]
 gpui.workspace = true
 gpui_platform.workspace = true
+app_shell = { path = "../app_shell" }
 assets = { path = "../assets" }
 logging = { path = "../logging" }
 paths = { path = "../paths" }

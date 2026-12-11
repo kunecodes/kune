@@ -1,0 +1,10 @@
+[package]
+name = "app_shell"
+version = "0.1.0"
+edition.workspace = true
+
+[dependencies]
+gpui.workspace = true
+platform = { path = "../platform" }
+theme = { path = "../theme" }
+ui = { path = "../ui" }
