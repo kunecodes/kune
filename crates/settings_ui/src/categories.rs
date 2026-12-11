@@ -152,7 +152,7 @@ fn theme_row(cx: &App) -> AnyElement {
 
     row(
         "Theme",
-        "Colors for the whole app.",
+        "Colors for the whole app",
         div().w(px(180.)).child(
             Select::new("settings-theme", options)
                 .value(Some(current))

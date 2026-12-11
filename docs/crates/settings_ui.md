@@ -7,7 +7,7 @@ The settings dialog. A separate crate because `settings` sits below `theme` and 
 │ [⌕ Search    ×]  │ Appearance                              × │
 │                  ├───────────────────────────────────────────┤
 │ Interface        │ Theme                       [ Dark    ⇅ ] │
-│ ◐ Appearance     │ Colors for the whole app.                 │
+│ ◐ Appearance     │ Colors for the whole app                  │
 │                  │                                           │
 │ Developer        │                                           │
 │ ▢ Files          │                                           │
