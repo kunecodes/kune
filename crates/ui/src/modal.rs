@@ -238,7 +238,9 @@ impl RenderOnce for Modal {
         );
         let open = self.open;
         let shown = presence.update(cx, |presence, cx| presence.step(open, window, cx));
-        if shown == 0. {
+        // Opening starts at 0, but the state has to exist on that first frame to record what
+        // had focus before anything inside (an input focused on the next frame) takes it.
+        if shown == 0. && !open {
             return Empty.into_any_element();
         }
 
