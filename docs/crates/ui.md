@@ -96,6 +96,23 @@ let prompt = cx.new(|cx| {
 });
 ```
 
+### Scrollbar
+
+- `Scrollbar::vertical(&handle)` / `Scrollbar::horizontal(&handle)` — for an element scrolled with `.track_scroll(&handle)` (a `gpui::ScrollHandle`). Builder: `.auto_hide(bool)` (default `true`), `.size(ScrollbarSize)` (`Small` 4px, `Medium` 6px default thumb thickness, 2px from the edge).
+- It draws over the right / bottom edge of the scrolled element's bounds, wherever it sits in the tree, and takes no layout space. Put it after the scrolled element (e.g. its next sibling) so it draws on top.
+- Shows only when there's something to scroll. With `auto_hide`, only while the pointer is over the scrolled element, while it scrolls, and for a second after.
+- Drag the thumb to scroll; click the track to jump the thumb there and keep dragging. The wheel still scrolls the element through the bar. The thumb is at least 24px long.
+- With both axes scrolling, each bar leaves the corner to the other.
+- Its state (drag, auto-hide timer) is keyed by axis and where the scrolled element sat last frame, since `ScrollHandle` has no identity. Moving the scroll area resets it.
+- The pointer leaving the window hides it: GPUI keeps the stale position, so it checks `window.is_window_hovered()` (Windows, Linux) and `MouseExitEvent` (macOS).
+
+```rust
+div()
+    .size_full()
+    .child(div().id("agents").size_full().overflow_y_scroll().track_scroll(&self.scroll).children(rows))
+    .child(Scrollbar::vertical(&self.scroll))
+```
+
 ### Tooltip
 
 - `Tooltip::new(title)` — builder. `.meta(text)` adds a second line in muted `XSmall`; `.side(Side)` (default `Top`); `.keybinding(keys)` (e.g. `"ctrl-n"`) is stored but not rendered until the `Kbd` component exists.
