@@ -17,7 +17,10 @@ pub struct Workbench {
 
 impl Workbench {
     pub fn new() -> Self {
-        Self { left_sidebar_open: true, right_sidebar_open: true }
+        Self {
+            left_sidebar_open: true,
+            right_sidebar_open: true,
+        }
     }
 
     pub fn left_sidebar_open(&self) -> bool {
@@ -77,10 +80,9 @@ impl Render for Workbench {
 }
 
 fn placeholder(label: impl Into<SharedString>) -> gpui::Div {
-    div()
-        .h_full()
-        .flex()
-        .items_center()
-        .justify_center()
-        .child(Text::new(label.into()).size(TextSize::Small).color(Color::Muted))
+    div().h_full().flex().items_center().justify_center().child(
+        Text::new(label.into())
+            .size(TextSize::Small)
+            .color(Color::Muted),
+    )
 }

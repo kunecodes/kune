@@ -23,11 +23,19 @@ pub(crate) fn top_bar(left_open: bool, right_open: bool, window: &Window) -> Tit
                 .child(
                     button(
                         "toggle-left-sidebar",
-                        if left_open { IconName::SidebarLeftFilled } else { IconName::SidebarLeft },
+                        if left_open {
+                            IconName::SidebarLeftFilled
+                        } else {
+                            IconName::SidebarLeft
+                        },
                     )
                     .with_tooltip(
-                        Tooltip::new(if left_open { "Hide sidebar" } else { "Show sidebar" })
-                            .side(Side::Bottom),
+                        Tooltip::new(if left_open {
+                            "Hide sidebar"
+                        } else {
+                            "Show sidebar"
+                        })
+                        .side(Side::Bottom),
                     )
                     .on_click(|_, window, cx| {
                         window.dispatch_action(ToggleLeftSidebar.boxed_clone(), cx)
@@ -47,27 +55,40 @@ pub(crate) fn top_bar(left_open: bool, right_open: bool, window: &Window) -> Tit
         // Tabs go here. Until then it's part of the drag area.
         .child(div().id("tabs").flex_1().min_w_0().h_full())
         .child(
-            div().flex_none().flex().items_center().gap(px(2.)).pr(px(6.)).child(
-                button(
-                    "toggle-right-sidebar",
-                    if right_open { IconName::SidebarRightFilled } else { IconName::SidebarRight },
-                )
-                .with_tooltip(
-                    Tooltip::new(if right_open {
-                        "Hide right sidebar"
-                    } else {
-                        "Show right sidebar"
-                    })
-                    .side(Side::Bottom),
-                )
-                .on_click(|_, window, cx| {
-                    window.dispatch_action(ToggleRightSidebar.boxed_clone(), cx)
-                }),
-            ),
+            div()
+                .flex_none()
+                .flex()
+                .items_center()
+                .gap(px(2.))
+                .pr(px(6.))
+                .child(
+                    button(
+                        "toggle-right-sidebar",
+                        if right_open {
+                            IconName::SidebarRightFilled
+                        } else {
+                            IconName::SidebarRight
+                        },
+                    )
+                    .with_tooltip(
+                        Tooltip::new(if right_open {
+                            "Hide right sidebar"
+                        } else {
+                            "Show right sidebar"
+                        })
+                        .side(Side::Bottom),
+                    )
+                    .on_click(|_, window, cx| {
+                        window.dispatch_action(ToggleRightSidebar.boxed_clone(), cx)
+                    }),
+                ),
         )
 }
 
 fn button(id: &'static str, icon: IconName) -> Button {
     // `occlude` keeps Windows from treating the button as part of the native drag area.
-    Button::new(id).icon(icon).variant(ButtonVariant::Ghost).occlude()
+    Button::new(id)
+        .icon(icon)
+        .variant(ButtonVariant::Ghost)
+        .occlude()
 }

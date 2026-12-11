@@ -39,10 +39,30 @@ fn zone(id: &'static str, edge: ResizeEdge) -> impl IntoElement {
         ResizeEdge::TopRight => base.top_0().right_0().size(CORNER).cursor_nesw_resize(),
         ResizeEdge::BottomLeft => base.bottom_0().left_0().size(CORNER).cursor_nesw_resize(),
         ResizeEdge::BottomRight => base.bottom_0().right_0().size(CORNER).cursor_nwse_resize(),
-        ResizeEdge::Top => base.top_0().left(CORNER).right(CORNER).h(EDGE).cursor_ns_resize(),
-        ResizeEdge::Bottom => base.bottom_0().left(CORNER).right(CORNER).h(EDGE).cursor_ns_resize(),
-        ResizeEdge::Left => base.left_0().top(CORNER).bottom(CORNER).w(EDGE).cursor_ew_resize(),
-        ResizeEdge::Right => base.right_0().top(CORNER).bottom(CORNER).w(EDGE).cursor_ew_resize(),
+        ResizeEdge::Top => base
+            .top_0()
+            .left(CORNER)
+            .right(CORNER)
+            .h(EDGE)
+            .cursor_ns_resize(),
+        ResizeEdge::Bottom => base
+            .bottom_0()
+            .left(CORNER)
+            .right(CORNER)
+            .h(EDGE)
+            .cursor_ns_resize(),
+        ResizeEdge::Left => base
+            .left_0()
+            .top(CORNER)
+            .bottom(CORNER)
+            .w(EDGE)
+            .cursor_ew_resize(),
+        ResizeEdge::Right => base
+            .right_0()
+            .top(CORNER)
+            .bottom(CORNER)
+            .w(EDGE)
+            .cursor_ew_resize(),
     };
     base.on_mouse_down(MouseButton::Left, move |_, window, cx| {
         cx.stop_propagation();

@@ -27,9 +27,19 @@ pub(crate) fn window_controls(window: &Window, cx: &App) -> Option<impl IntoElem
             .items_center()
             .gap(px(4.))
             .pr(px(8.))
-            .child(control(WindowControlArea::Min, IconName::WindowMinimize, "Minimize", cx))
+            .child(control(
+                WindowControlArea::Min,
+                IconName::WindowMinimize,
+                "Minimize",
+                cx,
+            ))
             .child(control(WindowControlArea::Max, max_icon, max_label, cx))
-            .child(control(WindowControlArea::Close, IconName::WindowClose, "Close", cx)),
+            .child(control(
+                WindowControlArea::Close,
+                IconName::WindowClose,
+                "Close",
+                cx,
+            )),
     )
 }
 
@@ -41,7 +51,11 @@ fn control(
 ) -> impl IntoElement {
     let colors = &cx.theme().colors;
     let close = area == WindowControlArea::Close;
-    let hover_bg = if close { colors.danger.opacity(0.5) } else { colors.hover };
+    let hover_bg = if close {
+        colors.danger.opacity(0.5)
+    } else {
+        colors.hover
+    };
     let hover_fg: Hsla = if close { gpui::white() } else { colors.text };
     let group = SharedString::from(format!("window-control-{label}"));
 

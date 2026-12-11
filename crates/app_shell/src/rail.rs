@@ -16,7 +16,15 @@ pub(crate) fn rail(cx: &App) -> impl IntoElement {
         .py(px(6.))
         .border_r_1()
         .border_color(cx.theme().colors.border)
-        .child(div().flex_1().min_h_0().flex().flex_col().items_center().gap(px(4.)))
+        .child(
+            div()
+                .flex_1()
+                .min_h_0()
+                .flex()
+                .flex_col()
+                .items_center()
+                .gap(px(4.)),
+        )
         .child(
             Button::new("rail-settings")
                 .icon(IconName::Settings)

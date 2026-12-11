@@ -34,7 +34,11 @@ pub fn restore_window_bounds(
     let saved_display = saved.display.as_ref().and_then(|saved| {
         displays
             .iter()
-            .find(|display| display.uuid().is_ok_and(|uuid| uuid.to_string() == saved.uuid))
+            .find(|display| {
+                display
+                    .uuid()
+                    .is_ok_and(|uuid| uuid.to_string() == saved.uuid)
+            })
             .map(|display| (display, saved))
     });
 
@@ -46,14 +50,20 @@ pub fn restore_window_bounds(
         return (saved.mode.with(saved.bounds.into()), Some(display.id()));
     }
 
-    let display =
-        saved_display.map(|(display, _)| display.clone()).or_else(|| cx.primary_display());
+    let display = saved_display
+        .map(|(display, _)| display.clone())
+        .or_else(|| cx.primary_display());
     let display_id = display.as_ref().map(|display| display.id());
     let size = match &display {
-        Some(display) => Bounds::from(saved.bounds).size.min(&display.visible_bounds().size),
+        Some(display) => Bounds::from(saved.bounds)
+            .size
+            .min(&display.visible_bounds().size),
         None => Bounds::from(saved.bounds).size,
     };
-    (saved.mode.with(Bounds::centered(display_id, size, cx)), display_id)
+    (
+        saved.mode.with(Bounds::centered(display_id, size, cx)),
+        display_id,
+    )
 }
 
 /// Saves the window's bounds, mode and display whenever they change, debounced.
@@ -102,13 +112,22 @@ fn snapshot(window: &Window, cx: &App) -> Option<SavedWindow> {
     if bounds.size.width <= px(0.) || bounds.size.height <= px(0.) {
         return None;
     }
-    let display = window.display(cx).and_then(|display| saved_display(&display));
-    Some(SavedWindow { mode, bounds: bounds.into(), display })
+    let display = window
+        .display(cx)
+        .and_then(|display| saved_display(&display));
+    Some(SavedWindow {
+        mode,
+        bounds: bounds.into(),
+        display,
+    })
 }
 
 fn saved_display(display: &Rc<dyn PlatformDisplay>) -> Option<SavedDisplay> {
     let uuid = display.uuid().ok()?.to_string();
-    Some(SavedDisplay { uuid, bounds: display.bounds().into() })
+    Some(SavedDisplay {
+        uuid,
+        bounds: display.bounds().into(),
+    })
 }
 
 fn load() -> Option<SavedWindow> {
@@ -190,6 +209,9 @@ impl From<Bounds<gpui::Pixels>> for Rect {
 
 impl From<Rect> for Bounds<gpui::Pixels> {
     fn from(rect: Rect) -> Self {
-        Bounds::new(point(px(rect.x), px(rect.y)), size(px(rect.width), px(rect.height)))
+        Bounds::new(
+            point(px(rect.x), px(rect.y)),
+            size(px(rect.width), px(rect.height)),
+        )
     }
 }

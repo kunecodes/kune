@@ -24,7 +24,11 @@ impl AppShell {
         window.focus(&focus_handle, cx);
         let workbench = cx.new(|_| Workbench::new());
         let _workbench_observer = cx.observe(&workbench, |_, _, cx| cx.notify());
-        Self { focus_handle, workbench, _workbench_observer }
+        Self {
+            focus_handle,
+            workbench,
+            _workbench_observer,
+        }
     }
 
     pub fn workbench(&self) -> &Entity<Workbench> {
@@ -37,7 +41,8 @@ impl AppShell {
         _: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.workbench.update(cx, |workbench, cx| workbench.toggle_left_sidebar(cx));
+        self.workbench
+            .update(cx, |workbench, cx| workbench.toggle_left_sidebar(cx));
     }
 
     fn toggle_right_sidebar(
@@ -46,7 +51,8 @@ impl AppShell {
         _: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.workbench.update(cx, |workbench, cx| workbench.toggle_right_sidebar(cx));
+        self.workbench
+            .update(cx, |workbench, cx| workbench.toggle_right_sidebar(cx));
     }
 }
 
@@ -68,7 +74,11 @@ impl Render for AppShell {
             .border_1()
             .border_color(colors.border)
             .text_color(colors.text)
-            .child(top_bar(workbench.left_sidebar_open(), workbench.right_sidebar_open(), window))
+            .child(top_bar(
+                workbench.left_sidebar_open(),
+                workbench.right_sidebar_open(),
+                window,
+            ))
             .child(
                 div()
                     .flex_1()
@@ -77,7 +87,13 @@ impl Render for AppShell {
                     .border_t_1()
                     .border_color(colors.border)
                     .child(rail(cx))
-                    .child(div().flex_1().min_w_0().h_full().child(self.workbench.clone())),
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .h_full()
+                            .child(self.workbench.clone()),
+                    ),
             )
             .children(platform::resize_handles(window))
     }

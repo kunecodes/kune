@@ -72,5 +72,9 @@ pub fn socket_path() -> &'static Path {
 }
 
 fn dir_name() -> &'static str {
-    if cfg!(debug_assertions) { ".kune.dev" } else { ".kune" }
+    if cfg!(debug_assertions) {
+        ".kune.dev"
+    } else {
+        ".kune"
+    }
 }
