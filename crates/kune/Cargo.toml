@@ -9,6 +9,7 @@ gpui_platform.workspace = true
 app_shell = { path = "../app_shell" }
 assets = { path = "../assets" }
 identity = { path = "../identity" }
+keymap = { path = "../keymap" }
 logging = { path = "../logging" }
 paths = { path = "../paths" }
 platform = { path = "../platform" }

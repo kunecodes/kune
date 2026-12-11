@@ -208,11 +208,12 @@ mod tests {
         let path = dir.path().join("settings.json");
         fs::write(
             &path,
-            r#"{ "keybindings": { "cmd-k": "clear" }, "unknown_key": 1 }"#,
+            r#"{ "keybindings": { "app::Clear": "cmd-k", "app::Quit": null }, "unknown_key": 1 }"#,
         )
         .unwrap();
         let (settings, writable) = load::<SyncedSettings>(&path);
-        assert_eq!(settings.keybindings["cmd-k"], "clear");
+        assert_eq!(settings.keybindings["app::Clear"].as_deref(), Some("cmd-k"));
+        assert_eq!(settings.keybindings["app::Quit"], None);
         assert_eq!(settings.theme, "dark");
         assert_eq!(settings.version, VERSION);
         assert!(writable);

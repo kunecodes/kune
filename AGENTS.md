@@ -19,13 +19,14 @@ Workspace crates live in `crates/`. Each has a doc in `docs/crates/`; read it be
 - `app_shell` — window layout: top bar, rail, and the `Workbench` (left sidebar, center, right sidebar). [docs/crates/app_shell.md](docs/crates/app_shell.md)
 - `assets` — embeds `assets/icons` and serves them as GPUI's `AssetSource`. [docs/crates/assets.md](docs/crates/assets.md)
 - `identity` — device identity: `DeviceId` (UUIDv7), name, and static X25519 keypair in `identity_dir()`; `Identity::load_or_create()`. [docs/crates/identity.md](docs/crates/identity.md)
+- `keymap` — rebindable shortcuts: crates `register` `Command`s (action, label, default keys); applies `settings.keybindings` overrides live. [docs/crates/keymap.md](docs/crates/keymap.md)
 - `logging` — `tracing` setup: daily log file in `logs_dir()`, stderr in debug, `KUNE_LOG` filter, `log` bridge, panic hook. [docs/crates/logging.md](docs/crates/logging.md)
 - `paths` — filesystem locations (`~/.kune`, `~/.kune.dev` in debug). [docs/crates/paths.md](docs/crates/paths.md)
 - `platform` — per-platform window chrome (`window_options`, `TitleBar`, window controls, Linux resize handles) and main window state persistence. [docs/crates/platform.md](docs/crates/platform.md)
 - `settings` — `SyncedSettings` (`settings.json`) and `DeviceSettings` (`device.json`) as GPUI globals: `cx.settings()`, `cx.device_settings()`, atomic saves, live reload of `settings.json`. [docs/crates/settings.md](docs/crates/settings.md)
 - `settings_ui` — the settings dialog (`SettingsModal`): search and grouped categories on the left, the category's settings on the right. [docs/crates/settings_ui.md](docs/crates/settings_ui.md)
 - `theme` — global color theme loaded from `assets/themes/*.json`, selected by `settings.theme`. [docs/crates/theme.md](docs/crates/theme.md)
-- `ui` — shared UI components: `Button`, `Text`, `TextInput`, `Scrollbar`, `Divider`, `Spinner`, `Tooltip`, `Popover`, `Menu` (`DropdownMenu`, `ContextMenu`), `Modal`, `Switch`, `Checkbox`, `Select`, `Kbd`, `ResizablePanel`, `Placement` (floating positioning), `Color`, and `Icon` with a generated `IconName` per file in `assets/icons`. [docs/crates/ui.md](docs/crates/ui.md)
+- `ui` — shared UI components: `Button`, `Text`, `TextInput`, `ShortcutInput`, `Scrollbar`, `Divider`, `Spinner`, `Tooltip`, `Popover`, `Menu` (`DropdownMenu`, `ContextMenu`), `Modal`, `Switch`, `Checkbox`, `Select`, `Kbd`, `ResizablePanel`, `Placement` (floating positioning), `Color`, and `Icon` with a generated `IconName` per file in `assets/icons`. [docs/crates/ui.md](docs/crates/ui.md)
 
 ## Dev loop
 

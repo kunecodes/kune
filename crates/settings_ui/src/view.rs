@@ -165,7 +165,7 @@ impl Render for SettingsView {
 
         let (title, body): (SharedString, AnyElement) = if searching {
             let hits: Vec<_> = Category::all()
-                .map(|category| (category, category.search(&query)))
+                .map(|category| (category, category.search(&query, cx)))
                 .filter(|(_, items)| !items.is_empty())
                 .collect();
             let body = if hits.is_empty() {
@@ -191,7 +191,7 @@ impl Render for SettingsView {
             };
             ("Search results".into(), body)
         } else {
-            let items: Vec<_> = self.category.items().iter().collect();
+            let items = self.category.items(cx);
             (
                 self.category.label().into(),
                 div()
@@ -238,15 +238,32 @@ impl Render for SettingsView {
     }
 }
 
-fn rows(items: &[&Item], cx: &mut Context<SettingsView>) -> Vec<AnyElement> {
+fn rows(items: &[Item], cx: &mut Context<SettingsView>) -> Vec<AnyElement> {
     let mut rows = Vec::new();
+    let mut section = None;
     for (i, item) in items.iter().enumerate() {
-        if i > 0 {
+        if item.section.is_some() && item.section != section {
+            section = item.section.clone();
+            rows.push(section_heading(section.clone().unwrap_or_default(), i == 0));
+        } else if i > 0 {
             rows.push(Divider::horizontal().into_any_element());
         }
         rows.push((item.row)(cx));
     }
     rows
+}
+
+fn section_heading(label: SharedString, first: bool) -> AnyElement {
+    div()
+        .when(!first, |this| this.pt(px(20.)))
+        .pb(px(4.))
+        .child(
+            Text::new(label)
+                .size(TextSize::Small)
+                .weight(FontWeight::SEMIBOLD)
+                .color(Color::Muted),
+        )
+        .into_any_element()
 }
 
 fn no_results() -> impl IntoElement {

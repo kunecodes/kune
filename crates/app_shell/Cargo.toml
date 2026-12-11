@@ -5,6 +5,7 @@ edition.workspace = true
 
 [dependencies]
 gpui.workspace = true
+keymap = { path = "../keymap" }
 platform = { path = "../platform" }
 settings = { path = "../settings" }
 settings_ui = { path = "../settings_ui" }

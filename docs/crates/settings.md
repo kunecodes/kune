@@ -36,7 +36,7 @@ Keys are snake_case. `#[serde(default)]` on each struct fills every missing key 
 | --- | --- | --- |
 | `version` | `u32` | `VERSION` |
 | `theme` | file stem in `assets/themes/` | `"dark"` |
-| `keybindings` | keystroke → action | `{}` |
+| `keybindings` | action name → keystrokes, `null` unbinds; overrides only (see [`keymap`](keymap.md)) | `{}` |
 
 `DeviceSettings`. Things that differ between machines:
 

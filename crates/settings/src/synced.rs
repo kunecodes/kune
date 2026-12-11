@@ -14,8 +14,9 @@ pub struct SyncedSettings {
     pub version: u32,
     /// File stem of a theme in `assets/themes/`.
     pub theme: String,
-    /// Keystroke to action name. Overrides the default keymap.
-    pub keybindings: BTreeMap<String, String>,
+    /// Action name to keystrokes, overriding that action's default shortcut. `None` (`null`)
+    /// unbinds it.
+    pub keybindings: BTreeMap<String, Option<String>>,
 }
 
 impl Default for SyncedSettings {

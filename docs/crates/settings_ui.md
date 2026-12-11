@@ -8,7 +8,7 @@ The settings dialog. A separate crate because `settings` sits below `theme` and 
 │                  ├───────────────────────────────────────────┤
 │ Interface        │ Theme                       [ Dark    ⇅ ] │
 │ ◐ Appearance     │ Colors for the whole app                  │
-│                  │                                           │
+│ ⌨ Keyboard       │                                           │
 │ Developer        │                                           │
 │ ▢ Files          │                                           │
 └──────────────────┴───────────────────────────────────────────┘
@@ -47,18 +47,19 @@ A `bare` `ui::Modal`, `XLarge` (880px) by 600px, split in two:
 | Group | Category | Setting | Control | Writes |
 | --- | --- | --- | --- | --- |
 | Interface | Appearance | Theme | `Select` of `theme::builtin_names()`, labeled by each theme's `name` | `settings.theme` |
+| Interface | Keyboard | One per [`keymap`](keymap.md) command, under its group | `ui::ShortcutInput` | `settings.keybindings` via `keymap::set_keys` |
 | Developer | Files | Settings file | Open: `settings::ensure_settings_file` then `open_with_system` | — |
 | Developer | Files | Data folder | Open: `open_with_system(paths::home_dir())` | — |
 
-Everything lives in `categories.rs`. To add a setting, add an `Item { label, keywords, row }` to its category in `Category::items`; `row` builds the whole row, usually with the `row(label, description, control)` helper, or `setting_row(label, description, modified, reset, control)` for a setting with a default (it adds the reset dot). A new category is a `Category` variant (label, icon, items) listed in a `Group` in `GROUPS`.
+Everything lives in `categories.rs`. To add a setting, add an `Item` to its category in `Category::items(cx)`: `Item::new(label, keywords, row)`, where `row` builds the whole row, usually with the `row(label, description, control)` helper, or `setting_row(label, description, modified, reset, control)` for a setting with a default (it adds the reset dot). Items can also be built at runtime (`label`, `keywords`, `section`, `row: Rc<dyn Fn>`); consecutive items with the same `section` get one subheading. A new category is a `Category` variant (label, icon, items) listed in a `Group` in `GROUPS`.
+
+### Keyboard
+
+Built from `keymap::commands(cx)`, so a crate's commands show up here as soon as it registers them; nothing to add in this crate. Each row is the command's label (plus the reset dot while it differs from its default) over its description, with its shortcut as keycaps (`ShortcutInput`) on the right. A warning replaces the description: "Also used by …" (`warning`) for a conflict, "Not a valid shortcut" (`danger`) for an unparseable one from the file. Search also matches the description, action name, group, default keys, and "shortcut" / "keybinding" / "hotkey".
 
 Groups with `dev_only: true` (Developer) show in debug builds only, in the sidebar and in search.
-
-## Not yet
-
-- Keybindings: nothing applies them yet, so they're only editable in `settings.json`.
 
 ## Dependencies
 
 - `gpui`
-- [`paths`](paths.md), [`settings`](settings.md), [`theme`](theme.md), [`ui`](ui.md)
+- [`keymap`](keymap.md), [`paths`](paths.md), [`settings`](settings.md), [`theme`](theme.md), [`ui`](ui.md)

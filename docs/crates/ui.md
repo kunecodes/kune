@@ -264,6 +264,21 @@ Select::new("model", vec![
 .on_change(move |model, _, cx| view.update(cx, |this, cx| this.set_model(*model, cx)))
 ```
 
+### ShortcutInput
+
+A shortcut shown as bare `Kbd` keycaps (no box) that records a new one when clicked.
+
+- `ShortcutInput::new(id)` — builder: `.value(Option<SharedString>)`, `.placeholder(text)` (default "Unassigned", muted), `.on_change(|keys: Option<SharedString>, window, cx| ...)`.
+- Controlled: shows `value` as a `Kbd`, and calls `on_change` with the recorded keystroke in GPUI syntax (`"cmd-shift-k"`), or `None` when removed.
+- Pointer cursor, 80% opacity on hover, and a "Click to change" tooltip. Click it, or press enter or space while it's focused, to record: it reads "Press a shortcut…" in `accent`. The next non-modifier key, with whatever modifiers are held, is the value. On their own, escape cancels and backspace or delete removes the shortcut; losing focus cancels too. Single keystrokes only; chords go in `settings.json`.
+- Recording uses `cx.intercept_keystrokes`, which runs before key bindings, so the keys pressed don't also fire whatever they're bound to (escape doesn't close the dialog either).
+
+```rust
+ShortcutInput::new("shortcut-new-chat")
+    .value(keymap::keys_for(&NewChat, cx))
+    .on_change(|keys, _, cx| keymap::set_keys("workspace::NewChat", keys.as_deref(), cx))
+```
+
 ### Modal
 
 A dialog centred over the dimmed window. Render it with `.open(bool)` from your state and set that to `false` in `on_dismiss`; it animates out, then renders nothing. Rendering it only while open also works, without the exit animation.

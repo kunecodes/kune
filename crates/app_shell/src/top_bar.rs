@@ -1,14 +1,14 @@
 use gpui::{
-    Action, InteractiveElement, ParentElement, Styled, Window, div, prelude::FluentBuilder, px,
+    Action, App, InteractiveElement, ParentElement, Styled, Window, div, prelude::FluentBuilder, px,
 };
 use platform::TitleBar;
 use ui::{Button, ButtonVariant, IconName, Side, Tooltip, TooltipExt};
 
-use crate::{ToggleLeftSidebar, ToggleRightSidebar};
+use crate::{ToggleLeftSidebar, ToggleRightSidebar, tooltip};
 
 /// The title bar's contents: navigation on the left, tabs in the middle, panel toggles on the
 /// right.
-pub(crate) fn top_bar(left_open: bool, right_open: bool, window: &Window) -> TitleBar {
+pub(crate) fn top_bar(left_open: bool, right_open: bool, window: &Window, cx: &App) -> TitleBar {
     let traffic_lights = cfg!(target_os = "macos") && !window.is_fullscreen();
 
     TitleBar::new()
@@ -30,11 +30,15 @@ pub(crate) fn top_bar(left_open: bool, right_open: bool, window: &Window) -> Tit
                         },
                     )
                     .with_tooltip(
-                        Tooltip::new(if left_open {
-                            "Hide sidebar"
-                        } else {
-                            "Show sidebar"
-                        })
+                        tooltip(
+                            if left_open {
+                                "Hide sidebar"
+                            } else {
+                                "Show sidebar"
+                            },
+                            &ToggleLeftSidebar,
+                            cx,
+                        )
                         .side(Side::Bottom),
                     )
                     .on_click(|_, window, cx| {
@@ -71,11 +75,15 @@ pub(crate) fn top_bar(left_open: bool, right_open: bool, window: &Window) -> Tit
                         },
                     )
                     .with_tooltip(
-                        Tooltip::new(if right_open {
-                            "Hide right sidebar"
-                        } else {
-                            "Show right sidebar"
-                        })
+                        tooltip(
+                            if right_open {
+                                "Hide right sidebar"
+                            } else {
+                                "Show right sidebar"
+                            },
+                            &ToggleRightSidebar,
+                            cx,
+                        )
                         .side(Side::Bottom),
                     )
                     .on_click(|_, window, cx| {

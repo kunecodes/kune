@@ -6,7 +6,7 @@ use settings_ui::SettingsModal;
 use theme::ActiveTheme;
 
 use crate::{
-    OpenSettings, ToggleLeftSidebar, ToggleRightSidebar, rail::rail, top_bar::top_bar,
+    CONTEXT, ToggleLeftSidebar, ToggleRightSidebar, ToggleSettings, rail::rail, top_bar::top_bar,
     workbench::Workbench,
 };
 
@@ -39,8 +39,8 @@ impl AppShell {
         &self.workbench
     }
 
-    fn open_settings(&mut self, _: &OpenSettings, _: &mut Window, cx: &mut Context<Self>) {
-        self.settings_open = true;
+    fn toggle_settings(&mut self, _: &ToggleSettings, _: &mut Window, cx: &mut Context<Self>) {
+        self.settings_open = !self.settings_open;
         cx.notify();
     }
 
@@ -71,11 +71,11 @@ impl Render for AppShell {
         let workbench = self.workbench.read(cx);
 
         div()
-            .key_context("AppShell")
+            .key_context(CONTEXT)
             .track_focus(&self.focus_handle)
             .on_action(cx.listener(Self::toggle_left_sidebar))
             .on_action(cx.listener(Self::toggle_right_sidebar))
-            .on_action(cx.listener(Self::open_settings))
+            .on_action(cx.listener(Self::toggle_settings))
             .relative()
             .size_full()
             .flex()
@@ -88,22 +88,18 @@ impl Render for AppShell {
                 workbench.left_sidebar_open(),
                 workbench.right_sidebar_open(),
                 window,
+                cx,
             ))
             .child(
-                div()
-                    .flex_1()
-                    .min_h_0()
-                    .flex()
-                    .child(rail())
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .h_full()
-                            .pr(px(6.))
-                            .pb(px(6.))
-                            .child(self.workbench.clone()),
-                    ),
+                div().flex_1().min_h_0().flex().child(rail(cx)).child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .h_full()
+                        .pr(px(6.))
+                        .pb(px(6.))
+                        .child(self.workbench.clone()),
+                ),
             )
             .child(
                 SettingsModal::new("settings")

@@ -3,12 +3,51 @@ mod rail;
 mod top_bar;
 mod workbench;
 
-use gpui::actions;
+use gpui::{Action, App, actions};
+use keymap::Command;
+use ui::Tooltip;
 
 pub use app_shell::AppShell;
 pub use workbench::Workbench;
 
 actions!(
     app_shell,
-    [ToggleLeftSidebar, ToggleRightSidebar, OpenSettings]
+    [ToggleLeftSidebar, ToggleRightSidebar, ToggleSettings]
 );
+
+const CONTEXT: &str = "AppShell";
+
+/// Registers the shell's commands and their default shortcuts. Call once at startup, after
+/// `keymap::init`.
+pub fn init(cx: &mut App) {
+    keymap::register(
+        cx,
+        [
+            command("Settings", ToggleSettings)
+                .description("Opens or closes this window")
+                .group("General")
+                .default_keys("secondary-,"),
+            command("Left sidebar", ToggleLeftSidebar)
+                .description("Shows or hides the left sidebar")
+                .group("Workbench")
+                .default_keys("secondary-b"),
+            command("Right sidebar", ToggleRightSidebar)
+                .description("Shows or hides the right sidebar")
+                .group("Workbench")
+                .default_keys("secondary-alt-b"),
+        ],
+    );
+}
+
+fn command(label: &'static str, action: impl Action) -> Command {
+    Command::new(label, action).context(CONTEXT)
+}
+
+/// A tooltip that shows `action`'s current shortcut, if it has one.
+fn tooltip(title: &'static str, action: &dyn Action, cx: &App) -> Tooltip {
+    let tooltip = Tooltip::new(title);
+    match keymap::keys_for(action, cx) {
+        Some(keys) => tooltip.keybinding(keys),
+        None => tooltip,
+    }
+}

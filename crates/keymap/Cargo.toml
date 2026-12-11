@@ -1,0 +1,12 @@
+[package]
+name = "keymap"
+version = "0.1.0"
+edition.workspace = true
+
+[dependencies]
+gpui.workspace = true
+settings = { path = "../settings" }
+tracing.workspace = true
+
+[dev-dependencies]
+gpui = { workspace = true, features = ["test-support"] }

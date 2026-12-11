@@ -1,5 +1,7 @@
 use std::{path::Path, rc::Rc};
 
+use keymap::Command;
+
 use gpui::{
     AnimationExt, AnyElement, App, Div, FontWeight, InteractiveElement, IntoElement, ParentElement,
     RenderOnce, SharedString, SpringAnimation, SpringConfig, StatefulInteractiveElement, Styled,
@@ -8,8 +10,8 @@ use gpui::{
 use settings::{Settings, SyncedSettings};
 use theme::{ActiveTheme, Theme};
 use ui::{
-    Button, Color, Icon, IconName, IconSize, Select, SelectOption, Text, TextSize, Tooltip,
-    TooltipExt,
+    Button, Color, Icon, IconName, IconSize, Select, SelectOption, ShortcutInput, Text, TextSize,
+    Tooltip, TooltipExt,
 };
 
 /// A heading in the sidebar and the categories under it.
@@ -23,7 +25,7 @@ pub(crate) struct Group {
 const GROUPS: &[Group] = &[
     Group {
         label: "Interface",
-        categories: &[Category::Appearance],
+        categories: &[Category::Appearance, Category::Keyboard],
         dev_only: false,
     },
     Group {
@@ -43,6 +45,7 @@ pub(crate) fn groups() -> impl Iterator<Item = &'static Group> {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Category {
     Appearance,
+    Keyboard,
     Files,
 }
 
@@ -54,6 +57,7 @@ impl Category {
     pub fn label(self) -> &'static str {
         match self {
             Category::Appearance => "Appearance",
+            Category::Keyboard => "Keyboard",
             Category::Files => "Files",
         }
     }
@@ -61,36 +65,38 @@ impl Category {
     pub fn icon(self) -> IconName {
         match self {
             Category::Appearance => IconName::Palette,
+            Category::Keyboard => IconName::Keyboard,
             Category::Files => IconName::Folder,
         }
     }
 
-    pub fn items(self) -> &'static [Item] {
+    pub fn items(self, cx: &App) -> Vec<Item> {
         match self {
-            Category::Appearance => &[Item {
-                label: "Theme",
-                keywords: &["color", "colour", "dark", "light"],
-                row: theme_row,
-            }],
-            Category::Files => &[
-                Item {
-                    label: "Settings file",
-                    keywords: &["settings.json", "json", "edit", "keybindings"],
-                    row: settings_file_row,
-                },
-                Item {
-                    label: "Data folder",
-                    keywords: &["directory", "logs", "kune"],
-                    row: data_folder_row,
-                },
+            Category::Appearance => vec![Item::new(
+                "Theme",
+                &["color", "colour", "dark", "light"],
+                theme_row,
+            )],
+            Category::Keyboard => keymap::commands(cx).iter().map(shortcut_item).collect(),
+            Category::Files => vec![
+                Item::new(
+                    "Settings file",
+                    &["settings.json", "json", "edit", "keybindings"],
+                    settings_file_row,
+                ),
+                Item::new(
+                    "Data folder",
+                    &["directory", "logs", "kune"],
+                    data_folder_row,
+                ),
             ],
         }
     }
 
     /// The items `query` (lowercase) finds: all of them when it matches the category's name,
     /// otherwise the ones it matches.
-    pub fn search(self, query: &str) -> Vec<&'static Item> {
-        let items = self.items().iter();
+    pub fn search(self, query: &str, cx: &App) -> Vec<Item> {
+        let items = self.items(cx).into_iter();
         if contains(self.label(), query) {
             return items.collect();
         }
@@ -99,15 +105,26 @@ impl Category {
 }
 
 pub(crate) struct Item {
-    pub label: &'static str,
+    pub label: SharedString,
     /// Extra words search finds it by.
-    pub keywords: &'static [&'static str],
-    pub row: fn(&App) -> AnyElement,
+    pub keywords: Vec<SharedString>,
+    /// Subheading it's listed under; consecutive items with the same one share it.
+    pub section: Option<SharedString>,
+    pub row: Rc<dyn Fn(&App) -> AnyElement>,
 }
 
 impl Item {
+    fn new(label: &'static str, keywords: &[&'static str], row: fn(&App) -> AnyElement) -> Self {
+        Self {
+            label: label.into(),
+            keywords: keywords.iter().map(|&word| word.into()).collect(),
+            section: None,
+            row: Rc::new(row),
+        }
+    }
+
     fn matches(&self, query: &str) -> bool {
-        contains(self.label, query) || self.keywords.iter().any(|word| contains(word, query))
+        contains(&self.label, query) || self.keywords.iter().any(|word| contains(word, query))
     }
 }
 
@@ -121,7 +138,12 @@ fn row(
     description: impl Into<SharedString>,
     control: impl IntoElement,
 ) -> AnyElement {
-    row_with_reset(label.into(), description.into(), None, control)
+    row_with_reset(
+        label.into(),
+        (description.into(), Color::Muted),
+        None,
+        control,
+    )
 }
 
 /// A `row` for a setting with a default: while `modified`, a dot after the label turns into a
@@ -134,13 +156,13 @@ fn setting_row(
     control: impl IntoElement,
 ) -> AnyElement {
     let reset = ResetDot {
-        label,
+        id: label.into(),
         modified,
         on_reset: Rc::new(reset),
     };
     row_with_reset(
         label.into(),
-        description.into(),
+        (description.into(), Color::Muted),
         Some(reset.into_any_element()),
         control,
     )
@@ -153,14 +175,15 @@ fn spring(on: bool) -> SpringAnimation<f32> {
 
 #[derive(IntoElement)]
 struct ResetDot {
-    label: &'static str,
+    /// Unique among the dialog's settings.
+    id: SharedString,
     modified: bool,
     on_reset: Rc<dyn Fn(&mut App)>,
 }
 
 impl RenderOnce for ResetDot {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
-        let id = format!("settings-reset-{}", self.label);
+        let id = format!("settings-reset-{}", self.id);
         let hovered =
             window.use_keyed_state(SharedString::from(format!("{id}-hover")), cx, |_, _| false);
         let hover = self.modified && *hovered.read(cx);
@@ -239,7 +262,7 @@ fn centered() -> Div {
 
 fn row_with_reset(
     label: SharedString,
-    description: SharedString,
+    (description, description_color): (SharedString, Color),
     reset: Option<AnyElement>,
     control: impl IntoElement,
 ) -> AnyElement {
@@ -267,7 +290,7 @@ fn row_with_reset(
                 .child(
                     Text::new(description)
                         .size(TextSize::Small)
-                        .color(Color::Muted)
+                        .color(description_color)
                         .truncate(true),
                 ),
         )
@@ -303,6 +326,64 @@ fn theme_row(cx: &App) -> AnyElement {
                     cx.update_settings(|settings| settings.theme = stem);
                 }),
         ),
+    )
+}
+
+fn shortcut_item(command: &Command) -> Item {
+    let name = command.name();
+    let keywords = ["shortcut", "keybinding", "hotkey", name]
+        .into_iter()
+        .map(SharedString::from)
+        .chain(command.description_text().cloned())
+        .chain(command.group_label().cloned())
+        .chain(command.default_shortcut().cloned())
+        .collect();
+    Item {
+        label: command.label().clone(),
+        keywords,
+        section: command.group_label().cloned(),
+        row: Rc::new(move |cx| shortcut_row(name, cx)),
+    }
+}
+
+fn shortcut_row(name: &'static str, cx: &App) -> AnyElement {
+    let Some(command) = keymap::command(name, cx) else {
+        return div().into_any_element();
+    };
+    let keys = command.keys(cx);
+    let invalid = keys
+        .as_ref()
+        .is_some_and(|keys| !keymap::is_valid(keys, cx));
+    let conflicts: Vec<_> = keymap::conflicts(name, cx)
+        .into_iter()
+        .map(|other| other.label().to_string())
+        .collect();
+    let description = if invalid {
+        ("Not a valid shortcut".into(), Color::Danger)
+    } else if !conflicts.is_empty() {
+        (
+            format!("Also used by {}", conflicts.join(", ")).into(),
+            Color::Warning,
+        )
+    } else {
+        (
+            command.description_text().cloned().unwrap_or_default(),
+            Color::Muted,
+        )
+    };
+    let reset = ResetDot {
+        id: name.into(),
+        modified: command.is_modified(cx),
+        on_reset: Rc::new(move |cx| keymap::reset(name, cx)),
+    };
+
+    row_with_reset(
+        command.label().clone(),
+        description,
+        Some(reset.into_any_element()),
+        ShortcutInput::new(SharedString::from(format!("settings-shortcut-{name}")))
+            .value(keys)
+            .on_change(move |keys, _, cx| keymap::set_keys(name, keys.as_deref(), cx)),
     )
 }
 

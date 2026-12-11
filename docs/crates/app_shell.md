@@ -21,7 +21,14 @@ The window's layout: the top bar, the rail and the workbench. Named `app_shell` 
   - `Workbench::new(cx)` restores the sidebars' open state and widths from the device settings.
   - `.left_sidebar_open()`, `.right_sidebar_open()`, `.toggle_left_sidebar(cx)`, `.toggle_right_sidebar(cx)`; toggles save.
   - `.left_sidebar_width()`, `.right_sidebar_width()`, `.set_left_sidebar_width(px, cx)`, `.set_right_sidebar_width(px, cx)`; setters clamp and save.
-- Actions: `ToggleLeftSidebar`, `ToggleRightSidebar`, `OpenSettings`. The top bar's toggles and the rail's settings button dispatch them; no key bindings yet (shortcuts will come from settings).
+- `app_shell::init(cx)` — registers the actions as [`keymap`](keymap.md) commands, in the `AppShell` key context. Call after `keymap::init`.
+- Actions: the top bar's toggles and the rail's settings button dispatch them, and their tooltips show the current shortcut.
+
+| Action | Label | Description | Group | Default |
+| --- | --- | --- | --- | --- |
+| `ToggleSettings` | Settings | Opens or closes this window | General | `secondary-,` |
+| `ToggleLeftSidebar` | Left sidebar | Shows or hides the left sidebar | Workbench | `secondary-b` |
+| `ToggleRightSidebar` | Right sidebar | Shows or hides the right sidebar | Workbench | `secondary-alt-b` |
 
 ```rust
 cx.open_window(options, |window, cx| cx.new(|cx| AppShell::new(window, cx)))
@@ -50,4 +57,4 @@ cx.open_window(options, |window, cx| cx.new(|cx| AppShell::new(window, cx)))
 ## Dependencies
 
 - `gpui`
-- [`platform`](platform.md), [`settings`](settings.md), [`settings_ui`](settings_ui.md), [`theme`](theme.md), [`ui`](ui.md)
+- [`keymap`](keymap.md), [`platform`](platform.md), [`settings`](settings.md), [`settings_ui`](settings_ui.md), [`theme`](theme.md), [`ui`](ui.md)
