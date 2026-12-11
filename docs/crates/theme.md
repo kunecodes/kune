@@ -4,7 +4,7 @@ Global color theme for the UI.
 
 ## API
 
-- `theme::init(cx)` — installs the built-in dark theme as a GPUI global. Call once at startup. In debug builds it also polls `assets/themes/dark.json` and reloads the theme live on save (parse errors are printed to stderr and the old theme stays).
+- `theme::init(cx)` — installs the built-in dark theme as a GPUI global. Call once at startup. In debug builds it also polls `assets/themes/dark.json` and reloads the theme live on save (parse errors are logged with `tracing::warn!` and the old theme stays).
 - `cx.theme() -> &Theme` — via the `ActiveTheme` trait (implemented for `App`; `Context<T>` derefs to it).
 - `Theme { name, colors: ThemeColors }`
 - `Theme::dark()` — parses the embedded dark theme.

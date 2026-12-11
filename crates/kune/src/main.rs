@@ -42,6 +42,7 @@ impl Render for HelloWorld {
 
 fn main() {
     paths::ensure_dirs().expect("failed to create Kune data directories");
+    let _log_guard = logging::init("kune");
 
     application()
         .with_assets(Assets)

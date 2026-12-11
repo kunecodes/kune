@@ -77,7 +77,7 @@ fn watch(cx: &mut App) {
                     cx.set_global(theme);
                     cx.refresh_windows();
                 }),
-                Err(e) => eprintln!("theme reload failed: {e}"),
+                Err(e) => tracing::warn!("theme reload failed: {e}"),
             }
         }
     })

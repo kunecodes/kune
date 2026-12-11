@@ -1,0 +1,10 @@
+[package]
+name = "logging"
+version = "0.1.0"
+edition.workspace = true
+
+[dependencies]
+paths = { path = "../paths" }
+tracing.workspace = true
+tracing-appender.workspace = true
+tracing-subscriber.workspace = true

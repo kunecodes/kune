@@ -17,6 +17,7 @@ Workspace crates live in `crates/`. Each has a doc in `docs/crates/`; read it be
 
 - `kune` — app binary; boots GPUI and opens the main window. [docs/crates/kune.md](docs/crates/kune.md)
 - `assets` — embeds `assets/icons` and serves them as GPUI's `AssetSource`. [docs/crates/assets.md](docs/crates/assets.md)
+- `logging` — `tracing` setup: daily log file in `logs_dir()`, stderr in debug, `KUNE_LOG` filter, `log` bridge, panic hook. [docs/crates/logging.md](docs/crates/logging.md)
 - `paths` — filesystem locations (`~/.kune`, `~/.kune.dev` in debug). [docs/crates/paths.md](docs/crates/paths.md)
 - `theme` — global color theme loaded from `assets/themes/*.json`. [docs/crates/theme.md](docs/crates/theme.md)
 - `title_bar` — custom window title bar and window controls per platform. [docs/crates/title_bar.md](docs/crates/title_bar.md)
