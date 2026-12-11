@@ -41,6 +41,11 @@ pub fn device_settings_file() -> &'static Path {
     &PATH
 }
 
+pub fn window_state_file() -> &'static Path {
+    static PATH: LazyLock<PathBuf> = LazyLock::new(|| home_dir().join("window.json"));
+    &PATH
+}
+
 pub fn identity_dir() -> &'static Path {
     static PATH: LazyLock<PathBuf> = LazyLock::new(|| home_dir().join("identity"));
     &PATH

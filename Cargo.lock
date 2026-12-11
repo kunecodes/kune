@@ -3475,7 +3475,11 @@ name = "platform"
 version = "0.1.0"
 dependencies = [
  "gpui",
+ "paths",
+ "serde",
+ "serde_json",
  "theme",
+ "tracing",
  "ui",
 ]
 

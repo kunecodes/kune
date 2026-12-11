@@ -3,8 +3,8 @@
 
 use assets::Assets;
 use gpui::{
-    App, AppContext, Bounds, Context, IntoElement, ParentElement, QuitMode, Render, SharedString,
-    Styled, TaskExt, Window, WindowBounds, WindowOptions, div, px, size,
+    App, AppContext, Context, IntoElement, ParentElement, QuitMode, Render, SharedString, Styled,
+    TaskExt, Window, WindowOptions, div, px, size,
 };
 use gpui_platform::application;
 use platform::TitleBar;
@@ -50,16 +50,22 @@ fn main() {
         .run(|cx: &mut App| {
             theme::init(cx);
             ui::init(cx);
-            let bounds = Bounds::centered(None, size(px(1200.0), px(800.0)), cx);
+            platform::init(cx);
+            let (window_bounds, display_id) =
+                platform::restore_window_bounds(size(px(1200.0), px(800.0)), cx);
             cx.open_window(
                 WindowOptions {
-                    window_bounds: Some(WindowBounds::Windowed(bounds)),
+                    window_bounds: Some(window_bounds),
+                    display_id,
                     window_min_size: Some(size(px(800.0), px(500.0))),
                     ..platform::window_options()
                 },
-                |_, cx| {
-                    cx.new(|_| HelloWorld {
-                        text: "World".into(),
+                |window, cx| {
+                    cx.new(|cx| {
+                        platform::persist_window_state(window, cx);
+                        HelloWorld {
+                            text: "World".into(),
+                        }
                     })
                 },
             )

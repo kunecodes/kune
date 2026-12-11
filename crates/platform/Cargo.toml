@@ -5,5 +5,9 @@ edition.workspace = true
 
 [dependencies]
 gpui.workspace = true
+paths = { path = "../paths" }
+serde.workspace = true
+serde_json.workspace = true
 theme = { path = "../theme" }
+tracing.workspace = true
 ui = { path = "../ui" }

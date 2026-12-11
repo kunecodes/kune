@@ -19,7 +19,7 @@ Workspace crates live in `crates/`. Each has a doc in `docs/crates/`; read it be
 - `assets` — embeds `assets/icons` and serves them as GPUI's `AssetSource`. [docs/crates/assets.md](docs/crates/assets.md)
 - `logging` — `tracing` setup: daily log file in `logs_dir()`, stderr in debug, `KUNE_LOG` filter, `log` bridge, panic hook. [docs/crates/logging.md](docs/crates/logging.md)
 - `paths` — filesystem locations (`~/.kune`, `~/.kune.dev` in debug). [docs/crates/paths.md](docs/crates/paths.md)
-- `platform` — per-platform window chrome: `window_options`, `TitleBar`, window controls, Linux resize handles. [docs/crates/platform.md](docs/crates/platform.md)
+- `platform` — per-platform window chrome (`window_options`, `TitleBar`, window controls, Linux resize handles) and main window state persistence. [docs/crates/platform.md](docs/crates/platform.md)
 - `theme` — global color theme loaded from `assets/themes/*.json`. [docs/crates/theme.md](docs/crates/theme.md)
 - `ui` — shared UI components: `Button`, `Text`, `TextInput`, `Scrollbar`, `Divider`, `Spinner`, `Tooltip`, `Popover`, `Menu` (`DropdownMenu`, `ContextMenu`), `Modal`, `Switch`, `Checkbox`, `Select`, `Kbd`, `Placement` (floating positioning), `Color`, and `Icon` with a generated `IconName` per file in `assets/icons`. [docs/crates/ui.md](docs/crates/ui.md)
 

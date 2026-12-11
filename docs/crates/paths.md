@@ -17,6 +17,7 @@ Every other location lives directly under `home_dir()`, and each is computed onc
 | --- | --- | --- |
 | `settings_file()` | `settings.json` | Synced settings scope |
 | `device_settings_file()` | `device.json` | Device-only settings scope |
+| `window_state_file()` | `window.json` | Main window position, size and mode |
 | `identity_dir()` | `identity/` | Device ID and keys (`0700` on Unix) |
 | `logs_dir()` | `logs/` | Log files |
 | `data_dir()` | `data/` | SQLite databases |

@@ -7,8 +7,8 @@ The desktop app binary. Entry point: `crates/kune/src/main.rs`.
 - Calls `paths::ensure_dirs()` first, before anything else, and panics if the data directories can't be created.
 - Then calls `logging::init("kune")` and holds the returned guard for the life of `main`.
 - Boots the GPUI application via `gpui_platform::application()` with `assets::Assets` as the asset source.
-- Calls each crate's `init(cx)` before opening windows (`theme::init`, `ui::init`).
-- Opens the main window (1200×800, centered, min 800×500) with `platform::window_options()` and activates the app.
+- Calls each crate's `init(cx)` before opening windows (`theme::init`, `ui::init`, `platform::init`).
+- Opens the main window (min 800×500) with `platform::window_options()` at its last position from `platform::restore_window_bounds` (first launch: 1200×800, centered), and activates the app. The root view calls `platform::persist_window_state`.
 - Quits when the last window closes (`QuitMode::LastWindowClosed`).
 
 ## Notes
