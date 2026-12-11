@@ -1,0 +1,21 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512">
+  <title>Kune</title>
+  <rect width="512" height="512" rx="117" fill="#e6eeee"/>
+  <g transform="translate(122 139)" fill="#131315">
+    <rect x="0" y="0" width="30" height="30" rx="5"/>
+    <rect x="0" y="34" width="30" height="30" rx="5"/>
+    <rect x="0" y="68" width="30" height="30" rx="5"/>
+    <rect x="0" y="102" width="30" height="30" rx="5"/>
+    <rect x="0" y="136" width="30" height="30" rx="5"/>
+    <rect x="0" y="170" width="30" height="30" rx="5"/>
+    <rect x="0" y="204" width="30" height="30" rx="5"/>
+    <rect x="136" y="0" width="30" height="30" rx="5"/>
+    <rect x="102" y="34" width="30" height="30" rx="5"/>
+    <rect x="68" y="68" width="30" height="30" rx="5"/>
+    <rect x="34" y="102" width="30" height="30" rx="5"/>
+    <rect x="68" y="136" width="30" height="30" rx="5"/>
+    <rect x="102" y="170" width="30" height="30" rx="5"/>
+    <rect x="136" y="204" width="30" height="30" rx="5"/>
+    <rect x="204" y="204" width="64" height="30" rx="5"/>
+  </g>
+</svg>
