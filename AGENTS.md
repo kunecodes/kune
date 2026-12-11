@@ -18,6 +18,7 @@ Workspace crates live in `crates/`. Each has a doc in `docs/crates/`; read it be
 - `kune` — app binary; boots GPUI and opens the main window. [docs/crates/kune.md](docs/crates/kune.md)
 - `app_shell` — window layout: top bar, rail, and the `Workbench` (left sidebar, center, right sidebar). [docs/crates/app_shell.md](docs/crates/app_shell.md)
 - `assets` — embeds `assets/icons` and serves them as GPUI's `AssetSource`. [docs/crates/assets.md](docs/crates/assets.md)
+- `identity` — device identity: `DeviceId` (UUIDv7), name, and static X25519 keypair in `identity_dir()`; `Identity::load_or_create()`. [docs/crates/identity.md](docs/crates/identity.md)
 - `logging` — `tracing` setup: daily log file in `logs_dir()`, stderr in debug, `KUNE_LOG` filter, `log` bridge, panic hook. [docs/crates/logging.md](docs/crates/logging.md)
 - `paths` — filesystem locations (`~/.kune`, `~/.kune.dev` in debug). [docs/crates/paths.md](docs/crates/paths.md)
 - `platform` — per-platform window chrome (`window_options`, `TitleBar`, window controls, Linux resize handles) and main window state persistence. [docs/crates/platform.md](docs/crates/platform.md)

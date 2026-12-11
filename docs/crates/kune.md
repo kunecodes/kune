@@ -6,6 +6,7 @@ The desktop app binary. Entry point: `crates/kune/src/main.rs`.
 
 - Calls `paths::ensure_dirs()` first, before anything else, and panics if the data directories can't be created.
 - Then calls `logging::init("kune")` and holds the returned guard for the life of `main`.
+- Then calls `identity::Identity::load_or_create()` and logs the device ID. It panics if the identity is corrupt or incomplete, rather than generating a new one.
 - Boots the GPUI application via `gpui_platform::application()` with `assets::Assets` as the asset source.
 - Calls each crate's `init(cx)` before opening windows (`theme::init`, `ui::init`, `platform::init`).
 - Opens the main window (min 800×500) with `platform::window_options()` at its last position from `platform::restore_window_bounds` (first launch: 1200×800, centered), and activates the app. The root view calls `platform::persist_window_state`.
@@ -21,7 +22,8 @@ The desktop app binary. Entry point: `crates/kune/src/main.rs`.
 ## Dependencies
 
 - `gpui`, `gpui_platform`
-- [`app_shell`](app_shell.md), [`assets`](assets.md), [`logging`](logging.md), [`paths`](paths.md), [`platform`](platform.md), [`theme`](theme.md), [`ui`](ui.md)
+- `tracing`
+- [`app_shell`](app_shell.md), [`assets`](assets.md), [`identity`](identity.md), [`logging`](logging.md), [`paths`](paths.md), [`platform`](platform.md), [`theme`](theme.md), [`ui`](ui.md)
 
 ## Run
 

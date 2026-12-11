@@ -9,6 +9,8 @@ use gpui_platform::application;
 fn main() {
     paths::ensure_dirs().expect("failed to create Kune data directories");
     let _log_guard = logging::init("kune");
+    let identity = identity::Identity::load_or_create().expect("failed to load device identity");
+    tracing::info!(device_id = %identity.id(), name = identity.name(), "loaded device identity");
 
     application()
         .with_assets(Assets)

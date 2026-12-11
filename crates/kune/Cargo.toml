@@ -8,11 +8,13 @@ gpui.workspace = true
 gpui_platform.workspace = true
 app_shell = { path = "../app_shell" }
 assets = { path = "../assets" }
+identity = { path = "../identity" }
 logging = { path = "../logging" }
 paths = { path = "../paths" }
 platform = { path = "../platform" }
 theme = { path = "../theme" }
 ui = { path = "../ui" }
+tracing.workspace = true
 
 # `font-kit` is required for text rendering on macOS; it's off by default.
 # `runtime_shaders` compiles Metal shaders at startup so builds don't need Xcode's Metal Toolchain.
