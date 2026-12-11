@@ -61,13 +61,29 @@ Text::new(agent.name.clone())
 - Sizes (track width × height / label text): `Small` 24×14 / 12px, `Medium` 32×18 / 13px (default). The knob sits 2px inside the track.
 - Off: `border` track, `muted` knob that brightens to `text` on hover. On: `accent` track (90% on hover), `accent_fg` knob.
 - The label is 8px away and clicking it toggles too. Enabled switches show a pointer cursor; `disabled` is 50% opacity and never calls `on_change`.
-- `LabelPosition` is shared with other labelled controls.
+- `LabelPosition` is shared with `Checkbox`.
 
 ```rust
 Switch::new("auto-approve")
     .label("Auto-approve edits")
     .checked(settings.auto_approve)
     .on_change(move |checked, _, cx| settings.update(cx, |s, cx| s.set_auto_approve(checked, cx)))
+```
+
+### Checkbox
+
+- `Checkbox::new(id)` — builder: `.checked(CheckState | bool)`, `.label(text)`, `.label_position(LabelPosition::{Start, End})` (default `End`), `.size(CheckboxSize)`, `.disabled(bool)`, `.on_change(|state, window, cx| ...)`.
+- `CheckState`: `Unchecked` (default), `Checked`, `Indeterminate` (a "select all" over a partly checked list). `From<bool>`; `.toggled()` gives the state a click asks for: `Checked` becomes `Unchecked`, the others `Checked`.
+- Controlled: it shows `checked` and calls `on_change` with `checked.toggled()` on click; the parent stores it (or, for an indeterminate parent, applies it to the children).
+- Sizes (box / corners / label text): `Small` 14px / 3px / 12px, `Medium` 16px / 4px / 13px (default).
+- Unchecked: `raised` box with a half-`muted` border, both stronger on hover. Checked: `accent` box with an `accent_fg` check (the `check` icon drawn at the box's size). Indeterminate: the same box with a 2px dash.
+- The label is 8px away and clicking it toggles too. Enabled checkboxes show a pointer cursor; `disabled` is 50% opacity and never calls `on_change`.
+
+```rust
+Checkbox::new("all")
+    .label("All agents")
+    .checked(all_state)
+    .on_change(move |state, _, cx| view.update(cx, |this, cx| this.select_all(state == CheckState::Checked, cx)))
 ```
 
 ### TextInput

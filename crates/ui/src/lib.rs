@@ -1,4 +1,5 @@
 mod button;
+mod checkbox;
 mod color;
 mod divider;
 mod icon;
@@ -14,6 +15,7 @@ mod text_input;
 mod tooltip;
 
 pub use button::{Button, ButtonSize, ButtonVariant, IconPosition};
+pub use checkbox::{CheckState, Checkbox, CheckboxSize};
 pub use color::Color;
 pub use divider::Divider;
 pub use icon::{Icon, IconName, IconSize};
