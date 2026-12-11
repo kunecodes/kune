@@ -54,6 +54,22 @@ Text::new(agent.name.clone())
 
 - `Divider::horizontal()` / `Divider::vertical()` — a 1px line in the theme's `border` color, spanning the parent's width / height. Implements `Styled`: `.w(...)`, `.mx_2()`, `.bg(...)` override the defaults.
 
+### Switch
+
+- `Switch::new(id)` — builder: `.checked(bool)`, `.label(text)`, `.label_position(LabelPosition::{Start, End})` (default `End`), `.size(SwitchSize)`, `.disabled(bool)`, `.on_change(|checked, window, cx| ...)`.
+- Controlled: it shows `checked` and calls `on_change` with the flipped value on click; the parent stores it.
+- Sizes (track width × height / label text): `Small` 24×14 / 12px, `Medium` 32×18 / 13px (default). The knob sits 2px inside the track.
+- Off: `border` track, `muted` knob that brightens to `text` on hover. On: `accent` track (90% on hover), `accent_fg` knob.
+- The label is 8px away and clicking it toggles too. Enabled switches show a pointer cursor; `disabled` is 50% opacity and never calls `on_change`.
+- `LabelPosition` is shared with other labelled controls.
+
+```rust
+Switch::new("auto-approve")
+    .label("Auto-approve edits")
+    .checked(settings.auto_approve)
+    .on_change(move |checked, _, cx| settings.update(cx, |s, cx| s.set_auto_approve(checked, cx)))
+```
+
 ### TextInput
 
 A text input, single-line by default or multi-line with `.multiline(true)`. It owns its text, selection and focus, so it lives in an entity.
