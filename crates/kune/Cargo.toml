@@ -13,6 +13,7 @@ serde.workspace = true
 serde_json.workspace = true
 app_shell = { path = "../app_shell" }
 assets = { path = "../assets" }
+command_palette = { path = "../command_palette" }
 identity = { path = "../identity" }
 keymap = { path = "../keymap" }
 logging = { path = "../logging" }

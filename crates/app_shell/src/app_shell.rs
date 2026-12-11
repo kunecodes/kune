@@ -1,3 +1,4 @@
+use command_palette::CommandPalette;
 use gpui::{
     AppContext, Context, Entity, FocusHandle, InteractiveElement, IntoElement, ParentElement,
     Render, Styled, Subscription, Window, div, px,
@@ -6,8 +7,8 @@ use settings_ui::SettingsModal;
 use theme::ActiveTheme;
 
 use crate::{
-    CONTEXT, ToggleLeftSidebar, ToggleRightSidebar, ToggleSettings, rail::rail, top_bar::top_bar,
-    workbench::Workbench,
+    CONTEXT, ToggleCommandPalette, ToggleLeftSidebar, ToggleRightSidebar, ToggleSettings,
+    rail::rail, top_bar::top_bar, workbench::Workbench,
 };
 
 /// The window's root view: the top bar across the top, the rail down the left and the
@@ -16,6 +17,7 @@ pub struct AppShell {
     focus_handle: FocusHandle,
     workbench: Entity<Workbench>,
     settings_open: bool,
+    command_palette_open: bool,
     _workbench_observer: Subscription,
 }
 
@@ -31,6 +33,7 @@ impl AppShell {
             focus_handle,
             workbench,
             settings_open: false,
+            command_palette_open: false,
             _workbench_observer,
         }
     }
@@ -41,6 +44,16 @@ impl AppShell {
 
     fn toggle_settings(&mut self, _: &ToggleSettings, _: &mut Window, cx: &mut Context<Self>) {
         self.settings_open = !self.settings_open;
+        cx.notify();
+    }
+
+    fn toggle_command_palette(
+        &mut self,
+        _: &ToggleCommandPalette,
+        _: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.command_palette_open = !self.command_palette_open;
         cx.notify();
     }
 
@@ -76,6 +89,7 @@ impl Render for AppShell {
             .on_action(cx.listener(Self::toggle_left_sidebar))
             .on_action(cx.listener(Self::toggle_right_sidebar))
             .on_action(cx.listener(Self::toggle_settings))
+            .on_action(cx.listener(Self::toggle_command_palette))
             .relative()
             .size_full()
             .flex()
@@ -100,6 +114,22 @@ impl Render for AppShell {
                         .pb(px(6.))
                         .child(self.workbench.clone()),
                 ),
+            )
+            // Before the settings: a command that opens them runs as the palette closes, and the
+            // palette has to hand focus back first so the settings return it here, not to it.
+            .child(
+                CommandPalette::new("command-palette")
+                    .open(self.command_palette_open)
+                    .on_dismiss({
+                        let this = cx.entity().downgrade();
+                        move |_, cx| {
+                            this.update(cx, |this, cx| {
+                                this.command_palette_open = false;
+                                cx.notify();
+                            })
+                            .ok();
+                        }
+                    }),
             )
             .child(
                 SettingsModal::new("settings")

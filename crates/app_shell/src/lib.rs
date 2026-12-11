@@ -12,7 +12,12 @@ pub use workbench::Workbench;
 
 actions!(
     app_shell,
-    [ToggleLeftSidebar, ToggleRightSidebar, ToggleSettings]
+    [
+        ToggleCommandPalette,
+        ToggleLeftSidebar,
+        ToggleRightSidebar,
+        ToggleSettings
+    ]
 );
 
 const CONTEXT: &str = "AppShell";
@@ -23,8 +28,13 @@ pub fn init(cx: &mut App) {
     keymap::register(
         cx,
         [
+            command("Command palette", ToggleCommandPalette)
+                .description("Searches and runs commands")
+                .group("General")
+                .default_keys("secondary-shift-p")
+                .in_palette(false),
             command("Settings", ToggleSettings)
-                .description("Opens or closes this window")
+                .description("Opens or closes the settings")
                 .group("General")
                 .default_keys("secondary-,"),
             command("Left sidebar", ToggleLeftSidebar)

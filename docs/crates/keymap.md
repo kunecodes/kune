@@ -11,6 +11,7 @@ Rebindable shortcuts. Crates register their actions as `Command`s with a label a
   - `.group(name)`: heading in the Keyboard page (e.g. `"Workbench"`).
   - `.default_keys(keys)`: GPUI keystroke syntax, chords separated by spaces. `secondary-` is cmd on macOS and ctrl elsewhere.
   - `.context(predicate)`: key context it applies in (e.g. `"AppShell"`); none means everywhere.
+  - `.in_palette(bool)`: whether the [command palette](command_palette.md) lists it (default `true`; off for the palette's own toggle). Getter: `.shows_in_palette()`.
   - Getters: `.name()` (the action name, e.g. `"app_shell::ToggleSettings"`), `.action()`, `.label()`, `.description_text()`, `.group_label()`, `.default_shortcut()`, `.key_context()`.
   - `.keys(cx)`: the shortcut in effect. `.is_modified(cx)`: differs from the default.
 - `keymap::commands(cx)`, `keymap::command(name, cx)`: the registry, in registration order.
@@ -40,7 +41,7 @@ let tooltip = match keymap::keys_for(&NewChat, cx) {
 };
 ```
 
-That's all it takes for a command to show up in the Keyboard page, searchable, rebindable, with a reset dot.
+That's all it takes for a command to show up in the Keyboard page, searchable, rebindable, with a reset dot, and in the command palette.
 
 ## Settings
 

@@ -22,11 +22,12 @@ The window's layout: the top bar, the rail and the workbench. Named `app_shell` 
   - `.left_sidebar_open()`, `.right_sidebar_open()`, `.toggle_left_sidebar(cx)`, `.toggle_right_sidebar(cx)`; toggles save.
   - `.left_sidebar_width()`, `.right_sidebar_width()`, `.set_left_sidebar_width(px, cx)`, `.set_right_sidebar_width(px, cx)`; setters clamp and save.
 - `app_shell::init(cx)` — registers the actions as [`keymap`](keymap.md) commands, in the `AppShell` key context. Call after `keymap::init`.
-- Actions: the top bar's toggles and the rail's settings button dispatch them, and their tooltips show the current shortcut.
+- Actions: the top bar's toggles and the rail's settings button dispatch them, and their tooltips show the current shortcut. `AppShell` also renders the [`CommandPalette`](command_palette.md), before the `SettingsModal` so that running Settings from the palette hands focus back in the right order.
 
 | Action | Label | Description | Group | Default |
 | --- | --- | --- | --- | --- |
-| `ToggleSettings` | Settings | Opens or closes this window | General | `secondary-,` |
+| `ToggleCommandPalette` | Command palette | Searches and runs commands (not listed in the palette) | General | `secondary-shift-p` |
+| `ToggleSettings` | Settings | Opens or closes the settings | General | `secondary-,` |
 | `ToggleLeftSidebar` | Left sidebar | Shows or hides the left sidebar | Workbench | `secondary-b` |
 | `ToggleRightSidebar` | Right sidebar | Shows or hides the right sidebar | Workbench | `secondary-alt-b` |
 
@@ -57,4 +58,4 @@ cx.open_window(options, |window, cx| cx.new(|cx| AppShell::new(window, cx)))
 ## Dependencies
 
 - `gpui`
-- [`keymap`](keymap.md), [`platform`](platform.md), [`settings`](settings.md), [`settings_ui`](settings_ui.md), [`theme`](theme.md), [`ui`](ui.md)
+- [`command_palette`](command_palette.md), [`keymap`](keymap.md), [`platform`](platform.md), [`settings`](settings.md), [`settings_ui`](settings_ui.md), [`theme`](theme.md), [`ui`](ui.md)

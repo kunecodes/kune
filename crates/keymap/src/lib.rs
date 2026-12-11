@@ -14,6 +14,7 @@ pub struct Command {
     group: Option<SharedString>,
     default_keys: Option<SharedString>,
     context: Option<SharedString>,
+    in_palette: bool,
 }
 
 impl Command {
@@ -25,7 +26,18 @@ impl Command {
             group: None,
             default_keys: None,
             context: None,
+            in_palette: true,
         }
+    }
+
+    /// Whether the command palette lists it. Default `true`.
+    pub fn in_palette(mut self, in_palette: bool) -> Self {
+        self.in_palette = in_palette;
+        self
+    }
+
+    pub fn shows_in_palette(&self) -> bool {
+        self.in_palette
     }
 
     /// What it does, shown under the label. Short, no trailing period.

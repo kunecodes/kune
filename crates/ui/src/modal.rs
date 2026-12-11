@@ -61,6 +61,7 @@ pub struct Modal {
     footer: Option<AnyElement>,
     width: ModalWidth,
     height: Option<Pixels>,
+    top: Option<Pixels>,
     bare: bool,
     show_close: bool,
     dismiss_on_overlay_click: bool,
@@ -79,6 +80,7 @@ impl Modal {
             footer: None,
             width: ModalWidth::default(),
             height: None,
+            top: None,
             bare: false,
             show_close: true,
             dismiss_on_overlay_click: true,
@@ -126,6 +128,13 @@ impl Modal {
     /// A fixed height, still kept 64px shorter than the window. Default: fits the content.
     pub fn height(mut self, height: Pixels) -> Self {
         self.height = Some(height);
+        self
+    }
+
+    /// Puts the panel's top edge this far below the window's instead of centring it (a command
+    /// palette). It still keeps 32px off the bottom.
+    pub fn align_top(mut self, top: Pixels) -> Self {
+        self.top = Some(top);
         self
     }
 
@@ -281,6 +290,7 @@ impl RenderOnce for Modal {
         let viewport = window.viewport_size();
         let dismiss = self.on_dismiss;
         let bare = self.bare;
+        let top = self.top;
         let has_header = !bare && (self.title.is_some() || self.description.is_some());
         let show_close = !bare && self.show_close;
 
@@ -296,7 +306,10 @@ impl RenderOnce for Modal {
             .when_some(self.height, |this, height| this.h(height))
             .w(self.width.px())
             .max_w(viewport.width - px(32.))
-            .max_h(viewport.height - px(64.))
+            .max_h(match top {
+                Some(top) => viewport.height - top - px(32.),
+                None => viewport.height - px(64.),
+            })
             .bg(colors.raised)
             .border_1()
             .border_color(colors.border)
@@ -384,8 +397,11 @@ impl RenderOnce for Modal {
             .id(self.id)
             .size_full()
             .flex()
-            .items_center()
             .justify_center()
+            .map(|this| match top {
+                Some(top) => this.items_start().pt(top),
+                None => this.items_center(),
+            })
             .occlude()
             .when_some(
                 dismiss.filter(|_| self.dismiss_on_overlay_click),
@@ -395,7 +411,10 @@ impl RenderOnce for Modal {
             )
             .bg(black().opacity(0.5 * shown))
             // A centred item moves half its top margin: it rises 6px into place.
-            .child(panel.opacity(shown).mt(RISE * 2. * (1. - shown)));
+            .child(panel.opacity(shown).mt(match top {
+                Some(_) => RISE * (1. - shown),
+                None => RISE * 2. * (1. - shown),
+            }));
 
         deferred(inert(FillWindow(backdrop.into_any_element()), !open))
             .with_priority(1)
