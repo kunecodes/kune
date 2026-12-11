@@ -3,6 +3,7 @@ mod color;
 mod divider;
 mod icon;
 mod menu;
+mod modal;
 mod placement;
 mod popover;
 mod scrollbar;
@@ -16,6 +17,7 @@ pub use color::Color;
 pub use divider::Divider;
 pub use icon::{Icon, IconName, IconSize};
 pub use menu::{ContextMenu, DropdownMenu, Menu, MenuItem};
+pub use modal::{Modal, ModalWidth};
 pub use placement::{Align, Anchor, Placement, Side};
 pub use popover::Popover;
 pub use scrollbar::{Scrollbar, ScrollbarSize};
@@ -29,4 +31,5 @@ pub fn init(cx: &mut gpui::App) {
     text_input::bind_keys(cx);
     popover::bind_keys(cx);
     menu::bind_keys(cx);
+    modal::bind_keys(cx);
 }

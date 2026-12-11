@@ -1,0 +1,382 @@
+use std::rc::Rc;
+
+use gpui::{
+    AnyElement, App, Bounds, Element, ElementId, FocusHandle, FontWeight, GlobalElementId,
+    InspectorElementId, InteractiveElement, IntoElement, KeyBinding, LayoutId, MouseButton,
+    ParentElement, Pixels, Point, RenderOnce, ScrollHandle, SharedString,
+    StatefulInteractiveElement, Style, Styled, Window, actions, black, deferred, div,
+    prelude::FluentBuilder, px,
+};
+use theme::ActiveTheme;
+
+use crate::{Button, ButtonSize, ButtonVariant, Color, IconName, Scrollbar, Text, TextSize};
+
+const CONTEXT: &str = "Modal";
+
+actions!(modal, [Dismiss, FocusNext, FocusPrev]);
+
+pub(crate) fn bind_keys(cx: &mut App) {
+    cx.bind_keys([
+        KeyBinding::new("escape", Dismiss, Some(CONTEXT)),
+        KeyBinding::new("tab", FocusNext, Some(CONTEXT)),
+        KeyBinding::new("shift-tab", FocusPrev, Some(CONTEXT)),
+    ]);
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum ModalWidth {
+    Small,
+    #[default]
+    Medium,
+    Large,
+}
+
+impl ModalWidth {
+    pub fn px(self) -> Pixels {
+        match self {
+            ModalWidth::Small => px(360.),
+            ModalWidth::Medium => px(480.),
+            ModalWidth::Large => px(640.),
+        }
+    }
+}
+
+type Handler = Rc<dyn Fn(&mut Window, &mut App)>;
+
+/// A dialog centred over a dimmed window. Render it while it's open; it asks to close
+/// through [`on_dismiss`](Self::on_dismiss).
+#[derive(IntoElement)]
+pub struct Modal {
+    id: ElementId,
+    title: Option<SharedString>,
+    description: Option<SharedString>,
+    content: Option<AnyElement>,
+    footer: Option<AnyElement>,
+    width: ModalWidth,
+    show_close: bool,
+    dismiss_on_overlay_click: bool,
+    dismiss_on_escape: bool,
+    on_dismiss: Option<Handler>,
+}
+
+impl Modal {
+    pub fn new(id: impl Into<ElementId>) -> Self {
+        Self {
+            id: id.into(),
+            title: None,
+            description: None,
+            content: None,
+            footer: None,
+            width: ModalWidth::default(),
+            show_close: true,
+            dismiss_on_overlay_click: true,
+            dismiss_on_escape: true,
+            on_dismiss: None,
+        }
+    }
+
+    pub fn title(mut self, title: impl Into<SharedString>) -> Self {
+        self.title = Some(title.into());
+        self
+    }
+
+    pub fn description(mut self, description: impl Into<SharedString>) -> Self {
+        self.description = Some(description.into());
+        self
+    }
+
+    /// Scrolls when the modal would be taller than the window.
+    pub fn content(mut self, content: impl IntoElement) -> Self {
+        self.content = Some(content.into_any_element());
+        self
+    }
+
+    /// Right-aligned below the content (buttons, usually).
+    pub fn footer(mut self, footer: impl IntoElement) -> Self {
+        self.footer = Some(footer.into_any_element());
+        self
+    }
+
+    /// Default `Medium`.
+    pub fn width(mut self, width: ModalWidth) -> Self {
+        self.width = width;
+        self
+    }
+
+    /// The × in the top-right corner. Default `true`.
+    pub fn show_close(mut self, show: bool) -> Self {
+        self.show_close = show;
+        self
+    }
+
+    /// Default `true`.
+    pub fn dismiss_on_overlay_click(mut self, dismiss: bool) -> Self {
+        self.dismiss_on_overlay_click = dismiss;
+        self
+    }
+
+    /// Default `true`.
+    pub fn dismiss_on_escape(mut self, dismiss: bool) -> Self {
+        self.dismiss_on_escape = dismiss;
+        self
+    }
+
+    /// Called by the close button, an overlay click and escape. Stop rendering the modal here.
+    pub fn on_dismiss(mut self, handler: impl Fn(&mut Window, &mut App) + 'static) -> Self {
+        self.on_dismiss = Some(Rc::new(handler));
+        self
+    }
+}
+
+struct State {
+    focus: FocusHandle,
+    opened: bool,
+    /// What had focus before the modal opened, and the last focus inside it: on close, focus
+    /// goes back unless something else has taken it since.
+    restore: Option<FocusHandle>,
+    last_inside: Option<FocusHandle>,
+    /// Whether the last tab was shift-tab, to wrap focus the same way when it leaves.
+    backward: bool,
+    scroll: ScrollHandle,
+}
+
+impl State {
+    /// Keeps focus inside: tabbing past either end wraps around, and anything that pulls focus
+    /// out (besides closing) is undone.
+    fn trap_focus(&mut self, window: &mut Window, cx: &mut App) {
+        if !self.opened {
+            self.opened = true;
+            window.focus(&self.focus, cx);
+            return;
+        }
+        if self.focus.contains_focused(window, cx) {
+            self.last_inside = window.focused(cx);
+            return;
+        }
+        if window.focused(cx).is_some() {
+            // GPUI's tab order spans the whole window; step through it until back inside.
+            for _ in 0..128 {
+                if self.backward {
+                    window.focus_prev(cx);
+                } else {
+                    window.focus_next(cx);
+                }
+                if self.focus.contains_focused(window, cx) {
+                    return;
+                }
+            }
+        }
+        window.focus(&self.focus, cx);
+    }
+}
+
+impl RenderOnce for Modal {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let state = window.use_keyed_state(self.id.clone(), cx, |window, cx| {
+            let handle = window.window_handle();
+            cx.on_release(move |state: &mut State, cx| {
+                let restore = state.restore.take();
+                let last_inside = state.last_inside.take();
+                cx.defer(move |cx| {
+                    let _ = handle.update(cx, |_, window, cx| {
+                        let focused = window.focused(cx);
+                        if let Some(restore) = restore
+                            && (focused.is_none() || focused == last_inside)
+                        {
+                            window.focus(&restore, cx);
+                        }
+                    });
+                });
+            })
+            .detach();
+            State {
+                focus: cx.focus_handle(),
+                opened: false,
+                restore: window.focused(cx),
+                last_inside: None,
+                backward: false,
+                scroll: ScrollHandle::new(),
+            }
+        });
+        let (focus, scroll) = state.update(cx, |state, cx| {
+            state.trap_focus(window, cx);
+            (state.focus.clone(), state.scroll.clone())
+        });
+
+        let colors = cx.theme().colors.clone();
+        let viewport = window.viewport_size();
+        let dismiss = self.on_dismiss;
+        let has_header = self.title.is_some() || self.description.is_some();
+
+        let panel = div()
+            .id("modal-panel")
+            .key_context(CONTEXT)
+            .track_focus(&focus)
+            .occlude()
+            .relative()
+            .flex()
+            .flex_col()
+            .gap(px(16.))
+            .py(px(20.))
+            .w(self.width.px())
+            .max_w(viewport.width - px(32.))
+            .max_h(viewport.height - px(64.))
+            .bg(colors.raised)
+            .border_1()
+            .border_color(colors.border)
+            .rounded(px(12.))
+            .shadow_lg()
+            .capture_key_down({
+                let state = state.clone();
+                move |event, _, cx| {
+                    if event.keystroke.key == "tab" {
+                        let backward = event.keystroke.modifiers.shift;
+                        state.update(cx, |state, _| state.backward = backward);
+                    }
+                }
+            })
+            .on_action(|_: &FocusNext, window, cx| window.focus_next(cx))
+            .on_action(|_: &FocusPrev, window, cx| window.focus_prev(cx))
+            .when_some(
+                dismiss.clone().filter(|_| self.dismiss_on_escape),
+                |this, dismiss| this.on_action(move |_: &Dismiss, window, cx| dismiss(window, cx)),
+            )
+            .when(has_header, |this| {
+                this.child(
+                    div()
+                        .flex()
+                        .flex_none()
+                        .flex_col()
+                        .gap(px(4.))
+                        .px(px(20.))
+                        .when(self.show_close, |this| this.pr(px(52.)))
+                        .children(self.title.map(|title| {
+                            Text::new(title)
+                                .size(TextSize::Large)
+                                .weight(FontWeight::SEMIBOLD)
+                        }))
+                        .children(
+                            self.description
+                                .map(|description| Text::new(description).color(Color::Muted)),
+                        ),
+                )
+            })
+            .when_some(self.content, |this, content| {
+                this.child(
+                    div()
+                        .id("modal-content")
+                        .min_h(px(0.))
+                        .px(px(20.))
+                        .when(self.show_close && !has_header, |this| this.pr(px(52.)))
+                        .overflow_y_scroll()
+                        .track_scroll(&scroll)
+                        .child(content),
+                )
+                .child(Scrollbar::vertical(&scroll))
+            })
+            .when_some(self.footer, |this, footer| {
+                this.child(
+                    div()
+                        .flex()
+                        .flex_none()
+                        .justify_end()
+                        .px(px(20.))
+                        .child(footer),
+                )
+            })
+            .when(self.show_close, |this| {
+                let dismiss = dismiss.clone();
+                this.child(
+                    div().absolute().top(px(14.)).right(px(14.)).child(
+                        Button::new("modal-close")
+                            .icon(IconName::WindowClose)
+                            .variant(ButtonVariant::Ghost)
+                            .size(ButtonSize::Small)
+                            .on_click(move |_, window, cx| {
+                                if let Some(dismiss) = &dismiss {
+                                    dismiss(window, cx);
+                                }
+                            }),
+                    ),
+                )
+            });
+
+        let backdrop = div()
+            .id(self.id)
+            .size_full()
+            .flex()
+            .items_center()
+            .justify_center()
+            .bg(black().opacity(0.5))
+            .occlude()
+            .when_some(
+                dismiss.filter(|_| self.dismiss_on_overlay_click),
+                |this, dismiss| {
+                    this.on_mouse_down(MouseButton::Left, move |_, window, cx| dismiss(window, cx))
+                },
+            )
+            .child(panel);
+
+        deferred(FillWindow(backdrop.into_any_element())).with_priority(1)
+    }
+}
+
+/// Lays its child out over the whole window, wherever it sits in the tree.
+struct FillWindow(AnyElement);
+
+impl Element for FillWindow {
+    type RequestLayoutState = ();
+    type PrepaintState = ();
+
+    fn id(&self) -> Option<ElementId> {
+        None
+    }
+
+    fn source_location(&self) -> Option<&'static std::panic::Location<'static>> {
+        None
+    }
+
+    fn request_layout(
+        &mut self,
+        _: Option<&GlobalElementId>,
+        _: Option<&InspectorElementId>,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> (LayoutId, ()) {
+        let child = self.0.request_layout(window, cx);
+        let style = Style {
+            position: gpui::Position::Absolute,
+            display: gpui::Display::Flex,
+            size: window.viewport_size().map(Into::into),
+            ..Style::default()
+        };
+        (window.request_layout(style, [child], cx), ())
+    }
+
+    fn prepaint(
+        &mut self,
+        _: Option<&GlobalElementId>,
+        _: Option<&InspectorElementId>,
+        bounds: Bounds<Pixels>,
+        _: &mut (),
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        window.with_element_offset(Point::default() - bounds.origin, |window| {
+            self.0.prepaint(window, cx)
+        });
+    }
+
+    fn paint(
+        &mut self,
+        _: Option<&GlobalElementId>,
+        _: Option<&InspectorElementId>,
+        _: Bounds<Pixels>,
+        _: &mut (),
+        _: &mut (),
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        self.0.paint(window, cx);
+    }
+}

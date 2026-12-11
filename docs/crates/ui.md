@@ -4,7 +4,7 @@ Shared UI components.
 
 ## Setup
 
-Call `ui::init(cx)` once at startup; it registers the components' key bindings (`TextInput`, `Popover`, `Menu`).
+Call `ui::init(cx)` once at startup; it registers the components' key bindings (`TextInput`, `Popover`, `Menu`, `Modal`).
 
 ## API
 
@@ -175,6 +175,37 @@ DropdownMenu::new("agent-menu")
 ContextMenu::new("agent-row")
     .child(row)
     .menu(|_, _| agent_menu())
+```
+
+### Modal
+
+A dialog centred over the dimmed window. It has no open state: render it while it's open and stop in `on_dismiss`.
+
+- `Modal::new(id)` — builder: `.title(text)`, `.description(text)`, `.content(element)`, `.footer(element)`, `.width(ModalWidth)` (`Small` 360px, `Medium` 480px default, `Large` 640px), `.show_close(bool)`, `.dismiss_on_overlay_click(bool)`, `.dismiss_on_escape(bool)` (all default `true`), `.on_dismiss(|window, cx| ...)`.
+- `on_dismiss` is called by the × button, a mouse down on the overlay and escape. Footer buttons close it themselves.
+- Layout: 20px padding, 16px between header, content and footer. The title is `Large` semibold and the description muted, with room kept for the × (top-right, ghost). The footer is right-aligned; pass one element (a `div` of buttons).
+- It stays 32px narrower and 64px shorter than the window; past that the content scrolls with a `Scrollbar`, keeping header and footer in view.
+- It can sit anywhere in the tree: it's drawn with `deferred` over the whole window, title bar included, with a 50% black overlay that blocks the mouse and wheel. Popovers and menus inside it draw above it.
+- Focus: opening focuses the panel (focus an input inside on a later frame). Tab and shift-tab cycle through the tab stops inside it and wrap; anything that pulls focus out is undone. Once it's gone, focus goes back to what had it before, unless something else has taken it since.
+- Needs `ui::init(cx)` for escape and tab.
+
+```rust
+.when(self.renaming, |this| {
+    this.child(
+        Modal::new("rename")
+            .width(ModalWidth::Small)
+            .title("Rename agent")
+            .content(self.name.clone())
+            .footer(div().flex().gap_2().child(cancel).child(save))
+            .on_dismiss({
+                let view = cx.entity();
+                move |_, cx| view.update(cx, |this, cx| {
+                    this.renaming = false;
+                    cx.notify();
+                })
+            }),
+    )
+})
 ```
 
 ### Placement
