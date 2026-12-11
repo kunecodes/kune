@@ -2,7 +2,8 @@ use gpui::{
     App, InteractiveElement, Interactivity, IntoElement, Pixels, RenderOnce, StyleRefinement,
     Styled, Svg, Window, px, svg,
 };
-use theme::ActiveTheme;
+
+use crate::Color;
 
 include!(concat!(env!("OUT_DIR"), "/icon_name.rs"));
 
@@ -26,10 +27,11 @@ impl IconSize {
     }
 }
 
-/// An icon from `assets/icons`, tinted with `text_color` (theme `text` if unset).
+/// An icon from `assets/icons`, tinted with `color` unless `text_color` is set.
 #[derive(IntoElement)]
 pub struct Icon {
     svg: Svg,
+    color: Color,
 }
 
 impl Icon {
@@ -39,11 +41,17 @@ impl Icon {
                 .path(name.path())
                 .flex_none()
                 .size(IconSize::default().px()),
+            color: Color::default(),
         }
     }
 
     pub fn icon_size(mut self, size: IconSize) -> Self {
         self.svg = self.svg.size(size.px());
+        self
+    }
+
+    pub fn color(mut self, color: Color) -> Self {
+        self.color = color;
         self
     }
 }
@@ -70,7 +78,7 @@ impl RenderOnce for Icon {
     fn render(mut self, _: &mut Window, cx: &mut App) -> impl IntoElement {
         // An svg doesn't inherit its parent's text color and paints nothing without one.
         if self.svg.style().text.color.is_none() {
-            self.svg = self.svg.text_color(cx.theme().colors.text);
+            self.svg = self.svg.text_color(self.color.hsla(cx));
         }
         self.svg
     }
