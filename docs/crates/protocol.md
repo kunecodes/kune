@@ -1,0 +1,114 @@
+# protocol
+
+The wire types shared by the host, clients, the relay and any future web client. Pure data: no I/O, no async, no GPUI. Everything the host and a client say to each other is defined here.
+
+## Modules
+
+| Module | Contents |
+| --- | --- |
+| `ids` | UUIDv7 IDs, `PublicKey`, `Seq`, `Timestamp`, `ProtocolVersion` |
+| `model` | Domain types: projects, threads, sessions, items, approvals, usage |
+| `event` | `HostEvent`, `ThreadEvent`, `ThreadDelta` |
+| `command` | `Command`, `Reply`, `ProtocolError`, `ErrorCode` |
+| `message` | `ClientMessage`, `HostMessage`, `Stream` |
+| `state` | `HostState`, `ThreadState` and the shared reducer |
+| `codec` | `encode`, `decode`, `MAX_FRAME` |
+| `relay` | `RelayFrame` binary format and Noise constants |
+
+The common types are re-exported at the crate root.
+
+## IDs and basics
+
+- `DeviceId`, `ProjectId`, `ThreadId`, `SessionId`, `TurnId`, `ItemId`, `ApprovalId`, `RequestId`: UUIDv7 newtypes made by `define_id!`. `generate()`, `const from_uuid()` (for loading from SQLite and for tests), `as_uuid()`. Serialized as the hyphenated UUID string; `Debug` is `ThreadId(…)`.
+- `PublicKey`: raw 32-byte X25519 key. `from_bytes`, `as_bytes`; `Display`, `FromStr` and serde use lowercase hex.
+- `Seq(u64)`: position in a stream. The first event is `Seq(1)`; `Seq::ZERO` means none yet. `next()`.
+- `Timestamp(i64)`: unix millis. `now()`.
+- `ProtocolVersion { major, minor }`, `CURRENT = 0.1`. `is_compatible` only compares majors; `check` returns the `VersionMismatch` error the host puts in `Rejected`.
+
+## Model
+
+- `HostPath(String)`: a path on the host. Not a `PathBuf`, since the host may run a different OS than the client.
+- `HarnessId`: string newtype with `CLAUDE_CODE`, `CODEX`, `RAW_PTY` (`"claude_code"`, `"codex"`, `"raw_pty"`). Not an enum, so a newer host can offer harnesses an older client doesn't know.
+- `HarnessInfo`, `Project`, `Thread` (+ `Worktree`, `ThreadStatus`), `Session` (+ `EndReason`). `Session::harness_session_id` is the harness's own ID, e.g. Claude's `--resume` ID.
+- `Item { id, session_id, turn_id, status, created_at, kind }`: one timeline entry. `ItemKind`: `UserMessage { content }`, `AssistantMessage { text }`, `Reasoning { text }`, `ToolCall(ToolCall)`, `Error { message }`.
+- `ToolCall { name, title, tool: ToolKind, input, output }`. `ToolKind` is the UI category; unknown kinds decode to `Other`.
+- `ContentBlock`: `Text`, `Image { media_type, data }` (base64), `FileRef { path }`.
+- `Approval`, `ApprovalDecision`, `TurnOutcome`.
+- `Usage`: token counts and optional `cost_usd`, with `AddAssign` for totals.
+
+## Streams
+
+Each stream has its own `Seq`:
+
+- **Host stream** (`HostEvent`): the sidebar. `ProjectAdded`/`Updated`/`Removed`, `ThreadCreated`/`Updated`/`Removed`. Updates carry the whole `Project` or `Thread`.
+- **Thread stream** (`ThreadEvent`), one per thread and persisted with its `Seq`: `SessionStarted`/`Ended`, `TurnStarted`/`Completed`, `ItemStarted`/`Completed`, `ApprovalRequested`/`Resolved`. The `Seq` is per thread, not per session, so one thread's history is one ordered log across harness restarts.
+- **Deltas** (`ThreadDelta`): `Text { item_id, text }` and `ToolOutput { item_id, chunk }`. Ephemeral: no `Seq`, never stored. The `ItemCompleted` that follows has the full content.
+
+## Messages
+
+- `ClientMessage`: `Hello`, `Request { id, command }`, `Subscribe { stream, since }`, `Unsubscribe { stream }`, `Ping`.
+- `HostMessage`: `Welcome`, `Rejected { error }`, `Response { id, result }`, `HostSnapshot`/`HostEvent`, `ThreadSnapshot`/`ThreadEvent`/`ThreadDelta`, `Pong`. Host and thread streams have separate variants, so a `HostEvent` can't go out on a thread stream.
+- `Response.result` is `{"ok": reply}` or `{"error": {code, message}}`.
+- `Stream`: `Host` or `Thread { thread_id }`.
+
+### Handshake
+
+1. The client sends `Hello` first.
+2. The host answers `Welcome`, or `Rejected` and closes. A major version mismatch is `Rejected` with `VersionMismatch` (`ProtocolVersion::check`).
+
+### Subscribing and replay
+
+- `since: Some(n)`: the host replays the events after `n` if it still has them; otherwise it sends a snapshot first. `None` always gets a snapshot. Live events follow either way.
+- Deltas aren't stored, so replaying events can't rebuild the text of an item still in progress. The host should send a snapshot instead of a replay when the thread has an in-progress item.
+- Clients apply each event with `apply`; a `Gap` means they missed something and should resubscribe with `since: Some(state.seq)`.
+
+### Commands
+
+`CreateProject`, `RemoveProject`, `CreateThread`, `RenameThread`, `ArchiveThread`, `SendMessage`, `Interrupt`, `StopThread`, `ResolveApproval`, `ListHarnesses`. `Reply`: `Ok`, `Project { project }`, `Thread { thread }`, `Harnesses { harnesses }`. Errors are `ProtocolError { code, message }` (a `thiserror` error) with `ErrorCode`: `NotFound`, `InvalidRequest`, `InvalidState`, `Unsupported`, `VersionMismatch`, `Internal`. The host answers `Command::Unknown` with `Unsupported`.
+
+## Forward compatibility
+
+- Enums with data use `#[serde(tag = "type", rename_all = "snake_case")]`; unit-only enums are snake_case strings.
+- Every enum a peer receives has an `#[serde(other)] Unknown` variant (`ToolKind` uses `Other`), so messages from a newer peer with the same major version still decode. Unknown fields are ignored.
+- Only struct or newtype-of-struct variants. A newtype wrapping another tagged enum (or a `Vec`) clashes with the `"type"` key or can't be serialized; wrap it in a struct field instead (`Reply::Harnesses { harnesses }`). A struct used as a newtype variant must never get a field named `type`.
+- An `Unknown` event still advances the stream's `Seq`.
+- `tests/wire.rs` pins the JSON of the main messages. If one of those tests fails, the wire format changed.
+
+## State and reducer
+
+`HostState { seq, projects, threads }` and `ThreadState { thread_id, seq, sessions, items, pending_approvals, active_turn, usage }` are both the client's model and the snapshots the host sends. The host and clients run the same code:
+
+- `apply(seq, &event) -> Result<(), Gap>`: `seq <= self.seq` is a duplicate and is ignored; `self.seq + 1` is applied; anything else returns `Gap { expected, got }` and leaves the state alone.
+- `ThreadState::new(thread_id)`, `ThreadState::apply_delta(&delta) -> bool`: appends to the matching item if it's in progress and of the right kind (text to an assistant message or reasoning item, chunks to a tool call's `output`). Deltas for unknown or finished items are dropped.
+- Rules:
+  - `ItemStarted`/`ItemCompleted` replace the item with the same ID, or append it. Same for sessions, approvals, projects and threads.
+  - `SessionEnded` sets the session's `ended_at` and `end_reason`, marks its in-progress items `Interrupted`, drops its pending approvals, and clears `active_turn` if it belonged to that session.
+  - `TurnCompleted` adds its usage to `usage` and clears `active_turn` if it's the same turn.
+  - `ApprovalResolved` removes the approval from `pending_approvals`.
+  - `ProjectRemoved` also removes the project's threads.
+  - Lookups search from the end, since recent entries are the ones that change.
+
+## Codec
+
+`encode(&T) -> Result<Vec<u8>, CodecError>` and `decode(&[u8]) -> Result<T, CodecError>`. JSON for now; callers only use these two, so the format can change. Both fail with `CodecError::TooLarge` above `MAX_FRAME` (16 MiB). Framing belongs to each transport.
+
+## Relay format
+
+Fixed now, built in the relay step. The relay (`server/`) only reads the binary header; the payload is Noise ciphertext.
+
+```text
+version: u8 | kind: u8 | to: [u8; 16] | from: [u8; 16] | payload…
+```
+
+- `RELAY_VERSION = 1`, `HEADER_LEN = 34`. `to` and `from` are the `DeviceId` UUID bytes.
+- `FrameKind`: `Handshake = 1`, `Chunk = 2`, `Final = 3`, `Close = 4`.
+- `RelayFrame::encode()`/`decode()`, failing with `RelayError` (`TooShort`, `UnsupportedVersion`, `UnknownKind`, `PayloadTooLarge` above `NOISE_MAX_MESSAGE`).
+- `NOISE_PATTERN = "Noise_IK_25519_ChaChaPoly_BLAKE2s"`, using the static keys from [`identity`](identity.md). `NOISE_MAX_MESSAGE = 65535`, `NOISE_MAX_PLAINTEXT = 65519`.
+- A Noise message is at most 64 KiB, so `split_message(&bytes)` splits an encoded message into `Chunk` pieces ending with a `Final`; each piece is encrypted into one frame. The receiver decrypts and concatenates until `Final`.
+- The relay must check that `from` is the device that logged in on that connection.
+
+`tests/noise.rs` runs an IK handshake between two `identity`-style keys and sends a small and a 200 KB `ClientMessage` through encrypt → split → frame → unframe → decrypt → decode.
+
+## Dependencies
+
+`serde`, `serde_json`, `uuid` (`v7`, `serde`), `thiserror`, `hex`. Dev: `snow`, `x25519-dalek`.

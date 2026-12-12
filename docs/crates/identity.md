@@ -8,15 +8,12 @@ This device's permanent identity: a device ID, a name, and a static X25519 keypa
   - `id() -> DeviceId`, `name() -> &str`, `public_key() -> PublicKey`
   - `private_key() -> &x25519_dalek::StaticSecret`. `.as_bytes()` gives the raw 32-byte key that Noise (`snow`) takes.
   - `Debug` leaves out the private key.
-- `DeviceId`: UUIDv7 newtype. `Display`/`FromStr` use the hyphenated UUID form. Serde serializes it as that string. `as_uuid()`.
-- `PublicKey`: the raw 32-byte X25519 public key. `from_bytes`, `as_bytes`. `Display`/`FromStr` use lowercase hex, and serde serializes it as the same hex string. `From<&StaticSecret>`.
+- `DeviceId` and `PublicKey` are defined in [`protocol`](protocol.md) and re-exported here. The public key is computed as `PublicKey::from_bytes(x25519_dalek::PublicKey::from(&secret).to_bytes())`, so `protocol` doesn't need `x25519-dalek`.
 - `IdentityError`:
   - `Io { path, source }`
   - `Corrupt { path, reason }`: unparsable `device.json`, a key that isn't 32 bytes, or a key that doesn't match `public_key`.
   - `Incomplete { path }`: one of the two files is missing.
   - `Rng(getrandom::Error)`: the OS RNG failed.
-
-`DeviceId` and `PublicKey` live here for now. `protocol` can depend on this crate for them or take them over.
 
 ## Files
 
@@ -35,4 +32,4 @@ Both files are in `paths::identity_dir()` (`0700` on Unix):
 
 ## Dependencies
 
-- [`paths`](paths.md), `x25519-dalek` (`static_secrets`), `rand_core`, `getrandom` (`sys_rng`), `uuid` (`v7`, `serde`), `gethostname`, `hex`, `serde`, `serde_json`, `thiserror`, `zeroize`
+- [`paths`](paths.md), [`protocol`](protocol.md), `x25519-dalek` (`static_secrets`), `rand_core`, `getrandom` (`sys_rng`), `gethostname`, `serde`, `serde_json`, `thiserror`, `zeroize`
