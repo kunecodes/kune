@@ -17,4 +17,4 @@ pub use model::{
     ItemKind, ItemStatus, Project, Session, Thread, ThreadStatus, ToolCall, ToolKind, TurnOutcome,
     Usage, Worktree,
 };
-pub use state::{ActiveTurn, HostState, ThreadState};
+pub use state::{ActiveTurn, Gap, HostState, ThreadState};

@@ -1,0 +1,283 @@
+mod common;
+
+use common::*;
+use protocol::*;
+
+#[test]
+fn playing_the_session_gives_the_expected_state() {
+    let state = play(&fake_session_messages());
+
+    assert_eq!(state.seq, Seq(16));
+    assert_eq!(state.items.len(), 6);
+    assert!(state.pending_approvals.is_empty());
+    assert_eq!(state.active_turn, None);
+    assert_eq!(state.usage.input_tokens, 1200);
+    assert_eq!(state.usage.cost_usd, Some(0.5));
+
+    let session = &state.sessions[0];
+    assert_eq!(session.ended_at, Some(at(7)));
+    assert!(matches!(
+        session.end_reason,
+        Some(EndReason::Crashed {
+            code: Some(137),
+            ..
+        })
+    ));
+
+    let statuses: Vec<_> = state.items.iter().map(|item| item.status).collect();
+    use ItemStatus::*;
+    assert_eq!(
+        statuses,
+        [
+            Completed,
+            Completed,
+            Completed,
+            Completed,
+            Completed,
+            Interrupted
+        ]
+    );
+
+    let last = state.items.last().unwrap();
+    assert_eq!(
+        last.kind,
+        ItemKind::AssistantMessage {
+            text: "Working on it".into()
+        }
+    );
+}
+
+#[test]
+fn snapshot_at_any_point_then_the_rest_matches_playing_everything() {
+    let messages = fake_session_messages();
+    let full = play(&messages);
+
+    for split in 0..=messages.len() {
+        let (before, after) = messages.split_at(split);
+        let snapshot = HostMessage::ThreadSnapshot {
+            thread_id: THREAD,
+            state: play(before),
+        };
+        let HostMessage::ThreadSnapshot { mut state, .. } =
+            serde_json::from_slice(&serde_json::to_vec(&snapshot).unwrap()).unwrap()
+        else {
+            panic!("expected a snapshot");
+        };
+        for message in after {
+            apply(&mut state, message);
+        }
+        assert_eq!(state, full, "split at {split}");
+    }
+}
+
+#[test]
+fn encoded_session_decodes_and_applies_to_the_same_state() {
+    let messages = fake_session_messages();
+    let decoded: Vec<HostMessage> = messages
+        .iter()
+        .map(|message| serde_json::from_slice(&serde_json::to_vec(message).unwrap()).unwrap())
+        .collect();
+    assert_eq!(decoded, messages);
+    assert_eq!(play(&decoded), play(&messages));
+}
+
+#[test]
+fn duplicates_are_ignored_and_gaps_are_reported() {
+    let messages = fake_session_messages();
+    let events: Vec<_> = messages
+        .iter()
+        .filter_map(|message| match message {
+            HostMessage::ThreadEvent { seq, event, .. } => Some((*seq, event.clone())),
+            _ => None,
+        })
+        .collect();
+
+    let mut state = ThreadState::new(THREAD);
+    for (seq, event) in &events[..5] {
+        state.apply(*seq, event).unwrap();
+    }
+    let before = state.clone();
+
+    let (seq, event) = &events[2];
+    assert_eq!(state.apply(*seq, event), Ok(()));
+    assert_eq!(state, before);
+
+    let (seq, event) = &events[6];
+    assert_eq!(
+        state.apply(*seq, event),
+        Err(Gap {
+            expected: Seq(6),
+            got: Seq(7),
+        })
+    );
+    assert_eq!(state, before);
+}
+
+#[test]
+fn deltas_accumulate_only_on_matching_in_progress_items() {
+    let mut state = ThreadState::new(THREAD);
+    let message = item(
+        1,
+        TURN_1,
+        ItemStatus::InProgress,
+        ItemKind::AssistantMessage { text: "".into() },
+    );
+    state
+        .apply(Seq(1), &ThreadEvent::ItemStarted(message.clone()))
+        .unwrap();
+
+    let text = |n, text: &str| ThreadDelta::Text {
+        item_id: item_id(n),
+        text: text.into(),
+    };
+    assert!(state.apply_delta(&text(1, "Hel")));
+    assert!(state.apply_delta(&text(1, "lo")));
+    assert!(!state.apply_delta(&text(2, "unknown item")));
+    assert!(!state.apply_delta(&ThreadDelta::ToolOutput {
+        item_id: item_id(1),
+        chunk: "wrong kind".into(),
+    }));
+    assert!(!state.apply_delta(&ThreadDelta::Unknown));
+    assert_eq!(
+        state.items[0].kind,
+        ItemKind::AssistantMessage {
+            text: "Hello".into()
+        }
+    );
+
+    let completed = Item {
+        status: ItemStatus::Completed,
+        kind: ItemKind::AssistantMessage {
+            text: "Hello!".into(),
+        },
+        ..message
+    };
+    state
+        .apply(Seq(2), &ThreadEvent::ItemCompleted(completed.clone()))
+        .unwrap();
+    assert!(!state.apply_delta(&text(1, " late")));
+    assert_eq!(state.items, [completed]);
+}
+
+#[test]
+fn ending_a_session_drops_its_pending_approvals_and_turn() {
+    let mut state = ThreadState::new(THREAD);
+    let events = [
+        ThreadEvent::SessionStarted(session()),
+        ThreadEvent::TurnStarted {
+            turn_id: TURN_1,
+            session_id: SESSION,
+            at: at(1),
+        },
+        ThreadEvent::ApprovalRequested(Approval {
+            id: APPROVAL,
+            session_id: SESSION,
+            item_id: None,
+            title: "Edit main.rs?".into(),
+            detail: None,
+            requested_at: at(2),
+        }),
+    ];
+    for (seq, event) in (1..).map(Seq).zip(&events) {
+        state.apply(seq, event).unwrap();
+    }
+    assert_eq!(state.pending_approvals.len(), 1);
+    assert!(state.active_turn.is_some());
+
+    state
+        .apply(
+            Seq(4),
+            &ThreadEvent::SessionEnded {
+                session_id: SESSION,
+                reason: EndReason::Stopped,
+                at: at(3),
+            },
+        )
+        .unwrap();
+    assert!(state.pending_approvals.is_empty());
+    assert_eq!(state.active_turn, None);
+    assert_eq!(state.sessions[0].end_reason, Some(EndReason::Stopped));
+}
+
+#[test]
+fn unknown_events_still_advance_the_seq() {
+    let mut state = ThreadState::new(THREAD);
+    state.apply(Seq(1), &ThreadEvent::Unknown).unwrap();
+    assert_eq!(state.seq, Seq(1));
+
+    let mut host = HostState::default();
+    host.apply(Seq(1), &HostEvent::Unknown).unwrap();
+    assert_eq!(host.seq, Seq(1));
+}
+
+#[test]
+fn host_state_tracks_projects_and_threads() {
+    let project = Project {
+        id: PROJECT,
+        name: "kune".into(),
+        root: "/Users/me/kune".into(),
+        created_at: at(0),
+    };
+    let thread = Thread {
+        id: THREAD,
+        project_id: PROJECT,
+        title: "Fix tests".into(),
+        harness: HarnessId::CLAUDE_CODE,
+        worktree: None,
+        status: ThreadStatus::Idle,
+        archived: false,
+        created_at: at(1),
+        updated_at: at(1),
+    };
+    let running = Thread {
+        status: ThreadStatus::Running,
+        updated_at: at(2),
+        ..thread.clone()
+    };
+    let other = Thread {
+        id: ThreadId::from_uuid(uuid(9)),
+        ..thread.clone()
+    };
+
+    let mut state = HostState::default();
+    let events = [
+        HostEvent::ProjectAdded(project.clone()),
+        HostEvent::ThreadCreated(thread.clone()),
+        HostEvent::ThreadCreated(other.clone()),
+        HostEvent::ThreadUpdated(running.clone()),
+    ];
+    for (seq, event) in (1..).map(Seq).zip(&events) {
+        state.apply(seq, event).unwrap();
+    }
+    assert_eq!(state.projects, [project]);
+    assert_eq!(state.threads, [running, other.clone()]);
+
+    state
+        .apply(Seq(5), &HostEvent::ThreadRemoved { thread_id: THREAD })
+        .unwrap();
+    assert_eq!(state.threads, [other]);
+
+    assert_eq!(
+        state.apply(
+            Seq(7),
+            &HostEvent::ProjectRemoved {
+                project_id: PROJECT
+            }
+        ),
+        Err(Gap {
+            expected: Seq(6),
+            got: Seq(7),
+        })
+    );
+    state
+        .apply(
+            Seq(6),
+            &HostEvent::ProjectRemoved {
+                project_id: PROJECT,
+            },
+        )
+        .unwrap();
+    assert!(state.projects.is_empty());
+    assert!(state.threads.is_empty());
+    assert_eq!(state.seq, Seq(6));
+}
