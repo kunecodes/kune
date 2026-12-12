@@ -7,6 +7,8 @@ use std::{
 use serde::{Deserialize, Deserializer, Serialize, Serializer, de};
 use uuid::Uuid;
 
+use crate::command::{ErrorCode, ProtocolError};
+
 macro_rules! define_id {
     ($($name:ident),* $(,)?) => {$(
         #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
@@ -152,6 +154,18 @@ impl ProtocolVersion {
     pub const fn is_compatible(&self, other: &Self) -> bool {
         self.major == other.major
     }
+
+    /// The error the host sends in `Rejected` when a client's version isn't compatible.
+    pub fn check(&self, other: &Self) -> Result<(), ProtocolError> {
+        if self.is_compatible(other) {
+            Ok(())
+        } else {
+            Err(ProtocolError::new(
+                ErrorCode::VersionMismatch,
+                format!("protocol {other} is not compatible with {self}"),
+            ))
+        }
+    }
 }
 
 impl fmt::Display for ProtocolVersion {
@@ -191,6 +205,20 @@ mod tests {
     fn seq_next() {
         assert_eq!(Seq::ZERO.next(), Seq(1));
         assert_eq!(Seq::default(), Seq::ZERO);
+    }
+
+    #[test]
+    fn versions_match_on_major() {
+        let current = ProtocolVersion::CURRENT;
+        assert!(
+            current
+                .check(&ProtocolVersion { major: 0, minor: 7 })
+                .is_ok()
+        );
+        let error = current
+            .check(&ProtocolVersion { major: 1, minor: 0 })
+            .unwrap_err();
+        assert_eq!(error.code, ErrorCode::VersionMismatch);
     }
 
     #[test]
