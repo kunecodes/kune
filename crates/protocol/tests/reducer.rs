@@ -59,7 +59,7 @@ fn snapshot_at_any_point_then_the_rest_matches_playing_everything() {
             state: play(before),
         };
         let HostMessage::ThreadSnapshot { mut state, .. } =
-            serde_json::from_slice(&serde_json::to_vec(&snapshot).unwrap()).unwrap()
+            decode(&encode(&snapshot).unwrap()).unwrap()
         else {
             panic!("expected a snapshot");
         };
@@ -75,7 +75,7 @@ fn encoded_session_decodes_and_applies_to_the_same_state() {
     let messages = fake_session_messages();
     let decoded: Vec<HostMessage> = messages
         .iter()
-        .map(|message| serde_json::from_slice(&serde_json::to_vec(message).unwrap()).unwrap())
+        .map(|message| decode(&encode(message).unwrap()).unwrap())
         .collect();
     assert_eq!(decoded, messages);
     assert_eq!(play(&decoded), play(&messages));

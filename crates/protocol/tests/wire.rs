@@ -1,0 +1,522 @@
+//! Golden JSON, round trips and forward compatibility. A failing golden test means the wire
+//! format changed: bump `ProtocolVersion` (major if old peers can't read it) or undo the change.
+
+mod common;
+
+use common::*;
+use protocol::*;
+use serde::{Serialize, de::DeserializeOwned};
+use serde_json::{Value, json};
+
+const ID_1: &str = "00000000-0000-0000-0000-000000000001";
+const ID_2: &str = "00000000-0000-0000-0000-000000000002";
+const ID_3: &str = "00000000-0000-0000-0000-000000000003";
+const ID_4: &str = "00000000-0000-0000-0000-000000000004";
+
+fn golden<T: Serialize + DeserializeOwned + PartialEq + std::fmt::Debug>(value: T, json: Value) {
+    assert_eq!(serde_json::to_value(&value).unwrap(), json);
+    assert_eq!(serde_json::from_value::<T>(json).unwrap(), value);
+}
+
+fn round_trip<T: Serialize + DeserializeOwned + PartialEq + std::fmt::Debug>(value: &T) {
+    let decoded: T = decode(&encode(value).unwrap()).unwrap();
+    assert_eq!(&decoded, value);
+}
+
+fn thread() -> Thread {
+    Thread {
+        id: THREAD,
+        project_id: PROJECT,
+        title: "Fix tests".into(),
+        harness: HarnessId::CLAUDE_CODE,
+        worktree: Some(Worktree {
+            path: "/Users/me/.kune/worktrees/fix-tests".into(),
+            branch: "kune/fix-tests".into(),
+        }),
+        status: ThreadStatus::AwaitingApproval,
+        archived: false,
+        created_at: Timestamp(1),
+        updated_at: Timestamp(2),
+    }
+}
+
+fn project() -> Project {
+    Project {
+        id: PROJECT,
+        name: "kune".into(),
+        root: "C:\\code\\kune".into(),
+        created_at: Timestamp(1),
+    }
+}
+
+#[test]
+fn golden_client_messages() {
+    golden(
+        ClientMessage::Hello {
+            version: ProtocolVersion::CURRENT,
+            device_id: DeviceId::from_uuid(uuid(1)),
+            client_name: "MacBook".into(),
+            client_version: "0.1.0".into(),
+        },
+        json!({
+            "type": "hello",
+            "version": { "major": 0, "minor": 1 },
+            "device_id": ID_1,
+            "client_name": "MacBook",
+            "client_version": "0.1.0",
+        }),
+    );
+    golden(
+        ClientMessage::Request {
+            id: RequestId::from_uuid(uuid(4)),
+            command: Command::SendMessage {
+                thread_id: THREAD,
+                content: vec![
+                    ContentBlock::Text {
+                        text: "Look".into(),
+                    },
+                    ContentBlock::Image {
+                        media_type: "image/png".into(),
+                        data: "iVBORw0K".into(),
+                    },
+                    ContentBlock::FileRef {
+                        path: "src/main.rs".into(),
+                    },
+                ],
+            },
+        },
+        json!({
+            "type": "request",
+            "id": ID_4,
+            "command": {
+                "type": "send_message",
+                "thread_id": ID_1,
+                "content": [
+                    { "type": "text", "text": "Look" },
+                    { "type": "image", "media_type": "image/png", "data": "iVBORw0K" },
+                    { "type": "file_ref", "path": "src/main.rs" },
+                ],
+            },
+        }),
+    );
+    golden(
+        ClientMessage::Request {
+            id: RequestId::from_uuid(uuid(4)),
+            command: Command::ResolveApproval {
+                thread_id: THREAD,
+                approval_id: ApprovalId::from_uuid(uuid(2)),
+                decision: ApprovalDecision::AllowForSession,
+            },
+        },
+        json!({
+            "type": "request",
+            "id": ID_4,
+            "command": {
+                "type": "resolve_approval",
+                "thread_id": ID_1,
+                "approval_id": ID_2,
+                "decision": "allow_for_session",
+            },
+        }),
+    );
+    golden(
+        ClientMessage::Subscribe {
+            stream: Stream::Thread { thread_id: THREAD },
+            since: Some(Seq(41)),
+        },
+        json!({
+            "type": "subscribe",
+            "stream": { "type": "thread", "thread_id": ID_1 },
+            "since": 41,
+        }),
+    );
+    golden(
+        ClientMessage::Subscribe {
+            stream: Stream::Host,
+            since: None,
+        },
+        json!({ "type": "subscribe", "stream": { "type": "host" }, "since": null }),
+    );
+    golden(ClientMessage::Ping, json!({ "type": "ping" }));
+}
+
+#[test]
+fn golden_host_messages() {
+    golden(
+        HostMessage::Welcome {
+            version: ProtocolVersion::CURRENT,
+            host_id: DeviceId::from_uuid(uuid(2)),
+            host_name: "Studio".into(),
+            host_version: "0.1.0".into(),
+        },
+        json!({
+            "type": "welcome",
+            "version": { "major": 0, "minor": 1 },
+            "host_id": ID_2,
+            "host_name": "Studio",
+            "host_version": "0.1.0",
+        }),
+    );
+    golden(
+        HostMessage::Rejected {
+            error: ProtocolError::new(ErrorCode::VersionMismatch, "too old"),
+        },
+        json!({
+            "type": "rejected",
+            "error": { "code": "version_mismatch", "message": "too old" },
+        }),
+    );
+    golden(
+        HostMessage::Response {
+            id: RequestId::from_uuid(uuid(4)),
+            result: Ok(Reply::Thread { thread: thread() }),
+        },
+        json!({
+            "type": "response",
+            "id": ID_4,
+            "result": {
+                "ok": {
+                    "type": "thread",
+                    "thread": {
+                        "id": ID_1,
+                        "project_id": ID_2,
+                        "title": "Fix tests",
+                        "harness": "claude_code",
+                        "worktree": {
+                            "path": "/Users/me/.kune/worktrees/fix-tests",
+                            "branch": "kune/fix-tests",
+                        },
+                        "status": "awaiting_approval",
+                        "archived": false,
+                        "created_at": 1,
+                        "updated_at": 2,
+                    },
+                },
+            },
+        }),
+    );
+    golden(
+        HostMessage::Response {
+            id: RequestId::from_uuid(uuid(4)),
+            result: Err(ProtocolError::new(ErrorCode::NotFound, "no such thread")),
+        },
+        json!({
+            "type": "response",
+            "id": ID_4,
+            "result": { "error": { "code": "not_found", "message": "no such thread" } },
+        }),
+    );
+    golden(
+        HostMessage::HostEvent {
+            seq: Seq(7),
+            event: HostEvent::ProjectAdded(project()),
+        },
+        json!({
+            "type": "host_event",
+            "seq": 7,
+            "event": {
+                "type": "project_added",
+                "id": ID_2,
+                "name": "kune",
+                "root": "C:\\code\\kune",
+                "created_at": 1,
+            },
+        }),
+    );
+    golden(
+        HostMessage::ThreadEvent {
+            thread_id: THREAD,
+            seq: Seq(3),
+            event: ThreadEvent::ItemStarted(Item {
+                id: ItemId::from_uuid(uuid(4)),
+                session_id: SessionId::from_uuid(uuid(3)),
+                turn_id: Some(TurnId::from_uuid(uuid(2))),
+                status: ItemStatus::InProgress,
+                created_at: Timestamp(5),
+                kind: ItemKind::ToolCall(ToolCall {
+                    name: "Bash".into(),
+                    title: "cargo test".into(),
+                    tool: ToolKind::Shell,
+                    input: json!({ "command": "cargo test" }),
+                    output: None,
+                }),
+            }),
+        },
+        json!({
+            "type": "thread_event",
+            "thread_id": ID_1,
+            "seq": 3,
+            "event": {
+                "type": "item_started",
+                "id": ID_4,
+                "session_id": ID_3,
+                "turn_id": ID_2,
+                "status": "in_progress",
+                "created_at": 5,
+                "kind": {
+                    "type": "tool_call",
+                    "name": "Bash",
+                    "title": "cargo test",
+                    "tool": "shell",
+                    "input": { "command": "cargo test" },
+                    "output": null,
+                },
+            },
+        }),
+    );
+    golden(
+        HostMessage::ThreadEvent {
+            thread_id: THREAD,
+            seq: Seq(9),
+            event: ThreadEvent::SessionEnded {
+                session_id: SessionId::from_uuid(uuid(3)),
+                reason: EndReason::Crashed {
+                    code: Some(1),
+                    message: None,
+                },
+                at: Timestamp(8),
+            },
+        },
+        json!({
+            "type": "thread_event",
+            "thread_id": ID_1,
+            "seq": 9,
+            "event": {
+                "type": "session_ended",
+                "session_id": ID_3,
+                "reason": { "type": "crashed", "code": 1, "message": null },
+                "at": 8,
+            },
+        }),
+    );
+    golden(
+        HostMessage::ThreadEvent {
+            thread_id: THREAD,
+            seq: Seq(10),
+            event: ThreadEvent::TurnCompleted {
+                turn_id: TurnId::from_uuid(uuid(2)),
+                outcome: TurnOutcome::Interrupted,
+                usage: Usage {
+                    input_tokens: 10,
+                    output_tokens: 2,
+                    cache_read_tokens: 0,
+                    cache_write_tokens: 0,
+                    cost_usd: None,
+                },
+                at: Timestamp(9),
+            },
+        },
+        json!({
+            "type": "thread_event",
+            "thread_id": ID_1,
+            "seq": 10,
+            "event": {
+                "type": "turn_completed",
+                "turn_id": ID_2,
+                "outcome": "interrupted",
+                "usage": {
+                    "input_tokens": 10,
+                    "output_tokens": 2,
+                    "cache_read_tokens": 0,
+                    "cache_write_tokens": 0,
+                    "cost_usd": null,
+                },
+                "at": 9,
+            },
+        }),
+    );
+    golden(
+        HostMessage::ThreadDelta {
+            thread_id: THREAD,
+            delta: ThreadDelta::Text {
+                item_id: ItemId::from_uuid(uuid(4)),
+                text: "Hel".into(),
+            },
+        },
+        json!({
+            "type": "thread_delta",
+            "thread_id": ID_1,
+            "delta": { "type": "text", "item_id": ID_4, "text": "Hel" },
+        }),
+    );
+    golden(HostMessage::Pong, json!({ "type": "pong" }));
+}
+
+#[test]
+fn every_message_round_trips() {
+    let request = |command| ClientMessage::Request {
+        id: RequestId::from_uuid(uuid(9)),
+        command,
+    };
+    let client = [
+        request(Command::CreateProject {
+            root: "/code/kune".into(),
+            name: None,
+        }),
+        request(Command::RemoveProject {
+            project_id: PROJECT,
+        }),
+        request(Command::CreateThread {
+            project_id: PROJECT,
+            harness: HarnessId::new("someday_agent"),
+            title: Some("New".into()),
+        }),
+        request(Command::RenameThread {
+            thread_id: THREAD,
+            title: "Renamed".into(),
+        }),
+        request(Command::ArchiveThread {
+            thread_id: THREAD,
+            archived: true,
+        }),
+        request(Command::Interrupt { thread_id: THREAD }),
+        request(Command::StopThread { thread_id: THREAD }),
+        request(Command::ListHarnesses),
+        ClientMessage::Unsubscribe {
+            stream: Stream::Host,
+        },
+    ];
+    for message in &client {
+        round_trip(message);
+    }
+
+    let response = |reply| HostMessage::Response {
+        id: RequestId::from_uuid(uuid(9)),
+        result: Ok(reply),
+    };
+    let host = [
+        response(Reply::Ok),
+        response(Reply::Project { project: project() }),
+        response(Reply::Harnesses {
+            harnesses: vec![HarnessInfo {
+                id: HarnessId::CODEX,
+                name: "Codex".into(),
+                available: false,
+                version: None,
+            }],
+        }),
+        HostMessage::HostSnapshot {
+            state: HostState {
+                seq: Seq(2),
+                projects: vec![project()],
+                threads: vec![thread()],
+            },
+        },
+        HostMessage::HostEvent {
+            seq: Seq(3),
+            event: HostEvent::ThreadUpdated(thread()),
+        },
+        HostMessage::HostEvent {
+            seq: Seq(4),
+            event: HostEvent::ThreadRemoved { thread_id: THREAD },
+        },
+        HostMessage::ThreadSnapshot {
+            thread_id: THREAD,
+            state: play(&fake_session_messages()[..15]),
+        },
+    ];
+    for message in host.iter().chain(&fake_session_messages()) {
+        round_trip(message);
+    }
+}
+
+#[test]
+fn unknown_variants_decode_instead_of_failing() {
+    let event: HostMessage = serde_json::from_value(json!({
+        "type": "thread_event",
+        "thread_id": ID_1,
+        "seq": 1,
+        "event": { "type": "checkpoint_created", "checkpoint": "abc" },
+    }))
+    .unwrap();
+    assert!(matches!(
+        event,
+        HostMessage::ThreadEvent {
+            event: ThreadEvent::Unknown,
+            ..
+        }
+    ));
+
+    let host_event: HostEvent =
+        serde_json::from_value(json!({ "type": "host_renamed", "name": "x" })).unwrap();
+    assert_eq!(host_event, HostEvent::Unknown);
+
+    let message: HostMessage =
+        serde_json::from_value(json!({ "type": "terminal_output", "bytes": "AAEC" })).unwrap();
+    assert_eq!(message, HostMessage::Unknown);
+
+    let delta: ThreadDelta =
+        serde_json::from_value(json!({ "type": "image_progress", "item_id": ID_1 })).unwrap();
+    assert_eq!(delta, ThreadDelta::Unknown);
+
+    let kind: ItemKind = serde_json::from_value(json!({ "type": "plan", "steps": ["a"] })).unwrap();
+    assert_eq!(kind, ItemKind::Unknown);
+
+    let tool: ToolKind = serde_json::from_value(json!("browser")).unwrap();
+    assert_eq!(tool, ToolKind::Other);
+
+    let command: ClientMessage = serde_json::from_value(json!({
+        "type": "request",
+        "id": ID_4,
+        "command": { "type": "fork_thread", "thread_id": ID_1 },
+    }))
+    .unwrap();
+    assert_eq!(
+        command,
+        ClientMessage::Request {
+            id: RequestId::from_uuid(uuid(4)),
+            command: Command::Unknown,
+        }
+    );
+
+    let reply: Reply =
+        serde_json::from_value(json!({ "type": "checkpoints", "list": [] })).unwrap();
+    assert_eq!(reply, Reply::Unknown);
+
+    let client: ClientMessage = serde_json::from_value(json!({ "type": "resize" })).unwrap();
+    assert_eq!(client, ClientMessage::Unknown);
+
+    let block: ContentBlock =
+        serde_json::from_value(json!({ "type": "audio", "data": "" })).unwrap();
+    assert_eq!(block, ContentBlock::Unknown);
+
+    let status: ThreadStatus = serde_json::from_value(json!("sleeping")).unwrap();
+    assert_eq!(status, ThreadStatus::Unknown);
+    let status: ItemStatus = serde_json::from_value(json!("queued")).unwrap();
+    assert_eq!(status, ItemStatus::Unknown);
+    let reason: EndReason = serde_json::from_value(json!({ "type": "timed_out" })).unwrap();
+    assert_eq!(reason, EndReason::Unknown);
+    let code: ErrorCode = serde_json::from_value(json!("rate_limited")).unwrap();
+    assert_eq!(code, ErrorCode::Unknown);
+    let decision: ApprovalDecision = serde_json::from_value(json!("allow_always")).unwrap();
+    assert_eq!(decision, ApprovalDecision::Unknown);
+    let outcome: TurnOutcome = serde_json::from_value(json!("refused")).unwrap();
+    assert_eq!(outcome, TurnOutcome::Unknown);
+    let stream: Stream = serde_json::from_value(json!({ "type": "terminal" })).unwrap();
+    assert_eq!(stream, Stream::Unknown);
+}
+
+#[test]
+fn unknown_fields_are_ignored() {
+    let message: HostMessage = serde_json::from_value(json!({
+        "type": "host_event",
+        "seq": 1,
+        "added_in_0_2": true,
+        "event": {
+            "type": "project_added",
+            "id": ID_2,
+            "name": "kune",
+            "root": "C:\\code\\kune",
+            "created_at": 1,
+            "color": "blue",
+        },
+    }))
+    .unwrap();
+    assert_eq!(
+        message,
+        HostMessage::HostEvent {
+            seq: Seq(1),
+            event: HostEvent::ProjectAdded(project()),
+        }
+    );
+}

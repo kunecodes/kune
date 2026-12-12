@@ -9,3 +9,7 @@ serde.workspace = true
 serde_json.workspace = true
 thiserror.workspace = true
 uuid.workspace = true
+
+[dev-dependencies]
+snow.workspace = true
+x25519-dalek.workspace = true

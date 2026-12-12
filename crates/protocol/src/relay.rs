@@ -1,0 +1,211 @@
+//! The relay's wire format. The relay (`server/`, Bun) only reads the binary header; the
+//! payload is Noise ciphertext between the two devices.
+//!
+//! ```text
+//! version: u8 | kind: u8 | to: [u8; 16] | from: [u8; 16] | payload…
+//! ```
+
+use uuid::Uuid;
+
+use crate::ids::DeviceId;
+
+pub const NOISE_PATTERN: &str = "Noise_IK_25519_ChaChaPoly_BLAKE2s";
+/// The largest Noise message, ciphertext included.
+pub const NOISE_MAX_MESSAGE: usize = 65_535;
+/// The most plaintext one Noise transport message can carry (minus the 16-byte AEAD tag).
+pub const NOISE_MAX_PLAINTEXT: usize = NOISE_MAX_MESSAGE - 16;
+
+pub const RELAY_VERSION: u8 = 1;
+pub const HEADER_LEN: usize = 2 + 16 + 16;
+
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+#[repr(u8)]
+pub enum FrameKind {
+    /// A Noise handshake message.
+    Handshake = 1,
+    /// Part of a message too large for one Noise message; more follow.
+    Chunk = 2,
+    /// The last (often only) part of a message.
+    Final = 3,
+    /// The sender is ending the session. Empty payload.
+    Close = 4,
+}
+
+impl TryFrom<u8> for FrameKind {
+    type Error = RelayError;
+
+    fn try_from(byte: u8) -> Result<Self, RelayError> {
+        Ok(match byte {
+            1 => Self::Handshake,
+            2 => Self::Chunk,
+            3 => Self::Final,
+            4 => Self::Close,
+            _ => return Err(RelayError::UnknownKind(byte)),
+        })
+    }
+}
+
+/// One relay frame. The relay must check that `from` is the device that logged in on the
+/// connection it arrived on.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub struct RelayFrame {
+    pub kind: FrameKind,
+    pub to: DeviceId,
+    pub from: DeviceId,
+    pub payload: Vec<u8>,
+}
+
+#[derive(Clone, PartialEq, Eq, Debug, thiserror::Error)]
+pub enum RelayError {
+    #[error("relay frame is {len} bytes, shorter than the {HEADER_LEN} byte header")]
+    TooShort { len: usize },
+    #[error("unsupported relay frame version {0}")]
+    UnsupportedVersion(u8),
+    #[error("unknown relay frame kind {0}")]
+    UnknownKind(u8),
+    #[error("relay frame payload is {len} bytes, over the {NOISE_MAX_MESSAGE} byte limit")]
+    PayloadTooLarge { len: usize },
+}
+
+impl RelayFrame {
+    pub fn encode(&self) -> Result<Vec<u8>, RelayError> {
+        check_payload(self.payload.len())?;
+        let mut bytes = Vec::with_capacity(HEADER_LEN + self.payload.len());
+        bytes.push(RELAY_VERSION);
+        bytes.push(self.kind as u8);
+        bytes.extend_from_slice(self.to.as_uuid().as_bytes());
+        bytes.extend_from_slice(self.from.as_uuid().as_bytes());
+        bytes.extend_from_slice(&self.payload);
+        Ok(bytes)
+    }
+
+    pub fn decode(bytes: &[u8]) -> Result<Self, RelayError> {
+        let Some((header, payload)) = bytes.split_first_chunk::<HEADER_LEN>() else {
+            return Err(RelayError::TooShort { len: bytes.len() });
+        };
+        let [version, kind, ids @ ..] = header;
+        if *version != RELAY_VERSION {
+            return Err(RelayError::UnsupportedVersion(*version));
+        }
+        let kind = FrameKind::try_from(*kind)?;
+        check_payload(payload.len())?;
+        let (to, from) = ids.split_at(16);
+        let device = |bytes: &[u8]| {
+            DeviceId::from_uuid(Uuid::from_bytes(bytes.try_into().expect("16-byte id")))
+        };
+        Ok(Self {
+            kind,
+            to: device(to),
+            from: device(from),
+            payload: payload.to_vec(),
+        })
+    }
+}
+
+/// Splits an encoded message into pieces that each fit one Noise transport message: `Chunk`
+/// for all but the last, `Final` for the last. An empty message is a single empty `Final`.
+pub fn split_message(message: &[u8]) -> impl Iterator<Item = (FrameKind, &[u8])> {
+    let count = message.len().div_ceil(NOISE_MAX_PLAINTEXT).max(1);
+    (0..count).map(move |index| {
+        let start = index * NOISE_MAX_PLAINTEXT;
+        let end = (start + NOISE_MAX_PLAINTEXT).min(message.len());
+        let kind = if index + 1 == count {
+            FrameKind::Final
+        } else {
+            FrameKind::Chunk
+        };
+        (kind, &message[start..end])
+    })
+}
+
+fn check_payload(len: usize) -> Result<(), RelayError> {
+    if len > NOISE_MAX_MESSAGE {
+        Err(RelayError::PayloadTooLarge { len })
+    } else {
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn id(n: u128) -> DeviceId {
+        DeviceId::from_uuid(Uuid::from_u128(n))
+    }
+
+    #[test]
+    fn header_layout_is_fixed() {
+        let frame = RelayFrame {
+            kind: FrameKind::Final,
+            to: id(1),
+            from: id(2),
+            payload: vec![0xaa, 0xbb],
+        };
+        let bytes = frame.encode().unwrap();
+        let mut expected = vec![1, 3];
+        expected.extend_from_slice(&1u128.to_be_bytes());
+        expected.extend_from_slice(&2u128.to_be_bytes());
+        expected.extend_from_slice(&[0xaa, 0xbb]);
+        assert_eq!(bytes, expected);
+        assert_eq!(RelayFrame::decode(&bytes).unwrap(), frame);
+    }
+
+    #[test]
+    fn rejects_bad_frames() {
+        assert_eq!(
+            RelayFrame::decode(&[1; 10]),
+            Err(RelayError::TooShort { len: 10 })
+        );
+        let mut bytes = RelayFrame {
+            kind: FrameKind::Close,
+            to: id(1),
+            from: id(2),
+            payload: Vec::new(),
+        }
+        .encode()
+        .unwrap();
+        bytes[1] = 9;
+        assert_eq!(RelayFrame::decode(&bytes), Err(RelayError::UnknownKind(9)));
+        bytes[0] = 2;
+        assert_eq!(
+            RelayFrame::decode(&bytes),
+            Err(RelayError::UnsupportedVersion(2))
+        );
+
+        let oversized = RelayFrame {
+            kind: FrameKind::Chunk,
+            to: id(1),
+            from: id(2),
+            payload: vec![0; NOISE_MAX_MESSAGE + 1],
+        };
+        assert!(matches!(
+            oversized.encode(),
+            Err(RelayError::PayloadTooLarge { .. })
+        ));
+    }
+
+    #[test]
+    fn splits_messages_into_noise_sized_pieces() {
+        let kinds = |len: usize| {
+            let message = vec![0; len];
+            split_message(&message)
+                .map(|(kind, piece)| (kind, piece.len()))
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(kinds(0), [(FrameKind::Final, 0)]);
+        assert_eq!(kinds(10), [(FrameKind::Final, 10)]);
+        assert_eq!(
+            kinds(NOISE_MAX_PLAINTEXT),
+            [(FrameKind::Final, NOISE_MAX_PLAINTEXT)]
+        );
+        assert_eq!(
+            kinds(NOISE_MAX_PLAINTEXT * 2 + 1),
+            [
+                (FrameKind::Chunk, NOISE_MAX_PLAINTEXT),
+                (FrameKind::Chunk, NOISE_MAX_PLAINTEXT),
+                (FrameKind::Final, 1),
+            ]
+        );
+    }
+}
