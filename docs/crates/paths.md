@@ -11,7 +11,7 @@ Filesystem locations used by Kune. No dependencies.
 
   - Panics if `KUNE_HOME` is unset and the OS reports no home directory.
 
-Every other location lives directly under `home_dir()`, and each is computed once:
+Every other location lives under `home_dir()`, and each is computed once:
 
 | Function | Path | Purpose |
 | --- | --- | --- |
@@ -20,10 +20,12 @@ Every other location lives directly under `home_dir()`, and each is computed onc
 | `identity_dir()` | `identity/` | Device ID and keys (`0700` on Unix) |
 | `logs_dir()` | `logs/` | Log files |
 | `data_dir()` | `data/` | SQLite databases |
+| `host_db_file()` | `data/host.db` | The host's SQLite database ([`host`](host.md)) |
+| `worktrees_dir()` | `data/worktrees/` | Git worktrees the host creates for threads |
 | `lock_file()` | `app.lock` | Single-instance lock for the app (the daemon will use its own `host.lock`) |
 | `socket_path()` | `app.sock` | Single-instance IPC socket (on Windows, the named pipe name is derived from it) |
 
-- `paths::ensure_dirs() -> io::Result<()>` — creates `home_dir()`, `identity_dir()`, `logs_dir()` and `data_dir()` if missing, and sets `identity_dir()` to `0700` on Unix on every call. Idempotent. Files are not created. `kune` calls it once at startup, before booting GPUI, and panics on error.
+- `paths::ensure_dirs() -> io::Result<()>` — creates `home_dir()`, `identity_dir()`, `logs_dir()`, `data_dir()` and `worktrees_dir()` if missing, and sets `identity_dir()` to `0700` on Unix on every call. Idempotent. Files are not created. `kune` calls it once at startup, before booting GPUI, and panics on error.
 
 ## Conventions
 

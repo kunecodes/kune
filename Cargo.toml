@@ -15,16 +15,19 @@ gpui_platform = "0.3.0"
 hex = "0.4.3"
 interprocess = "2.4.11"
 rand_core = "0.10"
+rusqlite = { version = "0.44.0", features = ["bundled"] }
 rust-embed = { version = "8.14.0", features = ["include-exclude"] }
 serde = { version = "1.0.230", features = ["derive"] }
 serde_json = "1.0.157"
 snow = "0.10.3"
 tempfile = "3.27.0"
 thiserror = "2.0.21"
+tokio = { version = "1.54.1", features = ["rt-multi-thread", "process", "sync", "io-util", "time", "macros"] }
 tracing = "0.1.44"
 tracing-appender = "0.2.5"
 tracing-subscriber = { version = "0.3.23", features = ["env-filter", "tracing-log"] }
 unicode-segmentation = "1.14.0"
 uuid = { version = "1.29.3", features = ["v7", "serde"] }
+which = "8.0.7"
 x25519-dalek = { version = "3.0.0", features = ["static_secrets"] }
 zeroize = "1.9.2"
