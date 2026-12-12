@@ -8,6 +8,7 @@ This device's permanent identity: a device ID, a name, and a static X25519 keypa
   - `id() -> DeviceId`, `name() -> &str`, `public_key() -> PublicKey`
   - `private_key() -> &x25519_dalek::StaticSecret`. `.as_bytes()` gives the raw 32-byte key that Noise (`snow`) takes.
   - `Debug` leaves out the private key.
+- `Identity::load_or_create_in(dir)`: the same, in `dir` instead of `paths::identity_dir()`. For tests and anything that keeps its identity elsewhere.
 - `DeviceId` and `PublicKey` are defined in [`protocol`](protocol.md) and re-exported here. The public key is computed as `PublicKey::from_bytes(x25519_dalek::PublicKey::from(&secret).to_bytes())`, so `protocol` doesn't need `x25519-dalek`.
 - `IdentityError`:
   - `Io { path, source }`

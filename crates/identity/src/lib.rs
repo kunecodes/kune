@@ -73,7 +73,8 @@ impl Identity {
         &self.private_key
     }
 
-    fn load_or_create_in(dir: &Path) -> Result<Self, IdentityError> {
+    /// `load_or_create` in `dir` instead of `paths::identity_dir()`. `dir` must exist.
+    pub fn load_or_create_in(dir: &Path) -> Result<Self, IdentityError> {
         let device_path = dir.join(DEVICE_FILE);
         let key_path = dir.join(KEY_FILE);
         match (exists(&device_path)?, exists(&key_path)?) {

@@ -2538,6 +2538,7 @@ dependencies = [
 name = "host"
 version = "0.1.0"
 dependencies = [
+ "identity",
  "paths",
  "protocol",
  "rusqlite",

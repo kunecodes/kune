@@ -4,6 +4,7 @@ version = "0.1.0"
 edition.workspace = true
 
 [dependencies]
+identity = { path = "../identity" }
 paths = { path = "../paths" }
 protocol = { path = "../protocol" }
 rusqlite.workspace = true
