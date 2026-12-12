@@ -6,13 +6,12 @@ edition.workspace = true
 [dependencies]
 gethostname.workspace = true
 getrandom.workspace = true
-hex.workspace = true
 paths = { path = "../paths" }
+protocol = { path = "../protocol" }
 rand_core.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 thiserror.workspace = true
-uuid.workspace = true
 x25519-dalek.workspace = true
 zeroize.workspace = true
 

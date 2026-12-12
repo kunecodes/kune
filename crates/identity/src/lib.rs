@@ -1,6 +1,3 @@
-mod device_id;
-mod public_key;
-
 use std::{
     fmt,
     fs::{self, OpenOptions},
@@ -14,8 +11,7 @@ use serde::{Deserialize, Serialize};
 use x25519_dalek::StaticSecret;
 use zeroize::Zeroizing;
 
-pub use device_id::DeviceId;
-pub use public_key::PublicKey;
+pub use protocol::{DeviceId, PublicKey};
 
 const DEVICE_FILE: &str = "device.json";
 const KEY_FILE: &str = "device.key";
@@ -102,7 +98,7 @@ impl Identity {
         })?;
         let private_key = StaticSecret::from(key);
 
-        if PublicKey::from(&private_key) != device.public_key {
+        if public_key_of(&private_key) != device.public_key {
             return Err(corrupt(
                 key_path,
                 format_args!("private key does not match the public key in {DEVICE_FILE}"),
@@ -127,7 +123,7 @@ impl Identity {
         let identity = Self {
             id: DeviceId::generate(),
             name: default_name(),
-            public_key: PublicKey::from(&private_key),
+            public_key: public_key_of(&private_key),
             private_key,
         };
         let device = DeviceFile {
@@ -152,6 +148,10 @@ impl fmt::Debug for Identity {
             .field("public_key", &self.public_key)
             .finish_non_exhaustive()
     }
+}
+
+fn public_key_of(secret: &StaticSecret) -> PublicKey {
+    PublicKey::from_bytes(x25519_dalek::PublicKey::from(secret).to_bytes())
 }
 
 fn default_name() -> String {
@@ -318,12 +318,5 @@ mod tests {
             assert!(matches!(error, IdentityError::Incomplete { path } if path.ends_with(file)));
             assert!(!dir.path().join(file).exists());
         }
-    }
-
-    #[test]
-    fn public_key_round_trips_through_hex() {
-        let key = PublicKey::from_bytes([0xab; 32]);
-        assert_eq!(key.to_string().parse::<PublicKey>().unwrap(), key);
-        assert!("abcd".parse::<PublicKey>().is_err());
     }
 }

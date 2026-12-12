@@ -2496,14 +2496,13 @@ version = "0.1.0"
 dependencies = [
  "gethostname",
  "getrandom 0.4.4",
- "hex",
  "paths",
+ "protocol",
  "rand_core 0.10.1",
  "serde",
  "serde_json",
  "tempfile",
  "thiserror 2.0.21",
- "uuid",
  "x25519-dalek",
  "zeroize",
 ]
@@ -4102,6 +4101,16 @@ dependencies = [
  "proc-macro2",
  "quote",
  "syn 3.0.10",
+]
+
+[[package]]
+name = "protocol"
+version = "0.1.0"
+dependencies = [
+ "hex",
+ "serde",
+ "serde_json",
+ "uuid",
 ]
 
 [[package]]
