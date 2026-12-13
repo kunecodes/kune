@@ -54,10 +54,16 @@ One open thread, or a new thread's draft, as a workspace tab: the timeline above
 
 ## Composer
 
-- A borderless, unfilled multiline `TextInput` (1 to 10 rows) with `submit_on_enter`: enter sends, shift-enter adds a line. It sits in a `raised` box with a border and 12px corners, with the button below it on the right.
-- Send (accent, arrow up) is disabled while the text is blank, while a send is in flight, and while a turn runs. Typing still works during a turn; the host refuses `SendMessage` then anyway.
+- A borderless, unfilled, `Large` multiline `TextInput` (1 to 12 rows, 6px side padding, "Ask anything") with `submit_on_enter`: enter sends, shift-enter adds a line. It sits in a `surface` box with 6px padding and a `border` border (`muted` at 60% while the input is focused). A mouse down anywhere in the box focuses the input.
+- Two shapes (`composer.rs`, `Shape`):
+  - One row, a capsule (23px corners): paperclip, the field, then the model trigger and the send button, all on one 32px row.
+  - Two rows (14px corners): the field across the full width, its text lined up with the paperclip, and the controls as a toolbar under it (paperclip left, the rest right).
+  - Two rows once the text (or placeholder) has a newline, is wider on one line than the one-row field leaves it (`TextInput::line_width`), or that field would be under 128px. The deck's and the controls' widths are measured each frame with a `canvas`; until the deck is laid out it stays one row.
+  - The corners ease between the shapes over 200ms (none with reduced motion). The controls' corners stay concentric: the box's radius less 7px, at most a circle.
+- Controls are 28px: the paperclip (ghost, "Attach files", does nothing yet), the model trigger (a placeholder: "Opus 4.7" in medium `text`, "High" muted and a chevron, 13px; no menu yet) and send.
+- Send (accent, arrow up) is `hover` with a muted arrow while the text is blank, while a send is in flight (spinner), and while a turn runs. Typing still works during a turn; the host refuses `SendMessage` then anyway.
 - Sending clears the composer and calls `Client::send_message` with one text block. If that fails, the text comes back, unless something new was typed meanwhile, and the error shows in red under the composer until the next send.
-- While `active_turn` is set the button is Stop, which calls `Client::interrupt`. Escape does the same; when no turn runs (and in a draft), escape passes on.
+- While `active_turn` is set the button is Stop (accent, filled square), which calls `Client::interrupt`. Escape does the same; when no turn runs (and in a draft), escape passes on.
 - `StopSession` calls `Client::stop_thread` while the thread has a session without `ended_at` (and passes on otherwise). The host ends the session, interrupting any turn, even if the agent ignores `Interrupt`.
 - Auto-title: when the first user message is sent to a thread still titled `DEFAULT_THREAD_TITLE`, and the send succeeds, the thread is renamed to the message's first non-blank line, cut to 60 characters at a word boundary (if that keeps at least 40) with "…".
 

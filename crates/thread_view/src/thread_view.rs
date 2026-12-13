@@ -3,7 +3,7 @@ use std::collections::HashSet;
 use client::{Client, ClientError, ConnectionStatus, HostStore, ThreadStore, ThreadStoreEvent};
 use gpui::{
     AnyElement, App, AppContext, Context, Div, Entity, EventEmitter, FocusHandle, Focusable,
-    FollowMode, FontWeight, InteractiveElement, IntoElement, ListAlignment, ListState,
+    FollowMode, FontWeight, InteractiveElement, IntoElement, ListAlignment, ListState, MouseButton,
     ParentElement, Pixels, Render, SharedString, Styled, Subscription, Window, div, list,
     prelude::FluentBuilder, px,
 };
@@ -13,13 +13,15 @@ use protocol::{
 };
 use theme::ActiveTheme;
 use ui::{
-    Button, ButtonSize, ButtonVariant, Color, Icon, IconName, IconSize, Side, Spinner, Text,
+    Button, ButtonSize, ButtonVariant, Color, Icon, IconName, IconSize, InputSize, Spinner, Text,
     TextInput, TextInputEvent, TextSize, Tooltip, TooltipExt,
 };
 
 use crate::{
     AllowApproval, AllowApprovalForSession, CONTEXT, DenyApproval, Interrupt, StopSession,
-    items::item_content, title::title_from_message,
+    composer::{self, SendMode, Shape},
+    items::item_content,
+    title::title_from_message,
 };
 
 const COLUMN_WIDTH: Pixels = px(760.);
@@ -63,6 +65,7 @@ pub struct ThreadView {
     status: Entity<ConnectionStatus>,
     list: ListState,
     composer: Entity<TextInput>,
+    shape: Shape,
     expanded: HashSet<ItemId>,
     // Answers on their way or given: the buttons stay off until the approval is gone.
     answering: HashSet<ApprovalId>,
@@ -113,13 +116,15 @@ impl ThreadView {
 
         let composer = cx.new(|cx| {
             TextInput::new(window, cx)
+                .size(InputSize::Large)
+                .padding_x(composer::FIELD_PADDING)
                 .multiline(true)
                 .min_rows(1)
-                .max_rows(10)
+                .max_rows(12)
                 .submit_on_enter(true)
                 .bordered(false)
                 .filled(false)
-                .placeholder("Message")
+                .placeholder("Ask anything")
         });
 
         let _subscriptions = vec![
@@ -127,7 +132,9 @@ impl ThreadView {
             cx.observe(&status, |_, _, cx| cx.notify()),
             cx.subscribe_in(&composer, window, |this, _, event, _, cx| match event {
                 TextInputEvent::Submitted => this.send(cx),
-                TextInputEvent::Changed => cx.notify(),
+                TextInputEvent::Changed | TextInputEvent::Focused | TextInputEvent::Blurred => {
+                    cx.notify()
+                }
                 _ => {}
             }),
         ];
@@ -138,6 +145,7 @@ impl ThreadView {
             status,
             list,
             composer,
+            shape: Shape::default(),
             expanded: HashSet::new(),
             answering: HashSet::new(),
             sending: false,
@@ -598,7 +606,7 @@ impl ThreadView {
             .into_any_element()
     }
 
-    fn start_screen(&self, cx: &mut Context<Self>) -> AnyElement {
+    fn start_screen(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let (harness, place) = self.start_labels(cx);
         div()
             .flex_1()
@@ -625,7 +633,7 @@ impl ThreadView {
                             )
                             .child(Text::new(place).size(TextSize::Small).color(Color::Muted)),
                     )
-                    .child(self.composer_card(cx)),
+                    .child(self.composer_card(window, cx)),
             ))
             .into_any_element()
     }
@@ -694,54 +702,109 @@ impl ThreadView {
         )
     }
 
-    fn composer_card(&self, cx: &mut Context<Self>) -> Div {
-        let colors = cx.theme().colors.clone();
-        let button = if self.turn_running(cx) {
-            let tooltip = Tooltip::new("Stop");
-            let tooltip = match keymap::keys_for(&Interrupt, cx) {
-                Some(keys) => tooltip.keybinding(keys),
-                None => tooltip,
-            };
-            Button::new("composer-stop")
-                .icon(IconName::Stop)
-                .size(ButtonSize::Small)
-                .with_tooltip(tooltip.side(Side::Top))
-                .on_click(cx.listener(|this, _, _, cx| this.interrupt_turn(cx)))
-        } else {
-            Button::new("composer-send")
-                .icon(IconName::ArrowUp)
-                .size(ButtonSize::Small)
-                .variant(ButtonVariant::Accent)
-                .disabled(!self.can_send(cx))
-                .loading(self.sending)
-                .with_tooltip(Tooltip::new("Send").keybinding("enter").side(Side::Top))
-                .on_click(cx.listener(|this, _, _, cx| this.send(cx)))
-        };
-
+    fn composer_card(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Div {
         div()
             .flex()
             .flex_col()
             .gap(px(8.))
             .children(self.connection_banner(cx))
             .children(self.approval_card(cx))
-            .child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap(px(6.))
-                    .p(px(8.))
-                    .rounded(px(12.))
-                    .bg(colors.raised)
-                    .border_1()
-                    .border_color(colors.border)
-                    .child(self.composer.clone())
-                    .child(div().flex().justify_end().child(button)),
-            )
+            .child(self.composer_box(window, cx))
             .children(self.error.clone().map(|error| {
                 div()
                     .px(px(4.))
                     .child(Text::new(error).size(TextSize::Small).color(Color::Danger))
             }))
+    }
+
+    // A capsule while the text fits on one row beside the controls; past that (or with a
+    // newline) the field goes full width above and the controls become a toolbar below.
+    fn composer_box(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        let colors = cx.theme().colors.clone();
+        let line_width = self.composer.read(cx).line_width(window);
+        let frame = self.shape.frame(line_width, window, cx);
+        let focused = self.composer.focus_handle(cx).is_focused(window);
+
+        let mode = if self.turn_running(cx) {
+            SendMode::Stop {
+                keys: keymap::keys_for(&Interrupt, cx),
+            }
+        } else {
+            SendMode::Send {
+                enabled: self.can_send(cx),
+                sending: self.sending,
+            }
+        };
+        let stop = matches!(mode, SendMode::Stop { .. });
+        let send = composer::send_button(
+            mode,
+            frame.control_radius,
+            cx.listener(move |this, _, _, cx| match stop {
+                true => this.interrupt_turn(cx),
+                false => this.send(cx),
+            }),
+            cx,
+        );
+        let controls = div()
+            .relative()
+            .flex_none()
+            .h(composer::ROW)
+            .flex()
+            .items_center()
+            .gap(px(2.))
+            .child(composer::model_trigger(frame.control_radius, cx))
+            .child(send)
+            .child(self.shape.measure_controls());
+        let attach = composer::attach_button(frame.control_radius, cx);
+        let field = div().w_full().min_w_0().child(self.composer.clone());
+
+        let deck = if frame.tall {
+            div()
+                .flex()
+                .flex_col()
+                .gap(composer::GAP)
+                .child(field)
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .child(attach)
+                        .child(controls),
+                )
+        } else {
+            div()
+                .flex()
+                .items_end()
+                .gap(composer::GAP)
+                .child(attach)
+                .child(field.flex_1().px(composer::ROW_FIELD_INSET))
+                .child(controls)
+        };
+
+        let composer = self.composer.clone();
+        div()
+            .flex()
+            .flex_col()
+            .p(composer::PADDING)
+            .rounded(frame.radius)
+            .bg(colors.surface)
+            .border_1()
+            .border_color(if focused {
+                colors.muted.opacity(0.6)
+            } else {
+                colors.border
+            })
+            .on_mouse_down(MouseButton::Left, move |_, window, cx| {
+                window.focus(&composer.focus_handle(cx), cx);
+            })
+            .child(
+                div()
+                    .relative()
+                    .child(deck)
+                    .child(self.shape.measure_deck()),
+            )
+            .into_any_element()
     }
 }
 
@@ -752,7 +815,7 @@ impl Focusable for ThreadView {
 }
 
 impl Render for ThreadView {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let root = div()
             .key_context(CONTEXT)
             .track_focus(&self.focus_handle)
@@ -765,10 +828,13 @@ impl Render for ThreadView {
             .flex()
             .flex_col();
         if self.starting(cx) {
-            root.child(self.start_screen(cx))
+            root.child(self.start_screen(window, cx))
         } else {
-            root.child(self.timeline(cx))
-                .child(column(self.composer_card(cx)).flex_none().pb(px(16.)))
+            root.child(self.timeline(cx)).child(
+                column(self.composer_card(window, cx))
+                    .flex_none()
+                    .pb(px(16.)),
+            )
         }
     }
 }

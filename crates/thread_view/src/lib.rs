@@ -1,3 +1,4 @@
+mod composer;
 mod items;
 mod status;
 mod thread_view;

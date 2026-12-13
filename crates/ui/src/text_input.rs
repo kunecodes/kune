@@ -245,6 +245,7 @@ pub struct TextInput {
     content: SharedString,
     placeholder: SharedString,
     size: InputSize,
+    padding_x: Option<Pixels>,
     bordered: bool,
     filled: bool,
     start_icon: Option<IconName>,
@@ -312,6 +313,7 @@ impl TextInput {
             content: SharedString::default(),
             placeholder: SharedString::default(),
             size: InputSize::default(),
+            padding_x: None,
             bordered: true,
             filled: true,
             start_icon: None,
@@ -355,6 +357,11 @@ impl TextInput {
 
     pub fn size(mut self, size: InputSize) -> Self {
         self.size = size;
+        self
+    }
+
+    pub fn padding_x(mut self, padding: Pixels) -> Self {
+        self.padding_x = Some(padding);
         self
     }
 
@@ -436,6 +443,23 @@ impl TextInput {
     }
 
     /// Replaces the text, puts the caret at its end and clears undo history.
+    pub fn line_width(&self, window: &mut Window) -> Option<Pixels> {
+        let (text, inset) = if self.content.is_empty() {
+            (self.placeholder.clone(), CARET_WIDTH + PLACEHOLDER_GAP)
+        } else {
+            (self.display_text(), CARET_WIDTH)
+        };
+        if text.contains('\n') {
+            return None;
+        }
+        let run = plain_run(text.len(), window.text_style().font(), gpui::black());
+        let font_size = self.size.metrics().text;
+        let line = window
+            .text_system()
+            .shape_line(text, font_size, &[run], None);
+        Some(line.width + inset)
+    }
+
     pub fn set_text(&mut self, text: impl Into<SharedString>, cx: &mut Context<Self>) {
         self.replace_content(text.into());
         cx.notify();
@@ -1337,7 +1361,7 @@ impl Render for TextInput {
             .flex()
             .flex_none()
             .gap(m.gap)
-            .px(m.padding_x)
+            .px(self.padding_x.unwrap_or(m.padding_x))
             .rounded(m.radius)
             .text_size(m.text)
             .line_height(m.line_height)
