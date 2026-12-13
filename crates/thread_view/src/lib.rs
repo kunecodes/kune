@@ -9,7 +9,16 @@ use keymap::Command;
 pub use status::ThreadStatusIcon;
 pub use thread_view::{ThreadTarget, ThreadView, ThreadViewEvent};
 
-actions!(thread_view, [Interrupt, StopSession]);
+actions!(
+    thread_view,
+    [
+        Interrupt,
+        StopSession,
+        AllowApproval,
+        AllowApprovalForSession,
+        DenyApproval
+    ]
+);
 
 const CONTEXT: &str = "ThreadView";
 
@@ -25,6 +34,18 @@ pub fn init(cx: &mut App) {
                 .context(CONTEXT),
             Command::new("Stop session", StopSession)
                 .description("Ends the thread's agent session; the next message starts a new one")
+                .group("Threads")
+                .context(CONTEXT),
+            Command::new("Allow", AllowApproval)
+                .description("Allows what the agent is asking to do")
+                .group("Threads")
+                .context(CONTEXT),
+            Command::new("Allow for session", AllowApprovalForSession)
+                .description("Allows it, and the same again until the session ends")
+                .group("Threads")
+                .context(CONTEXT),
+            Command::new("Deny", DenyApproval)
+                .description("Denies what the agent is asking to do")
                 .group("Threads")
                 .context(CONTEXT),
         ],

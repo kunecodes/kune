@@ -5,8 +5,8 @@ use std::time::Duration;
 use common::*;
 use host::{FakeHarness, Harness, Host};
 use protocol::{
-    Command, EndReason, ErrorCode, HarnessId, HostEvent, HostMessage, ItemKind, ItemStatus, Seq,
-    Thread, ThreadEvent, ThreadId, ThreadState, ThreadStatus, TurnOutcome,
+    Command, EndReason, ErrorCode, HarnessId, HostMessage, ItemKind, ItemStatus, Seq, ThreadEvent,
+    ThreadId, ThreadState, ThreadStatus, TurnOutcome,
 };
 use tempfile::TempDir;
 
@@ -20,15 +20,6 @@ fn holding(reply: &str) -> (TempDir, Host) {
     start_with(move |config| config.harness(FakeHarness::with_reply(reply).holding()))
 }
 
-async fn fake_thread(client: &mut Client) -> (TempDir, Thread) {
-    let (dir, project) = project_in_plain_dir(client).await;
-    let thread = client
-        .create_thread_with(project.id, FakeHarness::id(), None)
-        .await
-        .unwrap();
-    (dir, thread)
-}
-
 fn turn_done(state: &ThreadState) -> bool {
     state.active_turn.is_none()
         && state.usage.input_tokens > 0
@@ -40,24 +31,6 @@ fn turn_done(state: &ThreadState) -> bool {
 
 fn assistant(text: &str) -> ItemKind {
     ItemKind::AssistantMessage { text: text.into() }
-}
-
-async fn statuses_until(
-    client: &mut Client,
-    thread_id: ThreadId,
-    last: ThreadStatus,
-) -> Vec<ThreadStatus> {
-    let mut statuses = Vec::new();
-    loop {
-        if let HostEvent::ThreadUpdated(thread) = client.event().await
-            && thread.id == thread_id
-        {
-            statuses.push(thread.status);
-            if thread.status == last {
-                return statuses;
-            }
-        }
-    }
 }
 
 #[tokio::test]

@@ -22,7 +22,7 @@ One open thread, or a new thread's draft, as a workspace tab: the timeline above
 
 ## API
 
-- `thread_view::init(cx)`: registers the `Interrupt` and `StopSession` commands. Call once at startup, after `keymap::init`.
+- `thread_view::init(cx)`: registers the `Interrupt`, `StopSession`, `AllowApproval`, `AllowApprovalForSession` and `DenyApproval` commands. Call once at startup, after `keymap::init`.
 - `ThreadView::new(thread_id, window, cx)`: opens the thread's `ThreadStore` with `Client::open_thread` and holds it, so the view keeps the thread's stream subscribed until it's dropped (see [client](client.md#threadstore)).
 - `ThreadView::draft(project_id, harness, worktree, window, cx)`: a new thread that doesn't exist yet (see [Drafts](#drafts)).
 - `.target() -> ThreadTarget` (`Draft(ProjectId)` or `Thread(ThreadId)`), `.thread_id() -> Option<ThreadId>`, `.store() -> Option<&Entity<ThreadStore>>`; `None` while a draft.
@@ -35,6 +35,9 @@ One open thread, or a new thread's draft, as a workspace tab: the timeline above
 | --- | --- | --- | --- | --- |
 | `Interrupt` | Stop | Stops the running turn | Threads | `escape` (in `ThreadView`) |
 | `StopSession` | Stop session | Ends the thread's agent session; the next message starts a new one | Threads | none (in `ThreadView`) |
+| `AllowApproval` | Allow | Allows what the agent is asking to do | Threads | none (in `ThreadView`) |
+| `AllowApprovalForSession` | Allow for session | Allows it, and the same again until the session ends | Threads | none (in `ThreadView`) |
+| `DenyApproval` | Deny | Denies what the agent is asking to do | Threads | none (in `ThreadView`) |
 
 ## Timeline
 
@@ -45,7 +48,7 @@ One open thread, or a new thread's draft, as a workspace tab: the timeline above
   - User message: a right-aligned bubble (`raised`, `border`, 12px corners, at most 80% wide). Text blocks are joined by newlines; images show as `[image]`, file refs as their path.
   - Assistant message: full-width text, with a muted "Interrupted" or "Failed" under it if it didn't finish.
   - Reasoning: a collapsed "Thinking…" row (a spinner while in progress, a lightbulb after) with a chevron. Click to show the text, muted and indented; open rows are kept per item ID.
-  - Tool call: one line with the tool kind's icon, the title (the tool name if it has none; monospace for shell commands, truncated) and the status: spinner, green check, red ×, or a muted stop icon when interrupted.
+  - Tool call: one line with the tool kind's icon, the title (the tool name if it has none; monospace for shell commands, truncated) and the status: spinner, green check, red ×, or a muted stop icon when interrupted. While a pending approval points at it, an amber warning icon instead of the spinner.
   - Error: a red banner (danger at 10% with a 40% border) with a warning icon.
   - Unknown kinds render nothing.
 
@@ -57,6 +60,13 @@ One open thread, or a new thread's draft, as a workspace tab: the timeline above
 - While `active_turn` is set the button is Stop, which calls `Client::interrupt`. Escape does the same; when no turn runs (and in a draft), escape passes on.
 - `StopSession` calls `Client::stop_thread` while the thread has a session without `ended_at` (and passes on otherwise). The host ends the session, interrupting any turn, even if the agent ignores `Interrupt`.
 - Auto-title: when the first user message is sent to a thread still titled `DEFAULT_THREAD_TITLE`, and the send succeeds, the thread is renamed to the message's first non-blank line, cut to 60 characters at a word boundary (if that keeps at least 40) with "…".
+
+## Approvals
+
+- While the thread has pending approvals, a card sits above the composer (warning at 8% with a 40% border, 12px corners): a warning icon, the first approval's title (truncated) and "+N more" if there are others, its detail muted below, and Deny (ghost), Allow for session (outline) and Allow (accent).
+- Answering calls `Client::resolve_approval` for that approval. Its buttons stay disabled from the click until the approval is gone from the store (the host refuses a second answer anyway). If the request fails, they come back and the error shows under the composer.
+- `AllowApproval`, `AllowApprovalForSession` and `DenyApproval` answer the shown approval the same way, and pass on when there is none.
+- The composer's Stop (and escape) still interrupts the turn, which denies the pending approval.
 
 ## Drafts
 
@@ -77,11 +87,11 @@ One open thread, or a new thread's draft, as a workspace tab: the timeline above
 ## Tests
 
 - `title.rs`: unit tests for the auto-title.
-- `tests/thread_view.rs`, against a real `Host` with a `FakeHarness`: typing and pressing enter in a thread streams the reply and titles the thread from the first message only; a draft's first message creates the thread (titled from the message, with the draft's harness), emits `Created`, turns the view into the thread and streams the reply.
+- `tests/thread_view.rs`, against a real `Host` with a `FakeHarness`: typing and pressing enter in a thread streams the reply and titles the thread from the first message only; a draft's first message creates the thread (titled from the message, with the draft's harness), emits `Created`, turns the view into the thread and streams the reply; with an asking harness, `DenyApproval` and `AllowApprovalForSession` answer the shown approval (tool `Failed`, then `Completed`) and the next turn doesn't ask.
 
 ## Not yet
 
-- Markdown and code highlighting, tool call cards with output and diffs, the approvals panel.
+- Markdown and code highlighting, tool call cards with output and diffs; showing an approval's full input.
 - Attachments, a scrollbar, copying a message.
 
 ## Dependencies

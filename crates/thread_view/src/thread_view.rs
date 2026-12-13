@@ -8,15 +8,19 @@ use gpui::{
     prelude::FluentBuilder, px,
 };
 use protocol::{
-    ContentBlock, DEFAULT_THREAD_TITLE, HarnessId, ItemId, ItemKind, ProjectId, ThreadId,
+    Approval, ApprovalDecision, ApprovalId, ContentBlock, DEFAULT_THREAD_TITLE, HarnessId, ItemId,
+    ItemKind, ProjectId, ThreadId,
 };
 use theme::ActiveTheme;
 use ui::{
-    Button, ButtonSize, ButtonVariant, Color, IconName, IconSize, Side, Spinner, Text, TextInput,
-    TextInputEvent, TextSize, Tooltip, TooltipExt,
+    Button, ButtonSize, ButtonVariant, Color, Icon, IconName, IconSize, Side, Spinner, Text,
+    TextInput, TextInputEvent, TextSize, Tooltip, TooltipExt,
 };
 
-use crate::{CONTEXT, Interrupt, StopSession, items::item_content, title::title_from_message};
+use crate::{
+    AllowApproval, AllowApprovalForSession, CONTEXT, DenyApproval, Interrupt, StopSession,
+    items::item_content, title::title_from_message,
+};
 
 const COLUMN_WIDTH: Pixels = px(760.);
 const SIDE_PADDING: Pixels = px(20.);
@@ -60,6 +64,8 @@ pub struct ThreadView {
     list: ListState,
     composer: Entity<TextInput>,
     expanded: HashSet<ItemId>,
+    // Answers on their way or given: the buttons stay off until the approval is gone.
+    answering: HashSet<ApprovalId>,
     sending: bool,
     error: Option<SharedString>,
     // Created from this view's draft: nothing to load, so the start screen stays until the
@@ -133,6 +139,7 @@ impl ThreadView {
             list,
             composer,
             expanded: HashSet::new(),
+            answering: HashSet::new(),
             sending: false,
             error: None,
             fresh: false,
@@ -144,7 +151,11 @@ impl ThreadView {
     fn open(thread_id: ThreadId, cx: &mut Context<Self>) -> Opened {
         let store = Client::global(cx).open_thread(thread_id, cx);
         let _subscriptions = [
-            cx.observe(&store, |_, _, cx| cx.notify()),
+            cx.observe(&store, |this, store, cx| {
+                let pending = store.read(cx).pending_approvals();
+                (this.answering).retain(|id| pending.iter().any(|a| a.id == *id));
+                cx.notify();
+            }),
             cx.subscribe(&store, Self::on_store_event),
         ];
         Opened {
@@ -347,6 +358,150 @@ impl ThreadView {
         .detach();
     }
 
+    fn answer(
+        &mut self,
+        thread_id: ThreadId,
+        approval_id: ApprovalId,
+        decision: ApprovalDecision,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.answering.insert(approval_id) {
+            return;
+        }
+        self.error = None;
+        let resolved = Client::global(cx).resolve_approval(thread_id, approval_id, decision, cx);
+        cx.spawn(async move |this, cx| {
+            let result = resolved.await;
+            this.update(cx, |this, cx| {
+                if let Err(err) = result {
+                    tracing::warn!(%thread_id, %approval_id, "couldn't answer the approval: {err}");
+                    this.answering.remove(&approval_id);
+                    this.error = Some(err.to_string().into());
+                }
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+        cx.notify();
+    }
+
+    // The card shows the first pending approval; the actions answer that one.
+    fn answer_shown(&mut self, decision: ApprovalDecision, cx: &mut Context<Self>) {
+        let shown = self.thread_id().zip(
+            self.store()
+                .and_then(|store| store.read(cx).pending_approvals().first())
+                .map(|approval| approval.id),
+        );
+        match shown {
+            Some((thread_id, approval_id)) => self.answer(thread_id, approval_id, decision, cx),
+            None => cx.propagate(),
+        }
+    }
+
+    fn allow(&mut self, _: &AllowApproval, _: &mut Window, cx: &mut Context<Self>) {
+        self.answer_shown(ApprovalDecision::Allow, cx);
+    }
+
+    fn allow_for_session(
+        &mut self,
+        _: &AllowApprovalForSession,
+        _: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.answer_shown(ApprovalDecision::AllowForSession, cx);
+    }
+
+    fn deny(&mut self, _: &DenyApproval, _: &mut Window, cx: &mut Context<Self>) {
+        self.answer_shown(ApprovalDecision::Deny, cx);
+    }
+
+    fn approval_card(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let thread_id = self.thread_id()?;
+        let approvals = self.store()?.read(cx).pending_approvals();
+        let approval: Approval = approvals.first()?.clone();
+        let more = approvals.len() - 1;
+        let busy = self.answering.contains(&approval.id);
+        let warning = Color::Warning.hsla(cx);
+        let id = approval.id;
+        let button = |element_id: &'static str, label: &'static str, decision, variant| {
+            Button::new(element_id)
+                .label(label)
+                .size(ButtonSize::Small)
+                .variant(variant)
+                .disabled(busy)
+                .on_click(
+                    cx.listener(move |this, _, _, cx| this.answer(thread_id, id, decision, cx)),
+                )
+        };
+        let buttons = div()
+            .flex()
+            .justify_end()
+            .gap(px(6.))
+            .child(button(
+                "approval-deny",
+                "Deny",
+                ApprovalDecision::Deny,
+                ButtonVariant::Ghost,
+            ))
+            .child(button(
+                "approval-allow-session",
+                "Allow for session",
+                ApprovalDecision::AllowForSession,
+                ButtonVariant::Outline,
+            ))
+            .child(button(
+                "approval-allow",
+                "Allow",
+                ApprovalDecision::Allow,
+                ButtonVariant::Accent,
+            ));
+        let header = div()
+            .flex()
+            .items_center()
+            .gap(px(8.))
+            .child(
+                Icon::new(IconName::Danger)
+                    .icon_size(IconSize::Small)
+                    .color(Color::Warning),
+            )
+            .child(
+                div().flex_1().min_w_0().child(
+                    Text::new(approval.title)
+                        .size(TextSize::Small)
+                        .weight(FontWeight::MEDIUM)
+                        .truncate(true),
+                ),
+            )
+            .when(more > 0, |this| {
+                this.child(
+                    Text::new(format!("+{more} more"))
+                        .size(TextSize::XSmall)
+                        .color(Color::Muted),
+                )
+            });
+        Some(
+            div()
+                .flex()
+                .flex_col()
+                .gap(px(8.))
+                .px(px(12.))
+                .py(px(10.))
+                .rounded(px(12.))
+                .bg(warning.opacity(0.08))
+                .border_1()
+                .border_color(warning.opacity(0.4))
+                .child(header)
+                .children(approval.detail.map(|detail| {
+                    div()
+                        .pl(px(22.))
+                        .child(Text::new(detail).size(TextSize::Small).color(Color::Muted))
+                }))
+                .child(buttons)
+                .into_any_element(),
+        )
+    }
+
     fn session_open(&self, cx: &App) -> bool {
         self.store().is_some_and(|store| {
             (store.read(cx).sessions().iter()).any(|session| session.ended_at.is_none())
@@ -401,7 +556,8 @@ impl ThreadView {
         };
         let id = item.id;
         let on_toggle = Box::new(cx.listener(move |this, _, _, cx| this.toggle_reasoning(id, cx)));
-        let content = item_content(item, self.expanded.contains(&id), on_toggle, cx);
+        let awaiting = (store.pending_approvals().iter()).any(|a| a.item_id == Some(id));
+        let content = item_content(item, self.expanded.contains(&id), awaiting, on_toggle, cx);
         column(content)
             .pt(if ix == 0 { px(20.) } else { px(6.) })
             .pb(if ix + 1 == count { px(20.) } else { px(6.) })
@@ -567,6 +723,7 @@ impl ThreadView {
             .flex_col()
             .gap(px(8.))
             .children(self.connection_banner(cx))
+            .children(self.approval_card(cx))
             .child(
                 div()
                     .flex()
@@ -601,6 +758,9 @@ impl Render for ThreadView {
             .track_focus(&self.focus_handle)
             .on_action(cx.listener(Self::interrupt))
             .on_action(cx.listener(Self::stop_session))
+            .on_action(cx.listener(Self::allow))
+            .on_action(cx.listener(Self::allow_for_session))
+            .on_action(cx.listener(Self::deny))
             .size_full()
             .flex()
             .flex_col();

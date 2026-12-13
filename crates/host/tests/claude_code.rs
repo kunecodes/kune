@@ -17,8 +17,8 @@ use std::{
 use common::*;
 use host::{ClaudeCode, Harness, HarnessInput, HarnessOutput, HarnessSession, StartOptions};
 use protocol::{
-    Command, ContentBlock, EndReason, HarnessId, HostMessage, ItemKind, Reply, Seq, SessionId,
-    ThreadEvent, ThreadId, ThreadState,
+    ApprovalDecision, Command, ContentBlock, EndReason, HarnessId, HostMessage, ItemKind,
+    ItemStatus, Reply, Seq, SessionId, ThreadEvent, ThreadId, ThreadState,
 };
 use tokio::sync::mpsc;
 
@@ -46,6 +46,9 @@ const TESTS: &[(&str, Test)] = &[
     }),
     ("a_thread_saves_the_claude_session_and_resumes_it", || {
         Box::pin(a_thread_saves_the_claude_session_and_resumes_it())
+    }),
+    ("approvals_reach_claude_as_control_responses", || {
+        Box::pin(approvals_reach_claude_as_control_responses())
     }),
 ];
 
@@ -113,7 +116,8 @@ fn run_tests(args: &[String]) -> ExitCode {
 
 // Logs its arguments to `args`, then acts on `behavior`:
 // - `replay`: for each `turnN.jsonl`, reads a stdin line (logged to `stdin`) and prints the
-//   turn; then reads stdin to the end
+//   turn, reading (and logging) an answer after each `control_request`; then reads stdin to
+//   the end
 // - `exit`: exits at once
 // - `crash`: reads a line, prints two lines to stderr, exits with 3
 // - `hang`: ignores stdin for 30 s
@@ -138,9 +142,16 @@ fn fake_claude(args: &[String]) -> ExitCode {
                 };
                 append(&dir.join("stdin"), &line);
                 let mut stdout = std::io::stdout().lock();
-                stdout
-                    .write_all(turn.replace(RECORDED_ID, &session_id).as_bytes())
-                    .unwrap();
+                for out in turn.replace(RECORDED_ID, &session_id).lines() {
+                    writeln!(stdout, "{out}").unwrap();
+                    if out.contains(r#""type":"control_request""#) {
+                        stdout.flush().unwrap();
+                        let Some(Ok(answer)) = lines.next() else {
+                            return ExitCode::SUCCESS;
+                        };
+                        append(&dir.join("stdin"), &answer);
+                    }
+                }
                 stdout.flush().unwrap();
             }
             lines.for_each(drop);
@@ -451,6 +462,77 @@ async fn a_thread_saves_the_claude_session_and_resumes_it() {
     let runs: Vec<&str> = args.lines().collect();
     assert!(runs[0].ends_with(&format!("--session-id {id}")));
     assert!(runs[1].ends_with(&format!("--resume {id}")));
+}
+
+// Plays the `approval` recording through a thread, answering as the recording did, so what
+// Claude gets on stdin must match it line for line.
+async fn approvals_reach_claude_as_control_responses() {
+    let (_dir, host) = start_with(|config| config.harness(fake()));
+    let work = tempfile::tempdir().unwrap();
+    replaying(work.path(), "approval");
+    let recorded: Vec<serde_json::Value> = std::fs::read_to_string(
+        Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("tests/fixtures/claude_code/approval.stdin.jsonl"),
+    )
+    .unwrap()
+    .lines()
+    .map(|line| serde_json::from_str(line).unwrap())
+    .collect();
+
+    let mut client = Client::connect(&host).await;
+    let project = client.create_project(work.path()).await.unwrap();
+    let thread = client.create_thread(project.id, None).await.unwrap();
+    client.subscribe_thread(thread.id, None).await;
+    let mut state = client.thread_snapshot().await;
+    let decisions = [
+        ApprovalDecision::Allow,
+        ApprovalDecision::Deny,
+        ApprovalDecision::AllowForSession,
+    ];
+    for (turn, decision) in decisions.into_iter().enumerate() {
+        let text = recorded[turn * 2]["message"]["content"][0]["text"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        client.send_message(thread.id, &text).await.unwrap();
+        client
+            .follow(&mut state, |s| !s.pending_approvals.is_empty())
+            .await;
+        let approval_id = state.pending_approvals[0].id;
+        client
+            .ok(Command::ResolveApproval {
+                thread_id: thread.id,
+                approval_id,
+                decision,
+            })
+            .await
+            .unwrap();
+        client
+            .follow(&mut state, |s| {
+                s.active_turn.is_none() && s.pending_approvals.is_empty()
+            })
+            .await;
+    }
+    host.shutdown().await;
+
+    let written: Vec<serde_json::Value> = read(work.path(), "stdin")
+        .lines()
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect();
+    assert_eq!(written, recorded);
+    let tools: Vec<ItemStatus> = (state.items.iter())
+        .filter(|item| matches!(item.kind, ItemKind::ToolCall(_)))
+        .map(|item| item.status)
+        .collect();
+    assert_eq!(
+        tools,
+        [
+            ItemStatus::Completed,
+            ItemStatus::Failed,
+            ItemStatus::Completed,
+            ItemStatus::Completed
+        ]
+    );
 }
 
 async fn the_real_cli_answers_and_stops() {

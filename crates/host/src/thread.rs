@@ -1,4 +1,4 @@
-use std::{path::PathBuf, sync::Arc, time::Duration};
+use std::{collections::HashSet, path::PathBuf, sync::Arc, time::Duration};
 
 use protocol::{
     ApprovalDecision, ApprovalId, ContentBlock, EndReason, HarnessId, HostMessage, ItemStatus, Seq,
@@ -84,6 +84,7 @@ impl ThreadHandle {
             live: broadcast::channel(LIVE_CAPACITY).0,
             session: None,
             turn_requested: false,
+            answered: HashSet::new(),
             stop_grace: spec.stop_grace,
             stopping: None,
         };
@@ -138,6 +139,9 @@ struct Owner {
     // A message went to the harness and its turn hasn't started yet; a second one would
     // queue up behind it.
     turn_requested: bool,
+    // Approvals passed on to the harness that it hasn't resolved yet; answering one twice
+    // would reach the harness twice.
+    answered: HashSet<ApprovalId>,
     errored: bool,
     // What the thread record says.
     status: ThreadStatus,
@@ -283,14 +287,26 @@ impl Owner {
                 if !(self.state.pending_approvals.iter()).any(|a| a.id == approval_id) {
                     return Err(HostError::NotFound(format!("approval {approval_id}")));
                 }
+                if self.answered.contains(&approval_id) {
+                    return Err(HostError::InvalidState(format!(
+                        "approval {approval_id} is already answered"
+                    )));
+                }
                 HarnessInput::ResolveApproval {
                     approval_id,
                     decision,
                 }
             }
         };
+        let answering = match &input {
+            HarnessInput::ResolveApproval { approval_id, .. } => Some(*approval_id),
+            _ => None,
+        };
         let message = matches!(input, HarnessInput::UserMessage(_));
         self.send_input(input)?;
+        if let Some(approval_id) = answering {
+            self.answered.insert(approval_id);
+        }
         if message {
             self.turn_requested = true;
             self.sync_status().await;
@@ -475,6 +491,9 @@ impl Owner {
             }
             _ => {}
         }
+        let pending = &self.state.pending_approvals;
+        self.answered
+            .retain(|id| pending.iter().any(|approval| approval.id == *id));
         let _ = self.live.send(HostMessage::ThreadEvent {
             thread_id,
             seq,

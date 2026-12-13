@@ -7,7 +7,7 @@ use identity::Identity;
 use protocol::{
     ClientMessage, Command, ContentBlock, DeviceId, HarnessId, HostEvent, HostMessage, HostState,
     Project, ProjectId, ProtocolError, ProtocolVersion, Reply, RequestId, Seq, Stream, Thread,
-    ThreadEvent, ThreadId, ThreadState,
+    ThreadEvent, ThreadId, ThreadState, ThreadStatus,
 };
 use tempfile::TempDir;
 
@@ -272,4 +272,33 @@ pub async fn project_in_plain_dir(client: &mut Client) -> (TempDir, Project) {
     let dir = tempfile::tempdir().unwrap();
     let project = client.create_project(dir.path()).await.unwrap();
     (dir, project)
+}
+
+pub async fn fake_thread(client: &mut Client) -> (TempDir, Thread) {
+    let (dir, project) = project_in_plain_dir(client).await;
+    let thread = client
+        .create_thread_with(project.id, host::FakeHarness::id(), None)
+        .await
+        .unwrap();
+    (dir, thread)
+}
+
+// The thread's statuses from `ThreadUpdated`s, up to and including `last`. Needs a host
+// subscription.
+pub async fn statuses_until(
+    client: &mut Client,
+    thread_id: ThreadId,
+    last: ThreadStatus,
+) -> Vec<ThreadStatus> {
+    let mut statuses = Vec::new();
+    loop {
+        if let HostEvent::ThreadUpdated(thread) = client.event().await
+            && thread.id == thread_id
+        {
+            statuses.push(thread.status);
+            if thread.status == last {
+                return statuses;
+            }
+        }
+    }
 }

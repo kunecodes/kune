@@ -1,7 +1,9 @@
 use protocol::{
-    ContentBlock, EndReason, HarnessId, HarnessInfo, Item, ItemKind, ItemStatus, SessionId,
-    ThreadDelta, ThreadEvent, Timestamp, TurnId, TurnOutcome, Usage,
+    Approval, ApprovalDecision, ApprovalId, ContentBlock, EndReason, HarnessId, HarnessInfo, Item,
+    ItemKind, ItemStatus, SessionId, ThreadDelta, ThreadEvent, Timestamp, ToolCall, ToolKind,
+    TurnId, TurnOutcome, Usage,
 };
+use serde_json::json;
 use tokio::sync::mpsc;
 
 use super::{Harness, HarnessError, HarnessInput, HarnessOutput, HarnessSession, StartOptions};
@@ -9,12 +11,15 @@ use super::{Harness, HarnessError, HarnessInput, HarnessOutput, HarnessSession, 
 pub struct FakeHarness {
     reply: String,
     hold: bool,
+    ask: bool,
     ignore_stop: bool,
 }
 
 impl FakeHarness {
     pub const NAME: &str = "Fake";
     pub const DEFAULT_REPLY: &str = "Done.";
+    pub const COMMAND: &str = "touch fake.txt";
+    pub const DENIED: &str = "The user denied this.";
 
     pub fn id() -> HarnessId {
         HarnessId::new("fake")
@@ -28,6 +33,7 @@ impl FakeHarness {
         Self {
             reply: reply.into(),
             hold: false,
+            ask: false,
             ignore_stop: false,
         }
     }
@@ -35,6 +41,13 @@ impl FakeHarness {
     // Turns stream the reply, then stay open until interrupted.
     pub fn holding(mut self) -> Self {
         self.hold = true;
+        self
+    }
+
+    // Turns run a `Bash` tool call that needs approval before the reply, until one is
+    // allowed for the session.
+    pub fn asking(mut self) -> Self {
+        self.ask = true;
         self
     }
 
@@ -67,6 +80,7 @@ impl Harness for FakeHarness {
             session_id: options.session_id,
             reply: self.reply.clone(),
             hold: self.hold,
+            ask: self.ask,
             ignore_stop: self.ignore_stop,
             input: io.input,
             output: io.output,
@@ -82,10 +96,17 @@ enum End {
     Stopped,
 }
 
+enum Answer {
+    Allowed,
+    Denied,
+    Interrupted,
+}
+
 struct Script {
     session_id: SessionId,
     reply: String,
     hold: bool,
+    ask: bool,
     ignore_stop: bool,
     input: mpsc::Receiver<HarnessInput>,
     output: mpsc::Sender<HarnessOutput>,
@@ -124,6 +145,12 @@ impl Script {
         );
         self.event(ThreadEvent::ItemCompleted(message)).await?;
 
+        if self.ask
+            && let Answer::Interrupted = self.ask_approval(turn_id).await?
+        {
+            return self.complete(turn_id, TurnOutcome::Interrupted).await;
+        }
+
         let started = self.item(
             turn_id,
             ItemStatus::InProgress,
@@ -154,7 +181,10 @@ impl Script {
             ..started
         };
         self.event(ThreadEvent::ItemCompleted(completed)).await?;
+        self.complete(turn_id, outcome).await
+    }
 
+    async fn complete(&self, turn_id: TurnId, outcome: TurnOutcome) -> Result<(), End> {
         self.event(ThreadEvent::TurnCompleted {
             turn_id,
             outcome,
@@ -166,6 +196,70 @@ impl Script {
             at: Timestamp::now(),
         })
         .await
+    }
+
+    // Like Claude Code: an interrupt denies the pending approval and ends the turn.
+    async fn ask_approval(&mut self, turn_id: TurnId) -> Result<Answer, End> {
+        let call = ToolCall {
+            name: "Bash".into(),
+            title: FakeHarness::COMMAND.into(),
+            tool: ToolKind::Shell,
+            input: json!({ "command": FakeHarness::COMMAND }),
+            output: None,
+        };
+        let tool = self.item(turn_id, ItemStatus::InProgress, ItemKind::ToolCall(call));
+        self.event(ThreadEvent::ItemStarted(tool.clone())).await?;
+        let approval = Approval {
+            id: ApprovalId::generate(),
+            session_id: self.session_id,
+            item_id: Some(tool.id),
+            title: format!("Bash: {}", FakeHarness::COMMAND),
+            detail: Some("Create an empty file".into()),
+            requested_at: Timestamp::now(),
+        };
+        let approval_id = approval.id;
+        self.event(ThreadEvent::ApprovalRequested(approval)).await?;
+        let (decision, answer) = loop {
+            match self.input.recv().await {
+                Some(HarnessInput::ResolveApproval {
+                    approval_id: id,
+                    decision,
+                }) if id == approval_id => match decision {
+                    ApprovalDecision::Allow | ApprovalDecision::AllowForSession => {
+                        break (decision, Answer::Allowed);
+                    }
+                    ApprovalDecision::Deny | ApprovalDecision::Unknown => {
+                        break (ApprovalDecision::Deny, Answer::Denied);
+                    }
+                },
+                Some(HarnessInput::Interrupt) => {
+                    break (ApprovalDecision::Deny, Answer::Interrupted);
+                }
+                Some(HarnessInput::Stop) if !self.ignore_stop => return Err(End::Stopped),
+                Some(_) => {}
+                None => return Err(End::Gone),
+            }
+        };
+        if decision == ApprovalDecision::AllowForSession {
+            self.ask = false;
+        }
+        self.event(ThreadEvent::ApprovalResolved {
+            approval_id,
+            decision,
+            at: Timestamp::now(),
+        })
+        .await?;
+        let (status, output) = match answer {
+            Answer::Allowed => (ItemStatus::Completed, String::new()),
+            Answer::Denied => (ItemStatus::Failed, FakeHarness::DENIED.to_owned()),
+            Answer::Interrupted => (ItemStatus::Interrupted, FakeHarness::DENIED.to_owned()),
+        };
+        let mut done = Item { status, ..tool };
+        if let ItemKind::ToolCall(call) = &mut done.kind {
+            call.output = Some(output);
+        }
+        self.event(ThreadEvent::ItemCompleted(done)).await?;
+        Ok(answer)
     }
 
     async fn wait_for_interrupt(&mut self) -> Result<(), End> {

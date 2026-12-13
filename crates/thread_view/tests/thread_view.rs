@@ -9,7 +9,7 @@ use protocol::{ItemKind, ItemStatus, Project};
 use settings::{DeviceSettings, SyncedSettings};
 use tempfile::TempDir;
 use theme::Theme;
-use thread_view::{ThreadView, ThreadViewEvent};
+use thread_view::{AllowApprovalForSession, DenyApproval, ThreadView, ThreadViewEvent};
 
 struct InProcessTransport(Arc<Host>);
 
@@ -26,7 +26,7 @@ struct Setup {
     project: Project,
 }
 
-async fn setup(reply: &str, cx: &mut TestAppContext) -> Setup {
+async fn setup(harness: FakeHarness, cx: &mut TestAppContext) -> Setup {
     // The host answers from its own threads.
     cx.executor().allow_parking();
     let dir = tempfile::tempdir().unwrap();
@@ -36,8 +36,7 @@ async fn setup(reply: &str, cx: &mut TestAppContext) -> Setup {
         name: "test".into(),
         version: "0.0.0".into(),
     };
-    let config = HostConfig::new(identity, dir.path().join("host.db"))
-        .harness(FakeHarness::with_reply(reply));
+    let config = HostConfig::new(identity, dir.path().join("host.db")).harness(harness);
     let host = Arc::new(Host::start(config).unwrap());
     cx.update(|cx| {
         settings::init_in_memory(SyncedSettings::default(), DeviceSettings::default(), cx);
@@ -69,7 +68,7 @@ fn assistant(text: &str) -> ItemKind {
 
 #[gpui::test]
 async fn sending_a_message_streams_the_reply_and_titles_the_thread(cx: &mut TestAppContext) {
-    let setup = setup("On it", cx).await;
+    let setup = setup(FakeHarness::with_reply("On it"), cx).await;
     let thread = cx
         .update(|cx| {
             Client::global(cx).create_thread(setup.project.id, FakeHarness::id(), None, false, cx)
@@ -124,7 +123,7 @@ async fn sending_a_message_streams_the_reply_and_titles_the_thread(cx: &mut Test
 
 #[gpui::test]
 async fn a_drafts_first_message_creates_the_thread(cx: &mut TestAppContext) {
-    let setup = setup("Sure", cx).await;
+    let setup = setup(FakeHarness::with_reply("Sure"), cx).await;
     let project_id = setup.project.id;
     let host_store = cx.update(|cx| Client::global(cx).host_store());
 
@@ -175,5 +174,59 @@ async fn a_drafts_first_message_creates_the_thread(cx: &mut TestAppContext) {
     store.read_with(cx, |store, _| {
         assert_eq!(store.items()[1].kind, assistant("Sure"));
     });
+    setup.host.shutdown().await;
+}
+
+#[gpui::test]
+async fn approvals_are_answered_from_the_view(cx: &mut TestAppContext) {
+    let setup = setup(FakeHarness::new().asking(), cx).await;
+    let thread = cx
+        .update(|cx| {
+            Client::global(cx).create_thread(setup.project.id, FakeHarness::id(), None, false, cx)
+        })
+        .await
+        .unwrap();
+    let host_store = cx.update(|cx| Client::global(cx).host_store());
+    cx.condition(&host_store, |store, _| store.thread(thread.id).is_some())
+        .await;
+    let (view, cx) = cx.add_window_view(|window, cx| ThreadView::new(thread.id, window, cx));
+    let store = view.read_with(cx, |view, _| view.store().unwrap().clone());
+    cx.condition(&store, |store, _| !store.is_loading()).await;
+    view.update_in(cx, |view, window, cx| view.focus_composer(window, cx));
+
+    let mut decisions = Vec::new();
+    for (deny, items) in [(true, 3), (false, 6)] {
+        cx.simulate_input("Make the file");
+        cx.simulate_keystrokes("enter");
+        cx.condition(&store, |store, _| !store.pending_approvals().is_empty())
+            .await;
+        if deny {
+            cx.dispatch_action(DenyApproval);
+        } else {
+            cx.dispatch_action(AllowApprovalForSession);
+        }
+        cx.condition(&store, move |store, _| {
+            store.pending_approvals().is_empty()
+                && store.active_turn().is_none()
+                && store.items().len() == items
+        })
+        .await;
+        let statuses: Vec<ItemStatus> = store.read_with(cx, |store, _| {
+            (store.items().iter())
+                .filter(|item| matches!(item.kind, ItemKind::ToolCall(_)))
+                .map(|item| item.status)
+                .collect()
+        });
+        decisions.push(*statuses.last().unwrap());
+    }
+    assert_eq!(decisions, [ItemStatus::Failed, ItemStatus::Completed]);
+
+    // Allowed for the session: no more asking.
+    cx.simulate_input("Again");
+    cx.simulate_keystrokes("enter");
+    cx.condition(&store, |store, _| {
+        store.items().len() == 8 && store.active_turn().is_none()
+    })
+    .await;
     setup.host.shutdown().await;
 }

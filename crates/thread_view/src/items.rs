@@ -14,6 +14,7 @@ type ClickHandler = Box<dyn Fn(&ClickEvent, &mut Window, &mut App)>;
 pub(crate) fn item_content(
     item: &Item,
     expanded: bool,
+    awaiting_approval: bool,
     on_toggle: ClickHandler,
     cx: &App,
 ) -> AnyElement {
@@ -21,7 +22,7 @@ pub(crate) fn item_content(
         ItemKind::UserMessage { content } => user_message(content, cx),
         ItemKind::AssistantMessage { text } => assistant_message(text, item.status),
         ItemKind::Reasoning { text } => reasoning(item, text, expanded, on_toggle),
-        ItemKind::ToolCall(call) => tool_call(call, item.status),
+        ItemKind::ToolCall(call) => tool_call(call, item.status, awaiting_approval),
         ItemKind::Error { message } => error_banner(message, cx),
         ItemKind::Unknown => div().into_any_element(),
     }
@@ -116,7 +117,7 @@ fn reasoning(item: &Item, text: &str, expanded: bool, on_toggle: ClickHandler) -
         .into_any_element()
 }
 
-fn tool_call(call: &ToolCall, status: ItemStatus) -> AnyElement {
+fn tool_call(call: &ToolCall, status: ItemStatus, awaiting_approval: bool) -> AnyElement {
     let title = if call.title.is_empty() {
         call.name.clone()
     } else {
@@ -139,7 +140,14 @@ fn tool_call(call: &ToolCall, status: ItemStatus) -> AnyElement {
                     .truncate(true),
             ),
         )
-        .child(tool_status(status))
+        .child(if awaiting_approval && status == ItemStatus::InProgress {
+            Icon::new(IconName::Danger)
+                .icon_size(IconSize::Small)
+                .color(Color::Warning)
+                .into_any_element()
+        } else {
+            tool_status(status)
+        })
         .into_any_element()
 }
 
