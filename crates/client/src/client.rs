@@ -671,6 +671,31 @@ mod tests {
     }
 
     #[gpui::test]
+    fn other_rejections_retry(cx: &mut TestAppContext) {
+        let (transport, mut host) = start(cx);
+        host.recv();
+        let error = ProtocolError::new(ErrorCode::Internal, "not ready");
+        host.send(HostMessage::Rejected {
+            error: error.clone(),
+        });
+        let mut next = transport.push();
+        drop(host);
+        cx.run_until_parked();
+        assert_eq!(
+            status(cx),
+            ConnectionStatus::Disconnected {
+                error: ClientError::Rejected(error)
+            }
+        );
+
+        cx.executor().advance_clock(backoff(1));
+        cx.run_until_parked();
+        assert_eq!(transport.attempts(), 2);
+        connect(&mut next, cx);
+        assert!(matches!(status(cx), ConnectionStatus::Connected { .. }));
+    }
+
+    #[gpui::test]
     async fn replies_match_by_request_id(cx: &mut TestAppContext) {
         let (_transport, mut host) = start(cx);
         connect(&mut host, cx);

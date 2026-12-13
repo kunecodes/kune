@@ -108,4 +108,24 @@ cx.subscribe(&store, |this, _, event, cx| match event {
 
 ## Tests
 
-`client.rs` tests drive the `Client` with a `FakeTransport` that hands out channel pairs, and play the host by hand: the handshake, a version mismatch not retrying, out-of-order replies, a wrong reply variant, timeouts, a dropped connection failing pending requests and reconnecting, backoff doubling to its cap, a reconnect failing a pending request, retrying a failed connect on schedule and resubscribing the host and a thread from their `seq`s, the host stream feeding the `HostStore` (subscribing on welcome, a gap resubscribing once, a reconnect subscribing from the store's `seq`), `open_thread` sharing a store and unsubscribing only when the last handle goes, and a thread stream feeding its store (a thread opened before connecting subscribes on welcome, snapshot, event and delta, a gap, resubscribing after a reconnect). `host_store.rs` tests the read methods' sorting, events applying and emitting (including a project removal's threads), and resubscribing once per gap. `thread_store.rs` tests loading, the splice events for inserts, updates, deltas (none for a finished item) and a session ending, and resubscribing once per gap.
+All `#[gpui::test]`, with GPUI's `test-support` feature as a dev-dependency.
+
+Unit tests drive the `Client` with a `FakeTransport` that hands out channel pairs, while the test plays the host on the other end and scripts its `HostMessage`s:
+
+- `client.rs`:
+  - the handshake; a version mismatch never retrying; any other rejection retrying
+  - out-of-order replies; a reply of the wrong variant; timeouts
+  - a dropped connection failing pending requests; backoff doubling to its cap; a failed connect retrying on schedule
+  - after a reconnect, the host stream and every open thread resubscribing from their `seq`s
+  - the host stream feeding the `HostStore`: subscribing on welcome, a gap resubscribing once
+  - `open_thread` sharing one store and sending `Unsubscribe` only when the last handle goes
+  - a thread stream feeding its store: a thread opened before connecting subscribes on welcome; snapshot, event and delta; a gap
+- `host_store.rs`: the read methods' sorting; events applying and emitting, including a removed project's threads; resubscribing once per gap.
+- `thread_store.rs`:
+  - loading
+  - the splice events for inserts, updates and deltas (none for a finished item)
+  - deltas to two streaming items getting their own indices
+  - a session ending
+  - resubscribing once per gap
+
+`tests/host.rs` is an integration test against a real `Host` with a `FakeHarness`, over an in-process transport like the app's, in a temporary git repo. It connects, creates a project and a thread, opens the thread, sends a message, and checks that the `ThreadStore` ends up with the user message and the streamed reply, both completed. The host answers from its own threads, so it calls `cx.executor().allow_parking()` and waits with `cx.condition`. `host`, `identity`, `serde_json` and `tempfile` are dev-dependencies only; the crate itself still doesn't depend on `host`.

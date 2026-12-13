@@ -163,7 +163,7 @@ mod tests {
     use std::{cell::RefCell, rc::Rc};
 
     use gpui::{AppContext, Entity, TestAppContext};
-    use protocol::{EndReason, ItemKind, SessionId, Timestamp};
+    use protocol::{EndReason, ItemKind, SessionId, Timestamp, ToolCall, ToolKind};
 
     use super::*;
 
@@ -240,6 +240,60 @@ mod tests {
                 ThreadStoreEvent::ItemChanged { index: 1 },
                 ThreadStoreEvent::ItemChanged { index: 1 },
                 ThreadStoreEvent::ItemChanged { index: 1 },
+            ]
+        );
+    }
+
+    #[gpui::test]
+    fn deltas_change_the_right_index(cx: &mut TestAppContext) {
+        let (store, events) = store(cx);
+        let session = SessionId::generate();
+        let reasoning = Item::new(
+            session,
+            None,
+            ItemStatus::InProgress,
+            ItemKind::Reasoning {
+                text: String::new(),
+            },
+        );
+        let tool = Item::new(
+            session,
+            None,
+            ItemStatus::InProgress,
+            ItemKind::ToolCall(ToolCall {
+                name: "Bash".into(),
+                title: "ls".into(),
+                tool: ToolKind::Shell,
+                input: serde_json::Value::Null,
+                output: None,
+            }),
+        );
+        let done = message(session, ItemStatus::Completed, "done");
+        snapshot(&store, vec![reasoning.clone(), tool.clone(), done], cx);
+        events.borrow_mut().clear();
+
+        store.update(cx, |store, cx| {
+            let output = ThreadDelta::ToolOutput {
+                item_id: tool.id,
+                chunk: "a\n".into(),
+            };
+            store.apply_delta(&output, cx);
+            let thinking = ThreadDelta::Text {
+                item_id: reasoning.id,
+                text: "hmm".into(),
+            };
+            store.apply_delta(&thinking, cx);
+            let unknown = ThreadDelta::Text {
+                item_id: ItemId::generate(),
+                text: "lost".into(),
+            };
+            store.apply_delta(&unknown, cx);
+        });
+        assert_eq!(
+            *events.borrow(),
+            [
+                ThreadStoreEvent::ItemChanged { index: 1 },
+                ThreadStoreEvent::ItemChanged { index: 0 },
             ]
         );
     }
