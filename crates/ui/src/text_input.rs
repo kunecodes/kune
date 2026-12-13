@@ -444,11 +444,7 @@ impl TextInput {
 
     /// Replaces the text, puts the caret at its end and clears undo history.
     pub fn line_width(&self, window: &mut Window) -> Option<Pixels> {
-        let (text, inset) = if self.content.is_empty() {
-            (self.placeholder.clone(), CARET_WIDTH + PLACEHOLDER_GAP)
-        } else {
-            (self.display_text(), CARET_WIDTH)
-        };
+        let (text, inset) = self.measured_text();
         if text.contains('\n') {
             return None;
         }
@@ -458,6 +454,39 @@ impl TextInput {
             .text_system()
             .shape_line(text, font_size, &[run], None);
         Some(line.width + inset)
+    }
+
+    // Ignores the start icon and the clear button.
+    pub fn height_at(&self, width: Pixels, window: &mut Window) -> Pixels {
+        let m = self.size.metrics();
+        if !self.is_multiline() {
+            return m.height;
+        }
+        let border = if self.bordered { px(1.) } else { px(0.) };
+        let padding_y = (m.height - m.line_height) / 2. - border;
+        let padding_x = self.padding_x.unwrap_or(m.padding_x);
+        let (text, inset) = self.measured_text();
+        let wrap_width = (width - (padding_x + border) * 2. - inset).max(px(1.));
+        let runs = [plain_run(
+            text.len(),
+            window.text_style().font(),
+            gpui::black(),
+        )];
+        let rows: usize = shape(text, &runs, m.text, Some(wrap_width), window)
+            .iter()
+            .map(|line| line.wrap_boundaries.len() + 1)
+            .sum();
+        let rows = rows.clamp(self.min_rows, self.max_rows.max(self.min_rows));
+        m.line_height * rows as f32 + (padding_y + border) * 2.
+    }
+
+    // What lays out: the text, or the placeholder while empty, and what it keeps clear.
+    fn measured_text(&self) -> (SharedString, Pixels) {
+        if self.content.is_empty() {
+            (self.placeholder.clone(), CARET_WIDTH + PLACEHOLDER_GAP)
+        } else {
+            (self.display_text(), CARET_WIDTH)
+        }
     }
 
     pub fn set_text(&mut self, text: impl Into<SharedString>, cx: &mut Context<Self>) {

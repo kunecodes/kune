@@ -721,8 +721,7 @@ impl ThreadView {
     // newline) the field goes full width above and the controls become a toolbar below.
     fn composer_box(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let colors = cx.theme().colors.clone();
-        let line_width = self.composer.read(cx).line_width(window);
-        let frame = self.shape.frame(line_width, window, cx);
+        let frame = self.shape.frame(self.composer.read(cx), window, cx);
         let focused = self.composer.focus_handle(cx).is_focused(window);
 
         let mode = if self.turn_running(cx) {
@@ -756,7 +755,13 @@ impl ThreadView {
             .child(send)
             .child(self.shape.measure_controls());
         let attach = composer::attach_button(frame.control_radius, cx);
-        let field = div().w_full().min_w_0().child(self.composer.clone());
+        let field = div()
+            .relative()
+            .left(frame.field_offset.x)
+            .top(frame.field_offset.y)
+            .w_full()
+            .min_w_0()
+            .child(self.composer.clone());
 
         let deck = if frame.tall {
             div()
@@ -801,7 +806,13 @@ impl ThreadView {
             .child(
                 div()
                     .relative()
-                    .child(deck)
+                    .flex()
+                    .flex_col()
+                    .justify_end()
+                    .when_some(frame.height, |this, height| {
+                        this.h(height).overflow_hidden()
+                    })
+                    .child(deck.flex_none())
                     .child(self.shape.measure_deck()),
             )
             .into_any_element()

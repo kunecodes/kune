@@ -6,11 +6,11 @@ use std::{
 
 use gpui::{
     App, ClickEvent, ElementId, FontWeight, InteractiveElement, IntoElement, ParentElement, Pixels,
-    SharedString, StatefulInteractiveElement, Styled, Window, canvas, div, ease_out_quint,
-    prelude::FluentBuilder, px,
+    Point, SharedString, StatefulInteractiveElement, Styled, Window, canvas, div, ease_out_quint,
+    point, prelude::FluentBuilder, px,
 };
 use theme::ActiveTheme;
-use ui::{Icon, IconName, IconSize, Side, Spinner, Tooltip, TooltipExt};
+use ui::{Icon, IconName, IconSize, Side, Spinner, TextInput, Tooltip, TooltipExt};
 
 pub(crate) const ROW: Pixels = px(32.);
 pub(crate) const CONTROL: Pixels = px(28.);
@@ -31,51 +31,96 @@ const EFFORT_PLACEHOLDER: &str = "High";
 #[derive(Default)]
 pub(crate) struct Shape {
     tall: bool,
-    from: f32,
-    since: Option<Instant>,
+    // Where the last frame drew everything, which a change of shape starts from.
+    shown: Option<Look>,
+    morph: Option<(Instant, Look)>,
     deck: Rc<Cell<Pixels>>,
     controls: Rc<Cell<Pixels>>,
+}
+
+#[derive(Clone, Copy)]
+struct Look {
+    radius: Pixels,
+    height: Pixels,
+    // The field's top-left, from the deck's bottom-left.
+    field: Point<Pixels>,
+}
+
+impl Look {
+    fn lerp(self, to: Look, t: f32) -> Look {
+        let mix = |a: Pixels, b: Pixels| a + (b - a) * t;
+        Look {
+            radius: mix(self.radius, to.radius),
+            height: mix(self.height, to.height),
+            field: point(mix(self.field.x, to.field.x), mix(self.field.y, to.field.y)),
+        }
+    }
 }
 
 pub(crate) struct Frame {
     pub tall: bool,
     pub radius: Pixels,
     pub control_radius: Pixels,
+    // Set while the shape changes: the deck shows through a window this tall, anchored at
+    // its bottom, so the toolbar row stays put while the top grows or shrinks.
+    pub height: Option<Pixels>,
+    // Draws the field this far from where the new shape lays it out.
+    pub field_offset: Point<Pixels>,
 }
 
 impl Shape {
-    // `line_width` is the text laid on one line, `None` once it holds a newline.
-    pub(crate) fn frame(
-        &mut self,
-        line_width: Option<Pixels>,
-        window: &mut Window,
-        cx: &App,
-    ) -> Frame {
-        let tall = self.wants_tall(line_width);
+    pub(crate) fn frame(&mut self, input: &TextInput, window: &mut Window, cx: &App) -> Frame {
+        let tall = self.wants_tall(input.line_width(window));
         let now = Instant::now();
         if tall != self.tall {
-            self.from = self.progress(now);
             self.tall = tall;
-            self.since = Some(now);
+            self.morph = self.shown.map(|shown| (now, shown));
         }
-        let target = if self.tall { 1. } else { 0. };
-        let progress = if cx.reduce_motion() {
-            target
-        } else {
-            self.progress(now)
+        let target = self.look(input, window);
+        let look = match self.morph {
+            Some((since, from)) if !cx.reduce_motion() => {
+                let t = now.duration_since(since).as_secs_f32() / MORPH.as_secs_f32();
+                if t < 1. {
+                    window.request_animation_frame();
+                    Some(from.lerp(target, ease_out_quint()(t)))
+                } else {
+                    None
+                }
+            }
+            _ => None,
         };
-        if progress == target {
-            self.since = None;
-        } else {
-            window.request_animation_frame();
+        if look.is_none() {
+            self.morph = None;
         }
-        let radius = RADIUS_ROW + (RADIUS_TALL - RADIUS_ROW) * progress;
+        let shown = look.unwrap_or(target);
+        self.shown = Some(shown);
         // Concentric with the box: its radius less the padding and border.
-        let control_radius = (radius - f32::from(PADDING) - 1.).min(f32::from(CONTROL) / 2.);
+        let control_radius = (shown.radius - PADDING - px(1.)).min(CONTROL / 2.);
         Frame {
             tall: self.tall,
-            radius: px(radius),
-            control_radius: px(control_radius),
+            radius: shown.radius,
+            control_radius,
+            height: look.map(|look| look.height),
+            field_offset: shown.field - target.field,
+        }
+    }
+
+    // Worked out rather than measured: the new shape isn't laid out yet on the frame it
+    // starts, and that frame has to draw the field where the old one had it.
+    fn look(&self, input: &TextInput, window: &mut Window) -> Look {
+        if self.tall {
+            let height = input.height_at(self.deck.get(), window) + GAP + ROW;
+            Look {
+                radius: px(RADIUS_TALL),
+                height,
+                field: point(px(0.), -height),
+            }
+        } else {
+            Look {
+                radius: px(RADIUS_ROW),
+                height: ROW,
+                field: point(CONTROL + GAP + ROW_FIELD_INSET, -ROW),
+            }
         }
     }
 
@@ -91,19 +136,6 @@ impl Shape {
         let field = deck - CONTROL - GAP * 2. - self.controls.get();
         let room = field - (FIELD_PADDING + ROW_FIELD_INSET) * 2.;
         field < FIELD_MIN || line_width > room
-    }
-
-    fn progress(&self, now: Instant) -> f32 {
-        let target = if self.tall { 1. } else { 0. };
-        let Some(since) = self.since else {
-            return target;
-        };
-        let t = now.duration_since(since).as_secs_f32()
-            / (MORPH.as_secs_f32() * (target - self.from).abs());
-        if t.is_nan() || t >= 1. {
-            return target;
-        }
-        self.from + (target - self.from) * ease_out_quint()(t)
     }
 
     pub(crate) fn measure_deck(&self) -> impl IntoElement {
