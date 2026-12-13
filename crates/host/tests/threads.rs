@@ -1,5 +1,7 @@
 mod common;
 
+use std::time::Duration;
+
 use common::*;
 use host::{FakeHarness, Harness, Host};
 use protocol::{
@@ -295,6 +297,94 @@ async fn stop_thread_ends_the_session() {
         .follow(&mut state, |s| turn_done(s) && s.items.len() == 4)
         .await;
     assert_eq!(state.sessions.len(), 2);
+    host.shutdown().await;
+}
+
+#[tokio::test]
+async fn stopping_mid_turn_answers_once_the_session_has_ended() {
+    let (_dir, host) = holding("Working");
+    let mut client = Client::connect(&host).await;
+    let (_root, thread) = fake_thread(&mut client).await;
+    client.subscribe_thread(thread.id, None).await;
+    let mut state = client.thread_snapshot().await;
+    client.send_message(thread.id, "hi").await.unwrap();
+    client.follow(&mut state, |s| s.active_turn.is_some()).await;
+
+    client
+        .ok(Command::StopThread {
+            thread_id: thread.id,
+        })
+        .await
+        .unwrap();
+    let mut late = Client::connect(&host).await;
+    let snapshot = late.subscribe().await;
+    assert_eq!(snapshot.threads[0].status, ThreadStatus::Idle);
+    late.subscribe_thread(thread.id, None).await;
+    let stopped = late.thread_snapshot().await;
+    assert_eq!(stopped.active_turn, None);
+    assert_eq!(stopped.items[1].status, ItemStatus::Interrupted);
+    assert_eq!(stopped.sessions[0].end_reason, Some(EndReason::Stopped));
+    host.shutdown().await;
+}
+
+#[tokio::test]
+async fn a_session_that_ignores_stop_is_dropped_after_the_grace() {
+    let (_dir, host) = start_with(|config| {
+        config
+            .harness(FakeHarness::with_reply("Working").holding().ignoring_stop())
+            .stop_grace(Duration::from_millis(100))
+    });
+    let mut client = Client::connect(&host).await;
+    let (_root, thread) = fake_thread(&mut client).await;
+    client.subscribe_thread(thread.id, None).await;
+    let mut state = client.thread_snapshot().await;
+    client.send_message(thread.id, "hi").await.unwrap();
+    client.follow(&mut state, |s| s.active_turn.is_some()).await;
+
+    let stop = Command::StopThread {
+        thread_id: thread.id,
+    };
+    let (first, second) = tokio::join!(client.ok(stop.clone()), async {
+        let mut other = Client::connect(&host).await;
+        tokio::time::sleep(Duration::from_millis(20)).await;
+        other.ok(stop.clone()).await
+    });
+    first.unwrap();
+    second.unwrap();
+    client
+        .follow(&mut state, |s| s.sessions[0].ended_at.is_some())
+        .await;
+    assert_eq!(state.sessions[0].end_reason, Some(EndReason::Stopped));
+    assert_eq!(state.active_turn, None);
+
+    client.send_message(thread.id, "again").await.unwrap();
+    client
+        .follow(&mut state, |s| s.sessions.len() == 2 && s.active_turn.is_some())
+        .await;
+    host.shutdown().await;
+}
+
+#[tokio::test]
+async fn archiving_a_thread_stops_its_session() {
+    let (_dir, host) = holding("Working");
+    let mut client = Client::connect(&host).await;
+    let (_root, thread) = fake_thread(&mut client).await;
+    client.subscribe_thread(thread.id, None).await;
+    let mut state = client.thread_snapshot().await;
+    client.send_message(thread.id, "hi").await.unwrap();
+    client.follow(&mut state, |s| s.active_turn.is_some()).await;
+
+    client
+        .request(Command::ArchiveThread {
+            thread_id: thread.id,
+            archived: true,
+        })
+        .await
+        .unwrap();
+    client
+        .follow(&mut state, |s| s.sessions[0].ended_at.is_some())
+        .await;
+    assert_eq!(state.active_turn, None);
     host.shutdown().await;
 }
 

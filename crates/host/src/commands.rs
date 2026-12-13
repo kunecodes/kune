@@ -25,7 +25,14 @@ pub(crate) async fn handle(core: &Shared, command: Command) -> Result<Reply, Hos
         Command::ArchiveThread {
             thread_id,
             archived,
-        } => update_thread(core, thread_id, move |t| replace(&mut t.archived, archived)).await,
+        } => {
+            let reply =
+                update_thread(core, thread_id, move |t| replace(&mut t.archived, archived)).await?;
+            if archived && let Err(error) = stop_started(core, thread_id).await {
+                tracing::warn!(%thread_id, %error, "couldn't stop an archived thread");
+            }
+            Ok(reply)
+        }
         Command::SendMessage { thread_id, content } => {
             if content.is_empty() {
                 return Err(HostError::InvalidRequest("the message is empty".into()));
@@ -36,7 +43,8 @@ pub(crate) async fn handle(core: &Shared, command: Command) -> Result<Reply, Hos
             thread_command(core, thread_id, ThreadCommand::Interrupt).await
         }
         Command::StopThread { thread_id } => {
-            thread_command(core, thread_id, ThreadCommand::Stop).await
+            core.owner(thread_id).await?.stop().await?;
+            Ok(Reply::Ok)
         }
         Command::ResolveApproval {
             thread_id,
@@ -64,6 +72,15 @@ async fn thread_command(
 ) -> Result<Reply, HostError> {
     core.owner(thread_id).await?.command(command).await?;
     Ok(Reply::Ok)
+}
+
+// A thread nobody has touched since the host started has no session to stop.
+async fn stop_started(core: &Shared, thread_id: ThreadId) -> Result<(), HostError> {
+    let owner = core.with(move |core| core.started_owner(thread_id)).await?;
+    match owner {
+        Some(owner) => owner.stop().await,
+        None => Ok(()),
+    }
 }
 
 async fn create_project(
@@ -170,7 +187,7 @@ async fn create_thread(
     .await?
 }
 
-/// `change` returns whether it changed anything; if not, nothing is stored or sent.
+// `change` returns whether it changed anything; if not, nothing is stored or sent.
 async fn update_thread(
     core: &Shared,
     thread_id: ThreadId,

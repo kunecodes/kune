@@ -15,7 +15,7 @@ let conn: Connection = host.connect();
 host.shutdown().await;
 ```
 
-- `HostConfig { identity, db_path, harnesses }`: everything the host needs from outside. The app fills it; the host never reads the `settings` crate. `identity` gives the `host_id` and `host_name` in `Welcome`; `db_path` is the SQLite file (its directory must exist); `harnesses` are the agents threads can run, keyed by `info().id`. `.harness(h)` adds one.
+- `HostConfig { identity, db_path, harnesses }`: everything the host needs from outside. The app fills it; the host never reads the `settings` crate. `identity` gives the `host_id` and `host_name` in `Welcome`; `db_path` is the SQLite file (its directory must exist); `harnesses` are the agents threads can run, keyed by `info().id`. `.harness(h)` adds one. `stop_grace` (default `HostConfig::STOP_GRACE`, 5 s; `.stop_grace(d)`) is how long a stopped session gets to exit before it's dropped.
 - `Host::start(config) -> Result<Host, HostError>`: opens the store, loads projects and threads, builds the runtime and runs it on a thread named `kune-host` until shutdown.
 - `Host::connect() -> Connection`: a new in-process connection, served by its own task in the host runtime. After `shutdown` the connection closes immediately.
 - `Host::shutdown(&self)` (async, any executor; only the first call waits): shuts the runtime down (5 s timeout), which drops every connection, thread owner and harness task, checkpoints the store's WAL, and resolves once the host thread is done. Every open connection's `rx` then returns `None`. Dropping a `Host` also stops it, without waiting.
@@ -40,7 +40,8 @@ Each thread has one owner (`thread.rs`): a task that holds the thread's `ThreadS
 - On start, the owner ends sessions the log still has open (`SessionEnded { Stopped }`): they ended with the host that ran them. The reducer then marks their in-progress items `Interrupted` and clears the turn.
 - Every event is numbered (`state.seq + 1`), appended to the store, applied to the state, then broadcast as `HostMessage::ThreadEvent`. Deltas are applied and broadcast as `ThreadDelta`, never stored.
 - `SendMessage`: refused with `InvalidState` while a turn runs, or after a message was sent and its turn hasn't started yet (so two quick messages can't queue up). Without a session it starts one: `Harness::start` with a new `SessionId`, `resume` set to the last session's `harness_session_id`, then `SessionStarted`. The session stays up between turns. A thread whose harness isn't registered gets `InvalidState("harness … is not available")`.
-- `Interrupt`: `InvalidState` if no turn is running. `StopThread`: sends `Stop`; `Ok` without a session. `ResolveApproval`: `NotFound` unless the approval is pending. Input goes to the harness with `try_send` (`InvalidState` if its buffer is full), since waiting on the harness while it waits for us to read its output would hang both.
+- `Interrupt`: asks the harness to end the running turn; `InvalidState` if no turn is running. A harness that ignores it keeps the turn going; `StopThread` is the way out. `ResolveApproval`: `NotFound` unless the approval is pending. Input goes to the harness with `try_send` (`InvalidState` if its buffer is full), since waiting on the harness while it waits for us to read its output would hang both.
+- `StopThread` (`ThreadHandle::stop`): sends `Stop` and answers once the session has ended, so by the reply the thread is `Idle`, `SessionEnded` is stored and the turn's in-progress items are `Interrupted`. A session that hasn't exited after `HostConfig::stop_grace` (5 s) is dropped (dropping `input` must end an adapter's process) and recorded as `SessionEnded { Stopped }`. While stopping, more `StopThread`s wait for the same end, `Interrupt` is a no-op, and `SendMessage` / `ResolveApproval` are `InvalidState("the session is stopping")`. Without a session it's `Ok` at once. The owner keeps running, and the next message starts a new session.
 - Session output: `Event`s are recorded as they are (session events from the harness are ignored with a warning); `SessionInfo` updates the session and records it again as `SessionStarted` (the reducer upserts); `Exited(reason)` records `SessionEnded`. If the output closes without `Exited`, the session ended as `Crashed`.
 - Status: the owner works out `AwaitingApproval` (pending approvals), `Running` (a turn, or one requested), `Errored` (the last turn `Failed` or the last session `Crashed`, until the next turn starts) or `Idle`, and on a change updates the thread record (status and `updated_at`) and sends `ThreadUpdated`.
 
@@ -49,8 +50,8 @@ Each thread has one owner (`thread.rs`): a task that holds the thread's `ThreadS
 - `CreateProject { root, name }`: `root` must be an absolute path to a directory, or the error is `InvalidRequest`. Projects don't have to be git repos. If `root` is inside a git work tree, the project gets the repo root from `git rev-parse --show-toplevel`. Otherwise (no repo, git not installed, or git failing) the project gets `root` itself. The root always has native separators (git prints `C:/…` on Windows). The name is the trimmed `name`, or the root's folder name if that's empty or missing. A root that's already a project is `InvalidState`. On success: stored, `ProjectAdded`, and `Reply::Project`.
 - `RemoveProject { project_id }`: `NotFound` if it doesn't exist. Otherwise it's deleted, then `ProjectRemoved`, then `Reply::Ok`. The project's threads and their events go too (`ON DELETE CASCADE`), and so do their owners, stopping any session. Clients drop the threads on `ProjectRemoved` through the shared reducer, so there are no separate `ThreadRemoved` events.
 - `CreateThread { project_id, harness, title, worktree }`: `NotFound` if the project doesn't exist; `worktree: true` is `Unsupported` for now. The harness isn't checked here (`SendMessage` checks it). The thread gets the trimmed `title` or `DEFAULT_THREAD_TITLE`, `Idle`, not archived, no worktree, and `created_at = updated_at = now`. Then it's stored, `ThreadCreated`, and `Reply::Thread`.
-- `RenameThread { thread_id, title }`: an empty title (after trimming) is `InvalidRequest`. `ArchiveThread { thread_id, archived }` sets the flag. For both, an unknown thread is `NotFound`. A real change bumps `updated_at`, is stored, sends `ThreadUpdated`, and replies `Reply::Thread`. A no-op (same title, already in that state) replies with the thread unchanged and sends nothing.
-- `SendMessage { thread_id, content }` (empty `content` is `InvalidRequest`), `Interrupt`, `StopThread`, `ResolveApproval`: go to the thread's owner (see [Threads](#threads)) and reply `Reply::Ok` once it has passed the input on, not when the turn ends.
+- `RenameThread { thread_id, title }`: an empty title (after trimming) is `InvalidRequest`. `ArchiveThread { thread_id, archived }` sets the flag. For both, an unknown thread is `NotFound`. A real change bumps `updated_at`, is stored, sends `ThreadUpdated`, and replies `Reply::Thread`. A no-op (same title, already in that state) replies with the thread unchanged and sends nothing. Archiving also stops the thread's session, if its owner was started, before replying (the reply's thread is from before the stop); failing to stop is only logged.
+- `SendMessage { thread_id, content }` (empty `content` is `InvalidRequest`), `Interrupt`, `ResolveApproval`: go to the thread's owner (see [Threads](#threads)) and reply `Reply::Ok` once it has passed the input on, not when the turn ends. `StopThread` replies `Reply::Ok` once the session has ended.
 - `ListHarnesses`: `Reply::Harnesses` with each registered harness's `info()`, sorted by ID.
 - `Unknown`: `Unsupported`.
 
@@ -78,7 +79,7 @@ Each thread has one owner (`thread.rs`): a task that holds the thread's `ThreadS
 3. an assistant message: `ItemStarted`, one `Text` delta per word, then `ItemCompleted`
 4. `TurnCompleted` (`Completed`, 1 input and 1 output token)
 
-The reply is `FakeHarness::DEFAULT_REPLY` ("Done.") or the text given to `with_reply`. `.holding()` keeps each turn open after the reply until `Interrupt`, which completes the message as `Interrupted` and the turn as `Interrupted`. Otherwise it ignores `Interrupt`, and always `ResolveApproval`. `Stop` exits as `Stopped`.
+The reply is `FakeHarness::DEFAULT_REPLY` ("Done.") or the text given to `with_reply`. `.holding()` keeps each turn open after the reply until `Interrupt`, which completes the message as `Interrupted` and the turn as `Interrupted`. Otherwise it ignores `Interrupt`, and always `ResolveApproval`. `Stop` exits as `Stopped`, unless `.ignoring_stop()`, which only ends when `input` is dropped (for the stop grace).
 
 ## Store
 
@@ -151,6 +152,9 @@ The task ends when the client drops its `tx` or the host stops.
 - a restart mid-turn leaving the thread `Idle` and the turn's message `Interrupted`
 - a running turn refusing a second message (also before its `TurnStarted`) and being interrupted; `Interrupt` with no turn refused
 - `StopThread` ending the session, being a no-op without one, and the next message starting a new session
+- `StopThread` mid-turn replying only once the session has ended (thread `Idle`, turn's message `Interrupted`)
+- a session ignoring `Stop` dropped after the grace, with a second `StopThread` waiting for the same end
+- archiving a thread stopping its session
 - refusals: an unknown thread, empty content, an unknown approval, an unregistered harness
 - `ListHarnesses`
 - removing the project stopping its running thread

@@ -16,7 +16,7 @@ use ui::{
     TextInputEvent, TextSize, Tooltip, TooltipExt,
 };
 
-use crate::{CONTEXT, Interrupt, items::item_content, title::title_from_message};
+use crate::{CONTEXT, Interrupt, StopSession, items::item_content, title::title_from_message};
 
 const COLUMN_WIDTH: Pixels = px(760.);
 const SIDE_PADDING: Pixels = px(20.);
@@ -331,10 +331,10 @@ impl ThreadView {
             cx.propagate();
             return;
         }
-        self.stop(cx);
+        self.interrupt_turn(cx);
     }
 
-    fn stop(&mut self, cx: &mut Context<Self>) {
+    fn interrupt_turn(&mut self, cx: &mut Context<Self>) {
         let Some(thread_id) = self.thread_id() else {
             return;
         };
@@ -342,6 +342,26 @@ impl ThreadView {
         cx.spawn(async move |_, _| {
             if let Err(err) = interrupted.await {
                 tracing::warn!(%thread_id, "couldn't interrupt the turn: {err}");
+            }
+        })
+        .detach();
+    }
+
+    fn session_open(&self, cx: &App) -> bool {
+        self.store().is_some_and(|store| {
+            (store.read(cx).sessions().iter()).any(|session| session.ended_at.is_none())
+        })
+    }
+
+    fn stop_session(&mut self, _: &StopSession, _: &mut Window, cx: &mut Context<Self>) {
+        let Some(thread_id) = self.thread_id().filter(|_| self.session_open(cx)) else {
+            cx.propagate();
+            return;
+        };
+        let stopped = Client::global(cx).stop_thread(thread_id, cx);
+        cx.spawn(async move |_, _| {
+            if let Err(err) = stopped.await {
+                tracing::warn!(%thread_id, "couldn't stop the session: {err}");
             }
         })
         .detach();
@@ -530,7 +550,7 @@ impl ThreadView {
                 .icon(IconName::Stop)
                 .size(ButtonSize::Small)
                 .with_tooltip(tooltip.side(Side::Top))
-                .on_click(cx.listener(|this, _, _, cx| this.stop(cx)))
+                .on_click(cx.listener(|this, _, _, cx| this.interrupt_turn(cx)))
         } else {
             Button::new("composer-send")
                 .icon(IconName::ArrowUp)
@@ -580,6 +600,7 @@ impl Render for ThreadView {
             .key_context(CONTEXT)
             .track_focus(&self.focus_handle)
             .on_action(cx.listener(Self::interrupt))
+            .on_action(cx.listener(Self::stop_session))
             .size_full()
             .flex()
             .flex_col();

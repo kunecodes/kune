@@ -1,10 +1,13 @@
-use std::{path::PathBuf, sync::Arc};
+use std::{path::PathBuf, sync::Arc, time::Duration};
 
 use protocol::{
     ApprovalDecision, ApprovalId, ContentBlock, EndReason, HarnessId, HostMessage, ItemStatus, Seq,
     Session, SessionId, ThreadEvent, ThreadId, ThreadState, ThreadStatus, Timestamp, TurnOutcome,
 };
-use tokio::sync::{broadcast, mpsc, oneshot};
+use tokio::{
+    sync::{broadcast, mpsc, oneshot},
+    time::Instant,
+};
 
 use crate::{
     HostError,
@@ -18,7 +21,6 @@ const LIVE_CAPACITY: usize = 1024;
 pub(crate) enum ThreadCommand {
     SendMessage(Vec<ContentBlock>),
     Interrupt,
-    Stop,
     ResolveApproval {
         approval_id: ApprovalId,
         decision: ApprovalDecision,
@@ -30,6 +32,8 @@ pub(crate) struct Subscription {
     pub live: broadcast::Receiver<HostMessage>,
 }
 
+type Reply = oneshot::Sender<Result<(), HostError>>;
+
 enum Msg {
     Subscribe {
         since: Option<Seq>,
@@ -37,7 +41,11 @@ enum Msg {
     },
     Command {
         command: ThreadCommand,
-        reply: oneshot::Sender<Result<(), HostError>>,
+        reply: Reply,
+    },
+    // Answered once the session has ended.
+    Stop {
+        reply: Reply,
     },
 }
 
@@ -56,6 +64,7 @@ pub(crate) struct OwnerSpec {
     pub cwd: PathBuf,
     pub status: ThreadStatus,
     pub state: ThreadState,
+    pub stop_grace: Duration,
 }
 
 impl ThreadHandle {
@@ -75,6 +84,8 @@ impl ThreadHandle {
             live: broadcast::channel(LIVE_CAPACITY).0,
             session: None,
             turn_requested: false,
+            stop_grace: spec.stop_grace,
+            stopping: None,
         };
         tokio::spawn(owner.run(rx));
         Self { thread_id, tx }
@@ -89,6 +100,12 @@ impl ThreadHandle {
     pub async fn command(&self, command: ThreadCommand) -> Result<(), HostError> {
         let (reply, rx) = oneshot::channel();
         self.send(Msg::Command { command, reply })?;
+        rx.await.map_err(|_| self.gone())?
+    }
+
+    pub async fn stop(&self) -> Result<(), HostError> {
+        let (reply, rx) = oneshot::channel();
+        self.send(Msg::Stop { reply })?;
         rx.await.map_err(|_| self.gone())?
     }
 
@@ -124,11 +141,20 @@ struct Owner {
     errored: bool,
     // What the thread record says.
     status: ThreadStatus,
+    stop_grace: Duration,
+    stopping: Option<Stopping>,
+}
+
+// The session was asked to stop and has until `deadline` to exit; then it's dropped.
+struct Stopping {
+    deadline: Instant,
+    waiting: Vec<Reply>,
 }
 
 enum Next {
     Msg(Option<Msg>),
     Output(Option<HarnessOutput>),
+    StopOverdue,
 }
 
 impl Owner {
@@ -139,6 +165,7 @@ impl Owner {
             let next = tokio::select! {
                 msg = rx.recv() => Next::Msg(msg),
                 output = next_output(&mut self.session) => Next::Output(output),
+                () = stop_deadline(&self.stopping) => Next::StopOverdue,
             };
             match next {
                 Next::Msg(Some(Msg::Subscribe { since, reply })) => {
@@ -147,8 +174,13 @@ impl Owner {
                 Next::Msg(Some(Msg::Command { command, reply })) => {
                     let _ = reply.send(self.command(command).await);
                 }
+                Next::Msg(Some(Msg::Stop { reply })) => self.stop(reply).await,
                 Next::Msg(None) => break,
                 Next::Output(output) => self.on_output(output).await,
+                Next::StopOverdue => {
+                    tracing::warn!(thread_id = %self.thread_id, "the session didn't stop in time; dropping it");
+                    self.end_session(EndReason::Stopped).await;
+                }
             }
         }
         if let Some(running) = self.session.take() {
@@ -221,6 +253,12 @@ impl Owner {
     }
 
     async fn command(&mut self, command: ThreadCommand) -> Result<(), HostError> {
+        if self.stopping.is_some() {
+            return match command {
+                ThreadCommand::Interrupt => Ok(()),
+                _ => Err(HostError::InvalidState("the session is stopping".into())),
+            };
+        }
         let turn_running = self.state.active_turn.is_some() || self.turn_requested;
         let input = match command {
             ThreadCommand::SendMessage(content) => {
@@ -237,12 +275,6 @@ impl Owner {
                     return Err(HostError::InvalidState("no turn is running".into()));
                 }
                 HarnessInput::Interrupt
-            }
-            ThreadCommand::Stop => {
-                if self.session.is_none() {
-                    return Ok(());
-                }
-                HarnessInput::Stop
             }
             ThreadCommand::ResolveApproval {
                 approval_id,
@@ -264,6 +296,25 @@ impl Owner {
             self.sync_status().await;
         }
         Ok(())
+    }
+
+    async fn stop(&mut self, reply: Reply) {
+        let Some(running) = &self.session else {
+            let _ = reply.send(Ok(()));
+            return;
+        };
+        if let Some(stopping) = &mut self.stopping {
+            stopping.waiting.push(reply);
+            return;
+        }
+        let sent = running.input.try_send(HarnessInput::Stop);
+        self.stopping = Some(Stopping {
+            deadline: Instant::now() + self.stop_grace,
+            waiting: vec![reply],
+        });
+        if let Err(mpsc::error::TrySendError::Closed(_)) = sent {
+            self.end_session(EndReason::Stopped).await;
+        }
     }
 
     // `try_send`: waiting here while the harness waits for us to read its output would hang
@@ -374,6 +425,9 @@ impl Owner {
             at: Timestamp::now(),
         };
         self.emit_logged(event).await;
+        for reply in self.stopping.take().into_iter().flat_map(|s| s.waiting) {
+            let _ = reply.send(Ok(()));
+        }
     }
 
     async fn emit_logged(&mut self, event: ThreadEvent) {
@@ -449,6 +503,13 @@ impl Owner {
 async fn next_output(session: &mut Option<Running>) -> Option<HarnessOutput> {
     match session {
         Some(running) => running.output.recv().await,
+        None => std::future::pending().await,
+    }
+}
+
+async fn stop_deadline(stopping: &Option<Stopping>) {
+    match stopping {
+        Some(stopping) => tokio::time::sleep_until(stopping.deadline).await,
         None => std::future::pending().await,
     }
 }

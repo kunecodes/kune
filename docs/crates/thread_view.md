@@ -22,7 +22,7 @@ One open thread, or a new thread's draft, as a workspace tab: the timeline above
 
 ## API
 
-- `thread_view::init(cx)`: registers the `Interrupt` command. Call once at startup, after `keymap::init`.
+- `thread_view::init(cx)`: registers the `Interrupt` and `StopSession` commands. Call once at startup, after `keymap::init`.
 - `ThreadView::new(thread_id, window, cx)`: opens the thread's `ThreadStore` with `Client::open_thread` and holds it, so the view keeps the thread's stream subscribed until it's dropped (see [client](client.md#threadstore)).
 - `ThreadView::draft(project_id, harness, worktree, window, cx)`: a new thread that doesn't exist yet (see [Drafts](#drafts)).
 - `.target() -> ThreadTarget` (`Draft(ProjectId)` or `Thread(ThreadId)`), `.thread_id() -> Option<ThreadId>`, `.store() -> Option<&Entity<ThreadStore>>`; `None` while a draft.
@@ -34,6 +34,7 @@ One open thread, or a new thread's draft, as a workspace tab: the timeline above
 | Action | Label | Description | Group | Default |
 | --- | --- | --- | --- | --- |
 | `Interrupt` | Stop | Stops the running turn | Threads | `escape` (in `ThreadView`) |
+| `StopSession` | Stop session | Ends the thread's agent session; the next message starts a new one | Threads | none (in `ThreadView`) |
 
 ## Timeline
 
@@ -54,6 +55,7 @@ One open thread, or a new thread's draft, as a workspace tab: the timeline above
 - Send (accent, arrow up) is disabled while the text is blank, while a send is in flight, and while a turn runs. Typing still works during a turn; the host refuses `SendMessage` then anyway.
 - Sending clears the composer and calls `Client::send_message` with one text block. If that fails, the text comes back, unless something new was typed meanwhile, and the error shows in red under the composer until the next send.
 - While `active_turn` is set the button is Stop, which calls `Client::interrupt`. Escape does the same; when no turn runs (and in a draft), escape passes on.
+- `StopSession` calls `Client::stop_thread` while the thread has a session without `ended_at` (and passes on otherwise). The host ends the session, interrupting any turn, even if the agent ignores `Interrupt`.
 - Auto-title: when the first user message is sent to a thread still titled `DEFAULT_THREAD_TITLE`, and the send succeeds, the thread is renamed to the message's first non-blank line, cut to 60 characters at a word boundary (if that keeps at least 40) with "…".
 
 ## Drafts

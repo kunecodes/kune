@@ -9,6 +9,7 @@ use super::{Harness, HarnessError, HarnessInput, HarnessOutput, HarnessSession, 
 pub struct FakeHarness {
     reply: String,
     hold: bool,
+    ignore_stop: bool,
 }
 
 impl FakeHarness {
@@ -27,12 +28,19 @@ impl FakeHarness {
         Self {
             reply: reply.into(),
             hold: false,
+            ignore_stop: false,
         }
     }
 
-    /// Turns stream the reply, then stay open until interrupted.
+    // Turns stream the reply, then stay open until interrupted.
     pub fn holding(mut self) -> Self {
         self.hold = true;
+        self
+    }
+
+    // Sessions only end when the host drops them.
+    pub fn ignoring_stop(mut self) -> Self {
+        self.ignore_stop = true;
         self
     }
 }
@@ -59,6 +67,7 @@ impl Harness for FakeHarness {
             session_id: options.session_id,
             reply: self.reply.clone(),
             hold: self.hold,
+            ignore_stop: self.ignore_stop,
             input: io.input,
             output: io.output,
         };
@@ -68,7 +77,7 @@ impl Harness for FakeHarness {
 }
 
 enum End {
-    /// The host stopped listening, or dropped the input.
+    // The host stopped listening, or dropped the input.
     Gone,
     Stopped,
 }
@@ -77,6 +86,7 @@ struct Script {
     session_id: SessionId,
     reply: String,
     hold: bool,
+    ignore_stop: bool,
     input: mpsc::Receiver<HarnessInput>,
     output: mpsc::Sender<HarnessOutput>,
 }
@@ -86,8 +96,8 @@ impl Script {
         let end = loop {
             let result = match self.input.recv().await {
                 Some(HarnessInput::UserMessage(content)) => self.turn(content).await,
-                Some(HarnessInput::Stop) => Err(End::Stopped),
-                Some(HarnessInput::Interrupt | HarnessInput::ResolveApproval { .. }) => Ok(()),
+                Some(HarnessInput::Stop) if !self.ignore_stop => Err(End::Stopped),
+                Some(_) => Ok(()),
                 None => Err(End::Gone),
             };
             if let Err(end) = result {
@@ -162,7 +172,7 @@ impl Script {
         loop {
             match self.input.recv().await {
                 Some(HarnessInput::Interrupt) => return Ok(()),
-                Some(HarnessInput::Stop) => return Err(End::Stopped),
+                Some(HarnessInput::Stop) if !self.ignore_stop => return Err(End::Stopped),
                 Some(_) => {}
                 None => return Err(End::Gone),
             }

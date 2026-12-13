@@ -2,6 +2,7 @@ use std::{
     collections::HashMap,
     panic,
     sync::{Arc, Mutex, PoisonError},
+    time::Duration,
 };
 
 use protocol::{HarnessId, HarnessInfo, HostEvent, HostState, ThreadId, ThreadStatus, Timestamp};
@@ -21,12 +22,17 @@ pub(crate) struct Core {
     events: broadcast::Sender<HostEvent>,
     harnesses: HashMap<HarnessId, Arc<dyn Harness>>,
     owners: HashMap<ThreadId, ThreadHandle>,
+    stop_grace: Duration,
 }
 
 impl Core {
     // No session outlives the host, so a thread still marked running or awaiting approval
     // is idle now.
-    pub fn load(store: Store, harnesses: Vec<Arc<dyn Harness>>) -> Result<Self, StoreError> {
+    pub fn load(
+        store: Store,
+        harnesses: Vec<Arc<dyn Harness>>,
+        stop_grace: Duration,
+    ) -> Result<Self, StoreError> {
         let mut threads = store.threads()?;
         for thread in &mut threads {
             if matches!(
@@ -51,6 +57,7 @@ impl Core {
             events: broadcast::channel(EVENT_CAPACITY).0,
             harnesses,
             owners: HashMap::new(),
+            stop_grace,
         })
     }
 
@@ -81,6 +88,10 @@ impl Core {
         infos
     }
 
+    pub fn started_owner(&self, thread_id: ThreadId) -> Option<ThreadHandle> {
+        self.owners.get(&thread_id).cloned()
+    }
+
     // Must be called inside the host runtime.
     pub fn owner(
         &mut self,
@@ -109,6 +120,7 @@ impl Core {
             harness: self.harnesses.get(&thread.harness).cloned(),
             cwd,
             status: thread.status,
+            stop_grace: self.stop_grace,
             state: self.store.thread_state(thread_id)?,
         };
         let owner = ThreadHandle::spawn(spec, shared);
