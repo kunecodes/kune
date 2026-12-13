@@ -6,6 +6,7 @@ use assets::Assets;
 use gpui::{App, AppContext, QuitMode, TaskExt, WindowOptions, px, size};
 use gpui_platform::application;
 
+mod local_host;
 mod single_instance;
 
 fn main() {
@@ -31,6 +32,11 @@ fn main() {
         .run(move |cx: &mut App| {
             instance.serve(cx);
             settings::init(cx);
+            if let Err(err) = local_host::init(identity, cx) {
+                tracing::error!("{err:#}");
+                cx.quit();
+                return;
+            }
             theme::init(cx);
             ui::init(cx);
             command_palette::init(cx);

@@ -252,6 +252,7 @@ mod tests {
                 left_sidebar_width: Some(300.0),
                 ..WorkbenchState::default()
             },
+            claude_path: Some("/opt/bin/claude".into()),
             ..DeviceSettings::default()
         };
         file::save(&path, &settings).unwrap();

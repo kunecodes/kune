@@ -1,4 +1,5 @@
 mod app_shell;
+mod project_list;
 mod rail;
 mod top_bar;
 mod workbench;
@@ -13,6 +14,7 @@ pub use workbench::Workbench;
 actions!(
     app_shell,
     [
+        AddProject,
         ToggleCommandPalette,
         ToggleLeftSidebar,
         ToggleRightSidebar,
@@ -37,6 +39,9 @@ pub fn init(cx: &mut App) {
                 .description("Opens or closes the settings")
                 .group("General")
                 .default_keys("secondary-,"),
+            command("Add project…", AddProject)
+                .description("Adds a folder as a project")
+                .group("Projects"),
             command("Left sidebar", ToggleLeftSidebar)
                 .description("Shows or hides the left sidebar")
                 .group("Workbench")

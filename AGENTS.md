@@ -15,7 +15,7 @@ Kune ("together" in Esperanto) is a desktop app for running multiple coding agen
 
 Workspace crates live in `crates/`. Each has a doc in `docs/crates/`; read it before working on that crate, and update it when you change the crate's API or behavior. New crates get a new doc and an entry here.
 
-- `kune` — app binary; boots GPUI and opens the main window. [docs/crates/kune.md](docs/crates/kune.md)
+- `kune` — app binary; boots GPUI, starts the in-process host and connects the client to it (`local_host`), and opens the main window. [docs/crates/kune.md](docs/crates/kune.md)
 - `app_shell` — window layout: top bar, rail, and the `Workbench` (left sidebar, center, right sidebar). [docs/crates/app_shell.md](docs/crates/app_shell.md)
 - `assets` — embeds `assets/icons` and serves them as GPUI's `AssetSource`. [docs/crates/assets.md](docs/crates/assets.md)
 - `client` — the layer between the GPUI views and the host: handshake, request/reply matching, and the host and thread states (kept current with `protocol`'s reducer) as GPUI entities. Depends on `protocol`, not `host`. [docs/crates/client.md](docs/crates/client.md)

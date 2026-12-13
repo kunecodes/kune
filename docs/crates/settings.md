@@ -45,6 +45,7 @@ Keys are snake_case. `#[serde(default)]` on each struct fills every missing key 
 | `version` | `u32` | `VERSION` |
 | `window` | `WindowState { mode, bounds, display }`, written by `platform` | none |
 | `workbench` | `WorkbenchState { left_sidebar_open, right_sidebar_open, left_sidebar_width, right_sidebar_width }` (`Option<bool>` / `Option<f32>` logical px), written by `app_shell` | empty |
+| `claude_path` | `Option<PathBuf>`: the `claude` binary, read once when the host starts; `None` looks it up on `PATH` | none |
 
 `Rect` converts to and from `gpui::Bounds<Pixels>`.
 

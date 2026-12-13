@@ -4,7 +4,7 @@ mod log;
 
 use std::{
     collections::HashMap,
-    sync::Arc,
+    sync::{Arc, Mutex},
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
@@ -36,7 +36,7 @@ pub struct Host {
     sender: HostSender,
     identity: Arc<Identity>,
     runtime: runtime::Handle,
-    stopped: Option<oneshot::Receiver<()>>,
+    stopped: Mutex<Option<oneshot::Receiver<()>>>,
 }
 
 impl Host {
@@ -85,7 +85,7 @@ impl Host {
             sender,
             identity: Arc::new(config.identity),
             runtime: handle,
-            stopped: Some(stopped_rx),
+            stopped: Mutex::new(Some(stopped_rx)),
         })
     }
 
@@ -101,10 +101,16 @@ impl Host {
     }
 
     /// Stops every thread and connection, closes the database, and waits for the host thread
-    /// to exit. Open connections see their `rx` close. Works on any executor.
-    pub async fn shutdown(mut self) {
+    /// to exit. Open connections see their `rx` close. Works on any executor. Takes `&self` so
+    /// a shared host can be stopped; only the first call waits.
+    pub async fn shutdown(&self) {
         self.sender.shutdown();
-        if let Some(stopped) = self.stopped.take()
+        let stopped = self
+            .stopped
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .take();
+        if let Some(stopped) = stopped
             && stopped.await.is_err()
         {
             tracing::error!("host thread panicked");

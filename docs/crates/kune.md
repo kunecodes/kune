@@ -9,7 +9,7 @@ The desktop app binary. Entry point: `crates/kune/src/main.rs`.
 - Then runs the single-instance check (`src/single_instance.rs`), see below.
 - Then calls `identity::Identity::load_or_create()` and logs the device ID. It panics if the identity is corrupt or incomplete, rather than generating a new one.
 - Boots the GPUI application via `gpui_platform::application()` with `assets::Assets` as the asset source.
-- Inside GPUI, first calls `Primary::serve(cx)`, then each crate's `init(cx)` before opening windows, `settings::init` first (`theme::init` reads it), then `theme::init`, `ui::init`, `command_palette::init`, `keymap::init` and `app_shell::init` (registers its shortcuts).
+- Inside GPUI, first calls `Primary::serve(cx)`, then each crate's `init(cx)` before opening windows, `settings::init` first (`theme::init` reads it), then `local_host::init` (see below; if the host can't start, the error is logged and the app quits), then `theme::init`, `ui::init`, `command_palette::init`, `keymap::init` and `app_shell::init` (registers its shortcuts).
 - Opens the main window (min 800×500) with `platform::window_options()` at its last position from `platform::restore_window_bounds` (first launch: 1200×800, centered), and activates the app. The root view calls `platform::persist_window_state`.
 - Quits when the last window closes (`QuitMode::LastWindowClosed`).
 
@@ -24,6 +24,14 @@ Only one app process runs per Kune home directory. Debug and release builds use 
 - `Primary::serve(cx)` keeps the lock in a GPUI global for the life of the app and handles incoming messages on the main thread. A background thread accepts connections and forwards messages over a channel.
 - Protocol: one JSON object per line, `Message` tagged by `type`. Currently there is only `{"type":"activate"}`, which calls `cx.activate(true)` and activates the first window. New messages (such as opening a path) are new `Message` variants.
 
+## Local host
+
+`src/local_host.rs` is the glue between [`host`](host.md) and [`client`](client.md), the only place that knows both.
+
+- `local_host::init(identity, cx)`: builds a `HostConfig` from the identity with `claude_path` from `cx.device_settings()`, starts the `Host`, keeps it as `Arc<Host>` in the `LocalHost` global, and calls `client::init` with an `InProcessTransport` and `ClientInfo { device_id, name: "kune", version: CARGO_PKG_VERSION }`.
+- `InProcessTransport(Arc<Host>)`: `connect()` calls `host.connect()` and moves its `tx`/`rx` into a `client::Connection`.
+- Quitting: GPUI only waits 200 ms for `on_app_quit` futures, and `Host::shutdown` can take seconds while sessions stop. So the quit handler blocks instead, running `shutdown` on a thread and waiting at most 3 s. Past that the app quits anyway; nothing is lost, since the next start ends any open sessions as `Stopped`.
+
 ## Notes
 
 - Release builds on Windows use `windows_subsystem = "windows"` to hide the console; debug builds keep it for logs and panics.
@@ -35,7 +43,7 @@ Only one app process runs per Kune home directory. Debug and release builds use 
 
 - `gpui`, `gpui_platform`
 - `anyhow`, `futures`, `interprocess`, `serde`, `serde_json`, `tracing`
-- [`app_shell`](app_shell.md), [`assets`](assets.md), [`command_palette`](command_palette.md), [`identity`](identity.md), [`keymap`](keymap.md), [`logging`](logging.md), [`paths`](paths.md), [`platform`](platform.md), [`settings`](settings.md), [`theme`](theme.md), [`ui`](ui.md)
+- [`app_shell`](app_shell.md), [`assets`](assets.md), [`client`](client.md), [`command_palette`](command_palette.md), [`host`](host.md), [`identity`](identity.md), [`keymap`](keymap.md), [`logging`](logging.md), [`paths`](paths.md), [`platform`](platform.md), [`settings`](settings.md), [`theme`](theme.md), [`ui`](ui.md)
 
 ## Run
 

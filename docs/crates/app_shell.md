@@ -30,6 +30,9 @@ The window's layout: the top bar, the rail and the workbench. Named `app_shell` 
 | `ToggleSettings` | Settings | Opens or closes the settings | General | `secondary-,` |
 | `ToggleLeftSidebar` | Left sidebar | Shows or hides the left sidebar | Workbench | `secondary-b` |
 | `ToggleRightSidebar` | Right sidebar | Shows or hides the right sidebar | Workbench | `secondary-alt-b` |
+| `AddProject` | Add project… | Adds a folder as a project | Projects | none |
+
+`AddProject` opens the system folder picker (`cx.prompt_for_paths`, one directory) and calls `Client::create_project` with it. A failure is only logged for now; the project shows up through the `HostStore` like any other.
 
 ```rust
 cx.open_window(options, |window, cx| cx.new(|cx| AppShell::new(window, cx)))
@@ -39,7 +42,7 @@ cx.open_window(options, |window, cx| cx.new(|cx| AppShell::new(window, cx)))
 
 - Top bar (`top_bar.rs`): `platform::TitleBar` with the left sidebar toggle and back / forward on the left, a `tabs` slot filling the middle (drag area for now), and the right sidebar toggle on the right. Buttons are ghost, 28px, and `.occlude()` (Windows drag area). Tooltips open below. A sidebar toggle shows its `-filled` icon while that sidebar is open.
 - Rail (`rail.rs`): `TITLE_BAR_HEIGHT` wide (40px), no border. Category buttons go in the top stack; settings is pinned to the bottom and opens the [`SettingsModal`](settings_ui.md), which `AppShell` renders and closes on dismiss. Tooltips open to the right.
-- Workbench (`workbench.rs`): a framed box (1px `border`, 10px radius, `bg`) inset 6px from the window's right and bottom edges; the top bar and rail sit outside it on `surface` with no dividers. Both sidebars are `ui::ResizablePanel`s on the same `bg` as the center, split from it by a border, resized by dragging that border; the center fills the rest. Both sidebars are open by default.
+- Workbench (`workbench.rs`): a framed box (1px `border`, 10px radius, `bg`) inset 6px from the window's right and bottom edges; the top bar and rail sit outside it on `surface` with no dividers. Both sidebars are `ui::ResizablePanel`s on the same `bg` as the center, split from it by a border, resized by dragging that border; the center fills the rest. Both sidebars are open by default. The left sidebar holds the temporary `ProjectList` (`project_list.rs`): a connection-status dot (green connected, amber connecting or reconnecting, red disconnected) with the host's name or the error, then each project from the `HostStore` with its active threads and a count of archived ones. The real sidebar replaces it.
 
 | Sidebar | Default | Min | Max |
 | --- | --- | --- | --- |
@@ -52,10 +55,11 @@ cx.open_window(options, |window, cx| cx.new(|cx| AppShell::new(window, cx)))
 ## Not yet
 
 - Tabs, back / forward history (buttons are disabled), rail categories.
-- Every region is a muted placeholder label.
+- The center and right sidebar are muted placeholder labels; the left sidebar's list is temporary.
 - Nothing stops the two sidebars from squeezing the center to nothing in a narrow window.
 
 ## Dependencies
 
 - `gpui`
-- [`command_palette`](command_palette.md), [`keymap`](keymap.md), [`platform`](platform.md), [`settings`](settings.md), [`settings_ui`](settings_ui.md), [`theme`](theme.md), [`ui`](ui.md)
+- `tracing`
+- [`client`](client.md), [`command_palette`](command_palette.md), [`keymap`](keymap.md), [`platform`](platform.md), [`settings`](settings.md), [`settings_ui`](settings_ui.md), [`theme`](theme.md), [`ui`](ui.md)

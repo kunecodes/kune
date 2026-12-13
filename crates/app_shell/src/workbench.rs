@@ -1,10 +1,12 @@
 use gpui::{
-    Context, IntoElement, ParentElement, Pixels, Render, SharedString, Styled, Window, div,
-    prelude::FluentBuilder, px,
+    AppContext, Context, Entity, IntoElement, ParentElement, Pixels, Render, SharedString, Styled,
+    Window, div, prelude::FluentBuilder, px,
 };
 use settings::{Settings, WorkbenchState};
 use theme::ActiveTheme;
 use ui::{Color, ResizablePanel, Side, Text, TextSize};
+
+use crate::project_list::ProjectList;
 
 const RADIUS: Pixels = px(10.);
 
@@ -41,6 +43,7 @@ pub struct Workbench {
     right_sidebar_open: bool,
     left_sidebar_width: Pixels,
     right_sidebar_width: Pixels,
+    project_list: Entity<ProjectList>,
 }
 
 impl Workbench {
@@ -52,6 +55,7 @@ impl Workbench {
             right_sidebar_open: saved.right_sidebar_open.unwrap_or(true),
             left_sidebar_width: LEFT_SIDEBAR.restore(saved.left_sidebar_width),
             right_sidebar_width: RIGHT_SIDEBAR.restore(saved.right_sidebar_width),
+            project_list: cx.new(ProjectList::new),
         }
     }
 
@@ -130,7 +134,7 @@ impl Render for Workbench {
                         .h_full()
                         .border_r_1()
                         .border_color(colors.border)
-                        .child(placeholder("Sidebar")),
+                        .child(self.project_list.clone()),
                 )
             })
             .child(placeholder("Conversation").flex_1().min_w_0())

@@ -1,14 +1,15 @@
+use client::Client;
 use command_palette::CommandPalette;
 use gpui::{
     AppContext, Context, Entity, FocusHandle, InteractiveElement, IntoElement, ParentElement,
-    Render, Styled, Subscription, Window, div, px,
+    PathPromptOptions, Render, Styled, Subscription, Window, div, px,
 };
 use settings_ui::SettingsModal;
 use theme::ActiveTheme;
 
 use crate::{
-    CONTEXT, ToggleCommandPalette, ToggleLeftSidebar, ToggleRightSidebar, ToggleSettings,
-    rail::rail, top_bar::top_bar, workbench::Workbench,
+    AddProject, CONTEXT, ToggleCommandPalette, ToggleLeftSidebar, ToggleRightSidebar,
+    ToggleSettings, rail::rail, top_bar::top_bar, workbench::Workbench,
 };
 
 /// The window's root view: the top bar across the top, the rail down the left and the
@@ -57,6 +58,34 @@ impl AppShell {
         cx.notify();
     }
 
+    fn add_project(&mut self, _: &AddProject, _: &mut Window, cx: &mut Context<Self>) {
+        let paths = cx.prompt_for_paths(PathPromptOptions {
+            files: false,
+            directories: true,
+            multiple: false,
+            prompt: Some("Add project".into()),
+        });
+        cx.spawn(async move |_, cx| {
+            let path = match paths.await {
+                Ok(Ok(Some(paths))) => paths.into_iter().next(),
+                Ok(Err(err)) => {
+                    tracing::error!("folder picker failed: {err:#}");
+                    None
+                }
+                _ => None,
+            };
+            let Some(path) = path else {
+                return;
+            };
+            let created =
+                cx.update(|cx| Client::global(cx).create_project(path.as_path().into(), None, cx));
+            if let Err(err) = created.await {
+                tracing::warn!(path = %path.display(), "couldn't add project: {err}");
+            }
+        })
+        .detach();
+    }
+
     fn toggle_left_sidebar(
         &mut self,
         _: &ToggleLeftSidebar,
@@ -86,6 +115,7 @@ impl Render for AppShell {
         div()
             .key_context(CONTEXT)
             .track_focus(&self.focus_handle)
+            .on_action(cx.listener(Self::add_project))
             .on_action(cx.listener(Self::toggle_left_sidebar))
             .on_action(cx.listener(Self::toggle_right_sidebar))
             .on_action(cx.listener(Self::toggle_settings))

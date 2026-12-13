@@ -1,3 +1,5 @@
+use std::path::PathBuf;
+
 use gpui::{Bounds, Global, Pixels, point, px, size};
 use serde::{Deserialize, Serialize};
 
@@ -13,6 +15,9 @@ pub struct DeviceSettings {
     pub window: Option<WindowState>,
     #[serde(skip_serializing_if = "WorkbenchState::is_empty")]
     pub workbench: WorkbenchState,
+    /// The `claude` binary. `None` looks it up on `PATH`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub claude_path: Option<PathBuf>,
 }
 
 impl Default for DeviceSettings {
@@ -21,6 +26,7 @@ impl Default for DeviceSettings {
             version: VERSION,
             window: None,
             workbench: WorkbenchState::default(),
+            claude_path: None,
         }
     }
 }
