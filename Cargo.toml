@@ -28,5 +28,6 @@ tracing-appender = "0.2.5"
 tracing-subscriber = { version = "0.3.23", features = ["env-filter", "tracing-log"] }
 unicode-segmentation = "1.14.0"
 uuid = { version = "1.29.3", features = ["v7", "serde"] }
+which = "8.0.7"
 x25519-dalek = { version = "3.0.0", features = ["static_secrets"] }
 zeroize = "1.9.2"

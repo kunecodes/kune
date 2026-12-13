@@ -342,14 +342,14 @@ impl Owner {
         };
         let session_id = SessionId::generate();
         let resume = (self.state.sessions.iter().rev()).find_map(|s| s.harness_session_id.clone());
-        let HarnessSession { input, output } = harness.start(StartOptions {
+        let HarnessSession { input, mut output } = harness.start(StartOptions {
             session_id,
             thread_id: self.thread_id,
             cwd: self.cwd.clone(),
             resume,
             model: None,
         })?;
-        let session = Session {
+        let mut session = Session {
             id: session_id,
             thread_id: self.thread_id,
             harness: self.harness_id.clone(),
@@ -359,6 +359,21 @@ impl Owner {
             ended_at: None,
             end_reason: None,
         };
+        // What the harness already knows goes into the first `SessionStarted` rather than a
+        // second one; the first other output waits until the session is recorded.
+        let mut early = None;
+        while let Ok(next) = output.try_recv() {
+            match next {
+                HarnessOutput::SessionInfo {
+                    harness_session_id,
+                    model,
+                } => merge_info(&mut session, harness_session_id, model),
+                other => {
+                    early = Some(other);
+                    break;
+                }
+            }
+        }
         self.emit(ThreadEvent::SessionStarted(session.clone()))
             .await?;
         self.session = Some(Running {
@@ -366,6 +381,9 @@ impl Owner {
             input,
             output,
         });
+        if let Some(output) = early {
+            self.on_output(Some(output)).await;
+        }
         Ok(())
     }
 
@@ -393,12 +411,7 @@ impl Owner {
                     return;
                 };
                 let before = running.session.clone();
-                if harness_session_id.is_some() {
-                    running.session.harness_session_id = harness_session_id;
-                }
-                if model.is_some() {
-                    running.session.model = model;
-                }
+                merge_info(&mut running.session, harness_session_id, model);
                 if running.session != before {
                     let session = running.session.clone();
                     self.emit_logged(ThreadEvent::SessionStarted(session)).await;
@@ -504,6 +517,15 @@ async fn next_output(session: &mut Option<Running>) -> Option<HarnessOutput> {
     match session {
         Some(running) => running.output.recv().await,
         None => std::future::pending().await,
+    }
+}
+
+fn merge_info(session: &mut Session, harness_session_id: Option<String>, model: Option<String>) {
+    if harness_session_id.is_some() {
+        session.harness_session_id = harness_session_id;
+    }
+    if model.is_some() {
+        session.model = model;
     }
 }
 

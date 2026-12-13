@@ -1,0 +1,491 @@
+// The Claude Code adapter's process handling. This binary is its own fake `claude`: run
+// with Claude's flags, it plays the part described by files in its working directory (see
+// `fake_claude`); otherwise it runs the tests below.
+
+mod common;
+
+use std::{
+    future::Future,
+    io::{BufRead, Write},
+    panic::{self, AssertUnwindSafe},
+    path::Path,
+    pin::Pin,
+    process::ExitCode,
+    time::{Duration, Instant},
+};
+
+use common::*;
+use host::{ClaudeCode, Harness, HarnessInput, HarnessOutput, HarnessSession, StartOptions};
+use protocol::{
+    Command, ContentBlock, EndReason, HarnessId, HostMessage, ItemKind, Reply, Seq, SessionId,
+    ThreadEvent, ThreadId, ThreadState,
+};
+use tokio::sync::mpsc;
+
+// The session ID in the recordings; the fake swaps in the one it was started with.
+const RECORDED_ID: &str = "d9b5850d-dcfa-471e-aca6-32d45f1051ab";
+const VERSION: &str = "9.9.9 (Claude Code)";
+
+type Test = fn() -> Pin<Box<dyn Future<Output = ()>>>;
+
+const TESTS: &[(&str, Test)] = &[
+    ("a_session_replays_a_recording_and_stops_on_request", || {
+        Box::pin(a_session_replays_a_recording_and_stops_on_request())
+    }),
+    ("a_resumed_session_passes_the_saved_id_and_model", || {
+        Box::pin(a_resumed_session_passes_the_saved_id_and_model())
+    }),
+    ("reports_its_version_and_exits_completed_or_crashed", || {
+        Box::pin(reports_its_version_and_exits_completed_or_crashed())
+    }),
+    ("stopping_kills_a_session_that_ignores_stdin", || {
+        Box::pin(stopping_kills_a_session_that_ignores_stdin())
+    }),
+    ("list_harnesses_reports_claude_code", || {
+        Box::pin(list_harnesses_reports_claude_code())
+    }),
+    ("a_thread_saves_the_claude_session_and_resumes_it", || {
+        Box::pin(a_thread_saves_the_claude_session_and_resumes_it())
+    }),
+];
+
+// Costs a few tokens: `cargo test -p host --test claude_code -- --ignored`.
+const IGNORED: &[(&str, Test)] = &[("the_real_cli_answers_and_stops", || {
+    Box::pin(the_real_cli_answers_and_stops())
+})];
+
+fn main() -> ExitCode {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    if args.first().is_some_and(|arg| arg == "--version") {
+        println!("{VERSION}");
+        return ExitCode::SUCCESS;
+    }
+    if args.iter().any(|arg| arg == "--input-format") {
+        return fake_claude(&args);
+    }
+    run_tests(&args)
+}
+
+fn run_tests(args: &[String]) -> ExitCode {
+    let filters: Vec<&str> = (args.iter())
+        .filter(|arg| !arg.starts_with('-'))
+        .map(String::as_str)
+        .collect();
+    let tests = if args.iter().any(|arg| arg == "--ignored") {
+        IGNORED
+    } else {
+        TESTS
+    };
+    if args.iter().any(|arg| arg == "--list") {
+        for (name, _) in tests {
+            println!("{name}: test");
+        }
+        return ExitCode::SUCCESS;
+    }
+    let runtime = tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    let selected = (tests.iter())
+        .filter(|(name, _)| filters.is_empty() || filters.iter().any(|f| name.contains(f)));
+    let (mut passed, mut failed) = (0, Vec::new());
+    for (name, test) in selected {
+        let result = panic::catch_unwind(AssertUnwindSafe(|| runtime.block_on(test())));
+        if result.is_ok() {
+            println!("test {name} ... ok");
+            passed += 1;
+        } else {
+            println!("test {name} ... FAILED");
+            failed.push(*name);
+        }
+    }
+    let status = if failed.is_empty() { "ok" } else { "FAILED" };
+    println!(
+        "\ntest result: {status}. {passed} passed; {} failed",
+        failed.len()
+    );
+    if failed.is_empty() {
+        ExitCode::SUCCESS
+    } else {
+        ExitCode::FAILURE
+    }
+}
+
+// Logs its arguments to `args`, then acts on `behavior`:
+// - `replay`: for each `turnN.jsonl`, reads a stdin line (logged to `stdin`) and prints the
+//   turn; then reads stdin to the end
+// - `exit`: exits at once
+// - `crash`: reads a line, prints two lines to stderr, exits with 3
+// - `hang`: ignores stdin for 30 s
+// - anything else: reads stdin to the end
+fn fake_claude(args: &[String]) -> ExitCode {
+    let dir = std::env::current_dir().unwrap();
+    append(&dir.join("args"), &args.join(" "));
+    let session_id = (args.windows(2))
+        .find(|pair| pair[0] == "--session-id" || pair[0] == "--resume")
+        .map(|pair| pair[1].clone())
+        .unwrap_or_default();
+    let behavior = std::fs::read_to_string(dir.join("behavior")).unwrap_or_default();
+    let mut lines = std::io::stdin().lock().lines();
+    match behavior.trim() {
+        "replay" => {
+            for n in 1.. {
+                let Ok(turn) = std::fs::read_to_string(dir.join(format!("turn{n}.jsonl"))) else {
+                    break;
+                };
+                let Some(Ok(line)) = lines.next() else {
+                    return ExitCode::SUCCESS;
+                };
+                append(&dir.join("stdin"), &line);
+                let mut stdout = std::io::stdout().lock();
+                stdout
+                    .write_all(turn.replace(RECORDED_ID, &session_id).as_bytes())
+                    .unwrap();
+                stdout.flush().unwrap();
+            }
+            lines.for_each(drop);
+        }
+        "exit" => {}
+        "crash" => {
+            let _ = lines.next();
+            eprintln!("first");
+            eprintln!("boom");
+            return ExitCode::from(3);
+        }
+        "hang" => std::thread::sleep(Duration::from_secs(30)),
+        _ => lines.for_each(drop),
+    }
+    ExitCode::SUCCESS
+}
+
+fn append(path: &Path, line: &str) {
+    let mut file = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(path)
+        .unwrap();
+    writeln!(file, "{line}").unwrap();
+}
+
+fn fake() -> ClaudeCode {
+    ClaudeCode::new(Some(&std::env::current_exe().unwrap()))
+}
+
+fn behave(dir: &Path, behavior: &str) {
+    std::fs::write(dir.join("behavior"), behavior).unwrap();
+}
+
+// Splits a recording into one file per turn, each ending with its `result`.
+fn replaying(dir: &Path, fixture: &str) {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/fixtures/claude_code")
+        .join(format!("{fixture}.jsonl"));
+    let text = std::fs::read_to_string(path).unwrap();
+    let mut turn = String::new();
+    let mut count = 0;
+    for line in text.lines() {
+        turn.push_str(line);
+        turn.push('\n');
+        if line.contains(r#""type":"result""#) {
+            count += 1;
+            std::fs::write(dir.join(format!("turn{count}.jsonl")), &turn).unwrap();
+            turn.clear();
+        }
+    }
+    behave(dir, "replay");
+}
+
+fn options(cwd: &Path) -> StartOptions {
+    StartOptions {
+        session_id: SessionId::generate(),
+        thread_id: ThreadId::generate(),
+        cwd: cwd.to_owned(),
+        resume: None,
+        model: None,
+    }
+}
+
+fn message(text: &str) -> HarnessInput {
+    HarnessInput::UserMessage(vec![ContentBlock::Text { text: text.into() }])
+}
+
+// Outputs up to and including the first that matches.
+async fn until(
+    output: &mut mpsc::Receiver<HarnessOutput>,
+    done: impl Fn(&HarnessOutput) -> bool,
+) -> Vec<HarnessOutput> {
+    let mut outputs = Vec::new();
+    loop {
+        let output = tokio::time::timeout(TIMEOUT, output.recv())
+            .await
+            .expect("timed out")
+            .expect("output closed");
+        let last = done(&output);
+        outputs.push(output);
+        if last {
+            return outputs;
+        }
+    }
+}
+
+fn turn_completed(output: &HarnessOutput) -> bool {
+    matches!(
+        output,
+        HarnessOutput::Event(ThreadEvent::TurnCompleted { .. })
+    )
+}
+
+fn exited(output: &HarnessOutput) -> bool {
+    matches!(output, HarnessOutput::Exited(_))
+}
+
+fn read(dir: &Path, file: &str) -> String {
+    std::fs::read_to_string(dir.join(file)).unwrap_or_default()
+}
+
+async fn a_session_replays_a_recording_and_stops_on_request() {
+    let dir = tempfile::tempdir().unwrap();
+    replaying(dir.path(), "plain");
+    let options = options(dir.path());
+    let id = options.session_id.to_string();
+    let mut session = fake().start(options).unwrap();
+
+    session.input.send(message("first")).await.unwrap();
+    let outputs = until(&mut session.output, turn_completed).await;
+    assert_eq!(
+        outputs[0],
+        HarnessOutput::SessionInfo {
+            harness_session_id: Some(id.clone()),
+            model: None
+        }
+    );
+    assert!(outputs.contains(&HarnessOutput::SessionInfo {
+        harness_session_id: None,
+        model: Some("claude-haiku-5-5".into())
+    }));
+    assert!(outputs.iter().any(|o| matches!(
+        o,
+        HarnessOutput::Event(ThreadEvent::ItemCompleted(item))
+            if item.kind == ItemKind::AssistantMessage { text: "hello".into() }
+    )));
+
+    session.input.send(message("second")).await.unwrap();
+    until(&mut session.output, turn_completed).await;
+    session.input.send(HarnessInput::Stop).await.unwrap();
+    let outputs = until(&mut session.output, exited).await;
+    assert_eq!(
+        outputs.last(),
+        Some(&HarnessOutput::Exited(EndReason::Stopped))
+    );
+
+    let args = read(dir.path(), "args");
+    assert!(args.contains("-p --input-format stream-json --output-format stream-json"));
+    assert!(args.contains(
+        "--permission-prompts host --permission-prompt-tool stdio --permission-mode manual"
+    ));
+    assert!(args.trim_end().ends_with(&format!("--session-id {id}")));
+    let stdin: Vec<serde_json::Value> = read(dir.path(), "stdin")
+        .lines()
+        .map(|l| serde_json::from_str(l).unwrap())
+        .collect();
+    assert_eq!(stdin.len(), 2);
+    assert_eq!(stdin[0]["message"]["content"][0]["text"], "first");
+}
+
+async fn a_resumed_session_passes_the_saved_id_and_model() {
+    let dir = tempfile::tempdir().unwrap();
+    let options = StartOptions {
+        resume: Some("abc".into()),
+        model: Some("sonnet".into()),
+        ..options(dir.path())
+    };
+    let HarnessSession { input, mut output } = fake().start(options).unwrap();
+    assert_eq!(
+        output.recv().await.unwrap(),
+        HarnessOutput::SessionInfo {
+            harness_session_id: Some("abc".into()),
+            model: None
+        }
+    );
+    drop(input);
+    let outputs = until(&mut output, exited).await;
+    assert_eq!(
+        outputs.last(),
+        Some(&HarnessOutput::Exited(EndReason::Stopped))
+    );
+    assert!(read(dir.path(), "args").contains("--resume abc --model sonnet"));
+}
+
+async fn reports_its_version_and_exits_completed_or_crashed() {
+    let claude = fake();
+    let started = Instant::now();
+    while claude.info().version.is_none() && started.elapsed() < TIMEOUT {
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    let info = claude.info();
+    assert_eq!(info.version.as_deref(), Some("9.9.9"));
+    assert!(info.available);
+
+    let dir = tempfile::tempdir().unwrap();
+    behave(dir.path(), "exit");
+    let mut session = claude.start(options(dir.path())).unwrap();
+    let outputs = until(&mut session.output, exited).await;
+    assert_eq!(
+        outputs.last(),
+        Some(&HarnessOutput::Exited(EndReason::Completed))
+    );
+
+    let dir = tempfile::tempdir().unwrap();
+    behave(dir.path(), "crash");
+    let mut session = claude.start(options(dir.path())).unwrap();
+    session.input.send(message("go")).await.unwrap();
+    let outputs = until(&mut session.output, exited).await;
+    assert!(matches!(
+        outputs[1],
+        HarnessOutput::Event(ThreadEvent::TurnStarted { .. })
+    ));
+    assert_eq!(
+        outputs.last(),
+        Some(&HarnessOutput::Exited(EndReason::Crashed {
+            code: Some(3),
+            message: Some("first\nboom".into())
+        }))
+    );
+}
+
+async fn stopping_kills_a_session_that_ignores_stdin() {
+    let dir = tempfile::tempdir().unwrap();
+    behave(dir.path(), "hang");
+    let mut session = fake().start(options(dir.path())).unwrap();
+    let started = Instant::now();
+    session.input.send(HarnessInput::Stop).await.unwrap();
+    let outputs = until(&mut session.output, exited).await;
+    assert_eq!(
+        outputs.last(),
+        Some(&HarnessOutput::Exited(EndReason::Stopped))
+    );
+    assert!(started.elapsed() < Duration::from_secs(4));
+}
+
+async fn list_harnesses_reports_claude_code() {
+    let (_dir, host) = start_with(|config| config.harness(fake()));
+    let mut client = Client::connect(&host).await;
+    let started = Instant::now();
+    let info = loop {
+        let Reply::Harnesses { harnesses } = client.request(Command::ListHarnesses).await.unwrap()
+        else {
+            panic!("expected harnesses");
+        };
+        assert_eq!(harnesses.len(), 1);
+        if harnesses[0].version.is_some() || started.elapsed() > TIMEOUT {
+            break harnesses[0].clone();
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    };
+    assert_eq!(info.id, HarnessId::CLAUDE_CODE);
+    assert_eq!(info.name, ClaudeCode::NAME);
+    assert!(info.available);
+    assert_eq!(info.version.as_deref(), Some("9.9.9"));
+    host.shutdown().await;
+}
+
+async fn run_turn(host: &host::Host, thread_id: ThreadId) -> ThreadState {
+    let mut client = Client::connect(host).await;
+    client.subscribe_thread(thread_id, None).await;
+    let mut state = client.thread_snapshot().await;
+    let items = state.items.len();
+    client.send_message(thread_id, "hi").await.unwrap();
+    client
+        .follow(&mut state, |s| {
+            s.active_turn.is_none() && s.items.len() >= items + 2
+        })
+        .await;
+    state
+}
+
+async fn a_thread_saves_the_claude_session_and_resumes_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let work = tempfile::tempdir().unwrap();
+    replaying(work.path(), "plain");
+    let configure = |config: host::HostConfig| config.harness(fake());
+
+    let host = start_in_with(dir.path(), configure);
+    let mut client = Client::connect(&host).await;
+    let project = client.create_project(work.path()).await.unwrap();
+    let thread = client.create_thread(project.id, None).await.unwrap();
+    let state = run_turn(&host, thread.id).await;
+    let mut replay = Client::connect(&host).await;
+    replay.subscribe_thread(thread.id, Some(Seq::ZERO)).await;
+    let mut events = Vec::new();
+    for _ in 0..state.seq.0 {
+        if let HostMessage::ThreadEvent { event, .. } = replay.next_thread_message().await {
+            events.push(event);
+        }
+    }
+    let ThreadEvent::SessionStarted(started) = &events[0] else {
+        panic!("expected the session first, got {:?}", events[0]);
+    };
+    let id = started.id.to_string();
+    assert_eq!(
+        started.harness_session_id.as_deref(),
+        Some(id.as_str()),
+        "the ID Claude was started with is in the first SessionStarted"
+    );
+    assert!(matches!(events[1], ThreadEvent::TurnStarted { .. }));
+    host.shutdown().await;
+
+    let host = start_in_with(dir.path(), configure);
+    let state = run_turn(&host, thread.id).await;
+    host.shutdown().await;
+
+    let first = &state.sessions[0];
+    let id = first.id.to_string();
+    assert_eq!(first.harness_session_id.as_deref(), Some(id.as_str()));
+    assert_eq!(first.model.as_deref(), Some("claude-haiku-5-5"));
+    assert_eq!(first.end_reason, Some(EndReason::Stopped));
+    assert_eq!(
+        state.sessions[1].harness_session_id.as_deref(),
+        Some(id.as_str())
+    );
+    let args = read(work.path(), "args");
+    let runs: Vec<&str> = args.lines().collect();
+    assert!(runs[0].ends_with(&format!("--session-id {id}")));
+    assert!(runs[1].ends_with(&format!("--resume {id}")));
+}
+
+async fn the_real_cli_answers_and_stops() {
+    let dir = tempfile::tempdir().unwrap();
+    let claude = ClaudeCode::new(None);
+    let options = StartOptions {
+        model: Some("haiku".into()),
+        ..options(dir.path())
+    };
+    let id = options.session_id.to_string();
+    let mut session = claude.start(options).unwrap();
+    session
+        .input
+        .send(message("Reply with exactly the word: hello"))
+        .await
+        .unwrap();
+    let outputs = until(&mut session.output, turn_completed).await;
+    assert!(
+        outputs
+            .iter()
+            .any(|o| matches!(o, HarnessOutput::SessionInfo { model: Some(_), .. }))
+    );
+    assert!(!outputs.iter().any(|o| matches!(
+        o,
+        HarnessOutput::SessionInfo { harness_session_id: Some(other), .. } if *other != id
+    )));
+    assert!(outputs.iter().any(|o| matches!(
+        o,
+        HarnessOutput::Event(ThreadEvent::ItemCompleted(item))
+            if matches!(&item.kind, ItemKind::AssistantMessage { text } if text.to_lowercase().contains("hello"))
+    )));
+    session.input.send(HarnessInput::Stop).await.unwrap();
+    let outputs = until(&mut session.output, exited).await;
+    assert_eq!(
+        outputs.last(),
+        Some(&HarnessOutput::Exited(EndReason::Stopped))
+    );
+}

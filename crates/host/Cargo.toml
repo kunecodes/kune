@@ -10,9 +10,15 @@ rusqlite.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 thiserror.workspace = true
-tokio = { workspace = true, features = ["rt-multi-thread", "sync", "macros", "process"] }
+tokio = { workspace = true, features = ["rt-multi-thread", "sync", "macros", "process", "io-util", "time"] }
 tracing.workspace = true
+which.workspace = true
 
 [dev-dependencies]
 tempfile.workspace = true
 tokio = { workspace = true, features = ["time"] }
+
+# Its own binary doubles as a fake `claude`, so it runs its tests itself.
+[[test]]
+name = "claude_code"
+harness = false

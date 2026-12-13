@@ -4,12 +4,13 @@ The host owns projects, threads and their harness sessions, and serves [`protoco
 
 Clients only ever talk to it in protocol messages, over a `Connection`. There is no separate Rust API for the UI: the in-process app and a remote client speak the same protocol.
 
-Stripped back to a skeleton on 2026-12-13 and being rebuilt one feature at a time. Working so far: startup, shutdown, in-process connections, the handshake, pings, the SQLite store, projects (`CreateProject`, `RemoveProject`), thread records (`CreateThread`, `RenameThread`, `ArchiveThread`; no worktrees), the host stream, and running threads (`SendMessage`, `Interrupt`, `StopThread`, `ResolveApproval`, `ListHarnesses`, thread streams) on the `Harness` session interface. The only harness so far is the `FakeHarness`.
+Stripped back to a skeleton on 2026-12-13 and being rebuilt one feature at a time. Working so far: startup, shutdown, in-process connections, the handshake, pings, the SQLite store, projects (`CreateProject`, `RemoveProject`), thread records (`CreateThread`, `RenameThread`, `ArchiveThread`; no worktrees), the host stream, and running threads (`SendMessage`, `Interrupt`, `StopThread`, `ResolveApproval`, `ListHarnesses`, thread streams) on the `Harness` session interface, with two harnesses: `ClaudeCode` and the `FakeHarness`.
 
 ## API
 
 ```rust
-let config = HostConfig::new(identity, paths::host_db_file()).harness(FakeHarness::new());
+let config = HostConfig::new(identity, paths::host_db_file())
+    .harness(ClaudeCode::new(claude_path.as_deref()));
 let host = Host::start(config)?;
 let conn: Connection = host.connect();
 host.shutdown().await;
@@ -39,7 +40,7 @@ Each thread has one owner (`thread.rs`): a task that holds the thread's `ThreadS
 - `Core` keeps the only lasting handle. The owner runs until that handle is dropped, which happens when the thread is removed (`Core::emit` prunes the owners on `ProjectRemoved` / `ThreadRemoved`), or until the runtime stops. There's no idle shutdown and no generation counting: an owner never stops while its thread exists, so there's never a stale one to tell apart. Other handles (a request in flight) are short-lived clones; a request that finds the owner gone gets `NotFound`.
 - On start, the owner ends sessions the log still has open (`SessionEnded { Stopped }`): they ended with the host that ran them. The reducer then marks their in-progress items `Interrupted` and clears the turn.
 - Every event is numbered (`state.seq + 1`), appended to the store, applied to the state, then broadcast as `HostMessage::ThreadEvent`. Deltas are applied and broadcast as `ThreadDelta`, never stored.
-- `SendMessage`: refused with `InvalidState` while a turn runs, or after a message was sent and its turn hasn't started yet (so two quick messages can't queue up). Without a session it starts one: `Harness::start` with a new `SessionId`, `resume` set to the last session's `harness_session_id`, then `SessionStarted`. The session stays up between turns. A thread whose harness isn't registered gets `InvalidState("harness … is not available")`.
+- `SendMessage`: refused with `InvalidState` while a turn runs, or after a message was sent and its turn hasn't started yet (so two quick messages can't queue up). Without a session it starts one: `Harness::start` with a new `SessionId`, `resume` set to the last session's `harness_session_id`, then `SessionStarted`. Any `SessionInfo` the harness already sent (Claude Code reports its session ID right away) goes into that first `SessionStarted` instead of a second one; the first other output is handled after it. The session stays up between turns. A thread whose harness isn't registered gets `InvalidState("harness … is not available")`.
 - `Interrupt`: asks the harness to end the running turn; `InvalidState` if no turn is running. A harness that ignores it keeps the turn going; `StopThread` is the way out. `ResolveApproval`: `NotFound` unless the approval is pending. Input goes to the harness with `try_send` (`InvalidState` if its buffer is full), since waiting on the harness while it waits for us to read its output would hang both.
 - `StopThread` (`ThreadHandle::stop`): sends `Stop` and answers once the session has ended, so by the reply the thread is `Idle`, `SessionEnded` is stored and the turn's in-progress items are `Interrupted`. A session that hasn't exited after `HostConfig::stop_grace` (5 s) is dropped (dropping `input` must end an adapter's process) and recorded as `SessionEnded { Stopped }`. While stopping, more `StopThread`s wait for the same end, `Interrupt` is a no-op, and `SendMessage` / `ResolveApproval` are `InvalidState("the session is stopping")`. Without a session it's `Ok` at once. The owner keeps running, and the next message starts a new session.
 - Session output: `Event`s are recorded as they are (session events from the harness are ignored with a warning); `SessionInfo` updates the session and records it again as `SessionStarted` (the reducer upserts); `Exited(reason)` records `SessionEnded`. If the output closes without `Exited`, the session ended as `Crashed`.
@@ -81,6 +82,16 @@ Each thread has one owner (`thread.rs`): a task that holds the thread's `ThreadS
 
 The reply is `FakeHarness::DEFAULT_REPLY` ("Done.") or the text given to `with_reply`. `.holding()` keeps each turn open after the reply until `Interrupt`, which completes the message as `Interrupted` and the turn as `Interrupted`. Otherwise it ignores `Interrupt`, and always `ResolveApproval`. `Stop` exits as `Stopped`, unless `.ignoring_stop()`, which only ends when `input` is dropped (for the stop grace).
 
+### Claude Code
+
+`ClaudeCode` (id `claude_code`, name `ClaudeCode::NAME` = "Claude Code") runs one long-lived `claude -p` per session, speaking `stream-json` on stdin and stdout.
+
+- `ClaudeCode::new(path: Option<&Path>)`: resolves `path` (or `claude` on `PATH`) with `which`; `info().available` is whether that worked. The version is read from `claude --version` (its first word) on a background thread, so `info().version` is `None` until it answers. The app passes the device setting `claude_path`, read once at startup.
+- `start`: `NotInstalled` without a binary, `Spawn` if it won't start. Flags: `-p --input-format stream-json --output-format stream-json --verbose --include-partial-messages --permission-prompts host --permission-prompt-tool stdio --permission-mode manual` (the undocumented `--permission-prompt-tool stdio` makes approvals arrive as `can_use_tool` control requests; `manual` keeps a user's default mode from skipping them), then `--session-id <kune session id>` for a new session or `--resume <harness_session_id>`, and `--model` if set. It runs in the thread's `cwd` with `kill_on_drop`, and `CREATE_NO_WINDOW` on Windows. The session ID is reported as `SessionInfo` before anything else.
+- `process.rs`: feeds inputs to the parser and writes what it returns to stdin; parses each stdout line. `Stop` or a dropped `input` closes stdin, passes on what Claude still prints, and kills it after 2 s (inside the host's own `stop_grace`): `Exited(Stopped)`. Claude exiting by itself is `Completed` on success, otherwise `Crashed { code, message }` with the last 20 stderr lines. If the host stops listening, the task ends and the child is killed.
+- `wire.rs`: the stream-json lines Kune reads (unknown types and fields are ignored) and the lines it writes: user messages (text, base64 images, file refs as `@path`), `interrupt` control requests, control responses.
+- `parser.rs` (no I/O): a user message starts a turn (`TurnStarted`, the user's `ItemCompleted`); `system init` reports the harness session ID and model when they change; streamed text blocks become in-progress items fed by `Text` deltas, completed by the final `assistant` line; a thinking block only gets its `Reasoning` item with its first text, so an empty one (newer models omit their thinking, as in every recording) leaves no item; tool uses become `ToolCall` items (`tool_kind`, a one-line `tool_title`) completed or `Failed` by their `tool_result`; an API error reply becomes an `Error` item. `can_use_tool` becomes an `ApprovalRequested` (allow keeps the input; allow-for-session adds Claude's suggested rules for the session only; deny); a cancelled request is resolved as `Deny`; other control requests get an error reply. `Interrupt` sends an `interrupt` control request, and the `result` then ends the turn as `Interrupted`. `result` ends the turn: leftover open items `Interrupted` or `Failed`, pending approvals denied, usage and this turn's share of the session's cumulative cost. Subagent lines (`parent_tool_use_id`) are skipped.
+
 ## Store
 
 `Store` is the host's SQLite database (`rusqlite`, bundled), at `HostConfig::db_path`. It blocks, so the host only uses it through `Shared::with`.
@@ -107,7 +118,7 @@ Schema: v1 `projects`; v2 `threads` (+ index on `project_id`); v3 `thread_events
 | `thread` | the thread owner, `ThreadHandle`, `ThreadCommand`, `Subscription` |
 | `commands` | `handle(command)` |
 | `git` | `run`, `toplevel` |
-| `harness` | `Harness`, `StartOptions`, `HarnessSession` / `SessionIo`, `HarnessInput` / `HarnessOutput`, `HarnessError`; `harness/fake.rs`: `FakeHarness` |
+| `harness` | `Harness`, `StartOptions`, `HarnessSession` / `SessionIo`, `HarnessInput` / `HarnessOutput`, `HarnessError`; `harness/fake.rs`: `FakeHarness`; `harness/claude_code.rs`: `ClaudeCode`, with `process.rs` (the child process), `wire.rs` (stream-json lines) and `parser.rs` (lines to events) |
 | `error` | `HostError` and its mapping to `ProtocolError` |
 | `store` | `Store`, `StoreError`; `store/migrations.rs` holds the schema |
 
@@ -164,9 +175,13 @@ Unit tests:
 - `store`: migrating once and reopening, rejecting a newer schema, a failed migration rolling back to the last good version, project upsert / order / lookup / delete, thread upsert / lookup, a thread needing its project, project delete cascading to threads, thread events in order / after a seq / refusing a duplicate seq / needing their thread / going with it, `thread_state` replaying and refusing a gap, the `json_valid` check, unreadable rows coming back as `Json` errors, `checkpoint` truncating the WAL.
 - `git`: `toplevel` from a subdirectory (native separators), failing outside a repo.
 - `harness::fake`: two turns through the session interface reducing into a `ThreadState` (items, deltas, usage); a holding turn waiting for `Interrupt`; `Stop` exiting as `Stopped`; dropping `input` ending the session; `info`.
+- `harness::claude_code`: a missing binary being unavailable and `NotInstalled`.
+- `harness::claude_code::parser`: replays the recordings in `tests/fixtures/claude_code` (`<name>.jsonl` is Claude's stdout, `<name>.stdin.jsonl` what Kune wrote), playing Kune's side and checking every line it writes against the recording: plain answers, tool calls (one failing), approvals (allow, deny, allow for session), an interrupt, an interrupt with an approval pending, an API error, a resumed session's cost (the recorded thinking is empty, so none has a reasoning item); plus a synthetic stream: thinking with text getting an item, empty thinking getting none, and a cut-off message ending `Interrupted`; plus skipping unreadable lines, refusing other control requests, and tool kinds and titles.
+
+`tests/claude_code.rs` has `harness = false`: its binary is also the fake `claude`. Started with `--version` it prints `9.9.9 (Claude Code)`; started with Claude's flags it logs them to `args` in its working directory and acts on the `behavior` file there (replay the `turnN.jsonl` files one per stdin line, exit, crash, hang, or read stdin to the end). So it runs on every platform. It covers a session replaying `plain` and stopping on request (flags, session ID, stdin lines), a resumed session's `--resume` and `--model`, the version and exiting `Completed` or `Crashed` with stderr, killing a session that ignores stdin, `ListHarnesses` reporting Claude Code with its version, and a thread saving Claude's session ID (in its first `SessionStarted`, straight before `TurnStarted`) and resuming it after a restart. `cargo test -p host --test claude_code -- --ignored` runs one turn against the real CLI (costs a few tokens).
 
 Tests need `git` on `PATH`.
 
 ## Dependencies
 
-[`protocol`](protocol.md), [`identity`](identity.md), `rusqlite` (`bundled`), `serde`, `serde_json`, `tokio` (`rt-multi-thread`, `sync`, `macros`, `process`), `tracing`, `thiserror`. Dev: `tempfile`, `tokio` (`time`).
+[`protocol`](protocol.md), [`identity`](identity.md), `rusqlite` (`bundled`), `serde`, `serde_json`, `tokio` (`rt-multi-thread`, `sync`, `macros`, `process`, `io-util`, `time`), `tracing`, `thiserror`, `which` (finding `claude`). Dev: `tempfile`, `tokio` (`time`).

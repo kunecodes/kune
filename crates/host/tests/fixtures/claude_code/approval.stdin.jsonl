@@ -1,0 +1,6 @@
+{"type":"user","message":{"role":"user","content":[{"type":"text","text":"Run this shell command with the Bash tool: touch approved.txt"}]}}
+{"type":"control_response","response":{"subtype":"success","request_id":"dc067c98-bab9-420c-951c-9922805dda0c","response":{"behavior":"allow","updatedInput":{"command":"touch approved.txt","description":"Create empty file approved.txt"}}}}
+{"type":"user","message":{"role":"user","content":[{"type":"text","text":"Run this shell command with the Bash tool: touch denied.txt"}]}}
+{"type":"control_response","response":{"subtype":"success","request_id":"d0c587fe-2ca0-46e3-bdb9-ca8436e379a7","response":{"behavior":"deny","message":"The user denied this."}}}
+{"type":"user","message":{"role":"user","content":[{"type":"text","text":"Run this exact shell command with the Bash tool: touch session.txt . Then run that exact same command a second time."}]}}
+{"type":"control_response","response":{"subtype":"success","request_id":"d06ceb71-b24b-48a8-8d3e-b8cb7ef5b11d","response":{"behavior":"allow","updatedInput":{"command":"touch session.txt","description":"Create empty file session.txt"},"updatedPermissions":[{"type":"addRules","rules":[{"toolName":"Bash","ruleContent":"touch session.txt"}],"behavior":"allow","destination":"session"}]}}}

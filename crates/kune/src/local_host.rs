@@ -4,8 +4,9 @@ use anyhow::Context as _;
 use client::{ClientInfo, Connection, Transport, TransportError};
 use futures::{FutureExt, future::BoxFuture};
 use gpui::{App, Global};
-use host::{FakeHarness, Host, HostConfig};
+use host::{ClaudeCode, FakeHarness, Host, HostConfig};
 use identity::Identity;
+use settings::Settings as _;
 
 /// GPUI only waits 200 ms for quit handlers; stopping the host can take longer.
 const SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(3);
@@ -30,7 +31,9 @@ pub fn init(identity: Identity, cx: &mut App) -> anyhow::Result<()> {
         name: "kune".into(),
         version: env!("CARGO_PKG_VERSION").into(),
     };
-    let mut config = HostConfig::new(identity, paths::host_db_file());
+    let claude_path = cx.device_settings().claude_path.clone();
+    let mut config = HostConfig::new(identity, paths::host_db_file())
+        .harness(ClaudeCode::new(claude_path.as_deref()));
     if cfg!(debug_assertions) {
         config = config.harness(FakeHarness::new());
     }

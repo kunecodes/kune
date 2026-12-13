@@ -1,0 +1,3 @@
+{"type":"user","message":{"role":"user","content":[{"type":"text","text":"Write a 40-line poem about the sea, one long line at a time."}]}}
+{"type":"control_request","request_id":"kune_1","request":{"subtype":"interrupt"}}
+{"type":"user","message":{"role":"user","content":[{"type":"text","text":"Reply with exactly the word: ok"}]}}

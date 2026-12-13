@@ -1,3 +1,4 @@
+mod claude_code;
 mod fake;
 
 use std::{io, path::PathBuf};
@@ -8,7 +9,7 @@ use protocol::{
 };
 use tokio::sync::mpsc;
 
-pub use self::fake::FakeHarness;
+pub use self::{claude_code::ClaudeCode, fake::FakeHarness};
 
 const INPUT_BUFFER: usize = 16;
 const OUTPUT_BUFFER: usize = 256;

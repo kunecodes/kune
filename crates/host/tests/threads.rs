@@ -359,7 +359,9 @@ async fn a_session_that_ignores_stop_is_dropped_after_the_grace() {
 
     client.send_message(thread.id, "again").await.unwrap();
     client
-        .follow(&mut state, |s| s.sessions.len() == 2 && s.active_turn.is_some())
+        .follow(&mut state, |s| {
+            s.sessions.len() == 2 && s.active_turn.is_some()
+        })
         .await;
     host.shutdown().await;
 }

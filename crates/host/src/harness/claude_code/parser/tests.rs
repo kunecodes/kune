@@ -1,0 +1,646 @@
+use protocol::{Seq, ThreadId, ThreadState};
+
+use super::*;
+
+// Claude's recorded stdout, and what Kune wrote to its stdin.
+struct Fixture {
+    stdout: &'static str,
+    stdin: &'static str,
+}
+
+macro_rules! fixture {
+    ($name:literal) => {
+        Fixture {
+            stdout: include_str!(concat!(
+                env!("CARGO_MANIFEST_DIR"),
+                "/tests/fixtures/claude_code/",
+                $name,
+                ".jsonl"
+            )),
+            stdin: include_str!(concat!(
+                env!("CARGO_MANIFEST_DIR"),
+                "/tests/fixtures/claude_code/",
+                $name,
+                ".stdin.jsonl"
+            )),
+        }
+    };
+}
+
+const PLAIN: Fixture = fixture!("plain");
+const TOOL: Fixture = fixture!("tool_call");
+const APPROVAL: Fixture = fixture!("approval");
+const INTERRUPT: Fixture = fixture!("interrupt");
+const INTERRUPT_APPROVAL: Fixture = fixture!("interrupt_approval");
+const ERROR: Fixture = fixture!("error");
+const RESUME: Fixture = fixture!("resume");
+
+// A recording replayed through the parser, playing Kune's side from the recorded stdin.
+struct Replay {
+    outputs: Vec<HarnessOutput>,
+    state: ThreadState,
+    // Every delta landed on an in-progress item.
+    deltas_applied: bool,
+}
+
+impl Replay {
+    fn events(&self) -> impl Iterator<Item = &ThreadEvent> {
+        self.outputs.iter().filter_map(|o| match o {
+            HarnessOutput::Event(event) => Some(event),
+            _ => None,
+        })
+    }
+
+    fn outcomes(&self) -> Vec<TurnOutcome> {
+        self.events()
+            .filter_map(|e| match e {
+                ThreadEvent::TurnCompleted { outcome, .. } => Some(*outcome),
+                _ => None,
+            })
+            .collect()
+    }
+
+    fn costs(&self) -> Vec<f64> {
+        self.events()
+            .filter_map(|e| match e {
+                ThreadEvent::TurnCompleted { usage, .. } => usage.cost_usd,
+                _ => None,
+            })
+            .collect()
+    }
+
+    fn kinds(&self) -> Vec<&ItemKind> {
+        self.state.items.iter().map(|i| &i.kind).collect()
+    }
+
+    fn assistant_texts(&self) -> Vec<&str> {
+        self.state
+            .items
+            .iter()
+            .filter_map(|i| match &i.kind {
+                ItemKind::AssistantMessage { text } => Some(text.as_str()),
+                _ => None,
+            })
+            .collect()
+    }
+
+    fn tool_calls(&self) -> Vec<(&Item, &ToolCall)> {
+        self.state
+            .items
+            .iter()
+            .filter_map(|i| match &i.kind {
+                ItemKind::ToolCall(call) => Some((i, call)),
+                _ => None,
+            })
+            .collect()
+    }
+
+    fn approvals(&self) -> Vec<(&Approval, ApprovalDecision)> {
+        self.events()
+            .filter_map(|e| match e {
+                ThreadEvent::ApprovalRequested(approval) => Some(approval),
+                _ => None,
+            })
+            .map(|approval| {
+                let decision = self
+                    .events()
+                    .find_map(|e| match e {
+                        ThreadEvent::ApprovalResolved {
+                            approval_id,
+                            decision,
+                            ..
+                        } if *approval_id == approval.id => Some(*decision),
+                        _ => None,
+                    })
+                    .expect("every approval is resolved");
+                (approval, decision)
+            })
+            .collect()
+    }
+
+    fn session_infos(&self) -> Vec<(Option<&str>, Option<&str>)> {
+        self.outputs
+            .iter()
+            .filter_map(|o| match o {
+                HarnessOutput::SessionInfo {
+                    harness_session_id,
+                    model,
+                } => Some((harness_session_id.as_deref(), model.as_deref())),
+                _ => None,
+            })
+            .collect()
+    }
+}
+
+fn json(line: &str) -> Value {
+    serde_json::from_str(line).unwrap()
+}
+
+fn decision(response: &Value) -> ApprovalDecision {
+    match response["behavior"].as_str() {
+        Some("allow") if response.get("updatedPermissions").is_some() => {
+            ApprovalDecision::AllowForSession
+        }
+        Some("allow") => ApprovalDecision::Allow,
+        _ => ApprovalDecision::Deny,
+    }
+}
+
+// Feeds the recorded stdout through a parser, sending each recorded user message before the `init`
+// that opens its turn, answering approvals as recorded, and interrupting where the
+// recording did. Every line Kune writes must match the recorded stdin.
+fn replay(fixture: &Fixture, resume: Option<&str>) -> Replay {
+    let session_id = SessionId::generate();
+    let mut parser = Parser::new(session_id, resume.map(str::to_owned));
+    let mut recorded: Vec<Option<Value>> = fixture.stdin.lines().map(|l| Some(json(l))).collect();
+    let mut outputs = Vec::new();
+    let mut written = Vec::new();
+    let mut take = |kind: &str, request_id: Option<&str>| -> Option<Value> {
+        let slot = recorded.iter_mut().find(|slot| {
+            slot.as_ref().is_some_and(|v| match kind {
+                "user" => v["type"] == "user",
+                "interrupt" => v["request"]["subtype"] == "interrupt",
+                _ => v["response"]["request_id"].as_str() == request_id,
+            })
+        })?;
+        slot.take()
+    };
+
+    for line in fixture.stdout.lines() {
+        let value = json(line);
+        if value["subtype"] == "init" && parser.turn.is_none() {
+            let message = take("user", None).expect("a recorded user message");
+            let content = serde_json::from_value(message["message"]["content"].clone()).unwrap();
+            let sent = parser.send(content);
+            outputs.extend(sent.outputs);
+            written.push((sent.stdin, message));
+        }
+        if (value["type"] == "control_cancel_request" || value["type"] == "control_response")
+            && let Some(request) = take("interrupt", None)
+        {
+            written.push((parser.interrupt().stdin, request));
+        }
+        let actions = parser.line(line);
+        assert!(actions.stdin.is_empty(), "unexpected stdin for {line}");
+        let requested = actions.outputs.iter().find_map(|o| match o {
+            HarnessOutput::Event(ThreadEvent::ApprovalRequested(approval)) => Some(approval.id),
+            _ => None,
+        });
+        outputs.extend(actions.outputs);
+        if let Some(approval_id) = requested
+            && let Some(response) = take("response", value["request_id"].as_str())
+        {
+            let resolved = parser.resolve(approval_id, decision(&response["response"]["response"]));
+            outputs.extend(resolved.outputs);
+            written.push((resolved.stdin, response));
+        }
+    }
+
+    assert!(
+        recorded.iter().all(Option::is_none),
+        "unused stdin: {recorded:?}"
+    );
+    for (lines, expected) in &written {
+        assert_eq!(lines.len(), 1);
+        assert_eq!(json(&lines[0]), *expected);
+    }
+    apply(outputs)
+}
+
+fn apply(outputs: Vec<HarnessOutput>) -> Replay {
+    let mut state = ThreadState::new(ThreadId::generate());
+    let mut seq = Seq::ZERO;
+    let mut deltas_applied = true;
+    for output in &outputs {
+        match output {
+            HarnessOutput::Event(event) => {
+                seq = seq.next();
+                state.apply(seq, event).unwrap();
+            }
+            HarnessOutput::Delta(delta) => deltas_applied &= state.apply_delta(delta),
+            _ => {}
+        }
+    }
+    Replay {
+        outputs,
+        state,
+        deltas_applied,
+    }
+}
+
+// The outputs as short labels, with each run of deltas folded into one `delta`.
+fn labels(outputs: &[HarnessOutput]) -> Vec<String> {
+    fn kind(item: &Item) -> String {
+        match &item.kind {
+            ItemKind::UserMessage { .. } => "user".into(),
+            ItemKind::AssistantMessage { .. } => "assistant".into(),
+            ItemKind::Reasoning { .. } => "reasoning".into(),
+            ItemKind::ToolCall(call) => format!("tool {}", call.name),
+            ItemKind::Error { .. } => "error".into(),
+            ItemKind::Unknown => "unknown".into(),
+        }
+    }
+    let mut labels: Vec<String> = Vec::new();
+    for output in outputs {
+        let label = match output {
+            HarnessOutput::Delta(_) if labels.last().is_some_and(|l| l == "delta") => continue,
+            HarnessOutput::Delta(_) => "delta".into(),
+            HarnessOutput::SessionInfo {
+                harness_session_id,
+                model,
+            } => format!(
+                "session_info{}{}",
+                if harness_session_id.is_some() {
+                    " id"
+                } else {
+                    ""
+                },
+                if model.is_some() { " model" } else { "" }
+            ),
+            HarnessOutput::Exited(reason) => format!("exited {reason:?}"),
+            HarnessOutput::Event(event) => match event {
+                ThreadEvent::TurnStarted { .. } => "turn_started".into(),
+                ThreadEvent::TurnCompleted { outcome, .. } => {
+                    format!("turn_completed {outcome:?}")
+                }
+                ThreadEvent::ItemStarted(item) => format!("started {}", kind(item)),
+                ThreadEvent::ItemCompleted(item) if item.status == ItemStatus::Completed => {
+                    format!("completed {}", kind(item))
+                }
+                ThreadEvent::ItemCompleted(item) => {
+                    format!("completed {} {:?}", kind(item), item.status)
+                }
+                ThreadEvent::ApprovalRequested(_) => "approval_requested".into(),
+                ThreadEvent::ApprovalResolved { decision, .. } => {
+                    format!("approval_resolved {decision:?}")
+                }
+                other => format!("{other:?}"),
+            },
+        };
+        labels.push(label);
+    }
+    labels
+}
+
+fn assert_events(fixture: &Fixture, resume: Option<&str>, expected: &[&str]) {
+    assert_eq!(labels(&replay(fixture, resume).outputs), expected);
+}
+
+const USER_TURN: [&str; 2] = ["turn_started", "completed user"];
+const REPLY: [&str; 3] = ["started assistant", "delta", "completed assistant"];
+
+#[test]
+fn each_fixture_produces_the_expected_events() {
+    let first = "session_info id model";
+    let done = "turn_completed Completed";
+    assert_events(
+        &PLAIN,
+        None,
+        &[
+            &USER_TURN[..],
+            &[first],
+            &REPLY,
+            &[done],
+            &USER_TURN,
+            &REPLY,
+            &[done],
+        ]
+        .concat(),
+    );
+    assert_events(
+        &TOOL,
+        None,
+        &[
+            &USER_TURN[..],
+            &[first, "started tool Read", "completed tool Read"],
+            &REPLY,
+            &[done],
+            &USER_TURN,
+            &["started tool Read", "completed tool Read Failed"],
+            &REPLY,
+            &[done],
+        ]
+        .concat(),
+    );
+    assert_events(
+        &APPROVAL,
+        None,
+        &[
+            &USER_TURN[..],
+            &[first, "started tool Bash", "approval_requested"],
+            &["approval_resolved Allow", "completed tool Bash"],
+            &REPLY,
+            &[done],
+            &USER_TURN,
+            &[
+                "started tool Bash",
+                "approval_requested",
+                "approval_resolved Deny",
+            ],
+            &["completed tool Bash Failed"],
+            &REPLY,
+            &[done],
+            &USER_TURN,
+            &["started tool Bash", "approval_requested"],
+            &["approval_resolved AllowForSession", "completed tool Bash"],
+            &["started tool Bash", "completed tool Bash"],
+            &REPLY,
+            &[done],
+        ]
+        .concat(),
+    );
+    assert_events(
+        &INTERRUPT,
+        None,
+        &[
+            &USER_TURN[..],
+            &[first],
+            &["turn_completed Interrupted"],
+            &USER_TURN,
+            &REPLY,
+            &[done],
+        ]
+        .concat(),
+    );
+    assert_events(
+        &INTERRUPT_APPROVAL,
+        None,
+        &[
+            &USER_TURN[..],
+            &[first, "started tool Bash", "approval_requested"],
+            &["approval_resolved Deny", "completed tool Bash Failed"],
+            &["turn_completed Interrupted"],
+            &USER_TURN,
+            &REPLY,
+            &[done],
+        ]
+        .concat(),
+    );
+    assert_events(
+        &ERROR,
+        None,
+        &[
+            &USER_TURN[..],
+            &[first, "completed error", "turn_completed Failed"],
+        ]
+        .concat(),
+    );
+    assert_events(
+        &RESUME,
+        Some("d9b5850d-dcfa-471e-aca6-32d45f1051ab"),
+        &[&USER_TURN[..], &["session_info model"], &REPLY, &[done]].concat(),
+    );
+}
+
+fn assert_settled(replay: &Replay) {
+    assert!(replay.deltas_applied, "a delta missed its item");
+    assert!(replay.state.active_turn.is_none());
+    assert!(replay.state.pending_approvals.is_empty());
+    assert!(
+        replay
+            .state
+            .items
+            .iter()
+            .all(|i| i.status != ItemStatus::InProgress),
+        "{:#?}",
+        replay.state.items
+    );
+}
+
+fn approx(a: f64, b: f64) -> bool {
+    (a - b).abs() < 1e-9
+}
+
+#[test]
+fn plain_answers_stream_into_one_item_per_block() {
+    let replay = replay(&PLAIN, None);
+    assert_settled(&replay);
+    assert_eq!(replay.assistant_texts(), ["hello", "bye"]);
+    assert_eq!(replay.outcomes(), [TurnOutcome::Completed; 2]);
+    assert!(matches!(replay.kinds()[0], ItemKind::UserMessage { .. }));
+    assert_eq!(
+        replay.session_infos(),
+        [(
+            Some("d9b5850d-dcfa-471e-aca6-32d45f1051ab"),
+            Some("claude-haiku-5-5")
+        )]
+    );
+    let costs = replay.costs();
+    assert!(approx(costs[0], 0.0024051800000000003));
+    assert!(approx(costs[0] + costs[1], 0.0046686));
+    assert_eq!(replay.state.usage.output_tokens, 8);
+}
+
+#[test]
+fn tool_calls_complete_with_their_results() {
+    let replay = replay(&TOOL, None);
+    assert_settled(&replay);
+    let calls = replay.tool_calls();
+    assert_eq!(calls.len(), 2);
+    let (item, call) = calls[0];
+    assert_eq!(item.status, ItemStatus::Completed);
+    assert_eq!(call.tool, ToolKind::Read);
+    assert_eq!(call.title, "/tmp/repo/README.md");
+    assert!(call.output.as_deref().unwrap().contains("# Demo"));
+    let (item, call) = calls[1];
+    assert_eq!(item.status, ItemStatus::Failed);
+    assert!(
+        call.output
+            .as_deref()
+            .unwrap()
+            .contains("File does not exist")
+    );
+    assert_eq!(replay.outcomes(), [TurnOutcome::Completed; 2]);
+}
+
+#[test]
+fn approvals_answer_with_control_responses() {
+    let replay = replay(&APPROVAL, None);
+    assert_settled(&replay);
+    let approvals = replay.approvals();
+    let decisions: Vec<_> = approvals.iter().map(|(_, d)| *d).collect();
+    assert_eq!(
+        decisions,
+        [
+            ApprovalDecision::Allow,
+            ApprovalDecision::Deny,
+            ApprovalDecision::AllowForSession
+        ]
+    );
+    let (approval, _) = approvals[0];
+    assert_eq!(approval.title, "Bash: touch approved.txt");
+    assert_eq!(
+        approval.detail.as_deref(),
+        Some("Create empty file approved.txt")
+    );
+
+    let calls = replay.tool_calls();
+    let statuses: Vec<_> = calls.iter().map(|(i, _)| i.status).collect();
+    assert_eq!(
+        statuses,
+        [
+            ItemStatus::Completed,
+            ItemStatus::Failed,
+            ItemStatus::Completed,
+            ItemStatus::Completed
+        ]
+    );
+    assert_eq!(approval.item_id, Some(calls[0].0.id));
+    assert_eq!(calls[0].1.tool, ToolKind::Shell);
+    assert_eq!(calls[0].1.title, "touch approved.txt");
+}
+
+#[test]
+fn interrupts_end_the_turn_as_interrupted() {
+    let replay = replay(&INTERRUPT, None);
+    assert_settled(&replay);
+    assert_eq!(
+        replay.outcomes(),
+        [TurnOutcome::Interrupted, TurnOutcome::Completed]
+    );
+    assert!(
+        !(replay.kinds().iter()).any(|k| matches!(k, ItemKind::Reasoning { .. })),
+        "the recorded thinking is empty, so it leaves no items"
+    );
+    assert_eq!(replay.assistant_texts(), ["ok"]);
+}
+
+#[test]
+fn thinking_gets_an_item_only_with_text_and_cut_off_items_are_interrupted() {
+    let mut parser = Parser::new(SessionId::generate(), None);
+    let mut outputs = parser.send(text_content("hi")).outputs;
+    let stream = |event: Value| json!({ "type": "stream_event", "event": event }).to_string();
+    let block = |index: usize, block: Value| {
+        stream(json!({ "type": "content_block_start", "index": index, "content_block": block }))
+    };
+    let delta = |index: usize, delta: Value| {
+        stream(json!({ "type": "content_block_delta", "index": index, "delta": delta }))
+    };
+    let assistant = |block: Value| {
+        json!({ "type": "assistant", "message": { "id": "m1", "content": [block] } }).to_string()
+    };
+    let thinking = |text: &str| json!({ "type": "thinking", "thinking": text });
+    let lines = [
+        stream(json!({ "type": "message_start", "message": { "id": "m1" } })),
+        block(0, thinking("")),
+        delta(0, json!({ "type": "thinking_delta", "thinking": "hmm" })),
+        assistant(thinking("hmm")),
+        block(1, thinking("")),
+        delta(1, json!({ "type": "thinking_delta", "thinking": "" })),
+        delta(1, json!({ "type": "signature_delta", "signature": "abc" })),
+        assistant(thinking("")),
+        block(2, json!({ "type": "text", "text": "" })),
+        delta(2, json!({ "type": "text_delta", "text": "par" })),
+    ];
+    for line in &lines {
+        outputs.extend(parser.line(line).outputs);
+    }
+    let interrupt = parser.interrupt();
+    assert_eq!(json(&interrupt.stdin[0])["request"]["subtype"], "interrupt");
+    let result = r#"{"type":"result","subtype":"error_during_execution","is_error":true}"#;
+    outputs.extend(parser.line(result).outputs);
+
+    assert_eq!(
+        labels(&outputs),
+        [
+            "turn_started",
+            "completed user",
+            "started reasoning",
+            "delta",
+            "completed reasoning",
+            "started assistant",
+            "delta",
+            "completed assistant Interrupted",
+            "turn_completed Interrupted",
+        ]
+    );
+    let replay = apply(outputs);
+    assert_settled(&replay);
+    assert_eq!(
+        replay.state.items[1].kind,
+        ItemKind::Reasoning { text: "hmm".into() }
+    );
+    assert_eq!(replay.assistant_texts(), ["par"]);
+}
+
+fn text_content(text: &str) -> Vec<ContentBlock> {
+    vec![ContentBlock::Text { text: text.into() }]
+}
+
+#[test]
+fn interrupting_a_pending_approval_denies_it() {
+    let replay = replay(&INTERRUPT_APPROVAL, None);
+    assert_settled(&replay);
+    let approvals = replay.approvals();
+    assert_eq!(approvals.len(), 1);
+    assert_eq!(approvals[0].1, ApprovalDecision::Deny);
+    assert_eq!(replay.tool_calls()[0].0.status, ItemStatus::Failed);
+    assert_eq!(
+        replay.outcomes(),
+        [TurnOutcome::Interrupted, TurnOutcome::Completed]
+    );
+}
+
+#[test]
+fn api_errors_become_error_items_and_fail_the_turn() {
+    let replay = replay(&ERROR, None);
+    assert_settled(&replay);
+    assert!(replay.kinds().iter().any(|k| matches!(
+        k,
+        ItemKind::Error { message } if message.contains("no-such-model-kune")
+    )));
+    assert_eq!(replay.outcomes(), [TurnOutcome::Failed]);
+    assert_eq!(replay.costs(), [0.0]);
+}
+
+#[test]
+fn resumed_sessions_count_only_their_own_cost() {
+    let id = "d9b5850d-dcfa-471e-aca6-32d45f1051ab";
+    let replay = replay(&RESUME, Some(id));
+    assert_settled(&replay);
+    assert_eq!(replay.session_infos(), [(None, Some("claude-haiku-5-5"))]);
+    assert_eq!(replay.assistant_texts(), ["hello bye"]);
+    assert!(approx(replay.costs()[0], 0.0009342900000000001));
+}
+
+#[test]
+fn unrecognized_lines_are_skipped() {
+    let mut parser = Parser::new(SessionId::generate(), None);
+    for line in [
+        "not json",
+        r#"{"type":"something_new","x":1}"#,
+        r#"{"type":"system","subtype":"status","status":"requesting"}"#,
+        r#"{"type":"stream_event","event":{"type":"brand_new"}}"#,
+    ] {
+        let actions = parser.line(line);
+        assert!(
+            actions.outputs.is_empty() && actions.stdin.is_empty(),
+            "{line}"
+        );
+    }
+}
+
+#[test]
+fn unsupported_control_requests_get_an_error_reply() {
+    let mut parser = Parser::new(SessionId::generate(), None);
+    let actions = parser.line(
+        r#"{"type":"control_request","request_id":"r1","request":{"subtype":"mcp_message"}}"#,
+    );
+    assert!(actions.outputs.is_empty());
+    let reply = json(&actions.stdin[0]);
+    assert_eq!(reply["response"]["subtype"], "error");
+    assert_eq!(reply["response"]["request_id"], "r1");
+}
+
+#[test]
+fn tools_map_to_kinds_and_titles() {
+    assert_eq!(tool_kind("MultiEdit"), ToolKind::Edit);
+    assert_eq!(tool_kind("Glob"), ToolKind::Search);
+    assert_eq!(tool_kind("Agent"), ToolKind::Task);
+    assert_eq!(tool_kind("WebFetch"), ToolKind::Fetch);
+    assert_eq!(tool_kind("TodoWrite"), ToolKind::Other);
+    let input = json!({ "command": "cargo test\ncargo clippy" });
+    assert_eq!(tool_title("Bash", &input), "cargo test");
+    assert_eq!(tool_title("Bash", &json!({})), "Bash");
+    assert_eq!(tool_title("TodoWrite", &input), "TodoWrite");
+}
