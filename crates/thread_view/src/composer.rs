@@ -25,6 +25,7 @@ const RADIUS_TALL: f32 = 14.;
 const MORPH: Duration = Duration::from_millis(200);
 const SEND_GAP: Pixels = px(4.);
 
+const ACCESS_PLACEHOLDER: &str = "Supervised";
 const MODEL_PLACEHOLDER: &str = "Opus 4.7";
 const EFFORT_PLACEHOLDER: &str = "High";
 
@@ -185,6 +186,33 @@ pub(crate) fn attach_button(radius: Pixels, cx: &App) -> impl IntoElement {
             )
             .with_tooltip(Tooltip::new("Attach files").side(Side::Top)),
     )
+}
+
+pub(crate) fn access_trigger(radius: Pixels, cx: &App) -> impl IntoElement {
+    let colors = &cx.theme().colors;
+    let (hover, text) = (colors.hover, colors.text);
+    div()
+        .id("composer-access")
+        .group("composer-access")
+        .flex_none()
+        .h(CONTROL)
+        .px(px(8.))
+        .flex()
+        .items_center()
+        .gap(px(6.))
+        .rounded(radius)
+        .text_size(px(13.))
+        .text_color(colors.muted)
+        .whitespace_nowrap()
+        .cursor_pointer()
+        .hover(move |style| style.bg(hover).text_color(text))
+        .child(
+            Icon::new(IconName::Lock)
+                .icon_size(IconSize::Small)
+                .text_color(colors.muted)
+                .group_hover("composer-access", move |style| style.text_color(text)),
+        )
+        .child(ACCESS_PLACEHOLDER)
 }
 
 pub(crate) fn model_trigger(radius: Pixels, cx: &App) -> impl IntoElement {

@@ -751,6 +751,7 @@ impl ThreadView {
             .flex()
             .items_center()
             .gap(px(2.))
+            .child(composer::access_trigger(frame.control_radius, cx))
             .child(composer::model_trigger(frame.control_radius, cx))
             .child(send)
             .child(self.shape.measure_controls());
