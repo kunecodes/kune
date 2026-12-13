@@ -1,4 +1,7 @@
+use std::collections::HashMap;
+
 use crate::{
+    highlight::CodeHighlighter,
     lines::Scanner,
     parse::{Block, parse},
     repair::repair,
@@ -12,8 +15,11 @@ pub struct Markdown {
     streaming: bool,
     stable: Vec<Block>,
     stable_len: usize,
+    stable_code_blocks: usize,
     tail: Vec<Block>,
     scanner: Scanner,
+    // By code block number in the message, for blocks still in the tail.
+    highlighters: HashMap<usize, CodeHighlighter>,
 }
 
 impl Markdown {
@@ -39,19 +45,73 @@ impl Markdown {
         if let Some(boundary) = self.scanner.advance(&self.source)
             && boundary > self.stable_len
         {
-            (self.stable).extend(parse(&self.source[self.stable_len..boundary]));
+            let mut blocks = parse(&self.source[self.stable_len..boundary]);
+            let mut number = self.stable_code_blocks;
+            highlight(&mut blocks, &mut number, &mut self.highlighters, true);
+            self.stable_code_blocks = number;
+            self.stable.extend(blocks);
             self.stable_len = boundary;
         }
         let tail = &self.source[self.stable_len..];
-        self.tail = if streaming {
+        let mut blocks = if streaming {
             parse(&repair(tail))
         } else {
             parse(tail)
         };
+        let mut number = self.stable_code_blocks;
+        highlight(&mut blocks, &mut number, &mut self.highlighters, false);
+        self.tail = blocks;
     }
 
     pub fn blocks(&self) -> impl Iterator<Item = &Block> {
         self.stable.iter().chain(&self.tail)
+    }
+}
+
+fn highlight(
+    blocks: &mut [Block],
+    number: &mut usize,
+    highlighters: &mut HashMap<usize, CodeHighlighter>,
+    finished: bool,
+) {
+    for block in blocks {
+        match block {
+            Block::Code {
+                lang,
+                text,
+                highlights,
+            } => {
+                let ix = *number;
+                *number += 1;
+                let Some(lang) = lang else {
+                    highlighters.remove(&ix);
+                    continue;
+                };
+                let continues = (highlighters.get(&ix)).is_some_and(|h| h.continues(lang, text));
+                if !continues {
+                    match CodeHighlighter::new(lang) {
+                        Some(highlighter) => highlighters.insert(ix, highlighter),
+                        None => {
+                            highlighters.remove(&ix);
+                            continue;
+                        }
+                    };
+                }
+                if let Some(highlighter) = highlighters.get_mut(&ix) {
+                    *highlights = highlighter.highlight(text);
+                }
+                if finished {
+                    highlighters.remove(&ix);
+                }
+            }
+            Block::List { items, .. } => {
+                for item in items {
+                    highlight(&mut item.blocks, number, highlighters, finished);
+                }
+            }
+            Block::Quote(blocks) => highlight(blocks, number, highlighters, finished),
+            _ => {}
+        }
     }
 }
 
@@ -73,8 +133,19 @@ mod tests {
         }
         markdown.set_source(DOC, false);
         let streamed: Vec<_> = markdown.blocks().cloned().collect();
-        assert_eq!(streamed, parse(DOC));
+        let at_once: Vec<_> = Markdown::new(DOC, false).blocks().cloned().collect();
+        assert_eq!(streamed, at_once);
         assert!(markdown.stable.len() > 5);
+        assert!(markdown.highlighters.is_empty());
+
+        let mut plain = streamed;
+        for block in &mut plain {
+            if let Block::Code { highlights, .. } = block {
+                assert!(!highlights.is_empty());
+                highlights.clear();
+            }
+        }
+        assert_eq!(plain, parse(DOC));
     }
 
     fn inline_texts(blocks: &[Block], out: &mut Vec<String>) {

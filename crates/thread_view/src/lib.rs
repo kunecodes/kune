@@ -25,6 +25,7 @@ const CONTEXT: &str = "ThreadView";
 
 // Call after `keymap::init`.
 pub fn init(cx: &mut App) {
+    markdown::warm_up();
     keymap::register(
         cx,
         [

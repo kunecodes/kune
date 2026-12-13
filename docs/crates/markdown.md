@@ -8,8 +8,9 @@ Markdown for agent messages, built to render while it streams: parsing with `pul
 - `.set_source(source, streaming)` is cheap to call every frame: nothing happens if the source and flag are unchanged. A source that extends the previous one is parsed incrementally (see [Streaming](#streaming)); any other source starts over. `streaming: true` turns on the [tail repair](#tail-repair); pass `false` once the message is final.
 - `render_markdown(&markdown, id, MarkdownStyle, cx) -> AnyElement` — the blocks as GPUI elements. `id` (a `SharedString` prefix) must be unique among its siblings; links, code block scrolling and copy buttons get `ElementId::NamedInteger(id, n)`. Text color is inherited from the parent, so a muted container renders muted markdown.
 - `MarkdownStyle { text_size }` — base size (default `TextSize::Medium`, 13px); headings scale from it.
-- `parse(&str) -> Vec<Block>` — one-shot parse, no repair.
-- Types: `Block` (`Paragraph`, `Heading { level, content }`, `Code { lang, text }`, `List { start, items }`, `Quote`, `Table { alignments, head, rows }`, `Rule`), `ListItem { checked, blocks }`, `Inline { text, spans, links }`, `Span { range, style }`, `InlineStyle { bold, italic, strikethrough, code, link }`, `Link { range, url }`, `Alignment`.
+- `parse(&str) -> Vec<Block>` — one-shot parse, no repair and no highlighting.
+- `warm_up()` — loads the syntax set on a background thread so the first code block doesn't wait for it. `thread_view::init` calls it.
+- Types: `Block` (`Paragraph`, `Heading { level, content }`, `Code { lang, text, highlights }`, `List { start, items }`, `Quote`, `Table { alignments, head, rows }`, `Rule`), `ListItem { checked, blocks }`, `Inline { text, spans, links }`, `Span { range, style }`, `InlineStyle { bold, italic, strikethrough, code, link }`, `Link { range, url }`, `Alignment`, `Token` (a highlighted code token's kind).
 
 ```rust
 let markdown = self.cache.entry(item.id).or_default();
@@ -38,11 +39,18 @@ While streaming, the tail is fixed up before parsing so it renders the way it wi
 - Held back for a moment: a last line of only backticks or tildes (a fence being typed), a `-` / `=` line under text (would make a setext heading), a table until its delimiter row is complete, and a lone `|` starting a row.
 - Inside an open fence nothing changes: the code block runs to the end.
 
+## Highlighting
+
+- Code blocks with a known language are highlighted with `syntect` and bat's syntax set from `two-face` (Rust, TypeScript/TSX, Python, Go, TOML, YAML, Dockerfile, diff, …). Aliases: `sh`/`shell`/`zsh`/`console` → bash, `jsonc` → json, `yml`, `ps1`/`pwsh`, `golang`, `c++`, `c#`/`csharp`, `objc`. No language, `text`, or an unknown one stays plain.
+- Scopes map to a few `Token` kinds through scope selectors in `highlight.rs` (`SELECTORS`): comment, keyword, string, number, constant, function, type, tag, attribute, property, inserted, deleted. Operators and punctuation stay the text color. The selectors run through syntect's theme matching, so the most specific one wins; tokens travel as fake colors and are decoded after.
+- Incremental like the parsing: each code block still in the tail keeps a `CodeHighlighter` (by its number in the message) holding the parser state after its last whole line, so an update only highlights the new lines, plus the unfinished last one from a copy of the state. A block that's moved into the stable part is highlighted once more and its highlighter dropped. A changed language or a rewritten block starts over.
+- The regex crates and `syntect` are built with `opt-level = 3` in the dev profile too (root `Cargo.toml`); unoptimized they're too slow for the UI thread. In dev, a 600-line block takes ~60ms once, and streaming one costs ~0.3ms per update.
+
 ## Rendering
 
 - Paragraphs: `StyledText` with highlights (bold is semibold, italic, strikethrough; inline code in `MONOSPACE` on `raised`; links in `info`, underlined at 40%). Text with links is an `InteractiveText`; clicking opens `http(s)` and `mailto` URLs with `cx.open_url`, other URLs (relative paths) do nothing.
 - Headings: semibold, 1.45× / 1.25× / 1.1× the base size for levels 1–3, base size below; 4px extra above levels 1–2.
-- Code blocks: `surface` box with a `border` border and 8px corners; a 28px header with the language (muted, 11px) and a ghost copy button; the code unwrapped in `MONOSPACE` at 1px under the base size, scrolling horizontally (`restrict_scroll_to_axis`, so the wheel still scrolls the timeline).
+- Code blocks: `surface` box with a `border` border and 8px corners; a 28px header with the language (muted, 11px) and a ghost copy button; the code unwrapped in `MONOSPACE` at 1px under the base size, colored by the theme's `syntax` colors (comments italic), scrolling horizontally (`restrict_scroll_to_axis`, so the wheel still scrolls the timeline).
 - Lists: muted markers in a fixed column (`•`, `◦`, `▪` by depth; `N.` right-aligned for ordered lists; a 14px checkbox for tasks), 4px between items.
 - Quotes: muted, 2px `border` line on the left. Rules: 1px `border` line.
 - Tables: equal-width columns that wrap, `border` grid with 6px corners, semibold header on `surface`, cell alignment from the delimiter row.
@@ -50,15 +58,14 @@ While streaming, the tail is fixed up before parsing so it renders the way it wi
 
 ## Tests
 
-Unit tests per module: span flattening, links and bare URLs, lists, code and tables (`parse`); boundaries (`lines`); each repair rule (`repair`); and in `stream`, that streaming a sample document char by char ends up equal to parsing it at once and never shows `*`, `` ` ``, `|`, `[` or a lone `-` as text along the way.
+Unit tests per module: tokens for Rust, language aliases, and that highlighting a growing block matches highlighting it at once (`highlight`); span flattening, links and bare URLs, lists, code and tables (`parse`); boundaries (`lines`); each repair rule (`repair`); and in `stream`, that streaming a sample document char by char ends up equal to parsing it at once (highlights included) and never shows `*`, `` ` ``, `|`, `[` or a lone `-` as text along the way.
 
 ## Not yet
 
-- Syntax highlighting in code blocks.
 - Selecting text (GPUI text isn't selectable); copy is per code block for now.
 - Footnotes, math, reference-style link definitions split across a block boundary.
 
 ## Dependencies
 
-- `gpui`, `pulldown-cmark`
+- `gpui`, `pulldown-cmark`, `syntect` (`regex-fancy`, no Oniguruma), `two-face` (bat's syntax set)
 - [`theme`](theme.md), [`ui`](ui.md)

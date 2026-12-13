@@ -1,10 +1,12 @@
+use std::ops::Range;
+
 use gpui::{
     AnyElement, App, ClipboardItem, Div, ElementId, FontStyle, FontWeight, HighlightStyle,
     InteractiveElement, InteractiveText, IntoElement, ParentElement, Pixels, SharedString,
     StatefulInteractiveElement, StrikethroughStyle, Styled, StyledText, UnderlineStyle, div,
     prelude::FluentBuilder, px, relative,
 };
-use theme::{ActiveTheme, ThemeColors};
+use theme::{ActiveTheme, SyntaxColors, ThemeColors};
 use ui::{
     Button, ButtonSize, ButtonVariant, Color, Icon, IconName, IconSize, MONOSPACE, Text, TextSize,
     Tooltip, TooltipExt,
@@ -12,6 +14,7 @@ use ui::{
 
 use crate::{
     Markdown,
+    highlight::Token,
     parse::{Alignment, Block, Inline, InlineStyle, ListItem},
 };
 
@@ -46,6 +49,7 @@ pub fn render_markdown(
         next: 0,
         style,
         colors: cx.theme().colors.clone(),
+        syntax: cx.theme().syntax.clone(),
     };
     renderer
         .blocks(markdown.blocks(), 0, BLOCK_GAP)
@@ -59,6 +63,7 @@ struct Renderer {
     next: u64,
     style: MarkdownStyle,
     colors: ThemeColors,
+    syntax: SyntaxColors,
 }
 
 impl Renderer {
@@ -94,7 +99,11 @@ impl Renderer {
         match block {
             Block::Paragraph(inline) => self.inline(inline),
             Block::Heading { level, content } => self.heading(*level, content),
-            Block::Code { lang, text } => self.code_block(lang.clone(), text.clone()),
+            Block::Code {
+                lang,
+                text,
+                highlights,
+            } => self.code_block(lang.clone(), text.clone(), highlights),
             Block::List { start, items } => self.list(*start, items, depth),
             Block::Quote(blocks) => div()
                 .border_l_2()
@@ -178,8 +187,16 @@ impl Renderer {
             .into_any_element()
     }
 
-    fn code_block(&mut self, lang: Option<SharedString>, text: SharedString) -> AnyElement {
+    fn code_block(
+        &mut self,
+        lang: Option<SharedString>,
+        text: SharedString,
+        highlights: &[(Range<usize>, Token)],
+    ) -> AnyElement {
         let copied = text.clone();
+        let code = StyledText::new(text).with_highlights(
+            (highlights.iter()).map(|(range, token)| (range.clone(), self.token_style(*token))),
+        );
         let header = div()
             .flex()
             .items_center()
@@ -218,7 +235,7 @@ impl Renderer {
                     .text_size(self.style.text_size - px(1.))
                     .line_height(relative(1.5))
                     .whitespace_nowrap()
-                    .child(text),
+                    .child(code),
             );
         div()
             .flex()
@@ -231,6 +248,29 @@ impl Renderer {
             .child(header)
             .child(body)
             .into_any_element()
+    }
+
+    fn token_style(&self, token: Token) -> HighlightStyle {
+        let syntax = &self.syntax;
+        let color = match token {
+            Token::Comment => syntax.comment,
+            Token::Keyword => syntax.keyword,
+            Token::String => syntax.string,
+            Token::Number => syntax.number,
+            Token::Constant => syntax.constant,
+            Token::Function => syntax.function,
+            Token::Type => syntax.r#type,
+            Token::Tag => syntax.tag,
+            Token::Attribute => syntax.attribute,
+            Token::Property => syntax.property,
+            Token::Inserted => syntax.inserted,
+            Token::Deleted => syntax.deleted,
+        };
+        HighlightStyle {
+            color: Some(color),
+            font_style: (token == Token::Comment).then_some(FontStyle::Italic),
+            ..HighlightStyle::default()
+        }
     }
 
     fn list(&mut self, start: Option<u64>, items: &[ListItem], depth: usize) -> AnyElement {

@@ -14,5 +14,19 @@
     "danger": "#ff6b6b",
     "warning": "#f5b85c",
     "info": "#6fb3f2"
+  },
+  "syntax": {
+    "comment": "#6c6c74",
+    "keyword": "#c3a6f2",
+    "string": "#a3d39c",
+    "number": "#f2b279",
+    "constant": "#e8a0bf",
+    "function": "#7fb8f0",
+    "type": "#e5c07b",
+    "tag": "#f08c8c",
+    "attribute": "#e5c07b",
+    "property": "#8cc8dc",
+    "inserted": "#8fd68b",
+    "deleted": "#ff6b6b"
   }
 }

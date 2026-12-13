@@ -98,7 +98,7 @@ One open thread, or a new thread's draft, as a workspace tab: the timeline above
 
 ## Not yet
 
-- Code highlighting, tool call cards with output and diffs; showing an approval's full input.
+- Tool call cards with output and diffs; showing an approval's full input.
 - Attachments, a scrollbar, selecting text, copying a message.
 
 ## Dependencies

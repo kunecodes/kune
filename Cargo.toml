@@ -21,14 +21,26 @@ rust-embed ={ version = "8.14.0", features = ["include-exclude"] }
 serde = { version = "1.0.230", features = ["derive"] }
 serde_json = "1.0.157"
 snow = "0.10.3"
+syntect = { version = "5.3.0", default-features = false, features = ["parsing", "regex-fancy"] }
 tempfile = "3.27.0"
 thiserror = "2.0.21"
 tokio = "1.54.1"
 tracing = "0.1.44"
 tracing-appender = "0.2.5"
 tracing-subscriber = { version = "0.3.23", features = ["env-filter", "tracing-log"] }
+two-face = { version = "0.5.3", default-features = false, features = ["syntect-fancy"] }
 unicode-segmentation = "1.14.0"
 uuid = { version = "1.29.3", features = ["v7", "serde"] }
 which = "8.0.7"
 x25519-dalek = { version = "3.0.0", features = ["static_secrets"] }
 zeroize = "1.9.2"
+
+# Syntax highlighting runs regexes on the UI thread; unoptimized it's too slow even in dev.
+[profile.dev.package]
+bincode.opt-level = 3
+fancy-regex.opt-level = 3
+flate2.opt-level = 3
+miniz_oxide.opt-level = 3
+regex-automata.opt-level = 3
+regex-syntax.opt-level = 3
+syntect.opt-level = 3

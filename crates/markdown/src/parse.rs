@@ -6,6 +6,8 @@ use pulldown_cmark::{
     TextMergeStream,
 };
 
+use crate::highlight::Token;
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct InlineStyle {
     pub bold: bool,
@@ -58,6 +60,8 @@ pub enum Block {
     Code {
         lang: Option<SharedString>,
         text: SharedString,
+        // Filled in by `Markdown`; `parse` leaves it empty.
+        highlights: Vec<(Range<usize>, Token)>,
     },
     List {
         start: Option<u64>,
@@ -354,6 +358,7 @@ impl Builder {
                     self.push_block(Block::Code {
                         lang,
                         text: text.into(),
+                        highlights: Vec::new(),
                     });
                 }
             }
@@ -576,7 +581,8 @@ mod tests {
             blocks[0],
             Block::Code {
                 lang: Some("rust".into()),
-                text: "fn main() {}".into()
+                text: "fn main() {}".into(),
+                highlights: Vec::new(),
             }
         );
         let Block::Table {

@@ -27,9 +27,26 @@ pub struct ThemeColors {
 }
 
 #[derive(Clone, Debug, Deserialize)]
+pub struct SyntaxColors {
+    pub comment: Hsla,
+    pub keyword: Hsla,
+    pub string: Hsla,
+    pub number: Hsla,
+    pub constant: Hsla,
+    pub function: Hsla,
+    pub r#type: Hsla,
+    pub tag: Hsla,
+    pub attribute: Hsla,
+    pub property: Hsla,
+    pub inserted: Hsla,
+    pub deleted: Hsla,
+}
+
+#[derive(Clone, Debug, Deserialize)]
 pub struct Theme {
     pub name: String,
     pub colors: ThemeColors,
+    pub syntax: SyntaxColors,
 }
 
 impl Global for Theme {}
