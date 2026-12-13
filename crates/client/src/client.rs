@@ -8,11 +8,11 @@ use gpui::{App, AppContext, AsyncApp, Entity, Global, Task};
 use protocol::{
     ApprovalDecision, ApprovalId, ClientMessage, Command, ContentBlock, DeviceId, ErrorCode,
     HarnessId, HarnessInfo, HostMessage, HostPath, Project, ProjectId, ProtocolError,
-    ProtocolVersion, Reply, RequestId, Thread, ThreadId,
+    ProtocolVersion, Reply, RequestId, Seq, Stream, Thread, ThreadId,
 };
 use tokio::sync::mpsc;
 
-use crate::{ClientError, Connection, Transport};
+use crate::{ClientError, Connection, HostStore, Transport};
 
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
 const MIN_BACKOFF: Duration = Duration::from_millis(250);
@@ -45,6 +45,7 @@ pub enum ConnectionStatus {
 pub fn init(transport: impl Transport, info: ClientInfo, cx: &mut App) {
     let inner = Rc::new(Inner {
         status: cx.new(|_| ConnectionStatus::Connecting),
+        host_store: cx.new(|_| HostStore::default()),
         state: RefCell::default(),
     });
     let run = cx.spawn({
@@ -64,6 +65,7 @@ impl Global for Client {}
 
 struct Inner {
     status: Entity<ConnectionStatus>,
+    host_store: Entity<HostStore>,
     state: RefCell<State>,
 }
 
@@ -80,6 +82,10 @@ impl Client {
 
     pub fn status(&self) -> Entity<ConnectionStatus> {
         self.inner.status.clone()
+    }
+
+    pub fn host_store(&self) -> Entity<HostStore> {
+        self.inner.host_store.clone()
     }
 
     /// Sends `command` and resolves with the `Response` carrying the same `RequestId`. Fails
@@ -312,7 +318,7 @@ async fn session(
     if tx.send(hello).await.is_err() {
         return Ended::Closed { welcomed: false };
     }
-    inner.state.borrow_mut().outbox = Some(tx);
+    inner.state.borrow_mut().outbox = Some(tx.clone());
 
     let mut welcomed = false;
     let ended = loop {
@@ -326,12 +332,31 @@ async fn session(
                 tracing::info!(?host_id, host_name, "connected to the host");
                 welcomed = true;
                 inner.set_status(ConnectionStatus::Connected { host_id, host_name }, cx);
+                let since = inner
+                    .host_store
+                    .update(cx, |store, _| store.subscribe_since());
+                if subscribe_host(&tx, since).await.is_err() {
+                    break Ended::Closed { welcomed };
+                }
             }
             HostMessage::Rejected { error } => break Ended::Rejected(error),
             HostMessage::Response { id, result } => inner.resolve(id, result),
-            HostMessage::HostSnapshot { .. }
-            | HostMessage::HostEvent { .. }
-            | HostMessage::ThreadSnapshot { .. }
+            HostMessage::HostSnapshot { state } => {
+                inner
+                    .host_store
+                    .update(cx, |store, cx| store.apply_snapshot(state, cx));
+            }
+            HostMessage::HostEvent { seq, event } => {
+                let resubscribe = inner
+                    .host_store
+                    .update(cx, |store, cx| store.apply_event(seq, &event, cx));
+                if let Some(since) = resubscribe
+                    && subscribe_host(&tx, Some(since)).await.is_err()
+                {
+                    break Ended::Closed { welcomed };
+                }
+            }
+            HostMessage::ThreadSnapshot { .. }
             | HostMessage::ThreadEvent { .. }
             | HostMessage::ThreadDelta { .. } => {}
             HostMessage::Pong => {}
@@ -340,6 +365,14 @@ async fn session(
     };
     inner.disconnect();
     ended
+}
+
+async fn subscribe_host(
+    tx: &mpsc::Sender<ClientMessage>,
+    since: Option<Seq>,
+) -> Result<(), mpsc::error::SendError<ClientMessage>> {
+    let stream = Stream::Host;
+    tx.send(ClientMessage::Subscribe { stream, since }).await
 }
 
 #[cfg(test)]
@@ -414,6 +447,16 @@ mod tests {
             });
         }
 
+        fn subscribed_host(&mut self) -> Option<Seq> {
+            match self.recv() {
+                ClientMessage::Subscribe {
+                    stream: Stream::Host,
+                    since,
+                } => since,
+                other => panic!("expected a host subscription, got {other:?}"),
+            }
+        }
+
         fn request_id(&mut self) -> RequestId {
             match self.recv() {
                 ClientMessage::Request { id, .. } => id,
@@ -439,6 +482,12 @@ mod tests {
         (transport, host)
     }
 
+    fn connect(host: &mut FakeHost, cx: &mut TestAppContext) -> Option<Seq> {
+        host.welcome();
+        cx.run_until_parked();
+        host.subscribed_host()
+    }
+
     fn status(cx: &mut TestAppContext) -> ConnectionStatus {
         cx.update(|cx| Client::global(cx).status().read(cx).clone())
     }
@@ -447,8 +496,7 @@ mod tests {
     fn welcome_connects(cx: &mut TestAppContext) {
         let (_transport, mut host) = start(cx);
         assert_eq!(status(cx), ConnectionStatus::Connecting);
-        host.welcome();
-        cx.run_until_parked();
+        connect(&mut host, cx);
         assert!(matches!(
             status(cx),
             ConnectionStatus::Connected { host_name, .. } if host_name == "test host"
@@ -479,8 +527,7 @@ mod tests {
     #[gpui::test]
     async fn replies_match_by_request_id(cx: &mut TestAppContext) {
         let (_transport, mut host) = start(cx);
-        host.welcome();
-        cx.run_until_parked();
+        connect(&mut host, cx);
 
         let harnesses = cx.update(|cx| Client::global(cx).list_harnesses(cx));
         let removed = cx.update(|cx| Client::global(cx).remove_project(ProjectId::generate(), cx));
@@ -498,8 +545,7 @@ mod tests {
     #[gpui::test]
     async fn wrong_reply_type_is_unexpected(cx: &mut TestAppContext) {
         let (_transport, mut host) = start(cx);
-        host.welcome();
-        cx.run_until_parked();
+        connect(&mut host, cx);
 
         let harnesses = cx.update(|cx| Client::global(cx).list_harnesses(cx));
         cx.run_until_parked();
@@ -511,8 +557,7 @@ mod tests {
     #[gpui::test]
     async fn requests_time_out(cx: &mut TestAppContext) {
         let (_transport, mut host) = start(cx);
-        host.welcome();
-        cx.run_until_parked();
+        connect(&mut host, cx);
 
         let request = cx.update(|cx| Client::global(cx).list_harnesses(cx));
         cx.run_until_parked();
@@ -527,8 +572,7 @@ mod tests {
     #[gpui::test]
     async fn disconnect_fails_pending_and_reconnects(cx: &mut TestAppContext) {
         let (transport, mut host) = start(cx);
-        host.welcome();
-        cx.run_until_parked();
+        connect(&mut host, cx);
 
         let request = cx.update(|cx| Client::global(cx).list_harnesses(cx));
         cx.run_until_parked();
@@ -544,9 +588,66 @@ mod tests {
 
         cx.executor().advance_clock(MAX_BACKOFF);
         cx.run_until_parked();
-        next.welcome();
-        cx.run_until_parked();
+        assert_eq!(connect(&mut next, cx), None);
         assert!(matches!(status(cx), ConnectionStatus::Connected { .. }));
         assert_eq!(transport.attempts(), 2);
+    }
+
+    fn project(name: &str) -> Project {
+        Project {
+            id: ProjectId::generate(),
+            name: name.into(),
+            root: format!("/repos/{name}").into(),
+            created_at: protocol::Timestamp(0),
+        }
+    }
+
+    fn host_projects(cx: &mut TestAppContext) -> Vec<String> {
+        cx.update(|cx| {
+            let store = Client::global(cx).host_store();
+            let names = store.read(cx).projects().iter().map(|p| p.name.clone());
+            names.collect()
+        })
+    }
+
+    #[gpui::test]
+    fn host_stream_feeds_the_store(cx: &mut TestAppContext) {
+        let (transport, mut host) = start(cx);
+        assert_eq!(connect(&mut host, cx), None);
+
+        let state = protocol::HostState {
+            seq: Seq(10),
+            projects: vec![project("a")],
+            threads: vec![],
+        };
+        host.send(HostMessage::HostSnapshot { state });
+        let event = |name| protocol::HostEvent::ProjectAdded(project(name));
+        host.send(HostMessage::HostEvent {
+            seq: Seq(11),
+            event: event("b"),
+        });
+        cx.run_until_parked();
+        assert_eq!(host_projects(cx), ["a", "b"]);
+
+        host.send(HostMessage::HostEvent {
+            seq: Seq(13),
+            event: event("d"),
+        });
+        host.send(HostMessage::HostEvent {
+            seq: Seq(14),
+            event: event("e"),
+        });
+        cx.run_until_parked();
+        assert_eq!(host.subscribed_host(), Some(Seq(11)));
+        assert!(host.rx.try_recv().is_err());
+        assert_eq!(host_projects(cx), ["a", "b"]);
+
+        let mut next = transport.push();
+        drop(host);
+        cx.run_until_parked();
+        cx.executor().advance_clock(MAX_BACKOFF);
+        cx.run_until_parked();
+        assert_eq!(connect(&mut next, cx), Some(Seq(11)));
+        assert_eq!(host_projects(cx), ["a", "b"]);
     }
 }

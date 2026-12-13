@@ -6,4 +6,5 @@ mod transport;
 
 pub use client::{Client, ClientInfo, ConnectionStatus, init};
 pub use error::{ClientError, TransportError};
+pub use host_store::{HostStore, HostStoreEvent, ProjectThreads};
 pub use transport::{Connection, Transport};
