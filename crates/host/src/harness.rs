@@ -31,7 +31,7 @@ pub struct StartOptions {
     pub session_id: SessionId,
     pub thread_id: ThreadId,
     pub cwd: PathBuf,
-    /// The harness's own ID of an earlier session to continue, from `HarnessSessionId`.
+    /// The harness's own ID of an earlier session to continue, from `SessionInfo`.
     pub resume: Option<String>,
     pub model: Option<String>,
 }
@@ -61,8 +61,12 @@ pub enum HarnessInput {
 pub enum HarnessOutput {
     Event(ThreadEvent),
     Delta(ThreadDelta),
-    /// The harness's own session ID, which a later session can `resume`.
-    HarnessSessionId(String),
+    /// What the harness reports about its session. `None` fields are unchanged; the
+    /// `harness_session_id` is what a later session can `resume`.
+    SessionInfo {
+        harness_session_id: Option<String>,
+        model: Option<String>,
+    },
     /// The last output of a session.
     Exited(EndReason),
 }

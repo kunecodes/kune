@@ -86,8 +86,8 @@ A thread actor is a tokio task per active thread. It owns the thread's `ThreadLo
   - `Stop`: sends `Stop` if a session is running; otherwise does nothing.
   - `ResolveApproval`: `NotFound` unless the approval is pending. Sends `ResolveApproval`.
 - **Starting a session**: `Harness::start` with a new `SessionId`, the `cwd`, and `resume` set to the newest `harness_session_id` among the thread's sessions. The actor saves the session row and emits `SessionStarted`. An unavailable or uninstalled harness answers `InvalidState`, an unimplemented one `Unsupported`, and a failed spawn `Internal`.
-- **Session output**: `Event` is emitted as is; `Delta` goes to `ThreadLog::delta`; `HarnessSessionId` is saved on the session row and re-emitted as `SessionStarted` (the reducer replaces the earlier copy); `Exited(reason)` saves the session's end and emits `SessionEnded`. An output channel that closes without `Exited` ends the session as `Crashed`. A failed write is logged.
-- **Stopping**: when the host drops the handle (idle, archive, project removal, shutdown), the actor sends `Stop` to a running session and records its output until it exits; after 3 s it records the session as `Stopped` anyway. So a clean host shutdown leaves sessions `Stopped`, and only a crash leaves them open for the next start to mark `Crashed`.
+- **Session output**: `Event` is emitted as is; `Delta` goes to `ThreadLog::delta`; `SessionInfo` sets the session's `harness_session_id` and `model` (each when present) and, if either changed, saves the session row and re-emits it as `SessionStarted` (the reducer replaces the earlier copy); `Exited(reason)` saves the session's end and emits `SessionEnded`. An output channel that closes without `Exited` ends the session as `Crashed`. A failed write is logged.
+- **Stopping**: when the host drops the handle (idle, archive, project removal, shutdown), the actor sends `Stop` to a running session and records its output until it exits; after 5 s it records the session as `Stopped` anyway. So a clean host shutdown leaves sessions `Stopped`, and only a crash leaves them open for the next start to mark `Crashed`.
 - **Status**: after each event the actor works out the thread's status (`status_of`): `AwaitingApproval` if approvals are pending, else `Running` if a turn is active, else `Errored` if the last session crashed, else `Idle`. Approvals come first because they happen during a turn and would never show otherwise. When the status changes, it sends `ThreadStatus` to the host actor.
 - **Idle shutdown**: after the idle timeout with no messages, no subscribers and no running session, the actor sends `ThreadIdle` once. The host drops the handle; the actor handles anything already queued and exits when its inbox closes. A subscriber that arrived in that window sees its stream close and resubscribes, which starts a new actor.
 - `ThreadLog::load` replays the thread's stored events through the shared reducer (`ThreadState::apply`). There are no snapshot rows; add them only if loading gets slow.
@@ -167,13 +167,50 @@ pub trait Harness: Send + Sync + 'static {
 - `StartOptions { session_id, thread_id, cwd, resume, model }`. `resume` is the harness's own ID of an earlier session to continue.
 - `HarnessSession { input: mpsc::Sender<HarnessInput>, output: mpsc::Receiver<HarnessOutput> }`. Dropping `input` asks the adapter to shut down.
 - `HarnessInput`: `UserMessage(Vec<ContentBlock>)`, `ResolveApproval { approval_id, decision }`, `Interrupt`, `Stop`.
-- `HarnessOutput`: `Event(ThreadEvent)`, `Delta(ThreadDelta)`, `HarnessSessionId(String)`, `Exited(EndReason)` (always the last output).
+- `HarnessOutput`: `Event(ThreadEvent)`, `Delta(ThreadDelta)`, `SessionInfo { harness_session_id, model }` (both `Option`; `None` leaves the field as is), `Exited(EndReason)` (always the last output).
 - The adapter makes the `TurnId`s and `ItemId`s and sends finished protocol events: turns, items (including the user's message), approvals and their resolution. The thread actor only numbers, stores and broadcasts them. Session lifecycle is the actor's: it emits `SessionStarted` and turns `Exited` into `SessionEnded`.
 - `HarnessError`: `NotInstalled(name)`, `Spawn { name, source }`, `Unsupported(message)`.
 
 ### ClaudeCode
 
-`ClaudeCode::new(path)` resolves `path`, or `claude` on `PATH`, with `which` at construction; `binary()` returns it. `info()` is available if it was found. `start` answers `NotInstalled` without a binary, and `Unsupported` otherwise, until the adapter is written.
+One long-running `claude -p` process per session, talking `stream-json` over stdin and stdout. `claude_code.rs` runs the process; `claude_code/parser.rs` turns its output into protocol events and Kune's inputs into stdin lines, with no I/O; `claude_code/wire.rs` has the line types.
+
+- `ClaudeCode::new(path)` resolves `path` (`HostConfig::claude_path`), or `claude` on `PATH`, with `which`; `binary()` returns it. A background thread runs `claude --version` and `info().version` shows its first word once it's in. `info()` is available if the binary was found; `start` answers `NotInstalled` without it.
+- Launch, in the thread's `cwd`:
+
+  ```
+  claude -p --input-format stream-json --output-format stream-json --verbose
+         --include-partial-messages --permission-prompts host --permission-prompt-tool stdio
+         --permission-mode manual
+         (--session-id <kune session id> | --resume <harness_session_id>) [--model <model>]
+  ```
+
+  `--permission-prompt-tool stdio` is undocumented but required: without it the CLI denies prompts by itself (a `system/permission_denied` line) instead of asking. `--permission-mode manual` is forced for now, so a user's default mode (such as `bypassPermissions`) doesn't skip Kune's approvals; choosing a mode comes later. A new session uses its Kune `SessionId` (a UUIDv7) as the Claude session ID; `--resume` keeps the ID it was given. Either way the adapter reports it as `SessionInfo` before anything else, so it's saved even if the process dies.
+- Each user message is one stdin line: `{"type":"user","message":{"role":"user","content":[…]}}`. Text maps to text blocks, images to base64 image blocks, and `FileRef` to an `@path` text block.
+- Mapping stdout (lines that don't parse or that Kune doesn't use are logged at debug and skipped; unknown variants deserialize to `Other`):
+
+  | Claude output | Kune output |
+  | --- | --- |
+  | `system`/`init` (repeated every turn) | `SessionInfo` with whichever of `session_id` and `model` changed |
+  | `stream_event` `message_start` | remembers the API message ID |
+  | `stream_event` `content_block_start` (text, thinking) | `ItemStarted` (`AssistantMessage` / `Reasoning`, in progress) |
+  | `stream_event` `content_block_delta` (text, thinking) | `Delta::Text` for that block's item |
+  | `assistant` text / thinking | `ItemCompleted` on the streamed item; an `assistant` line with an `error` field (an API error) becomes an `Error` item |
+  | `assistant` tool_use | `ItemStarted` for a `ToolCall` |
+  | `user` tool_result | `ItemCompleted` for the tool call with its output, `Failed` if `is_error` |
+  | `result` | `TurnCompleted` with usage, cost and outcome |
+  | `control_request` `can_use_tool` | `ApprovalRequested`, linked to the tool call's item |
+  | `control_cancel_request` | `ApprovalResolved` (`Deny`) for that request |
+  | other `control_request`s | an error `control_response` on stdin, so the CLI doesn't wait |
+
+- Item IDs: streamed blocks are keyed by (API message ID, block index). Each `assistant` line carries one block of its message, in order, so the parser counts blocks per message to find the index and lands the final text on the item its deltas went to. Thinking arrives redacted (empty text), so `Reasoning` items are usually empty.
+- Turns: `UserMessage` writes the line and emits `TurnStarted` plus the user's message as a completed item. If Claude speaks without a turn, one is started. Output with a `parent_tool_use_id` (subagents) is skipped; the `Task` call's result carries the outcome.
+- `result`: the outcome is `Completed` for a successful result, else `Interrupted` if Kune interrupted the turn, else `Failed`. Items still open become `Interrupted` (or `Failed`), and approvals still pending are resolved as `Deny`. Usage maps `input_tokens`, `output_tokens`, `cache_read_input_tokens` and `cache_creation_input_tokens`. `total_cost_usd` is cumulative for the Claude session, across `--resume` too, so each turn stores the difference from the previous result; a process's first baseline is `total_cost_usd` minus the `costUSD`s in `model_usage_since_last_result`.
+- Approvals: the answer is a `control_response` on stdin, `{"type":"control_response","response":{"subtype":"success","request_id":…,"response":…}}` where the inner response is `{"behavior":"allow","updatedInput":<input>}` for `Allow`; the same plus `updatedPermissions` (the request's `addRules` suggestions with `destination: "session"`) for `AllowForSession`; and `{"behavior":"deny","message":…}` for `Deny`. The approval's title is `<tool>: <summary>` and its detail the request's `description`.
+- `Interrupt` (only during a turn): `{"type":"control_request","request_id":"kune_<n>","request":{"subtype":"interrupt"}}`. The CLI acks it, cancels a pending permission request with `control_cancel_request`, and ends the turn with an `error_during_execution` result.
+- `Stop` (or dropping `input`): closes stdin and keeps passing on output until the process exits; after 2 s it's killed. The session ends `Stopped`. A process that exits on its own ends `Completed` with code 0 and `Crashed { code, message }` otherwise, where the message is the last 20 lines of stderr. Stderr is also logged at debug.
+- Tool kinds: `Bash` → `Shell`, `Read` → `Read`, `Edit`/`MultiEdit` → `Edit`, `Write` → `Write`, `Grep`/`Glob` → `Search`, `WebFetch` → `Fetch`, `Task`/`Agent` → `Task`, anything else → `Other`. Titles are the command's first line, the file path, the pattern, the URL, the query or the task description, falling back to the tool name.
+- Fixtures: `tests/fixtures/claude_code/<case>.jsonl` is real stdout from Claude Code 2.1.345 and `<case>.stdin.jsonl` what was sent, for `plain`, `tool_call`, `approval` (allow, deny, allow for session), `interrupt`, `interrupt_approval`, `error` (an unknown model) and `resume`. Personal paths and the init line's tool, skill and plugin lists were trimmed; the shapes are untouched. Re-record them when the CLI's output changes.
 
 ### FakeHarness
 
@@ -187,7 +224,7 @@ A harness that plays scripted turns, public so integration tests can register it
   - `ToolCall { name, input, output }`: the output comes as one `ToolOutput` delta.
   - `Approval { title }`: requests an approval and waits for the decision, then sends `ApprovalResolved`. An interrupt denies it and ends the turn as `Interrupted`.
   - `Hang`: waits for an interrupt (the turn ends as `Interrupted`).
-  - `SessionId(id)`: sends `HarnessSessionId`.
+  - `SessionId(id)`: sends `SessionInfo` with that `harness_session_id`.
   - `Crash { code }`: exits with `Crashed { code }`.
 - `Stop` exits with `Stopped`, at any point.
 - `starts()` and `inputs()` return every `StartOptions` and `HarnessInput` received, for assertions.
@@ -197,9 +234,11 @@ A harness that plays scripted turns, public so integration tests can register it
 - `store.rs`: migrations, upserts, cascading deletes, event replay, gaps, sessions, `StoreHandle`.
 - `thread.rs`: `ThreadLog` emit/reload, replay after `since`, snapshots while an item is in progress (including delta text); `status_of` through a session's life, status changes reaching the host, open sessions ending as crashed on start, idle actors asking to stop only without subscribers, commands refused without a session, a fake session's events and session row being recorded.
 - `harness/fake.rs`: a scripted turn's output order, approvals, interrupts and stop.
+- `harness/claude_code/parser.rs`: replays each fixture through the parser, sending the recorded user messages, approval answers and interrupts, and checks that every stdin line Kune writes matches the recording and that the events rebuild a settled `ThreadState` (streamed text on the right items, tool results, approval links, outcomes, per-turn cost including after a resume, error items); also skipped lines, refused control requests, tool kinds and titles.
 - `git.rs`: `run` in a directory, `toplevel` from a subdirectory, adding/removing/restoring a worktree (the branch survives), a dirty worktree refusing removal, pruning a deleted worktree, failures.
 - `tests/common/` holds the helpers shared by the integration tests: starting a host with a `FakeHarness`, git repos, connecting, requests and subscriptions.
 - `tests/host.rs` drives a real `Host` through `Connection`s (projects are fresh repos with one commit): the handshake and both rejections, requests and pings, snapshot then live host events, a subdirectory adding its repo's root, worktree threads (path, branch, checkout), archiving and unarchiving, uncommitted work blocking archive, worktrees needing a commit, persistence across restarts (an old `since` gets a snapshot), replay from the recent buffer on reconnect, project removal cleaning up worktrees, command validation, a thread snapshot, thread commands reaching the thread's actor, a thread cut off by a restart ending up `Errored`, and shutdown.
+- `tests/claude_code.rs` (Unix) runs `ClaudeCode` against a shell script standing in for `claude` that replays fixture turns: the launch arguments, working directory and stdin, the version, stopping, killing a process that ignores stdin, exiting `Completed` or `Crashed` with stderr, and a thread saving its Claude session ID and model and resuming it after a restart. An ignored test talks to the real CLI: `cargo test -p host --test claude_code -- --ignored`.
 - `tests/sessions.rs` runs sessions end to end against `FakeHarness`: a turn whose events and deltas rebuild exactly the host's snapshot on the client, resuming the harness session ID, worktree threads running in their worktree, approvals, interrupts and refusing a second turn, a crash leaving the thread `Errored` until the next session, shutdown stopping a running session cleanly, and archiving stopping the session first.
 
 ## Dependencies

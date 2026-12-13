@@ -13,8 +13,8 @@ use protocol::Seq;
 pub use connection::Connection;
 pub use git::GitError;
 pub use harness::{
-    FakeHarness, FakeStep, Harness, HarnessError, HarnessInput, HarnessOutput, HarnessSession,
-    StartOptions,
+    ClaudeCode, FakeHarness, FakeStep, Harness, HarnessError, HarnessInput, HarnessOutput,
+    HarnessSession, StartOptions,
 };
 pub use host::Host;
 pub use store::{Store, StoreError, StoreHandle};

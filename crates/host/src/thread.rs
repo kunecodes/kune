@@ -20,7 +20,7 @@ use crate::{
 
 const UPDATE_BUFFER: usize = 1024;
 /// How long a stopping actor waits for its session to exit before recording it as stopped.
-const STOP_TIMEOUT: Duration = Duration::from_secs(3);
+const STOP_TIMEOUT: Duration = Duration::from_secs(5);
 
 #[derive(Clone, Debug)]
 pub(crate) enum ThreadUpdate {
@@ -390,11 +390,25 @@ impl ThreadActor {
                 self.log.delta(delta);
                 Ok(())
             }
-            Some(HarnessOutput::HarnessSessionId(id)) => match &mut self.session {
+            Some(HarnessOutput::SessionInfo {
+                harness_session_id,
+                model,
+            }) => match &mut self.session {
                 Some(running) => {
-                    running.session.harness_session_id = Some(id);
-                    let session = running.session.clone();
-                    self.record_session(session).await
+                    let before = running.session.clone();
+                    let session = &mut running.session;
+                    if harness_session_id.is_some() {
+                        session.harness_session_id = harness_session_id;
+                    }
+                    if model.is_some() {
+                        session.model = model;
+                    }
+                    if *session == before {
+                        Ok(())
+                    } else {
+                        let session = session.clone();
+                        self.record_session(session).await
+                    }
                 }
                 None => Ok(()),
             },

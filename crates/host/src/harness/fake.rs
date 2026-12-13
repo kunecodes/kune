@@ -30,7 +30,7 @@ pub enum FakeStep {
     Approval { title: String },
     /// Waits until interrupted (the turn ends as `Interrupted`) or stopped.
     Hang,
-    /// Reports the harness's own session ID.
+    /// Reports the harness's own session ID as `SessionInfo`.
     SessionId(String),
     /// The process dies with this exit code.
     Crash { code: i32 },
@@ -189,7 +189,13 @@ impl Session {
                     self.wait(None).await?;
                     return self.complete(turn_id, TurnOutcome::Interrupted).await;
                 }
-                FakeStep::SessionId(id) => self.send(HarnessOutput::HarnessSessionId(id)).await?,
+                FakeStep::SessionId(id) => {
+                    let info = HarnessOutput::SessionInfo {
+                        harness_session_id: Some(id),
+                        model: None,
+                    };
+                    self.send(info).await?
+                }
                 FakeStep::Crash { code } => {
                     let reason = EndReason::Crashed {
                         code: Some(code),
@@ -402,7 +408,7 @@ mod tests {
                 HarnessOutput::Event(ThreadEvent::ItemCompleted(_)) => "item_completed",
                 HarnessOutput::Event(ThreadEvent::TurnCompleted { .. }) => "turn_completed",
                 HarnessOutput::Delta(_) => "delta",
-                HarnessOutput::HarnessSessionId(_) => "session_id",
+                HarnessOutput::SessionInfo { .. } => "session_id",
                 _ => "other",
             })
             .collect();
