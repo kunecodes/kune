@@ -3,13 +3,13 @@ use std::ops::Range;
 use gpui::{
     AnyElement, App, ClipboardItem, Div, ElementId, FontStyle, FontWeight, HighlightStyle,
     InteractiveElement, InteractiveText, IntoElement, ParentElement, Pixels, SharedString,
-    StatefulInteractiveElement, StrikethroughStyle, Styled, StyledText, UnderlineStyle, div,
+    StatefulInteractiveElement, StrikethroughStyle, Styled, UnderlineStyle, div,
     prelude::FluentBuilder, px, relative,
 };
 use theme::{ActiveTheme, SyntaxColors, ThemeColors};
 use ui::{
-    Button, ButtonSize, ButtonVariant, Color, Icon, IconName, IconSize, MONOSPACE, Text, TextSize,
-    Tooltip, TooltipExt,
+    Button, ButtonSize, ButtonVariant, Color, Icon, IconName, IconSize, MONOSPACE, Text,
+    TextSelection, TextSize, Tooltip, TooltipExt,
 };
 
 use crate::{
@@ -44,15 +44,20 @@ pub fn render_markdown(
     style: MarkdownStyle,
     cx: &App,
 ) -> AnyElement {
-    let mut renderer = Renderer {
-        id: id.into(),
-        next: 0,
-        style,
-        colors: cx.theme().colors.clone(),
-        syntax: cx.theme().syntax.clone(),
-    };
-    renderer
-        .blocks(markdown.blocks(), 0, BLOCK_GAP)
+    let id = id.into();
+    markdown
+        .selection()
+        .area(ElementId::NamedInteger(id.clone(), 0), cx, |selection| {
+            let mut renderer = Renderer {
+                id,
+                next: 0,
+                style,
+                colors: cx.theme().colors.clone(),
+                syntax: cx.theme().syntax.clone(),
+                selection: selection.clone(),
+            };
+            renderer.blocks(markdown.blocks(), 0, BLOCK_GAP)
+        })
         .text_size(style.text_size)
         .line_height(relative(LINE_HEIGHT))
         .into_any_element()
@@ -64,6 +69,7 @@ struct Renderer {
     style: MarkdownStyle,
     colors: ThemeColors,
     syntax: SyntaxColors,
+    selection: TextSelection,
 }
 
 impl Renderer {
@@ -97,7 +103,7 @@ impl Renderer {
 
     fn block(&mut self, block: &Block, depth: usize) -> AnyElement {
         match block {
-            Block::Paragraph(inline) => self.inline(inline),
+            Block::Paragraph(inline) => self.inline(inline, "\n"),
             Block::Heading { level, content } => self.heading(*level, content),
             Block::Code {
                 lang,
@@ -125,7 +131,7 @@ impl Renderer {
         }
     }
 
-    fn inline(&mut self, inline: &Inline) -> AnyElement {
+    fn inline(&mut self, inline: &Inline, separator: &'static str) -> AnyElement {
         let highlights: Vec<_> = (inline.spans.iter())
             .map(|span| (span.range.clone(), self.highlight(span.style)))
             .collect();
@@ -133,7 +139,7 @@ impl Renderer {
             .filter(|span| span.style.code)
             .map(|span| (span.range.clone(), SharedString::new_static(MONOSPACE)))
             .collect();
-        let mut text = StyledText::new(inline.text.clone()).with_highlights(highlights);
+        let mut text = (self.selection).text(inline.text.clone(), highlights, separator);
         if !monospace.is_empty() {
             text = text.with_font_family_overrides(monospace);
         }
@@ -142,13 +148,20 @@ impl Renderer {
         }
         let ranges = inline.links.iter().map(|link| link.range.clone()).collect();
         let urls: Vec<SharedString> = inline.links.iter().map(|link| link.url.clone()).collect();
-        InteractiveText::new(self.next_id(), text)
-            .on_click(ranges, move |ix, _, cx| {
+        let id = self.next_id();
+        let selection = self.selection.clone();
+        text.wrap(|text| {
+            InteractiveText::new(id, text).on_click(ranges, move |ix, _, cx| {
+                // A drag that starts and ends on the same link selects rather than opens it.
+                if selection.has_selection() {
+                    return;
+                }
                 if let Some(url) = urls.get(ix).filter(|url| opens_in_browser(url)) {
                     cx.open_url(url);
                 }
             })
-            .into_any_element()
+        })
+        .into_any_element()
     }
 
     fn highlight(&self, style: InlineStyle) -> HighlightStyle {
@@ -183,7 +196,7 @@ impl Renderer {
             .text_size(self.style.text_size * scale)
             .line_height(relative(1.35))
             .font_weight(FontWeight::SEMIBOLD)
-            .child(self.inline(content))
+            .child(self.inline(content, "\n"))
             .into_any_element()
     }
 
@@ -194,9 +207,10 @@ impl Renderer {
         highlights: &[(Range<usize>, Token)],
     ) -> AnyElement {
         let copied = text.clone();
-        let code = StyledText::new(text).with_highlights(
-            (highlights.iter()).map(|(range, token)| (range.clone(), self.token_style(*token))),
-        );
+        let highlights: Vec<_> = (highlights.iter())
+            .map(|(range, token)| (range.clone(), self.token_style(*token)))
+            .collect();
+        let code = self.selection.text(text, highlights, "\n");
         let header = div()
             .flex()
             .items_center()
@@ -386,7 +400,8 @@ impl Renderer {
                     Some(Alignment::Right) => cell.text_right(),
                     _ => cell,
                 };
-                cell.children(cells.get(ix).map(|content| self.inline(content)))
+                let separator = if ix + 1 == columns { "\n" } else { "\t" };
+                cell.children(cells.get(ix).map(|content| self.inline(content, separator)))
             })
             .collect();
         div()

@@ -12,6 +12,7 @@ mod popover;
 mod resizable_panel;
 mod scrollbar;
 mod select;
+mod selection;
 mod shortcut_input;
 mod spinner;
 mod switch;
@@ -32,6 +33,7 @@ pub use popover::Popover;
 pub use resizable_panel::ResizablePanel;
 pub use scrollbar::{Scrollbar, ScrollbarSize};
 pub use select::{Select, SelectOption};
+pub use selection::{SelectableText, TextSelection};
 pub use shortcut_input::ShortcutInput;
 pub use spinner::Spinner;
 pub use switch::{LabelPosition, Switch, SwitchSize};
@@ -44,4 +46,5 @@ pub fn init(cx: &mut gpui::App) {
     popover::bind_keys(cx);
     menu::bind_keys(cx);
     modal::bind_keys(cx);
+    selection::bind_keys(cx);
 }

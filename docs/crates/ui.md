@@ -4,7 +4,7 @@ Shared UI components.
 
 ## Setup
 
-Call `ui::init(cx)` once at startup; it registers the components' key bindings (`TextInput`, `Popover`, `Menu`, `Modal`).
+Call `ui::init(cx)` once at startup; it registers the components' key bindings (`TextInput`, `Popover`, `Menu`, `Modal`, `TextSelection`).
 
 ## API
 
@@ -126,6 +126,24 @@ let prompt = cx.new(|cx| {
         .submit_on_enter(true)
         .placeholder("Message")
 });
+```
+
+### TextSelection
+
+Mouse selection and copy over read-only text (GPUI's `StyledText` isn't selectable). One `TextSelection` covers an area of any number of texts; selecting runs across them in the order they were added. Modeled on Zed's markdown selection.
+
+- `TextSelection::default()` — a cheap `Rc` handle; keep it with the content (e.g. in the struct holding the parsed text) so the selection survives re-renders.
+- `.area(id, cx, |selection| content) -> Stateful<Div>` — call every render. It drops last frame's texts, builds `content` (which adds texts with `selection.text(..)`), and wraps it with the mouse handling, an I-beam cursor, a focus handle and the `TextSelection` key context.
+- `.text(text, highlights, separator) -> SelectableText` — registers a text and returns it with the selection drawn in as a highlight background (`info` at 30%, like `TextInput`). `highlights` must be sorted and disjoint (as for `StyledText::with_highlights`). `separator` follows the text when a copy runs past it: `"\n"` between blocks, `"\t"` between table cells. `SelectableText` is an element (a div around the `StyledText`); `.with_font_family_overrides(..)`, and `.wrap(|styled_text| element)` to put the text in e.g. an `InteractiveText`.
+- `.has_selection()`, `.selected_text()`, `.clear()` (returns whether something was selected).
+- Mouse: drag selects; shift-click extends; double-click selects a word (`split_word_bound_indices`), triple-click a line within the text, quadruple-click everything; dragging after a double / triple click extends by words / lines. Positions off the text snap to the nearest text on the same row, else the start of the next text below, else the end. A left click anywhere outside the area clears it.
+- Keys (`TextSelection` context): `secondary-c` copies, `secondary-a` selects all. A click focuses the area so these reach it.
+- Offsets index the texts laid end to end (each followed by its separator), so a selection stays put while a streaming text only grows. A text is hit-tested only once it's been prepainted, so a list row measured but not drawn can't panic `TextLayout`.
+
+```rust
+self.selection.area("message", cx, |selection| {
+    div().flex().flex_col().children(paragraphs.iter().map(|p| selection.text(p.clone(), [], "\n")))
+})
 ```
 
 ### Scrollbar

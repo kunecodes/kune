@@ -1990,7 +1990,7 @@ fn next_word_end(content: &str, offset: usize) -> usize {
         .unwrap_or(content.len())
 }
 
-fn word_range(content: &str, offset: usize) -> Range<usize> {
+pub(crate) fn word_range(content: &str, offset: usize) -> Range<usize> {
     let mut last = 0..0;
     for (start, segment) in content.split_word_bound_indices() {
         let range = start..start + segment.len();

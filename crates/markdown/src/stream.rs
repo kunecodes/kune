@@ -1,5 +1,7 @@
 use std::collections::HashMap;
 
+use ui::TextSelection;
+
 use crate::{
     highlight::CodeHighlighter,
     lines::Scanner,
@@ -20,6 +22,7 @@ pub struct Markdown {
     scanner: Scanner,
     // By code block number in the message, for blocks still in the tail.
     highlighters: HashMap<usize, CodeHighlighter>,
+    selection: TextSelection,
 }
 
 impl Markdown {
@@ -38,7 +41,12 @@ impl Markdown {
             return;
         }
         if !source.starts_with(self.source.as_str()) {
-            *self = Self::default();
+            let selection = std::mem::take(&mut self.selection);
+            selection.clear();
+            *self = Self {
+                selection,
+                ..Self::default()
+            };
         }
         self.source.push_str(&source[self.source.len()..]);
         self.streaming = streaming;
@@ -65,6 +73,10 @@ impl Markdown {
 
     pub fn blocks(&self) -> impl Iterator<Item = &Block> {
         self.stable.iter().chain(&self.tail)
+    }
+
+    pub fn selection(&self) -> &TextSelection {
+        &self.selection
     }
 }
 
