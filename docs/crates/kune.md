@@ -35,6 +35,7 @@ Only one app process runs per Kune home directory. Debug and release builds use 
 ## Notes
 
 - Release builds on Windows use `windows_subsystem = "windows"` to hide the console; debug builds keep it for logs and panics.
+- App icon (Windows): `build.rs` renders `assets/logo/logo.svg`, or `logo.dev.svg` when debug assertions are on (the same switch as `~/.kune.dev`), to a multi-size `.ico` with `resvg` and embeds it with `winresource` as icon resource 1. GPUI loads the window and taskbar icon from that resource. macOS and Linux get their icon from the app bundle or `.desktop` file, which don't exist yet.
 - On macOS, `gpui_platform` needs the `font-kit` feature or no text renders (it's off by default and only logs a warning).
 - On macOS, `gpui_platform` is built with `runtime_shaders`, so Metal shaders compile at app startup instead of at build time. This lets the app build without Xcode's Metal Toolchain, at a small startup cost.
 - The root view is [`AppShell`](app_shell.md).
@@ -43,6 +44,7 @@ Only one app process runs per Kune home directory. Debug and release builds use 
 
 - `gpui`, `gpui_platform`
 - `anyhow`, `futures`, `interprocess`, `serde`, `serde_json`, `tracing`
+- Build: `resvg`, `winresource`
 - [`app_shell`](app_shell.md), [`assets`](assets.md), [`client`](client.md), [`command_palette`](command_palette.md), [`host`](host.md), [`identity`](identity.md), [`keymap`](keymap.md), [`logging`](logging.md), [`paths`](paths.md), [`platform`](platform.md), [`settings`](settings.md), [`sidebar`](sidebar.md), [`theme`](theme.md), [`thread_view`](thread_view.md), [`ui`](ui.md)
 
 ## Run
