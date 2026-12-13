@@ -1,0 +1,12 @@
+[package]
+name = "client"
+version = "0.1.0"
+edition.workspace = true
+
+[dependencies]
+futures.workspace = true
+gpui.workspace = true
+protocol = { path = "../protocol" }
+thiserror.workspace = true
+tokio = { workspace = true, features = ["sync"] }
+tracing.workspace = true
