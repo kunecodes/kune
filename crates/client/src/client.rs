@@ -4,15 +4,15 @@ use futures::{
     channel::oneshot,
     future::{self, Either},
 };
-use gpui::{App, AppContext, AsyncApp, Entity, Global, Task};
+use gpui::{App, AppContext, AsyncApp, Entity, Global, Task, WeakEntity};
 use protocol::{
     ApprovalDecision, ApprovalId, ClientMessage, Command, ContentBlock, DeviceId, ErrorCode,
     HarnessId, HarnessInfo, HostMessage, HostPath, Project, ProjectId, ProtocolError,
     ProtocolVersion, Reply, RequestId, Seq, Stream, Thread, ThreadId,
 };
-use tokio::sync::mpsc;
+use tokio::sync::mpsc::{self, error::TrySendError};
 
-use crate::{ClientError, Connection, HostStore, Transport};
+use crate::{ClientError, Connection, HostStore, ThreadStore, Transport};
 
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
 const MIN_BACKOFF: Duration = Duration::from_millis(250);
@@ -52,16 +52,25 @@ pub fn init(transport: impl Transport, info: ClientInfo, cx: &mut App) {
         let inner = inner.clone();
         async move |cx| run(Box::new(transport), info, inner, cx).await
     });
-    cx.set_global(Client { inner, _run: run });
+    cx.set_global(GlobalClient {
+        client: Client { inner },
+        _run: run,
+    });
 }
 
-/// The app's connection to its host. Reconnects on its own, except after a version mismatch.
+/// The app's connection to its host, a cheap handle to the global. Reconnects on its own,
+/// except after a version mismatch.
+#[derive(Clone)]
 pub struct Client {
     inner: Rc<Inner>,
+}
+
+struct GlobalClient {
+    client: Client,
     _run: Task<()>,
 }
 
-impl Global for Client {}
+impl Global for GlobalClient {}
 
 struct Inner {
     status: Entity<ConnectionStatus>,
@@ -73,11 +82,14 @@ struct Inner {
 struct State {
     outbox: Option<mpsc::Sender<ClientMessage>>,
     pending: HashMap<RequestId, oneshot::Sender<Result<Reply, ClientError>>>,
+    /// Set from `Welcome` until the connection closes.
+    connected: bool,
+    threads: HashMap<ThreadId, WeakEntity<ThreadStore>>,
 }
 
 impl Client {
-    pub fn global(cx: &App) -> &Client {
-        cx.global::<Client>()
+    pub fn global(cx: &App) -> Client {
+        cx.global::<GlobalClient>().client.clone()
     }
 
     pub fn status(&self) -> Entity<ConnectionStatus> {
@@ -86,6 +98,53 @@ impl Client {
 
     pub fn host_store(&self) -> Entity<HostStore> {
         self.inner.host_store.clone()
+    }
+
+    /// The thread's store, shared with every other view that has it open. The first open
+    /// subscribes to the thread stream; it unsubscribes once the last handle is dropped.
+    pub fn open_thread(&self, thread_id: ThreadId, cx: &mut App) -> Entity<ThreadStore> {
+        let existing = self.inner.state.borrow().threads.get(&thread_id).cloned();
+        if let Some(store) = existing.and_then(|weak| weak.upgrade()) {
+            return store;
+        }
+        let store = cx.new(|cx| {
+            cx.on_release(|store: &mut ThreadStore, cx| {
+                if let Some(global) = cx.try_global::<GlobalClient>() {
+                    global.client.clone().release_thread(store.thread_id(), cx);
+                }
+            })
+            .detach();
+            ThreadStore::new(thread_id)
+        });
+        let weak = store.downgrade();
+        self.inner
+            .state
+            .borrow_mut()
+            .threads
+            .insert(thread_id, weak);
+        let stream = Stream::Thread { thread_id };
+        let subscribe = ClientMessage::Subscribe {
+            stream,
+            since: None,
+        };
+        self.inner.send_if_connected(subscribe, cx);
+        store
+    }
+
+    fn release_thread(&self, thread_id: ThreadId, cx: &App) {
+        let mut state = self.inner.state.borrow_mut();
+        let released = state
+            .threads
+            .get(&thread_id)
+            .is_some_and(|weak| weak.upgrade().is_none());
+        if !released {
+            return;
+        }
+        state.threads.remove(&thread_id);
+        drop(state);
+        let stream = Stream::Thread { thread_id };
+        self.inner
+            .send_if_connected(ClientMessage::Unsubscribe { stream }, cx);
     }
 
     /// Sends `command` and resolves with the `Response` carrying the same `RequestId`. Fails
@@ -251,10 +310,46 @@ impl Inner {
         }
     }
 
+    /// For messages sent outside the read loop: queued behind whatever is already on its way,
+    /// and dropped while disconnected, since every `Welcome` resubscribes anyway.
+    fn send_if_connected(&self, message: ClientMessage, cx: &App) {
+        let outbox = {
+            let state = self.state.borrow();
+            match &state.outbox {
+                Some(outbox) if state.connected => outbox.clone(),
+                _ => return,
+            }
+        };
+        if let Err(TrySendError::Full(message)) = outbox.try_send(message) {
+            cx.spawn(async move |_| _ = outbox.send(message).await)
+                .detach();
+        }
+    }
+
+    fn thread_store(&self, thread_id: ThreadId) -> Option<Entity<ThreadStore>> {
+        let state = self.state.borrow();
+        state
+            .threads
+            .get(&thread_id)
+            .and_then(|weak| weak.upgrade())
+    }
+
+    /// The stores still open, forgetting the ones that aren't.
+    fn open_threads(&self) -> Vec<Entity<ThreadStore>> {
+        let mut state = self.state.borrow_mut();
+        state.threads.retain(|_, weak| weak.upgrade().is_some());
+        state
+            .threads
+            .values()
+            .filter_map(|weak| weak.upgrade())
+            .collect()
+    }
+
     /// Dropping the pending senders fails their requests with `Disconnected`.
     fn disconnect(&self) {
         let mut state = self.state.borrow_mut();
         state.outbox = None;
+        state.connected = false;
         state.pending.clear();
     }
 }
@@ -331,11 +426,9 @@ async fn session(
             } => {
                 tracing::info!(?host_id, host_name, "connected to the host");
                 welcomed = true;
+                inner.state.borrow_mut().connected = true;
                 inner.set_status(ConnectionStatus::Connected { host_id, host_name }, cx);
-                let since = inner
-                    .host_store
-                    .update(cx, |store, _| store.subscribe_since());
-                if subscribe_host(&tx, since).await.is_err() {
+                if subscribe_all(inner, &tx, cx).await.is_err() {
                     break Ended::Closed { welcomed };
                 }
             }
@@ -351,14 +444,37 @@ async fn session(
                     .host_store
                     .update(cx, |store, cx| store.apply_event(seq, &event, cx));
                 if let Some(since) = resubscribe
-                    && subscribe_host(&tx, Some(since)).await.is_err()
+                    && subscribe(&tx, Stream::Host, Some(since)).await.is_err()
                 {
                     break Ended::Closed { welcomed };
                 }
             }
-            HostMessage::ThreadSnapshot { .. }
-            | HostMessage::ThreadEvent { .. }
-            | HostMessage::ThreadDelta { .. } => {}
+            HostMessage::ThreadSnapshot { thread_id, state } => {
+                if let Some(store) = inner.thread_store(thread_id) {
+                    store.update(cx, |store, cx| store.apply_snapshot(state, cx));
+                }
+            }
+            HostMessage::ThreadEvent {
+                thread_id,
+                seq,
+                event,
+            } => {
+                let resubscribe = inner.thread_store(thread_id).and_then(|store| {
+                    store.update(cx, |store, cx| store.apply_event(seq, &event, cx))
+                });
+                if let Some(since) = resubscribe
+                    && subscribe(&tx, Stream::Thread { thread_id }, Some(since))
+                        .await
+                        .is_err()
+                {
+                    break Ended::Closed { welcomed };
+                }
+            }
+            HostMessage::ThreadDelta { thread_id, delta } => {
+                if let Some(store) = inner.thread_store(thread_id) {
+                    store.update(cx, |store, cx| store.apply_delta(&delta, cx));
+                }
+            }
             HostMessage::Pong => {}
             HostMessage::Unknown => tracing::debug!("unknown message from the host"),
         }
@@ -367,11 +483,31 @@ async fn session(
     ended
 }
 
-async fn subscribe_host(
+type Closed = mpsc::error::SendError<ClientMessage>;
+
+/// The host stream and every open thread, each from where its store is.
+async fn subscribe_all(
+    inner: &Inner,
     tx: &mpsc::Sender<ClientMessage>,
+    cx: &mut AsyncApp,
+) -> Result<(), Closed> {
+    let since = inner
+        .host_store
+        .update(cx, |store, _| store.subscribe_since());
+    subscribe(tx, Stream::Host, since).await?;
+    for store in inner.open_threads() {
+        let (thread_id, since) =
+            store.update(cx, |store, _| (store.thread_id(), store.subscribe_since()));
+        subscribe(tx, Stream::Thread { thread_id }, since).await?;
+    }
+    Ok(())
+}
+
+async fn subscribe(
+    tx: &mpsc::Sender<ClientMessage>,
+    stream: Stream,
     since: Option<Seq>,
-) -> Result<(), mpsc::error::SendError<ClientMessage>> {
-    let stream = Stream::Host;
+) -> Result<(), Closed> {
     tx.send(ClientMessage::Subscribe { stream, since }).await
 }
 
@@ -454,6 +590,16 @@ mod tests {
                     since,
                 } => since,
                 other => panic!("expected a host subscription, got {other:?}"),
+            }
+        }
+
+        fn subscribed_thread(&mut self, thread_id: ThreadId) -> Option<Seq> {
+            match self.recv() {
+                ClientMessage::Subscribe {
+                    stream: Stream::Thread { thread_id: id },
+                    since,
+                } if id == thread_id => since,
+                other => panic!("expected a subscription to {thread_id:?}, got {other:?}"),
             }
         }
 
@@ -649,5 +795,99 @@ mod tests {
         cx.run_until_parked();
         assert_eq!(connect(&mut next, cx), Some(Seq(11)));
         assert_eq!(host_projects(cx), ["a", "b"]);
+    }
+
+    fn open(thread_id: ThreadId, cx: &mut TestAppContext) -> Entity<ThreadStore> {
+        cx.update(|cx| Client::global(cx).open_thread(thread_id, cx))
+    }
+
+    #[gpui::test]
+    fn open_thread_is_shared_and_unsubscribes(cx: &mut TestAppContext) {
+        let (_transport, mut host) = start(cx);
+        connect(&mut host, cx);
+        let thread_id = ThreadId::generate();
+
+        let first = open(thread_id, cx);
+        let second = open(thread_id, cx);
+        assert_eq!(first.entity_id(), second.entity_id());
+        cx.run_until_parked();
+        assert_eq!(host.subscribed_thread(thread_id), None);
+        assert!(host.rx.try_recv().is_err());
+
+        drop(first);
+        cx.update(|_| {});
+        cx.run_until_parked();
+        assert!(host.rx.try_recv().is_err());
+
+        drop(second);
+        cx.update(|_| {});
+        cx.run_until_parked();
+        assert_eq!(
+            host.recv(),
+            ClientMessage::Unsubscribe {
+                stream: Stream::Thread { thread_id }
+            }
+        );
+
+        let _reopened = open(thread_id, cx);
+        cx.run_until_parked();
+        assert_eq!(host.subscribed_thread(thread_id), None);
+    }
+
+    #[gpui::test]
+    fn thread_stream_feeds_the_store(cx: &mut TestAppContext) {
+        use protocol::{
+            Item, ItemKind, ItemStatus, SessionId, ThreadDelta, ThreadEvent, ThreadState,
+        };
+
+        let (transport, mut host) = start(cx);
+        let thread_id = ThreadId::generate();
+        let store = open(thread_id, cx);
+        cx.run_until_parked();
+        assert_eq!(connect(&mut host, cx), None);
+        assert_eq!(host.subscribed_thread(thread_id), None);
+        assert!(store.read_with(cx, |store, _| store.is_loading()));
+
+        let mut state = ThreadState::new(thread_id);
+        state.seq = Seq(5);
+        host.send(HostMessage::ThreadSnapshot { thread_id, state });
+        let kind = ItemKind::AssistantMessage {
+            text: String::new(),
+        };
+        let item = Item::new(SessionId::generate(), None, ItemStatus::InProgress, kind);
+        host.send(HostMessage::ThreadEvent {
+            thread_id,
+            seq: Seq(6),
+            event: ThreadEvent::ItemStarted(item.clone()),
+        });
+        host.send(HostMessage::ThreadDelta {
+            thread_id,
+            delta: ThreadDelta::Text {
+                item_id: item.id,
+                text: "hi".into(),
+            },
+        });
+        cx.run_until_parked();
+        store.read_with(cx, |store, _| {
+            assert!(!store.is_loading());
+            let text = ItemKind::AssistantMessage { text: "hi".into() };
+            assert_eq!(store.items()[0].kind, text);
+        });
+
+        host.send(HostMessage::ThreadEvent {
+            thread_id,
+            seq: Seq(8),
+            event: ThreadEvent::Unknown,
+        });
+        cx.run_until_parked();
+        assert_eq!(host.subscribed_thread(thread_id), Some(Seq(6)));
+
+        let mut next = transport.push();
+        drop(host);
+        cx.run_until_parked();
+        cx.executor().advance_clock(MAX_BACKOFF);
+        cx.run_until_parked();
+        assert_eq!(connect(&mut next, cx), None);
+        assert_eq!(next.subscribed_thread(thread_id), Some(Seq(6)));
     }
 }

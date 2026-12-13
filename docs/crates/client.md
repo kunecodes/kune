@@ -11,9 +11,9 @@ It depends on `protocol` and GPUI, not on `host`: a remote client won't embed a 
 | Module | Contents |
 | --- | --- |
 | `transport` | The client's end of a connection |
-| `client` | `Client` global, `init`, `ClientInfo`, `ConnectionStatus`: the handshake, reconnecting and request/reply matching |
+| `client` | `Client`, `init`, `ClientInfo`, `ConnectionStatus`: the handshake, reconnecting, request/reply matching, subscriptions and routing stream messages to the stores |
 | `host_store` | `HostStore`, `HostStoreEvent`, `ProjectThreads`: the host stream's state, for the sidebar |
-| `thread_store` | A thread's state as a GPUI entity |
+| `thread_store` | `ThreadStore`, `ThreadStoreEvent`: one open thread's stream state |
 | `error` | `TransportError`, `ClientError` |
 
 ## Transport
@@ -25,15 +25,17 @@ It depends on `protocol` and GPUI, not on `host`: a remote client won't embed a 
 ## Client
 
 - `client::init(transport, ClientInfo { device_id, name, version }, cx)`: call once at startup. Sets the `Client` global and starts its connection loop with `cx.spawn`, so everything runs on the main thread.
-- `Client::global(cx)`; `client.status()` is an `Entity<ConnectionStatus>` that notifies on every change: `Connecting`, `Connected { host_id, host_name }`, `Reconnecting { attempt }`, `Disconnected { error }`.
+- `Client::global(cx) -> Client`: a cheap handle (an `Rc`), so `Client::global(cx).open_thread(id, cx)` works with `&mut App`.
+- `client.status()` is an `Entity<ConnectionStatus>` that notifies on every change: `Connecting`, `Connected { host_id, host_name }`, `Reconnecting { attempt }`, `Disconnected { error }`.
 - `client.host_store()`: the `Entity<HostStore>` (see [HostStore](#hoststore)).
+- `client.open_thread(thread_id, cx) -> Entity<ThreadStore>` (see [ThreadStore](#threadstore)).
 
 ### Connecting
 
 1. `transport.connect()`, then `Hello` with `ProtocolVersion::CURRENT` and the `ClientInfo`. Requests can be sent from here on; the host handles them after the handshake.
-2. `Welcome` sets `Connected` and subscribes to the host stream. `Rejected` sets `Disconnected { error: Rejected(..) }`.
+2. `Welcome` sets `Connected` and subscribes to the host stream and every open thread, each from where its store is. `Rejected` sets `Disconnected { error: Rejected(..) }`.
 3. When the connection closes or can't be made, pending requests fail with `Disconnected`, the status goes to `Reconnecting { attempt }`, and it retries after a backoff (250 ms doubling up to 10 s; the first attempt after a working connection waits 250 ms). A rejection retries the same way, except `VersionMismatch`, which stays `Disconnected` for good.
-4. The read loop handles `Welcome`, `Rejected`, `Response` and `Pong`, and hands `HostSnapshot`/`HostEvent` to the `HostStore`. Thread stream messages are ignored for now.
+4. The read loop handles `Welcome`, `Rejected`, `Response` and `Pong`, hands `HostSnapshot`/`HostEvent` to the `HostStore`, and `ThreadSnapshot`/`ThreadEvent`/`ThreadDelta` to that thread's store if it's open (dropped otherwise).
 
 ### Requests
 
@@ -62,6 +64,7 @@ let task = Client::global(cx).create_thread(project_id, HarnessId::CLAUDE_CODE, 
 - On every `Welcome` the client subscribes to `Stream::Host` with `since: None` until a snapshot has arrived, then `Some(state.seq)`, so a reconnect replays what it missed (or gets a snapshot if the host can't replay it, e.g. after a host restart).
 - `HostSnapshot` replaces the state; `HostEvent` goes through `HostState::apply`. Each change notifies and emits one `HostStoreEvent`; duplicates do neither.
 - A `Gap` resubscribes with `since: Some(state.seq)` (the host replaces the old subscription). Further gaps are ignored until an event applies or a snapshot arrives, since events still in flight from the old subscription would gap too.
+- Events before the first snapshot are ignored: a store with nothing subscribes with `since: None`, so a snapshot is on its way and anything earlier is left over from an older subscription.
 
 ### Events
 
@@ -74,6 +77,35 @@ cx.subscribe(&host_store, |this, _, event, cx| {
 .detach();
 ```
 
+## ThreadStore
+
+`Entity<ThreadStore>`: one open thread's `ThreadState`, for the thread view.
+
+- `Client::open_thread(thread_id, cx)` returns the open store for that thread if there is one (the `Client` keeps a `ThreadId → WeakEntity` map), so two views of a thread share it. Otherwise it makes one and, if connected, subscribes with `since: None`.
+- The store's `on_release` sends `Unsubscribe` once the last handle is dropped, so subscriptions follow what's on screen. While disconnected nothing is sent: the next `Welcome` only resubscribes stores that are still open.
+- Read methods: `thread_id()`, `items()`, `pending_approvals()`, `sessions()`, `active_turn()`, `usage()` (summed over completed turns), `is_loading()` (true until the first snapshot).
+- Applies `ThreadSnapshot`, `ThreadEvent` (`ThreadState::apply`) and `ThreadDelta` (`apply_delta`). Gaps and events before the first snapshot work as in the `HostStore`.
+- Every change calls `cx.notify()`, including once per delta; GPUI merges notifies into one render per frame, so there's no batching of our own.
+
+### Events
+
+`ThreadStoreEvent` is shaped for `ListState::splice`, so a streaming message re-measures one row instead of the whole list:
+
+- `Reset` after a snapshot.
+- `ItemsInserted { range }` when an `ItemStarted`/`ItemCompleted` appends.
+- `ItemChanged { index }` when one replaces an existing item, for each delta that changed an item, and for each in-progress item a `SessionEnded` interrupts.
+
+Indices are found from the end of `items()`, like the reducer, so streaming stays cheap. Changes to approvals, turns, sessions and usage only notify.
+
+```rust
+cx.subscribe(&store, |this, _, event, cx| match event {
+    ThreadStoreEvent::Reset => this.list.reset(count),
+    ThreadStoreEvent::ItemsInserted { range } => this.list.splice(range.start..range.start, range.len()),
+    ThreadStoreEvent::ItemChanged { index } => this.list.splice(*index..*index + 1, 1),
+})
+.detach();
+```
+
 ## Tests
 
-`client.rs` tests drive the `Client` with a `FakeTransport` that hands out channel pairs, and play the host by hand: the handshake, a version mismatch not retrying, out-of-order replies, a wrong reply variant, timeouts, a dropped connection failing pending requests and reconnecting, and the host stream feeding the `HostStore` (subscribing on welcome, a gap resubscribing once, a reconnect subscribing from the store's `seq`). `host_store.rs` tests the read methods' sorting, events applying and emitting (including a project removal's threads), and resubscribing once per gap.
+`client.rs` tests drive the `Client` with a `FakeTransport` that hands out channel pairs, and play the host by hand: the handshake, a version mismatch not retrying, out-of-order replies, a wrong reply variant, timeouts, a dropped connection failing pending requests and reconnecting, the host stream feeding the `HostStore` (subscribing on welcome, a gap resubscribing once, a reconnect subscribing from the store's `seq`), `open_thread` sharing a store and unsubscribing only when the last handle goes, and a thread stream feeding its store (a thread opened before connecting subscribes on welcome, snapshot, event and delta, a gap, resubscribing after a reconnect). `host_store.rs` tests the read methods' sorting, events applying and emitting (including a project removal's threads), and resubscribing once per gap. `thread_store.rs` tests loading, the splice events for inserts, updates, deltas (none for a finished item) and a session ending, and resubscribing once per gap.

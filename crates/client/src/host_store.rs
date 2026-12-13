@@ -80,13 +80,17 @@ impl HostStore {
     }
 
     /// Returns the `since` to resubscribe with after a gap, once per gap: the events still in
-    /// flight from the old subscription would gap too.
+    /// flight from the old subscription would gap too. Ignores events before the first
+    /// snapshot, since one is on its way and they're left over from an earlier subscription.
     pub(crate) fn apply_event(
         &mut self,
         seq: Seq,
         event: &HostEvent,
         cx: &mut Context<Self>,
     ) -> Option<Seq> {
+        if !self.loaded {
+            return None;
+        }
         let before = self.state.seq;
         let removed_threads: Vec<ThreadId> = match event {
             HostEvent::ProjectRemoved { project_id } => self
