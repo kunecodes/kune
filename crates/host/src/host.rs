@@ -21,13 +21,14 @@ use crate::{
     git::{self, GitError},
     harness::Harness,
     store::{Store, StoreError, StoreHandle},
-    thread::{ThreadHandle, ThreadSubscription},
+    thread::{ThreadCommand, ThreadEnv, ThreadHandle, ThreadSubscription},
 };
 
 const HOST_EVENT_BUFFER: usize = 1024;
 const RECENT_HOST_EVENTS: usize = 256;
 const RUNTIME_SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(5);
 const DEFAULT_THREAD_TITLE: &str = "New thread";
+const THREAD_IDLE_TIMEOUT: Duration = Duration::from_secs(60);
 
 pub(crate) enum HostMsg {
     Request {
@@ -42,6 +43,16 @@ pub(crate) enum HostMsg {
         thread_id: ThreadId,
         since: Option<Seq>,
         reply: oneshot::Sender<ThreadSubscription>,
+    },
+    /// From a thread actor, whenever its status changes.
+    ThreadStatus {
+        thread_id: ThreadId,
+        status: ThreadStatus,
+    },
+    /// From a thread actor that has been idle long enough to stop.
+    ThreadIdle {
+        thread_id: ThreadId,
+        generation: u64,
     },
     Shutdown,
 }
@@ -63,7 +74,12 @@ impl HostSender {
         if self.tx.send(HostMsg::Request { command, reply }).is_err() {
             return Err(host_stopped());
         }
-        rx.await.unwrap_or_else(|_| Err(host_stopped()))
+        rx.await.unwrap_or_else(|_| {
+            Err(ProtocolError::new(
+                ErrorCode::Internal,
+                "the request was dropped",
+            ))
+        })
     }
 
     /// `None` once the host is stopping.
@@ -89,6 +105,23 @@ impl HostSender {
             .ok()?;
         rx.await.ok()
     }
+
+    pub fn thread_status(&self, thread_id: ThreadId, status: ThreadStatus) {
+        let _ = self.tx.send(HostMsg::ThreadStatus { thread_id, status });
+    }
+
+    pub fn thread_idle(&self, thread_id: ThreadId, generation: u64) {
+        let _ = self.tx.send(HostMsg::ThreadIdle {
+            thread_id,
+            generation,
+        });
+    }
+
+    #[cfg(test)]
+    pub fn test_channel() -> (Self, mpsc::UnboundedReceiver<HostMsg>) {
+        let (tx, rx) = mpsc::unbounded_channel();
+        (Self { tx }, rx)
+    }
 }
 
 /// A running host. Clients talk to it only through `Connection`s, in the protocol's own
@@ -105,10 +138,12 @@ impl Host {
     /// thread and tokio runtime.
     pub fn start(config: HostConfig) -> Result<Self, HostError> {
         let store = Store::open(&config.db_file)?;
+        let mut threads = store.threads()?;
+        let interrupted = threads.iter_mut().filter_map(after_restart).collect();
         let state = HostState {
             seq: initial_host_seq(),
             projects: store.projects()?,
-            threads: store.threads()?.into_iter().map(after_restart).collect(),
+            threads,
         };
         let (store, store_thread) = StoreHandle::spawn(store).map_err(HostError::Spawn)?;
         let runtime = runtime::Builder::new_multi_thread()
@@ -117,12 +152,20 @@ impl Host {
             .build()
             .map_err(HostError::Runtime)?;
         let (tx, rx) = mpsc::unbounded_channel();
+        let sender = HostSender { tx };
         let actor = HostActor {
             harnesses: crate::harness::all(&config),
             worktrees_dir: config.worktrees_dir,
+            env: ThreadEnv {
+                store: store.clone(),
+                host: sender.clone(),
+                idle_timeout: THREAD_IDLE_TIMEOUT,
+            },
             store,
             log: HostLog::new(state),
             threads: HashMap::new(),
+            next_generation: 0,
+            interrupted,
             rx,
         };
         let handle = runtime.handle().clone();
@@ -139,7 +182,7 @@ impl Host {
             })
             .map_err(HostError::Spawn)?;
         Ok(Self {
-            sender: HostSender { tx },
+            sender,
             identity: Arc::new(config.identity),
             runtime: handle,
             stopped: Some(stopped_rx),
@@ -192,15 +235,18 @@ fn initial_host_seq() -> Seq {
     Seq(micros)
 }
 
-/// Nothing is running right after a start.
-fn after_restart(mut thread: Thread) -> Thread {
+/// Nothing is running right after a start. Returns the thread's ID if it was running, so its
+/// actor can end the sessions the restart cut off.
+fn after_restart(thread: &mut Thread) -> Option<ThreadId> {
     if matches!(
         thread.status,
         ThreadStatus::Running | ThreadStatus::AwaitingApproval
     ) {
         thread.status = ThreadStatus::Idle;
+        Some(thread.id)
+    } else {
+        None
     }
-    thread
 }
 
 /// The host stream: state, a short in-memory buffer for reconnects, and live subscribers.
@@ -275,19 +321,30 @@ impl HostLog {
 struct HostActor {
     worktrees_dir: PathBuf,
     store: StoreHandle,
+    env: ThreadEnv,
     harnesses: Vec<Box<dyn Harness>>,
     log: HostLog,
+    /// Actors of the threads that are active: subscribed to, sent a command, or recovering.
     threads: HashMap<ThreadId, ThreadHandle>,
+    next_generation: u64,
+    /// Threads that were running when the host last stopped.
+    interrupted: Vec<ThreadId>,
     rx: mpsc::UnboundedReceiver<HostMsg>,
 }
 
 impl HostActor {
     async fn run(mut self) {
+        for thread_id in std::mem::take(&mut self.interrupted) {
+            self.thread_actor(thread_id);
+        }
         while let Some(msg) = self.rx.recv().await {
             match msg {
-                HostMsg::Request { command, reply } => {
-                    let _ = reply.send(self.handle(command).await);
-                }
+                HostMsg::Request { command, reply } => match thread_command(command) {
+                    Ok((thread_id, command)) => self.route(thread_id, command, reply),
+                    Err(command) => {
+                        let _ = reply.send(self.handle(command).await);
+                    }
+                },
                 HostMsg::SubscribeHost { since, reply } => {
                     let _ = reply.send(self.log.subscribe(since));
                 }
@@ -296,6 +353,21 @@ impl HostActor {
                     since,
                     reply,
                 } => self.subscribe_thread(thread_id, since, reply),
+                HostMsg::ThreadStatus { thread_id, status } => {
+                    self.thread_status(thread_id, status).await
+                }
+                HostMsg::ThreadIdle {
+                    thread_id,
+                    generation,
+                } => {
+                    if self
+                        .threads
+                        .get(&thread_id)
+                        .is_some_and(|t| t.generation() == generation)
+                    {
+                        self.threads.remove(&thread_id);
+                    }
+                }
                 HostMsg::Shutdown => break,
             }
         }
@@ -334,10 +406,7 @@ impl HostActor {
             Command::SendMessage { .. }
             | Command::Interrupt { .. }
             | Command::StopThread { .. }
-            | Command::ResolveApproval { .. } => Err(ProtocolError::new(
-                ErrorCode::Unsupported,
-                "not implemented yet",
-            )),
+            | Command::ResolveApproval { .. } => unreachable!("routed to the thread actor"),
             Command::Unknown => Err(ProtocolError::new(
                 ErrorCode::Unsupported,
                 "unknown command",
@@ -526,13 +595,60 @@ impl HostActor {
             tracing::debug!(?thread_id, "subscribe to unknown thread");
             return;
         }
+        self.thread_actor(thread_id).subscribe(since, reply);
+    }
+
+    /// Hands a thread command to the thread's actor, starting it if needed. The actor replies
+    /// directly, so a slow command doesn't hold up the host.
+    fn route(
+        &mut self,
+        thread_id: ThreadId,
+        command: ThreadCommand,
+        reply: oneshot::Sender<Result<Reply, ProtocolError>>,
+    ) {
+        let thread = match self.log.thread(thread_id) {
+            Ok(thread) => thread,
+            Err(error) => {
+                let _ = reply.send(Err(error));
+                return;
+            }
+        };
+        if thread.archived && matches!(command, ThreadCommand::SendMessage { .. }) {
+            let error = ProtocolError::new(ErrorCode::InvalidState, "the thread is archived");
+            let _ = reply.send(Err(error));
+            return;
+        }
+        self.thread_actor(thread_id).command(command, reply);
+    }
+
+    /// The thread's actor, started (or restarted, if it has stopped) on demand. The thread must
+    /// exist.
+    fn thread_actor(&mut self, thread_id: ThreadId) -> &ThreadHandle {
         if self.threads.get(&thread_id).is_some_and(|t| t.is_stopped()) {
             self.threads.remove(&thread_id);
         }
-        self.threads
-            .entry(thread_id)
-            .or_insert_with(|| ThreadHandle::spawn(thread_id, self.store.clone()))
-            .subscribe(since, reply);
+        let status = self
+            .log
+            .thread(thread_id)
+            .map_or(ThreadStatus::Idle, |t| t.status);
+        let generation = &mut self.next_generation;
+        let env = &self.env;
+        self.threads.entry(thread_id).or_insert_with(|| {
+            *generation += 1;
+            ThreadHandle::spawn(thread_id, *generation, status, env.clone())
+        })
+    }
+
+    async fn thread_status(&mut self, thread_id: ThreadId, status: ThreadStatus) {
+        let Ok(thread) = self.log.thread(thread_id) else {
+            return;
+        };
+        if thread.status == status {
+            return;
+        }
+        if let Err(error) = self.update_thread(thread_id, |t| t.status = status).await {
+            tracing::warn!(?thread_id, %error, "failed to update thread status");
+        }
     }
 
     async fn persist(
@@ -544,6 +660,29 @@ impl HostActor {
             ProtocolError::new(ErrorCode::Internal, "failed to save")
         })
     }
+}
+
+/// Splits off the commands a thread's actor handles; the host handles the rest itself.
+fn thread_command(command: Command) -> Result<(ThreadId, ThreadCommand), Command> {
+    Ok(match command {
+        Command::SendMessage { thread_id, content } => {
+            (thread_id, ThreadCommand::SendMessage { content })
+        }
+        Command::Interrupt { thread_id } => (thread_id, ThreadCommand::Interrupt),
+        Command::StopThread { thread_id } => (thread_id, ThreadCommand::Stop),
+        Command::ResolveApproval {
+            thread_id,
+            approval_id,
+            decision,
+        } => (
+            thread_id,
+            ThreadCommand::ResolveApproval {
+                approval_id,
+                decision,
+            },
+        ),
+        command => return Err(command),
+    })
 }
 
 /// `kune/<short-id>`, from the random end of the UUIDv7; its start is a timestamp, which

@@ -38,8 +38,12 @@ Only `git` and `harness` are public modules; the rest is re-exported at the root
 
 ## Host actor
 
-- Its inbox is an unbounded `mpsc`, shared by `Host` and every connection task. Messages: `Request { command, reply }` (`oneshot`), `SubscribeHost { since, reply }`, `SubscribeThread { thread_id, since, reply }`, `Shutdown`.
-- Owns the `StoreHandle`, the harnesses, the `HostLog`, and a `ThreadHandle` per thread that has been subscribed to. Requests are handled one at a time.
+- Its inbox is an unbounded `mpsc`, shared by `Host`, every connection task and every thread actor. Messages: `Request { command, reply }` (`oneshot`), `SubscribeHost { since, reply }`, `SubscribeThread { thread_id, since, reply }`, `ThreadStatus { thread_id, status }` and `ThreadIdle { thread_id, generation }` (from thread actors), `Shutdown`.
+- Owns the `HostState` (in the `HostLog`), the `StoreHandle`, the harness registry, and a map from thread ID to the `ThreadHandle` of each active thread. Messages are handled one at a time.
+- Routes each command: thread commands (`SendMessage`, `Interrupt`, `StopThread`, `ResolveApproval`) go to the thread's actor, starting it if needed, with the reply `oneshot` passed along so the actor answers directly and a slow command doesn't hold up the host. The host checks first that the thread exists (`NotFound`) and that a `SendMessage` isn't to an archived thread (`InvalidState`). It handles every other command itself.
+- `ThreadStatus`: if the status differs from the thread's, saves the thread with it and emits `ThreadUpdated`, which updates the sidebar.
+- `ThreadIdle`: drops the actor's handle if its `generation` is still current (a newer actor for the same thread ignores an old one's message).
+- At start, it starts the actors of threads that were `Running` or `AwaitingApproval` when the host last stopped, so they can end the sessions the restart cut off (see [Threads](#threads)).
 - On `Shutdown` it stops every thread actor and waits for them, then the runtime shuts down, which drops the connection tasks.
 
 ### Commands
@@ -54,7 +58,7 @@ Each command writes to the store first and only then emits its host event, so no
 | `RenameThread { thread_id, title }` | `title` is trimmed and must not be empty. Emits `ThreadUpdated`, replies `Thread` |
 | `ArchiveThread { thread_id, archived }` | No change if it already has that value. Otherwise removes (archiving) or restores (unarchiving) the thread's worktree, if it has one; if git refuses, answers `InvalidState` and nothing changes. Emits `ThreadUpdated`, replies `Thread` |
 | `ListHarnesses` | Each harness's `info()` |
-| `SendMessage`, `Interrupt`, `StopThread`, `ResolveApproval` | `Unsupported` for now |
+| `SendMessage`, `Interrupt`, `StopThread`, `ResolveApproval` | Routed to the thread's actor, which answers `Unsupported` until harness sessions exist |
 | `Unknown` | `Unsupported` |
 
 Missing projects and threads are `NotFound`.
@@ -63,14 +67,20 @@ Missing projects and threads are `NotFound`.
 
 The host stream isn't logged: projects and threads are stored as current rows, and the stream is small enough that a subscriber can always get a snapshot.
 
-- `HostState` is loaded from the store at start. Threads that were `Running` or `AwaitingApproval` load as `Idle`, since nothing survives a restart.
+- `HostState` is loaded from the store at start. Threads that were `Running` or `AwaitingApproval` load as `Idle`, since nothing survives a restart; their actors then report the real status (usually `Errored`).
 - `HostLog::emit` assigns the next `Seq`, applies the event, keeps it in a buffer of the 256 most recent events, and broadcasts it (`broadcast`, capacity 1024).
 - `subscribe(since)`: `since` equal to the current `Seq` replays nothing; a `since` the buffer still covers replays from it; anything else (including `None`) gets a snapshot. The receiver is created in the same step, so nothing falls between the catch-up and the live events.
 - Each run starts its `Seq` at the current Unix time in microseconds. Every run's `Seq`s are higher than the last run's, so a `since` from before a restart never matches and gets a snapshot.
 
 ## Threads
 
-- `ThreadHandle::spawn(thread_id, store)` starts a thread actor in the host runtime; the host spawns one the first time a thread is subscribed to, and respawns it if it has stopped. The actor loads its `ThreadLog` first; if that fails, it logs the error and exits, and the subscription gets nothing.
+A thread actor is a tokio task per active thread. It owns the thread's `ThreadLog` (the `ThreadState`, whose `seq` gives the next `Seq`, and the broadcast channel for subscribers) and, once harness sessions exist, the running session.
+
+- `ThreadHandle::spawn(thread_id, generation, status, env)` starts one in the host runtime. The host starts it when the thread is subscribed to or sent a command, or at start if the thread was running, and restarts it if it has stopped. `generation` is a counter the host increments per spawn. `status` is what the host currently shows. `ThreadEnv` holds the `StoreHandle`, a `HostSender` back to the host actor, and the idle timeout (60 s).
+- On start, the actor loads its `ThreadLog`, then ends any session still open in the log with `SessionEnded { reason: Crashed { message: "the host stopped" } }`: nothing is running when an actor starts, so such a session was cut off. If loading fails, it logs the error and exits, and whatever was waiting on it gets nothing.
+- Messages: `Subscribe { since, reply }` and `Command { command, reply }`. Subscribing goes through the message loop, so the snapshot (or replay) and the subscriber's registration happen in one step. Commands answer `Unsupported` for now.
+- **Status**: after each event the actor works out the thread's status (`status_of`): `AwaitingApproval` if approvals are pending, else `Running` if a turn is active, else `Errored` if the last session crashed, else `Idle`. Approvals come first because they happen during a turn and would never show otherwise. When the status changes, it sends `ThreadStatus` to the host actor.
+- **Idle shutdown**: after the idle timeout with no messages and no subscribers (and, later, no running session), the actor sends `ThreadIdle` once. The host drops the handle; the actor handles anything already queued and exits when its inbox closes. A subscriber that arrived in that window sees its stream close and resubscribes, which starts a new actor.
 - `ThreadLog::load` replays the thread's stored events through the shared reducer (`ThreadState::apply`). There are no snapshot rows; add them only if loading gets slow.
 - `ThreadLog::emit(event)` is the write path for every thread event, in this order:
   1. Assign the next `Seq`.
@@ -81,7 +91,7 @@ The host stream isn't logged: projects and threads are stored as current rows, a
   If the write fails, nothing changes and the error is returned. A client never sees an event a crash would lose.
 - `ThreadLog::delta(delta)` applies a delta and broadcasts it only if it changed something. Deltas are never written.
 - `subscribe(since)`: a snapshot while any item is in progress (replay can't rebuild streamed text, and a lagging subscriber may have missed deltas). Otherwise `since` equal to the current `Seq` replays nothing, an older `since` replays the events after it from the store, and `None` or a `since` ahead of the thread gets a snapshot. A failed replay falls back to a snapshot.
-- `emit` and `delta` have no callers yet; harness sessions will use them.
+- The actor's `emit` wraps `ThreadLog::emit` and then updates the status. Only ending orphaned sessions calls it so far; `delta` has no callers yet. Harness sessions will use both.
 
 ## Connections
 
@@ -89,7 +99,7 @@ Each connection task follows the protocol's handshake and subscription rules:
 
 1. The first message must be `Hello`. Anything else gets `Rejected` (`InvalidRequest`) and the connection closes; an incompatible major version gets `Rejected` (`VersionMismatch`, from `ProtocolVersion::check`). Otherwise the host answers `Welcome` with `ProtocolVersion::CURRENT`, the identity's ID and name, and the crate version.
 2. `Request`: each runs in its own task, so a slow command doesn't hold up pings or events. Responses can arrive out of order, and before or after the events the command caused; they carry the request's ID.
-3. `Subscribe { stream, since }` starts a forwarding task for that stream, replacing any earlier one for the same stream. It sends the snapshot or replay, then live events (and deltas, for threads). If it falls more than the broadcast buffer behind, it resubscribes with `since` set to the last event it sent. `Unsubscribe` stops the task. A subscription to an unknown thread sends nothing.
+3. `Subscribe { stream, since }` starts a forwarding task for that stream, replacing any earlier one for the same stream. It sends the snapshot or replay, then live events (and deltas, for threads). If it falls more than the broadcast buffer behind (`Lagged`), it sends a fresh snapshot instead of failing. If a thread's actor stops (idle shutdown), it resubscribes with `since` set to the last event it sent, which starts a new actor and replays anything missed. `Unsubscribe` stops the task. A subscription to an unknown or removed thread sends nothing and ends.
 4. `Ping` gets `Pong`. A second `Hello` and `Unknown` are ignored.
 
 The task ends when the client drops its `tx` or the host stops, and aborts its forwarding tasks. Forwarding tasks also end when the client's `rx` is dropped.
@@ -141,9 +151,9 @@ The host runs the `git` CLI through `tokio::process` rather than `git2` or `gix`
 ## Tests
 
 - `store.rs`: migrations, upserts, cascading deletes, event replay, gaps, sessions, `StoreHandle`.
-- `thread.rs`: `ThreadLog` emit/reload, replay after `since`, snapshots while an item is in progress (including delta text).
+- `thread.rs`: `ThreadLog` emit/reload, replay after `since`, snapshots while an item is in progress (including delta text); `status_of` through a session's life, status changes reaching the host, open sessions ending as crashed on start, idle actors asking to stop only without subscribers, commands getting an answer.
 - `git.rs`: `run` in a directory, `toplevel` from a subdirectory, adding/removing/restoring a worktree (the branch survives), a dirty worktree refusing removal, pruning a deleted worktree, failures.
-- `tests/host.rs` drives a real `Host` through `Connection`s (projects are fresh repos with one commit): the handshake and both rejections, requests and pings, snapshot then live host events, a subdirectory adding its repo's root, worktree threads (path, branch, checkout), archiving and unarchiving, uncommitted work blocking archive, worktrees needing a commit, persistence across restarts (an old `since` gets a snapshot), replay from the recent buffer on reconnect, project removal cleaning up worktrees, command validation, a thread snapshot, and shutdown.
+- `tests/host.rs` drives a real `Host` through `Connection`s (projects are fresh repos with one commit): the handshake and both rejections, requests and pings, snapshot then live host events, a subdirectory adding its repo's root, worktree threads (path, branch, checkout), archiving and unarchiving, uncommitted work blocking archive, worktrees needing a commit, persistence across restarts (an old `since` gets a snapshot), replay from the recent buffer on reconnect, project removal cleaning up worktrees, command validation, a thread snapshot, thread commands reaching the thread's actor, a thread cut off by a restart ending up `Errored`, and shutdown.
 
 ## Dependencies
 

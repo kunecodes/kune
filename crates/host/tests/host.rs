@@ -3,11 +3,12 @@ use std::{
     process,
 };
 
-use host::{Connection, Host, HostConfig};
+use host::{Connection, Host, HostConfig, Store};
 use identity::Identity;
 use protocol::{
-    ClientMessage, Command, DeviceId, ErrorCode, HarnessId, HostEvent, HostMessage, HostState,
-    Project, ProtocolError, ProtocolVersion, Reply, RequestId, Seq, Stream, Thread,
+    ClientMessage, Command, ContentBlock, DeviceId, EndReason, ErrorCode, HarnessId, HostEvent,
+    HostMessage, HostState, Project, ProjectId, ProtocolError, ProtocolVersion, Reply, RequestId,
+    Seq, Session, SessionId, Stream, Thread, ThreadEvent, ThreadId, ThreadStatus, Timestamp,
 };
 use tempfile::TempDir;
 
@@ -524,7 +525,7 @@ async fn invalid_commands_are_rejected() {
     assert_eq!(err.code, ErrorCode::InvalidRequest);
 
     let unknown_project = Command::RemoveProject {
-        project_id: protocol::ProjectId::generate(),
+        project_id: ProjectId::generate(),
     };
     let err = request(&mut conn, unknown_project).await.unwrap_err();
     assert_eq!(err.code, ErrorCode::NotFound);
@@ -554,6 +555,116 @@ async fn subscribing_to_a_thread_sends_its_snapshot() {
         }
         other => panic!("expected a thread snapshot, got {other:?}"),
     }
+    host.shutdown().await;
+}
+
+#[tokio::test]
+async fn thread_commands_go_to_the_thread() {
+    let (dir, host) = start();
+    let mut conn = connect(&host).await;
+    let project = create_project(&mut conn, &repo(dir.path())).await;
+    let thread = create_thread(&mut conn, &project, false).await;
+    let send = |thread_id| Command::SendMessage {
+        thread_id,
+        content: vec![ContentBlock::Text { text: "hi".into() }],
+    };
+
+    let err = request(&mut conn, send(ThreadId::generate()))
+        .await
+        .unwrap_err();
+    assert_eq!(err.code, ErrorCode::NotFound);
+
+    // Answered by the thread's actor, which has no harness session yet.
+    let err = request(&mut conn, send(thread.id)).await.unwrap_err();
+    assert_eq!(err.code, ErrorCode::Unsupported);
+
+    let archive = Command::ArchiveThread {
+        thread_id: thread.id,
+        archived: true,
+    };
+    request(&mut conn, archive).await.unwrap();
+    let err = request(&mut conn, send(thread.id)).await.unwrap_err();
+    assert_eq!(err.code, ErrorCode::InvalidState);
+    host.shutdown().await;
+}
+
+#[tokio::test]
+async fn threads_cut_off_by_a_restart_end_up_errored() {
+    let dir = tempfile::tempdir().unwrap();
+    let project = Project {
+        id: ProjectId::generate(),
+        name: "p".into(),
+        root: repo(dir.path()).to_str().unwrap().into(),
+        created_at: Timestamp(0),
+    };
+    let thread = Thread {
+        id: ThreadId::generate(),
+        project_id: project.id,
+        title: "t".into(),
+        harness: HarnessId::CLAUDE_CODE,
+        worktree: None,
+        status: ThreadStatus::Running,
+        archived: false,
+        created_at: Timestamp(0),
+        updated_at: Timestamp(0),
+    };
+    let session = Session {
+        id: SessionId::generate(),
+        thread_id: thread.id,
+        harness: HarnessId::CLAUDE_CODE,
+        harness_session_id: None,
+        model: None,
+        started_at: Timestamp(0),
+        ended_at: None,
+        end_reason: None,
+    };
+    let store = Store::open(&dir.path().join("host.db")).unwrap();
+    store.put_project(&project).unwrap();
+    store.put_thread(&thread).unwrap();
+    store
+        .append_event(
+            thread.id,
+            Seq(1),
+            &ThreadEvent::SessionStarted(session),
+            Timestamp(0),
+        )
+        .unwrap();
+    drop(store);
+
+    let host = start_in(dir.path());
+    let mut conn = connect(&host).await;
+    let state = host_snapshot(&mut conn, None).await;
+    if state.threads[0].status != ThreadStatus::Errored {
+        let status = loop {
+            if let HostMessage::HostEvent {
+                event: HostEvent::ThreadUpdated(updated),
+                ..
+            } = recv(&mut conn).await
+            {
+                break updated.status;
+            }
+        };
+        assert_eq!(status, ThreadStatus::Errored);
+    }
+
+    subscribe(
+        &mut conn,
+        Stream::Thread {
+            thread_id: thread.id,
+        },
+        None,
+    )
+    .await;
+    let state = loop {
+        if let HostMessage::ThreadSnapshot { state, .. } = recv(&mut conn).await {
+            break state;
+        }
+    };
+    assert_eq!(state.seq, Seq(2));
+    assert!(matches!(
+        state.sessions[0].end_reason,
+        Some(EndReason::Crashed { .. })
+    ));
     host.shutdown().await;
 }
 

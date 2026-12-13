@@ -149,8 +149,8 @@ impl Session {
     }
 }
 
-/// Sends the snapshot or replay, then live events. On lag it resubscribes from the last `Seq`
-/// sent, which replays from the host's recent buffer or falls back to a snapshot.
+/// Sends the snapshot or replay, then live events. A subscriber that falls behind the broadcast
+/// gets a fresh snapshot.
 async fn forward_host(host: HostSender, tx: mpsc::Sender<HostMessage>, mut since: Option<Seq>) {
     loop {
         let Some(HostSubscription { start, mut events }) = host.subscribe_host(since).await else {
@@ -158,7 +158,6 @@ async fn forward_host(host: HostSender, tx: mpsc::Sender<HostMessage>, mut since
         };
         let replay = match start {
             Start::Snapshot(state) => {
-                since = Some(state.seq);
                 if tx.send(HostMessage::HostSnapshot { state }).await.is_err() {
                     return;
                 }
@@ -167,7 +166,6 @@ async fn forward_host(host: HostSender, tx: mpsc::Sender<HostMessage>, mut since
             Start::Replay(events) => events,
         };
         for (seq, event) in replay {
-            since = Some(seq);
             if tx
                 .send(HostMessage::HostEvent { seq, event })
                 .await
@@ -179,7 +177,6 @@ async fn forward_host(host: HostSender, tx: mpsc::Sender<HostMessage>, mut since
         loop {
             match events.recv().await {
                 Ok((seq, event)) => {
-                    since = Some(seq);
                     if tx
                         .send(HostMessage::HostEvent { seq, event })
                         .await
@@ -190,6 +187,7 @@ async fn forward_host(host: HostSender, tx: mpsc::Sender<HostMessage>, mut since
                 }
                 Err(RecvError::Lagged(missed)) => {
                     tracing::warn!(missed, "client fell behind on host events");
+                    since = None;
                     break;
                 }
                 Err(RecvError::Closed) => return,
@@ -198,8 +196,9 @@ async fn forward_host(host: HostSender, tx: mpsc::Sender<HostMessage>, mut since
     }
 }
 
-/// Like `forward_host`, for one thread's events and deltas. Lag resubscribes from the last
-/// event sent; the thread replays from the store or sends a snapshot.
+/// Like `forward_host`, for one thread's events and deltas. If the thread's actor stops (it
+/// went idle, or the host replaced it), resubscribes from the last event sent, which starts a
+/// new actor; this ends once the thread is gone.
 async fn forward_thread(
     host: HostSender,
     tx: mpsc::Sender<HostMessage>,
@@ -247,9 +246,10 @@ async fn forward_thread(
                 Ok(ThreadUpdate::Delta(delta)) => HostMessage::ThreadDelta { thread_id, delta },
                 Err(RecvError::Lagged(missed)) => {
                     tracing::warn!(?thread_id, missed, "client fell behind on thread updates");
+                    since = None;
                     break;
                 }
-                Err(RecvError::Closed) => return,
+                Err(RecvError::Closed) => break,
             };
             if tx.send(message).await.is_err() {
                 return;
