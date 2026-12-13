@@ -1,5 +1,4 @@
 mod app_shell;
-mod project_list;
 mod rail;
 mod top_bar;
 mod workbench;
@@ -15,6 +14,12 @@ actions!(
     app_shell,
     [
         AddProject,
+        CloseTab,
+        GoBack,
+        GoForward,
+        NewThread,
+        NextTab,
+        PreviousTab,
         ToggleCommandPalette,
         ToggleLeftSidebar,
         ToggleRightSidebar,
@@ -42,6 +47,30 @@ pub fn init(cx: &mut App) {
             command("Add project…", AddProject)
                 .description("Adds a folder as a project")
                 .group("Projects"),
+            command("New thread", NewThread)
+                .description("Starts a thread in the selected project")
+                .group("Threads")
+                .default_keys("secondary-n"),
+            command("Close tab", CloseTab)
+                .description("Closes the active tab")
+                .group("Tabs")
+                .default_keys("secondary-w"),
+            command("Next tab", NextTab)
+                .description("Switches to the tab on the right")
+                .group("Tabs")
+                .default_keys("ctrl-tab"),
+            command("Previous tab", PreviousTab)
+                .description("Switches to the tab on the left")
+                .group("Tabs")
+                .default_keys("ctrl-shift-tab"),
+            command("Go back", GoBack)
+                .description("Goes back to the tab you were on before")
+                .group("Tabs")
+                .default_keys("secondary-["),
+            command("Go forward", GoForward)
+                .description("Goes forward again after going back")
+                .group("Tabs")
+                .default_keys("secondary-]"),
             command("Left sidebar", ToggleLeftSidebar)
                 .description("Shows or hides the left sidebar")
                 .group("Workbench")

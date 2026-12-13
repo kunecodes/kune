@@ -6,11 +6,12 @@ edition.workspace = true
 [dependencies]
 gpui.workspace = true
 tracing.workspace = true
-client = { path = "../client" }
 command_palette = { path = "../command_palette" }
 keymap = { path = "../keymap" }
 platform = { path = "../platform" }
 settings = { path = "../settings" }
 settings_ui = { path = "../settings_ui" }
+sidebar = { path = "../sidebar" }
 theme = { path = "../theme" }
 ui = { path = "../ui" }
+workspace = { path = "../workspace" }

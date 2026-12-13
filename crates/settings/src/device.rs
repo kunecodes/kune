@@ -15,6 +15,8 @@ pub struct DeviceSettings {
     pub window: Option<WindowState>,
     #[serde(skip_serializing_if = "WorkbenchState::is_empty")]
     pub workbench: WorkbenchState,
+    #[serde(skip_serializing_if = "TabsState::is_empty")]
+    pub tabs: TabsState,
     /// The `claude` binary. `None` looks it up on `PATH`.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub claude_path: Option<PathBuf>,
@@ -26,6 +28,7 @@ impl Default for DeviceSettings {
             version: VERSION,
             window: None,
             workbench: WorkbenchState::default(),
+            tabs: TabsState::default(),
             claude_path: None,
         }
     }
@@ -52,6 +55,33 @@ impl WorkbenchState {
     fn is_empty(&self) -> bool {
         *self == Self::default()
     }
+}
+
+/// The open tabs, in order, to reopen at launch.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct TabsState {
+    pub open: Vec<SavedTab>,
+    /// Index into `open`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub active: Option<usize>,
+}
+
+impl TabsState {
+    fn is_empty(&self) -> bool {
+        *self == Self::default()
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum SavedTab {
+    Thread {
+        thread_id: String,
+    },
+    /// A tab kind from a newer version; skipped when restoring.
+    #[serde(other)]
+    Unknown,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]

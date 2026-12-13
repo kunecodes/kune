@@ -16,7 +16,7 @@ Kune ("together" in Esperanto) is a desktop app for running multiple coding agen
 Workspace crates live in `crates/`. Each has a doc in `docs/crates/`; read it before working on that crate, and update it when you change the crate's API or behavior. New crates get a new doc and an entry here.
 
 - `kune` — app binary; boots GPUI, starts the in-process host and connects the client to it (`local_host`), and opens the main window. [docs/crates/kune.md](docs/crates/kune.md)
-- `app_shell` — window layout: top bar, rail, and the `Workbench` (left sidebar, center, right sidebar). [docs/crates/app_shell.md](docs/crates/app_shell.md)
+- `app_shell` — window layout: top bar, rail, and the `Workbench` (left sidebar, center, right sidebar); sets up the global `Workspace`, owns the `Sidebar`, and handles the shell-wide actions (new thread, tabs, back / forward). [docs/crates/app_shell.md](docs/crates/app_shell.md)
 - `assets` — embeds `assets/icons` and serves them as GPUI's `AssetSource`. [docs/crates/assets.md](docs/crates/assets.md)
 - `client` — the layer between the GPUI views and the host: handshake, request/reply matching, and the host and thread states (kept current with `protocol`'s reducer) as GPUI entities. Depends on `protocol`, not `host`. [docs/crates/client.md](docs/crates/client.md)
 - `command_palette` — the command palette (`CommandPalette`): searches the registered `keymap` commands and runs the chosen one. [docs/crates/command_palette.md](docs/crates/command_palette.md)
@@ -28,9 +28,12 @@ Workspace crates live in `crates/`. Each has a doc in `docs/crates/`; read it be
 - `protocol` — wire types shared by host, client and relay: IDs, domain model, events, commands, messages, the shared state reducer, the codec, and the relay frame format. No I/O. [docs/crates/protocol.md](docs/crates/protocol.md)
 - `platform` — per-platform window chrome (`window_options`, `TitleBar`, window controls, Linux resize handles) and main window state persistence. [docs/crates/platform.md](docs/crates/platform.md)
 - `settings` — `SyncedSettings` (`settings.json`) and `DeviceSettings` (`device.json`) as GPUI globals: `cx.settings()`, `cx.device_settings()`, atomic saves, live reload of `settings.json`. [docs/crates/settings.md](docs/crates/settings.md)
+- `sidebar` — the left sidebar (`Sidebar`): projects as collapsible groups of threads, archived group, context menus (rename, archive, remove project), keyboard navigation, `add_project`. [docs/crates/sidebar.md](docs/crates/sidebar.md)
 - `settings_ui` — the settings dialog (`SettingsModal`): search and grouped categories on the left, the category's settings on the right. [docs/crates/settings_ui.md](docs/crates/settings_ui.md)
 - `theme` — global color theme loaded from `assets/themes/*.json`, selected by `settings.theme`. [docs/crates/theme.md](docs/crates/theme.md)
+- `thread_view` — one open thread as a tab (`ThreadView`, holding its `ThreadStore`; a placeholder for now) and `ThreadStatusIcon`. [docs/crates/thread_view.md](docs/crates/thread_view.md)
 - `ui` — shared UI components: `Button`, `Text`, `TextInput`, `ShortcutInput`, `Scrollbar`, `Divider`, `Spinner`, `Tooltip`, `Popover`, `Menu` (`DropdownMenu`, `ContextMenu`), `Modal`, `Switch`, `Checkbox`, `Select`, `Kbd`, `ResizablePanel`, `Placement` (floating positioning), `Color`, and `Icon` with a generated `IconName` per file in `assets/icons`. [docs/crates/ui.md](docs/crates/ui.md)
+- `workspace` — `Workspace` (a GPUI global: `Workspace::init` / `Workspace::global`): open tabs, the active tab, back / forward history and restoring tabs at launch; `TabBar` for the top bar; `new_thread`. [docs/crates/workspace.md](docs/crates/workspace.md)
 
 ## Dev loop
 

@@ -18,6 +18,7 @@ User settings, split into two typed scopes, each with its own JSON file.
 - To react to changes, use `cx.observe_global::<SyncedSettings>(...)` (or `DeviceSettings`). Changes also call `refresh_windows()`.
 - `settings::ensure_settings_file(cx)`: writes `settings.json` with the current settings if it doesn't exist, so there's a file to open in an editor.
 - `settings::VERSION`: the current schema version of both files.
+- `settings::init_in_memory(synced, device, cx)` (`test-support` feature): sets both globals without loading, saving or watching any file. For tests in other crates.
 
 ```rust
 use settings::Settings;
@@ -37,6 +38,8 @@ Keys are snake_case. `#[serde(default)]` on each struct fills every missing key 
 | `version` | `u32` | `VERSION` |
 | `theme` | file stem in `assets/themes/` | `"dark"` |
 | `keybindings` | action name → keystrokes, `null` unbinds; overrides only (see [`keymap`](keymap.md)) | `{}` |
+| `default_harness` | harness ID new threads run (see [`workspace`](workspace.md)) | `"claude_code"` |
+| `default_worktree` | whether new threads get their own git worktree | `true` |
 
 `DeviceSettings`. Things that differ between machines:
 
@@ -45,6 +48,7 @@ Keys are snake_case. `#[serde(default)]` on each struct fills every missing key 
 | `version` | `u32` | `VERSION` |
 | `window` | `WindowState { mode, bounds, display }`, written by `platform` | none |
 | `workbench` | `WorkbenchState { left_sidebar_open, right_sidebar_open, left_sidebar_width, right_sidebar_width }` (`Option<bool>` / `Option<f32>` logical px), written by `app_shell` | empty |
+| `tabs` | `TabsState { open: Vec<SavedTab>, active: Option<usize> }`, written by [`workspace`](workspace.md). `SavedTab` is tagged by `type`: `{"type":"thread","thread_id":"…"}`; kinds from a newer version load as `Unknown` | empty |
 | `claude_path` | `Option<PathBuf>`: the `claude` binary, read once when the host starts; `None` looks it up on `PATH` | none |
 
 `Rect` converts to and from `gpui::Bounds<Pixels>`.
@@ -62,3 +66,4 @@ Keys are snake_case. `#[serde(default)]` on each struct fills every missing key 
 - [`paths`](paths.md)
 - `serde`, `serde_json`, `tracing`
 - dev: `tempfile`
+- Feature `test-support`: `init_in_memory`.

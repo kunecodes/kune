@@ -22,6 +22,7 @@ logging = { path = "../logging" }
 paths = { path = "../paths" }
 platform = { path = "../platform" }
 settings = { path = "../settings" }
+sidebar = { path = "../sidebar" }
 theme = { path = "../theme" }
 ui = { path = "../ui" }
 tracing.workspace = true

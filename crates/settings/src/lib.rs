@@ -7,7 +7,10 @@ use std::{path::Path, time::Duration};
 use gpui::{App, Global, Task};
 use serde::de::DeserializeOwned;
 
-pub use device::{DeviceSettings, DisplayState, Rect, WindowMode, WindowState, WorkbenchState};
+pub use device::{
+    DeviceSettings, DisplayState, Rect, SavedTab, TabsState, WindowMode, WindowState,
+    WorkbenchState,
+};
 pub use synced::SyncedSettings;
 
 use file::Loaded;
@@ -73,12 +76,16 @@ pub fn init(cx: &mut App) {
     let stamp = file::stamp(path);
     let (settings, writable) = load::<SyncedSettings>(path);
     cx.set_global(settings);
-    cx.set_global(SyncedStore { writable });
+    cx.set_global(SyncedStore {
+        writable,
+        persist: true,
+    });
 
     let (settings, writable) = load::<DeviceSettings>(paths::device_settings_file());
     cx.set_global(settings);
     cx.set_global(DeviceStore {
         writable,
+        persist: true,
         dirty: false,
         save: None,
     });
@@ -92,6 +99,24 @@ pub fn init(cx: &mut App) {
     watch(stamp, cx);
 }
 
+/// Sets both settings globals without touching any file: nothing is loaded, saved or watched.
+/// For tests.
+#[cfg(any(test, feature = "test-support"))]
+pub fn init_in_memory(synced: SyncedSettings, device: DeviceSettings, cx: &mut App) {
+    cx.set_global(synced);
+    cx.set_global(SyncedStore {
+        writable: true,
+        persist: false,
+    });
+    cx.set_global(device);
+    cx.set_global(DeviceStore {
+        writable: true,
+        persist: false,
+        dirty: false,
+        save: None,
+    });
+}
+
 /// Writes `settings.json` with the current settings if it doesn't exist yet, so there's a file
 /// to open in an editor.
 pub fn ensure_settings_file(cx: &App) {
@@ -103,12 +128,15 @@ pub fn ensure_settings_file(cx: &App) {
 struct SyncedStore {
     /// False while the file on disk is broken, so we don't clobber the user's edit.
     writable: bool,
+    /// False for in-memory settings.
+    persist: bool,
 }
 
 impl Global for SyncedStore {}
 
 struct DeviceStore {
     writable: bool,
+    persist: bool,
     dirty: bool,
     save: Option<Task<()>>,
 }
@@ -130,7 +158,11 @@ fn set_settings(settings: SyncedSettings, cx: &mut App) {
 
 fn save_settings(cx: &App) {
     let path = paths::settings_file();
-    if !cx.global::<SyncedStore>().writable {
+    let store = cx.global::<SyncedStore>();
+    if !store.persist {
+        return;
+    }
+    if !store.writable {
         tracing::warn!("not saving {}: fix its errors first", path.display());
         return;
     }
@@ -142,7 +174,7 @@ fn save_settings(cx: &App) {
 fn save_device_settings(cx: &mut App) {
     let path = paths::device_settings_file();
     let store = cx.global_mut::<DeviceStore>();
-    if !std::mem::take(&mut store.dirty) {
+    if !std::mem::take(&mut store.dirty) || !store.persist {
         return;
     }
     if !store.writable {
@@ -233,6 +265,28 @@ mod tests {
     }
 
     #[test]
+    fn unknown_tab_kinds_load() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("device.json");
+        fs::write(
+            &path,
+            r#"{ "tabs": { "open": [{ "type": "terminal", "id": 1 }, { "type": "thread", "thread_id": "x" }] } }"#,
+        )
+        .unwrap();
+        let (settings, writable) = load::<DeviceSettings>(&path);
+        assert!(writable);
+        assert_eq!(
+            settings.tabs.open,
+            [
+                SavedTab::Unknown,
+                SavedTab::Thread {
+                    thread_id: "x".into()
+                }
+            ]
+        );
+    }
+
+    #[test]
     fn save_round_trips_without_leftovers() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("device.json");
@@ -251,6 +305,12 @@ mod tests {
                 left_sidebar_open: Some(false),
                 left_sidebar_width: Some(300.0),
                 ..WorkbenchState::default()
+            },
+            tabs: TabsState {
+                open: vec![SavedTab::Thread {
+                    thread_id: "0193b2c4-0000-7000-8000-000000000001".into(),
+                }],
+                active: Some(0),
             },
             claude_path: Some("/opt/bin/claude".into()),
             ..DeviceSettings::default()

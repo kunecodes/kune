@@ -40,6 +40,7 @@ fn main() {
             theme::init(cx);
             ui::init(cx);
             command_palette::init(cx);
+            sidebar::init(cx);
             keymap::init(cx);
             app_shell::init(cx);
             let (window_bounds, display_id) =

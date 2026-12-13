@@ -1,0 +1,827 @@
+use std::{
+    collections::{HashMap, HashSet},
+    f32::consts::FRAC_PI_2,
+    time::Duration,
+};
+
+use client::{Client, ConnectionStatus, HostStore};
+use gpui::{
+    AnyElement, App, AppContext, Context, ElementId, Entity, FocusHandle, Focusable, FontWeight,
+    InteractiveElement, IntoElement, MouseButton, ParentElement, Render, ScrollHandle,
+    SharedString, StatefulInteractiveElement, Styled, Subscription, Task, Transformation,
+    WeakEntity, Window, div, prelude::FluentBuilder, px, radians,
+};
+use protocol::{Project, ProjectId, Thread, ThreadId, Timestamp};
+use theme::{ActiveTheme, ThemeColors};
+use thread_view::ThreadStatusIcon;
+use ui::{
+    Button, ButtonSize, ButtonVariant, Color, ContextMenu, Icon, IconName, IconSize, InputSize,
+    Menu, MenuItem, Modal, ModalWidth, Scrollbar, Side, Text, TextInput, TextInputEvent, TextSize,
+    Tooltip, TooltipExt,
+};
+use workspace::{Workspace, WorkspaceEvent};
+
+use crate::{
+    CONTEXT, Collapse, Confirm, Expand, SelectNext, SelectPrev, add_project,
+    relative_time::relative_time,
+};
+
+const ROW_HEIGHT: gpui::Pixels = px(28.);
+const PROJECT_INDENT: gpui::Pixels = px(8.);
+const THREAD_INDENT: gpui::Pixels = px(24.);
+const ARCHIVED_THREAD_INDENT: gpui::Pixels = px(40.);
+const TICK: Duration = Duration::from_secs(30);
+
+/// A line in the sidebar's list, in the order they're shown.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+enum Row {
+    Project(ProjectId),
+    Thread(ThreadId),
+    /// The collapsible group of a project's archived threads.
+    Archived(ProjectId),
+}
+
+struct Rename {
+    thread_id: ThreadId,
+    input: Entity<TextInput>,
+    _events: Subscription,
+}
+
+/// The projects and their threads, from the `HostStore`. Each project is a collapsible
+/// group; its archived threads sit in a collapsed group at the end.
+pub struct Sidebar {
+    host_store: Entity<HostStore>,
+    status: Entity<ConnectionStatus>,
+    focus_handle: FocusHandle,
+    scroll: ScrollHandle,
+    collapsed: HashSet<ProjectId>,
+    archived_open: HashSet<ProjectId>,
+    selected: Option<Row>,
+    renaming: Option<Rename>,
+    /// The project the remove dialog asks about; kept after it closes so it can animate out.
+    removing: Option<Project>,
+    remove_open: bool,
+    _tick: Task<()>,
+    _subscriptions: [Subscription; 3],
+}
+
+impl Sidebar {
+    /// Call after [`Workspace::init`].
+    pub fn new(cx: &mut Context<Self>) -> Self {
+        let workspace = Workspace::global(cx);
+        let client = Client::global(cx);
+        let host_store = client.host_store();
+        let status = client.status();
+        let _subscriptions = [
+            cx.observe(&host_store, |_, _, cx| cx.notify()),
+            cx.observe(&status, |_, _, cx| cx.notify()),
+            cx.subscribe(&workspace, |this, workspace, event, cx| match event {
+                WorkspaceEvent::ActiveTabChanged => {
+                    if let Some(id) = workspace.read(cx).active_thread_id(cx) {
+                        this.select(Row::Thread(id), cx);
+                    }
+                }
+            }),
+        ];
+        // Relative times go stale; re-render now and then to keep them current.
+        let _tick = cx.spawn(async move |this: WeakEntity<Self>, cx| {
+            loop {
+                cx.background_executor().timer(TICK).await;
+                if this.update(cx, |_, cx| cx.notify()).is_err() {
+                    break;
+                }
+            }
+        });
+        let selected = workspace.read(cx).active_thread_id(cx).map(Row::Thread);
+        Self {
+            host_store,
+            status,
+            focus_handle: cx.focus_handle(),
+            scroll: ScrollHandle::new(),
+            collapsed: HashSet::new(),
+            archived_open: HashSet::new(),
+            selected,
+            renaming: None,
+            removing: None,
+            remove_open: false,
+            _tick,
+            _subscriptions,
+        }
+    }
+
+    /// Where a new thread goes: the selected row's project (the selection follows the active
+    /// tab), or else the first project.
+    pub fn selected_project(&self, cx: &App) -> Option<ProjectId> {
+        let store = self.host_store.read(cx);
+        let selected = match self.selected? {
+            Row::Project(id) | Row::Archived(id) => Some(id),
+            Row::Thread(id) => store.thread(id).map(|thread| thread.project_id),
+        };
+        selected
+            .filter(|id| store.project(*id).is_some())
+            .or_else(|| store.projects().first().map(|project| project.id))
+    }
+
+    fn rows(&self, cx: &App) -> Vec<Row> {
+        let store = self.host_store.read(cx);
+        let mut rows = Vec::new();
+        for project in store.projects() {
+            rows.push(Row::Project(project.id));
+            if self.collapsed.contains(&project.id) {
+                continue;
+            }
+            let threads = store.threads(project.id);
+            rows.extend(threads.active.iter().map(|thread| Row::Thread(thread.id)));
+            if threads.archived.is_empty() {
+                continue;
+            }
+            rows.push(Row::Archived(project.id));
+            if self.archived_open.contains(&project.id) {
+                rows.extend(threads.archived.iter().map(|thread| Row::Thread(thread.id)));
+            }
+        }
+        rows
+    }
+
+    fn select(&mut self, row: Row, cx: &mut Context<Self>) {
+        self.selected = Some(row);
+        if let Some(ix) = self.rows(cx).iter().position(|r| *r == row) {
+            self.scroll.scroll_to_item(ix);
+        }
+        cx.notify();
+    }
+
+    fn step(&mut self, delta: isize, cx: &mut Context<Self>) {
+        if self.renaming.is_some() {
+            return;
+        }
+        let rows = self.rows(cx);
+        if rows.is_empty() {
+            return;
+        }
+        let current = self
+            .selected
+            .and_then(|selected| rows.iter().position(|row| *row == selected));
+        let ix = match current {
+            Some(ix) => (ix as isize + delta).clamp(0, rows.len() as isize - 1) as usize,
+            None if delta > 0 => 0,
+            None => rows.len() - 1,
+        };
+        self.select(rows[ix], cx);
+    }
+
+    fn select_next(&mut self, _: &SelectNext, _: &mut Window, cx: &mut Context<Self>) {
+        self.step(1, cx);
+    }
+
+    fn select_prev(&mut self, _: &SelectPrev, _: &mut Window, cx: &mut Context<Self>) {
+        self.step(-1, cx);
+    }
+
+    fn confirm(&mut self, _: &Confirm, window: &mut Window, cx: &mut Context<Self>) {
+        match self.selected {
+            Some(Row::Thread(id)) => {
+                Workspace::global(cx).update(cx, |workspace, cx| {
+                    workspace.open_thread(id, window, cx);
+                    workspace.focus_active(window, cx);
+                });
+            }
+            Some(Row::Project(id)) => self.toggle_project(id, cx),
+            Some(Row::Archived(id)) => self.toggle_archived(id, cx),
+            None => {}
+        }
+    }
+
+    fn collapse(&mut self, _: &Collapse, _: &mut Window, cx: &mut Context<Self>) {
+        match self.selected {
+            Some(Row::Project(id)) => {
+                if self.collapsed.insert(id) {
+                    cx.notify();
+                }
+            }
+            Some(Row::Archived(id)) if self.archived_open.remove(&id) => cx.notify(),
+            Some(Row::Archived(id)) => self.select(Row::Project(id), cx),
+            Some(Row::Thread(id)) => {
+                let Some(thread) = self.host_store.read(cx).thread(id) else {
+                    return;
+                };
+                let parent = if thread.archived {
+                    Row::Archived(thread.project_id)
+                } else {
+                    Row::Project(thread.project_id)
+                };
+                self.select(parent, cx);
+            }
+            None => {}
+        }
+    }
+
+    fn expand(&mut self, _: &Expand, _: &mut Window, cx: &mut Context<Self>) {
+        match self.selected {
+            Some(Row::Project(id)) if self.collapsed.remove(&id) => cx.notify(),
+            Some(Row::Archived(id)) if self.archived_open.insert(id) => cx.notify(),
+            _ => {}
+        }
+    }
+
+    fn toggle_project(&mut self, id: ProjectId, cx: &mut Context<Self>) {
+        if !self.collapsed.remove(&id) {
+            self.collapsed.insert(id);
+        }
+        cx.notify();
+    }
+
+    fn toggle_archived(&mut self, id: ProjectId, cx: &mut Context<Self>) {
+        if !self.archived_open.remove(&id) {
+            self.archived_open.insert(id);
+        }
+        cx.notify();
+    }
+
+    fn new_thread(&mut self, project_id: ProjectId, window: &mut Window, cx: &mut Context<Self>) {
+        self.collapsed.remove(&project_id);
+        Workspace::global(cx).update(cx, |workspace, cx| {
+            workspace.new_thread(project_id, window, cx)
+        });
+        cx.notify();
+    }
+
+    fn start_rename(&mut self, thread_id: ThreadId, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(title) = self
+            .host_store
+            .read(cx)
+            .thread(thread_id)
+            .map(|thread| thread.title.clone())
+        else {
+            return;
+        };
+        let input = cx.new(|cx| {
+            TextInput::new(window, cx)
+                .text(title)
+                .size(InputSize::XSmall)
+        });
+        input.update(cx, |input, cx| input.select_all_text(cx));
+        let _events = cx.subscribe_in(
+            &input,
+            window,
+            move |this, _, event: &TextInputEvent, window, cx| match event {
+                TextInputEvent::Submitted | TextInputEvent::Blurred => {
+                    this.finish_rename(thread_id, true, window, cx)
+                }
+                TextInputEvent::Cancelled => this.finish_rename(thread_id, false, window, cx),
+                _ => {}
+            },
+        );
+        window.focus(&input.focus_handle(cx), cx);
+        self.selected = Some(Row::Thread(thread_id));
+        self.renaming = Some(Rename {
+            thread_id,
+            input,
+            _events,
+        });
+        cx.notify();
+    }
+
+    fn finish_rename(
+        &mut self,
+        thread_id: ThreadId,
+        commit: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self
+            .renaming
+            .as_ref()
+            .is_none_or(|rename| rename.thread_id != thread_id)
+        {
+            return;
+        }
+        let Some(rename) = self.renaming.take() else {
+            return;
+        };
+        let title = rename.input.read(cx).value().trim().to_owned();
+        let current = self
+            .host_store
+            .read(cx)
+            .thread(thread_id)
+            .map(|thread| thread.title.clone());
+        if commit && !title.is_empty() && current.as_ref() != Some(&title) {
+            let renamed = Client::global(cx).rename_thread(thread_id, title, cx);
+            cx.spawn(async move |_, _| {
+                if let Err(err) = renamed.await {
+                    tracing::warn!(%thread_id, "couldn't rename the thread: {err}");
+                }
+            })
+            .detach();
+        }
+        if rename.input.focus_handle(cx).contains_focused(window, cx) {
+            window.focus(&self.focus_handle, cx);
+        }
+        cx.notify();
+    }
+
+    fn rename_has_focus(&self, window: &Window, cx: &App) -> bool {
+        self.renaming
+            .as_ref()
+            .is_some_and(|rename| rename.input.focus_handle(cx).contains_focused(window, cx))
+    }
+
+    fn open_remove_dialog(&mut self, project_id: ProjectId, cx: &mut Context<Self>) {
+        self.removing = self.host_store.read(cx).project(project_id).cloned();
+        self.remove_open = self.removing.is_some();
+        cx.notify();
+    }
+
+    fn close_remove_dialog(&mut self, cx: &mut Context<Self>) {
+        self.remove_open = false;
+        cx.notify();
+    }
+
+    fn remove_project(&mut self, cx: &mut Context<Self>) {
+        self.remove_open = false;
+        cx.notify();
+        let Some(project) = self.removing.as_ref() else {
+            return;
+        };
+        let project_id = project.id;
+        let removed = Client::global(cx).remove_project(project_id, cx);
+        cx.spawn(async move |_, _| {
+            if let Err(err) = removed.await {
+                tracing::warn!(%project_id, "couldn't remove the project: {err}");
+            }
+        })
+        .detach();
+    }
+
+    fn project_row(
+        &self,
+        project: &Project,
+        selected: bool,
+        colors: &ThemeColors,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let project_id = project.id;
+        let expanded = !self.collapsed.contains(&project_id);
+        let group = SharedString::from(format!("project-{project_id}"));
+        let this = cx.entity().downgrade();
+
+        let row = row_base(row_id("project", project_id), selected, colors)
+            .group(group.clone())
+            .pl(PROJECT_INDENT)
+            .pr(px(4.))
+            .on_click(cx.listener(move |this, _, _, cx| {
+                this.selected = Some(Row::Project(project_id));
+                this.toggle_project(project_id, cx);
+            }))
+            .child(chevron(expanded))
+            .child(
+                div().flex_1().min_w_0().child(
+                    Text::new(project.name.clone())
+                        .size(TextSize::Small)
+                        .weight(FontWeight::MEDIUM)
+                        .truncate(true),
+                ),
+            )
+            .child(
+                Button::new(row_id("new-thread", project_id))
+                    .icon(IconName::PenNewSquare)
+                    .size(ButtonSize::XSmall)
+                    .variant(ButtonVariant::Ghost)
+                    .when(!selected, |this| {
+                        this.invisible().group_hover(group, |style| style.visible())
+                    })
+                    .with_tooltip(Tooltip::new("New thread").side(Side::Bottom))
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        cx.stop_propagation();
+                        this.new_thread(project_id, window, cx);
+                    })),
+            );
+
+        ContextMenu::new(row_id("project-menu", project_id))
+            .child(row)
+            .menu(move |_, _| {
+                let new_thread = this.clone();
+                let remove = this.clone();
+                Menu::new()
+                    .item(
+                        MenuItem::new("New thread")
+                            .icon(IconName::PenNewSquare)
+                            .on_click(move |window, cx| {
+                                new_thread
+                                    .update(cx, |this, cx| this.new_thread(project_id, window, cx))
+                                    .ok();
+                            }),
+                    )
+                    .separator()
+                    .item(
+                        MenuItem::new("Remove project…")
+                            .icon(IconName::Trash)
+                            .destructive(true)
+                            .on_click(move |_, cx| {
+                                remove
+                                    .update(cx, |this, cx| this.open_remove_dialog(project_id, cx))
+                                    .ok();
+                            }),
+                    )
+            })
+            .into_any_element()
+    }
+
+    fn thread_row(
+        &self,
+        thread: &Thread,
+        selected: bool,
+        now: Timestamp,
+        colors: &ThemeColors,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let thread_id = thread.id;
+        let archived = thread.archived;
+        let indent = if archived {
+            ARCHIVED_THREAD_INDENT
+        } else {
+            THREAD_INDENT
+        };
+        let renaming = self
+            .renaming
+            .as_ref()
+            .filter(|rename| rename.thread_id == thread_id)
+            .map(|rename| rename.input.clone());
+        let this = cx.entity().downgrade();
+
+        let row = row_base(row_id("thread", thread_id), selected, colors)
+            .pl(indent)
+            .pr(px(8.))
+            .child(ThreadStatusIcon::new(thread.status))
+            .map(|row| match renaming {
+                Some(input) => row.child(div().flex_1().min_w_0().child(input)),
+                None => row
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        this.selected = Some(Row::Thread(thread_id));
+                        Workspace::global(cx).update(cx, |workspace, cx| {
+                            workspace.open_thread(thread_id, window, cx);
+                        });
+                        cx.notify();
+                    }))
+                    .child(
+                        div().flex_1().min_w_0().child(
+                            Text::new(thread.title.clone())
+                                .size(TextSize::Small)
+                                .color(if selected {
+                                    Color::Default
+                                } else {
+                                    Color::Muted
+                                })
+                                .truncate(true),
+                        ),
+                    )
+                    .child(
+                        Text::new(relative_time(thread.updated_at, now))
+                            .size(TextSize::XSmall)
+                            .color(Color::Muted),
+                    ),
+            });
+
+        ContextMenu::new(row_id("thread-menu", thread_id))
+            .child(row)
+            .menu(move |_, _| {
+                let rename = this.clone();
+                Menu::new()
+                    .item(MenuItem::new("Rename").icon(IconName::Pen).on_click(
+                        move |window, cx| {
+                            rename
+                                .update(cx, |this, cx| this.start_rename(thread_id, window, cx))
+                                .ok();
+                        },
+                    ))
+                    .item(
+                        MenuItem::new(if archived { "Unarchive" } else { "Archive" })
+                            .icon(if archived {
+                                IconName::Unarchive
+                            } else {
+                                IconName::Archive
+                            })
+                            .on_click(move |_, cx| archive(thread_id, !archived, cx)),
+                    )
+            })
+            .into_any_element()
+    }
+
+    fn archived_row(
+        &self,
+        project_id: ProjectId,
+        count: usize,
+        selected: bool,
+        colors: &ThemeColors,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let open = self.archived_open.contains(&project_id);
+        row_base(row_id("archived", project_id), selected, colors)
+            .pl(THREAD_INDENT)
+            .pr(px(8.))
+            .on_click(cx.listener(move |this, _, _, cx| {
+                this.selected = Some(Row::Archived(project_id));
+                this.toggle_archived(project_id, cx);
+            }))
+            .child(chevron(open))
+            .child(
+                div().flex_1().min_w_0().child(
+                    Text::new("Archived")
+                        .size(TextSize::Small)
+                        .color(Color::Muted)
+                        .truncate(true),
+                ),
+            )
+            .child(
+                Text::new(count.to_string())
+                    .size(TextSize::XSmall)
+                    .color(Color::Muted),
+            )
+            .into_any_element()
+    }
+
+    fn list(&self, colors: &ThemeColors, cx: &mut Context<Self>) -> AnyElement {
+        let rows = self.rows(cx);
+        let store = self.host_store.read(cx);
+        let threads: HashMap<ThreadId, Thread> = rows
+            .iter()
+            .filter_map(|row| match row {
+                Row::Thread(id) => store.thread(*id).map(|thread| (*id, thread.clone())),
+                _ => None,
+            })
+            .collect();
+        let projects: HashMap<ProjectId, (Project, usize)> = store
+            .projects()
+            .iter()
+            .map(|project| {
+                let archived = store.threads(project.id).archived.len();
+                (project.id, (project.clone(), archived))
+            })
+            .collect();
+        let now = Timestamp::now();
+
+        let elements: Vec<AnyElement> = rows
+            .iter()
+            .filter_map(|row| {
+                let selected = self.selected == Some(*row);
+                Some(match row {
+                    Row::Project(id) => {
+                        self.project_row(&projects.get(id)?.0, selected, colors, cx)
+                    }
+                    Row::Thread(id) => self.thread_row(threads.get(id)?, selected, now, colors, cx),
+                    Row::Archived(id) => {
+                        let count = projects.get(id)?.1;
+                        self.archived_row(*id, count, selected, colors, cx)
+                    }
+                })
+            })
+            .collect();
+
+        div()
+            .flex_1()
+            .min_h_0()
+            .relative()
+            .child(
+                div()
+                    .id("sidebar-list")
+                    .size_full()
+                    .overflow_y_scroll()
+                    .track_scroll(&self.scroll)
+                    .px(px(6.))
+                    .pb(px(6.))
+                    .flex()
+                    .flex_col()
+                    .gap(px(1.))
+                    .children(elements),
+            )
+            .child(Scrollbar::vertical(&self.scroll))
+            .into_any_element()
+    }
+
+    fn header(&self) -> impl IntoElement {
+        div()
+            .h(px(36.))
+            .flex_none()
+            .flex()
+            .items_center()
+            .justify_between()
+            .pl(px(14.))
+            .pr(px(8.))
+            .child(
+                Text::new("Projects")
+                    .size(TextSize::XSmall)
+                    .weight(FontWeight::MEDIUM)
+                    .color(Color::Muted),
+            )
+            .child(
+                Button::new("sidebar-add-project")
+                    .icon(IconName::AddFolder)
+                    .size(ButtonSize::Small)
+                    .variant(ButtonVariant::Ghost)
+                    .with_tooltip(Tooltip::new("Add project").side(Side::Bottom))
+                    .on_click(|_, _, cx| add_project(cx)),
+            )
+    }
+
+    fn empty_state(&self, loaded: bool) -> AnyElement {
+        let content = if loaded {
+            div()
+                .flex()
+                .flex_col()
+                .items_center()
+                .gap(px(12.))
+                .child(
+                    Text::new("No projects yet")
+                        .size(TextSize::Small)
+                        .color(Color::Muted),
+                )
+                .child(
+                    Button::new("sidebar-empty-add-project")
+                        .icon(IconName::AddFolder)
+                        .label("Add project")
+                        .size(ButtonSize::Small)
+                        .on_click(|_, _, cx| add_project(cx)),
+                )
+                .into_any_element()
+        } else {
+            Text::new("Loading…")
+                .size(TextSize::Small)
+                .color(Color::Muted)
+                .into_any_element()
+        };
+        div()
+            .flex_1()
+            .min_h_0()
+            .flex()
+            .items_center()
+            .justify_center()
+            .p(px(16.))
+            .child(content)
+            .into_any_element()
+    }
+
+    /// Only shown while not connected.
+    fn connection_status(&self, cx: &App) -> Option<impl IntoElement> {
+        let (dot, label) = match self.status.read(cx) {
+            ConnectionStatus::Connected { .. } => return None,
+            ConnectionStatus::Connecting => (Color::Warning, "Connecting…".to_owned()),
+            ConnectionStatus::Reconnecting { attempt } => {
+                (Color::Warning, format!("Reconnecting (attempt {attempt})…"))
+            }
+            ConnectionStatus::Disconnected { error } => (Color::Danger, error.to_string()),
+        };
+        Some(
+            div()
+                .flex_none()
+                .flex()
+                .items_center()
+                .gap(px(8.))
+                .px(px(14.))
+                .py(px(10.))
+                .border_t_1()
+                .border_color(cx.theme().colors.border)
+                .child(
+                    div()
+                        .flex_none()
+                        .size(px(7.))
+                        .rounded_full()
+                        .bg(dot.hsla(cx)),
+                )
+                .child(
+                    Text::new(label)
+                        .size(TextSize::Small)
+                        .color(Color::Muted)
+                        .truncate(true),
+                ),
+        )
+    }
+
+    fn remove_dialog(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let name = self
+            .removing
+            .as_ref()
+            .map(|project| project.name.clone())
+            .unwrap_or_default();
+        let cancel = cx.listener(|this, _, _, cx| this.close_remove_dialog(cx));
+        let remove = cx.listener(|this, _, _, cx| this.remove_project(cx));
+        let this = cx.entity().downgrade();
+
+        Modal::new("sidebar-remove-project")
+            .open(self.remove_open)
+            .width(ModalWidth::Small)
+            .title(format!("Remove “{name}”?"))
+            .description(
+                "Its threads are deleted, along with their worktrees. The project folder \
+                 itself isn't touched.",
+            )
+            .footer(
+                div()
+                    .flex()
+                    .gap(px(8.))
+                    .child(
+                        Button::new("sidebar-remove-cancel")
+                            .label("Cancel")
+                            .on_click(cancel),
+                    )
+                    .child(
+                        Button::new("sidebar-remove-confirm")
+                            .label("Remove")
+                            .variant(ButtonVariant::Destructive)
+                            .on_click(remove),
+                    ),
+            )
+            .on_dismiss(move |_, cx| {
+                this.update(cx, |this, cx| this.close_remove_dialog(cx))
+                    .ok();
+            })
+    }
+}
+
+impl Focusable for Sidebar {
+    fn focus_handle(&self, _: &App) -> FocusHandle {
+        self.focus_handle.clone()
+    }
+}
+
+impl Render for Sidebar {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let colors = cx.theme().colors.clone();
+        let store = self.host_store.read(cx);
+        let loaded = store.is_loaded();
+        let body = if loaded && !store.projects().is_empty() {
+            self.list(&colors, cx)
+        } else {
+            self.empty_state(loaded)
+        };
+
+        div()
+            .key_context(CONTEXT)
+            .track_focus(&self.focus_handle)
+            .on_action(cx.listener(Self::select_next))
+            .on_action(cx.listener(Self::select_prev))
+            .on_action(cx.listener(Self::confirm))
+            .on_action(cx.listener(Self::collapse))
+            .on_action(cx.listener(Self::expand))
+            // Clicking the rename input focuses it first; taking focus here would end the rename.
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|this, _, window, cx| {
+                    if !this.rename_has_focus(window, cx) {
+                        window.focus(&this.focus_handle, cx);
+                    }
+                }),
+            )
+            .size_full()
+            .flex()
+            .flex_col()
+            .child(self.header())
+            .child(body)
+            .children(self.connection_status(cx))
+            .child(self.remove_dialog(cx))
+    }
+}
+
+fn row_id(kind: &str, id: impl std::fmt::Display) -> ElementId {
+    ElementId::Name(format!("sidebar-{kind}-{id}").into())
+}
+
+fn row_base(id: ElementId, selected: bool, colors: &ThemeColors) -> gpui::Stateful<gpui::Div> {
+    let hover = colors.hover;
+    div()
+        .id(id)
+        .h(ROW_HEIGHT)
+        .flex_none()
+        .flex()
+        .items_center()
+        .gap(px(6.))
+        .rounded(px(6.))
+        .cursor_pointer()
+        .map(|row| {
+            if selected {
+                row.bg(hover)
+            } else {
+                row.hover(move |style| style.bg(hover.opacity(0.6)))
+            }
+        })
+}
+
+fn chevron(expanded: bool) -> Icon {
+    let icon = Icon::new(IconName::ChevronRight)
+        .icon_size(IconSize::XSmall)
+        .color(Color::Muted);
+    if expanded {
+        icon.transform(Transformation::rotate(radians(FRAC_PI_2)))
+    } else {
+        icon
+    }
+}
+
+fn archive(thread_id: ThreadId, archived: bool, cx: &mut App) {
+    let task = Client::global(cx).archive_thread(thread_id, archived, cx);
+    cx.spawn(async move |_| {
+        if let Err(err) = task.await {
+            tracing::warn!(%thread_id, "couldn't archive the thread: {err}");
+        }
+    })
+    .detach();
+}

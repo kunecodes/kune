@@ -17,6 +17,10 @@ pub struct SyncedSettings {
     /// Action name to keystrokes, overriding that action's default shortcut. `None` (`null`)
     /// unbinds it.
     pub keybindings: BTreeMap<String, Option<String>>,
+    /// The harness new threads run, e.g. `claude_code`.
+    pub default_harness: String,
+    /// Whether new threads run in their own git worktree.
+    pub default_worktree: bool,
 }
 
 impl Default for SyncedSettings {
@@ -25,6 +29,8 @@ impl Default for SyncedSettings {
             version: VERSION,
             theme: "dark".into(),
             keybindings: BTreeMap::new(),
+            default_harness: "claude_code".into(),
+            default_worktree: true,
         }
     }
 }

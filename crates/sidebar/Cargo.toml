@@ -1,0 +1,17 @@
+[package]
+name = "sidebar"
+version = "0.1.0"
+edition.workspace = true
+
+[dependencies]
+gpui.workspace = true
+tracing.workspace = true
+client = { path = "../client" }
+protocol = { path = "../protocol" }
+theme = { path = "../theme" }
+thread_view = { path = "../thread_view" }
+ui = { path = "../ui" }
+workspace = { path = "../workspace" }
+
+[dev-dependencies]
+gpui = { workspace = true, features = ["test-support"] }

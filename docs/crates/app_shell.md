@@ -15,10 +15,10 @@ The window's layout: the top bar, the rail and the workbench. Named `app_shell` 
 
 ## API
 
-- `AppShell::new(window, cx)` — the root view. Focuses itself so its actions dispatch.
+- `AppShell::new(window, cx)` — the root view. Focuses itself so its actions dispatch. Sets up the global [`Workspace`](workspace.md) (`Workspace::init`), then the [`Sidebar`](sidebar.md) and the `Workbench`, and re-renders when the workspace changes, for the tabs and back / forward.
   - `.workbench() -> &Entity<Workbench>`
 - `Workbench` — entity for the main area: left sidebar, center, right sidebar.
-  - `Workbench::new(cx)` restores the sidebars' open state and widths from the device settings.
+  - `Workbench::new(sidebar, cx)` restores the sidebars' open state and widths from the device settings.
   - `.left_sidebar_open()`, `.right_sidebar_open()`, `.toggle_left_sidebar(cx)`, `.toggle_right_sidebar(cx)`; toggles save.
   - `.left_sidebar_width()`, `.right_sidebar_width()`, `.set_left_sidebar_width(px, cx)`, `.set_right_sidebar_width(px, cx)`; setters clamp and save.
 - `app_shell::init(cx)` — registers the actions as [`keymap`](keymap.md) commands, in the `AppShell` key context. Call after `keymap::init`.
@@ -31,8 +31,16 @@ The window's layout: the top bar, the rail and the workbench. Named `app_shell` 
 | `ToggleLeftSidebar` | Left sidebar | Shows or hides the left sidebar | Workbench | `secondary-b` |
 | `ToggleRightSidebar` | Right sidebar | Shows or hides the right sidebar | Workbench | `secondary-alt-b` |
 | `AddProject` | Add project… | Adds a folder as a project | Projects | none |
+| `NewThread` | New thread | Starts a thread in the selected project | Threads | `secondary-n` |
+| `CloseTab` | Close tab | Closes the active tab | Tabs | `secondary-w` |
+| `NextTab` | Next tab | Switches to the tab on the right | Tabs | `ctrl-tab` |
+| `PreviousTab` | Previous tab | Switches to the tab on the left | Tabs | `ctrl-shift-tab` |
+| `GoBack` | Go back | Goes back to the tab you were on before | Tabs | `secondary-[` |
+| `GoForward` | Go forward | Goes forward again after going back | Tabs | `secondary-]` |
 
-`AddProject` opens the system folder picker (`cx.prompt_for_paths`, one directory) and calls `Client::create_project` with it. A failure is only logged for now; the project shows up through the `HostStore` like any other.
+- `AddProject` calls `sidebar::add_project` (the system folder picker, then `Client::create_project`).
+- `NewThread` calls `Workspace::new_thread` with `Sidebar::selected_project`; with no projects it does nothing.
+- The tab actions call the matching methods on `Workspace::global`. They're handled here rather than in the workspace so they work wherever focus is (the sidebar, a tab).
 
 ```rust
 cx.open_window(options, |window, cx| cx.new(|cx| AppShell::new(window, cx)))
@@ -40,9 +48,9 @@ cx.open_window(options, |window, cx| cx.new(|cx| AppShell::new(window, cx)))
 
 ## Layout
 
-- Top bar (`top_bar.rs`): `platform::TitleBar` with the left sidebar toggle and back / forward on the left, a `tabs` slot filling the middle (drag area for now), and the right sidebar toggle on the right. Buttons are ghost, 28px, and `.occlude()` (Windows drag area). Tooltips open below. A sidebar toggle shows its `-filled` icon while that sidebar is open.
+- Top bar (`top_bar.rs`): `platform::TitleBar` with the left sidebar toggle and back / forward on the left (disabled while the workspace has nowhere to go; they dispatch `GoBack` / `GoForward`), the workspace's `TabBar` filling the middle (the space around the tabs is still drag area), and the right sidebar toggle on the right. Buttons are ghost, 28px, and `.occlude()` (Windows drag area). Tooltips open below. A sidebar toggle shows its `-filled` icon while that sidebar is open.
 - Rail (`rail.rs`): `TITLE_BAR_HEIGHT` wide (40px), no border. Category buttons go in the top stack; settings is pinned to the bottom and opens the [`SettingsModal`](settings_ui.md), which `AppShell` renders and closes on dismiss. Tooltips open to the right.
-- Workbench (`workbench.rs`): a framed box (1px `border`, 10px radius, `bg`) inset 6px from the window's right and bottom edges; the top bar and rail sit outside it on `surface` with no dividers. Both sidebars are `ui::ResizablePanel`s on the same `bg` as the center, split from it by a border, resized by dragging that border; the center fills the rest. Both sidebars are open by default. The left sidebar holds the temporary `ProjectList` (`project_list.rs`): a connection-status dot (green connected, amber connecting or reconnecting, red disconnected) with the host's name or the error, then each project from the `HostStore` with its active threads and a count of archived ones. The real sidebar replaces it.
+- Workbench (`workbench.rs`): a framed box (1px `border`, 10px radius, `bg`) inset 6px from the window's right and bottom edges; the top bar and rail sit outside it on `surface` with no dividers. Both sidebars are `ui::ResizablePanel`s on the same `bg` as the center, split from it by a border, resized by dragging that border; the center fills the rest. Both sidebars are open by default. The left sidebar holds the [`Sidebar`](sidebar.md); the center renders `Workspace::global` (the active tab, or a muted hint when none is open).
 
 | Sidebar | Default | Min | Max |
 | --- | --- | --- | --- |
@@ -54,12 +62,12 @@ cx.open_window(options, |window, cx| cx.new(|cx| AppShell::new(window, cx)))
 
 ## Not yet
 
-- Tabs, back / forward history (buttons are disabled), rail categories.
-- The center and right sidebar are muted placeholder labels; the left sidebar's list is temporary.
+- Rail categories.
+- The right sidebar is a muted placeholder label; a thread tab's content is a placeholder too (see [`thread_view`](thread_view.md)).
 - Nothing stops the two sidebars from squeezing the center to nothing in a narrow window.
 
 ## Dependencies
 
 - `gpui`
 - `tracing`
-- [`client`](client.md), [`command_palette`](command_palette.md), [`keymap`](keymap.md), [`platform`](platform.md), [`settings`](settings.md), [`settings_ui`](settings_ui.md), [`theme`](theme.md), [`ui`](ui.md)
+- [`command_palette`](command_palette.md), [`keymap`](keymap.md), [`platform`](platform.md), [`settings`](settings.md), [`settings_ui`](settings_ui.md), [`sidebar`](sidebar.md), [`theme`](theme.md), [`ui`](ui.md), [`workspace`](workspace.md)

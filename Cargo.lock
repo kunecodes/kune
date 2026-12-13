@@ -174,16 +174,17 @@ checksum = "2cb931c189b85683d69a5cfad41d4d418671e1ac413dd209f3f2fc31e3cfd902"
 name = "app_shell"
 version = "0.1.0"
 dependencies = [
- "client",
  "command_palette",
  "gpui",
  "keymap",
  "platform",
  "settings",
  "settings_ui",
+ "sidebar",
  "theme",
  "tracing",
  "ui",
+ "workspace",
 ]
 
 [[package]]
@@ -3042,6 +3043,7 @@ dependencies = [
  "serde",
  "serde_json",
  "settings",
+ "sidebar",
  "theme",
  "tracing",
  "ui",
@@ -5208,6 +5210,20 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "f8fadd59c855ef2080decdef8ff161eb6661b86933c9d82e5ba29dc602a55aba"
 
 [[package]]
+name = "sidebar"
+version = "0.1.0"
+dependencies = [
+ "client",
+ "gpui",
+ "protocol",
+ "theme",
+ "thread_view",
+ "tracing",
+ "ui",
+ "workspace",
+]
+
+[[package]]
 name = "signal-hook-registry"
 version = "1.4.9"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -5642,6 +5658,16 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "1ad99c4c6d32803332c548b1af0540b357b3f5fc0be8f6c6bfe8b2e6ae784070"
 dependencies = [
  "cfg-if",
+]
+
+[[package]]
+name = "thread_view"
+version = "0.1.0"
+dependencies = [
+ "client",
+ "gpui",
+ "protocol",
+ "ui",
 ]
 
 [[package]]
@@ -6997,6 +7023,24 @@ dependencies = [
  "group",
  "hybrid-array",
  "primefield",
+]
+
+[[package]]
+name = "workspace"
+version = "0.1.0"
+dependencies = [
+ "client",
+ "futures",
+ "gpui",
+ "host",
+ "identity",
+ "protocol",
+ "settings",
+ "tempfile",
+ "theme",
+ "thread_view",
+ "tracing",
+ "ui",
 ]
 
 [[package]]

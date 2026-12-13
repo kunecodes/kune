@@ -1,0 +1,10 @@
+[package]
+name = "thread_view"
+version = "0.1.0"
+edition.workspace = true
+
+[dependencies]
+gpui.workspace = true
+client = { path = "../client" }
+protocol = { path = "../protocol" }
+ui = { path = "../ui" }

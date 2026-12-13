@@ -2,14 +2,18 @@ use gpui::{
     Action, App, InteractiveElement, ParentElement, Styled, Window, div, prelude::FluentBuilder, px,
 };
 use platform::TitleBar;
-use ui::{Button, ButtonVariant, IconName, Side, Tooltip, TooltipExt};
+use ui::{Button, ButtonVariant, IconName, Side, TooltipExt};
+use workspace::{TabBar, Workspace};
 
-use crate::{ToggleLeftSidebar, ToggleRightSidebar, tooltip};
+use crate::{GoBack, GoForward, ToggleLeftSidebar, ToggleRightSidebar, tooltip};
 
 /// The title bar's contents: navigation on the left, tabs in the middle, panel toggles on the
 /// right.
 pub(crate) fn top_bar(left_open: bool, right_open: bool, window: &Window, cx: &App) -> TitleBar {
     let traffic_lights = cfg!(target_os = "macos") && !window.is_fullscreen();
+    let workspace = Workspace::global(cx).read(cx);
+    let can_go_back = workspace.can_go_back();
+    let can_go_forward = workspace.can_go_forward();
 
     TitleBar::new()
         .child(
@@ -47,17 +51,21 @@ pub(crate) fn top_bar(left_open: bool, right_open: bool, window: &Window, cx: &A
                 )
                 .child(
                     button("go-back", IconName::ArrowLeft)
-                        .disabled(true)
-                        .with_tooltip(Tooltip::new("Back").side(Side::Bottom)),
+                        .disabled(!can_go_back)
+                        .with_tooltip(tooltip("Back", &GoBack, cx).side(Side::Bottom))
+                        .on_click(|_, window, cx| window.dispatch_action(GoBack.boxed_clone(), cx)),
                 )
                 .child(
                     button("go-forward", IconName::ArrowRight)
-                        .disabled(true)
-                        .with_tooltip(Tooltip::new("Forward").side(Side::Bottom)),
+                        .disabled(!can_go_forward)
+                        .with_tooltip(tooltip("Forward", &GoForward, cx).side(Side::Bottom))
+                        .on_click(|_, window, cx| {
+                            window.dispatch_action(GoForward.boxed_clone(), cx)
+                        }),
                 ),
         )
-        // Tabs go here. Until then it's part of the drag area.
-        .child(div().id("tabs").flex_1().min_w_0().h_full())
+        // The space around the tabs is still part of the drag area.
+        .child(TabBar::new())
         .child(
             div()
                 .flex_none()

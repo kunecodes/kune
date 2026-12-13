@@ -1,12 +1,12 @@
 use gpui::{
-    AppContext, Context, Entity, IntoElement, ParentElement, Pixels, Render, SharedString, Styled,
-    Window, div, prelude::FluentBuilder, px,
+    Context, Entity, IntoElement, ParentElement, Pixels, Render, SharedString, Styled, Window, div,
+    prelude::FluentBuilder, px,
 };
 use settings::{Settings, WorkbenchState};
+use sidebar::Sidebar;
 use theme::ActiveTheme;
 use ui::{Color, ResizablePanel, Side, Text, TextSize};
-
-use crate::project_list::ProjectList;
+use workspace::Workspace;
 
 const RADIUS: Pixels = px(10.);
 
@@ -36,26 +36,26 @@ impl SidebarSize {
     }
 }
 
-/// The main area beside the rail: left sidebar, the conversation in the center and the right
-/// sidebar (file tree and the like).
+/// The main area beside the rail: the [`Sidebar`] on the left, the active tab in the center
+/// and the right sidebar (file tree and the like).
 pub struct Workbench {
     left_sidebar_open: bool,
     right_sidebar_open: bool,
     left_sidebar_width: Pixels,
     right_sidebar_width: Pixels,
-    project_list: Entity<ProjectList>,
+    sidebar: Entity<Sidebar>,
 }
 
 impl Workbench {
     /// The sidebars come back from the device settings as they were last left.
-    pub fn new(cx: &mut Context<Self>) -> Self {
+    pub fn new(sidebar: Entity<Sidebar>, cx: &mut Context<Self>) -> Self {
         let saved = &cx.device_settings().workbench;
         Self {
             left_sidebar_open: saved.left_sidebar_open.unwrap_or(true),
             right_sidebar_open: saved.right_sidebar_open.unwrap_or(true),
             left_sidebar_width: LEFT_SIDEBAR.restore(saved.left_sidebar_width),
             right_sidebar_width: RIGHT_SIDEBAR.restore(saved.right_sidebar_width),
-            project_list: cx.new(ProjectList::new),
+            sidebar,
         }
     }
 
@@ -134,10 +134,16 @@ impl Render for Workbench {
                         .h_full()
                         .border_r_1()
                         .border_color(colors.border)
-                        .child(self.project_list.clone()),
+                        .child(self.sidebar.clone()),
                 )
             })
-            .child(placeholder("Conversation").flex_1().min_w_0())
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .h_full()
+                    .child(Workspace::global(cx)),
+            )
             .when(self.right_sidebar_open, |el| {
                 el.child(
                     ResizablePanel::new("right-sidebar", Side::Left)
