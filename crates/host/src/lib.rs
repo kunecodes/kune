@@ -3,6 +3,7 @@ mod config;
 mod connection;
 mod error;
 mod git;
+mod harness;
 mod host;
 mod shared;
 mod store;
@@ -10,5 +11,9 @@ mod store;
 pub use config::HostConfig;
 pub use connection::Connection;
 pub use error::HostError;
+pub use harness::{
+    FakeHarness, Harness, HarnessError, HarnessInput, HarnessOutput, HarnessSession, SessionIo,
+    StartOptions,
+};
 pub use host::Host;
 pub use store::{Store, StoreError};

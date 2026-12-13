@@ -1,0 +1,95 @@
+mod fake;
+
+use std::{io, path::PathBuf};
+
+use protocol::{
+    ApprovalDecision, ApprovalId, ContentBlock, EndReason, HarnessInfo, SessionId, ThreadDelta,
+    ThreadEvent, ThreadId,
+};
+use tokio::sync::mpsc;
+
+pub use self::fake::FakeHarness;
+
+const INPUT_BUFFER: usize = 16;
+const OUTPUT_BUFFER: usize = 256;
+
+/// Sessions talk over channels rather than async methods, so `dyn Harness` works without
+/// `async-trait`.
+pub trait Harness: Send + Sync + 'static {
+    fn info(&self) -> HarnessInfo;
+
+    /// Called inside the host runtime, so an adapter can `tokio::spawn` its tasks.
+    fn start(&self, options: StartOptions) -> Result<HarnessSession, HarnessError>;
+}
+
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub struct StartOptions {
+    pub session_id: SessionId,
+    pub thread_id: ThreadId,
+    pub cwd: PathBuf,
+    pub resume: Option<String>,
+    pub model: Option<String>,
+}
+
+pub struct HarnessSession {
+    pub input: mpsc::Sender<HarnessInput>,
+    pub output: mpsc::Receiver<HarnessOutput>,
+}
+
+pub struct SessionIo {
+    pub input: mpsc::Receiver<HarnessInput>,
+    pub output: mpsc::Sender<HarnessOutput>,
+}
+
+impl HarnessSession {
+    pub fn pair() -> (Self, SessionIo) {
+        let (input_tx, input_rx) = mpsc::channel(INPUT_BUFFER);
+        let (output_tx, output_rx) = mpsc::channel(OUTPUT_BUFFER);
+        let session = Self {
+            input: input_tx,
+            output: output_rx,
+        };
+        let io = SessionIo {
+            input: input_rx,
+            output: output_tx,
+        };
+        (session, io)
+    }
+}
+
+#[derive(Clone, PartialEq, Debug)]
+pub enum HarnessInput {
+    UserMessage(Vec<ContentBlock>),
+    ResolveApproval {
+        approval_id: ApprovalId,
+        decision: ApprovalDecision,
+    },
+    Interrupt,
+    Stop,
+}
+
+#[derive(Clone, PartialEq, Debug)]
+pub enum HarnessOutput {
+    /// Never `SessionStarted` or `SessionEnded`: the session's lifecycle is the host's.
+    Event(ThreadEvent),
+    Delta(ThreadDelta),
+    /// `None` fields are unchanged.
+    SessionInfo {
+        harness_session_id: Option<String>,
+        model: Option<String>,
+    },
+    /// The last output of a session.
+    Exited(EndReason),
+}
+
+#[derive(Debug, thiserror::Error)]
+pub enum HarnessError {
+    #[error("{0} is not installed")]
+    NotInstalled(String),
+    #[error("failed to start {name}")]
+    Spawn {
+        name: String,
+        #[source]
+        source: io::Error,
+    },
+}

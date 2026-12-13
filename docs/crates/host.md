@@ -4,7 +4,7 @@ The host: will own projects, threads and their harness processes, and serves [`p
 
 Clients only ever talk to it in protocol messages, over a `Connection`. There is no separate Rust API for the UI: the in-process app and a remote client speak the same protocol.
 
-Stripped back to a skeleton on 2026-12-13 to be rebuilt one feature at a time. Working so far: startup, shutdown, in-process connections, the handshake, pings, the SQLite store, projects (`CreateProject`, `RemoveProject`), thread records (`CreateThread`, `RenameThread`, `ArchiveThread`; no sessions or worktrees), and the host stream. Other requests answer `Unsupported`, and thread subscriptions get nothing.
+Stripped back to a skeleton on 2026-12-13 to be rebuilt one feature at a time. Working so far: startup, shutdown, in-process connections, the handshake, pings, the SQLite store, projects (`CreateProject`, `RemoveProject`), thread records (`CreateThread`, `RenameThread`, `ArchiveThread`; no sessions or worktrees), the host stream, and the `Harness` session interface with a `FakeHarness` (not used by the host yet). Other requests answer `Unsupported`, and thread subscriptions get nothing.
 
 ## API
 
@@ -40,6 +40,30 @@ host.shutdown().await;
 
 `git.rs`: `run(cwd, args)` (trimmed stdout, or `GitError::Failed { args, stderr }`) and `toplevel(path)`. It uses `tokio::process` with `kill_on_drop`, and `CREATE_NO_WINDOW` on Windows so no console window flashes.
 
+## Harnesses
+
+`harness.rs` is the interface between the host and an agent CLI. It covers the session only; nothing in the host starts sessions yet.
+
+- `trait Harness: Send + Sync + 'static`: `info() -> HarnessInfo`, `start(StartOptions) -> Result<HarnessSession, HarnessError>`. `start` is called inside the host runtime, so an adapter can `tokio::spawn` its tasks. Sessions talk over channels rather than async methods, so `dyn Harness` works without `async-trait`.
+- `StartOptions { session_id, thread_id, cwd, resume, model }`. `resume` is the harness's own session ID of an earlier session (from `SessionInfo`), to continue it.
+- `HarnessSession { input: Sender<HarnessInput>, output: Receiver<HarnessOutput> }` is the host's end; `SessionIo` is the adapter's. `HarnessSession::pair()` makes both, with bounded channels (16 in, 256 out).
+- `HarnessInput`: `UserMessage(Vec<ContentBlock>)`, `ResolveApproval { approval_id, decision }`, `Interrupt`, `Stop`. `Stop` ends the session with `Exited(Stopped)`. Dropping `input` also ends it, without an `Exited`.
+- `HarnessOutput`:
+  - `Event(ThreadEvent)`: finished protocol events. The adapter makes the `TurnId`s and `ItemId`s, including the user's message item at the start of a turn. Never `SessionStarted` / `SessionEnded`, which belong to the host. The host will only number, store and broadcast these events, so local and relayed clients see exactly what the harness produced.
+  - `Delta(ThreadDelta)`: streaming text and tool output for an in-progress item.
+  - `SessionInfo { harness_session_id, model }`: `None` fields are unchanged.
+  - `Exited(EndReason)`: the last output of a session.
+- `HarnessError`: `NotInstalled(name)`, `Spawn { name, source }`.
+
+`FakeHarness` (id `fake`, name `Fake`), for tests. Each `UserMessage` plays one turn:
+
+1. `TurnStarted`
+2. the user's message as `ItemCompleted`
+3. an assistant message: `ItemStarted`, one `Text` delta per word, then `ItemCompleted`
+4. `TurnCompleted` (`Completed`, 1 input and 1 output token)
+
+The reply is `FakeHarness::DEFAULT_REPLY` ("Done.") or the text given to `with_reply`. It ignores `Interrupt` and `ResolveApproval`. `Stop` exits as `Stopped`.
+
 ## Store
 
 `Store` is the host's SQLite database (`rusqlite`, bundled), at `HostConfig::db_path`. It blocks, so the host only uses it through `Shared::with`.
@@ -64,6 +88,7 @@ Schema: v1 `projects`; v2 `threads` (+ index on `project_id`).
 | `shared` | `Core`, `Shared`: store + `HostState` + event broadcast behind one lock |
 | `commands` | `handle(command)`: project commands |
 | `git` | `run`, `toplevel` |
+| `harness` | `Harness`, `StartOptions`, `HarnessSession` / `SessionIo`, `HarnessInput` / `HarnessOutput`, `HarnessError`; `harness/fake.rs`: `FakeHarness` |
 | `error` | `HostError` and its mapping to `ProtocolError` |
 | `store` | `Store`, `StoreError`; `store/migrations.rs` holds the schema |
 
@@ -98,6 +123,7 @@ Unit tests:
 
 - `store`: migrating once and reopening, rejecting a newer schema, a failed migration rolling back to the last good version, project upsert / order / lookup / delete, thread upsert / lookup, a thread needing its project, project delete cascading to threads, the `json_valid` check, unreadable rows coming back as `Json` errors, `checkpoint` truncating the WAL.
 - `git`: `toplevel` from a subdirectory (native separators), failing outside a repo.
+- `harness::fake`: two turns through the session interface reducing into a `ThreadState` (items, deltas, usage); `Stop` exiting as `Stopped`; dropping `input` ending the session; `info`.
 
 Tests need `git` on `PATH`.
 
