@@ -1,18 +1,21 @@
 pub mod codec;
 pub mod command;
+pub mod error;
 pub mod event;
 pub mod ids;
 pub mod message;
 pub mod model;
 pub mod relay;
 pub mod state;
+pub mod version;
 
 pub use codec::{CodecError, MAX_FRAME, decode, encode};
-pub use command::{Command, ErrorCode, ProtocolError, Reply};
+pub use command::{Command, Reply};
+pub use error::{ErrorCode, ProtocolError};
 pub use event::{HostEvent, ThreadDelta, ThreadEvent};
 pub use ids::{
-    ApprovalId, DeviceId, ItemId, ProjectId, ProtocolVersion, PublicKey, RequestId, Seq, SessionId,
-    ThreadId, Timestamp, TurnId,
+    ApprovalId, DeviceId, ItemId, ProjectId, PublicKey, RequestId, Seq, SessionId, ThreadId,
+    Timestamp, TurnId,
 };
 pub use message::{ClientMessage, HostMessage, Stream};
 pub use model::{
@@ -21,3 +24,4 @@ pub use model::{
     Usage, Worktree,
 };
 pub use state::{ActiveTurn, Gap, HostState, ThreadState};
+pub use version::ProtocolVersion;

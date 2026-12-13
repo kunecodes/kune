@@ -7,8 +7,8 @@ use std::{
 
 use protocol::{
     Approval, ApprovalDecision, ApprovalId, ContentBlock, EndReason, HarnessId, HarnessInfo, Item,
-    ItemId, ItemKind, ItemStatus, SessionId, ThreadDelta, ThreadEvent, Timestamp, ToolCall,
-    ToolKind, TurnId, TurnOutcome, Usage,
+    ItemKind, ItemStatus, SessionId, ThreadDelta, ThreadEvent, Timestamp, ToolCall, ToolKind,
+    TurnId, TurnOutcome, Usage,
 };
 use tokio::sync::mpsc;
 
@@ -99,19 +99,15 @@ impl Harness for FakeHarness {
 
     fn start(&self, opts: StartOptions) -> Result<HarnessSession, HarnessError> {
         self.state.lock().unwrap().starts.push(opts.clone());
-        let (input_tx, input_rx) = mpsc::channel(16);
-        let (output_tx, output_rx) = mpsc::channel(256);
-        let session = Session {
-            id: opts.session_id,
+        let (session, io) = HarnessSession::pair();
+        let script = Script {
+            session_id: opts.session_id,
             state: self.state.clone(),
-            input: input_rx,
-            output: output_tx,
+            input: io.input,
+            output: io.output,
         };
-        tokio::spawn(session.run());
-        Ok(HarnessSession {
-            input: input_tx,
-            output: output_rx,
-        })
+        tokio::spawn(script.run());
+        Ok(session)
     }
 }
 
@@ -123,14 +119,15 @@ enum Wait {
     Interrupted,
 }
 
-struct Session {
-    id: SessionId,
+/// Plays one session.
+struct Script {
+    session_id: SessionId,
     state: Arc<Mutex<FakeState>>,
     input: mpsc::Receiver<HarnessInput>,
     output: mpsc::Sender<HarnessOutput>,
 }
 
-impl Session {
+impl Script {
     async fn run(mut self) {
         while let Some(input) = self.recv().await {
             let result = match input {
@@ -161,7 +158,7 @@ impl Session {
         let turn_id = TurnId::generate();
         self.event(ThreadEvent::TurnStarted {
             turn_id,
-            session_id: self.id,
+            session_id: self.session_id,
             at: Timestamp::now(),
         })
         .await?;
@@ -277,7 +274,7 @@ impl Session {
         let approval_id = ApprovalId::generate();
         let approval = Approval {
             id: approval_id,
-            session_id: self.id,
+            session_id: self.session_id,
             item_id: None,
             title,
             detail: None,
@@ -332,14 +329,7 @@ impl Session {
     }
 
     fn item(&self, turn_id: TurnId, status: ItemStatus, kind: ItemKind) -> Item {
-        Item {
-            id: ItemId::generate(),
-            session_id: self.id,
-            turn_id: Some(turn_id),
-            status,
-            created_at: Timestamp::now(),
-            kind,
-        }
+        Item::new(self.session_id, Some(turn_id), status, kind)
     }
 
     async fn event(&self, event: ThreadEvent) -> Result<(), Ended> {

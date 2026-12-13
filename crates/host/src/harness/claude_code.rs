@@ -2,26 +2,20 @@
 //! on stdin and stdout.
 
 mod parser;
+mod process;
 mod wire;
 
 use std::{
-    collections::VecDeque,
     path::{Path, PathBuf},
-    process::{ExitStatus, Stdio},
-    sync::{Arc, Mutex, OnceLock},
-    time::Duration,
+    process::Stdio,
+    sync::{Arc, OnceLock},
 };
 
-use protocol::{EndReason, HarnessId, HarnessInfo};
-use tokio::{
-    io::{AsyncBufReadExt, AsyncWriteExt, BufReader, Lines},
-    process::{Child, ChildStderr, ChildStdin, ChildStdout, Command},
-    sync::mpsc,
-    task::JoinHandle,
-};
+use protocol::{HarnessId, HarnessInfo};
+use tokio::process::Command;
 
-use self::parser::{Actions, Parser};
-use super::{Harness, HarnessError, HarnessInput, HarnessOutput, HarnessSession, StartOptions};
+use self::{parser::Parser, process::Process};
+use super::{Harness, HarnessError, HarnessOutput, HarnessSession, StartOptions};
 
 const NAME: &str = "Claude Code";
 /// `--permission-prompt-tool stdio` is undocumented but needed: without it `--permission-prompts
@@ -42,9 +36,6 @@ const ARGS: &[&str] = &[
     "--permission-mode",
     "manual",
 ];
-/// How long a stopped session gets to exit after its stdin closes before it is killed.
-const STOP_GRACE: Duration = Duration::from_secs(2);
-const STDERR_TAIL_LINES: usize = 20;
 
 pub struct ClaudeCode {
     binary: Option<PathBuf>,
@@ -71,11 +62,6 @@ impl ClaudeCode {
             }
         }
         Self { binary, version }
-    }
-
-    /// The resolved executable, or `None` if it isn't installed.
-    pub fn binary(&self) -> Option<&Path> {
-        self.binary.as_deref()
     }
 }
 
@@ -112,36 +98,19 @@ impl Harness for ClaudeCode {
         if let Some(model) = &opts.model {
             command.arg("--model").arg(model);
         }
-        let mut child = command.spawn().map_err(|source| HarnessError::Spawn {
+        let child = command.spawn().map_err(|source| HarnessError::Spawn {
             name: NAME.to_owned(),
             source,
         })?;
-        let stdin = child.stdin.take().expect("piped");
-        let stdout = child.stdout.take().expect("piped");
-        let stderr = child.stderr.take().expect("piped");
 
-        let (input_tx, input_rx) = mpsc::channel(16);
-        let (output_tx, output_rx) = mpsc::channel(256);
-        let _ = output_tx.try_send(HarnessOutput::SessionInfo {
+        let (session, io) = HarnessSession::pair();
+        let _ = io.output.try_send(HarnessOutput::SessionInfo {
             harness_session_id: Some(harness_session_id.clone()),
             model: None,
         });
-        let tail = Arc::new(Mutex::new(VecDeque::new()));
-        let process = Process {
-            parser: Parser::new(opts.session_id, Some(harness_session_id)),
-            child,
-            stdin: Some(stdin),
-            stdout: BufReader::new(stdout).lines(),
-            stderr: tokio::spawn(read_stderr(stderr, tail.clone())),
-            tail,
-            input: input_rx,
-            output: output_tx,
-        };
-        tokio::spawn(process.run());
-        Ok(HarnessSession {
-            input: input_tx,
-            output: output_rx,
-        })
+        let parser = Parser::new(opts.session_id, Some(harness_session_id));
+        tokio::spawn(Process::new(child, parser, io).run());
+        Ok(session)
     }
 }
 
@@ -154,135 +123,6 @@ fn read_version(binary: &Path) -> Option<String> {
         .ok()?;
     let stdout = String::from_utf8(output.stdout).ok()?;
     stdout.split_whitespace().next().map(str::to_owned)
-}
-
-async fn read_stderr(stderr: ChildStderr, tail: Arc<Mutex<VecDeque<String>>>) {
-    let mut lines = BufReader::new(stderr).lines();
-    while let Ok(Some(line)) = lines.next_line().await {
-        tracing::debug!(line, "claude stderr");
-        let mut tail = tail.lock().unwrap();
-        if tail.len() == STDERR_TAIL_LINES {
-            tail.pop_front();
-        }
-        tail.push_back(line);
-    }
-}
-
-/// The thread actor stopped listening.
-struct Gone;
-
-struct Process {
-    parser: Parser,
-    child: Child,
-    stdin: Option<ChildStdin>,
-    stdout: Lines<BufReader<ChildStdout>>,
-    stderr: JoinHandle<()>,
-    tail: Arc<Mutex<VecDeque<String>>>,
-    input: mpsc::Receiver<HarnessInput>,
-    output: mpsc::Sender<HarnessOutput>,
-}
-
-impl Process {
-    async fn run(mut self) {
-        let reason = loop {
-            tokio::select! {
-                input = self.input.recv() => {
-                    let actions = match input {
-                        Some(HarnessInput::UserMessage(content)) => self.parser.send(content),
-                        Some(HarnessInput::ResolveApproval { approval_id, decision }) => {
-                            self.parser.resolve(approval_id, decision)
-                        }
-                        Some(HarnessInput::Interrupt) => self.parser.interrupt(),
-                        Some(HarnessInput::Stop) | None => break self.stop().await,
-                    };
-                    if self.apply(actions).await.is_err() {
-                        return;
-                    }
-                }
-                line = self.stdout.next_line() => match line {
-                    Ok(Some(line)) => {
-                        let actions = self.parser.line(&line);
-                        if self.apply(actions).await.is_err() {
-                            return;
-                        }
-                    }
-                    Ok(None) | Err(_) => break self.exited().await,
-                },
-            }
-        };
-        let _ = self.output.send(HarnessOutput::Exited(reason)).await;
-    }
-
-    async fn apply(&mut self, actions: Actions) -> Result<(), Gone> {
-        for line in actions.stdin {
-            self.write(&line).await;
-        }
-        for output in actions.outputs {
-            self.output.send(output).await.map_err(|_| Gone)?;
-        }
-        Ok(())
-    }
-
-    /// A failed write means Claude is gone; its exit shows up on stdout.
-    async fn write(&mut self, line: &str) {
-        let Some(stdin) = &mut self.stdin else {
-            return;
-        };
-        let written = async {
-            stdin.write_all(line.as_bytes()).await?;
-            stdin.write_all(b"\n").await?;
-            stdin.flush().await
-        };
-        if let Err(error) = written.await {
-            tracing::debug!(%error, "failed to write to claude");
-            self.stdin = None;
-        }
-    }
-
-    /// Closes stdin and passes on what Claude still prints; kills it if it hasn't exited
-    /// within `STOP_GRACE`.
-    async fn stop(&mut self) -> EndReason {
-        self.stdin = None;
-        let drain = async {
-            while let Ok(Some(line)) = self.stdout.next_line().await {
-                let actions = self.parser.line(&line);
-                if self.apply(actions).await.is_err() {
-                    break;
-                }
-            }
-            let _ = self.child.wait().await;
-        };
-        if tokio::time::timeout(STOP_GRACE, drain).await.is_err() {
-            tracing::debug!("killing claude after the stop grace period");
-            let _ = self.child.kill().await;
-        }
-        EndReason::Stopped
-    }
-
-    async fn exited(&mut self) -> EndReason {
-        self.stdin = None;
-        let status = self.child.wait().await;
-        let _ = tokio::time::timeout(Duration::from_secs(1), &mut self.stderr).await;
-        match status {
-            Ok(status) if status.success() => EndReason::Completed,
-            Ok(status) => EndReason::Crashed {
-                code: status.code(),
-                message: self.crash_message(status),
-            },
-            Err(error) => EndReason::Crashed {
-                code: None,
-                message: Some(format!("failed to wait for claude: {error}")),
-            },
-        }
-    }
-
-    fn crash_message(&self, status: ExitStatus) -> Option<String> {
-        let tail = self.tail.lock().unwrap();
-        if tail.is_empty() {
-            return Some(format!("claude exited with {status}"));
-        }
-        Some(Vec::from(tail.clone()).join("\n"))
-    }
 }
 
 #[cfg(test)]

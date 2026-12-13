@@ -1,4 +1,4 @@
-use std::{borrow::Cow, fmt, ops::AddAssign};
+use std::{borrow::Cow, fmt, ops::AddAssign, path::Path};
 
 use serde::{Deserialize, Serialize};
 
@@ -12,6 +12,17 @@ pub struct HostPath(pub String);
 impl HostPath {
     pub fn as_str(&self) -> &str {
         &self.0
+    }
+
+    /// The path as a native one. Only meaningful on the host itself.
+    pub fn as_path(&self) -> &Path {
+        Path::new(&self.0)
+    }
+}
+
+impl From<&Path> for HostPath {
+    fn from(path: &Path) -> Self {
+        Self(path.to_string_lossy().into_owned())
     }
 }
 
@@ -159,6 +170,25 @@ pub struct Item {
     pub status: ItemStatus,
     pub created_at: Timestamp,
     pub kind: ItemKind,
+}
+
+impl Item {
+    /// A new item with a fresh ID, created now.
+    pub fn new(
+        session_id: SessionId,
+        turn_id: Option<TurnId>,
+        status: ItemStatus,
+        kind: ItemKind,
+    ) -> Self {
+        Self {
+            id: ItemId::generate(),
+            session_id,
+            turn_id,
+            status,
+            created_at: Timestamp::now(),
+            kind,
+        }
+    }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Serialize, Deserialize)]

@@ -4,7 +4,7 @@ The host: owns projects, threads and their harness processes, persists them in S
 
 Clients only ever talk to it in protocol messages, over a `Connection`. There is no separate Rust API for the UI: the in-process app and a remote client speak the same protocol.
 
-Working so far: the handshake, project and thread CRUD with git worktrees, the host stream (snapshot, live events, replay on reconnect), thread-stream subscriptions with replay from the database, and harness sessions behind the channel-based `Harness` trait, driven in tests by `FakeHarness`. The Claude Code adapter isn't written yet: `ClaudeCode::start` answers `Unsupported`.
+Working so far: the handshake, project and thread CRUD with git worktrees, the host stream (snapshot, live events, replay on reconnect), thread-stream subscriptions with replay from the database, and harness sessions behind the channel-based `Harness` trait: `ClaudeCode`, and `FakeHarness` for tests.
 
 ## API
 
@@ -26,15 +26,26 @@ host.shutdown().await;
 
 | Module | Contents |
 | --- | --- |
-| `host` | `Host`, the host actor and `HostLog` (the host stream) |
-| `connection` | `Connection`, the task serving each one, and the per-stream forwarding tasks |
+| `config` | `HostConfig` |
+| `host` | `Host`: startup, restart recovery (`recover`), `connect`, `shutdown` |
+| `host::actor` | `HostMsg`, `HostSender`, and the `HostActor` loop: routing, thread actors, status updates |
+| `host::commands` | The commands the host actor handles itself |
+| `host::log` | `HostLog`, the host stream |
+| `thread` | `ThreadHandle`, `ThreadCommand` (with `ThreadCommand::route`), `ThreadSpec`, `ThreadEnv` |
+| `thread::actor` | The thread actor loop, sessions, `status_of` |
+| `thread::log` | `ThreadLog`, the thread stream |
+| `subscription` | `CatchUp`, `Subscription` (`HostSubscription`, `ThreadSubscription`), `ThreadUpdate` |
+| `connection` | `Connection`, the handshake, and the task serving each client |
+| `connection::forward` | The per-stream forwarding tasks |
 | `error` | `HostError` and its mapping to `ProtocolError` |
-| `thread` | `ThreadHandle` and the thread actor, which owns a `ThreadLog` (the thread stream) |
-| `store` | `Store` over `rusqlite`, and `StoreHandle` |
-| `git` | `git::run(cwd, args)` |
-| `harness` | The `Harness` trait and its session types |
-| `harness::claude_code` | `ClaudeCode` |
+| `store` | `Store` over `rusqlite`, `StoreError` |
+| `store::handle` | `StoreHandle` |
+| `store::migrations` | `MIGRATIONS` |
+| `git` | `git::run(cwd, args)` and the worktree helpers |
+| `harness` | The `Harness` trait, its session types, and the registry |
+| `harness::claude_code` | `ClaudeCode`; `process` runs the CLI, `parser` and `wire` are pure |
 | `harness::fake` | `FakeHarness`, `FakeStep` |
+| `test_support` | Fixtures shared by the unit tests (`cfg(test)`) |
 
 Only `git` and `harness` are public modules; the rest is re-exported at the root as needed.
 
@@ -71,7 +82,7 @@ The host stream isn't logged: projects and threads are stored as current rows, a
 - **Restarts**: before loading, `Host::start` runs `Store::end_open_sessions`: a session without `ended_at` (only an unclean stop leaves one) is saved as `Stopped` and gets a `SessionEnded { Stopped }` appended to its thread's log. Threads with such a session, or still marked `Running` or `AwaitingApproval`, are set back to `Idle` and saved. Then `HostState` is loaded from the store.
 - Nothing restarts on its own. A thread's next `SendMessage` starts a new session with `resume` set to the last `harness_session_id` (for Claude Code, `--resume <id>`).
 - `HostLog::emit` assigns the next `Seq`, applies the event, keeps it in a buffer of the 256 most recent events, and broadcasts it (`broadcast`, capacity 1024).
-- `subscribe(since)`: `since` equal to the current `Seq` replays nothing; a `since` the buffer still covers replays from it; anything else (including `None`) gets a snapshot. The receiver is created in the same step, so nothing falls between the catch-up and the live events.
+- `subscribe(since)` returns a `Subscription`: a `CatchUp` and the live receiver. `since` equal to the current `Seq` replays nothing; a `since` the buffer still covers replays from it; anything else (including `None`) gets a snapshot. The receiver is created in the same step, so nothing falls between the catch-up and the live events.
 - Each run starts its `Seq` at the current Unix time in microseconds. Every run's `Seq`s are higher than the last run's, so a `since` from before a restart never matches and gets a snapshot.
 
 ## Threads
@@ -140,7 +151,7 @@ The task ends when the client drops its `tx` or the host stops, and aborts its f
 One SQLite file (`host.db`) for everything.
 
 - `Store::open(path)` / `open_in_memory()`: sets `busy_timeout` 5 s, `journal_mode=WAL`, `synchronous=NORMAL`, `foreign_keys=ON`, then migrates.
-- Migrations are the `MIGRATIONS` SQL list in `store.rs`; `PRAGMA user_version` is how many have been applied. Each runs in its own transaction. Only append.
+- Migrations are the `MIGRATIONS` SQL list in `store/migrations.rs`; `PRAGMA user_version` is how many have been applied. Each runs in its own transaction. Only append.
 - Tables (all `STRICT`; IDs are hyphenated UUID text; rows are the protocol types as JSON):
 
   | Table | Columns |
@@ -152,7 +163,7 @@ One SQLite file (`host.db`) for everything.
 
 - Methods: `projects()`, `put_project`, `delete_project`, `threads()`, `put_thread`, `sessions(thread_id)`, `put_session`, `append_event(thread_id, seq, &event, at)` (fails if `seq` is taken: events are never overwritten), `events_after(thread_id, since)`, `load_thread(thread_id) -> ThreadState`, `end_open_sessions(at) -> Vec<ThreadId>` (see [Host stream](#host-stream)), `close()` (checkpoints the WAL with `TRUNCATE`, then closes), `schema_version()`. `put_*` are upserts; lists come back in insertion order.
 - `StoreHandle::spawn(store) -> io::Result<(StoreHandle, JoinHandle)>` moves the store onto a thread named `kune-store`, since `rusqlite` blocks. `call(|store| …).await` runs a closure there and returns its result; jobs run one at a time in the order sent, and it works on any executor. The thread exits once every handle is dropped, closing the store on the way out (errors are logged).
-- `StoreError`: `Sqlite`, `Json`, `TooNew { found, supported }` (the database comes from a newer build), `Corrupt { thread_id, reason }` (a thread's events aren't contiguous), `Closed` (the store thread is gone).
+- `StoreError`: `Sqlite`, `Json`, `TooNew { found, supported }` (the database comes from a newer build), `Corrupt { thread_id, gap }` (a thread's events aren't contiguous; the `Gap` is its source), `Closed` (the store thread is gone).
 
 ## Git
 
@@ -187,7 +198,7 @@ pub trait Harness: Send + Sync + 'static {
 
 - `start` is called inside the host runtime, so an adapter can `tokio::spawn` its tasks. The host finds a thread's harness by `info().id`.
 - `StartOptions { session_id, thread_id, cwd, resume, model }`. `resume` is the harness's own ID of an earlier session to continue.
-- `HarnessSession { input: mpsc::Sender<HarnessInput>, output: mpsc::Receiver<HarnessOutput> }`. Dropping `input` asks the adapter to shut down.
+- `HarnessSession { input: mpsc::Sender<HarnessInput>, output: mpsc::Receiver<HarnessOutput> }`. Dropping `input` asks the adapter to shut down. `HarnessSession::pair()` returns one along with the adapter's end, `SessionIo { input, output }` (buffers of 16 inputs and 256 outputs); adapters return the session and keep the `SessionIo`.
 - `HarnessInput`: `UserMessage(Vec<ContentBlock>)`, `ResolveApproval { approval_id, decision }`, `Interrupt`, `Stop`.
 - `HarnessOutput`: `Event(ThreadEvent)`, `Delta(ThreadDelta)`, `SessionInfo { harness_session_id, model }` (both `Option`; `None` leaves the field as is), `Exited(EndReason)` (always the last output).
 - The adapter makes the `TurnId`s and `ItemId`s and sends finished protocol events: turns, items (including the user's message), approvals and their resolution. The thread actor only numbers, stores and broadcasts them. Session lifecycle is the actor's: it emits `SessionStarted` and turns `Exited` into `SessionEnded`.
@@ -195,9 +206,9 @@ pub trait Harness: Send + Sync + 'static {
 
 ### ClaudeCode
 
-One long-running `claude -p` process per session, talking `stream-json` over stdin and stdout. `claude_code.rs` runs the process; `claude_code/parser.rs` turns its output into protocol events and Kune's inputs into stdin lines, with no I/O; `claude_code/wire.rs` has the line types.
+One long-running `claude -p` process per session, talking `stream-json` over stdin and stdout. `claude_code.rs` is the harness and builds the command; `claude_code/process.rs` runs the process (stdin writes, stdout lines, the stderr tail, stopping); `claude_code/parser.rs` turns its output into protocol events and Kune's inputs into stdin lines, with no I/O; `claude_code/wire.rs` has the line types.
 
-- `ClaudeCode::new(path)` resolves `path` (`HostConfig::claude_path`), or `claude` on `PATH`, with `which`; `binary()` returns it. A background thread runs `claude --version` and `info().version` shows its first word once it's in. `info()` is available if the binary was found; `start` answers `NotInstalled` without it.
+- `ClaudeCode::new(path)` resolves `path` (`HostConfig::claude_path`), or `claude` on `PATH`, with `which`. A background thread runs `claude --version` and `info().version` shows its first word once it's in. `info()` is available if the binary was found; `start` answers `NotInstalled` without it.
 - Launch, in the thread's `cwd`:
 
   ```
@@ -254,10 +265,10 @@ A harness that plays scripted turns, public so integration tests can register it
 ## Tests
 
 - `error.rs`: `HostError` to `ProtocolError` codes and messages, and internal errors hiding their cause.
-- `store.rs`: migrations, upserts, cascading deletes, event replay, events coming back in `Seq` order per thread whatever the insert order (numerically, with a `since` cut), gaps, sessions, ending open sessions as `Stopped`, closing checkpointing the WAL, `StoreHandle`.
-- `thread.rs`: `ThreadLog` emit/reload, replay after `since`, snapshots while an item is in progress (including delta text); `status_of` through a session's life, status changes reaching the host, idle actors asking to stop only without subscribers, commands refused without a session, a fake session's events and session row being recorded.
+- `store.rs`: migrations, upserts, cascading deletes, event replay, events coming back in `Seq` order per thread whatever the insert order (numerically, with a `since` cut), gaps, sessions, ending open sessions as `Stopped`, closing checkpointing the WAL. `store/handle.rs`: `StoreHandle`.
+- `thread/log.rs`: `ThreadLog` emit/reload, replay after `since`, snapshots while an item is in progress (including delta text). `thread/actor.rs`: `status_of` through a session's life, status changes reaching the host, idle actors asking to stop only without subscribers, commands refused without a session, a fake session's events and session row being recorded.
 - `harness/fake.rs`: a scripted turn's output order, approvals, interrupts and stop.
-- `harness/claude_code/parser.rs`: each fixture produces an expected list of events (as short labels like `started tool Bash` or `turn_completed Interrupted`, runs of deltas folded into one). The replay sends the recorded user messages, approval answers and interrupts, sending the recorded user messages, approval answers and interrupts, and checks that every stdin line Kune writes matches the recording and that the events rebuild a settled `ThreadState` (streamed text on the right items, tool results, approval links, outcomes, per-turn cost including after a resume, error items); also skipped lines, refused control requests, tool kinds and titles.
+- `harness/claude_code/parser/tests.rs`: each fixture (loaded with the `fixture!` macro) produces an expected list of events (as short labels like `started tool Bash` or `turn_completed Interrupted`, runs of deltas folded into one). The replay sends the recorded user messages, approval answers and interrupts, and checks that every stdin line Kune writes matches the recording and that the events rebuild a settled `ThreadState` (streamed text on the right items, tool results, approval links, outcomes, per-turn cost including after a resume, error items); also skipped lines, refused control requests, tool kinds and titles.
 - `git.rs`: `run` in a directory, `toplevel` from a subdirectory, adding/removing/restoring a worktree (the branch survives), a dirty worktree refusing removal, pruning a deleted worktree, failures.
 - `tests/common/` holds the helpers shared by the integration tests: starting a host with a `FakeHarness`, git repos, connecting, requests and subscriptions.
 - `tests/host.rs` drives a real `Host` through `Connection`s (projects are fresh repos with one commit): the handshake and both rejections, requests and pings, snapshot then live host events, a subdirectory adding its repo's root, worktree threads (path, branch, checkout), archiving and unarchiving, uncommitted work blocking archive, worktrees needing a commit, persistence across restarts (an old `since` gets a snapshot), replay from the recent buffer on reconnect, project removal cleaning up worktrees, command validation, a thread snapshot, thread commands reaching the thread's actor, a crash's open session ending as `Stopped` with its thread `Idle` and nothing started until the next message resumes it, and shutdown.

@@ -6,10 +6,12 @@ The wire types shared by the host, clients, the relay and any future web client.
 
 | Module | Contents |
 | --- | --- |
-| `ids` | UUIDv7 IDs, `PublicKey`, `Seq`, `Timestamp`, `ProtocolVersion` |
+| `ids` | UUIDv7 IDs, `PublicKey`, `Seq`, `Timestamp` |
+| `version` | `ProtocolVersion` |
 | `model` | Domain types: projects, threads, sessions, items, approvals, usage |
 | `event` | `HostEvent`, `ThreadEvent`, `ThreadDelta` |
-| `command` | `Command`, `Reply`, `ProtocolError`, `ErrorCode` |
+| `command` | `Command`, `Reply` |
+| `error` | `ProtocolError`, `ErrorCode` |
 | `message` | `ClientMessage`, `HostMessage`, `Stream` |
 | `state` | `HostState`, `ThreadState` and the shared reducer |
 | `codec` | `encode`, `decode`, `MAX_FRAME` |
@@ -27,10 +29,10 @@ The common types are re-exported at the crate root.
 
 ## Model
 
-- `HostPath(String)`: a path on the host. Not a `PathBuf`, since the host may run a different OS than the client.
+- `HostPath(String)`: a path on the host. Not a `PathBuf`, since the host may run a different OS than the client. On the host itself, `as_path()` gives it as a native `Path` and `From<&Path>` makes one.
 - `HarnessId`: string newtype with `CLAUDE_CODE`, `CODEX`, `RAW_PTY` (`"claude_code"`, `"codex"`, `"raw_pty"`). Not an enum, so a newer host can offer harnesses an older client doesn't know.
 - `HarnessInfo`, `Project`, `Thread` (+ `Worktree`, `ThreadStatus`), `Session` (+ `EndReason`). `Session::harness_session_id` is the harness's own ID, e.g. Claude's `--resume` ID.
-- `Item { id, session_id, turn_id, status, created_at, kind }`: one timeline entry. `ItemKind`: `UserMessage { content }`, `AssistantMessage { text }`, `Reasoning { text }`, `ToolCall(ToolCall)`, `Error { message }`.
+- `Item { id, session_id, turn_id, status, created_at, kind }`: one timeline entry. `Item::new(session_id, turn_id, status, kind)` makes one with a fresh ID, created now. `ItemKind`: `UserMessage { content }`, `AssistantMessage { text }`, `Reasoning { text }`, `ToolCall(ToolCall)`, `Error { message }`.
 - `ToolCall { name, title, tool: ToolKind, input, output }`. `ToolKind` is the UI category; unknown kinds decode to `Other`.
 - `ContentBlock`: `Text`, `Image { media_type, data }` (base64), `FileRef { path }`.
 - `Approval`, `ApprovalDecision`, `TurnOutcome`.

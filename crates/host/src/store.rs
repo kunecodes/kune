@@ -1,43 +1,19 @@
-use std::{io, path::Path, sync::mpsc, time::Duration};
+mod handle;
+mod migrations;
+
+use std::{path::Path, time::Duration};
 
 use protocol::{
-    EndReason, Project, ProjectId, Seq, Session, Thread, ThreadEvent, ThreadId, ThreadState,
+    EndReason, Gap, Project, ProjectId, Seq, Session, Thread, ThreadEvent, ThreadId, ThreadState,
     Timestamp,
 };
 use rusqlite::{Connection, params};
 use serde::{Serialize, de::DeserializeOwned};
-use tokio::sync::oneshot;
 
-/// Each entry moves the schema up one version; `PRAGMA user_version` is the number applied.
-/// Only ever append.
-const MIGRATIONS: &[&str] = &[r#"
-    CREATE TABLE projects (
-        id TEXT PRIMARY KEY,
-        json TEXT NOT NULL
-    ) STRICT;
+pub use self::handle::StoreHandle;
+use self::migrations::MIGRATIONS;
 
-    CREATE TABLE threads (
-        id TEXT PRIMARY KEY,
-        project_id TEXT NOT NULL REFERENCES projects (id) ON DELETE CASCADE,
-        json TEXT NOT NULL
-    ) STRICT;
-    CREATE INDEX threads_project_id ON threads (project_id);
-
-    CREATE TABLE sessions (
-        id TEXT PRIMARY KEY,
-        thread_id TEXT NOT NULL REFERENCES threads (id) ON DELETE CASCADE,
-        json TEXT NOT NULL
-    ) STRICT;
-    CREATE INDEX sessions_thread_id ON sessions (thread_id);
-
-    CREATE TABLE thread_events (
-        thread_id TEXT NOT NULL REFERENCES threads (id) ON DELETE CASCADE,
-        seq INTEGER NOT NULL,
-        json TEXT NOT NULL,
-        at INTEGER NOT NULL,
-        PRIMARY KEY (thread_id, seq)
-    ) STRICT, WITHOUT ROWID;
-"#];
+const BUSY_TIMEOUT: Duration = Duration::from_secs(5);
 
 #[derive(Debug, thiserror::Error)]
 pub enum StoreError {
@@ -47,8 +23,12 @@ pub enum StoreError {
     Json(#[from] serde_json::Error),
     #[error("database schema version {found} is newer than this build supports ({supported})")]
     TooNew { found: usize, supported: usize },
-    #[error("events of thread {thread_id} are not contiguous: {reason}")]
-    Corrupt { thread_id: ThreadId, reason: String },
+    #[error("events of thread {thread_id} are not contiguous")]
+    Corrupt {
+        thread_id: ThreadId,
+        #[source]
+        gap: Gap,
+    },
     #[error("the store thread has stopped")]
     Closed,
 }
@@ -163,17 +143,17 @@ impl Store {
             self.json_rows("SELECT json FROM sessions ORDER BY rowid", [])?;
         let mut touched = Vec::new();
         for mut session in sessions.into_iter().filter(|s| s.ended_at.is_none()) {
-            let last: i64 = self.conn.query_row(
+            let last = self.conn.query_row(
                 "SELECT COALESCE(MAX(seq), 0) FROM thread_events WHERE thread_id = ?1",
                 [session.thread_id.to_string()],
-                |row| row.get(0),
+                |row| row.get(0).map(seq_from_sql),
             )?;
             let event = ThreadEvent::SessionEnded {
                 session_id: session.id,
                 reason: EndReason::Stopped,
                 at,
             };
-            self.append_event(session.thread_id, Seq(last as u64).next(), &event, at)?;
+            self.append_event(session.thread_id, last.next(), &event, at)?;
             session.ended_at = Some(at);
             session.end_reason = Some(EndReason::Stopped);
             self.put_session(&session)?;
@@ -203,11 +183,11 @@ impl Store {
             "SELECT seq, json FROM thread_events WHERE thread_id = ?1 AND seq > ?2 ORDER BY seq",
         )?;
         let rows = stmt.query_map(params![thread_id.to_string(), seq_to_sql(since)], |row| {
-            Ok((row.get::<_, i64>(0)?, row.get::<_, String>(1)?))
+            Ok((seq_from_sql(row.get(0)?), row.get::<_, String>(1)?))
         })?;
         rows.map(|row| {
             let (seq, json) = row?;
-            Ok((Seq(seq as u64), serde_json::from_str(&json)?))
+            Ok((seq, serde_json::from_str(&json)?))
         })
         .collect()
     }
@@ -218,10 +198,7 @@ impl Store {
         for (seq, event) in self.events_after(thread_id, Seq::ZERO)? {
             state
                 .apply(seq, &event)
-                .map_err(|gap| StoreError::Corrupt {
-                    thread_id,
-                    reason: gap.to_string(),
-                })?;
+                .map_err(|gap| StoreError::Corrupt { thread_id, gap })?;
         }
         Ok(state)
     }
@@ -237,7 +214,7 @@ impl Store {
     }
 
     fn init(conn: Connection) -> Result<Self, StoreError> {
-        conn.busy_timeout(Duration::from_secs(5))?;
+        conn.busy_timeout(BUSY_TIMEOUT)?;
         conn.pragma_update(None, "journal_mode", "WAL")?;
         conn.pragma_update(None, "synchronous", "NORMAL")?;
         conn.pragma_update(None, "foreign_keys", true)?;
@@ -272,84 +249,16 @@ fn seq_to_sql(seq: Seq) -> i64 {
     i64::try_from(seq.0).expect("seq fits in i64")
 }
 
-type Job = Box<dyn FnOnce(&mut Store) + Send>;
-
-/// Async access to a `Store` running on its own thread. Cheap to clone; jobs run one at a
-/// time, in the order they were sent. The thread exits once every handle is dropped.
-#[derive(Clone)]
-pub struct StoreHandle {
-    tx: mpsc::Sender<Job>,
-}
-
-impl StoreHandle {
-    pub fn spawn(mut store: Store) -> io::Result<(Self, std::thread::JoinHandle<()>)> {
-        let (tx, rx) = mpsc::channel::<Job>();
-        let thread = std::thread::Builder::new()
-            .name("kune-store".into())
-            .spawn(move || {
-                for job in rx {
-                    job(&mut store);
-                }
-                if let Err(error) = store.close() {
-                    tracing::error!(%error, "failed to close the store");
-                }
-            })?;
-        Ok((Self { tx }, thread))
-    }
-
-    /// Runs `f` on the store thread. Works on any executor.
-    pub async fn call<R: Send + 'static>(
-        &self,
-        f: impl FnOnce(&mut Store) -> Result<R, StoreError> + Send + 'static,
-    ) -> Result<R, StoreError> {
-        let (reply, rx) = oneshot::channel();
-        let job: Job = Box::new(move |store| {
-            let _ = reply.send(f(store));
-        });
-        self.tx.send(job).map_err(|_| StoreError::Closed)?;
-        rx.await.map_err(|_| StoreError::Closed)?
-    }
+fn seq_from_sql(seq: i64) -> Seq {
+    Seq(u64::try_from(seq).expect("stored seqs are positive"))
 }
 
 #[cfg(test)]
 mod tests {
-    use protocol::{HarnessId, Item, ItemKind, ItemStatus, SessionId, ThreadStatus};
+    use protocol::SessionId;
 
     use super::*;
-
-    fn project() -> Project {
-        Project {
-            id: ProjectId::generate(),
-            name: "kune".into(),
-            root: "/src/kune".into(),
-            created_at: Timestamp(1),
-        }
-    }
-
-    fn thread(project_id: ProjectId) -> Thread {
-        Thread {
-            id: ThreadId::generate(),
-            project_id,
-            title: "New thread".into(),
-            harness: HarnessId::CLAUDE_CODE,
-            worktree: None,
-            status: ThreadStatus::Idle,
-            archived: false,
-            created_at: Timestamp(1),
-            updated_at: Timestamp(1),
-        }
-    }
-
-    fn message(session_id: SessionId, text: &str) -> ThreadEvent {
-        ThreadEvent::ItemCompleted(Item {
-            id: protocol::ItemId::generate(),
-            session_id,
-            turn_id: None,
-            status: ItemStatus::Completed,
-            created_at: Timestamp(1),
-            kind: ItemKind::AssistantMessage { text: text.into() },
-        })
-    }
+    use crate::test_support::{message, project, session, thread};
 
     #[test]
     fn opens_and_migrates() {
@@ -506,33 +415,11 @@ mod tests {
         let thread = thread(project.id);
         store.put_project(&project).unwrap();
         store.put_thread(&thread).unwrap();
-        let mut session = Session {
-            id: SessionId::generate(),
-            thread_id: thread.id,
-            harness: HarnessId::CLAUDE_CODE,
-            harness_session_id: None,
-            model: None,
-            started_at: Timestamp(1),
-            ended_at: None,
-            end_reason: None,
-        };
+        let mut session = session(thread.id, false);
         store.put_session(&session).unwrap();
         session.harness_session_id = Some("abc".into());
         store.put_session(&session).unwrap();
         assert_eq!(store.sessions(thread.id).unwrap(), vec![session]);
-    }
-
-    fn open_session(thread_id: ThreadId, ended: bool) -> Session {
-        Session {
-            id: SessionId::generate(),
-            thread_id,
-            harness: HarnessId::CLAUDE_CODE,
-            harness_session_id: None,
-            model: None,
-            started_at: Timestamp(1),
-            ended_at: ended.then_some(Timestamp(2)),
-            end_reason: ended.then_some(EndReason::Completed),
-        }
     }
 
     #[test]
@@ -543,8 +430,8 @@ mod tests {
         store.put_project(&project).unwrap();
         store.put_thread(&busy).unwrap();
         store.put_thread(&quiet).unwrap();
-        let done = open_session(busy.id, true);
-        let open = open_session(busy.id, false);
+        let done = session(busy.id, true);
+        let open = session(busy.id, false);
         for (seq, session) in [(1, &done), (2, &open)] {
             store.put_session(session).unwrap();
             let started = ThreadEvent::SessionStarted(session.clone());
@@ -555,7 +442,7 @@ mod tests {
         store
             .append_event(busy.id, Seq(3), &message(open.id, "hi"), Timestamp(1))
             .unwrap();
-        store.put_session(&open_session(quiet.id, true)).unwrap();
+        store.put_session(&session(quiet.id, true)).unwrap();
 
         assert_eq!(store.end_open_sessions(Timestamp(9)).unwrap(), [busy.id]);
         let state = store.load_thread(busy.id).unwrap();
@@ -579,17 +466,5 @@ mod tests {
         store.close().unwrap();
         assert!(std::fs::metadata(&wal).map_or(true, |m| m.len() == 0));
         assert_eq!(Store::open(&path).unwrap().projects().unwrap().len(), 1);
-    }
-
-    #[tokio::test]
-    async fn handle_runs_jobs_on_the_store_thread() {
-        let (store, thread) = StoreHandle::spawn(Store::open_in_memory().unwrap()).unwrap();
-        let project = project();
-        let put = project.clone();
-        store.call(move |s| s.put_project(&put)).await.unwrap();
-        let projects = store.call(|s| s.projects()).await.unwrap();
-        assert_eq!(projects, vec![project]);
-        drop(store);
-        thread.join().unwrap();
     }
 }

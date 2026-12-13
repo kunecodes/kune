@@ -1,10 +1,12 @@
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    command::{Command, ProtocolError, Reply},
+    command::{Command, Reply},
+    error::ProtocolError,
     event::{HostEvent, ThreadDelta, ThreadEvent},
-    ids::{DeviceId, ProtocolVersion, RequestId, Seq, ThreadId},
+    ids::{DeviceId, RequestId, Seq, ThreadId},
     state::{HostState, ThreadState},
+    version::ProtocolVersion,
 };
 
 /// Client to host. The first message on a connection must be `Hello`.
@@ -95,7 +97,7 @@ pub enum Stream {
 mod result {
     use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
-    use crate::command::{ProtocolError, Reply};
+    use crate::{command::Reply, error::ProtocolError};
 
     #[derive(Serialize)]
     #[serde(rename_all = "snake_case")]

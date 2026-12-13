@@ -1,4 +1,4 @@
-use std::io;
+use std::{error::Error, fmt, io};
 
 use protocol::{ErrorCode, HostPath, ProtocolError};
 
@@ -39,6 +39,18 @@ pub enum HostError {
 }
 
 impl HostError {
+    pub(crate) fn not_found(what: impl Into<String>) -> Self {
+        Self::NotFound(what.into())
+    }
+
+    pub(crate) fn invalid_request(message: impl Into<String>) -> Self {
+        Self::InvalidRequest(message.into())
+    }
+
+    pub(crate) fn invalid_state(message: impl Into<String>) -> Self {
+        Self::InvalidState(message.into())
+    }
+
     pub fn code(&self) -> ErrorCode {
         match self {
             Self::NotARepo { .. } | Self::InvalidRequest(_) => ErrorCode::InvalidRequest,
@@ -77,10 +89,10 @@ impl From<HostError> for ProtocolError {
 }
 
 /// An error and its sources, `: `-separated.
-struct Chain<'a>(&'a dyn std::error::Error);
+struct Chain<'a>(&'a dyn Error);
 
-impl std::fmt::Display for Chain<'_> {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+impl fmt::Display for Chain<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(f, "{}", self.0)?;
         let mut source = self.0.source();
         while let Some(error) = source {

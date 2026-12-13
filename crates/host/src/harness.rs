@@ -1,5 +1,5 @@
-pub mod claude_code;
-pub mod fake;
+mod claude_code;
+mod fake;
 
 use std::{
     io,
@@ -13,8 +13,10 @@ use protocol::{
 };
 use tokio::sync::mpsc;
 
-pub use claude_code::ClaudeCode;
-pub use fake::{FakeHarness, FakeStep};
+pub use self::{
+    claude_code::ClaudeCode,
+    fake::{FakeHarness, FakeStep},
+};
 
 /// An agent CLI the host can run threads with. Sessions talk over channels rather than async
 /// methods, so `dyn Harness` works without `async-trait`.
@@ -36,10 +38,37 @@ pub struct StartOptions {
     pub model: Option<String>,
 }
 
-/// A running session. Dropping `input` asks the adapter to shut the session down.
+const INPUT_BUFFER: usize = 16;
+const OUTPUT_BUFFER: usize = 256;
+
+/// A running session, as the host sees it. Dropping `input` asks the adapter to shut the
+/// session down.
 pub struct HarnessSession {
     pub input: mpsc::Sender<HarnessInput>,
     pub output: mpsc::Receiver<HarnessOutput>,
+}
+
+/// The adapter's end of a `HarnessSession`.
+pub struct SessionIo {
+    pub input: mpsc::Receiver<HarnessInput>,
+    pub output: mpsc::Sender<HarnessOutput>,
+}
+
+impl HarnessSession {
+    /// A session for the host and the adapter's end of it.
+    pub fn pair() -> (Self, SessionIo) {
+        let (input_tx, input_rx) = mpsc::channel(INPUT_BUFFER);
+        let (output_tx, output_rx) = mpsc::channel(OUTPUT_BUFFER);
+        let session = Self {
+            input: input_tx,
+            output: output_rx,
+        };
+        let io = SessionIo {
+            input: input_rx,
+            output: output_tx,
+        };
+        (session, io)
+    }
 }
 
 #[derive(Clone, PartialEq, Debug)]
