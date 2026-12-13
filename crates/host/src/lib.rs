@@ -1,19 +1,20 @@
-pub mod connection;
+mod connection;
 pub mod git;
 pub mod harness;
-pub mod host;
-pub mod store;
-pub mod thread;
+mod host;
+mod store;
+mod thread;
 
 use std::{io, path::PathBuf};
 
 use identity::Identity;
+use protocol::Seq;
 
 pub use connection::Connection;
 pub use git::GitError;
 pub use harness::Harness;
 pub use host::Host;
-pub use store::{Store, StoreError};
+pub use store::{Store, StoreError, StoreHandle};
 
 /// Everything the host needs from outside. The app fills it from its settings; the host never
 /// reads the `settings` crate, so it can run without GPUI.
@@ -44,6 +45,12 @@ pub enum HostError {
     Store(#[from] StoreError),
     #[error("failed to build the host runtime")]
     Runtime(#[source] io::Error),
-    #[error("failed to spawn the host thread")]
+    #[error("failed to spawn a host thread")]
     Spawn(#[source] io::Error),
+}
+
+/// How a new subscriber catches up before live events.
+pub(crate) enum Start<S, E> {
+    Snapshot(S),
+    Replay(Vec<(Seq, E)>),
 }

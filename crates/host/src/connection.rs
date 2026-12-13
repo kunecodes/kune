@@ -1,12 +1,19 @@
-use std::sync::Arc;
+use std::{collections::HashMap, future::Future, sync::Arc};
 
 use identity::Identity;
 use protocol::{
-    ClientMessage, ErrorCode, HostEvent, HostMessage, ProtocolError, ProtocolVersion, Seq, Stream,
+    ClientMessage, ErrorCode, HostMessage, ProtocolError, ProtocolVersion, Seq, Stream, ThreadId,
 };
-use tokio::sync::{broadcast, mpsc};
+use tokio::{
+    sync::{broadcast::error::RecvError, mpsc},
+    task::AbortHandle,
+};
 
-use crate::host::{HostSender, HostSubscription};
+use crate::{
+    Start,
+    host::{HostSender, HostSubscription},
+    thread::{ThreadSubscription, ThreadUpdate},
+};
 
 const CHANNEL_CAPACITY: usize = 256;
 
@@ -40,7 +47,7 @@ impl Connection {
     }
 }
 
-/// Stop serving: the client or the host went away.
+/// The client went away.
 struct Closed;
 
 /// Serves one connection until the client drops its end or the host stops.
@@ -56,7 +63,8 @@ pub(crate) async fn serve(peer: Peer, host: HostSender, identity: Arc<Identity>)
         client_version,
     } = hello
     else {
-        reject(&tx, ErrorCode::InvalidRequest, "expected hello").await;
+        let error = ProtocolError::new(ErrorCode::InvalidRequest, "expected hello");
+        let _ = tx.send(HostMessage::Rejected { error }).await;
         return;
     };
     if let Err(error) = ProtocolVersion::CURRENT.check(&version) {
@@ -77,55 +85,27 @@ pub(crate) async fn serve(peer: Peer, host: HostSender, identity: Arc<Identity>)
     let mut session = Session {
         tx,
         host,
-        host_events: None,
+        subscriptions: HashMap::new(),
     };
-    loop {
-        let next = tokio::select! {
-            message = rx.recv() => Next::Client(message),
-            event = next_host_event(&mut session.host_events) => Next::HostEvent(event),
-        };
-        let result = match next {
-            Next::Client(None) => break,
-            Next::Client(Some(message)) => session.handle(message).await,
-            Next::HostEvent(event) => session.forward(event).await,
-        };
-        if result.is_err() {
+    while let Some(message) = rx.recv().await {
+        if session.handle(message).await.is_err() {
             break;
         }
     }
-    tracing::info!(?device_id, "client disconnected");
-}
-
-enum Next {
-    Client(Option<ClientMessage>),
-    HostEvent(Result<(Seq, HostEvent), broadcast::error::RecvError>),
-}
-
-async fn reject(tx: &mpsc::Sender<HostMessage>, code: ErrorCode, message: &str) {
-    let error = ProtocolError::new(code, message);
-    let _ = tx.send(HostMessage::Rejected { error }).await;
-}
-
-async fn next_host_event(
-    events: &mut Option<broadcast::Receiver<(Seq, HostEvent)>>,
-) -> Result<(Seq, HostEvent), broadcast::error::RecvError> {
-    match events {
-        Some(events) => events.recv().await,
-        None => std::future::pending().await,
+    for (_, subscription) in session.subscriptions.drain() {
+        subscription.abort();
     }
+    tracing::info!(?device_id, "client disconnected");
 }
 
 struct Session {
     tx: mpsc::Sender<HostMessage>,
     host: HostSender,
-    host_events: Option<broadcast::Receiver<(Seq, HostEvent)>>,
+    /// One forwarding task per subscribed stream.
+    subscriptions: HashMap<Stream, AbortHandle>,
 }
 
 impl Session {
-    async fn send(&self, message: HostMessage) -> Result<(), Closed> {
-        self.tx.send(message).await.map_err(|_| Closed)
-    }
-
     async fn handle(&mut self, message: ClientMessage) -> Result<(), Closed> {
         match message {
             ClientMessage::Request { id, command } => {
@@ -135,55 +115,145 @@ impl Session {
                     let result = host.request(command).await;
                     let _ = tx.send(HostMessage::Response { id, result }).await;
                 });
-                Ok(())
             }
-            // Host events aren't kept for replay yet, so `since` always gets a snapshot.
-            ClientMessage::Subscribe {
-                stream: Stream::Host,
-                since: _,
-            } => self.subscribe_host().await,
-            ClientMessage::Unsubscribe {
-                stream: Stream::Host,
-            } => {
-                self.host_events = None;
-                Ok(())
+            ClientMessage::Subscribe { stream, since } => {
+                let (host, tx) = (self.host.clone(), self.tx.clone());
+                match stream {
+                    Stream::Host => self.subscribe(stream, forward_host(host, tx, since)),
+                    Stream::Thread { thread_id } => {
+                        self.subscribe(stream, forward_thread(host, tx, thread_id, since))
+                    }
+                    Stream::Unknown => {}
+                }
             }
-            ClientMessage::Subscribe { stream, .. } | ClientMessage::Unsubscribe { stream } => {
-                tracing::debug!(?stream, "stream not supported yet");
-                Ok(())
+            ClientMessage::Unsubscribe { stream } => {
+                if let Some(subscription) = self.subscriptions.remove(&stream) {
+                    subscription.abort();
+                }
             }
-            ClientMessage::Ping => self.send(HostMessage::Pong).await,
-            ClientMessage::Hello { .. } => {
-                tracing::warn!("ignoring a second hello");
-                Ok(())
+            ClientMessage::Ping => {
+                self.tx.send(HostMessage::Pong).await.map_err(|_| Closed)?;
             }
-            ClientMessage::Unknown => Ok(()),
+            ClientMessage::Hello { .. } => tracing::warn!("ignoring a second hello"),
+            ClientMessage::Unknown => {}
+        }
+        Ok(())
+    }
+
+    /// Replaces any existing subscription to the same stream.
+    fn subscribe(&mut self, stream: Stream, forward: impl Future<Output = ()> + Send + 'static) {
+        let task = tokio::spawn(forward).abort_handle();
+        if let Some(old) = self.subscriptions.insert(stream, task) {
+            old.abort();
         }
     }
+}
 
-    async fn subscribe_host(&mut self) -> Result<(), Closed> {
-        let Some(HostSubscription { snapshot, events }) = self.host.subscribe_host().await else {
-            return Err(Closed);
+/// Sends the snapshot or replay, then live events. On lag it resubscribes from the last `Seq`
+/// sent, which replays from the host's recent buffer or falls back to a snapshot.
+async fn forward_host(host: HostSender, tx: mpsc::Sender<HostMessage>, mut since: Option<Seq>) {
+    loop {
+        let Some(HostSubscription { start, mut events }) = host.subscribe_host(since).await else {
+            return;
         };
-        self.host_events = Some(events);
-        self.send(HostMessage::HostSnapshot { state: snapshot })
-            .await
-    }
-
-    async fn forward(
-        &mut self,
-        event: Result<(Seq, HostEvent), broadcast::error::RecvError>,
-    ) -> Result<(), Closed> {
-        match event {
-            Ok((seq, event)) => self.send(HostMessage::HostEvent { seq, event }).await,
-            Err(broadcast::error::RecvError::Lagged(missed)) => {
-                tracing::warn!(
-                    missed,
-                    "client fell behind on host events, resending snapshot"
-                );
-                self.subscribe_host().await
+        let replay = match start {
+            Start::Snapshot(state) => {
+                since = Some(state.seq);
+                if tx.send(HostMessage::HostSnapshot { state }).await.is_err() {
+                    return;
+                }
+                Vec::new()
             }
-            Err(broadcast::error::RecvError::Closed) => Err(Closed),
+            Start::Replay(events) => events,
+        };
+        for (seq, event) in replay {
+            since = Some(seq);
+            if tx
+                .send(HostMessage::HostEvent { seq, event })
+                .await
+                .is_err()
+            {
+                return;
+            }
+        }
+        loop {
+            match events.recv().await {
+                Ok((seq, event)) => {
+                    since = Some(seq);
+                    if tx
+                        .send(HostMessage::HostEvent { seq, event })
+                        .await
+                        .is_err()
+                    {
+                        return;
+                    }
+                }
+                Err(RecvError::Lagged(missed)) => {
+                    tracing::warn!(missed, "client fell behind on host events");
+                    break;
+                }
+                Err(RecvError::Closed) => return,
+            }
+        }
+    }
+}
+
+/// Like `forward_host`, for one thread's events and deltas. Lag resubscribes from the last
+/// event sent; the thread replays from the store or sends a snapshot.
+async fn forward_thread(
+    host: HostSender,
+    tx: mpsc::Sender<HostMessage>,
+    thread_id: ThreadId,
+    mut since: Option<Seq>,
+) {
+    loop {
+        let Some(ThreadSubscription { start, mut updates }) =
+            host.subscribe_thread(thread_id, since).await
+        else {
+            return;
+        };
+        let replay = match start {
+            Start::Snapshot(state) => {
+                since = Some(state.seq);
+                let snapshot = HostMessage::ThreadSnapshot { thread_id, state };
+                if tx.send(snapshot).await.is_err() {
+                    return;
+                }
+                Vec::new()
+            }
+            Start::Replay(events) => events,
+        };
+        for (seq, event) in replay {
+            since = Some(seq);
+            let message = HostMessage::ThreadEvent {
+                thread_id,
+                seq,
+                event,
+            };
+            if tx.send(message).await.is_err() {
+                return;
+            }
+        }
+        loop {
+            let message = match updates.recv().await {
+                Ok(ThreadUpdate::Event { seq, event }) => {
+                    since = Some(seq);
+                    HostMessage::ThreadEvent {
+                        thread_id,
+                        seq,
+                        event,
+                    }
+                }
+                Ok(ThreadUpdate::Delta(delta)) => HostMessage::ThreadDelta { thread_id, delta },
+                Err(RecvError::Lagged(missed)) => {
+                    tracing::warn!(?thread_id, missed, "client fell behind on thread updates");
+                    break;
+                }
+                Err(RecvError::Closed) => return,
+            };
+            if tx.send(message).await.is_err() {
+                return;
+            }
         }
     }
 }

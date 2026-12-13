@@ -1,22 +1,32 @@
-use std::{collections::HashMap, sync::Arc, time::Duration};
+use std::{
+    collections::{HashMap, VecDeque},
+    path::{Path, PathBuf},
+    sync::Arc,
+    time::{Duration, SystemTime, UNIX_EPOCH},
+};
 
 use identity::Identity;
-use protocol::{Command, ErrorCode, HostEvent, HostState, ProtocolError, Reply, Seq, ThreadId};
+use protocol::{
+    Command, ErrorCode, HarnessId, HostEvent, HostPath, HostState, Project, ProjectId,
+    ProtocolError, Reply, Seq, Thread, ThreadId, ThreadStatus, Timestamp,
+};
 use tokio::{
     runtime::{self, Runtime},
     sync::{broadcast, mpsc, oneshot},
 };
 
 use crate::{
-    HostConfig, HostError,
+    HostConfig, HostError, Start,
     connection::{self, Connection},
     harness::Harness,
-    store::Store,
-    thread::ThreadHandle,
+    store::{Store, StoreError, StoreHandle},
+    thread::{ThreadHandle, ThreadSubscription},
 };
 
 const HOST_EVENT_BUFFER: usize = 1024;
+const RECENT_HOST_EVENTS: usize = 256;
 const RUNTIME_SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(5);
+const DEFAULT_THREAD_TITLE: &str = "New thread";
 
 pub(crate) enum HostMsg {
     Request {
@@ -24,13 +34,19 @@ pub(crate) enum HostMsg {
         reply: oneshot::Sender<Result<Reply, ProtocolError>>,
     },
     SubscribeHost {
+        since: Option<Seq>,
         reply: oneshot::Sender<HostSubscription>,
+    },
+    SubscribeThread {
+        thread_id: ThreadId,
+        since: Option<Seq>,
+        reply: oneshot::Sender<ThreadSubscription>,
     },
     Shutdown,
 }
 
 pub(crate) struct HostSubscription {
-    pub snapshot: HostState,
+    pub start: Start<HostState, HostEvent>,
     pub events: broadcast::Receiver<(Seq, HostEvent)>,
 }
 
@@ -50,15 +66,28 @@ impl HostSender {
     }
 
     /// `None` once the host is stopping.
-    pub async fn subscribe_host(&self) -> Option<HostSubscription> {
+    pub async fn subscribe_host(&self, since: Option<Seq>) -> Option<HostSubscription> {
         let (reply, rx) = oneshot::channel();
-        self.tx.send(HostMsg::SubscribeHost { reply }).ok()?;
+        self.tx.send(HostMsg::SubscribeHost { since, reply }).ok()?;
         rx.await.ok()
     }
-}
 
-fn host_stopped() -> ProtocolError {
-    ProtocolError::new(ErrorCode::Internal, "host stopped")
+    /// `None` if the thread doesn't exist, can't be loaded, or the host is stopping.
+    pub async fn subscribe_thread(
+        &self,
+        thread_id: ThreadId,
+        since: Option<Seq>,
+    ) -> Option<ThreadSubscription> {
+        let (reply, rx) = oneshot::channel();
+        self.tx
+            .send(HostMsg::SubscribeThread {
+                thread_id,
+                since,
+                reply,
+            })
+            .ok()?;
+        rx.await.ok()
+    }
 }
 
 /// A running host. Clients talk to it only through `Connection`s, in the protocol's own
@@ -71,22 +100,27 @@ pub struct Host {
 }
 
 impl Host {
-    /// Opens the store and starts the host actor on its own thread and tokio runtime.
+    /// Opens the store, loads projects and threads, and starts the host actor on its own
+    /// thread and tokio runtime.
     pub fn start(config: HostConfig) -> Result<Self, HostError> {
         let store = Store::open(&config.db_file)?;
+        let state = HostState {
+            seq: initial_host_seq(),
+            projects: store.projects()?,
+            threads: store.threads()?.into_iter().map(after_restart).collect(),
+        };
+        let (store, store_thread) = StoreHandle::spawn(store).map_err(HostError::Spawn)?;
         let runtime = runtime::Builder::new_multi_thread()
             .enable_all()
             .thread_name("kune-host-worker")
             .build()
             .map_err(HostError::Runtime)?;
         let (tx, rx) = mpsc::unbounded_channel();
-        let (host_events, _) = broadcast::channel(HOST_EVENT_BUFFER);
         let actor = HostActor {
             harnesses: crate::harness::all(&config),
             worktrees_dir: config.worktrees_dir,
             store,
-            state: HostState::default(),
-            host_events,
+            log: HostLog::new(state),
             threads: HashMap::new(),
             rx,
         };
@@ -94,7 +128,14 @@ impl Host {
         let (stopped_tx, stopped_rx) = oneshot::channel();
         std::thread::Builder::new()
             .name("kune-host".into())
-            .spawn(move || run(runtime, actor, stopped_tx))
+            .spawn(move || {
+                run(runtime, actor);
+                if store_thread.join().is_err() {
+                    tracing::error!("store thread panicked");
+                }
+                tracing::info!("host stopped");
+                let _ = stopped_tx.send(());
+            })
             .map_err(HostError::Spawn)?;
         Ok(Self {
             sender: HostSender { tx },
@@ -115,8 +156,8 @@ impl Host {
         connection
     }
 
-    /// Stops every thread and connection and waits for the host thread to exit. Open
-    /// connections see their `rx` close. Works on any executor.
+    /// Stops every thread and connection, closes the database, and waits for the host thread
+    /// to exit. Open connections see their `rx` close. Works on any executor.
     pub async fn shutdown(mut self) {
         let _ = self.sender.tx.send(HostMsg::Shutdown);
         if let Some(stopped) = self.stopped.take()
@@ -133,22 +174,109 @@ impl Drop for Host {
     }
 }
 
-fn run(runtime: Runtime, actor: HostActor, stopped: oneshot::Sender<()>) {
+/// Returns once the actor and every task have stopped, so all `StoreHandle`s are dropped.
+fn run(runtime: Runtime, actor: HostActor) {
     tracing::info!("host started");
     runtime.block_on(actor.run());
     runtime.shutdown_timeout(RUNTIME_SHUTDOWN_TIMEOUT);
-    tracing::info!("host stopped");
-    let _ = stopped.send(());
+}
+
+/// The host stream isn't persisted and restarts with each run. Starting from the current time
+/// in microseconds puts every run's `Seq`s above the last run's, so an old client's `since`
+/// never matches and it gets a snapshot.
+fn initial_host_seq() -> Seq {
+    let micros = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |since| since.as_micros() as u64);
+    Seq(micros)
+}
+
+/// Nothing is running right after a start.
+fn after_restart(mut thread: Thread) -> Thread {
+    if matches!(
+        thread.status,
+        ThreadStatus::Running | ThreadStatus::AwaitingApproval
+    ) {
+        thread.status = ThreadStatus::Idle;
+    }
+    thread
+}
+
+/// The host stream: state, a short in-memory buffer for reconnects, and live subscribers.
+struct HostLog {
+    state: HostState,
+    recent: VecDeque<(Seq, HostEvent)>,
+    events: broadcast::Sender<(Seq, HostEvent)>,
+}
+
+impl HostLog {
+    fn new(state: HostState) -> Self {
+        Self {
+            state,
+            recent: VecDeque::with_capacity(RECENT_HOST_EVENTS),
+            events: broadcast::channel(HOST_EVENT_BUFFER).0,
+        }
+    }
+
+    /// Callers persist the change first.
+    fn emit(&mut self, event: HostEvent) {
+        let seq = self.state.seq.next();
+        self.state.apply(seq, &event).expect("seq is the next one");
+        if self.recent.len() == RECENT_HOST_EVENTS {
+            self.recent.pop_front();
+        }
+        self.recent.push_back((seq, event.clone()));
+        let _ = self.events.send((seq, event));
+    }
+
+    fn subscribe(&self, since: Option<Seq>) -> HostSubscription {
+        let events = self.events.subscribe();
+        let seq = self.state.seq;
+        let start = match since {
+            Some(since) if since == seq => Start::Replay(Vec::new()),
+            Some(since)
+                if since < seq
+                    && self
+                        .recent
+                        .front()
+                        .is_some_and(|(first, _)| *first <= since.next()) =>
+            {
+                Start::Replay(
+                    self.recent
+                        .iter()
+                        .filter(|(s, _)| *s > since)
+                        .cloned()
+                        .collect(),
+                )
+            }
+            _ => Start::Snapshot(self.state.clone()),
+        };
+        HostSubscription { start, events }
+    }
+
+    fn project(&self, project_id: ProjectId) -> Result<&Project, ProtocolError> {
+        self.state
+            .projects
+            .iter()
+            .find(|p| p.id == project_id)
+            .ok_or_else(|| not_found(format!("project {project_id}")))
+    }
+
+    fn thread(&self, thread_id: ThreadId) -> Result<&Thread, ProtocolError> {
+        self.state
+            .threads
+            .iter()
+            .find(|t| t.id == thread_id)
+            .ok_or_else(|| not_found(format!("thread {thread_id}")))
+    }
 }
 
 struct HostActor {
     #[expect(dead_code, reason = "used once threads get worktrees")]
-    worktrees_dir: std::path::PathBuf,
-    #[expect(dead_code, reason = "used once commands persist")]
-    store: Store,
+    worktrees_dir: PathBuf,
+    store: StoreHandle,
     harnesses: Vec<Box<dyn Harness>>,
-    state: HostState,
-    host_events: broadcast::Sender<(Seq, HostEvent)>,
+    log: HostLog,
     threads: HashMap<ThreadId, ThreadHandle>,
     rx: mpsc::UnboundedReceiver<HostMsg>,
 }
@@ -160,12 +288,14 @@ impl HostActor {
                 HostMsg::Request { command, reply } => {
                     let _ = reply.send(self.handle(command).await);
                 }
-                HostMsg::SubscribeHost { reply } => {
-                    let _ = reply.send(HostSubscription {
-                        snapshot: self.state.clone(),
-                        events: self.host_events.subscribe(),
-                    });
+                HostMsg::SubscribeHost { since, reply } => {
+                    let _ = reply.send(self.log.subscribe(since));
                 }
+                HostMsg::SubscribeThread {
+                    thread_id,
+                    since,
+                    reply,
+                } => self.subscribe_thread(thread_id, since, reply),
                 HostMsg::Shutdown => break,
             }
         }
@@ -176,17 +306,179 @@ impl HostActor {
 
     async fn handle(&mut self, command: Command) -> Result<Reply, ProtocolError> {
         match command {
+            Command::CreateProject { root, name } => self.create_project(root, name).await,
+            Command::RemoveProject { project_id } => self.remove_project(project_id).await,
+            Command::CreateThread {
+                project_id,
+                harness,
+                title,
+            } => self.create_thread(project_id, harness, title).await,
+            Command::RenameThread { thread_id, title } => {
+                let title = title.trim().to_owned();
+                if title.is_empty() {
+                    return Err(invalid_request("title is empty"));
+                }
+                self.update_thread(thread_id, |t| t.title = title).await
+            }
+            Command::ArchiveThread {
+                thread_id,
+                archived,
+            } => {
+                self.update_thread(thread_id, |t| t.archived = archived)
+                    .await
+            }
             Command::ListHarnesses => Ok(Reply::Harnesses {
                 harnesses: self.harnesses.iter().map(|h| h.info()).collect(),
             }),
+            Command::SendMessage { .. }
+            | Command::Interrupt { .. }
+            | Command::StopThread { .. }
+            | Command::ResolveApproval { .. } => Err(ProtocolError::new(
+                ErrorCode::Unsupported,
+                "not implemented yet",
+            )),
             Command::Unknown => Err(ProtocolError::new(
                 ErrorCode::Unsupported,
                 "unknown command",
             )),
-            _ => Err(ProtocolError::new(
-                ErrorCode::Unsupported,
-                "not implemented yet",
-            )),
         }
     }
+
+    async fn create_project(
+        &mut self,
+        root: HostPath,
+        name: Option<String>,
+    ) -> Result<Reply, ProtocolError> {
+        let path = Path::new(root.as_str());
+        if !path.is_dir() {
+            return Err(invalid_request(format!("{root} is not a directory")));
+        }
+        if self.log.state.projects.iter().any(|p| p.root == root) {
+            return Err(ProtocolError::new(
+                ErrorCode::InvalidState,
+                format!("{root} is already a project"),
+            ));
+        }
+        let name = name
+            .map(|name| name.trim().to_owned())
+            .filter(|name| !name.is_empty())
+            .or_else(|| path.file_name().map(|n| n.to_string_lossy().into_owned()))
+            .unwrap_or_else(|| root.to_string());
+        let project = Project {
+            id: ProjectId::generate(),
+            name,
+            root,
+            created_at: Timestamp::now(),
+        };
+        let stored = project.clone();
+        self.persist(move |s| s.put_project(&stored)).await?;
+        self.log.emit(HostEvent::ProjectAdded(project.clone()));
+        Ok(Reply::Project { project })
+    }
+
+    async fn remove_project(&mut self, project_id: ProjectId) -> Result<Reply, ProtocolError> {
+        self.log.project(project_id)?;
+        let thread_ids: Vec<ThreadId> = self
+            .log
+            .state
+            .threads
+            .iter()
+            .filter(|t| t.project_id == project_id)
+            .map(|t| t.id)
+            .collect();
+        for thread_id in thread_ids {
+            if let Some(thread) = self.threads.remove(&thread_id) {
+                thread.stop().await;
+            }
+        }
+        self.persist(move |s| s.delete_project(project_id)).await?;
+        self.log.emit(HostEvent::ProjectRemoved { project_id });
+        Ok(Reply::Ok)
+    }
+
+    async fn create_thread(
+        &mut self,
+        project_id: ProjectId,
+        harness: HarnessId,
+        title: Option<String>,
+    ) -> Result<Reply, ProtocolError> {
+        self.log.project(project_id)?;
+        if !self.harnesses.iter().any(|h| h.id() == harness) {
+            return Err(invalid_request(format!("unknown harness {harness}")));
+        }
+        let now = Timestamp::now();
+        let thread = Thread {
+            id: ThreadId::generate(),
+            project_id,
+            title: title
+                .map(|title| title.trim().to_owned())
+                .filter(|title| !title.is_empty())
+                .unwrap_or_else(|| DEFAULT_THREAD_TITLE.to_owned()),
+            harness,
+            worktree: None,
+            status: ThreadStatus::Idle,
+            archived: false,
+            created_at: now,
+            updated_at: now,
+        };
+        let stored = thread.clone();
+        self.persist(move |s| s.put_thread(&stored)).await?;
+        self.log.emit(HostEvent::ThreadCreated(thread.clone()));
+        Ok(Reply::Thread { thread })
+    }
+
+    async fn update_thread(
+        &mut self,
+        thread_id: ThreadId,
+        change: impl FnOnce(&mut Thread),
+    ) -> Result<Reply, ProtocolError> {
+        let mut thread = self.log.thread(thread_id)?.clone();
+        change(&mut thread);
+        thread.updated_at = Timestamp::now();
+        let stored = thread.clone();
+        self.persist(move |s| s.put_thread(&stored)).await?;
+        self.log.emit(HostEvent::ThreadUpdated(thread.clone()));
+        Ok(Reply::Thread { thread })
+    }
+
+    fn subscribe_thread(
+        &mut self,
+        thread_id: ThreadId,
+        since: Option<Seq>,
+        reply: oneshot::Sender<ThreadSubscription>,
+    ) {
+        if self.log.thread(thread_id).is_err() {
+            tracing::debug!(?thread_id, "subscribe to unknown thread");
+            return;
+        }
+        if self.threads.get(&thread_id).is_some_and(|t| t.is_stopped()) {
+            self.threads.remove(&thread_id);
+        }
+        self.threads
+            .entry(thread_id)
+            .or_insert_with(|| ThreadHandle::spawn(thread_id, self.store.clone()))
+            .subscribe(since, reply);
+    }
+
+    async fn persist(
+        &self,
+        f: impl FnOnce(&mut Store) -> Result<(), StoreError> + Send + 'static,
+    ) -> Result<(), ProtocolError> {
+        self.store.call(f).await.map_err(|error| {
+            tracing::error!(%error, "store write failed");
+            ProtocolError::new(ErrorCode::Internal, "failed to save")
+        })
+    }
+}
+
+fn host_stopped() -> ProtocolError {
+    ProtocolError::new(ErrorCode::Internal, "host stopped")
+}
+
+fn not_found(what: String) -> ProtocolError {
+    ProtocolError::new(ErrorCode::NotFound, format!("{what} not found"))
+}
+
+fn invalid_request(message: impl Into<String>) -> ProtocolError {
+    ProtocolError::new(ErrorCode::InvalidRequest, message)
 }
