@@ -1,0 +1,552 @@
+use std::{cell::RefCell, collections::HashMap, rc::Rc, time::Duration};
+
+use futures::{
+    channel::oneshot,
+    future::{self, Either},
+};
+use gpui::{App, AppContext, AsyncApp, Entity, Global, Task};
+use protocol::{
+    ApprovalDecision, ApprovalId, ClientMessage, Command, ContentBlock, DeviceId, ErrorCode,
+    HarnessId, HarnessInfo, HostMessage, HostPath, Project, ProjectId, ProtocolError,
+    ProtocolVersion, Reply, RequestId, Thread, ThreadId,
+};
+use tokio::sync::mpsc;
+
+use crate::{ClientError, Connection, Transport};
+
+const REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
+const MIN_BACKOFF: Duration = Duration::from_millis(250);
+const MAX_BACKOFF: Duration = Duration::from_secs(10);
+
+/// Who this client is, sent in `Hello`.
+#[derive(Clone, Debug)]
+pub struct ClientInfo {
+    pub device_id: DeviceId,
+    pub name: String,
+    pub version: String,
+}
+
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub enum ConnectionStatus {
+    Connecting,
+    Connected {
+        host_id: DeviceId,
+        host_name: String,
+    },
+    Reconnecting {
+        attempt: u32,
+    },
+    Disconnected {
+        error: ClientError,
+    },
+}
+
+/// Connects with `transport` and sets up the `Client` global. Call once at startup.
+pub fn init(transport: impl Transport, info: ClientInfo, cx: &mut App) {
+    let inner = Rc::new(Inner {
+        status: cx.new(|_| ConnectionStatus::Connecting),
+        state: RefCell::default(),
+    });
+    let run = cx.spawn({
+        let inner = inner.clone();
+        async move |cx| run(Box::new(transport), info, inner, cx).await
+    });
+    cx.set_global(Client { inner, _run: run });
+}
+
+/// The app's connection to its host. Reconnects on its own, except after a version mismatch.
+pub struct Client {
+    inner: Rc<Inner>,
+    _run: Task<()>,
+}
+
+impl Global for Client {}
+
+struct Inner {
+    status: Entity<ConnectionStatus>,
+    state: RefCell<State>,
+}
+
+#[derive(Default)]
+struct State {
+    outbox: Option<mpsc::Sender<ClientMessage>>,
+    pending: HashMap<RequestId, oneshot::Sender<Result<Reply, ClientError>>>,
+}
+
+impl Client {
+    pub fn global(cx: &App) -> &Client {
+        cx.global::<Client>()
+    }
+
+    pub fn status(&self) -> Entity<ConnectionStatus> {
+        self.inner.status.clone()
+    }
+
+    /// Sends `command` and resolves with the `Response` carrying the same `RequestId`. Fails
+    /// right away while there's no connection, and with `Timeout` if no reply comes.
+    pub fn request(&self, command: Command, cx: &App) -> Task<Result<Reply, ClientError>> {
+        let Some(outbox) = self.inner.state.borrow().outbox.clone() else {
+            return Task::ready(Err(ClientError::Disconnected));
+        };
+        let id = RequestId::generate();
+        let (reply_tx, reply_rx) = oneshot::channel();
+        self.inner.state.borrow_mut().pending.insert(id, reply_tx);
+        let timeout = cx.background_executor().timer(REQUEST_TIMEOUT);
+        let inner = self.inner.clone();
+        cx.spawn(async move |_| {
+            if outbox
+                .send(ClientMessage::Request { id, command })
+                .await
+                .is_err()
+            {
+                inner.state.borrow_mut().pending.remove(&id);
+                return Err(ClientError::Disconnected);
+            }
+            match future::select(reply_rx, timeout).await {
+                Either::Left((Ok(result), _)) => result,
+                Either::Left((Err(oneshot::Canceled), _)) => Err(ClientError::Disconnected),
+                Either::Right(_) => {
+                    inner.state.borrow_mut().pending.remove(&id);
+                    Err(ClientError::Timeout)
+                }
+            }
+        })
+    }
+
+    pub fn create_project(
+        &self,
+        root: HostPath,
+        name: Option<String>,
+        cx: &App,
+    ) -> Task<Result<Project, ClientError>> {
+        self.request_as(
+            Command::CreateProject { root, name },
+            cx,
+            |reply| match reply {
+                Reply::Project { project } => Some(project),
+                _ => None,
+            },
+        )
+    }
+
+    pub fn remove_project(&self, project_id: ProjectId, cx: &App) -> Task<Result<(), ClientError>> {
+        self.request_as(Command::RemoveProject { project_id }, cx, ok)
+    }
+
+    pub fn create_thread(
+        &self,
+        project_id: ProjectId,
+        harness: HarnessId,
+        title: Option<String>,
+        worktree: bool,
+        cx: &App,
+    ) -> Task<Result<Thread, ClientError>> {
+        let command = Command::CreateThread {
+            project_id,
+            harness,
+            title,
+            worktree,
+        };
+        self.request_as(command, cx, thread)
+    }
+
+    pub fn rename_thread(
+        &self,
+        thread_id: ThreadId,
+        title: String,
+        cx: &App,
+    ) -> Task<Result<Thread, ClientError>> {
+        self.request_as(Command::RenameThread { thread_id, title }, cx, thread)
+    }
+
+    pub fn archive_thread(
+        &self,
+        thread_id: ThreadId,
+        archived: bool,
+        cx: &App,
+    ) -> Task<Result<Thread, ClientError>> {
+        let command = Command::ArchiveThread {
+            thread_id,
+            archived,
+        };
+        self.request_as(command, cx, thread)
+    }
+
+    pub fn send_message(
+        &self,
+        thread_id: ThreadId,
+        content: Vec<ContentBlock>,
+        cx: &App,
+    ) -> Task<Result<(), ClientError>> {
+        self.request_as(Command::SendMessage { thread_id, content }, cx, ok)
+    }
+
+    pub fn interrupt(&self, thread_id: ThreadId, cx: &App) -> Task<Result<(), ClientError>> {
+        self.request_as(Command::Interrupt { thread_id }, cx, ok)
+    }
+
+    pub fn stop_thread(&self, thread_id: ThreadId, cx: &App) -> Task<Result<(), ClientError>> {
+        self.request_as(Command::StopThread { thread_id }, cx, ok)
+    }
+
+    pub fn resolve_approval(
+        &self,
+        thread_id: ThreadId,
+        approval_id: ApprovalId,
+        decision: ApprovalDecision,
+        cx: &App,
+    ) -> Task<Result<(), ClientError>> {
+        let command = Command::ResolveApproval {
+            thread_id,
+            approval_id,
+            decision,
+        };
+        self.request_as(command, cx, ok)
+    }
+
+    pub fn list_harnesses(&self, cx: &App) -> Task<Result<Vec<HarnessInfo>, ClientError>> {
+        self.request_as(Command::ListHarnesses, cx, |reply| match reply {
+            Reply::Harnesses { harnesses } => Some(harnesses),
+            _ => None,
+        })
+    }
+
+    fn request_as<T: 'static>(
+        &self,
+        command: Command,
+        cx: &App,
+        extract: impl FnOnce(Reply) -> Option<T> + 'static,
+    ) -> Task<Result<T, ClientError>> {
+        let request = self.request(command, cx);
+        cx.spawn(async move |_| extract(request.await?).ok_or(ClientError::UnexpectedReply))
+    }
+}
+
+fn ok(reply: Reply) -> Option<()> {
+    matches!(reply, Reply::Ok).then_some(())
+}
+
+fn thread(reply: Reply) -> Option<Thread> {
+    match reply {
+        Reply::Thread { thread } => Some(thread),
+        _ => None,
+    }
+}
+
+impl Inner {
+    fn set_status(&self, status: ConnectionStatus, cx: &mut AsyncApp) {
+        self.status.write(cx, status);
+    }
+
+    fn resolve(&self, id: RequestId, result: Result<Reply, ProtocolError>) {
+        match self.state.borrow_mut().pending.remove(&id) {
+            Some(reply) => _ = reply.send(result.map_err(ClientError::Command)),
+            None => tracing::debug!(?id, "response to an unknown or timed-out request"),
+        }
+    }
+
+    /// Dropping the pending senders fails their requests with `Disconnected`.
+    fn disconnect(&self) {
+        let mut state = self.state.borrow_mut();
+        state.outbox = None;
+        state.pending.clear();
+    }
+}
+
+enum Ended {
+    Closed { welcomed: bool },
+    Rejected(ProtocolError),
+}
+
+async fn run(transport: Box<dyn Transport>, info: ClientInfo, inner: Rc<Inner>, cx: &mut AsyncApp) {
+    let mut attempt = 0;
+    loop {
+        let ended = match transport.connect().await {
+            Ok(connection) => session(connection, &info, &inner, cx).await,
+            Err(error) => {
+                tracing::warn!(%error, "couldn't connect to the host");
+                Ended::Closed { welcomed: false }
+            }
+        };
+        attempt = match ended {
+            Ended::Closed { welcomed: true } => 1,
+            _ => attempt + 1,
+        };
+        match ended {
+            Ended::Rejected(error) => {
+                tracing::warn!(%error, "host rejected the connection");
+                let fatal = error.code == ErrorCode::VersionMismatch;
+                let error = ClientError::Rejected(error);
+                inner.set_status(ConnectionStatus::Disconnected { error }, cx);
+                if fatal {
+                    return;
+                }
+            }
+            Ended::Closed { .. } => {
+                inner.set_status(ConnectionStatus::Reconnecting { attempt }, cx);
+            }
+        }
+        cx.background_executor().timer(backoff(attempt)).await;
+    }
+}
+
+fn backoff(attempt: u32) -> Duration {
+    MIN_BACKOFF
+        .saturating_mul(1 << attempt.saturating_sub(1).min(16))
+        .min(MAX_BACKOFF)
+}
+
+async fn session(
+    connection: Connection,
+    info: &ClientInfo,
+    inner: &Inner,
+    cx: &mut AsyncApp,
+) -> Ended {
+    let Connection { tx, mut rx } = connection;
+    let hello = ClientMessage::Hello {
+        version: ProtocolVersion::CURRENT,
+        device_id: info.device_id,
+        client_name: info.name.clone(),
+        client_version: info.version.clone(),
+    };
+    if tx.send(hello).await.is_err() {
+        return Ended::Closed { welcomed: false };
+    }
+    inner.state.borrow_mut().outbox = Some(tx);
+
+    let mut welcomed = false;
+    let ended = loop {
+        let Some(message) = rx.recv().await else {
+            break Ended::Closed { welcomed };
+        };
+        match message {
+            HostMessage::Welcome {
+                host_id, host_name, ..
+            } => {
+                tracing::info!(?host_id, host_name, "connected to the host");
+                welcomed = true;
+                inner.set_status(ConnectionStatus::Connected { host_id, host_name }, cx);
+            }
+            HostMessage::Rejected { error } => break Ended::Rejected(error),
+            HostMessage::Response { id, result } => inner.resolve(id, result),
+            HostMessage::HostSnapshot { .. }
+            | HostMessage::HostEvent { .. }
+            | HostMessage::ThreadSnapshot { .. }
+            | HostMessage::ThreadEvent { .. }
+            | HostMessage::ThreadDelta { .. } => {}
+            HostMessage::Pong => {}
+            HostMessage::Unknown => tracing::debug!("unknown message from the host"),
+        }
+    };
+    inner.disconnect();
+    ended
+}
+
+#[cfg(test)]
+mod tests {
+    use std::{
+        collections::VecDeque,
+        io,
+        sync::{Arc, Mutex},
+    };
+
+    use futures::{FutureExt, future::BoxFuture};
+    use gpui::TestAppContext;
+
+    use super::*;
+    use crate::TransportError;
+
+    #[derive(Clone, Default)]
+    struct FakeTransport {
+        connections: Arc<Mutex<VecDeque<Connection>>>,
+        attempts: Arc<Mutex<u32>>,
+    }
+
+    impl FakeTransport {
+        fn push(&self) -> FakeHost {
+            let (client_tx, client_rx) = mpsc::channel(16);
+            let (host_tx, host_rx) = mpsc::channel(16);
+            self.connections.lock().unwrap().push_back(Connection {
+                tx: client_tx,
+                rx: host_rx,
+            });
+            FakeHost {
+                rx: client_rx,
+                tx: host_tx,
+            }
+        }
+
+        fn attempts(&self) -> u32 {
+            *self.attempts.lock().unwrap()
+        }
+    }
+
+    impl Transport for FakeTransport {
+        fn connect(&self) -> BoxFuture<'static, Result<Connection, TransportError>> {
+            *self.attempts.lock().unwrap() += 1;
+            let next = self.connections.lock().unwrap().pop_front();
+            async move { next.ok_or_else(|| io::Error::from(io::ErrorKind::ConnectionRefused).into()) }
+                .boxed()
+        }
+    }
+
+    struct FakeHost {
+        rx: mpsc::Receiver<ClientMessage>,
+        tx: mpsc::Sender<HostMessage>,
+    }
+
+    impl FakeHost {
+        fn recv(&mut self) -> ClientMessage {
+            self.rx.try_recv().expect("a message from the client")
+        }
+
+        fn send(&self, message: HostMessage) {
+            self.tx.try_send(message).unwrap();
+        }
+
+        fn welcome(&mut self) {
+            assert!(matches!(self.recv(), ClientMessage::Hello { .. }));
+            self.send(HostMessage::Welcome {
+                version: ProtocolVersion::CURRENT,
+                host_id: DeviceId::generate(),
+                host_name: "test host".into(),
+                host_version: "0.0.0".into(),
+            });
+        }
+
+        fn request_id(&mut self) -> RequestId {
+            match self.recv() {
+                ClientMessage::Request { id, .. } => id,
+                other => panic!("expected a request, got {other:?}"),
+            }
+        }
+
+        fn respond(&self, id: RequestId, result: Result<Reply, ProtocolError>) {
+            self.send(HostMessage::Response { id, result });
+        }
+    }
+
+    fn start(cx: &mut TestAppContext) -> (FakeTransport, FakeHost) {
+        let transport = FakeTransport::default();
+        let host = transport.push();
+        let info = ClientInfo {
+            device_id: DeviceId::generate(),
+            name: "test".into(),
+            version: "0.0.0".into(),
+        };
+        cx.update(|cx| init(transport.clone(), info, cx));
+        cx.run_until_parked();
+        (transport, host)
+    }
+
+    fn status(cx: &mut TestAppContext) -> ConnectionStatus {
+        cx.update(|cx| Client::global(cx).status().read(cx).clone())
+    }
+
+    #[gpui::test]
+    fn welcome_connects(cx: &mut TestAppContext) {
+        let (_transport, mut host) = start(cx);
+        assert_eq!(status(cx), ConnectionStatus::Connecting);
+        host.welcome();
+        cx.run_until_parked();
+        assert!(matches!(
+            status(cx),
+            ConnectionStatus::Connected { host_name, .. } if host_name == "test host"
+        ));
+    }
+
+    #[gpui::test]
+    fn version_mismatch_stops_retrying(cx: &mut TestAppContext) {
+        let (transport, mut host) = start(cx);
+        host.recv();
+        let error = ProtocolError::new(ErrorCode::VersionMismatch, "too old");
+        host.send(HostMessage::Rejected {
+            error: error.clone(),
+        });
+        drop(host);
+        cx.run_until_parked();
+        cx.executor().advance_clock(Duration::from_secs(60));
+        cx.run_until_parked();
+        assert_eq!(
+            status(cx),
+            ConnectionStatus::Disconnected {
+                error: ClientError::Rejected(error)
+            }
+        );
+        assert_eq!(transport.attempts(), 1);
+    }
+
+    #[gpui::test]
+    async fn replies_match_by_request_id(cx: &mut TestAppContext) {
+        let (_transport, mut host) = start(cx);
+        host.welcome();
+        cx.run_until_parked();
+
+        let harnesses = cx.update(|cx| Client::global(cx).list_harnesses(cx));
+        let removed = cx.update(|cx| Client::global(cx).remove_project(ProjectId::generate(), cx));
+        cx.run_until_parked();
+        let first = host.request_id();
+        let second = host.request_id();
+        let error = ProtocolError::new(ErrorCode::NotFound, "no such project");
+        host.respond(second, Err(error.clone()));
+        host.respond(first, Ok(Reply::Harnesses { harnesses: vec![] }));
+
+        assert_eq!(removed.await, Err(ClientError::Command(error)));
+        assert_eq!(harnesses.await, Ok(vec![]));
+    }
+
+    #[gpui::test]
+    async fn wrong_reply_type_is_unexpected(cx: &mut TestAppContext) {
+        let (_transport, mut host) = start(cx);
+        host.welcome();
+        cx.run_until_parked();
+
+        let harnesses = cx.update(|cx| Client::global(cx).list_harnesses(cx));
+        cx.run_until_parked();
+        let id = host.request_id();
+        host.respond(id, Ok(Reply::Ok));
+        assert_eq!(harnesses.await, Err(ClientError::UnexpectedReply));
+    }
+
+    #[gpui::test]
+    async fn requests_time_out(cx: &mut TestAppContext) {
+        let (_transport, mut host) = start(cx);
+        host.welcome();
+        cx.run_until_parked();
+
+        let request = cx.update(|cx| Client::global(cx).list_harnesses(cx));
+        cx.run_until_parked();
+        let id = host.request_id();
+        cx.executor().advance_clock(REQUEST_TIMEOUT);
+        assert_eq!(request.await, Err(ClientError::Timeout));
+
+        host.respond(id, Ok(Reply::Harnesses { harnesses: vec![] }));
+        cx.run_until_parked();
+    }
+
+    #[gpui::test]
+    async fn disconnect_fails_pending_and_reconnects(cx: &mut TestAppContext) {
+        let (transport, mut host) = start(cx);
+        host.welcome();
+        cx.run_until_parked();
+
+        let request = cx.update(|cx| Client::global(cx).list_harnesses(cx));
+        cx.run_until_parked();
+        host.request_id();
+        let mut next = transport.push();
+        drop(host);
+        assert_eq!(request.await, Err(ClientError::Disconnected));
+        cx.run_until_parked();
+        assert_eq!(status(cx), ConnectionStatus::Reconnecting { attempt: 1 });
+
+        let rejected = cx.update(|cx| Client::global(cx).list_harnesses(cx));
+        assert_eq!(rejected.await, Err(ClientError::Disconnected));
+
+        cx.executor().advance_clock(MAX_BACKOFF);
+        cx.run_until_parked();
+        next.welcome();
+        cx.run_until_parked();
+        assert!(matches!(status(cx), ConnectionStatus::Connected { .. }));
+        assert_eq!(transport.attempts(), 2);
+    }
+}
