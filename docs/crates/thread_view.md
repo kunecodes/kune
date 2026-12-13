@@ -63,7 +63,7 @@ One open thread, as a workspace tab: the timeline above, the composer below, bot
 ## Tests
 
 - `title.rs`: unit tests for the auto-title.
-- `tests/thread_view.rs`: against a real `Host` with a `FakeHarness`, over an in-process transport, in a temporary git repo. It types a two-line message into the composer and presses enter, waits for the user message and the streamed reply, checks the thread got the first line as its title, then sends again and checks the title stays.
+- The composer test against a real `Host` (`tests/thread_view.rs`) was removed when the host was stripped; it comes back once the host runs sessions again.
 
 ## Not yet
 
@@ -74,4 +74,3 @@ One open thread, as a workspace tab: the timeline above, the composer below, bot
 
 - `gpui`, `tracing`
 - [`client`](client.md), [`keymap`](keymap.md), [`protocol`](protocol.md), [`theme`](theme.md), [`ui`](ui.md)
-- dev: `futures`, `gpui` with `test-support`, [`host`](host.md), [`identity`](identity.md), [`settings`](settings.md) with `test-support`, `tempfile`

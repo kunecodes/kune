@@ -6,10 +6,8 @@ use futures::{FutureExt, future::BoxFuture};
 use gpui::{App, Global};
 use host::{Host, HostConfig};
 use identity::Identity;
-use settings::Settings;
 
-/// GPUI only waits 200 ms for quit handlers; a session can take seconds to stop. Anything still
-/// open past this is ended as `Stopped` on the next start.
+/// GPUI only waits 200 ms for quit handlers; stopping the host can take longer.
 const SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(3);
 
 /// The host this app runs in-process.
@@ -34,9 +32,8 @@ pub fn init(identity: Identity, cx: &mut App) -> anyhow::Result<()> {
         name: "kune".into(),
         version: env!("CARGO_PKG_VERSION").into(),
     };
-    let mut config = HostConfig::new(identity);
-    config.claude_path = cx.device_settings().claude_path.clone();
-    let host = Arc::new(Host::start(config).context("failed to start the host")?);
+    let host =
+        Arc::new(Host::start(HostConfig::new(identity)).context("failed to start the host")?);
     cx.set_global(LocalHost(host.clone()));
     client::init(InProcessTransport(host), info, cx);
     cx.on_app_quit(|cx| {

@@ -1,2 +1,0 @@
-{"type":"user","message":{"role":"user","content":[{"type":"text","text":"Use the Read tool to read README.md, then tell me its first line."}]}}
-{"type":"user","message":{"role":"user","content":[{"type":"text","text":"Use the Read tool to read missing.txt (it does not exist), then say done."}]}}

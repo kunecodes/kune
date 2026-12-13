@@ -128,4 +128,4 @@ Unit tests drive the `Client` with a `FakeTransport` that hands out channel pair
   - a session ending
   - resubscribing once per gap
 
-`tests/host.rs` is an integration test against a real `Host` with a `FakeHarness`, over an in-process transport like the app's, in a temporary git repo. It connects, creates a project and a thread, opens the thread, sends a message, and checks that the `ThreadStore` ends up with the user message and the streamed reply, both completed. The host answers from its own threads, so it calls `cx.executor().allow_parking()` and waits with `cx.condition`. `host`, `identity`, `serde_json` and `tempfile` are dev-dependencies only; the crate itself still doesn't depend on `host`.
+The integration test against a real `Host` (`tests/host.rs`) was removed when the host was stripped; it comes back once the host has threads again.

@@ -55,11 +55,7 @@ Workspace::global(cx).update(cx, |workspace, cx| {
 
 ## Tests
 
-`tests/workspace.rs` sets the workspace up through `Workspace::init` in a test window's root view, like the app, and runs against a real `Host` with a `FakeHarness` over an in-process transport, in a temporary git repo, with in-memory settings (`settings::init_in_memory`):
-
-- one tab per thread, back / forward, next / previous wrapping, closing going back to the tab before with focus following, and what gets saved
-- restoring saved tabs, skipping missing threads, bad IDs, unknown kinds and duplicates
-- `new_thread` using the default harness and worktree settings, and removing the project closing the tab
+None right now. `tests/workspace.rs` ran against a real `Host` with threads and was removed when the host was stripped; it comes back once the host has threads again. It covered tabs (open, back / forward, wrapping, closing, saving), restoring saved tabs, and `new_thread`.
 
 ## Not yet
 
@@ -70,4 +66,3 @@ Workspace::global(cx).update(cx, |workspace, cx| {
 
 - `gpui`, `tracing`
 - [`client`](client.md), [`protocol`](protocol.md), [`settings`](settings.md), [`theme`](theme.md), [`thread_view`](thread_view.md), [`ui`](ui.md)
-- dev: `futures`, `gpui` with `test-support`, [`host`](host.md), [`identity`](identity.md), [`settings`](settings.md) with `test-support`, `tempfile`

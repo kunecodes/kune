@@ -13,7 +13,6 @@ tracing.workspace = true
 
 [dev-dependencies]
 gpui = { workspace = true, features = ["test-support"] }
-host = { path = "../host" }
 identity = { path = "../identity" }
 serde_json.workspace = true
 tempfile.workspace = true

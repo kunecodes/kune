@@ -1,3 +1,0 @@
-{"type":"user","message":{"role":"user","content":[{"type":"text","text":"Run this shell command with the Bash tool: touch pending.txt"}]}}
-{"type":"control_request","request_id":"kune_1","request":{"subtype":"interrupt"}}
-{"type":"user","message":{"role":"user","content":[{"type":"text","text":"Reply with exactly the word: ok"}]}}
