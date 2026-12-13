@@ -8,8 +8,8 @@ use gpui::{
 };
 use theme::{ActiveTheme, SyntaxColors, ThemeColors};
 use ui::{
-    Button, ButtonSize, ButtonVariant, Color, Icon, IconName, IconSize, MONOSPACE, Text,
-    TextSelection, TextSize, Tooltip, TooltipExt,
+    Button, ButtonSize, ButtonVariant, Color, Icon, IconName, IconSize, MONOSPACE, Scrollbar,
+    ScrollbarSize, Text, TextSelection, TextSize, Tooltip, TooltipExt,
 };
 
 use crate::{
@@ -49,8 +49,10 @@ pub fn render_markdown(
         .selection()
         .area(ElementId::NamedInteger(id.clone(), 0), cx, |selection| {
             let mut renderer = Renderer {
+                markdown,
                 id,
                 next: 0,
+                code_blocks: 0,
                 style,
                 colors: cx.theme().colors.clone(),
                 syntax: cx.theme().syntax.clone(),
@@ -63,16 +65,18 @@ pub fn render_markdown(
         .into_any_element()
 }
 
-struct Renderer {
+struct Renderer<'a> {
+    markdown: &'a Markdown,
     id: SharedString,
     next: u64,
+    code_blocks: usize,
     style: MarkdownStyle,
     colors: ThemeColors,
     syntax: SyntaxColors,
     selection: TextSelection,
 }
 
-impl Renderer {
+impl Renderer<'_> {
     fn next_id(&mut self) -> ElementId {
         self.next += 1;
         ElementId::NamedInteger(self.id.clone(), self.next)
@@ -82,9 +86,9 @@ impl Renderer {
         self.style.text_size * LINE_HEIGHT
     }
 
-    fn blocks<'a>(
+    fn blocks<'b>(
         &mut self,
-        blocks: impl IntoIterator<Item = &'a Block>,
+        blocks: impl IntoIterator<Item = &'b Block>,
         depth: usize,
         gap: Pixels,
     ) -> Div {
@@ -235,11 +239,14 @@ impl Renderer {
                         cx.write_to_clipboard(ClipboardItem::new_string(copied.to_string()))
                     }),
             );
+        let scroll = self.markdown.code_scroll(self.code_blocks);
+        self.code_blocks += 1;
         let body = div()
             .id(self.next_id())
             .flex()
             .overflow_x_scroll()
             .restrict_scroll_to_axis()
+            .track_scroll(&scroll)
             .px(px(12.))
             .py(px(10.))
             .child(
@@ -261,6 +268,7 @@ impl Renderer {
             .overflow_hidden()
             .child(header)
             .child(body)
+            .child(Scrollbar::horizontal(&scroll).size(ScrollbarSize::Small))
             .into_any_element()
     }
 

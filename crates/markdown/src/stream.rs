@@ -1,5 +1,6 @@
-use std::collections::HashMap;
+use std::{cell::RefCell, collections::HashMap};
 
+use gpui::ScrollHandle;
 use ui::TextSelection;
 
 use crate::{
@@ -23,6 +24,8 @@ pub struct Markdown {
     // By code block number in the message, for blocks still in the tail.
     highlighters: HashMap<usize, CodeHighlighter>,
     selection: TextSelection,
+    // By code block number in the message; created as blocks are first rendered.
+    code_scrolls: RefCell<Vec<ScrollHandle>>,
 }
 
 impl Markdown {
@@ -77,6 +80,14 @@ impl Markdown {
 
     pub fn selection(&self) -> &TextSelection {
         &self.selection
+    }
+
+    pub(crate) fn code_scroll(&self, number: usize) -> ScrollHandle {
+        let mut scrolls = self.code_scrolls.borrow_mut();
+        if scrolls.len() <= number {
+            scrolls.resize_with(number + 1, ScrollHandle::new);
+        }
+        scrolls[number].clone()
     }
 }
 
