@@ -41,7 +41,7 @@ Spinner::new().size(IconSize::Small).color(Color::Muted)
 - Sizes: `XSmall` 11px, `Small` 12px, `Medium` 13px (default), `Large` 14px.
 - `gpui` also exports a `Text` element; import `ui::Text` explicitly if you glob-import `gpui::*`.
 - `truncate` keeps it on one line and ends with "…"; the parent must limit its width.
-- `monospace` uses the platform font for now: Consolas (Windows), Menlo (macOS), DejaVu Sans Mono (Linux).
+- `monospace` uses the platform font for now: Consolas (Windows), Menlo (macOS), DejaVu Sans Mono (Linux). The name is exported as `ui::MONOSPACE` for other text elements.
 
 ```rust
 Text::new(agent.name.clone())

@@ -44,10 +44,11 @@ One open thread, or a new thread's draft, as a workspace tab: the timeline above
 - A `gpui::list` over a `ListState::new(count, ListAlignment::Bottom, px(1024.))` with `FollowMode::Tail`: GPUI keeps the end in view while items grow, stops following when you scroll up, and starts again when you scroll back down.
 - `ThreadStoreEvent`s become list calls: `Reset` → `reset(len)`, `ItemsInserted { range }` → `splice(start..start, len)`, `ItemChanged { index }` → `splice(index..index + 1, 1)`. So a streaming message re-measures one row.
 - A "jump to bottom" button (centered, 12px above the composer) shows while `is_scrolled_to_end()` is `Some(false)`; it turns tail-following back on. The list's scroll handler re-renders the view so the button keeps up. Sending a message also turns following back on.
-- Rows are plain text for now, 6px above and below (20px at the ends):
-  - User message: a right-aligned bubble (`raised`, `border`, 12px corners, at most 80% wide). Text blocks are joined by newlines; images show as `[image]`, file refs as their path.
-  - Assistant message: full-width text, with a muted "Interrupted" or "Failed" under it if it didn't finish.
-  - Reasoning: a collapsed "Thinking…" row (a spinner while in progress, a lightbulb after) with a chevron. Click to show the text, muted and indented; open rows are kept per item ID.
+- Rows, 6px above and below (20px at the ends):
+  - User message: a right-aligned bubble (`raised`, `border`, 12px corners, at most 80% wide), plain text. Text blocks are joined by newlines; images show as `[image]`, file refs as their path.
+  - Assistant message: full-width [markdown](markdown.md) in `text`, with a muted "Interrupted" or "Failed" under it if it didn't finish.
+  - Reasoning: a collapsed "Thinking…" row (a spinner while in progress, a lightbulb after) with a chevron. Click to show the text as markdown, muted, 12px and indented; open rows are kept per item ID.
+- Each message's `Markdown` is kept per item ID and updated with `set_source(text, status == InProgress)` when its row renders, so the deltas that arrive between two frames cost one parse of the message's tail. Collapsed reasoning isn't parsed. The cache is cleared on `Reset` and when a draft becomes its thread.
   - Tool call: one line with the tool kind's icon, the title (the tool name if it has none; monospace for shell commands, truncated) and the status: spinner, green check, red ×, or a muted stop icon when interrupted. While a pending approval points at it, an amber warning icon instead of the spinner.
   - Error: a red banner (danger at 10% with a 40% border) with a warning icon.
   - Unknown kinds render nothing.
@@ -97,10 +98,11 @@ One open thread, or a new thread's draft, as a workspace tab: the timeline above
 
 ## Not yet
 
-- Markdown and code highlighting, tool call cards with output and diffs; showing an approval's full input.
-- Attachments, a scrollbar, copying a message.
+- Code highlighting, tool call cards with output and diffs; showing an approval's full input.
+- Attachments, a scrollbar, selecting text, copying a message.
 
 ## Dependencies
 
 - `gpui`, `tracing`
-- [`client`](client.md), [`keymap`](keymap.md), [`protocol`](protocol.md), [`theme`](theme.md), [`ui`](ui.md)- Dev: `futures`, `gpui` (`test-support`), `tempfile`, [`host`](host.md), [`identity`](identity.md), [`settings`](settings.md) (`test-support`)
+- [`client`](client.md), [`keymap`](keymap.md), [`markdown`](markdown.md), [`protocol`](protocol.md), [`theme`](theme.md), [`ui`](ui.md)
+- Dev: `futures`, `gpui` (`test-support`), `tempfile`, [`host`](host.md), [`identity`](identity.md), [`settings`](settings.md) (`test-support`)

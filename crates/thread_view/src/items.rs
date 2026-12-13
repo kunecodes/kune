@@ -5,6 +5,7 @@ use gpui::{
     StatefulInteractiveElement, Styled, Transformation, Window, div, prelude::FluentBuilder, px,
     radians, relative,
 };
+use markdown::{Markdown, MarkdownStyle, render_markdown};
 use protocol::{ContentBlock, Item, ItemKind, ItemStatus, ToolCall, ToolKind};
 use theme::ActiveTheme;
 use ui::{Color, Icon, IconName, IconSize, Spinner, Text, TextSize};
@@ -13,6 +14,7 @@ type ClickHandler = Box<dyn Fn(&ClickEvent, &mut Window, &mut App)>;
 
 pub(crate) fn item_content(
     item: &Item,
+    markdown: Option<&Markdown>,
     expanded: bool,
     awaiting_approval: bool,
     on_toggle: ClickHandler,
@@ -20,8 +22,8 @@ pub(crate) fn item_content(
 ) -> AnyElement {
     match &item.kind {
         ItemKind::UserMessage { content } => user_message(content, cx),
-        ItemKind::AssistantMessage { text } => assistant_message(text, item.status),
-        ItemKind::Reasoning { text } => reasoning(item, text, expanded, on_toggle),
+        ItemKind::AssistantMessage { .. } => assistant_message(item, markdown, cx),
+        ItemKind::Reasoning { .. } => reasoning(item, markdown, expanded, on_toggle, cx),
         ItemKind::ToolCall(call) => tool_call(call, item.status, awaiting_approval),
         ItemKind::Error { message } => error_banner(message, cx),
         ItemKind::Unknown => div().into_any_element(),
@@ -56,17 +58,31 @@ fn user_message(content: &[ContentBlock], cx: &App) -> AnyElement {
         .into_any_element()
 }
 
-fn assistant_message(text: &str, status: ItemStatus) -> AnyElement {
+fn assistant_message(item: &Item, markdown: Option<&Markdown>, cx: &App) -> AnyElement {
     div()
         .flex()
         .flex_col()
         .gap(px(4.))
-        .child(Text::new(text.to_owned()))
-        .children(status_note(status))
+        .text_color(cx.theme().colors.text)
+        .children(markdown.map(|markdown| {
+            render_markdown(
+                markdown,
+                format!("markdown-{}", item.id),
+                MarkdownStyle::default(),
+                cx,
+            )
+        }))
+        .children(status_note(item.status))
         .into_any_element()
 }
 
-fn reasoning(item: &Item, text: &str, expanded: bool, on_toggle: ClickHandler) -> AnyElement {
+fn reasoning(
+    item: &Item,
+    markdown: Option<&Markdown>,
+    expanded: bool,
+    on_toggle: ClickHandler,
+    cx: &App,
+) -> AnyElement {
     let running = item.status == ItemStatus::InProgress;
     let chevron = Icon::new(IconName::ChevronRight)
         .icon_size(IconSize::XSmall)
@@ -105,14 +121,13 @@ fn reasoning(item: &Item, text: &str, expanded: bool, on_toggle: ClickHandler) -
                     chevron
                 }),
         )
-        .when(expanded, |this| {
-            this.child(
-                div().pl(px(20.)).child(
-                    Text::new(text.to_owned())
-                        .size(TextSize::Small)
-                        .color(Color::Muted),
-                ),
-            )
+        .when_some(markdown.filter(|_| expanded), |this, markdown| {
+            let style = MarkdownStyle {
+                text_size: TextSize::Small.px(),
+            };
+            this.child(div().pl(px(20.)).text_color(cx.theme().colors.muted).child(
+                render_markdown(markdown, format!("markdown-{}", item.id), style, cx),
+            ))
         })
         .into_any_element()
 }

@@ -1,4 +1,4 @@
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 use client::{Client, ClientError, ConnectionStatus, HostStore, ThreadStore, ThreadStoreEvent};
 use gpui::{
@@ -7,9 +7,10 @@ use gpui::{
     ParentElement, Pixels, Render, SharedString, Styled, Subscription, Window, div, list,
     prelude::FluentBuilder, px,
 };
+use markdown::Markdown;
 use protocol::{
     Approval, ApprovalDecision, ApprovalId, ContentBlock, DEFAULT_THREAD_TITLE, HarnessId, ItemId,
-    ItemKind, ProjectId, ThreadId,
+    ItemKind, ItemStatus, ProjectId, ThreadId,
 };
 use theme::ActiveTheme;
 use ui::{
@@ -67,6 +68,8 @@ pub struct ThreadView {
     composer: Entity<TextInput>,
     shape: Shape,
     expanded: HashSet<ItemId>,
+    // Parsed when a row renders, so deltas between frames cost one parse.
+    markdown: HashMap<ItemId, Markdown>,
     // Answers on their way or given: the buttons stay off until the approval is gone.
     answering: HashSet<ApprovalId>,
     sending: bool,
@@ -147,6 +150,7 @@ impl ThreadView {
             composer,
             shape: Shape::default(),
             expanded: HashSet::new(),
+            markdown: HashMap::new(),
             answering: HashSet::new(),
             sending: false,
             error: None,
@@ -205,7 +209,10 @@ impl ThreadView {
         cx: &mut Context<Self>,
     ) {
         match event {
-            ThreadStoreEvent::Reset => self.list.reset(store.read(cx).items().len()),
+            ThreadStoreEvent::Reset => {
+                self.markdown.clear();
+                self.list.reset(store.read(cx).items().len())
+            }
             ThreadStoreEvent::ItemsInserted { range } => {
                 self.list.splice(range.start..range.start, range.len())
             }
@@ -296,6 +303,7 @@ impl ThreadView {
         cx: &mut Context<Self>,
     ) {
         let opened = Self::open(thread_id, cx);
+        self.markdown.clear();
         self.list.reset(opened.store.read(cx).items().len());
         self.mode = Mode::Thread(opened);
         self.fresh = true;
@@ -563,9 +571,20 @@ impl ThreadView {
             return div().into_any_element();
         };
         let id = item.id;
+        let expanded = self.expanded.contains(&id);
+        let markdown = match &item.kind {
+            ItemKind::AssistantMessage { text } => Some(text),
+            ItemKind::Reasoning { text } if expanded => Some(text),
+            _ => None,
+        }
+        .map(|text| {
+            let markdown = self.markdown.entry(id).or_default();
+            markdown.set_source(text, item.status == ItemStatus::InProgress);
+            &*markdown
+        });
         let on_toggle = Box::new(cx.listener(move |this, _, _, cx| this.toggle_reasoning(id, cx)));
         let awaiting = (store.pending_approvals().iter()).any(|a| a.item_id == Some(id));
-        let content = item_content(item, self.expanded.contains(&id), awaiting, on_toggle, cx);
+        let content = item_content(item, markdown, expanded, awaiting, on_toggle, cx);
         column(content)
             .pt(if ix == 0 { px(20.) } else { px(6.) })
             .pb(if ix + 1 == count { px(20.) } else { px(6.) })

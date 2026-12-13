@@ -8,6 +8,7 @@ gpui.workspace = true
 tracing.workspace = true
 client = { path = "../client" }
 keymap = { path = "../keymap" }
+markdown = { path = "../markdown" }
 protocol = { path = "../protocol" }
 theme = { path = "../theme" }
 ui = { path = "../ui" }

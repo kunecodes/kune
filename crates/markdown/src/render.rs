@@ -1,0 +1,367 @@
+use gpui::{
+    AnyElement, App, ClipboardItem, Div, ElementId, FontStyle, FontWeight, HighlightStyle,
+    InteractiveElement, InteractiveText, IntoElement, ParentElement, Pixels, SharedString,
+    StatefulInteractiveElement, StrikethroughStyle, Styled, StyledText, UnderlineStyle, div,
+    prelude::FluentBuilder, px, relative,
+};
+use theme::{ActiveTheme, ThemeColors};
+use ui::{
+    Button, ButtonSize, ButtonVariant, Color, Icon, IconName, IconSize, MONOSPACE, Text, TextSize,
+    Tooltip, TooltipExt,
+};
+
+use crate::{
+    Markdown,
+    parse::{Alignment, Block, Inline, InlineStyle, ListItem},
+};
+
+const LINE_HEIGHT: f32 = 1.55;
+const BLOCK_GAP: Pixels = px(10.);
+const ITEM_GAP: Pixels = px(4.);
+const BULLETS: [&str; 3] = ["•", "◦", "▪"];
+
+#[derive(Clone, Copy, Debug)]
+pub struct MarkdownStyle {
+    pub text_size: Pixels,
+}
+
+impl Default for MarkdownStyle {
+    fn default() -> Self {
+        Self {
+            text_size: TextSize::Medium.px(),
+        }
+    }
+}
+
+// Text color comes from the parent, so a muted container gives muted markdown. `id` must be
+// unique among its siblings; links, code blocks' scrolling and copy buttons key off it.
+pub fn render_markdown(
+    markdown: &Markdown,
+    id: impl Into<SharedString>,
+    style: MarkdownStyle,
+    cx: &App,
+) -> AnyElement {
+    let mut renderer = Renderer {
+        id: id.into(),
+        next: 0,
+        style,
+        colors: cx.theme().colors.clone(),
+    };
+    renderer
+        .blocks(markdown.blocks(), 0, BLOCK_GAP)
+        .text_size(style.text_size)
+        .line_height(relative(LINE_HEIGHT))
+        .into_any_element()
+}
+
+struct Renderer {
+    id: SharedString,
+    next: u64,
+    style: MarkdownStyle,
+    colors: ThemeColors,
+}
+
+impl Renderer {
+    fn next_id(&mut self) -> ElementId {
+        self.next += 1;
+        ElementId::NamedInteger(self.id.clone(), self.next)
+    }
+
+    fn line_height(&self) -> Pixels {
+        self.style.text_size * LINE_HEIGHT
+    }
+
+    fn blocks<'a>(
+        &mut self,
+        blocks: impl IntoIterator<Item = &'a Block>,
+        depth: usize,
+        gap: Pixels,
+    ) -> Div {
+        let children: Vec<_> = blocks
+            .into_iter()
+            .map(|block| self.block(block, depth))
+            .collect();
+        div()
+            .w_full()
+            .min_w_0()
+            .flex()
+            .flex_col()
+            .gap(gap)
+            .children(children)
+    }
+
+    fn block(&mut self, block: &Block, depth: usize) -> AnyElement {
+        match block {
+            Block::Paragraph(inline) => self.inline(inline),
+            Block::Heading { level, content } => self.heading(*level, content),
+            Block::Code { lang, text } => self.code_block(lang.clone(), text.clone()),
+            Block::List { start, items } => self.list(*start, items, depth),
+            Block::Quote(blocks) => div()
+                .border_l_2()
+                .border_color(self.colors.border)
+                .pl(px(12.))
+                .text_color(self.colors.muted)
+                .child(self.blocks(blocks, depth, BLOCK_GAP))
+                .into_any_element(),
+            Block::Table {
+                alignments,
+                head,
+                rows,
+            } => self.table(alignments, head, rows),
+            Block::Rule => div()
+                .my(px(4.))
+                .h(px(1.))
+                .bg(self.colors.border)
+                .into_any_element(),
+        }
+    }
+
+    fn inline(&mut self, inline: &Inline) -> AnyElement {
+        let highlights: Vec<_> = (inline.spans.iter())
+            .map(|span| (span.range.clone(), self.highlight(span.style)))
+            .collect();
+        let monospace: Vec<_> = (inline.spans.iter())
+            .filter(|span| span.style.code)
+            .map(|span| (span.range.clone(), SharedString::new_static(MONOSPACE)))
+            .collect();
+        let mut text = StyledText::new(inline.text.clone()).with_highlights(highlights);
+        if !monospace.is_empty() {
+            text = text.with_font_family_overrides(monospace);
+        }
+        if inline.links.is_empty() {
+            return text.into_any_element();
+        }
+        let ranges = inline.links.iter().map(|link| link.range.clone()).collect();
+        let urls: Vec<SharedString> = inline.links.iter().map(|link| link.url.clone()).collect();
+        InteractiveText::new(self.next_id(), text)
+            .on_click(ranges, move |ix, _, cx| {
+                if let Some(url) = urls.get(ix).filter(|url| opens_in_browser(url)) {
+                    cx.open_url(url);
+                }
+            })
+            .into_any_element()
+    }
+
+    fn highlight(&self, style: InlineStyle) -> HighlightStyle {
+        let link = self.colors.info;
+        HighlightStyle {
+            color: style.link.then_some(link),
+            font_weight: style.bold.then_some(FontWeight::SEMIBOLD),
+            font_style: style.italic.then_some(FontStyle::Italic),
+            background_color: style.code.then_some(self.colors.raised),
+            underline: style.link.then_some(UnderlineStyle {
+                thickness: px(1.),
+                color: Some(link.opacity(0.4)),
+                wavy: false,
+            }),
+            strikethrough: style.strikethrough.then_some(StrikethroughStyle {
+                thickness: px(1.),
+                color: None,
+            }),
+            fade_out: None,
+        }
+    }
+
+    fn heading(&mut self, level: u8, content: &Inline) -> AnyElement {
+        let scale = match level {
+            1 => 1.45,
+            2 => 1.25,
+            3 => 1.1,
+            _ => 1.,
+        };
+        div()
+            .when(level <= 2, |this| this.pt(px(4.)))
+            .text_size(self.style.text_size * scale)
+            .line_height(relative(1.35))
+            .font_weight(FontWeight::SEMIBOLD)
+            .child(self.inline(content))
+            .into_any_element()
+    }
+
+    fn code_block(&mut self, lang: Option<SharedString>, text: SharedString) -> AnyElement {
+        let copied = text.clone();
+        let header = div()
+            .flex()
+            .items_center()
+            .justify_between()
+            .h(px(28.))
+            .pl(px(12.))
+            .pr(px(4.))
+            .border_b_1()
+            .border_color(self.colors.border)
+            .child(
+                Text::new(lang.unwrap_or_default())
+                    .size(TextSize::XSmall)
+                    .color(Color::Muted),
+            )
+            .child(
+                Button::new(self.next_id())
+                    .icon(IconName::Copy)
+                    .size(ButtonSize::XSmall)
+                    .variant(ButtonVariant::Ghost)
+                    .with_tooltip(Tooltip::new("Copy"))
+                    .on_click(move |_, _, cx| {
+                        cx.write_to_clipboard(ClipboardItem::new_string(copied.to_string()))
+                    }),
+            );
+        let body = div()
+            .id(self.next_id())
+            .flex()
+            .overflow_x_scroll()
+            .restrict_scroll_to_axis()
+            .px(px(12.))
+            .py(px(10.))
+            .child(
+                div()
+                    .flex_none()
+                    .font_family(MONOSPACE)
+                    .text_size(self.style.text_size - px(1.))
+                    .line_height(relative(1.5))
+                    .whitespace_nowrap()
+                    .child(text),
+            );
+        div()
+            .flex()
+            .flex_col()
+            .rounded(px(8.))
+            .border_1()
+            .border_color(self.colors.border)
+            .bg(self.colors.surface)
+            .overflow_hidden()
+            .child(header)
+            .child(body)
+            .into_any_element()
+    }
+
+    fn list(&mut self, start: Option<u64>, items: &[ListItem], depth: usize) -> AnyElement {
+        let marker_width = match start {
+            Some(start) => {
+                let last = start + items.len().saturating_sub(1) as u64;
+                px(last.to_string().len() as f32 * 7.5 + 12.)
+            }
+            None => px(18.),
+        };
+        let line_height = self.line_height();
+        let muted = self.colors.muted;
+        let rows: Vec<_> = (items.iter().enumerate())
+            .map(|(ix, item)| {
+                let marker = div()
+                    .flex_none()
+                    .w(marker_width)
+                    .h(line_height)
+                    .flex()
+                    .items_center()
+                    .text_color(muted);
+                let marker = match (item.checked, start) {
+                    (Some(checked), _) => marker.child(self.checkbox(checked)),
+                    (None, Some(start)) => marker
+                        .justify_end()
+                        .pr(px(6.))
+                        .child(format!("{}.", start + ix as u64)),
+                    (None, None) => marker.pl(px(4.)).child(BULLETS[depth % BULLETS.len()]),
+                };
+                div()
+                    .flex()
+                    .items_start()
+                    .child(marker)
+                    .child(div().flex_1().min_w_0().child(self.blocks(
+                        &item.blocks,
+                        depth + 1,
+                        px(6.),
+                    )))
+                    .into_any_element()
+            })
+            .collect();
+        div()
+            .flex()
+            .flex_col()
+            .gap(ITEM_GAP)
+            .children(rows)
+            .into_any_element()
+    }
+
+    fn checkbox(&self, checked: bool) -> Div {
+        div()
+            .size(px(14.))
+            .flex()
+            .items_center()
+            .justify_center()
+            .rounded(px(3.))
+            .border_1()
+            .border_color(if checked {
+                self.colors.accent
+            } else {
+                self.colors.muted
+            })
+            .when(checked, |this| {
+                this.bg(self.colors.accent).child(
+                    Icon::new(IconName::Check)
+                        .icon_size(IconSize::XSmall)
+                        .text_color(self.colors.accent_fg),
+                )
+            })
+    }
+
+    fn table(
+        &mut self,
+        alignments: &[Alignment],
+        head: &[Inline],
+        rows: &[Vec<Inline>],
+    ) -> AnyElement {
+        let columns = alignments.len().max(head.len());
+        let mut children = vec![self.table_row(head, alignments, columns, true, true)];
+        for row in rows {
+            children.push(self.table_row(row, alignments, columns, false, false));
+        }
+        div()
+            .flex()
+            .flex_col()
+            .rounded(px(6.))
+            .border_1()
+            .border_color(self.colors.border)
+            .overflow_hidden()
+            .children(children)
+            .into_any_element()
+    }
+
+    fn table_row(
+        &mut self,
+        cells: &[Inline],
+        alignments: &[Alignment],
+        columns: usize,
+        header: bool,
+        first: bool,
+    ) -> Div {
+        let border = self.colors.border;
+        let cells: Vec<_> = (0..columns)
+            .map(|ix| {
+                let cell = div()
+                    .flex_1()
+                    .min_w_0()
+                    .px(px(10.))
+                    .py(px(6.))
+                    .when(ix > 0, |this| this.border_l_1().border_color(border));
+                let cell = match alignments.get(ix) {
+                    Some(Alignment::Center) => cell.text_center(),
+                    Some(Alignment::Right) => cell.text_right(),
+                    _ => cell,
+                };
+                cell.children(cells.get(ix).map(|content| self.inline(content)))
+            })
+            .collect();
+        div()
+            .flex()
+            .when(!first, |this| this.border_t_1().border_color(border))
+            .when(header, |this| {
+                this.bg(self.colors.surface)
+                    .font_weight(FontWeight::SEMIBOLD)
+            })
+            .children(cells)
+    }
+}
+
+fn opens_in_browser(url: &str) -> bool {
+    ["https://", "http://", "mailto:"]
+        .iter()
+        .any(|scheme| url.starts_with(scheme))
+}

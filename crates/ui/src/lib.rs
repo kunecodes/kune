@@ -35,7 +35,7 @@ pub use select::{Select, SelectOption};
 pub use shortcut_input::ShortcutInput;
 pub use spinner::Spinner;
 pub use switch::{LabelPosition, Switch, SwitchSize};
-pub use text::{Text, TextSize};
+pub use text::{MONOSPACE, Text, TextSize};
 pub use text_input::{InputSize, TextInput, TextInputEvent};
 pub use tooltip::{Tooltip, TooltipExt};
 

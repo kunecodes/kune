@@ -6,11 +6,11 @@ use gpui::{
 use crate::Color;
 
 #[cfg(target_os = "windows")]
-const MONOSPACE: &str = "Consolas";
+pub const MONOSPACE: &str = "Consolas";
 #[cfg(target_os = "macos")]
-const MONOSPACE: &str = "Menlo";
+pub const MONOSPACE: &str = "Menlo";
 #[cfg(not(any(target_os = "windows", target_os = "macos")))]
-const MONOSPACE: &str = "DejaVu Sans Mono";
+pub const MONOSPACE: &str = "DejaVu Sans Mono";
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum TextSize {
