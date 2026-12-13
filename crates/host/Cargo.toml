@@ -16,4 +16,6 @@ tracing.workspace = true
 which.workspace = true
 
 [dev-dependencies]
+anyhow.workspace = true
+logging = { path = "../logging" }
 tempfile.workspace = true

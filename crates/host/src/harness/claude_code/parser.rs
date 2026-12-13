@@ -758,6 +758,183 @@ mod tests {
         }
     }
 
+    /// The outputs as short labels, with each run of deltas folded into one `delta`.
+    fn labels(outputs: &[HarnessOutput]) -> Vec<String> {
+        fn kind(item: &Item) -> String {
+            match &item.kind {
+                ItemKind::UserMessage { .. } => "user".into(),
+                ItemKind::AssistantMessage { .. } => "assistant".into(),
+                ItemKind::Reasoning { .. } => "reasoning".into(),
+                ItemKind::ToolCall(call) => format!("tool {}", call.name),
+                ItemKind::Error { .. } => "error".into(),
+                ItemKind::Unknown => "unknown".into(),
+            }
+        }
+        let mut labels: Vec<String> = Vec::new();
+        for output in outputs {
+            let label = match output {
+                HarnessOutput::Delta(_) if labels.last().is_some_and(|l| l == "delta") => continue,
+                HarnessOutput::Delta(_) => "delta".into(),
+                HarnessOutput::SessionInfo {
+                    harness_session_id,
+                    model,
+                } => format!(
+                    "session_info{}{}",
+                    if harness_session_id.is_some() {
+                        " id"
+                    } else {
+                        ""
+                    },
+                    if model.is_some() { " model" } else { "" }
+                ),
+                HarnessOutput::Exited(reason) => format!("exited {reason:?}"),
+                HarnessOutput::Event(event) => match event {
+                    ThreadEvent::TurnStarted { .. } => "turn_started".into(),
+                    ThreadEvent::TurnCompleted { outcome, .. } => {
+                        format!("turn_completed {outcome:?}")
+                    }
+                    ThreadEvent::ItemStarted(item) => format!("started {}", kind(item)),
+                    ThreadEvent::ItemCompleted(item) if item.status == ItemStatus::Completed => {
+                        format!("completed {}", kind(item))
+                    }
+                    ThreadEvent::ItemCompleted(item) => {
+                        format!("completed {} {:?}", kind(item), item.status)
+                    }
+                    ThreadEvent::ApprovalRequested(_) => "approval_requested".into(),
+                    ThreadEvent::ApprovalResolved { decision, .. } => {
+                        format!("approval_resolved {decision:?}")
+                    }
+                    other => format!("{other:?}"),
+                },
+            };
+            labels.push(label);
+        }
+        labels
+    }
+
+    fn assert_events(stdout: &str, stdin: &str, resume: Option<&str>, expected: &[&str]) {
+        assert_eq!(labels(&replay(stdout, stdin, resume).outputs), expected);
+    }
+
+    const USER_TURN: [&str; 2] = ["turn_started", "completed user"];
+    const REPLY: [&str; 3] = ["started assistant", "delta", "completed assistant"];
+
+    #[test]
+    fn each_fixture_produces_the_expected_events() {
+        let first = "session_info id model";
+        let done = "turn_completed Completed";
+        assert_events(
+            PLAIN,
+            PLAIN_IN,
+            None,
+            &[
+                &USER_TURN[..],
+                &[first],
+                &REPLY,
+                &[done],
+                &USER_TURN,
+                &REPLY,
+                &[done],
+            ]
+            .concat(),
+        );
+        assert_events(
+            TOOL,
+            TOOL_IN,
+            None,
+            &[
+                &USER_TURN[..],
+                &[first, "started tool Read", "completed tool Read"],
+                &REPLY,
+                &[done],
+                &USER_TURN,
+                &["started tool Read", "completed tool Read Failed"],
+                &REPLY,
+                &[done],
+            ]
+            .concat(),
+        );
+        assert_events(
+            APPROVAL,
+            APPROVAL_IN,
+            None,
+            &[
+                &USER_TURN[..],
+                &[first, "started tool Bash", "approval_requested"],
+                &["approval_resolved Allow", "completed tool Bash"],
+                &REPLY,
+                &[done],
+                &USER_TURN,
+                &[
+                    "started tool Bash",
+                    "approval_requested",
+                    "approval_resolved Deny",
+                ],
+                &["completed tool Bash Failed"],
+                &REPLY,
+                &[done],
+                &USER_TURN,
+                &["started tool Bash", "approval_requested"],
+                &["approval_resolved AllowForSession", "completed tool Bash"],
+                &["started tool Bash", "completed tool Bash"],
+                &REPLY,
+                &[done],
+            ]
+            .concat(),
+        );
+        assert_events(
+            INTERRUPT,
+            INTERRUPT_IN,
+            None,
+            &[
+                &USER_TURN[..],
+                &[
+                    first,
+                    "started reasoning",
+                    "completed reasoning Interrupted",
+                ],
+                &["turn_completed Interrupted"],
+                &USER_TURN,
+                &["started reasoning", "completed reasoning"],
+                &REPLY,
+                &[done],
+            ]
+            .concat(),
+        );
+        assert_events(
+            INTERRUPT_APPROVAL,
+            INTERRUPT_APPROVAL_IN,
+            None,
+            &[
+                &USER_TURN[..],
+                &[first, "started tool Bash", "approval_requested"],
+                &["approval_resolved Deny", "completed tool Bash Failed"],
+                &["turn_completed Interrupted"],
+                &USER_TURN,
+                &["started reasoning", "completed reasoning"],
+                &REPLY,
+                &[done],
+            ]
+            .concat(),
+        );
+        assert_events(
+            ERROR,
+            ERROR_IN,
+            None,
+            &[
+                &USER_TURN[..],
+                &[first, "completed error", "turn_completed Failed"],
+            ]
+            .concat(),
+        );
+        assert_events(
+            RESUME,
+            RESUME_IN,
+            Some("d9b5850d-dcfa-471e-aca6-32d45f1051ab"),
+            &[&USER_TURN[..], &["session_info model"], &REPLY, &[done]].concat(),
+        );
+    }
+
     fn assert_settled(replay: &Replay) {
         assert!(replay.deltas_applied, "a delta missed its item");
         assert!(replay.state.active_turn.is_none());

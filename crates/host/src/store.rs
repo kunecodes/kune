@@ -442,6 +442,43 @@ mod tests {
     }
 
     #[test]
+    fn events_come_back_in_seq_order_per_thread() {
+        let store = Store::open_in_memory().unwrap();
+        let project = project();
+        let (a, b) = (thread(project.id), thread(project.id));
+        store.put_project(&project).unwrap();
+        store.put_thread(&a).unwrap();
+        store.put_thread(&b).unwrap();
+        let session_id = SessionId::generate();
+        for seq in [10, 2, 9, 1, 3] {
+            let event = message(session_id, &seq.to_string());
+            store
+                .append_event(a.id, Seq(seq), &event, Timestamp(1))
+                .unwrap();
+        }
+        store
+            .append_event(b.id, Seq(1), &message(session_id, "b"), Timestamp(1))
+            .unwrap();
+
+        let seqs = |since| -> Vec<u64> {
+            store
+                .events_after(a.id, Seq(since))
+                .unwrap()
+                .into_iter()
+                .map(|(seq, _)| seq.0)
+                .collect()
+        };
+        assert_eq!(seqs(0), [1, 2, 3, 9, 10]);
+        assert_eq!(seqs(3), [9, 10]);
+        assert_eq!(seqs(10), Vec::<u64>::new());
+        assert_eq!(store.events_after(b.id, Seq::ZERO).unwrap().len(), 1);
+        assert!(matches!(
+            store.load_thread(a.id),
+            Err(StoreError::Corrupt { .. })
+        ));
+    }
+
+    #[test]
     fn gaps_are_corrupt() {
         let store = Store::open_in_memory().unwrap();
         let project = project();

@@ -372,7 +372,11 @@ async fn invalid_commands_are_rejected() {
     };
     let err = request(&mut conn, command).await.unwrap_err();
     assert_eq!(err.code, ErrorCode::InvalidRequest);
-    assert!(err.message.ends_with("is not a git repository"), "{}", err.message);
+    assert!(
+        err.message.ends_with("is not a git repository"),
+        "{}",
+        err.message
+    );
 
     let project = create_project(&mut conn, &repo(dir.path())).await;
     let duplicate = Command::CreateProject {
