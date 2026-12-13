@@ -2,7 +2,7 @@ mod migrations;
 
 use std::{path::Path, time::Duration};
 
-use protocol::{Project, ProjectId};
+use protocol::{Project, ProjectId, Thread, ThreadId};
 use rusqlite::{Connection, OptionalExtension, params};
 use serde::{Serialize, de::DeserializeOwned};
 
@@ -38,20 +38,11 @@ impl Store {
     }
 
     pub fn projects(&self) -> Result<Vec<Project>, StoreError> {
-        let mut stmt = self
-            .conn
-            .prepare_cached("SELECT json FROM projects ORDER BY rowid")?;
-        let rows = stmt.query_map([], |row| row.get::<_, String>(0))?;
-        rows.map(|json| from_json(&json?)).collect()
+        self.json_rows("SELECT json FROM projects ORDER BY rowid", [])
     }
 
     pub fn project(&self, id: ProjectId) -> Result<Option<Project>, StoreError> {
-        self.conn
-            .prepare_cached("SELECT json FROM projects WHERE id = ?1")?
-            .query_row([id.to_string()], |row| row.get::<_, String>(0))
-            .optional()?
-            .map(|json| from_json(&json))
-            .transpose()
+        self.json_row("SELECT json FROM projects WHERE id = ?1", [id.to_string()])
     }
 
     pub fn put_project(&self, project: &Project) -> Result<(), StoreError> {
@@ -70,10 +61,54 @@ impl Store {
         Ok(deleted > 0)
     }
 
+    pub fn threads(&self) -> Result<Vec<Thread>, StoreError> {
+        self.json_rows("SELECT json FROM threads ORDER BY rowid", [])
+    }
+
+    pub fn thread(&self, id: ThreadId) -> Result<Option<Thread>, StoreError> {
+        self.json_row("SELECT json FROM threads WHERE id = ?1", [id.to_string()])
+    }
+
+    pub fn put_thread(&self, thread: &Thread) -> Result<(), StoreError> {
+        self.conn.execute(
+            "INSERT INTO threads (id, project_id, json) VALUES (?1, ?2, ?3)
+             ON CONFLICT (id) DO UPDATE SET project_id = excluded.project_id, json = excluded.json",
+            params![
+                thread.id.to_string(),
+                thread.project_id.to_string(),
+                to_json(thread)?
+            ],
+        )?;
+        Ok(())
+    }
+
     pub fn checkpoint(&self) -> Result<(), StoreError> {
         self.conn
             .pragma_update(None, "wal_checkpoint", "TRUNCATE")?;
         Ok(())
+    }
+
+    fn json_rows<T: DeserializeOwned>(
+        &self,
+        sql: &str,
+        params: impl rusqlite::Params,
+    ) -> Result<Vec<T>, StoreError> {
+        let mut stmt = self.conn.prepare_cached(sql)?;
+        let rows = stmt.query_map(params, |row| row.get::<_, String>(0))?;
+        rows.map(|json| from_json(&json?)).collect()
+    }
+
+    fn json_row<T: DeserializeOwned>(
+        &self,
+        sql: &str,
+        params: impl rusqlite::Params,
+    ) -> Result<Option<T>, StoreError> {
+        self.conn
+            .prepare_cached(sql)?
+            .query_row(params, |row| row.get::<_, String>(0))
+            .optional()?
+            .map(|json| from_json(&json))
+            .transpose()
     }
 
     fn init(mut conn: Connection) -> Result<Self, StoreError> {
@@ -118,7 +153,7 @@ fn from_json<T: DeserializeOwned>(json: &str) -> Result<T, StoreError> {
 
 #[cfg(test)]
 mod tests {
-    use protocol::Timestamp;
+    use protocol::{HarnessId, ThreadStatus, Timestamp};
 
     use super::*;
 
@@ -129,6 +164,59 @@ mod tests {
             root: format!("/src/{name}").into(),
             created_at: Timestamp(1),
         }
+    }
+
+    fn thread(project_id: ProjectId, title: &str) -> Thread {
+        Thread {
+            id: ThreadId::generate(),
+            project_id,
+            title: title.into(),
+            harness: HarnessId::CLAUDE_CODE,
+            worktree: None,
+            status: ThreadStatus::Idle,
+            archived: false,
+            created_at: Timestamp(1),
+            updated_at: Timestamp(1),
+        }
+    }
+
+    #[test]
+    fn threads_round_trip_and_upsert_in_place() {
+        let store = Store::open_in_memory().unwrap();
+        let p = project("p");
+        store.put_project(&p).unwrap();
+        let (mut a, b) = (thread(p.id, "a"), thread(p.id, "b"));
+        store.put_thread(&a).unwrap();
+        store.put_thread(&b).unwrap();
+        a.title = "renamed".into();
+        a.archived = true;
+        store.put_thread(&a).unwrap();
+        assert_eq!(store.threads().unwrap(), [a.clone(), b]);
+        assert_eq!(store.thread(a.id).unwrap(), Some(a));
+        assert_eq!(store.thread(ThreadId::generate()).unwrap(), None);
+    }
+
+    #[test]
+    fn a_thread_needs_its_project() {
+        let store = Store::open_in_memory().unwrap();
+        let orphan = thread(ProjectId::generate(), "orphan");
+        assert!(matches!(
+            store.put_thread(&orphan),
+            Err(StoreError::Sqlite(_))
+        ));
+    }
+
+    #[test]
+    fn deleting_a_project_deletes_its_threads() {
+        let store = Store::open_in_memory().unwrap();
+        let (p, q) = (project("p"), project("q"));
+        store.put_project(&p).unwrap();
+        store.put_project(&q).unwrap();
+        store.put_thread(&thread(p.id, "a")).unwrap();
+        let kept = thread(q.id, "b");
+        store.put_thread(&kept).unwrap();
+        store.delete_project(p.id).unwrap();
+        assert_eq!(store.threads().unwrap(), [kept]);
     }
 
     #[test]

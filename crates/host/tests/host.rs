@@ -3,8 +3,9 @@ use std::{collections::VecDeque, path::Path, process, time::Duration};
 use host::{Connection, Host, HostConfig};
 use identity::Identity;
 use protocol::{
-    ClientMessage, Command, DeviceId, ErrorCode, HostEvent, HostMessage, HostState, Project,
-    ProjectId, ProtocolError, ProtocolVersion, Reply, RequestId, Stream,
+    ClientMessage, Command, DEFAULT_THREAD_TITLE, DeviceId, ErrorCode, HarnessId, HostEvent,
+    HostMessage, HostState, Project, ProjectId, ProtocolError, ProtocolVersion, Reply, RequestId,
+    Stream, Thread, ThreadId, ThreadStatus,
 };
 use tempfile::TempDir;
 
@@ -127,6 +128,57 @@ impl Client {
             other => panic!("expected a project, got {other:?}"),
         })
     }
+
+    async fn thread_request(&mut self, command: Command) -> Result<Thread, ProtocolError> {
+        self.request(command).await.map(|reply| match reply {
+            Reply::Thread { thread } => thread,
+            other => panic!("expected a thread, got {other:?}"),
+        })
+    }
+
+    async fn create_thread(
+        &mut self,
+        project_id: ProjectId,
+        title: Option<&str>,
+    ) -> Result<Thread, ProtocolError> {
+        self.thread_request(Command::CreateThread {
+            project_id,
+            harness: HarnessId::CLAUDE_CODE,
+            title: title.map(Into::into),
+            worktree: false,
+        })
+        .await
+    }
+
+    async fn rename_thread(
+        &mut self,
+        thread_id: ThreadId,
+        title: &str,
+    ) -> Result<Thread, ProtocolError> {
+        self.thread_request(Command::RenameThread {
+            thread_id,
+            title: title.into(),
+        })
+        .await
+    }
+
+    async fn archive_thread(
+        &mut self,
+        thread_id: ThreadId,
+        archived: bool,
+    ) -> Result<Thread, ProtocolError> {
+        self.thread_request(Command::ArchiveThread {
+            thread_id,
+            archived,
+        })
+        .await
+    }
+}
+
+async fn project_in_plain_dir(client: &mut Client) -> (TempDir, Project) {
+    let dir = tempfile::tempdir().unwrap();
+    let project = client.create_project(dir.path()).await.unwrap();
+    (dir, project)
 }
 
 #[tokio::test]
@@ -333,15 +385,14 @@ async fn unsubscribing_stops_host_events() {
 }
 
 #[tokio::test]
-async fn projects_survive_a_restart() {
+async fn projects_and_threads_survive_a_restart() {
     let dir = tempfile::tempdir().unwrap();
     let repo = git_repo();
     let host = start_in(dir.path());
-    let project = Client::connect(&host)
-        .await
-        .create_project(repo.path())
-        .await
-        .unwrap();
+    let mut client = Client::connect(&host).await;
+    let project = client.create_project(repo.path()).await.unwrap();
+    let thread = client.create_thread(project.id, None).await.unwrap();
+    let thread = client.archive_thread(thread.id, true).await.unwrap();
     host.shutdown().await;
     drop(host);
 
@@ -349,6 +400,152 @@ async fn projects_survive_a_restart() {
     let mut client = Client::connect(&host).await;
     let state = client.subscribe().await;
     assert_eq!(state.projects, [project]);
+    assert_eq!(state.threads, [thread]);
+    host.shutdown().await;
+}
+
+#[tokio::test]
+async fn create_thread() {
+    let (_dir, host) = start();
+    let mut client = Client::connect(&host).await;
+    let mut other = Client::connect(&host).await;
+    let (_root, project) = project_in_plain_dir(&mut client).await;
+    client.subscribe().await;
+    other.subscribe().await;
+
+    let thread = client.create_thread(project.id, None).await.unwrap();
+    assert_eq!(thread.project_id, project.id);
+    assert_eq!(thread.title, DEFAULT_THREAD_TITLE);
+    assert_eq!(thread.harness, HarnessId::CLAUDE_CODE);
+    assert_eq!(thread.worktree, None);
+    assert_eq!(thread.status, ThreadStatus::Idle);
+    assert!(!thread.archived);
+    assert_eq!(thread.created_at, thread.updated_at);
+    let created = HostEvent::ThreadCreated(thread.clone());
+    assert_eq!(client.event().await, created);
+    assert_eq!(other.event().await, created);
+
+    let titled = client
+        .create_thread(project.id, Some("  Fix the tests "))
+        .await
+        .unwrap();
+    assert_eq!(titled.title, "Fix the tests");
+    let blank = client.create_thread(project.id, Some("   ")).await.unwrap();
+    assert_eq!(blank.title, DEFAULT_THREAD_TITLE);
+
+    let mut late = Client::connect(&host).await;
+    assert_eq!(late.subscribe().await.threads, [thread, titled, blank]);
+    host.shutdown().await;
+}
+
+#[tokio::test]
+async fn create_thread_refusals() {
+    let (_dir, host) = start();
+    let mut client = Client::connect(&host).await;
+    let (_root, project) = project_in_plain_dir(&mut client).await;
+
+    let error = client
+        .create_thread(ProjectId::generate(), None)
+        .await
+        .unwrap_err();
+    assert_eq!(error.code, ErrorCode::NotFound);
+
+    let worktree = Command::CreateThread {
+        project_id: project.id,
+        harness: HarnessId::CLAUDE_CODE,
+        title: None,
+        worktree: true,
+    };
+    let error = client.thread_request(worktree).await.unwrap_err();
+    assert_eq!(error.code, ErrorCode::Unsupported);
+    assert!(client.subscribe().await.threads.is_empty());
+    host.shutdown().await;
+}
+
+#[tokio::test]
+async fn rename_thread() {
+    let (_dir, host) = start();
+    let mut client = Client::connect(&host).await;
+    let (_root, project) = project_in_plain_dir(&mut client).await;
+    let thread = client.create_thread(project.id, None).await.unwrap();
+    client.subscribe().await;
+
+    let renamed = client.rename_thread(thread.id, "  Better ").await.unwrap();
+    assert_eq!(renamed.title, "Better");
+    assert_eq!(renamed.created_at, thread.created_at);
+    assert!(renamed.updated_at >= thread.updated_at);
+    assert_eq!(
+        client.event().await,
+        HostEvent::ThreadUpdated(renamed.clone())
+    );
+
+    let same = client.rename_thread(thread.id, "Better").await.unwrap();
+    assert_eq!(same, renamed);
+    let error = client.rename_thread(thread.id, "  ").await.unwrap_err();
+    assert_eq!(error.code, ErrorCode::InvalidRequest);
+    let error = client
+        .rename_thread(ThreadId::generate(), "x")
+        .await
+        .unwrap_err();
+    assert_eq!(error.code, ErrorCode::NotFound);
+
+    // Neither the no-op nor the refusals sent anything: the next event is this one.
+    let last = client.rename_thread(thread.id, "Last").await.unwrap();
+    assert_eq!(client.event().await, HostEvent::ThreadUpdated(last));
+    host.shutdown().await;
+}
+
+#[tokio::test]
+async fn archive_thread() {
+    let (_dir, host) = start();
+    let mut client = Client::connect(&host).await;
+    let (_root, project) = project_in_plain_dir(&mut client).await;
+    let thread = client.create_thread(project.id, None).await.unwrap();
+    client.subscribe().await;
+
+    let archived = client.archive_thread(thread.id, true).await.unwrap();
+    assert!(archived.archived);
+    assert_eq!(
+        client.event().await,
+        HostEvent::ThreadUpdated(archived.clone())
+    );
+    assert_eq!(client.archive_thread(thread.id, true).await, Ok(archived));
+    let error = client
+        .archive_thread(ThreadId::generate(), true)
+        .await
+        .unwrap_err();
+    assert_eq!(error.code, ErrorCode::NotFound);
+
+    let restored = client.archive_thread(thread.id, false).await.unwrap();
+    assert!(!restored.archived);
+    assert_eq!(client.event().await, HostEvent::ThreadUpdated(restored));
+    host.shutdown().await;
+}
+
+#[tokio::test]
+async fn removing_a_project_removes_its_threads() {
+    let dir = tempfile::tempdir().unwrap();
+    let host = start_in(dir.path());
+    let mut client = Client::connect(&host).await;
+    let (_a_root, a) = project_in_plain_dir(&mut client).await;
+    let (_b_root, b) = project_in_plain_dir(&mut client).await;
+    let gone = client.create_thread(a.id, None).await.unwrap();
+    let kept = client.create_thread(b.id, None).await.unwrap();
+
+    let remove = Command::RemoveProject { project_id: a.id };
+    assert_eq!(client.request(remove).await, Ok(Reply::Ok));
+    assert_eq!(
+        client.subscribe().await.threads,
+        std::slice::from_ref(&kept)
+    );
+    let error = client.rename_thread(gone.id, "x").await.unwrap_err();
+    assert_eq!(error.code, ErrorCode::NotFound);
+    host.shutdown().await;
+    drop(host);
+
+    let host = start_in(dir.path());
+    let mut client = Client::connect(&host).await;
+    assert_eq!(client.subscribe().await.threads, [kept]);
     host.shutdown().await;
 }
 

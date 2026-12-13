@@ -20,7 +20,7 @@ impl Core {
     pub fn load(store: Store) -> Result<Self, StoreError> {
         let state = HostState {
             projects: store.projects()?,
-            threads: Vec::new(),
+            threads: store.threads()?,
         };
         Ok(Self {
             store,

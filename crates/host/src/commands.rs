@@ -1,6 +1,9 @@
 use std::path::{Path, PathBuf};
 
-use protocol::{Command, HostEvent, HostPath, Project, ProjectId, Reply, Timestamp};
+use protocol::{
+    Command, DEFAULT_THREAD_TITLE, HarnessId, HostEvent, HostPath, Project, ProjectId, Reply,
+    Thread, ThreadId, ThreadStatus, Timestamp,
+};
 
 use crate::{HostError, git, shared::Shared};
 
@@ -8,6 +11,21 @@ pub(crate) async fn handle(core: &Shared, command: Command) -> Result<Reply, Hos
     match command {
         Command::CreateProject { root, name } => create_project(core, root, name).await,
         Command::RemoveProject { project_id } => remove_project(core, project_id).await,
+        Command::CreateThread {
+            project_id,
+            harness,
+            title,
+            worktree,
+        } => create_thread(core, project_id, harness, title, worktree).await,
+        Command::RenameThread { thread_id, title } => {
+            let title = trimmed(Some(title))
+                .ok_or_else(|| HostError::InvalidRequest("title is empty".into()))?;
+            update_thread(core, thread_id, move |t| replace(&mut t.title, title)).await
+        }
+        Command::ArchiveThread {
+            thread_id,
+            archived,
+        } => update_thread(core, thread_id, move |t| replace(&mut t.archived, archived)).await,
         Command::Unknown => Err(HostError::Unsupported("unknown command".into())),
         command => Err(HostError::Unsupported(format!(
             "{command:?} is not implemented yet"
@@ -22,9 +40,7 @@ async fn create_project(
 ) -> Result<Reply, HostError> {
     let root_path = project_root(path.as_path()).await?;
     let root = HostPath::from(root_path.as_path());
-    let name = name
-        .map(|name| name.trim().to_owned())
-        .filter(|name| !name.is_empty())
+    let name = trimmed(name)
         .or_else(|| {
             root_path
                 .file_name()
@@ -83,4 +99,78 @@ async fn remove_project(core: &Shared, project_id: ProjectId) -> Result<Reply, H
         Ok(Reply::Ok)
     })
     .await?
+}
+
+async fn create_thread(
+    core: &Shared,
+    project_id: ProjectId,
+    harness: HarnessId,
+    title: Option<String>,
+    worktree: bool,
+) -> Result<Reply, HostError> {
+    if worktree {
+        return Err(HostError::Unsupported(
+            "worktree threads are not implemented yet".into(),
+        ));
+    }
+    let title = trimmed(title).unwrap_or_else(|| DEFAULT_THREAD_TITLE.to_owned());
+    core.with(move |core| {
+        if !core.state.projects.iter().any(|p| p.id == project_id) {
+            return Err(HostError::NotFound(format!("no project {project_id}")));
+        }
+        let now = Timestamp::now();
+        let thread = Thread {
+            id: ThreadId::generate(),
+            project_id,
+            title,
+            harness,
+            worktree: None,
+            status: ThreadStatus::Idle,
+            archived: false,
+            created_at: now,
+            updated_at: now,
+        };
+        core.store.put_thread(&thread)?;
+        core.emit(HostEvent::ThreadCreated(thread.clone()));
+        Ok(Reply::Thread { thread })
+    })
+    .await?
+}
+
+/// `change` returns whether it changed anything; if not, nothing is stored or sent.
+async fn update_thread(
+    core: &Shared,
+    thread_id: ThreadId,
+    change: impl FnOnce(&mut Thread) -> bool + Send + 'static,
+) -> Result<Reply, HostError> {
+    core.with(move |core| {
+        let Some(mut thread) = core
+            .state
+            .threads
+            .iter()
+            .find(|t| t.id == thread_id)
+            .cloned()
+        else {
+            return Err(HostError::NotFound(format!("no thread {thread_id}")));
+        };
+        if !change(&mut thread) {
+            return Ok(Reply::Thread { thread });
+        }
+        thread.updated_at = Timestamp::now();
+        core.store.put_thread(&thread)?;
+        core.emit(HostEvent::ThreadUpdated(thread.clone()));
+        Ok(Reply::Thread { thread })
+    })
+    .await?
+}
+
+fn replace<T: PartialEq>(field: &mut T, value: T) -> bool {
+    let changed = *field != value;
+    *field = value;
+    changed
+}
+
+fn trimmed(text: Option<String>) -> Option<String> {
+    text.map(|text| text.trim().to_owned())
+        .filter(|text| !text.is_empty())
 }

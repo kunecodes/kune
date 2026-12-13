@@ -4,7 +4,7 @@ The host: will own projects, threads and their harness processes, and serves [`p
 
 Clients only ever talk to it in protocol messages, over a `Connection`. There is no separate Rust API for the UI: the in-process app and a remote client speak the same protocol.
 
-Stripped back to a skeleton on 2026-12-13 to be rebuilt one feature at a time. Working so far: startup, shutdown, in-process connections, the handshake, pings, the SQLite store, projects (`CreateProject`, `RemoveProject`), and the host stream. Other requests answer `Unsupported`, and thread subscriptions get nothing.
+Stripped back to a skeleton on 2026-12-13 to be rebuilt one feature at a time. Working so far: startup, shutdown, in-process connections, the handshake, pings, the SQLite store, projects (`CreateProject`, `RemoveProject`), thread records (`CreateThread`, `RenameThread`, `ArchiveThread`; no sessions or worktrees), and the host stream. Other requests answer `Unsupported`, and thread subscriptions get nothing.
 
 ## API
 
@@ -23,7 +23,7 @@ host.shutdown().await;
 
 ## State
 
-`Shared` (`shared.rs`) is an `Arc<Mutex<Core>>`. `Core` holds the `Store`, the in-memory `HostState` (loaded from the store at start; threads are empty for now) and a `broadcast::Sender<HostEvent>` (capacity 256).
+`Shared` (`shared.rs`) is an `Arc<Mutex<Core>>`. `Core` holds the `Store`, the in-memory `HostState` (projects and threads, loaded from the store at start) and a `broadcast::Sender<HostEvent>` (capacity 256).
 
 - `Shared::with(f)` runs `f(&mut Core)` on `spawn_blocking`, since it may touch SQLite. It returns `Stopped` if the runtime is shutting down and re-raises panics.
 - A command changes things in this order, all under the lock: write to the store, then `Core::emit(event)`, which applies the event to `HostState` and broadcasts it. So no client sees a change a crash would lose.
@@ -33,6 +33,9 @@ host.shutdown().await;
 
 - `CreateProject { root, name }`: `root` must be an absolute path to a directory, or the error is `InvalidRequest`. Projects don't have to be git repos. If `root` is inside a git work tree, the project gets the repo root from `git rev-parse --show-toplevel`. Otherwise (no repo, git not installed, or git failing) the project gets `root` itself. The root always has native separators (git prints `C:/…` on Windows). The name is the trimmed `name`, or the root's folder name if that's empty or missing. A root that's already a project is `InvalidState`. On success: stored, `ProjectAdded`, and `Reply::Project`.
 - `RemoveProject { project_id }`: `NotFound` if it doesn't exist. Otherwise it's deleted, then `ProjectRemoved`, then `Reply::Ok`.
+- `CreateThread { project_id, harness, title, worktree }`: `NotFound` if the project doesn't exist; `worktree: true` is `Unsupported` for now. The harness isn't checked yet (there's no harness registry). The thread gets the trimmed `title` or `DEFAULT_THREAD_TITLE`, `Idle`, not archived, no worktree, and `created_at = updated_at = now`. Then it's stored, `ThreadCreated`, and `Reply::Thread`.
+- `RenameThread { thread_id, title }`: an empty title (after trimming) is `InvalidRequest`. `ArchiveThread { thread_id, archived }` sets the flag. For both, an unknown thread is `NotFound`. A real change bumps `updated_at`, is stored, sends `ThreadUpdated`, and replies `Reply::Thread`. A no-op (same title, already in that state) replies with the thread unchanged and sends nothing.
+- `RemoveProject` also deletes the project's threads (`ON DELETE CASCADE`). Clients drop them on `ProjectRemoved` through the shared reducer, so there are no separate `ThreadRemoved` events.
 - Anything else: `Unsupported`.
 
 `git.rs`: `run(cwd, args)` (trimmed stdout, or `GitError::Failed { args, stderr }`) and `toplevel(path)`. It uses `tokio::process` with `kill_on_drop`, and `CREATE_NO_WINDOW` on Windows so no console window flashes.
@@ -45,10 +48,11 @@ host.shutdown().await;
 - `Store::open(path)` / `open_in_memory()` turn on WAL, `synchronous = NORMAL`, `foreign_keys` and a 5 s busy timeout, then migrate.
 - Migrations are the SQL strings in `store/migrations.rs`. `PRAGMA user_version` counts how many have run. Each one runs in its own transaction together with its version bump, so a failed migration leaves the schema at the last good version. A database newer than the build fails with `StoreError::TooNew`. Only ever append; never edit a migration that has shipped.
 - Projects: `projects()` returns them in insertion order, `project(id) -> Option`, `put_project` upserts by ID (a replaced project keeps its place in the order), and `delete_project(id) -> bool` returns whether the project existed.
+- Threads: `threads()` returns them in insertion order, `thread(id) -> Option`, and `put_thread` upserts by ID. The `threads` table has a real `project_id` column for its foreign key, which cascades on project delete, so a thread can't be stored without its project.
 - `checkpoint()` folds the WAL into the database file (`TRUNCATE`). Dropping the store closes it.
 - `StoreError`: `Sqlite`, `Json` (a stored row doesn't deserialize), `TooNew { found, supported }`.
 
-Schema v1: `projects`.
+Schema: v1 `projects`; v2 `threads` (+ index on `project_id`).
 
 ## Modules
 
@@ -83,13 +87,16 @@ The task ends when the client drops its `tx` or the host stops.
 - a folder outside a repo becoming its own root, and so does a folder nested inside it
 - refusing a missing path, a relative path, a second project in the same repo, and the same plain folder twice
 - `RemoveProject`, then `NotFound` for a removed or unknown project
+- `CreateThread`: the defaults, trimmed and blank titles, reaching every subscriber; refusing an unknown project and `worktree: true`
+- `RenameThread` / `ArchiveThread`: the update event, no-ops sending nothing, an empty title, unknown threads
+- removing a project removing its threads, also after a restart
 - `Unsubscribe` stopping events
-- projects surviving a restart
+- projects and threads surviving a restart
 - shutdown closing connections
 
 Unit tests:
 
-- `store`: migrating once and reopening, rejecting a newer schema, a failed migration rolling back to the last good version, project upsert / order / lookup / delete, the `json_valid` check, unreadable rows coming back as `Json` errors, `checkpoint` truncating the WAL.
+- `store`: migrating once and reopening, rejecting a newer schema, a failed migration rolling back to the last good version, project upsert / order / lookup / delete, thread upsert / lookup, a thread needing its project, project delete cascading to threads, the `json_valid` check, unreadable rows coming back as `Json` errors, `checkpoint` truncating the WAL.
 - `git`: `toplevel` from a subdirectory (native separators), failing outside a repo.
 
 Tests need `git` on `PATH`.
