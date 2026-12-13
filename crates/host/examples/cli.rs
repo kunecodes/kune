@@ -1,8 +1,8 @@
 //! A REPL over the host, for trying the engine before there's a UI. Adds the current
-//! directory's repo as a project, creates a thread, sends each line you type, and prints what
-//! comes back as it streams.
+//! directory's repo as a project, reopens its last CLI thread (or creates one), sends each line
+//! you type, and prints what comes back as it streams.
 //!
-//! `cargo run -p host --example cli -- [--fake] [--worktree]`
+//! `cargo run -p host --example cli -- [--fake] [--worktree] [--new]`
 //!
 //! It uses the app's data directory (`~/.kune.dev` in debug builds, or `KUNE_HOME`).
 
@@ -23,9 +23,11 @@ use protocol::{
 };
 use tokio::sync::mpsc;
 
-const USAGE: &str = "usage: cli [--fake] [--worktree]
+const USAGE: &str = "usage: cli [--fake] [--worktree] [--new]
   --fake      use the scripted fake harness instead of Claude Code
-  --worktree  run the thread in its own git worktree";
+  --worktree  run the thread in its own git worktree
+  --new       start a new thread instead of reopening the last one";
+const THREAD_TITLE: &str = "CLI";
 const HELP: &str =
     "Type a message to send it. /approve [session], /deny, /interrupt, /help, /quit.";
 const DIM: &str = "\x1b[2m";
@@ -35,6 +37,7 @@ const OUTPUT_PREVIEW_LINES: usize = 5;
 struct Args {
     fake: bool,
     worktree: bool,
+    new: bool,
 }
 
 impl Args {
@@ -42,11 +45,13 @@ impl Args {
         let mut args = Self {
             fake: false,
             worktree: false,
+            new: false,
         };
         for arg in std::env::args().skip(1) {
             match arg.as_str() {
                 "--fake" => args.fake = true,
                 "--worktree" => args.worktree = true,
+                "--new" => args.new = true,
                 "-h" | "--help" => {
                     println!("{USAGE}");
                     std::process::exit(0);
@@ -91,7 +96,8 @@ struct Repl {
 }
 
 impl Repl {
-    /// Connects, finds or adds the project for the current directory, and starts a thread.
+    /// Connects, finds or adds the project for the current directory, and reopens the newest
+    /// CLI thread with the same harness and worktree setting, or creates one.
     async fn start(host: &Host, args: &Args) -> Result<Self> {
         let mut conn = host.connect();
         conn.tx
@@ -119,11 +125,11 @@ impl Repl {
                 since: None,
             })
             .await?;
-        let projects = match conn.rx.recv().await {
+        let host_state = match conn.rx.recv().await {
             Some(HostMessage::HostSnapshot { state }) => state,
             other => bail!("expected the host snapshot, got {other:?}"),
         };
-        let project = match existing_project(&projects, &root) {
+        let project = match existing_project(&host_state, &root) {
             Some(project) => project,
             None => {
                 let root = root.to_string_lossy().into_owned().into();
@@ -144,21 +150,42 @@ impl Repl {
         } else {
             HarnessId::CLAUDE_CODE
         };
-        let command = Command::CreateThread {
-            project_id: project.id,
-            harness: harness.clone(),
-            title: Some("CLI".into()),
-            worktree: args.worktree,
-        };
-        let thread = match request(&mut conn, command).await? {
-            Reply::Thread { thread } => thread,
-            other => bail!("unexpected reply {other:?}"),
+        let previous = host_state
+            .threads
+            .iter()
+            .filter(|t| {
+                t.project_id == project.id
+                    && t.title == THREAD_TITLE
+                    && t.harness == harness
+                    && t.worktree.is_some() == args.worktree
+                    && !t.archived
+            })
+            .max_by_key(|t| t.created_at)
+            .filter(|_| !args.new)
+            .cloned();
+        let (thread, verb) = match previous {
+            Some(thread) => (thread, "reopened"),
+            None => {
+                let command = Command::CreateThread {
+                    project_id: project.id,
+                    harness: harness.clone(),
+                    title: Some(THREAD_TITLE.into()),
+                    worktree: args.worktree,
+                };
+                match request(&mut conn, command).await? {
+                    Reply::Thread { thread } => (thread, "new"),
+                    other => bail!("unexpected reply {other:?}"),
+                }
+            }
         };
         let place = match &thread.worktree {
             Some(worktree) => format!("worktree {} on {}", worktree.path, worktree.branch),
             None => project.root.to_string(),
         };
-        println!("{DIM}{harness} thread in {} ({place}){RESET}", project.name);
+        println!(
+            "{DIM}{verb} {harness} thread {} in {} ({place}){RESET}",
+            thread.id, project.name
+        );
         println!("{DIM}{HELP}{RESET}");
         conn.tx
             .send(ClientMessage::Subscribe {
@@ -262,7 +289,12 @@ impl Repl {
                     println!("{label} failed: {}", error.message);
                 }
             }
-            HostMessage::ThreadSnapshot { state, .. } => self.state = Some(state),
+            HostMessage::ThreadSnapshot { state, .. } => {
+                if self.state.is_none() {
+                    self.history(&state);
+                }
+                self.state = Some(state);
+            }
             HostMessage::ThreadEvent { seq, event, .. } => {
                 if let Some(state) = &mut self.state
                     && let Err(gap) = state.apply(seq, &event)
@@ -285,6 +317,40 @@ impl Repl {
             }
             _ => {}
         }
+    }
+
+    /// Prints a thread's earlier items when it's first opened.
+    fn history(&mut self, state: &ThreadState) {
+        if state.items.is_empty() {
+            return;
+        }
+        self.meta(&format!("history ({} events)", state.seq));
+        for item in &state.items {
+            match &item.kind {
+                ItemKind::UserMessage { content } => {
+                    for block in content {
+                        if let ContentBlock::Text { text } = block {
+                            println!("> {text}");
+                        }
+                    }
+                }
+                ItemKind::AssistantMessage { text } => println!("{text}"),
+                ItemKind::ToolCall(call) => {
+                    let mark = match item.status {
+                        ItemStatus::Failed => " ✗",
+                        ItemStatus::Interrupted => " (interrupted)",
+                        _ => "",
+                    };
+                    println!("⏺ {} {DIM}{}{mark}{RESET}", call.name, call.title);
+                }
+                ItemKind::Error { message } => println!("error: {message}"),
+                ItemKind::Reasoning { .. } | ItemKind::Unknown => {}
+            }
+        }
+        for approval in &state.pending_approvals {
+            println!("? {} {DIM}(/approve or /deny){RESET}", approval.title);
+        }
+        self.meta("end of history");
     }
 
     fn event(&mut self, event: ThreadEvent) {

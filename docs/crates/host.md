@@ -269,10 +269,10 @@ A harness that plays scripted turns, public so integration tests can register it
 `examples/cli.rs` is a REPL for using the engine before there's a UI:
 
 ```
-cargo run -p host --example cli -- [--fake] [--worktree]
+cargo run -p host --example cli -- [--fake] [--worktree] [--new]
 ```
 
-It starts a `Host` with the app's data directory (`KUNE_HOME` overrides it), connects, finds or adds the current directory's repo as a project, creates a thread (Claude Code, or the `FakeHarness` with `--fake`; in a worktree with `--worktree`), and subscribes to it. Each line typed is sent as a message; streamed text, thinking, tool calls with a few lines of output, approvals, errors and each turn's outcome, tokens and cost are printed as they arrive. Commands: `/approve`, `/approve session`, `/deny` (the newest pending approval), `/interrupt`, `/help`, `/quit` (shuts the host down cleanly). Logs go through `logging` (`KUNE_LOG=warn` quiets stderr in debug builds).
+It starts a `Host` with the app's data directory (`KUNE_HOME` overrides it), connects, finds or adds the current directory's repo as a project, and reopens the newest unarchived thread titled `CLI` with the same harness (Claude Code, or the `FakeHarness` with `--fake`) and worktree setting (`--worktree`), or creates one; `--new` always creates one. It subscribes to the thread and prints its history from the snapshot, so a reopened thread shows what was said before, and the next message resumes the same harness conversation. Each line typed is sent as a message; streamed text, thinking, tool calls with a few lines of output, approvals, errors and each turn's outcome, tokens and cost are printed as they arrive. Commands: `/approve`, `/approve session`, `/deny` (the newest pending approval), `/interrupt`, `/help`, `/quit` (shuts the host down cleanly). Logs go through `logging` (`KUNE_LOG=warn` quiets stderr in debug builds).
 
 ## Dependencies
 
