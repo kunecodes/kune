@@ -15,7 +15,7 @@ use tokio::sync::mpsc::{self, error::TrySendError};
 use crate::{ClientError, Connection, HostStore, ThreadStore, Transport};
 
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
-const MIN_BACKOFF: Duration = Duration::from_millis(250);
+const MIN_BACKOFF: Duration = Duration::from_millis(500);
 const MAX_BACKOFF: Duration = Duration::from_secs(10);
 
 /// Who this client is, sent in `Hello`.
@@ -889,5 +889,61 @@ mod tests {
         cx.run_until_parked();
         assert_eq!(connect(&mut next, cx), None);
         assert_eq!(next.subscribed_thread(thread_id), Some(Seq(6)));
+    }
+
+    #[test]
+    fn backoff_doubles_up_to_the_cap() {
+        let secs: Vec<f64> = (1..=7).map(|n| backoff(n).as_secs_f64()).collect();
+        assert_eq!(secs, [0.5, 1.0, 2.0, 4.0, 8.0, 10.0, 10.0]);
+        assert_eq!(backoff(u32::MAX), MAX_BACKOFF);
+    }
+
+    #[gpui::test]
+    async fn reconnect_resubscribes_everything(cx: &mut TestAppContext) {
+        use protocol::{HostState, ThreadState};
+
+        let (transport, mut host) = start(cx);
+        connect(&mut host, cx);
+        let thread_id = ThreadId::generate();
+        let store = open(thread_id, cx);
+        cx.run_until_parked();
+        host.subscribed_thread(thread_id);
+        host.send(HostMessage::HostSnapshot {
+            state: HostState {
+                seq: Seq(10),
+                ..Default::default()
+            },
+        });
+        let mut state = ThreadState::new(thread_id);
+        state.seq = Seq(5);
+        host.send(HostMessage::ThreadSnapshot { thread_id, state });
+        let pending = cx.update(|cx| Client::global(cx).list_harnesses(cx));
+        cx.run_until_parked();
+        host.request_id();
+
+        drop(host);
+        assert_eq!(pending.await, Err(ClientError::Disconnected));
+        cx.run_until_parked();
+        assert_eq!(status(cx), ConnectionStatus::Reconnecting { attempt: 1 });
+
+        cx.executor().advance_clock(backoff(1));
+        cx.run_until_parked();
+        assert_eq!(transport.attempts(), 2);
+        assert_eq!(status(cx), ConnectionStatus::Reconnecting { attempt: 2 });
+
+        let mut next = transport.push();
+        cx.executor()
+            .advance_clock(backoff(2) - Duration::from_millis(1));
+        cx.run_until_parked();
+        assert_eq!(transport.attempts(), 2);
+        cx.executor().advance_clock(Duration::from_millis(1));
+        cx.run_until_parked();
+        assert_eq!(transport.attempts(), 3);
+
+        assert_eq!(connect(&mut next, cx), Some(Seq(10)));
+        assert_eq!(next.subscribed_thread(thread_id), Some(Seq(5)));
+        assert!(next.rx.try_recv().is_err());
+        assert!(matches!(status(cx), ConnectionStatus::Connected { .. }));
+        assert!(!store.read_with(cx, |store, _| store.is_loading()));
     }
 }
