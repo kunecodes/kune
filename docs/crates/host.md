@@ -21,6 +21,19 @@ host.shutdown().await;
 - `Connection { tx: mpsc::Sender<ClientMessage>, rx: mpsc::Receiver<HostMessage> }`: bounded tokio channels (256). `tokio::sync` doesn't need a tokio runtime, so GPUI's executor can use them directly. This is the in-process transport; other transports bridge onto it.
 - `HostError`: `Unsupported(msg)` → `ErrorCode::Unsupported`; `Runtime`, `Spawn` (from `start`) → `Internal`. `From<HostError> for ProtocolError` is the only place host errors cross into the protocol.
 
+## Store
+
+`Store` is the host's SQLite database (`rusqlite`, bundled), normally at `paths::host_db_file()`. It blocks, and it isn't wired into `Host` yet.
+
+- Rows are the protocol types stored as JSON blobs: `id TEXT PRIMARY KEY` and `json TEXT NOT NULL CHECK (json_valid(json))`, in `STRICT` tables. A real column exists only for something SQL has to work with (keys, foreign keys, ordering), never just to mirror a field. So adding a field to a protocol type needs no migration, as long as it's `#[serde(default)]` or `Option`.
+- `Store::open(path)` / `open_in_memory()` turn on WAL, `synchronous = NORMAL`, `foreign_keys` and a 5 s busy timeout, then migrate.
+- Migrations are the SQL strings in `store/migrations.rs`. `PRAGMA user_version` counts how many have run. Each one runs in its own transaction together with its version bump, so a failed migration leaves the schema at the last good version. A database newer than the build fails with `StoreError::TooNew`. Only ever append; never edit a migration that has shipped.
+- Projects: `projects()` returns them in insertion order, `project(id) -> Option`, `put_project` upserts by ID (a replaced project keeps its place in the order), and `delete_project(id) -> bool` returns whether the project existed.
+- `close(self)` checkpoints the WAL (`TRUNCATE`) and closes the database.
+- `StoreError`: `Sqlite`, `Json` (a stored row doesn't deserialize), `TooNew { found, supported }`.
+
+Schema v1: `projects`.
+
 ## Modules
 
 | Module | Contents |
@@ -29,6 +42,7 @@ host.shutdown().await;
 | `host` | `Host`: `start`, `connect`, `shutdown` |
 | `connection` | `Connection`, the handshake, and the task serving each client |
 | `error` | `HostError` and its mapping to `ProtocolError` |
+| `store` | `Store`, `StoreError`; `store/migrations.rs` holds the schema |
 
 ## Connections
 
@@ -43,6 +57,8 @@ The task ends when the client drops its `tx` or the host stops.
 
 `tests/host.rs` drives a real `Host` through `Connection`s: the handshake and both rejections, pings, a refused request, the empty host snapshot, and shutdown closing connections.
 
+The `store` unit tests cover: migrating once and reopening, rejecting a newer schema, a failed migration rolling back to the last good version, project upsert / order / lookup / delete, the `json_valid` check, unreadable rows coming back as `Json` errors, and `close` checkpointing the WAL.
+
 ## Dependencies
 
-[`protocol`](protocol.md), [`identity`](identity.md), `tokio` (`rt-multi-thread`, `sync`), `tracing`, `thiserror`. Dev: `tempfile`, `tokio` (`macros`).
+[`protocol`](protocol.md), [`identity`](identity.md), `rusqlite` (`bundled`), `serde`, `serde_json`, `tokio` (`rt-multi-thread`, `sync`), `tracing`, `thiserror`. Dev: `tempfile`, `tokio` (`macros`).
