@@ -169,7 +169,9 @@ async fn sessions_replay_a_recording_and_stop_on_request() {
 
     let args = read(dir.path(), "args");
     assert!(args.contains("-p --input-format stream-json --output-format stream-json"));
-    assert!(args.contains("--permission-prompts host --permission-prompt-tool stdio --permission-mode manual"));
+    assert!(args.contains(
+        "--permission-prompts host --permission-prompt-tool stdio --permission-mode manual"
+    ));
     assert!(args.trim_end().ends_with(&format!("--session-id {id}")));
     assert_eq!(
         read(dir.path(), "cwd").trim(),

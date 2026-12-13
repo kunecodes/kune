@@ -1,14 +1,17 @@
 mod common;
 
-use std::path::{Path, PathBuf};
+use std::{
+    path::{Path, PathBuf},
+    sync::Arc,
+};
 
 use common::*;
-use host::Store;
+use host::{FakeHarness, Store};
 use identity::Identity;
 use protocol::{
     ClientMessage, Command, ContentBlock, EndReason, ErrorCode, HarnessId, HostEvent, HostMessage,
     Project, ProjectId, ProtocolVersion, Reply, Seq, Session, SessionId, Stream, Thread,
-    ThreadEvent, ThreadId, ThreadStatus, Timestamp,
+    ThreadEvent, ThreadId, ThreadStatus, Timestamp, TurnId,
 };
 
 #[tokio::test]
@@ -452,8 +455,9 @@ async fn thread_commands_go_to_the_thread() {
     host.shutdown().await;
 }
 
+/// A host that crashed mid-turn: the thread's row says `Running` and its session is still open.
 #[tokio::test]
-async fn threads_cut_off_by_a_restart_end_up_errored() {
+async fn sessions_cut_off_by_a_crash_end_as_stopped_and_resume_on_the_next_message() {
     let dir = tempfile::tempdir().unwrap();
     let project = Project {
         id: ProjectId::generate(),
@@ -465,7 +469,7 @@ async fn threads_cut_off_by_a_restart_end_up_errored() {
         id: ThreadId::generate(),
         project_id: project.id,
         title: "t".into(),
-        harness: HarnessId::CLAUDE_CODE,
+        harness: FakeHarness::id(),
         worktree: None,
         status: ThreadStatus::Running,
         archived: false,
@@ -475,8 +479,8 @@ async fn threads_cut_off_by_a_restart_end_up_errored() {
     let session = Session {
         id: SessionId::generate(),
         thread_id: thread.id,
-        harness: HarnessId::CLAUDE_CODE,
-        harness_session_id: None,
+        harness: FakeHarness::id(),
+        harness_session_id: Some("abc".into()),
         model: None,
         started_at: Timestamp(0),
         ended_at: None,
@@ -485,32 +489,27 @@ async fn threads_cut_off_by_a_restart_end_up_errored() {
     let store = Store::open(&dir.path().join("host.db")).unwrap();
     store.put_project(&project).unwrap();
     store.put_thread(&thread).unwrap();
-    store
-        .append_event(
-            thread.id,
-            Seq(1),
-            &ThreadEvent::SessionStarted(session),
-            Timestamp(0),
-        )
-        .unwrap();
+    store.put_session(&session).unwrap();
+    let events = [
+        ThreadEvent::SessionStarted(session.clone()),
+        ThreadEvent::TurnStarted {
+            turn_id: TurnId::generate(),
+            session_id: session.id,
+            at: Timestamp(0),
+        },
+    ];
+    for (seq, event) in (1..).zip(&events) {
+        store
+            .append_event(thread.id, Seq(seq), event, Timestamp(0))
+            .unwrap();
+    }
     drop(store);
 
-    let host = start_in(dir.path());
+    let fake = Arc::new(FakeHarness::new());
+    let host = start_with(dir.path(), fake.clone());
     let mut conn = connect(&host).await;
     let state = host_snapshot(&mut conn, None).await;
-    if state.threads[0].status != ThreadStatus::Errored {
-        let status = loop {
-            if let HostMessage::HostEvent {
-                event: HostEvent::ThreadUpdated(updated),
-                ..
-            } = recv(&mut conn).await
-            {
-                break updated.status;
-            }
-        };
-        assert_eq!(status, ThreadStatus::Errored);
-    }
-
+    assert_eq!(state.threads[0].status, ThreadStatus::Idle);
     subscribe(
         &mut conn,
         Stream::Thread {
@@ -524,12 +523,21 @@ async fn threads_cut_off_by_a_restart_end_up_errored() {
             break state;
         }
     };
-    assert_eq!(state.seq, Seq(2));
-    assert!(matches!(
-        state.sessions[0].end_reason,
-        Some(EndReason::Crashed { .. })
-    ));
+    assert_eq!(state.seq, Seq(3));
+    assert_eq!(state.sessions[0].end_reason, Some(EndReason::Stopped));
+    assert!(state.active_turn.is_none());
+    assert!(fake.starts().is_empty(), "nothing restarts on its own");
+
+    let send = Command::SendMessage {
+        thread_id: thread.id,
+        content: vec![ContentBlock::Text { text: "hi".into() }],
+    };
+    request(&mut conn, send).await.unwrap();
+    assert_eq!(fake.starts()[0].resume.as_deref(), Some("abc"));
     host.shutdown().await;
+
+    let store = Store::open(&dir.path().join("host.db")).unwrap();
+    assert_eq!(store.threads().unwrap()[0].status, ThreadStatus::Idle);
 }
 
 #[tokio::test]

@@ -125,8 +125,15 @@ impl ThreadHandle {
 
     /// Closes the actor's inbox and waits for it to stop its session and exit.
     pub async fn stop(self) {
-        drop(self.tx);
-        let _ = self.task.await;
+        let _ = self.close().await;
+    }
+
+    /// Closes the actor's inbox; it stops its session and exits. Await the task to wait for
+    /// that, so several actors can stop at once.
+    pub fn close(self) -> JoinHandle<()> {
+        let Self { tx, task, .. } = self;
+        drop(tx);
+        task
     }
 }
 
@@ -211,30 +218,8 @@ impl ThreadActor {
             status: spec.status,
             host: env.host.clone(),
         };
-        actor.end_orphaned_sessions().await?;
         actor.update_status();
         Ok(actor)
-    }
-
-    /// A session still open in the log was cut off by the host stopping: nothing is running
-    /// when an actor starts.
-    async fn end_orphaned_sessions(&mut self) -> Result<(), StoreError> {
-        let orphaned: Vec<Session> = self
-            .log
-            .state
-            .sessions
-            .iter()
-            .filter(|s| s.ended_at.is_none())
-            .cloned()
-            .collect();
-        for session in orphaned {
-            let reason = EndReason::Crashed {
-                code: None,
-                message: Some("the host stopped".into()),
-            };
-            self.record_end(session, reason).await?;
-        }
-        Ok(())
     }
 
     /// Writes and broadcasts the event, then reports a status change to the host.
@@ -834,44 +819,6 @@ mod tests {
             })
         ));
         assert!(host.try_recv().is_err());
-    }
-
-    #[tokio::test]
-    async fn sessions_left_open_end_as_crashed_on_start() {
-        let (store, thread_id) = setup().await;
-        let mut log = ThreadLog::load(thread_id, store.clone()).await.unwrap();
-        let session = session(thread_id);
-        log.emit(ThreadEvent::SessionStarted(session.clone()))
-            .await
-            .unwrap();
-        log.emit(ThreadEvent::TurnStarted {
-            turn_id: TurnId::generate(),
-            session_id: session.id,
-            at: Timestamp(1),
-        })
-        .await
-        .unwrap();
-
-        let (env, mut host) = env(store.clone());
-        let actor = ThreadActor::start(spec(thread_id, None), &env)
-            .await
-            .unwrap();
-        assert_eq!(actor.log.state.seq, Seq(3));
-        assert!(actor.log.state.active_turn.is_none());
-        assert!(matches!(
-            actor.log.state.sessions[0].end_reason,
-            Some(EndReason::Crashed { .. })
-        ));
-        assert!(matches!(
-            host.try_recv(),
-            Ok(HostMsg::ThreadStatus {
-                status: ThreadStatus::Errored,
-                ..
-            })
-        ));
-
-        let reloaded = ThreadLog::load(thread_id, store).await.unwrap();
-        assert_eq!(reloaded.state, actor.log.state);
     }
 
     #[tokio::test]

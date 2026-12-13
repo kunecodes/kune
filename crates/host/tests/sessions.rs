@@ -349,31 +349,45 @@ async fn a_crash_marks_the_thread_errored_until_the_next_session() {
 async fn shutdown_stops_running_sessions_cleanly() {
     let fake = Arc::new(FakeHarness::new());
     fake.push_turn([FakeStep::Hang]);
+    fake.push_turn([FakeStep::Hang]);
     let mut s = setup(&fake).await;
-    let thread = s.thread(false).await;
-    s.send(thread.id, "wait").await.unwrap();
-    s.wait_event(|e| matches!(e, ThreadEvent::TurnStarted { .. }))
-        .await;
+    let mut threads = Vec::new();
+    for _ in 0..2 {
+        let thread = s.thread(false).await;
+        s.send(thread.id, "wait").await.unwrap();
+        s.wait_event(|e| matches!(e, ThreadEvent::TurnStarted { .. }))
+            .await;
+        threads.push(thread);
+    }
     let Setup { dir, host, .. } = s;
     host.shutdown().await;
+    let stops = fake
+        .inputs()
+        .iter()
+        .filter(|i| matches!(i, HarnessInput::Stop))
+        .count();
+    assert_eq!(stops, 2);
 
     let host = start_with(dir.path(), fake.clone());
     let mut conn = connect(&host).await;
     let state = host_snapshot(&mut conn, None).await;
-    assert_eq!(state.threads[0].status, ThreadStatus::Idle);
-    subscribe(
-        &mut conn,
-        Stream::Thread {
-            thread_id: thread.id,
-        },
-        None,
-    )
-    .await;
-    let HostMessage::ThreadSnapshot { state, .. } = recv(&mut conn).await else {
-        panic!("expected a thread snapshot");
-    };
-    assert_eq!(state.sessions[0].end_reason, Some(EndReason::Stopped));
-    assert!(state.active_turn.is_none());
+    assert!(state.threads.iter().all(|t| t.status == ThreadStatus::Idle));
+    for thread in &threads {
+        subscribe(
+            &mut conn,
+            Stream::Thread {
+                thread_id: thread.id,
+            },
+            None,
+        )
+        .await;
+        let HostMessage::ThreadSnapshot { state, .. } = recv(&mut conn).await else {
+            panic!("expected a thread snapshot");
+        };
+        assert_eq!(state.sessions.len(), 1);
+        assert_eq!(state.sessions[0].end_reason, Some(EndReason::Stopped));
+        assert!(state.active_turn.is_none());
+    }
     host.shutdown().await;
 }
 

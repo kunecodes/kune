@@ -1,7 +1,8 @@
 use std::{io, path::Path, sync::mpsc, time::Duration};
 
 use protocol::{
-    Project, ProjectId, Seq, Session, Thread, ThreadEvent, ThreadId, ThreadState, Timestamp,
+    EndReason, Project, ProjectId, Seq, Session, Thread, ThreadEvent, ThreadId, ThreadState,
+    Timestamp,
 };
 use rusqlite::{Connection, params};
 use serde::{Serialize, de::DeserializeOwned};
@@ -153,6 +154,45 @@ impl Store {
         Ok(())
     }
 
+    /// Ends every session still open, which only a host that didn't stop cleanly leaves
+    /// behind: saves it as `Stopped` and appends its `SessionEnded` to the thread's log, in one
+    /// transaction. Returns the threads it touched.
+    pub fn end_open_sessions(&self, at: Timestamp) -> Result<Vec<ThreadId>, StoreError> {
+        let tx = self.conn.unchecked_transaction()?;
+        let sessions: Vec<Session> =
+            self.json_rows("SELECT json FROM sessions ORDER BY rowid", [])?;
+        let mut touched = Vec::new();
+        for mut session in sessions.into_iter().filter(|s| s.ended_at.is_none()) {
+            let last: i64 = self.conn.query_row(
+                "SELECT COALESCE(MAX(seq), 0) FROM thread_events WHERE thread_id = ?1",
+                [session.thread_id.to_string()],
+                |row| row.get(0),
+            )?;
+            let event = ThreadEvent::SessionEnded {
+                session_id: session.id,
+                reason: EndReason::Stopped,
+                at,
+            };
+            self.append_event(session.thread_id, Seq(last as u64).next(), &event, at)?;
+            session.ended_at = Some(at);
+            session.end_reason = Some(EndReason::Stopped);
+            self.put_session(&session)?;
+            if !touched.contains(&session.thread_id) {
+                touched.push(session.thread_id);
+            }
+        }
+        tx.commit()?;
+        Ok(touched)
+    }
+
+    /// Checkpoints the WAL into the database file and closes it.
+    pub fn close(self) -> Result<(), StoreError> {
+        self.conn
+            .pragma_update(None, "wal_checkpoint", "TRUNCATE")?;
+        self.conn.close().map_err(|(_, error)| error)?;
+        Ok(())
+    }
+
     /// The thread's events after `since`, in order.
     pub fn events_after(
         &self,
@@ -249,6 +289,9 @@ impl StoreHandle {
             .spawn(move || {
                 for job in rx {
                     job(&mut store);
+                }
+                if let Err(error) = store.close() {
+                    tracing::error!(%error, "failed to close the store");
                 }
             })?;
         Ok((Self { tx }, thread))
@@ -440,6 +483,65 @@ mod tests {
         session.harness_session_id = Some("abc".into());
         store.put_session(&session).unwrap();
         assert_eq!(store.sessions(thread.id).unwrap(), vec![session]);
+    }
+
+    fn open_session(thread_id: ThreadId, ended: bool) -> Session {
+        Session {
+            id: SessionId::generate(),
+            thread_id,
+            harness: HarnessId::CLAUDE_CODE,
+            harness_session_id: None,
+            model: None,
+            started_at: Timestamp(1),
+            ended_at: ended.then_some(Timestamp(2)),
+            end_reason: ended.then_some(EndReason::Completed),
+        }
+    }
+
+    #[test]
+    fn open_sessions_end_as_stopped() {
+        let store = Store::open_in_memory().unwrap();
+        let project = project();
+        let (busy, quiet) = (thread(project.id), thread(project.id));
+        store.put_project(&project).unwrap();
+        store.put_thread(&busy).unwrap();
+        store.put_thread(&quiet).unwrap();
+        let done = open_session(busy.id, true);
+        let open = open_session(busy.id, false);
+        for (seq, session) in [(1, &done), (2, &open)] {
+            store.put_session(session).unwrap();
+            let started = ThreadEvent::SessionStarted(session.clone());
+            store
+                .append_event(busy.id, Seq(seq), &started, Timestamp(1))
+                .unwrap();
+        }
+        store
+            .append_event(busy.id, Seq(3), &message(open.id, "hi"), Timestamp(1))
+            .unwrap();
+        store.put_session(&open_session(quiet.id, true)).unwrap();
+
+        assert_eq!(store.end_open_sessions(Timestamp(9)).unwrap(), [busy.id]);
+        let state = store.load_thread(busy.id).unwrap();
+        assert_eq!(state.seq, Seq(4));
+        assert_eq!(state.sessions[1].end_reason, Some(EndReason::Stopped));
+        assert_eq!(state.sessions[1].ended_at, Some(Timestamp(9)));
+        let saved = store.sessions(busy.id).unwrap();
+        assert_eq!(saved[0], done);
+        assert_eq!(saved[1].end_reason, Some(EndReason::Stopped));
+        assert!(store.end_open_sessions(Timestamp(10)).unwrap().is_empty());
+    }
+
+    #[test]
+    fn closing_checkpoints_the_wal() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("host.db");
+        let store = Store::open(&path).unwrap();
+        store.put_project(&project()).unwrap();
+        let wal = dir.path().join("host.db-wal");
+        assert!(std::fs::metadata(&wal).unwrap().len() > 0);
+        store.close().unwrap();
+        assert!(std::fs::metadata(&wal).map_or(true, |m| m.len() == 0));
+        assert_eq!(Store::open(&path).unwrap().projects().unwrap().len(), 1);
     }
 
     #[tokio::test]

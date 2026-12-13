@@ -134,12 +134,18 @@ pub struct Host {
 }
 
 impl Host {
-    /// Opens the store, loads projects and threads, and starts the host actor on its own
-    /// thread and tokio runtime.
+    /// Opens the store, ends the sessions an unclean stop left open, loads projects and
+    /// threads, and starts the host actor on its own thread and tokio runtime. Nothing restarts
+    /// on its own: a thread's next message starts a session that resumes the harness's.
     pub fn start(config: HostConfig) -> Result<Self, HostError> {
         let store = Store::open(&config.db_file)?;
+        let ended = store.end_open_sessions(Timestamp::now())?;
         let mut threads = store.threads()?;
-        let interrupted = threads.iter_mut().filter_map(after_restart).collect();
+        for thread in &mut threads {
+            if after_restart(thread, &ended) {
+                store.put_thread(thread)?;
+            }
+        }
         let state = HostState {
             seq: initial_host_seq(),
             projects: store.projects()?,
@@ -165,7 +171,6 @@ impl Host {
             log: HostLog::new(state),
             threads: HashMap::new(),
             next_generation: 0,
-            interrupted,
             rx,
         };
         let handle = runtime.handle().clone();
@@ -235,18 +240,18 @@ fn initial_host_seq() -> Seq {
     Seq(micros)
 }
 
-/// Nothing is running right after a start. Returns the thread's ID if it was running, so its
-/// actor can end the sessions the restart cut off.
-fn after_restart(thread: &mut Thread) -> Option<ThreadId> {
-    if matches!(
+/// Nothing is running right after a start, so a thread that was running, or had a session
+/// cut off (`ended`), goes back to `Idle`. Returns whether it changed.
+fn after_restart(thread: &mut Thread, ended: &[ThreadId]) -> bool {
+    let running = matches!(
         thread.status,
         ThreadStatus::Running | ThreadStatus::AwaitingApproval
-    ) {
-        thread.status = ThreadStatus::Idle;
-        Some(thread.id)
-    } else {
-        None
+    );
+    if thread.status == ThreadStatus::Idle || !(running || ended.contains(&thread.id)) {
+        return false;
     }
+    thread.status = ThreadStatus::Idle;
+    true
 }
 
 /// The host stream: state, a short in-memory buffer for reconnects, and live subscribers.
@@ -324,19 +329,14 @@ struct HostActor {
     env: ThreadEnv,
     harnesses: Vec<Arc<dyn Harness>>,
     log: HostLog,
-    /// Actors of the threads that are active: subscribed to, sent a command, or recovering.
+    /// Actors of the threads that are active: subscribed to or sent a command.
     threads: HashMap<ThreadId, ThreadHandle>,
     next_generation: u64,
-    /// Threads that were running when the host last stopped.
-    interrupted: Vec<ThreadId>,
     rx: mpsc::UnboundedReceiver<HostMsg>,
 }
 
 impl HostActor {
     async fn run(mut self) {
-        for thread_id in std::mem::take(&mut self.interrupted) {
-            let _ = self.thread_actor(thread_id);
-        }
         while let Some(msg) = self.rx.recv().await {
             match msg {
                 HostMsg::Request { command, reply } => match thread_command(command) {
@@ -371,8 +371,9 @@ impl HostActor {
                 HostMsg::Shutdown => break,
             }
         }
-        for (_, thread) in self.threads.drain() {
-            thread.stop().await;
+        let stopping: Vec<_> = self.threads.drain().map(|(_, t)| t.close()).collect();
+        for task in stopping {
+            let _ = task.await;
         }
     }
 
