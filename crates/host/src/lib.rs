@@ -1,16 +1,18 @@
 mod connection;
+mod error;
 pub mod git;
 pub mod harness;
 mod host;
 mod store;
 mod thread;
 
-use std::{io, path::PathBuf, sync::Arc};
+use std::{path::PathBuf, sync::Arc};
 
 use identity::Identity;
 use protocol::Seq;
 
 pub use connection::Connection;
+pub use error::HostError;
 pub use git::GitError;
 pub use harness::{
     ClaudeCode, FakeHarness, FakeStep, Harness, HarnessError, HarnessInput, HarnessOutput,
@@ -43,16 +45,6 @@ impl HostConfig {
             harnesses: Vec::new(),
         }
     }
-}
-
-#[derive(Debug, thiserror::Error)]
-pub enum HostError {
-    #[error(transparent)]
-    Store(#[from] StoreError),
-    #[error("failed to build the host runtime")]
-    Runtime(#[source] io::Error),
-    #[error("failed to spawn a host thread")]
-    Spawn(#[source] io::Error),
 }
 
 /// How a new subscriber catches up before live events.

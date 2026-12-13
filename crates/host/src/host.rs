@@ -7,8 +7,8 @@ use std::{
 
 use identity::Identity;
 use protocol::{
-    Command, ErrorCode, HarnessId, HostEvent, HostPath, HostState, Project, ProjectId,
-    ProtocolError, Reply, Seq, Thread, ThreadId, ThreadStatus, Timestamp, Worktree,
+    Command, HarnessId, HostEvent, HostPath, HostState, Project, ProjectId, Reply, Seq, Thread,
+    ThreadId, ThreadStatus, Timestamp, Worktree,
 };
 use tokio::{
     runtime::{self, Runtime},
@@ -33,7 +33,7 @@ const THREAD_IDLE_TIMEOUT: Duration = Duration::from_secs(60);
 pub(crate) enum HostMsg {
     Request {
         command: Command,
-        reply: oneshot::Sender<Result<Reply, ProtocolError>>,
+        reply: oneshot::Sender<Result<Reply, HostError>>,
     },
     SubscribeHost {
         since: Option<Seq>,
@@ -69,17 +69,12 @@ pub(crate) struct HostSender {
 }
 
 impl HostSender {
-    pub async fn request(&self, command: Command) -> Result<Reply, ProtocolError> {
+    pub async fn request(&self, command: Command) -> Result<Reply, HostError> {
         let (reply, rx) = oneshot::channel();
-        if self.tx.send(HostMsg::Request { command, reply }).is_err() {
-            return Err(host_stopped());
-        }
-        rx.await.unwrap_or_else(|_| {
-            Err(ProtocolError::new(
-                ErrorCode::Internal,
-                "the request was dropped",
-            ))
-        })
+        self.tx
+            .send(HostMsg::Request { command, reply })
+            .map_err(|_| HostError::Stopped)?;
+        rx.await.unwrap_or(Err(HostError::Stopped))
     }
 
     /// `None` once the host is stopping.
@@ -306,20 +301,20 @@ impl HostLog {
         HostSubscription { start, events }
     }
 
-    fn project(&self, project_id: ProjectId) -> Result<&Project, ProtocolError> {
+    fn project(&self, project_id: ProjectId) -> Result<&Project, HostError> {
         self.state
             .projects
             .iter()
             .find(|p| p.id == project_id)
-            .ok_or_else(|| not_found(format!("project {project_id}")))
+            .ok_or_else(|| HostError::NotFound(format!("project {project_id}")))
     }
 
-    fn thread(&self, thread_id: ThreadId) -> Result<&Thread, ProtocolError> {
+    fn thread(&self, thread_id: ThreadId) -> Result<&Thread, HostError> {
         self.state
             .threads
             .iter()
             .find(|t| t.id == thread_id)
-            .ok_or_else(|| not_found(format!("thread {thread_id}")))
+            .ok_or_else(|| HostError::NotFound(format!("thread {thread_id}")))
     }
 }
 
@@ -377,7 +372,7 @@ impl HostActor {
         }
     }
 
-    async fn handle(&mut self, command: Command) -> Result<Reply, ProtocolError> {
+    async fn handle(&mut self, command: Command) -> Result<Reply, HostError> {
         match command {
             Command::CreateProject { root, name } => self.create_project(root, name).await,
             Command::RemoveProject { project_id } => self.remove_project(project_id).await,
@@ -393,7 +388,7 @@ impl HostActor {
             Command::RenameThread { thread_id, title } => {
                 let title = title.trim().to_owned();
                 if title.is_empty() {
-                    return Err(invalid_request("title is empty"));
+                    return Err(HostError::InvalidRequest("title is empty".into()));
                 }
                 self.update_thread(thread_id, |t| t.title = title).await
             }
@@ -408,10 +403,7 @@ impl HostActor {
             | Command::Interrupt { .. }
             | Command::StopThread { .. }
             | Command::ResolveApproval { .. } => unreachable!("routed to the thread actor"),
-            Command::Unknown => Err(ProtocolError::new(
-                ErrorCode::Unsupported,
-                "unknown command",
-            )),
+            Command::Unknown => Err(HostError::Unsupported("unknown command".into())),
         }
     }
 
@@ -419,25 +411,24 @@ impl HostActor {
         &mut self,
         root: HostPath,
         name: Option<String>,
-    ) -> Result<Reply, ProtocolError> {
+    ) -> Result<Reply, HostError> {
         if !Path::new(root.as_str()).is_dir() {
-            return Err(invalid_request(format!("{root} is not a directory")));
+            return Err(HostError::InvalidRequest(format!(
+                "{root} is not a directory"
+            )));
         }
-        let toplevel =
-            git::toplevel(Path::new(root.as_str()))
-                .await
-                .map_err(|error| match error {
-                    GitError::Failed { .. } => {
-                        invalid_request(format!("{root} is not a git repository"))
-                    }
-                    error => git_error(error),
-                })?;
+        let toplevel = match git::toplevel(Path::new(root.as_str())).await {
+            Ok(toplevel) => toplevel,
+            Err(source @ GitError::Failed { .. }) => {
+                return Err(HostError::NotARepo { path: root, source });
+            }
+            Err(error) => return Err(error.into()),
+        };
         let root = HostPath::from(toplevel.to_string_lossy().into_owned());
         if self.log.state.projects.iter().any(|p| p.root == root) {
-            return Err(ProtocolError::new(
-                ErrorCode::InvalidState,
-                format!("{root} is already a project"),
-            ));
+            return Err(HostError::InvalidState(format!(
+                "{root} is already a project"
+            )));
         }
         let name = name
             .map(|name| name.trim().to_owned())
@@ -460,7 +451,7 @@ impl HostActor {
         Ok(Reply::Project { project })
     }
 
-    async fn remove_project(&mut self, project_id: ProjectId) -> Result<Reply, ProtocolError> {
+    async fn remove_project(&mut self, project_id: ProjectId) -> Result<Reply, HostError> {
         let repo = PathBuf::from(self.log.project(project_id)?.root.as_str());
         let threads: Vec<Thread> = self
             .log
@@ -498,10 +489,12 @@ impl HostActor {
         harness: HarnessId,
         title: Option<String>,
         worktree: bool,
-    ) -> Result<Reply, ProtocolError> {
+    ) -> Result<Reply, HostError> {
         let repo = PathBuf::from(self.log.project(project_id)?.root.as_str());
         if !self.harnesses.iter().any(|h| h.info().id == harness) {
-            return Err(invalid_request(format!("unknown harness {harness}")));
+            return Err(HostError::InvalidRequest(format!(
+                "unknown harness {harness}"
+            )));
         }
         let id = ThreadId::generate();
         let worktree = if worktree {
@@ -510,9 +503,7 @@ impl HostActor {
                 .join(project_id.to_string())
                 .join(id.to_string());
             let branch = branch_name(id);
-            git::add_worktree(&repo, &path, &branch)
-                .await
-                .map_err(git_error)?;
+            git::add_worktree(&repo, &path, &branch).await?;
             Some(Worktree {
                 path: HostPath::from(path.to_string_lossy().into_owned()),
                 branch,
@@ -554,7 +545,7 @@ impl HostActor {
         &mut self,
         thread_id: ThreadId,
         archived: bool,
-    ) -> Result<Reply, ProtocolError> {
+    ) -> Result<Reply, HostError> {
         let thread = self.log.thread(thread_id)?.clone();
         if thread.archived == archived {
             return Ok(Reply::Thread { thread });
@@ -570,7 +561,7 @@ impl HostActor {
             } else {
                 git::restore_worktree(&repo, path, &worktree.branch).await
             };
-            result.map_err(git_error)?;
+            result?;
         }
         self.update_thread(thread_id, |t| t.archived = archived)
             .await
@@ -580,7 +571,7 @@ impl HostActor {
         &mut self,
         thread_id: ThreadId,
         change: impl FnOnce(&mut Thread),
-    ) -> Result<Reply, ProtocolError> {
+    ) -> Result<Reply, HostError> {
         let mut thread = self.log.thread(thread_id)?.clone();
         change(&mut thread);
         thread.updated_at = Timestamp::now();
@@ -611,7 +602,7 @@ impl HostActor {
         &mut self,
         thread_id: ThreadId,
         command: ThreadCommand,
-        reply: oneshot::Sender<Result<Reply, ProtocolError>>,
+        reply: oneshot::Sender<Result<Reply, HostError>>,
     ) {
         let thread = match self.log.thread(thread_id) {
             Ok(thread) => thread,
@@ -621,7 +612,7 @@ impl HostActor {
             }
         };
         if thread.archived && matches!(command, ThreadCommand::SendMessage { .. }) {
-            let error = ProtocolError::new(ErrorCode::InvalidState, "the thread is archived");
+            let error = HostError::InvalidState("the thread is archived".into());
             let _ = reply.send(Err(error));
             return;
         }
@@ -680,11 +671,8 @@ impl HostActor {
     async fn persist(
         &self,
         f: impl FnOnce(&mut Store) -> Result<(), StoreError> + Send + 'static,
-    ) -> Result<(), ProtocolError> {
-        self.store.call(f).await.map_err(|error| {
-            tracing::error!(%error, "store write failed");
-            ProtocolError::new(ErrorCode::Internal, "failed to save")
-        })
+    ) -> Result<(), HostError> {
+        Ok(self.store.call(f).await?)
     }
 }
 
@@ -716,28 +704,4 @@ fn thread_command(command: Command) -> Result<(ThreadId, ThreadCommand), Command
 fn branch_name(thread_id: ThreadId) -> String {
     let id = thread_id.to_string();
     format!("kune/{}", &id[id.len() - 8..])
-}
-
-fn git_error(error: GitError) -> ProtocolError {
-    match error {
-        GitError::Failed { stderr, .. } => {
-            ProtocolError::new(ErrorCode::InvalidState, format!("git: {stderr}"))
-        }
-        GitError::Spawn(error) => {
-            tracing::error!(%error, "failed to run git");
-            ProtocolError::new(ErrorCode::Internal, "failed to run git")
-        }
-    }
-}
-
-fn host_stopped() -> ProtocolError {
-    ProtocolError::new(ErrorCode::Internal, "host stopped")
-}
-
-fn not_found(what: String) -> ProtocolError {
-    ProtocolError::new(ErrorCode::NotFound, format!("{what} not found"))
-}
-
-fn invalid_request(message: impl Into<String>) -> ProtocolError {
-    ProtocolError::new(ErrorCode::InvalidRequest, message)
 }

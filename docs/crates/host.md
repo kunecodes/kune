@@ -20,7 +20,7 @@ host.shutdown().await;
 - `Host::shutdown(self)` (async, any executor): stops the actor and its thread actors (each stops its session gracefully and writes its `SessionEnded`), shuts the runtime down (5 s timeout), waits for the store thread to checkpoint and close the database, and resolves once the host thread is done. Every open connection's `rx` then returns `None`. Dropping a `Host` also stops it, without waiting.
 - `Connection { tx: mpsc::Sender<ClientMessage>, rx: mpsc::Receiver<HostMessage> }`: bounded tokio channels (256). `tokio::sync` doesn't need a tokio runtime, so GPUI's executor can use them directly. This is the in-process transport; other transports bridge onto it.
 - `Store`, `StoreHandle`, `StoreError`: see [Store](#store).
-- `HostError`: `Store(StoreError)`, `Runtime(io::Error)`, `Spawn(io::Error)` (host or store thread).
+- `HostError`: everything that can fail in the host, for `Host::start` and for commands; see [Errors](#errors).
 
 ## Modules
 
@@ -28,6 +28,7 @@ host.shutdown().await;
 | --- | --- |
 | `host` | `Host`, the host actor and `HostLog` (the host stream) |
 | `connection` | `Connection`, the task serving each one, and the per-stream forwarding tasks |
+| `error` | `HostError` and its mapping to `ProtocolError` |
 | `thread` | `ThreadHandle` and the thread actor, which owns a `ThreadLog` (the thread stream) |
 | `store` | `Store` over `rusqlite`, and `StoreHandle` |
 | `git` | `git::run(cwd, args)` |
@@ -107,11 +108,32 @@ A thread actor is a tokio task per active thread. It owns the thread's `ThreadLo
 Each connection task follows the protocol's handshake and subscription rules:
 
 1. The first message must be `Hello`. Anything else gets `Rejected` (`InvalidRequest`) and the connection closes; an incompatible major version gets `Rejected` (`VersionMismatch`, from `ProtocolVersion::check`). Otherwise the host answers `Welcome` with `ProtocolVersion::CURRENT`, the identity's ID and name, and the crate version.
-2. `Request`: each runs in its own task, so a slow command doesn't hold up pings or events. Responses can arrive out of order, and before or after the events the command caused; they carry the request's ID.
+2. `Request`: each runs in its own task, so a slow command doesn't hold up pings or events. The command's `HostError` becomes a `ProtocolError` here, the only place errors cross into the protocol. Responses can arrive out of order, and before or after the events the command caused; they carry the request's ID.
 3. `Subscribe { stream, since }` starts a forwarding task for that stream, replacing any earlier one for the same stream. It sends the snapshot or replay, then live events (and deltas, for threads). If it falls more than the broadcast buffer behind (`Lagged`), it sends a fresh snapshot instead of failing. If a thread's actor stops (idle shutdown), it resubscribes with `since` set to the last event it sent, which starts a new actor and replays anything missed. `Unsubscribe` stops the task. A subscription to an unknown or removed thread sends nothing and ends.
 4. `Ping` gets `Pong`. A second `Hello` and `Unknown` are ignored.
 
 The task ends when the client drops its `tx` or the host stops, and aborts its forwarding tasks. Forwarding tasks also end when the client's `rx` is dropped.
+
+## Errors
+
+`HostError` (a `thiserror` enum in `error.rs`) is what the host actor, thread actors and `Host::start` fail with. Commands return `Result<Reply, HostError>` all the way to the connection, which converts with `From<HostError> for ProtocolError`:
+
+| `HostError` | `ErrorCode` | Message |
+| --- | --- | --- |
+| `InvalidRequest(msg)` | `InvalidRequest` | `msg` |
+| `NotARepo { path, source }` (git failed on a path that isn't in a repo) | `InvalidRequest` | `<path> is not a git repository` |
+| `NotFound(what)` | `NotFound` | `<what> not found` |
+| `InvalidState(msg)` | `InvalidState` | `msg` |
+| `Git(GitError::Failed)` | `InvalidState` | `git: <stderr>` |
+| `Harness(NotInstalled)` | `InvalidState` | `<name> is not installed` |
+| `Unsupported(msg)` (e.g. `Command::Unknown`) | `Unsupported` | `msg` |
+| `Harness(Unsupported)` | `Unsupported` | its message |
+| `Store(_)` | `Internal` | `failed to access the host database` |
+| `Git(GitError::Spawn)`, `Harness(Spawn)` | `Internal` | `failed to run git`, `failed to start <name>` |
+| `Stopped` (the host stopped, or the actor went away before answering) | `Internal` | `the host stopped before answering` |
+| `Runtime(io::Error)`, `Spawn(io::Error)` (from `Host::start` only) | `Internal` | their message |
+
+`HostError::code()` gives the code without converting. `Internal` errors are logged at error level with their whole source chain when converted; the client gets only the summary, so database and OS details stay on the host.
 
 ## Store
 
@@ -141,7 +163,7 @@ The host runs the `git` CLI through `tokio::process` rather than `git2` or `gix`
 - `git::add_worktree(repo, path, branch)`: `git worktree add -b <branch> <path> HEAD`. Git creates missing parent directories.
 - `git::restore_worktree(repo, path, branch)`: `git worktree add <path> <branch>`, for a branch that already exists.
 - `git::remove_worktree(repo, path)`: `git worktree remove <path>`, keeping the branch. Never forced, so git refuses if the worktree has modified or untracked files. If the directory is already gone, runs `git worktree prune` instead.
-- `GitError`: `Spawn(io::Error)` (git couldn't run; commands answer `Internal`), `Failed { args, stderr }` for a non-zero exit (commands answer `InvalidState` with `git: <stderr>`, except `CreateProject`'s repo check, which is `InvalidRequest`).
+- `GitError`: `Spawn(io::Error)` (git couldn't run), `Failed { args, stderr }` for a non-zero exit. Commands wrap it in `HostError::Git`, except `CreateProject`'s repo check, which becomes `NotARepo`; see [Errors](#errors).
 
 ### Worktrees
 
@@ -231,6 +253,7 @@ A harness that plays scripted turns, public so integration tests can register it
 
 ## Tests
 
+- `error.rs`: `HostError` to `ProtocolError` codes and messages, and internal errors hiding their cause.
 - `store.rs`: migrations, upserts, cascading deletes, event replay, gaps, sessions, ending open sessions as `Stopped`, closing checkpointing the WAL, `StoreHandle`.
 - `thread.rs`: `ThreadLog` emit/reload, replay after `since`, snapshots while an item is in progress (including delta text); `status_of` through a session's life, status changes reaching the host, idle actors asking to stop only without subscribers, commands refused without a session, a fake session's events and session row being recorded.
 - `harness/fake.rs`: a scripted turn's output order, approvals, interrupts and stop.

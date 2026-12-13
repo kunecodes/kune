@@ -112,7 +112,7 @@ impl Session {
                 let host = self.host.clone();
                 let tx = self.tx.clone();
                 tokio::spawn(async move {
-                    let result = host.request(command).await;
+                    let result = host.request(command).await.map_err(ProtocolError::from);
                     let _ = tx.send(HostMessage::Response { id, result }).await;
                 });
             }

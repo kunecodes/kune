@@ -1,9 +1,8 @@
 use std::{path::PathBuf, sync::Arc, time::Duration};
 
 use protocol::{
-    ApprovalDecision, ApprovalId, ContentBlock, EndReason, ErrorCode, HarnessId, ItemStatus,
-    ProtocolError, Reply, Seq, Session, SessionId, ThreadDelta, ThreadEvent, ThreadId, ThreadState,
-    ThreadStatus, Timestamp,
+    ApprovalDecision, ApprovalId, ContentBlock, EndReason, HarnessId, ItemStatus, Reply, Seq,
+    Session, SessionId, ThreadDelta, ThreadEvent, ThreadId, ThreadState, ThreadStatus, Timestamp,
 };
 use tokio::{
     sync::{broadcast, mpsc, oneshot},
@@ -12,8 +11,8 @@ use tokio::{
 };
 
 use crate::{
-    Start,
-    harness::{Harness, HarnessError, HarnessInput, HarnessOutput, HarnessSession, StartOptions},
+    HostError, Start,
+    harness::{Harness, HarnessInput, HarnessOutput, HarnessSession, StartOptions},
     host::HostSender,
     store::{StoreError, StoreHandle},
 };
@@ -54,7 +53,7 @@ enum ThreadMsg {
     },
     Command {
         command: ThreadCommand,
-        reply: oneshot::Sender<Result<Reply, ProtocolError>>,
+        reply: oneshot::Sender<Result<Reply, HostError>>,
     },
 }
 
@@ -114,7 +113,7 @@ impl ThreadHandle {
     pub fn command(
         &self,
         command: ThreadCommand,
-        reply: oneshot::Sender<Result<Reply, ProtocolError>>,
+        reply: oneshot::Sender<Result<Reply, HostError>>,
     ) {
         let _ = self.tx.send(ThreadMsg::Command { command, reply });
     }
@@ -252,7 +251,7 @@ impl ThreadActor {
         }
     }
 
-    async fn command(&mut self, command: ThreadCommand) -> Result<Reply, ProtocolError> {
+    async fn command(&mut self, command: ThreadCommand) -> Result<Reply, HostError> {
         match command {
             ThreadCommand::SendMessage { content } => {
                 if self.log.state.active_turn.is_some() {
@@ -285,10 +284,7 @@ impl ThreadActor {
                     .iter()
                     .any(|a| a.id == approval_id)
                 {
-                    return Err(ProtocolError::new(
-                        ErrorCode::NotFound,
-                        format!("approval {approval_id} not found"),
-                    ));
+                    return Err(HostError::NotFound(format!("approval {approval_id}")));
                 }
                 self.send_input(HarnessInput::ResolveApproval {
                     approval_id,
@@ -302,7 +298,7 @@ impl ThreadActor {
 
     /// Starts a session, resuming the harness's last session ID if there is one, and records
     /// `SessionStarted`.
-    async fn start_session(&mut self) -> Result<(), ProtocolError> {
+    async fn start_session(&mut self) -> Result<(), HostError> {
         let Some(harness) = self.harness.clone() else {
             return Err(invalid_state(format!(
                 "harness {} is not available",
@@ -324,7 +320,7 @@ impl ThreadActor {
             resume,
             model: None,
         };
-        let HarnessSession { input, output } = harness.start(opts).map_err(harness_error)?;
+        let HarnessSession { input, output } = harness.start(opts)?;
         let session = Session {
             id: session_id,
             thread_id: self.thread_id,
@@ -336,9 +332,8 @@ impl ThreadActor {
             end_reason: None,
         };
         if let Err(error) = self.record_session(session.clone()).await {
-            tracing::error!(thread_id = ?self.thread_id, %error, "failed to record session");
             let _ = input.try_send(HarnessInput::Stop);
-            return Err(ProtocolError::new(ErrorCode::Internal, "failed to save"));
+            return Err(error.into());
         }
         self.session = Some(RunningSession {
             session,
@@ -348,7 +343,7 @@ impl ThreadActor {
         Ok(())
     }
 
-    async fn send_input(&mut self, input: HarnessInput) -> Result<(), ProtocolError> {
+    async fn send_input(&mut self, input: HarnessInput) -> Result<(), HostError> {
         let Some(session) = &self.session else {
             return Err(invalid_state("no session is running"));
         };
@@ -471,21 +466,8 @@ impl ThreadActor {
     }
 }
 
-fn invalid_state(message: impl Into<String>) -> ProtocolError {
-    ProtocolError::new(ErrorCode::InvalidState, message)
-}
-
-fn harness_error(error: HarnessError) -> ProtocolError {
-    match error {
-        HarnessError::NotInstalled(_) => invalid_state(error.to_string()),
-        HarnessError::Unsupported(_) => {
-            ProtocolError::new(ErrorCode::Unsupported, error.to_string())
-        }
-        HarnessError::Spawn { .. } => {
-            tracing::error!(%error, "failed to start harness");
-            ProtocolError::new(ErrorCode::Internal, error.to_string())
-        }
-    }
+fn invalid_state(message: impl Into<String>) -> HostError {
+    HostError::InvalidState(message.into())
 }
 
 /// A pending approval outranks the turn it interrupts; a crash only shows once nothing is
@@ -586,8 +568,8 @@ impl ThreadLog {
 #[cfg(test)]
 mod tests {
     use protocol::{
-        Approval, HarnessId, Item, ItemId, ItemKind, Project, ProjectId, Session, SessionId,
-        Thread, TurnId,
+        Approval, ErrorCode, HarnessId, Item, ItemId, ItemKind, Project, ProjectId, Session,
+        SessionId, Thread, TurnId,
     };
 
     use super::*;
@@ -843,10 +825,7 @@ mod tests {
         handle.stop().await;
     }
 
-    async fn command(
-        handle: &ThreadHandle,
-        command: ThreadCommand,
-    ) -> Result<Reply, ProtocolError> {
+    async fn command(handle: &ThreadHandle, command: ThreadCommand) -> Result<Reply, HostError> {
         let (reply, rx) = oneshot::channel();
         handle.command(command, reply);
         rx.await.unwrap()
@@ -866,10 +845,13 @@ mod tests {
         let err = command(&handle, ThreadCommand::Interrupt)
             .await
             .unwrap_err();
-        assert_eq!(err.code, ErrorCode::InvalidState);
+        assert_eq!(err.code(), ErrorCode::InvalidState);
         let err = command(&handle, message("hi")).await.unwrap_err();
-        assert_eq!(err.code, ErrorCode::InvalidState);
-        assert_eq!(command(&handle, ThreadCommand::Stop).await, Ok(Reply::Ok));
+        assert_eq!(err.code(), ErrorCode::InvalidState);
+        assert_eq!(
+            command(&handle, ThreadCommand::Stop).await.unwrap(),
+            Reply::Ok
+        );
         handle.stop().await;
     }
 
@@ -887,7 +869,7 @@ mod tests {
         let (reply, rx) = oneshot::channel();
         handle.subscribe(None, reply);
         let mut updates = rx.await.unwrap().updates;
-        assert_eq!(command(&handle, message("hello")).await, Ok(Reply::Ok));
+        assert_eq!(command(&handle, message("hello")).await.unwrap(), Reply::Ok);
 
         let mut events = Vec::new();
         loop {
