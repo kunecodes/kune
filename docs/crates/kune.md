@@ -35,7 +35,16 @@ Only one app process runs per Kune home directory. Debug and release builds use 
 ## Notes
 
 - Release builds on Windows use `windows_subsystem = "windows"` to hide the console; debug builds keep it for logs and panics.
-- App icon (Windows): `build.rs` renders `assets/logo/logo.svg`, or `logo.dev.svg` when debug assertions are on (the same switch as `~/.kune.dev`), to a multi-size `.ico` with `resvg` and embeds it with `winresource` as icon resource 1. GPUI loads the window and taskbar icon from that resource. macOS and Linux get their icon from the app bundle or `.desktop` file, which don't exist yet.
+- App icon: `build.rs` renders `assets/logo/logo.svg`, or `logo.dev.svg` when debug assertions are on (the same switch as `~/.kune.dev`), with `resvg`.
+  - Windows: a multi-size `.ico`, embedded with `winresource` as icon resource 1. GPUI loads the window and taskbar icon from that resource.
+  - macOS: `kune.icns` in the build script's `OUT_DIR`, inset to Apple's icon grid (824 of 1024 px). `scripts/bundle.ts` copies it into the app bundle.
+  - Linux: none yet (needs a `.desktop` file).
+
+## macOS bundle
+
+`bun scripts/bundle.ts` builds `target/release/Kune.app` (`codes.kune.Kune`); `--dev` builds `target/debug/Kune Dev.app` (`codes.kune.Kune-Dev`) instead. It builds with `--message-format=json-render-diagnostics` to find the build script's `OUT_DIR`, writes `Info.plist`, copies the binary and `AppIcon.icns`, and signs ad hoc (`codesign --sign -`). Distribution still needs a Developer ID signature and notarization.
+
+On macOS, `scripts/dev.ts` runs the app from `Kune Dev.app` too, so the dock shows its name and icon.
 - On macOS, `gpui_platform` needs the `font-kit` feature or no text renders (it's off by default and only logs a warning).
 - On macOS, `gpui_platform` is built with `runtime_shaders`, so Metal shaders compile at app startup instead of at build time. This lets the app build without Xcode's Metal Toolchain, at a small startup cost.
 - The root view is [`AppShell`](app_shell.md).
@@ -53,4 +62,4 @@ Only one app process runs per Kune home directory. Debug and release builds use 
 cargo run -p kune
 ```
 
-Dev loop: `bun scripts/dev.ts` rebuilds and relaunches on changes under `crates/` or `assets/`. It runs a copy (`target/debug/kune-dev`) so Windows can rebuild while the app is open; a failed build keeps the previous app running. Theme JSON edits skip the restart and reload live.
+Dev loop: `bun scripts/dev.ts` rebuilds and relaunches on changes under `crates/` or `assets/`. It runs a copy (`target/debug/kune-dev`, or `Kune Dev.app` on macOS) so Windows can rebuild while the app is open; a failed build keeps the previous app running. Theme JSON edits skip the restart and reload live.

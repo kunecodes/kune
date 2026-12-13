@@ -6,11 +6,13 @@
 import { copyFileSync, existsSync, statSync, watch } from "node:fs";
 import { join } from "node:path";
 import type { Subprocess } from "bun";
+import { cargoBuild, writeBundle } from "./bundle";
 
 const root = join(import.meta.dir, "..");
 const ext = process.platform === "win32" ? ".exe" : "";
 const built = join(root, "target", "debug", `kune${ext}`);
 // Running a copy keeps the built exe unlocked, so Windows can rebuild while the app is open.
+// On macOS the copy goes into target/debug/Kune Dev.app, for the dock icon and name.
 const running = join(root, "target", "debug", `kune-dev${ext}`);
 
 let app: Subprocess | undefined;
@@ -34,17 +36,15 @@ async function cycle() {
   while (true) {
     pending = false;
     const before = existsSync(built) ? statSync(built).mtimeMs : 0;
-    const build = Bun.spawn(["cargo", "build", "-p", "kune"], {
-      cwd: root,
-      stdio: ["inherit", "inherit", "inherit"],
-    });
-    const ok = (await build.exited) === 0;
+    const build = await cargoBuild(false);
     if (pending) continue;
-    if (ok) {
+    if (build.ok) {
       if (app && statSync(built).mtimeMs === before) break;
       await stop();
-      copyFileSync(built, running);
-      app = Bun.spawn([running], { cwd: root, stdio: ["inherit", "inherit", "inherit"] });
+      let exe = running;
+      if (process.platform === "darwin" && build.icns) exe = writeBundle(true, built, build.icns);
+      else copyFileSync(built, running);
+      app = Bun.spawn([exe], { cwd: root, stdio: ["inherit", "inherit", "inherit"] });
       console.log("\n▶ kune running\n");
     } else {
       console.log("\n✗ build failed, keeping the previous app\n");

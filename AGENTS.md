@@ -39,6 +39,8 @@ Workspace crates live in `crates/`. Each has a doc in `docs/crates/`; read it be
 
 `bun scripts/dev.ts` rebuilds and relaunches the app on every change under `crates/` or `assets/`; theme JSON reloads live without a restart. If it's running, don't `cargo run` yourself.
 
+macOS app bundle: `bun scripts/bundle.ts` (`--dev` for the debug build).
+
 ## Server
 
 `server/` is a separate Bun + Hono app. [docs/server.md](docs/server.md)
