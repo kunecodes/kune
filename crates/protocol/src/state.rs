@@ -16,17 +16,12 @@ pub struct Gap {
 
 #[derive(Clone, Default, PartialEq, Eq, Debug, Serialize, Deserialize)]
 pub struct HostState {
-    pub seq: Seq,
     pub projects: Vec<Project>,
     pub threads: Vec<Thread>,
 }
 
 impl HostState {
-    /// Ignores duplicates (`seq` at or below the current one) and fails on a skipped `seq`.
-    pub fn apply(&mut self, seq: Seq, event: &HostEvent) -> Result<(), Gap> {
-        if !advance(&mut self.seq, seq)? {
-            return Ok(());
-        }
+    pub fn apply(&mut self, event: &HostEvent) {
         match event {
             HostEvent::ProjectAdded(project) | HostEvent::ProjectUpdated(project) => {
                 upsert(&mut self.projects, project.clone(), |p| p.id);
@@ -43,7 +38,6 @@ impl HostState {
             }
             HostEvent::Unknown => {}
         }
-        Ok(())
     }
 }
 

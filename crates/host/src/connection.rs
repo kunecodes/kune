@@ -2,11 +2,14 @@ use std::sync::Arc;
 
 use identity::Identity;
 use protocol::{
-    ClientMessage, ErrorCode, HostMessage, HostState, ProtocolError, ProtocolVersion, Stream,
+    ClientMessage, ErrorCode, HostEvent, HostMessage, ProtocolError, ProtocolVersion, Stream,
 };
-use tokio::sync::mpsc;
+use tokio::sync::{
+    broadcast::{self, error::RecvError},
+    mpsc,
+};
 
-use crate::HostError;
+use crate::{HostError, commands, shared::Shared};
 
 const CHANNEL_CAPACITY: usize = 256;
 
@@ -36,7 +39,7 @@ impl Connection {
     }
 }
 
-pub(crate) async fn serve(peer: Peer, identity: Arc<Identity>) {
+pub(crate) async fn serve(peer: Peer, identity: Arc<Identity>, core: Shared) {
     let Peer { mut rx, tx } = peer;
     let Some(hello) = rx.recv().await else {
         return;
@@ -67,30 +70,58 @@ pub(crate) async fn serve(peer: Peer, identity: Arc<Identity>) {
     }
     tracing::info!(?device_id, client_name, client_version, "client connected");
 
-    while let Some(message) = rx.recv().await {
-        let reply = match message {
-            ClientMessage::Request { id, command } => {
-                let error = HostError::Unsupported(format!("{command:?} is not implemented yet"));
-                Some(HostMessage::Response {
-                    id,
-                    result: Err(error.into()),
-                })
+    let mut host_events = None;
+    loop {
+        let reply = tokio::select! {
+            message = rx.recv() => {
+                let Some(message) = message else { break };
+                match message {
+                    ClientMessage::Request { id, command } => {
+                        let (tx, core) = (tx.clone(), core.clone());
+                        tokio::spawn(async move {
+                            let result = commands::handle(&core, command).await.map_err(|error| {
+                                if error.code() == ErrorCode::Internal {
+                                    tracing::error!(error = %error_chain(&error), "request failed");
+                                }
+                                ProtocolError::from(error)
+                            });
+                            let _ = tx.send(HostMessage::Response { id, result }).await;
+                        });
+                        None
+                    }
+                    ClientMessage::Subscribe { stream: Stream::Host, .. } => {
+                        match subscribe_host(&core, &mut host_events).await {
+                            Ok(snapshot) => Some(snapshot),
+                            Err(_) => break,
+                        }
+                    }
+                    ClientMessage::Unsubscribe { stream: Stream::Host } => {
+                        host_events = None;
+                        None
+                    }
+                    ClientMessage::Subscribe { .. } | ClientMessage::Unsubscribe { .. } => None,
+                    ClientMessage::Ping => Some(HostMessage::Pong),
+                    ClientMessage::Hello { .. } => {
+                        tracing::warn!("ignoring a second hello");
+                        None
+                    }
+                    ClientMessage::Unknown => None,
+                }
             }
-            // Nothing is stored yet, so the host stream is an empty snapshot and threads don't
-            // exist.
-            ClientMessage::Subscribe {
-                stream: Stream::Host,
-                ..
-            } => Some(HostMessage::HostSnapshot {
-                state: HostState::default(),
-            }),
-            ClientMessage::Subscribe { .. } | ClientMessage::Unsubscribe { .. } => None,
-            ClientMessage::Ping => Some(HostMessage::Pong),
-            ClientMessage::Hello { .. } => {
-                tracing::warn!("ignoring a second hello");
-                None
-            }
-            ClientMessage::Unknown => None,
+            event = next_event(&mut host_events) => match event {
+                Ok(event) => Some(HostMessage::HostEvent { event }),
+                Err(RecvError::Lagged(missed)) => {
+                    tracing::debug!(?device_id, missed, "client fell behind, resending the snapshot");
+                    match subscribe_host(&core, &mut host_events).await {
+                        Ok(snapshot) => Some(snapshot),
+                        Err(_) => break,
+                    }
+                }
+                Err(RecvError::Closed) => {
+                    host_events = None;
+                    None
+                }
+            },
         };
         if let Some(reply) = reply
             && tx.send(reply).await.is_err()
@@ -99,4 +130,33 @@ pub(crate) async fn serve(peer: Peer, identity: Arc<Identity>) {
         }
     }
     tracing::info!(?device_id, "client disconnected");
+}
+
+async fn subscribe_host(
+    core: &Shared,
+    host_events: &mut Option<broadcast::Receiver<HostEvent>>,
+) -> Result<HostMessage, HostError> {
+    let (state, events) = core.with(|core| core.subscribe()).await?;
+    *host_events = Some(events);
+    Ok(HostMessage::HostSnapshot { state })
+}
+
+async fn next_event(
+    events: &mut Option<broadcast::Receiver<HostEvent>>,
+) -> Result<HostEvent, RecvError> {
+    match events {
+        Some(events) => events.recv().await,
+        None => std::future::pending().await,
+    }
+}
+
+fn error_chain(error: &dyn std::error::Error) -> String {
+    let mut chain = error.to_string();
+    let mut source = error.source();
+    while let Some(error) = source {
+        chain.push_str(": ");
+        chain.push_str(&error.to_string());
+        source = error.source();
+    }
+    chain
 }

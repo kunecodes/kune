@@ -33,8 +33,8 @@ It depends on `protocol` and GPUI, not on `host`: a remote client won't embed a 
 ### Connecting
 
 1. `transport.connect()`, then `Hello` with `ProtocolVersion::CURRENT` and the `ClientInfo`. Requests can be sent from here on; the host handles them after the handshake.
-2. `Welcome` sets `Connected` and subscribes to the host stream and every open thread, each with `since: Some(store.seq)`, or `None` for a store that hasn't had its first snapshot (`Some(Seq::ZERO)` would get a thread a full replay, which an unloaded store ignores). `Rejected` sets `Disconnected { error: Rejected(..) }`.
-3. When the connection closes or can't be made, pending requests fail with `Disconnected`, the status goes to `Reconnecting { attempt }`, and it calls `transport.connect()` again after a backoff (0.5 s doubling up to 10 s; the first attempt after a working connection waits 0.5 s). After the next `Welcome` every subscription is renewed from its store's `seq` (step 2), and the host's replay rules do the rest: a `since` it can't replay from gets a snapshot. No keepalive yet: an in-process connection has no network to time out. A rejection retries the same way, except `VersionMismatch`, which stays `Disconnected` for good.
+2. `Welcome` sets `Connected` and subscribes to the host stream (`since: None`) and to every open thread with `since: Some(store.seq)`, or `None` for a thread store that hasn't had its first snapshot (`Some(Seq::ZERO)` would get a full replay, which an unloaded store ignores). `Rejected` sets `Disconnected { error: Rejected(..) }`.
+3. When the connection closes or can't be made, pending requests fail with `Disconnected`, the status goes to `Reconnecting { attempt }`, and it calls `transport.connect()` again after a backoff (0.5 s doubling up to 10 s; the first attempt after a working connection waits 0.5 s). After the next `Welcome` every subscription is renewed (step 2): the host stream starts over with a fresh snapshot, and threads go by the host's replay rules (a `since` it can't replay from gets a snapshot). No keepalive yet: an in-process connection has no network to time out. A rejection retries the same way, except `VersionMismatch`, which stays `Disconnected` for good.
 4. The read loop handles `Welcome`, `Rejected`, `Response` and `Pong`, hands `HostSnapshot`/`HostEvent` to the `HostStore`, and `ThreadSnapshot`/`ThreadEvent`/`ThreadDelta` to that thread's store if it's open (dropped otherwise).
 
 ### Requests
@@ -61,10 +61,8 @@ let task = Client::global(cx).create_thread(project_id, HarnessId::CLAUDE_CODE, 
 
 ### Keeping current
 
-- On every `Welcome` the client subscribes to `Stream::Host` with `since: None` until a snapshot has arrived, then `Some(state.seq)`, so a reconnect replays what it missed (or gets a snapshot if the host can't replay it, e.g. after a host restart).
-- `HostSnapshot` replaces the state; `HostEvent` goes through `HostState::apply`. Each change notifies and emits one `HostStoreEvent`; duplicates do neither.
-- A `Gap` resubscribes with `since: Some(state.seq)` (the host replaces the old subscription). Further gaps are ignored until an event applies or a snapshot arrives, since events still in flight from the old subscription would gap too.
-- Events before the first snapshot are ignored: a store with nothing subscribes with `since: None`, so a snapshot is on its way and anything earlier is left over from an older subscription.
+- On every `Welcome` the client subscribes to `Stream::Host`; the host answers with a snapshot, then live events. Until that snapshot arrives the store keeps showing what it had.
+- `HostSnapshot` replaces the state, whenever it comes; `HostEvent` goes through `HostState::apply`. Each change notifies and emits one `HostStoreEvent`; an `Unknown` event does neither.
 
 ### Events
 
@@ -84,7 +82,7 @@ cx.subscribe(&host_store, |this, _, event, cx| {
 - `Client::open_thread(thread_id, cx)` returns the open store for that thread if there is one (the `Client` keeps a `ThreadId → WeakEntity` map), so two views of a thread share it. Otherwise it makes one and, if connected, subscribes with `since: None`.
 - The store's `on_release` sends `Unsubscribe` once the last handle is dropped, so subscriptions follow what's on screen. While disconnected nothing is sent: the next `Welcome` only resubscribes stores that are still open.
 - Read methods: `thread_id()`, `items()`, `pending_approvals()`, `sessions()`, `active_turn()`, `usage()` (summed over completed turns), `is_loading()` (true until the first snapshot).
-- Applies `ThreadSnapshot`, `ThreadEvent` (`ThreadState::apply`) and `ThreadDelta` (`apply_delta`). Gaps and events before the first snapshot work as in the `HostStore`.
+- Applies `ThreadSnapshot`, `ThreadEvent` (`ThreadState::apply`) and `ThreadDelta` (`apply_delta`). A `Gap` resubscribes with `since: Some(state.seq)` (the host replaces the old subscription); further gaps are ignored until an event applies or a snapshot arrives, since events still in flight from the old subscription would gap too. Events before the first snapshot are ignored: a snapshot is on its way, and anything earlier is left over from an older subscription.
 - Every change calls `cx.notify()`, including once per delta; GPUI merges notifies into one render per frame, so there's no batching of our own.
 
 ### Events
@@ -116,11 +114,11 @@ Unit tests drive the `Client` with a `FakeTransport` that hands out channel pair
   - the handshake; a version mismatch never retrying; any other rejection retrying
   - out-of-order replies; a reply of the wrong variant; timeouts
   - a dropped connection failing pending requests; backoff doubling to its cap; a failed connect retrying on schedule
-  - after a reconnect, the host stream and every open thread resubscribing from their `seq`s
-  - the host stream feeding the `HostStore`: subscribing on welcome, a gap resubscribing once
+  - after a reconnect, the host stream resubscribing and every open thread resubscribing from its `seq`
+  - the host stream feeding the `HostStore`: subscribing on welcome, keeping the old state across a reconnect until the new snapshot replaces it
   - `open_thread` sharing one store and sending `Unsubscribe` only when the last handle goes
   - a thread stream feeding its store: a thread opened before connecting subscribes on welcome; snapshot, event and delta; a gap
-- `host_store.rs`: the read methods' sorting; events applying and emitting, including a removed project's threads; resubscribing once per gap.
+- `host_store.rs`: the read methods' sorting; events applying and emitting, including a removed project's threads; a later snapshot replacing everything.
 - `thread_store.rs`:
   - loading
   - the splice events for inserts, updates and deltas (none for a finished item)

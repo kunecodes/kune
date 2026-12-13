@@ -30,8 +30,10 @@ pub fn init(identity: Identity, cx: &mut App) -> anyhow::Result<()> {
         name: "kune".into(),
         version: env!("CARGO_PKG_VERSION").into(),
     };
-    let host =
-        Arc::new(Host::start(HostConfig::new(identity)).context("failed to start the host")?);
+    let host = Arc::new(
+        Host::start(HostConfig::new(identity, paths::host_db_file()))
+            .context("failed to start the host")?,
+    );
     cx.set_global(LocalHost(host.clone()));
     client::init(InProcessTransport(host), info, cx);
     cx.on_app_quit(|cx| {

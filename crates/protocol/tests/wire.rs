@@ -208,12 +208,10 @@ fn golden_host_messages() {
     );
     golden(
         HostMessage::HostEvent {
-            seq: Seq(7),
             event: HostEvent::ProjectAdded(project()),
         },
         json!({
             "type": "host_event",
-            "seq": 7,
             "event": {
                 "type": "project_added",
                 "id": ID_2,
@@ -418,17 +416,14 @@ fn every_message_round_trips() {
         }),
         HostMessage::HostSnapshot {
             state: HostState {
-                seq: Seq(2),
                 projects: vec![project()],
                 threads: vec![thread()],
             },
         },
         HostMessage::HostEvent {
-            seq: Seq(3),
             event: HostEvent::ThreadUpdated(thread()),
         },
         HostMessage::HostEvent {
-            seq: Seq(4),
             event: HostEvent::ThreadRemoved { thread_id: THREAD },
         },
         HostMessage::ThreadSnapshot {
@@ -521,7 +516,6 @@ fn unknown_variants_decode_instead_of_failing() {
 fn unknown_fields_are_ignored() {
     let message: HostMessage = serde_json::from_value(json!({
         "type": "host_event",
-        "seq": 1,
         "added_in_0_2": true,
         "event": {
             "type": "project_added",
@@ -536,7 +530,6 @@ fn unknown_fields_are_ignored() {
     assert_eq!(
         message,
         HostMessage::HostEvent {
-            seq: Seq(1),
             event: HostEvent::ProjectAdded(project()),
         }
     );

@@ -204,10 +204,6 @@ fn unknown_events_still_advance_the_seq() {
     let mut state = ThreadState::new(THREAD);
     state.apply(Seq(1), &ThreadEvent::Unknown).unwrap();
     assert_eq!(state.seq, Seq(1));
-
-    let mut host = HostState::default();
-    host.apply(Seq(1), &HostEvent::Unknown).unwrap();
-    assert_eq!(host.seq, Seq(1));
 }
 
 #[test]
@@ -246,38 +242,19 @@ fn host_state_tracks_projects_and_threads() {
         HostEvent::ThreadCreated(other.clone()),
         HostEvent::ThreadUpdated(running.clone()),
     ];
-    for (seq, event) in (1..).map(Seq).zip(&events) {
-        state.apply(seq, event).unwrap();
+    for event in &events {
+        state.apply(event);
     }
     assert_eq!(state.projects, [project]);
     assert_eq!(state.threads, [running, other.clone()]);
 
-    state
-        .apply(Seq(5), &HostEvent::ThreadRemoved { thread_id: THREAD })
-        .unwrap();
+    state.apply(&HostEvent::ThreadRemoved { thread_id: THREAD });
     assert_eq!(state.threads, [other]);
 
-    assert_eq!(
-        state.apply(
-            Seq(7),
-            &HostEvent::ProjectRemoved {
-                project_id: PROJECT
-            }
-        ),
-        Err(Gap {
-            expected: Seq(6),
-            got: Seq(7),
-        })
-    );
-    state
-        .apply(
-            Seq(6),
-            &HostEvent::ProjectRemoved {
-                project_id: PROJECT,
-            },
-        )
-        .unwrap();
+    state.apply(&HostEvent::Unknown);
+    state.apply(&HostEvent::ProjectRemoved {
+        project_id: PROJECT,
+    });
     assert!(state.projects.is_empty());
     assert!(state.threads.is_empty());
-    assert_eq!(state.seq, Seq(6));
 }

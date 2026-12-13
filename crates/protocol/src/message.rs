@@ -23,8 +23,9 @@ pub enum ClientMessage {
         id: RequestId,
         command: Command,
     },
-    /// `since: Some(n)` replays the events after `n` if the host still has them; otherwise,
-    /// and for `None`, the host sends a snapshot first. Live events follow either way.
+    /// The host stream is a `HostSnapshot`, then live `HostEvent`s; `since` is ignored. For a
+    /// thread, `since: Some(n)` replays the events after `n` if the host still has them;
+    /// otherwise, and for `None`, a snapshot comes first. Live events follow either way.
     Subscribe {
         stream: Stream,
         since: Option<Seq>,
@@ -55,11 +56,11 @@ pub enum HostMessage {
         #[serde(with = "result")]
         result: Result<Reply, ProtocolError>,
     },
+    /// Can arrive again mid-stream, e.g. when the client fell behind; it replaces everything.
     HostSnapshot {
         state: HostState,
     },
     HostEvent {
-        seq: Seq,
         event: HostEvent,
     },
     ThreadSnapshot {

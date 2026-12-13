@@ -70,10 +70,9 @@ impl Store {
         Ok(deleted > 0)
     }
 
-    pub fn close(self) -> Result<(), StoreError> {
+    pub fn checkpoint(&self) -> Result<(), StoreError> {
         self.conn
             .pragma_update(None, "wal_checkpoint", "TRUNCATE")?;
-        self.conn.close().map_err(|(_, error)| error)?;
         Ok(())
     }
 
@@ -139,7 +138,7 @@ mod tests {
         let store = Store::open(&path).unwrap();
         assert_eq!(store.schema_version().unwrap(), MIGRATIONS.len());
         store.put_project(&project("kune")).unwrap();
-        store.close().unwrap();
+        drop(store);
 
         let store = Store::open(&path).unwrap();
         assert_eq!(store.schema_version().unwrap(), MIGRATIONS.len());
@@ -244,14 +243,15 @@ mod tests {
     }
 
     #[test]
-    fn closing_checkpoints_the_wal() {
+    fn checkpoint_truncates_the_wal() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("host.db");
         let store = Store::open(&path).unwrap();
         store.put_project(&project("kune")).unwrap();
         let wal = dir.path().join("host.db-wal");
         assert!(std::fs::metadata(&wal).unwrap().len() > 0);
-        store.close().unwrap();
-        assert!(std::fs::metadata(&wal).map_or(true, |m| m.len() == 0));
+        store.checkpoint().unwrap();
+        assert_eq!(std::fs::metadata(&wal).unwrap().len(), 0);
+        assert_eq!(store.projects().unwrap().len(), 1);
     }
 }

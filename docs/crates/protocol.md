@@ -41,9 +41,7 @@ The common types are re-exported at the crate root.
 
 ## Streams
 
-Each stream has its own `Seq`:
-
-- **Host stream** (`HostEvent`): the sidebar. `ProjectAdded`/`Updated`/`Removed`, `ThreadCreated`/`Updated`/`Removed`. Updates carry the whole `Project` or `Thread`.
+- **Host stream** (`HostEvent`): the sidebar. `ProjectAdded`/`Updated`/`Removed`, `ThreadCreated`/`Updated`/`Removed`. Updates carry the whole `Project` or `Thread`. No `Seq`: subscribing gets a `HostSnapshot`, then live events.
 - **Thread stream** (`ThreadEvent`), one per thread and persisted with its `Seq`: `SessionStarted`/`Ended`, `TurnStarted`/`Completed`, `ItemStarted`/`Completed`, `ApprovalRequested`/`Resolved`. The `Seq` is per thread, not per session, so one thread's history is one ordered log across harness restarts.
 - **Deltas** (`ThreadDelta`): `Text { item_id, text }` and `ToolOutput { item_id, chunk }`. Ephemeral: no `Seq`, never stored. The `ItemCompleted` that follows has the full content.
 
@@ -61,9 +59,10 @@ Each stream has its own `Seq`:
 
 ### Subscribing and replay
 
-- `since: Some(n)`: the host replays the events after `n` if it still has them; otherwise it sends a snapshot first. `None` always gets a snapshot. Live events follow either way.
+- Host stream: `since` is ignored. The host sends a `HostSnapshot`, then every `HostEvent` after it. A client always gets a fresh snapshot when it reconnects, and the host can send another one mid-stream (e.g. the client fell behind); each snapshot replaces everything.
+- Thread streams: `since: Some(n)` makes the host replay the events after `n` if it still has them; otherwise it sends a snapshot first. `None` always gets a snapshot. Live events follow either way.
 - Deltas aren't stored, so replaying events can't rebuild the text of an item still in progress. The host should send a snapshot instead of a replay when the thread has an in-progress item.
-- Clients apply each event with `apply`; a `Gap` means they missed something and should resubscribe with `since: Some(state.seq)`.
+- Clients apply each thread event with `apply`; a `Gap` means they missed something and should resubscribe with `since: Some(state.seq)`.
 
 ### Commands
 
@@ -78,14 +77,15 @@ Each stream has its own `Seq`:
 - Enums with data use `#[serde(tag = "type", rename_all = "snake_case")]`; unit-only enums are snake_case strings.
 - Every enum a peer receives has an `#[serde(other)] Unknown` variant (`ToolKind` uses `Other`), so messages from a newer peer with the same major version still decode. Unknown fields are ignored.
 - Only struct or newtype-of-struct variants. A newtype wrapping another tagged enum (or a `Vec`) clashes with the `"type"` key or can't be serialized; wrap it in a struct field instead (`Reply::Harnesses { harnesses }`). A struct used as a newtype variant must never get a field named `type`.
-- An `Unknown` event still advances the stream's `Seq`.
+- An `Unknown` thread event still advances the stream's `Seq`.
 - `tests/wire.rs` pins the JSON of the main messages. If one of those tests fails, the wire format changed.
 
 ## State and reducer
 
-`HostState { seq, projects, threads }` and `ThreadState { thread_id, seq, sessions, items, pending_approvals, active_turn, usage }` are both the client's model and the snapshots the host sends. The host and clients run the same code:
+`HostState { projects, threads }` and `ThreadState { thread_id, seq, sessions, items, pending_approvals, active_turn, usage }` are both the client's model and the snapshots the host sends. The host and clients run the same code:
 
-- `apply(seq, &event) -> Result<(), Gap>`: `seq <= self.seq` is a duplicate and is ignored; `self.seq + 1` is applied; anything else returns `Gap { expected, got }` and leaves the state alone.
+- `HostState::apply(&event)`: applies the event as it is.
+- `ThreadState::apply(seq, &event) -> Result<(), Gap>`: `seq <= self.seq` is a duplicate and is ignored; `self.seq + 1` is applied; anything else returns `Gap { expected, got }` and leaves the state alone.
 - `ThreadState::new(thread_id)`, `ThreadState::apply_delta(&delta) -> bool`: appends to the matching item if it's in progress and of the right kind (text to an assistant message or reasoning item, chunks to a tool call's `output`). Deltas for unknown or finished items are dropped.
 - Rules:
   - `ItemStarted`/`ItemCompleted` replace the item with the same ID, or append it. Same for sessions, approvals, projects and threads.

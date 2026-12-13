@@ -436,15 +436,10 @@ async fn session(
                     .host_store
                     .update(cx, |store, cx| store.apply_snapshot(state, cx));
             }
-            HostMessage::HostEvent { seq, event } => {
-                let resubscribe = inner
+            HostMessage::HostEvent { event } => {
+                inner
                     .host_store
-                    .update(cx, |store, cx| store.apply_event(seq, &event, cx));
-                if let Some(since) = resubscribe
-                    && subscribe(&tx, Stream::Host, Some(since)).await.is_err()
-                {
-                    break Ended::Closed { welcomed };
-                }
+                    .update(cx, |store, cx| store.apply_event(&event, cx));
             }
             HostMessage::ThreadSnapshot { thread_id, state } => {
                 if let Some(store) = inner.thread_store(thread_id) {
@@ -487,10 +482,7 @@ async fn subscribe_all(
     tx: &mpsc::Sender<ClientMessage>,
     cx: &mut AsyncApp,
 ) -> Result<(), Closed> {
-    let since = inner
-        .host_store
-        .update(cx, |store, _| store.subscribe_since());
-    subscribe(tx, Stream::Host, since).await?;
+    subscribe(tx, Stream::Host, None).await?;
     for store in inner.open_threads() {
         let (thread_id, since) =
             store.update(cx, |store, _| (store.thread_id(), store.subscribe_since()));
@@ -579,12 +571,12 @@ mod tests {
             });
         }
 
-        fn subscribed_host(&mut self) -> Option<Seq> {
+        fn subscribed_host(&mut self) {
             match self.recv() {
                 ClientMessage::Subscribe {
                     stream: Stream::Host,
-                    since,
-                } => since,
+                    since: None,
+                } => {}
                 other => panic!("expected a host subscription, got {other:?}"),
             }
         }
@@ -624,10 +616,10 @@ mod tests {
         (transport, host)
     }
 
-    fn connect(host: &mut FakeHost, cx: &mut TestAppContext) -> Option<Seq> {
+    fn connect(host: &mut FakeHost, cx: &mut TestAppContext) {
         host.welcome();
         cx.run_until_parked();
-        host.subscribed_host()
+        host.subscribed_host();
     }
 
     fn status(cx: &mut TestAppContext) -> ConnectionStatus {
@@ -755,7 +747,7 @@ mod tests {
 
         cx.executor().advance_clock(MAX_BACKOFF);
         cx.run_until_parked();
-        assert_eq!(connect(&mut next, cx), None);
+        connect(&mut next, cx);
         assert!(matches!(status(cx), ConnectionStatus::Connected { .. }));
         assert_eq!(transport.attempts(), 2);
     }
@@ -780,33 +772,16 @@ mod tests {
     #[gpui::test]
     fn host_stream_feeds_the_store(cx: &mut TestAppContext) {
         let (transport, mut host) = start(cx);
-        assert_eq!(connect(&mut host, cx), None);
+        connect(&mut host, cx);
 
         let state = protocol::HostState {
-            seq: Seq(10),
             projects: vec![project("a")],
             threads: vec![],
         };
         host.send(HostMessage::HostSnapshot { state });
         let event = |name| protocol::HostEvent::ProjectAdded(project(name));
-        host.send(HostMessage::HostEvent {
-            seq: Seq(11),
-            event: event("b"),
-        });
+        host.send(HostMessage::HostEvent { event: event("b") });
         cx.run_until_parked();
-        assert_eq!(host_projects(cx), ["a", "b"]);
-
-        host.send(HostMessage::HostEvent {
-            seq: Seq(13),
-            event: event("d"),
-        });
-        host.send(HostMessage::HostEvent {
-            seq: Seq(14),
-            event: event("e"),
-        });
-        cx.run_until_parked();
-        assert_eq!(host.subscribed_host(), Some(Seq(11)));
-        assert!(host.rx.try_recv().is_err());
         assert_eq!(host_projects(cx), ["a", "b"]);
 
         let mut next = transport.push();
@@ -814,8 +789,16 @@ mod tests {
         cx.run_until_parked();
         cx.executor().advance_clock(MAX_BACKOFF);
         cx.run_until_parked();
-        assert_eq!(connect(&mut next, cx), Some(Seq(11)));
+        connect(&mut next, cx);
         assert_eq!(host_projects(cx), ["a", "b"]);
+
+        let state = protocol::HostState {
+            projects: vec![project("c")],
+            threads: vec![],
+        };
+        next.send(HostMessage::HostSnapshot { state });
+        cx.run_until_parked();
+        assert_eq!(host_projects(cx), ["c"]);
     }
 
     fn open(thread_id: ThreadId, cx: &mut TestAppContext) -> Entity<ThreadStore> {
@@ -865,7 +848,7 @@ mod tests {
         let thread_id = ThreadId::generate();
         let store = open(thread_id, cx);
         cx.run_until_parked();
-        assert_eq!(connect(&mut host, cx), None);
+        connect(&mut host, cx);
         assert_eq!(host.subscribed_thread(thread_id), None);
         assert!(store.read_with(cx, |store, _| store.is_loading()));
 
@@ -908,7 +891,7 @@ mod tests {
         cx.run_until_parked();
         cx.executor().advance_clock(MAX_BACKOFF);
         cx.run_until_parked();
-        assert_eq!(connect(&mut next, cx), None);
+        connect(&mut next, cx);
         assert_eq!(next.subscribed_thread(thread_id), Some(Seq(6)));
     }
 
@@ -930,10 +913,7 @@ mod tests {
         cx.run_until_parked();
         host.subscribed_thread(thread_id);
         host.send(HostMessage::HostSnapshot {
-            state: HostState {
-                seq: Seq(10),
-                ..Default::default()
-            },
+            state: HostState::default(),
         });
         let mut state = ThreadState::new(thread_id);
         state.seq = Seq(5);
@@ -961,7 +941,7 @@ mod tests {
         cx.run_until_parked();
         assert_eq!(transport.attempts(), 3);
 
-        assert_eq!(connect(&mut next, cx), Some(Seq(10)));
+        connect(&mut next, cx);
         assert_eq!(next.subscribed_thread(thread_id), Some(Seq(5)));
         assert!(next.rx.try_recv().is_err());
         assert!(matches!(status(cx), ConnectionStatus::Connected { .. }));

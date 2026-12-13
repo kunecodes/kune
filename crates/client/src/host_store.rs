@@ -1,13 +1,12 @@
 use std::cmp::Reverse;
 
 use gpui::{Context, EventEmitter};
-use protocol::{HostEvent, HostState, Project, ProjectId, Seq, Thread, ThreadId};
+use protocol::{HostEvent, HostState, Project, ProjectId, Thread, ThreadId};
 
 #[derive(Default)]
 pub struct HostStore {
     state: HostState,
     loaded: bool,
-    catching_up: bool,
 }
 
 /// Every change also notifies.
@@ -62,34 +61,14 @@ impl HostStore {
         self.state.threads.iter().find(|t| t.id == id)
     }
 
-    /// The `since` for a fresh host subscription: replay from where this store is, or a
-    /// snapshot if it has nothing yet.
-    pub(crate) fn subscribe_since(&mut self) -> Option<Seq> {
-        self.catching_up = false;
-        self.loaded.then_some(self.state.seq)
-    }
-
     pub(crate) fn apply_snapshot(&mut self, state: HostState, cx: &mut Context<Self>) {
         self.state = state;
         self.loaded = true;
-        self.catching_up = false;
         cx.emit(HostStoreEvent::Snapshot);
         cx.notify();
     }
 
-    /// Returns the `since` to resubscribe with after a gap, once per gap: the events still in
-    /// flight from the old subscription would gap too. Ignores events before the first
-    /// snapshot, since one is on its way and they're left over from an earlier subscription.
-    pub(crate) fn apply_event(
-        &mut self,
-        seq: Seq,
-        event: &HostEvent,
-        cx: &mut Context<Self>,
-    ) -> Option<Seq> {
-        if !self.loaded {
-            return None;
-        }
-        let before = self.state.seq;
+    pub(crate) fn apply_event(&mut self, event: &HostEvent, cx: &mut Context<Self>) {
         let removed_threads: Vec<ThreadId> = match event {
             HostEvent::ProjectRemoved { project_id } => self
                 .state
@@ -100,18 +79,7 @@ impl HostStore {
                 .collect(),
             _ => Vec::new(),
         };
-        if let Err(gap) = self.state.apply(seq, event) {
-            if self.catching_up {
-                return None;
-            }
-            tracing::debug!(%gap, "host stream gap, resubscribing");
-            self.catching_up = true;
-            return Some(self.state.seq);
-        }
-        if self.state.seq == before {
-            return None;
-        }
-        self.catching_up = false;
+        self.state.apply(event);
         for thread_id in removed_threads {
             cx.emit(HostStoreEvent::ThreadRemoved(thread_id));
         }
@@ -122,11 +90,10 @@ impl HostStore {
             HostEvent::ThreadCreated(thread) => HostStoreEvent::ThreadCreated(thread.id),
             HostEvent::ThreadUpdated(thread) => HostStoreEvent::ThreadUpdated(thread.id),
             HostEvent::ThreadRemoved { thread_id } => HostStoreEvent::ThreadRemoved(*thread_id),
-            HostEvent::Unknown => return None,
+            HostEvent::Unknown => return,
         };
         cx.emit(change);
         cx.notify();
-        None
     }
 }
 
@@ -182,7 +149,6 @@ mod tests {
         let archived = thread(a.id, 2, true);
         let other = thread(ProjectId::generate(), 4, false);
         let state = HostState {
-            seq: Seq(10),
             projects: vec![a.clone()],
             threads: vec![old.clone(), archived.clone(), other, new.clone()],
         };
@@ -203,23 +169,14 @@ mod tests {
         let a = project("a");
         let t = thread(a.id, 1, false);
         let state = HostState {
-            seq: Seq(10),
             projects: vec![a.clone()],
             threads: vec![t.clone()],
         };
         store.update(cx, |store, cx| {
             store.apply_snapshot(state, cx);
-            let b = project("b");
-            assert_eq!(
-                store.apply_event(Seq(11), &HostEvent::ProjectAdded(b), cx),
-                None
-            );
-            assert_eq!(
-                store.apply_event(Seq(11), &HostEvent::ProjectAdded(project("c")), cx),
-                None
-            );
-            let removed = HostEvent::ProjectRemoved { project_id: a.id };
-            assert_eq!(store.apply_event(Seq(12), &removed, cx), None);
+            store.apply_event(&HostEvent::ProjectAdded(project("b")), cx);
+            store.apply_event(&HostEvent::Unknown, cx);
+            store.apply_event(&HostEvent::ProjectRemoved { project_id: a.id }, cx);
             assert_eq!(store.projects().len(), 1);
             assert_eq!(store.thread(t.id), None);
         });
@@ -233,21 +190,19 @@ mod tests {
     }
 
     #[gpui::test]
-    fn gap_resubscribes_once(cx: &mut TestAppContext) {
+    fn a_later_snapshot_replaces_everything(cx: &mut TestAppContext) {
         let (store, _) = store(cx);
         store.update(cx, |store, cx| {
-            assert_eq!(store.subscribe_since(), None);
+            assert!(!store.is_loaded());
+            store.apply_event(&HostEvent::ProjectAdded(project("a")), cx);
             let state = HostState {
-                seq: Seq(10),
-                ..Default::default()
+                projects: vec![project("b")],
+                threads: vec![],
             };
             store.apply_snapshot(state, cx);
-            let added = |p| HostEvent::ProjectAdded(project(p));
-            assert_eq!(store.apply_event(Seq(12), &added("a"), cx), Some(Seq(10)));
-            assert_eq!(store.apply_event(Seq(13), &added("b"), cx), None);
-            assert_eq!(store.apply_event(Seq(11), &added("c"), cx), None);
-            assert_eq!(store.apply_event(Seq(13), &added("d"), cx), Some(Seq(11)));
-            assert_eq!(store.subscribe_since(), Some(Seq(11)));
+            assert!(store.is_loaded());
+            let names: Vec<_> = store.projects().iter().map(|p| p.name.as_str()).collect();
+            assert_eq!(names, ["b"]);
         });
     }
 }
