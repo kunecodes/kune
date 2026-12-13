@@ -4,7 +4,7 @@ The host: owns projects, threads and their harness processes, persists them in S
 
 Clients only ever talk to it in protocol messages, over a `Connection`. There is no separate Rust API for the UI: the in-process app and a remote client speak the same protocol.
 
-Working so far: the handshake, project and thread CRUD with git worktrees, the host stream (snapshot, live events, replay on reconnect), and thread-stream subscriptions with replay from the database. Nothing runs a harness yet, so threads never get events.
+Working so far: the handshake, project and thread CRUD with git worktrees, the host stream (snapshot, live events, replay on reconnect), thread-stream subscriptions with replay from the database, and harness sessions behind the channel-based `Harness` trait, driven in tests by `FakeHarness`. The Claude Code adapter isn't written yet: `ClaudeCode::start` answers `Unsupported`.
 
 ## API
 
@@ -14,7 +14,7 @@ let conn: Connection = host.connect();
 host.shutdown().await;
 ```
 
-- `HostConfig { identity, db_file, worktrees_dir, claude_path }`: everything the host needs from outside. `HostConfig::new(identity)` uses `paths::host_db_file()` and `paths::worktrees_dir()` and looks `claude` up on `PATH`. The app fills it from its settings; the host never reads the `settings` crate. `identity` gives the `host_id` and `host_name` in `Welcome`, and later the Noise keys.
+- `HostConfig { identity, db_file, worktrees_dir, claude_path, harnesses }`: everything the host needs from outside. `HostConfig::new(identity)` uses `paths::host_db_file()` and `paths::worktrees_dir()`, looks `claude` up on `PATH`, and adds no harnesses. `harnesses: Vec<Arc<dyn Harness>>` are added to the built-in ones (only `ClaudeCode` so far); one with a built-in's ID replaces it. Tests register a `FakeHarness` here. The app fills it from its settings; the host never reads the `settings` crate. `identity` gives the `host_id` and `host_name` in `Welcome`, and later the Noise keys.
 - `Host::start(config) -> Result<Host, HostError>`: opens the store, loads projects and threads, starts the store thread, builds the runtime, then runs the host actor on a thread named `kune-host`. Store and runtime errors come back directly. The database's parent directory must exist.
 - `Host::connect() -> Connection`: a new in-process connection, served by its own task in the host runtime. Works after `shutdown` too, but the connection closes immediately.
 - `Host::shutdown(self)` (async, any executor): stops the actor and its thread actors, shuts the runtime down (5 s timeout), waits for the store thread to close the database, and resolves once the host thread is done. Every open connection's `rx` then returns `None`. Dropping a `Host` also stops it, without waiting.
@@ -31,8 +31,9 @@ host.shutdown().await;
 | `thread` | `ThreadHandle` and the thread actor, which owns a `ThreadLog` (the thread stream) |
 | `store` | `Store` over `rusqlite`, and `StoreHandle` |
 | `git` | `git::run(cwd, args)` |
-| `harness` | The `Harness` trait, `harness::all(&config)` |
+| `harness` | The `Harness` trait and its session types |
 | `harness::claude_code` | `ClaudeCode` |
+| `harness::fake` | `FakeHarness`, `FakeStep` |
 
 Only `git` and `harness` are public modules; the rest is re-exported at the root as needed.
 
@@ -56,9 +57,9 @@ Each command writes to the store first and only then emits its host event, so no
 | `RemoveProject { project_id }` | Stops the project's thread actors, removes the worktrees of its unarchived threads (best effort, see [Worktrees](#worktrees)), deletes the project (cascading to its threads, sessions and events), emits `ProjectRemoved`, replies `Ok` |
 | `CreateThread { project_id, harness, title, worktree }` | The project must exist (`NotFound`) and the harness must be known (`InvalidRequest`). `title` defaults to `New thread`. With `worktree`, creates the thread's worktree first; if git fails (e.g. a repo with no commits) it answers `InvalidState` with git's message and creates nothing. Without it, the thread runs in the project folder. Emits `ThreadCreated`, replies `Thread` |
 | `RenameThread { thread_id, title }` | `title` is trimmed and must not be empty. Emits `ThreadUpdated`, replies `Thread` |
-| `ArchiveThread { thread_id, archived }` | No change if it already has that value. Otherwise removes (archiving) or restores (unarchiving) the thread's worktree, if it has one; if git refuses, answers `InvalidState` and nothing changes. Emits `ThreadUpdated`, replies `Thread` |
+| `ArchiveThread { thread_id, archived }` | No change if it already has that value. Otherwise stops the thread's actor (and so its session), then removes (archiving) or restores (unarchiving) the thread's worktree, if it has one; if git refuses, answers `InvalidState` and nothing changes. Emits `ThreadUpdated`, replies `Thread` |
 | `ListHarnesses` | Each harness's `info()` |
-| `SendMessage`, `Interrupt`, `StopThread`, `ResolveApproval` | Routed to the thread's actor, which answers `Unsupported` until harness sessions exist |
+| `SendMessage`, `Interrupt`, `StopThread`, `ResolveApproval` | Routed to the thread's actor (see [Threads](#threads)) |
 | `Unknown` | `Unsupported` |
 
 Missing projects and threads are `NotFound`.
@@ -74,13 +75,21 @@ The host stream isn't logged: projects and threads are stored as current rows, a
 
 ## Threads
 
-A thread actor is a tokio task per active thread. It owns the thread's `ThreadLog` (the `ThreadState`, whose `seq` gives the next `Seq`, and the broadcast channel for subscribers) and, once harness sessions exist, the running session.
+A thread actor is a tokio task per active thread. It owns the thread's `ThreadLog` (the `ThreadState`, whose `seq` gives the next `Seq`, and the broadcast channel for subscribers) and the running harness session, if any.
 
-- `ThreadHandle::spawn(thread_id, generation, status, env)` starts one in the host runtime. The host starts it when the thread is subscribed to or sent a command, or at start if the thread was running, and restarts it if it has stopped. `generation` is a counter the host increments per spawn. `status` is what the host currently shows. `ThreadEnv` holds the `StoreHandle`, a `HostSender` back to the host actor, and the idle timeout (60 s).
+- `ThreadHandle::spawn(spec, generation, env)` starts one in the host runtime. The host starts it when the thread is subscribed to or sent a command, or at start if the thread was running, and restarts it if it has stopped. `generation` is a counter the host increments per spawn. `ThreadSpec` carries the thread ID, the status the host currently shows, the thread's harness (`None` if the host has no harness with that ID), and the `cwd`: the worktree, or the project folder. `ThreadEnv` holds the `StoreHandle`, a `HostSender` back to the host actor, and the idle timeout (60 s).
 - On start, the actor loads its `ThreadLog`, then ends any session still open in the log with `SessionEnded { reason: Crashed { message: "the host stopped" } }`: nothing is running when an actor starts, so such a session was cut off. If loading fails, it logs the error and exits, and whatever was waiting on it gets nothing.
-- Messages: `Subscribe { since, reply }` and `Command { command, reply }`. Subscribing goes through the message loop, so the snapshot (or replay) and the subscriber's registration happen in one step. Commands answer `Unsupported` for now.
+- The loop handles messages and the session's output in one `select!`. Messages: `Subscribe { since, reply }` and `Command { command, reply }`. Subscribing goes through the message loop, so the snapshot (or replay) and the subscriber's registration happen in one step.
+- Commands, each answering `Ok` once handed to the session:
+  - `SendMessage`: `InvalidState` while a turn is running. Starts a session if none is running, then sends `UserMessage`.
+  - `Interrupt`: `InvalidState` unless a session is running a turn. Sends `Interrupt`.
+  - `Stop`: sends `Stop` if a session is running; otherwise does nothing.
+  - `ResolveApproval`: `NotFound` unless the approval is pending. Sends `ResolveApproval`.
+- **Starting a session**: `Harness::start` with a new `SessionId`, the `cwd`, and `resume` set to the newest `harness_session_id` among the thread's sessions. The actor saves the session row and emits `SessionStarted`. An unavailable or uninstalled harness answers `InvalidState`, an unimplemented one `Unsupported`, and a failed spawn `Internal`.
+- **Session output**: `Event` is emitted as is; `Delta` goes to `ThreadLog::delta`; `HarnessSessionId` is saved on the session row and re-emitted as `SessionStarted` (the reducer replaces the earlier copy); `Exited(reason)` saves the session's end and emits `SessionEnded`. An output channel that closes without `Exited` ends the session as `Crashed`. A failed write is logged.
+- **Stopping**: when the host drops the handle (idle, archive, project removal, shutdown), the actor sends `Stop` to a running session and records its output until it exits; after 3 s it records the session as `Stopped` anyway. So a clean host shutdown leaves sessions `Stopped`, and only a crash leaves them open for the next start to mark `Crashed`.
 - **Status**: after each event the actor works out the thread's status (`status_of`): `AwaitingApproval` if approvals are pending, else `Running` if a turn is active, else `Errored` if the last session crashed, else `Idle`. Approvals come first because they happen during a turn and would never show otherwise. When the status changes, it sends `ThreadStatus` to the host actor.
-- **Idle shutdown**: after the idle timeout with no messages and no subscribers (and, later, no running session), the actor sends `ThreadIdle` once. The host drops the handle; the actor handles anything already queued and exits when its inbox closes. A subscriber that arrived in that window sees its stream close and resubscribes, which starts a new actor.
+- **Idle shutdown**: after the idle timeout with no messages, no subscribers and no running session, the actor sends `ThreadIdle` once. The host drops the handle; the actor handles anything already queued and exits when its inbox closes. A subscriber that arrived in that window sees its stream close and resubscribes, which starts a new actor.
 - `ThreadLog::load` replays the thread's stored events through the shared reducer (`ThreadState::apply`). There are no snapshot rows; add them only if loading gets slow.
 - `ThreadLog::emit(event)` is the write path for every thread event, in this order:
   1. Assign the next `Seq`.
@@ -91,7 +100,7 @@ A thread actor is a tokio task per active thread. It owns the thread's `ThreadLo
   If the write fails, nothing changes and the error is returned. A client never sees an event a crash would lose.
 - `ThreadLog::delta(delta)` applies a delta and broadcasts it only if it changed something. Deltas are never written.
 - `subscribe(since)`: a snapshot while any item is in progress (replay can't rebuild streamed text, and a lagging subscriber may have missed deltas). Otherwise `since` equal to the current `Seq` replays nothing, an older `since` replays the events after it from the store, and `None` or a `since` ahead of the thread gets a snapshot. A failed replay falls back to a snapshot.
-- The actor's `emit` wraps `ThreadLog::emit` and then updates the status. Only ending orphaned sessions calls it so far; `delta` has no callers yet. Harness sessions will use both.
+- The actor's `emit` wraps `ThreadLog::emit` and then updates the status; every event goes through it.
 
 ## Connections
 
@@ -145,15 +154,53 @@ The host runs the `git` CLI through `tokio::process` rather than `git2` or `gix`
 
 ## Harnesses
 
-- `Harness: Send + Sync`: `id() -> HarnessId`, `name()`, `binary() -> Option<&Path>` (the resolved executable, `None` if not installed) and a provided `info() -> HarnessInfo` (`available` is `binary().is_some()`, `version` is `None` for now).
-- `ClaudeCode::new(path)`: resolves `path`, or `claude` on `PATH`, with `which` at construction.
+Sessions talk over channels instead of async methods, so `dyn Harness` works without `async-trait`.
+
+```rust
+pub trait Harness: Send + Sync + 'static {
+    fn info(&self) -> HarnessInfo;  // id, name, available, version
+    fn start(&self, opts: StartOptions) -> Result<HarnessSession, HarnessError>;
+}
+```
+
+- `start` is called inside the host runtime, so an adapter can `tokio::spawn` its tasks. The host finds a thread's harness by `info().id`.
+- `StartOptions { session_id, thread_id, cwd, resume, model }`. `resume` is the harness's own ID of an earlier session to continue.
+- `HarnessSession { input: mpsc::Sender<HarnessInput>, output: mpsc::Receiver<HarnessOutput> }`. Dropping `input` asks the adapter to shut down.
+- `HarnessInput`: `UserMessage(Vec<ContentBlock>)`, `ResolveApproval { approval_id, decision }`, `Interrupt`, `Stop`.
+- `HarnessOutput`: `Event(ThreadEvent)`, `Delta(ThreadDelta)`, `HarnessSessionId(String)`, `Exited(EndReason)` (always the last output).
+- The adapter makes the `TurnId`s and `ItemId`s and sends finished protocol events: turns, items (including the user's message), approvals and their resolution. The thread actor only numbers, stores and broadcasts them. Session lifecycle is the actor's: it emits `SessionStarted` and turns `Exited` into `SessionEnded`.
+- `HarnessError`: `NotInstalled(name)`, `Spawn { name, source }`, `Unsupported(message)`.
+
+### ClaudeCode
+
+`ClaudeCode::new(path)` resolves `path`, or `claude` on `PATH`, with `which` at construction; `binary()` returns it. `info()` is available if it was found. `start` answers `NotInstalled` without a binary, and `Unsupported` otherwise, until the adapter is written.
+
+### FakeHarness
+
+A harness that plays scripted turns, public so integration tests can register it through `HostConfig::harnesses`. Most session tests run against it.
+
+- `FakeHarness::new()`, ID `FakeHarness::id()` (`"fake"`), always available.
+- `push_turn(steps)` appends a turn to a script shared by every session. Each `UserMessage` plays the next turn, or replies `DEFAULT_REPLY` once the script runs out.
+- A turn sends `TurnStarted` and the user's message as a completed item, plays its steps, then `TurnCompleted` (`Completed`, 1 input and 1 output token).
+- `FakeStep`:
+  - `Text(text)`: an assistant message, one `Text` delta per word.
+  - `ToolCall { name, input, output }`: the output comes as one `ToolOutput` delta.
+  - `Approval { title }`: requests an approval and waits for the decision, then sends `ApprovalResolved`. An interrupt denies it and ends the turn as `Interrupted`.
+  - `Hang`: waits for an interrupt (the turn ends as `Interrupted`).
+  - `SessionId(id)`: sends `HarnessSessionId`.
+  - `Crash { code }`: exits with `Crashed { code }`.
+- `Stop` exits with `Stopped`, at any point.
+- `starts()` and `inputs()` return every `StartOptions` and `HarnessInput` received, for assertions.
 
 ## Tests
 
 - `store.rs`: migrations, upserts, cascading deletes, event replay, gaps, sessions, `StoreHandle`.
-- `thread.rs`: `ThreadLog` emit/reload, replay after `since`, snapshots while an item is in progress (including delta text); `status_of` through a session's life, status changes reaching the host, open sessions ending as crashed on start, idle actors asking to stop only without subscribers, commands getting an answer.
+- `thread.rs`: `ThreadLog` emit/reload, replay after `since`, snapshots while an item is in progress (including delta text); `status_of` through a session's life, status changes reaching the host, open sessions ending as crashed on start, idle actors asking to stop only without subscribers, commands refused without a session, a fake session's events and session row being recorded.
+- `harness/fake.rs`: a scripted turn's output order, approvals, interrupts and stop.
 - `git.rs`: `run` in a directory, `toplevel` from a subdirectory, adding/removing/restoring a worktree (the branch survives), a dirty worktree refusing removal, pruning a deleted worktree, failures.
+- `tests/common/` holds the helpers shared by the integration tests: starting a host with a `FakeHarness`, git repos, connecting, requests and subscriptions.
 - `tests/host.rs` drives a real `Host` through `Connection`s (projects are fresh repos with one commit): the handshake and both rejections, requests and pings, snapshot then live host events, a subdirectory adding its repo's root, worktree threads (path, branch, checkout), archiving and unarchiving, uncommitted work blocking archive, worktrees needing a commit, persistence across restarts (an old `since` gets a snapshot), replay from the recent buffer on reconnect, project removal cleaning up worktrees, command validation, a thread snapshot, thread commands reaching the thread's actor, a thread cut off by a restart ending up `Errored`, and shutdown.
+- `tests/sessions.rs` runs sessions end to end against `FakeHarness`: a turn whose events and deltas rebuild exactly the host's snapshot on the client, resuming the harness session ID, worktree threads running in their worktree, approvals, interrupts and refusing a second turn, a crash leaving the thread `Errored` until the next session, shutdown stopping a running session cleanly, and archiving stopping the session first.
 
 ## Dependencies
 

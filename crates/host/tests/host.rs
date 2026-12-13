@@ -1,160 +1,15 @@
-use std::{
-    path::{Path, PathBuf},
-    process,
-};
+mod common;
 
-use host::{Connection, Host, HostConfig, Store};
+use std::path::{Path, PathBuf};
+
+use common::*;
+use host::Store;
 use identity::Identity;
 use protocol::{
-    ClientMessage, Command, ContentBlock, DeviceId, EndReason, ErrorCode, HarnessId, HostEvent,
-    HostMessage, HostState, Project, ProjectId, ProtocolError, ProtocolVersion, Reply, RequestId,
-    Seq, Session, SessionId, Stream, Thread, ThreadEvent, ThreadId, ThreadStatus, Timestamp,
+    ClientMessage, Command, ContentBlock, EndReason, ErrorCode, HarnessId, HostEvent, HostMessage,
+    Project, ProjectId, ProtocolVersion, Reply, Seq, Session, SessionId, Stream, Thread,
+    ThreadEvent, ThreadId, ThreadStatus, Timestamp,
 };
-use tempfile::TempDir;
-
-fn start_in(dir: &Path) -> Host {
-    let identity = Identity::load_or_create_in(dir).unwrap();
-    let config = HostConfig {
-        db_file: dir.join("host.db"),
-        worktrees_dir: dir.join("worktrees"),
-        claude_path: Some("/nonexistent/claude".into()),
-        ..HostConfig::new(identity)
-    };
-    Host::start(config).unwrap()
-}
-
-fn start() -> (TempDir, Host) {
-    let dir = tempfile::tempdir().unwrap();
-    let host = start_in(dir.path());
-    (dir, host)
-}
-
-fn git(dir: &Path, args: &[&str]) -> Result<String, String> {
-    let output = process::Command::new("git")
-        .args(args)
-        .current_dir(dir)
-        .output()
-        .unwrap();
-    let text = |bytes: &[u8]| String::from_utf8_lossy(bytes).trim().to_owned();
-    if output.status.success() {
-        Ok(text(&output.stdout))
-    } else {
-        Err(text(&output.stderr))
-    }
-}
-
-/// A fresh git repository at `<dir>/<name>` with no commits.
-fn empty_repo(dir: &Path, name: &str) -> PathBuf {
-    let repo = dir.join(name);
-    std::fs::create_dir_all(&repo).unwrap();
-    git(&repo, &["init", "-q"]).unwrap();
-    repo
-}
-
-/// A git repository at `<dir>/repo` with one commit.
-fn repo(dir: &Path) -> PathBuf {
-    let repo = empty_repo(dir, "repo");
-    let commit = [
-        "-c",
-        "user.name=Kune",
-        "-c",
-        "user.email=kune@example.com",
-        "-c",
-        "commit.gpgsign=false",
-        "commit",
-        "-q",
-        "--allow-empty",
-        "-m",
-        "init",
-    ];
-    git(&repo, &commit).unwrap();
-    repo
-}
-
-fn hello(version: ProtocolVersion) -> ClientMessage {
-    ClientMessage::Hello {
-        version,
-        device_id: DeviceId::generate(),
-        client_name: "test".into(),
-        client_version: "0.0.0".into(),
-    }
-}
-
-async fn send(conn: &Connection, message: ClientMessage) {
-    conn.tx.send(message).await.unwrap();
-}
-
-async fn recv(conn: &mut Connection) -> HostMessage {
-    conn.rx.recv().await.expect("connection closed")
-}
-
-async fn connect(host: &Host) -> Connection {
-    let mut conn = host.connect();
-    send(&conn, hello(ProtocolVersion::CURRENT)).await;
-    let welcome = recv(&mut conn).await;
-    assert!(
-        matches!(welcome, HostMessage::Welcome { .. }),
-        "{welcome:?}"
-    );
-    conn
-}
-
-/// Sends a request and returns its result along with any other messages that arrived before
-/// the response. Events and responses travel independently, so either may come first.
-async fn request_with(
-    conn: &mut Connection,
-    command: Command,
-) -> (Result<Reply, ProtocolError>, Vec<HostMessage>) {
-    let id = RequestId::generate();
-    send(conn, ClientMessage::Request { id, command }).await;
-    let mut others = Vec::new();
-    loop {
-        match recv(conn).await {
-            HostMessage::Response { id: got, result } if got == id => return (result, others),
-            other => others.push(other),
-        }
-    }
-}
-
-async fn request(conn: &mut Connection, command: Command) -> Result<Reply, ProtocolError> {
-    request_with(conn, command).await.0
-}
-
-async fn subscribe(conn: &mut Connection, stream: Stream, since: Option<Seq>) {
-    send(conn, ClientMessage::Subscribe { stream, since }).await;
-}
-
-async fn host_snapshot(conn: &mut Connection, since: Option<Seq>) -> HostState {
-    subscribe(conn, Stream::Host, since).await;
-    match recv(conn).await {
-        HostMessage::HostSnapshot { state } => state,
-        other => panic!("expected a host snapshot, got {other:?}"),
-    }
-}
-
-async fn create_project(conn: &mut Connection, root: &Path) -> Project {
-    let command = Command::CreateProject {
-        root: root.to_str().unwrap().into(),
-        name: None,
-    };
-    match request(conn, command).await.unwrap() {
-        Reply::Project { project } => project,
-        other => panic!("expected a project, got {other:?}"),
-    }
-}
-
-async fn create_thread(conn: &mut Connection, project: &Project, worktree: bool) -> Thread {
-    let command = Command::CreateThread {
-        project_id: project.id,
-        harness: HarnessId::CLAUDE_CODE,
-        title: None,
-        worktree,
-    };
-    match request(conn, command).await.unwrap() {
-        Reply::Thread { thread } => thread,
-        other => panic!("expected a thread, got {other:?}"),
-    }
-}
 
 #[tokio::test]
 async fn handshake_welcomes_with_host_identity() {
@@ -217,9 +72,17 @@ async fn answers_requests_and_pings() {
     else {
         panic!("expected harnesses");
     };
-    assert_eq!(harnesses.len(), 1);
-    assert_eq!(harnesses[0].id, HarnessId::CLAUDE_CODE);
-    assert!(!harnesses[0].available);
+    let ids: Vec<_> = harnesses
+        .iter()
+        .map(|h| (h.id.clone(), h.available))
+        .collect();
+    assert_eq!(
+        ids,
+        [
+            (HarnessId::CLAUDE_CODE, false),
+            (host::FakeHarness::id(), true)
+        ]
+    );
 
     let err = request(&mut conn, Command::Unknown).await.unwrap_err();
     assert_eq!(err.code, ErrorCode::Unsupported);
@@ -574,9 +437,10 @@ async fn thread_commands_go_to_the_thread() {
         .unwrap_err();
     assert_eq!(err.code, ErrorCode::NotFound);
 
-    // Answered by the thread's actor, which has no harness session yet.
+    // Answered by the thread's actor, which can't start Claude Code here.
     let err = request(&mut conn, send(thread.id)).await.unwrap_err();
-    assert_eq!(err.code, ErrorCode::Unsupported);
+    assert_eq!(err.code, ErrorCode::InvalidState);
+    assert!(err.message.contains("not installed"), "{}", err.message);
 
     let archive = Command::ArchiveThread {
         thread_id: thread.id,

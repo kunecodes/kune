@@ -21,7 +21,7 @@ use crate::{
     git::{self, GitError},
     harness::Harness,
     store::{Store, StoreError, StoreHandle},
-    thread::{ThreadCommand, ThreadEnv, ThreadHandle, ThreadSubscription},
+    thread::{ThreadCommand, ThreadEnv, ThreadHandle, ThreadSpec, ThreadSubscription},
 };
 
 const HOST_EVENT_BUFFER: usize = 1024;
@@ -154,7 +154,7 @@ impl Host {
         let (tx, rx) = mpsc::unbounded_channel();
         let sender = HostSender { tx };
         let actor = HostActor {
-            harnesses: crate::harness::all(&config),
+            harnesses: crate::harness::registry(config.claude_path.as_deref(), config.harnesses),
             worktrees_dir: config.worktrees_dir,
             env: ThreadEnv {
                 store: store.clone(),
@@ -322,7 +322,7 @@ struct HostActor {
     worktrees_dir: PathBuf,
     store: StoreHandle,
     env: ThreadEnv,
-    harnesses: Vec<Box<dyn Harness>>,
+    harnesses: Vec<Arc<dyn Harness>>,
     log: HostLog,
     /// Actors of the threads that are active: subscribed to, sent a command, or recovering.
     threads: HashMap<ThreadId, ThreadHandle>,
@@ -335,7 +335,7 @@ struct HostActor {
 impl HostActor {
     async fn run(mut self) {
         for thread_id in std::mem::take(&mut self.interrupted) {
-            self.thread_actor(thread_id);
+            let _ = self.thread_actor(thread_id);
         }
         while let Some(msg) = self.rx.recv().await {
             match msg {
@@ -499,7 +499,7 @@ impl HostActor {
         worktree: bool,
     ) -> Result<Reply, ProtocolError> {
         let repo = PathBuf::from(self.log.project(project_id)?.root.as_str());
-        if !self.harnesses.iter().any(|h| h.id() == harness) {
+        if !self.harnesses.iter().any(|h| h.info().id == harness) {
             return Err(invalid_request(format!("unknown harness {harness}")));
         }
         let id = ThreadId::generate();
@@ -545,7 +545,8 @@ impl HostActor {
         Ok(Reply::Thread { thread })
     }
 
-    /// Archiving removes the thread's worktree and keeps its branch; unarchiving checks the
+    /// Archiving stops the thread's actor (and its session), then removes the thread's worktree
+    /// and keeps its branch; unarchiving checks the
     /// branch out again at the same path. If git refuses (e.g. uncommitted changes), nothing
     /// changes.
     async fn archive_thread(
@@ -556,6 +557,9 @@ impl HostActor {
         let thread = self.log.thread(thread_id)?.clone();
         if thread.archived == archived {
             return Ok(Reply::Thread { thread });
+        }
+        if let Some(actor) = self.threads.remove(&thread_id) {
+            actor.stop().await;
         }
         if let Some(worktree) = &thread.worktree {
             let repo = PathBuf::from(self.log.project(thread.project_id)?.root.as_str());
@@ -595,7 +599,9 @@ impl HostActor {
             tracing::debug!(?thread_id, "subscribe to unknown thread");
             return;
         }
-        self.thread_actor(thread_id).subscribe(since, reply);
+        if let Some(actor) = self.thread_actor(thread_id) {
+            actor.subscribe(since, reply);
+        }
     }
 
     /// Hands a thread command to the thread's actor, starting it if needed. The actor replies
@@ -618,24 +624,43 @@ impl HostActor {
             let _ = reply.send(Err(error));
             return;
         }
-        self.thread_actor(thread_id).command(command, reply);
+        if let Some(actor) = self.thread_actor(thread_id) {
+            actor.command(command, reply);
+        }
     }
 
-    /// The thread's actor, started (or restarted, if it has stopped) on demand. The thread must
-    /// exist.
-    fn thread_actor(&mut self, thread_id: ThreadId) -> &ThreadHandle {
+    /// The thread's actor, started (or restarted, if it has stopped) on demand. `None` if the
+    /// thread doesn't exist.
+    fn thread_actor(&mut self, thread_id: ThreadId) -> Option<&ThreadHandle> {
         if self.threads.get(&thread_id).is_some_and(|t| t.is_stopped()) {
             self.threads.remove(&thread_id);
         }
-        let status = self
-            .log
-            .thread(thread_id)
-            .map_or(ThreadStatus::Idle, |t| t.status);
-        let generation = &mut self.next_generation;
-        let env = &self.env;
-        self.threads.entry(thread_id).or_insert_with(|| {
-            *generation += 1;
-            ThreadHandle::spawn(thread_id, *generation, status, env.clone())
+        if !self.threads.contains_key(&thread_id) {
+            let spec = self.thread_spec(thread_id)?;
+            self.next_generation += 1;
+            let actor = ThreadHandle::spawn(spec, self.next_generation, self.env.clone());
+            self.threads.insert(thread_id, actor);
+        }
+        self.threads.get(&thread_id)
+    }
+
+    fn thread_spec(&self, thread_id: ThreadId) -> Option<ThreadSpec> {
+        let thread = self.log.thread(thread_id).ok()?;
+        let project = self.log.project(thread.project_id).ok()?;
+        let cwd = match &thread.worktree {
+            Some(worktree) => PathBuf::from(worktree.path.as_str()),
+            None => PathBuf::from(project.root.as_str()),
+        };
+        Some(ThreadSpec {
+            thread_id,
+            status: thread.status,
+            harness_id: thread.harness.clone(),
+            harness: self
+                .harnesses
+                .iter()
+                .find(|h| h.info().id == thread.harness)
+                .cloned(),
+            cwd,
         })
     }
 

@@ -1,21 +1,26 @@
-use std::time::Duration;
+use std::{path::PathBuf, sync::Arc, time::Duration};
 
 use protocol::{
-    ApprovalDecision, ApprovalId, ContentBlock, EndReason, ErrorCode, ItemStatus, ProtocolError,
-    Reply, Seq, ThreadDelta, ThreadEvent, ThreadId, ThreadState, ThreadStatus, Timestamp,
+    ApprovalDecision, ApprovalId, ContentBlock, EndReason, ErrorCode, HarnessId, ItemStatus,
+    ProtocolError, Reply, Seq, Session, SessionId, ThreadDelta, ThreadEvent, ThreadId, ThreadState,
+    ThreadStatus, Timestamp,
 };
 use tokio::{
     sync::{broadcast, mpsc, oneshot},
     task::JoinHandle,
+    time::Instant,
 };
 
 use crate::{
     Start,
+    harness::{Harness, HarnessError, HarnessInput, HarnessOutput, HarnessSession, StartOptions},
     host::HostSender,
     store::{StoreError, StoreHandle},
 };
 
 const UPDATE_BUFFER: usize = 1024;
+/// How long a stopping actor waits for its session to exit before recording it as stopped.
+const STOP_TIMEOUT: Duration = Duration::from_secs(3);
 
 #[derive(Clone, Debug)]
 pub(crate) enum ThreadUpdate {
@@ -30,7 +35,6 @@ pub(crate) struct ThreadSubscription {
 
 /// The commands the host routes to a thread's actor.
 #[derive(Debug)]
-#[expect(dead_code, reason = "harness sessions will read the fields")]
 pub(crate) enum ThreadCommand {
     SendMessage {
         content: Vec<ContentBlock>,
@@ -59,8 +63,21 @@ enum ThreadMsg {
 pub(crate) struct ThreadEnv {
     pub store: StoreHandle,
     pub host: HostSender,
-    /// How long an actor waits without messages or subscribers before asking to stop.
+    /// How long an actor waits without messages, subscribers or a session before asking to
+    /// stop.
     pub idle_timeout: Duration,
+}
+
+/// What a thread actor needs to know about its thread.
+pub(crate) struct ThreadSpec {
+    pub thread_id: ThreadId,
+    /// What the host currently shows; the actor reports any difference once it has loaded.
+    pub status: ThreadStatus,
+    pub harness_id: HarnessId,
+    /// `None` if the host has no harness with that ID.
+    pub harness: Option<Arc<dyn Harness>>,
+    /// The worktree, or the project folder.
+    pub cwd: PathBuf,
 }
 
 /// The host's handle to one thread's actor. `generation` tells a stale actor's messages apart
@@ -72,17 +89,11 @@ pub(crate) struct ThreadHandle {
 }
 
 impl ThreadHandle {
-    /// Must be called inside the host runtime. `status` is what the host currently shows; the
-    /// actor reports any difference once it has loaded. If loading fails it logs the error and
-    /// exits.
-    pub fn spawn(
-        thread_id: ThreadId,
-        generation: u64,
-        status: ThreadStatus,
-        env: ThreadEnv,
-    ) -> Self {
+    /// Must be called inside the host runtime. If loading the thread fails, the actor logs the
+    /// error and exits.
+    pub fn spawn(spec: ThreadSpec, generation: u64, env: ThreadEnv) -> Self {
         let (tx, rx) = mpsc::unbounded_channel();
-        let task = tokio::spawn(run(thread_id, generation, status, env, rx));
+        let task = tokio::spawn(run(spec, generation, env, rx));
         Self {
             generation,
             tx,
@@ -112,24 +123,30 @@ impl ThreadHandle {
         self.tx.is_closed()
     }
 
-    /// Closes the actor's inbox and waits for it to exit.
+    /// Closes the actor's inbox and waits for it to stop its session and exit.
     pub async fn stop(self) {
         drop(self.tx);
         let _ = self.task.await;
     }
 }
 
-/// Handles messages until the host drops the handle. When the actor has been idle (no messages,
-/// no subscribers) for `idle_timeout`, it tells the host once, and the host drops the handle;
-/// messages already queued are still handled first.
+enum Next {
+    Message(Option<ThreadMsg>),
+    Output(Option<HarnessOutput>),
+    Idle,
+}
+
+/// Handles messages and session output until the host drops the handle, then stops the
+/// session. After `idle_timeout` with no activity, no subscribers and no session, it tells the
+/// host once, and the host drops the handle; messages already queued are still handled first.
 async fn run(
-    thread_id: ThreadId,
+    spec: ThreadSpec,
     generation: u64,
-    status: ThreadStatus,
     env: ThreadEnv,
     mut rx: mpsc::UnboundedReceiver<ThreadMsg>,
 ) {
-    let mut actor = match ThreadActor::start(thread_id, status, &env).await {
+    let thread_id = spec.thread_id;
+    let mut actor = match ThreadActor::start(spec, &env).await {
         Ok(actor) => actor,
         Err(error) => {
             tracing::error!(?thread_id, %error, "failed to load thread");
@@ -137,49 +154,61 @@ async fn run(
         }
     };
     tracing::debug!(?thread_id, seq = %actor.log.state.seq, "thread actor started");
+    let idle = tokio::time::sleep(env.idle_timeout);
+    tokio::pin!(idle);
     let mut idle_reported = false;
     loop {
-        let msg = if idle_reported {
-            rx.recv().await
-        } else {
-            match tokio::time::timeout(env.idle_timeout, rx.recv()).await {
-                Ok(msg) => msg,
-                Err(_) => {
-                    if actor.is_idle() {
-                        env.host.thread_idle(thread_id, generation);
-                        idle_reported = true;
-                    }
-                    continue;
+        let next = tokio::select! {
+            message = rx.recv() => Next::Message(message),
+            output = actor.next_output() => Next::Output(output),
+            () = &mut idle, if !idle_reported => Next::Idle,
+        };
+        match next {
+            Next::Message(None) => break,
+            Next::Message(Some(message)) => actor.handle(message).await,
+            Next::Output(output) => actor.on_output(output).await,
+            Next::Idle => {
+                if actor.is_idle() {
+                    env.host.thread_idle(thread_id, generation);
+                    idle_reported = true;
                 }
             }
-        };
-        let Some(msg) = msg else {
-            break;
-        };
-        actor.handle(msg).await;
+        }
+        idle.as_mut().reset(Instant::now() + env.idle_timeout);
     }
+    actor.stop_session().await;
     tracing::debug!(?thread_id, "thread actor stopped");
+}
+
+struct RunningSession {
+    session: Session,
+    input: mpsc::Sender<HarnessInput>,
+    output: mpsc::Receiver<HarnessOutput>,
 }
 
 struct ThreadActor {
     thread_id: ThreadId,
+    harness_id: HarnessId,
+    harness: Option<Arc<dyn Harness>>,
+    cwd: PathBuf,
     log: ThreadLog,
+    session: Option<RunningSession>,
     /// The status the host was last told about.
     status: ThreadStatus,
     host: HostSender,
 }
 
 impl ThreadActor {
-    async fn start(
-        thread_id: ThreadId,
-        status: ThreadStatus,
-        env: &ThreadEnv,
-    ) -> Result<Self, StoreError> {
-        let log = ThreadLog::load(thread_id, env.store.clone()).await?;
+    async fn start(spec: ThreadSpec, env: &ThreadEnv) -> Result<Self, StoreError> {
+        let log = ThreadLog::load(spec.thread_id, env.store.clone()).await?;
         let mut actor = Self {
-            thread_id,
+            thread_id: spec.thread_id,
+            harness_id: spec.harness_id,
+            harness: spec.harness,
+            cwd: spec.cwd,
             log,
-            status,
+            session: None,
+            status: spec.status,
             host: env.host.clone(),
         };
         actor.end_orphaned_sessions().await?;
@@ -190,25 +219,20 @@ impl ThreadActor {
     /// A session still open in the log was cut off by the host stopping: nothing is running
     /// when an actor starts.
     async fn end_orphaned_sessions(&mut self) -> Result<(), StoreError> {
-        let orphaned: Vec<_> = self
+        let orphaned: Vec<Session> = self
             .log
             .state
             .sessions
             .iter()
             .filter(|s| s.ended_at.is_none())
-            .map(|s| s.id)
+            .cloned()
             .collect();
-        for session_id in orphaned {
+        for session in orphaned {
             let reason = EndReason::Crashed {
                 code: None,
                 message: Some("the host stopped".into()),
             };
-            self.emit(ThreadEvent::SessionEnded {
-                session_id,
-                reason,
-                at: Timestamp::now(),
-            })
-            .await?;
+            self.record_end(session, reason).await?;
         }
         Ok(())
     }
@@ -229,7 +253,7 @@ impl ThreadActor {
     }
 
     fn is_idle(&self) -> bool {
-        self.log.subscriber_count() == 0
+        self.session.is_none() && self.log.subscriber_count() == 0
     }
 
     async fn handle(&mut self, msg: ThreadMsg) {
@@ -238,12 +262,229 @@ impl ThreadActor {
                 let _ = reply.send(self.log.subscribe(since).await);
             }
             ThreadMsg::Command { command, reply } => {
-                tracing::debug!(thread_id = ?self.thread_id, ?command, "thread command");
-                let _ = reply.send(Err(ProtocolError::new(
-                    ErrorCode::Unsupported,
-                    "harness sessions are not implemented yet",
-                )));
+                let _ = reply.send(self.command(command).await);
             }
+        }
+    }
+
+    async fn command(&mut self, command: ThreadCommand) -> Result<Reply, ProtocolError> {
+        match command {
+            ThreadCommand::SendMessage { content } => {
+                if self.log.state.active_turn.is_some() {
+                    return Err(invalid_state("a turn is already running"));
+                }
+                if self.session.is_none() {
+                    self.start_session().await?;
+                }
+                self.send_input(HarnessInput::UserMessage(content)).await?;
+            }
+            ThreadCommand::Interrupt => {
+                if self.session.is_none() || self.log.state.active_turn.is_none() {
+                    return Err(invalid_state("nothing is running"));
+                }
+                self.send_input(HarnessInput::Interrupt).await?;
+            }
+            ThreadCommand::Stop => {
+                if self.session.is_some() {
+                    self.send_input(HarnessInput::Stop).await?;
+                }
+            }
+            ThreadCommand::ResolveApproval {
+                approval_id,
+                decision,
+            } => {
+                if !self
+                    .log
+                    .state
+                    .pending_approvals
+                    .iter()
+                    .any(|a| a.id == approval_id)
+                {
+                    return Err(ProtocolError::new(
+                        ErrorCode::NotFound,
+                        format!("approval {approval_id} not found"),
+                    ));
+                }
+                self.send_input(HarnessInput::ResolveApproval {
+                    approval_id,
+                    decision,
+                })
+                .await?;
+            }
+        }
+        Ok(Reply::Ok)
+    }
+
+    /// Starts a session, resuming the harness's last session ID if there is one, and records
+    /// `SessionStarted`.
+    async fn start_session(&mut self) -> Result<(), ProtocolError> {
+        let Some(harness) = self.harness.clone() else {
+            return Err(invalid_state(format!(
+                "harness {} is not available",
+                self.harness_id
+            )));
+        };
+        let resume = self
+            .log
+            .state
+            .sessions
+            .iter()
+            .rev()
+            .find_map(|s| s.harness_session_id.clone());
+        let session_id = SessionId::generate();
+        let opts = StartOptions {
+            session_id,
+            thread_id: self.thread_id,
+            cwd: self.cwd.clone(),
+            resume,
+            model: None,
+        };
+        let HarnessSession { input, output } = harness.start(opts).map_err(harness_error)?;
+        let session = Session {
+            id: session_id,
+            thread_id: self.thread_id,
+            harness: self.harness_id.clone(),
+            harness_session_id: None,
+            model: None,
+            started_at: Timestamp::now(),
+            ended_at: None,
+            end_reason: None,
+        };
+        if let Err(error) = self.record_session(session.clone()).await {
+            tracing::error!(thread_id = ?self.thread_id, %error, "failed to record session");
+            let _ = input.try_send(HarnessInput::Stop);
+            return Err(ProtocolError::new(ErrorCode::Internal, "failed to save"));
+        }
+        self.session = Some(RunningSession {
+            session,
+            input,
+            output,
+        });
+        Ok(())
+    }
+
+    async fn send_input(&mut self, input: HarnessInput) -> Result<(), ProtocolError> {
+        let Some(session) = &self.session else {
+            return Err(invalid_state("no session is running"));
+        };
+        session
+            .input
+            .send(input)
+            .await
+            .map_err(|_| invalid_state("the session has ended"))
+    }
+
+    /// The next output of the running session; `None` if its output closed. Pending forever
+    /// without a session.
+    async fn next_output(&mut self) -> Option<HarnessOutput> {
+        match &mut self.session {
+            Some(session) => session.output.recv().await,
+            None => std::future::pending().await,
+        }
+    }
+
+    async fn on_output(&mut self, output: Option<HarnessOutput>) {
+        let result = match output {
+            Some(HarnessOutput::Event(event)) => self.emit(event).await.map(drop),
+            Some(HarnessOutput::Delta(delta)) => {
+                self.log.delta(delta);
+                Ok(())
+            }
+            Some(HarnessOutput::HarnessSessionId(id)) => match &mut self.session {
+                Some(running) => {
+                    running.session.harness_session_id = Some(id);
+                    let session = running.session.clone();
+                    self.record_session(session).await
+                }
+                None => Ok(()),
+            },
+            Some(HarnessOutput::Exited(reason)) => self.end_session(reason).await,
+            None => {
+                let reason = EndReason::Crashed {
+                    code: None,
+                    message: Some("the harness stopped without exiting".into()),
+                };
+                self.end_session(reason).await
+            }
+        };
+        if let Err(error) = result {
+            tracing::error!(thread_id = ?self.thread_id, %error, "failed to record harness output");
+        }
+    }
+
+    async fn end_session(&mut self, reason: EndReason) -> Result<(), StoreError> {
+        match self.session.take() {
+            Some(running) => self.record_end(running.session, reason).await,
+            None => Ok(()),
+        }
+    }
+
+    /// Saves the session row and emits `SessionStarted` with it; the reducer replaces an
+    /// earlier copy, so this also records a new `harness_session_id`.
+    async fn record_session(&mut self, session: Session) -> Result<(), StoreError> {
+        let stored = session.clone();
+        self.log.store.call(move |s| s.put_session(&stored)).await?;
+        self.emit(ThreadEvent::SessionStarted(session))
+            .await
+            .map(drop)
+    }
+
+    async fn record_end(
+        &mut self,
+        mut session: Session,
+        reason: EndReason,
+    ) -> Result<(), StoreError> {
+        let at = Timestamp::now();
+        session.ended_at = Some(at);
+        session.end_reason = Some(reason.clone());
+        let session_id = session.id;
+        self.log
+            .store
+            .call(move |s| s.put_session(&session))
+            .await?;
+        self.emit(ThreadEvent::SessionEnded {
+            session_id,
+            reason,
+            at,
+        })
+        .await
+        .map(drop)
+    }
+
+    /// Asks the running session to stop and records its output until it exits. If it doesn't
+    /// within `STOP_TIMEOUT`, records it as stopped anyway.
+    async fn stop_session(&mut self) {
+        let Some(running) = &self.session else {
+            return;
+        };
+        let _ = running.input.send(HarnessInput::Stop).await;
+        let drain = async {
+            while self.session.is_some() {
+                let output = self.next_output().await;
+                self.on_output(output).await;
+            }
+        };
+        if tokio::time::timeout(STOP_TIMEOUT, drain).await.is_err()
+            && let Err(error) = self.end_session(EndReason::Stopped).await
+        {
+            tracing::error!(thread_id = ?self.thread_id, %error, "failed to record session end");
+        }
+    }
+}
+
+fn invalid_state(message: impl Into<String>) -> ProtocolError {
+    ProtocolError::new(ErrorCode::InvalidState, message)
+}
+
+fn harness_error(error: HarnessError) -> ProtocolError {
+    match error {
+        HarnessError::NotInstalled(_) => invalid_state(error.to_string()),
+        HarnessError::Unsupported(_) => {
+            ProtocolError::new(ErrorCode::Unsupported, error.to_string())
+        }
+        HarnessError::Spawn { .. } => {
+            tracing::error!(%error, "failed to start harness");
+            ProtocolError::new(ErrorCode::Internal, error.to_string())
         }
     }
 }
@@ -300,10 +541,6 @@ impl ThreadLog {
     }
 
     /// Deltas are applied and broadcast but never written.
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "harness sessions will emit deltas")
-    )]
     pub fn delta(&mut self, delta: ThreadDelta) {
         if self.state.apply_delta(&delta) {
             let _ = self.updates.send(ThreadUpdate::Delta(delta));
@@ -355,7 +592,11 @@ mod tests {
     };
 
     use super::*;
-    use crate::{host::HostMsg, store::Store};
+    use crate::{
+        harness::{FakeHarness, FakeStep},
+        host::HostMsg,
+        store::Store,
+    };
 
     const SHORT: Duration = Duration::from_millis(50);
 
@@ -477,6 +718,16 @@ mod tests {
         }
     }
 
+    fn spec(thread_id: ThreadId, harness: Option<Arc<dyn Harness>>) -> ThreadSpec {
+        ThreadSpec {
+            thread_id,
+            status: ThreadStatus::Idle,
+            harness_id: FakeHarness::id(),
+            harness,
+            cwd: PathBuf::from("/"),
+        }
+    }
+
     fn env(store: StoreHandle) -> (ThreadEnv, mpsc::UnboundedReceiver<HostMsg>) {
         let (host, rx) = HostSender::test_channel();
         let env = ThreadEnv {
@@ -545,7 +796,7 @@ mod tests {
     async fn status_changes_are_reported_to_the_host() {
         let (store, thread_id) = setup().await;
         let (env, mut host) = env(store);
-        let mut actor = ThreadActor::start(thread_id, ThreadStatus::Idle, &env)
+        let mut actor = ThreadActor::start(spec(thread_id, None), &env)
             .await
             .unwrap();
         let session = session(thread_id);
@@ -588,7 +839,7 @@ mod tests {
         .unwrap();
 
         let (env, mut host) = env(store.clone());
-        let actor = ThreadActor::start(thread_id, ThreadStatus::Idle, &env)
+        let actor = ThreadActor::start(spec(thread_id, None), &env)
             .await
             .unwrap();
         assert_eq!(actor.log.state.seq, Seq(3));
@@ -613,7 +864,7 @@ mod tests {
     async fn idle_actors_ask_to_stop_only_without_subscribers() {
         let (store, thread_id) = setup().await;
         let (env, mut host) = env(store);
-        let handle = ThreadHandle::spawn(thread_id, 7, ThreadStatus::Idle, env);
+        let handle = ThreadHandle::spawn(spec(thread_id, None), 7, env);
 
         let (reply, rx) = oneshot::channel();
         handle.subscribe(None, reply);
@@ -631,15 +882,91 @@ mod tests {
         handle.stop().await;
     }
 
+    async fn command(
+        handle: &ThreadHandle,
+        command: ThreadCommand,
+    ) -> Result<Reply, ProtocolError> {
+        let (reply, rx) = oneshot::channel();
+        handle.command(command, reply);
+        rx.await.unwrap()
+    }
+
+    fn message(text: &str) -> ThreadCommand {
+        ThreadCommand::SendMessage {
+            content: vec![ContentBlock::Text { text: text.into() }],
+        }
+    }
+
     #[tokio::test]
-    async fn commands_get_an_answer() {
+    async fn commands_without_a_session_are_refused() {
         let (store, thread_id) = setup().await;
         let (env, _host) = env(store);
-        let handle = ThreadHandle::spawn(thread_id, 1, ThreadStatus::Idle, env);
-        let (reply, rx) = oneshot::channel();
-        handle.command(ThreadCommand::Interrupt, reply);
-        let err = rx.await.unwrap().unwrap_err();
-        assert_eq!(err.code, ErrorCode::Unsupported);
+        let handle = ThreadHandle::spawn(spec(thread_id, None), 1, env);
+        let err = command(&handle, ThreadCommand::Interrupt)
+            .await
+            .unwrap_err();
+        assert_eq!(err.code, ErrorCode::InvalidState);
+        let err = command(&handle, message("hi")).await.unwrap_err();
+        assert_eq!(err.code, ErrorCode::InvalidState);
+        assert_eq!(command(&handle, ThreadCommand::Stop).await, Ok(Reply::Ok));
         handle.stop().await;
+    }
+
+    #[tokio::test]
+    async fn a_session_runs_and_is_recorded() {
+        let (store, thread_id) = setup().await;
+        let (env, mut host) = env(store.clone());
+        let fake = Arc::new(FakeHarness::new());
+        fake.push_turn([
+            FakeStep::SessionId("abc".into()),
+            FakeStep::Text("hi".into()),
+        ]);
+        let handle = ThreadHandle::spawn(spec(thread_id, Some(fake.clone())), 1, env);
+
+        let (reply, rx) = oneshot::channel();
+        handle.subscribe(None, reply);
+        let mut updates = rx.await.unwrap().updates;
+        assert_eq!(command(&handle, message("hello")).await, Ok(Reply::Ok));
+
+        let mut events = Vec::new();
+        loop {
+            match updates.recv().await.unwrap() {
+                ThreadUpdate::Event { event, .. } => {
+                    let done = matches!(event, ThreadEvent::TurnCompleted { .. });
+                    events.push(event);
+                    if done {
+                        break;
+                    }
+                }
+                ThreadUpdate::Delta(_) => {}
+            }
+        }
+        assert!(
+            matches!(events[0], ThreadEvent::SessionStarted(ref s) if s.harness_session_id.is_none())
+        );
+        assert!(events.iter().any(|e| matches!(e, ThreadEvent::SessionStarted(s) if s.harness_session_id.as_deref() == Some("abc"))));
+        assert!(matches!(
+            host.recv().await,
+            Some(HostMsg::ThreadStatus {
+                status: ThreadStatus::Running,
+                ..
+            })
+        ));
+        assert!(matches!(
+            host.recv().await,
+            Some(HostMsg::ThreadStatus {
+                status: ThreadStatus::Idle,
+                ..
+            })
+        ));
+
+        handle.stop().await;
+        let sessions = store.call(move |s| s.sessions(thread_id)).await.unwrap();
+        assert_eq!(sessions.len(), 1);
+        assert_eq!(sessions[0].harness_session_id.as_deref(), Some("abc"));
+        assert_eq!(sessions[0].end_reason, Some(EndReason::Stopped));
+        let state = store.call(move |s| s.load_thread(thread_id)).await.unwrap();
+        assert!(state.sessions[0].ended_at.is_some());
+        assert_eq!(fake.starts()[0].resume, None);
     }
 }
