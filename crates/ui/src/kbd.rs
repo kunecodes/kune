@@ -30,8 +30,6 @@ pub enum KbdVariant {
     Ghost,
 }
 
-/// A keyboard shortcut, one keycap per key, in GPUI's keystroke syntax: `"ctrl-shift-n"`, or
-/// chords separated by spaces (`"cmd-k cmd-s"`).
 #[derive(Clone, IntoElement)]
 pub struct Kbd {
     keys: SharedString,
@@ -119,8 +117,6 @@ impl RenderOnce for Kbd {
     }
 }
 
-/// The shortcut as plain text, keys joined with `+` and chords with a space
-/// (`"Ctrl+K Ctrl+S"`), named as a [`Kbd`] with platform symbols would show them.
 pub(crate) fn keys_text(keys: &str) -> String {
     let mac = cfg!(target_os = "macos");
     parse(keys)
@@ -136,8 +132,7 @@ pub(crate) fn keys_text(keys: &str) -> String {
         .join(" ")
 }
 
-/// Splits `"cmd-k cmd-s"` into chords of keys. A `-` key is written as an empty segment
-/// (`"ctrl--"`).
+/// A `-` key is written as an empty segment (`"ctrl--"`).
 fn parse(keys: &str) -> Vec<Vec<&str>> {
     keys.split_whitespace()
         .map(|chord| {
@@ -162,7 +157,6 @@ fn parse(keys: &str) -> Vec<Vec<&str>> {
         .collect()
 }
 
-/// How a key is shown. `secondary` is cmd on macOS and ctrl elsewhere, as in key bindings.
 fn label(key: &str, mac: bool, symbols: bool) -> SharedString {
     let key = key.to_lowercase();
     let key = match key.as_str() {

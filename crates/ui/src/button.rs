@@ -115,7 +115,6 @@ impl ButtonVariant {
 
 type ClickHandler = Box<dyn Fn(&ClickEvent, &mut Window, &mut App)>;
 
-/// A button with an optional label and icon. Without a label it renders as a square icon button.
 #[derive(IntoElement)]
 pub struct Button {
     base: Stateful<Div>,

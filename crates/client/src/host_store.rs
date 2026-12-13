@@ -3,8 +3,6 @@ use std::cmp::Reverse;
 use gpui::{Context, EventEmitter};
 use protocol::{HostEvent, HostState, Project, ProjectId, Seq, Thread, ThreadId};
 
-/// The host's projects and threads: what the sidebar shows. The `Client` keeps it current
-/// from the host stream.
 #[derive(Default)]
 pub struct HostStore {
     state: HostState,
@@ -12,7 +10,7 @@ pub struct HostStore {
     catching_up: bool,
 }
 
-/// What changed, for views that care about one thing. Every change also notifies.
+/// Every change also notifies.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum HostStoreEvent {
     /// A snapshot replaced everything.
@@ -27,7 +25,7 @@ pub enum HostStoreEvent {
 
 impl EventEmitter<HostStoreEvent> for HostStore {}
 
-/// A project's threads, most recently updated first.
+/// Most recently updated first.
 #[derive(Default, Debug)]
 pub struct ProjectThreads<'a> {
     pub active: Vec<&'a Thread>,

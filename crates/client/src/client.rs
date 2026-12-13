@@ -18,7 +18,6 @@ const REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
 const MIN_BACKOFF: Duration = Duration::from_millis(500);
 const MAX_BACKOFF: Duration = Duration::from_secs(10);
 
-/// Who this client is, sent in `Hello`.
 #[derive(Clone, Debug)]
 pub struct ClientInfo {
     pub device_id: DeviceId,
@@ -41,7 +40,6 @@ pub enum ConnectionStatus {
     },
 }
 
-/// Connects with `transport` and sets up the `Client` global. Call once at startup.
 pub fn init(transport: impl Transport, info: ClientInfo, cx: &mut App) {
     let inner = Rc::new(Inner {
         status: cx.new(|_| ConnectionStatus::Connecting),
@@ -58,8 +56,7 @@ pub fn init(transport: impl Transport, info: ClientInfo, cx: &mut App) {
     });
 }
 
-/// The app's connection to its host, a cheap handle to the global. Reconnects on its own,
-/// except after a version mismatch.
+/// Reconnects on its own, except after a version mismatch.
 #[derive(Clone)]
 pub struct Client {
     inner: Rc<Inner>,
@@ -485,7 +482,6 @@ async fn session(
 
 type Closed = mpsc::error::SendError<ClientMessage>;
 
-/// The host stream and every open thread, each from where its store is.
 async fn subscribe_all(
     inner: &Inner,
     tx: &mpsc::Sender<ClientMessage>,

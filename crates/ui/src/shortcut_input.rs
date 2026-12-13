@@ -10,12 +10,6 @@ use crate::{Color, Kbd, Text, TextSize, Tooltip, TooltipExt};
 
 type ChangeHandler = Rc<dyn Fn(Option<SharedString>, &mut Window, &mut App)>;
 
-/// A keyboard shortcut shown as [`Kbd`] keycaps that records a new one when clicked (or on
-/// enter or space while focused). While recording, escape cancels and backspace or delete
-/// removes the shortcut.
-///
-/// Controlled: render it with `.value(...)` from your state and store what `on_change` gets,
-/// a keystroke in GPUI's syntax (`"cmd-shift-k"`) or `None` when removed.
 #[derive(IntoElement)]
 pub struct ShortcutInput {
     id: ElementId,

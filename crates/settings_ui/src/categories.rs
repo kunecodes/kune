@@ -14,7 +14,6 @@ use ui::{
     Tooltip, TooltipExt,
 };
 
-/// A heading in the sidebar and the categories under it.
 pub(crate) struct Group {
     pub label: &'static str,
     pub categories: &'static [Category],
@@ -35,7 +34,6 @@ const GROUPS: &[Group] = &[
     },
 ];
 
-/// The groups this build shows.
 pub(crate) fn groups() -> impl Iterator<Item = &'static Group> {
     GROUPS
         .iter()
@@ -132,7 +130,6 @@ fn contains(text: &str, query: &str) -> bool {
     text.to_lowercase().contains(query)
 }
 
-/// A setting: label and description on the left, its control on the right.
 fn row(
     label: impl Into<SharedString>,
     description: impl Into<SharedString>,
@@ -146,8 +143,6 @@ fn row(
     )
 }
 
-/// A `row` for a setting with a default: while `modified`, a dot after the label turns into a
-/// reset button on hover.
 fn setting_row(
     label: &'static str,
     description: impl Into<SharedString>,
@@ -168,7 +163,6 @@ fn setting_row(
     )
 }
 
-/// Same feel as `ui`'s toggles: critically damped, settles in about 150ms.
 fn spring(on: bool) -> SpringAnimation<f32> {
     SpringAnimation::new(SpringConfig::new(900., 60., 1.)).to(if on { 1. } else { 0. })
 }
@@ -410,7 +404,6 @@ fn data_folder_row(_: &App) -> AnyElement {
     )
 }
 
-/// The path with the user's home directory shortened to `~`.
 fn display_path(path: &Path) -> SharedString {
     let home = std::env::home_dir();
     let shown = match home

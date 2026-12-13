@@ -10,11 +10,8 @@ pub const TITLE_BAR_HEIGHT: Pixels = px(40.);
 
 const TRAFFIC_LIGHTS_INSET: Pixels = px(84.);
 
-/// The top row of the window: drags the window, leaves room for the macOS traffic lights and
-/// draws minimize/maximize/close on Windows and Linux. Children fill the space in between.
-///
 /// Interactive children must `.occlude()`: on Windows the drag area is a native caption
-/// (`HTCAPTION`), and anything that doesn't occlude it gets swallowed by window dragging.
+/// (`HTCAPTION`) that swallows anything not occluding it.
 #[derive(IntoElement, Default)]
 pub struct TitleBar {
     children: Vec<AnyElement>,

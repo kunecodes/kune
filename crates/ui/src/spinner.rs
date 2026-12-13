@@ -6,7 +6,7 @@ use crate::{Color, Icon, IconName, IconSize};
 
 const TURN: Duration = Duration::from_millis(800);
 
-/// A loading arc turning once every 800ms. All spinners share one clock, so they turn in step.
+/// All spinners share one clock, so they turn in step.
 #[derive(IntoElement, Default)]
 pub struct Spinner {
     size: IconSize,

@@ -27,7 +27,6 @@ impl IconSize {
     }
 }
 
-/// An icon from `assets/icons`, tinted with `color` unless `text_color` is set.
 #[derive(IntoElement)]
 pub struct Icon {
     svg: Svg,

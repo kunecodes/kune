@@ -7,8 +7,6 @@ use ui::{Icon, IconName, IconSize};
 
 use crate::{MAC, WINDOWS};
 
-/// Minimize/maximize/close for Windows and Linux with client-side decorations; `None` on macOS
-/// (native traffic lights) and when the Linux compositor draws its own frame.
 pub(crate) fn window_controls(window: &Window, cx: &App) -> Option<impl IntoElement> {
     let client_drawn = WINDOWS || matches!(window.window_decorations(), Decorations::Client { .. });
     if MAC || !client_drawn {

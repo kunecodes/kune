@@ -13,8 +13,7 @@ use crate::{
 
 const RUNTIME_SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(5);
 
-/// A running host on its own thread and tokio runtime. Clients talk to it only through
-/// `Connection`s. Dropping it stops the host without waiting; `shutdown` waits.
+/// Dropping it stops the host without waiting; `shutdown` waits.
 pub struct Host {
     identity: Arc<Identity>,
     runtime: runtime::Handle,

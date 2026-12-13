@@ -32,7 +32,6 @@ const THREAD_INDENT: gpui::Pixels = px(24.);
 const ARCHIVED_THREAD_INDENT: gpui::Pixels = px(40.);
 const TICK: Duration = Duration::from_secs(30);
 
-/// A line in the sidebar's list, in the order they're shown.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 enum Row {
     Project(ProjectId),
@@ -47,8 +46,6 @@ struct Rename {
     _events: Subscription,
 }
 
-/// The projects and their threads, from the `HostStore`. Each project is a collapsible
-/// group; its archived threads sit in a collapsed group at the end.
 pub struct Sidebar {
     host_store: Entity<HostStore>,
     status: Entity<ConnectionStatus>,

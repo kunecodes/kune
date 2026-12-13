@@ -11,8 +11,6 @@ use ui::{Color, Icon, IconName, IconSize, Spinner, Text, TextSize};
 
 type ClickHandler = Box<dyn Fn(&ClickEvent, &mut Window, &mut App)>;
 
-/// One timeline item as a list row's content. `expanded` and `on_toggle` are for reasoning,
-/// which starts collapsed.
 pub(crate) fn item_content(
     item: &Item,
     expanded: bool,
@@ -177,7 +175,6 @@ fn tool_status(status: ItemStatus) -> AnyElement {
     }
 }
 
-/// A muted note under a message that didn't finish.
 fn status_note(status: ItemStatus) -> Option<Text> {
     let note = match status {
         ItemStatus::Interrupted => "Interrupted",

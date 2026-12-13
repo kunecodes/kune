@@ -4,8 +4,6 @@ use ui::{Button, ButtonVariant, IconName, Side, TooltipExt};
 
 use crate::{ToggleSettings, tooltip};
 
-/// The narrow strip down the left edge, as wide as the title bar is tall. Categories stack at
-/// the top; settings sits at the bottom.
 pub(crate) fn rail(cx: &App) -> impl IntoElement {
     div()
         .w(TITLE_BAR_HEIGHT)

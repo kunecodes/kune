@@ -8,8 +8,7 @@ use crate::{MAC, WINDOWS};
 const EDGE: Pixels = px(6.);
 const CORNER: Pixels = px(12.);
 
-/// Edges and corners that resize a Linux window drawing its own frame. Render it last, as an
-/// overlay at the root of the window. Windows and macOS resize natively.
+/// Render it last, as an overlay at the root of the window.
 pub fn resize_handles(window: &Window) -> Option<impl IntoElement> {
     let Decorations::Client { tiling } = window.window_decorations() else {
         return None;

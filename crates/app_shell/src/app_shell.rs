@@ -14,8 +14,6 @@ use crate::{
     top_bar::top_bar, workbench::Workbench,
 };
 
-/// The window's root view: the top bar across the top, the rail down the left and the
-/// [`Workbench`] filling the rest.
 pub struct AppShell {
     focus_handle: FocusHandle,
     sidebar: Entity<Sidebar>,

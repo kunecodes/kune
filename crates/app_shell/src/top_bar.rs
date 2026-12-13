@@ -7,8 +7,6 @@ use workspace::{TabBar, Workspace};
 
 use crate::{GoBack, GoForward, ToggleLeftSidebar, ToggleRightSidebar, tooltip};
 
-/// The title bar's contents: navigation on the left, tabs in the middle, panel toggles on the
-/// right.
 pub(crate) fn top_bar(left_open: bool, right_open: bool, window: &Window, cx: &App) -> TitleBar {
     let traffic_lights = cfg!(target_os = "macos") && !window.is_fullscreen();
     let workspace = Workspace::global(cx).read(cx);

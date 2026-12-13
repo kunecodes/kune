@@ -10,7 +10,6 @@ use identity::Identity;
 /// GPUI only waits 200 ms for quit handlers; stopping the host can take longer.
 const SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(3);
 
-/// The host this app runs in-process.
 pub struct LocalHost(pub Arc<Host>);
 
 impl Global for LocalHost {}
@@ -24,8 +23,7 @@ impl Transport for InProcessTransport {
     }
 }
 
-/// Starts the host, connects the client to it, and stops it on quit. Call after
-/// `settings::init`.
+/// Call after `settings::init`.
 pub fn init(identity: Identity, cx: &mut App) -> anyhow::Result<()> {
     let info = ClientInfo {
         device_id: identity.id(),
@@ -44,7 +42,6 @@ pub fn init(identity: Identity, cx: &mut App) -> anyhow::Result<()> {
     Ok(())
 }
 
-/// Blocks quitting until the host has stopped, or `SHUTDOWN_TIMEOUT` passes.
 fn shutdown(host: Arc<Host>) {
     let (done_tx, done_rx) = mpsc::channel();
     let spawned = thread::Builder::new()

@@ -2,8 +2,6 @@ const MAX_CHARS: usize = 60;
 /// Cutting at a word boundary may give back at most this much of the limit.
 const MIN_CHARS_AT_WORD: usize = 40;
 
-/// A thread title from its first message: the first non-blank line, cut to about 60
-/// characters at a word boundary, with "…" when cut. `None` for a blank message.
 pub(crate) fn title_from_message(message: &str) -> Option<String> {
     let line = message
         .lines()

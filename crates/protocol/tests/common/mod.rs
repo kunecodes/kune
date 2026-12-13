@@ -82,8 +82,6 @@ fn output(item: u128, chunk: &str) -> Step {
     })
 }
 
-/// A Claude Code session: one full turn with reasoning, an approved tool call and a reply,
-/// then a second turn cut short by a crash mid-reply.
 pub fn fake_session() -> Vec<Step> {
     use ItemStatus::*;
     use Step::Event;
@@ -198,7 +196,6 @@ pub fn fake_session() -> Vec<Step> {
     ]
 }
 
-/// The session as the host would send it: events numbered from `Seq(1)`, deltas in between.
 pub fn fake_session_messages() -> Vec<HostMessage> {
     let mut seq = Seq::ZERO;
     fake_session()
@@ -220,7 +217,6 @@ pub fn fake_session_messages() -> Vec<HostMessage> {
         .collect()
 }
 
-/// Applies a `ThreadEvent` or `ThreadDelta` message; panics on anything else or on a gap.
 pub fn apply(state: &mut ThreadState, message: &HostMessage) {
     match message {
         HostMessage::ThreadEvent { seq, event, .. } => state.apply(*seq, event).unwrap(),

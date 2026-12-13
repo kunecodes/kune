@@ -1,6 +1,3 @@
-//! Shared motion: panels ease in and out, toggles spring between states. Everything settles
-//! instantly when the app has reduce motion on.
-
 use std::time::{Duration, Instant};
 
 use gpui::{
@@ -11,27 +8,20 @@ use gpui::{
 
 use crate::Placement;
 
-/// How long floating panels (popovers, menus, tooltips, modals) take to appear.
 pub(crate) const ENTER: Duration = Duration::from_millis(140);
 
-/// How long they take to disappear.
 pub(crate) const EXIT: Duration = Duration::from_millis(100);
 
-/// How far a floating panel slides in from its trigger.
 pub(crate) const SLIDE: Pixels = px(4.);
 
-/// A panel's entrance, from 0 (just mounted) to 1.
 pub(crate) fn enter() -> Animation {
     Animation::new(ENTER).with_easing(ease_out_quint())
 }
 
-/// Toggles (switch knob, checkbox fill): critically damped, settles in about 150ms with no
-/// overshoot.
 pub(crate) fn toggle(on: bool) -> SpringAnimation<bool> {
     SpringAnimation::new(SpringConfig::new(900., 60., 1.)).to(on)
 }
 
-/// Fades `element` in when it first appears.
 pub(crate) fn fade_in<E: Styled + IntoElement + 'static>(
     element: E,
     id: impl Into<ElementId>,
@@ -39,7 +29,6 @@ pub(crate) fn fade_in<E: Styled + IntoElement + 'static>(
     element.with_animation(id, enter(), |element, delta| element.opacity(delta))
 }
 
-/// Slides a placed panel the last few pixels away from its control when it first appears.
 pub(crate) fn slide_in(
     placement: Placement,
     id: impl Into<ElementId>,
@@ -49,7 +38,6 @@ pub(crate) fn slide_in(
     })
 }
 
-/// How much of a panel shows, from 0 (gone) to 1, so it can stay on screen while it closes.
 /// Keep one in element state and [`step`](Self::step) it every frame.
 #[derive(Default)]
 pub(crate) struct Presence {
@@ -101,13 +89,10 @@ impl Presence {
     }
 }
 
-/// A placed panel `shown` of the way in: the rest of [`SLIDE`] back toward its control.
 pub(crate) fn slide(placement: Placement, shown: f32) -> Placement {
     placement.slide(SLIDE * (1. - shown))
 }
 
-/// Draws `child` as usual, or with `inert` out of hit testing (a panel on its way out): no
-/// hover, clicks or occlusion.
 pub(crate) fn inert(child: impl IntoElement, inert: bool) -> AnyElement {
     match inert {
         true => Inert(child.into_any_element()).into_any_element(),

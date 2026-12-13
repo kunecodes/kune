@@ -7,8 +7,7 @@ const WEEK: i64 = 7 * DAY;
 const MONTH: i64 = 30 * DAY;
 const YEAR: i64 = 365 * DAY;
 
-/// How long ago `then` was, in the largest whole unit: "now", "5m", "3h", "2d", "1w", "4mo",
-/// "2y". Times in the future (clock skew between devices) count as now.
+/// Future times (clock skew between devices) count as now.
 pub(crate) fn relative_time(then: Timestamp, now: Timestamp) -> String {
     let ago = now.0.saturating_sub(then.0);
     let (unit, suffix) = match ago {

@@ -36,8 +36,6 @@ impl SidebarSize {
     }
 }
 
-/// The main area beside the rail: the [`Sidebar`] on the left, the active tab in the center
-/// and the right sidebar (file tree and the like).
 pub struct Workbench {
     left_sidebar_open: bool,
     right_sidebar_open: bool,

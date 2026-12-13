@@ -24,7 +24,6 @@ const CARET_WIDTH: Pixels = px(2.);
 /// Keeps the caret off the placeholder's first letter.
 const PLACEHOLDER_GAP: Pixels = px(3.);
 const BLINK_INTERVAL: Duration = Duration::from_millis(530);
-/// Keystrokes closer together than this undo as one step.
 const UNDO_GROUP_WINDOW: Duration = Duration::from_secs(1);
 const UNDO_LIMIT: usize = 200;
 
@@ -241,8 +240,6 @@ enum Unit {
     Line,
 }
 
-/// A text input, single-line by default. It holds its own text, selection and focus, so it lives
-/// in an entity: `cx.new(|cx| TextInput::new(window, cx).placeholder("Search"))`.
 pub struct TextInput {
     focus_handle: FocusHandle,
     content: SharedString,
@@ -1885,7 +1882,6 @@ fn paint_lines(
     }
 }
 
-/// `text` cut so that replacing `range` of `content` with it stays within `max` characters.
 fn clip_to_max_length<'a>(
     content: &str,
     range: Range<usize>,

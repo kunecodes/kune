@@ -3,8 +3,6 @@ use std::rc::Rc;
 use gpui::{App, Bounds, Context, DisplayId, PlatformDisplay, Size, Window, WindowBounds, px};
 use settings::{DisplayState, Settings, WindowMode, WindowState};
 
-/// Where to open the main window: the saved bounds when the display they were saved on is still
-/// connected and arranged the same way, otherwise `default_size` (or the saved size) centered.
 pub fn restore_window_bounds(
     default_size: Size<gpui::Pixels>,
     cx: &App,
@@ -52,7 +50,6 @@ pub fn restore_window_bounds(
     )
 }
 
-/// Saves the window's bounds, mode and display to the device settings whenever they change.
 pub fn persist_window_state<V: 'static>(window: &mut Window, cx: &mut Context<V>) {
     cx.observe_window_bounds(window, |_, window, cx| {
         if let Some(state) = snapshot(window, cx) {

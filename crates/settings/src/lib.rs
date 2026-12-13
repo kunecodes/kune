@@ -15,7 +15,6 @@ pub use synced::SyncedSettings;
 
 use file::Loaded;
 
-/// Current schema version of both settings files.
 pub const VERSION: u32 = 1;
 
 const POLL_INTERVAL: Duration = Duration::from_millis(250);
@@ -69,8 +68,7 @@ impl Settings for App {
     }
 }
 
-/// Loads both settings files and starts watching `settings.json`. Call once at startup, before
-/// anything reads settings.
+/// Call before anything reads settings.
 pub fn init(cx: &mut App) {
     let path = paths::settings_file();
     let stamp = file::stamp(path);
@@ -99,8 +97,7 @@ pub fn init(cx: &mut App) {
     watch(stamp, cx);
 }
 
-/// Sets both settings globals without touching any file: nothing is loaded, saved or watched.
-/// For tests.
+/// For tests: nothing is loaded, saved or watched.
 #[cfg(any(test, feature = "test-support"))]
 pub fn init_in_memory(synced: SyncedSettings, device: DeviceSettings, cx: &mut App) {
     cx.set_global(synced);
@@ -117,8 +114,6 @@ pub fn init_in_memory(synced: SyncedSettings, device: DeviceSettings, cx: &mut A
     });
 }
 
-/// Writes `settings.json` with the current settings if it doesn't exist yet, so there's a file
-/// to open in an editor.
 pub fn ensure_settings_file(cx: &App) {
     if !paths::settings_file().exists() {
         save_settings(cx);

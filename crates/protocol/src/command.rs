@@ -5,7 +5,6 @@ use crate::{
     model::{ApprovalDecision, ContentBlock, HarnessId, HarnessInfo, HostPath, Project, Thread},
 };
 
-/// A request from a client. The host answers each with a `Response`.
 #[derive(Clone, PartialEq, Eq, Debug, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum Command {

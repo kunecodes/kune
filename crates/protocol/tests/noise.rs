@@ -1,6 +1,3 @@
-//! End-to-end check of the relay format: an IK handshake with `identity`-style keys, then a
-//! message encrypted, split, framed, unframed, decrypted and decoded.
-
 use protocol::{
     ClientMessage, Command, ContentBlock, DeviceId, PublicKey, RequestId, ThreadId, decode, encode,
     relay::{FrameKind, NOISE_MAX_MESSAGE, NOISE_PATTERN, RelayFrame, split_message},

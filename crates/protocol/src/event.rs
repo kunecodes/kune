@@ -7,7 +7,6 @@ use crate::{
     },
 };
 
-/// Changes to the host's projects and threads: what the sidebar shows.
 #[derive(Clone, PartialEq, Eq, Debug, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum HostEvent {
@@ -25,7 +24,6 @@ pub enum HostEvent {
     Unknown,
 }
 
-/// What happens inside a thread. Persisted by the host with a per-thread `Seq`.
 #[derive(Clone, PartialEq, Debug, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum ThreadEvent {
@@ -58,8 +56,7 @@ pub enum ThreadEvent {
     Unknown,
 }
 
-/// Streaming output for an in-progress item. Ephemeral: no `Seq`, never stored. The
-/// `ItemCompleted` that follows carries the full content.
+/// Ephemeral: no `Seq`, never stored. The `ItemCompleted` that follows has the full content.
 #[derive(Clone, PartialEq, Eq, Debug, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum ThreadDelta {

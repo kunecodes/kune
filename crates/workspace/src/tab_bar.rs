@@ -11,8 +11,6 @@ use ui::{
 
 use crate::{TabId, Workspace};
 
-/// The global workspace's tabs, for the title bar: status, title and a close button each.
-/// Click to activate; middle-click or the × closes.
 #[derive(IntoElement, Default)]
 pub struct TabBar;
 

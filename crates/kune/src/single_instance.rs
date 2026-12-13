@@ -38,8 +38,7 @@ struct InstanceLock {
 
 impl Global for InstanceLock {}
 
-/// Returns `Some` if this process is the primary instance. Otherwise hands
-/// `message` to the running instance and returns `None`; the caller should exit.
+/// `None` means another instance is running and got `message`; the caller should exit.
 pub fn acquire(message: Message) -> Result<Option<Primary>> {
     let lock = OpenOptions::new()
         .create(true)

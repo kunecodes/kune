@@ -2,8 +2,6 @@ use gpui::{App, IntoElement, ParentElement, RenderOnce, Styled, Window, div, px}
 use protocol::ThreadStatus;
 use ui::{Color, Icon, IconName, IconSize, Spinner};
 
-/// A thread's status at icon size: a spinner while running, an amber dot while it waits for
-/// an approval, a red dot after an error, and a muted chat bubble otherwise.
 #[derive(IntoElement)]
 pub struct ThreadStatusIcon {
     status: ThreadStatus,

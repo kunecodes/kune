@@ -16,7 +16,6 @@ const CONTEXT: &str = "CommandPalette";
 
 type DismissHandler = Rc<dyn Fn(&mut Window, &mut App)>;
 
-/// Binds the list's navigation keys. Call once at startup.
 pub fn init(cx: &mut App) {
     let context = Some(CONTEXT);
     cx.bind_keys([
@@ -27,9 +26,7 @@ pub fn init(cx: &mut App) {
     ]);
 }
 
-/// Searches the registered [`keymap`] commands and runs the chosen one. Controlled like
-/// [`Modal`]: render it with `.open(bool)` from your state and set that to `false` in
-/// `on_dismiss`, which running a command also calls.
+/// Running a command also calls `on_dismiss`.
 #[derive(IntoElement)]
 pub struct CommandPalette {
     id: ElementId,

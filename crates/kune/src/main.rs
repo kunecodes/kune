@@ -1,4 +1,3 @@
-// Hide the console window in release builds; debug builds keep it for logs and panics.
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 
 use app_shell::AppShell;

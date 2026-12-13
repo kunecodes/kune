@@ -10,7 +10,6 @@ actions!(sidebar, [SelectNext, SelectPrev, Confirm, Collapse, Expand]);
 
 const CONTEXT: &str = "Sidebar";
 
-/// Binds the list's navigation keys. Call once at startup.
 pub fn init(cx: &mut App) {
     let context = Some(CONTEXT);
     cx.bind_keys([
@@ -22,8 +21,6 @@ pub fn init(cx: &mut App) {
     ]);
 }
 
-/// Opens the system folder picker and adds the chosen folder as a project. A failure is only
-/// logged for now; the project shows up through the `HostStore` like any other.
 pub fn add_project(cx: &mut App) {
     let paths = cx.prompt_for_paths(PathPromptOptions {
         files: false,

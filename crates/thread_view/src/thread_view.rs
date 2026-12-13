@@ -18,8 +18,7 @@ use crate::{CONTEXT, Interrupt, items::item_content, title::title_from_message};
 const COLUMN_WIDTH: Pixels = px(760.);
 const SIDE_PADDING: Pixels = px(20.);
 
-/// One open thread: the timeline and the composer. Holding it keeps the thread's stream
-/// subscribed: it owns the thread's `ThreadStore`, which unsubscribes once the last handle goes.
+/// Owns the thread's `ThreadStore`, so holding it keeps the thread's stream subscribed.
 pub struct ThreadView {
     thread_id: ThreadId,
     store: Entity<ThreadStore>,
@@ -405,7 +404,6 @@ impl Render for ThreadView {
     }
 }
 
-/// A full-width row with `content` in the centered reading column.
 fn column(content: impl IntoElement) -> Div {
     div()
         .w_full()

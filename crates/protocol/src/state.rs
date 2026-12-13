@@ -1,6 +1,3 @@
-//! Stream state, shared by the host and clients so both apply events the same way. The state
-//! types double as the snapshots the host sends.
-
 use serde::{Deserialize, Serialize};
 
 use crate::{
@@ -9,7 +6,7 @@ use crate::{
     model::{Approval, Item, ItemKind, ItemStatus, Project, Session, Thread, Usage},
 };
 
-/// An event arrived out of order. The client should resubscribe from its current `seq`.
+/// The client should resubscribe from its current `seq`.
 #[derive(Clone, Copy, PartialEq, Eq, Debug, thiserror::Error)]
 #[error("expected event {expected}, got {got}")]
 pub struct Gap {

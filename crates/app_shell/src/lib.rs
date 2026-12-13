@@ -29,8 +29,7 @@ actions!(
 
 const CONTEXT: &str = "AppShell";
 
-/// Registers the shell's commands and their default shortcuts. Call once at startup, after
-/// `keymap::init`.
+/// Call after `keymap::init`.
 pub fn init(cx: &mut App) {
     keymap::register(
         cx,
@@ -87,7 +86,6 @@ fn command(label: &'static str, action: impl Action) -> Command {
     Command::new(label, action).context(CONTEXT)
 }
 
-/// A tooltip that shows `action`'s current shortcut, if it has one.
 fn tooltip(title: &'static str, action: &dyn Action, cx: &App) -> Tooltip {
     let tooltip = Tooltip::new(title);
     match keymap::keys_for(action, cx) {

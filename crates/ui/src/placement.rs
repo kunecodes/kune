@@ -1,6 +1,3 @@
-//! Positions floating UI (tooltips, popovers, menus) beside a control: on a [`Side`], lined up
-//! by [`Align`], flipped to the opposite side and shifted to stay inside the window.
-
 use std::{
     cell::{Cell, RefCell},
     rc::Rc,
@@ -31,8 +28,6 @@ impl Side {
     }
 }
 
-/// Where the placed element lines up along the control's edge: its start (left / top), centre
-/// or end (right / bottom).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Align {
     Start,
@@ -43,8 +38,7 @@ pub enum Align {
 
 type SharedBounds = Rc<Cell<Option<Bounds<Pixels>>>>;
 
-/// A control's window bounds. Put [`Anchor::probe`] inside the control; read them with
-/// [`Anchor::bounds`]. Clones share the same bounds.
+/// Put [`Anchor::probe`] inside the control. Clones share the same bounds.
 #[derive(Clone, Default)]
 pub struct Anchor(Rc<RefCell<Option<SharedBounds>>>);
 
@@ -88,8 +82,6 @@ enum Target {
     Parent(Pixels),
 }
 
-/// Draws `child` beside `target` (window coordinates), wherever this element itself sits.
-/// Absolutely positioned, so it takes no space in its parent.
 pub struct Placement {
     child: AnyElement,
     target: Target,

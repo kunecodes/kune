@@ -12,12 +12,9 @@ use gpui::{
 };
 use theme::ActiveTheme;
 
-/// Space between the thumb and the edges of its track.
 const INSET: Pixels = px(2.);
 const MIN_THUMB: Pixels = px(24.);
-/// How long an auto-hiding scrollbar stays after the last scroll.
 const HIDE_DELAY: Duration = Duration::from_millis(1000);
-/// How long showing or hiding takes.
 const FADE: Duration = Duration::from_millis(150);
 const MAX_FRAME: Duration = Duration::from_millis(32);
 
@@ -59,15 +56,8 @@ impl Axis {
     }
 }
 
-/// A scrollbar for an element that scrolls with a [`ScrollHandle`]. It draws over the right
-/// (vertical) or bottom (horizontal) edge of that element, wherever it sits in the tree, so put
-/// it after the scrolled element to draw on top:
-///
-/// ```ignore
-/// div()
-///     .child(div().id("list").size_full().overflow_y_scroll().track_scroll(&handle)...)
-///     .child(Scrollbar::vertical(&handle))
-/// ```
+/// Draws over the scrolled element's edge wherever it sits in the tree, so put it after
+/// that element.
 pub struct Scrollbar {
     key: u64,
     handle: ScrollHandle,

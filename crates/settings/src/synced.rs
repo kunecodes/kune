@@ -5,8 +5,6 @@ use serde::{Deserialize, Serialize};
 
 use crate::VERSION;
 
-/// Settings that follow the user across devices, stored in `paths::settings_file()`.
-///
 /// Keep this close to flat key/value pairs: sync merges it last-write-wins per key.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]

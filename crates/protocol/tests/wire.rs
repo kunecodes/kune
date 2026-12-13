@@ -1,5 +1,5 @@
-//! Golden JSON, round trips and forward compatibility. A failing golden test means the wire
-//! format changed: bump `ProtocolVersion` (major if old peers can't read it) or undo the change.
+//! A failing golden test means the wire format changed: bump `ProtocolVersion` (major if
+//! old peers can't read it) or undo the change.
 
 mod common;
 

@@ -10,9 +10,6 @@ use view::SettingsView;
 
 type DismissHandler = Rc<dyn Fn(&mut Window, &mut App)>;
 
-/// The settings dialog: search and categories on the left, the chosen category's settings on
-/// the right. Controlled like [`Modal`]: render it with `.open(bool)` from your state and set
-/// that to `false` in `on_dismiss`.
 #[derive(IntoElement)]
 pub struct SettingsModal {
     id: ElementId,

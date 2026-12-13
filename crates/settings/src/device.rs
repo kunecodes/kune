@@ -5,7 +5,6 @@ use serde::{Deserialize, Serialize};
 
 use crate::VERSION;
 
-/// Settings for this machine only, stored in `paths::device_settings_file()`. Never synced.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct DeviceSettings {
@@ -36,7 +35,6 @@ impl Default for DeviceSettings {
 
 impl Global for DeviceSettings {}
 
-/// Sidebar state. `None` uses the app's default.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct WorkbenchState {
@@ -57,7 +55,6 @@ impl WorkbenchState {
     }
 }
 
-/// The open tabs, in order, to reopen at launch.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct TabsState {

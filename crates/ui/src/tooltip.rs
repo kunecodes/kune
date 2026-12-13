@@ -11,9 +11,6 @@ use crate::{
     kbd::keys_text,
 };
 
-/// A tooltip anchored to its control: 4px off `side`, centred on it, flipped or shifted to stay
-/// 8px inside the window. Attach with [`TooltipExt::with_tooltip`]; render it directly to get the
-/// bubble alone.
 #[derive(Clone, IntoElement)]
 pub struct Tooltip {
     title: SharedString,

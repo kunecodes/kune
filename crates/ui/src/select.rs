@@ -48,8 +48,6 @@ impl<T> SelectOption<T> {
 
 type ChangeHandler<T> = Rc<dyn Fn(&T, &mut Window, &mut App)>;
 
-/// Picks one of `options` from a menu. Controlled: it shows `value` and reports picks through
-/// [`on_change`](Self::on_change).
 #[derive(IntoElement)]
 pub struct Select<T: Clone + PartialEq + 'static> {
     id: ElementId,

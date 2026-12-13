@@ -2,7 +2,6 @@ use gpui::{App, Global, Hsla};
 use serde::Deserialize;
 use settings::{Settings, SyncedSettings};
 
-/// Built-in themes by file stem, the name `settings.theme` refers to.
 const THEMES: &[(&str, &str)] = &[
     ("dark", include_str!("../../../assets/themes/dark.json")),
     ("light", include_str!("../../../assets/themes/light.json")),
@@ -50,7 +49,6 @@ impl Theme {
     }
 }
 
-/// File stems of the built-in themes, the values `settings.theme` accepts.
 pub fn builtin_names() -> impl Iterator<Item = &'static str> {
     THEMES.iter().map(|(stem, _)| *stem)
 }
@@ -65,8 +63,7 @@ impl ActiveTheme for App {
     }
 }
 
-/// Installs the theme named by `settings.theme` and switches whenever it changes. Call after
-/// `settings::init`.
+/// Call after `settings::init`.
 pub fn init(cx: &mut App) {
     let mut active = cx.settings().theme.clone();
     cx.set_global(resolve(&active));
@@ -90,7 +87,6 @@ fn resolve(name: &str) -> Theme {
     })
 }
 
-/// Reloads the active theme from `assets/themes/` whenever its file changes on disk.
 #[cfg(debug_assertions)]
 fn watch(cx: &mut App) {
     use std::{fs, path::PathBuf, time::Duration};

@@ -9,15 +9,12 @@ use theme::ActiveTheme;
 
 use crate::Side;
 
-/// Hit area of the handle, centred on the panel's edge.
 const HANDLE: Pixels = px(6.);
 const LINE: Pixels = px(2.);
 const GROUP: &str = "ui-resizable-panel";
 
 type ResizeHandler = Rc<dyn Fn(Pixels, &mut Window, &mut App)>;
 
-/// A panel with a drag handle on one edge that resizes it. Controlled: it shows `size` and
-/// reports drags through [`on_resize`](Self::on_resize); the parent stores the size.
 #[derive(IntoElement)]
 pub struct ResizablePanel {
     id: ElementId,
@@ -83,7 +80,7 @@ impl ParentElement for ResizablePanel {
     }
 }
 
-/// The drag payload. Also its own (empty) drag preview.
+/// Also its own (empty) drag preview.
 #[derive(Clone)]
 struct ResizeDrag {
     id: ElementId,

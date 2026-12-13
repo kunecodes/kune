@@ -13,7 +13,7 @@ actions!(thread_view, [Interrupt]);
 
 const CONTEXT: &str = "ThreadView";
 
-/// Registers the thread view's commands. Call once at startup, after `keymap::init`.
+/// Call after `keymap::init`.
 pub fn init(cx: &mut App) {
     keymap::register(
         cx,

@@ -23,9 +23,6 @@ pub(crate) fn bind_keys(cx: &mut App) {
 type OpenChange = Rc<dyn Fn(bool, &mut Window, &mut App)>;
 type Content = Rc<dyn Fn(&mut Window, &mut App) -> AnyElement>;
 
-/// A panel that opens beside its trigger on click. Uncontrolled by default; pass
-/// [`open`](Self::open) to control it and update it from
-/// [`on_open_change`](Self::on_open_change).
 #[derive(IntoElement)]
 pub struct Popover {
     id: ElementId,

@@ -4,7 +4,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::ids::{ApprovalId, ItemId, ProjectId, SessionId, ThreadId, Timestamp, TurnId};
 
-/// A path on the host. Not a `PathBuf`: the host may run a different OS than the client.
+/// Not a `PathBuf`: the host may run a different OS than the client.
 #[derive(Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Debug, Serialize, Deserialize)]
 #[serde(transparent)]
 pub struct HostPath(pub String);
@@ -44,11 +44,9 @@ impl From<&str> for HostPath {
     }
 }
 
-/// The title the host gives a thread created without one.
 pub const DEFAULT_THREAD_TITLE: &str = "New thread";
 
-/// Which agent harness runs a thread. A string, not an enum, so a newer host can offer
-/// harnesses an older client has never heard of.
+/// A string, not an enum, so a newer host can offer harnesses an older client doesn't know.
 #[derive(Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Debug, Serialize, Deserialize)]
 #[serde(transparent)]
 pub struct HarnessId(Cow<'static, str>);
@@ -119,7 +117,6 @@ pub enum ThreadStatus {
     Unknown,
 }
 
-/// One run of a harness process within a thread.
 #[derive(Clone, PartialEq, Eq, Debug, Serialize, Deserialize)]
 pub struct Session {
     pub id: SessionId,
@@ -164,7 +161,6 @@ pub enum ContentBlock {
     Unknown,
 }
 
-/// One entry in a thread's timeline.
 #[derive(Clone, PartialEq, Eq, Debug, Serialize, Deserialize)]
 pub struct Item {
     pub id: ItemId,

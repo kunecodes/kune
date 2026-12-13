@@ -66,8 +66,6 @@ const GROUP: &str = "ui-checkbox";
 
 type ChangeHandler = Rc<dyn Fn(CheckState, &mut Window, &mut App)>;
 
-/// A checkbox. Controlled: it shows `checked` and reports clicks through
-/// [`on_change`](Self::on_change).
 #[derive(IntoElement)]
 pub struct Checkbox {
     id: ElementId,

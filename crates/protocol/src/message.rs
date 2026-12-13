@@ -9,7 +9,7 @@ use crate::{
     version::ProtocolVersion,
 };
 
-/// Client to host. The first message on a connection must be `Hello`.
+/// The first message on a connection must be `Hello`.
 #[derive(Clone, PartialEq, Eq, Debug, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum ClientMessage {
@@ -37,8 +37,6 @@ pub enum ClientMessage {
     Unknown,
 }
 
-/// Host to client. Host and thread streams get separate variants so a `HostEvent` can't end
-/// up on a thread stream.
 #[derive(Clone, PartialEq, Debug, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum HostMessage {

@@ -139,7 +139,6 @@ enum Entry {
     Header(SharedString),
 }
 
-/// Set by [`DropdownMenu`] and [`ContextMenu`].
 #[derive(Clone)]
 struct Overlay {
     focus: FocusHandle,
@@ -152,8 +151,6 @@ struct Overlay {
     closing: bool,
 }
 
-/// The contents of a menu: items, separators and headers. Open it with [`DropdownMenu`] or
-/// [`ContextMenu`]; rendered on its own it's just the panel.
 #[derive(Clone, IntoElement)]
 pub struct Menu {
     entries: Vec<Entry>,
@@ -839,7 +836,6 @@ impl RenderOnce for Menu {
     }
 }
 
-/// Open state shared by [`DropdownMenu`] and [`ContextMenu`].
 struct OverlayState {
     open: bool,
     was_open: bool,
@@ -885,8 +881,6 @@ fn set_open(
     });
 }
 
-/// Focus moves into the menu when it opens, and back to where it was when it closes with focus
-/// inside. Returns the overlay while the menu shows (open or closing).
 fn sync(state: &Entity<OverlayState>, window: &mut Window, cx: &mut App) -> Option<Overlay> {
     state.update(cx, |this, cx| {
         if this.open && !this.was_open {
@@ -916,7 +910,6 @@ fn sync(state: &Entity<OverlayState>, window: &mut Window, cx: &mut App) -> Opti
     })
 }
 
-/// A [`Menu`] that opens below its trigger on click.
 #[derive(IntoElement)]
 pub struct DropdownMenu {
     id: ElementId,
@@ -1042,7 +1035,6 @@ impl RenderOnce for DropdownMenu {
     }
 }
 
-/// Opens a [`Menu`] at the pointer when its children are right-clicked.
 #[derive(IntoElement)]
 pub struct ContextMenu {
     id: ElementId,

@@ -15,7 +15,6 @@ use crate::{
 };
 
 const CONTEXT: &str = "Modal";
-/// How far the panel rises as it appears.
 const RISE: Pixels = px(6.);
 
 actions!(modal, [Dismiss, FocusNext, FocusPrev]);
@@ -50,8 +49,6 @@ impl ModalWidth {
 
 type Handler = Rc<dyn Fn(&mut Window, &mut App)>;
 
-/// A dialog centred over a dimmed window. Render it while it's open; it asks to close
-/// through [`on_dismiss`](Self::on_dismiss).
 #[derive(IntoElement)]
 pub struct Modal {
     id: ElementId,
@@ -424,7 +421,6 @@ impl RenderOnce for Modal {
     }
 }
 
-/// Lays its child out over the whole window, wherever it sits in the tree.
 struct FillWindow(AnyElement);
 
 impl Element for FillWindow {

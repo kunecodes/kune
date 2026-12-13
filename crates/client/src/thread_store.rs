@@ -6,17 +6,14 @@ use protocol::{
     ThreadId, ThreadState, Usage,
 };
 
-/// One open thread's timeline, kept current from its thread stream. Get it with
-/// `Client::open_thread`; views of the same thread share one store, and the subscription ends
-/// when the last of them drops it.
+/// Views of the same thread share one store; the subscription ends when the last drops it.
 pub struct ThreadStore {
     state: ThreadState,
     loaded: bool,
     catching_up: bool,
 }
 
-/// Item changes, shaped for `ListState::splice`. Every change also notifies, including the ones
-/// with no event (approvals, turns, sessions, usage).
+/// Every change also notifies, even ones with no event (approvals, turns, sessions, usage).
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub enum ThreadStoreEvent {
     /// A snapshot replaced everything.

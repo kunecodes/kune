@@ -39,7 +39,6 @@ pub use text::{Text, TextSize};
 pub use text_input::{InputSize, TextInput, TextInputEvent};
 pub use tooltip::{Tooltip, TooltipExt};
 
-/// Registers the components' key bindings. Call once at startup.
 pub fn init(cx: &mut gpui::App) {
     text_input::bind_keys(cx);
     popover::bind_keys(cx);

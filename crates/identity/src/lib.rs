@@ -33,8 +33,7 @@ pub enum IdentityError {
     Rng(#[source] getrandom::Error),
 }
 
-/// This device's permanent identity. Separate from device settings: losing or replacing it
-/// un-pairs the device.
+/// Losing or replacing it un-pairs the device.
 pub struct Identity {
     id: DeviceId,
     name: String,

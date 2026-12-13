@@ -12,12 +12,11 @@ use ui::{Color, Text, TextSize};
 
 const HISTORY_LIMIT: usize = 100;
 
-/// An open tab. Diff and terminal tabs come later.
 pub enum Tab {
     Thread(Entity<ThreadView>),
 }
 
-/// What a tab shows, to find it again: the same thread never gets two tabs.
+/// The same thread never gets two tabs.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub enum TabId {
     Thread(ThreadId),
@@ -55,8 +54,6 @@ pub enum WorkspaceEvent {
     ActiveTabChanged,
 }
 
-/// The open tabs, which one is active, and back / forward through the tabs you've been on.
-/// Renders the active tab; [`TabBar`](crate::TabBar) renders the tabs themselves.
 pub struct Workspace {
     tabs: Vec<Tab>,
     active: Option<usize>,

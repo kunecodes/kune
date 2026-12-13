@@ -1,18 +1,9 @@
-//! The relay's wire format. The relay (`server/`, Bun) only reads the binary header; the
-//! payload is Noise ciphertext between the two devices.
-//!
-//! ```text
-//! version: u8 | kind: u8 | to: [u8; 16] | from: [u8; 16] | payload…
-//! ```
-
 use uuid::Uuid;
 
 use crate::ids::DeviceId;
 
 pub const NOISE_PATTERN: &str = "Noise_IK_25519_ChaChaPoly_BLAKE2s";
-/// The largest Noise message, ciphertext included.
 pub const NOISE_MAX_MESSAGE: usize = 65_535;
-/// The most plaintext one Noise transport message can carry (minus the 16-byte AEAD tag).
 pub const NOISE_MAX_PLAINTEXT: usize = NOISE_MAX_MESSAGE - 16;
 
 pub const RELAY_VERSION: u8 = 1;
@@ -45,8 +36,7 @@ impl TryFrom<u8> for FrameKind {
     }
 }
 
-/// One relay frame. The relay must check that `from` is the device that logged in on the
-/// connection it arrived on.
+/// The relay must check that `from` is the device that logged in on this connection.
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub struct RelayFrame {
     pub kind: FrameKind,
@@ -102,8 +92,7 @@ impl RelayFrame {
     }
 }
 
-/// Splits an encoded message into pieces that each fit one Noise transport message: `Chunk`
-/// for all but the last, `Final` for the last. An empty message is a single empty `Final`.
+/// All pieces but the last are `Chunk`s. An empty message is a single empty `Final`.
 pub fn split_message(message: &[u8]) -> impl Iterator<Item = (FrameKind, &[u8])> {
     let count = message.len().div_ceil(NOISE_MAX_PLAINTEXT).max(1);
     (0..count).map(move |index| {

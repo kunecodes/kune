@@ -54,7 +54,6 @@ define_id!(
     DeviceId, ProjectId, ThreadId, SessionId, TurnId, ItemId, ApprovalId, RequestId,
 );
 
-/// A raw 32-byte X25519 public key, as used by Noise.
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
 pub struct PublicKey([u8; 32]);
 
@@ -103,7 +102,7 @@ impl<'de> Deserialize<'de> for PublicKey {
     }
 }
 
-/// Position in an event stream. The first event is `Seq(1)`; `Seq::ZERO` means none yet.
+/// The first event is `Seq(1)`; `Seq::ZERO` means none yet.
 #[derive(
     Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord, Hash, Debug, Serialize, Deserialize,
 )]

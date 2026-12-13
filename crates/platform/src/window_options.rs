@@ -8,7 +8,6 @@ const TRAFFIC_LIGHT_SIZE: f32 = 14.;
 // Centered by the math above they still look 1px high next to the title bar's icons.
 const TRAFFIC_LIGHT_NUDGE_Y: f32 = 1.;
 
-/// Window options for a window whose title bar is drawn by [`crate::TitleBar`].
 pub fn window_options() -> WindowOptions {
     WindowOptions {
         titlebar: Some(TitlebarOptions {

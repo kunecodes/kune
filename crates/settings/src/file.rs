@@ -28,7 +28,7 @@ pub(crate) fn load<T: DeserializeOwned>(path: &Path) -> Loaded<T> {
     }
 }
 
-/// Writes to `<file>.tmp`, fsyncs, then renames over `path`, so a crash never leaves a half-written file.
+/// Atomic: writes `<file>.tmp`, fsyncs, then renames over `path`.
 pub(crate) fn save<T: Serialize>(path: &Path, value: &T) -> io::Result<()> {
     let mut json = serde_json::to_vec_pretty(value).map_err(io::Error::other)?;
     json.push(b'\n');
@@ -41,7 +41,6 @@ pub(crate) fn save<T: Serialize>(path: &Path, value: &T) -> io::Result<()> {
     fs::rename(&tmp, path)
 }
 
-/// Changes whenever the file is written, replaced or removed.
 pub(crate) fn stamp(path: &Path) -> Option<(SystemTime, u64)> {
     let meta = fs::metadata(path).ok()?;
     Some((meta.modified().ok()?, meta.len()))

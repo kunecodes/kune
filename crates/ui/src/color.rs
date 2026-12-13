@@ -1,7 +1,6 @@
 use gpui::{App, Hsla};
 use theme::ActiveTheme;
 
-/// A theme color by role, resolved against the active theme at render time.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Color {
     #[default]

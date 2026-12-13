@@ -10,14 +10,11 @@ use crate::HostError;
 
 const CHANNEL_CAPACITY: usize = 256;
 
-/// A client's end of a connection to the host: the protocol over two channels. This is the
-/// in-process transport; other transports bridge their framing onto one of these.
 pub struct Connection {
     pub tx: mpsc::Sender<ClientMessage>,
     pub rx: mpsc::Receiver<HostMessage>,
 }
 
-/// The host's end of a `Connection`.
 pub(crate) struct Peer {
     rx: mpsc::Receiver<ClientMessage>,
     tx: mpsc::Sender<HostMessage>,
@@ -39,7 +36,6 @@ impl Connection {
     }
 }
 
-/// Serves one connection until the client drops its end or the host stops.
 pub(crate) async fn serve(peer: Peer, identity: Arc<Identity>) {
     let Peer { mut rx, tx } = peer;
     let Some(hello) = rx.recv().await else {

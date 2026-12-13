@@ -6,7 +6,6 @@ use gpui::{
 };
 use settings::{Settings, SyncedSettings};
 
-/// An action the user can rebind, shown in the settings dialog's Keyboard page.
 pub struct Command {
     action: Box<dyn Action>,
     label: SharedString,
@@ -140,8 +139,7 @@ struct Registry {
 
 impl Global for Registry {}
 
-/// Re-applies the shortcuts whenever `settings.keybindings` changes. Call once at startup, after
-/// `settings::init`.
+/// Call after `settings::init`.
 pub fn init(cx: &mut App) {
     cx.default_global::<Registry>();
     let mut applied = cx.settings().keybindings.clone();
@@ -154,9 +152,7 @@ pub fn init(cx: &mut App) {
     .detach();
 }
 
-/// Adds commands, replacing any with the same action name, and binds their shortcuts.
-///
-/// The keymap owns every binding of a registered action: bindings for it made elsewhere with
+/// The keymap owns every binding of a registered action: ones made elsewhere with
 /// `cx.bind_keys` are dropped.
 pub fn register(cx: &mut App, commands: impl IntoIterator<Item = Command>) {
     let registry = cx.default_global::<Registry>();
@@ -167,7 +163,6 @@ pub fn register(cx: &mut App, commands: impl IntoIterator<Item = Command>) {
     apply(cx);
 }
 
-/// Every registered command, in registration order.
 pub fn commands(cx: &App) -> &[Command] {
     cx.try_global::<Registry>()
         .map_or(&[], |registry| &registry.commands)
@@ -177,13 +172,10 @@ pub fn command<'a>(name: &str, cx: &'a App) -> Option<&'a Command> {
     commands(cx).iter().find(|command| command.name() == name)
 }
 
-/// The shortcut in effect for `action`, for tooltips and menus.
 pub fn keys_for(action: &dyn Action, cx: &App) -> Option<SharedString> {
     command(action.name(), cx)?.keys(cx)
 }
 
-/// Sets the command's shortcut, `None` to unbind it. Setting it back to the default drops the
-/// override.
 pub fn set_keys(name: &str, keys: Option<&str>, cx: &mut App) {
     let os = cx.platform_info().os;
     let default = command(name, cx).and_then(|command| command.default_shortcut().cloned());
@@ -199,14 +191,12 @@ pub fn set_keys(name: &str, keys: Option<&str>, cx: &mut App) {
     });
 }
 
-/// Drops the user's override so the default shortcut applies again.
 pub fn reset(name: &str, cx: &mut App) {
     cx.update_settings(|settings| {
         settings.keybindings.remove(name);
     });
 }
 
-/// Whether `keys` parses as a shortcut.
 pub fn is_valid(keys: &str, cx: &App) -> bool {
     let os = cx.platform_info().os;
     !keys.trim().is_empty()
@@ -215,7 +205,6 @@ pub fn is_valid(keys: &str, cx: &App) -> bool {
             .all(|keystroke| Keystroke::parse_with_os(keystroke, os).is_ok())
 }
 
-/// Other commands bound to the same shortcut in the same key context.
 pub fn conflicts<'a>(name: &str, cx: &'a App) -> Vec<&'a Command> {
     let os = cx.platform_info().os;
     let Some(command) = command(name, cx) else {
@@ -231,7 +220,6 @@ pub fn conflicts<'a>(name: &str, cx: &'a App) -> Vec<&'a Command> {
         .collect()
 }
 
-/// Rebinds every registered command, keeping all other bindings as they are.
 fn apply(cx: &mut App) {
     let bindings: Vec<KeyBinding> = {
         let commands = commands(cx);
@@ -251,8 +239,7 @@ fn apply(cx: &mut App) {
     cx.bind_keys(bindings);
 }
 
-/// Canonical form of a shortcut, so `"secondary-b"` and `"cmd-b"` compare equal on macOS.
-/// Unparseable keystrokes are kept as written.
+/// So `"secondary-b"` and `"cmd-b"` compare equal on macOS.
 fn normalize(keys: &str, os: OperatingSystem) -> String {
     keys.split_whitespace()
         .map(|keystroke| match Keystroke::parse_with_os(keystroke, os) {

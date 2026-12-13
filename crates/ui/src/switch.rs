@@ -45,8 +45,6 @@ const GROUP: &str = "ui-switch";
 
 type ChangeHandler = Rc<dyn Fn(bool, &mut Window, &mut App)>;
 
-/// An on / off toggle. Controlled: it shows `checked` and reports clicks through
-/// [`on_change`](Self::on_change).
 #[derive(IntoElement)]
 pub struct Switch {
     id: ElementId,

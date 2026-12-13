@@ -1,9 +1,5 @@
-//! Message encoding. JSON for now; callers only see `encode`/`decode`, so the format can change.
-//! Framing (length prefixes, WebSocket messages, relay chunks) belongs to each transport.
-
 use serde::{Serialize, de::DeserializeOwned};
 
-/// The largest encoded message either side will produce or accept.
 pub const MAX_FRAME: usize = 16 * 1024 * 1024;
 
 type BoxError = Box<dyn std::error::Error + Send + Sync>;

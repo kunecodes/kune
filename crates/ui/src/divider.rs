@@ -1,7 +1,6 @@
 use gpui::{App, Div, IntoElement, RenderOnce, StyleRefinement, Styled, Window, div, px};
 use theme::ActiveTheme;
 
-/// A 1px line in the theme's `border` color that spans its parent.
 #[derive(IntoElement)]
 pub struct Divider {
     base: Div,
