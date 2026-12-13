@@ -3,8 +3,8 @@
 //! would lose.
 
 use protocol::{
-    Command, HarnessId, HostEvent, HostPath, Project, ProjectId, Reply, Thread, ThreadId,
-    ThreadStatus, Timestamp, Worktree,
+    Command, DEFAULT_THREAD_TITLE, HarnessId, HostEvent, HostPath, Project, ProjectId, Reply,
+    Thread, ThreadId, ThreadStatus, Timestamp, Worktree,
 };
 
 use super::actor::HostActor;
@@ -12,8 +12,6 @@ use crate::{
     HostError,
     git::{self, GitError},
 };
-
-const DEFAULT_THREAD_TITLE: &str = "New thread";
 
 impl HostActor {
     pub(super) async fn handle(&mut self, command: Command) -> Result<Reply, HostError> {

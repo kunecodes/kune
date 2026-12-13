@@ -2,7 +2,7 @@ use gpui::{
     AnyElement, App, Entity, InteractiveElement, IntoElement, ParentElement, RenderOnce,
     SharedString, StatefulInteractiveElement, Styled, Window, div, prelude::FluentBuilder, px,
 };
-use protocol::ThreadStatus;
+use protocol::{DEFAULT_THREAD_TITLE, ThreadStatus};
 use theme::{ActiveTheme, ThemeColors};
 use thread_view::ThreadStatusIcon;
 use ui::{
@@ -36,7 +36,7 @@ impl RenderOnce for TabBar {
                 let (title, status) = match tab.id(cx) {
                     TabId::Thread(id) => match store.thread(id) {
                         Some(thread) => (thread.title.clone(), thread.status),
-                        None => ("New thread".to_owned(), ThreadStatus::Idle),
+                        None => (DEFAULT_THREAD_TITLE.to_owned(), ThreadStatus::Idle),
                     },
                 };
                 let active = workspace.active_index() == Some(ix);

@@ -30,6 +30,7 @@ The common types are re-exported at the crate root.
 ## Model
 
 - `HostPath(String)`: a path on the host. Not a `PathBuf`, since the host may run a different OS than the client. On the host itself, `as_path()` gives it as a native `Path` and `From<&Path>` makes one.
+- `DEFAULT_THREAD_TITLE` (`"New thread"`): the title the host gives a thread created without one. Clients compare against it to auto-title a thread from its first message.
 - `HarnessId`: string newtype with `CLAUDE_CODE`, `CODEX`, `RAW_PTY` (`"claude_code"`, `"codex"`, `"raw_pty"`). Not an enum, so a newer host can offer harnesses an older client doesn't know.
 - `HarnessInfo`, `Project`, `Thread` (+ `Worktree`, `ThreadStatus`), `Session` (+ `EndReason`). `Session::harness_session_id` is the harness's own ID, e.g. Claude's `--resume` ID.
 - `Item { id, session_id, turn_id, status, created_at, kind }`: one timeline entry. `Item::new(session_id, turn_id, status, kind)` makes one with a fresh ID, created now. `ItemKind`: `UserMessage { content }`, `AssistantMessage { text }`, `Reasoning { text }`, `ToolCall(ToolCall)`, `Error { message }`.

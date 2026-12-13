@@ -107,7 +107,7 @@ impl Workspace {
             _subscriptions,
         };
         if this.host_store.read(cx).is_loaded() {
-            this.restore(cx);
+            this.restore(window, cx);
         }
         this
     }
@@ -154,7 +154,7 @@ impl Workspace {
             let Tab::Thread(view) = &self.tabs[ix];
             return view.clone();
         }
-        let view = cx.new(|cx| ThreadView::new(thread_id, cx));
+        let view = cx.new(|cx| ThreadView::new(thread_id, window, cx));
         self.tabs.push(Tab::Thread(view.clone()));
         self.activate(self.tabs.len() - 1, window, cx);
         view
@@ -338,7 +338,7 @@ impl Workspace {
     ) {
         if !self.restored {
             if self.host_store.read(cx).is_loaded() {
-                self.restore(cx);
+                self.restore(window, cx);
             }
             return;
         }
@@ -366,7 +366,7 @@ impl Workspace {
 
     /// Reopens the tabs saved in the device settings, skipping threads that are gone. Tabs
     /// opened in the meantime stay, after the restored ones.
-    fn restore(&mut self, cx: &mut Context<Self>) {
+    fn restore(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.restored = true;
         let saved = cx.device_settings().tabs.clone();
         let store = self.host_store.read(cx);
@@ -391,7 +391,7 @@ impl Workspace {
 
         let restored: Vec<Tab> = threads
             .into_iter()
-            .map(|id| Tab::Thread(cx.new(|cx| ThreadView::new(id, cx))))
+            .map(|id| Tab::Thread(cx.new(|cx| ThreadView::new(id, window, cx))))
             .collect();
         let count = restored.len();
         self.tabs.splice(0..0, restored);

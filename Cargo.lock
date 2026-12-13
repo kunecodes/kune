@@ -3045,6 +3045,7 @@ dependencies = [
  "settings",
  "sidebar",
  "theme",
+ "thread_view",
  "tracing",
  "ui",
 ]
@@ -5665,8 +5666,16 @@ name = "thread_view"
 version = "0.1.0"
 dependencies = [
  "client",
+ "futures",
  "gpui",
+ "host",
+ "identity",
+ "keymap",
  "protocol",
+ "settings",
+ "tempfile",
+ "theme",
+ "tracing",
  "ui",
 ]
 

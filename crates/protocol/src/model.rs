@@ -44,6 +44,9 @@ impl From<&str> for HostPath {
     }
 }
 
+/// The title the host gives a thread created without one.
+pub const DEFAULT_THREAD_TITLE: &str = "New thread";
+
 /// Which agent harness runs a thread. A string, not an enum, so a newer host can offer
 /// harnesses an older client has never heard of.
 #[derive(Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Debug, Serialize, Deserialize)]

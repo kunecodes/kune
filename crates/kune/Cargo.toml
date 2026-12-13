@@ -24,6 +24,7 @@ platform = { path = "../platform" }
 settings = { path = "../settings" }
 sidebar = { path = "../sidebar" }
 theme = { path = "../theme" }
+thread_view = { path = "../thread_view" }
 ui = { path = "../ui" }
 tracing.workspace = true
 

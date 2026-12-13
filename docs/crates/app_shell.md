@@ -63,7 +63,7 @@ cx.open_window(options, |window, cx| cx.new(|cx| AppShell::new(window, cx)))
 ## Not yet
 
 - Rail categories.
-- The right sidebar is a muted placeholder label; a thread tab's content is a placeholder too (see [`thread_view`](thread_view.md)).
+- The right sidebar is a muted placeholder label.
 - Nothing stops the two sidebars from squeezing the center to nothing in a narrow window.
 
 ## Dependencies

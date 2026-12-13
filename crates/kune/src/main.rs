@@ -43,6 +43,7 @@ fn main() {
             sidebar::init(cx);
             keymap::init(cx);
             app_shell::init(cx);
+            thread_view::init(cx);
             let (window_bounds, display_id) =
                 platform::restore_window_bounds(size(px(1200.0), px(800.0)), cx);
             cx.open_window(

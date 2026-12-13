@@ -200,7 +200,7 @@ async fn tabs_history_and_saving(cx: &mut TestAppContext) {
     let focused = cx.update(|window, cx| {
         let tab = workspace.read(cx).active_tab().unwrap();
         let workspace::Tab::Thread(view) = tab;
-        gpui::Focusable::focus_handle(view.read(cx), cx).is_focused(window)
+        gpui::Focusable::focus_handle(view.read(cx), cx).contains_focused(window, cx)
     });
     assert!(focused, "focus follows to the next tab");
 
