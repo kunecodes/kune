@@ -23,7 +23,7 @@ The common types are re-exported at the crate root.
 - `PublicKey`: raw 32-byte X25519 key. `from_bytes`, `as_bytes`; `Display`, `FromStr` and serde use lowercase hex.
 - `Seq(u64)`: position in a stream. The first event is `Seq(1)`; `Seq::ZERO` means none yet. `next()`.
 - `Timestamp(i64)`: unix millis. `now()`.
-- `ProtocolVersion { major, minor }`, `CURRENT = 0.1`. `is_compatible` only compares majors; `check` returns the `VersionMismatch` error the host puts in `Rejected`.
+- `ProtocolVersion { major, minor }`, `CURRENT = 0.2`. `is_compatible` only compares majors; `check` returns the `VersionMismatch` error the host puts in `Rejected`.
 
 ## Model
 
@@ -64,7 +64,11 @@ Each stream has its own `Seq`:
 
 ### Commands
 
-`CreateProject`, `RemoveProject`, `CreateThread`, `RenameThread`, `ArchiveThread`, `SendMessage`, `Interrupt`, `StopThread`, `ResolveApproval`, `ListHarnesses`. `Reply`: `Ok`, `Project { project }`, `Thread { thread }`, `Harnesses { harnesses }`. Errors are `ProtocolError { code, message }` (a `thiserror` error) with `ErrorCode`: `NotFound`, `InvalidRequest`, `InvalidState`, `Unsupported`, `VersionMismatch`, `Internal`. The host answers `Command::Unknown` with `Unsupported`.
+`CreateProject`, `RemoveProject`, `CreateThread { project_id, harness, title, worktree }`, `RenameThread`, `ArchiveThread`, `SendMessage`, `Interrupt`, `StopThread`, `ResolveApproval`, `ListHarnesses`. `Reply`: `Ok`, `Project { project }`, `Thread { thread }`, `Harnesses { harnesses }`. Errors are `ProtocolError { code, message }` (a `thiserror` error) with `ErrorCode`: `NotFound`, `InvalidRequest`, `InvalidState`, `Unsupported`, `VersionMismatch`, `Internal`. The host answers `Command::Unknown` with `Unsupported`.
+
+### Version history
+
+- **0.2**: `CreateThread.worktree` (`#[serde(default)]`, so a 0.1 client's request means `false`: run in the project folder).
 
 ## Forward compatibility
 

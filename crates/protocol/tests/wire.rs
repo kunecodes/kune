@@ -60,7 +60,7 @@ fn golden_client_messages() {
         },
         json!({
             "type": "hello",
-            "version": { "major": 0, "minor": 1 },
+            "version": { "major": 0, "minor": 2 },
             "device_id": ID_1,
             "client_name": "MacBook",
             "client_version": "0.1.0",
@@ -151,7 +151,7 @@ fn golden_host_messages() {
         },
         json!({
             "type": "welcome",
-            "version": { "major": 0, "minor": 1 },
+            "version": { "major": 0, "minor": 2 },
             "host_id": ID_2,
             "host_name": "Studio",
             "host_version": "0.1.0",
@@ -343,6 +343,26 @@ fn golden_host_messages() {
 }
 
 #[test]
+fn create_thread_worktree_defaults_to_false() {
+    let command: Command = serde_json::from_value(json!({
+        "type": "create_thread",
+        "project_id": PROJECT,
+        "harness": "claude_code",
+        "title": null,
+    }))
+    .unwrap();
+    assert_eq!(
+        command,
+        Command::CreateThread {
+            project_id: PROJECT,
+            harness: HarnessId::CLAUDE_CODE,
+            title: None,
+            worktree: false,
+        }
+    );
+}
+
+#[test]
 fn every_message_round_trips() {
     let request = |command| ClientMessage::Request {
         id: RequestId::from_uuid(uuid(9)),
@@ -360,6 +380,7 @@ fn every_message_round_trips() {
             project_id: PROJECT,
             harness: HarnessId::new("someday_agent"),
             title: Some("New".into()),
+            worktree: true,
         }),
         request(Command::RenameThread {
             thread_id: THREAD,

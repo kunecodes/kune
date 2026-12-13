@@ -8,7 +8,7 @@ use std::{
 use identity::Identity;
 use protocol::{
     Command, ErrorCode, HarnessId, HostEvent, HostPath, HostState, Project, ProjectId,
-    ProtocolError, Reply, Seq, Thread, ThreadId, ThreadStatus, Timestamp,
+    ProtocolError, Reply, Seq, Thread, ThreadId, ThreadStatus, Timestamp, Worktree,
 };
 use tokio::{
     runtime::{self, Runtime},
@@ -18,6 +18,7 @@ use tokio::{
 use crate::{
     HostConfig, HostError, Start,
     connection::{self, Connection},
+    git::{self, GitError},
     harness::Harness,
     store::{Store, StoreError, StoreHandle},
     thread::{ThreadHandle, ThreadSubscription},
@@ -272,7 +273,6 @@ impl HostLog {
 }
 
 struct HostActor {
-    #[expect(dead_code, reason = "used once threads get worktrees")]
     worktrees_dir: PathBuf,
     store: StoreHandle,
     harnesses: Vec<Box<dyn Harness>>,
@@ -312,7 +312,11 @@ impl HostActor {
                 project_id,
                 harness,
                 title,
-            } => self.create_thread(project_id, harness, title).await,
+                worktree,
+            } => {
+                self.create_thread(project_id, harness, title, worktree)
+                    .await
+            }
             Command::RenameThread { thread_id, title } => {
                 let title = title.trim().to_owned();
                 if title.is_empty() {
@@ -323,10 +327,7 @@ impl HostActor {
             Command::ArchiveThread {
                 thread_id,
                 archived,
-            } => {
-                self.update_thread(thread_id, |t| t.archived = archived)
-                    .await
-            }
+            } => self.archive_thread(thread_id, archived).await,
             Command::ListHarnesses => Ok(Reply::Harnesses {
                 harnesses: self.harnesses.iter().map(|h| h.info()).collect(),
             }),
@@ -349,10 +350,19 @@ impl HostActor {
         root: HostPath,
         name: Option<String>,
     ) -> Result<Reply, ProtocolError> {
-        let path = Path::new(root.as_str());
-        if !path.is_dir() {
+        if !Path::new(root.as_str()).is_dir() {
             return Err(invalid_request(format!("{root} is not a directory")));
         }
+        let toplevel =
+            git::toplevel(Path::new(root.as_str()))
+                .await
+                .map_err(|error| match error {
+                    GitError::Failed { .. } => {
+                        invalid_request(format!("{root} is not a git repository"))
+                    }
+                    error => git_error(error),
+                })?;
+        let root = HostPath::from(toplevel.to_string_lossy().into_owned());
         if self.log.state.projects.iter().any(|p| p.root == root) {
             return Err(ProtocolError::new(
                 ErrorCode::InvalidState,
@@ -362,7 +372,11 @@ impl HostActor {
         let name = name
             .map(|name| name.trim().to_owned())
             .filter(|name| !name.is_empty())
-            .or_else(|| path.file_name().map(|n| n.to_string_lossy().into_owned()))
+            .or_else(|| {
+                toplevel
+                    .file_name()
+                    .map(|n| n.to_string_lossy().into_owned())
+            })
             .unwrap_or_else(|| root.to_string());
         let project = Project {
             id: ProjectId::generate(),
@@ -377,20 +391,32 @@ impl HostActor {
     }
 
     async fn remove_project(&mut self, project_id: ProjectId) -> Result<Reply, ProtocolError> {
-        self.log.project(project_id)?;
-        let thread_ids: Vec<ThreadId> = self
+        let repo = PathBuf::from(self.log.project(project_id)?.root.as_str());
+        let threads: Vec<Thread> = self
             .log
             .state
             .threads
             .iter()
             .filter(|t| t.project_id == project_id)
-            .map(|t| t.id)
+            .cloned()
             .collect();
-        for thread_id in thread_ids {
-            if let Some(thread) = self.threads.remove(&thread_id) {
-                thread.stop().await;
+        for thread in &threads {
+            if let Some(handle) = self.threads.remove(&thread.id) {
+                handle.stop().await;
             }
         }
+        // Best effort: removing the project shouldn't fail on one worktree, and a worktree git
+        // refuses to remove has uncommitted work, which stays on disk.
+        for thread in threads.iter().filter(|t| !t.archived) {
+            let Some(worktree) = &thread.worktree else {
+                continue;
+            };
+            if let Err(error) = git::remove_worktree(&repo, Path::new(worktree.path.as_str())).await
+            {
+                tracing::warn!(thread_id = ?thread.id, %error, "failed to remove worktree");
+            }
+        }
+        let _ = std::fs::remove_dir(self.worktrees_dir.join(project_id.to_string()));
         self.persist(move |s| s.delete_project(project_id)).await?;
         self.log.emit(HostEvent::ProjectRemoved { project_id });
         Ok(Reply::Ok)
@@ -401,30 +427,79 @@ impl HostActor {
         project_id: ProjectId,
         harness: HarnessId,
         title: Option<String>,
+        worktree: bool,
     ) -> Result<Reply, ProtocolError> {
-        self.log.project(project_id)?;
+        let repo = PathBuf::from(self.log.project(project_id)?.root.as_str());
         if !self.harnesses.iter().any(|h| h.id() == harness) {
             return Err(invalid_request(format!("unknown harness {harness}")));
         }
+        let id = ThreadId::generate();
+        let worktree = if worktree {
+            let path = self
+                .worktrees_dir
+                .join(project_id.to_string())
+                .join(id.to_string());
+            let branch = branch_name(id);
+            git::add_worktree(&repo, &path, &branch)
+                .await
+                .map_err(git_error)?;
+            Some(Worktree {
+                path: HostPath::from(path.to_string_lossy().into_owned()),
+                branch,
+            })
+        } else {
+            None
+        };
         let now = Timestamp::now();
         let thread = Thread {
-            id: ThreadId::generate(),
+            id,
             project_id,
             title: title
                 .map(|title| title.trim().to_owned())
                 .filter(|title| !title.is_empty())
                 .unwrap_or_else(|| DEFAULT_THREAD_TITLE.to_owned()),
             harness,
-            worktree: None,
+            worktree,
             status: ThreadStatus::Idle,
             archived: false,
             created_at: now,
             updated_at: now,
         };
         let stored = thread.clone();
-        self.persist(move |s| s.put_thread(&stored)).await?;
+        if let Err(error) = self.persist(move |s| s.put_thread(&stored)).await {
+            if let Some(worktree) = &thread.worktree {
+                let _ = git::remove_worktree(&repo, Path::new(worktree.path.as_str())).await;
+            }
+            return Err(error);
+        }
         self.log.emit(HostEvent::ThreadCreated(thread.clone()));
         Ok(Reply::Thread { thread })
+    }
+
+    /// Archiving removes the thread's worktree and keeps its branch; unarchiving checks the
+    /// branch out again at the same path. If git refuses (e.g. uncommitted changes), nothing
+    /// changes.
+    async fn archive_thread(
+        &mut self,
+        thread_id: ThreadId,
+        archived: bool,
+    ) -> Result<Reply, ProtocolError> {
+        let thread = self.log.thread(thread_id)?.clone();
+        if thread.archived == archived {
+            return Ok(Reply::Thread { thread });
+        }
+        if let Some(worktree) = &thread.worktree {
+            let repo = PathBuf::from(self.log.project(thread.project_id)?.root.as_str());
+            let path = Path::new(worktree.path.as_str());
+            let result = if archived {
+                git::remove_worktree(&repo, path).await
+            } else {
+                git::restore_worktree(&repo, path, &worktree.branch).await
+            };
+            result.map_err(git_error)?;
+        }
+        self.update_thread(thread_id, |t| t.archived = archived)
+            .await
     }
 
     async fn update_thread(
@@ -468,6 +543,25 @@ impl HostActor {
             tracing::error!(%error, "store write failed");
             ProtocolError::new(ErrorCode::Internal, "failed to save")
         })
+    }
+}
+
+/// `kune/<short-id>`, from the random end of the UUIDv7; its start is a timestamp, which
+/// threads created close together share.
+fn branch_name(thread_id: ThreadId) -> String {
+    let id = thread_id.to_string();
+    format!("kune/{}", &id[id.len() - 8..])
+}
+
+fn git_error(error: GitError) -> ProtocolError {
+    match error {
+        GitError::Failed { stderr, .. } => {
+            ProtocolError::new(ErrorCode::InvalidState, format!("git: {stderr}"))
+        }
+        GitError::Spawn(error) => {
+            tracing::error!(%error, "failed to run git");
+            ProtocolError::new(ErrorCode::Internal, "failed to run git")
+        }
     }
 }
 

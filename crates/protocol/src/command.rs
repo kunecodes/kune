@@ -20,6 +20,10 @@ pub enum Command {
         project_id: ProjectId,
         harness: HarnessId,
         title: Option<String>,
+        /// Run in a new git worktree instead of the project folder. Added in 0.2; older
+        /// clients omit it and get `false`.
+        #[serde(default)]
+        worktree: bool,
     },
     RenameThread {
         thread_id: ThreadId,

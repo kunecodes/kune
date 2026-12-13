@@ -4,7 +4,7 @@ The host: owns projects, threads and their harness processes, persists them in S
 
 Clients only ever talk to it in protocol messages, over a `Connection`. There is no separate Rust API for the UI: the in-process app and a remote client speak the same protocol.
 
-Working so far: the handshake, project and thread CRUD, the host stream (snapshot, live events, replay on reconnect), and thread-stream subscriptions with replay from the database. Nothing runs a harness yet, so threads never get events.
+Working so far: the handshake, project and thread CRUD with git worktrees, the host stream (snapshot, live events, replay on reconnect), and thread-stream subscriptions with replay from the database. Nothing runs a harness yet, so threads never get events.
 
 ## API
 
@@ -48,11 +48,11 @@ Each command writes to the store first and only then emits its host event, so no
 
 | Command | Behavior |
 | --- | --- |
-| `CreateProject { root, name }` | `root` must be an existing directory (`InvalidRequest`) and not already a project (`InvalidState`). `name` defaults to the directory's name. Emits `ProjectAdded`, replies `Project` |
-| `RemoveProject { project_id }` | Stops the project's thread actors, deletes the project (cascading to its threads, sessions and events), emits `ProjectRemoved`, replies `Ok` |
-| `CreateThread { project_id, harness, title }` | The project must exist (`NotFound`) and the harness must be known (`InvalidRequest`). `title` defaults to `New thread`; no worktree yet. Emits `ThreadCreated`, replies `Thread` |
+| `CreateProject { root, name }` | `root` must be an existing directory inside a git repo (`InvalidRequest`); `git rev-parse --show-toplevel` finds the repo, and its root becomes the project's `root`, so a subdirectory adds the whole repo. That root must not already be a project (`InvalidState`). `name` defaults to the root folder's name. Emits `ProjectAdded`, replies `Project` |
+| `RemoveProject { project_id }` | Stops the project's thread actors, removes the worktrees of its unarchived threads (best effort, see [Worktrees](#worktrees)), deletes the project (cascading to its threads, sessions and events), emits `ProjectRemoved`, replies `Ok` |
+| `CreateThread { project_id, harness, title, worktree }` | The project must exist (`NotFound`) and the harness must be known (`InvalidRequest`). `title` defaults to `New thread`. With `worktree`, creates the thread's worktree first; if git fails (e.g. a repo with no commits) it answers `InvalidState` with git's message and creates nothing. Without it, the thread runs in the project folder. Emits `ThreadCreated`, replies `Thread` |
 | `RenameThread { thread_id, title }` | `title` is trimmed and must not be empty. Emits `ThreadUpdated`, replies `Thread` |
-| `ArchiveThread { thread_id, archived }` | Emits `ThreadUpdated`, replies `Thread` |
+| `ArchiveThread { thread_id, archived }` | No change if it already has that value. Otherwise removes (archiving) or restores (unarchiving) the thread's worktree, if it has one; if git refuses, answers `InvalidState` and nothing changes. Emits `ThreadUpdated`, replies `Thread` |
 | `ListHarnesses` | Each harness's `info()` |
 | `SendMessage`, `Interrupt`, `StopThread`, `ResolveApproval` | `Unsupported` for now |
 | `Unknown` | `Unsupported` |
@@ -115,7 +115,23 @@ One SQLite file (`host.db`) for everything.
 
 ## Git
 
-`git::run(cwd, args) -> Result<String, GitError>` runs `git` from `PATH` in `cwd` and returns trimmed stdout. The process is killed if the future is dropped. `GitError`: `Spawn(io::Error)`, `Failed { args, stderr }` for a non-zero exit.
+The host runs the `git` CLI through `tokio::process` rather than `git2` or `gix`, so the user's config, hooks and credentials just work.
+
+- `git::run(cwd, args) -> Result<String, GitError>` runs `git` from `PATH` in `cwd` and returns trimmed stdout. The process is killed if the future is dropped.
+- `git::toplevel(path) -> Result<PathBuf, GitError>`: `git rev-parse --show-toplevel`, the root of the work tree containing `path`.
+- `git::add_worktree(repo, path, branch)`: `git worktree add -b <branch> <path> HEAD`. Git creates missing parent directories.
+- `git::restore_worktree(repo, path, branch)`: `git worktree add <path> <branch>`, for a branch that already exists.
+- `git::remove_worktree(repo, path)`: `git worktree remove <path>`, keeping the branch. Never forced, so git refuses if the worktree has modified or untracked files. If the directory is already gone, runs `git worktree prune` instead.
+- `GitError`: `Spawn(io::Error)` (git couldn't run; commands answer `Internal`), `Failed { args, stderr }` for a non-zero exit (commands answer `InvalidState` with `git: <stderr>`, except `CreateProject`'s repo check, which is `InvalidRequest`).
+
+### Worktrees
+
+- A thread created with `worktree: true` gets `git worktree add -b kune/<short-id> <worktrees_dir>/<project-id>/<thread-id> HEAD`, run in the project root, and `Thread::worktree` records the path and branch. `<short-id>` is the last 8 hex digits of the thread ID: the random end of the UUIDv7, since its start is a timestamp that threads created close together share.
+- Worktrees live outside the repo, in `HostConfig::worktrees_dir` (`paths::worktrees_dir()`), so the repo doesn't fill up with directories that need gitignoring. Directories use IDs rather than names, which can repeat or change.
+- If saving the new thread fails, its worktree is removed again (the branch stays).
+- Archiving removes the worktree and keeps the branch; `Thread::worktree` keeps the path and branch, and unarchiving checks the branch out there again. A worktree with uncommitted work blocks archiving rather than being forced.
+- Removing a project removes each unarchived thread's worktree, then the empty `<worktrees_dir>/<project-id>` directory. This is best effort: a worktree git refuses to remove is logged and left on disk with its changes, and the project is removed anyway.
+- Branches are never deleted; cleanup comes later.
 
 ## Harnesses
 
@@ -126,7 +142,8 @@ One SQLite file (`host.db`) for everything.
 
 - `store.rs`: migrations, upserts, cascading deletes, event replay, gaps, sessions, `StoreHandle`.
 - `thread.rs`: `ThreadLog` emit/reload, replay after `since`, snapshots while an item is in progress (including delta text).
-- `tests/host.rs` drives a real `Host` through `Connection`s: the handshake and both rejections, requests and pings, snapshot then live host events, persistence across restarts (an old `since` gets a snapshot), replay from the recent buffer on reconnect, project removal, command validation, a thread snapshot, and shutdown.
+- `git.rs`: `run` in a directory, `toplevel` from a subdirectory, adding/removing/restoring a worktree (the branch survives), a dirty worktree refusing removal, pruning a deleted worktree, failures.
+- `tests/host.rs` drives a real `Host` through `Connection`s (projects are fresh repos with one commit): the handshake and both rejections, requests and pings, snapshot then live host events, a subdirectory adding its repo's root, worktree threads (path, branch, checkout), archiving and unarchiving, uncommitted work blocking archive, worktrees needing a commit, persistence across restarts (an old `since` gets a snapshot), replay from the recent buffer on reconnect, project removal cleaning up worktrees, command validation, a thread snapshot, and shutdown.
 
 ## Dependencies
 

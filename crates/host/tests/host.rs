@@ -1,4 +1,7 @@
-use std::path::Path;
+use std::{
+    path::{Path, PathBuf},
+    process,
+};
 
 use host::{Connection, Host, HostConfig};
 use identity::Identity;
@@ -23,6 +26,48 @@ fn start() -> (TempDir, Host) {
     let dir = tempfile::tempdir().unwrap();
     let host = start_in(dir.path());
     (dir, host)
+}
+
+fn git(dir: &Path, args: &[&str]) -> Result<String, String> {
+    let output = process::Command::new("git")
+        .args(args)
+        .current_dir(dir)
+        .output()
+        .unwrap();
+    let text = |bytes: &[u8]| String::from_utf8_lossy(bytes).trim().to_owned();
+    if output.status.success() {
+        Ok(text(&output.stdout))
+    } else {
+        Err(text(&output.stderr))
+    }
+}
+
+/// A fresh git repository at `<dir>/<name>` with no commits.
+fn empty_repo(dir: &Path, name: &str) -> PathBuf {
+    let repo = dir.join(name);
+    std::fs::create_dir_all(&repo).unwrap();
+    git(&repo, &["init", "-q"]).unwrap();
+    repo
+}
+
+/// A git repository at `<dir>/repo` with one commit.
+fn repo(dir: &Path) -> PathBuf {
+    let repo = empty_repo(dir, "repo");
+    let commit = [
+        "-c",
+        "user.name=Kune",
+        "-c",
+        "user.email=kune@example.com",
+        "-c",
+        "commit.gpgsign=false",
+        "commit",
+        "-q",
+        "--allow-empty",
+        "-m",
+        "init",
+    ];
+    git(&repo, &commit).unwrap();
+    repo
 }
 
 fn hello(version: ProtocolVersion) -> ClientMessage {
@@ -97,11 +142,12 @@ async fn create_project(conn: &mut Connection, root: &Path) -> Project {
     }
 }
 
-async fn create_thread(conn: &mut Connection, project: &Project) -> Thread {
+async fn create_thread(conn: &mut Connection, project: &Project, worktree: bool) -> Thread {
     let command = Command::CreateThread {
         project_id: project.id,
         harness: HarnessId::CLAUDE_CODE,
         title: None,
+        worktree,
     };
     match request(conn, command).await.unwrap() {
         Reply::Thread { thread } => thread,
@@ -193,7 +239,7 @@ async fn subscribers_get_a_snapshot_then_events() {
     let (result, events) = request_with(
         &mut conn,
         Command::CreateProject {
-            root: dir.path().to_str().unwrap().into(),
+            root: repo(dir.path()).to_str().unwrap().into(),
             name: Some("Kune".into()),
         },
     )
@@ -218,12 +264,40 @@ async fn subscribers_get_a_snapshot_then_events() {
 }
 
 #[tokio::test]
+async fn projects_use_the_repo_root_and_folder_name() {
+    let (dir, host) = start();
+    let mut conn = connect(&host).await;
+    let repo = repo(dir.path());
+    let sub = repo.join("src/deep");
+    std::fs::create_dir_all(&sub).unwrap();
+
+    let project = create_project(&mut conn, &sub).await;
+    assert_eq!(
+        Path::new(project.root.as_str()),
+        repo.canonicalize().unwrap()
+    );
+    assert_eq!(project.name, "repo");
+
+    let err = request(
+        &mut conn,
+        Command::CreateProject {
+            root: repo.to_str().unwrap().into(),
+            name: None,
+        },
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(err.code, ErrorCode::InvalidState);
+    host.shutdown().await;
+}
+
+#[tokio::test]
 async fn projects_and_threads_persist_across_restarts() {
     let dir = tempfile::tempdir().unwrap();
     let host = start_in(dir.path());
     let mut conn = connect(&host).await;
-    let project = create_project(&mut conn, dir.path()).await;
-    let thread = create_thread(&mut conn, &project).await;
+    let project = create_project(&mut conn, &repo(dir.path())).await;
+    let thread = create_thread(&mut conn, &project, true).await;
     let renamed = Command::RenameThread {
         thread_id: thread.id,
         title: "Renamed".into(),
@@ -251,8 +325,8 @@ async fn reconnects_replay_recent_host_events() {
     drop(first);
 
     let mut other = connect(&host).await;
-    let project = create_project(&mut other, dir.path()).await;
-    let thread = create_thread(&mut other, &project).await;
+    let project = create_project(&mut other, &repo(dir.path())).await;
+    let thread = create_thread(&mut other, &project, false).await;
 
     let mut again = connect(&host).await;
     subscribe(&mut again, Stream::Host, Some(snapshot.seq)).await;
@@ -281,12 +355,21 @@ async fn reconnects_replay_recent_host_events() {
 async fn removing_a_project_removes_its_threads() {
     let (dir, host) = start();
     let mut conn = connect(&host).await;
-    let project = create_project(&mut conn, dir.path()).await;
-    create_thread(&mut conn, &project).await;
+    let repo = repo(dir.path());
+    let project = create_project(&mut conn, &repo).await;
+    create_thread(&mut conn, &project, false).await;
+    let thread = create_thread(&mut conn, &project, true).await;
+    let worktree = PathBuf::from(thread.worktree.unwrap().path.as_str());
     let remove = Command::RemoveProject {
         project_id: project.id,
     };
     assert_eq!(request(&mut conn, remove).await.unwrap(), Reply::Ok);
+    assert!(!worktree.exists());
+    assert!(!worktree.parent().unwrap().exists());
+    assert_eq!(
+        git(&repo, &["worktree", "list"]).unwrap().lines().count(),
+        1
+    );
     let state = host_snapshot(&mut conn, None).await;
     assert!(state.projects.is_empty());
     assert!(state.threads.is_empty());
@@ -296,6 +379,109 @@ async fn removing_a_project_removes_its_threads() {
     let mut conn = connect(&host).await;
     let state = host_snapshot(&mut conn, None).await;
     assert!(state.projects.is_empty() && state.threads.is_empty());
+    host.shutdown().await;
+}
+
+#[tokio::test]
+async fn worktree_threads_get_their_own_branch_outside_the_repo() {
+    let (dir, host) = start();
+    let mut conn = connect(&host).await;
+    let repo = repo(dir.path());
+    let project = create_project(&mut conn, &repo).await;
+
+    let plain = create_thread(&mut conn, &project, false).await;
+    assert_eq!(plain.worktree, None);
+
+    let thread = create_thread(&mut conn, &project, true).await;
+    let worktree = thread.worktree.clone().unwrap();
+    let path = PathBuf::from(worktree.path.as_str());
+    assert_eq!(
+        path,
+        dir.path()
+            .join("worktrees")
+            .join(project.id.to_string())
+            .join(thread.id.to_string())
+    );
+    assert!(!path.starts_with(&repo));
+    assert!(worktree.branch.starts_with("kune/"));
+    assert_eq!(worktree.branch.len(), "kune/".len() + 8);
+    assert_eq!(
+        git(&path, &["rev-parse", "--abbrev-ref", "HEAD"]).unwrap(),
+        worktree.branch
+    );
+
+    let other = create_thread(&mut conn, &project, true).await;
+    assert_ne!(other.worktree.unwrap().branch, worktree.branch);
+    host.shutdown().await;
+}
+
+#[tokio::test]
+async fn archiving_removes_the_worktree_but_keeps_the_branch() {
+    let (dir, host) = start();
+    let mut conn = connect(&host).await;
+    let repo = repo(dir.path());
+    let project = create_project(&mut conn, &repo).await;
+    let thread = create_thread(&mut conn, &project, true).await;
+    let worktree = thread.worktree.unwrap();
+    let path = PathBuf::from(worktree.path.as_str());
+    let archive = |archived| Command::ArchiveThread {
+        thread_id: thread.id,
+        archived,
+    };
+
+    let Reply::Thread { thread: archived } = request(&mut conn, archive(true)).await.unwrap()
+    else {
+        panic!("expected a thread");
+    };
+    assert!(archived.archived);
+    assert!(!path.exists());
+    let branch_ref = format!("refs/heads/{}", worktree.branch);
+    git(&repo, &["rev-parse", "--verify", &branch_ref]).unwrap();
+
+    request(&mut conn, archive(false)).await.unwrap();
+    assert_eq!(
+        git(&path, &["rev-parse", "--abbrev-ref", "HEAD"]).unwrap(),
+        worktree.branch
+    );
+    host.shutdown().await;
+}
+
+#[tokio::test]
+async fn archiving_keeps_a_worktree_with_uncommitted_work() {
+    let (dir, host) = start();
+    let mut conn = connect(&host).await;
+    let project = create_project(&mut conn, &repo(dir.path())).await;
+    let thread = create_thread(&mut conn, &project, true).await;
+    let notes = PathBuf::from(thread.worktree.unwrap().path.as_str()).join("notes.txt");
+    std::fs::write(&notes, "keep me").unwrap();
+
+    let archive = Command::ArchiveThread {
+        thread_id: thread.id,
+        archived: true,
+    };
+    let err = request(&mut conn, archive).await.unwrap_err();
+    assert_eq!(err.code, ErrorCode::InvalidState);
+    assert!(notes.exists());
+    let state = host_snapshot(&mut conn, None).await;
+    assert!(!state.threads[0].archived);
+    host.shutdown().await;
+}
+
+#[tokio::test]
+async fn worktrees_need_a_commit() {
+    let (dir, host) = start();
+    let mut conn = connect(&host).await;
+    let project = create_project(&mut conn, &empty_repo(dir.path(), "empty")).await;
+    let command = Command::CreateThread {
+        project_id: project.id,
+        harness: HarnessId::CLAUDE_CODE,
+        title: None,
+        worktree: true,
+    };
+    let err = request(&mut conn, command).await.unwrap_err();
+    assert_eq!(err.code, ErrorCode::InvalidState);
+    let state = host_snapshot(&mut conn, None).await;
+    assert!(state.threads.is_empty());
     host.shutdown().await;
 }
 
@@ -311,7 +497,16 @@ async fn invalid_commands_are_rejected() {
     let err = request(&mut conn, missing).await.unwrap_err();
     assert_eq!(err.code, ErrorCode::InvalidRequest);
 
-    let project = create_project(&mut conn, dir.path()).await;
+    let not_a_repo = dir.path().join("plain");
+    std::fs::create_dir(&not_a_repo).unwrap();
+    let command = Command::CreateProject {
+        root: not_a_repo.to_str().unwrap().into(),
+        name: None,
+    };
+    let err = request(&mut conn, command).await.unwrap_err();
+    assert_eq!(err.code, ErrorCode::InvalidRequest);
+
+    let project = create_project(&mut conn, &repo(dir.path())).await;
     let duplicate = Command::CreateProject {
         root: project.root.clone(),
         name: None,
@@ -323,6 +518,7 @@ async fn invalid_commands_are_rejected() {
         project_id: project.id,
         harness: HarnessId::new("nope"),
         title: None,
+        worktree: false,
     };
     let err = request(&mut conn, unknown_harness).await.unwrap_err();
     assert_eq!(err.code, ErrorCode::InvalidRequest);
@@ -340,8 +536,8 @@ async fn invalid_commands_are_rejected() {
 async fn subscribing_to_a_thread_sends_its_snapshot() {
     let (dir, host) = start();
     let mut conn = connect(&host).await;
-    let project = create_project(&mut conn, dir.path()).await;
-    let thread = create_thread(&mut conn, &project).await;
+    let project = create_project(&mut conn, &repo(dir.path())).await;
+    let thread = create_thread(&mut conn, &project, false).await;
 
     subscribe(
         &mut conn,
