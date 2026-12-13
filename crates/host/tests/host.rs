@@ -3,9 +3,9 @@ use std::{collections::VecDeque, path::Path, process, time::Duration};
 use host::{Connection, Host, HostConfig};
 use identity::Identity;
 use protocol::{
-    ClientMessage, Command, DEFAULT_THREAD_TITLE, DeviceId, ErrorCode, HarnessId, HostEvent,
-    HostMessage, HostState, Project, ProjectId, ProtocolError, ProtocolVersion, Reply, RequestId,
-    Stream, Thread, ThreadId, ThreadStatus,
+    ClientMessage, Command, ContentBlock, DEFAULT_THREAD_TITLE, DeviceId, ErrorCode, HarnessId,
+    HostEvent, HostMessage, HostState, Project, ProjectId, ProtocolError, ProtocolVersion, Reply,
+    RequestId, Stream, Thread, ThreadId, ThreadState, ThreadStatus,
 };
 use tempfile::TempDir;
 
@@ -243,6 +243,16 @@ async fn answers_pings_and_refuses_unimplemented_requests() {
 
     let error = client.request(Command::ListHarnesses).await.unwrap_err();
     assert_eq!(error.code, ErrorCode::Unsupported);
+    assert_eq!(error.message, "ListHarnesses is not implemented yet");
+
+    let send = Command::SendMessage {
+        thread_id: ThreadId::generate(),
+        content: vec![ContentBlock::Text {
+            text: "secret".into(),
+        }],
+    };
+    let error = client.request(send).await.unwrap_err();
+    assert_eq!(error.message, "SendMessage is not implemented yet");
     host.shutdown().await;
 }
 
@@ -435,6 +445,31 @@ async fn create_thread() {
 
     let mut late = Client::connect(&host).await;
     assert_eq!(late.subscribe().await.threads, [thread, titled, blank]);
+    host.shutdown().await;
+}
+
+#[tokio::test]
+async fn a_thread_stream_starts_with_an_empty_snapshot() {
+    let (_dir, host) = start();
+    let mut client = Client::connect(&host).await;
+    let (_root, project) = project_in_plain_dir(&mut client).await;
+    let thread = client.create_thread(project.id, None).await.unwrap();
+
+    for thread_id in [ThreadId::generate(), thread.id] {
+        client
+            .send(ClientMessage::Subscribe {
+                stream: Stream::Thread { thread_id },
+                since: None,
+            })
+            .await;
+    }
+    assert_eq!(
+        client.next().await,
+        HostMessage::ThreadSnapshot {
+            thread_id: thread.id,
+            state: ThreadState::new(thread.id),
+        }
+    );
     host.shutdown().await;
 }
 

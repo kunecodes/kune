@@ -31,9 +31,9 @@ Workspace crates live in `crates/`. Each has a doc in `docs/crates/`; read it be
 - `sidebar` — the left sidebar (`Sidebar`): projects as collapsible groups of threads, archived group, context menus (rename, archive, remove project), keyboard navigation, `add_project`. [docs/crates/sidebar.md](docs/crates/sidebar.md)
 - `settings_ui` — the settings dialog (`SettingsModal`): search and grouped categories on the left, the category's settings on the right. [docs/crates/settings_ui.md](docs/crates/settings_ui.md)
 - `theme` — global color theme loaded from `assets/themes/*.json`, selected by `settings.theme`. [docs/crates/theme.md](docs/crates/theme.md)
-- `thread_view` — one open thread as a tab (`ThreadView`): the timeline as a tail-following `ListState` fed by `ThreadStoreEvent`s, the composer (send / stop, auto-title), loading / empty / disconnected states; `ThreadStatusIcon`. [docs/crates/thread_view.md](docs/crates/thread_view.md)
+- `thread_view` — one open thread as a tab (`ThreadView`), or a new thread's draft that its first message creates: the timeline as a tail-following `ListState` fed by `ThreadStoreEvent`s, the composer (send / stop, auto-title; centered while there are no items), loading / disconnected states; `ThreadStatusIcon`. [docs/crates/thread_view.md](docs/crates/thread_view.md)
 - `ui` — shared UI components: `Button`, `Text`, `TextInput`, `ShortcutInput`, `Scrollbar`, `Divider`, `Spinner`, `Tooltip`, `Popover`, `Menu` (`DropdownMenu`, `ContextMenu`), `Modal`, `Switch`, `Checkbox`, `Select`, `Kbd`, `ResizablePanel`, `Placement` (floating positioning), `Color`, and `Icon` with a generated `IconName` per file in `assets/icons`. [docs/crates/ui.md](docs/crates/ui.md)
-- `workspace` — `Workspace` (a GPUI global: `Workspace::init` / `Workspace::global`): open tabs, the active tab, back / forward history and restoring tabs at launch; `TabBar` for the top bar; `new_thread`. [docs/crates/workspace.md](docs/crates/workspace.md)
+- `workspace` — `Workspace` (a GPUI global: `Workspace::init` / `Workspace::global`): open tabs, the active tab, back / forward history and restoring tabs at launch; `TabBar` for the top bar; `new_thread` (opens a draft). [docs/crates/workspace.md](docs/crates/workspace.md)
 
 ## Dev loop
 

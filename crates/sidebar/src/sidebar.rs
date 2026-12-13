@@ -19,7 +19,7 @@ use ui::{
     Menu, MenuItem, Modal, ModalWidth, Scrollbar, Side, Text, TextInput, TextInputEvent, TextSize,
     Tooltip, TooltipExt,
 };
-use workspace::{Workspace, WorkspaceEvent};
+use workspace::{TabId, Workspace, WorkspaceEvent};
 
 use crate::{
     CONTEXT, Collapse, Confirm, Expand, SelectNext, SelectPrev, add_project,
@@ -38,6 +38,14 @@ enum Row {
     Thread(ThreadId),
     /// The collapsible group of a project's archived threads.
     Archived(ProjectId),
+}
+
+// A draft selects its project.
+fn active_row(workspace: &Entity<Workspace>, cx: &App) -> Option<Row> {
+    match workspace.read(cx).active_tab_id(cx)? {
+        TabId::Thread(id) => Some(Row::Thread(id)),
+        TabId::Draft(id) => Some(Row::Project(id)),
+    }
 }
 
 struct Rename {
@@ -74,8 +82,8 @@ impl Sidebar {
             cx.observe(&status, |_, _, cx| cx.notify()),
             cx.subscribe(&workspace, |this, workspace, event, cx| match event {
                 WorkspaceEvent::ActiveTabChanged => {
-                    if let Some(id) = workspace.read(cx).active_thread_id(cx) {
-                        this.select(Row::Thread(id), cx);
+                    if let Some(row) = active_row(&workspace, cx) {
+                        this.select(row, cx);
                     }
                 }
             }),
@@ -89,7 +97,7 @@ impl Sidebar {
                 }
             }
         });
-        let selected = workspace.read(cx).active_thread_id(cx).map(Row::Thread);
+        let selected = active_row(&workspace, cx);
         Self {
             host_store,
             status,

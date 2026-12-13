@@ -28,7 +28,7 @@ impl Default for SyncedSettings {
             theme: "dark".into(),
             keybindings: BTreeMap::new(),
             default_harness: "claude_code".into(),
-            default_worktree: true,
+            default_worktree: false,
         }
     }
 }

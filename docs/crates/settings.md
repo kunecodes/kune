@@ -39,7 +39,7 @@ Keys are snake_case. `#[serde(default)]` on each struct fills every missing key 
 | `theme` | file stem in `assets/themes/` | `"dark"` |
 | `keybindings` | action name → keystrokes, `null` unbinds; overrides only (see [`keymap`](keymap.md)) | `{}` |
 | `default_harness` | harness ID new threads run (see [`workspace`](workspace.md)) | `"claude_code"` |
-| `default_worktree` | whether new threads get their own git worktree | `true` |
+| `default_worktree` | whether new threads get their own git worktree | `false` (until the host has worktrees) |
 
 `DeviceSettings`. Things that differ between machines:
 

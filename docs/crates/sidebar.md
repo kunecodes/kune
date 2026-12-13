@@ -58,7 +58,7 @@ The sidebar takes focus on a left mouse down anywhere in it (except in the renam
 | left | Collapses a project or the archived group; on a thread, selects its parent row |
 | right | Expands a project or the archived group |
 
-The selection follows the active tab. Keys do nothing while renaming.
+The selection follows the active tab; a new thread's draft selects its project. Keys do nothing while renaming.
 
 ## Tests
 

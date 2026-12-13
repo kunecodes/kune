@@ -7,7 +7,7 @@ use gpui::{App, actions};
 use keymap::Command;
 
 pub use status::ThreadStatusIcon;
-pub use thread_view::ThreadView;
+pub use thread_view::{ThreadTarget, ThreadView, ThreadViewEvent};
 
 actions!(thread_view, [Interrupt]);
 

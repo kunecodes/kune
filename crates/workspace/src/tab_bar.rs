@@ -36,6 +36,7 @@ impl RenderOnce for TabBar {
                         Some(thread) => (thread.title.clone(), thread.status),
                         None => (DEFAULT_THREAD_TITLE.to_owned(), ThreadStatus::Idle),
                     },
+                    TabId::Draft(_) => (DEFAULT_THREAD_TITLE.to_owned(), ThreadStatus::Idle),
                 };
                 let active = workspace.active_index() == Some(ix);
                 tab_element(ix, title.into(), status, active, &entity, &colors)

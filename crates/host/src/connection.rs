@@ -3,6 +3,7 @@ use std::sync::Arc;
 use identity::Identity;
 use protocol::{
     ClientMessage, ErrorCode, HostEvent, HostMessage, ProtocolError, ProtocolVersion, Stream,
+    ThreadId, ThreadState,
 };
 use tokio::sync::{
     broadcast::{self, error::RecvError},
@@ -99,6 +100,12 @@ pub(crate) async fn serve(peer: Peer, identity: Arc<Identity>, core: Shared) {
                         host_events = None;
                         None
                     }
+                    ClientMessage::Subscribe { stream: Stream::Thread { thread_id }, .. } => {
+                        match subscribe_thread(&core, thread_id).await {
+                            Ok(snapshot) => snapshot,
+                            Err(_) => break,
+                        }
+                    }
                     ClientMessage::Subscribe { .. } | ClientMessage::Unsubscribe { .. } => None,
                     ClientMessage::Ping => Some(HostMessage::Pong),
                     ClientMessage::Hello { .. } => {
@@ -139,6 +146,20 @@ async fn subscribe_host(
     let (state, events) = core.with(|core| core.subscribe()).await?;
     *host_events = Some(events);
     Ok(HostMessage::HostSnapshot { state })
+}
+
+// Threads have no events yet, so a known thread's snapshot is always empty.
+async fn subscribe_thread(
+    core: &Shared,
+    thread_id: ThreadId,
+) -> Result<Option<HostMessage>, HostError> {
+    let exists = core
+        .with(move |core| core.state.threads.iter().any(|t| t.id == thread_id))
+        .await?;
+    Ok(exists.then(|| HostMessage::ThreadSnapshot {
+        thread_id,
+        state: ThreadState::new(thread_id),
+    }))
 }
 
 async fn next_event(

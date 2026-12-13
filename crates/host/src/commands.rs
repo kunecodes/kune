@@ -28,9 +28,17 @@ pub(crate) async fn handle(core: &Shared, command: Command) -> Result<Reply, Hos
         } => update_thread(core, thread_id, move |t| replace(&mut t.archived, archived)).await,
         Command::Unknown => Err(HostError::Unsupported("unknown command".into())),
         command => Err(HostError::Unsupported(format!(
-            "{command:?} is not implemented yet"
+            "{} is not implemented yet",
+            variant_name(&command)
         ))),
     }
+}
+
+// Just the variant: the fields can hold a whole message.
+fn variant_name(command: &Command) -> String {
+    let debug = format!("{command:?}");
+    let end = debug.find([' ', '(', '{']).unwrap_or(debug.len());
+    debug[..end].to_owned()
 }
 
 async fn create_project(

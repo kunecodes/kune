@@ -4,7 +4,7 @@ The host: will own projects, threads and their harness processes, and serves [`p
 
 Clients only ever talk to it in protocol messages, over a `Connection`. There is no separate Rust API for the UI: the in-process app and a remote client speak the same protocol.
 
-Stripped back to a skeleton on 2026-12-13 to be rebuilt one feature at a time. Working so far: startup, shutdown, in-process connections, the handshake, pings, the SQLite store, projects (`CreateProject`, `RemoveProject`), thread records (`CreateThread`, `RenameThread`, `ArchiveThread`; no sessions or worktrees), the host stream, and the `Harness` session interface with a `FakeHarness` (not used by the host yet). Other requests answer `Unsupported`, and thread subscriptions get nothing.
+Stripped back to a skeleton on 2026-12-13 to be rebuilt one feature at a time. Working so far: startup, shutdown, in-process connections, the handshake, pings, the SQLite store, projects (`CreateProject`, `RemoveProject`), thread records (`CreateThread`, `RenameThread`, `ArchiveThread`; no sessions or worktrees), the host stream, and the `Harness` session interface with a `FakeHarness` (not used by the host yet). Other requests answer `Unsupported`, and a thread subscription gets an empty snapshot.
 
 ## API
 
@@ -96,7 +96,7 @@ Schema: v1 `projects`; v2 `threads` (+ index on `project_id`).
 
 1. The first message must be `Hello`. Anything else gets `Rejected` (`InvalidRequest`) and the connection closes; an incompatible major version gets `Rejected` (`VersionMismatch`, from `ProtocolVersion::check`). Otherwise the host answers `Welcome` with `ProtocolVersion::CURRENT`, the identity's ID and name, and the crate version.
 2. Each `Request` runs in its own task, so a slow one (git) doesn't hold up the connection. Its `Response` and the events it causes can arrive in either order.
-3. `Subscribe { stream: Host }` sends a `HostSnapshot`, then forwards every `HostEvent`. Subscribing again sends a new snapshot and replaces the old subscription. If the connection falls more than 256 events behind, it sends a fresh snapshot instead of the missed events. `Unsubscribe { stream: Host }` stops the events. Thread subscriptions are ignored.
+3. `Subscribe { stream: Host }` sends a `HostSnapshot`, then forwards every `HostEvent`. Subscribing again sends a new snapshot and replaces the old subscription. If the connection falls more than 256 events behind, it sends a fresh snapshot instead of the missed events. `Unsubscribe { stream: Host }` stops the events. `Subscribe { stream: Thread }` sends an empty `ThreadSnapshot` (`ThreadState::new`) if the thread exists, and nothing otherwise: threads have no events yet, so there's nothing to replay or forward.
 4. `Ping` gets `Pong`. A second `Hello` and `Unknown` are ignored.
 
 The task ends when the client drops its `tx` or the host stops.
@@ -113,6 +113,7 @@ The task ends when the client drops its `tx` or the host stops.
 - refusing a missing path, a relative path, a second project in the same repo, and the same plain folder twice
 - `RemoveProject`, then `NotFound` for a removed or unknown project
 - `CreateThread`: the defaults, trimmed and blank titles, reaching every subscriber; refusing an unknown project and `worktree: true`
+- a thread subscription getting an empty snapshot, and an unknown thread's getting nothing
 - `RenameThread` / `ArchiveThread`: the update event, no-ops sending nothing, an empty title, unknown threads
 - removing a project removing its threads, also after a restart
 - `Unsubscribe` stopping events

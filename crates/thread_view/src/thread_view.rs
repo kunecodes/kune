@@ -1,12 +1,15 @@
 use std::collections::HashSet;
 
-use client::{Client, ConnectionStatus, HostStore, ThreadStore, ThreadStoreEvent};
+use client::{Client, ClientError, ConnectionStatus, HostStore, ThreadStore, ThreadStoreEvent};
 use gpui::{
-    AnyElement, App, AppContext, Context, Div, Entity, FocusHandle, Focusable, FollowMode,
-    FontWeight, InteractiveElement, IntoElement, ListAlignment, ListState, ParentElement, Pixels,
-    Render, Styled, Subscription, Window, div, list, prelude::FluentBuilder, px,
+    AnyElement, App, AppContext, Context, Div, Entity, EventEmitter, FocusHandle, Focusable,
+    FollowMode, FontWeight, InteractiveElement, IntoElement, ListAlignment, ListState,
+    ParentElement, Pixels, Render, SharedString, Styled, Subscription, Window, div, list,
+    prelude::FluentBuilder, px,
 };
-use protocol::{ContentBlock, DEFAULT_THREAD_TITLE, HarnessId, ItemId, ItemKind, ThreadId};
+use protocol::{
+    ContentBlock, DEFAULT_THREAD_TITLE, HarnessId, ItemId, ItemKind, ProjectId, ThreadId,
+};
 use theme::ActiveTheme;
 use ui::{
     Button, ButtonSize, ButtonVariant, Color, IconName, IconSize, Side, Spinner, Text, TextInput,
@@ -18,36 +21,85 @@ use crate::{CONTEXT, Interrupt, items::item_content, title::title_from_message};
 const COLUMN_WIDTH: Pixels = px(760.);
 const SIDE_PADDING: Pixels = px(20.);
 
-/// Owns the thread's `ThreadStore`, so holding it keeps the thread's stream subscribed.
-pub struct ThreadView {
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+pub enum ThreadTarget {
+    Draft(ProjectId),
+    Thread(ThreadId),
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum ThreadViewEvent {
+    Created {
+        project_id: ProjectId,
+        thread_id: ThreadId,
+    },
+}
+
+#[derive(Clone)]
+struct Draft {
+    project_id: ProjectId,
+    harness: HarnessId,
+    worktree: bool,
+}
+
+struct Opened {
     thread_id: ThreadId,
     store: Entity<ThreadStore>,
+    _subscriptions: [Subscription; 2],
+}
+
+enum Mode {
+    Draft(Draft),
+    Thread(Opened),
+}
+
+pub struct ThreadView {
+    mode: Mode,
     host_store: Entity<HostStore>,
     status: Entity<ConnectionStatus>,
     list: ListState,
     composer: Entity<TextInput>,
-    /// Reasoning items shown open.
     expanded: HashSet<ItemId>,
-    /// A `SendMessage` is on its way.
     sending: bool,
+    error: Option<SharedString>,
+    // Created from this view's draft: nothing to load, so the start screen stays until the
+    // first item arrives instead of flashing a spinner.
+    fresh: bool,
     focus_handle: FocusHandle,
     _subscriptions: Vec<Subscription>,
 }
 
+impl EventEmitter<ThreadViewEvent> for ThreadView {}
+
 impl ThreadView {
     pub fn new(thread_id: ThreadId, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let opened = Self::open(thread_id, cx);
+        let len = opened.store.read(cx).items().len();
+        Self::build(Mode::Thread(opened), len, window, cx)
+    }
+
+    pub fn draft(
+        project_id: ProjectId,
+        harness: HarnessId,
+        worktree: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let draft = Draft {
+            project_id,
+            harness,
+            worktree,
+        };
+        Self::build(Mode::Draft(draft), 0, window, cx)
+    }
+
+    fn build(mode: Mode, len: usize, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let client = Client::global(cx);
-        let store = client.open_thread(thread_id, cx);
         let host_store = client.host_store();
         let status = client.status();
 
-        let list = ListState::new(
-            store.read(cx).items().len(),
-            ListAlignment::Bottom,
-            px(1024.),
-        );
+        let list = ListState::new(len, ListAlignment::Bottom, px(1024.));
         list.set_follow_mode(FollowMode::Tail);
-        // The jump-to-bottom button depends on the scroll position.
         let view = cx.entity().downgrade();
         list.set_scroll_handler(move |_, _, cx| {
             view.update(cx, |_, cx| cx.notify()).ok();
@@ -65,41 +117,62 @@ impl ThreadView {
         });
 
         let _subscriptions = vec![
-            cx.observe(&store, |_, _, cx| cx.notify()),
-            cx.subscribe(&store, Self::on_store_event),
             cx.observe(&host_store, |_, _, cx| cx.notify()),
             cx.observe(&status, |_, _, cx| cx.notify()),
-            cx.subscribe_in(
-                &composer,
-                window,
-                |this, _, event, window, cx| match event {
-                    TextInputEvent::Submitted => this.send(window, cx),
-                    TextInputEvent::Changed => cx.notify(),
-                    _ => {}
-                },
-            ),
+            cx.subscribe_in(&composer, window, |this, _, event, _, cx| match event {
+                TextInputEvent::Submitted => this.send(cx),
+                TextInputEvent::Changed => cx.notify(),
+                _ => {}
+            }),
         ];
 
         Self {
-            thread_id,
-            store,
+            mode,
             host_store,
             status,
             list,
             composer,
             expanded: HashSet::new(),
             sending: false,
+            error: None,
+            fresh: false,
             focus_handle: cx.focus_handle(),
             _subscriptions,
         }
     }
 
-    pub fn thread_id(&self) -> ThreadId {
-        self.thread_id
+    fn open(thread_id: ThreadId, cx: &mut Context<Self>) -> Opened {
+        let store = Client::global(cx).open_thread(thread_id, cx);
+        let _subscriptions = [
+            cx.observe(&store, |_, _, cx| cx.notify()),
+            cx.subscribe(&store, Self::on_store_event),
+        ];
+        Opened {
+            thread_id,
+            store,
+            _subscriptions,
+        }
     }
 
-    pub fn store(&self) -> &Entity<ThreadStore> {
-        &self.store
+    pub fn target(&self) -> ThreadTarget {
+        match &self.mode {
+            Mode::Draft(draft) => ThreadTarget::Draft(draft.project_id),
+            Mode::Thread(opened) => ThreadTarget::Thread(opened.thread_id),
+        }
+    }
+
+    pub fn thread_id(&self) -> Option<ThreadId> {
+        match &self.mode {
+            Mode::Draft(_) => None,
+            Mode::Thread(opened) => Some(opened.thread_id),
+        }
+    }
+
+    pub fn store(&self) -> Option<&Entity<ThreadStore>> {
+        match &self.mode {
+            Mode::Draft(_) => None,
+            Mode::Thread(opened) => Some(&opened.store),
+        }
     }
 
     pub fn focus_composer(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -122,21 +195,47 @@ impl ThreadView {
     }
 
     fn turn_running(&self, cx: &App) -> bool {
-        self.store.read(cx).active_turn().is_some()
+        self.store()
+            .is_some_and(|store| store.read(cx).active_turn().is_some())
     }
 
     fn can_send(&self, cx: &App) -> bool {
         !self.sending && !self.turn_running(cx) && !self.composer.read(cx).value().trim().is_empty()
     }
 
-    /// Sends the composer's text. Typing goes on during a turn, but sending waits for it to
-    /// end: the host refuses `SendMessage` while a turn runs.
-    fn send(&mut self, _: &mut Window, cx: &mut Context<Self>) {
+    // Typing goes on during a turn, but sending waits for it to end: the host refuses
+    // `SendMessage` while a turn runs.
+    fn send(&mut self, cx: &mut Context<Self>) {
         if !self.can_send(cx) {
             return;
         }
         let text = self.composer.read(cx).value().trim().to_owned();
-        let first_message = !self
+        let title = match &self.mode {
+            Mode::Draft(_) => None,
+            Mode::Thread(opened) => self.auto_title(opened, &text, cx),
+        };
+
+        self.composer
+            .update(cx, |composer, cx| composer.set_text("", cx));
+        self.sending = true;
+        self.error = None;
+        self.list.set_follow_mode(FollowMode::Tail);
+        cx.notify();
+
+        match &self.mode {
+            Mode::Draft(draft) => {
+                let draft = draft.clone();
+                self.start_thread(draft, text, cx);
+            }
+            Mode::Thread(opened) => {
+                let thread_id = opened.thread_id;
+                self.send_to(thread_id, text, title, cx);
+            }
+        }
+    }
+
+    fn auto_title(&self, opened: &Opened, text: &str, cx: &App) -> Option<String> {
+        let first_message = !opened
             .store
             .read(cx)
             .items()
@@ -145,46 +244,86 @@ impl ThreadView {
         let untitled = self
             .host_store
             .read(cx)
-            .thread(self.thread_id)
+            .thread(opened.thread_id)
             .is_some_and(|thread| thread.title == DEFAULT_THREAD_TITLE);
-        let title = (first_message && untitled)
-            .then(|| title_from_message(&text))
-            .flatten();
+        (first_message && untitled)
+            .then(|| title_from_message(text))
+            .flatten()
+    }
 
-        self.composer
-            .update(cx, |composer, cx| composer.set_text("", cx));
-        self.sending = true;
-        self.list.set_follow_mode(FollowMode::Tail);
-        cx.notify();
-
-        let thread_id = self.thread_id;
-        let content = vec![ContentBlock::Text { text: text.clone() }];
-        let sent = Client::global(cx).send_message(thread_id, content, cx);
+    fn start_thread(&mut self, draft: Draft, text: String, cx: &mut Context<Self>) {
+        let project_id = draft.project_id;
+        let title = title_from_message(&text);
+        let created =
+            Client::global(cx).create_thread(project_id, draft.harness, title, draft.worktree, cx);
         cx.spawn(async move |this, cx| {
-            let result = sent.await;
-            this.update(cx, |this, cx| {
-                this.sending = false;
-                match result {
-                    Ok(()) => {
-                        if let Some(title) = title {
-                            rename(thread_id, title, cx);
-                        }
-                    }
-                    Err(err) => {
-                        tracing::warn!(%thread_id, "couldn't send the message: {err}");
-                        // Give the text back, unless something new was typed meanwhile.
-                        this.composer.update(cx, |composer, cx| {
-                            if composer.value().is_empty() {
-                                composer.set_text(text, cx);
-                            }
-                        });
-                    }
+            let result = created.await;
+            this.update(cx, |this, cx| match result {
+                Ok(thread) => {
+                    this.become_thread(project_id, thread.id, cx);
+                    this.send_to(thread.id, text, None, cx);
                 }
-                cx.notify();
+                Err(err) => this.failed(err, text, cx),
             })
             .ok();
         })
         .detach();
+    }
+
+    fn become_thread(
+        &mut self,
+        project_id: ProjectId,
+        thread_id: ThreadId,
+        cx: &mut Context<Self>,
+    ) {
+        let opened = Self::open(thread_id, cx);
+        self.list.reset(opened.store.read(cx).items().len());
+        self.mode = Mode::Thread(opened);
+        self.fresh = true;
+        cx.emit(ThreadViewEvent::Created {
+            project_id,
+            thread_id,
+        });
+        cx.notify();
+    }
+
+    fn send_to(
+        &mut self,
+        thread_id: ThreadId,
+        text: String,
+        title: Option<String>,
+        cx: &mut Context<Self>,
+    ) {
+        let content = vec![ContentBlock::Text { text: text.clone() }];
+        let sent = Client::global(cx).send_message(thread_id, content, cx);
+        cx.spawn(async move |this, cx| {
+            let result = sent.await;
+            this.update(cx, |this, cx| match result {
+                Ok(()) => {
+                    this.sending = false;
+                    if let Some(title) = title {
+                        rename(thread_id, title, cx);
+                    }
+                    cx.notify();
+                }
+                Err(err) => this.failed(err, text, cx),
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    fn failed(&mut self, err: ClientError, text: String, cx: &mut Context<Self>) {
+        tracing::warn!(target = ?self.target(), "couldn't send the message: {err}");
+        self.sending = false;
+        self.error = Some(err.to_string().into());
+        // Unless something new was typed meanwhile.
+        self.composer.update(cx, |composer, cx| {
+            if composer.value().is_empty() {
+                composer.set_text(text, cx);
+            }
+        });
+        cx.notify();
     }
 
     fn interrupt(&mut self, _: &Interrupt, _: &mut Window, cx: &mut Context<Self>) {
@@ -196,7 +335,9 @@ impl ThreadView {
     }
 
     fn stop(&mut self, cx: &mut Context<Self>) {
-        let thread_id = self.thread_id;
+        let Some(thread_id) = self.thread_id() else {
+            return;
+        };
         let interrupted = Client::global(cx).interrupt(thread_id, cx);
         cx.spawn(async move |_, _| {
             if let Err(err) = interrupted.await {
@@ -210,15 +351,30 @@ impl ThreadView {
         if !self.expanded.remove(&id) {
             self.expanded.insert(id);
         }
-        let items = self.store.read(cx).items();
-        if let Some(ix) = items.iter().position(|item| item.id == id) {
-            self.list.splice(ix..ix + 1, 1);
+        if let Some(store) = self.store() {
+            let items = store.read(cx).items();
+            if let Some(ix) = items.iter().position(|item| item.id == id) {
+                self.list.splice(ix..ix + 1, 1);
+            }
         }
         cx.notify();
     }
 
+    fn starting(&self, cx: &App) -> bool {
+        match &self.mode {
+            Mode::Draft(_) => true,
+            Mode::Thread(opened) => {
+                let store = opened.store.read(cx);
+                store.items().is_empty() && (self.fresh || !store.is_loading())
+            }
+        }
+    }
+
     fn render_row(&mut self, ix: usize, _: &mut Window, cx: &mut Context<Self>) -> AnyElement {
-        let store = self.store.read(cx);
+        let Some(entity) = self.store().cloned() else {
+            return div().into_any_element();
+        };
+        let store = entity.read(cx);
         let count = store.items().len();
         let Some(item) = store.items().get(ix) else {
             return div().into_any_element();
@@ -233,12 +389,9 @@ impl ThreadView {
     }
 
     fn timeline(&self, cx: &mut Context<Self>) -> AnyElement {
-        let store = self.store.read(cx);
-        if store.is_loading() {
+        let loading = self.store().is_none_or(|store| store.read(cx).is_loading());
+        if loading {
             return centered(Spinner::new().size(IconSize::Large).color(Color::Muted));
-        }
-        if store.items().is_empty() {
-            return self.empty_state(cx);
         }
         let away_from_end = self.list.is_scrolled_to_end() == Some(false);
         div()
@@ -269,36 +422,67 @@ impl ThreadView {
             .into_any_element()
     }
 
-    fn empty_state(&self, cx: &App) -> AnyElement {
-        let thread = self.host_store.read(cx).thread(self.thread_id);
-        let harness = thread.map_or_else(String::new, |thread| harness_name(&thread.harness));
-        let place = match thread.and_then(|thread| thread.worktree.as_ref()) {
-            Some(worktree) => format!("On branch {}, in its own worktree", worktree.branch),
-            None => "In the project folder".to_owned(),
-        };
-        centered(
-            div()
-                .flex()
-                .flex_col()
-                .items_center()
-                .gap(px(4.))
-                .child(
-                    Text::new(harness)
-                        .size(TextSize::Large)
-                        .weight(FontWeight::MEDIUM),
-                )
-                .child(Text::new(place).size(TextSize::Small).color(Color::Muted))
-                .child(
-                    div().pt(px(12.)).child(
-                        Text::new("Send a message to start")
-                            .size(TextSize::Small)
-                            .color(Color::Muted),
-                    ),
-                ),
-        )
+    fn start_screen(&self, cx: &mut Context<Self>) -> AnyElement {
+        let (harness, place) = self.start_labels(cx);
+        div()
+            .flex_1()
+            .min_h_0()
+            .flex()
+            .flex_col()
+            .justify_center()
+            .pb(px(64.))
+            .child(column(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(px(20.))
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .items_center()
+                            .gap(px(4.))
+                            .child(
+                                Text::new(harness)
+                                    .size(TextSize::Large)
+                                    .weight(FontWeight::MEDIUM),
+                            )
+                            .child(Text::new(place).size(TextSize::Small).color(Color::Muted)),
+                    )
+                    .child(self.composer_card(cx)),
+            ))
+            .into_any_element()
     }
 
-    /// Only while not connected.
+    fn start_labels(&self, cx: &App) -> (String, String) {
+        let store = self.host_store.read(cx);
+        let (project_id, harness, place) = match &self.mode {
+            Mode::Draft(draft) => {
+                let place = if draft.worktree {
+                    "new worktree".to_owned()
+                } else {
+                    "project folder".to_owned()
+                };
+                (draft.project_id, harness_name(&draft.harness), place)
+            }
+            Mode::Thread(opened) => {
+                let Some(thread) = store.thread(opened.thread_id) else {
+                    return (String::new(), String::new());
+                };
+                let place = match &thread.worktree {
+                    Some(worktree) => format!("branch {}", worktree.branch),
+                    None => "project folder".to_owned(),
+                };
+                (thread.project_id, harness_name(&thread.harness), place)
+            }
+        };
+        let place = match store.project(project_id) {
+            Some(project) => format!("{} · {place}", project.name),
+            None => place,
+        };
+        (harness, place)
+    }
+
     fn connection_banner(&self, cx: &App) -> Option<AnyElement> {
         let (color, label) = match self.status.read(cx) {
             ConnectionStatus::Connected { .. } => return None,
@@ -334,7 +518,7 @@ impl ThreadView {
         )
     }
 
-    fn composer_box(&self, cx: &mut Context<Self>) -> AnyElement {
+    fn composer_card(&self, cx: &mut Context<Self>) -> Div {
         let colors = cx.theme().colors.clone();
         let button = if self.turn_running(cx) {
             let tooltip = Tooltip::new("Stop");
@@ -355,32 +539,32 @@ impl ThreadView {
                 .disabled(!self.can_send(cx))
                 .loading(self.sending)
                 .with_tooltip(Tooltip::new("Send").keybinding("enter").side(Side::Top))
-                .on_click(cx.listener(|this, _, window, cx| this.send(window, cx)))
+                .on_click(cx.listener(|this, _, _, cx| this.send(cx)))
         };
 
-        column(
-            div()
-                .flex()
-                .flex_col()
-                .gap(px(8.))
-                .children(self.connection_banner(cx))
-                .child(
-                    div()
-                        .flex()
-                        .flex_col()
-                        .gap(px(6.))
-                        .p(px(8.))
-                        .rounded(px(12.))
-                        .bg(colors.raised)
-                        .border_1()
-                        .border_color(colors.border)
-                        .child(self.composer.clone())
-                        .child(div().flex().justify_end().child(button)),
-                ),
-        )
-        .flex_none()
-        .pb(px(16.))
-        .into_any_element()
+        div()
+            .flex()
+            .flex_col()
+            .gap(px(8.))
+            .children(self.connection_banner(cx))
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(px(6.))
+                    .p(px(8.))
+                    .rounded(px(12.))
+                    .bg(colors.raised)
+                    .border_1()
+                    .border_color(colors.border)
+                    .child(self.composer.clone())
+                    .child(div().flex().justify_end().child(button)),
+            )
+            .children(self.error.clone().map(|error| {
+                div()
+                    .px(px(4.))
+                    .child(Text::new(error).size(TextSize::Small).color(Color::Danger))
+            }))
     }
 }
 
@@ -392,15 +576,19 @@ impl Focusable for ThreadView {
 
 impl Render for ThreadView {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        div()
+        let root = div()
             .key_context(CONTEXT)
             .track_focus(&self.focus_handle)
             .on_action(cx.listener(Self::interrupt))
             .size_full()
             .flex()
-            .flex_col()
-            .child(self.timeline(cx))
-            .child(self.composer_box(cx))
+            .flex_col();
+        if self.starting(cx) {
+            root.child(self.start_screen(cx))
+        } else {
+            root.child(self.timeline(cx))
+                .child(column(self.composer_card(cx)).flex_none().pb(px(16.)))
+        }
     }
 }
 

@@ -1,31 +1,42 @@
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 use client::{Client, HostStore, HostStoreEvent};
 use gpui::{
-    AnyElement, App, AppContext, Context, Entity, EventEmitter, FocusHandle, Global,
+    AnyElement, App, AppContext, Context, Entity, EntityId, EventEmitter, FocusHandle, Global,
     InteractiveElement, IntoElement, ParentElement, Render, Styled, Subscription, Window, div, px,
 };
 use protocol::{HarnessId, ProjectId, ThreadId};
 use settings::{SavedTab, Settings, TabsState};
-use thread_view::ThreadView;
+use thread_view::{ThreadTarget, ThreadView, ThreadViewEvent};
 use ui::{Color, Text, TextSize};
 
 const HISTORY_LIMIT: usize = 100;
 
+/// A thread tab starts as a draft when it's a new thread; its first message creates it.
 pub enum Tab {
     Thread(Entity<ThreadView>),
 }
 
-/// The same thread never gets two tabs.
+/// The same thread never gets two tabs, nor a project two drafts.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub enum TabId {
     Thread(ThreadId),
+    Draft(ProjectId),
 }
 
 impl Tab {
     pub fn id(&self, cx: &App) -> TabId {
         match self {
-            Tab::Thread(view) => TabId::Thread(view.read(cx).thread_id()),
+            Tab::Thread(view) => match view.read(cx).target() {
+                ThreadTarget::Thread(id) => TabId::Thread(id),
+                ThreadTarget::Draft(project_id) => TabId::Draft(project_id),
+            },
+        }
+    }
+
+    fn entity_id(&self) -> EntityId {
+        match self {
+            Tab::Thread(view) => view.entity_id(),
         }
     }
 
@@ -64,6 +75,7 @@ pub struct Workspace {
     /// Saved tabs come back once the host's threads are known; until then nothing is saved,
     /// so a slow start doesn't wipe them.
     restored: bool,
+    tab_subscriptions: HashMap<EntityId, Subscription>,
     _subscriptions: [Subscription; 2],
 }
 
@@ -101,6 +113,7 @@ impl Workspace {
             host_store,
             focus_handle: cx.focus_handle(),
             restored: false,
+            tab_subscriptions: HashMap::new(),
             _subscriptions,
         };
         if this.host_store.read(cx).is_loaded() {
@@ -128,6 +141,7 @@ impl Workspace {
     pub fn active_thread_id(&self, cx: &App) -> Option<ThreadId> {
         match self.active_tab_id(cx)? {
             TabId::Thread(id) => Some(id),
+            TabId::Draft(_) => None,
         }
     }
 
@@ -152,29 +166,67 @@ impl Workspace {
             return view.clone();
         }
         let view = cx.new(|cx| ThreadView::new(thread_id, window, cx));
-        self.tabs.push(Tab::Thread(view.clone()));
+        self.push_tab(view.clone(), cx);
         self.activate(self.tabs.len() - 1, window, cx);
         view
     }
 
-    /// Creates a thread in the project with the default harness and worktree setting, then
-    /// opens it with the composer focused. A failure is only logged for now.
-    pub fn new_thread(&self, project_id: ProjectId, window: &mut Window, cx: &mut Context<Self>) {
-        let settings = cx.settings();
-        let harness = HarnessId::new(settings.default_harness.clone());
-        let worktree = settings.default_worktree;
-        let created = Client::global(cx).create_thread(project_id, harness, None, worktree, cx);
-        cx.spawn_in(window, async move |this, cx| match created.await {
-            Ok(thread) => {
-                this.update_in(cx, |this, window, cx| {
-                    this.open_thread(thread.id, window, cx);
-                    this.focus_active(window, cx);
-                })
-                .ok();
+    /// Opens a draft for the project, or activates the one already open, and focuses its
+    /// composer. Nothing exists on the host until the draft's first message is sent.
+    pub fn new_thread(
+        &mut self,
+        project_id: ProjectId,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let ix = match self.index_of(TabId::Draft(project_id), cx) {
+            Some(ix) => ix,
+            None => {
+                let settings = cx.settings();
+                let harness = HarnessId::new(settings.default_harness.clone());
+                let worktree = settings.default_worktree;
+                let view =
+                    cx.new(|cx| ThreadView::draft(project_id, harness, worktree, window, cx));
+                self.push_tab(view, cx);
+                self.tabs.len() - 1
             }
-            Err(err) => tracing::warn!(%project_id, "couldn't create a thread: {err}"),
-        })
-        .detach();
+        };
+        self.activate(ix, window, cx);
+        self.focus_active(window, cx);
+    }
+
+    fn push_tab(&mut self, view: Entity<ThreadView>, cx: &mut Context<Self>) {
+        self.track(&view, cx);
+        self.tabs.push(Tab::Thread(view));
+    }
+
+    fn track(&mut self, view: &Entity<ThreadView>, cx: &mut Context<Self>) {
+        let subscription = cx.subscribe(view, Self::on_view_event);
+        self.tab_subscriptions
+            .insert(view.entity_id(), subscription);
+    }
+
+    fn on_view_event(
+        &mut self,
+        _: Entity<ThreadView>,
+        event: &ThreadViewEvent,
+        cx: &mut Context<Self>,
+    ) {
+        let ThreadViewEvent::Created {
+            project_id,
+            thread_id,
+        } = *event;
+        let (draft, thread) = (TabId::Draft(project_id), TabId::Thread(thread_id));
+        for id in self.back.iter_mut().chain(self.forward.iter_mut()) {
+            if *id == draft {
+                *id = thread;
+            }
+        }
+        if self.active_tab_id(cx) == Some(thread) {
+            cx.emit(WorkspaceEvent::ActiveTabChanged);
+        }
+        self.save(cx);
+        cx.notify();
     }
 
     /// Makes the tab at `ix` active. Focus follows if it was in the workspace, since the old
@@ -259,7 +311,9 @@ impl Workspace {
             return;
         }
         let had_focus = self.tabs[ix].focus_handle(cx).contains_focused(window, cx);
-        let closed = self.tabs.remove(ix).id(cx);
+        let tab = self.tabs.remove(ix);
+        self.tab_subscriptions.remove(&tab.entity_id());
+        let closed = tab.id(cx);
         self.back.retain(|id| *id != closed);
         self.forward.retain(|id| *id != closed);
         self.back.dedup();
@@ -341,18 +395,21 @@ impl Workspace {
         }
         if matches!(
             event,
-            HostStoreEvent::Snapshot | HostStoreEvent::ThreadRemoved(_)
+            HostStoreEvent::Snapshot
+                | HostStoreEvent::ThreadRemoved(_)
+                | HostStoreEvent::ProjectRemoved(_)
         ) {
             self.close_missing(window, cx);
         }
     }
 
-    /// Closes the tabs of threads the host no longer has.
+    /// Closes the tabs of threads, and the drafts of projects, the host no longer has.
     fn close_missing(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         loop {
             let store = self.host_store.read(cx);
             let missing = self.tabs.iter().position(|tab| match tab.id(cx) {
                 TabId::Thread(id) => store.thread(id).is_none(),
+                TabId::Draft(id) => store.project(id).is_none(),
             });
             match missing {
                 Some(ix) => self.close_tab(ix, window, cx),
@@ -388,7 +445,11 @@ impl Workspace {
 
         let restored: Vec<Tab> = threads
             .into_iter()
-            .map(|id| Tab::Thread(cx.new(|cx| ThreadView::new(id, window, cx))))
+            .map(|id| {
+                let view = cx.new(|cx| ThreadView::new(id, window, cx));
+                self.track(&view, cx);
+                Tab::Thread(view)
+            })
             .collect();
         let count = restored.len();
         self.tabs.splice(0..0, restored);
@@ -405,19 +466,20 @@ impl Workspace {
         if !self.restored {
             return;
         }
-        let open = self
-            .tabs
-            .iter()
-            .map(|tab| match tab.id(cx) {
-                TabId::Thread(id) => SavedTab::Thread {
-                    thread_id: id.to_string(),
-                },
-            })
-            .collect();
-        let state = TabsState {
-            open,
-            active: self.active,
-        };
+        let mut open = Vec::new();
+        let mut active = None;
+        for (ix, tab) in self.tabs.iter().enumerate() {
+            let TabId::Thread(id) = tab.id(cx) else {
+                continue;
+            };
+            if self.active == Some(ix) {
+                active = Some(open.len());
+            }
+            open.push(SavedTab::Thread {
+                thread_id: id.to_string(),
+            });
+        }
+        let state = TabsState { open, active };
         cx.update_device_settings(|settings| settings.tabs = state);
     }
 
