@@ -652,7 +652,8 @@ impl Ctx {
             })
             .when(!item.disabled, |this| {
                 let ctx = self.clone();
-                this.on_click(move |_, window, cx| ctx.activate(level, ix, false, window, cx))
+                this.cursor_pointer()
+                    .on_click(move |_, window, cx| ctx.activate(level, ix, false, window, cx))
             })
             .when_some(
                 item.submenu.as_ref().filter(|_| row.open),

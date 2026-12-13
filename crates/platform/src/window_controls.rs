@@ -67,6 +67,7 @@ fn control(
         .window_control_area(area)
         .size(px(28.))
         .rounded(px(6.))
+        .cursor_pointer()
         .hover(move |style| style.bg(hover_bg))
         .child(
             Icon::new(icon)
