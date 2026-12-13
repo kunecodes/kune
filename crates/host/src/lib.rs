@@ -7,6 +7,7 @@ mod harness;
 mod host;
 mod shared;
 mod store;
+mod thread;
 
 pub use config::HostConfig;
 pub use connection::Connection;

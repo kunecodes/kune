@@ -2,7 +2,7 @@ use std::io;
 
 use protocol::{ErrorCode, ProtocolError};
 
-use crate::StoreError;
+use crate::{HarnessError, StoreError};
 
 #[derive(Debug, thiserror::Error)]
 pub enum HostError {
@@ -16,6 +16,8 @@ pub enum HostError {
     NotFound(String),
     #[error(transparent)]
     Store(#[from] StoreError),
+    #[error(transparent)]
+    Harness(#[from] HarnessError),
     #[error("the host is stopping")]
     Stopped,
     #[error("failed to build the host runtime")]
@@ -31,9 +33,12 @@ impl HostError {
             Self::InvalidRequest(_) => ErrorCode::InvalidRequest,
             Self::InvalidState(_) => ErrorCode::InvalidState,
             Self::NotFound(_) => ErrorCode::NotFound,
-            Self::Store(_) | Self::Stopped | Self::Runtime(_) | Self::Spawn(_) => {
-                ErrorCode::Internal
-            }
+            Self::Harness(HarnessError::NotInstalled(_)) => ErrorCode::InvalidState,
+            Self::Store(_)
+            | Self::Harness(_)
+            | Self::Stopped
+            | Self::Runtime(_)
+            | Self::Spawn(_) => ErrorCode::Internal,
         }
     }
 }

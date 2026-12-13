@@ -1,16 +1,19 @@
-use std::sync::Arc;
+use std::{collections::HashMap, sync::Arc};
 
 use identity::Identity;
 use protocol::{
-    ClientMessage, ErrorCode, HostEvent, HostMessage, ProtocolError, ProtocolVersion, Stream,
-    ThreadId, ThreadState,
+    ClientMessage, ErrorCode, HostEvent, HostMessage, ProtocolError, ProtocolVersion, Seq, Stream,
+    ThreadId,
 };
-use tokio::sync::{
-    broadcast::{self, error::RecvError},
-    mpsc,
+use tokio::{
+    sync::{
+        broadcast::{self, error::RecvError},
+        mpsc,
+    },
+    task::JoinHandle,
 };
 
-use crate::{HostError, commands, shared::Shared};
+use crate::{HostError, commands, shared::Shared, thread::Subscription};
 
 const CHANNEL_CAPACITY: usize = 256;
 
@@ -72,6 +75,7 @@ pub(crate) async fn serve(peer: Peer, identity: Arc<Identity>, core: Shared) {
     tracing::info!(?device_id, client_name, client_version, "client connected");
 
     let mut host_events = None;
+    let mut threads: HashMap<ThreadId, Forward> = HashMap::new();
     loop {
         let reply = tokio::select! {
             message = rx.recv() => {
@@ -100,11 +104,14 @@ pub(crate) async fn serve(peer: Peer, identity: Arc<Identity>, core: Shared) {
                         host_events = None;
                         None
                     }
-                    ClientMessage::Subscribe { stream: Stream::Thread { thread_id }, .. } => {
-                        match subscribe_thread(&core, thread_id).await {
-                            Ok(snapshot) => snapshot,
-                            Err(_) => break,
-                        }
+                    ClientMessage::Subscribe { stream: Stream::Thread { thread_id }, since } => {
+                        let forward = forward_thread(core.clone(), thread_id, since, tx.clone());
+                        threads.insert(thread_id, Forward(tokio::spawn(forward)));
+                        None
+                    }
+                    ClientMessage::Unsubscribe { stream: Stream::Thread { thread_id } } => {
+                        threads.remove(&thread_id);
+                        None
                     }
                     ClientMessage::Subscribe { .. } | ClientMessage::Unsubscribe { .. } => None,
                     ClientMessage::Ping => Some(HostMessage::Pong),
@@ -148,18 +155,57 @@ async fn subscribe_host(
     Ok(HostMessage::HostSnapshot { state })
 }
 
-// Threads have no events yet, so a known thread's snapshot is always empty.
-async fn subscribe_thread(
-    core: &Shared,
+struct Forward(JoinHandle<()>);
+
+impl Drop for Forward {
+    fn drop(&mut self) {
+        self.0.abort();
+    }
+}
+
+// Ends quietly for an unknown thread, and when the thread is removed (its owner drops the
+// live sender). Falling behind gets a fresh snapshot.
+async fn forward_thread(
+    core: Shared,
     thread_id: ThreadId,
-) -> Result<Option<HostMessage>, HostError> {
-    let exists = core
-        .with(move |core| core.state.threads.iter().any(|t| t.id == thread_id))
-        .await?;
-    Ok(exists.then(|| HostMessage::ThreadSnapshot {
-        thread_id,
-        state: ThreadState::new(thread_id),
-    }))
+    mut since: Option<Seq>,
+    tx: mpsc::Sender<HostMessage>,
+) {
+    loop {
+        let subscription = match core.owner(thread_id).await {
+            Ok(owner) => owner.subscribe(since).await,
+            Err(error) => Err(error),
+        };
+        let Subscription { initial, mut live } = match subscription {
+            Ok(subscription) => subscription,
+            Err(error) => {
+                if error.code() == ErrorCode::Internal {
+                    tracing::error!(%thread_id, error = %error_chain(&error), "couldn't subscribe to a thread");
+                }
+                return;
+            }
+        };
+        for message in initial {
+            if tx.send(message).await.is_err() {
+                return;
+            }
+        }
+        loop {
+            match live.recv().await {
+                Ok(message) => {
+                    if tx.send(message).await.is_err() {
+                        return;
+                    }
+                }
+                Err(RecvError::Lagged(missed)) => {
+                    tracing::debug!(%thread_id, missed, "client fell behind on a thread, resending it");
+                    since = None;
+                    break;
+                }
+                Err(RecvError::Closed) => return,
+            }
+        }
+    }
 }
 
 async fn next_event(

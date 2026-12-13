@@ -4,7 +4,7 @@ use anyhow::Context as _;
 use client::{ClientInfo, Connection, Transport, TransportError};
 use futures::{FutureExt, future::BoxFuture};
 use gpui::{App, Global};
-use host::{Host, HostConfig};
+use host::{FakeHarness, Host, HostConfig};
 use identity::Identity;
 
 /// GPUI only waits 200 ms for quit handlers; stopping the host can take longer.
@@ -30,10 +30,11 @@ pub fn init(identity: Identity, cx: &mut App) -> anyhow::Result<()> {
         name: "kune".into(),
         version: env!("CARGO_PKG_VERSION").into(),
     };
-    let host = Arc::new(
-        Host::start(HostConfig::new(identity, paths::host_db_file()))
-            .context("failed to start the host")?,
-    );
+    let mut config = HostConfig::new(identity, paths::host_db_file());
+    if cfg!(debug_assertions) {
+        config = config.harness(FakeHarness::new());
+    }
+    let host = Arc::new(Host::start(config).context("failed to start the host")?);
     cx.set_global(LocalHost(host.clone()));
     client::init(InProcessTransport(host), info, cx);
     cx.on_app_quit(|cx| {

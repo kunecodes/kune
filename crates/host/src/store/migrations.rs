@@ -15,4 +15,12 @@ pub(super) const MIGRATIONS: &[&str] = &[
     ) STRICT;
     CREATE INDEX threads_project_id ON threads (project_id);
     "#,
+    r#"
+    CREATE TABLE thread_events (
+        thread_id TEXT NOT NULL REFERENCES threads (id) ON DELETE CASCADE,
+        seq INTEGER NOT NULL,
+        json TEXT NOT NULL CHECK (json_valid(json)),
+        PRIMARY KEY (thread_id, seq)
+    ) STRICT, WITHOUT ROWID;
+    "#,
 ];

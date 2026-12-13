@@ -5,7 +5,7 @@ use protocol::{
     Thread, ThreadId, ThreadStatus, Timestamp,
 };
 
-use crate::{HostError, git, shared::Shared};
+use crate::{HostError, git, shared::Shared, thread::ThreadCommand};
 
 pub(crate) async fn handle(core: &Shared, command: Command) -> Result<Reply, HostError> {
     match command {
@@ -26,19 +26,44 @@ pub(crate) async fn handle(core: &Shared, command: Command) -> Result<Reply, Hos
             thread_id,
             archived,
         } => update_thread(core, thread_id, move |t| replace(&mut t.archived, archived)).await,
+        Command::SendMessage { thread_id, content } => {
+            if content.is_empty() {
+                return Err(HostError::InvalidRequest("the message is empty".into()));
+            }
+            thread_command(core, thread_id, ThreadCommand::SendMessage(content)).await
+        }
+        Command::Interrupt { thread_id } => {
+            thread_command(core, thread_id, ThreadCommand::Interrupt).await
+        }
+        Command::StopThread { thread_id } => {
+            thread_command(core, thread_id, ThreadCommand::Stop).await
+        }
+        Command::ResolveApproval {
+            thread_id,
+            approval_id,
+            decision,
+        } => {
+            let command = ThreadCommand::ResolveApproval {
+                approval_id,
+                decision,
+            };
+            thread_command(core, thread_id, command).await
+        }
+        Command::ListHarnesses => {
+            let harnesses = core.with(|core| core.harness_infos()).await?;
+            Ok(Reply::Harnesses { harnesses })
+        }
         Command::Unknown => Err(HostError::Unsupported("unknown command".into())),
-        command => Err(HostError::Unsupported(format!(
-            "{} is not implemented yet",
-            variant_name(&command)
-        ))),
     }
 }
 
-// Just the variant: the fields can hold a whole message.
-fn variant_name(command: &Command) -> String {
-    let debug = format!("{command:?}");
-    let end = debug.find([' ', '(', '{']).unwrap_or(debug.len());
-    debug[..end].to_owned()
+async fn thread_command(
+    core: &Shared,
+    thread_id: ThreadId,
+    command: ThreadCommand,
+) -> Result<Reply, HostError> {
+    core.owner(thread_id).await?.command(command).await?;
+    Ok(Reply::Ok)
 }
 
 async fn create_project(

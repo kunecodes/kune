@@ -106,7 +106,7 @@ cx.subscribe(&store, |this, _, event, cx| match event {
 
 ## Tests
 
-All `#[gpui::test]`, with GPUI's `test-support` feature as a dev-dependency.
+All `#[gpui::test]`. Dev-dependencies: `gpui` (`test-support`), [`host`](host.md), [`identity`](identity.md), `serde_json`, `tempfile`.
 
 Unit tests drive the `Client` with a `FakeTransport` that hands out channel pairs, while the test plays the host on the other end and scripts its `HostMessage`s:
 
@@ -126,4 +126,7 @@ Unit tests drive the `Client` with a `FakeTransport` that hands out channel pair
   - a session ending
   - resubscribing once per gap
 
-The integration test against a real `Host` (`tests/host.rs`) was removed when the host was stripped; it comes back once the host has threads again.
+Integration tests (`tests/host.rs`) run the `Client` against a real `Host` with a `FakeHarness`, over an in-process transport like the app's:
+
+- a message reaching the `ThreadStore` (the user message and the streamed reply, completed, one session), the thread going back to `Idle`, and a second `open_thread` sharing the store
+- with a holding `FakeHarness`: the thread `Running` mid-turn, `interrupt` ending the turn with the message `Interrupted`, and `stop_thread` ending the session as `Stopped`

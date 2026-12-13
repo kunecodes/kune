@@ -1,0 +1,179 @@
+use std::{cell::RefCell, rc::Rc, sync::Arc};
+
+use client::{Client, ClientInfo, Connection, ConnectionStatus, Transport, TransportError};
+use futures::{FutureExt, future::BoxFuture};
+use gpui::TestAppContext;
+use host::{FakeHarness, Host, HostConfig};
+use identity::Identity;
+use protocol::{ItemKind, ItemStatus, Project};
+use settings::{DeviceSettings, SyncedSettings};
+use tempfile::TempDir;
+use theme::Theme;
+use thread_view::{ThreadView, ThreadViewEvent};
+
+struct InProcessTransport(Arc<Host>);
+
+impl Transport for InProcessTransport {
+    fn connect(&self) -> BoxFuture<'static, Result<Connection, TransportError>> {
+        let host::Connection { tx, rx } = self.0.connect();
+        futures::future::ready(Ok(Connection { tx, rx })).boxed()
+    }
+}
+
+struct Setup {
+    _dir: TempDir,
+    host: Arc<Host>,
+    project: Project,
+}
+
+async fn setup(reply: &str, cx: &mut TestAppContext) -> Setup {
+    // The host answers from its own threads.
+    cx.executor().allow_parking();
+    let dir = tempfile::tempdir().unwrap();
+    let identity = Identity::load_or_create_in(dir.path()).unwrap();
+    let info = ClientInfo {
+        device_id: identity.id(),
+        name: "test".into(),
+        version: "0.0.0".into(),
+    };
+    let config = HostConfig::new(identity, dir.path().join("host.db"))
+        .harness(FakeHarness::with_reply(reply));
+    let host = Arc::new(Host::start(config).unwrap());
+    cx.update(|cx| {
+        settings::init_in_memory(SyncedSettings::default(), DeviceSettings::default(), cx);
+        cx.set_global(Theme::dark());
+        ui::init(cx);
+        client::init(InProcessTransport(host.clone()), info, cx);
+    });
+    let status = cx.update(|cx| Client::global(cx).status());
+    cx.condition(&status, |status, _| {
+        matches!(status, ConnectionStatus::Connected { .. })
+    })
+    .await;
+    let root = dir.path().join("project");
+    std::fs::create_dir_all(&root).unwrap();
+    let project = cx
+        .update(|cx| Client::global(cx).create_project(root.as_path().into(), None, cx))
+        .await
+        .unwrap();
+    Setup {
+        _dir: dir,
+        host,
+        project,
+    }
+}
+
+fn assistant(text: &str) -> ItemKind {
+    ItemKind::AssistantMessage { text: text.into() }
+}
+
+#[gpui::test]
+async fn sending_a_message_streams_the_reply_and_titles_the_thread(cx: &mut TestAppContext) {
+    let setup = setup("On it", cx).await;
+    let thread = cx
+        .update(|cx| {
+            Client::global(cx).create_thread(setup.project.id, FakeHarness::id(), None, false, cx)
+        })
+        .await
+        .unwrap();
+    let host_store = cx.update(|cx| Client::global(cx).host_store());
+    cx.condition(&host_store, |store, _| store.thread(thread.id).is_some())
+        .await;
+
+    let (view, cx) = cx.add_window_view(|window, cx| ThreadView::new(thread.id, window, cx));
+    let store = view.read_with(cx, |view, _| view.store().unwrap().clone());
+    cx.condition(&store, |store, _| !store.is_loading()).await;
+
+    view.update_in(cx, |view, window, cx| view.focus_composer(window, cx));
+    cx.simulate_input("Fix the flaky reconnect test\nIt fails about once in ten runs");
+    cx.simulate_keystrokes("enter");
+    cx.condition(&store, |store, _| {
+        store.items().len() == 2
+            && store.active_turn().is_none()
+            && store.items()[1].status == ItemStatus::Completed
+    })
+    .await;
+    store.read_with(cx, |store, _| {
+        assert!(matches!(
+            store.items()[0].kind,
+            ItemKind::UserMessage { .. }
+        ));
+        assert_eq!(store.items()[1].kind, assistant("On it"));
+    });
+    cx.condition(&host_store, |store, _| {
+        store.thread(thread.id).unwrap().title == "Fix the flaky reconnect test"
+    })
+    .await;
+
+    cx.simulate_input("Thanks");
+    cx.simulate_keystrokes("enter");
+    cx.condition(&store, |store, _| {
+        store.items().len() == 4 && store.active_turn().is_none()
+    })
+    .await;
+    let title = host_store.read_with(cx, |store, _| {
+        store.thread(thread.id).unwrap().title.clone()
+    });
+    assert_eq!(
+        title, "Fix the flaky reconnect test",
+        "only the first message titles it"
+    );
+
+    setup.host.shutdown().await;
+}
+
+#[gpui::test]
+async fn a_drafts_first_message_creates_the_thread(cx: &mut TestAppContext) {
+    let setup = setup("Sure", cx).await;
+    let project_id = setup.project.id;
+    let host_store = cx.update(|cx| Client::global(cx).host_store());
+
+    let (view, cx) = cx.add_window_view(|window, cx| {
+        ThreadView::draft(project_id, FakeHarness::id(), false, window, cx)
+    });
+    let created = Rc::new(RefCell::new(Vec::new()));
+    let _subscription = cx.update(|_, cx| {
+        let created = created.clone();
+        cx.subscribe(&view, move |_, event: &ThreadViewEvent, _| {
+            created.borrow_mut().push(*event)
+        })
+    });
+    assert_eq!(view.read_with(cx, |view, _| view.thread_id()), None);
+    cx.update(|_, cx| {
+        assert!(host_store.read(cx).threads(project_id).active.is_empty());
+    });
+
+    view.update_in(cx, |view, window, cx| view.focus_composer(window, cx));
+    cx.simulate_input("Add a dark theme");
+    cx.simulate_keystrokes("enter");
+    cx.condition(&host_store, |store, _| {
+        store.threads(project_id).active.len() == 1
+    })
+    .await;
+    let thread = host_store.read_with(cx, |store, _| store.threads(project_id).active[0].clone());
+    assert_eq!(thread.title, "Add a dark theme");
+    assert_eq!(thread.harness, FakeHarness::id());
+    cx.condition(&view, |view, _| view.thread_id().is_some())
+        .await;
+    assert_eq!(
+        view.read_with(cx, |view, _| view.thread_id()),
+        Some(thread.id)
+    );
+    assert_eq!(
+        *created.borrow(),
+        [ThreadViewEvent::Created {
+            project_id,
+            thread_id: thread.id
+        }]
+    );
+
+    let store = view.read_with(cx, |view, _| view.store().unwrap().clone());
+    cx.condition(&store, |store, _| {
+        store.items().len() == 2 && store.active_turn().is_none()
+    })
+    .await;
+    store.read_with(cx, |store, _| {
+        assert_eq!(store.items()[1].kind, assistant("Sure"));
+    });
+    setup.host.shutdown().await;
+}

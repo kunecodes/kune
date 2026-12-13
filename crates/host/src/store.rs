@@ -2,7 +2,7 @@ mod migrations;
 
 use std::{path::Path, time::Duration};
 
-use protocol::{Project, ProjectId, Thread, ThreadId};
+use protocol::{Gap, Project, ProjectId, Seq, Thread, ThreadEvent, ThreadId, ThreadState};
 use rusqlite::{Connection, OptionalExtension, params};
 use serde::{Serialize, de::DeserializeOwned};
 
@@ -18,6 +18,8 @@ pub enum StoreError {
     Json(#[from] serde_json::Error),
     #[error("database schema version {found} is newer than this build supports ({supported})")]
     TooNew { found: usize, supported: usize },
+    #[error("stored events of thread {thread_id} skip a seq: {gap}")]
+    Gap { thread_id: ThreadId, gap: Gap },
 }
 
 pub struct Store {
@@ -80,6 +82,47 @@ impl Store {
             ],
         )?;
         Ok(())
+    }
+
+    pub fn append_thread_event(
+        &self,
+        thread_id: ThreadId,
+        seq: Seq,
+        event: &ThreadEvent,
+    ) -> Result<(), StoreError> {
+        self.conn.execute(
+            "INSERT INTO thread_events (thread_id, seq, json) VALUES (?1, ?2, ?3)",
+            params![thread_id.to_string(), seq.0 as i64, to_json(event)?],
+        )?;
+        Ok(())
+    }
+
+    pub fn thread_events(
+        &self,
+        thread_id: ThreadId,
+        after: Seq,
+    ) -> Result<Vec<(Seq, ThreadEvent)>, StoreError> {
+        let mut stmt = self.conn.prepare_cached(
+            "SELECT seq, json FROM thread_events WHERE thread_id = ?1 AND seq > ?2 ORDER BY seq",
+        )?;
+        let rows = stmt.query_map(params![thread_id.to_string(), after.0 as i64], |row| {
+            Ok((row.get::<_, i64>(0)?, row.get::<_, String>(1)?))
+        })?;
+        rows.map(|row| {
+            let (seq, json) = row?;
+            Ok((Seq(seq as u64), from_json(&json)?))
+        })
+        .collect()
+    }
+
+    pub fn thread_state(&self, thread_id: ThreadId) -> Result<ThreadState, StoreError> {
+        let mut state = ThreadState::new(thread_id);
+        for (seq, event) in self.thread_events(thread_id, Seq::ZERO)? {
+            state
+                .apply(seq, &event)
+                .map_err(|gap| StoreError::Gap { thread_id, gap })?;
+        }
+        Ok(state)
     }
 
     pub fn checkpoint(&self) -> Result<(), StoreError> {
@@ -153,7 +196,7 @@ fn from_json<T: DeserializeOwned>(json: &str) -> Result<T, StoreError> {
 
 #[cfg(test)]
 mod tests {
-    use protocol::{HarnessId, ThreadStatus, Timestamp};
+    use protocol::{HarnessId, SessionId, ThreadStatus, Timestamp, TurnId};
 
     use super::*;
 
@@ -217,6 +260,95 @@ mod tests {
         store.put_thread(&kept).unwrap();
         store.delete_project(p.id).unwrap();
         assert_eq!(store.threads().unwrap(), [kept]);
+    }
+
+    fn turn_started(at: i64) -> ThreadEvent {
+        ThreadEvent::TurnStarted {
+            turn_id: TurnId::generate(),
+            session_id: SessionId::generate(),
+            at: Timestamp(at),
+        }
+    }
+
+    #[test]
+    fn thread_events_append_in_order_and_read_after_a_seq() {
+        let store = Store::open_in_memory().unwrap();
+        let p = project("p");
+        store.put_project(&p).unwrap();
+        let (a, b) = (thread(p.id, "a"), thread(p.id, "b"));
+        store.put_thread(&a).unwrap();
+        store.put_thread(&b).unwrap();
+        let events: Vec<_> = (1..=3).map(turn_started).collect();
+        for (ix, event) in events.iter().enumerate() {
+            store
+                .append_thread_event(a.id, Seq(ix as u64 + 1), event)
+                .unwrap();
+        }
+        store
+            .append_thread_event(b.id, Seq(1), &turn_started(9))
+            .unwrap();
+
+        let all = store.thread_events(a.id, Seq::ZERO).unwrap();
+        assert_eq!(
+            all,
+            [
+                (Seq(1), events[0].clone()),
+                (Seq(2), events[1].clone()),
+                (Seq(3), events[2].clone()),
+            ]
+        );
+        assert_eq!(
+            store.thread_events(a.id, Seq(2)).unwrap(),
+            [(Seq(3), events[2].clone())]
+        );
+        assert_eq!(store.thread_events(a.id, Seq(3)).unwrap(), []);
+        assert!(matches!(
+            store.append_thread_event(a.id, Seq(2), &turn_started(4)),
+            Err(StoreError::Sqlite(_))
+        ));
+    }
+
+    #[test]
+    fn thread_state_replays_the_events_and_refuses_a_gap() {
+        let store = Store::open_in_memory().unwrap();
+        let p = project("p");
+        store.put_project(&p).unwrap();
+        let t = thread(p.id, "t");
+        store.put_thread(&t).unwrap();
+        assert_eq!(store.thread_state(t.id).unwrap(), ThreadState::new(t.id));
+
+        let started = turn_started(1);
+        store.append_thread_event(t.id, Seq(1), &started).unwrap();
+        let state = store.thread_state(t.id).unwrap();
+        assert_eq!(state.seq, Seq(1));
+        assert!(state.active_turn.is_some());
+
+        store
+            .append_thread_event(t.id, Seq(3), &turn_started(2))
+            .unwrap();
+        assert!(matches!(
+            store.thread_state(t.id),
+            Err(StoreError::Gap { thread_id, .. }) if thread_id == t.id
+        ));
+    }
+
+    #[test]
+    fn thread_events_need_their_thread_and_go_with_it() {
+        let store = Store::open_in_memory().unwrap();
+        assert!(
+            store
+                .append_thread_event(ThreadId::generate(), Seq(1), &turn_started(1))
+                .is_err()
+        );
+        let p = project("p");
+        store.put_project(&p).unwrap();
+        let t = thread(p.id, "t");
+        store.put_thread(&t).unwrap();
+        store
+            .append_thread_event(t.id, Seq(1), &turn_started(1))
+            .unwrap();
+        store.delete_project(p.id).unwrap();
+        assert_eq!(store.thread_events(t.id, Seq::ZERO).unwrap(), []);
     }
 
     #[test]

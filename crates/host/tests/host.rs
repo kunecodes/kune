@@ -1,185 +1,13 @@
-use std::{collections::VecDeque, path::Path, process, time::Duration};
+mod common;
 
-use host::{Connection, Host, HostConfig};
+use std::path::Path;
+
+use common::*;
 use identity::Identity;
 use protocol::{
-    ClientMessage, Command, ContentBlock, DEFAULT_THREAD_TITLE, DeviceId, ErrorCode, HarnessId,
-    HostEvent, HostMessage, HostState, Project, ProjectId, ProtocolError, ProtocolVersion, Reply,
-    RequestId, Stream, Thread, ThreadId, ThreadState, ThreadStatus,
+    ClientMessage, Command, DEFAULT_THREAD_TITLE, ErrorCode, HarnessId, HostEvent, HostMessage,
+    HostState, ProjectId, ProtocolVersion, Reply, Stream, ThreadId, ThreadState, ThreadStatus,
 };
-use tempfile::TempDir;
-
-const TIMEOUT: Duration = Duration::from_secs(10);
-
-fn start() -> (TempDir, Host) {
-    let dir = tempfile::tempdir().unwrap();
-    let host = start_in(dir.path());
-    (dir, host)
-}
-
-fn start_in(dir: &Path) -> Host {
-    let identity = Identity::load_or_create_in(dir).unwrap();
-    Host::start(HostConfig::new(identity, dir.join("host.db"))).unwrap()
-}
-
-fn hello(version: ProtocolVersion) -> ClientMessage {
-    ClientMessage::Hello {
-        version,
-        device_id: DeviceId::generate(),
-        client_name: "test".into(),
-        client_version: "0.0.0".into(),
-    }
-}
-
-fn git_repo() -> TempDir {
-    let dir = tempfile::tempdir().unwrap();
-    let status = process::Command::new("git")
-        .args(["init", "-q"])
-        .current_dir(dir.path())
-        .status()
-        .unwrap();
-    assert!(status.success());
-    dir
-}
-
-fn same_dir(a: &Path, b: &Path) -> bool {
-    a.canonicalize().unwrap() == b.canonicalize().unwrap()
-}
-
-struct Client {
-    conn: Connection,
-    inbox: VecDeque<HostMessage>,
-}
-
-impl Client {
-    async fn connect(host: &Host) -> Self {
-        let mut client = Self::raw(host);
-        client.send(hello(ProtocolVersion::CURRENT)).await;
-        let welcome = client.next().await;
-        assert!(
-            matches!(welcome, HostMessage::Welcome { .. }),
-            "{welcome:?}"
-        );
-        client
-    }
-
-    fn raw(host: &Host) -> Self {
-        Self {
-            conn: host.connect(),
-            inbox: VecDeque::new(),
-        }
-    }
-
-    async fn send(&self, message: ClientMessage) {
-        self.conn.tx.send(message).await.unwrap();
-    }
-
-    async fn recv(&mut self) -> Option<HostMessage> {
-        tokio::time::timeout(TIMEOUT, self.conn.rx.recv())
-            .await
-            .expect("timed out waiting for the host")
-    }
-
-    async fn next(&mut self) -> HostMessage {
-        match self.inbox.pop_front() {
-            Some(message) => message,
-            None => self.recv().await.expect("connection closed"),
-        }
-    }
-
-    // Anything else that arrives first is kept for `next`.
-    async fn request(&mut self, command: Command) -> Result<Reply, ProtocolError> {
-        let id = RequestId::generate();
-        self.send(ClientMessage::Request { id, command }).await;
-        loop {
-            match self.recv().await.expect("connection closed") {
-                HostMessage::Response { id: got, result } if got == id => return result,
-                other => self.inbox.push_back(other),
-            }
-        }
-    }
-
-    async fn subscribe(&mut self) -> HostState {
-        self.send(ClientMessage::Subscribe {
-            stream: Stream::Host,
-            since: None,
-        })
-        .await;
-        match self.next().await {
-            HostMessage::HostSnapshot { state } => state,
-            other => panic!("expected a host snapshot, got {other:?}"),
-        }
-    }
-
-    async fn event(&mut self) -> HostEvent {
-        match self.next().await {
-            HostMessage::HostEvent { event } => event,
-            other => panic!("expected a host event, got {other:?}"),
-        }
-    }
-
-    async fn create_project(&mut self, root: &Path) -> Result<Project, ProtocolError> {
-        let command = Command::CreateProject {
-            root: root.into(),
-            name: None,
-        };
-        self.request(command).await.map(|reply| match reply {
-            Reply::Project { project } => project,
-            other => panic!("expected a project, got {other:?}"),
-        })
-    }
-
-    async fn thread_request(&mut self, command: Command) -> Result<Thread, ProtocolError> {
-        self.request(command).await.map(|reply| match reply {
-            Reply::Thread { thread } => thread,
-            other => panic!("expected a thread, got {other:?}"),
-        })
-    }
-
-    async fn create_thread(
-        &mut self,
-        project_id: ProjectId,
-        title: Option<&str>,
-    ) -> Result<Thread, ProtocolError> {
-        self.thread_request(Command::CreateThread {
-            project_id,
-            harness: HarnessId::CLAUDE_CODE,
-            title: title.map(Into::into),
-            worktree: false,
-        })
-        .await
-    }
-
-    async fn rename_thread(
-        &mut self,
-        thread_id: ThreadId,
-        title: &str,
-    ) -> Result<Thread, ProtocolError> {
-        self.thread_request(Command::RenameThread {
-            thread_id,
-            title: title.into(),
-        })
-        .await
-    }
-
-    async fn archive_thread(
-        &mut self,
-        thread_id: ThreadId,
-        archived: bool,
-    ) -> Result<Thread, ProtocolError> {
-        self.thread_request(Command::ArchiveThread {
-            thread_id,
-            archived,
-        })
-        .await
-    }
-}
-
-async fn project_in_plain_dir(client: &mut Client) -> (TempDir, Project) {
-    let dir = tempfile::tempdir().unwrap();
-    let project = client.create_project(dir.path()).await.unwrap();
-    (dir, project)
-}
 
 #[tokio::test]
 async fn handshake_welcomes_with_host_identity() {
@@ -234,25 +62,15 @@ async fn rejects_messages_before_hello() {
 }
 
 #[tokio::test]
-async fn answers_pings_and_refuses_unimplemented_requests() {
+async fn answers_pings_and_refuses_unknown_requests() {
     let (_dir, host) = start();
     let mut client = Client::connect(&host).await;
 
     client.send(ClientMessage::Ping).await;
     assert_eq!(client.next().await, HostMessage::Pong);
 
-    let error = client.request(Command::ListHarnesses).await.unwrap_err();
+    let error = client.request(Command::Unknown).await.unwrap_err();
     assert_eq!(error.code, ErrorCode::Unsupported);
-    assert_eq!(error.message, "ListHarnesses is not implemented yet");
-
-    let send = Command::SendMessage {
-        thread_id: ThreadId::generate(),
-        content: vec![ContentBlock::Text {
-            text: "secret".into(),
-        }],
-    };
-    let error = client.request(send).await.unwrap_err();
-    assert_eq!(error.message, "SendMessage is not implemented yet");
     host.shutdown().await;
 }
 

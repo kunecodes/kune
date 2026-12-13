@@ -1,12 +1,17 @@
 use std::{
+    collections::HashMap,
     panic,
     sync::{Arc, Mutex, PoisonError},
 };
 
-use protocol::{HostEvent, HostState};
+use protocol::{HarnessId, HarnessInfo, HostEvent, HostState, ThreadId, ThreadStatus, Timestamp};
 use tokio::sync::broadcast;
 
-use crate::{HostError, Store, StoreError};
+use crate::{
+    HostError, Store, StoreError,
+    harness::Harness,
+    thread::{OwnerSpec, ThreadHandle},
+};
 
 const EVENT_CAPACITY: usize = 256;
 
@@ -14,18 +19,38 @@ pub(crate) struct Core {
     pub store: Store,
     pub state: HostState,
     events: broadcast::Sender<HostEvent>,
+    harnesses: HashMap<HarnessId, Arc<dyn Harness>>,
+    owners: HashMap<ThreadId, ThreadHandle>,
 }
 
 impl Core {
-    pub fn load(store: Store) -> Result<Self, StoreError> {
+    // No session outlives the host, so a thread still marked running or awaiting approval
+    // is idle now.
+    pub fn load(store: Store, harnesses: Vec<Arc<dyn Harness>>) -> Result<Self, StoreError> {
+        let mut threads = store.threads()?;
+        for thread in &mut threads {
+            if matches!(
+                thread.status,
+                ThreadStatus::Running | ThreadStatus::AwaitingApproval
+            ) {
+                thread.status = ThreadStatus::Idle;
+                store.put_thread(thread)?;
+            }
+        }
         let state = HostState {
             projects: store.projects()?,
-            threads: store.threads()?,
+            threads,
         };
+        let harnesses = harnesses
+            .into_iter()
+            .map(|harness| (harness.info().id, harness))
+            .collect();
         Ok(Self {
             store,
             state,
             events: broadcast::channel(EVENT_CAPACITY).0,
+            harnesses,
+            owners: HashMap::new(),
         })
     }
 
@@ -38,7 +63,73 @@ impl Core {
     /// Call once the change is in the store, so no client sees what a crash would lose.
     pub fn emit(&mut self, event: HostEvent) {
         self.state.apply(&event);
+        if matches!(
+            event,
+            HostEvent::ProjectRemoved { .. } | HostEvent::ThreadRemoved { .. }
+        ) {
+            // Dropping a removed thread's handle stops its owner.
+            let threads = &self.state.threads;
+            self.owners
+                .retain(|id, _| threads.iter().any(|thread| thread.id == *id));
+        }
         let _ = self.events.send(event);
+    }
+
+    pub fn harness_infos(&self) -> Vec<HarnessInfo> {
+        let mut infos: Vec<HarnessInfo> = self.harnesses.values().map(|h| h.info()).collect();
+        infos.sort_by(|a, b| a.id.cmp(&b.id));
+        infos
+    }
+
+    // Must be called inside the host runtime.
+    pub fn owner(
+        &mut self,
+        thread_id: ThreadId,
+        shared: Shared,
+    ) -> Result<ThreadHandle, HostError> {
+        if let Some(owner) = self.owners.get(&thread_id) {
+            return Ok(owner.clone());
+        }
+        let not_found = || HostError::NotFound(format!("thread {thread_id}"));
+        let thread = (self.state.threads.iter())
+            .find(|thread| thread.id == thread_id)
+            .ok_or_else(not_found)?;
+        let cwd = match &thread.worktree {
+            Some(worktree) => worktree.path.as_path().to_owned(),
+            None => (self.state.projects.iter())
+                .find(|project| project.id == thread.project_id)
+                .ok_or_else(not_found)?
+                .root
+                .as_path()
+                .to_owned(),
+        };
+        let spec = OwnerSpec {
+            thread_id,
+            harness_id: thread.harness.clone(),
+            harness: self.harnesses.get(&thread.harness).cloned(),
+            cwd,
+            status: thread.status,
+            state: self.store.thread_state(thread_id)?,
+        };
+        let owner = ThreadHandle::spawn(spec, shared);
+        self.owners.insert(thread_id, owner.clone());
+        Ok(owner)
+    }
+
+    pub fn set_thread_status(
+        &mut self,
+        thread_id: ThreadId,
+        status: ThreadStatus,
+    ) -> Result<(), StoreError> {
+        let Some(thread) = self.state.threads.iter().find(|t| t.id == thread_id) else {
+            return Ok(());
+        };
+        let mut thread = thread.clone();
+        thread.status = status;
+        thread.updated_at = Timestamp::now();
+        self.store.put_thread(&thread)?;
+        self.emit(HostEvent::ThreadUpdated(thread));
+        Ok(())
     }
 }
 
@@ -63,6 +154,11 @@ impl Shared {
             Err(error) if error.is_panic() => panic::resume_unwind(error.into_panic()),
             Err(_) => Err(HostError::Stopped),
         }
+    }
+
+    pub async fn owner(&self, thread_id: ThreadId) -> Result<ThreadHandle, HostError> {
+        let shared = self.clone();
+        self.with(move |core| core.owner(thread_id, shared)).await?
     }
 
     /// Skipped if a task that outlived the runtime still holds the lock.

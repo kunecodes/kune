@@ -11,3 +11,11 @@ keymap = { path = "../keymap" }
 protocol = { path = "../protocol" }
 theme = { path = "../theme" }
 ui = { path = "../ui" }
+
+[dev-dependencies]
+futures.workspace = true
+gpui = { workspace = true, features = ["test-support"] }
+host = { path = "../host" }
+identity = { path = "../identity" }
+settings = { path = "../settings", features = ["test-support"] }
+tempfile.workspace = true

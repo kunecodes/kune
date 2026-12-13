@@ -75,7 +75,7 @@ One open thread, or a new thread's draft, as a workspace tab: the timeline above
 ## Tests
 
 - `title.rs`: unit tests for the auto-title.
-- The composer test against a real `Host` (`tests/thread_view.rs`) was removed when the host was stripped; it comes back once the host runs sessions again.
+- `tests/thread_view.rs`, against a real `Host` with a `FakeHarness`: typing and pressing enter in a thread streams the reply and titles the thread from the first message only; a draft's first message creates the thread (titled from the message, with the draft's harness), emits `Created`, turns the view into the thread and streams the reply.
 
 ## Not yet
 
@@ -85,4 +85,4 @@ One open thread, or a new thread's draft, as a workspace tab: the timeline above
 ## Dependencies
 
 - `gpui`, `tracing`
-- [`client`](client.md), [`keymap`](keymap.md), [`protocol`](protocol.md), [`theme`](theme.md), [`ui`](ui.md)
+- [`client`](client.md), [`keymap`](keymap.md), [`protocol`](protocol.md), [`theme`](theme.md), [`ui`](ui.md)- Dev: `futures`, `gpui` (`test-support`), `tempfile`, [`host`](host.md), [`identity`](identity.md), [`settings`](settings.md) (`test-support`)

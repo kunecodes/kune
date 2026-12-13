@@ -1,0 +1,454 @@
+use std::{path::PathBuf, sync::Arc};
+
+use protocol::{
+    ApprovalDecision, ApprovalId, ContentBlock, EndReason, HarnessId, HostMessage, ItemStatus, Seq,
+    Session, SessionId, ThreadEvent, ThreadId, ThreadState, ThreadStatus, Timestamp, TurnOutcome,
+};
+use tokio::sync::{broadcast, mpsc, oneshot};
+
+use crate::{
+    HostError,
+    harness::{Harness, HarnessInput, HarnessOutput, HarnessSession, StartOptions},
+    shared::Shared,
+};
+
+const LIVE_CAPACITY: usize = 1024;
+
+#[derive(Debug)]
+pub(crate) enum ThreadCommand {
+    SendMessage(Vec<ContentBlock>),
+    Interrupt,
+    Stop,
+    ResolveApproval {
+        approval_id: ApprovalId,
+        decision: ApprovalDecision,
+    },
+}
+
+pub(crate) struct Subscription {
+    pub initial: Vec<HostMessage>,
+    pub live: broadcast::Receiver<HostMessage>,
+}
+
+enum Msg {
+    Subscribe {
+        since: Option<Seq>,
+        reply: oneshot::Sender<Subscription>,
+    },
+    Command {
+        command: ThreadCommand,
+        reply: oneshot::Sender<Result<(), HostError>>,
+    },
+}
+
+// The host's way into a thread's owner. `Core` keeps the only lasting one; the owner runs
+// until it's dropped, when the thread is removed, or the runtime stops.
+#[derive(Clone)]
+pub(crate) struct ThreadHandle {
+    thread_id: ThreadId,
+    tx: mpsc::UnboundedSender<Msg>,
+}
+
+pub(crate) struct OwnerSpec {
+    pub thread_id: ThreadId,
+    pub harness_id: HarnessId,
+    pub harness: Option<Arc<dyn Harness>>,
+    pub cwd: PathBuf,
+    pub status: ThreadStatus,
+    pub state: ThreadState,
+}
+
+impl ThreadHandle {
+    // Must be called inside the host runtime.
+    pub fn spawn(spec: OwnerSpec, shared: Shared) -> Self {
+        let (tx, rx) = mpsc::unbounded_channel();
+        let thread_id = spec.thread_id;
+        let owner = Owner {
+            thread_id,
+            harness_id: spec.harness_id,
+            harness: spec.harness,
+            cwd: spec.cwd,
+            shared,
+            errored: spec.status == ThreadStatus::Errored,
+            status: spec.status,
+            state: spec.state,
+            live: broadcast::channel(LIVE_CAPACITY).0,
+            session: None,
+            turn_requested: false,
+        };
+        tokio::spawn(owner.run(rx));
+        Self { thread_id, tx }
+    }
+
+    pub async fn subscribe(&self, since: Option<Seq>) -> Result<Subscription, HostError> {
+        let (reply, rx) = oneshot::channel();
+        self.send(Msg::Subscribe { since, reply })?;
+        rx.await.map_err(|_| self.gone())
+    }
+
+    pub async fn command(&self, command: ThreadCommand) -> Result<(), HostError> {
+        let (reply, rx) = oneshot::channel();
+        self.send(Msg::Command { command, reply })?;
+        rx.await.map_err(|_| self.gone())?
+    }
+
+    fn send(&self, msg: Msg) -> Result<(), HostError> {
+        self.tx.send(msg).map_err(|_| self.gone())
+    }
+
+    fn gone(&self) -> HostError {
+        HostError::NotFound(format!("thread {}", self.thread_id))
+    }
+}
+
+struct Running {
+    session: Session,
+    input: mpsc::Sender<HarnessInput>,
+    output: mpsc::Receiver<HarnessOutput>,
+}
+
+// The only writer of its thread's events: everything that changes the thread's state comes
+// through its loop, one thing at a time.
+struct Owner {
+    thread_id: ThreadId,
+    harness_id: HarnessId,
+    harness: Option<Arc<dyn Harness>>,
+    cwd: PathBuf,
+    shared: Shared,
+    state: ThreadState,
+    live: broadcast::Sender<HostMessage>,
+    session: Option<Running>,
+    // A message went to the harness and its turn hasn't started yet; a second one would
+    // queue up behind it.
+    turn_requested: bool,
+    errored: bool,
+    // What the thread record says.
+    status: ThreadStatus,
+}
+
+enum Next {
+    Msg(Option<Msg>),
+    Output(Option<HarnessOutput>),
+}
+
+impl Owner {
+    async fn run(mut self, mut rx: mpsc::UnboundedReceiver<Msg>) {
+        self.end_stale_sessions().await;
+        self.sync_status().await;
+        loop {
+            let next = tokio::select! {
+                msg = rx.recv() => Next::Msg(msg),
+                output = next_output(&mut self.session) => Next::Output(output),
+            };
+            match next {
+                Next::Msg(Some(Msg::Subscribe { since, reply })) => {
+                    let _ = reply.send(self.subscribe(since).await);
+                }
+                Next::Msg(Some(Msg::Command { command, reply })) => {
+                    let _ = reply.send(self.command(command).await);
+                }
+                Next::Msg(None) => break,
+                Next::Output(output) => self.on_output(output).await,
+            }
+        }
+        if let Some(running) = self.session.take() {
+            let _ = running.input.try_send(HarnessInput::Stop);
+        }
+    }
+
+    // Sessions only live as long as their owner, so any still open in the log ended with
+    // the host that ran them.
+    async fn end_stale_sessions(&mut self) {
+        let open: Vec<SessionId> = (self.state.sessions.iter())
+            .filter(|session| session.ended_at.is_none())
+            .map(|session| session.id)
+            .collect();
+        for session_id in open {
+            let event = ThreadEvent::SessionEnded {
+                session_id,
+                reason: EndReason::Stopped,
+                at: Timestamp::now(),
+            };
+            self.emit_logged(event).await;
+        }
+    }
+
+    async fn subscribe(&self, since: Option<Seq>) -> Subscription {
+        let live = self.live.subscribe();
+        let initial = match since {
+            Some(since) if self.can_replay(since) => self.replay(since).await,
+            _ => None,
+        };
+        let initial = initial.unwrap_or_else(|| {
+            vec![HostMessage::ThreadSnapshot {
+                thread_id: self.thread_id,
+                state: self.state.clone(),
+            }]
+        });
+        Subscription { initial, live }
+    }
+
+    // Deltas aren't stored, so an item still streaming can only come back whole in a
+    // snapshot.
+    fn can_replay(&self, since: Seq) -> bool {
+        since <= self.state.seq
+            && (self.state.items.iter()).all(|item| item.status != ItemStatus::InProgress)
+    }
+
+    async fn replay(&self, since: Seq) -> Option<Vec<HostMessage>> {
+        let thread_id = self.thread_id;
+        let events = self
+            .shared
+            .with(move |core| core.store.thread_events(thread_id, since))
+            .await;
+        match events {
+            Ok(Ok(events)) => Some(
+                events
+                    .into_iter()
+                    .map(|(seq, event)| HostMessage::ThreadEvent {
+                        thread_id,
+                        seq,
+                        event,
+                    })
+                    .collect(),
+            ),
+            Ok(Err(error)) => {
+                tracing::error!(%thread_id, %error, "couldn't read events to replay");
+                None
+            }
+            Err(_) => None,
+        }
+    }
+
+    async fn command(&mut self, command: ThreadCommand) -> Result<(), HostError> {
+        let turn_running = self.state.active_turn.is_some() || self.turn_requested;
+        let input = match command {
+            ThreadCommand::SendMessage(content) => {
+                if turn_running {
+                    return Err(HostError::InvalidState("a turn is already running".into()));
+                }
+                if self.session.is_none() {
+                    self.start_session().await?;
+                }
+                HarnessInput::UserMessage(content)
+            }
+            ThreadCommand::Interrupt => {
+                if !turn_running || self.session.is_none() {
+                    return Err(HostError::InvalidState("no turn is running".into()));
+                }
+                HarnessInput::Interrupt
+            }
+            ThreadCommand::Stop => {
+                if self.session.is_none() {
+                    return Ok(());
+                }
+                HarnessInput::Stop
+            }
+            ThreadCommand::ResolveApproval {
+                approval_id,
+                decision,
+            } => {
+                if !(self.state.pending_approvals.iter()).any(|a| a.id == approval_id) {
+                    return Err(HostError::NotFound(format!("approval {approval_id}")));
+                }
+                HarnessInput::ResolveApproval {
+                    approval_id,
+                    decision,
+                }
+            }
+        };
+        let message = matches!(input, HarnessInput::UserMessage(_));
+        self.send_input(input)?;
+        if message {
+            self.turn_requested = true;
+            self.sync_status().await;
+        }
+        Ok(())
+    }
+
+    // `try_send`: waiting here while the harness waits for us to read its output would hang
+    // both.
+    fn send_input(&self, input: HarnessInput) -> Result<(), HostError> {
+        let Some(running) = &self.session else {
+            return Err(HostError::InvalidState("no session is running".into()));
+        };
+        running.input.try_send(input).map_err(|error| match error {
+            mpsc::error::TrySendError::Full(_) => {
+                HostError::InvalidState("the session is busy".into())
+            }
+            mpsc::error::TrySendError::Closed(_) => {
+                HostError::InvalidState("the session has ended".into())
+            }
+        })
+    }
+
+    async fn start_session(&mut self) -> Result<(), HostError> {
+        let Some(harness) = self.harness.clone() else {
+            return Err(HostError::InvalidState(format!(
+                "harness {} is not available",
+                self.harness_id
+            )));
+        };
+        let session_id = SessionId::generate();
+        let resume = (self.state.sessions.iter().rev()).find_map(|s| s.harness_session_id.clone());
+        let HarnessSession { input, output } = harness.start(StartOptions {
+            session_id,
+            thread_id: self.thread_id,
+            cwd: self.cwd.clone(),
+            resume,
+            model: None,
+        })?;
+        let session = Session {
+            id: session_id,
+            thread_id: self.thread_id,
+            harness: self.harness_id.clone(),
+            harness_session_id: None,
+            model: None,
+            started_at: Timestamp::now(),
+            ended_at: None,
+            end_reason: None,
+        };
+        self.emit(ThreadEvent::SessionStarted(session.clone()))
+            .await?;
+        self.session = Some(Running {
+            session,
+            input,
+            output,
+        });
+        Ok(())
+    }
+
+    async fn on_output(&mut self, output: Option<HarnessOutput>) {
+        match output {
+            Some(HarnessOutput::Event(
+                ThreadEvent::SessionStarted(_) | ThreadEvent::SessionEnded { .. },
+            )) => {
+                tracing::warn!(thread_id = %self.thread_id, "harness sent a session event; ignored");
+            }
+            Some(HarnessOutput::Event(event)) => self.emit_logged(event).await,
+            Some(HarnessOutput::Delta(delta)) => {
+                if self.state.apply_delta(&delta) {
+                    let _ = self.live.send(HostMessage::ThreadDelta {
+                        thread_id: self.thread_id,
+                        delta,
+                    });
+                }
+            }
+            Some(HarnessOutput::SessionInfo {
+                harness_session_id,
+                model,
+            }) => {
+                let Some(running) = &mut self.session else {
+                    return;
+                };
+                let before = running.session.clone();
+                if harness_session_id.is_some() {
+                    running.session.harness_session_id = harness_session_id;
+                }
+                if model.is_some() {
+                    running.session.model = model;
+                }
+                if running.session != before {
+                    let session = running.session.clone();
+                    self.emit_logged(ThreadEvent::SessionStarted(session)).await;
+                }
+            }
+            Some(HarnessOutput::Exited(reason)) => self.end_session(reason).await,
+            None => {
+                let reason = EndReason::Crashed {
+                    code: None,
+                    message: Some("the session ended without saying why".into()),
+                };
+                self.end_session(reason).await;
+            }
+        }
+    }
+
+    async fn end_session(&mut self, reason: EndReason) {
+        let Some(running) = self.session.take() else {
+            return;
+        };
+        let event = ThreadEvent::SessionEnded {
+            session_id: running.session.id,
+            reason,
+            at: Timestamp::now(),
+        };
+        self.emit_logged(event).await;
+    }
+
+    async fn emit_logged(&mut self, event: ThreadEvent) {
+        if let Err(error) = self.emit(event).await {
+            tracing::error!(thread_id = %self.thread_id, %error, "couldn't record a thread event");
+        }
+    }
+
+    // Stored first, so no client sees an event a crash would lose.
+    async fn emit(&mut self, event: ThreadEvent) -> Result<(), HostError> {
+        let thread_id = self.thread_id;
+        let seq = self.state.seq.next();
+        let stored = event.clone();
+        self.shared
+            .with(move |core| core.store.append_thread_event(thread_id, seq, &stored))
+            .await??;
+        if let Err(gap) = self.state.apply(seq, &event) {
+            tracing::error!(%thread_id, %gap, "thread state out of step with its events");
+        }
+        match &event {
+            ThreadEvent::TurnStarted { .. } => {
+                self.turn_requested = false;
+                self.errored = false;
+            }
+            ThreadEvent::TurnCompleted { outcome, .. } => {
+                self.turn_requested = false;
+                self.errored = *outcome == TurnOutcome::Failed;
+            }
+            ThreadEvent::SessionEnded { reason, .. } => {
+                self.turn_requested = false;
+                self.errored = matches!(reason, EndReason::Crashed { .. });
+            }
+            _ => {}
+        }
+        let _ = self.live.send(HostMessage::ThreadEvent {
+            thread_id,
+            seq,
+            event,
+        });
+        self.sync_status().await;
+        Ok(())
+    }
+
+    fn current_status(&self) -> ThreadStatus {
+        if !self.state.pending_approvals.is_empty() {
+            ThreadStatus::AwaitingApproval
+        } else if self.state.active_turn.is_some() || self.turn_requested {
+            ThreadStatus::Running
+        } else if self.errored {
+            ThreadStatus::Errored
+        } else {
+            ThreadStatus::Idle
+        }
+    }
+
+    async fn sync_status(&mut self) {
+        let status = self.current_status();
+        if status == self.status {
+            return;
+        }
+        self.status = status;
+        let thread_id = self.thread_id;
+        let result = self
+            .shared
+            .with(move |core| core.set_thread_status(thread_id, status))
+            .await;
+        if let Ok(Err(error)) = result {
+            tracing::error!(%thread_id, %error, "couldn't update the thread's status");
+        }
+    }
+}
+
+async fn next_output(session: &mut Option<Running>) -> Option<HarnessOutput> {
+    match session {
+        Some(running) => running.output.recv().await,
+        None => std::future::pending().await,
+    }
+}
