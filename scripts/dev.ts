@@ -3,7 +3,7 @@
 // assets/themes/ is skipped: debug builds reload themes live.
 // Usage: bun scripts/dev.ts
 
-import { copyFileSync, watch } from "node:fs";
+import { copyFileSync, existsSync, statSync, watch } from "node:fs";
 import { join } from "node:path";
 import type { Subprocess } from "bun";
 
@@ -33,6 +33,7 @@ async function cycle() {
   building = true;
   while (true) {
     pending = false;
+    const before = existsSync(built) ? statSync(built).mtimeMs : 0;
     const build = Bun.spawn(["cargo", "build", "-p", "kune"], {
       cwd: root,
       stdio: ["inherit", "inherit", "inherit"],
@@ -40,6 +41,7 @@ async function cycle() {
     const ok = (await build.exited) === 0;
     if (pending) continue;
     if (ok) {
+      if (app && statSync(built).mtimeMs === before) break;
       await stop();
       copyFileSync(built, running);
       app = Bun.spawn([running], { cwd: root, stdio: ["inherit", "inherit", "inherit"] });
