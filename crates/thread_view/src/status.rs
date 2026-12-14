@@ -1,15 +1,24 @@
 use gpui::{App, IntoElement, ParentElement, RenderOnce, Styled, Window, div, px};
-use protocol::ThreadStatus;
-use ui::{Color, Icon, IconName, IconSize, Spinner};
+use protocol::{HarnessId, ThreadStatus};
+use ui::{Color, Icon, IconName, IconSize, Spinner, harness_icon};
 
 #[derive(IntoElement)]
 pub struct ThreadStatusIcon {
     status: ThreadStatus,
+    harness: Option<HarnessId>,
 }
 
 impl ThreadStatusIcon {
     pub fn new(status: ThreadStatus) -> Self {
-        Self { status }
+        Self {
+            status,
+            harness: None,
+        }
+    }
+
+    pub fn harness(mut self, harness: HarnessId) -> Self {
+        self.harness = Some(harness);
+        self
     }
 }
 
@@ -30,9 +39,15 @@ impl RenderOnce for ThreadStatusIcon {
                 .into_any_element(),
             ThreadStatus::AwaitingApproval => dot(Color::Warning),
             ThreadStatus::Errored => dot(Color::Danger),
-            ThreadStatus::Idle | ThreadStatus::Unknown => Icon::new(IconName::ChatRound)
-                .icon_size(size)
-                .color(Color::Muted)
+            ThreadStatus::Idle | ThreadStatus::Unknown => self
+                .harness
+                .as_ref()
+                .and_then(|harness| harness_icon(harness.as_str()))
+                .unwrap_or_else(|| {
+                    Icon::new(IconName::ChatRound)
+                        .icon_size(size)
+                        .color(Color::Muted)
+                })
                 .into_any_element(),
         };
         div()

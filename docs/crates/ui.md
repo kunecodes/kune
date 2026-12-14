@@ -19,6 +19,7 @@ Call `ui::init(cx)` once at startup; it registers the components' key bindings (
 - `.icon_size(IconSize)` — `XSmall` 12px, `Small` 14px, `Medium` 16px (default), `Large` 20px.
 - `.transform(gpui::Transformation)` — rotates or scales the drawn icon around its centre; layout and hit testing don't change.
 - `.timed_transform(gpui::TimedTransformation)` — animates a transformation on GPUI's shared clock without re-rendering the view each frame; replaces `transform`.
+- `harness_icon(harness_id: &str) -> Option<Icon>` — a harness's own mark in its brand color, at `Small`: `"claude_code"` is Claude's in its orange (`#D97757`). `None` for a harness without one, so callers pick their fallback. Takes the `HarnessId` string (`id.as_str()`) so `ui` doesn't depend on `protocol`. Add new harnesses here.
 
 ```rust
 Icon::new(IconName::WindowClose)

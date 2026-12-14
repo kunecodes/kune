@@ -8,7 +8,7 @@ The left sidebar: every project from the `HostStore` as a collapsible group of i
 │ ◆ kune                   [+] │  ◆ project icon, ▾ on hover
 │     ◌ Fix the reconnect   2m │
 │     ● Add tab bar         1h │
-│     💬 Settings dialog    3d │
+│     ✻ Settings dialog     3d │  ✻ harness mark when idle
 │   ▸ Archived               4 │
 │ ◆ website                    │
 ├──────────────────────────────┤
@@ -27,7 +27,7 @@ The left sidebar: every project from the `HostStore` as a collapsible group of i
 
 - A 36px header: "Projects" and an add-project button.
 - Each project is a row with its icon, its name, and a "New thread" button that shows on hover or while it's selected. The icon is the image `Client::project_icon` finds in the project folder (14px, 3px corners), or else a muted folder icon (also when the image won't decode); while the row is hovered, a chevron takes its place. Icons load for every project when a snapshot arrives (each connect, so a newly added favicon shows up after a restart), and when a project is added or updated; a failed load keeps the old icon. Clicking the row collapses or expands it. Under it, its active threads, most recently updated first, then an "Archived" row with a count, collapsed by default, and under that the archived threads.
-- Each thread row has a `ThreadStatusIcon`, the title (muted unless selected) and how long ago it was updated ("now", "5m", "3h", "2d", "1w", "4mo", "2y"). Clicking shows it in the active tab (or activates the tab already showing it); ctrl-click (cmd on macOS) or middle-click opens it in a new tab. Focus stays in the sidebar.
+- Each thread row has a `ThreadStatusIcon` with the thread's harness (so an idle thread shows its harness's mark), the title (muted unless selected) and how long ago it was updated ("now", "5m", "3h", "2d", "1w", "4mo", "2y"). Clicking shows it in the active tab (or activates the tab already showing it); ctrl-click (cmd on macOS) or middle-click opens it in a new tab. Focus stays in the sidebar.
 - Rows are 28px with 6px corners. The selected one has the `hover` background; others get it at 60% on hover. Threads are indented 24px, archived threads 40px.
 - Relative times re-render every 30 seconds.
 - Collapsed projects and open archive groups aren't saved yet.

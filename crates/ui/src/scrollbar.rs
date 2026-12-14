@@ -32,7 +32,8 @@ fn measure_frame(now: Instant) {
         && gap > Duration::from_millis(2)
         && gap < Duration::from_millis(40)
     {
-        FRAME_INTERVAL.with(|interval| interval.set(interval.get().mul_f32(0.8) + gap.mul_f32(0.2)));
+        FRAME_INTERVAL
+            .with(|interval| interval.set(interval.get().mul_f32(0.8) + gap.mul_f32(0.2)));
     }
 }
 
@@ -364,7 +365,9 @@ impl Smooth {
         let elapsed = now.saturating_duration_since(self.at).as_secs_f32();
         self.at = now;
         let share = 1. - (-WHEEL_RATE * elapsed).exp();
-        let release = (self.rate * elapsed).min(self.held.abs()).copysign(self.held);
+        let release = (self.rate * elapsed)
+            .min(self.held.abs())
+            .copysign(self.held);
         self.held -= release;
         let remaining = self.remaining;
         let step = if remaining.abs() <= unit {

@@ -35,7 +35,7 @@ One open thread, or a new thread's draft, as a workspace tab: the timeline above
 - Emits `ThreadViewEvent::Created { project_id, thread_id }` when a draft becomes its thread.
 - `.focus_composer(window, cx)`: focuses the composer.
 - Implements `Focusable`; its root has the `ThreadView` key context, and the composer is inside it.
-- `ThreadStatusIcon::new(ThreadStatus)`: the status at icon size (14px), shared by the tabs and the sidebar: a muted `Spinner` while running, an amber dot while awaiting approval, a red dot after an error, and a muted chat bubble when idle.
+- `ThreadStatusIcon::new(ThreadStatus)`: the status at icon size (14px), shared by the tabs and the sidebar: a muted `Spinner` while running, an amber dot while awaiting approval, a red dot after an error, and when idle the harness's mark (`ui::harness_icon`) if `.harness(HarnessId)` was given and has one, else a muted chat bubble.
 
 | Action | Label | Description | Group | Default |
 | --- | --- | --- | --- | --- |

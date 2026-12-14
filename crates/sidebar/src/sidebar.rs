@@ -559,7 +559,7 @@ impl Sidebar {
         let row = row_base(row_id("thread", thread_id), selected, colors)
             .pl(indent)
             .pr(px(8.))
-            .child(ThreadStatusIcon::new(thread.status))
+            .child(ThreadStatusIcon::new(thread.status).harness(thread.harness.clone()))
             .map(|row| match renaming {
                 Some(input) => row.child(div().flex_1().min_w_0().child(input)),
                 None => row

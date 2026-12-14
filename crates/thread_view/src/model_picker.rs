@@ -2,17 +2,17 @@ use std::{rc::Rc, sync::Arc, time::Duration};
 
 use gpui::{
     Animation, AnimationExt, AnyElement, App, AppContext, Context, ElementId, Entity, Focusable,
-    FontWeight, Hsla, InteractiveElement, IntoElement, KeyBinding, MouseButton, MouseDownEvent, ParentElement,
-    Pixels, RenderOnce, ScrollHandle, SharedString, StatefulInteractiveElement, Styled,
-    Subscription, Window, actions, deferred, div, ease_out_quint, point, prelude::FluentBuilder,
-    px, rgb,
+    FontWeight, InteractiveElement, IntoElement, KeyBinding, MouseButton, MouseDownEvent,
+    ParentElement, Pixels, RenderOnce, ScrollHandle, SharedString, StatefulInteractiveElement,
+    Styled, Subscription, Window, actions, deferred, div, ease_out_quint, point,
+    prelude::FluentBuilder, px,
 };
 use protocol::{Effort, HarnessId, HarnessInfo, ModelInfo, RunConfig};
 use settings::Settings;
 use theme::ActiveTheme;
 use ui::{
     Align, Anchor, Icon, IconName, IconSize, InputSize, Placement, Popover, Side, TextInput,
-    TextInputEvent, Tooltip, TooltipExt,
+    TextInputEvent, Tooltip, TooltipExt, harness_icon,
 };
 
 use crate::composer::CONTROL;
@@ -32,7 +32,6 @@ const VISIBLE_ROWS: usize = 7;
 const TEXT: Pixels = px(13.);
 // Its panel's padding and border: how far a footer row sits in from the card's edge.
 const INSET: Pixels = px(5.);
-const CLAUDE_ORANGE: u32 = 0xD97757;
 
 pub(crate) fn bind_keys(cx: &mut App) {
     let context = Some(CONTEXT);
@@ -792,15 +791,8 @@ fn chip(props: &Props, radius: Pixels, anchor: Anchor, cx: &App) -> impl IntoEle
 }
 
 fn harness_mark(id: &HarnessId) -> Icon {
-    let (icon, color): (IconName, Option<Hsla>) = match id.as_str() {
-        "claude_code" => (IconName::Claude, Some(rgb(CLAUDE_ORANGE).into())),
-        _ => (IconName::ChatRound, None),
-    };
-    let icon = Icon::new(icon).icon_size(IconSize::Small);
-    match color {
-        Some(color) => icon.text_color(color),
-        None => icon,
-    }
+    harness_icon(id.as_str())
+        .unwrap_or_else(|| Icon::new(IconName::ChatRound).icon_size(IconSize::Small))
 }
 
 fn effort_label(effort: Effort) -> &'static str {

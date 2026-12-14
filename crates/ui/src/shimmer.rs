@@ -2,7 +2,7 @@ use std::time::Duration;
 
 use gpui::{
     Animation, AnimationExt, App, ElementId, HighlightStyle, Hsla, IntoElement, ParentElement,
-    RenderOnce, SharedString, StyledText, Styled, Window, div,
+    RenderOnce, SharedString, Styled, StyledText, Window, div,
 };
 
 use crate::{Color, TextSize};
@@ -57,9 +57,7 @@ impl RenderOnce for Shimmer {
             .map(|(start, c)| start..start + c.len_utf8())
             .collect();
         let span = chars.len() as f32 + 2. * BAND;
-        let animation = Animation::new(PERIOD)
-            .repeat_synced()
-            .with_max_fps(MAX_FPS);
+        let animation = Animation::new(PERIOD).repeat_synced().with_max_fps(MAX_FPS);
         div()
             .flex_none()
             .whitespace_nowrap()
