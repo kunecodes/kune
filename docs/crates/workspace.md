@@ -58,7 +58,7 @@ Workspace::global(cx).update(cx, |workspace, cx| {
 
 ## Tab bar
 
-- Each tab is 28px tall, 176px wide shrinking to 96px before the strip scrolls sideways, with 6px corners and no border: a `ThreadStatusIcon` (a `PenNewSquare` icon for a draft), the title (muted unless active, truncated) and an 18px close button (`border` on hover), hidden when the tab can't close. The active tab is filled with `hover`; others get a lighter `hover` on hover and show the close button only then. A 1px `border` divider sits between tabs, hidden on either side of the active one. The tooltip shows the full title, or "New thread in {project}" for a draft.
+- Each tab is 28px tall, 176px wide shrinking to 96px before the strip scrolls sideways, with 6px corners and no border: a `ThreadStatusIcon` with the thread's harness, so an idle thread shows its mark (a `PenNewSquare` icon for a draft), the title (muted unless active, truncated) and an 18px close button (`border` on hover), hidden when the tab can't close. The active tab is filled with `hover`; others get a lighter `hover` on hover and show the close button only then. A 1px `border` divider sits between tabs, hidden on either side of the active one. The tooltip shows the full title, or "New thread in {project}" for a draft.
 - Click activates and focuses; middle-click or the close button closes. Tabs `.occlude()`, so they aren't part of the window drag area, but the strip around them is.
 - Drag a tab onto another to move it: the left half of a tab drops before it, the right half after it, and a 2px `accent` line marks that edge. Drops that wouldn't move anything show no line.
 - Right-click: "Close tab" (with its shortcut), "Close other tabs", "Close tabs to the right".

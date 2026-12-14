@@ -3,7 +3,7 @@ use gpui::{
     Render, RenderOnce, SharedString, StatefulInteractiveElement, Styled, Window, div,
     prelude::FluentBuilder, px,
 };
-use protocol::{DEFAULT_THREAD_TITLE, ThreadStatus};
+use protocol::{DEFAULT_THREAD_TITLE, HarnessId, ThreadStatus};
 use theme::{ActiveTheme, ThemeColors};
 use thread_view::ThreadStatusIcon;
 use ui::{
@@ -42,7 +42,7 @@ struct TabInfo {
     ix: usize,
     title: SharedString,
     tooltip: SharedString,
-    status: Option<ThreadStatus>,
+    status: Option<(ThreadStatus, HarnessId)>,
     active: bool,
     closable: bool,
     has_right: bool,
@@ -54,7 +54,7 @@ struct DraggedTab {
     id: TabId,
     ix: usize,
     title: SharedString,
-    status: Option<ThreadStatus>,
+    status: Option<(ThreadStatus, HarnessId)>,
 }
 
 impl Render for DraggedTab {
@@ -71,7 +71,7 @@ impl Render for DraggedTab {
             .bg(colors.hover)
             .shadow_md()
             .opacity(0.9)
-            .child(tab_icon(self.status))
+            .child(tab_icon(self.status.clone()))
             .child(
                 Text::new(self.title.clone())
                     .size(TextSize::Small)
@@ -96,7 +96,11 @@ impl RenderOnce for TabBar {
                     Location::Thread(id) => match store.thread(id) {
                         Some(thread) => {
                             let title = SharedString::from(thread.title.clone());
-                            (title.clone(), title, Some(thread.status))
+                            (
+                                title.clone(),
+                                title,
+                                Some((thread.status, thread.harness.clone())),
+                            )
                         }
                         None => (
                             DEFAULT_THREAD_TITLE.into(),
@@ -166,9 +170,11 @@ impl RenderOnce for TabBar {
     }
 }
 
-fn tab_icon(status: Option<ThreadStatus>) -> AnyElement {
+fn tab_icon(status: Option<(ThreadStatus, HarnessId)>) -> AnyElement {
     match status {
-        Some(status) => ThreadStatusIcon::new(status).into_any_element(),
+        Some((status, harness)) => ThreadStatusIcon::new(status)
+            .harness(harness)
+            .into_any_element(),
         None => Icon::new(IconName::PenNewSquare)
             .icon_size(IconSize::Small)
             .color(Color::Muted)
@@ -238,7 +244,7 @@ fn tab_element(
         id,
         ix,
         title: title.clone(),
-        status,
+        status: status.clone(),
     };
     let hover = colors.hover;
 
