@@ -1161,8 +1161,6 @@ fn user_message(
                 .py(px(8.))
                 .rounded(px(12.))
                 .bg(raised)
-                .border_1()
-                .border_color(colors.border)
                 .text_size(TextSize::default().px())
                 .line_height(MESSAGE_LINE)
                 .text_color(colors.text)
