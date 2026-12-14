@@ -198,16 +198,31 @@ impl Render for SettingsView {
                     .flex()
                     .flex_col()
                     .gap(px(20.))
-                    .children(
-                        hits.into_iter()
-                            .map(|(category, items)| sections(Some(category.label()), &items, cx)),
-                    )
+                    .children(hits.into_iter().map(|(category, items)| {
+                        div()
+                            .flex()
+                            .flex_col()
+                            .child(
+                                Text::new(category.label())
+                                    .size(TextSize::Small)
+                                    .weight(FontWeight::SEMIBOLD)
+                                    .color(Color::Muted),
+                            )
+                            .children(rows(&items, cx))
+                    }))
                     .into_any_element()
             };
             ("Search results".into(), body)
         } else {
             let items = self.category.items(cx);
-            (self.category.label().into(), sections(None, &items, cx))
+            (
+                self.category.label().into(),
+                div()
+                    .flex()
+                    .flex_col()
+                    .children(rows(&items, cx))
+                    .into_any_element(),
+            )
         };
 
         let colors = cx.theme().colors.clone();
@@ -247,60 +262,31 @@ impl Render for SettingsView {
     }
 }
 
-/// Consecutive items sharing a `section` go in one card under its heading. While searching,
-/// headings name the category too.
-fn sections(category: Option<&str>, items: &[Item], cx: &mut Context<SettingsView>) -> AnyElement {
-    let mut groups: Vec<(Option<SharedString>, Vec<&Item>)> = Vec::new();
-    for item in items {
-        match groups.last_mut() {
-            Some((section, group)) if *section == item.section => group.push(item),
-            _ => groups.push((item.section.clone(), vec![item])),
+fn rows(items: &[Item], cx: &mut Context<SettingsView>) -> Vec<AnyElement> {
+    let mut rows = Vec::new();
+    let mut section = None;
+    for (i, item) in items.iter().enumerate() {
+        if item.section.is_some() && item.section != section {
+            section = item.section.clone();
+            rows.push(section_heading(section.clone().unwrap_or_default(), i == 0));
+        } else if i > 0 {
+            rows.push(Divider::horizontal().into_any_element());
         }
+        rows.push((item.row)(cx));
     }
+    rows
+}
 
-    let colors = cx.theme().colors.clone();
+fn section_heading(label: SharedString, first: bool) -> AnyElement {
     div()
-        .flex()
-        .flex_col()
-        .gap(px(20.))
-        .children(groups.into_iter().map(|(section, items)| {
-            let heading: Option<SharedString> = match (category, section) {
-                (Some(category), Some(section)) => Some(format!("{category} · {section}").into()),
-                (Some(category), None) => Some(category.into()),
-                (None, section) => section,
-            };
-            let mut rows = Vec::new();
-            for (i, item) in items.iter().enumerate() {
-                if i > 0 {
-                    rows.push(Divider::horizontal().into_any_element());
-                }
-                rows.push(div().px(px(14.)).child((item.row)(cx)).into_any_element());
-            }
-            div()
-                .flex()
-                .flex_col()
-                .gap(px(8.))
-                .when_some(heading, |this, heading| {
-                    this.child(
-                        div().px(px(2.)).child(
-                            Text::new(heading)
-                                .size(TextSize::XSmall)
-                                .weight(FontWeight::MEDIUM)
-                                .color(Color::Muted),
-                        ),
-                    )
-                })
-                .child(
-                    div()
-                        .flex()
-                        .flex_col()
-                        .rounded(px(8.))
-                        .border_1()
-                        .border_color(colors.border)
-                        .bg(colors.surface)
-                        .children(rows),
-                )
-        }))
+        .when(!first, |this| this.pt(px(20.)))
+        .pb(px(4.))
+        .child(
+            Text::new(label)
+                .size(TextSize::Small)
+                .weight(FontWeight::SEMIBOLD)
+                .color(Color::Muted),
+        )
         .into_any_element()
 }
 
