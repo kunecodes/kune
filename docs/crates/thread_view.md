@@ -28,7 +28,7 @@ One open thread, or a new thread's draft, as a workspace tab: the timeline above
 
 ## API
 
-- `thread_view::init(cx)`: binds the model picker's keys and registers the `Interrupt`, `StopSession`, `AllowApproval`, `AllowApprovalForSession`, `DenyApproval` and `CycleAccess` commands. Call once at startup, after `keymap::init`.
+- `thread_view::init(cx)`: binds the model picker's keys and registers the `Interrupt` and `CycleAccess` commands. Call once at startup, after `keymap::init`. `StopSession`, `AllowApproval`, `AllowApprovalForSession` and `DenyApproval` are actions the view handles but not commands: they have no shortcut and don't show in the palette or settings.
 - `ThreadView::new(thread_id, window, cx)`: opens the thread's `ThreadStore` with `Client::open_thread` and holds it, so the view keeps the thread's stream subscribed until it's dropped (see [client](client.md#threadstore)).
 - `ThreadView::draft(project_id, harness, worktree, window, cx)`: a new thread that doesn't exist yet (see [Drafts](#drafts)).
 - `.target() -> ThreadTarget` (`Draft(ProjectId)` or `Thread(ThreadId)`), `.thread_id() -> Option<ThreadId>`, `.store() -> Option<&Entity<ThreadStore>>`; `None` while a draft.
@@ -40,10 +40,6 @@ One open thread, or a new thread's draft, as a workspace tab: the timeline above
 | Action | Label | Description | Group | Default |
 | --- | --- | --- | --- | --- |
 | `Interrupt` | Stop | Stops the running turn | Threads | `escape` (in `ThreadView`) |
-| `StopSession` | Stop session | Ends the thread's agent session; the next message starts a new one | Threads | none (in `ThreadView`) |
-| `AllowApproval` | Allow | Allows what the agent is asking to do | Threads | none (in `ThreadView`) |
-| `AllowApprovalForSession` | Allow for session | Allows it, and the same again until the session ends | Threads | none (in `ThreadView`) |
-| `DenyApproval` | Deny | Denies what the agent is asking to do | Threads | none (in `ThreadView`) |
 | `CycleAccess` | Switch access | Switches what the agent may do without asking | Threads | `shift-tab` (in `(ThreadView > TextInput) \|\| AppShell`: in the composer as deep as the input's own `shift-tab`, so it wins; elsewhere in the shell too, where other inputs' and dialogs' `shift-tab` still win) |
 
 ## Timeline

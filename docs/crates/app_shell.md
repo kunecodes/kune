@@ -30,7 +30,7 @@ The window's layout: the top bar, the rail and the workbench. Named `app_shell` 
 | `ToggleSettings` | Settings | Opens or closes the settings | General | `secondary-,` |
 | `ToggleLeftSidebar` | Left sidebar | Shows or hides the left sidebar | Workbench | `secondary-b` |
 | `ToggleRightSidebar` | Right sidebar | Shows or hides the right sidebar | Workbench | `secondary-alt-b` |
-| `AddProject` | Add project… | Adds a folder as a project | Projects | none |
+| `AddProject` | Add project… | Adds a folder as a project | Projects | `secondary-o` |
 | `NewThread` | New thread | Starts a thread in the selected project | Threads | `secondary-n` |
 | `CloseTab` | Close tab | Closes the active tab | Tabs | `secondary-w` |
 | `NextTab` | Next tab | Switches to the tab on the right | Tabs | `ctrl-tab` |

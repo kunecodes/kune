@@ -54,7 +54,8 @@ pub fn init(cx: &mut App) {
                 .default_keys("secondary-,"),
             command("Add project…", AddProject)
                 .description("Adds a folder as a project")
-                .group("Projects"),
+                .group("Projects")
+                .default_keys("secondary-o"),
             command("New thread", NewThread)
                 .description("Starts a thread in the selected project")
                 .group("Threads")

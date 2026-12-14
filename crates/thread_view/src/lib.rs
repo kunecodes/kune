@@ -45,22 +45,6 @@ pub fn init(cx: &mut App) {
                 .group("Threads")
                 .default_keys("escape")
                 .context(CONTEXT),
-            Command::new("Stop session", StopSession)
-                .description("Ends the thread's agent session; the next message starts a new one")
-                .group("Threads")
-                .context(CONTEXT),
-            Command::new("Allow", AllowApproval)
-                .description("Allows what the agent is asking to do")
-                .group("Threads")
-                .context(CONTEXT),
-            Command::new("Allow for session", AllowApprovalForSession)
-                .description("Allows it, and the same again until the session ends")
-                .group("Threads")
-                .context(CONTEXT),
-            Command::new("Deny", DenyApproval)
-                .description("Denies what the agent is asking to do")
-                .group("Threads")
-                .context(CONTEXT),
             Command::new("Switch access", CycleAccess)
                 .description("Switches what the agent may do without asking")
                 .group("Threads")
