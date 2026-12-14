@@ -29,6 +29,9 @@ fn main() {
         .with_assets(Assets)
         .with_quit_mode(QuitMode::LastWindowClosed)
         .run(move |cx: &mut App| {
+            if let Err(err) = Assets.load_fonts(cx) {
+                tracing::error!("failed to load fonts: {err:#}");
+            }
             instance.serve(cx);
             settings::init(cx);
             if let Err(err) = local_host::init(identity, cx) {

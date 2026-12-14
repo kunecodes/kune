@@ -52,6 +52,7 @@ impl RenderOnce for Tooltip {
         // GPUI lays tooltips out at their minimum width, where wrapped text would break at
         // every word.
         div()
+            .font_family(crate::SANS)
             .flex()
             .flex_col()
             .flex_none()

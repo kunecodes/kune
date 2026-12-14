@@ -61,6 +61,7 @@ impl Render for DraggedTab {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let colors = &cx.theme().colors;
         div()
+            .font_family(ui::SANS)
             .h(px(28.))
             .max_w(px(200.))
             .flex()

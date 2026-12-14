@@ -191,6 +191,7 @@ impl Render for AppShell {
             .bg(colors.surface)
             .border_1()
             .border_color(colors.border)
+            .font_family(ui::SANS)
             .text_color(colors.text)
             .child(top_bar(
                 workbench.left_sidebar_open(),

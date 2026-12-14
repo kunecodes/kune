@@ -63,7 +63,7 @@ Shimmer::new("running", "Running").color(Color::Muted)
 - Sizes: `XSmall` 11px, `Small` 12px, `Medium` 13px (default), `Large` 14px.
 - `gpui` also exports a `Text` element; import `ui::Text` explicitly if you glob-import `gpui::*`.
 - `truncate` keeps it on one line and ends with "…"; the parent must limit its width.
-- `monospace` uses the platform font for now: Consolas (Windows), Menlo (macOS), DejaVu Sans Mono (Linux). The name is exported as `ui::MONOSPACE` for other text elements.
+- Fonts are the bundled Geist (`ui::SANS`) and Geist Mono (`ui::MONOSPACE`, used by `monospace`); `assets` registers them. GPUI's default is the system font, so `SANS` is set on the app root and on elements drawn outside it (tooltips, drag previews).
 
 ```rust
 Text::new(agent.name.clone())
