@@ -4,7 +4,7 @@ The host owns projects, threads and their harness sessions, and serves [`protoco
 
 Clients only ever talk to it in protocol messages, over a `Connection`. There is no separate Rust API for the UI: the in-process app and a remote client speak the same protocol.
 
-Stripped back to a skeleton on 2026-12-13 and being rebuilt one feature at a time. Working so far: startup, shutdown, in-process connections, the handshake, pings, the SQLite store, projects (`CreateProject`, `RemoveProject`), thread records (`CreateThread`, `RenameThread`, `ArchiveThread`; no worktrees), the host stream, and running threads (`SendMessage`, `Interrupt`, `StopThread`, `ResolveApproval`, `ListHarnesses`, thread streams) on the `Harness` session interface, with two harnesses: `ClaudeCode` and the `FakeHarness`.
+Stripped back to a skeleton on 2026-12-13 and being rebuilt one feature at a time. Working so far: startup, shutdown, in-process connections, the handshake, pings, the SQLite store, projects (`CreateProject`, `RemoveProject`, `GetProjectIcon`), thread records (`CreateThread`, `RenameThread`, `ArchiveThread`; no worktrees), the host stream, and running threads (`SendMessage`, `Interrupt`, `StopThread`, `ResolveApproval`, `ListHarnesses`, thread streams) on the `Harness` session interface, with two harnesses: `ClaudeCode` and the `FakeHarness`.
 
 ## API
 
@@ -52,6 +52,7 @@ Each thread has one owner (`thread.rs`): a task that holds the thread's `ThreadS
 
 - `CreateProject { root, name }`: `root` must be an absolute path to a directory, or the error is `InvalidRequest`. Projects don't have to be git repos. If `root` is inside a git work tree, the project gets the repo root from `git rev-parse --show-toplevel`. Otherwise (no repo, git not installed, or git failing) the project gets `root` itself. The root always has native separators (git prints `C:/…` on Windows). The name is the trimmed `name`, or the root's folder name if that's empty or missing. A root that's already a project is `InvalidState`. On success: stored, `ProjectAdded`, and `Reply::Project`.
 - `RemoveProject { project_id }`: `NotFound` if it doesn't exist. Otherwise it's deleted, then `ProjectRemoved`, then `Reply::Ok`. The project's threads and their events go too (`ON DELETE CASCADE`), and so do their owners, stopping any session. Clients drop the threads on `ProjectRemoved` through the shared reducer, so there are no separate `ThreadRemoved` events.
+- `GetProjectIcon { project_id }`: `NotFound` for an unknown project. Otherwise `Reply::ProjectIcon` with the best icon file in the project folder, or `None`. Read fresh each time, nothing cached (`project_icon.rs`, on `spawn_blocking`). It looks in the root and common folders (`public`, `static`, `app`, `src/app`, `assets`, `assets/logo`, `images`, `src-tauri/icons`, `.github`, `docs/public`, …, plus `public`, `static`, `app`, `src/app` and `assets` of each package under `apps/` and `packages/`, up to 32 each) for files named `favicon`, `icon`, `app-icon`, `logo`, `logomark` or `apple-touch-icon`, also with a `-` / `_` / `.` / `@` suffix (`favicon-32x32.png`, `logo.dev.svg`), in svg, png, ico, webp or jpg, non-empty and at most 512 KiB. The best is picked by name (in that order, exact before suffixed), then format (in that order), then folder (in that order).
 - `CreateThread { project_id, harness, title, worktree, config }`: `NotFound` if the project doesn't exist; `worktree: true` is `Unsupported` for now. The harness isn't checked here (`SendMessage` checks it). The thread gets the trimmed `title` or `DEFAULT_THREAD_TITLE`, `Idle`, not archived, no worktree, the `config` as given, and `created_at = updated_at = now`. Then it's stored, `ThreadCreated`, and `Reply::Thread`.
 - `RenameThread { thread_id, title }`: an empty title (after trimming) is `InvalidRequest`. `ArchiveThread { thread_id, archived }` sets the flag. For both, an unknown thread is `NotFound`. A real change bumps `updated_at`, is stored, sends `ThreadUpdated`, and replies `Reply::Thread`. A no-op (same title, already in that state) replies with the thread unchanged and sends nothing. Archiving also stops the thread's session, if its owner was started, before replying (the reply's thread is from before the stop); failing to stop is only logged.
 - `SetThreadConfig { thread_id, config }`: stores the config as given (fitted only when a session starts) and sends `ThreadUpdated`, like a rename but without bumping `updated_at`, so the thread keeps its place in the sidebar. A new access level reaches the running session at once, mid-turn too (`ThreadCommand::SyncAccess` to a started owner: the fitted access as `SetAccess`, if it differs from the session's; failing is only logged). The rest waits for the next message (see [Threads](#threads)).
@@ -123,6 +124,7 @@ Schema: v1 `projects`; v2 `threads` (+ index on `project_id`); v3 `thread_events
 | `thread` | the thread owner, `ThreadHandle`, `ThreadCommand`, `Subscription` |
 | `commands` | `handle(command)` |
 | `git` | `run`, `toplevel` |
+| `project_icon` | `find`: a project's icon file |
 | `harness` | `Harness`, `StartOptions`, `HarnessSession` / `SessionIo`, `HarnessInput` / `HarnessOutput`, `HarnessError`; `harness/fake.rs`: `FakeHarness`; `harness/claude_code.rs`: `ClaudeCode`, with `models.rs` (the catalog and its flags), `process.rs` (the child process), `wire.rs` (stream-json lines) and `parser.rs` (lines to events) |
 | `error` | `HostError` and its mapping to `ProtocolError` |
 | `store` | `Store`, `StoreError`; `store/migrations.rs` holds the schema |
@@ -152,6 +154,7 @@ The task ends when the client drops its `tx` or the host stops.
 - a folder outside a repo becoming its own root, and so does a folder nested inside it
 - refusing a missing path, a relative path, a second project in the same repo, and the same plain folder twice
 - `RemoveProject`, then `NotFound` for a removed or unknown project
+- `GetProjectIcon`: none, then a favicon added since; `NotFound` for an unknown project
 - `CreateThread`: the defaults, trimmed and blank titles, reaching every subscriber; refusing an unknown project and `worktree: true`
 - a new thread's stream starting with an empty snapshot, and an unknown thread's getting nothing
 - `RenameThread` / `ArchiveThread`: the update event, no-ops sending nothing, an empty title, unknown threads
@@ -187,6 +190,7 @@ Unit tests:
 
 - `store`: migrating once and reopening, rejecting a newer schema, a failed migration rolling back to the last good version, project upsert / order / lookup / delete, thread upsert / lookup, a thread needing its project, project delete cascading to threads, thread events in order / after a seq / refusing a duplicate seq / needing their thread / going with it, `thread_state` replaying and refusing a gap, the `json_valid` check, unreadable rows coming back as `Json` errors, `checkpoint` truncating the WAL.
 - `git`: `toplevel` from a subdirectory (native separators), failing outside a repo.
+- `project_icon`: name ranking, nothing found (other icons don't count), name before format before folder, monorepo packages, skipping empty and oversized files.
 - `harness::fake`: two turns through the session interface reducing into a `ThreadState` (items, deltas, usage); a holding turn waiting for `Interrupt`; `Stop` exiting as `Stopped`; dropping `input` ending the session; `info`.
 - `harness::claude_code`: a missing binary being unavailable and `NotInstalled`; `models`: the config becoming flags, only Opus offering fast mode.
 - `harness::claude_code::parser`: replays the recordings in `tests/fixtures/claude_code` (`<name>.jsonl` is Claude's stdout, `<name>.stdin.jsonl` what Kune wrote), playing Kune's side and checking every line it writes against the recording: plain answers, tool calls (one failing), approvals (allow, deny, allow for session), an interrupt, an interrupt with an approval pending, an API error, a resumed session's cost (the recorded thinking is empty, so none has a reasoning item); plus a synthetic stream: thinking with text getting an item, empty thinking getting none, and a cut-off message ending `Interrupted`; plus which suggestions allow-for-session keeps; plus skipping unreadable lines, refusing other control requests, and tool kinds and titles.
@@ -197,4 +201,4 @@ Tests need `git` on `PATH`.
 
 ## Dependencies
 
-[`protocol`](protocol.md), [`identity`](identity.md), `rusqlite` (`bundled`), `serde`, `serde_json`, `tokio` (`rt-multi-thread`, `sync`, `macros`, `process`, `io-util`, `time`), `tracing`, `thiserror`, `which` (finding `claude`). Dev: `tempfile`, `tokio` (`time`).
+[`protocol`](protocol.md), [`identity`](identity.md), `base64`, `rusqlite` (`bundled`), `serde`, `serde_json`, `tokio` (`rt-multi-thread`, `sync`, `macros`, `process`, `io-util`, `time`), `tracing`, `thiserror`, `which` (finding `claude`). Dev: `tempfile`, `tokio` (`time`).

@@ -66,7 +66,7 @@ fn golden_client_messages() {
         },
         json!({
             "type": "hello",
-            "version": { "major": 0, "minor": 5 },
+            "version": { "major": 0, "minor": 6 },
             "device_id": ID_1,
             "client_name": "MacBook",
             "client_version": "0.1.0",
@@ -157,7 +157,7 @@ fn golden_host_messages() {
         },
         json!({
             "type": "welcome",
-            "version": { "major": 0, "minor": 5 },
+            "version": { "major": 0, "minor": 6 },
             "host_id": ID_2,
             "host_name": "Studio",
             "host_version": "0.1.0",
@@ -396,6 +396,9 @@ fn every_message_round_trips() {
         request(Command::RemoveProject {
             project_id: PROJECT,
         }),
+        request(Command::GetProjectIcon {
+            project_id: PROJECT,
+        }),
         request(Command::CreateThread {
             project_id: PROJECT,
             harness: HarnessId::new("someday_agent"),
@@ -451,6 +454,13 @@ fn every_message_round_trips() {
         response(Reply::Harnesses {
             harnesses: vec![harness.clone()],
         }),
+        response(Reply::ProjectIcon {
+            icon: Some(ProjectIcon {
+                media_type: "image/svg+xml".into(),
+                data: "PHN2Zz4=".into(),
+            }),
+        }),
+        response(Reply::ProjectIcon { icon: None }),
         HostMessage::HostSnapshot {
             state: HostState {
                 projects: vec![project()],

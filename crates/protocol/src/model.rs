@@ -229,6 +229,14 @@ pub struct Project {
     pub created_at: Timestamp,
 }
 
+/// An image file found in a project's folder: its favicon, logo or app icon.
+#[derive(Clone, PartialEq, Eq, Debug, Serialize, Deserialize)]
+pub struct ProjectIcon {
+    pub media_type: String,
+    /// Base64.
+    pub data: String,
+}
+
 #[derive(Clone, PartialEq, Eq, Debug, Serialize, Deserialize)]
 pub struct Thread {
     pub id: ThreadId,

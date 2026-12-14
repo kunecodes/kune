@@ -1,13 +1,14 @@
-use std::{cell::RefCell, collections::HashMap, rc::Rc, time::Duration};
+use std::{cell::RefCell, collections::HashMap, rc::Rc, sync::Arc, time::Duration};
 
+use base64::prelude::{BASE64_STANDARD, Engine as _};
 use futures::{
     channel::oneshot,
     future::{self, Either},
 };
-use gpui::{App, AppContext, AsyncApp, Entity, Global, Task, WeakEntity};
+use gpui::{App, AppContext, AsyncApp, Entity, Global, Image, ImageFormat, Task, WeakEntity};
 use protocol::{
     ApprovalDecision, ApprovalId, ClientMessage, Command, ContentBlock, DeviceId, ErrorCode,
-    HarnessId, HarnessInfo, HostMessage, HostPath, Project, ProjectId, ProtocolError,
+    HarnessId, HarnessInfo, HostMessage, HostPath, Project, ProjectIcon, ProjectId, ProtocolError,
     ProtocolVersion, Reply, RequestId, RunConfig, Seq, Stream, Thread, ThreadId,
 };
 use tokio::sync::mpsc::{self, error::TrySendError};
@@ -284,6 +285,24 @@ impl Client {
         })
     }
 
+    /// `None` when the project has no icon, or the host is too old to look for one.
+    pub fn project_icon(
+        &self,
+        project_id: ProjectId,
+        cx: &App,
+    ) -> Task<Result<Option<Arc<Image>>, ClientError>> {
+        let request = self.request(Command::GetProjectIcon { project_id }, cx);
+        cx.spawn(async move |_| {
+            let icon = match request.await {
+                Ok(Reply::ProjectIcon { icon }) => icon,
+                Ok(_) => return Err(ClientError::UnexpectedReply),
+                Err(ClientError::Command(error)) if error.code == ErrorCode::Unsupported => None,
+                Err(error) => return Err(error),
+            };
+            Ok(icon.and_then(|icon| decode_icon(project_id, icon)))
+        })
+    }
+
     fn request_as<T: 'static>(
         &self,
         command: Command,
@@ -297,6 +316,24 @@ impl Client {
 
 fn ok(reply: Reply) -> Option<()> {
     matches!(reply, Reply::Ok).then_some(())
+}
+
+fn decode_icon(project_id: ProjectId, icon: ProjectIcon) -> Option<Arc<Image>> {
+    let format = match icon.media_type.as_str() {
+        "image/x-icon" | "image/vnd.microsoft.icon" => Some(ImageFormat::Ico),
+        media_type => ImageFormat::from_mime_type(media_type),
+    };
+    let Some(format) = format else {
+        tracing::debug!(%project_id, media_type = icon.media_type, "unsupported project icon");
+        return None;
+    };
+    match BASE64_STANDARD.decode(icon.data) {
+        Ok(bytes) => Some(Arc::new(Image::from_bytes(format, bytes))),
+        Err(error) => {
+            tracing::warn!(%project_id, %error, "couldn't decode the project icon");
+            None
+        }
+    }
 }
 
 fn thread(reply: Reply) -> Option<Thread> {

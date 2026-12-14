@@ -5,12 +5,13 @@ use protocol::{
     RunConfig, Thread, ThreadId, ThreadStatus, Timestamp,
 };
 
-use crate::{HostError, git, shared::Shared, thread::ThreadCommand};
+use crate::{HostError, git, project_icon, shared::Shared, thread::ThreadCommand};
 
 pub(crate) async fn handle(core: &Shared, command: Command) -> Result<Reply, HostError> {
     match command {
         Command::CreateProject { root, name } => create_project(core, root, name).await,
         Command::RemoveProject { project_id } => remove_project(core, project_id).await,
+        Command::GetProjectIcon { project_id } => project_icon(core, project_id).await,
         Command::CreateThread {
             project_id,
             harness,
@@ -172,6 +173,23 @@ async fn remove_project(core: &Shared, project_id: ProjectId) -> Result<Reply, H
         Ok(Reply::Ok)
     })
     .await?
+}
+
+async fn project_icon(core: &Shared, project_id: ProjectId) -> Result<Reply, HostError> {
+    let root = core
+        .with(move |core| {
+            core.state
+                .projects
+                .iter()
+                .find(|p| p.id == project_id)
+                .map(|p| p.root.clone())
+        })
+        .await?
+        .ok_or_else(|| HostError::NotFound(format!("no project {project_id}")))?;
+    let icon = tokio::task::spawn_blocking(move || project_icon::find(root.as_path()))
+        .await
+        .map_err(|_| HostError::Stopped)?;
+    Ok(Reply::ProjectIcon { icon })
 }
 
 async fn create_thread(

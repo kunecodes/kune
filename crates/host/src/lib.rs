@@ -5,6 +5,7 @@ mod error;
 mod git;
 mod harness;
 mod host;
+mod project_icon;
 mod shared;
 mod store;
 mod thread;

@@ -1,15 +1,16 @@
 use std::{
     collections::{HashMap, HashSet},
     f32::consts::FRAC_PI_2,
+    sync::Arc,
     time::Duration,
 };
 
-use client::{Client, ConnectionStatus, HostStore};
+use client::{Client, ConnectionStatus, HostStore, HostStoreEvent};
 use gpui::{
     AnyElement, App, AppContext, ClickEvent, Context, ElementId, Entity, FocusHandle, Focusable,
-    FontWeight, InteractiveElement, IntoElement, MouseButton, ParentElement, Render, ScrollHandle,
-    SharedString, StatefulInteractiveElement, Styled, Subscription, Task, Transformation,
-    WeakEntity, Window, div, prelude::FluentBuilder, px, radians,
+    FontWeight, Image, InteractiveElement, IntoElement, MouseButton, ParentElement, Render,
+    ScrollHandle, SharedString, StatefulInteractiveElement, Styled, StyledImage, Subscription,
+    Task, Transformation, WeakEntity, Window, div, img, prelude::FluentBuilder, px, radians,
 };
 use protocol::{Project, ProjectId, Thread, ThreadId, Timestamp};
 use theme::{ActiveTheme, ThemeColors};
@@ -27,6 +28,7 @@ use crate::{
 };
 
 const ROW_HEIGHT: gpui::Pixels = px(28.);
+const PROJECT_ICON_SIZE: gpui::Pixels = px(14.);
 const PROJECT_INDENT: gpui::Pixels = px(8.);
 const THREAD_INDENT: gpui::Pixels = px(24.);
 const ARCHIVED_THREAD_INDENT: gpui::Pixels = px(40.);
@@ -75,8 +77,10 @@ pub struct Sidebar {
     /// The project the remove dialog asks about; kept after it closes so it can animate out.
     removing: Option<Project>,
     remove_open: bool,
+    icons: HashMap<ProjectId, Arc<Image>>,
+    icon_tasks: HashMap<ProjectId, Task<()>>,
     _tick: Task<()>,
-    _subscriptions: [Subscription; 3],
+    _subscriptions: [Subscription; 4],
 }
 
 impl Sidebar {
@@ -88,6 +92,17 @@ impl Sidebar {
         let status = client.status();
         let _subscriptions = [
             cx.observe(&host_store, |_, _, cx| cx.notify()),
+            cx.subscribe(&host_store, |this, _, event, cx| match event {
+                HostStoreEvent::Snapshot => this.load_icons(cx),
+                HostStoreEvent::ProjectAdded(id) | HostStoreEvent::ProjectUpdated(id) => {
+                    this.load_icon(*id, cx)
+                }
+                HostStoreEvent::ProjectRemoved(id) => {
+                    this.icons.remove(id);
+                    this.icon_tasks.remove(id);
+                }
+                _ => {}
+            }),
             cx.observe(&status, |_, _, cx| cx.notify()),
             cx.subscribe(&workspace, |this, workspace, event, cx| match event {
                 WorkspaceEvent::ActiveTabChanged => {
@@ -107,7 +122,7 @@ impl Sidebar {
             }
         });
         let selected = active_row(&workspace, cx);
-        Self {
+        let mut this = Self {
             host_store,
             status,
             focus_handle: cx.focus_handle(),
@@ -118,9 +133,54 @@ impl Sidebar {
             renaming: None,
             removing: None,
             remove_open: false,
+            icons: HashMap::new(),
+            icon_tasks: HashMap::new(),
             _tick,
             _subscriptions,
+        };
+        if this.host_store.read(cx).is_loaded() {
+            this.load_icons(cx);
         }
+        this
+    }
+
+    // A snapshot comes with every (re)connect, so icons added since are picked up then.
+    fn load_icons(&mut self, cx: &mut Context<Self>) {
+        let ids: Vec<ProjectId> = self
+            .host_store
+            .read(cx)
+            .projects()
+            .iter()
+            .map(|project| project.id)
+            .collect();
+        self.icons.retain(|id, _| ids.contains(id));
+        self.icon_tasks.retain(|id, _| ids.contains(id));
+        for id in ids {
+            self.load_icon(id, cx);
+        }
+    }
+
+    fn load_icon(&mut self, project_id: ProjectId, cx: &mut Context<Self>) {
+        let icon = Client::global(cx).project_icon(project_id, cx);
+        let task = cx.spawn(async move |this, cx| {
+            let icon = icon.await;
+            this.update(cx, |this, cx| {
+                match icon {
+                    Ok(Some(icon)) => {
+                        this.icons.insert(project_id, icon);
+                    }
+                    Ok(None) => {
+                        this.icons.remove(&project_id);
+                    }
+                    Err(error) => {
+                        tracing::debug!(%project_id, %error, "couldn't load the project icon");
+                    }
+                }
+                cx.notify();
+            })
+            .ok();
+        });
+        self.icon_tasks.insert(project_id, task);
     }
 
     /// Where a new thread goes: the selected row's project (the selection follows the active
@@ -382,7 +442,7 @@ impl Sidebar {
                 this.selected = Some(Row::Project(project_id));
                 this.toggle_project(project_id, cx);
             }))
-            .child(chevron(expanded))
+            .child(self.project_icon(project_id, expanded, group.clone()))
             .child(
                 div().flex_1().min_w_0().child(
                     Text::new(project.name.clone())
@@ -412,15 +472,13 @@ impl Sidebar {
                 let new_thread = this.clone();
                 let remove = this.clone();
                 Menu::new()
-                    .item(
-                        MenuItem::new("New thread")
-                            .icon(IconName::Plus)
-                            .on_click(move |window, cx| {
-                                new_thread
-                                    .update(cx, |this, cx| this.new_thread(project_id, window, cx))
-                                    .ok();
-                            }),
-                    )
+                    .item(MenuItem::new("New thread").icon(IconName::Plus).on_click(
+                        move |window, cx| {
+                            new_thread
+                                .update(cx, |this, cx| this.new_thread(project_id, window, cx))
+                                .ok();
+                        },
+                    ))
                     .separator()
                     .item(
                         MenuItem::new("Remove project…")
@@ -434,6 +492,46 @@ impl Sidebar {
                     )
             })
             .into_any_element()
+    }
+
+    // The project's icon, or a folder; the chevron takes its place while the row is hovered.
+    fn project_icon(
+        &self,
+        project_id: ProjectId,
+        expanded: bool,
+        group: SharedString,
+    ) -> impl IntoElement {
+        let icon = match self.icons.get(&project_id) {
+            Some(image) => img(image.clone())
+                .size(PROJECT_ICON_SIZE)
+                .rounded(px(3.))
+                .with_fallback(|| folder_icon().into_any_element())
+                .into_any_element(),
+            None => folder_icon().into_any_element(),
+        };
+        let layer = || {
+            div()
+                .absolute()
+                .inset_0()
+                .flex()
+                .items_center()
+                .justify_center()
+        };
+        div()
+            .flex_none()
+            .relative()
+            .size(px(16.))
+            .child(
+                layer()
+                    .group_hover(group.clone(), |style| style.invisible())
+                    .child(icon),
+            )
+            .child(
+                layer()
+                    .invisible()
+                    .group_hover(group, |style| style.visible())
+                    .child(chevron(expanded)),
+            )
     }
 
     fn thread_row(
@@ -824,6 +922,12 @@ fn row_base(id: ElementId, selected: bool, colors: &ThemeColors) -> gpui::Statef
                 row.hover(move |style| style.bg(hover.opacity(0.6)))
             }
         })
+}
+
+fn folder_icon() -> Icon {
+    Icon::new(IconName::Folder)
+        .icon_size(IconSize::Small)
+        .color(Color::Muted)
 }
 
 fn chevron(expanded: bool) -> Icon {

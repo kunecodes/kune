@@ -6,7 +6,8 @@ use common::*;
 use identity::Identity;
 use protocol::{
     ClientMessage, Command, DEFAULT_THREAD_TITLE, ErrorCode, HarnessId, HostEvent, HostMessage,
-    HostState, ProjectId, ProtocolVersion, Reply, Stream, ThreadId, ThreadState, ThreadStatus,
+    HostState, ProjectIcon, ProjectId, ProtocolVersion, Reply, Stream, ThreadId, ThreadState,
+    ThreadStatus,
 };
 
 #[tokio::test]
@@ -400,6 +401,37 @@ async fn removing_a_project_removes_its_threads() {
     let host = start_in(dir.path());
     let mut client = Client::connect(&host).await;
     assert_eq!(client.subscribe().await.threads, [kept]);
+    host.shutdown().await;
+}
+
+#[tokio::test]
+async fn project_icons() {
+    let (_dir, host) = start();
+    let mut client = Client::connect(&host).await;
+    let (root, project) = project_in_plain_dir(&mut client).await;
+    let get = |project_id| Command::GetProjectIcon { project_id };
+    assert_eq!(
+        client.request(get(project.id)).await,
+        Ok(Reply::ProjectIcon { icon: None })
+    );
+
+    std::fs::create_dir(root.path().join("public")).unwrap();
+    std::fs::write(root.path().join("public/favicon.svg"), "<svg/>").unwrap();
+    assert_eq!(
+        client.request(get(project.id)).await,
+        Ok(Reply::ProjectIcon {
+            icon: Some(ProjectIcon {
+                media_type: "image/svg+xml".into(),
+                data: "PHN2Zy8+".into(),
+            }),
+        })
+    );
+
+    let error = client
+        .request(get(ProjectId::generate()))
+        .await
+        .unwrap_err();
+    assert_eq!(error.code, ErrorCode::NotFound);
     host.shutdown().await;
 }
 

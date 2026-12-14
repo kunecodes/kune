@@ -3,8 +3,8 @@ use serde::{Deserialize, Serialize};
 use crate::{
     ids::{ApprovalId, ProjectId, ThreadId},
     model::{
-        ApprovalDecision, ContentBlock, HarnessId, HarnessInfo, HostPath, Project, RunConfig,
-        Thread,
+        ApprovalDecision, ContentBlock, HarnessId, HarnessInfo, HostPath, Project, ProjectIcon,
+        RunConfig, Thread,
     },
 };
 
@@ -16,6 +16,10 @@ pub enum Command {
         name: Option<String>,
     },
     RemoveProject {
+        project_id: ProjectId,
+    },
+    /// Added in 0.6.
+    GetProjectIcon {
         project_id: ProjectId,
     },
     CreateThread {
@@ -76,6 +80,9 @@ pub enum Reply {
     },
     Harnesses {
         harnesses: Vec<HarnessInfo>,
+    },
+    ProjectIcon {
+        icon: Option<ProjectIcon>,
     },
     #[serde(other)]
     Unknown,
