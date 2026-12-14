@@ -107,6 +107,7 @@ One open thread, or a new thread's draft, as a workspace tab: the timeline above
   - Anything else: a one-line pill, 30px tall and at most 200px wide (`raised`, `border` border, 8px corners): a muted file icon (a spinner while uploading), the name (small, truncated), the size (muted, XSmall), and an 18px × that shows on hover. A failed one has a red icon, "Failed" in red, a red border, and the error as its tooltip.
 - The row's height is measured each frame (`Shape::measure_strip`) for the composer's shape and its morph.
 - Sent: the timeline shows a message's `Attachment`s above its bubble, images as 96px thumbnails and other files as the same pills (without the ×), each with its name as a tooltip. Thumbnails come from the host (`Client::attachment_image`) the first time their row renders and are kept per view by path (`Thumbnail`: `Loading`, `Ready`, or `Failed`, which shows an image icon). An image sent from this view is seeded from its preview, so it doesn't load again.
+- Viewing: clicking an image (in the composer or a sent one) opens a [`Lightbox`](ui.md#lightbox) on it. A sent image pages through every image sent in the thread, in order (loading any thumbnails not loaded yet, leaving out ones that failed); a composer image through the composer's images. Clicking a composer image's × removes it without opening. `.view_sent_image(path, cx)` (pub) opens it from code, and `.viewed_image()` is the shown index while it's open.
 
 ## Model picker
 
@@ -169,13 +170,13 @@ One open thread, or a new thread's draft, as a workspace tab: the timeline above
 - `motion.rs`: a click mid-way turns a motion around without a jump.
 - `attachments.rs`: sizes, pasted bitmaps becoming PNGs, which names get a preview.
 - `tools.rs`: line diff counts (edits, `MultiEdit`, writes), commands without `cd`, notes from output (exit codes, denials, search hits, tones), paths under the root, MCP names, durations and thought previews.
-- `tests/thread_view.rs`, against a real `Host` with a `FakeHarness`: a pasted image uploads (send waits for it) and goes with the message's text in a draft's first message (an `Attachment` of kind `Image` named "Pasted image.png", the bytes on the host, the thread titled from the text, the composer empty again); typing and pressing enter in a thread streams the reply and titles the thread from the first message only; a draft's first message creates the thread (titled from the message, with the draft's harness), emits `Created`, turns the view into the thread and streams the reply; with an asking harness, `DenyApproval` and `AllowApprovalForSession` answer the shown approval (tool `Failed`, then `Completed`) and the next turn doesn't ask; `CycleAccess` in a draft creates the thread on full access (no asking), and again sets the thread back to supervised (asking again).
+- `tests/thread_view.rs`, against a real `Host` with a `FakeHarness`: a pasted image uploads (send waits for it) and goes with the message's text in a draft's first message (an `Attachment` of kind `Image` named "Pasted image.png", the bytes on the host, the thread titled from the text, the composer empty again); two sent images open in the viewer, right / left page between them (stopping at the ends) and escape closes it; typing and pressing enter in a thread streams the reply and titles the thread from the first message only; a draft's first message creates the thread (titled from the message, with the draft's harness), emits `Created`, turns the view into the thread and streams the reply; with an asking harness, `DenyApproval` and `AllowApprovalForSession` answer the shown approval (tool `Failed`, then `Completed`) and the next turn doesn't ask; `CycleAccess` in a draft creates the thread on full access (no asking), and again sets the thread back to supervised (asking again).
 - `access.rs`: cycling wraps, and needs two levels. `lib.rs`: `shift-tab` resolves to `CycleAccess` in the composer, the timeline, the sidebar and the shell, and to the text input's own outside the thread view.
 
 ## Not yet
 
 - Diffs for edits and writes; a subagent's own timeline; showing an approval's full input (approvals move into the composer).
-- An image viewer (clicking a thumbnail); retrying a failed upload; inline mentions of attachments in the text; cleaning up the host's attachments; copying a single assistant message; selecting tool calls' text; extending a selection with shift+arrows.
+- Zooming in the image viewer; retrying a failed upload; inline mentions of attachments in the text; cleaning up the host's attachments; copying a single assistant message; selecting tool calls' text; extending a selection with shift+arrows.
 
 ## Dependencies
 

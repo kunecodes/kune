@@ -7,6 +7,7 @@ mod dot_spinner;
 mod harness_icon;
 mod icon;
 mod kbd;
+mod lightbox;
 mod menu;
 mod modal;
 mod placement;
@@ -32,6 +33,7 @@ pub use dot_spinner::{DotSpinner, DotSpinnerMode};
 pub use harness_icon::harness_icon;
 pub use icon::{Icon, IconName, IconSize};
 pub use kbd::{Kbd, KbdSize, KbdVariant, keys_text};
+pub use lightbox::{Lightbox, LightboxImage};
 pub use menu::{ContextMenu, DropdownMenu, Menu, MenuItem};
 pub use modal::{Modal, ModalWidth};
 pub use placement::{Align, Anchor, Placement, Side};
@@ -54,5 +56,6 @@ pub fn init(cx: &mut gpui::App) {
     popover::bind_keys(cx);
     menu::bind_keys(cx);
     modal::bind_keys(cx);
+    lightbox::bind_keys(cx);
     selection::bind_keys(cx);
 }

@@ -142,7 +142,10 @@ fn composer_chip(pending: &Pending, cx: &Context<ThreadView>) -> AnyElement {
             .items_center()
             .justify_center()
             .cursor_pointer()
-            .on_click(cx.listener(move |this, _, _, cx| this.remove_attachment(id, cx)))
+            .on_click(cx.listener(move |this, _, _, cx| {
+                cx.stop_propagation();
+                this.remove_attachment(id, cx)
+            }))
             .with_tooltip(Tooltip::new("Remove"))
     };
     let body = match (&pending.preview, pending.kind()) {
@@ -162,7 +165,10 @@ fn composer_chip(pending: &Pending, cx: &Context<ThreadView>) -> AnyElement {
                         .text_color(text),
                 );
             div()
+                .id(ElementId::Name(format!("{group}-view").into()))
                 .relative()
+                .cursor_pointer()
+                .on_click(cx.listener(move |this, _, _, cx| this.view_pending_image(id, cx)))
                 .child(tile)
                 .child(remove)
                 .into_any_element()
@@ -199,7 +205,8 @@ fn composer_chip(pending: &Pending, cx: &Context<ThreadView>) -> AnyElement {
 pub(crate) fn message_attachments(
     attachments: &[&Attachment],
     thumbnails: &Thumbnails,
-    cx: &App,
+    viewing: bool,
+    cx: &Context<ThreadView>,
 ) -> AnyElement {
     div()
         .flex()
@@ -208,6 +215,8 @@ pub(crate) fn message_attachments(
         .justify_end()
         .gap(GAP)
         .children(attachments.iter().map(|attachment| {
+            let viewable = attachment.kind == AttachmentKind::Image
+                && !matches!(thumbnails.get(&attachment.path), Some(Thumbnail::Failed));
             let tile = match attachment.kind {
                 AttachmentKind::Image => {
                     let state = match thumbnails.get(&attachment.path) {
@@ -233,7 +242,17 @@ pub(crate) fn message_attachments(
                 ))
                 .flex_none()
                 .child(tile)
-                .with_tooltip(Tooltip::new(attachment.name.clone()))
+                // GPUI keeps a tooltip up while the mouse is inside its element's bounds, even
+                // under the viewer's backdrop.
+                .when(!viewing, |this| {
+                    this.with_tooltip(Tooltip::new(attachment.name.clone()))
+                })
+                .when(viewable, |this| {
+                    let path = attachment.path.clone();
+                    this.cursor_pointer().on_click(
+                        cx.listener(move |this, _, _, cx| this.view_sent_image(path.clone(), cx)),
+                    )
+                })
         }))
         .into_any_element()
 }

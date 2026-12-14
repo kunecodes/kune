@@ -291,6 +291,66 @@ async fn cycling_access_carries_into_the_thread_and_its_session(cx: &mut TestApp
 }
 
 #[gpui::test]
+async fn sent_images_open_in_the_viewer_and_page_with_the_arrow_keys(cx: &mut TestAppContext) {
+    let setup = setup(FakeHarness::with_reply("Two squares"), cx).await;
+    let project_id = setup.project.id;
+    let (view, cx) = cx.add_window_view(|window, cx| {
+        ThreadView::draft(project_id, FakeHarness::id(), false, window, cx)
+    });
+
+    view.update_in(cx, |view, window, cx| view.focus_composer(window, cx));
+    for color in [[255, 0, 0, 255], [0, 0, 255, 255]] {
+        let mut png = Vec::new();
+        image::RgbaImage::from_pixel(2, 2, image::Rgba(color))
+            .write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png)
+            .unwrap();
+        cx.update(|_, cx| {
+            cx.write_to_clipboard(ClipboardItem::new_image(&Image::from_bytes(
+                ImageFormat::Png,
+                png,
+            )))
+        });
+        cx.dispatch_action(ui::Paste);
+    }
+    cx.condition(&view, |view, cx| view.can_send(cx)).await;
+    cx.simulate_keystrokes("enter");
+    cx.condition(&view, |view, _| view.thread_id().is_some())
+        .await;
+    let store = view.read_with(cx, |view, _| view.store().unwrap().clone());
+    cx.condition(&store, |store, _| {
+        store.items().len() == 2 && store.active_turn().is_none()
+    })
+    .await;
+    let paths: Vec<_> = store.read_with(cx, |store, _| match &store.items()[0].kind {
+        ItemKind::UserMessage { content } => (content.iter())
+            .filter_map(|block| match block {
+                ContentBlock::Attachment(attachment) => Some(attachment.path.clone()),
+                _ => None,
+            })
+            .collect(),
+        other => panic!("unexpected {other:?}"),
+    });
+    assert_eq!(paths.len(), 2);
+
+    view.update(cx, |view, cx| view.view_sent_image(paths[0].clone(), cx));
+    cx.run_until_parked();
+    assert_eq!(view.read_with(cx, |view, _| view.viewed_image()), Some(0));
+    cx.simulate_keystrokes("right");
+    assert_eq!(view.read_with(cx, |view, _| view.viewed_image()), Some(1));
+    cx.simulate_keystrokes("right");
+    assert_eq!(
+        view.read_with(cx, |view, _| view.viewed_image()),
+        Some(1),
+        "the last image stays"
+    );
+    cx.simulate_keystrokes("left");
+    assert_eq!(view.read_with(cx, |view, _| view.viewed_image()), Some(0));
+    cx.simulate_keystrokes("escape");
+    assert_eq!(view.read_with(cx, |view, _| view.viewed_image()), None);
+    setup.host.shutdown().await;
+}
+
+#[gpui::test]
 async fn a_pasted_image_is_uploaded_and_sent_with_the_message(cx: &mut TestAppContext) {
     let setup = setup(FakeHarness::with_reply("A red square"), cx).await;
     let project_id = setup.project.id;

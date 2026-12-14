@@ -1,6 +1,7 @@
 use std::{
     collections::{HashMap, HashSet},
     path::PathBuf,
+    sync::Arc,
     time::{Duration, Instant},
 };
 
@@ -21,9 +22,9 @@ use protocol::{
 use settings::Settings;
 use theme::ActiveTheme;
 use ui::{
-    Button, ButtonSize, ButtonVariant, Color, Icon, IconName, IconSize, InputSize, Paste,
-    Scrollbar, Shelf, ShelfItem, Spinner, Text, TextInput, TextInputEvent, TextSelection, TextSize,
-    Tooltip, TooltipExt, keep_press,
+    Button, ButtonSize, ButtonVariant, Color, Icon, IconName, IconSize, InputSize, Lightbox,
+    LightboxImage, Paste, Scrollbar, Shelf, ShelfItem, Spinner, Text, TextInput, TextInputEvent,
+    TextSelection, TextSize, Tooltip, TooltipExt, keep_press,
 };
 
 use crate::{
@@ -75,6 +76,23 @@ struct Opened {
 }
 
 type Tail = (usize, Option<(ItemId, ItemStatus)>);
+
+struct Viewer {
+    images: Vec<ViewerImage>,
+    index: usize,
+    open: bool,
+}
+
+enum ViewerImage {
+    Sent {
+        path: HostPath,
+        name: SharedString,
+    },
+    Local {
+        image: Arc<Image>,
+        name: SharedString,
+    },
+}
 
 // What a send takes out of the composer, and puts back if it fails.
 struct Outgoing {
@@ -151,6 +169,8 @@ pub struct ThreadView {
     next_attachment: usize,
     // Sent images' pictures, fetched from the host as their rows show.
     thumbnails: Thumbnails,
+    // Kept after closing, with `open` false, so it can animate out.
+    viewer: Option<Viewer>,
     // Created from this view's draft: nothing to load, so the start screen stays until the
     // first item arrives instead of flashing a spinner.
     fresh: bool,
@@ -256,6 +276,7 @@ impl ThreadView {
             attachments: Vec::new(),
             next_attachment: 0,
             thumbnails: Thumbnails::default(),
+            viewer: None,
             fresh: false,
             focus_handle: cx.focus_handle(),
             _subscriptions,
@@ -764,18 +785,13 @@ impl ThreadView {
             0 => format!("Pasted image.{}", format.extension()),
             n => format!("Pasted image {}.{}", n + 1, format.extension()),
         };
-        let preview = std::sync::Arc::new(Image::from_bytes(format, bytes.clone()));
+        let preview = Arc::new(Image::from_bytes(format, bytes.clone()));
         let id = self.add_pending(name, bytes.len() as u64, Some(preview.clone()));
         self.upload(id, bytes, Some(preview), cx);
         self.focus_composer(window, cx);
     }
 
-    fn add_pending(
-        &mut self,
-        name: String,
-        size: u64,
-        preview: Option<std::sync::Arc<Image>>,
-    ) -> usize {
+    fn add_pending(&mut self, name: String, size: u64, preview: Option<Arc<Image>>) -> usize {
         let id = self.next_attachment;
         self.next_attachment += 1;
         self.attachments.push(Pending {
@@ -792,7 +808,7 @@ impl ThreadView {
         &mut self,
         id: usize,
         bytes: Vec<u8>,
-        preview: Option<std::sync::Arc<Image>>,
+        preview: Option<Arc<Image>>,
         cx: &mut Context<Self>,
     ) {
         let Some(pending) = self.attachments.iter_mut().find(|p| p.id == id) else {
@@ -860,25 +876,142 @@ impl ThreadView {
             })
             .collect();
         for path in missing {
-            self.thumbnails.insert(path.clone(), Thumbnail::Loading);
-            let image = Client::global(cx).attachment_image(path.clone(), cx);
-            cx.spawn(async move |this, cx| {
-                let thumbnail = match image.await {
-                    Ok(Some(image)) => Thumbnail::Ready(image),
-                    Ok(None) => Thumbnail::Failed,
-                    Err(err) => {
-                        tracing::warn!(%path, "couldn't load an attached image: {err}");
-                        Thumbnail::Failed
+            self.load_thumbnail(path, cx);
+        }
+    }
+
+    fn load_thumbnail(&mut self, path: HostPath, cx: &mut Context<Self>) {
+        if self.thumbnails.contains_key(&path) {
+            return;
+        }
+        self.thumbnails.insert(path.clone(), Thumbnail::Loading);
+        let image = Client::global(cx).attachment_image(path.clone(), cx);
+        cx.spawn(async move |this, cx| {
+            let thumbnail = match image.await {
+                Ok(Some(image)) => Thumbnail::Ready(image),
+                Ok(None) => Thumbnail::Failed,
+                Err(err) => {
+                    tracing::warn!(%path, "couldn't load an attached image: {err}");
+                    Thumbnail::Failed
+                }
+            };
+            this.update(cx, |this, cx| {
+                this.thumbnails.insert(path, thumbnail);
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    pub fn viewed_image(&self) -> Option<usize> {
+        (self.viewer.as_ref())
+            .filter(|viewer| viewer.open)
+            .map(|viewer| viewer.index)
+    }
+
+    pub fn view_sent_image(&mut self, path: HostPath, cx: &mut Context<Self>) {
+        let Some(store) = self.store() else {
+            return;
+        };
+        let sent: Vec<(HostPath, SharedString)> = (store.read(cx).items().iter())
+            .filter_map(|item| match &item.kind {
+                ItemKind::UserMessage { content } => Some(content),
+                _ => None,
+            })
+            .flatten()
+            .filter_map(|block| match block {
+                ContentBlock::Attachment(attachment)
+                    if attachment.kind == AttachmentKind::Image
+                        && !matches!(
+                            self.thumbnails.get(&attachment.path),
+                            Some(Thumbnail::Failed)
+                        ) =>
+                {
+                    Some((attachment.path.clone(), attachment.name.clone().into()))
+                }
+                _ => None,
+            })
+            .collect();
+        let Some(index) = sent.iter().position(|(sent, _)| *sent == path) else {
+            return;
+        };
+        for (path, _) in &sent {
+            self.load_thumbnail(path.clone(), cx);
+        }
+        let images = (sent.into_iter())
+            .map(|(path, name)| ViewerImage::Sent { path, name })
+            .collect();
+        self.open_viewer(images, index, cx);
+    }
+
+    pub(crate) fn view_pending_image(&mut self, id: usize, cx: &mut Context<Self>) {
+        let pending: Vec<(usize, ViewerImage)> = (self.attachments.iter())
+            .filter(|pending| pending.kind() == AttachmentKind::Image)
+            .filter_map(|pending| {
+                let image = pending.preview.clone()?;
+                let name = pending.name.clone();
+                Some((pending.id, ViewerImage::Local { image, name }))
+            })
+            .collect();
+        let Some(index) = pending.iter().position(|(pending, _)| *pending == id) else {
+            return;
+        };
+        let images = pending.into_iter().map(|(_, image)| image).collect();
+        self.open_viewer(images, index, cx);
+    }
+
+    fn open_viewer(&mut self, images: Vec<ViewerImage>, index: usize, cx: &mut Context<Self>) {
+        self.viewer = Some(Viewer {
+            images,
+            index,
+            open: true,
+        });
+        cx.notify();
+    }
+
+    fn viewer(&self, cx: &Context<Self>) -> Option<Lightbox> {
+        let viewer = self.viewer.as_ref()?;
+        let images = (viewer.images.iter())
+            .map(|image| match image {
+                ViewerImage::Sent { path, name } => LightboxImage {
+                    image: match self.thumbnails.get(path) {
+                        Some(Thumbnail::Ready(image)) => Some(image.clone()),
+                        _ => None,
+                    },
+                    name: name.clone(),
+                },
+                ViewerImage::Local { image, name } => LightboxImage {
+                    image: Some(image.clone()),
+                    name: name.clone(),
+                },
+            })
+            .collect();
+        let view = cx.entity().downgrade();
+        let lightbox = Lightbox::new("image-viewer", images, viewer.index)
+            .open(viewer.open)
+            .on_change({
+                let view = view.clone();
+                move |index, _, cx| {
+                    view.update(cx, |this, cx| {
+                        if let Some(viewer) = &mut this.viewer {
+                            viewer.index = index;
+                            cx.notify();
+                        }
+                    })
+                    .ok();
+                }
+            })
+            .on_dismiss(move |_, cx| {
+                view.update(cx, |this, cx| {
+                    if let Some(viewer) = &mut this.viewer {
+                        viewer.open = false;
+                        cx.notify();
                     }
-                };
-                this.update(cx, |this, cx| {
-                    this.thumbnails.insert(path, thumbnail);
-                    cx.notify();
                 })
                 .ok();
-            })
-            .detach();
-        }
+            });
+        Some(lightbox)
     }
 
     fn interrupt(&mut self, _: &Interrupt, _: &mut Window, cx: &mut Context<Self>) {
@@ -1209,6 +1342,7 @@ impl ThreadView {
             hovered_message: self.hovered_message,
             selection: &self.selection,
             thumbnails: &self.thumbnails,
+            viewing: self.viewer.as_ref().is_some_and(|viewer| viewer.open),
         };
         let content = timeline::render_block(block, &timeline, markdown, cx);
 
@@ -1549,7 +1683,7 @@ impl Render for ThreadView {
                     .pb(px(16.)),
             )
         };
-        root.child(drop_overlay(cx))
+        root.child(drop_overlay(cx)).children(self.viewer(cx))
     }
 }
 

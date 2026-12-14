@@ -58,6 +58,7 @@ pub(crate) struct Timeline<'a> {
     pub hovered_message: Option<ItemId>,
     pub selection: &'a TextSelection,
     pub thumbnails: &'a Thumbnails,
+    pub viewing: bool,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -1059,6 +1060,7 @@ fn user_message(
             .child(attachments::message_attachments(
                 &attached,
                 timeline.thumbnails,
+                timeline.viewing,
                 cx,
             ))
     });

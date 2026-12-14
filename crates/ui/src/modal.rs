@@ -421,7 +421,7 @@ impl RenderOnce for Modal {
     }
 }
 
-struct FillWindow(AnyElement);
+pub(crate) struct FillWindow(pub(crate) AnyElement);
 
 impl Element for FillWindow {
     type RequestLayoutState = ();

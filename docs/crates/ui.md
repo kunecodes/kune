@@ -4,7 +4,7 @@ Shared UI components.
 
 ## Setup
 
-Call `ui::init(cx)` once at startup; it registers the components' key bindings (`TextInput`, `Popover`, `Menu`, `Modal`, `TextSelection`).
+Call `ui::init(cx)` once at startup; it registers the components' key bindings (`TextInput`, `Popover`, `Menu`, `Modal`, `Lightbox`, `TextSelection`).
 
 ## API
 
@@ -374,6 +374,18 @@ A dialog centred over the dimmed window. Render it with `.open(bool)` from your 
 )
 ```
 
+### Lightbox
+
+A full-window image viewer. Like `Modal`, render it with `.open(bool)` from your state and set that to `false` in `on_dismiss`; keep the shown index in your state too.
+
+- `Lightbox::new(id, images, index)` takes `Vec<LightboxImage { image: Option<Arc<Image>>, name }>` (`None` while it loads: a spinner shows) and the shown index. Builder: `.open(bool)` (default `true`), `.on_change(|index, window, cx| ...)` (store the new index), `.on_dismiss(|window, cx| ...)`.
+- Drawn with `deferred` over the whole window, title bar included: black at 88% that blocks the mouse and wheel. The picture is centred with 88px at the sides and 72px above and below, at its natural size or smaller to fit, with 8px corners and a large shadow.
+- Controls are 40px round buttons, white at 8% (16% on hover, 22% pressed): close at the top-right (16px in), and previous / next chevrons 24px from the sides, vertically centred, left out at either end of the list.
+- 12px left of close, right-aligned: the name (small, white at 92%, truncated) over, with more than one image, "2 of 5" (XSmall, white at 55%).
+- `on_dismiss` is called by close, escape, and a mouse down outside the picture. Left / right (and the arrows) call `on_change` with the neighbouring index; nothing happens at the ends.
+- Focus: opening focuses it; closing hands focus back to what had it.
+- Needs `ui::init(cx)` for the keys (`lightbox::{Previous, Next, Close}` in the `Lightbox` context).
+
 ### Placement
 
 Positions floating UI (tooltips, popovers, menus) beside a control.
@@ -413,6 +425,7 @@ Shared timings live in `animation.rs` (crate-private). Everything is static when
 - Floating panels (`Tooltip`, `Popover`, `Menu` and its submenus, `Select`'s menu) fade in and slide 4px from the trigger's side over 140ms (ease-out quint). The slide is applied by `Placement` after flipping, so it always moves away from the control and never changes the final position.
 - `Popover`, `DropdownMenu`, `ContextMenu` and `Select` also close that way, over 100ms. Reopening mid-way continues from where it is. A closing panel is inert: it hands focus back at once and is left out of hit testing (no hover, clicks or occlusion), so it never gets in the way. Submenus switching on hover, and tooltips (GPUI drops them at once), close instantly.
 - `Modal`: the overlay fades to 50% black and the panel fades in while rising 12px, over the same 140ms. It animates out only when kept rendered with `.open(false)`; one that stops being rendered disappears at once.
+- `Lightbox`: opens and closes like `Modal` (the picture grows from 96%). Changing the index slides the pictures over 280ms (ease-out quint): the old one moves 64px away from the new one's side, shrinking 3% and gone by 60% of the way; the new one comes 64px in from that side, fading in and growing from 97%. A change mid-slide starts from the picture shown.
 - Panels use `animation::Presence` (a value from 0 to 1 kept in element state that asks for frames only while it moves) and `animation::inert` for the way out.
 - `Switch` and `Checkbox` animate toggles with a stiff, critically damped spring (no overshoot): the knob slides and the track and knob colors blend; the checkbox's fill and border blend and its mark fades. A spring keeps its velocity if toggled mid-flight; a newly rendered control starts at rest.
 - `Scrollbar` fades in and out over 150ms instead of popping, and eases mouse wheel scrolling (see [Scrollbar](#scrollbar)).
