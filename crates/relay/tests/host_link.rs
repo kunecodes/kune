@@ -1,24 +1,15 @@
-use std::{
-    collections::HashMap,
-    sync::{Arc, Mutex},
-    time::Duration,
-};
+use std::time::Duration;
 
-use futures::{SinkExt as _, StreamExt as _};
 use protocol::{
     ClientMessage, Command, DeviceId, HarnessId, HostMessage, ProtocolVersion, PublicKey, Reply,
     RequestId, decode, encode,
     relay::{FrameKind, RelayFrame},
 };
 use relay::{
-    Handshake, HostTarget, LinkError, LocalDevice, Session, Socket, connect_to_host,
+    Handshake, HostTarget, LinkError, LocalDevice, Session, Socket, TestRelay, connect_to_host,
     connect_to_host_within,
 };
 use tokio::{net::TcpListener, sync::mpsc};
-use tokio_tungstenite::tungstenite::{
-    Message,
-    handshake::server::{Request, Response},
-};
 use uuid::Uuid;
 use x25519_dalek::StaticSecret;
 
@@ -46,59 +37,8 @@ impl Device {
     }
 }
 
-type Peers = Arc<Mutex<HashMap<DeviceId, mpsc::UnboundedSender<Vec<u8>>>>>;
-
-/// Routes frames by `to`, like the real relay, and drops any whose `from` isn't the sender.
 async fn start_relay() -> String {
-    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let url = format!("ws://{}/relay", listener.local_addr().unwrap());
-    let peers = Peers::default();
-    tokio::spawn(async move {
-        loop {
-            let (stream, _) = listener.accept().await.unwrap();
-            tokio::spawn(relay_connection(stream, peers.clone()));
-        }
-    });
-    url
-}
-
-async fn relay_connection(stream: tokio::net::TcpStream, peers: Peers) {
-    let (tx, mut rx) = mpsc::unbounded_channel();
-    let mut device = None;
-    let register = |request: &Request, response: Response| {
-        let query = request.uri().query().unwrap_or_default();
-        let id = query.strip_prefix("device=").unwrap().parse().unwrap();
-        // Registered before the upgrade completes, so a connected peer is always reachable.
-        peers.lock().unwrap().insert(id, tx);
-        device = Some(id);
-        Ok(response)
-    };
-    let ws = tokio_tungstenite::accept_hdr_async(stream, register)
-        .await
-        .unwrap();
-    let device = device.unwrap();
-    let (mut sink, mut stream) = ws.split();
-    loop {
-        tokio::select! {
-            bytes = rx.recv() => {
-                let Some(bytes) = bytes else { break };
-                if sink.send(Message::binary(bytes)).await.is_err() {
-                    break;
-                }
-            }
-            message = stream.next() => {
-                let Some(Ok(Message::Binary(bytes))) = message else { break };
-                let frame = RelayFrame::decode(&bytes).unwrap();
-                if frame.from != device {
-                    continue;
-                }
-                if let Some(peer) = peers.lock().unwrap().get(&frame.to) {
-                    let _ = peer.send(bytes.to_vec());
-                }
-            }
-        }
-    }
-    peers.lock().unwrap().remove(&device);
+    TestRelay::start().await.url().to_owned()
 }
 
 #[derive(Debug, PartialEq)]

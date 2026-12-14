@@ -2642,6 +2642,7 @@ dependencies = [
  "base64",
  "identity",
  "protocol",
+ "relay",
  "rusqlite",
  "serde",
  "serde_json",
@@ -4911,6 +4912,7 @@ version = "0.1.0"
 dependencies = [
  "futures",
  "protocol",
+ "relay",
  "rustls",
  "snow",
  "thiserror 2.0.21",

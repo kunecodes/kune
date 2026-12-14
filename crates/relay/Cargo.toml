@@ -16,7 +16,11 @@ url.workspace = true
 webpki-roots.workspace = true
 zeroize.workspace = true
 
+[features]
+test-support = []
+
 [dev-dependencies]
+relay = { path = ".", features = ["test-support"] }
 tokio = { workspace = true, features = ["rt-multi-thread"] }
 uuid.workspace = true
 x25519-dalek.workspace = true

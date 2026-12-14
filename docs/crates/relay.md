@@ -2,7 +2,7 @@
 
 A device's end of the relay (`server/`): the WebSocket to it, the Noise sessions carried over it, and splitting messages into `RelayFrame`s. No GPUI; async code runs on tokio. The wire format itself (`RelayFrame`, `FrameKind`, `split_message`, the Noise constants) lives in [`protocol::relay`](protocol.md#relay-format).
 
-So far the client's side: `connect_to_host`. The host's side (accepting sessions from paired devices) will reuse `Socket`, `Handshake` and `Session`.
+The client's side is `connect_to_host`; the host's side (`host::RelayListener`, see [host](host.md#relay)) is built from `Socket`, `Handshake` and `Session`.
 
 ## Modules
 
@@ -12,6 +12,7 @@ So far the client's side: `connect_to_host`. The host's side (accepting sessions
 | `noise` | `Handshake`, `Session`: Noise IK, and sealing / opening messages as frame payloads |
 | `host_link` | `connect_to_host`, `HostLink`, `HostTarget`, `LocalDevice` |
 | `error` | `LinkError` |
+| `test_relay` | `TestRelay` (feature `test-support`) |
 
 ## Socket
 
@@ -54,12 +55,16 @@ link.tx.send(ClientMessage::Ping).await?;
 
 `LinkError`: `InvalidUrl { url, reason }`, `Tls`, `Socket` (tungstenite: can't connect, or the socket broke), `Frame` (a malformed `RelayFrame`), `Noise` (handshake or decryption failed), `Codec`, `TooLarge`, `UnexpectedFrame(kind)`, `RelayClosed`, `PeerClosed`, `Timeout`.
 
+## TestRelay
+
+With the `test-support` feature (the crate's own tests and `host`'s turn it on), `TestRelay::start().await` runs a relay on `127.0.0.1` inside the current tokio runtime: it registers each device by its `device` query parameter before the upgrade completes (so a connected peer is always reachable), routes frames by `to`, drops frames whose `from` isn't the connection's device, and lets a device reconnecting replace its old connection. `url()`, `is_connected(device)`, and `disconnect(device)` (drops the connection without a close handshake, like a network failure).
+
 ## Tests
 
 - `noise.rs`: the responder learning the initiator's key; messages of 0, 2 and 3½ Noise-messages' worth of bytes both ways; a wrong host key failing the handshake; a tampered payload and a handshake frame failing `open`; an oversized message.
 - `socket.rs`: the `device` query parameter and URL validation.
-- `tests/host_link.rs`: against an in-test relay (routes by `to`, drops frames whose `from` isn't the sender) and a fake host that accepts one paired key: `Hello` → `Welcome`, a 200 KB request and its echoed reply, `Ping` → `Pong`; dropping the link sending `Close`; the host's `Close` ending the link; an unpaired device and a wrong host key refused (`PeerClosed`); an offline host timing out; an unreachable relay (`Socket`).
+- `tests/host_link.rs`: against a `TestRelay` and a fake host that accepts one paired key: `Hello` → `Welcome`, a 200 KB request and its echoed reply, `Ping` → `Pong`; dropping the link sending `Close`; the host's `Close` ending the link; an unpaired device and a wrong host key refused (`PeerClosed`); an offline host timing out; an unreachable relay (`Socket`).
 
 ## Dependencies
 
-[`protocol`](protocol.md), `snow`, `tokio` (`sync`, `time`, `macros`, `rt`, `net`), `tokio-tungstenite` (`rustls-tls-webpki-roots`), `rustls`, `webpki-roots`, `url`, `futures`, `zeroize`, `thiserror`, `tracing`. Dev: `uuid`, `x25519-dalek`.
+[`protocol`](protocol.md), `snow`, `tokio` (`sync`, `time`, `macros`, `rt`, `net`), `tokio-tungstenite` (`rustls-tls-webpki-roots`), `rustls`, `webpki-roots`, `url`, `futures`, `zeroize`, `thiserror`, `tracing`. Dev: `uuid`, `x25519-dalek`, itself with `test-support`.

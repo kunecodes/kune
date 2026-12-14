@@ -9,3 +9,8 @@ pub use host_link::{
 };
 pub use noise::{Handshake, Session};
 pub use socket::Socket;
+
+#[cfg(feature = "test-support")]
+mod test_relay;
+#[cfg(feature = "test-support")]
+pub use test_relay::TestRelay;

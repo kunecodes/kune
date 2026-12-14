@@ -7,6 +7,7 @@ mod git;
 mod harness;
 mod host;
 mod project_icon;
+mod relay_listener;
 mod shared;
 mod store;
 mod thread;
@@ -19,4 +20,5 @@ pub use harness::{
     HarnessOutput, HarnessSession, SessionIo, StartOptions,
 };
 pub use host::Host;
+pub use relay_listener::{PairedDevices, RelayConfig, RelayListener};
 pub use store::{Store, StoreError};

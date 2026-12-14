@@ -19,6 +19,7 @@ host.shutdown().await;
 - `HostConfig { identity, db_path, attachments_dir, harnesses }`: everything the host needs from outside. The app fills it; the host never reads the `settings` crate. `identity` gives the `host_id` and `host_name` in `Welcome`; `db_path` is the SQLite file (its directory must exist); `harnesses` are the agents threads can run, keyed by `info().id`. `.harness(h)` adds one. `attachments_dir` is where uploaded attachments go (default: `attachments` next to `db_path`; `.attachments_dir(dir)`); `Host::start` creates it. `stop_grace` (default `HostConfig::STOP_GRACE`, 5 s; `.stop_grace(d)`) is how long a stopped session gets to exit before it's dropped.
 - `Host::start(config) -> Result<Host, HostError>`: opens the store, loads projects and threads, builds the runtime and runs it on a thread named `kune-host` until shutdown.
 - `Host::connect() -> Connection`: a new in-process connection, served by its own task in the host runtime. After `shutdown` the connection closes immediately.
+- `Host::listen_on_relay(RelayConfig { url, paired }) -> RelayListener`: serves paired devices through the relay (see [Relay](#relay)) until the `RelayListener` is dropped or the host stops.
 - `Host::shutdown(&self)` (async, any executor; only the first call waits): shuts the runtime down (5 s timeout), which drops every connection, thread owner and harness task, checkpoints the store's WAL, and resolves once the host thread is done. Every open connection's `rx` then returns `None`. Dropping a `Host` also stops it, without waiting.
 - `Connection { tx: mpsc::Sender<ClientMessage>, rx: mpsc::Receiver<HostMessage> }`: bounded tokio channels (256). `tokio::sync` doesn't need a tokio runtime, so GPUI's executor can use them directly. This is the in-process transport; other transports bridge onto it.
 - `HostError` → `ErrorCode`: `Unsupported` → `Unsupported`; `InvalidRequest` → `InvalidRequest`; `InvalidState` → `InvalidState`; `NotFound` → `NotFound`; `Harness(NotInstalled)` → `InvalidState`; `Store`, other `Harness` errors, `Attachment` (writing an upload failed), `Stopped`, `Runtime`, `Spawn` → `Internal`. `From<HostError> for ProtocolError` is the only place host errors cross into the protocol. `Internal` failures of a request are logged with their source chain.
@@ -123,8 +124,9 @@ Schema: v1 `projects`; v2 `threads` (+ index on `project_id`); v3 `thread_events
 | Module | Contents |
 | --- | --- |
 | `config` | `HostConfig` |
-| `host` | `Host`: `start`, `connect`, `shutdown` |
+| `host` | `Host`: `start`, `connect`, `listen_on_relay`, `shutdown` |
 | `connection` | `Connection`, the handshake, the task serving each client, and thread stream forwarding |
+| `relay_listener` | `RelayListener`, `RelayConfig`, `PairedDevices`: the relay socket and one Noise session per paired device, each served like a `Connection` |
 | `shared` | `Core`, `Shared`: store + `HostState` + event broadcast + harnesses + thread owners behind one lock |
 | `thread` | the thread owner, `ThreadHandle`, `ThreadCommand`, `Subscription` |
 | `commands` | `handle(command)` |
@@ -148,6 +150,26 @@ Schema: v1 `projects`; v2 `threads` (+ index on `project_id`); v3 `thread_events
 5. `Ping` gets `Pong`. A second `Hello` and `Unknown` are ignored.
 
 The task ends when the client drops its `tx` or the host stops.
+
+## Relay
+
+Other devices reach the host through the relay (`server/`), over the [`relay`](relay.md) crate. Each device gets an end-to-end Noise IK session and is then served exactly like an in-process `Connection` (the same `serve` task), so nothing past the session knows the difference.
+
+```rust
+let paired = PairedDevices::default();
+paired.insert(device_id, device_key);
+let listener = host.listen_on_relay(RelayConfig { url: "wss://kune.codes/relay".into(), paired });
+```
+
+- `PairedDevices`: a shared, cloneable `DeviceId → PublicKey` map (`insert`, `remove`, `get`). In memory only for now; pairing will fill it. Changes apply to the next handshake; a device's live session isn't ended by `remove`.
+- `RelayConfig { url, paired }`. `RelayListener`: dropping it sends every session a `Close` and closes the socket.
+- One task in the host runtime holds the socket (`Socket::connect(url, host_id)`). If it can't connect or loses the connection, it retries after a backoff (0.5 s doubling to 30 s; 0.5 s after a working connection). Sessions don't survive a lost socket, since frames may have been lost and every frame advances the Noise nonce: their `serve` tasks end, and devices find out when their next frame gets a `Close`.
+- The task routes frames addressed to the host by `from`:
+  - `Handshake`: starts a session task for that device, replacing any it had (a reconnecting device).
+  - `Chunk` / `Final`: to the device's session. With no session (the host restarted, or the session ended) the device gets a `Close`, so it reconnects. Each session buffers up to 512 frames (a 16 MiB message); a session that falls further behind is closed rather than stalling the others on the socket.
+  - `Close`: ends the device's session.
+- A session task accepts the handshake only from a paired device: the frame's `from` (which the relay vouches for) must be in `PairedDevices`, and the static key the device proved in the handshake must be the one paired with it. Otherwise it answers `Close` and logs why. Accepted, it answers the handshake, starts `serve` on a fresh `Connection` pair, and then runs both directions concurrently, sharing the Noise state behind a mutex held only to seal or open: frames are opened, `decode`d and passed to `serve`; `serve`'s messages are `encode`d, sealed and queued for the socket.
+- A session ends when the listener drops it, when `serve` ends (a rejected `Hello`; its last messages go out first), or when a frame fails to open or decode. The last two send the device a `Close`.
 
 ## Tests
 
@@ -206,10 +228,12 @@ Unit tests:
 - `harness::claude_code`: a missing binary being unavailable and `NotInstalled`; `models`: the config becoming flags, only Opus offering fast mode.
 - `harness::claude_code::parser`: replays the recordings in `tests/fixtures/claude_code` (`<name>.jsonl` is Claude's stdout, `<name>.stdin.jsonl` what Kune wrote), playing Kune's side and checking every line it writes against the recording: plain answers, tool calls (one failing), approvals (allow, deny, allow for session), an interrupt, an interrupt with an approval pending, an API error, a resumed session's cost (the recorded thinking is empty, so none has a reasoning item); plus a synthetic stream: thinking with text getting an item, empty thinking getting none, and a cut-off message ending `Interrupted`; plus which suggestions allow-for-session keeps; plus skipping unreadable lines, refusing other control requests, and tool kinds and titles.
 
+`tests/relay.rs` runs a `Host` listening on a `relay::TestRelay`, with devices connecting through `relay::connect_to_host`: a paired device welcomed, subscribed and answered; an unpaired device refused, then accepted once paired; a paired ID with another key refused; two devices at once, one leaving; a device reconnecting (with and without closing first); a rejected `Hello` followed by `Close`; a stray `Final` answered with `Close`; dropping the listener closing its sessions and the socket; and the listener reconnecting after the relay drops it. `relay_listener.rs` tests the backoff.
+
 `tests/claude_code.rs` has `harness = false`: its binary is also the fake `claude`. Started with `--version` it prints `9.9.9 (Claude Code)`; started with Claude's flags it logs them to `args` in its working directory and acts on the `behavior` file there (replay the `turnN.jsonl` files one per stdin line, exit, crash, hang, or read stdin to the end, logging it). So it runs on every platform. It covers a session replaying `plain` and stopping on request (flags, session ID, stdin lines), a resumed session's `--resume`, `--permission-mode`, `--model` and `--effort`, `SetAccess` writing `set_permission_mode` requests to a live session, the version and exiting `Completed` or `Crashed` with stderr, killing a session that ignores stdin, `ListHarnesses` reporting Claude Code with its version, a thread saving Claude's session ID (in its first `SessionStarted`, straight before `TurnStarted`) and resuming it after a restart (both runs on the default model and effort, with `--add-dir` for the attachments), and the `approval` recording played through a thread (allow, deny, allow for session) with what Kune writes to Claude's stdin matching the recording line for line (the fake pauses after each `control_request` for the answer). `cargo test -p host --test claude_code -- --ignored` runs one turn against the real CLI (costs a few tokens).
 
 Tests need `git` on `PATH`.
 
 ## Dependencies
 
-[`protocol`](protocol.md), [`identity`](identity.md), `base64`, `rusqlite` (`bundled`), `serde`, `serde_json`, `tokio` (`rt-multi-thread`, `sync`, `macros`, `process`, `io-util`, `time`), `tracing`, `thiserror`, `which` (finding `claude`). Dev: `tempfile`, `tokio` (`time`).
+[`protocol`](protocol.md), [`identity`](identity.md), [`relay`](relay.md), `base64`, `rusqlite` (`bundled`), `serde`, `serde_json`, `tokio` (`rt-multi-thread`, `sync`, `macros`, `process`, `io-util`, `time`), `tracing`, `thiserror`, `which` (finding `claude`). Dev: `tempfile`, `tokio` (`time`), `relay` (`test-support`: `TestRelay`).

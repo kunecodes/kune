@@ -7,7 +7,7 @@ use tokio::{
 };
 
 use crate::{
-    HostConfig, HostError, Store,
+    HostConfig, HostError, RelayConfig, RelayListener, Store,
     connection::{self, Connection},
     shared::{Core, Shared},
 };
@@ -69,6 +69,17 @@ impl Host {
             self.core.clone(),
         ));
         connection
+    }
+
+    /// Accepts sessions from `config.paired` through the relay, each served like a `connect`,
+    /// until the listener is dropped or the host stops. Keeps reconnecting to the relay.
+    pub fn listen_on_relay(&self, config: RelayConfig) -> RelayListener {
+        RelayListener::spawn(
+            &self.runtime,
+            config,
+            self.identity.clone(),
+            self.core.clone(),
+        )
     }
 
     /// Works on any executor. Takes `&self` so a shared host can be stopped; only the first
