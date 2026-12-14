@@ -31,7 +31,7 @@ pub use divider::Divider;
 pub use dot_spinner::{DotSpinner, DotSpinnerMode};
 pub use harness_icon::harness_icon;
 pub use icon::{Icon, IconName, IconSize};
-pub use kbd::{Kbd, KbdSize, KbdVariant};
+pub use kbd::{Kbd, KbdSize, KbdVariant, keys_text};
 pub use menu::{ContextMenu, DropdownMenu, Menu, MenuItem};
 pub use modal::{Modal, ModalWidth};
 pub use placement::{Align, Anchor, Placement, Side};

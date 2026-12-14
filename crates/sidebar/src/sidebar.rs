@@ -7,10 +7,11 @@ use std::{
 
 use client::{Client, ConnectionStatus, HostStore, HostStoreEvent};
 use gpui::{
-    AnyElement, App, AppContext, ClickEvent, Context, ElementId, Entity, FocusHandle, Focusable,
-    FontWeight, Image, InteractiveElement, IntoElement, MouseButton, ParentElement, Render,
-    ScrollHandle, SharedString, StatefulInteractiveElement, Styled, StyledImage, Subscription,
-    Task, Transformation, WeakEntity, Window, div, img, prelude::FluentBuilder, px, radians,
+    Action, AnyElement, App, AppContext, ClickEvent, Context, ElementId, Entity, FocusHandle,
+    Focusable, FontWeight, Image, InteractiveElement, IntoElement, MouseButton, ParentElement,
+    Render, ScrollHandle, SharedString, StatefulInteractiveElement, Styled, StyledImage,
+    Subscription, Task, Transformation, WeakEntity, Window, div, img, prelude::FluentBuilder, px,
+    radians,
 };
 use protocol::{Project, ProjectId, Thread, ThreadId, Timestamp};
 use theme::{ActiveTheme, ThemeColors};
@@ -18,13 +19,12 @@ use thread_view::ThreadStatusIcon;
 use ui::{
     Button, ButtonSize, ButtonVariant, Color, ContextMenu, Icon, IconName, IconSize, InputSize,
     Menu, MenuItem, Modal, ModalWidth, Scrollbar, Side, Text, TextInput, TextInputEvent, TextSize,
-    Tooltip, TooltipExt,
+    Tooltip, TooltipExt, keys_text,
 };
 use workspace::{Location, Workspace, WorkspaceEvent};
 
 use crate::{
-    CONTEXT, Collapse, Confirm, Expand, SelectNext, SelectPrev, add_project,
-    relative_time::relative_time,
+    CONTEXT, Collapse, Confirm, Expand, SelectNext, SelectPrev, relative_time::relative_time,
 };
 
 const ROW_HEIGHT: gpui::Pixels = px(28.);
@@ -59,6 +59,22 @@ fn open_thread(thread_id: ThreadId, new_tab: bool, focus: bool, window: &mut Win
     });
 }
 
+pub struct NavItem {
+    label: SharedString,
+    icon: IconName,
+    action: Box<dyn Action>,
+}
+
+impl NavItem {
+    pub fn new(label: impl Into<SharedString>, icon: IconName, action: impl Action) -> Self {
+        Self {
+            label: label.into(),
+            icon,
+            action: action.boxed_clone(),
+        }
+    }
+}
+
 struct Rename {
     thread_id: ThreadId,
     input: Entity<TextInput>,
@@ -70,6 +86,7 @@ pub struct Sidebar {
     status: Entity<ConnectionStatus>,
     focus_handle: FocusHandle,
     scroll: ScrollHandle,
+    nav: Vec<NavItem>,
     collapsed: HashSet<ProjectId>,
     archived_open: HashSet<ProjectId>,
     selected: Option<Row>,
@@ -85,7 +102,7 @@ pub struct Sidebar {
 
 impl Sidebar {
     /// Call after [`Workspace::init`].
-    pub fn new(cx: &mut Context<Self>) -> Self {
+    pub fn new(nav: Vec<NavItem>, cx: &mut Context<Self>) -> Self {
         let workspace = Workspace::global(cx);
         let client = Client::global(cx);
         let host_store = client.host_store();
@@ -127,6 +144,7 @@ impl Sidebar {
             status,
             focus_handle: cx.focus_handle(),
             scroll: ScrollHandle::new(),
+            nav,
             collapsed: HashSet::new(),
             archived_open: HashSet::new(),
             selected,
@@ -719,57 +737,61 @@ impl Sidebar {
             .into_any_element()
     }
 
-    fn header(&self) -> impl IntoElement {
+    fn nav(&self, colors: &ThemeColors, cx: &App) -> impl IntoElement {
         div()
-            .h(px(36.))
             .flex_none()
             .flex()
-            .items_center()
-            .justify_between()
-            .pl(px(14.))
-            .pr(px(8.))
-            .child(
-                Text::new("Projects")
-                    .size(TextSize::XSmall)
-                    .weight(FontWeight::MEDIUM)
-                    .color(Color::Muted),
-            )
-            .child(
-                Button::new("sidebar-add-project")
-                    .icon(IconName::AddFolder)
-                    .size(ButtonSize::Small)
-                    .variant(ButtonVariant::Ghost)
-                    .with_tooltip(Tooltip::new("Add project").side(Side::Bottom))
-                    .on_click(|_, _, cx| add_project(cx)),
-            )
+            .flex_col()
+            .gap(px(1.))
+            .px(px(6.))
+            .pt(px(6.))
+            .pb(px(10.))
+            .children(self.nav.iter().enumerate().map(|(ix, item)| {
+                let action = item.action.boxed_clone();
+                row_base(
+                    ElementId::NamedInteger("sidebar-nav".into(), ix as u64),
+                    false,
+                    colors,
+                )
+                .pl(PROJECT_INDENT)
+                .pr(px(8.))
+                .on_click(move |_, window, cx| window.dispatch_action(action.boxed_clone(), cx))
+                .child(
+                    div()
+                        .flex_none()
+                        .size(px(16.))
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .child(
+                            Icon::new(item.icon)
+                                .icon_size(IconSize::Small)
+                                .color(Color::Muted),
+                        ),
+                )
+                .child(
+                    div().flex_1().min_w_0().child(
+                        Text::new(item.label.clone())
+                            .size(TextSize::Small)
+                            .truncate(true),
+                    ),
+                )
+                .children(keymap::keys_for(item.action.as_ref(), cx).map(|keys| {
+                    Text::new(keys_text(&keys))
+                        .size(TextSize::XSmall)
+                        .color(Color::Muted)
+                }))
+            }))
     }
 
     fn empty_state(&self, loaded: bool) -> AnyElement {
-        let content = if loaded {
-            div()
-                .flex()
-                .flex_col()
-                .items_center()
-                .gap(px(12.))
-                .child(
-                    Text::new("No projects yet")
-                        .size(TextSize::Small)
-                        .color(Color::Muted),
-                )
-                .child(
-                    Button::new("sidebar-empty-add-project")
-                        .icon(IconName::AddFolder)
-                        .label("Add project")
-                        .size(ButtonSize::Small)
-                        .on_click(|_, _, cx| add_project(cx)),
-                )
-                .into_any_element()
+        let content = Text::new(if loaded {
+            "No projects yet"
         } else {
-            Text::new("Loading…")
-                .size(TextSize::Small)
-                .color(Color::Muted)
-                .into_any_element()
-        };
+            "Loading…"
+        })
+        .size(TextSize::Small)
+        .color(Color::Muted);
         div()
             .flex_1()
             .min_h_0()
@@ -895,7 +917,7 @@ impl Render for Sidebar {
             .size_full()
             .flex()
             .flex_col()
-            .child(self.header())
+            .child(self.nav(&colors, cx))
             .child(body)
             .children(self.connection_status(cx))
             .child(self.remove_dialog(cx))

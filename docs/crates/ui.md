@@ -236,6 +236,7 @@ ResizablePanel::new("left-sidebar", Side::Right)
 - Sizes (height / text): `XSmall` 16 / 10px, `Small` 20 / 11px (default).
 - Variants: `Outline` (default) draws a keycap per key (`raised`, `border` with a 2px bottom edge, at least square) with 2px between keys and 6px between chords. `Ghost` is plain text: keys joined with `+`, or run together for macOS symbols (`⌘⇧N`).
 - Names: modifiers are `⌘ ⇧ ⌥ ⌃` on macOS and `Ctrl`, `Shift`, `Alt`, `Win` (cmd / super) elsewhere; `secondary` / `mod` is cmd on macOS and ctrl elsewhere, like key bindings. Enter, backspace, delete, tab and escape get symbols on macOS (`↩ ⌫ ⌦ ⇥ ⎋`), words elsewhere (`Enter`, `Backspace`, `Del`, `Tab`, `Esc`). Arrows are `← → ↑ ↓` everywhere; other keys are capitalised (`K`, `F2`).
+- `ui::keys_text(keys) -> String`: the same names as plain text joined with `+` (`Ctrl+Shift+N`), chords separated by a space. What `Tooltip::keybinding` shows.
 - `platform_symbols(false)` spells keys out on macOS too (`Cmd`, `Option`, `Shift`, `Ctrl`).
 - Medium weight, `muted` text.
 

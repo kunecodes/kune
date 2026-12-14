@@ -117,7 +117,7 @@ impl RenderOnce for Kbd {
     }
 }
 
-pub(crate) fn keys_text(keys: &str) -> String {
+pub fn keys_text(keys: &str) -> String {
     let mac = cfg!(target_os = "macos");
     parse(keys)
         .into_iter()

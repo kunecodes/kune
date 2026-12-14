@@ -4,9 +4,10 @@ use gpui::{
     NavigationDirection, ParentElement, Render, Styled, Subscription, Window, div, px,
 };
 use settings_ui::SettingsModal;
-use sidebar::Sidebar;
+use sidebar::{NavItem, Sidebar};
 use theme::ActiveTheme;
 use thread_view::CycleAccess;
+use ui::IconName;
 use workspace::Workspace;
 
 use crate::{
@@ -32,7 +33,16 @@ impl AppShell {
         // handlers.
         window.focus(&focus_handle, cx);
         let workspace = Workspace::init(window, cx);
-        let sidebar = cx.new(Sidebar::new);
+        let sidebar = cx.new(|cx| {
+            Sidebar::new(
+                vec![
+                    NavItem::new("New thread", IconName::Plus, NewThread),
+                    NavItem::new("Search", IconName::Search, ToggleCommandPalette),
+                    NavItem::new("Add project", IconName::AddFolder, AddProject),
+                ],
+                cx,
+            )
+        });
         let workbench = cx.new(|cx| Workbench::new(sidebar.clone(), cx));
         let _observers = [
             cx.observe(&workbench, |_, _, cx| cx.notify()),

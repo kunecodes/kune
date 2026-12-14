@@ -15,7 +15,7 @@ The window's layout: the top bar, the rail and the workbench. Named `app_shell` 
 
 ## API
 
-- `AppShell::new(window, cx)` — the root view. Focuses itself so its actions dispatch. Sets up the global [`Workspace`](workspace.md) (`Workspace::init`), then the [`Sidebar`](sidebar.md) and the `Workbench`, and re-renders when the workspace changes, for the tabs and back / forward.
+- `AppShell::new(window, cx)` — the root view. Focuses itself so its actions dispatch. Sets up the global [`Workspace`](workspace.md) (`Workspace::init`), then the [`Sidebar`](sidebar.md) (with its nav: New thread, Search for the command palette, Add project) and the `Workbench`, and re-renders when the workspace changes, for the tabs and back / forward.
   - `.workbench() -> &Entity<Workbench>`
 - `Workbench` — entity for the main area: left sidebar, center, right sidebar.
   - `Workbench::new(sidebar, cx)` restores the sidebars' open state and widths from the device settings.

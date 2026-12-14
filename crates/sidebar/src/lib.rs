@@ -4,7 +4,7 @@ mod sidebar;
 use client::Client;
 use gpui::{App, KeyBinding, PathPromptOptions, actions};
 
-pub use sidebar::Sidebar;
+pub use sidebar::{NavItem, Sidebar};
 
 actions!(sidebar, [SelectNext, SelectPrev, Confirm, Collapse, Expand]);
 
