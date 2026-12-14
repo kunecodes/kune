@@ -170,6 +170,7 @@ impl Client {
             harness,
             title: title.map(Into::into),
             worktree: false,
+            config: Default::default(),
         })
         .await
     }

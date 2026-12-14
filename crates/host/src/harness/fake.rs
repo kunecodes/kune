@@ -71,11 +71,20 @@ impl Harness for FakeHarness {
             name: Self::NAME.to_owned(),
             available: true,
             version: Some("0.0.0".into()),
+            models: Vec::new(),
+            default_model: None,
         }
     }
 
+    // Reports the model it was started with, as Claude Code does.
     fn start(&self, options: StartOptions) -> Result<HarnessSession, HarnessError> {
         let (session, io) = HarnessSession::pair();
+        if let Some(model) = options.config.model {
+            let _ = io.output.try_send(HarnessOutput::SessionInfo {
+                harness_session_id: None,
+                model: Some(model),
+            });
+        }
         let script = Script {
             session_id: options.session_id,
             reply: self.reply.clone(),
@@ -298,7 +307,7 @@ mod tests {
             thread_id: ThreadId::generate(),
             cwd: std::env::temp_dir(),
             resume: None,
-            model: None,
+            config: Default::default(),
         };
         let session = harness.start(options.clone()).unwrap();
         (options, session)

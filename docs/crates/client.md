@@ -40,10 +40,10 @@ It depends on `protocol` and GPUI, not on `host`: a remote client won't embed a 
 ### Requests
 
 - `request(Command, cx) -> Task<Result<Reply, ClientError>>`: a fresh `RequestId`, a pending `oneshot`, and a 30 s timeout that counts from the call. Replies are matched only by `RequestId`, so they can arrive in any order and before or after the events their command caused. A late reply after a timeout is logged and dropped.
-- Typed helpers convert the `Reply`, failing with `UnexpectedReply` when it's the wrong variant: `create_project(root, name) -> Project`, `remove_project(project_id)`, `create_thread(project_id, harness, title, worktree) -> Thread`, `rename_thread(thread_id, title) -> Thread`, `archive_thread(thread_id, archived) -> Thread`, `send_message(thread_id, content)`, `interrupt(thread_id)`, `stop_thread(thread_id)`, `resolve_approval(thread_id, approval_id, decision)`, `list_harnesses() -> Vec<HarnessInfo>`. The ones without a value return `()`. All take `cx: &App` last.
+- Typed helpers convert the `Reply`, failing with `UnexpectedReply` when it's the wrong variant: `create_project(root, name) -> Project`, `remove_project(project_id)`, `create_thread(project_id, harness, title, worktree, config) -> Thread`, `set_thread_config(thread_id, config) -> Thread`, `rename_thread(thread_id, title) -> Thread`, `archive_thread(thread_id, archived) -> Thread`, `send_message(thread_id, content)`, `interrupt(thread_id)`, `stop_thread(thread_id)`, `resolve_approval(thread_id, approval_id, decision)`, `list_harnesses() -> Vec<HarnessInfo>`. The ones without a value return `()`. All take `cx: &App` last.
 
 ```rust
-let task = Client::global(cx).create_thread(project_id, HarnessId::CLAUDE_CODE, None, false, cx);
+let task = Client::global(cx).create_thread(project_id, HarnessId::CLAUDE_CODE, None, false, RunConfig::default(), cx);
 ```
 
 ### Errors
@@ -58,6 +58,7 @@ let task = Client::global(cx).create_thread(project_id, HarnessId::CLAUDE_CODE, 
 - `projects() -> &[Project]` in the host's order (creation order); `project(id)`.
 - `threads(project_id) -> ProjectThreads { active, archived }`: `Vec<&Thread>`s, most recently updated first (`updated_at`, then `created_at`, then ID, all descending).
 - `thread(id)`.
+- `harness(&id) -> Option<&HarnessInfo>`: a harness and its models, as of the last snapshot.
 
 ### Keeping current
 

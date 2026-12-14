@@ -81,7 +81,14 @@ async fn a_message_reaches_the_thread_store(cx: &mut TestAppContext) {
     let setup = setup(FakeHarness::with_reply("Hello there"), cx).await;
     let thread = cx
         .update(|cx| {
-            Client::global(cx).create_thread(setup.project.id, FakeHarness::id(), None, false, cx)
+            Client::global(cx).create_thread(
+                setup.project.id,
+                FakeHarness::id(),
+                None,
+                false,
+                Default::default(),
+                cx,
+            )
         })
         .await
         .unwrap();
@@ -127,7 +134,14 @@ async fn interrupting_and_stopping_a_thread(cx: &mut TestAppContext) {
     let setup = setup(FakeHarness::with_reply("Working").holding(), cx).await;
     let thread = cx
         .update(|cx| {
-            Client::global(cx).create_thread(setup.project.id, FakeHarness::id(), None, false, cx)
+            Client::global(cx).create_thread(
+                setup.project.id,
+                FakeHarness::id(),
+                None,
+                false,
+                Default::default(),
+                cx,
+            )
         })
         .await
         .unwrap();

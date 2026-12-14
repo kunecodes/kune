@@ -17,8 +17,8 @@ use std::{
 use common::*;
 use host::{ClaudeCode, Harness, HarnessInput, HarnessOutput, HarnessSession, StartOptions};
 use protocol::{
-    ApprovalDecision, Command, ContentBlock, EndReason, HarnessId, HostMessage, ItemKind,
-    ItemStatus, Reply, Seq, SessionId, ThreadEvent, ThreadId, ThreadState,
+    ApprovalDecision, Command, ContentBlock, Effort, EndReason, HarnessId, HostMessage, ItemKind,
+    ItemStatus, Reply, RunConfig, Seq, SessionId, ThreadEvent, ThreadId, ThreadState,
 };
 use tokio::sync::mpsc;
 
@@ -212,7 +212,7 @@ fn options(cwd: &Path) -> StartOptions {
         thread_id: ThreadId::generate(),
         cwd: cwd.to_owned(),
         resume: None,
-        model: None,
+        config: RunConfig::default(),
     }
 }
 
@@ -307,7 +307,11 @@ async fn a_resumed_session_passes_the_saved_id_and_model() {
     let dir = tempfile::tempdir().unwrap();
     let options = StartOptions {
         resume: Some("abc".into()),
-        model: Some("sonnet".into()),
+        config: RunConfig {
+            model: Some("sonnet".into()),
+            effort: Some(Effort::Low),
+            fast_mode: false,
+        },
         ..options(dir.path())
     };
     let HarnessSession { input, mut output } = fake().start(options).unwrap();
@@ -324,7 +328,7 @@ async fn a_resumed_session_passes_the_saved_id_and_model() {
         outputs.last(),
         Some(&HarnessOutput::Exited(EndReason::Stopped))
     );
-    assert!(read(dir.path(), "args").contains("--resume abc --model sonnet"));
+    assert!(read(dir.path(), "args").contains("--resume abc --model sonnet --effort low"));
 }
 
 async fn reports_its_version_and_exits_completed_or_crashed() {
@@ -460,8 +464,9 @@ async fn a_thread_saves_the_claude_session_and_resumes_it() {
     );
     let args = read(work.path(), "args");
     let runs: Vec<&str> = args.lines().collect();
-    assert!(runs[0].ends_with(&format!("--session-id {id}")));
-    assert!(runs[1].ends_with(&format!("--resume {id}")));
+    let defaults = "--model claude-opus-5-5 --effort high";
+    assert!(runs[0].ends_with(&format!("--session-id {id} {defaults}")));
+    assert!(runs[1].ends_with(&format!("--resume {id} {defaults}")));
 }
 
 // Plays the `approval` recording through a thread, answering as the recording did, so what
@@ -539,7 +544,10 @@ async fn the_real_cli_answers_and_stops() {
     let dir = tempfile::tempdir().unwrap();
     let claude = ClaudeCode::new(None);
     let options = StartOptions {
-        model: Some("haiku".into()),
+        config: RunConfig {
+            model: Some("haiku".into()),
+            ..RunConfig::default()
+        },
         ..options(dir.path())
     };
     let id = options.session_id.to_string();

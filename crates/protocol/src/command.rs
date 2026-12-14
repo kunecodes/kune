@@ -2,7 +2,10 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     ids::{ApprovalId, ProjectId, ThreadId},
-    model::{ApprovalDecision, ContentBlock, HarnessId, HarnessInfo, HostPath, Project, Thread},
+    model::{
+        ApprovalDecision, ContentBlock, HarnessId, HarnessInfo, HostPath, Project, RunConfig,
+        Thread,
+    },
 };
 
 #[derive(Clone, PartialEq, Eq, Debug, Serialize, Deserialize)]
@@ -23,6 +26,14 @@ pub enum Command {
         /// clients omit it and get `false`.
         #[serde(default)]
         worktree: bool,
+        /// Added in 0.4.
+        #[serde(default)]
+        config: RunConfig,
+    },
+    /// Takes effect from the next message; a running session restarts for it then.
+    SetThreadConfig {
+        thread_id: ThreadId,
+        config: RunConfig,
     },
     RenameThread {
         thread_id: ThreadId,

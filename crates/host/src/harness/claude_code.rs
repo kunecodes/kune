@@ -1,3 +1,4 @@
+mod models;
 mod parser;
 mod process;
 mod wire;
@@ -70,6 +71,8 @@ impl Harness for ClaudeCode {
             name: Self::NAME.to_owned(),
             available: self.binary.is_some(),
             version: self.version.get().cloned(),
+            models: models::catalog(),
+            default_model: Some(models::DEFAULT_MODEL.to_owned()),
         }
     }
 
@@ -93,9 +96,7 @@ impl Harness for ClaudeCode {
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
             .kill_on_drop(true);
-        if let Some(model) = &options.model {
-            command.arg("--model").arg(model);
-        }
+        command.args(models::config_args(&options.config));
         #[cfg(windows)]
         command.creation_flags(CREATE_NO_WINDOW);
         let child = command.spawn().map_err(|source| HarnessError::Spawn {
@@ -148,7 +149,7 @@ mod tests {
             thread_id: ThreadId::generate(),
             cwd: PathBuf::from("/"),
             resume: None,
-            model: None,
+            config: Default::default(),
         };
         assert!(matches!(
             harness.start(options),

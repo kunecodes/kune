@@ -5,8 +5,8 @@ use std::time::Duration;
 use common::*;
 use host::{FakeHarness, Harness, Host};
 use protocol::{
-    Command, EndReason, ErrorCode, HarnessId, HostMessage, ItemKind, ItemStatus, Seq, ThreadEvent,
-    ThreadId, ThreadState, ThreadStatus, TurnOutcome,
+    Command, EndReason, ErrorCode, HarnessId, HostMessage, ItemKind, ItemStatus, RunConfig, Seq,
+    ThreadEvent, ThreadId, ThreadState, ThreadStatus, TurnOutcome,
 };
 use tempfile::TempDir;
 
@@ -96,6 +96,40 @@ async fn a_message_starts_a_session_and_streams_the_turn() {
         1,
         "the session stays up between turns"
     );
+    host.shutdown().await;
+}
+
+#[tokio::test]
+async fn a_new_config_restarts_the_session_at_the_next_message() {
+    let (_dir, host) = fake("Done");
+    let mut client = Client::connect(&host).await;
+    let (_root, thread) = fake_thread(&mut client).await;
+    client.subscribe_thread(thread.id, None).await;
+    let mut state = client.thread_snapshot().await;
+    client.send_message(thread.id, "hi").await.unwrap();
+    client.follow(&mut state, turn_done).await;
+    assert_eq!(state.sessions[0].model, None);
+
+    let config = RunConfig {
+        model: Some("fake-large".into()),
+        ..RunConfig::default()
+    };
+    let command = Command::SetThreadConfig {
+        thread_id: thread.id,
+        config: config.clone(),
+    };
+    let updated = client.thread_request(command).await.unwrap();
+    assert_eq!(updated.config, config);
+    assert_eq!(client.subscribe().await.threads[0].config, config);
+
+    client.send_message(thread.id, "again").await.unwrap();
+    client
+        .follow(&mut state, |s| turn_done(s) && s.items.len() == 4)
+        .await;
+    assert_eq!(state.sessions.len(), 2);
+    assert_eq!(state.sessions[0].end_reason, Some(EndReason::Stopped));
+    assert_eq!(state.sessions[1].model.as_deref(), Some("fake-large"));
+    assert_eq!(state.items[3].kind, assistant("Done"));
     host.shutdown().await;
 }
 

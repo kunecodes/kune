@@ -4,8 +4,8 @@ mod fake;
 use std::{io, path::PathBuf};
 
 use protocol::{
-    ApprovalDecision, ApprovalId, ContentBlock, EndReason, HarnessInfo, SessionId, ThreadDelta,
-    ThreadEvent, ThreadId,
+    ApprovalDecision, ApprovalId, ContentBlock, EndReason, HarnessInfo, RunConfig, SessionId,
+    ThreadDelta, ThreadEvent, ThreadId,
 };
 use tokio::sync::mpsc;
 
@@ -29,7 +29,7 @@ pub struct StartOptions {
     pub thread_id: ThreadId,
     pub cwd: PathBuf,
     pub resume: Option<String>,
-    pub model: Option<String>,
+    pub config: RunConfig,
 }
 
 pub struct HarnessSession {

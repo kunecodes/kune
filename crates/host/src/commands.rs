@@ -2,7 +2,7 @@ use std::path::{Path, PathBuf};
 
 use protocol::{
     Command, DEFAULT_THREAD_TITLE, HarnessId, HostEvent, HostPath, Project, ProjectId, Reply,
-    Thread, ThreadId, ThreadStatus, Timestamp,
+    RunConfig, Thread, ThreadId, ThreadStatus, Timestamp,
 };
 
 use crate::{HostError, git, shared::Shared, thread::ThreadCommand};
@@ -16,18 +16,28 @@ pub(crate) async fn handle(core: &Shared, command: Command) -> Result<Reply, Hos
             harness,
             title,
             worktree,
-        } => create_thread(core, project_id, harness, title, worktree).await,
+            config,
+        } => create_thread(core, project_id, harness, title, worktree, config).await,
+        Command::SetThreadConfig { thread_id, config } => {
+            // Not a change to what's in the thread, so it keeps its place in the list.
+            update_thread(core, thread_id, false, move |t| {
+                replace(&mut t.config, config)
+            })
+            .await
+        }
         Command::RenameThread { thread_id, title } => {
             let title = trimmed(Some(title))
                 .ok_or_else(|| HostError::InvalidRequest("title is empty".into()))?;
-            update_thread(core, thread_id, move |t| replace(&mut t.title, title)).await
+            update_thread(core, thread_id, true, move |t| replace(&mut t.title, title)).await
         }
         Command::ArchiveThread {
             thread_id,
             archived,
         } => {
-            let reply =
-                update_thread(core, thread_id, move |t| replace(&mut t.archived, archived)).await?;
+            let reply = update_thread(core, thread_id, true, move |t| {
+                replace(&mut t.archived, archived)
+            })
+            .await?;
             if archived && let Err(error) = stop_started(core, thread_id).await {
                 tracing::warn!(%thread_id, %error, "couldn't stop an archived thread");
             }
@@ -157,6 +167,7 @@ async fn create_thread(
     harness: HarnessId,
     title: Option<String>,
     worktree: bool,
+    config: RunConfig,
 ) -> Result<Reply, HostError> {
     if worktree {
         return Err(HostError::Unsupported(
@@ -177,6 +188,7 @@ async fn create_thread(
             worktree: None,
             status: ThreadStatus::Idle,
             archived: false,
+            config,
             created_at: now,
             updated_at: now,
         };
@@ -191,6 +203,7 @@ async fn create_thread(
 async fn update_thread(
     core: &Shared,
     thread_id: ThreadId,
+    touch: bool,
     change: impl FnOnce(&mut Thread) -> bool + Send + 'static,
 ) -> Result<Reply, HostError> {
     core.with(move |core| {
@@ -206,7 +219,9 @@ async fn update_thread(
         if !change(&mut thread) {
             return Ok(Reply::Thread { thread });
         }
-        thread.updated_at = Timestamp::now();
+        if touch {
+            thread.updated_at = Timestamp::now();
+        }
         core.store.put_thread(&thread)?;
         core.emit(HostEvent::ThreadUpdated(thread.clone()));
         Ok(Reply::Thread { thread })

@@ -308,6 +308,7 @@ async fn create_thread_refusals() {
         harness: HarnessId::CLAUDE_CODE,
         title: None,
         worktree: true,
+        config: Default::default(),
     };
     let error = client.thread_request(worktree).await.unwrap_err();
     assert_eq!(error.code, ErrorCode::Unsupported);

@@ -71,7 +71,14 @@ async fn sending_a_message_streams_the_reply_and_titles_the_thread(cx: &mut Test
     let setup = setup(FakeHarness::with_reply("On it"), cx).await;
     let thread = cx
         .update(|cx| {
-            Client::global(cx).create_thread(setup.project.id, FakeHarness::id(), None, false, cx)
+            Client::global(cx).create_thread(
+                setup.project.id,
+                FakeHarness::id(),
+                None,
+                false,
+                Default::default(),
+                cx,
+            )
         })
         .await
         .unwrap();
@@ -182,7 +189,14 @@ async fn approvals_are_answered_from_the_view(cx: &mut TestAppContext) {
     let setup = setup(FakeHarness::new().asking(), cx).await;
     let thread = cx
         .update(|cx| {
-            Client::global(cx).create_thread(setup.project.id, FakeHarness::id(), None, false, cx)
+            Client::global(cx).create_thread(
+                setup.project.id,
+                FakeHarness::id(),
+                None,
+                false,
+                Default::default(),
+                cx,
+            )
         })
         .await
         .unwrap();

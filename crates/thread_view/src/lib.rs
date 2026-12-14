@@ -1,5 +1,6 @@
 mod blocks;
 mod composer;
+mod model_picker;
 mod motion;
 mod status;
 mod thread_view;
@@ -29,6 +30,7 @@ const CONTEXT: &str = "ThreadView";
 // Call after `keymap::init`.
 pub fn init(cx: &mut App) {
     markdown::warm_up();
+    model_picker::bind_keys(cx);
     keymap::register(
         cx,
         [

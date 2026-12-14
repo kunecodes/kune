@@ -3,7 +3,7 @@ use serde::{Deserialize, Serialize};
 use crate::{
     event::{HostEvent, ThreadDelta, ThreadEvent},
     ids::{Seq, SessionId, ThreadId, Timestamp, TurnId},
-    model::{Approval, Item, ItemKind, ItemStatus, Project, Session, Thread, Usage},
+    model::{Approval, HarnessInfo, Item, ItemKind, ItemStatus, Project, Session, Thread, Usage},
 };
 
 /// The client should resubscribe from its current `seq`.
@@ -18,6 +18,9 @@ pub struct Gap {
 pub struct HostState {
     pub projects: Vec<Project>,
     pub threads: Vec<Thread>,
+    /// Filled in each snapshot; no events change it. Added in 0.4.
+    #[serde(default)]
+    pub harnesses: Vec<HarnessInfo>,
 }
 
 impl HostState {

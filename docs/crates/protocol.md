@@ -25,14 +25,17 @@ The common types are re-exported at the crate root.
 - `PublicKey`: raw 32-byte X25519 key. `from_bytes`, `as_bytes`; `Display`, `FromStr` and serde use lowercase hex.
 - `Seq(u64)`: position in a stream. The first event is `Seq(1)`; `Seq::ZERO` means none yet. `next()`.
 - `Timestamp(i64)`: unix millis. `now()`.
-- `ProtocolVersion { major, minor }`, `CURRENT = 0.3`. `is_compatible` only compares majors; `check` returns the `VersionMismatch` error the host puts in `Rejected`.
+- `ProtocolVersion { major, minor }`, `CURRENT = 0.4`. `is_compatible` only compares majors; `check` returns the `VersionMismatch` error the host puts in `Rejected`.
 
 ## Model
 
 - `HostPath(String)`: a path on the host. Not a `PathBuf`, since the host may run a different OS than the client. On the host itself, `as_path()` gives it as a native `Path` and `From<&Path>` makes one.
 - `DEFAULT_THREAD_TITLE` (`"New thread"`): the title the host gives a thread created without one. Clients compare against it to auto-title a thread from its first message.
 - `HarnessId`: string newtype with `CLAUDE_CODE`, `CODEX`, `RAW_PTY` (`"claude_code"`, `"codex"`, `"raw_pty"`). Not an enum, so a newer host can offer harnesses an older client doesn't know.
-- `HarnessInfo`, `Project`, `Thread` (+ `Worktree`, `ThreadStatus`), `Session` (+ `EndReason`). `Session::harness_session_id` is the harness's own ID, e.g. Claude's `--resume` ID.
+- `HarnessInfo { id, name, available, version, models, default_model }`: `models` (`ModelInfo { id, label, description, efforts, fast_mode }`, newest and most used first) is empty for a harness without a choice. `.model(&config)` is the model a config runs on (its pick, else the default, else the first); `.fit(&config)` makes a config valid for the harness: a model it has, an effort that model takes (else `ModelInfo::default_effort`: High, else Medium, else its first), fast mode only where offered; unchanged without models.
+- `Effort`: `Low`, `Medium`, `High`, `XHigh`, `Max` (`"low"` … `"xhigh"`, `"max"`, as the CLIs spell them; `as_str()`).
+- `RunConfig { model, effort, fast_mode }` (`#[serde(default)]`): what a thread's sessions run on; unset fields leave it to the harness.
+- `Project`, `Thread` (+ `Worktree`, `ThreadStatus`, and its `config: RunConfig`), `Session` (+ `EndReason`). `Session::harness_session_id` is the harness's own ID, e.g. Claude's `--resume` ID.
 - `Item { id, session_id, turn_id, status, created_at, completed_at, kind }`: one timeline entry. `completed_at` is set by the host when the item completes (`None` while in progress, for items an ended session cut short, and for items stored before 0.3); it's left out of the JSON when `None`. `Item::new(session_id, turn_id, status, kind)` makes one with a fresh ID, created now. `ItemKind`: `UserMessage { content }`, `AssistantMessage { text }`, `Reasoning { text }`, `ToolCall(ToolCall)`, `Error { message }`.
 - `ToolCall { name, title, tool: ToolKind, input, output }`. `ToolKind` is the UI category; unknown kinds decode to `Other`.
 - `ContentBlock`: `Text`, `Image { media_type, data }` (base64), `FileRef { path }`.
@@ -66,10 +69,11 @@ The common types are re-exported at the crate root.
 
 ### Commands
 
-`CreateProject`, `RemoveProject`, `CreateThread { project_id, harness, title, worktree }`, `RenameThread`, `ArchiveThread`, `SendMessage`, `Interrupt`, `StopThread`, `ResolveApproval`, `ListHarnesses`. `Reply`: `Ok`, `Project { project }`, `Thread { thread }`, `Harnesses { harnesses }`. Errors are `ProtocolError { code, message }` (a `thiserror` error) with `ErrorCode`: `NotFound`, `InvalidRequest`, `InvalidState`, `Unsupported`, `VersionMismatch`, `Internal`. The host answers `Command::Unknown` with `Unsupported`.
+`CreateProject`, `RemoveProject`, `CreateThread { project_id, harness, title, worktree, config }`, `SetThreadConfig { thread_id, config }`, `RenameThread`, `ArchiveThread`, `SendMessage`, `Interrupt`, `StopThread`, `ResolveApproval`, `ListHarnesses`. `Reply`: `Ok`, `Project { project }`, `Thread { thread }`, `Harnesses { harnesses }`. Errors are `ProtocolError { code, message }` (a `thiserror` error) with `ErrorCode`: `NotFound`, `InvalidRequest`, `InvalidState`, `Unsupported`, `VersionMismatch`, `Internal`. The host answers `Command::Unknown` with `Unsupported`.
 
 ### Version history
 
+- **0.4**: `Thread.config`, `CreateThread.config` and `HostState.harnesses` (all `#[serde(default)]`), `HarnessInfo.models` / `default_model` (`#[serde(default)]`), `Command::SetThreadConfig`.
 - **0.3**: `Item.completed_at` (`#[serde(default)]`).
 - **0.2**: `CreateThread.worktree` (`#[serde(default)]`, so a 0.1 client's request means `false`: run in the project folder).
 
@@ -83,9 +87,9 @@ The common types are re-exported at the crate root.
 
 ## State and reducer
 
-`HostState { projects, threads }` and `ThreadState { thread_id, seq, sessions, items, pending_approvals, active_turn, usage }` are both the client's model and the snapshots the host sends. The host and clients run the same code:
+`HostState { projects, threads, harnesses }` and `ThreadState { thread_id, seq, sessions, items, pending_approvals, active_turn, usage }` are both the client's model and the snapshots the host sends. The host and clients run the same code:
 
-- `HostState::apply(&event)`: applies the event as it is.
+- `HostState::apply(&event)`: applies the event as it is. `harnesses` comes only with a snapshot; no event changes it.
 - `ThreadState::apply(seq, &event) -> Result<(), Gap>`: `seq <= self.seq` is a duplicate and is ignored; `self.seq + 1` is applied; anything else returns `Gap { expected, got }` and leaves the state alone.
 - `ThreadState::new(thread_id)`, `ThreadState::apply_delta(&delta) -> bool`: appends to the matching item if it's in progress and of the right kind (text to an assistant message or reasoning item, chunks to a tool call's `output`). Deltas for unknown or finished items are dropped.
 - Rules:

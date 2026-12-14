@@ -19,6 +19,8 @@ pub struct SyncedSettings {
     pub default_harness: String,
     /// Whether new threads run in their own git worktree.
     pub default_worktree: bool,
+    /// Model IDs the model picker lists first.
+    pub starred_models: Vec<String>,
 }
 
 impl Default for SyncedSettings {
@@ -29,6 +31,7 @@ impl Default for SyncedSettings {
             keybindings: BTreeMap::new(),
             default_harness: "claude_code".into(),
             default_worktree: false,
+            starred_models: Vec::new(),
         }
     }
 }

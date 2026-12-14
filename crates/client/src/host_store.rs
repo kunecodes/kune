@@ -1,7 +1,9 @@
 use std::cmp::Reverse;
 
 use gpui::{Context, EventEmitter};
-use protocol::{HostEvent, HostState, Project, ProjectId, Thread, ThreadId};
+use protocol::{
+    HarnessId, HarnessInfo, HostEvent, HostState, Project, ProjectId, Thread, ThreadId,
+};
 
 #[derive(Default)]
 pub struct HostStore {
@@ -61,6 +63,11 @@ impl HostStore {
         self.state.threads.iter().find(|t| t.id == id)
     }
 
+    /// As of the last snapshot.
+    pub fn harness(&self, id: &HarnessId) -> Option<&HarnessInfo> {
+        self.state.harnesses.iter().find(|h| h.id == *id)
+    }
+
     pub(crate) fn apply_snapshot(&mut self, state: HostState, cx: &mut Context<Self>) {
         self.state = state;
         self.loaded = true;
@@ -102,7 +109,7 @@ mod tests {
     use std::{cell::RefCell, rc::Rc};
 
     use gpui::{AppContext, Entity, TestAppContext};
-    use protocol::{HarnessId, ThreadStatus, Timestamp};
+    use protocol::{ThreadStatus, Timestamp};
 
     use super::*;
 
@@ -124,6 +131,7 @@ mod tests {
             worktree: None,
             status: ThreadStatus::Idle,
             archived,
+            config: Default::default(),
             created_at: Timestamp(0),
             updated_at: Timestamp(updated_at),
         }
@@ -151,6 +159,7 @@ mod tests {
         let state = HostState {
             projects: vec![a.clone()],
             threads: vec![old.clone(), archived.clone(), other, new.clone()],
+            harnesses: vec![],
         };
         store.update(cx, |store, cx| store.apply_snapshot(state, cx));
 
@@ -171,6 +180,7 @@ mod tests {
         let state = HostState {
             projects: vec![a.clone()],
             threads: vec![t.clone()],
+            harnesses: vec![],
         };
         store.update(cx, |store, cx| {
             store.apply_snapshot(state, cx);
@@ -198,6 +208,7 @@ mod tests {
             let state = HostState {
                 projects: vec![project("b")],
                 threads: vec![],
+                harnesses: vec![],
             };
             store.apply_snapshot(state, cx);
             assert!(store.is_loaded());

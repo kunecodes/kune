@@ -5,7 +5,9 @@ use std::{
     time::Duration,
 };
 
-use protocol::{HarnessId, HarnessInfo, HostEvent, HostState, ThreadId, ThreadStatus, Timestamp};
+use protocol::{
+    HarnessId, HarnessInfo, HostEvent, HostState, RunConfig, ThreadId, ThreadStatus, Timestamp,
+};
 use tokio::sync::broadcast;
 
 use crate::{
@@ -46,6 +48,7 @@ impl Core {
         let state = HostState {
             projects: store.projects()?,
             threads,
+            harnesses: Vec::new(),
         };
         let harnesses = harnesses
             .into_iter()
@@ -64,7 +67,19 @@ impl Core {
     /// The receiver gets exactly the events after the snapshot: both happen under the lock
     /// `emit` runs under.
     pub fn subscribe(&self) -> (HostState, broadcast::Receiver<HostEvent>) {
-        (self.state.clone(), self.events.subscribe())
+        let state = HostState {
+            harnesses: self.harness_infos(),
+            ..self.state.clone()
+        };
+        (state, self.events.subscribe())
+    }
+
+    pub fn run_config(&self, thread_id: ThreadId) -> Option<RunConfig> {
+        let thread = self.state.threads.iter().find(|t| t.id == thread_id)?;
+        Some(match self.harnesses.get(&thread.harness) {
+            Some(harness) => harness.info().fit(&thread.config),
+            None => thread.config.clone(),
+        })
     }
 
     /// Call once the change is in the store, so no client sees what a crash would lose.

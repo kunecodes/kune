@@ -28,7 +28,7 @@ One open thread, or a new thread's draft, as a workspace tab: the timeline above
 
 ## API
 
-- `thread_view::init(cx)`: registers the `Interrupt`, `StopSession`, `AllowApproval`, `AllowApprovalForSession` and `DenyApproval` commands. Call once at startup, after `keymap::init`.
+- `thread_view::init(cx)`: binds the model picker's keys and registers the `Interrupt`, `StopSession`, `AllowApproval`, `AllowApprovalForSession` and `DenyApproval` commands. Call once at startup, after `keymap::init`.
 - `ThreadView::new(thread_id, window, cx)`: opens the thread's `ThreadStore` with `Client::open_thread` and holds it, so the view keeps the thread's stream subscribed until it's dropped (see [client](client.md#threadstore)).
 - `ThreadView::draft(project_id, harness, worktree, window, cx)`: a new thread that doesn't exist yet (see [Drafts](#drafts)).
 - `.target() -> ThreadTarget` (`Draft(ProjectId)` or `Thread(ThreadId)`), `.thread_id() -> Option<ThreadId>`, `.store() -> Option<&Entity<ThreadStore>>`; `None` while a draft.
@@ -88,12 +88,27 @@ One open thread, or a new thread's draft, as a workspace tab: the timeline above
   - Two rows (14px corners): the field across the full width, its text lined up with the paperclip, and the controls as a toolbar under it (paperclip left, the rest right).
   - Two rows once the text (or placeholder) has a newline, is wider on one line than the one-row field leaves it (`TextInput::line_width`), or that field would be under 128px. The deck's and the controls' widths are measured each frame with a `canvas`; until the deck is laid out it stays one row.
   - A change of shape animates over 200ms (ease-out quint; none with reduced motion), starting from where the last frame drew things, so a change mid-way turns around smoothly. The corners ease between the shapes; the controls' stay concentric (the box's radius less 7px, at most a circle). The deck shows through a frame anchored at its bottom whose height eases between the two shapes' heights, so the controls' row stays put while the top grows or shrinks, and the field is drawn offset from its new place, easing from where the old shape had it. The target heights and field positions are worked out (one row: 32px; two rows: `TextInput::height_at` the deck's width, plus 4px and the 32px toolbar), since the new shape isn't laid out yet on the frame it starts.
-- Controls are 28px: the paperclip (ghost, "Attach files", does nothing yet), the access trigger (a placeholder: a lock and "Supervised", muted, 13px; no menu yet), the model trigger (a placeholder: "Opus 4.7" in medium `text`, "High" muted and a chevron, 13px; no menu yet) and send.
+- Controls are 28px: the paperclip (ghost, "Attach files", does nothing yet), the access trigger (a placeholder: a lock and "Supervised", muted, 13px; no menu yet), the [model picker](#model-picker) and send.
 - Send (accent, arrow up) is `hover` with a muted arrow while the text is blank, while a send is in flight (spinner), and while a turn runs. Typing still works during a turn; the host refuses `SendMessage` then anyway.
 - Sending clears the composer and calls `Client::send_message` with one text block. If that fails, the text comes back, unless something new was typed meanwhile, and the error shows in red under the composer until the next send.
 - While `active_turn` is set the button is Stop (accent, filled square), which calls `Client::interrupt`. Escape does the same; when no turn runs (and in a draft), escape passes on.
 - `StopSession` calls `Client::stop_thread` while the thread has a session without `ended_at` (and passes on otherwise). The host ends the session, interrupting any turn, even if the agent ignores `Interrupt`.
 - Auto-title: when the first user message is sent to a thread still titled `DEFAULT_THREAD_TITLE`, and the send succeeds, the thread is renamed to the message's first non-blank line, cut to 60 characters at a word boundary (if that keeps at least 40) with "…".
+
+## Model picker
+
+`model_picker.rs`, ported from VespCode's. `ModelPicker::new(id, harness_info, config)` (a `RenderOnce`, its state kept per `id`) shows the config fitted to the harness (`HarnessInfo::fit`), so a thread with no pick shows what it will run: the default model at High. Nothing shows while the harness is unknown (before the first snapshot) or has no models (the `FakeHarness`).
+
+- The chip: the harness's mark (Claude's, in its orange; a bolt instead while fast mode is on), the model's label in medium `text`, the effort muted, and a chevron; 13px, `hover` on hover.
+- Clicking it opens a [`Popover`](ui.md#popover) above it, right-aligned, 8px off: a 288px card.
+  - Tabs (28px icon buttons) jump to the starred models (a filled star) or the harness's (its mark), with a tooltip; the lit one is the highlighted row's group. Hidden while searching or with only one group.
+  - A search field ("Search models…", focused as it opens, and again on any press inside the card) over a rule; it filters by label and ID and resets the highlight to the first row.
+  - The models, starred first (`settings.starred_models`), then the rest in the harness's order: 28px rows with the mark and label; the highlighted row (pointer, or up / down / page up / page down in the search) also shows the description, 11px muted. The picked model is `hover`, the highlighted one `hover` at 50%. Seven rows show before it scrolls; it opens scrolled to the picked model (centred unless it's near the top), and the arrow keys scroll the highlight into view. "No models match" when the search finds none.
+  - A star at each row's end, shown while the row is highlighted or the model is starred, toggles it (a synced setting, so starred models follow you).
+  - Clicking a row or enter picks the model, keeping the effort and fast mode where the new model takes them; the card stays open so the effort can be set next.
+  - Below a rule, the picked model's Fast mode row (Opus) and Reasoning row (models with efforts), each with its value and a chevron. Clicking one opens its choices in a 160px card to the card's left, level with the row: On / Off, or the efforts highest first (Max, Extra high, High, Medium, Low), the current one checked. A choice applies and closes it.
+  - Escape, or a click outside the card, its side card and the chip, closes it; focus goes back to the composer.
+- Each change calls `on_change` with the whole new config. A draft keeps it and creates its thread with it; a thread sends `Client::set_thread_config` (an error shows under the composer). The host restarts the thread's session with it at the next message.
 
 ## Approvals
 
@@ -105,7 +120,7 @@ One open thread, or a new thread's draft, as a workspace tab: the timeline above
 ## Drafts
 
 - New thread opens a draft, not a thread: nothing exists on the host yet, and closing the tab leaves nothing behind.
-- The first send creates the thread: `Client::create_thread` with the draft's project, harness and `worktree`, titled from the message the same way as the auto-title. The view then opens the thread's store in place of the draft (the composer, its focus and the start screen stay), emits `Created`, and sends the message to it.
+- The first send creates the thread: `Client::create_thread` with the draft's project, harness, `worktree` and model config (the default until picked), titled from the message the same way as the auto-title. The view then opens the thread's store in place of the draft (the composer, its focus and the start screen stay), emits `Created`, and sends the message to it.
 - If creating fails, the view stays a draft; the text comes back and the error shows. If the send fails after that, the thread stays, and the view is that thread.
 
 ## Start screen
@@ -134,5 +149,5 @@ One open thread, or a new thread's draft, as a workspace tab: the timeline above
 ## Dependencies
 
 - `gpui`, `serde_json`, `tracing`
-- [`client`](client.md), [`keymap`](keymap.md), [`markdown`](markdown.md), [`protocol`](protocol.md), [`theme`](theme.md), [`ui`](ui.md)
+- [`client`](client.md), [`keymap`](keymap.md), [`markdown`](markdown.md), [`protocol`](protocol.md), [`settings`](settings.md), [`theme`](theme.md), [`ui`](ui.md)
 - Dev: `futures`, `gpui` (`test-support`), `tempfile`, [`host`](host.md), [`identity`](identity.md), [`settings`](settings.md) (`test-support`)

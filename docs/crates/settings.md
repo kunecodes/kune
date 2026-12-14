@@ -40,6 +40,7 @@ Keys are snake_case. `#[serde(default)]` on each struct fills every missing key 
 | `keybindings` | action name → keystrokes, `null` unbinds; overrides only (see [`keymap`](keymap.md)) | `{}` |
 | `default_harness` | harness ID new threads run (see [`workspace`](workspace.md)) | `"claude_code"` |
 | `default_worktree` | whether new threads get their own git worktree | `false` (until the host has worktrees) |
+| `starred_models` | model IDs the model picker lists first (see [`thread_view`](thread_view.md#model-picker)) | `[]` |
 
 `DeviceSettings`. Things that differ between machines:
 

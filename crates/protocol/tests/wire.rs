@@ -35,6 +35,11 @@ fn thread() -> Thread {
         }),
         status: ThreadStatus::AwaitingApproval,
         archived: false,
+        config: RunConfig {
+            model: Some("claude-opus-5-5".into()),
+            effort: Some(Effort::XHigh),
+            fast_mode: true,
+        },
         created_at: Timestamp(1),
         updated_at: Timestamp(2),
     }
@@ -60,7 +65,7 @@ fn golden_client_messages() {
         },
         json!({
             "type": "hello",
-            "version": { "major": 0, "minor": 3 },
+            "version": { "major": 0, "minor": 4 },
             "device_id": ID_1,
             "client_name": "MacBook",
             "client_version": "0.1.0",
@@ -151,7 +156,7 @@ fn golden_host_messages() {
         },
         json!({
             "type": "welcome",
-            "version": { "major": 0, "minor": 3 },
+            "version": { "major": 0, "minor": 4 },
             "host_id": ID_2,
             "host_name": "Studio",
             "host_version": "0.1.0",
@@ -188,6 +193,11 @@ fn golden_host_messages() {
                         },
                         "status": "awaiting_approval",
                         "archived": false,
+                        "config": {
+                            "model": "claude-opus-5-5",
+                            "effort": "xhigh",
+                            "fast_mode": true,
+                        },
                         "created_at": 1,
                         "updated_at": 2,
                     },
@@ -342,6 +352,14 @@ fn golden_host_messages() {
 }
 
 #[test]
+fn threads_from_before_configs_get_the_default() {
+    let mut json = serde_json::to_value(thread()).unwrap();
+    json.as_object_mut().unwrap().remove("config");
+    let thread: Thread = serde_json::from_value(json).unwrap();
+    assert_eq!(thread.config, RunConfig::default());
+}
+
+#[test]
 fn create_thread_worktree_defaults_to_false() {
     let command: Command = serde_json::from_value(json!({
         "type": "create_thread",
@@ -357,6 +375,7 @@ fn create_thread_worktree_defaults_to_false() {
             harness: HarnessId::CLAUDE_CODE,
             title: None,
             worktree: false,
+            config: RunConfig::default(),
         }
     );
 }
@@ -380,6 +399,11 @@ fn every_message_round_trips() {
             harness: HarnessId::new("someday_agent"),
             title: Some("New".into()),
             worktree: true,
+            config: RunConfig::default(),
+        }),
+        request(Command::SetThreadConfig {
+            thread_id: THREAD,
+            config: thread().config,
         }),
         request(Command::RenameThread {
             thread_id: THREAD,
@@ -404,21 +428,31 @@ fn every_message_round_trips() {
         id: RequestId::from_uuid(uuid(9)),
         result: Ok(reply),
     };
+    let harness = HarnessInfo {
+        id: HarnessId::CODEX,
+        name: "Codex".into(),
+        available: false,
+        version: None,
+        models: vec![ModelInfo {
+            id: "gpt-5-codex".into(),
+            label: "GPT-5 Codex".into(),
+            description: Some("For code".into()),
+            efforts: vec![Effort::Low, Effort::High],
+            fast_mode: false,
+        }],
+        default_model: Some("gpt-5-codex".into()),
+    };
     let host = [
         response(Reply::Ok),
         response(Reply::Project { project: project() }),
         response(Reply::Harnesses {
-            harnesses: vec![HarnessInfo {
-                id: HarnessId::CODEX,
-                name: "Codex".into(),
-                available: false,
-                version: None,
-            }],
+            harnesses: vec![harness.clone()],
         }),
         HostMessage::HostSnapshot {
             state: HostState {
                 projects: vec![project()],
                 threads: vec![thread()],
+                harnesses: vec![harness],
             },
         },
         HostMessage::HostEvent {

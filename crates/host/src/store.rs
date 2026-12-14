@@ -218,6 +218,7 @@ mod tests {
             worktree: None,
             status: ThreadStatus::Idle,
             archived: false,
+            config: Default::default(),
             created_at: Timestamp(1),
             updated_at: Timestamp(1),
         }

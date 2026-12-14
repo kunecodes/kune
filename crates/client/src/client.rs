@@ -8,7 +8,7 @@ use gpui::{App, AppContext, AsyncApp, Entity, Global, Task, WeakEntity};
 use protocol::{
     ApprovalDecision, ApprovalId, ClientMessage, Command, ContentBlock, DeviceId, ErrorCode,
     HarnessId, HarnessInfo, HostMessage, HostPath, Project, ProjectId, ProtocolError,
-    ProtocolVersion, Reply, RequestId, Seq, Stream, Thread, ThreadId,
+    ProtocolVersion, Reply, RequestId, RunConfig, Seq, Stream, Thread, ThreadId,
 };
 use tokio::sync::mpsc::{self, error::TrySendError};
 
@@ -201,6 +201,7 @@ impl Client {
         harness: HarnessId,
         title: Option<String>,
         worktree: bool,
+        config: RunConfig,
         cx: &App,
     ) -> Task<Result<Thread, ClientError>> {
         let command = Command::CreateThread {
@@ -208,8 +209,18 @@ impl Client {
             harness,
             title,
             worktree,
+            config,
         };
         self.request_as(command, cx, thread)
+    }
+
+    pub fn set_thread_config(
+        &self,
+        thread_id: ThreadId,
+        config: RunConfig,
+        cx: &App,
+    ) -> Task<Result<Thread, ClientError>> {
+        self.request_as(Command::SetThreadConfig { thread_id, config }, cx, thread)
     }
 
     pub fn rename_thread(
@@ -777,6 +788,7 @@ mod tests {
         let state = protocol::HostState {
             projects: vec![project("a")],
             threads: vec![],
+            harnesses: vec![],
         };
         host.send(HostMessage::HostSnapshot { state });
         let event = |name| protocol::HostEvent::ProjectAdded(project(name));
@@ -795,6 +807,7 @@ mod tests {
         let state = protocol::HostState {
             projects: vec![project("c")],
             threads: vec![],
+            harnesses: vec![],
         };
         next.send(HostMessage::HostSnapshot { state });
         cx.run_until_parked();

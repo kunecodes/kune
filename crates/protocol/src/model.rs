@@ -77,6 +77,87 @@ pub struct HarnessInfo {
     pub name: String,
     pub available: bool,
     pub version: Option<String>,
+    #[serde(default)]
+    pub models: Vec<ModelInfo>,
+    #[serde(default)]
+    pub default_model: Option<String>,
+}
+
+impl HarnessInfo {
+    pub fn model(&self, config: &RunConfig) -> Option<&ModelInfo> {
+        let find = |id: Option<&String>| self.models.iter().find(|model| Some(&model.id) == id);
+        find(config.model.as_ref())
+            .or_else(|| find(self.default_model.as_ref()))
+            .or(self.models.first())
+    }
+
+    pub fn fit(&self, config: &RunConfig) -> RunConfig {
+        let Some(model) = self.model(config) else {
+            return config.clone();
+        };
+        RunConfig {
+            model: Some(model.id.clone()),
+            effort: (config.effort)
+                .filter(|effort| model.efforts.contains(effort))
+                .or_else(|| model.default_effort()),
+            fast_mode: config.fast_mode && model.fast_mode,
+        }
+    }
+}
+
+#[derive(Clone, PartialEq, Eq, Debug, Serialize, Deserialize)]
+pub struct ModelInfo {
+    pub id: String,
+    pub label: String,
+    #[serde(default)]
+    pub description: Option<String>,
+    /// Lowest first.
+    #[serde(default)]
+    pub efforts: Vec<Effort>,
+    #[serde(default)]
+    pub fast_mode: bool,
+}
+
+impl ModelInfo {
+    pub fn default_effort(&self) -> Option<Effort> {
+        [Effort::High, Effort::Medium]
+            .into_iter()
+            .find(|effort| self.efforts.contains(effort))
+            .or(self.efforts.first().copied())
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Effort {
+    Low,
+    Medium,
+    High,
+    XHigh,
+    Max,
+    #[serde(other)]
+    Unknown,
+}
+
+impl Effort {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Effort::Low => "low",
+            Effort::Medium => "medium",
+            Effort::High => "high",
+            Effort::XHigh => "xhigh",
+            Effort::Max => "max",
+            Effort::Unknown => "unknown",
+        }
+    }
+}
+
+#[derive(Clone, Default, PartialEq, Eq, Debug, Serialize, Deserialize)]
+#[serde(default)]
+pub struct RunConfig {
+    pub model: Option<String>,
+    pub effort: Option<Effort>,
+    pub fast_mode: bool,
 }
 
 #[derive(Clone, PartialEq, Eq, Debug, Serialize, Deserialize)]
@@ -96,6 +177,9 @@ pub struct Thread {
     pub worktree: Option<Worktree>,
     pub status: ThreadStatus,
     pub archived: bool,
+    /// Added in 0.4; older records and hosts leave it out.
+    #[serde(default)]
+    pub config: RunConfig,
     pub created_at: Timestamp,
     pub updated_at: Timestamp,
 }
@@ -342,5 +426,79 @@ mod tests {
         assert_eq!(HarnessId::new("codex".to_owned()), HarnessId::CODEX);
         let parsed: HarnessId = serde_json::from_str("\"claude_code\"").unwrap();
         assert_eq!(parsed, HarnessId::CLAUDE_CODE);
+    }
+
+    #[test]
+    fn efforts_are_named_as_the_clis_spell_them() {
+        use Effort::*;
+        for effort in [Low, Medium, High, XHigh, Max] {
+            assert_eq!(serde_json::to_value(effort).unwrap(), effort.as_str());
+        }
+        let parsed: Effort = serde_json::from_str("\"minimal\"").unwrap();
+        assert_eq!(parsed, Unknown);
+    }
+
+    #[test]
+    fn configs_fit_the_harness() {
+        let model = |id: &str, efforts: &[Effort], fast_mode| ModelInfo {
+            id: id.into(),
+            label: id.into(),
+            description: None,
+            efforts: efforts.to_vec(),
+            fast_mode,
+        };
+        let info = HarnessInfo {
+            id: HarnessId::CLAUDE_CODE,
+            name: "Claude Code".into(),
+            available: true,
+            version: None,
+            models: vec![
+                model("small", &[], false),
+                model("big", &[Effort::Low, Effort::High], true),
+                model("mid", &[Effort::Low, Effort::Medium], false),
+            ],
+            default_model: Some("big".into()),
+        };
+        let fit = |model: Option<&str>, effort, fast_mode| {
+            info.fit(&RunConfig {
+                model: model.map(Into::into),
+                effort,
+                fast_mode,
+            })
+        };
+        let config = |model: &str, effort, fast_mode| RunConfig {
+            model: Some(model.into()),
+            effort,
+            fast_mode,
+        };
+
+        assert_eq!(
+            fit(None, None, false),
+            config("big", Some(Effort::High), false)
+        );
+        assert_eq!(
+            fit(Some("gone"), Some(Effort::Low), true),
+            config("big", Some(Effort::Low), true)
+        );
+        assert_eq!(
+            fit(Some("mid"), Some(Effort::Max), true),
+            config("mid", Some(Effort::Medium), false)
+        );
+        assert_eq!(
+            fit(Some("small"), Some(Effort::High), false),
+            config("small", None, false)
+        );
+
+        let bare = HarnessInfo {
+            models: vec![],
+            default_model: None,
+            ..info.clone()
+        };
+        let config = RunConfig {
+            model: Some("x".into()),
+            effort: Some(Effort::Max),
+            fast_mode: true,
+        };
+        assert_eq!(bare.fit(&config), config);
     }
 }

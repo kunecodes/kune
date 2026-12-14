@@ -13,19 +13,20 @@ use gpui::{
 use markdown::Markdown;
 use protocol::{
     Approval, ApprovalDecision, ApprovalId, ContentBlock, DEFAULT_THREAD_TITLE, HarnessId, ItemId,
-    ItemKind, ItemStatus, ProjectId, ThreadId,
+    ItemKind, ItemStatus, ProjectId, RunConfig, ThreadId,
 };
 use theme::ActiveTheme;
 use ui::{
-    Button, ButtonSize, ButtonVariant, Color, IconName, IconSize, InputSize, Scrollbar,
-    Shelf, ShelfItem, Spinner, Text, TextInput, TextInputEvent, TextSelection, TextSize, Tooltip, TooltipExt,
-    keep_press,
+    Button, ButtonSize, ButtonVariant, Color, IconName, IconSize, InputSize, Scrollbar, Shelf,
+    ShelfItem, Spinner, Text, TextInput, TextInputEvent, TextSelection, TextSize, Tooltip,
+    TooltipExt, keep_press,
 };
 
 use crate::{
     AllowApproval, AllowApprovalForSession, CONTEXT, DenyApproval, Interrupt, StopSession,
     blocks::{self, Block, Fold},
     composer::{self, SendMode, Shape},
+    model_picker::ModelPicker,
     motion::{self, Heights, Measured, Motion},
     timeline::{self, Copied, Timeline, TurnStatus},
     title::title_from_message,
@@ -57,6 +58,7 @@ struct Draft {
     project_id: ProjectId,
     harness: HarnessId,
     worktree: bool,
+    config: RunConfig,
 }
 
 struct Opened {
@@ -133,6 +135,7 @@ impl ThreadView {
             project_id,
             harness,
             worktree,
+            config: RunConfig::default(),
         };
         Self::build(Mode::Draft(draft), window, cx)
     }
@@ -521,8 +524,14 @@ impl ThreadView {
     fn start_thread(&mut self, draft: Draft, text: String, cx: &mut Context<Self>) {
         let project_id = draft.project_id;
         let title = title_from_message(&text);
-        let created =
-            Client::global(cx).create_thread(project_id, draft.harness, title, draft.worktree, cx);
+        let created = Client::global(cx).create_thread(
+            project_id,
+            draft.harness,
+            title,
+            draft.worktree,
+            draft.config,
+            cx,
+        );
         cx.spawn(async move |this, cx| {
             let result = created.await;
             this.update(cx, |this, cx| match result {
@@ -724,6 +733,48 @@ impl ThreadView {
                 ButtonVariant::Accent,
             ));
         Some(item)
+    }
+
+    fn model_picker(&self, radius: Pixels, cx: &mut Context<Self>) -> Option<ModelPicker> {
+        let host = self.host_store.read(cx);
+        let (harness, config) = match &self.mode {
+            Mode::Draft(draft) => (&draft.harness, &draft.config),
+            Mode::Thread(opened) => {
+                let thread = host.thread(opened.thread_id)?;
+                (&thread.harness, &thread.config)
+            }
+        };
+        let (harness, config) = (host.harness(harness)?.clone(), config.clone());
+        let picker = ModelPicker::new("composer-model", harness, &config)
+            .radius(radius)
+            .on_change(
+                cx.listener(|this, config: &RunConfig, _, cx| this.set_config(config.clone(), cx)),
+            );
+        Some(picker)
+    }
+
+    fn set_config(&mut self, config: RunConfig, cx: &mut Context<Self>) {
+        let thread_id = match &mut self.mode {
+            Mode::Draft(draft) => {
+                draft.config = config;
+                cx.notify();
+                return;
+            }
+            Mode::Thread(opened) => opened.thread_id,
+        };
+        let set = Client::global(cx).set_thread_config(thread_id, config, cx);
+        cx.spawn(async move |this, cx| {
+            let Err(err) = set.await else {
+                return;
+            };
+            tracing::warn!(%thread_id, "couldn't change the model: {err}");
+            this.update(cx, |this, cx| {
+                this.error = Some(err.to_string().into());
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
     }
 
     fn session_open(&self, cx: &App) -> bool {
@@ -1028,6 +1079,7 @@ impl ThreadView {
                 sending: self.sending,
             }
         };
+        let picker = self.model_picker(frame.control_radius, cx);
         let stop = matches!(mode, SendMode::Stop { .. });
         let send = composer::send_button(
             mode,
@@ -1046,7 +1098,7 @@ impl ThreadView {
             .items_center()
             .gap(px(2.))
             .child(composer::access_trigger(frame.control_radius, cx))
-            .child(composer::model_trigger(frame.control_radius, cx))
+            .children(picker)
             .child(send)
             .child(self.shape.measure_controls());
         let attach = composer::attach_button(frame.control_radius, cx);

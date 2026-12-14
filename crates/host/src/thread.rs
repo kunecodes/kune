@@ -1,8 +1,9 @@
 use std::{collections::HashSet, path::PathBuf, sync::Arc, time::Duration};
 
 use protocol::{
-    ApprovalDecision, ApprovalId, ContentBlock, EndReason, HarnessId, HostMessage, ItemStatus, Seq,
-    Session, SessionId, ThreadEvent, ThreadId, ThreadState, ThreadStatus, Timestamp, TurnOutcome,
+    ApprovalDecision, ApprovalId, ContentBlock, EndReason, HarnessId, HostMessage, ItemStatus,
+    RunConfig, Seq, Session, SessionId, ThreadEvent, ThreadId, ThreadState, ThreadStatus,
+    Timestamp, TurnOutcome,
 };
 use tokio::{
     sync::{broadcast, mpsc, oneshot},
@@ -121,6 +122,8 @@ impl ThreadHandle {
 
 struct Running {
     session: Session,
+    // What it was started with; a message for another config restarts it.
+    config: RunConfig,
     input: mpsc::Sender<HarnessInput>,
     output: mpsc::Receiver<HarnessOutput>,
 }
@@ -269,8 +272,12 @@ impl Owner {
                 if turn_running {
                     return Err(HostError::InvalidState("a turn is already running".into()));
                 }
+                let config = self.run_config().await?;
+                if (self.session.as_ref()).is_some_and(|running| running.config != config) {
+                    self.end_idle_session().await;
+                }
                 if self.session.is_none() {
-                    self.start_session().await?;
+                    self.start_session(config).await?;
                 }
                 HarnessInput::UserMessage(content)
             }
@@ -349,7 +356,33 @@ impl Owner {
         })
     }
 
-    async fn start_session(&mut self) -> Result<(), HostError> {
+    async fn run_config(&self) -> Result<RunConfig, HostError> {
+        let thread_id = self.thread_id;
+        (self
+            .shared
+            .with(move |core| core.run_config(thread_id))
+            .await?)
+            .ok_or_else(|| HostError::NotFound(format!("thread {thread_id}")))
+    }
+
+    // Between turns, so nothing is cut short; waits up to the stop grace for it to exit.
+    async fn end_idle_session(&mut self) {
+        let Some(running) = &self.session else {
+            return;
+        };
+        let _ = running.input.try_send(HarnessInput::Stop);
+        let deadline = Instant::now() + self.stop_grace;
+        while self.session.is_some() {
+            tokio::select! {
+                output = next_output(&mut self.session) => self.on_output(output).await,
+                () = tokio::time::sleep_until(deadline) => {
+                    self.end_session(EndReason::Stopped).await;
+                }
+            }
+        }
+    }
+
+    async fn start_session(&mut self, config: RunConfig) -> Result<(), HostError> {
         let Some(harness) = self.harness.clone() else {
             return Err(HostError::InvalidState(format!(
                 "harness {} is not available",
@@ -363,7 +396,7 @@ impl Owner {
             thread_id: self.thread_id,
             cwd: self.cwd.clone(),
             resume,
-            model: None,
+            config: config.clone(),
         })?;
         let mut session = Session {
             id: session_id,
@@ -394,6 +427,7 @@ impl Owner {
             .await?;
         self.session = Some(Running {
             session,
+            config,
             input,
             output,
         });

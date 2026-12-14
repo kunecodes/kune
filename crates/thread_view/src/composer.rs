@@ -5,9 +5,9 @@ use std::{
 };
 
 use gpui::{
-    App, ClickEvent, ElementId, FontWeight, InteractiveElement, IntoElement, ParentElement, Pixels,
-    Point, SharedString, StatefulInteractiveElement, Styled, Window, canvas, div, ease_out_quint,
-    point, prelude::FluentBuilder, px,
+    App, ClickEvent, ElementId, InteractiveElement, IntoElement, ParentElement, Pixels, Point,
+    SharedString, StatefulInteractiveElement, Styled, Window, canvas, div, ease_out_quint, point,
+    prelude::FluentBuilder, px,
 };
 use theme::ActiveTheme;
 use ui::{Icon, IconName, IconSize, Side, Spinner, TextInput, Tooltip, TooltipExt};
@@ -28,8 +28,6 @@ const MORPH: Duration = Duration::from_millis(200);
 const SEND_GAP: Pixels = px(4.);
 
 const ACCESS_PLACEHOLDER: &str = "Supervised";
-const MODEL_PLACEHOLDER: &str = "Opus 4.7";
-const EFFORT_PLACEHOLDER: &str = "High";
 
 #[derive(Default)]
 pub(crate) struct Shape {
@@ -215,39 +213,6 @@ pub(crate) fn access_trigger(radius: Pixels, cx: &App) -> impl IntoElement {
                 .group_hover("composer-access", move |style| style.text_color(text)),
         )
         .child(ACCESS_PLACEHOLDER)
-}
-
-pub(crate) fn model_trigger(radius: Pixels, cx: &App) -> impl IntoElement {
-    let colors = &cx.theme().colors;
-    let (hover, text) = (colors.hover, colors.text);
-    div()
-        .id("composer-model")
-        .group("composer-model")
-        .flex_none()
-        .h(CONTROL)
-        .px(px(8.))
-        .flex()
-        .items_center()
-        .gap(px(6.))
-        .rounded(radius)
-        .text_size(px(13.))
-        .text_color(colors.muted)
-        .whitespace_nowrap()
-        .cursor_pointer()
-        .hover(move |style| style.bg(hover).text_color(text))
-        .child(
-            div()
-                .font_weight(FontWeight::MEDIUM)
-                .text_color(text)
-                .child(MODEL_PLACEHOLDER),
-        )
-        .child(EFFORT_PLACEHOLDER)
-        .child(
-            Icon::new(IconName::ChevronDown)
-                .icon_size(IconSize::XSmall)
-                .text_color(colors.muted)
-                .group_hover("composer-model", move |style| style.text_color(text)),
-        )
 }
 
 pub(crate) enum SendMode {
