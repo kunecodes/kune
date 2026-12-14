@@ -35,12 +35,7 @@ which = "8.0.7"
 x25519-dalek = { version = "3.0.0", features = ["static_secrets"] }
 zeroize = "1.9.2"
 
-# Syntax highlighting runs regexes on the UI thread; unoptimized it's too slow even in dev.
-[profile.dev.package]
-bincode.opt-level = 3
-fancy-regex.opt-level = 3
-flate2.opt-level = 3
-miniz_oxide.opt-level = 3
-regex-automata.opt-level = 3
-regex-syntax.opt-level = 3
-syntect.opt-level = 3
+# Dependencies (GPUI, layout, text, syntax highlighting) are too slow unoptimized to animate at
+# the display's rate; our own crates stay unoptimized so rebuilds stay fast.
+[profile.dev.package."*"]
+opt-level = 3
