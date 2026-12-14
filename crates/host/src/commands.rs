@@ -1,11 +1,14 @@
 use std::path::{Path, PathBuf};
 
 use protocol::{
-    Command, ContentBlock, DEFAULT_THREAD_TITLE, HarnessId, HostEvent, HostPath, Project,
+    Command, ContentBlock, DEFAULT_THREAD_TITLE, Effort, HarnessId, HostEvent, HostPath, Project,
     ProjectId, Reply, RunConfig, Thread, ThreadId, ThreadStatus, Timestamp,
 };
 
-use crate::{HostError, attachments, git, project_icon, shared::Shared, thread::ThreadCommand};
+use crate::{
+    HostError, attachments, git, harness::GenerateOptions, project_icon, shared::Shared,
+    thread::ThreadCommand,
+};
 
 pub(crate) async fn handle(core: &Shared, command: Command) -> Result<Reply, HostError> {
     match command {
@@ -87,6 +90,11 @@ pub(crate) async fn handle(core: &Shared, command: Command) -> Result<Reply, Hos
             let harnesses = core.with(|core| core.harness_infos()).await?;
             Ok(Reply::Harnesses { harnesses })
         }
+        Command::GenerateText {
+            harness,
+            model,
+            prompt,
+        } => generate_text(core, harness, model, prompt).await,
         Command::Unknown => Err(HostError::Unsupported("unknown command".into())),
     }
 }
@@ -267,6 +275,28 @@ async fn create_thread(
         Ok(Reply::Thread { thread })
     })
     .await?
+}
+
+// Short text needs little thinking: low effort, where the model takes it.
+async fn generate_text(
+    core: &Shared,
+    harness_id: HarnessId,
+    model: Option<String>,
+    prompt: String,
+) -> Result<Reply, HostError> {
+    if prompt.trim().is_empty() {
+        return Err(HostError::InvalidRequest("the prompt is empty".into()));
+    }
+    let id = harness_id.clone();
+    let harness = (core.with(move |core| core.harness(&id)).await?)
+        .ok_or_else(|| HostError::InvalidState(format!("harness {harness_id} is not available")))?;
+    let config = harness.info().fit(&RunConfig {
+        model,
+        effort: Some(Effort::Low),
+        ..RunConfig::default()
+    });
+    let text = harness.generate(GenerateOptions { prompt, config }).await?;
+    Ok(Reply::Text { text })
 }
 
 // `change` returns whether it changed anything; if not, nothing is stored or sent.

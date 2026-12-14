@@ -6,10 +6,14 @@ use protocol::{
 use serde_json::json;
 use tokio::sync::mpsc;
 
-use super::{Harness, HarnessError, HarnessInput, HarnessOutput, HarnessSession, StartOptions};
+use super::{
+    GenerateOptions, Generation, Harness, HarnessError, HarnessInput, HarnessOutput,
+    HarnessSession, StartOptions,
+};
 
 pub struct FakeHarness {
     reply: String,
+    generated: String,
     hold: bool,
     ask: bool,
     ignore_stop: bool,
@@ -20,6 +24,7 @@ impl FakeHarness {
     pub const DEFAULT_REPLY: &str = "Done.";
     pub const COMMAND: &str = "touch fake.txt";
     pub const DENIED: &str = "The user denied this.";
+    pub const DEFAULT_GENERATED: &str = "Generated text";
 
     pub fn id() -> HarnessId {
         HarnessId::new("fake")
@@ -32,10 +37,17 @@ impl FakeHarness {
     pub fn with_reply(reply: impl Into<String>) -> Self {
         Self {
             reply: reply.into(),
+            generated: Self::DEFAULT_GENERATED.into(),
             hold: false,
             ask: false,
             ignore_stop: false,
         }
+    }
+
+    // What `generate` answers, whatever the prompt.
+    pub fn generating(mut self, text: impl Into<String>) -> Self {
+        self.generated = text.into();
+        self
     }
 
     // Turns stream the reply, then stay open until interrupted.
@@ -98,6 +110,11 @@ impl Harness for FakeHarness {
         };
         tokio::spawn(script.run());
         Ok(session)
+    }
+
+    fn generate(&self, _options: GenerateOptions) -> Generation {
+        let generated = self.generated.clone();
+        Box::pin(async move { Ok(generated) })
     }
 }
 

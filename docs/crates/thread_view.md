@@ -90,7 +90,9 @@ One open thread, or a new thread's draft, as a workspace tab: the timeline above
 - Sending clears the composer and calls `Client::send_message` with a text block (unless the text is blank) and an `Attachment` block per attachment. If that fails, the text and the attachments come back, unless something new was typed or attached meanwhile, and the error shows in red under the composer until the next send.
 - While `active_turn` is set the button is Stop (accent, filled square), which calls `Client::interrupt`. Escape does the same; when no turn runs (and in a draft), escape passes on.
 - `StopSession` calls `Client::stop_thread` while the thread has a session without `ended_at` (and passes on otherwise). The host ends the session, interrupting any turn, even if the agent ignores `Interrupt`.
-- Auto-title: when the first user message is sent to a thread still titled `DEFAULT_THREAD_TITLE`, and the send succeeds, the thread is renamed to the message's first non-blank line, cut to 60 characters at a word boundary (if that keeps at least 40) with "…". A message with no text is titled from its first attachment's name.
+- Auto-title: when the first user message is sent to a thread still titled `DEFAULT_THREAD_TITLE`, and the send succeeds, the text generation model writes its title (`Client::generate_text` with `title::title_prompt`: at most 4000 characters of the message, asking for 2 to 6 words) while the thread keeps the default title. The model is `settings.text_generation_model` while the host has that harness (available), else `settings.default_harness` with its default model. The answer is cleaned up (`title::clean_generated`: first line, no quotes, markdown, "Title:" or trailing period, cut like below).
+  - With no model, no text in the message, or the generation failing (logged), the title is the message's first non-blank line instead, cut to 60 characters at a word boundary (if that keeps at least 40) with "…"; a message with no text is titled from its first attachment's name.
+  - The thread is renamed only if it still has the default title (not renamed by hand meanwhile). It runs on the app, not the view, so closing the tab doesn't lose it.
 
 ## Attachments
 
@@ -141,7 +143,7 @@ The [`model_picker`](model_picker.md) crate's `ModelPicker` with its default chi
 ## Drafts
 
 - New thread opens a draft, not a thread: nothing exists on the host yet, and closing the tab leaves nothing behind.
-- The first send creates the thread: `Client::create_thread` with the draft's project, harness, `worktree` and model config (the default until picked), titled from the message the same way as the auto-title. The view then opens the thread's store in place of the draft (the composer, its focus and the start screen stay), emits `Created`, and sends the message to it.
+- The first send creates the thread: `Client::create_thread` with the draft's project, harness, `worktree` and model config (the default until picked) and the default title; the auto-title renames it once the message is sent. The view then opens the thread's store in place of the draft (the composer, its focus and the start screen stay), emits `Created`, and sends the message to it.
 - If creating fails, the view stays a draft; the text comes back and the error shows. If the send fails after that, the thread stays, and the view is that thread.
 
 ## Start screen
@@ -156,12 +158,12 @@ The [`model_picker`](model_picker.md) crate's `ModelPicker` with its default chi
 
 ## Tests
 
-- `title.rs`: unit tests for the auto-title.
+- `title.rs`: unit tests for the auto-title, the title prompt and cleaning up a generated title.
 - `blocks.rs`: which runs fold and when, a finished turn's "Worked" fold (closed and open) and answer footer, turns that don't fold, and where a splice starts and ends.
 - `motion.rs`: a click mid-way turns a motion around without a jump.
 - `attachments.rs`: sizes, pasted bitmaps becoming PNGs, which names get a preview.
 - `tools.rs`: line diff counts (edits, `MultiEdit`, writes), commands without `cd`, notes from output (exit codes, denials, search hits, tones), paths under the root, MCP names, durations and thought previews.
-- `tests/thread_view.rs`, against a real `Host` with a `FakeHarness`: a pasted image uploads (send waits for it) and goes with the message's text in a draft's first message (an `Attachment` of kind `Image` named "Pasted image.png", the bytes on the host, the thread titled from the text, the composer empty again); two sent images open in the viewer, right / left page between them (stopping at the ends) and escape closes it; typing and pressing enter in a thread streams the reply and titles the thread from the first message only; a draft's first message creates the thread (titled from the message, with the draft's harness), emits `Created`, turns the view into the thread and streams the reply; with an asking harness, `DenyApproval` and `AllowApprovalForSession` answer the shown approval (tool `Failed`, then `Completed`) and the next turn doesn't ask; `CycleAccess` in a draft creates the thread on full access (no asking), and again sets the thread back to supervised (asking again).
+- `tests/thread_view.rs`, against a real `Host` with a `FakeHarness`: a pasted image uploads (send waits for it) and goes with the message's text in a draft's first message (an `Attachment` of kind `Image` named "Pasted image.png", the bytes on the host, the thread titled from the text, the composer empty again); two sent images open in the viewer, right / left page between them (stopping at the ends) and escape closes it; typing and pressing enter in a thread streams the reply and titles the thread from the first message only; with the default harness set to the fake one, a draft's thread is created as "New thread" and renamed to the generated title, cleaned up; without a model, to the first line; a draft's first message creates the thread (titled from the message, with the draft's harness), emits `Created`, turns the view into the thread and streams the reply; with an asking harness, `DenyApproval` and `AllowApprovalForSession` answer the shown approval (tool `Failed`, then `Completed`) and the next turn doesn't ask; `CycleAccess` in a draft creates the thread on full access (no asking), and again sets the thread back to supervised (asking again).
 - `access.rs`: cycling wraps, and needs two levels. `lib.rs`: `shift-tab` resolves to `CycleAccess` in the composer, the timeline, the sidebar and the shell, and to the text input's own outside the thread view.
 
 ## Not yet

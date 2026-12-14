@@ -285,6 +285,24 @@ impl Client {
         })
     }
 
+    pub fn generate_text(
+        &self,
+        harness: HarnessId,
+        model: Option<String>,
+        prompt: String,
+        cx: &App,
+    ) -> Task<Result<String, ClientError>> {
+        let command = Command::GenerateText {
+            harness,
+            model,
+            prompt,
+        };
+        self.request_as(command, cx, |reply| match reply {
+            Reply::Text { text } => Some(text),
+            _ => None,
+        })
+    }
+
     /// `None` when the project has no icon, or the host is too old to look for one.
     pub fn project_icon(
         &self,

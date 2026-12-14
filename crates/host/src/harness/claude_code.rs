@@ -1,3 +1,4 @@
+mod generate;
 mod models;
 mod parser;
 mod process;
@@ -13,7 +14,9 @@ use protocol::{HarnessId, HarnessInfo};
 use tokio::process::Command;
 
 use self::{parser::Parser, process::Process};
-use super::{Harness, HarnessError, HarnessOutput, HarnessSession, StartOptions};
+use super::{
+    GenerateOptions, Generation, Harness, HarnessError, HarnessOutput, HarnessSession, StartOptions,
+};
 
 // `--permission-prompt-tool stdio` is undocumented but needed: without it `--permission-prompts
 // host` denies every prompt instead of sending `can_use_tool` requests. Allowing
@@ -115,6 +118,14 @@ impl Harness for ClaudeCode {
         let parser = Parser::new(options.session_id, Some(harness_session_id));
         tokio::spawn(Process::new(child, parser, io).run());
         Ok(session)
+    }
+
+    fn generate(&self, options: GenerateOptions) -> Generation {
+        let binary = self.binary.clone();
+        Box::pin(async move {
+            let binary = binary.ok_or_else(|| HarnessError::NotInstalled(Self::NAME.to_owned()))?;
+            generate::run(&binary, options).await
+        })
     }
 }
 

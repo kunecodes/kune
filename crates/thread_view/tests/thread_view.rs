@@ -5,8 +5,10 @@ use futures::{FutureExt, future::BoxFuture};
 use gpui::{ClipboardItem, Image, ImageFormat, TestAppContext};
 use host::{FakeHarness, Host, HostConfig};
 use identity::Identity;
-use protocol::{Access, AttachmentKind, ContentBlock, ItemKind, ItemStatus, Project};
-use settings::{DeviceSettings, SyncedSettings};
+use protocol::{
+    Access, AttachmentKind, ContentBlock, DEFAULT_THREAD_TITLE, ItemKind, ItemStatus, Project,
+};
+use settings::{DeviceSettings, Settings, SyncedSettings};
 use tempfile::TempDir;
 use theme::Theme;
 use thread_view::{
@@ -159,7 +161,7 @@ async fn a_drafts_first_message_creates_the_thread(cx: &mut TestAppContext) {
     })
     .await;
     let thread = host_store.read_with(cx, |store, _| store.threads(project_id).active[0].clone());
-    assert_eq!(thread.title, "Add a dark theme");
+    assert_eq!(thread.title, DEFAULT_THREAD_TITLE);
     assert_eq!(thread.harness, FakeHarness::id());
     cx.condition(&view, |view, _| view.thread_id().is_some())
         .await;
@@ -183,6 +185,44 @@ async fn a_drafts_first_message_creates_the_thread(cx: &mut TestAppContext) {
     store.read_with(cx, |store, _| {
         assert_eq!(store.items()[1].kind, assistant("Sure"));
     });
+    // No text generation model here, so it's titled from the message.
+    cx.condition(&host_store, |store, _| {
+        store.thread(thread.id).unwrap().title == "Add a dark theme"
+    })
+    .await;
+    setup.host.shutdown().await;
+}
+
+#[gpui::test]
+async fn the_text_generation_model_titles_a_new_thread(cx: &mut TestAppContext) {
+    let harness = FakeHarness::with_reply("Sure").generating("\"Dark theme support.\"");
+    let setup = setup(harness, cx).await;
+    let project_id = setup.project.id;
+    let host_store = cx.update(|cx| {
+        cx.update_settings(|settings| settings.default_harness = FakeHarness::id().to_string());
+        Client::global(cx).host_store()
+    });
+    cx.condition(&host_store, |store, _| {
+        store.harness(&FakeHarness::id()).is_some()
+    })
+    .await;
+
+    let (view, cx) = cx.add_window_view(|window, cx| {
+        ThreadView::draft(project_id, FakeHarness::id(), false, window, cx)
+    });
+    view.update_in(cx, |view, window, cx| view.focus_composer(window, cx));
+    cx.simulate_input("Add a dark theme");
+    cx.simulate_keystrokes("enter");
+    cx.condition(&host_store, |store, _| {
+        store.threads(project_id).active.len() == 1
+    })
+    .await;
+    let thread = host_store.read_with(cx, |store, _| store.threads(project_id).active[0].clone());
+    assert_eq!(thread.title, DEFAULT_THREAD_TITLE);
+    cx.condition(&host_store, |store, _| {
+        store.thread(thread.id).unwrap().title == "Dark theme support"
+    })
+    .await;
     setup.host.shutdown().await;
 }
 
@@ -398,8 +438,10 @@ async fn a_pasted_image_is_uploaded_and_sent_with_the_message(cx: &mut TestAppCo
     assert_eq!(attachment.kind, AttachmentKind::Image);
     assert_eq!(attachment.name, "Pasted image.png");
     assert_eq!(std::fs::read(attachment.path.as_path()).unwrap(), png);
-    let thread = host_store.read_with(cx, |store, _| store.threads(project_id).active[0].clone());
-    assert_eq!(thread.title, "What's this?");
+    cx.condition(&host_store, |store, _| {
+        store.threads(project_id).active[0].title == "What's this?"
+    })
+    .await;
     assert!(
         !view.read_with(cx, |view, cx| view.can_send(cx)),
         "the composer is empty again"

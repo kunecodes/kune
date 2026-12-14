@@ -66,7 +66,7 @@ fn golden_client_messages() {
         },
         json!({
             "type": "hello",
-            "version": { "major": 0, "minor": 7 },
+            "version": { "major": 0, "minor": 8 },
             "device_id": ID_1,
             "client_name": "MacBook",
             "client_version": "0.1.0",
@@ -199,7 +199,7 @@ fn golden_host_messages() {
         },
         json!({
             "type": "welcome",
-            "version": { "major": 0, "minor": 7 },
+            "version": { "major": 0, "minor": 8 },
             "host_id": ID_2,
             "host_name": "Studio",
             "host_version": "0.1.0",
@@ -463,6 +463,11 @@ fn every_message_round_trips() {
         request(Command::Interrupt { thread_id: THREAD }),
         request(Command::StopThread { thread_id: THREAD }),
         request(Command::ListHarnesses),
+        request(Command::GenerateText {
+            harness: HarnessId::CLAUDE_CODE,
+            model: None,
+            prompt: "Title this".into(),
+        }),
         ClientMessage::Unsubscribe {
             stream: Stream::Host,
         },
@@ -515,6 +520,9 @@ fn every_message_round_trips() {
         response(Reply::AttachmentData {
             media_type: "image/png".into(),
             data: "iVBORw0K".into(),
+        }),
+        response(Reply::Text {
+            text: "Fix the build".into(),
         }),
         HostMessage::HostSnapshot {
             state: HostState {

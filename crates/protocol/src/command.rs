@@ -72,6 +72,13 @@ pub enum Command {
     GetAttachment {
         path: HostPath,
     },
+    /// Added in 0.8. A one-off answer from the harness, outside any thread: short text like a
+    /// thread's title. `model: None` is the harness's default.
+    GenerateText {
+        harness: HarnessId,
+        model: Option<String>,
+        prompt: String,
+    },
     /// A command from a newer client. The host answers `ErrorCode::Unsupported`.
     #[serde(other)]
     Unknown,
@@ -100,6 +107,9 @@ pub enum Reply {
         media_type: String,
         /// Base64.
         data: String,
+    },
+    Text {
+        text: String,
     },
     #[serde(other)]
     Unknown,

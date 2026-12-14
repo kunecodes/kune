@@ -107,6 +107,10 @@ impl Core {
         infos
     }
 
+    pub fn harness(&self, id: &HarnessId) -> Option<Arc<dyn Harness>> {
+        self.harnesses.get(id).cloned()
+    }
+
     pub fn started_owner(&self, thread_id: ThreadId) -> Option<ThreadHandle> {
         self.owners.get(&thread_id).cloned()
     }

@@ -1,7 +1,7 @@
 mod claude_code;
 mod fake;
 
-use std::{io, path::PathBuf};
+use std::{future::Future, io, path::PathBuf, pin::Pin};
 
 use protocol::{
     Access, ApprovalDecision, ApprovalId, ContentBlock, EndReason, HarnessInfo, RunConfig,
@@ -21,6 +21,19 @@ pub trait Harness: Send + Sync + 'static {
 
     /// Called inside the host runtime, so an adapter can `tokio::spawn` its tasks.
     fn start(&self, options: StartOptions) -> Result<HarnessSession, HarnessError>;
+
+    /// A one-off answer with no tools and no session left behind. Called inside the host
+    /// runtime.
+    fn generate(&self, options: GenerateOptions) -> Generation;
+}
+
+pub type Generation = Pin<Box<dyn Future<Output = Result<String, HarnessError>> + Send>>;
+
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub struct GenerateOptions {
+    pub prompt: String,
+    // Fitted to the harness; the access is ignored.
+    pub config: RunConfig,
 }
 
 #[derive(Clone, PartialEq, Eq, Debug)]
@@ -97,4 +110,6 @@ pub enum HarnessError {
         #[source]
         source: io::Error,
     },
+    #[error("{name} couldn't generate text: {message}")]
+    Generate { name: String, message: String },
 }

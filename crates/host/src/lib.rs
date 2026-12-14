@@ -15,8 +15,8 @@ pub use config::HostConfig;
 pub use connection::Connection;
 pub use error::HostError;
 pub use harness::{
-    ClaudeCode, FakeHarness, Harness, HarnessError, HarnessInput, HarnessOutput, HarnessSession,
-    SessionIo, StartOptions,
+    ClaudeCode, FakeHarness, GenerateOptions, Generation, Harness, HarnessError, HarnessInput,
+    HarnessOutput, HarnessSession, SessionIo, StartOptions,
 };
 pub use host::Host;
 pub use store::{Store, StoreError};

@@ -453,6 +453,26 @@ async fn lists_the_harnesses() {
 }
 
 #[tokio::test]
+async fn generates_text() {
+    let (_dir, host) = fake("Done");
+    let mut client = Client::connect(&host).await;
+    let generate = |harness: HarnessId, prompt: &str| Command::GenerateText {
+        harness,
+        model: None,
+        prompt: prompt.into(),
+    };
+    match client.request(generate(FakeHarness::id(), "a title")).await {
+        Ok(protocol::Reply::Text { text }) => assert_eq!(text, FakeHarness::DEFAULT_GENERATED),
+        other => panic!("expected text, got {other:?}"),
+    }
+    let error = (client.request(generate(FakeHarness::id(), "  ")).await).unwrap_err();
+    assert_eq!(error.code, ErrorCode::InvalidRequest);
+    let error = (client.request(generate(HarnessId::CODEX, "a title")).await).unwrap_err();
+    assert_eq!(error.code, ErrorCode::InvalidState);
+    host.shutdown().await;
+}
+
+#[tokio::test]
 async fn removing_the_project_stops_its_threads() {
     let (_dir, host) = holding("Working");
     let mut client = Client::connect(&host).await;

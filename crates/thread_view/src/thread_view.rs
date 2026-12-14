@@ -37,7 +37,7 @@ use crate::{
     composer::{self, SendMode, Shape},
     motion::{self, Heights, Measured, Motion},
     timeline::{self, Copied, Timeline, TurnStatus},
-    title::title_from_message,
+    title::{clean_generated, title_from_message, title_prompt},
 };
 
 const COLUMN_WIDTH: Pixels = px(760.);
@@ -123,6 +123,21 @@ impl Outgoing {
             title_from_message(&first.name)
         })
     }
+
+    fn auto_title(&self) -> Option<AutoTitle> {
+        Some(AutoTitle {
+            fallback: self.title()?,
+            prompt: title_prompt(&self.text),
+        })
+    }
+}
+
+// A thread's first message titles it with the text generation model's title once that's
+// back; until then it keeps the default title. Without a generated title, the message's first
+// line. Either way only if the thread wasn't renamed meanwhile.
+struct AutoTitle {
+    fallback: String,
+    prompt: Option<String>,
 }
 
 enum Mode {
@@ -594,7 +609,7 @@ impl ThreadView {
         }
     }
 
-    fn auto_title(&self, opened: &Opened, outgoing: &Outgoing, cx: &App) -> Option<String> {
+    fn auto_title(&self, opened: &Opened, outgoing: &Outgoing, cx: &App) -> Option<AutoTitle> {
         let first_message = !opened
             .store
             .read(cx)
@@ -607,17 +622,17 @@ impl ThreadView {
             .thread(opened.thread_id)
             .is_some_and(|thread| thread.title == DEFAULT_THREAD_TITLE);
         (first_message && untitled)
-            .then(|| outgoing.title())
+            .then(|| outgoing.auto_title())
             .flatten()
     }
 
     fn start_thread(&mut self, draft: Draft, outgoing: Outgoing, cx: &mut Context<Self>) {
         let project_id = draft.project_id;
-        let title = outgoing.title();
+        let title = outgoing.auto_title();
         let created = Client::global(cx).create_thread(
             project_id,
             draft.harness,
-            title,
+            None,
             draft.worktree,
             draft.config,
             cx,
@@ -627,7 +642,7 @@ impl ThreadView {
             this.update(cx, |this, cx| match result {
                 Ok(thread) => {
                     this.become_thread(project_id, thread.id, cx);
-                    this.send_to(thread.id, outgoing, None, cx);
+                    this.send_to(thread.id, outgoing, title, cx);
                 }
                 Err(err) => this.failed(err, outgoing, cx),
             })
@@ -659,7 +674,7 @@ impl ThreadView {
         &mut self,
         thread_id: ThreadId,
         outgoing: Outgoing,
-        title: Option<String>,
+        title: Option<AutoTitle>,
         cx: &mut Context<Self>,
     ) {
         let sent = Client::global(cx).send_message(thread_id, outgoing.content(), cx);
@@ -669,7 +684,7 @@ impl ThreadView {
                 Ok(()) => {
                     this.sending = false;
                     if let Some(title) = title {
-                        rename(thread_id, title, cx);
+                        auto_title(thread_id, title, cx);
                     }
                     cx.notify();
                 }
@@ -1759,6 +1774,54 @@ fn harness_name(id: &HarnessId) -> String {
         "codex" => "Codex".to_owned(),
         other => other.to_owned(),
     }
+}
+
+// Not tied to the view: closing the tab doesn't stop the title from arriving.
+fn auto_title(thread_id: ThreadId, title: AutoTitle, cx: &mut App) {
+    let client = Client::global(cx);
+    let generated = (title.prompt.zip(text_generation_model(cx)))
+        .map(|(prompt, (harness, model))| client.generate_text(harness, model, prompt, cx));
+    cx.spawn(async move |cx| {
+        let generated = match generated {
+            Some(generated) => match generated.await {
+                Ok(text) => clean_generated(&text),
+                Err(err) => {
+                    tracing::warn!(%thread_id, "couldn't generate the thread's title: {err}");
+                    None
+                }
+            },
+            None => None,
+        };
+        let title = generated.unwrap_or(title.fallback);
+        cx.update(|cx| {
+            let host_store = Client::global(cx).host_store();
+            let untitled = (host_store.read(cx).thread(thread_id))
+                .is_some_and(|thread| thread.title == DEFAULT_THREAD_TITLE);
+            if untitled {
+                rename(thread_id, title, cx);
+            }
+        });
+    })
+    .detach();
+}
+
+// The setting's harness and model while the host has that harness, else the default
+// harness's default model, as the settings show it.
+fn text_generation_model(cx: &App) -> Option<(HarnessId, Option<String>)> {
+    let host_store = Client::global(cx).host_store();
+    let host = host_store.read(cx);
+    let available = |id: &str| {
+        (host.harness(&HarnessId::new(id.to_owned())))
+            .filter(|harness| harness.available)
+            .map(|harness| harness.id.clone())
+    };
+    let settings = cx.settings();
+    if let Some(saved) = &settings.text_generation_model
+        && let Some(harness) = available(&saved.harness)
+    {
+        return Some((harness, Some(saved.model.clone())));
+    }
+    Some((available(&settings.default_harness)?, None))
 }
 
 fn rename(thread_id: ThreadId, title: String, cx: &mut App) {
