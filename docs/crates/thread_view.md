@@ -15,6 +15,7 @@ One open thread, or a new thread's draft, as a workspace tab: the timeline above
 │ ▣ Running cargo test -p client            4s  │  live: the verb shimmers
 │   │ test reconnects ... ok                    │  a running command's last lines
 │ ⚠ API error: overloaded                       │  error: red banner
+│ ⠿ Working 12s                                 │  while the turn runs
 │                      [↓]                      │  jump to bottom
 │ ● Connection lost. Reconnecting…              │  only while not connected
 │ ╭───────────────────────────────────────────╮ │
@@ -63,6 +64,7 @@ One open thread, or a new thread's draft, as a workspace tab: the timeline above
   - Hovering a call shows a copy button at the line's end, over a fade in the background color: the path, command, pattern or URL.
   - A run opens onto its calls, each its own line (which can open too), indented behind a hairline.
   - Reasoning: a line with a brain icon, "Thinking" / "Thought" and a preview (the heading it opens with, the latest while live, else its first sentence). Click to show the text as markdown, muted, 12px and indented.
+  - Status (`Block::Status`, the last block while a turn runs): a [`DotSpinner`](ui.md#dotspinner) in the glyph's place, a shimmering "Working", and the turn's elapsed time (faint, from `ActiveTurn::started_at`). It says "Thinking" once nothing in the turn is in progress and the tail (item count, last item and its status) hasn't changed for 2s, so the gap between two calls doesn't blink it. While an approval is pending: "Waiting for you", plain, with the dots breathing. A 1s ticker re-renders the view while a turn runs, so the time keeps going with reduced motion too.
   - Error: a red banner (danger at 10% with a 40% border) with a warning icon.
   - Unknown kinds render nothing.
 - Each message's `Markdown` is kept per item ID and updated with `set_source(text, status == InProgress)` when its row renders, so the deltas that arrive between two frames cost one parse of the message's tail. Collapsed reasoning isn't parsed. The cache is cleared on `Reset` and when a draft becomes its thread.

@@ -27,6 +27,8 @@ pub(crate) enum Block {
     Item(usize),
     Run { kind: RunKind, items: Range<usize> },
     Worked { turn: TurnId, items: Range<usize> },
+    // Under a running turn, after all the items.
+    Status(usize),
 }
 
 impl Block {
@@ -34,6 +36,7 @@ impl Block {
         match self {
             Block::Item(ix) => *ix..*ix + 1,
             Block::Run { items, .. } | Block::Worked { items, .. } => items.clone(),
+            Block::Status(at) => *at..*at,
         }
     }
 }
@@ -55,6 +58,9 @@ pub(crate) fn blocks(items: &[Item], active: Option<TurnId>, open: &HashSet<Fold
             None => runs(items, start..end, &mut blocks),
         }
         start = end;
+    }
+    if active.is_some() {
+        blocks.push(Block::Status(items.len()));
     }
     blocks
 }
@@ -219,6 +225,7 @@ mod tests {
                 },
                 Block::Item(5),
                 Block::Item(6),
+                Block::Status(7),
             ]
         );
     }
@@ -246,6 +253,7 @@ mod tests {
                     items: 2..4
                 },
                 Block::Item(4),
+                Block::Status(5),
             ]
         );
     }

@@ -35,6 +35,18 @@ Icon::new(IconName::WindowClose)
 Spinner::new().size(IconSize::Small).color(Color::Muted)
 ```
 
+### DotSpinner
+
+- `DotSpinner::new(id)` — a 3×3 grid of dots fading in a slow pattern; nothing moves, only opacity changes. `.size(Pixels)` (default 10px; 15% gaps), `.color(Color)` (default `Muted`), `.mode(DotSpinnerMode)`:
+  - `Wave` (default): a glow sweeping corner to corner, 1.6s, each dot 0.18–0.95, delayed 0.14s per row and column. For working.
+  - `Breathe`: the whole grid at once, corners 0.25s behind, 2.4s, 0.25–0.75. For waiting.
+- The dots are painted (`canvas` + `paint_quad`) at exact, anti-aliased positions rather than laid out as divs: layout rounds each div to whole pixels, which leaves the dots uneven at most sizes.
+- Re-renders on GPUI's shared clock (`repeat_synced`, at most 30 fps), so every dot spinner moves in step. Still at half opacity with reduce motion on.
+
+```rust
+DotSpinner::new("status").mode(DotSpinnerMode::Breathe)
+```
+
 ### Shimmer
 
 - `Shimmer::new(id, text)` — text with a highlight sweeping across it, for something still in progress (a tool call's "Running"). `.size(TextSize)` (default `Medium`), `.color(Color)` (default `Muted`), `.highlight(Color)` (default `Default`). One line, no wrapping.

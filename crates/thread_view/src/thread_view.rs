@@ -1,13 +1,13 @@
 use std::{
     collections::{HashMap, HashSet},
-    time::Instant,
+    time::{Duration, Instant},
 };
 
 use client::{Client, ClientError, ConnectionStatus, HostStore, ThreadStore, ThreadStoreEvent};
 use gpui::{
     AnyElement, App, AppContext, Context, Div, Entity, EventEmitter, FocusHandle, Focusable,
     FollowMode, FontWeight, InteractiveElement, IntoElement, ListAlignment, ListState, MouseButton,
-    ParentElement, Pixels, Render, SharedString, Styled, Subscription, Window, div, list,
+    ParentElement, Pixels, Render, SharedString, Styled, Subscription, Task, Window, div, list,
     prelude::FluentBuilder, px,
 };
 use markdown::Markdown;
@@ -26,12 +26,15 @@ use crate::{
     blocks::{self, Block, Fold},
     composer::{self, SendMode, Shape},
     motion::{self, Heights, Measured, Motion},
-    timeline::{self, Timeline},
+    timeline::{self, Timeline, TurnStatus},
     title::title_from_message,
 };
 
 const COLUMN_WIDTH: Pixels = px(760.);
 const SIDE_PADDING: Pixels = px(20.);
+// How long a running turn sits with nothing live before its status says "Thinking": the gap
+// between one call ending and the next starting would otherwise blink it in and out.
+const IDLE: Duration = Duration::from_secs(2);
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub enum ThreadTarget {
@@ -60,6 +63,8 @@ struct Opened {
     _subscriptions: [Subscription; 2],
 }
 
+type Tail = (usize, Option<(ItemId, ItemStatus)>);
+
 enum Mode {
     Draft(Draft),
     Thread(Opened),
@@ -81,6 +86,11 @@ pub struct ThreadView {
     // Folds opening or closing; a closing one still shows until its motion ends.
     motion: HashMap<Fold, Motion>,
     heights: Heights,
+    turn_status: Option<TurnStatus>,
+    // The tail (item count, last item and its status) a running turn went idle at, and when.
+    idle: Option<(Tail, Instant)>,
+    // Re-renders each second while a turn runs, for its elapsed time.
+    ticker: Option<Task<()>>,
     // Parsed when a row renders, so deltas between frames cost one parse.
     markdown: HashMap<ItemId, Markdown>,
     // Answers on their way or given: the buttons stay off until the approval is gone.
@@ -169,6 +179,9 @@ impl ThreadView {
             reset: true,
             motion: HashMap::new(),
             heights: Heights::default(),
+            turn_status: None,
+            idle: None,
+            ticker: None,
             markdown: HashMap::new(),
             answering: HashSet::new(),
             sending: false,
@@ -336,6 +349,47 @@ impl ThreadView {
         match &thread.worktree {
             Some(worktree) => Some(worktree.path.to_string()),
             None => host.project(thread.project_id).map(|project| project.root.to_string()),
+        }
+    }
+
+    fn update_turn_status(&mut self, now: Instant, cx: &mut Context<Self>) {
+        let running = self.store().and_then(|store| {
+            let store = store.read(cx);
+            let turn = store.active_turn()?;
+            let items = store.items();
+            let live = (items.iter().rev())
+                .take_while(|item| item.turn_id == Some(turn.turn_id))
+                .any(|item| item.status == ItemStatus::InProgress);
+            let tail = (items.len(), items.last().map(|item| (item.id, item.status)));
+            let waiting = !store.pending_approvals().is_empty();
+            Some((turn.started_at, tail, waiting, live))
+        });
+        let Some((since, tail, waiting, live)) = running else {
+            self.turn_status = None;
+            self.idle = None;
+            self.ticker = None;
+            return;
+        };
+        self.idle = match self.idle {
+            _ if waiting || live => None,
+            Some((at, since)) if at == tail => Some((at, since)),
+            _ => Some((tail, now)),
+        };
+        let thinking = self.idle.is_some_and(|(_, since)| now - since >= IDLE);
+        self.turn_status = Some(TurnStatus {
+            label: if thinking { "Thinking" } else { "Working" },
+            since,
+            waiting,
+        });
+        if self.ticker.is_none() {
+            self.ticker = Some(cx.spawn(async move |this, cx| {
+                loop {
+                    cx.background_executor().timer(Duration::from_secs(1)).await;
+                    if this.update(cx, |_, cx| cx.notify()).is_err() {
+                        break;
+                    }
+                }
+            }));
         }
     }
 
@@ -711,6 +765,7 @@ impl ThreadView {
             motion: &self.motion,
             heights: &self.heights,
             now,
+            status: self.turn_status.as_ref(),
         };
         let content = timeline::render_block(block, &timeline, markdown, cx);
 
@@ -990,6 +1045,7 @@ impl Focusable for ThreadView {
 impl Render for ThreadView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let now = Instant::now();
+        self.update_turn_status(now, cx);
         if self.motion.values().any(|motion| !motion.done(now)) {
             window.request_animation_frame();
         }

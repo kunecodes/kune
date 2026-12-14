@@ -14,8 +14,8 @@ use markdown::{Markdown, MarkdownStyle, render_markdown};
 use protocol::{ContentBlock, Item, ItemId, ItemKind, ItemStatus, Timestamp, ToolCall, ToolKind};
 use theme::ActiveTheme;
 use ui::{
-    Button, ButtonSize, ButtonVariant, Color, Icon, IconName, IconSize, MONOSPACE, Shimmer, Text,
-    TextSize, Tooltip, TooltipExt,
+    Button, ButtonSize, ButtonVariant, Color, DotSpinner, DotSpinnerMode, Icon, IconName, IconSize,
+    MONOSPACE, Shimmer, Text, TextSize, Tooltip, TooltipExt,
 };
 
 use crate::{
@@ -49,6 +49,14 @@ pub(crate) struct Timeline<'a> {
     pub motion: &'a HashMap<Fold, Motion>,
     pub heights: &'a Heights,
     pub now: Instant,
+    pub status: Option<&'a TurnStatus>,
+}
+
+// The row under a running turn.
+pub(crate) struct TurnStatus {
+    pub label: &'static str,
+    pub since: Timestamp,
+    pub waiting: bool,
 }
 
 impl Timeline<'_> {
@@ -80,7 +88,7 @@ impl Timeline<'_> {
 /// Rows that are one line: tool calls, folds of them and thoughts sit flush, with no gap.
 pub(crate) fn is_line(block: &Block, items: &[Item]) -> bool {
     match block {
-        Block::Run { .. } => true,
+        Block::Run { .. } | Block::Status(_) => true,
         Block::Item(ix) => matches!(
             items[*ix].kind,
             ItemKind::ToolCall(_) | ItemKind::Reasoning { .. }
@@ -118,7 +126,46 @@ pub(crate) fn render_block(
             let fold = Fold::Turn(*turn);
             worked(format!("worked-{turn}"), label, fold, timeline.openness(fold), cx)
         }
+        Block::Status(_) => match timeline.status {
+            Some(status) => turn_status(status, cx),
+            None => div().into_any_element(),
+        },
     }
+}
+
+fn turn_status(status: &TurnStatus, cx: &App) -> AnyElement {
+    let (mode, label) = match status.waiting {
+        true => (DotSpinnerMode::Breathe, "Waiting for you"),
+        false => (DotSpinnerMode::Wave, status.label),
+    };
+    let label = match status.waiting {
+        true => (div().flex_none())
+            .text_color(cx.theme().colors.muted)
+            .child(label)
+            .into_any_element(),
+        false => Shimmer::new("turn-status-label", label).into_any_element(),
+    };
+    let elapsed = tools::duration(Timestamp::now().0 - status.since.0);
+    div()
+        .h(ROW_HEIGHT)
+        .w_full()
+        .flex()
+        .items_center()
+        .gap(GAP)
+        .text_size(TEXT)
+        .whitespace_nowrap()
+        .child(
+            div()
+                .flex_none()
+                .size(GLYPH)
+                .flex()
+                .items_center()
+                .justify_center()
+                .child(DotSpinner::new("turn-status-dots").mode(mode)),
+        )
+        .child(label)
+        .child(div().flex_none().text_color(faint(cx)).child(elapsed))
+        .into_any_element()
 }
 
 enum Target {
