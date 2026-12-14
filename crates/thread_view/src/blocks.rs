@@ -80,9 +80,9 @@ fn footer(items: &[Item], turn_items: Range<usize>, turn: TurnId, blocks: &mut V
         return;
     };
     let answer = start..turn_items.end;
-    let said = items[answer.clone()].iter().any(|item| {
-        matches!(&item.kind, ItemKind::AssistantMessage { text } if !text.trim().is_empty())
-    });
+    let said = items[answer.clone()].iter().any(
+        |item| matches!(&item.kind, ItemKind::AssistantMessage { text } if !text.trim().is_empty()),
+    );
     if said {
         blocks.push(Block::Footer { turn, answer });
     }
@@ -105,9 +105,12 @@ fn finished_turn(
         Some(answer) => work_start..answer,
         None => work_start..work_start,
     };
-    let worked = items[work.clone()]
-        .iter()
-        .any(|item| matches!(item.kind, ItemKind::ToolCall(_) | ItemKind::Reasoning { .. }));
+    let worked = items[work.clone()].iter().any(|item| {
+        matches!(
+            item.kind,
+            ItemKind::ToolCall(_) | ItemKind::Reasoning { .. }
+        )
+    });
     if !worked {
         runs(items, turn_items, blocks);
         return;
@@ -165,7 +168,11 @@ fn run_kind(item: &Item) -> Option<RunKind> {
 /// Where a list splice for a change from `old` to `new` blocks starts and ends: unchanged
 /// blocks at both ends are kept, except `dirty` (an item index whose block must re-render)
 /// and each changed block's neighbours, whose spacing depends on it.
-pub(crate) fn splice(old: &[Block], new: &[Block], dirty: Option<usize>) -> Option<(Range<usize>, usize)> {
+pub(crate) fn splice(
+    old: &[Block],
+    new: &[Block],
+    dirty: Option<usize>,
+) -> Option<(Range<usize>, usize)> {
     let mut start = old.iter().zip(new).take_while(|(a, b)| a == b).count();
     if start == old.len() && start == new.len() && dirty.is_none() {
         return None;
@@ -296,15 +303,9 @@ mod tests {
             closed,
             [
                 Block::Item(0),
-                Block::Worked {
-                    turn,
-                    items: 1..4
-                },
+                Block::Worked { turn, items: 1..4 },
                 Block::Item(4),
-                Block::Footer {
-                    turn,
-                    answer: 4..5
-                },
+                Block::Footer { turn, answer: 4..5 },
             ]
         );
         let open = HashSet::from([Fold::Turn(turn)]);
@@ -312,18 +313,12 @@ mod tests {
             blocks(&items, None, &open),
             [
                 Block::Item(0),
-                Block::Worked {
-                    turn,
-                    items: 1..4
-                },
+                Block::Worked { turn, items: 1..4 },
                 Block::Item(1),
                 Block::Item(2),
                 Block::Item(3),
                 Block::Item(4),
-                Block::Footer {
-                    turn,
-                    answer: 4..5
-                },
+                Block::Footer { turn, answer: 4..5 },
             ]
         );
     }

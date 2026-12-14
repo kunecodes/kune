@@ -53,7 +53,10 @@ pub(crate) fn path_of(call: &ToolCall) -> Option<String> {
 pub(crate) fn command(call: &ToolCall) -> String {
     let full = str_field(call, "command").unwrap_or(&call.title);
     let first = full.lines().next().unwrap_or_default().trim();
-    let first = match first.strip_prefix("cd ").and_then(|rest| rest.split_once("&&")) {
+    let first = match first
+        .strip_prefix("cd ")
+        .and_then(|rest| rest.split_once("&&"))
+    {
         Some((_, rest)) if !rest.trim().is_empty() => rest.trim(),
         _ => first,
     };
@@ -68,7 +71,9 @@ pub(crate) fn command(call: &ToolCall) -> String {
 pub(crate) fn title(call: &ToolCall) -> String {
     match call.tool {
         ToolKind::Shell => command(call),
-        ToolKind::Search => str_field(call, "pattern").map_or_else(|| call.title.clone(), str::to_owned),
+        ToolKind::Search => {
+            str_field(call, "pattern").map_or_else(|| call.title.clone(), str::to_owned)
+        }
         ToolKind::Fetch => {
             let url = str_field(call, "url").unwrap_or(&call.title);
             (url.split_once("://").map_or(url, |(_, rest)| rest))
@@ -83,7 +88,10 @@ pub(crate) fn title(call: &ToolCall) -> String {
 
 /// `mcp__server__tool` as "server · tool"; other names as they are.
 fn tool_name(name: &str) -> String {
-    match name.strip_prefix("mcp__").and_then(|rest| rest.split_once("__")) {
+    match name
+        .strip_prefix("mcp__")
+        .and_then(|rest| rest.split_once("__"))
+    {
         Some((server, tool)) => format!("{server} · {tool}"),
         None => name.to_owned(),
     }
@@ -142,7 +150,13 @@ pub(crate) fn read_range(call: &ToolCall) -> Option<String> {
 
 /// Lines an edit or write changed, from what the call asked for.
 pub(crate) fn change(call: &ToolCall) -> Change {
-    let text = |value: &Value, field: &str| value.get(field).and_then(Value::as_str).unwrap_or_default().to_owned();
+    let text = |value: &Value, field: &str| {
+        value
+            .get(field)
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .to_owned()
+    };
     match call.tool {
         ToolKind::Write => Change {
             added: text(&call.input, "content").lines().count(),
@@ -271,7 +285,11 @@ pub(crate) fn duration(ms: i64) -> String {
 pub(crate) fn turn_duration(items: &[Item], work: Range<usize>) -> Option<i64> {
     let turn = items.get(work.start)?.turn_id?;
     let same = |ix: &usize| items[*ix].turn_id == Some(turn);
-    let first = (0..work.start).rev().take_while(same).last().unwrap_or(work.start);
+    let first = (0..work.start)
+        .rev()
+        .take_while(same)
+        .last()
+        .unwrap_or(work.start);
     let end = (work.start..items.len()).take_while(same).map(|ix| {
         let item = &items[ix];
         item.completed_at.unwrap_or(item.created_at).0
@@ -309,7 +327,11 @@ pub(crate) fn thought_preview(text: &str, live: bool) -> Option<String> {
         (!inner.is_empty() && !inner.contains("**")).then_some(inner)
     });
     let mut headings = headings;
-    let heading = if live { headings.next_back() } else { headings.next() };
+    let heading = if live {
+        headings.next_back()
+    } else {
+        headings.next()
+    };
     let plain: String = match heading {
         Some(heading) => heading.to_owned(),
         None => {
@@ -349,10 +371,34 @@ mod tests {
 
     #[test]
     fn line_changes_count_a_line_diff() {
-        assert_eq!(line_changes("a\nb\nc", "a\nB\nc"), Change { added: 1, removed: 1 });
-        assert_eq!(line_changes("a\nc", "a\nb\nc"), Change { added: 1, removed: 0 });
-        assert_eq!(line_changes("a\nb\nc\nd", "a\nd"), Change { added: 0, removed: 2 });
-        assert_eq!(line_changes("", "x\ny"), Change { added: 2, removed: 0 });
+        assert_eq!(
+            line_changes("a\nb\nc", "a\nB\nc"),
+            Change {
+                added: 1,
+                removed: 1
+            }
+        );
+        assert_eq!(
+            line_changes("a\nc", "a\nb\nc"),
+            Change {
+                added: 1,
+                removed: 0
+            }
+        );
+        assert_eq!(
+            line_changes("a\nb\nc\nd", "a\nd"),
+            Change {
+                added: 0,
+                removed: 2
+            }
+        );
+        assert_eq!(
+            line_changes("", "x\ny"),
+            Change {
+                added: 2,
+                removed: 0
+            }
+        );
     }
 
     #[test]
@@ -365,16 +411,36 @@ mod tests {
                 { "old_string": "c", "new_string": "c\nd" },
             ] }),
         );
-        assert_eq!(change(&multi), Change { added: 2, removed: 1 });
+        assert_eq!(
+            change(&multi),
+            Change {
+                added: 2,
+                removed: 1
+            }
+        );
         let write = call(ToolKind::Write, "Write", json!({ "content": "1\n2\n3\n" }));
-        assert_eq!(change(&write), Change { added: 3, removed: 0 });
+        assert_eq!(
+            change(&write),
+            Change {
+                added: 3,
+                removed: 0
+            }
+        );
     }
 
     #[test]
     fn commands_drop_cd_and_count_extra_lines() {
-        let cd = call(ToolKind::Shell, "Bash", json!({ "command": "cd /repo && cargo test" }));
+        let cd = call(
+            ToolKind::Shell,
+            "Bash",
+            json!({ "command": "cd /repo && cargo test" }),
+        );
         assert_eq!(command(&cd), "cargo test");
-        let multi = call(ToolKind::Shell, "Bash", json!({ "command": "set -e\nmake\nmake test" }));
+        let multi = call(
+            ToolKind::Shell,
+            "Bash",
+            json!({ "command": "set -e\nmake\nmake test" }),
+        );
         assert_eq!(command(&multi), "set -e +2 lines");
     }
 
@@ -383,7 +449,10 @@ mod tests {
         assert_eq!(failure(Some("Exit code 101\nerror: …")), "exit 101");
         assert_eq!(failure(Some("boom")), "failed");
         assert!(is_denied(Some("The user denied this.")));
-        assert_eq!(search_hits("Found 3 files\na\nb\nc").as_deref(), Some("3 files"));
+        assert_eq!(
+            search_hits("Found 3 files\na\nb\nc").as_deref(),
+            Some("3 files")
+        );
         assert_eq!(search_hits("No files found").as_deref(), Some("no matches"));
         assert_eq!(search_hits("a.rs\nb.rs\n").as_deref(), Some("2 results"));
         assert_eq!(tone("test a ... ok"), Some(Tone::Pass));
@@ -401,7 +470,10 @@ mod tests {
             split_path("/etc/hosts", Some("/home/me/kune")),
             ("/etc/".to_owned(), "hosts".to_owned())
         );
-        assert_eq!(split_path("README.md", None), (String::new(), "README.md".to_owned()));
+        assert_eq!(
+            split_path("README.md", None),
+            (String::new(), "README.md".to_owned())
+        );
     }
 
     #[test]
@@ -410,7 +482,10 @@ mod tests {
         assert_eq!(duration(4_200), "4s");
         assert_eq!(duration(65_000), "1m 5s");
         let thought = "**Mapping it**\n\nThe row is inline.\n\n**Then this**";
-        assert_eq!(thought_preview(thought, false).as_deref(), Some("Mapping it"));
+        assert_eq!(
+            thought_preview(thought, false).as_deref(),
+            Some("Mapping it")
+        );
         assert_eq!(thought_preview(thought, true).as_deref(), Some("Then this"));
         assert_eq!(
             thought_preview("First this. Then that.", false).as_deref(),
