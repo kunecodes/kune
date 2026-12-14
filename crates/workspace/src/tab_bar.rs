@@ -7,8 +7,8 @@ use protocol::{DEFAULT_THREAD_TITLE, ThreadStatus};
 use theme::{ActiveTheme, ThemeColors};
 use thread_view::ThreadStatusIcon;
 use ui::{
-    Button, ButtonSize, ButtonVariant, Color, ContextMenu, Icon, IconName, IconSize, Menu,
-    MenuItem, Side, Text, TextSize, Tooltip, TooltipExt,
+    Color, ContextMenu, Icon, IconName, IconSize, Menu, MenuItem, Side, Text, TextSize, Tooltip,
+    TooltipExt,
 };
 
 use crate::{Location, TabId, Workspace};
@@ -52,6 +52,7 @@ struct TabInfo {
 #[derive(Clone)]
 struct DraggedTab {
     id: TabId,
+    ix: usize,
     title: SharedString,
     status: Option<ThreadStatus>,
 }
@@ -67,9 +68,7 @@ impl Render for DraggedTab {
             .gap(px(6.))
             .px(px(8.))
             .rounded(px(6.))
-            .bg(colors.raised)
-            .border_1()
-            .border_color(colors.border)
+            .bg(colors.hover)
             .shadow_md()
             .opacity(0.9)
             .child(tab_icon(self.status))
@@ -126,10 +125,23 @@ impl RenderOnce for TabBar {
                 }
             })
             .collect();
-        let tabs: Vec<AnyElement> = infos
-            .into_iter()
-            .map(|info| tab_element(info, &self.close_keybinding, &entity, &colors))
-            .collect();
+        let active_ix = workspace.active_index();
+        let mut tabs: Vec<AnyElement> = Vec::with_capacity(infos.len() * 2);
+        for info in infos {
+            let ix = info.ix;
+            if ix > 0 {
+                let hidden = active_ix == Some(ix) || active_ix == Some(ix - 1);
+                tabs.push(
+                    div()
+                        .flex_none()
+                        .w(px(1.))
+                        .h(px(14.))
+                        .when(!hidden, |this| this.bg(colors.border))
+                        .into_any_element(),
+                );
+            }
+            tabs.push(tab_element(info, &self.close_keybinding, &entity, &colors));
+        }
 
         div()
             .flex_1()
@@ -164,6 +176,45 @@ fn tab_icon(status: Option<ThreadStatus>) -> AnyElement {
     }
 }
 
+fn drop_zone(
+    id: TabId,
+    ix: usize,
+    after: bool,
+    workspace: &Entity<Workspace>,
+    colors: &ThemeColors,
+) -> impl IntoElement {
+    let accent = colors.accent;
+    let target = move |dragged: &DraggedTab| {
+        let to = if after { ix + 1 } else { ix };
+        let to = if dragged.ix < to { to - 1 } else { to };
+        (dragged.id != id && to != dragged.ix).then_some(to)
+    };
+    let workspace = workspace.downgrade();
+    div()
+        .id(("tab-drop", id.0 * 2 + after as u64))
+        .absolute()
+        .top_0()
+        .bottom_0()
+        .w_1_2()
+        .map(|this| if after { this.right_0() } else { this.left_0() })
+        .drag_over::<DraggedTab>(move |style, dragged, _, _| {
+            if target(dragged).is_none() {
+                style
+            } else if after {
+                style.border_r_2().border_color(accent)
+            } else {
+                style.border_l_2().border_color(accent)
+            }
+        })
+        .on_drop(move |dragged: &DraggedTab, _, cx| {
+            if let Some(to) = target(dragged) {
+                workspace
+                    .update(cx, |workspace, cx| workspace.move_tab(dragged.id, to, cx))
+                    .ok();
+            }
+        })
+}
+
 fn tab_element(
     info: TabInfo,
     close_keybinding: &Option<SharedString>,
@@ -185,10 +236,10 @@ fn tab_element(
     let group = SharedString::from(format!("tab-{key}"));
     let dragged = DraggedTab {
         id,
+        ix,
         title: title.clone(),
         status,
     };
-    let accent = colors.accent;
     let hover = colors.hover;
 
     let tab = div()
@@ -196,6 +247,7 @@ fn tab_element(
         .group(group.clone())
         // Keeps the title bar from treating the tab as part of the window drag area.
         .occlude()
+        .relative()
         .size_full()
         .flex()
         .items_center()
@@ -203,14 +255,12 @@ fn tab_element(
         .pl(px(8.))
         .pr(px(4.))
         .rounded(px(6.))
-        .border_1()
         .cursor_pointer()
         .map(|this| {
             if active {
-                this.bg(colors.raised).border_color(colors.border)
+                this.bg(hover)
             } else {
-                this.border_color(gpui::transparent_black())
-                    .hover(move |style| style.bg(hover))
+                this.hover(move |style| style.bg(hover.opacity(0.6)))
             }
         })
         .with_tooltip(Tooltip::new(tooltip).side(Side::Bottom))
@@ -238,21 +288,8 @@ fn tab_element(
             }
         })
         .on_drag(dragged, |dragged, _, _, cx| cx.new(|_| dragged.clone()))
-        .drag_over::<DraggedTab>(move |style, dragged, _, _| {
-            if dragged.id == id {
-                style
-            } else {
-                style.bg(hover).border_color(accent)
-            }
-        })
-        .on_drop({
-            let workspace = workspace.downgrade();
-            move |dragged: &DraggedTab, _, cx| {
-                workspace
-                    .update(cx, |workspace, cx| workspace.move_tab(dragged.id, ix, cx))
-                    .ok();
-            }
-        })
+        .child(drop_zone(id, ix, false, workspace, colors))
+        .child(drop_zone(id, ix, true, workspace, colors))
         .child(tab_icon(status))
         .child(
             div().flex_1().min_w_0().child(
@@ -264,11 +301,22 @@ fn tab_element(
         )
         .when(closable, |this| {
             let workspace = workspace.downgrade();
+            let close_hover = colors.border;
             this.child(
-                Button::new(("close-tab", key))
-                    .icon(IconName::WindowClose)
-                    .size(ButtonSize::XSmall)
-                    .variant(ButtonVariant::Ghost)
+                div()
+                    .id(("close-tab", key))
+                    .flex_none()
+                    .size(px(18.))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .rounded(px(4.))
+                    .hover(move |style| style.bg(close_hover))
+                    .child(
+                        Icon::new(IconName::WindowClose)
+                            .icon_size(IconSize::XSmall)
+                            .color(Color::Muted),
+                    )
                     .when(!active, |this| {
                         this.invisible().group_hover(group, |style| style.visible())
                     })
