@@ -55,7 +55,7 @@ impl RenderOnce for SettingsModal {
             .open(self.open)
             .bare(true)
             .width(ModalWidth::XLarge)
-            .height(px(600.))
+            .height(px(560.))
             .content(view);
         match self.on_dismiss {
             Some(on_dismiss) => modal.on_dismiss(move |window, cx| on_dismiss(window, cx)),

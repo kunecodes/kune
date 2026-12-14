@@ -3,14 +3,14 @@ use std::{path::Path, rc::Rc};
 use keymap::Command;
 
 use gpui::{
-    AnimationExt, AnyElement, App, Div, FontWeight, InteractiveElement, IntoElement, ParentElement,
+    AnimationExt, AnyElement, App, Div, InteractiveElement, IntoElement, ParentElement,
     RenderOnce, SharedString, SpringAnimation, SpringConfig, StatefulInteractiveElement, Styled,
     Transformation, Window, div, prelude::FluentBuilder, px, radians, size,
 };
 use settings::{Settings, SyncedSettings};
 use theme::{ActiveTheme, Theme};
 use ui::{
-    Button, Color, Icon, IconName, IconSize, Select, SelectOption, ShortcutInput, Text, TextSize,
+    Button, ButtonSize, Color, Icon, IconName, IconSize, InputSize, Select, SelectOption, ShortcutInput, Text, TextSize,
     Tooltip, TooltipExt,
 };
 
@@ -264,21 +264,21 @@ fn row_with_reset(
         .flex()
         .items_center()
         .justify_between()
-        .gap(px(24.))
-        .py(px(14.))
+        .gap(px(16.))
+        .py(px(10.))
         .child(
             div()
                 .flex_1()
                 .min_w_0()
                 .flex()
                 .flex_col()
-                .gap(px(2.))
+                .gap(px(1.))
                 .child(
                     div()
                         .flex()
                         .items_center()
-                        .gap(px(6.))
-                        .child(Text::new(label).weight(FontWeight::MEDIUM))
+                        .gap(px(4.))
+                        .child(Text::new(label))
                         .when_some(reset, |this, reset| this.child(reset)),
                 )
                 .child(
@@ -311,9 +311,10 @@ fn theme_row(cx: &App) -> AnyElement {
             let default = default.clone();
             cx.update_settings(|settings| settings.theme = default);
         },
-        div().w(px(180.)).child(
+        div().w(px(160.)).child(
             Select::new("settings-theme", options)
                 .value(Some(current))
+                .size(InputSize::Small)
                 .full_width(true)
                 .on_change(|stem: &SharedString, _, cx| {
                     let stem = stem.to_string();
@@ -387,6 +388,7 @@ fn settings_file_row(_: &App) -> AnyElement {
         display_path(paths::settings_file()),
         Button::new("settings-open-file")
             .label("Open")
+            .size(ButtonSize::Small)
             .on_click(|_, _, cx| {
                 settings::ensure_settings_file(cx);
                 cx.open_with_system(paths::settings_file());
@@ -400,6 +402,7 @@ fn data_folder_row(_: &App) -> AnyElement {
         display_path(paths::home_dir()),
         Button::new("settings-open-folder")
             .label("Open")
+            .size(ButtonSize::Small)
             .on_click(|_, _, cx| cx.open_with_system(paths::home_dir())),
     )
 }

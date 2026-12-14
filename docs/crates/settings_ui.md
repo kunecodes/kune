@@ -3,15 +3,15 @@
 The settings dialog. A separate crate because `settings` sits below `theme` and `ui`, so it can't render anything itself.
 
 ```
-┌──────────────────┬───────────────────────────────────────────┐
-│ [⌕ Search    ×]  │ Appearance                              × │
-│                  ├───────────────────────────────────────────┤
-│ Interface        │ Theme                       [ Dark    ⇅ ] │
-│ ◐ Appearance     │ Colors for the whole app                  │
-│ ⌨ Keyboard       │                                           │
-│ Developer        │                                           │
-│ ▢ Files          │                                           │
-└──────────────────┴───────────────────────────────────────────┘
+┌────────────────┬─────────────────────────────────────────────┐
+│ [⌕ Search   ×] │  Appearance                               × │
+│                │  ╭───────────────────────────────────────╮  │
+│ Interface      │  │ Theme                   [ Dark    ⇅ ] │  │
+│ ◐ Appearance   │  │ Colors for the whole app              │  │
+│ ⌨ Keyboard     │  ╰───────────────────────────────────────╯  │
+│ Developer      │                                             │
+│ ▢ Files        │                                             │
+└────────────────┴─────────────────────────────────────────────┘
 ```
 
 ## API
@@ -28,18 +28,18 @@ The settings dialog. A separate crate because `settings` sits below `theme` and 
 
 ## Layout
 
-A `bare` `ui::Modal`, `XLarge` (880px) by 600px, split in two:
+A `bare` `ui::Modal`, `XLarge` (880px) by 560px, split in two. Sized like the app's own sidebar rather than a page:
 
-- Sidebar (220px, `surface`, border on the right, scrolls): a clearable search input, then the categories under group headings (muted, 16px between groups). Category rows are 32px: muted icon and `Large` label; hovered or selected rows get the `hover` background and the selected one's icon brightens.
-- Content (`bg`): a 56px header with the title (16px semibold) and a ghost × on the right, a border below, then the settings as rows (label and muted description on the left, control on the right) split by dividers. Scrolls with a `Scrollbar`.
-- A setting that differs from its `SyncedSettings::default()` value shows a 6px `text` dot 6px after its label. Hovering it swaps the dot for the `reset` icon ("Reset to default" tooltip); clicking writes the default back. Both moves run on a spring (the same feel as `ui`'s toggles): the dot grows in or shrinks away, and the icon fades in while scaling up from 60% and turning back from 45°. The slot stays mounted while unmodified so a reset can animate out. A newly shown dialog starts settled.
+- Sidebar (200px, `surface`, border on the right, scrolls): a `Small` clearable search input, then the categories under group headings (`XSmall` medium muted, like the app sidebar's "Projects"). Category rows are 28px with 1px between them: `Small` icon and `Small` label, both muted until selected; the selected row gets the `hover` background, others 60% of it on hover.
+- Content (`bg`): a 48px borderless header with the title (`Large` semibold, 28px in) and a small ghost ×, then the settings in cards (`surface`, `border`, 8px corners, rows split by dividers) with 28px side padding. Each run of items sharing a `section` is one card under that heading (`XSmall` medium muted), 20px between cards. Rows: 14px side / 10px vertical padding, label (13px) over a muted `Small` description on the left, control on the right (`Small` selects and buttons). Scrolls with a `Scrollbar`.
+- A setting that differs from its `SyncedSettings::default()` value shows a 6px `text` dot 4px after its label. Hovering it swaps the dot for the `reset` icon ("Reset to default" tooltip); clicking writes the default back. Both moves run on a spring (the same feel as `ui`'s toggles): the dot grows in or shrinks away, and the icon fades in while scaling up from 60% and turning back from 45°. The slot stays mounted while unmodified so a reset can animate out. A newly shown dialog starts settled.
 - The state (`SettingsView`: search input, selected category, scroll) lives in element state under the modal's id, so it survives closing. Each time it opens the search is cleared and focused; the category stays.
 
 ## Search
 
 - Case-insensitive substring match against the category name, each setting's label and its keywords.
-- While searching, the header says "Search results", no category is highlighted, and the content lists the matches from every category under its name. A category whose name matches shows all its settings.
-- No matches: a muted search icon and "No settings match".
+- While searching, the header says "Search results", no category is highlighted, and the content lists the matches from every category in cards headed by its name (and section: "Keyboard · Threads"). A category whose name matches shows all its settings.
+- No matches: a muted search icon and "No settings match" (`Small`).
 - Clicking a category clears the search and shows that category.
 
 ## Categories
@@ -51,7 +51,7 @@ A `bare` `ui::Modal`, `XLarge` (880px) by 600px, split in two:
 | Developer | Files | Settings file | Open: `settings::ensure_settings_file` then `open_with_system` | — |
 | Developer | Files | Data folder | Open: `open_with_system(paths::home_dir())` | — |
 
-Everything lives in `categories.rs`. To add a setting, add an `Item` to its category in `Category::items(cx)`: `Item::new(label, keywords, row)`, where `row` builds the whole row, usually with the `row(label, description, control)` helper, or `setting_row(label, description, modified, reset, control)` for a setting with a default (it adds the reset dot). Items can also be built at runtime (`label`, `keywords`, `section`, `row: Rc<dyn Fn>`); consecutive items with the same `section` get one subheading. A new category is a `Category` variant (label, icon, items) listed in a `Group` in `GROUPS`.
+Everything lives in `categories.rs`. To add a setting, add an `Item` to its category in `Category::items(cx)`: `Item::new(label, keywords, row)`, where `row` builds the whole row, usually with the `row(label, description, control)` helper, or `setting_row(label, description, modified, reset, control)` for a setting with a default (it adds the reset dot). Items can also be built at runtime (`label`, `keywords`, `section`, `row: Rc<dyn Fn>`); consecutive items with the same `section` share one card under that heading. A new category is a `Category` variant (label, icon, items) listed in a `Group` in `GROUPS`.
 
 ### Keyboard
 

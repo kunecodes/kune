@@ -5,8 +5,8 @@ use gpui::{
 };
 use theme::ActiveTheme;
 use ui::{
-    Button, ButtonSize, ButtonVariant, Color, Divider, Icon, IconName, IconSize, Scrollbar, Text,
-    TextInput, TextInputEvent, TextSize,
+    Button, ButtonSize, ButtonVariant, Color, Divider, Icon, IconName, IconSize, InputSize,
+    Scrollbar, Text, TextInput, TextInputEvent, TextSize,
 };
 
 use crate::{
@@ -14,10 +14,12 @@ use crate::{
     categories::{Category, Item, groups},
 };
 
-const SIDEBAR_WIDTH: Pixels = px(220.);
+const SIDEBAR_WIDTH: Pixels = px(200.);
 /// The modal's 12px corners, inside its 1px border.
 const RADIUS: Pixels = px(11.);
-const HEADER_HEIGHT: Pixels = px(56.);
+const HEADER_HEIGHT: Pixels = px(48.);
+const CONTENT_PADDING: Pixels = px(28.);
+const NAV_ROW_HEIGHT: Pixels = px(28.);
 
 pub(crate) struct SettingsView {
     search: Entity<TextInput>,
@@ -32,7 +34,8 @@ impl SettingsView {
     pub(crate) fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
         let search = cx.new(|cx| {
             TextInput::new(window, cx)
-                .placeholder("Search settings")
+                .placeholder("Search")
+                .size(InputSize::Small)
                 .start_icon(IconName::Search)
                 .clearable(true)
         });
@@ -76,33 +79,51 @@ impl SettingsView {
             div()
                 .flex()
                 .flex_col()
-                .gap(px(2.))
-                .when(i > 0, |this| this.pt(px(16.)))
+                .gap(px(1.))
+                .when(i > 0, |this| this.pt(px(14.)))
                 .child(
-                    div()
-                        .px(px(8.))
-                        .pb(px(4.))
-                        .child(Text::new(group.label).color(Color::Muted)),
+                    div().h(px(24.)).flex().items_center().px(px(8.)).child(
+                        Text::new(group.label)
+                            .size(TextSize::XSmall)
+                            .weight(FontWeight::MEDIUM)
+                            .color(Color::Muted),
+                    ),
                 )
                 .children(group.categories.iter().map(|&category| {
                     let selected = !searching && self.category == category;
+                    let color = if selected {
+                        Color::Default
+                    } else {
+                        Color::Muted
+                    };
+                    let hover = colors.hover;
                     div()
                         .id(category.label())
-                        .h(px(32.))
+                        .h(NAV_ROW_HEIGHT)
+                        .flex_none()
                         .px(px(8.))
                         .flex()
                         .items_center()
-                        .gap(px(10.))
+                        .gap(px(8.))
                         .rounded(px(6.))
                         .cursor_pointer()
-                        .hover(|this| this.bg(colors.hover))
-                        .when(selected, |this| this.bg(colors.hover))
-                        .child(Icon::new(category.icon()).color(if selected {
-                            Color::Default
-                        } else {
-                            Color::Muted
-                        }))
-                        .child(Text::new(category.label()).size(TextSize::Large))
+                        .map(|row| {
+                            if selected {
+                                row.bg(hover)
+                            } else {
+                                row.hover(move |style| style.bg(hover.opacity(0.6)))
+                            }
+                        })
+                        .child(
+                            Icon::new(category.icon())
+                                .icon_size(IconSize::Small)
+                                .color(color),
+                        )
+                        .child(
+                            Text::new(category.label())
+                                .size(TextSize::Small)
+                                .color(color),
+                        )
                         .on_click(cx.listener(move |this, _, _, cx| this.select(category, cx)))
                 }))
         });
@@ -114,8 +135,10 @@ impl SettingsView {
             .h_full()
             .flex()
             .flex_col()
-            .gap(px(20.))
-            .p(px(12.))
+            .gap(px(10.))
+            .px(px(8.))
+            .pt(px(12.))
+            .pb(px(8.))
             .bg(colors.surface)
             .border_r_1()
             .border_color(colors.border)
@@ -125,8 +148,7 @@ impl SettingsView {
             .child(div().flex().flex_col().children(groups))
     }
 
-    fn header(&self, title: SharedString, cx: &mut Context<Self>) -> impl IntoElement {
-        let colors = &cx.theme().colors;
+    fn header(&self, title: SharedString) -> impl IntoElement {
         let dismiss = self.on_dismiss.clone();
         div()
             .h(HEADER_HEIGHT)
@@ -134,15 +156,12 @@ impl SettingsView {
             .flex()
             .items_center()
             .justify_between()
-            .pl(px(24.))
-            .pr(px(14.))
-            .border_b_1()
-            .border_color(colors.border)
+            .pl(CONTENT_PADDING)
+            .pr(px(10.))
             .child(
-                div()
-                    .text_size(px(16.))
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .child(title),
+                Text::new(title)
+                    .size(TextSize::Large)
+                    .weight(FontWeight::SEMIBOLD),
             )
             .child(
                 Button::new("settings-close")
@@ -175,31 +194,16 @@ impl Render for SettingsView {
                     .flex()
                     .flex_col()
                     .gap(px(20.))
-                    .children(hits.into_iter().map(|(category, items)| {
-                        div()
-                            .flex()
-                            .flex_col()
-                            .child(
-                                Text::new(category.label())
-                                    .size(TextSize::Small)
-                                    .weight(FontWeight::SEMIBOLD)
-                                    .color(Color::Muted),
-                            )
-                            .children(rows(&items, cx))
-                    }))
+                    .children(
+                        hits.into_iter()
+                            .map(|(category, items)| sections(Some(category.label()), &items, cx)),
+                    )
                     .into_any_element()
             };
             ("Search results".into(), body)
         } else {
             let items = self.category.items(cx);
-            (
-                self.category.label().into(),
-                div()
-                    .flex()
-                    .flex_col()
-                    .children(rows(&items, cx))
-                    .into_any_element(),
-            )
+            (self.category.label().into(), sections(None, &items, cx))
         };
 
         let colors = cx.theme().colors.clone();
@@ -211,7 +215,7 @@ impl Render for SettingsView {
             .flex_col()
             .bg(colors.bg)
             .rounded_r(RADIUS)
-            .child(self.header(title, cx))
+            .child(self.header(title))
             .child(
                 div()
                     .relative()
@@ -223,8 +227,9 @@ impl Render for SettingsView {
                             .size_full()
                             .overflow_y_scroll()
                             .track_scroll(&self.scroll)
-                            .px(px(24.))
-                            .py(px(12.))
+                            .px(CONTENT_PADDING)
+                            .pt(px(4.))
+                            .pb(px(24.))
                             .child(body),
                     )
                     .child(Scrollbar::vertical(&self.scroll)),
@@ -238,49 +243,74 @@ impl Render for SettingsView {
     }
 }
 
-fn rows(items: &[Item], cx: &mut Context<SettingsView>) -> Vec<AnyElement> {
-    let mut rows = Vec::new();
-    let mut section = None;
-    for (i, item) in items.iter().enumerate() {
-        if item.section.is_some() && item.section != section {
-            section = item.section.clone();
-            rows.push(section_heading(section.clone().unwrap_or_default(), i == 0));
-        } else if i > 0 {
-            rows.push(Divider::horizontal().into_any_element());
+/// Consecutive items sharing a `section` go in one card under its heading. While searching,
+/// headings name the category too.
+fn sections(category: Option<&str>, items: &[Item], cx: &mut Context<SettingsView>) -> AnyElement {
+    let mut groups: Vec<(Option<SharedString>, Vec<&Item>)> = Vec::new();
+    for item in items {
+        match groups.last_mut() {
+            Some((section, group)) if *section == item.section => group.push(item),
+            _ => groups.push((item.section.clone(), vec![item])),
         }
-        rows.push((item.row)(cx));
     }
-    rows
-}
 
-fn section_heading(label: SharedString, first: bool) -> AnyElement {
+    let colors = cx.theme().colors.clone();
     div()
-        .when(!first, |this| this.pt(px(20.)))
-        .pb(px(4.))
-        .child(
-            Text::new(label)
-                .size(TextSize::Small)
-                .weight(FontWeight::SEMIBOLD)
-                .color(Color::Muted),
-        )
+        .flex()
+        .flex_col()
+        .gap(px(20.))
+        .children(groups.into_iter().map(|(section, items)| {
+            let heading: Option<SharedString> = match (category, section) {
+                (Some(category), Some(section)) => Some(format!("{category} · {section}").into()),
+                (Some(category), None) => Some(category.into()),
+                (None, section) => section,
+            };
+            let mut rows = Vec::new();
+            for (i, item) in items.iter().enumerate() {
+                if i > 0 {
+                    rows.push(Divider::horizontal().into_any_element());
+                }
+                rows.push(div().px(px(14.)).child((item.row)(cx)).into_any_element());
+            }
+            div()
+                .flex()
+                .flex_col()
+                .gap(px(8.))
+                .when_some(heading, |this, heading| {
+                    this.child(
+                        div().px(px(2.)).child(
+                            Text::new(heading)
+                                .size(TextSize::XSmall)
+                                .weight(FontWeight::MEDIUM)
+                                .color(Color::Muted),
+                        ),
+                    )
+                })
+                .child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .rounded(px(8.))
+                        .border_1()
+                        .border_color(colors.border)
+                        .bg(colors.surface)
+                        .children(rows),
+                )
+        }))
         .into_any_element()
 }
 
 fn no_results() -> impl IntoElement {
     div()
-        .pt(px(120.))
+        .pt(px(96.))
         .flex()
         .flex_col()
         .items_center()
-        .gap(px(12.))
-        .child(
-            Icon::new(IconName::Search)
-                .icon_size(IconSize::Large)
-                .color(Color::Muted),
-        )
+        .gap(px(10.))
+        .child(Icon::new(IconName::Search).color(Color::Muted))
         .child(
             Text::new("No settings match")
-                .size(TextSize::Large)
+                .size(TextSize::Small)
                 .color(Color::Muted),
         )
 }
