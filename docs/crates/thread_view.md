@@ -10,6 +10,7 @@ One open thread, or a new thread's draft, as a workspace tab: the timeline above
 │ Worked for 1m 5s ›                            │  a finished turn's work, folded
 │ ───────────────────────────────────────────── │
 │ The reconnect test races the backoff timer…   │  assistant: full width
+│ ⧉                                             │  footer: copy the answer
 │ ◎ Explored 3 files, 1 search                  │  read-only calls, folded
 │ ✎ Edited client.rs +12 −3                     │  tool call: icon, verb, target, notes
 │ ▣ Running cargo test -p client            4s  │  live: the verb shimmers
@@ -57,6 +58,7 @@ One open thread, or a new thread's draft, as a workspace tab: the timeline above
 - Opening and closing animate (`motion.rs`): over 180ms (ease-out quint) a body's height grows from 0 to its natural height, or shrinks back, fading with it, and the caret turns with it. The body is laid out whole inside a clipped box and measured each frame with a `canvas`; an opening shows nothing until it's measured, a closing shows it whole. A closing fold keeps its body (and a "Worked for" fold its rows) until its motion ends, when a timer settles it and the list re-measures. A "Worked for" fold's rows each grow on their own. A click mid-way turns the motion around from where it is. While anything moves the view asks for a frame each frame; with reduce motion nothing animates.
 - Rows: tool calls, runs and reasoning are 26px lines that sit flush against each other; other rows get 6px above and below (12px between two), 20px at the ends.
   - User message: a right-aligned bubble (`raised`, `border`, 12px corners, at most 80% wide), plain text. Text blocks are joined by newlines; images show as `[image]`, file refs as their path.
+  - Footer (`Block::Footer`, after a finished turn's answer: its assistant messages after the last bit of work, if any say something): a row of actions under the answer, 8px below it. For now one ghost `Small` copy button (5px left of the column so its icon lines up with the text) that copies the answer's messages, trimmed and joined by blank lines; it shows a check and "Copied" for 1.5s.
   - Assistant message: full-width [markdown](markdown.md) in `text`, with a muted "Interrupted" or "Failed" under it if it didn't finish.
   - A line (`timeline.rs`, `Row`): a muted 14px icon, the verb, what it acted on, then notes at the end (12px, faint). On a line that opens, a caret takes the icon's place on hover and while open (rotated), always in the same spot. The target brightens on hover. The verb's tense is the status: "Running" (a `ui::Shimmer`) while in progress, "Ran" after; there's no spinner or check.
   - Tool call: verbs by kind (Running / Ran, Reading / Read, Editing / Edited, Writing / Wrote, Searching / Searched, Fetching / Fetched, Running agent / Ran agent, Calling / Called). Targets: a file as its folder (faint, relative to the thread's worktree or project folder) and name; a command's first line without a leading `cd … &&` ("+N lines" for more); a search pattern; a URL without its scheme; `mcp__server__tool` as "server · tool". Nothing is monospace in the line. Notes: a read's range ("L120–236"), an edit's or write's lines added and removed (a line diff of `old_string` → `new_string`, every edit of a `MultiEdit`; a write's content lines), a search's hits ("3 files", "no matches"), how long it took past 3s (ticking while it runs), "needs approval" (amber) while a pending approval points at it, "exit 101" / "failed" (red), "denied" or "stopped" (faint).
@@ -110,7 +112,7 @@ One open thread, or a new thread's draft, as a workspace tab: the timeline above
 ## Tests
 
 - `title.rs`: unit tests for the auto-title.
-- `blocks.rs`: which runs fold and when, a finished turn's "Worked" fold (closed and open), turns that don't fold, and where a splice starts and ends.
+- `blocks.rs`: which runs fold and when, a finished turn's "Worked" fold (closed and open) and answer footer, turns that don't fold, and where a splice starts and ends.
 - `motion.rs`: a click mid-way turns a motion around without a jump.
 - `tools.rs`: line diff counts (edits, `MultiEdit`, writes), commands without `cd`, notes from output (exit codes, denials, search hits, tones), paths under the root, MCP names, durations and thought previews.
 - `tests/thread_view.rs`, against a real `Host` with a `FakeHarness`: typing and pressing enter in a thread streams the reply and titles the thread from the first message only; a draft's first message creates the thread (titled from the message, with the draft's harness), emits `Created`, turns the view into the thread and streams the reply; with an asking harness, `DenyApproval` and `AllowApprovalForSession` answer the shown approval (tool `Failed`, then `Completed`) and the next turn doesn't ask.

@@ -5,7 +5,7 @@ use std::{
 
 use client::{Client, ClientError, ConnectionStatus, HostStore, ThreadStore, ThreadStoreEvent};
 use gpui::{
-    AnyElement, App, AppContext, Context, Div, Entity, EventEmitter, FocusHandle, Focusable,
+    AnyElement, App, AppContext, ClipboardItem, Context, Div, Entity, EventEmitter, FocusHandle, Focusable,
     FollowMode, FontWeight, InteractiveElement, IntoElement, ListAlignment, ListState, MouseButton,
     ParentElement, Pixels, Render, SharedString, Styled, Subscription, Task, Window, div, list,
     prelude::FluentBuilder, px,
@@ -13,7 +13,7 @@ use gpui::{
 use markdown::Markdown;
 use protocol::{
     Approval, ApprovalDecision, ApprovalId, ContentBlock, DEFAULT_THREAD_TITLE, HarnessId, ItemId,
-    ItemKind, ItemStatus, ProjectId, ThreadId,
+    ItemKind, ItemStatus, ProjectId, ThreadId, TurnId,
 };
 use theme::ActiveTheme;
 use ui::{
@@ -35,6 +35,7 @@ const SIDE_PADDING: Pixels = px(20.);
 // How long a running turn sits with nothing live before its status says "Thinking": the gap
 // between one call ending and the next starting would otherwise blink it in and out.
 const IDLE: Duration = Duration::from_secs(2);
+const COPIED: Duration = Duration::from_millis(1500);
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub enum ThreadTarget {
@@ -91,6 +92,8 @@ pub struct ThreadView {
     idle: Option<(Tail, Instant)>,
     // Re-renders each second while a turn runs, for its elapsed time.
     ticker: Option<Task<()>>,
+    // The turn whose answer was just copied, while its button shows a check.
+    copied: Option<TurnId>,
     // Parsed when a row renders, so deltas between frames cost one parse.
     markdown: HashMap<ItemId, Markdown>,
     // Answers on their way or given: the buttons stay off until the approval is gone.
@@ -182,6 +185,7 @@ impl ThreadView {
             turn_status: None,
             idle: None,
             ticker: None,
+            copied: None,
             markdown: HashMap::new(),
             answering: HashSet::new(),
             sending: false,
@@ -391,6 +395,23 @@ impl ThreadView {
                 }
             }));
         }
+    }
+
+    pub(crate) fn copy_answer(&mut self, turn: TurnId, text: String, cx: &mut Context<Self>) {
+        cx.write_to_clipboard(ClipboardItem::new_string(text));
+        self.copied = Some(turn);
+        cx.notify();
+        cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(COPIED).await;
+            this.update(cx, |this, cx| {
+                if this.copied == Some(turn) {
+                    this.copied = None;
+                    cx.notify();
+                }
+            })
+            .ok();
+        })
+        .detach();
     }
 
     fn turn_running(&self, cx: &App) -> bool {
@@ -766,19 +787,21 @@ impl ThreadView {
             heights: &self.heights,
             now,
             status: self.turn_status.as_ref(),
+            copied: self.copied,
         };
         let content = timeline::render_block(block, &timeline, markdown, cx);
 
         let line = |block: &Block| timeline::is_line(block, items);
-        let gap = |neighbour: Option<&Block>| match neighbour {
-            None => px(20.),
-            Some(neighbour) if line(neighbour) && line(block) => px(0.),
-            Some(_) => px(6.),
+        let between = |above: &Block, below: &Block| match below {
+            Block::Footer { .. } => px(4.),
+            _ if line(above) && line(below) => px(0.),
+            _ => px(6.),
         };
         let before = ix.checked_sub(1).and_then(|prev| self.blocks.get(prev));
+        let after = self.blocks.get(ix + 1);
         let row = column(content)
-            .pt(gap(before))
-            .pb(gap(self.blocks.get(ix + 1)));
+            .pt(before.map_or(px(20.), |before| between(before, block)))
+            .pb(after.map_or(px(20.), |after| between(block, after)));
         match self.worked_motion(ix) {
             Some(motion) => {
                 let key = Measured::Row(items[block.items().start].id);

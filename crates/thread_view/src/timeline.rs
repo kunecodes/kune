@@ -11,7 +11,9 @@ use gpui::{
     transparent_black,
 };
 use markdown::{Markdown, MarkdownStyle, render_markdown};
-use protocol::{ContentBlock, Item, ItemId, ItemKind, ItemStatus, Timestamp, ToolCall, ToolKind};
+use protocol::{
+    ContentBlock, Item, ItemId, ItemKind, ItemStatus, Timestamp, ToolCall, ToolKind, TurnId,
+};
 use theme::ActiveTheme;
 use ui::{
     Button, ButtonSize, ButtonVariant, Color, DotSpinner, DotSpinnerMode, Icon, IconName, IconSize,
@@ -50,6 +52,7 @@ pub(crate) struct Timeline<'a> {
     pub heights: &'a Heights,
     pub now: Instant,
     pub status: Option<&'a TurnStatus>,
+    pub copied: Option<TurnId>,
 }
 
 // The row under a running turn.
@@ -93,7 +96,7 @@ pub(crate) fn is_line(block: &Block, items: &[Item]) -> bool {
             items[*ix].kind,
             ItemKind::ToolCall(_) | ItemKind::Reasoning { .. }
         ),
-        Block::Worked { .. } => false,
+        Block::Worked { .. } | Block::Footer { .. } => false,
     }
 }
 
@@ -126,11 +129,44 @@ pub(crate) fn render_block(
             let fold = Fold::Turn(*turn);
             worked(format!("worked-{turn}"), label, fold, timeline.openness(fold), cx)
         }
+        Block::Footer { turn, answer } => {
+            let text = answer_text(&timeline.items[answer.clone()]);
+            footer(*turn, text, timeline.copied == Some(*turn), cx)
+        }
         Block::Status(_) => match timeline.status {
             Some(status) => turn_status(status, cx),
             None => div().into_any_element(),
         },
     }
+}
+
+fn answer_text(items: &[Item]) -> String {
+    let texts = items.iter().filter_map(|item| match &item.kind {
+        ItemKind::AssistantMessage { text } if !text.trim().is_empty() => Some(text.trim()),
+        _ => None,
+    });
+    texts.collect::<Vec<_>>().join("\n\n")
+}
+
+// Actions on a finished turn's answer; one for now.
+fn footer(turn: TurnId, answer: String, copied: bool, cx: &Context<ThreadView>) -> AnyElement {
+    let (icon, tooltip) = match copied {
+        true => (IconName::Check, "Copied"),
+        false => (IconName::Copy, "Copy"),
+    };
+    let copy = Button::new(ElementId::Name(format!("copy-answer-{turn}").into()))
+        .icon(icon)
+        .size(ButtonSize::Small)
+        .variant(ButtonVariant::Ghost)
+        .with_tooltip(Tooltip::new(tooltip))
+        .on_click(cx.listener(move |this, _, _, cx| this.copy_answer(turn, answer.clone(), cx)));
+    div()
+        .ml(px(-5.))
+        .flex()
+        .items_center()
+        .gap(px(2.))
+        .child(copy)
+        .into_any_element()
 }
 
 fn turn_status(status: &TurnStatus, cx: &App) -> AnyElement {

@@ -29,6 +29,8 @@ pub(crate) enum Block {
     Worked { turn: TurnId, items: Range<usize> },
     // Under a running turn, after all the items.
     Status(usize),
+    // Under a finished turn's answer: the messages after its last bit of work.
+    Footer { turn: TurnId, answer: Range<usize> },
 }
 
 impl Block {
@@ -37,6 +39,7 @@ impl Block {
             Block::Item(ix) => *ix..*ix + 1,
             Block::Run { items, .. } | Block::Worked { items, .. } => items.clone(),
             Block::Status(at) => *at..*at,
+            Block::Footer { answer, .. } => answer.clone(),
         }
     }
 }
@@ -54,7 +57,10 @@ pub(crate) fn blocks(items: &[Item], active: Option<TurnId>, open: &HashSet<Fold
             .find(|&ix| turn.is_none() || items[ix].turn_id != turn)
             .unwrap_or(items.len());
         match turn.filter(|turn| Some(*turn) != active) {
-            Some(turn) => finished_turn(items, start..end, turn, open, &mut blocks),
+            Some(turn) => {
+                finished_turn(items, start..end, turn, open, &mut blocks);
+                footer(items, start..end, turn, &mut blocks);
+            }
             None => runs(items, start..end, &mut blocks),
         }
         start = end;
@@ -63,6 +69,23 @@ pub(crate) fn blocks(items: &[Item], active: Option<TurnId>, open: &HashSet<Fold
         blocks.push(Block::Status(items.len()));
     }
     blocks
+}
+
+fn footer(items: &[Item], turn_items: Range<usize>, turn: TurnId, blocks: &mut Vec<Block>) {
+    let Some(start) = (turn_items.clone())
+        .rev()
+        .take_while(|&ix| matches!(items[ix].kind, ItemKind::AssistantMessage { .. }))
+        .last()
+    else {
+        return;
+    };
+    let answer = start..turn_items.end;
+    let said = items[answer.clone()].iter().any(|item| {
+        matches!(&item.kind, ItemKind::AssistantMessage { text } if !text.trim().is_empty())
+    });
+    if said {
+        blocks.push(Block::Footer { turn, answer });
+    }
 }
 
 fn finished_turn(
@@ -278,6 +301,10 @@ mod tests {
                     items: 1..4
                 },
                 Block::Item(4),
+                Block::Footer {
+                    turn,
+                    answer: 4..5
+                },
             ]
         );
         let open = HashSet::from([Fold::Turn(turn)]);
@@ -293,6 +320,10 @@ mod tests {
                 Block::Item(2),
                 Block::Item(3),
                 Block::Item(4),
+                Block::Footer {
+                    turn,
+                    answer: 4..5
+                },
             ]
         );
     }
@@ -312,6 +343,10 @@ mod tests {
             [
                 Block::Item(0),
                 Block::Item(1),
+                Block::Footer {
+                    turn: chat,
+                    answer: 1..2
+                },
                 Block::Item(2),
                 Block::Item(3)
             ]
