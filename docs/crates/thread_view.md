@@ -97,7 +97,7 @@ One open thread, or a new thread's draft, as a workspace tab: the timeline above
 
 ## Approvals
 
-- While the thread has pending approvals, a card sits above the composer (warning at 8% with a 40% border, 12px corners): a warning icon, the first approval's title (truncated) and "+N more" if there are others, its detail muted below, and Deny (ghost), Allow for session (outline) and Allow (accent).
+- While the thread has pending approvals, the composer's [`Shelf`](ui.md#shelf) (tucked `composer::SHELF_TUCK`, the composer's row radius, behind it) shows the first one as a `ShelfItem`: an amber shield, its title, "1 of N" if there are others, its detail muted below, and Deny (ghost), Allow for session (outline) and Allow (accent). The shelf is where other composer-side items go as they're built.
 - Answering calls `Client::resolve_approval` for that approval. Its buttons stay disabled from the click until the approval is gone from the store (the host refuses a second answer anyway). If the request fails, they come back and the error shows under the composer.
 - `AllowApproval`, `AllowApprovalForSession` and `DenyApproval` answer the shown approval the same way, and pass on when there is none.
 - The composer's Stop (and escape) still interrupts the turn, which denies the pending approval.

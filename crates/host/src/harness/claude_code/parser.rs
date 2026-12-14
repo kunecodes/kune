@@ -426,12 +426,13 @@ impl Parser {
         } else {
             format!("{name}: {summary}")
         };
+        let detail = description.filter(|d| !title.contains(d.as_str()));
         let approval = Approval {
             id: ApprovalId::generate(),
             session_id: self.session_id,
             item_id,
             title,
-            detail: description.filter(|d| *d != summary),
+            detail,
             requested_at: Timestamp::now(),
         };
         self.approvals.push(PendingApproval {

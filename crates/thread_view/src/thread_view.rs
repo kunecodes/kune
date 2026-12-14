@@ -17,8 +17,8 @@ use protocol::{
 };
 use theme::ActiveTheme;
 use ui::{
-    Button, ButtonSize, ButtonVariant, Color, Icon, IconName, IconSize, InputSize, Scrollbar,
-    Spinner, Text, TextInput, TextInputEvent, TextSelection, TextSize, Tooltip, TooltipExt,
+    Button, ButtonSize, ButtonVariant, Color, IconName, IconSize, InputSize, Scrollbar,
+    Shelf, ShelfItem, Spinner, Text, TextInput, TextInputEvent, TextSelection, TextSize, Tooltip, TooltipExt,
     keep_press,
 };
 
@@ -674,13 +674,12 @@ impl ThreadView {
         self.answer_shown(ApprovalDecision::Deny, cx);
     }
 
-    fn approval_card(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+    fn approval_card(&self, cx: &mut Context<Self>) -> Option<ShelfItem> {
         let thread_id = self.thread_id()?;
         let approvals = self.store()?.read(cx).pending_approvals();
         let approval: Approval = approvals.first()?.clone();
-        let more = approvals.len() - 1;
+        let count = approvals.len();
         let busy = self.answering.contains(&approval.id);
-        let warning = Color::Warning.hsla(cx);
         let id = approval.id;
         let button = |element_id: &'static str, label: &'static str, decision, variant| {
             Button::new(element_id)
@@ -692,72 +691,39 @@ impl ThreadView {
                     cx.listener(move |this, _, _, cx| this.answer(thread_id, id, decision, cx)),
                 )
         };
-        let buttons = div()
-            .flex()
-            .justify_end()
-            .gap(px(6.))
-            .child(button(
+        let item = ShelfItem::new(IconName::ShieldWarning, approval.title)
+            .icon_color(Color::Warning)
+            .when(count > 1, |this| {
+                this.end(
+                    Text::new(format!("1 of {count}"))
+                        .size(TextSize::XSmall)
+                        .color(Color::Muted),
+                )
+            })
+            .children(
+                approval
+                    .detail
+                    .map(|detail| Text::new(detail).size(TextSize::Small).color(Color::Muted)),
+            )
+            .action(button(
                 "approval-deny",
                 "Deny",
                 ApprovalDecision::Deny,
                 ButtonVariant::Ghost,
             ))
-            .child(button(
+            .action(button(
                 "approval-allow-session",
                 "Allow for session",
                 ApprovalDecision::AllowForSession,
                 ButtonVariant::Outline,
             ))
-            .child(button(
+            .action(button(
                 "approval-allow",
                 "Allow",
                 ApprovalDecision::Allow,
                 ButtonVariant::Accent,
             ));
-        let header = div()
-            .flex()
-            .items_center()
-            .gap(px(8.))
-            .child(
-                Icon::new(IconName::Danger)
-                    .icon_size(IconSize::Small)
-                    .color(Color::Warning),
-            )
-            .child(
-                div().flex_1().min_w_0().child(
-                    Text::new(approval.title)
-                        .size(TextSize::Small)
-                        .weight(FontWeight::MEDIUM)
-                        .truncate(true),
-                ),
-            )
-            .when(more > 0, |this| {
-                this.child(
-                    Text::new(format!("+{more} more"))
-                        .size(TextSize::XSmall)
-                        .color(Color::Muted),
-                )
-            });
-        Some(
-            div()
-                .flex()
-                .flex_col()
-                .gap(px(8.))
-                .px(px(12.))
-                .py(px(10.))
-                .rounded(px(12.))
-                .bg(warning.opacity(0.08))
-                .border_1()
-                .border_color(warning.opacity(0.4))
-                .child(header)
-                .children(approval.detail.map(|detail| {
-                    div()
-                        .pl(px(22.))
-                        .child(Text::new(detail).size(TextSize::Small).color(Color::Muted))
-                }))
-                .child(buttons)
-                .into_any_element(),
-        )
+        Some(item)
     }
 
     fn session_open(&self, cx: &App) -> bool {
@@ -1027,8 +993,17 @@ impl ThreadView {
             .flex_col()
             .gap(px(8.))
             .children(self.connection_banner(cx))
-            .children(self.approval_card(cx))
-            .child(self.composer_box(window, cx))
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .child(
+                        Shelf::new()
+                            .tuck(composer::SHELF_TUCK)
+                            .children(self.approval_card(cx)),
+                    )
+                    .child(self.composer_box(window, cx)),
+            )
             .children(self.error.clone().map(|error| {
                 div()
                     .px(px(4.))

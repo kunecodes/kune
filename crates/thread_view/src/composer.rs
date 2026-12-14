@@ -22,6 +22,8 @@ pub(crate) const ROW_FIELD_INSET: Pixels = px(2.);
 const FIELD_MIN: Pixels = px(128.);
 const RADIUS_ROW: f32 = 23.;
 const RADIUS_TALL: f32 = 14.;
+// Deep enough for the shelf's sides to run behind the composer's corners at any radius.
+pub(crate) const SHELF_TUCK: Pixels = px(RADIUS_ROW);
 const MORPH: Duration = Duration::from_millis(200);
 const SEND_GAP: Pixels = px(4.);
 

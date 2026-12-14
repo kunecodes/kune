@@ -75,6 +75,23 @@ Text::new(agent.name.clone())
 
 - `Divider::horizontal()` / `Divider::vertical()` — a 1px line in the theme's `border` color, spanning the parent's width / height. Implements `Styled`: `.w(...)`, `.mx_2()`, `.bg(...)` override the defaults.
 
+### Shelf
+
+- `Shelf::new()` — a drawer that sits on top of the element drawn after it (the composer), for things the user should see or answer there. Takes `ShelfItem`s (or any element) as children, divided by 1px lines; renders nothing with no children. `bg` background (a step under a `surface` composer), `border` on the top and sides, 12px top corners.
+- `.inset(Pixels)` — how far in from each side of the element below (default 12px).
+- `.tuck(Pixels)` — how far it runs down behind the element below (negative bottom margin plus matching padding), so its sides meet that element's rounded corners without a gap. Use at least that element's corner radius; the element below must be opaque and come right after the shelf.
+- `ShelfItem::new(IconName, title)` — one entry: a 14px icon (`.icon_color(Color)`, default `Muted`), the title (small, medium weight, truncated) and an optional `.end(element)` on the right of that row. Children are the body, under the title and aligned with it; `.action(element)` adds buttons in a right-aligned row at the bottom. 8px vertical padding for a one-line row, 10px with a body or actions.
+
+```rust
+Shelf::new().tuck(px(23.)).child(
+    ShelfItem::new(IconName::ShieldWarning, "Bash: bun test")
+        .icon_color(Color::Warning)
+        .end(Text::new("1 of 2").size(TextSize::XSmall).color(Color::Muted))
+        .child(Text::new("Run the tests").size(TextSize::Small).color(Color::Muted))
+        .action(Button::new("allow").label("Allow")),
+)
+```
+
 ### Switch
 
 - `Switch::new(id)` — builder: `.checked(bool)`, `.label(text)`, `.label_position(LabelPosition::{Start, End})` (default `End`), `.size(SwitchSize)`, `.disabled(bool)`, `.on_change(|checked, window, cx| ...)`.
