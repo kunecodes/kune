@@ -1,21 +1,11 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512">
   <title>Kune</title>
-  <rect width="512" height="512" rx="117" fill="#e6eeee"/>
-  <g transform="translate(122 139)" fill="#131315">
-    <rect x="0" y="0" width="30" height="30" rx="5"/>
-    <rect x="0" y="34" width="30" height="30" rx="5"/>
-    <rect x="0" y="68" width="30" height="30" rx="5"/>
-    <rect x="0" y="102" width="30" height="30" rx="5"/>
-    <rect x="0" y="136" width="30" height="30" rx="5"/>
-    <rect x="0" y="170" width="30" height="30" rx="5"/>
-    <rect x="0" y="204" width="30" height="30" rx="5"/>
-    <rect x="136" y="0" width="30" height="30" rx="5"/>
-    <rect x="102" y="34" width="30" height="30" rx="5"/>
-    <rect x="68" y="68" width="30" height="30" rx="5"/>
-    <rect x="34" y="102" width="30" height="30" rx="5"/>
-    <rect x="68" y="136" width="30" height="30" rx="5"/>
-    <rect x="102" y="170" width="30" height="30" rx="5"/>
-    <rect x="136" y="204" width="30" height="30" rx="5"/>
-    <rect x="204" y="204" width="64" height="30" rx="5"/>
+  <path d="M256 0C410 0 450 0 481 31C512 62 512 102 512 256C512 410 512 450 481 481C450 512 410 512 256 512C102 512 62 512 31 481C0 450 0 410 0 256C0 102 0 62 31 31C62 0 102 0 256 0Z" fill="#131313"/>
+  <g transform="translate(-8 0)" stroke-linecap="round">
+    <line x1="218" y1="264" x2="358" y2="380" stroke="#f1eee6" stroke-width="72"/>
+    <line x1="218" y1="248" x2="358" y2="132" stroke="#131313" stroke-width="108"/>
+    <line x1="218" y1="248" x2="358" y2="132" stroke="#f1eee6" stroke-width="72"/>
+    <line x1="172" y1="136" x2="172" y2="376" stroke="#131313" stroke-width="108"/>
+    <line x1="172" y1="136" x2="172" y2="376" stroke="#f1eee6" stroke-width="72"/>
   </g>
 </svg>
