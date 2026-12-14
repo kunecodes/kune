@@ -33,25 +33,43 @@ async function cycle() {
     return;
   }
   building = true;
-  while (true) {
-    pending = false;
-    const before = existsSync(built) ? statSync(built).mtimeMs : 0;
-    const build = await cargoBuild(false);
-    if (pending) continue;
-    if (build.ok) {
-      if (app && statSync(built).mtimeMs === before) break;
-      await stop();
-      let exe = running;
-      if (process.platform === "darwin" && build.icns) exe = writeBundle(true, built, build.icns);
-      else copyFileSync(built, running);
-      app = Bun.spawn([exe], { cwd: root, stdio: ["inherit", "inherit", "inherit"] });
-      console.log("\n▶ kune running\n");
-    } else {
-      console.log("\n✗ build failed, keeping the previous app\n");
+  try {
+    while (true) {
+      pending = false;
+      const before = existsSync(built) ? statSync(built).mtimeMs : 0;
+      const build = await cargoBuild(false);
+      if (pending) continue;
+      if (build.ok) {
+        if (app && statSync(built).mtimeMs === before) break;
+        await stop();
+        let exe = running;
+        if (process.platform === "darwin" && build.icns) exe = writeBundle(true, built, build.icns);
+        else await copyWhenUnlocked(built, running);
+        app = Bun.spawn([exe], { cwd: root, stdio: ["inherit", "inherit", "inherit"] });
+        console.log("\n▶ kune running\n");
+      } else {
+        console.log("\n✗ build failed, keeping the previous app\n");
+      }
+      break;
     }
-    break;
+  } catch (error) {
+    console.error("\n✗ relaunch failed:", error, "\n");
+  } finally {
+    building = false;
   }
-  building = false;
+}
+
+// Windows keeps an exe locked for a moment after its process exits.
+async function copyWhenUnlocked(from: string, to: string) {
+  for (let attempt = 0; ; attempt++) {
+    try {
+      copyFileSync(from, to);
+      return;
+    } catch (error) {
+      if (attempt >= 20) throw error;
+      await Bun.sleep(100);
+    }
+  }
 }
 
 function schedule() {
