@@ -2,15 +2,16 @@
 
 The one layer between the GPUI views and the host. It does the handshake, sends requests and matches up their replies, and keeps the host and thread states current with `protocol`'s reducer, exposing them as GPUI entities that notify on change. Views never touch channels, the host or processes.
 
-It depends on `protocol` and GPUI, not on `host`: a remote client won't embed a host, so the glue between the two lives in the `kune` binary. It's GPUI-only on purpose; a web or mobile client would be written in another language anyway.
+It depends on `protocol`, [`relay`](relay.md) and GPUI, not on `host`: a remote client won't embed a host, so the glue between the two lives in the `kune` binary. It's GPUI-only on purpose; a web or mobile client would be written in another language anyway.
 
-`tokio` is only used for its `sync` channels, which don't need a tokio runtime, so everything runs on GPUI's executor.
+Everything runs on GPUI's executor; `tokio`'s `sync` channels don't need a tokio runtime. The one exception is `RelayTransport`, whose socket runs on a tokio runtime of its own.
 
 ## Modules
 
 | Module | Contents |
 | --- | --- |
 | `transport` | The client's end of a connection |
+| `relay_transport` | `RelayTransport`: a paired host through the relay |
 | `client` | `Client`, `init`, `ClientInfo`, `ConnectionStatus`: the handshake, reconnecting, request/reply matching, subscriptions and routing stream messages to the stores |
 | `host_store` | `HostStore`, `HostStoreEvent`, `ProjectThreads`: the host stream's state, for the sidebar |
 | `thread_store` | `ThreadStore`, `ThreadStoreEvent`: one open thread's stream state |
@@ -20,7 +21,13 @@ It depends on `protocol` and GPUI, not on `host`: a remote client won't embed a 
 
 - `Connection { tx: mpsc::Sender<ClientMessage>, rx: mpsc::Receiver<HostMessage> }`: the same shape as `host::Connection`, so the in-process transport (`InProcessTransport` in the `kune` binary, which is the only crate that knows both; see [kune](kune.md#local-host)) just moves the fields across.
 - `Transport: 'static` with `connect(&self) -> BoxFuture<'static, Result<Connection, TransportError>>`. Transports that need framing, encoding or Noise encryption (a local socket, WebSocket, the relay) do it all inside `connect` and hand back the same pair of channels, so nothing past the transport changes.
-- `TransportError::Io` for when the host can't be reached.
+- `TransportError::Io` for when the host can't be reached; `TransportError::Relay(relay::LinkError)` for when it can't be through the relay.
+
+### RelayTransport
+
+- `RelayTransport::new(LocalDevice, HostTarget) -> io::Result<Self>` (both re-exported from [`relay`](relay.md)): this device's ID and private key, and the paired host's relay URL, ID and public key.
+- GPUI's executor has no tokio reactor, so it owns a one-worker tokio runtime (`kune-relay` thread). Each `connect` runs `relay::connect_to_host` there (WebSocket, Noise IK handshake to the host's key, 15 s timeout) and awaits the task from GPUI's side; the link's task stays on that runtime, framing and encrypting, until the connection ends.
+- A host that refuses, is offline or can't be reached fails `connect` like any other transport, so the client's reconnect loop retries it with backoff.
 
 ## Client
 
@@ -107,7 +114,7 @@ cx.subscribe(&store, |this, _, event, cx| match event {
 
 ## Tests
 
-All `#[gpui::test]`. Dev-dependencies: `gpui` (`test-support`), [`host`](host.md), [`identity`](identity.md), `serde_json`, `tempfile`.
+All `#[gpui::test]`, except `relay_transport.rs`'s. Dev-dependencies: `gpui` (`test-support`), [`host`](host.md), [`identity`](identity.md), `serde_json`, `tempfile`.
 
 Unit tests drive the `Client` with a `FakeTransport` that hands out channel pairs, while the test plays the host on the other end and scripts its `HostMessage`s:
 
@@ -131,3 +138,5 @@ Integration tests (`tests/host.rs`) run the `Client` against a real `Host` with 
 
 - a message reaching the `ThreadStore` (the user message and the streamed reply, completed, one session), the thread going back to `Idle`, and a second `open_thread` sharing the store
 - with a holding `FakeHarness`: the thread `Running` mid-turn, `interrupt` ending the turn with the message `Interrupted`, and `stop_thread` ending the session as `Stopped`
+
+`relay_transport.rs` (a plain `#[test]`): `connect` awaited outside any tokio runtime (`futures::executor::block_on`), reaching an unreachable relay and failing with `TransportError::Relay`. The link itself is tested in [`relay`](relay.md#tests).

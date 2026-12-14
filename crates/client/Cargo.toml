@@ -8,8 +8,9 @@ base64.workspace = true
 futures.workspace = true
 gpui.workspace = true
 protocol = { path = "../protocol" }
+relay = { path = "../relay" }
 thiserror.workspace = true
-tokio = { workspace = true, features = ["sync"] }
+tokio = { workspace = true, features = ["sync", "rt-multi-thread"] }
 tracing.workspace = true
 
 [dev-dependencies]

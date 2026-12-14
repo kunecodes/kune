@@ -113,7 +113,7 @@ The common types are re-exported at the crate root.
 
 ## Relay format
 
-Fixed now, built in the relay step. The relay (`server/`) only reads the binary header; the payload is Noise ciphertext.
+The relay (`server/`) only reads the binary header; the payload is Noise ciphertext. Each frame is one binary WebSocket message. A device's side of it (socket, handshake, sealing and opening) is the [`relay`](relay.md) crate.
 
 ```text
 version: u8 | kind: u8 | to: [u8; 16] | from: [u8; 16] | payload…
@@ -124,6 +124,7 @@ version: u8 | kind: u8 | to: [u8; 16] | from: [u8; 16] | payload…
 - `RelayFrame::encode()`/`decode()`, failing with `RelayError` (`TooShort`, `UnsupportedVersion`, `UnknownKind`, `PayloadTooLarge` above `NOISE_MAX_MESSAGE`).
 - `NOISE_PATTERN = "Noise_IK_25519_ChaChaPoly_BLAKE2s"`, using the static keys from [`identity`](identity.md). `NOISE_MAX_MESSAGE = 65535`, `NOISE_MAX_PLAINTEXT = 65519`.
 - A Noise message is at most 64 KiB, so `split_message(&bytes)` splits an encoded message into `Chunk` pieces ending with a `Final`; each piece is encrypted into one frame. The receiver decrypts and concatenates until `Final`.
+- Session: the client sends the IK first message in a `Handshake` frame, the host answers with one (or a `Close` to refuse), then both send `Chunk` / `Final` frames. Either side ends it with a `Close`.
 - The relay must check that `from` is the device that logged in on that connection.
 
 `tests/noise.rs` runs an IK handshake between two `identity`-style keys and sends a small and a 200 KB `ClientMessage` through encrypt → split → frame → unframe → decrypt → decode.
