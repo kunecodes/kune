@@ -1,4 +1,7 @@
-use std::collections::{HashMap, HashSet};
+use std::{
+    collections::{HashMap, HashSet},
+    time::Instant,
+};
 
 use client::{Client, ClientError, ConnectionStatus, HostStore, ThreadStore, ThreadStoreEvent};
 use gpui::{
@@ -22,6 +25,7 @@ use crate::{
     AllowApproval, AllowApprovalForSession, CONTEXT, DenyApproval, Interrupt, StopSession,
     blocks::{self, Block, Fold},
     composer::{self, SendMode, Shape},
+    motion::{self, Heights, Measured, Motion},
     timeline::{self, Timeline},
     title::title_from_message,
 };
@@ -74,6 +78,9 @@ pub struct ThreadView {
     // The first item whose row must re-render at the next sync, and whether the store reset.
     dirty: Option<usize>,
     reset: bool,
+    // Folds opening or closing; a closing one still shows until its motion ends.
+    motion: HashMap<Fold, Motion>,
+    heights: Heights,
     // Parsed when a row renders, so deltas between frames cost one parse.
     markdown: HashMap<ItemId, Markdown>,
     // Answers on their way or given: the buttons stay off until the approval is gone.
@@ -160,6 +167,8 @@ impl ThreadView {
             blocks: Vec::new(),
             dirty: None,
             reset: true,
+            motion: HashMap::new(),
+            heights: Heights::default(),
             markdown: HashMap::new(),
             answering: HashSet::new(),
             sending: false,
@@ -232,11 +241,13 @@ impl ThreadView {
 
     fn sync_blocks(&mut self, cx: &mut Context<Self>) {
         let dirty = self.dirty.take();
+        let mut shown = self.expanded.clone();
+        shown.extend((self.motion.iter()).filter_map(|(fold, motion)| (!motion.opening).then_some(*fold)));
         let blocks = match self.store() {
             Some(store) => {
                 let store = store.read(cx);
                 let active = store.active_turn().map(|turn| turn.turn_id);
-                blocks::blocks(store.items(), active, &self.expanded)
+                blocks::blocks(store.items(), active, &shown)
             }
             None => Vec::new(),
         };
@@ -249,9 +260,44 @@ impl ThreadView {
     }
 
     pub(crate) fn toggle(&mut self, fold: Fold, cx: &mut Context<Self>) {
-        if !self.expanded.remove(&fold) {
+        let opening = !self.expanded.remove(&fold);
+        if opening {
             self.expanded.insert(fold);
         }
+        if !cx.reduce_motion() {
+            let now = Instant::now();
+            let motion = Motion::toward(opening, self.motion.get(&fold).copied(), now);
+            self.motion.insert(fold, motion);
+            let remaining = motion.remaining(now);
+            cx.spawn(async move |this, cx| {
+                cx.background_executor().timer(remaining).await;
+                this.update(cx, |this, cx| this.settle(fold, motion, cx)).ok();
+            })
+            .detach();
+        }
+        self.mark_fold_dirty(fold, cx);
+        self.sync_blocks(cx);
+        cx.notify();
+    }
+
+    // Ends a fold's motion, unless a newer click started another.
+    fn settle(&mut self, fold: Fold, motion: Motion, cx: &mut Context<Self>) {
+        if self.motion.get(&fold) != Some(&motion) {
+            return;
+        }
+        self.motion.remove(&fold);
+        let mut heights = self.heights.borrow_mut();
+        heights.remove(&Measured::Body(fold));
+        if let Fold::Turn(_) = fold {
+            heights.retain(|key, _| matches!(key, Measured::Body(_)));
+        }
+        drop(heights);
+        self.mark_fold_dirty(fold, cx);
+        self.sync_blocks(cx);
+        cx.notify();
+    }
+
+    fn mark_fold_dirty(&mut self, fold: Fold, cx: &App) {
         let index = self.store().and_then(|store| {
             let items = store.read(cx).items();
             match fold {
@@ -262,8 +308,25 @@ impl ThreadView {
         if let Some(index) = index {
             self.mark_dirty(index);
         }
-        self.sync_blocks(cx);
-        cx.notify();
+    }
+
+    // The motion of the "Worked for" fold around block `ix`, for its rows.
+    fn worked_motion(&self, ix: usize) -> Option<Motion> {
+        if !self.motion.keys().any(|fold| matches!(fold, Fold::Turn(_))) {
+            return None;
+        }
+        let block = self.blocks.get(ix)?;
+        if let Block::Worked { .. } = block {
+            return None;
+        }
+        let range = block.items();
+        let header = self.blocks[..ix].iter().rev().find_map(|block| match block {
+            Block::Worked { turn, items } => Some((*turn, items)),
+            _ => None,
+        })?;
+        let (turn, items) = header;
+        let inside = items.start <= range.start && range.end <= items.end;
+        self.motion.get(&Fold::Turn(turn)).filter(|_| inside).copied()
     }
 
     // The folder the thread runs in, for showing paths relative to it.
@@ -621,7 +684,8 @@ impl ThreadView {
                 match &item.kind {
                     ItemKind::AssistantMessage { text } => Some(text),
                     ItemKind::Reasoning { text }
-                        if self.expanded.contains(&Fold::Item(item.id)) =>
+                        if self.expanded.contains(&Fold::Item(item.id))
+                            || self.motion.contains_key(&Fold::Item(item.id)) =>
                     {
                         Some(text)
                     }
@@ -638,11 +702,15 @@ impl ThreadView {
         let awaiting: HashSet<ItemId> = (store.pending_approvals().iter())
             .filter_map(|approval| approval.item_id)
             .collect();
+        let now = Instant::now();
         let timeline = Timeline {
             items,
             open: &self.expanded,
             awaiting: &awaiting,
             root: root.as_deref(),
+            motion: &self.motion,
+            heights: &self.heights,
+            now,
         };
         let content = timeline::render_block(block, &timeline, markdown, cx);
 
@@ -653,10 +721,16 @@ impl ThreadView {
             Some(_) => px(6.),
         };
         let before = ix.checked_sub(1).and_then(|prev| self.blocks.get(prev));
-        column(content)
+        let row = column(content)
             .pt(gap(before))
-            .pb(gap(self.blocks.get(ix + 1)))
-            .into_any_element()
+            .pb(gap(self.blocks.get(ix + 1)));
+        match self.worked_motion(ix) {
+            Some(motion) => {
+                let key = Measured::Row(items[block.items().start].id);
+                motion::reveal(row, key, motion, now, &self.heights)
+            }
+            None => row.into_any_element(),
+        }
     }
 
     fn timeline(&self, cx: &mut Context<Self>) -> AnyElement {
@@ -915,6 +989,10 @@ impl Focusable for ThreadView {
 
 impl Render for ThreadView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let now = Instant::now();
+        if self.motion.values().any(|motion| !motion.done(now)) {
+            window.request_animation_frame();
+        }
         let root = div()
             .key_context(CONTEXT)
             .track_focus(&self.focus_handle)

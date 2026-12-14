@@ -1,4 +1,8 @@
-use std::{collections::HashSet, f32::consts::FRAC_PI_2};
+use std::{
+    collections::{HashMap, HashSet},
+    f32::consts::FRAC_PI_2,
+    time::Instant,
+};
 
 use gpui::{
     AnyElement, App, ClipboardItem, Context, ElementId, InteractiveElement, IntoElement,
@@ -17,6 +21,7 @@ use ui::{
 use crate::{
     ThreadView,
     blocks::{Block, Fold, RunKind},
+    motion::{self, Heights, Measured, Motion},
     tools::{self, Change},
 };
 
@@ -41,11 +46,34 @@ pub(crate) struct Timeline<'a> {
     pub awaiting: &'a HashSet<ItemId>,
     /// The folder the thread runs in; paths under it show relative to it.
     pub root: Option<&'a str>,
+    pub motion: &'a HashMap<Fold, Motion>,
+    pub heights: &'a Heights,
+    pub now: Instant,
 }
 
 impl Timeline<'_> {
-    fn is_open(&self, fold: Fold) -> bool {
-        self.open.contains(&fold)
+    /// How much of a fold shows: 0 closed, 1 open, in between while it moves.
+    pub fn openness(&self, fold: Fold) -> f32 {
+        match self.motion.get(&fold) {
+            Some(motion) => motion.openness(self.now),
+            None if self.open.contains(&fold) => 1.,
+            None => 0.,
+        }
+    }
+
+    /// A fold's body as much as it shows: whole once settled, cut to its openness while it
+    /// moves, nothing while closed. `content` is only built when some of it shows.
+    fn body(&self, fold: Fold, content: impl FnOnce() -> AnyElement) -> Option<AnyElement> {
+        let openness = self.openness(fold);
+        if openness <= 0. {
+            return None;
+        }
+        Some(match self.motion.get(&fold) {
+            Some(motion) => {
+                motion::reveal(content(), Measured::Body(fold), *motion, self.now, self.heights)
+            }
+            None => content(),
+        })
     }
 }
 
@@ -88,7 +116,7 @@ pub(crate) fn render_block(
                 _ => "Worked".to_owned(),
             };
             let fold = Fold::Turn(*turn);
-            worked(format!("worked-{turn}"), label, fold, timeline.is_open(fold), cx)
+            worked(format!("worked-{turn}"), label, fold, timeline.openness(fold), cx)
         }
     }
 }
@@ -114,8 +142,8 @@ struct Row {
     live: bool,
     target: Option<Target>,
     notes: Vec<Note>,
-    // Whether it's open, and what a click does, for a row that opens.
-    toggle: Option<(bool, Fold)>,
+    // How open it is, and what a click does, for a row that opens.
+    toggle: Option<(f32, Fold)>,
     copy: Option<(&'static str, String)>,
 }
 
@@ -136,37 +164,34 @@ impl Row {
     fn render(self, timeline: &Timeline, cx: &Context<ThreadView>) -> AnyElement {
         let colors = &cx.theme().colors;
         let group: SharedString = format!("row-{}", self.id).into();
-        let open = self.toggle.map(|(open, _)| open);
+        let openness = self.toggle.map(|(openness, _)| openness);
+        let open = openness.is_some_and(|openness| openness > 0.);
 
         let icon = Icon::new(self.icon)
             .icon_size(IconSize::Small)
             .color(Color::Muted)
-            .when(open.is_some(), |icon| {
-                icon.when(open == Some(true), |icon| {
-                    icon.text_color(transparent_black())
-                })
-                .group_hover(group.clone(), |style| style.text_color(transparent_black()))
+            .when(openness.is_some(), |icon| {
+                icon.when(open, |icon| icon.text_color(transparent_black()))
+                    .group_hover(group.clone(), |style| style.text_color(transparent_black()))
             });
-        let caret = open.map(|open| {
-            let chevron = Icon::new(IconName::ChevronRight)
-                .icon_size(IconSize::XSmall)
-                .text_color(if open {
-                    colors.muted
-                } else {
-                    transparent_black()
-                })
-                .group_hover(group.clone(), |style| style.text_color(colors.muted));
+        let caret = openness.map(|openness| {
             div()
                 .absolute()
                 .inset_0()
                 .flex()
                 .items_center()
                 .justify_center()
-                .child(if open {
-                    chevron.transform(Transformation::rotate(radians(FRAC_PI_2)))
-                } else {
-                    chevron
-                })
+                .child(
+                    Icon::new(IconName::ChevronRight)
+                        .icon_size(IconSize::XSmall)
+                        .text_color(if open {
+                            colors.muted
+                        } else {
+                            transparent_black()
+                        })
+                        .group_hover(group.clone(), |style| style.text_color(colors.muted))
+                        .transform(Transformation::rotate(radians(FRAC_PI_2 * openness))),
+                )
         });
         let glyph = div()
             .relative()
@@ -360,25 +385,30 @@ fn tool_call(
     cx: &Context<ThreadView>,
 ) -> AnyElement {
     let fold = Fold::Item(item.id);
-    let open = timeline.is_open(fold);
+    let openness = timeline.openness(fold);
     let live = item.status == ItemStatus::InProgress;
-    let row = tool_row(item, call, timeline);
-    let body = tool_body(item, call, cx);
-    let peek = (live && !open && call.tool == ToolKind::Shell)
+    let opens = has_body(item, call);
+    let peek = (live && openness <= 0. && call.tool == ToolKind::Shell)
         .then(|| call.output.as_deref().and_then(|output| peek(output, cx)))
         .flatten();
     let row = Row {
-        toggle: body.is_some().then_some((open, fold)),
-        ..row
+        toggle: opens.then_some((openness, fold)),
+        ..tool_row(item, call, timeline)
     };
+    let body = opens
+        .then(|| {
+            timeline.body(fold, || {
+                let body = tool_body(item, call, cx).unwrap_or_else(|| div().into_any_element());
+                div().pl(INDENT).child(body).into_any_element()
+            })
+        })
+        .flatten();
     div()
         .flex()
         .flex_col()
         .child(row.render(timeline, cx))
         .children(peek)
-        .when(open, |this| {
-            this.children(body.map(|body| div().pl(INDENT).child(body)))
-        })
+        .children(body)
         .into_any_element()
 }
 
@@ -446,6 +476,18 @@ fn tool_icon(kind: ToolKind) -> IconName {
         ToolKind::Fetch => IconName::ToolFetch,
         ToolKind::Task => IconName::ToolTask,
         ToolKind::Other => IconName::ToolOther,
+    }
+}
+
+/// Whether a call's row opens; matches `tool_body` without building it.
+fn has_body(item: &Item, call: &ToolCall) -> bool {
+    let output = call.output.as_deref().is_some_and(|o| !o.trim().is_empty());
+    match call.tool {
+        ToolKind::Shell => true,
+        ToolKind::Read | ToolKind::Edit | ToolKind::Write => {
+            output && item.status == ItemStatus::Failed
+        }
+        _ => output || tools::invocation(call).is_some(),
     }
 }
 
@@ -615,7 +657,6 @@ fn peek(output: &str, cx: &App) -> Option<AnyElement> {
 fn run(kind: RunKind, items: &[Item], timeline: &Timeline, cx: &Context<ThreadView>) -> AnyElement {
     let first = &items[0];
     let fold = Fold::Run(first.id);
-    let open = timeline.is_open(fold);
     let calls: Vec<(&Item, &ToolCall)> = items
         .iter()
         .filter_map(|item| match &item.kind {
@@ -692,28 +733,27 @@ fn run(kind: RunKind, items: &[Item], timeline: &Timeline, cx: &Context<ThreadVi
             row
         }
     };
-    row.toggle = Some((open, fold));
-    let colors = &cx.theme().colors;
+    row.toggle = Some((timeline.openness(fold), fold));
+    let body = timeline.body(fold, || {
+        div()
+            .ml(px(6.))
+            .pl(px(15.))
+            .border_l_1()
+            .border_color(cx.theme().colors.border)
+            .flex()
+            .flex_col()
+            .children(
+                calls
+                    .iter()
+                    .map(|(item, call)| tool_call(item, call, timeline, cx)),
+            )
+            .into_any_element()
+    });
     div()
         .flex()
         .flex_col()
         .child(row.render(timeline, cx))
-        .when(open, |this| {
-            this.child(
-                div()
-                    .ml(px(6.))
-                    .pl(px(15.))
-                    .border_l_1()
-                    .border_color(colors.border)
-                    .flex()
-                    .flex_col()
-                    .children(
-                        calls
-                            .iter()
-                            .map(|(item, call)| tool_call(item, call, timeline, cx)),
-                    ),
-            )
-        })
+        .children(body)
         .into_any_element()
 }
 
@@ -721,7 +761,7 @@ fn worked(
     id: String,
     label: String,
     fold: Fold,
-    open: bool,
+    openness: f32,
     cx: &Context<ThreadView>,
 ) -> AnyElement {
     let colors = &cx.theme().colors;
@@ -731,7 +771,8 @@ fn worked(
     let chevron = Icon::new(IconName::ChevronRight)
         .icon_size(IconSize::XSmall)
         .text_color(idle)
-        .group_hover(group.clone(), move |style| style.text_color(hovered));
+        .group_hover(group.clone(), move |style| style.text_color(hovered))
+        .transform(Transformation::rotate(radians(FRAC_PI_2 * openness)));
     div()
         .pb(px(8.))
         .border_b_1()
@@ -751,11 +792,7 @@ fn worked(
                 .hover(move |style| style.text_color(hovered))
                 .on_click(cx.listener(move |this, _, _, cx| this.toggle(fold, cx)))
                 .child(label)
-                .child(if open {
-                    chevron.transform(Transformation::rotate(radians(FRAC_PI_2)))
-                } else {
-                    chevron
-                }),
+                .child(chevron),
         )
         .into_any_element()
 }
@@ -768,7 +805,7 @@ fn reasoning(
     cx: &Context<ThreadView>,
 ) -> AnyElement {
     let fold = Fold::Item(item.id);
-    let open = timeline.is_open(fold);
+    let openness = timeline.openness(fold);
     let live = item.status == ItemStatus::InProgress;
     let mut row = Row::new(
         format!("thought-{}", item.id),
@@ -776,19 +813,16 @@ fn reasoning(
         if live { "Thinking" } else { "Thought" },
     );
     row.live = live;
-    if !open {
+    if openness <= 0. {
         row.target = tools::thought_preview(text, live).map(|p| Target::Soft(p.into()));
     }
-    row.toggle = (!text.trim().is_empty()).then_some((open, fold));
-    div()
-        .flex()
-        .flex_col()
-        .child(row.render(timeline, cx))
-        .when_some(markdown.filter(|_| open), |this, markdown| {
-            let style = MarkdownStyle {
-                text_size: TextSize::Small.px(),
-            };
-            this.child(
+    row.toggle = (!text.trim().is_empty()).then_some((openness, fold));
+    let body = markdown
+        .and_then(|markdown| {
+            timeline.body(fold, || {
+                let style = MarkdownStyle {
+                    text_size: TextSize::Small.px(),
+                };
                 div()
                     .pl(INDENT)
                     .pb(px(6.))
@@ -798,9 +832,15 @@ fn reasoning(
                         format!("markdown-{}", item.id),
                         style,
                         cx,
-                    )),
-            )
-        })
+                    ))
+                    .into_any_element()
+            })
+        });
+    div()
+        .flex()
+        .flex_col()
+        .child(row.render(timeline, cx))
+        .children(body)
         .into_any_element()
 }
 

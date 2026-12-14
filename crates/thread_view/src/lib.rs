@@ -1,5 +1,6 @@
 mod blocks;
 mod composer;
+mod motion;
 mod status;
 mod thread_view;
 mod timeline;
