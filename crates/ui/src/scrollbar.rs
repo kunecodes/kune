@@ -1,14 +1,14 @@
 use std::{
-    cell::RefCell,
+    cell::{Cell, RefCell},
     rc::Rc,
     time::{Duration, Instant},
 };
 
 use gpui::{
-    App, Bounds, CursorStyle, DispatchPhase, Element, ElementId, GlobalElementId, Hitbox,
+    App, Bounds, CursorStyle, DispatchPhase, Element, ElementId, EntityId, GlobalElementId, Hitbox,
     HitboxBehavior, InspectorElementId, LayoutId, MouseButton, MouseDownEvent, MouseExitEvent,
-    MouseMoveEvent, MouseUpEvent, Pixels, Point, Position, ScrollHandle, Size, Style, Task, Window,
-    fill, point, px, size,
+    MouseMoveEvent, MouseUpEvent, Pixels, Point, Position, ScrollEvent, ScrollHandle, ScrollSource,
+    Size, Style, Task, Window, fill, point, px, size,
 };
 use theme::ActiveTheme;
 
@@ -17,6 +17,24 @@ const MIN_THUMB: Pixels = px(24.);
 const HIDE_DELAY: Duration = Duration::from_millis(1000);
 const FADE: Duration = Duration::from_millis(150);
 const MAX_FRAME: Duration = Duration::from_millis(32);
+const WHEEL_RATE: f32 = 30.;
+const WHEEL_SPIN: Duration = Duration::from_millis(120);
+
+thread_local! {
+    /// The display's frame interval, as measured between eased wheel frames.
+    static FRAME_INTERVAL: Cell<Duration> = const { Cell::new(Duration::from_millis(8)) };
+    static LAST_FRAME: Cell<Option<Instant>> = const { Cell::new(None) };
+}
+
+fn measure_frame(now: Instant) {
+    let last = LAST_FRAME.with(|last| last.replace(Some(now)));
+    if let Some(gap) = last.map(|last| now - last)
+        && gap > Duration::from_millis(2)
+        && gap < Duration::from_millis(40)
+    {
+        FRAME_INTERVAL.with(|interval| interval.set(interval.get().mul_f32(0.8) + gap.mul_f32(0.2)));
+    }
+}
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum ScrollbarSize {
@@ -53,6 +71,19 @@ impl Axis {
             Axis::Vertical => size.height,
             Axis::Horizontal => size.width,
         }
+    }
+
+    fn set_offset(self, handle: &ScrollHandle, along: Pixels) {
+        let mut offset = handle.offset();
+        match self {
+            Axis::Vertical => offset.y = along,
+            Axis::Horizontal => offset.x = along,
+        }
+        handle.set_offset(offset);
+    }
+
+    fn clamp_offset(self, handle: &ScrollHandle, along: Pixels) -> Pixels {
+        along.max(-self.of_point(handle.max_offset())).min(px(0.))
     }
 }
 
@@ -181,12 +212,87 @@ impl Geometry {
         } else {
             0.
         };
-        let mut offset = handle.offset();
-        match self.axis {
-            Axis::Vertical => offset.y = -self.max * fraction,
-            Axis::Horizontal => offset.x = -self.max * fraction,
+        self.axis.set_offset(handle, -self.max * fraction);
+    }
+}
+
+/// Wheel notches still to apply along one axis, after zgx's `ScrollResampler`: a lone notch
+/// closes `WHEEL_RATE` of what's left per second (exponentially); a spinning wheel's notches
+/// are held and handed over at a steady rate until the next is due, so speed doesn't pulse.
+#[derive(Clone, Copy)]
+struct Smooth {
+    remaining: f32,
+    held: f32,
+    rate: f32,
+    at: Instant,
+    notch: Instant,
+    gap: Option<Duration>,
+    /// The offset the ease last set; anything else means something else moved it.
+    set: Pixels,
+}
+
+impl Smooth {
+    fn push(previous: Option<Smooth>, delta: f32, now: Instant, set: Pixels) -> Self {
+        let mut this = previous.unwrap_or(Smooth {
+            remaining: 0.,
+            held: 0.,
+            rate: 0.,
+            // Sampled at the next frame, which shows a frame later: count that frame in.
+            at: now - FRAME_INTERVAL.with(Cell::get),
+            notch: now,
+            gap: None,
+            set,
+        });
+        let gap = Some(now - this.notch).filter(|gap| *gap < WHEEL_SPIN && !gap.is_zero());
+        this.notch = now;
+        this.gap = gap.map(|gap| match this.gap {
+            Some(smooth) => smooth.mul_f32(0.7) + gap.mul_f32(0.3),
+            None => gap,
+        });
+        this.remaining += delta;
+        let direction = if this.held != 0. {
+            this.held.signum()
+        } else {
+            delta.signum()
+        };
+        match this.gap {
+            // Turning back ends a spin: what was held goes on as a step.
+            Some(gap) if delta != 0. && delta.signum() == direction => {
+                this.held += delta;
+                this.rate = this.held.abs() / gap.as_secs_f32();
+            }
+            _ => {
+                this.held = 0.;
+                this.rate = 0.;
+            }
         }
-        handle.set_offset(offset);
+        this
+    }
+
+    /// The step to apply at `now`, in whole device pixels of `unit`.
+    fn step(&mut self, now: Instant, unit: f32) -> f32 {
+        let elapsed = now.saturating_duration_since(self.at).as_secs_f32();
+        self.at = now;
+        let share = 1. - (-WHEEL_RATE * elapsed).exp();
+        let release = (self.rate * elapsed).min(self.held.abs()).copysign(self.held);
+        self.held -= release;
+        let remaining = self.remaining;
+        let step = if remaining.abs() <= unit {
+            remaining
+        } else {
+            let pixels = ((remaining - self.held) * share / unit).round();
+            let step = if pixels == 0. {
+                unit.copysign(remaining)
+            } else {
+                pixels * unit
+            };
+            step.clamp(-remaining.abs(), remaining.abs())
+        };
+        self.remaining -= step;
+        if self.remaining == 0. {
+            self.held = 0.;
+        }
+        step
     }
 }
 
@@ -202,6 +308,8 @@ struct State {
     /// 0 hidden, 1 shown; eases toward `visible` over [`FADE`].
     fade: f32,
     faded_at: Option<Instant>,
+    smooth: Option<Smooth>,
+    ticking: bool,
 }
 
 impl State {
@@ -222,6 +330,47 @@ impl State {
         };
         self.fade
     }
+}
+
+fn tick_smooth(
+    state: Rc<RefCell<State>>,
+    handle: ScrollHandle,
+    axis: Axis,
+    view: EntityId,
+    window: &Window,
+) {
+    window.on_next_frame(move |window, cx| {
+        let mut s = state.borrow_mut();
+        let Some(mut smooth) = s.smooth else {
+            s.ticking = false;
+            return;
+        };
+        let current = axis.of_point(handle.offset());
+        if current != smooth.set {
+            s.smooth = None;
+            s.ticking = false;
+            return;
+        }
+        let now = Instant::now();
+        measure_frame(now);
+        let step = smooth.step(now, 1. / window.scale_factor());
+        let next = axis.clamp_offset(&handle, current + px(step));
+        // Hitting either end drops whatever is left.
+        if smooth.remaining == 0. || next != current + px(step) {
+            s.smooth = None;
+            s.ticking = false;
+        } else {
+            smooth.set = next;
+            s.smooth = Some(smooth);
+        }
+        axis.set_offset(&handle, next);
+        cx.notify(view);
+        let ticking = s.ticking;
+        drop(s);
+        if ticking {
+            tick_smooth(state, handle, axis, view, window);
+        }
+    });
 }
 
 pub struct ScrollbarPrepaint {
@@ -361,6 +510,51 @@ impl Element for Scrollbar {
         let view = window.current_view();
         let axis = geometry.axis;
 
+        // The scrolled element jumps a wheel notch's lines at once, after this capture. Once the
+        // event is done, take that jump back and ease toward it instead. Watching the offset
+        // leaves which element scrolls, and on which axis, to GPUI.
+        window.on_mouse_event({
+            let state = state.clone();
+            let handle = self.handle.clone();
+            move |event: &ScrollEvent, phase, window, cx| {
+                if phase != DispatchPhase::Capture || !geometry.viewport.contains(&event.position) {
+                    return;
+                }
+                if event.source != ScrollSource::Pointer
+                    || event.delta.precise()
+                    || cx.reduce_motion()
+                {
+                    state.borrow_mut().smooth = None;
+                    return;
+                }
+                let before = axis.of_point(handle.offset());
+                let state = state.clone();
+                let handle = handle.clone();
+                window.defer(cx, move |window, _| {
+                    let jumped = axis.of_point(handle.offset()) - before;
+                    if jumped == px(0.) {
+                        return;
+                    }
+                    axis.set_offset(&handle, before);
+                    let mut s = state.borrow_mut();
+                    let previous = s.smooth.filter(|smooth| smooth.set == before);
+                    let destination = before + px(previous.map_or(0., |p| p.remaining));
+                    let delta = axis.clamp_offset(&handle, destination + jumped) - destination;
+                    let smooth = Smooth::push(previous, f32::from(delta), Instant::now(), before);
+                    if smooth.remaining == 0. {
+                        s.smooth = None;
+                        return;
+                    }
+                    s.smooth = Some(smooth);
+                    if !s.ticking {
+                        s.ticking = true;
+                        drop(s);
+                        tick_smooth(state, handle, axis, view, window);
+                    }
+                });
+            }
+        });
+
         window.on_mouse_event({
             let state = state.clone();
             let handle = self.handle.clone();
@@ -382,7 +576,10 @@ impl Element for Scrollbar {
                     geometry.scroll_to(&handle, pointer - grab);
                     grab
                 };
-                state.borrow_mut().grab = Some(grab);
+                let mut s = state.borrow_mut();
+                s.grab = Some(grab);
+                s.smooth = None;
+                drop(s);
                 cx.stop_propagation();
                 cx.notify(view);
             }

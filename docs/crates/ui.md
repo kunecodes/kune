@@ -173,6 +173,8 @@ self.selection.area("message", cx, |selection| {
 - It draws over the right / bottom edge of the scrolled element's bounds, wherever it sits in the tree, and takes no layout space. Put it after the scrolled element (e.g. its next sibling) so it draws on top.
 - Shows only when there's something to scroll. With `auto_hide`, only while the pointer is over the scrolled element, while it scrolls, and for a second after.
 - Drag the thumb to scroll; click the track to jump the thumb there and keep dragging. The wheel still scrolls the element through the bar. The thumb is at least 24px long.
+- Smooth wheel: a mouse wheel notch (a `Lines` delta) eases in instead of jumping, after zgx's `ScrollResampler`. A lone notch closes 30× what's left per second (exponential, ~95% in 100ms), counting in one frame (the display's interval, measured between eased frames) so the first frame moves at once without jumping. Notches under 120ms apart are a spin: their distance is held and handed over at a steady rate (held / smoothed gap) so speed doesn't pulse on every notch; turning back ends the spin. Steps are whole device pixels so text doesn't shimmer.
+- It doesn't compute the scroll itself: a capture-phase listener notes the offset, and after the event (`window.defer`) takes back whatever jump the scrolled element made on this bar's axis and eases it in on `on_next_frame`, so GPUI still decides which element scrolls and on which axis. Trackpad / touch (precise) deltas, dragging, reaching either end, and anything else moving the offset cancel it. Off with reduce motion. Only elements with a `Scrollbar` get it.
 - With both axes scrolling, each bar leaves the corner to the other.
 - Its state (drag, auto-hide timer) is keyed by axis and where the scrolled element sat last frame, since `ScrollHandle` has no identity. Moving the scroll area resets it.
 - The pointer leaving the window hides it: GPUI keeps the stale position, so it checks `window.is_window_hovered()` (Windows, Linux) and `MouseExitEvent` (macOS).
@@ -390,7 +392,7 @@ Shared timings live in `animation.rs` (crate-private). Everything is static when
 - `Modal`: the overlay fades to 50% black and the panel fades in while rising 12px, over the same 140ms. It animates out only when kept rendered with `.open(false)`; one that stops being rendered disappears at once.
 - Panels use `animation::Presence` (a value from 0 to 1 kept in element state that asks for frames only while it moves) and `animation::inert` for the way out.
 - `Switch` and `Checkbox` animate toggles with a stiff, critically damped spring (no overshoot): the knob slides and the track and knob colors blend; the checkbox's fill and border blend and its mark fades. A spring keeps its velocity if toggled mid-flight; a newly rendered control starts at rest.
-- `Scrollbar` fades in and out over 150ms instead of popping.
+- `Scrollbar` fades in and out over 150ms instead of popping, and eases mouse wheel scrolling (see [Scrollbar](#scrollbar)).
 
 ## Notes
 
