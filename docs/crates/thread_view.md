@@ -57,7 +57,7 @@ One open thread, or a new thread's draft, as a workspace tab: the timeline above
   - What's open is kept per `Fold`: an item, a run (by its first item) or a turn.
 - Opening and closing animate (`motion.rs`): over 180ms (ease-out quint) a body's height grows from 0 to its natural height, or shrinks back, fading with it, and the caret turns with it. The body is laid out whole inside a clipped box and measured each frame with a `canvas`; an opening shows nothing until it's measured, a closing shows it whole. A closing fold keeps its body (and a "Worked for" fold its rows) until its motion ends, when a timer settles it and the list re-measures. A "Worked for" fold's rows each grow on their own. A click mid-way turns the motion around from where it is. While anything moves the view asks for a frame each frame; with reduce motion nothing animates.
 - Rows: tool calls, runs and reasoning are 26px lines that sit flush against each other; other rows get 6px above and below (12px between two), 20px at the ends.
-  - User message: a right-aligned bubble (`raised`, `border`, 12px corners, at most 80% wide), plain text. Text blocks are joined by newlines; images show as `[image]`, file refs as their path.
+  - User message: a right-aligned bubble (`raised`, `border`, 12px corners, at most 80% wide), plain text, selectable (see [Selection](#selection)). Text blocks are joined by newlines; images show as `[image]`, file refs as their path.
   - Footer (`Block::Footer`, after a finished turn's answer: its assistant messages after the last bit of work, if any say something): a row of actions under the answer, 8px below it. For now one ghost `Small` copy button (5px left of the column so its icon lines up with the text) that copies the answer's messages, trimmed and joined by blank lines; it shows a check and "Copied" for 1.5s.
   - Assistant message: full-width [markdown](markdown.md) in `text`, with a muted "Interrupted" or "Failed" under it if it didn't finish.
   - A line (`timeline.rs`, `Row`): a muted 14px icon, the verb, what it acted on, then notes at the end (12px, faint). On a line that opens, a caret takes the icon's place on hover and while open (rotated), always in the same spot. The target brightens on hover. The verb's tense is the status: "Running" (a `ui::Shimmer`) while in progress, "Ran" after; there's no spinner or check.
@@ -70,6 +70,13 @@ One open thread, or a new thread's draft, as a workspace tab: the timeline above
   - Error: a red banner (danger at 10% with a 40% border) with a warning icon.
   - Unknown kinds render nothing.
 - Each message's `Markdown` is kept per item ID and updated with `set_source(text, status == InProgress)` when its row renders, so the deltas that arrive between two frames cost one parse of the message's tail. Collapsed reasoning isn't parsed. The cache is cleared on `Reset` and when a draft becomes its thread.
+
+## Selection
+
+- One [`TextSelection`](ui.md#textselection) over the whole timeline, kept in the view: the list sits in its area, and each block is a row (`render_row` calls `selection.row(ix)`). User messages, assistant messages and open reasoning (`render_markdown_in`) are its text, so a press anywhere in the timeline, margins and gaps included, starts at the nearest text, and a drag runs across messages. Tool calls, folds, footers and the status row aren't text; buttons and clickable rows keep their press (`keep_press`).
+- A drag past the timeline's top or bottom edge scrolls it; dragging pauses tail-following.
+- Copy (`secondary-c`, right-click menu) joins messages with a blank line; messages scrolled out of the list come from `row_text` (`timeline::user_text`, `markdown::plain_text`).
+- Splicing the list remaps the selection's rows (a block kept in the spliced range keeps it; one that's gone clears it); `Reset` and a draft becoming its thread clear it.
 
 ## Composer
 
@@ -120,7 +127,7 @@ One open thread, or a new thread's draft, as a workspace tab: the timeline above
 ## Not yet
 
 - Diffs for edits and writes; a subagent's own timeline; showing an approval's full input (approvals move into the composer).
-- Attachments, selecting text, copying a message.
+- Attachments; copying a single message; selecting tool calls' text; extending a selection with shift+arrows.
 
 ## Dependencies
 

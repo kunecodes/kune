@@ -10,14 +10,14 @@ use gpui::{
     linear_color_stop, linear_gradient, prelude::FluentBuilder, px, radians, relative,
     transparent_black,
 };
-use markdown::{Markdown, MarkdownStyle, render_markdown};
+use markdown::{Markdown, MarkdownStyle, render_markdown_in};
 use protocol::{
     ContentBlock, Item, ItemId, ItemKind, ItemStatus, Timestamp, ToolCall, ToolKind, TurnId,
 };
 use theme::ActiveTheme;
 use ui::{
     Button, ButtonSize, ButtonVariant, Color, DotSpinner, DotSpinnerMode, Icon, IconName, IconSize,
-    MONOSPACE, Shimmer, Text, TextSize, Tooltip, TooltipExt,
+    MONOSPACE, Shimmer, Text, TextSelection, TextSize, Tooltip, TooltipExt, keep_press,
 };
 
 use crate::{
@@ -53,6 +53,7 @@ pub(crate) struct Timeline<'a> {
     pub now: Instant,
     pub status: Option<&'a TurnStatus>,
     pub copied: Option<TurnId>,
+    pub selection: &'a TextSelection,
 }
 
 // The row under a running turn.
@@ -110,8 +111,10 @@ pub(crate) fn render_block(
         Block::Item(ix) => {
             let item = &timeline.items[*ix];
             match &item.kind {
-                ItemKind::UserMessage { content } => user_message(content, cx),
-                ItemKind::AssistantMessage { .. } => assistant_message(item, markdown, cx),
+                ItemKind::UserMessage { content } => user_message(content, timeline.selection, cx),
+                ItemKind::AssistantMessage { .. } => {
+                    assistant_message(item, markdown, timeline.selection, cx)
+                }
                 ItemKind::Reasoning { text } => reasoning(item, text, markdown, timeline, cx),
                 ItemKind::ToolCall(call) => tool_call(item, call, timeline, cx),
                 ItemKind::Error { message } => error_banner(message, cx),
@@ -160,6 +163,7 @@ fn footer(turn: TurnId, answer: String, copied: bool, cx: &Context<ThreadView>) 
         .variant(ButtonVariant::Ghost)
         .with_tooltip(Tooltip::new(tooltip))
         .on_click(cx.listener(move |this, _, _, cx| this.copy_answer(turn, answer.clone(), cx)));
+    let copy = keep_press(copy);
     div()
         .ml(px(-5.))
         .flex()
@@ -325,7 +329,7 @@ impl Row {
                 ))
                 .opacity(0.)
                 .group_hover(group.clone(), |style| style.opacity(1.))
-                .child(
+                .child(keep_press(
                     Button::new(ElementId::Name(format!("{}-copy", self.id).into()))
                         .icon(IconName::Copy)
                         .size(ButtonSize::XSmall)
@@ -335,7 +339,7 @@ impl Row {
                             cx.stop_propagation();
                             cx.write_to_clipboard(ClipboardItem::new_string(text.clone()));
                         }),
-                )
+                ))
         });
 
         div()
@@ -351,7 +355,8 @@ impl Row {
             .text_size(TEXT)
             .whitespace_nowrap()
             .when_some(self.toggle, |row, (_, fold)| {
-                row.cursor_pointer()
+                keep_press(row)
+                    .cursor_pointer()
                     .on_click(cx.listener(move |this, _, _, cx| this.toggle(fold, cx)))
             })
             .child(glyph)
@@ -862,8 +867,7 @@ fn worked(
         .border_color(colors.border)
         .flex()
         .child(
-            div()
-                .id(ElementId::Name(id.into()))
+            keep_press(div().id(ElementId::Name(id.into())))
                 .group(group)
                 .h(px(24.))
                 .flex()
@@ -910,10 +914,11 @@ fn reasoning(
                     .pl(INDENT)
                     .pb(px(6.))
                     .text_color(cx.theme().colors.muted)
-                    .child(render_markdown(
+                    .child(render_markdown_in(
                         markdown,
                         format!("markdown-{}", item.id),
                         style,
+                        timeline.selection,
                         cx,
                     ))
                     .into_any_element()
@@ -927,8 +932,8 @@ fn reasoning(
         .into_any_element()
 }
 
-fn user_message(content: &[ContentBlock], cx: &App) -> AnyElement {
-    let text = content
+pub(crate) fn user_text(content: &[ContentBlock]) -> String {
+    content
         .iter()
         .filter_map(|block| match block {
             ContentBlock::Text { text } => Some(text.clone()),
@@ -937,7 +942,14 @@ fn user_message(content: &[ContentBlock], cx: &App) -> AnyElement {
             ContentBlock::Unknown => None,
         })
         .collect::<Vec<_>>()
-        .join("\n");
+        .join("\n")
+}
+
+fn user_message(content: &[ContentBlock], selection: &TextSelection, cx: &App) -> AnyElement {
+    let body = div()
+        .text_size(TextSize::default().px())
+        .text_color(cx.theme().colors.text)
+        .child(selection.text(user_text(content), [], ""));
     div()
         .flex()
         .justify_end()
@@ -950,22 +962,28 @@ fn user_message(content: &[ContentBlock], cx: &App) -> AnyElement {
                 .bg(cx.theme().colors.raised)
                 .border_1()
                 .border_color(cx.theme().colors.border)
-                .child(Text::new(text)),
+                .child(body),
         )
         .into_any_element()
 }
 
-fn assistant_message(item: &Item, markdown: Option<&Markdown>, cx: &App) -> AnyElement {
+fn assistant_message(
+    item: &Item,
+    markdown: Option<&Markdown>,
+    selection: &TextSelection,
+    cx: &App,
+) -> AnyElement {
     div()
         .flex()
         .flex_col()
         .gap(px(4.))
         .text_color(cx.theme().colors.text)
         .children(markdown.map(|markdown| {
-            render_markdown(
+            render_markdown_in(
                 markdown,
                 format!("markdown-{}", item.id),
                 MarkdownStyle::default(),
+                selection,
                 cx,
             )
         }))

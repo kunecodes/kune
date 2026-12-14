@@ -9,7 +9,7 @@ use gpui::{
 use theme::{ActiveTheme, SyntaxColors, ThemeColors};
 use ui::{
     Button, ButtonSize, ButtonVariant, Color, Icon, IconName, IconSize, MONOSPACE, Scrollbar,
-    ScrollbarSize, Text, TextSelection, TextSize, Tooltip, TooltipExt,
+    ScrollbarSize, Text, TextSelection, TextSize, Tooltip, TooltipExt, keep_press,
 };
 
 use crate::{
@@ -48,21 +48,59 @@ pub fn render_markdown(
     markdown
         .selection()
         .area(ElementId::NamedInteger(id.clone(), 0), cx, |selection| {
-            let mut renderer = Renderer {
-                markdown,
-                id,
-                next: 0,
-                code_blocks: 0,
-                style,
-                colors: cx.theme().colors.clone(),
-                syntax: cx.theme().syntax.clone(),
-                selection: selection.clone(),
-            };
-            renderer.blocks(markdown.blocks(), 0, BLOCK_GAP)
+            render_blocks(markdown, id, style, selection, cx)
         })
         .text_size(style.text_size)
         .line_height(relative(LINE_HEIGHT))
         .into_any_element()
+}
+
+// Its text goes into `selection`, an area around more than this markdown (a thread).
+pub fn render_markdown_in(
+    markdown: &Markdown,
+    id: impl Into<SharedString>,
+    style: MarkdownStyle,
+    selection: &TextSelection,
+    cx: &App,
+) -> AnyElement {
+    div()
+        .text_size(style.text_size)
+        .line_height(relative(LINE_HEIGHT))
+        .child(render_blocks(markdown, id.into(), style, selection, cx))
+        .into_any_element()
+}
+
+// The text as it copies when all selected, with the offsets a selection gives it.
+pub fn plain_text(markdown: &Markdown, cx: &App) -> String {
+    let selection = TextSelection::default();
+    render_blocks(
+        markdown,
+        "plain".into(),
+        MarkdownStyle::default(),
+        &selection,
+        cx,
+    );
+    selection.contents()
+}
+
+fn render_blocks(
+    markdown: &Markdown,
+    id: SharedString,
+    style: MarkdownStyle,
+    selection: &TextSelection,
+    cx: &App,
+) -> Div {
+    let mut renderer = Renderer {
+        markdown,
+        id,
+        next: 0,
+        code_blocks: 0,
+        style,
+        colors: cx.theme().colors.clone(),
+        syntax: cx.theme().syntax.clone(),
+        selection: selection.clone(),
+    };
+    renderer.blocks(markdown.blocks(), 0, BLOCK_GAP)
 }
 
 struct Renderer<'a> {
@@ -92,9 +130,13 @@ impl Renderer<'_> {
         depth: usize,
         gap: Pixels,
     ) -> Div {
-        let children: Vec<_> = blocks
-            .into_iter()
-            .map(|block| self.block(block, depth))
+        let children: Vec<_> = (blocks.into_iter().enumerate())
+            .map(|(ix, block)| {
+                if ix > 0 && gap == BLOCK_GAP {
+                    self.selection.block_break();
+                }
+                self.block(block, depth)
+            })
             .collect();
         div()
             .w_full()
@@ -229,7 +271,7 @@ impl Renderer<'_> {
                     .size(TextSize::XSmall)
                     .color(Color::Muted),
             )
-            .child(
+            .child(keep_press(
                 Button::new(self.next_id())
                     .icon(IconName::Copy)
                     .size(ButtonSize::XSmall)
@@ -238,7 +280,7 @@ impl Renderer<'_> {
                     .on_click(move |_, _, cx| {
                         cx.write_to_clipboard(ClipboardItem::new_string(copied.to_string()))
                     }),
-            );
+            ));
         let scroll = self.markdown.code_scroll(self.code_blocks);
         self.code_blocks += 1;
         let body = div()

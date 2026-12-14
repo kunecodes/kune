@@ -18,7 +18,8 @@ use protocol::{
 use theme::ActiveTheme;
 use ui::{
     Button, ButtonSize, ButtonVariant, Color, Icon, IconName, IconSize, InputSize, Scrollbar,
-    Spinner, Text, TextInput, TextInputEvent, TextSize, Tooltip, TooltipExt,
+    Spinner, Text, TextInput, TextInputEvent, TextSelection, TextSize, Tooltip, TooltipExt,
+    keep_press,
 };
 
 use crate::{
@@ -96,6 +97,8 @@ pub struct ThreadView {
     copied: Option<TurnId>,
     // Parsed when a row renders, so deltas between frames cost one parse.
     markdown: HashMap<ItemId, Markdown>,
+    // Over the whole timeline, a row per block.
+    selection: TextSelection,
     // Answers on their way or given: the buttons stay off until the approval is gone.
     answering: HashSet<ApprovalId>,
     sending: bool,
@@ -143,6 +146,10 @@ impl ThreadView {
         list.set_scroll_handler(move |_, _, cx| {
             view.update(cx, |_, cx| cx.notify()).ok();
         });
+        let selection = TextSelection::default();
+        selection.set_list(list.clone());
+        let view = cx.entity().downgrade();
+        selection.set_row_text(move |row, cx| view.upgrade()?.read(cx).row_text(row, cx));
 
         let composer = cx.new(|cx| {
             TextInput::new(window, cx)
@@ -187,6 +194,7 @@ impl ThreadView {
             ticker: None,
             copied: None,
             markdown: HashMap::new(),
+            selection,
             answering: HashSet::new(),
             sending: false,
             error: None,
@@ -270,8 +278,16 @@ impl ThreadView {
         };
         if std::mem::take(&mut self.reset) {
             self.list.reset(blocks.len());
+            self.selection.clear();
         } else if let Some((range, count)) = blocks::splice(&self.blocks, &blocks, dirty) {
-            self.list.splice(range, count);
+            self.list.splice(range.clone(), count);
+            let (old, new) = (&self.blocks, &blocks);
+            let replaced = range.start..range.start + count;
+            self.selection.remap_rows(|row| match row {
+                _ if row < range.start => Some(row),
+                _ if row >= range.end => Some(row - range.end + replaced.end),
+                _ => replaced.clone().find(|ix| new.get(*ix) == old.get(row)),
+            });
         }
         self.blocks = blocks;
     }
@@ -743,7 +759,32 @@ impl ThreadView {
         }
     }
 
+    // A block's text as the selection takes it, for copying across blocks the list hasn't
+    // drawn.
+    fn row_text(&self, row: usize, cx: &App) -> Option<String> {
+        let Some(Block::Item(ix)) = self.blocks.get(row) else {
+            return None;
+        };
+        let item = self.store()?.read(cx).items().get(*ix)?;
+        let fold = Fold::Item(item.id);
+        let text = match &item.kind {
+            ItemKind::UserMessage { content } => return Some(timeline::user_text(content)),
+            ItemKind::AssistantMessage { text } => text,
+            ItemKind::Reasoning { text }
+                if self.expanded.contains(&fold) || self.motion.contains_key(&fold) =>
+            {
+                text
+            }
+            _ => return None,
+        };
+        Some(match self.markdown.get(&item.id) {
+            Some(markdown) => markdown::plain_text(markdown, cx),
+            None => markdown::plain_text(&Markdown::new(text, false), cx),
+        })
+    }
+
     fn render_row(&mut self, ix: usize, _: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        self.selection.row(ix);
         let Some(entity) = self.store().cloned() else {
             return div().into_any_element();
         };
@@ -788,6 +829,7 @@ impl ThreadView {
             now,
             status: self.turn_status.as_ref(),
             copied: self.copied,
+            selection: &self.selection,
         };
         let content = timeline::render_block(block, &timeline, markdown, cx);
 
@@ -817,11 +859,12 @@ impl ThreadView {
             return centered(Spinner::new().size(IconSize::Large).color(Color::Muted));
         }
         let away_from_end = self.list.is_scrolled_to_end() == Some(false);
+        let rows = list(self.list.clone(), cx.processor(Self::render_row)).size_full();
         div()
             .relative()
             .flex_1()
             .min_h_0()
-            .child(list(self.list.clone(), cx.processor(Self::render_row)).size_full())
+            .child((self.selection).area("timeline-selection", cx, |_| rows).size_full())
             .child(Scrollbar::vertical(&self.list))
             .when(away_from_end, |this| {
                 this.child(
@@ -831,7 +874,7 @@ impl ThreadView {
                         .w_full()
                         .flex()
                         .justify_center()
-                        .child(
+                        .child(keep_press(
                             Button::new("jump-to-bottom")
                                 .icon(IconName::ArrowDown)
                                 .size(ButtonSize::Small)
@@ -840,7 +883,7 @@ impl ThreadView {
                                     this.list.set_follow_mode(FollowMode::Tail);
                                     cx.notify();
                                 })),
-                        ),
+                        )),
                 )
             })
             .into_any_element()

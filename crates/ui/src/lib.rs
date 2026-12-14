@@ -36,7 +36,7 @@ pub use popover::Popover;
 pub use resizable_panel::ResizablePanel;
 pub use scrollbar::{ScrollTarget, Scrollbar, ScrollbarSize};
 pub use select::{Select, SelectOption};
-pub use selection::{SelectableText, TextSelection};
+pub use selection::{SelectableText, TextSelection, keep_press};
 pub use shimmer::Shimmer;
 pub use shortcut_input::ShortcutInput;
 pub use spinner::Spinner;
