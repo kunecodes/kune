@@ -644,3 +644,28 @@ fn tools_map_to_kinds_and_titles() {
     assert_eq!(tool_title("Bash", &json!({})), "Bash");
     assert_eq!(tool_title("TodoWrite", &input), "TodoWrite");
 }
+
+#[test]
+fn allow_for_session_prefers_rules_and_falls_back_to_other_suggestions() {
+    let set_mode = || json(r#"{"type":"setMode","mode":"acceptEdits","destination":"session"}"#);
+    let add_dirs =
+        || json(r#"{"type":"addDirectories","directories":["/tmp"],"destination":"session"}"#);
+    let add_rules = || {
+        json(
+            r#"{"type":"addRules","rules":[{"toolName":"Bash","ruleContent":"touch a"}],"behavior":"allow","destination":"localSettings"}"#,
+        )
+    };
+    let types = |kept: Vec<Value>| -> Vec<String> {
+        assert!(kept.iter().all(|s| s["destination"] == "session"));
+        (kept.iter())
+            .map(|s| s["type"].as_str().unwrap().to_owned())
+            .collect()
+    };
+
+    let shell = session_permissions(vec![add_rules(), add_dirs(), set_mode()]);
+    assert_eq!(types(shell), ["addRules"]);
+    let edit = session_permissions(vec![set_mode()]);
+    assert_eq!(types(edit), ["setMode"]);
+    let outside = session_permissions(vec![add_dirs()]);
+    assert_eq!(types(outside), ["addDirectories"]);
+}

@@ -100,7 +100,7 @@ impl Parser {
             ApprovalDecision::AllowForSession => json!({
                 "behavior": "allow",
                 "updatedInput": pending.input,
-                "updatedPermissions": session_rules(pending.suggestions),
+                "updatedPermissions": session_permissions(pending.suggestions),
             }),
             ApprovalDecision::Deny | ApprovalDecision::Unknown => {
                 json!({ "behavior": "deny", "message": DENIED })
@@ -517,11 +517,15 @@ fn changed(current: &mut Option<String>, new: Option<String>) -> Option<String> 
     new
 }
 
-// Claude's suggested `addRules`, kept for this session instead of written to settings.
-fn session_rules(suggestions: Vec<Value>) -> Vec<Value> {
+// Claude's suggestions, kept for this session instead of written to settings. Its
+// `addRules` when it has them, the narrowest grant; a shell command also comes with
+// `setMode` to `acceptEdits`, which would allow every edit. Edits and paths outside the
+// project get no rules, only `setMode` or `addDirectories`, so those are used then.
+fn session_permissions(suggestions: Vec<Value>) -> Vec<Value> {
+    let has_rules = suggestions.iter().any(|s| s["type"] == "addRules");
     suggestions
         .into_iter()
-        .filter(|s| s["type"] == "addRules")
+        .filter(|s| !has_rules || s["type"] == "addRules")
         .map(|mut s| {
             s["destination"] = json!("session");
             s
