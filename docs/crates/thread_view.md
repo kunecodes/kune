@@ -57,7 +57,9 @@ One open thread, or a new thread's draft, as a workspace tab: the timeline above
   - What's open is kept per `Fold`: an item, a run (by its first item) or a turn.
 - Opening and closing animate (`motion.rs`): over 180ms (ease-out quint) a body's height grows from 0 to its natural height, or shrinks back, fading with it, and the caret turns with it. The body is laid out whole inside a clipped box and measured each frame with a `canvas`; an opening shows nothing until it's measured, a closing shows it whole. A closing fold keeps its body (and a "Worked for" fold its rows) until its motion ends, when a timer settles it and the list re-measures. A "Worked for" fold's rows each grow on their own. A click mid-way turns the motion around from where it is. While anything moves the view asks for a frame each frame; with reduce motion nothing animates.
 - Rows: tool calls, runs and reasoning are 26px lines that sit flush against each other; other rows get 6px above and below (12px between two), 20px at the ends.
-  - User message: a right-aligned bubble (`raised`, `border`, 12px corners, at most 80% wide), plain text, selectable (see [Selection](#selection)). Text blocks are joined by newlines; images show as `[image]`, file refs as their path.
+  - User message: a right-aligned bubble (`raised`, `border`, 12px corners, at most 80% wide), plain text with 21px lines, selectable (see [Selection](#selection)). Text blocks are joined by newlines; images show as `[image]`, file refs as their path.
+    - Taller than 6 lines, it's cut to 6 with a fade at the bottom and a muted "Show more" and chevron under it; a click opens it (`Fold::Item`, animated like the other folds: the height eases to its natural height, the fade goes, the chevron turns) and it says "Show less". The text is laid out whole and measured each frame (`Measured::Message`); until then it's cut to 6 lines anyway, and a change in whether it's long re-renders the view on the next frame.
+    - Hovering its row (the view keeps which, `hovered_message`) fades in a ghost `Small` copy button left of the bubble, at its bottom, on a critically damped spring (`with_spring`, stiffness 900, damping 60, the `ui` toggles' spring; about 150ms), and fades it out after: it copies the message's text, with the same check and "Copied" as the answer footer.
   - Footer (`Block::Footer`, after a finished turn's answer: its assistant messages after the last bit of work, if any say something): a row of actions under the answer, 8px below it. For now one ghost `Small` copy button (5px left of the column so its icon lines up with the text) that copies the answer's messages, trimmed and joined by blank lines; it shows a check and "Copied" for 1.5s.
   - Assistant message: full-width [markdown](markdown.md) in `text`, with a muted "Interrupted" or "Failed" under it if it didn't finish.
   - A line (`timeline.rs`, `Row`): a muted 14px icon, the verb, what it acted on, then notes at the end (12px, faint). On a line that opens, a caret takes the icon's place on hover and while open (rotated), always in the same spot. The target brightens on hover. The verb's tense is the status: "Running" (a `ui::Shimmer`) while in progress, "Ran" after; there's no spinner or check.
@@ -127,7 +129,7 @@ One open thread, or a new thread's draft, as a workspace tab: the timeline above
 ## Not yet
 
 - Diffs for edits and writes; a subagent's own timeline; showing an approval's full input (approvals move into the composer).
-- Attachments; copying a single message; selecting tool calls' text; extending a selection with shift+arrows.
+- Attachments; copying a single assistant message; selecting tool calls' text; extending a selection with shift+arrows.
 
 ## Dependencies
 

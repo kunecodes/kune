@@ -14,11 +14,13 @@ use crate::blocks::Fold;
 
 pub(crate) const DURATION: Duration = Duration::from_millis(180);
 
-/// What a reveal measured: a row's body, or a row of a "Worked for" fold.
+/// What a reveal measured: a row's body, or a row of a "Worked for" fold; or a user
+/// message's full text, to know whether it's long.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub(crate) enum Measured {
     Body(Fold),
     Row(ItemId),
+    Message(ItemId),
 }
 
 /// The natural heights reveals measured, from the last frame they drew.

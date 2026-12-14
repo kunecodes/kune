@@ -5,15 +5,15 @@ use std::{
 
 use client::{Client, ClientError, ConnectionStatus, HostStore, ThreadStore, ThreadStoreEvent};
 use gpui::{
-    AnyElement, App, AppContext, ClipboardItem, Context, Div, Entity, EventEmitter, FocusHandle, Focusable,
-    FollowMode, FontWeight, InteractiveElement, IntoElement, ListAlignment, ListState, MouseButton,
-    ParentElement, Pixels, Render, SharedString, Styled, Subscription, Task, Window, div, list,
-    prelude::FluentBuilder, px,
+    AnyElement, App, AppContext, ClipboardItem, Context, Div, Entity, EventEmitter, FocusHandle,
+    Focusable, FollowMode, FontWeight, InteractiveElement, IntoElement, ListAlignment, ListState,
+    MouseButton, ParentElement, Pixels, Render, SharedString, Styled, Subscription, Task, Window,
+    div, list, prelude::FluentBuilder, px,
 };
 use markdown::Markdown;
 use protocol::{
     Approval, ApprovalDecision, ApprovalId, ContentBlock, DEFAULT_THREAD_TITLE, HarnessId, ItemId,
-    ItemKind, ItemStatus, ProjectId, ThreadId, TurnId,
+    ItemKind, ItemStatus, ProjectId, ThreadId,
 };
 use theme::ActiveTheme;
 use ui::{
@@ -27,7 +27,7 @@ use crate::{
     blocks::{self, Block, Fold},
     composer::{self, SendMode, Shape},
     motion::{self, Heights, Measured, Motion},
-    timeline::{self, Timeline, TurnStatus},
+    timeline::{self, Copied, Timeline, TurnStatus},
     title::title_from_message,
 };
 
@@ -93,8 +93,10 @@ pub struct ThreadView {
     idle: Option<(Tail, Instant)>,
     // Re-renders each second while a turn runs, for its elapsed time.
     ticker: Option<Task<()>>,
-    // The turn whose answer was just copied, while its button shows a check.
-    copied: Option<TurnId>,
+    // What was just copied, while its button shows a check.
+    copied: Option<Copied>,
+    // The user message whose row the mouse is over; its copy button fades in.
+    hovered_message: Option<ItemId>,
     // Parsed when a row renders, so deltas between frames cost one parse.
     markdown: HashMap<ItemId, Markdown>,
     // Over the whole timeline, a row per block.
@@ -193,6 +195,7 @@ impl ThreadView {
             idle: None,
             ticker: None,
             copied: None,
+            hovered_message: None,
             markdown: HashMap::new(),
             selection,
             answering: HashSet::new(),
@@ -249,7 +252,12 @@ impl ThreadView {
 
     // The store notifies after its events, so they only note what changed and the observer
     // syncs the list once.
-    fn on_store_event(&mut self, _: Entity<ThreadStore>, event: &ThreadStoreEvent, _: &mut Context<Self>) {
+    fn on_store_event(
+        &mut self,
+        _: Entity<ThreadStore>,
+        event: &ThreadStoreEvent,
+        _: &mut Context<Self>,
+    ) {
         match event {
             ThreadStoreEvent::Reset => {
                 self.markdown.clear();
@@ -267,7 +275,9 @@ impl ThreadView {
     fn sync_blocks(&mut self, cx: &mut Context<Self>) {
         let dirty = self.dirty.take();
         let mut shown = self.expanded.clone();
-        shown.extend((self.motion.iter()).filter_map(|(fold, motion)| (!motion.opening).then_some(*fold)));
+        shown.extend(
+            (self.motion.iter()).filter_map(|(fold, motion)| (!motion.opening).then_some(*fold)),
+        );
         let blocks = match self.store() {
             Some(store) => {
                 let store = store.read(cx);
@@ -304,7 +314,8 @@ impl ThreadView {
             let remaining = motion.remaining(now);
             cx.spawn(async move |this, cx| {
                 cx.background_executor().timer(remaining).await;
-                this.update(cx, |this, cx| this.settle(fold, motion, cx)).ok();
+                this.update(cx, |this, cx| this.settle(fold, motion, cx))
+                    .ok();
             })
             .detach();
         }
@@ -322,7 +333,7 @@ impl ThreadView {
         let mut heights = self.heights.borrow_mut();
         heights.remove(&Measured::Body(fold));
         if let Fold::Turn(_) = fold {
-            heights.retain(|key, _| matches!(key, Measured::Body(_)));
+            heights.retain(|key, _| !matches!(key, Measured::Row(_)));
         }
         drop(heights);
         self.mark_fold_dirty(fold, cx);
@@ -353,13 +364,19 @@ impl ThreadView {
             return None;
         }
         let range = block.items();
-        let header = self.blocks[..ix].iter().rev().find_map(|block| match block {
-            Block::Worked { turn, items } => Some((*turn, items)),
-            _ => None,
-        })?;
+        let header = self.blocks[..ix]
+            .iter()
+            .rev()
+            .find_map(|block| match block {
+                Block::Worked { turn, items } => Some((*turn, items)),
+                _ => None,
+            })?;
         let (turn, items) = header;
         let inside = items.start <= range.start && range.end <= items.end;
-        self.motion.get(&Fold::Turn(turn)).filter(|_| inside).copied()
+        self.motion
+            .get(&Fold::Turn(turn))
+            .filter(|_| inside)
+            .copied()
     }
 
     // The folder the thread runs in, for showing paths relative to it.
@@ -368,7 +385,9 @@ impl ThreadView {
         let thread = host.thread(self.thread_id()?)?;
         match &thread.worktree {
             Some(worktree) => Some(worktree.path.to_string()),
-            None => host.project(thread.project_id).map(|project| project.root.to_string()),
+            None => host
+                .project(thread.project_id)
+                .map(|project| project.root.to_string()),
         }
     }
 
@@ -413,14 +432,26 @@ impl ThreadView {
         }
     }
 
-    pub(crate) fn copy_answer(&mut self, turn: TurnId, text: String, cx: &mut Context<Self>) {
+    pub(crate) fn hover_message(&mut self, id: ItemId, over: bool, cx: &mut Context<Self>) {
+        let hovered = match over {
+            true => Some(id),
+            false if self.hovered_message == Some(id) => None,
+            false => return,
+        };
+        if self.hovered_message != hovered {
+            self.hovered_message = hovered;
+            cx.notify();
+        }
+    }
+
+    pub(crate) fn copy(&mut self, copied: Copied, text: String, cx: &mut Context<Self>) {
         cx.write_to_clipboard(ClipboardItem::new_string(text));
-        self.copied = Some(turn);
+        self.copied = Some(copied);
         cx.notify();
         cx.spawn(async move |this, cx| {
             cx.background_executor().timer(COPIED).await;
             this.update(cx, |this, cx| {
-                if this.copied == Some(turn) {
+                if this.copied == Some(copied) {
                     this.copied = None;
                     cx.notify();
                 }
@@ -829,6 +860,7 @@ impl ThreadView {
             now,
             status: self.turn_status.as_ref(),
             copied: self.copied,
+            hovered_message: self.hovered_message,
             selection: &self.selection,
         };
         let content = timeline::render_block(block, &timeline, markdown, cx);
@@ -864,7 +896,11 @@ impl ThreadView {
             .relative()
             .flex_1()
             .min_h_0()
-            .child((self.selection).area("timeline-selection", cx, |_| rows).size_full())
+            .child(
+                (self.selection)
+                    .area("timeline-selection", cx, |_| rows)
+                    .size_full(),
+            )
             .child(Scrollbar::vertical(&self.list))
             .when(away_from_end, |this| {
                 this.child(
