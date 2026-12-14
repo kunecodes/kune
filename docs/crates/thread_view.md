@@ -47,7 +47,7 @@ One open thread, or a new thread's draft, as a workspace tab: the timeline above
 
 ## Timeline
 
-- A `gpui::list` over a `ListState::new(count, ListAlignment::Bottom, px(1024.))` with `FollowMode::Tail`: GPUI keeps the end in view while items grow, stops following when you scroll up, and starts again when you scroll back down.
+- A `gpui::list` over a `ListState::new(count, ListAlignment::Bottom, px(1024.))` with `FollowMode::Tail`: GPUI keeps the end in view while items grow, stops following when you scroll up, and starts again when you scroll back down. A `ui::Scrollbar` over the list gives it a draggable bar and eased wheel scrolling.
 - `ThreadStoreEvent`s become list calls: `Reset` → `reset(len)`, `ItemsInserted { range }` → `splice(start..start, len)`, `ItemChanged { index }` → `splice(index..index + 1, 1)`. So a streaming message re-measures one row.
 - A "jump to bottom" button (centered, 12px above the composer) shows while `is_scrolled_to_end()` is `Some(false)`; it turns tail-following back on. The list's scroll handler re-renders the view so the button keeps up. Sending a message also turns following back on.
 - The list's entries are blocks (`blocks.rs`), not items: an item, a run of calls folded into one row, or a finished turn's "Worked for" header. `blocks(items, active_turn, open)` derives them; the view keeps the last ones and splices the list where they changed (`splice`: the unchanged blocks at both ends stay, except the block holding the first changed item and each changed block's neighbours, whose spacing depends on it). Store events only note the first changed item; the store's notify then syncs once. So a streaming message re-measures a row or two.
@@ -120,7 +120,7 @@ One open thread, or a new thread's draft, as a workspace tab: the timeline above
 ## Not yet
 
 - Diffs for edits and writes; a subagent's own timeline; showing an approval's full input (approvals move into the composer).
-- Attachments, a scrollbar, selecting text, copying a message.
+- Attachments, selecting text, copying a message.
 
 ## Dependencies
 

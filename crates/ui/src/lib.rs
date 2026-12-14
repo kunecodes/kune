@@ -34,7 +34,7 @@ pub use modal::{Modal, ModalWidth};
 pub use placement::{Align, Anchor, Placement, Side};
 pub use popover::Popover;
 pub use resizable_panel::ResizablePanel;
-pub use scrollbar::{Scrollbar, ScrollbarSize};
+pub use scrollbar::{ScrollTarget, Scrollbar, ScrollbarSize};
 pub use select::{Select, SelectOption};
 pub use selection::{SelectableText, TextSelection};
 pub use shimmer::Shimmer;

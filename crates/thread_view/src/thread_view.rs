@@ -17,8 +17,8 @@ use protocol::{
 };
 use theme::ActiveTheme;
 use ui::{
-    Button, ButtonSize, ButtonVariant, Color, Icon, IconName, IconSize, InputSize, Spinner, Text,
-    TextInput, TextInputEvent, TextSize, Tooltip, TooltipExt,
+    Button, ButtonSize, ButtonVariant, Color, Icon, IconName, IconSize, InputSize, Scrollbar,
+    Spinner, Text, TextInput, TextInputEvent, TextSize, Tooltip, TooltipExt,
 };
 
 use crate::{
@@ -822,6 +822,7 @@ impl ThreadView {
             .flex_1()
             .min_h_0()
             .child(list(self.list.clone(), cx.processor(Self::render_row)).size_full())
+            .child(Scrollbar::vertical(&self.list))
             .when(away_from_end, |this| {
                 this.child(
                     div()

@@ -6,9 +6,9 @@ use std::{
 
 use gpui::{
     App, Bounds, CursorStyle, DispatchPhase, Element, ElementId, EntityId, GlobalElementId, Hitbox,
-    HitboxBehavior, InspectorElementId, LayoutId, MouseButton, MouseDownEvent, MouseExitEvent,
-    MouseMoveEvent, MouseUpEvent, Pixels, Point, Position, ScrollEvent, ScrollHandle, ScrollSource,
-    Size, Style, Task, Window, fill, point, px, size,
+    HitboxBehavior, InspectorElementId, LayoutId, ListOffset, ListState, MouseButton,
+    MouseDownEvent, MouseExitEvent, MouseMoveEvent, MouseUpEvent, Pixels, Point, Position,
+    ScrollEvent, ScrollHandle, ScrollSource, Size, Style, Task, Window, fill, point, px, size,
 };
 use theme::ActiveTheme;
 
@@ -73,17 +73,107 @@ impl Axis {
         }
     }
 
-    fn set_offset(self, handle: &ScrollHandle, along: Pixels) {
-        let mut offset = handle.offset();
+    fn set_offset(self, target: &ScrollTarget, along: Pixels) {
+        let mut offset = target.offset();
         match self {
             Axis::Vertical => offset.y = along,
             Axis::Horizontal => offset.x = along,
         }
-        handle.set_offset(offset);
+        target.set_offset(offset);
     }
 
-    fn clamp_offset(self, handle: &ScrollHandle, along: Pixels) -> Pixels {
-        along.max(-self.of_point(handle.max_offset())).min(px(0.))
+    fn clamp_offset(self, target: &ScrollTarget, along: Pixels) -> Pixels {
+        along.max(-self.of_point(target.max_offset())).min(px(0.))
+    }
+}
+
+/// What a [`Scrollbar`] scrolls: a div's `ScrollHandle` (`.track_scroll`) or a `list`'s
+/// `ListState`.
+#[derive(Clone)]
+pub enum ScrollTarget {
+    Handle(ScrollHandle),
+    List(ListState),
+}
+
+impl From<&ScrollHandle> for ScrollTarget {
+    fn from(handle: &ScrollHandle) -> Self {
+        ScrollTarget::Handle(handle.clone())
+    }
+}
+
+impl From<&ListState> for ScrollTarget {
+    fn from(list: &ListState) -> Self {
+        ScrollTarget::List(list.clone())
+    }
+}
+
+/// Where a scroll area stands, to tell whether something else moved it.
+#[derive(Clone, Copy, PartialEq)]
+enum Mark {
+    Offset(Pixels),
+    /// A list's item anchor: its pixel offset shifts as rows above get measured, though
+    /// nothing on screen moves.
+    List(ListOffset),
+}
+
+impl ScrollTarget {
+    fn bounds(&self) -> Bounds<Pixels> {
+        match self {
+            ScrollTarget::Handle(handle) => handle.bounds(),
+            ScrollTarget::List(list) => list.viewport_bounds(),
+        }
+    }
+
+    fn max_offset(&self) -> Point<Pixels> {
+        match self {
+            ScrollTarget::Handle(handle) => handle.max_offset(),
+            ScrollTarget::List(list) => list.max_offset_for_scrollbar(),
+        }
+    }
+
+    fn offset(&self) -> Point<Pixels> {
+        match self {
+            ScrollTarget::Handle(handle) => handle.offset(),
+            // Anchored past the last row while following the tail, it reports the whole
+            // content height.
+            ScrollTarget::List(list) => {
+                let offset = list.scroll_px_offset_for_scrollbar();
+                point(offset.x, offset.y.max(-list.max_offset_for_scrollbar().y))
+            }
+        }
+    }
+
+    fn set_offset(&self, offset: Point<Pixels>) {
+        match self {
+            ScrollTarget::Handle(handle) => handle.set_offset(offset),
+            ScrollTarget::List(list) => list.set_offset_from_scrollbar(offset),
+        }
+    }
+
+    fn mark(&self, axis: Axis) -> Mark {
+        match self {
+            ScrollTarget::Handle(handle) => Mark::Offset(axis.of_point(handle.offset())),
+            ScrollTarget::List(list) => Mark::List(list.logical_scroll_top()),
+        }
+    }
+
+    fn drag(&self, started: bool) {
+        if let ScrollTarget::List(list) = self {
+            match started {
+                true => list.scrollbar_drag_started(),
+                false => list.scrollbar_drag_ended(),
+            }
+        }
+    }
+
+    /// How far a wheel event moves the offset, if it can't be read off the jump: a list adds
+    /// up every event since the last frame from where it stood then, so a second event in a
+    /// frame jumps by both. Its lines are 20px, as in GPUI's `List`.
+    fn notch(&self, event: &ScrollEvent, axis: Axis) -> Option<Pixels> {
+        match (self, axis) {
+            (ScrollTarget::List(_), Axis::Vertical) => Some(event.delta.pixel_delta(px(20.)).y),
+            _ => None,
+        }
     }
 }
 
@@ -91,31 +181,31 @@ impl Axis {
 /// that element.
 pub struct Scrollbar {
     key: u64,
-    handle: ScrollHandle,
+    target: ScrollTarget,
     axis: Axis,
     auto_hide: bool,
     size: ScrollbarSize,
 }
 
 impl Scrollbar {
-    pub fn vertical(handle: &ScrollHandle) -> Self {
-        Self::new(handle, Axis::Vertical)
+    pub fn vertical(target: impl Into<ScrollTarget>) -> Self {
+        Self::new(target.into(), Axis::Vertical)
     }
 
-    pub fn horizontal(handle: &ScrollHandle) -> Self {
-        Self::new(handle, Axis::Horizontal)
+    pub fn horizontal(target: impl Into<ScrollTarget>) -> Self {
+        Self::new(target.into(), Axis::Horizontal)
     }
 
-    fn new(handle: &ScrollHandle, axis: Axis) -> Self {
-        // `ScrollHandle` has no identity to key state on, and a fixed id would be shared by
+    fn new(target: ScrollTarget, axis: Axis) -> Self {
+        // Scroll handles have no identity to key state on, and a fixed id would be shared by
         // sibling scrollbars. Where the scrolled element sat last frame tells scroll areas
         // apart. GPUI needs the id fixed from layout to paint, so it's taken here, not in `id`.
-        let origin = handle.bounds().origin;
+        let origin = target.bounds().origin;
         let key = (u64::from(f32::from(origin.x).to_bits()) << 32)
             | u64::from(f32::from(origin.y).to_bits());
         Self {
             key,
-            handle: handle.clone(),
+            target,
             axis,
             auto_hide: true,
             size: ScrollbarSize::default(),
@@ -137,8 +227,8 @@ impl Scrollbar {
 
     fn geometry(&self) -> Option<Geometry> {
         let axis = self.axis;
-        let viewport = self.handle.bounds();
-        let max = self.handle.max_offset();
+        let viewport = self.target.bounds();
+        let max = self.target.max_offset();
         let (max_along, other_overflows) = match axis {
             Axis::Vertical => (max.y, max.x > px(0.)),
             Axis::Horizontal => (max.x, max.y > px(0.)),
@@ -168,7 +258,7 @@ impl Scrollbar {
             .max(MIN_THUMB)
             .min(track_len);
         let travel = track_len - thumb_len;
-        let scrolled = (-axis.of_point(self.handle.offset()) / max_along).clamp(0., 1.);
+        let scrolled = (-axis.of_point(self.target.offset()) / max_along).clamp(0., 1.);
         let start = INSET + travel * scrolled;
         let thumb = match axis {
             Axis::Vertical => Bounds::new(
@@ -205,14 +295,14 @@ struct Geometry {
 
 impl Geometry {
     /// Scrolls so the thumb starts `thumb_start` along the track (pointer coordinates).
-    fn scroll_to(&self, handle: &ScrollHandle, thumb_start: Pixels) {
+    fn scroll_to(&self, target: &ScrollTarget, thumb_start: Pixels) {
         let track_start = self.axis.of_point(self.track.origin) + INSET;
         let fraction = if self.travel > px(0.) {
             ((thumb_start - track_start) / self.travel).clamp(0., 1.)
         } else {
             0.
         };
-        self.axis.set_offset(handle, -self.max * fraction);
+        self.axis.set_offset(target, -self.max * fraction);
     }
 }
 
@@ -227,12 +317,12 @@ struct Smooth {
     at: Instant,
     notch: Instant,
     gap: Option<Duration>,
-    /// The offset the ease last set; anything else means something else moved it.
-    set: Pixels,
+    /// Where the ease last left it; anywhere else means something else moved it.
+    mark: Mark,
 }
 
 impl Smooth {
-    fn push(previous: Option<Smooth>, delta: f32, now: Instant, set: Pixels) -> Self {
+    fn push(previous: Option<Smooth>, delta: f32, now: Instant, mark: Mark) -> Self {
         let mut this = previous.unwrap_or(Smooth {
             remaining: 0.,
             held: 0.,
@@ -241,7 +331,7 @@ impl Smooth {
             at: now - FRAME_INTERVAL.with(Cell::get),
             notch: now,
             gap: None,
-            set,
+            mark,
         });
         let gap = Some(now - this.notch).filter(|gap| *gap < WHEEL_SPIN && !gap.is_zero());
         this.notch = now;
@@ -334,7 +424,7 @@ impl State {
 
 fn tick_smooth(
     state: Rc<RefCell<State>>,
-    handle: ScrollHandle,
+    target: ScrollTarget,
     axis: Axis,
     view: EntityId,
     window: &Window,
@@ -345,30 +435,30 @@ fn tick_smooth(
             s.ticking = false;
             return;
         };
-        let current = axis.of_point(handle.offset());
-        if current != smooth.set {
+        if target.mark(axis) != smooth.mark {
             s.smooth = None;
             s.ticking = false;
             return;
         }
         let now = Instant::now();
         measure_frame(now);
+        let current = axis.of_point(target.offset());
         let step = smooth.step(now, 1. / window.scale_factor());
-        let next = axis.clamp_offset(&handle, current + px(step));
+        let next = axis.clamp_offset(&target, current + px(step));
+        axis.set_offset(&target, next);
         // Hitting either end drops whatever is left.
         if smooth.remaining == 0. || next != current + px(step) {
             s.smooth = None;
             s.ticking = false;
         } else {
-            smooth.set = next;
+            smooth.mark = target.mark(axis);
             s.smooth = Some(smooth);
         }
-        axis.set_offset(&handle, next);
         cx.notify(view);
         let ticking = s.ticking;
         drop(s);
         if ticking {
-            tick_smooth(state, handle, axis, view, window);
+            tick_smooth(state, target, axis, view, window);
         }
     });
 }
@@ -430,7 +520,7 @@ impl Element for Scrollbar {
 
         let now = Instant::now();
         let mut s = state.borrow_mut();
-        let offset = self.handle.offset();
+        let offset = self.target.offset();
         if self.auto_hide && s.last_offset.is_some_and(|last| last != offset) {
             s.active_until = Some(now + HIDE_DELAY);
             s.hide = Some(window.spawn(cx, async move |cx| {
@@ -515,7 +605,7 @@ impl Element for Scrollbar {
         // leaves which element scrolls, and on which axis, to GPUI.
         window.on_mouse_event({
             let state = state.clone();
-            let handle = self.handle.clone();
+            let target = self.target.clone();
             move |event: &ScrollEvent, phase, window, cx| {
                 if phase != DispatchPhase::Capture || !geometry.viewport.contains(&event.position) {
                     return;
@@ -527,20 +617,24 @@ impl Element for Scrollbar {
                     state.borrow_mut().smooth = None;
                     return;
                 }
-                let before = axis.of_point(handle.offset());
+                let before = axis.of_point(target.offset());
+                let mark = target.mark(axis);
+                let notch = target.notch(event, axis);
                 let state = state.clone();
-                let handle = handle.clone();
+                let target = target.clone();
                 window.defer(cx, move |window, _| {
-                    let jumped = axis.of_point(handle.offset()) - before;
+                    let jumped = axis.of_point(target.offset()) - before;
                     if jumped == px(0.) {
                         return;
                     }
-                    axis.set_offset(&handle, before);
+                    axis.set_offset(&target, before);
                     let mut s = state.borrow_mut();
-                    let previous = s.smooth.filter(|smooth| smooth.set == before);
+                    let previous = s.smooth.filter(|smooth| smooth.mark == mark);
                     let destination = before + px(previous.map_or(0., |p| p.remaining));
-                    let delta = axis.clamp_offset(&handle, destination + jumped) - destination;
-                    let smooth = Smooth::push(previous, f32::from(delta), Instant::now(), before);
+                    let jumped = notch.unwrap_or(jumped);
+                    let delta = axis.clamp_offset(&target, destination + jumped) - destination;
+                    let mark = target.mark(axis);
+                    let smooth = Smooth::push(previous, f32::from(delta), Instant::now(), mark);
                     if smooth.remaining == 0. {
                         s.smooth = None;
                         return;
@@ -549,7 +643,7 @@ impl Element for Scrollbar {
                     if !s.ticking {
                         s.ticking = true;
                         drop(s);
-                        tick_smooth(state, handle, axis, view, window);
+                        tick_smooth(state, target, axis, view, window);
                     }
                 });
             }
@@ -557,7 +651,7 @@ impl Element for Scrollbar {
 
         window.on_mouse_event({
             let state = state.clone();
-            let handle = self.handle.clone();
+            let target = self.target.clone();
             let hitbox = hitbox.clone();
             move |event: &MouseDownEvent, phase, window, cx| {
                 if phase != DispatchPhase::Bubble
@@ -568,12 +662,13 @@ impl Element for Scrollbar {
                 }
                 let pointer = axis.of_point(event.position);
                 let thumb_start = axis.of_point(geometry.thumb.origin);
+                target.drag(true);
                 let grab = if geometry.thumb.contains(&event.position) {
                     pointer - thumb_start
                 } else {
                     // Jump so the thumb centres on the click, then keep dragging from there.
                     let grab = axis.of_size(geometry.thumb.size) / 2.;
-                    geometry.scroll_to(&handle, pointer - grab);
+                    geometry.scroll_to(&target, pointer - grab);
                     grab
                 };
                 let mut s = state.borrow_mut();
@@ -587,7 +682,7 @@ impl Element for Scrollbar {
 
         window.on_mouse_event({
             let state = state.clone();
-            let handle = self.handle.clone();
+            let target = self.target.clone();
             move |event: &MouseMoveEvent, phase, window, cx| {
                 if phase != DispatchPhase::Bubble {
                     return;
@@ -596,10 +691,11 @@ impl Element for Scrollbar {
                 let grab = state.borrow().grab;
                 if let Some(grab) = grab {
                     if event.pressed_button == Some(MouseButton::Left) {
-                        geometry.scroll_to(&handle, axis.of_point(event.position) - grab);
+                        geometry.scroll_to(&target, axis.of_point(event.position) - grab);
                         cx.stop_propagation();
                     } else {
                         state.borrow_mut().grab = None;
+                        target.drag(false);
                     }
                     cx.notify(view);
                     return;
@@ -623,11 +719,13 @@ impl Element for Scrollbar {
             }
         });
 
+        let target = self.target.clone();
         window.on_mouse_event(move |event: &MouseUpEvent, phase, _, cx| {
             if phase == DispatchPhase::Bubble
                 && event.button == MouseButton::Left
                 && state.borrow_mut().grab.take().is_some()
             {
+                target.drag(false);
                 cx.notify(view);
             }
         });
