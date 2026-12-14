@@ -27,7 +27,7 @@ The left sidebar: every project from the `HostStore` as a collapsible group of i
 
 - A 36px header: "Projects" and an add-project button.
 - Each project is a row with a chevron, its name, and a "New thread" button that shows on hover or while it's selected. Clicking the row collapses or expands it. Under it, its active threads, most recently updated first, then an "Archived" row with a count, collapsed by default, and under that the archived threads.
-- Each thread row has a `ThreadStatusIcon`, the title (muted unless selected) and how long ago it was updated ("now", "5m", "3h", "2d", "1w", "4mo", "2y"). Clicking opens it in the workspace; focus stays in the sidebar.
+- Each thread row has a `ThreadStatusIcon`, the title (muted unless selected) and how long ago it was updated ("now", "5m", "3h", "2d", "1w", "4mo", "2y"). Clicking shows it in the active tab (or activates the tab already showing it); ctrl-click (cmd on macOS) or middle-click opens it in a new tab. Focus stays in the sidebar.
 - Rows are 28px with 6px corners. The selected one has the `hover` background; others get it at 60% on hover. Threads are indented 24px, archived threads 40px.
 - Relative times re-render every 30 seconds.
 - Collapsed projects and open archive groups aren't saved yet.
@@ -43,7 +43,7 @@ The left sidebar: every project from the `HostStore` as a collapsible group of i
 Right-click (`ui::ContextMenu`):
 
 - Project: "New thread", then "Remove project…" (destructive), which asks first in a `Small` `Modal`: its threads are deleted along with their worktrees, and the project folder isn't touched. Remove calls `Client::remove_project`.
-- Thread: "Rename" and "Archive" / "Unarchive" (`Client::archive_thread`).
+- Thread: "Open in new tab", then "Rename" and "Archive" / "Unarchive" (`Client::archive_thread`).
 - Rename swaps the title for an `XSmall` `TextInput` with the title selected. Enter or clicking away saves (`Client::rename_thread`, skipped if empty or unchanged), escape cancels; either way focus comes back to the sidebar.
 - Failures are only logged for now.
 

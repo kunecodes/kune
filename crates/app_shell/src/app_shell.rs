@@ -1,7 +1,7 @@
 use command_palette::CommandPalette;
 use gpui::{
-    AppContext, Context, Entity, FocusHandle, InteractiveElement, IntoElement, ParentElement,
-    Render, Styled, Subscription, Window, div, px,
+    AppContext, Context, Entity, FocusHandle, InteractiveElement, IntoElement, MouseButton,
+    NavigationDirection, ParentElement, Render, Styled, Subscription, Window, div, px,
 };
 use settings_ui::SettingsModal;
 use sidebar::Sidebar;
@@ -9,9 +9,10 @@ use theme::ActiveTheme;
 use workspace::Workspace;
 
 use crate::{
-    AddProject, CONTEXT, CloseTab, GoBack, GoForward, NewThread, NextTab, PreviousTab,
-    ToggleCommandPalette, ToggleLeftSidebar, ToggleRightSidebar, ToggleSettings, rail::rail,
-    top_bar::top_bar, workbench::Workbench,
+    ActivateLastTab, ActivateTab1, ActivateTab2, ActivateTab3, ActivateTab4, ActivateTab5,
+    ActivateTab6, ActivateTab7, ActivateTab8, AddProject, CONTEXT, CloseTab, GoBack, GoForward,
+    NewThread, NextTab, PreviousTab, ToggleCommandPalette, ToggleLeftSidebar, ToggleRightSidebar,
+    ToggleSettings, rail::rail, top_bar::top_bar, workbench::Workbench,
 };
 
 pub struct AppShell {
@@ -91,6 +92,19 @@ impl AppShell {
         Workspace::global(cx).update(cx, |workspace, cx| workspace.previous_tab(window, cx));
     }
 
+    fn activate_tab(&mut self, ix: usize, window: &mut Window, cx: &mut Context<Self>) {
+        Workspace::global(cx).update(cx, |workspace, cx| workspace.activate_at(ix, window, cx));
+    }
+
+    fn activate_last_tab(
+        &mut self,
+        _: &ActivateLastTab,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        Workspace::global(cx).update(cx, |workspace, cx| workspace.activate_last(window, cx));
+    }
+
     fn go_back(&mut self, _: &GoBack, window: &mut Window, cx: &mut Context<Self>) {
         Workspace::global(cx).update(cx, |workspace, cx| workspace.go_back(window, cx));
     }
@@ -133,8 +147,25 @@ impl Render for AppShell {
             .on_action(cx.listener(Self::close_tab))
             .on_action(cx.listener(Self::next_tab))
             .on_action(cx.listener(Self::previous_tab))
+            .on_action(cx.listener(|this, _: &ActivateTab1, w, cx| this.activate_tab(0, w, cx)))
+            .on_action(cx.listener(|this, _: &ActivateTab2, w, cx| this.activate_tab(1, w, cx)))
+            .on_action(cx.listener(|this, _: &ActivateTab3, w, cx| this.activate_tab(2, w, cx)))
+            .on_action(cx.listener(|this, _: &ActivateTab4, w, cx| this.activate_tab(3, w, cx)))
+            .on_action(cx.listener(|this, _: &ActivateTab5, w, cx| this.activate_tab(4, w, cx)))
+            .on_action(cx.listener(|this, _: &ActivateTab6, w, cx| this.activate_tab(5, w, cx)))
+            .on_action(cx.listener(|this, _: &ActivateTab7, w, cx| this.activate_tab(6, w, cx)))
+            .on_action(cx.listener(|this, _: &ActivateTab8, w, cx| this.activate_tab(7, w, cx)))
+            .on_action(cx.listener(Self::activate_last_tab))
             .on_action(cx.listener(Self::go_back))
             .on_action(cx.listener(Self::go_forward))
+            .on_mouse_down(
+                MouseButton::Navigate(NavigationDirection::Back),
+                cx.listener(|this, _, window, cx| this.go_back(&GoBack, window, cx)),
+            )
+            .on_mouse_down(
+                MouseButton::Navigate(NavigationDirection::Forward),
+                cx.listener(|this, _, window, cx| this.go_forward(&GoForward, window, cx)),
+            )
             .on_action(cx.listener(Self::toggle_left_sidebar))
             .on_action(cx.listener(Self::toggle_right_sidebar))
             .on_action(cx.listener(Self::toggle_settings))

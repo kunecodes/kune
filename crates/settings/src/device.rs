@@ -76,6 +76,9 @@ pub enum SavedTab {
     Thread {
         thread_id: String,
     },
+    Draft {
+        project_id: String,
+    },
     /// A tab kind from a newer version; skipped when restoring.
     #[serde(other)]
     Unknown,

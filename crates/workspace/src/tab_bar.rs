@@ -1,22 +1,83 @@
 use gpui::{
-    AnyElement, App, Entity, InteractiveElement, IntoElement, ParentElement, RenderOnce,
-    SharedString, StatefulInteractiveElement, Styled, Window, div, prelude::FluentBuilder, px,
+    AnyElement, App, AppContext, Context, Entity, InteractiveElement, IntoElement, ParentElement,
+    Render, RenderOnce, SharedString, StatefulInteractiveElement, Styled, Window, div,
+    prelude::FluentBuilder, px,
 };
 use protocol::{DEFAULT_THREAD_TITLE, ThreadStatus};
 use theme::{ActiveTheme, ThemeColors};
 use thread_view::ThreadStatusIcon;
 use ui::{
-    Button, ButtonSize, ButtonVariant, Color, IconName, Side, Text, TextSize, Tooltip, TooltipExt,
+    Button, ButtonSize, ButtonVariant, Color, ContextMenu, Icon, IconName, IconSize, Menu,
+    MenuItem, Side, Text, TextSize, Tooltip, TooltipExt,
 };
 
-use crate::{TabId, Workspace};
+use crate::{Location, TabId, Workspace};
 
 #[derive(IntoElement, Default)]
-pub struct TabBar;
+pub struct TabBar {
+    close_keybinding: Option<SharedString>,
+    end_slot: Option<AnyElement>,
+}
 
 impl TabBar {
     pub fn new() -> Self {
-        Self
+        Self::default()
+    }
+
+    /// Shown next to "Close tab" in a tab's context menu.
+    pub fn close_keybinding(mut self, keys: Option<SharedString>) -> Self {
+        self.close_keybinding = keys;
+        self
+    }
+
+    /// Right after the tabs, e.g. a new thread button.
+    pub fn end_slot(mut self, element: impl IntoElement) -> Self {
+        self.end_slot = Some(element.into_any_element());
+        self
+    }
+}
+
+struct TabInfo {
+    id: TabId,
+    ix: usize,
+    title: SharedString,
+    tooltip: SharedString,
+    status: Option<ThreadStatus>,
+    active: bool,
+    closable: bool,
+    has_right: bool,
+    single: bool,
+}
+
+#[derive(Clone)]
+struct DraggedTab {
+    id: TabId,
+    title: SharedString,
+    status: Option<ThreadStatus>,
+}
+
+impl Render for DraggedTab {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let colors = &cx.theme().colors;
+        div()
+            .h(px(28.))
+            .max_w(px(200.))
+            .flex()
+            .items_center()
+            .gap(px(6.))
+            .px(px(8.))
+            .rounded(px(6.))
+            .bg(colors.raised)
+            .border_1()
+            .border_color(colors.border)
+            .shadow_md()
+            .opacity(0.9)
+            .child(tab_icon(self.status))
+            .child(
+                Text::new(self.title.clone())
+                    .size(TextSize::Small)
+                    .truncate(true),
+            )
     }
 }
 
@@ -26,59 +87,116 @@ impl RenderOnce for TabBar {
         let entity = Workspace::global(cx);
         let workspace = entity.read(cx);
         let store = workspace.host_store().read(cx);
-        let tabs: Vec<AnyElement> = workspace
+        let len = workspace.tabs().len();
+        let infos: Vec<TabInfo> = workspace
             .tabs()
             .iter()
             .enumerate()
             .map(|(ix, tab)| {
-                let (title, status) = match tab.id(cx) {
-                    TabId::Thread(id) => match store.thread(id) {
-                        Some(thread) => (thread.title.clone(), thread.status),
-                        None => (DEFAULT_THREAD_TITLE.to_owned(), ThreadStatus::Idle),
+                let (title, tooltip, status) = match tab.location(cx) {
+                    Location::Thread(id) => match store.thread(id) {
+                        Some(thread) => {
+                            let title = SharedString::from(thread.title.clone());
+                            (title.clone(), title, Some(thread.status))
+                        }
+                        None => (
+                            DEFAULT_THREAD_TITLE.into(),
+                            DEFAULT_THREAD_TITLE.into(),
+                            None,
+                        ),
                     },
-                    TabId::Draft(_) => (DEFAULT_THREAD_TITLE.to_owned(), ThreadStatus::Idle),
+                    Location::Draft(project_id) => {
+                        let tooltip = match store.project(project_id) {
+                            Some(project) => format!("New thread in {}", project.name).into(),
+                            None => DEFAULT_THREAD_TITLE.into(),
+                        };
+                        (DEFAULT_THREAD_TITLE.into(), tooltip, None)
+                    }
                 };
-                let active = workspace.active_index() == Some(ix);
-                tab_element(ix, title.into(), status, active, &entity, &colors)
+                TabInfo {
+                    id: tab.id(),
+                    ix,
+                    title,
+                    tooltip,
+                    status,
+                    active: workspace.active_index() == Some(ix),
+                    closable: workspace.can_close(tab.id(), cx),
+                    has_right: ix + 1 < len,
+                    single: len == 1,
+                }
             })
+            .collect();
+        let tabs: Vec<AnyElement> = infos
+            .into_iter()
+            .map(|info| tab_element(info, &self.close_keybinding, &entity, &colors))
             .collect();
 
         div()
-            .id("tabs")
             .flex_1()
             .min_w_0()
             .h_full()
             .flex()
             .items_center()
             .gap(px(2.))
-            .px(px(4.))
-            .overflow_x_scroll()
-            .children(tabs)
+            .pl(px(4.))
+            .child(
+                div()
+                    .id("tabs")
+                    .min_w_0()
+                    .h_full()
+                    .flex()
+                    .items_center()
+                    .gap(px(2.))
+                    .overflow_x_scroll()
+                    .children(tabs),
+            )
+            .children(self.end_slot)
+    }
+}
+
+fn tab_icon(status: Option<ThreadStatus>) -> AnyElement {
+    match status {
+        Some(status) => ThreadStatusIcon::new(status).into_any_element(),
+        None => Icon::new(IconName::PenNewSquare)
+            .icon_size(IconSize::Small)
+            .color(Color::Muted)
+            .into_any_element(),
     }
 }
 
 fn tab_element(
-    ix: usize,
-    title: SharedString,
-    status: ThreadStatus,
-    active: bool,
+    info: TabInfo,
+    close_keybinding: &Option<SharedString>,
     workspace: &Entity<Workspace>,
     colors: &ThemeColors,
 ) -> AnyElement {
-    let group = SharedString::from(format!("tab-{ix}"));
-    let activate = workspace.downgrade();
-    let middle_close = workspace.downgrade();
-    let close = workspace.downgrade();
+    let TabInfo {
+        id,
+        ix,
+        title,
+        tooltip,
+        status,
+        active,
+        closable,
+        has_right,
+        single,
+    } = info;
+    let key = id.0;
+    let group = SharedString::from(format!("tab-{key}"));
+    let dragged = DraggedTab {
+        id,
+        title: title.clone(),
+        status,
+    };
+    let accent = colors.accent;
+    let hover = colors.hover;
 
-    div()
-        .id(("tab", ix))
+    let tab = div()
+        .id(("tab", key))
         .group(group.clone())
         // Keeps the title bar from treating the tab as part of the window drag area.
         .occlude()
-        .h(px(28.))
-        .min_w(px(96.))
-        .max_w(px(200.))
-        .flex_shrink(1.)
+        .size_full()
         .flex()
         .items_center()
         .gap(px(6.))
@@ -92,25 +210,50 @@ fn tab_element(
                 this.bg(colors.raised).border_color(colors.border)
             } else {
                 this.border_color(gpui::transparent_black())
-                    .hover(|style| style.bg(colors.hover))
+                    .hover(move |style| style.bg(hover))
             }
         })
-        .on_click(move |_, window, cx| {
-            activate
-                .update(cx, |workspace, cx| {
-                    workspace.activate(ix, window, cx);
-                    workspace.focus_active(window, cx);
-                })
-                .ok();
-        })
-        .on_aux_click(move |event, window, cx| {
-            if event.is_middle_click() {
-                middle_close
-                    .update(cx, |workspace, cx| workspace.close_tab(ix, window, cx))
+        .with_tooltip(Tooltip::new(tooltip).side(Side::Bottom))
+        .on_click({
+            let workspace = workspace.downgrade();
+            move |_, window, cx| {
+                workspace
+                    .update(cx, |workspace, cx| {
+                        if let Some(ix) = workspace.tabs().iter().position(|t| t.id() == id) {
+                            workspace.activate(ix, window, cx);
+                            workspace.focus_active(window, cx);
+                        }
+                    })
                     .ok();
             }
         })
-        .child(ThreadStatusIcon::new(status))
+        .on_aux_click({
+            let workspace = workspace.downgrade();
+            move |event, window, cx| {
+                if event.is_middle_click() {
+                    workspace
+                        .update(cx, |workspace, cx| workspace.close_tab(id, window, cx))
+                        .ok();
+                }
+            }
+        })
+        .on_drag(dragged, |dragged, _, _, cx| cx.new(|_| dragged.clone()))
+        .drag_over::<DraggedTab>(move |style, dragged, _, _| {
+            if dragged.id == id {
+                style
+            } else {
+                style.bg(hover).border_color(accent)
+            }
+        })
+        .on_drop({
+            let workspace = workspace.downgrade();
+            move |dragged: &DraggedTab, _, cx| {
+                workspace
+                    .update(cx, |workspace, cx| workspace.move_tab(dragged.id, ix, cx))
+                    .ok();
+            }
+        })
+        .child(tab_icon(status))
         .child(
             div().flex_1().min_w_0().child(
                 Text::new(title)
@@ -119,21 +262,67 @@ fn tab_element(
                     .truncate(true),
             ),
         )
-        .child(
-            Button::new(("close-tab", ix))
-                .icon(IconName::WindowClose)
-                .size(ButtonSize::XSmall)
-                .variant(ButtonVariant::Ghost)
-                .when(!active, |this| {
-                    this.invisible().group_hover(group, |style| style.visible())
-                })
-                .with_tooltip(Tooltip::new("Close").side(Side::Bottom))
-                .on_click(move |_, window, cx| {
-                    cx.stop_propagation();
+        .when(closable, |this| {
+            let workspace = workspace.downgrade();
+            this.child(
+                Button::new(("close-tab", key))
+                    .icon(IconName::WindowClose)
+                    .size(ButtonSize::XSmall)
+                    .variant(ButtonVariant::Ghost)
+                    .when(!active, |this| {
+                        this.invisible().group_hover(group, |style| style.visible())
+                    })
+                    .on_click(move |_, window, cx| {
+                        cx.stop_propagation();
+                        workspace
+                            .update(cx, |workspace, cx| workspace.close_tab(id, window, cx))
+                            .ok();
+                    }),
+            )
+        });
+
+    let workspace = workspace.downgrade();
+    let close_keybinding = close_keybinding.clone();
+    ContextMenu::new(("tab-menu", key))
+        .h(px(28.))
+        .w(px(176.))
+        .min_w(px(96.))
+        .flex_shrink(1.)
+        .child(tab)
+        .menu(move |_, _| {
+            let close = workspace.clone();
+            let others = workspace.clone();
+            let right = workspace.clone();
+            let mut close_item = MenuItem::new("Close tab").icon(IconName::WindowClose);
+            if let Some(keys) = close_keybinding.clone() {
+                close_item = close_item.keybinding(keys);
+            }
+            Menu::new()
+                .item(close_item.disabled(!closable).on_click(move |window, cx| {
                     close
-                        .update(cx, |workspace, cx| workspace.close_tab(ix, window, cx))
+                        .update(cx, |workspace, cx| workspace.close_tab(id, window, cx))
                         .ok();
-                }),
-        )
+                }))
+                .item(MenuItem::new("Close other tabs").disabled(single).on_click(
+                    move |window, cx| {
+                        others
+                            .update(cx, |workspace, cx| {
+                                workspace.close_other_tabs(id, window, cx)
+                            })
+                            .ok();
+                    },
+                ))
+                .item(
+                    MenuItem::new("Close tabs to the right")
+                        .disabled(!has_right)
+                        .on_click(move |window, cx| {
+                            right
+                                .update(cx, |workspace, cx| {
+                                    workspace.close_tabs_to_right(id, window, cx)
+                                })
+                                .ok();
+                        }),
+                )
+        })
         .into_any_element()
 }

@@ -13,6 +13,15 @@ pub use workbench::Workbench;
 actions!(
     app_shell,
     [
+        ActivateTab1,
+        ActivateTab2,
+        ActivateTab3,
+        ActivateTab4,
+        ActivateTab5,
+        ActivateTab6,
+        ActivateTab7,
+        ActivateTab8,
+        ActivateLastTab,
         AddProject,
         CloseTab,
         GoBack,
@@ -62,8 +71,21 @@ pub fn init(cx: &mut App) {
                 .description("Switches to the tab on the left")
                 .group("Tabs")
                 .default_keys("ctrl-shift-tab"),
+            tab_command("Tab 1", ActivateTab1, 1),
+            tab_command("Tab 2", ActivateTab2, 2),
+            tab_command("Tab 3", ActivateTab3, 3),
+            tab_command("Tab 4", ActivateTab4, 4),
+            tab_command("Tab 5", ActivateTab5, 5),
+            tab_command("Tab 6", ActivateTab6, 6),
+            tab_command("Tab 7", ActivateTab7, 7),
+            tab_command("Tab 8", ActivateTab8, 8),
+            command("Last tab", ActivateLastTab)
+                .description("Switches to the last tab")
+                .group("Tabs")
+                .default_keys("secondary-9")
+                .in_palette(false),
             command("Go back", GoBack)
-                .description("Goes back to the tab you were on before")
+                .description("Goes back to what the tab showed before")
                 .group("Tabs")
                 .default_keys("secondary-["),
             command("Go forward", GoForward)
@@ -84,6 +106,14 @@ pub fn init(cx: &mut App) {
 
 fn command(label: &'static str, action: impl Action) -> Command {
     Command::new(label, action).context(CONTEXT)
+}
+
+fn tab_command(label: &'static str, action: impl Action, n: usize) -> Command {
+    command(label, action)
+        .description(format!("Switches to tab {n}"))
+        .group("Tabs")
+        .default_keys(format!("secondary-{n}"))
+        .in_palette(false)
 }
 
 fn tooltip(title: &'static str, action: &dyn Action, cx: &App) -> Tooltip {

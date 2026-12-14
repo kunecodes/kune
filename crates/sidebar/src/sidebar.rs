@@ -6,8 +6,8 @@ use std::{
 
 use client::{Client, ConnectionStatus, HostStore};
 use gpui::{
-    AnyElement, App, AppContext, Context, ElementId, Entity, FocusHandle, Focusable, FontWeight,
-    InteractiveElement, IntoElement, MouseButton, ParentElement, Render, ScrollHandle,
+    AnyElement, App, AppContext, ClickEvent, Context, ElementId, Entity, FocusHandle, Focusable,
+    FontWeight, InteractiveElement, IntoElement, MouseButton, ParentElement, Render, ScrollHandle,
     SharedString, StatefulInteractiveElement, Styled, Subscription, Task, Transformation,
     WeakEntity, Window, div, prelude::FluentBuilder, px, radians,
 };
@@ -19,7 +19,7 @@ use ui::{
     Menu, MenuItem, Modal, ModalWidth, Scrollbar, Side, Text, TextInput, TextInputEvent, TextSize,
     Tooltip, TooltipExt,
 };
-use workspace::{TabId, Workspace, WorkspaceEvent};
+use workspace::{Location, Workspace, WorkspaceEvent};
 
 use crate::{
     CONTEXT, Collapse, Confirm, Expand, SelectNext, SelectPrev, add_project,
@@ -42,10 +42,19 @@ enum Row {
 
 // A draft selects its project.
 fn active_row(workspace: &Entity<Workspace>, cx: &App) -> Option<Row> {
-    match workspace.read(cx).active_tab_id(cx)? {
-        TabId::Thread(id) => Some(Row::Thread(id)),
-        TabId::Draft(id) => Some(Row::Project(id)),
+    match workspace.read(cx).active_location(cx)? {
+        Location::Thread(id) => Some(Row::Thread(id)),
+        Location::Draft(id) => Some(Row::Project(id)),
     }
+}
+
+fn open_thread(thread_id: ThreadId, new_tab: bool, focus: bool, window: &mut Window, cx: &mut App) {
+    Workspace::global(cx).update(cx, |workspace, cx| {
+        workspace.open_thread(thread_id, new_tab, window, cx);
+        if focus {
+            workspace.focus_active(window, cx);
+        }
+    });
 }
 
 struct Rename {
@@ -185,12 +194,7 @@ impl Sidebar {
 
     fn confirm(&mut self, _: &Confirm, window: &mut Window, cx: &mut Context<Self>) {
         match self.selected {
-            Some(Row::Thread(id)) => {
-                Workspace::global(cx).update(cx, |workspace, cx| {
-                    workspace.open_thread(id, window, cx);
-                    workspace.focus_active(window, cx);
-                });
-            }
+            Some(Row::Thread(id)) => open_thread(id, false, true, window, cx),
             Some(Row::Project(id)) => self.toggle_project(id, cx),
             Some(Row::Archived(id)) => self.toggle_archived(id, cx),
             None => {}
@@ -461,12 +465,18 @@ impl Sidebar {
             .map(|row| match renaming {
                 Some(input) => row.child(div().flex_1().min_w_0().child(input)),
                 None => row
-                    .on_click(cx.listener(move |this, _, window, cx| {
+                    .on_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
                         this.selected = Some(Row::Thread(thread_id));
-                        Workspace::global(cx).update(cx, |workspace, cx| {
-                            workspace.open_thread(thread_id, window, cx);
-                        });
+                        let new_tab = event.modifiers().secondary(cx);
+                        open_thread(thread_id, new_tab, false, window, cx);
                         cx.notify();
+                    }))
+                    .on_aux_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
+                        if event.is_middle_click() {
+                            this.selected = Some(Row::Thread(thread_id));
+                            open_thread(thread_id, true, false, window, cx);
+                            cx.notify();
+                        }
                     }))
                     .child(
                         div().flex_1().min_w_0().child(
@@ -492,6 +502,12 @@ impl Sidebar {
             .menu(move |_, _| {
                 let rename = this.clone();
                 Menu::new()
+                    .item(
+                        MenuItem::new("Open in new tab").on_click(move |window, cx| {
+                            open_thread(thread_id, true, true, window, cx)
+                        }),
+                    )
+                    .separator()
                     .item(MenuItem::new("Rename").icon(IconName::Pen).on_click(
                         move |window, cx| {
                             rename

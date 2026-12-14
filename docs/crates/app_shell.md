@@ -35,12 +35,14 @@ The window's layout: the top bar, the rail and the workbench. Named `app_shell` 
 | `CloseTab` | Close tab | Closes the active tab | Tabs | `secondary-w` |
 | `NextTab` | Next tab | Switches to the tab on the right | Tabs | `ctrl-tab` |
 | `PreviousTab` | Previous tab | Switches to the tab on the left | Tabs | `ctrl-shift-tab` |
-| `GoBack` | Go back | Goes back to the tab you were on before | Tabs | `secondary-[` |
+| `ActivateTab1` … `ActivateTab8` | Tab 1 … Tab 8 | Switches to tab N (not listed in the palette) | Tabs | `secondary-1` … `secondary-8` |
+| `ActivateLastTab` | Last tab | Switches to the last tab (not listed in the palette) | Tabs | `secondary-9` |
+| `GoBack` | Go back | Goes back to what the tab showed before | Tabs | `secondary-[` |
 | `GoForward` | Go forward | Goes forward again after going back | Tabs | `secondary-]` |
 
 - `AddProject` calls `sidebar::add_project` (the system folder picker, then `Client::create_project`).
 - `NewThread` calls `Workspace::new_thread` with `Sidebar::selected_project`; with no projects it does nothing.
-- The tab actions call the matching methods on `Workspace::global`. They're handled here rather than in the workspace so they work wherever focus is (the sidebar, a tab).
+- The tab actions call the matching methods on `Workspace::global`. They're handled here rather than in the workspace so they work wherever focus is (the sidebar, a tab). The mouse back / forward buttons go back / forward too.
 
 ```rust
 cx.open_window(options, |window, cx| cx.new(|cx| AppShell::new(window, cx)))
@@ -48,9 +50,9 @@ cx.open_window(options, |window, cx| cx.new(|cx| AppShell::new(window, cx)))
 
 ## Layout
 
-- Top bar (`top_bar.rs`): `platform::TitleBar` with the left sidebar toggle and back / forward on the left (disabled while the workspace has nowhere to go; they dispatch `GoBack` / `GoForward`), the workspace's `TabBar` filling the middle (the space around the tabs is still drag area), and the right sidebar toggle on the right. Buttons are ghost, 28px, and `.occlude()` (Windows drag area). Tooltips open below. A sidebar toggle shows its `-filled` icon while that sidebar is open.
+- Top bar (`top_bar.rs`): `platform::TitleBar` with the left sidebar toggle and back / forward on the left (disabled while the workspace has nowhere to go; they dispatch `GoBack` / `GoForward`), the workspace's `TabBar` filling the middle with a "New thread" button right after the tabs (dispatches `NewThread`; the space around the tabs is still drag area), and the right sidebar toggle on the right. Buttons are ghost, 28px, and `.occlude()` (Windows drag area). Tooltips open below. A sidebar toggle shows its `-filled` icon while that sidebar is open.
 - Rail (`rail.rs`): `TITLE_BAR_HEIGHT` wide (40px), no border. Category buttons go in the top stack; settings is pinned to the bottom and opens the [`SettingsModal`](settings_ui.md), which `AppShell` renders and closes on dismiss. Tooltips open to the right.
-- Workbench (`workbench.rs`): a framed box (1px `border`, 10px radius, `bg`) inset 6px from the window's right and bottom edges; the top bar and rail sit outside it on `surface` with no dividers. Both sidebars are `ui::ResizablePanel`s on the same `bg` as the center, split from it by a border, resized by dragging that border; the center fills the rest. Both sidebars are open by default. The left sidebar holds the [`Sidebar`](sidebar.md); the center renders `Workspace::global` (the active tab, or a muted hint when none is open).
+- Workbench (`workbench.rs`): a framed box (1px `border`, 10px radius, `bg`) inset 6px from the window's right and bottom edges; the top bar and rail sit outside it on `surface` with no dividers. Both sidebars are `ui::ResizablePanel`s on the same `bg` as the center, split from it by a border, resized by dragging that border; the center fills the rest. Both sidebars are open by default. The left sidebar holds the [`Sidebar`](sidebar.md); the center renders `Workspace::global` (the active tab, or a muted hint when there are no projects).
 
 | Sidebar | Default | Min | Max |
 | --- | --- | --- | --- |
