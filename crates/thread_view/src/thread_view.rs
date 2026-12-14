@@ -1422,7 +1422,7 @@ impl ThreadView {
     }
 
     fn start_screen(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
-        let (harness, place) = self.start_labels(cx);
+        let heading = self.start_heading(cx);
         div()
             .flex_1()
             .min_h_0()
@@ -1436,50 +1436,27 @@ impl ThreadView {
                     .flex_col()
                     .gap(px(20.))
                     .child(
-                        div()
-                            .flex()
-                            .flex_col()
-                            .items_center()
-                            .gap(px(4.))
-                            .child(
-                                Text::new(harness)
-                                    .size(TextSize::Large)
-                                    .weight(FontWeight::MEDIUM),
-                            )
-                            .child(Text::new(place).size(TextSize::Small).color(Color::Muted)),
+                        div().flex().justify_center().child(
+                            Text::new(heading)
+                                .size(TextSize::XLarge)
+                                .weight(FontWeight::MEDIUM),
+                        ),
                     )
                     .child(self.composer_card(window, cx)),
             ))
             .into_any_element()
     }
 
-    fn start_labels(&self, cx: &App) -> (String, String) {
+    fn start_heading(&self, cx: &App) -> String {
         let store = self.host_store.read(cx);
-        let (project_id, harness, place) = match &self.mode {
-            Mode::Draft(draft) => {
-                let place = if draft.worktree {
-                    "new worktree".to_owned()
-                } else {
-                    "project folder".to_owned()
-                };
-                (draft.project_id, harness_name(&draft.harness), place)
-            }
-            Mode::Thread(opened) => {
-                let Some(thread) = store.thread(opened.thread_id) else {
-                    return (String::new(), String::new());
-                };
-                let place = match &thread.worktree {
-                    Some(worktree) => format!("branch {}", worktree.branch),
-                    None => "project folder".to_owned(),
-                };
-                (thread.project_id, harness_name(&thread.harness), place)
-            }
+        let project_id = match &self.mode {
+            Mode::Draft(draft) => Some(draft.project_id),
+            Mode::Thread(opened) => store.thread(opened.thread_id).map(|thread| thread.project_id),
         };
-        let place = match store.project(project_id) {
-            Some(project) => format!("{} · {place}", project.name),
-            None => place,
-        };
-        (harness, place)
+        match project_id.and_then(|id| store.project(id)) {
+            Some(project) => format!("What should we build in {}?", project.name),
+            None => "What should we build?".to_owned(),
+        }
     }
 
     fn connection_banner(&self, cx: &App) -> Option<AnyElement> {
@@ -1766,14 +1743,6 @@ fn centered(content: impl IntoElement) -> AnyElement {
         .p(px(24.))
         .child(content)
         .into_any_element()
-}
-
-fn harness_name(id: &HarnessId) -> String {
-    match id.as_str() {
-        "claude_code" => "Claude Code".to_owned(),
-        "codex" => "Codex".to_owned(),
-        other => other.to_owned(),
-    }
 }
 
 // Not tied to the view: closing the tab doesn't stop the title from arriving.

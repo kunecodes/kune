@@ -148,7 +148,7 @@ The [`model_picker`](model_picker.md) crate's `ModelPicker` with its default chi
 
 ## Start screen
 
-- With no items, the composer is vertically centered (nudged up 64px), under the harness's name ("Claude Code", "Codex", or the raw ID) and the project with where the thread runs ("kune · project folder", "· new worktree" for a draft, "· branch …" for a worktree thread).
+- With no items, the composer is vertically centered (nudged up 64px), under the heading "What should we build in {project}?" ("What should we build?" if the project is unknown).
 - Shown for drafts and for loaded threads with no items. A thread that was this view's draft also shows it while its store loads, so the switch doesn't flash a spinner. The first item moves the composer under the timeline.
 
 ## States

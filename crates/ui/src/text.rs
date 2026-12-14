@@ -15,6 +15,7 @@ pub enum TextSize {
     #[default]
     Medium,
     Large,
+    XLarge,
 }
 
 impl TextSize {
@@ -24,6 +25,7 @@ impl TextSize {
             TextSize::Small => px(12.),
             TextSize::Medium => px(13.),
             TextSize::Large => px(14.),
+            TextSize::XLarge => px(20.),
         }
     }
 }
