@@ -601,9 +601,11 @@ impl Sidebar {
                 let rename = this.clone();
                 Menu::new()
                     .item(
-                        MenuItem::new("Open in new tab").on_click(move |window, cx| {
-                            open_thread(thread_id, true, true, window, cx)
-                        }),
+                        MenuItem::new("Open in new tab")
+                            .icon(IconName::OpenNewTab)
+                            .on_click(move |window, cx| {
+                                open_thread(thread_id, true, true, window, cx)
+                            }),
                     )
                     .separator()
                     .item(MenuItem::new("Rename").icon(IconName::Pen).on_click(
