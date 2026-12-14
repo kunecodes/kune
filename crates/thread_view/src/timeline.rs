@@ -1,0 +1,887 @@
+use std::{collections::HashSet, f32::consts::FRAC_PI_2};
+
+use gpui::{
+    AnyElement, App, ClipboardItem, Context, ElementId, InteractiveElement, IntoElement,
+    ParentElement, Pixels, SharedString, StatefulInteractiveElement, Styled, Transformation, div,
+    linear_color_stop, linear_gradient, prelude::FluentBuilder, px, radians, relative,
+    transparent_black,
+};
+use markdown::{Markdown, MarkdownStyle, render_markdown};
+use protocol::{ContentBlock, Item, ItemId, ItemKind, ItemStatus, Timestamp, ToolCall, ToolKind};
+use theme::ActiveTheme;
+use ui::{
+    Button, ButtonSize, ButtonVariant, Color, Icon, IconName, IconSize, MONOSPACE, Shimmer, Text,
+    TextSize, Tooltip, TooltipExt,
+};
+
+use crate::{
+    ThreadView,
+    blocks::{Block, Fold, RunKind},
+    tools::{self, Change},
+};
+
+const ROW_HEIGHT: Pixels = px(26.);
+const GLYPH: Pixels = px(14.);
+const GAP: Pixels = px(8.);
+// Lines up a row's body with the text after its glyph.
+const INDENT: Pixels = px(22.);
+const TEXT: Pixels = px(13.);
+const NOTE: Pixels = px(12.);
+// Output past this folds into a "N more lines" line.
+const MAX_LINES: usize = 24;
+const PEEK_LINES: usize = 3;
+// Calls quicker than this don't say how long they took.
+const SLOW_MS: i64 = 3000;
+const FILES_SHOWN: usize = 3;
+
+/// What the rows read besides their own item: the thread around them.
+pub(crate) struct Timeline<'a> {
+    pub items: &'a [Item],
+    pub open: &'a HashSet<Fold>,
+    pub awaiting: &'a HashSet<ItemId>,
+    /// The folder the thread runs in; paths under it show relative to it.
+    pub root: Option<&'a str>,
+}
+
+impl Timeline<'_> {
+    fn is_open(&self, fold: Fold) -> bool {
+        self.open.contains(&fold)
+    }
+}
+
+/// Rows that are one line: tool calls, folds of them and thoughts sit flush, with no gap.
+pub(crate) fn is_line(block: &Block, items: &[Item]) -> bool {
+    match block {
+        Block::Run { .. } => true,
+        Block::Item(ix) => matches!(
+            items[*ix].kind,
+            ItemKind::ToolCall(_) | ItemKind::Reasoning { .. }
+        ),
+        Block::Worked { .. } => false,
+    }
+}
+
+pub(crate) fn render_block(
+    block: &Block,
+    timeline: &Timeline,
+    markdown: Option<&Markdown>,
+    cx: &Context<ThreadView>,
+) -> AnyElement {
+    match block {
+        Block::Item(ix) => {
+            let item = &timeline.items[*ix];
+            match &item.kind {
+                ItemKind::UserMessage { content } => user_message(content, cx),
+                ItemKind::AssistantMessage { .. } => assistant_message(item, markdown, cx),
+                ItemKind::Reasoning { text } => reasoning(item, text, markdown, timeline, cx),
+                ItemKind::ToolCall(call) => tool_call(item, call, timeline, cx),
+                ItemKind::Error { message } => error_banner(message, cx),
+                ItemKind::Unknown => div().into_any_element(),
+            }
+        }
+        Block::Run { kind, items } => {
+            run(*kind, &timeline.items[items.clone()], timeline, cx)
+        }
+        Block::Worked { turn, items } => {
+            let label = match tools::turn_duration(timeline.items, items.clone()) {
+                Some(ms) if ms >= 1000 => format!("Worked for {}", tools::duration(ms)),
+                _ => "Worked".to_owned(),
+            };
+            let fold = Fold::Turn(*turn);
+            worked(format!("worked-{turn}"), label, fold, timeline.is_open(fold), cx)
+        }
+    }
+}
+
+enum Target {
+    Text(SharedString),
+    Soft(SharedString),
+    Path(String),
+    Files(Vec<(String, Change)>),
+}
+
+enum Note {
+    Faint(SharedString),
+    Danger(SharedString),
+    Warning(SharedString),
+    Counts(Change),
+}
+
+struct Row {
+    id: SharedString,
+    icon: IconName,
+    verb: SharedString,
+    live: bool,
+    target: Option<Target>,
+    notes: Vec<Note>,
+    // Whether it's open, and what a click does, for a row that opens.
+    toggle: Option<(bool, Fold)>,
+    copy: Option<(&'static str, String)>,
+}
+
+impl Row {
+    fn new(id: impl Into<SharedString>, icon: IconName, verb: impl Into<SharedString>) -> Self {
+        Self {
+            id: id.into(),
+            icon,
+            verb: verb.into(),
+            live: false,
+            target: None,
+            notes: Vec::new(),
+            toggle: None,
+            copy: None,
+        }
+    }
+
+    fn render(self, timeline: &Timeline, cx: &Context<ThreadView>) -> AnyElement {
+        let colors = &cx.theme().colors;
+        let group: SharedString = format!("row-{}", self.id).into();
+        let open = self.toggle.map(|(open, _)| open);
+
+        let icon = Icon::new(self.icon)
+            .icon_size(IconSize::Small)
+            .color(Color::Muted)
+            .when(open.is_some(), |icon| {
+                icon.when(open == Some(true), |icon| {
+                    icon.text_color(transparent_black())
+                })
+                .group_hover(group.clone(), |style| style.text_color(transparent_black()))
+            });
+        let caret = open.map(|open| {
+            let chevron = Icon::new(IconName::ChevronRight)
+                .icon_size(IconSize::XSmall)
+                .text_color(if open {
+                    colors.muted
+                } else {
+                    transparent_black()
+                })
+                .group_hover(group.clone(), |style| style.text_color(colors.muted));
+            div()
+                .absolute()
+                .inset_0()
+                .flex()
+                .items_center()
+                .justify_center()
+                .child(if open {
+                    chevron.transform(Transformation::rotate(radians(FRAC_PI_2)))
+                } else {
+                    chevron
+                })
+        });
+        let glyph = div()
+            .relative()
+            .flex_none()
+            .size(GLYPH)
+            .flex()
+            .items_center()
+            .justify_center()
+            .child(icon)
+            .children(caret);
+
+        let verb = if self.live {
+            Shimmer::new(format!("{}-verb", self.id), self.verb).into_any_element()
+        } else {
+            div()
+                .flex_none()
+                .text_color(colors.muted)
+                .child(self.verb)
+                .into_any_element()
+        };
+
+        let target = self.target.map(|target| render_target(target, &group, timeline, cx));
+        let notes = div()
+            .ml_auto()
+            .pl(px(10.))
+            .flex_none()
+            .flex()
+            .items_center()
+            .gap(GAP)
+            .text_size(NOTE)
+            .text_color(faint(cx))
+            .children(self.notes.into_iter().map(|note| render_note(note, cx)));
+
+        let copy = self.copy.map(|(label, text)| {
+            let bg = colors.bg;
+            div()
+                .absolute()
+                .top_0()
+                .right_0()
+                .h(ROW_HEIGHT)
+                .flex()
+                .items_center()
+                .pl(px(28.))
+                .bg(linear_gradient(
+                    90.,
+                    linear_color_stop(bg.opacity(0.), 0.),
+                    linear_color_stop(bg, 0.45),
+                ))
+                .opacity(0.)
+                .group_hover(group.clone(), |style| style.opacity(1.))
+                .child(
+                    Button::new(ElementId::Name(format!("{}-copy", self.id).into()))
+                        .icon(IconName::Copy)
+                        .size(ButtonSize::XSmall)
+                        .variant(ButtonVariant::Ghost)
+                        .with_tooltip(Tooltip::new(label))
+                        .on_click(move |_, _, cx| {
+                            cx.stop_propagation();
+                            cx.write_to_clipboard(ClipboardItem::new_string(text.clone()));
+                        }),
+                )
+        });
+
+        div()
+            .id(ElementId::Name(self.id.clone()))
+            .group(group)
+            .relative()
+            .h(ROW_HEIGHT)
+            .w_full()
+            .min_w_0()
+            .flex()
+            .items_center()
+            .gap(GAP)
+            .text_size(TEXT)
+            .whitespace_nowrap()
+            .when_some(self.toggle, |row, (_, fold)| {
+                row.cursor_pointer()
+                    .on_click(cx.listener(move |this, _, _, cx| this.toggle(fold, cx)))
+            })
+            .child(glyph)
+            .child(verb)
+            .children(target)
+            .child(notes)
+            .children(copy)
+            .into_any_element()
+    }
+}
+
+fn soft(cx: &App) -> gpui::Hsla {
+    cx.theme().colors.text.opacity(0.82)
+}
+
+fn faint(cx: &App) -> gpui::Hsla {
+    cx.theme().colors.muted.opacity(0.7)
+}
+
+fn render_target(target: Target, group: &SharedString, timeline: &Timeline, cx: &App) -> AnyElement {
+    let colors = &cx.theme().colors;
+    let text = colors.text;
+    let bright = |el: gpui::Div| {
+        el.min_w_0()
+            .overflow_hidden()
+            .text_color(soft(cx))
+            .group_hover(group.clone(), |style| style.text_color(text))
+    };
+    match target {
+        Target::Text(label) => bright(div()).truncate().child(label).into_any_element(),
+        Target::Soft(label) => div()
+            .min_w_0()
+            .truncate()
+            .text_color(colors.muted)
+            .child(label)
+            .into_any_element(),
+        Target::Path(path) => {
+            let (dir, name) = tools::split_path(&path, timeline.root);
+            bright(div())
+                .flex()
+                .child(div().min_w_0().truncate().text_color(faint(cx)).child(dir))
+                .child(div().flex_none().child(name))
+                .into_any_element()
+        }
+        Target::Files(files) => {
+            let hidden = files.len().saturating_sub(FILES_SHOWN);
+            div()
+                .min_w_0()
+                .overflow_hidden()
+                .flex()
+                .items_center()
+                .gap(px(14.))
+                .children(files.into_iter().take(FILES_SHOWN).map(|(path, change)| {
+                    let (_, name) = tools::split_path(&path, timeline.root);
+                    div()
+                        .flex_none()
+                        .flex()
+                        .items_center()
+                        .gap(px(6.))
+                        .child(bright(div()).child(name))
+                        .child(counts(change, cx))
+                }))
+                .when(hidden > 0, |this| {
+                    this.child(
+                        div()
+                            .flex_none()
+                            .text_size(NOTE)
+                            .text_color(faint(cx))
+                            .child(format!("+{hidden}")),
+                    )
+                })
+                .into_any_element()
+        }
+    }
+}
+
+fn render_note(note: Note, cx: &App) -> AnyElement {
+    let colors = &cx.theme().colors;
+    match note {
+        Note::Faint(text) => div().child(text).into_any_element(),
+        Note::Danger(text) => div().text_color(colors.danger).child(text).into_any_element(),
+        Note::Warning(text) => div().text_color(colors.warning).child(text).into_any_element(),
+        Note::Counts(change) => counts(change, cx).into_any_element(),
+    }
+}
+
+fn counts(change: Change, cx: &App) -> gpui::Div {
+    let colors = &cx.theme().colors;
+    div()
+        .flex_none()
+        .flex()
+        .gap(px(4.))
+        .text_size(NOTE)
+        .when(change.added > 0, |this| {
+            this.child(
+                div()
+                    .text_color(colors.success)
+                    .child(format!("+{}", change.added)),
+            )
+        })
+        .when(change.removed > 0, |this| {
+            this.child(
+                div()
+                    .text_color(colors.danger)
+                    .child(format!("−{}", change.removed)),
+            )
+        })
+}
+
+fn tool_call(
+    item: &Item,
+    call: &ToolCall,
+    timeline: &Timeline,
+    cx: &Context<ThreadView>,
+) -> AnyElement {
+    let fold = Fold::Item(item.id);
+    let open = timeline.is_open(fold);
+    let live = item.status == ItemStatus::InProgress;
+    let row = tool_row(item, call, timeline);
+    let body = tool_body(item, call, cx);
+    let peek = (live && !open && call.tool == ToolKind::Shell)
+        .then(|| call.output.as_deref().and_then(|output| peek(output, cx)))
+        .flatten();
+    let row = Row {
+        toggle: body.is_some().then_some((open, fold)),
+        ..row
+    };
+    div()
+        .flex()
+        .flex_col()
+        .child(row.render(timeline, cx))
+        .children(peek)
+        .when(open, |this| {
+            this.children(body.map(|body| div().pl(INDENT).child(body)))
+        })
+        .into_any_element()
+}
+
+fn tool_row(item: &Item, call: &ToolCall, timeline: &Timeline) -> Row {
+    let live = item.status == ItemStatus::InProgress;
+    let (live_verb, done_verb) = tools::verbs(call.tool);
+    let mut row = Row::new(
+        format!("tool-{}", item.id),
+        tool_icon(call.tool),
+        if live { live_verb } else { done_verb },
+    );
+    row.live = live;
+    let path = tools::path_of(call);
+    row.target = Some(match call.tool {
+        ToolKind::Read | ToolKind::Edit | ToolKind::Write => match &path {
+            Some(path) => Target::Path(path.clone()),
+            None => Target::Text(tools::title(call).into()),
+        },
+        _ => Target::Text(tools::title(call).into()),
+    });
+    row.copy = tools::copy_text(call);
+
+    let failed = item.status == ItemStatus::Failed;
+    let output = call.output.as_deref();
+    match call.tool {
+        ToolKind::Read => row.notes.extend(tools::read_range(call).map(|r| Note::Faint(r.into()))),
+        ToolKind::Edit | ToolKind::Write if !failed => {
+            row.notes.push(Note::Counts(tools::change(call)))
+        }
+        ToolKind::Search if !live && !failed => {
+            row.notes.extend(output.and_then(tools::search_hits).map(|h| Note::Faint(h.into())))
+        }
+        _ => {}
+    }
+    if let Some(ms) = item_duration(item).filter(|ms| *ms >= SLOW_MS) {
+        row.notes.push(Note::Faint(tools::duration(ms).into()));
+    }
+    if timeline.awaiting.contains(&item.id) && live {
+        row.notes.push(Note::Warning("needs approval".into()));
+    }
+    match item.status {
+        ItemStatus::Failed if tools::is_denied(output) => row.notes.push(Note::Faint("denied".into())),
+        ItemStatus::Failed => row.notes.push(Note::Danger(tools::failure(output).into())),
+        ItemStatus::Interrupted => row.notes.push(Note::Faint("stopped".into())),
+        _ => {}
+    }
+    row
+}
+
+fn item_duration(item: &Item) -> Option<i64> {
+    let end = match item.status {
+        ItemStatus::InProgress => Timestamp::now(),
+        _ => item.completed_at?,
+    };
+    Some(end.0 - item.created_at.0)
+}
+
+fn tool_icon(kind: ToolKind) -> IconName {
+    match kind {
+        ToolKind::Shell => IconName::ToolShell,
+        ToolKind::Read => IconName::ToolRead,
+        ToolKind::Edit => IconName::ToolEdit,
+        ToolKind::Write => IconName::ToolWrite,
+        ToolKind::Search => IconName::Search,
+        ToolKind::Fetch => IconName::ToolFetch,
+        ToolKind::Task => IconName::ToolTask,
+        ToolKind::Other => IconName::ToolOther,
+    }
+}
+
+/// What a row opens onto: a command's output, a call's input and output, or why it failed.
+/// Reads open nothing (the file is the user's), nor do edits yet (diffs come later).
+fn tool_body(item: &Item, call: &ToolCall, cx: &App) -> Option<AnyElement> {
+    let failed = item.status == ItemStatus::Failed;
+    let output = call.output.as_deref().filter(|o| !o.trim().is_empty());
+    match call.tool {
+        ToolKind::Shell => Some(shell_body(item, call, cx)),
+        ToolKind::Read | ToolKind::Edit | ToolKind::Write => {
+            let output = output.filter(|_| failed)?;
+            Some(output_box(None, Some(output), true, cx))
+        }
+        _ => {
+            let invocation = tools::invocation(call);
+            if invocation.is_none() && output.is_none() {
+                return None;
+            }
+            Some(output_box(invocation.as_deref(), output, failed, cx))
+        }
+    }
+}
+
+fn shell_body(item: &Item, call: &ToolCall, cx: &App) -> AnyElement {
+    let colors = &cx.theme().colors;
+    let failed = item.status == ItemStatus::Failed && !tools::is_denied(call.output.as_deref());
+    let command = format!("$ {}", tools::command(call));
+    let output = call.output.as_deref().filter(|o| !o.trim().is_empty());
+    let took = item_duration(item).map(|ms| format!("{:.1}s", ms as f64 / 1000.));
+    let footer = (failed || took.is_some()).then(|| {
+        div()
+            .h(px(28.))
+            .px(px(12.))
+            .flex()
+            .items_center()
+            .gap(px(12.))
+            .border_t_1()
+            .border_color(colors.border)
+            .text_size(NOTE)
+            .text_color(colors.muted)
+            .when(failed, |this| {
+                this.child(
+                    div()
+                        .text_color(colors.danger)
+                        .child(tools::failure(call.output.as_deref())),
+                )
+            })
+            .children(took)
+    });
+    boxed(cx)
+        .child(
+            code(cx)
+                .child(line(command).text_color(colors.text))
+                .children(output.map(|output| lines(output, true, !failed, failed, cx))),
+        )
+        .children(footer)
+        .into_any_element()
+}
+
+fn output_box(invocation: Option<&str>, output: Option<&str>, failed: bool, cx: &App) -> AnyElement {
+    let colors = &cx.theme().colors;
+    boxed(cx)
+        .child(
+            code(cx)
+                .gap(px(6.))
+                .children(invocation.map(|text| {
+                    lines(text, false, false, false, cx).text_color(colors.text)
+                }))
+                .children(output.map(|text| lines(text, false, false, failed, cx))),
+        )
+        .into_any_element()
+}
+
+fn boxed(cx: &App) -> gpui::Div {
+    let colors = &cx.theme().colors;
+    div()
+        .mt(px(2.))
+        .mb(px(8.))
+        .rounded(px(9.))
+        .border_1()
+        .border_color(colors.border)
+        .bg(colors.surface)
+        .overflow_hidden()
+}
+
+fn code(cx: &App) -> gpui::Div {
+    div()
+        .px(px(12.))
+        .py(px(8.))
+        .flex()
+        .flex_col()
+        .overflow_hidden()
+        .font_family(MONOSPACE)
+        .text_size(NOTE)
+        .line_height(px(18.))
+        .text_color(cx.theme().colors.muted)
+}
+
+fn line(text: impl Into<SharedString>) -> gpui::Div {
+    div().min_h(px(18.)).whitespace_nowrap().truncate().child(text.into())
+}
+
+/// Verbatim lines, at most `MAX_LINES`: the last ones for a command (its errors come at the
+/// end), else the first. `toned` colours passes and failures; `failed` shows it all in red.
+fn lines(text: &str, tail: bool, toned: bool, failed: bool, cx: &App) -> gpui::Div {
+    let colors = &cx.theme().colors;
+    let all: Vec<&str> = text.trim_end().lines().collect();
+    let hidden = all.len().saturating_sub(MAX_LINES);
+    let shown = if tail {
+        &all[hidden..]
+    } else {
+        &all[..all.len() - hidden]
+    };
+    let more = (hidden > 0).then(|| {
+        let what = if tail { "earlier" } else { "more" };
+        let noun = if hidden == 1 { "line" } else { "lines" };
+        line(format!("{hidden} {what} {noun}")).text_color(colors.muted)
+    });
+    let (before, after) = if tail { (more, None) } else { (None, more) };
+    div()
+        .flex()
+        .flex_col()
+        .when(failed, |this| this.text_color(colors.danger))
+        .children(before)
+        .children(shown.iter().map(|text| {
+            let tone = toned.then(|| tools::tone(text)).flatten();
+            line(text.to_string()).when_some(tone, |this, tone| {
+                this.text_color(match tone {
+                    tools::Tone::Pass => colors.success,
+                    tools::Tone::Fail => colors.danger,
+                })
+            })
+        }))
+        .children(after)
+}
+
+/// The last lines of a command still running, under its row.
+fn peek(output: &str, cx: &App) -> Option<AnyElement> {
+    let colors = &cx.theme().colors;
+    let all: Vec<&str> = output.trim_end().lines().collect();
+    if all.is_empty() {
+        return None;
+    }
+    let shown = &all[all.len().saturating_sub(PEEK_LINES)..];
+    Some(
+        div()
+            .ml(INDENT)
+            .mb(px(4.))
+            .pl(px(10.))
+            .border_l_1()
+            .border_color(colors.border)
+            .h(px(17. * PEEK_LINES as f32))
+            .overflow_hidden()
+            .flex()
+            .flex_col()
+            .justify_end()
+            .font_family(MONOSPACE)
+            .text_size(px(11.5))
+            .line_height(px(17.))
+            .text_color(faint(cx))
+            .children(shown.iter().map(|text| line(text.to_string()).min_h(px(17.))))
+            .into_any_element(),
+    )
+}
+
+fn run(kind: RunKind, items: &[Item], timeline: &Timeline, cx: &Context<ThreadView>) -> AnyElement {
+    let first = &items[0];
+    let fold = Fold::Run(first.id);
+    let open = timeline.is_open(fold);
+    let calls: Vec<(&Item, &ToolCall)> = items
+        .iter()
+        .filter_map(|item| match &item.kind {
+            ItemKind::ToolCall(call) => Some((item, call)),
+            _ => None,
+        })
+        .collect();
+    let live = items.iter().any(|item| item.status == ItemStatus::InProgress);
+
+    let mut row = match kind {
+        RunKind::Explored => {
+            let count = |kinds: &[ToolKind]| {
+                calls.iter().filter(|(_, call)| kinds.contains(&call.tool)).count()
+            };
+            let summary = [
+                (count(&[ToolKind::Read]), "file", "files"),
+                (count(&[ToolKind::Search]), "search", "searches"),
+                (count(&[ToolKind::Fetch]), "page", "pages"),
+            ]
+            .into_iter()
+            .filter(|(n, ..)| *n > 0)
+            .map(|(n, one, many)| tools::plural(n, one, many))
+            .collect::<Vec<_>>()
+            .join(", ");
+            let mut row = Row::new(format!("run-{}", first.id), IconName::Binoculars, "Explored");
+            row.target = Some(Target::Soft(summary.into()));
+            row
+        }
+        RunKind::Edits => {
+            let writes = calls.iter().all(|(_, call)| call.tool == ToolKind::Write);
+            let verb = match (live, writes) {
+                (true, true) => "Writing",
+                (true, false) => "Editing",
+                (false, true) => "Wrote",
+                (false, false) => "Edited",
+            };
+            let mut files: Vec<(String, Change)> = Vec::new();
+            for (item, call) in &calls {
+                let path = tools::path_of(call).unwrap_or_else(|| tools::title(call));
+                let change = if item.status == ItemStatus::Failed {
+                    Change::default()
+                } else {
+                    tools::change(call)
+                };
+                let key = path.replace('\\', "/").to_lowercase();
+                match files.iter_mut().find(|(p, _)| p.replace('\\', "/").to_lowercase() == key) {
+                    Some((_, total)) => *total += change,
+                    None => files.push((path, change)),
+                }
+            }
+            let mut row = Row::new(format!("run-{}", first.id), IconName::ToolEdit, verb);
+            row.live = live;
+            row.target = Some(Target::Files(files));
+            row
+        }
+        RunKind::Commands => {
+            let denied = (calls.iter())
+                .filter(|(item, call)| {
+                    item.status == ItemStatus::Failed && tools::is_denied(call.output.as_deref())
+                })
+                .count();
+            let failed = (calls.iter())
+                .filter(|(item, _)| item.status == ItemStatus::Failed)
+                .count()
+                - denied;
+            let mut row = Row::new(format!("run-{}", first.id), IconName::ToolShell, "Ran");
+            row.target = Some(Target::Soft(tools::plural(calls.len(), "command", "commands").into()));
+            if failed > 0 {
+                row.notes.push(Note::Danger(format!("{failed} failed").into()));
+            }
+            if denied > 0 {
+                row.notes.push(Note::Faint(format!("{denied} denied").into()));
+            }
+            row
+        }
+    };
+    row.toggle = Some((open, fold));
+    let colors = &cx.theme().colors;
+    div()
+        .flex()
+        .flex_col()
+        .child(row.render(timeline, cx))
+        .when(open, |this| {
+            this.child(
+                div()
+                    .ml(px(6.))
+                    .pl(px(15.))
+                    .border_l_1()
+                    .border_color(colors.border)
+                    .flex()
+                    .flex_col()
+                    .children(
+                        calls
+                            .iter()
+                            .map(|(item, call)| tool_call(item, call, timeline, cx)),
+                    ),
+            )
+        })
+        .into_any_element()
+}
+
+fn worked(
+    id: String,
+    label: String,
+    fold: Fold,
+    open: bool,
+    cx: &Context<ThreadView>,
+) -> AnyElement {
+    let colors = &cx.theme().colors;
+    let idle = colors.muted.opacity(0.85);
+    let hovered = colors.text.opacity(0.8);
+    let group = SharedString::from(id.clone());
+    let chevron = Icon::new(IconName::ChevronRight)
+        .icon_size(IconSize::XSmall)
+        .text_color(idle)
+        .group_hover(group.clone(), move |style| style.text_color(hovered));
+    div()
+        .pb(px(8.))
+        .border_b_1()
+        .border_color(colors.border)
+        .flex()
+        .child(
+            div()
+                .id(ElementId::Name(id.into()))
+                .group(group)
+                .h(px(24.))
+                .flex()
+                .items_center()
+                .gap(px(6.))
+                .cursor_pointer()
+                .text_size(TEXT)
+                .text_color(idle)
+                .hover(move |style| style.text_color(hovered))
+                .on_click(cx.listener(move |this, _, _, cx| this.toggle(fold, cx)))
+                .child(label)
+                .child(if open {
+                    chevron.transform(Transformation::rotate(radians(FRAC_PI_2)))
+                } else {
+                    chevron
+                }),
+        )
+        .into_any_element()
+}
+
+fn reasoning(
+    item: &Item,
+    text: &str,
+    markdown: Option<&Markdown>,
+    timeline: &Timeline,
+    cx: &Context<ThreadView>,
+) -> AnyElement {
+    let fold = Fold::Item(item.id);
+    let open = timeline.is_open(fold);
+    let live = item.status == ItemStatus::InProgress;
+    let mut row = Row::new(
+        format!("thought-{}", item.id),
+        IconName::Brain,
+        if live { "Thinking" } else { "Thought" },
+    );
+    row.live = live;
+    if !open {
+        row.target = tools::thought_preview(text, live).map(|p| Target::Soft(p.into()));
+    }
+    row.toggle = (!text.trim().is_empty()).then_some((open, fold));
+    div()
+        .flex()
+        .flex_col()
+        .child(row.render(timeline, cx))
+        .when_some(markdown.filter(|_| open), |this, markdown| {
+            let style = MarkdownStyle {
+                text_size: TextSize::Small.px(),
+            };
+            this.child(
+                div()
+                    .pl(INDENT)
+                    .pb(px(6.))
+                    .text_color(cx.theme().colors.muted)
+                    .child(render_markdown(
+                        markdown,
+                        format!("markdown-{}", item.id),
+                        style,
+                        cx,
+                    )),
+            )
+        })
+        .into_any_element()
+}
+
+fn user_message(content: &[ContentBlock], cx: &App) -> AnyElement {
+    let text = content
+        .iter()
+        .filter_map(|block| match block {
+            ContentBlock::Text { text } => Some(text.clone()),
+            ContentBlock::Image { .. } => Some("[image]".to_owned()),
+            ContentBlock::FileRef { path } => Some(path.to_string()),
+            ContentBlock::Unknown => None,
+        })
+        .collect::<Vec<_>>()
+        .join("\n");
+    div()
+        .flex()
+        .justify_end()
+        .child(
+            div()
+                .max_w(relative(0.8))
+                .px(px(12.))
+                .py(px(8.))
+                .rounded(px(12.))
+                .bg(cx.theme().colors.raised)
+                .border_1()
+                .border_color(cx.theme().colors.border)
+                .child(Text::new(text)),
+        )
+        .into_any_element()
+}
+
+fn assistant_message(item: &Item, markdown: Option<&Markdown>, cx: &App) -> AnyElement {
+    div()
+        .flex()
+        .flex_col()
+        .gap(px(4.))
+        .text_color(cx.theme().colors.text)
+        .children(markdown.map(|markdown| {
+            render_markdown(
+                markdown,
+                format!("markdown-{}", item.id),
+                MarkdownStyle::default(),
+                cx,
+            )
+        }))
+        .children(status_note(item.status))
+        .into_any_element()
+}
+
+fn status_note(status: ItemStatus) -> Option<Text> {
+    let note = match status {
+        ItemStatus::Interrupted => "Interrupted",
+        ItemStatus::Failed => "Failed",
+        _ => return None,
+    };
+    Some(Text::new(note).size(TextSize::XSmall).color(Color::Muted))
+}
+
+fn error_banner(message: &str, cx: &App) -> AnyElement {
+    let danger = cx.theme().colors.danger;
+    div()
+        .flex()
+        .items_start()
+        .gap(px(8.))
+        .px(px(12.))
+        .py(px(10.))
+        .rounded(px(8.))
+        .bg(danger.opacity(0.1))
+        .border_1()
+        .border_color(danger.opacity(0.4))
+        .child(
+            Icon::new(IconName::Danger)
+                .icon_size(IconSize::Small)
+                .color(Color::Danger),
+        )
+        .child(
+            div().flex_1().min_w_0().child(
+                Text::new(message.to_owned())
+                    .size(TextSize::Small)
+                    .color(Color::Danger),
+            ),
+        )
+        .into_any_element()
+}

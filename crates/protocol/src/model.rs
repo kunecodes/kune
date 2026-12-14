@@ -168,6 +168,10 @@ pub struct Item {
     pub turn_id: Option<TurnId>,
     pub status: ItemStatus,
     pub created_at: Timestamp,
+    /// Set by the host when the item completes; `None` while in progress, and for items an
+    /// ended session cut short.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub completed_at: Option<Timestamp>,
     pub kind: ItemKind,
 }
 
@@ -185,6 +189,7 @@ impl Item {
             turn_id,
             status,
             created_at: Timestamp::now(),
+            completed_at: None,
             kind,
         }
     }

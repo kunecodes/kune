@@ -5748,6 +5748,7 @@ dependencies = [
  "keymap",
  "markdown",
  "protocol",
+ "serde_json",
  "settings",
  "tempfile",
  "theme",

@@ -7,9 +7,13 @@ One open thread, or a new thread's draft, as a workspace tab: the timeline above
 │                       ╭─────────────────────╮ │
 │                       │ Fix the flaky test  │ │  user: right-aligned bubble
 │                       ╰─────────────────────╯ │
-│ 💡 Thinking… ›                                │  reasoning: collapsed
-│ ▣ cargo test -p client                     ✓  │  tool call: icon, title, status
+│ Worked for 1m 5s ›                            │  a finished turn's work, folded
+│ ───────────────────────────────────────────── │
 │ The reconnect test races the backoff timer…   │  assistant: full width
+│ ◎ Explored 3 files, 1 search                  │  read-only calls, folded
+│ ✎ Edited client.rs +12 −3                     │  tool call: icon, verb, target, notes
+│ ▣ Running cargo test -p client            4s  │  live: the verb shimmers
+│   │ test reconnects ... ok                    │  a running command's last lines
 │ ⚠ API error: overloaded                       │  error: red banner
 │                      [↓]                      │  jump to bottom
 │ ● Connection lost. Reconnecting…              │  only while not connected
@@ -44,14 +48,23 @@ One open thread, or a new thread's draft, as a workspace tab: the timeline above
 - A `gpui::list` over a `ListState::new(count, ListAlignment::Bottom, px(1024.))` with `FollowMode::Tail`: GPUI keeps the end in view while items grow, stops following when you scroll up, and starts again when you scroll back down.
 - `ThreadStoreEvent`s become list calls: `Reset` → `reset(len)`, `ItemsInserted { range }` → `splice(start..start, len)`, `ItemChanged { index }` → `splice(index..index + 1, 1)`. So a streaming message re-measures one row.
 - A "jump to bottom" button (centered, 12px above the composer) shows while `is_scrolled_to_end()` is `Some(false)`; it turns tail-following back on. The list's scroll handler re-renders the view so the button keeps up. Sending a message also turns following back on.
-- Rows, 6px above and below (20px at the ends):
+- The list's entries are blocks (`blocks.rs`), not items: an item, a run of calls folded into one row, or a finished turn's "Worked for" header. `blocks(items, active_turn, open)` derives them; the view keeps the last ones and splices the list where they changed (`splice`: the unchanged blocks at both ends stay, except the block holding the first changed item and each changed block's neighbours, whose spacing depends on it). Store events only note the first changed item; the store's notify then syncs once. So a streaming message re-measures a row or two.
+- Folding:
+  - Back-to-back reads, searches and fetches fold into "Explored 3 files, 1 search" once they've all finished; back-to-back edits and writes are always one row ("Edited a.rs +3 −1  b.rs +12", at most 3 files then "+N"); back-to-back commands fold into "Ran 2 commands" (with "1 failed" in red, "1 denied" muted) once they've all finished. So a call that's running is always its own row. Anything else in between ends a run.
+  - A finished turn (not the active one) with tool calls or reasoning before its last assistant message folds that work behind "Worked for 1m 5s": the turn's time from its first item to the last one finishing (`completed_at`), or "Worked" under a second. Muted 13px text and a caret, ruled off below; a click opens it, and the work shows flat under the rule, then the answer. The user's message and anything after the answer stay in view. A turn with no answer (interrupted) doesn't fold.
+  - What's open is kept per `Fold`: an item, a run (by its first item) or a turn.
+- Rows: tool calls, runs and reasoning are 26px lines that sit flush against each other; other rows get 6px above and below (12px between two), 20px at the ends.
   - User message: a right-aligned bubble (`raised`, `border`, 12px corners, at most 80% wide), plain text. Text blocks are joined by newlines; images show as `[image]`, file refs as their path.
   - Assistant message: full-width [markdown](markdown.md) in `text`, with a muted "Interrupted" or "Failed" under it if it didn't finish.
-  - Reasoning: a collapsed "Thinking…" row (a spinner while in progress, a lightbulb after) with a chevron. Click to show the text as markdown, muted, 12px and indented; open rows are kept per item ID.
-- Each message's `Markdown` is kept per item ID and updated with `set_source(text, status == InProgress)` when its row renders, so the deltas that arrive between two frames cost one parse of the message's tail. Collapsed reasoning isn't parsed. The cache is cleared on `Reset` and when a draft becomes its thread.
-  - Tool call: one line with the tool kind's icon, the title (the tool name if it has none; monospace for shell commands, truncated) and the status: spinner, green check, red ×, or a muted stop icon when interrupted. While a pending approval points at it, an amber warning icon instead of the spinner.
+  - A line (`timeline.rs`, `Row`): a muted 14px icon, the verb, what it acted on, then notes at the end (12px, faint). On a line that opens, a caret takes the icon's place on hover and while open (rotated), always in the same spot. The target brightens on hover. The verb's tense is the status: "Running" (a `ui::Shimmer`) while in progress, "Ran" after; there's no spinner or check.
+  - Tool call: verbs by kind (Running / Ran, Reading / Read, Editing / Edited, Writing / Wrote, Searching / Searched, Fetching / Fetched, Running agent / Ran agent, Calling / Called). Targets: a file as its folder (faint, relative to the thread's worktree or project folder) and name; a command's first line without a leading `cd … &&` ("+N lines" for more); a search pattern; a URL without its scheme; `mcp__server__tool` as "server · tool". Nothing is monospace in the line. Notes: a read's range ("L120–236"), an edit's or write's lines added and removed (a line diff of `old_string` → `new_string`, every edit of a `MultiEdit`; a write's content lines), a search's hits ("3 files", "no matches"), how long it took past 3s (ticking while it runs), "needs approval" (amber) while a pending approval points at it, "exit 101" / "failed" (red), "denied" or "stopped" (faint).
+  - Opening a tool call: a command shows a box (`surface`, 9px corners) with `$ command` and its output's last 24 lines, passes in green and failures in red (all red if it failed), and a footer with the failure and how long it took. Searches, fetches, agents and other tools show what they were asked (pattern, URL, prompt, or the input as JSON) over their output's first 24 lines. Reads don't open; edits and writes open only to say why they failed (diffs come later). While a command runs, its last 3 output lines show under its row, faint, without opening it.
+  - Hovering a call shows a copy button at the line's end, over a fade in the background color: the path, command, pattern or URL.
+  - A run opens onto its calls, each its own line (which can open too), indented behind a hairline.
+  - Reasoning: a line with a brain icon, "Thinking" / "Thought" and a preview (the heading it opens with, the latest while live, else its first sentence). Click to show the text as markdown, muted, 12px and indented.
   - Error: a red banner (danger at 10% with a 40% border) with a warning icon.
   - Unknown kinds render nothing.
+- Each message's `Markdown` is kept per item ID and updated with `set_source(text, status == InProgress)` when its row renders, so the deltas that arrive between two frames cost one parse of the message's tail. Collapsed reasoning isn't parsed. The cache is cleared on `Reset` and when a draft becomes its thread.
 
 ## Composer
 
@@ -94,15 +107,17 @@ One open thread, or a new thread's draft, as a workspace tab: the timeline above
 ## Tests
 
 - `title.rs`: unit tests for the auto-title.
+- `blocks.rs`: which runs fold and when, a finished turn's "Worked" fold (closed and open), turns that don't fold, and where a splice starts and ends.
+- `tools.rs`: line diff counts (edits, `MultiEdit`, writes), commands without `cd`, notes from output (exit codes, denials, search hits, tones), paths under the root, MCP names, durations and thought previews.
 - `tests/thread_view.rs`, against a real `Host` with a `FakeHarness`: typing and pressing enter in a thread streams the reply and titles the thread from the first message only; a draft's first message creates the thread (titled from the message, with the draft's harness), emits `Created`, turns the view into the thread and streams the reply; with an asking harness, `DenyApproval` and `AllowApprovalForSession` answer the shown approval (tool `Failed`, then `Completed`) and the next turn doesn't ask.
 
 ## Not yet
 
-- Tool call cards with output and diffs; showing an approval's full input.
+- Diffs for edits and writes; a subagent's own timeline; showing an approval's full input (approvals move into the composer).
 - Attachments, a scrollbar, selecting text, copying a message.
 
 ## Dependencies
 
-- `gpui`, `tracing`
+- `gpui`, `serde_json`, `tracing`
 - [`client`](client.md), [`keymap`](keymap.md), [`markdown`](markdown.md), [`protocol`](protocol.md), [`theme`](theme.md), [`ui`](ui.md)
 - Dev: `futures`, `gpui` (`test-support`), `tempfile`, [`host`](host.md), [`identity`](identity.md), [`settings`](settings.md) (`test-support`)

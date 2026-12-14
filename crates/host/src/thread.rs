@@ -466,7 +466,10 @@ impl Owner {
     }
 
     // Stored first, so no client sees an event a crash would lose.
-    async fn emit(&mut self, event: ThreadEvent) -> Result<(), HostError> {
+    async fn emit(&mut self, mut event: ThreadEvent) -> Result<(), HostError> {
+        if let ThreadEvent::ItemCompleted(item) = &mut event {
+            item.completed_at.get_or_insert_with(Timestamp::now);
+        }
         let thread_id = self.thread_id;
         let seq = self.state.seq.next();
         let stored = event.clone();

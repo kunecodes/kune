@@ -1,8 +1,10 @@
+mod blocks;
 mod composer;
-mod items;
 mod status;
 mod thread_view;
+mod timeline;
 mod title;
+mod tools;
 
 use gpui::{App, actions};
 use keymap::Command;

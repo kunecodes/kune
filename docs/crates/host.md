@@ -36,6 +36,8 @@ host.shutdown().await;
 
 Each thread has one owner (`thread.rs`): a task that holds the thread's `ThreadState`, its live broadcast and its harness session. Everything that changes the thread goes through the owner's loop one thing at a time, so it's the only writer of the thread's events and nothing races.
 
+- Recording an `ItemCompleted` stamps the item's `completed_at` with the time it's recorded, unless the harness set one.
+
 - `Core::owner(thread_id)` (`Shared::owner`) returns the thread's `ThreadHandle`, starting the owner on first use: it loads the thread's events from the store (`Store::thread_state`), looks up the thread's harness, and takes the worktree or project folder as `cwd`. An unknown thread is `NotFound`.
 - `Core` keeps the only lasting handle. The owner runs until that handle is dropped, which happens when the thread is removed (`Core::emit` prunes the owners on `ProjectRemoved` / `ThreadRemoved`), or until the runtime stops. There's no idle shutdown and no generation counting: an owner never stops while its thread exists, so there's never a stale one to tell apart. Other handles (a request in flight) are short-lived clones; a request that finds the owner gone gets `NotFound`.
 - On start, the owner ends sessions the log still has open (`SessionEnded { Stopped }`): they ended with the host that ran them. The reducer then marks their in-progress items `Interrupted` and clears the turn.

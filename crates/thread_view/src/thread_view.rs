@@ -20,8 +20,9 @@ use ui::{
 
 use crate::{
     AllowApproval, AllowApprovalForSession, CONTEXT, DenyApproval, Interrupt, StopSession,
+    blocks::{self, Block, Fold},
     composer::{self, SendMode, Shape},
-    items::item_content,
+    timeline::{self, Timeline},
     title::title_from_message,
 };
 
@@ -67,7 +68,12 @@ pub struct ThreadView {
     list: ListState,
     composer: Entity<TextInput>,
     shape: Shape,
-    expanded: HashSet<ItemId>,
+    expanded: HashSet<Fold>,
+    // The list's rows, derived from the store's items; the list holds one entry per block.
+    blocks: Vec<Block>,
+    // The first item whose row must re-render at the next sync, and whether the store reset.
+    dirty: Option<usize>,
+    reset: bool,
     // Parsed when a row renders, so deltas between frames cost one parse.
     markdown: HashMap<ItemId, Markdown>,
     // Answers on their way or given: the buttons stay off until the approval is gone.
@@ -86,8 +92,9 @@ impl EventEmitter<ThreadViewEvent> for ThreadView {}
 impl ThreadView {
     pub fn new(thread_id: ThreadId, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let opened = Self::open(thread_id, cx);
-        let len = opened.store.read(cx).items().len();
-        Self::build(Mode::Thread(opened), len, window, cx)
+        let mut this = Self::build(Mode::Thread(opened), window, cx);
+        this.sync_blocks(cx);
+        this
     }
 
     pub fn draft(
@@ -102,15 +109,15 @@ impl ThreadView {
             harness,
             worktree,
         };
-        Self::build(Mode::Draft(draft), 0, window, cx)
+        Self::build(Mode::Draft(draft), window, cx)
     }
 
-    fn build(mode: Mode, len: usize, window: &mut Window, cx: &mut Context<Self>) -> Self {
+    fn build(mode: Mode, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let client = Client::global(cx);
         let host_store = client.host_store();
         let status = client.status();
 
-        let list = ListState::new(len, ListAlignment::Bottom, px(1024.));
+        let list = ListState::new(0, ListAlignment::Bottom, px(1024.));
         list.set_follow_mode(FollowMode::Tail);
         let view = cx.entity().downgrade();
         list.set_scroll_handler(move |_, _, cx| {
@@ -150,6 +157,9 @@ impl ThreadView {
             composer,
             shape: Shape::default(),
             expanded: HashSet::new(),
+            blocks: Vec::new(),
+            dirty: None,
+            reset: true,
             markdown: HashMap::new(),
             answering: HashSet::new(),
             sending: false,
@@ -166,6 +176,7 @@ impl ThreadView {
             cx.observe(&store, |this, store, cx| {
                 let pending = store.read(cx).pending_approvals();
                 (this.answering).retain(|id| pending.iter().any(|a| a.id == *id));
+                this.sync_blocks(cx);
                 cx.notify();
             }),
             cx.subscribe(&store, Self::on_store_event),
@@ -202,21 +213,66 @@ impl ThreadView {
         window.focus(&self.composer.focus_handle(cx), cx);
     }
 
-    fn on_store_event(
-        &mut self,
-        store: Entity<ThreadStore>,
-        event: &ThreadStoreEvent,
-        cx: &mut Context<Self>,
-    ) {
+    // The store notifies after its events, so they only note what changed and the observer
+    // syncs the list once.
+    fn on_store_event(&mut self, _: Entity<ThreadStore>, event: &ThreadStoreEvent, _: &mut Context<Self>) {
         match event {
             ThreadStoreEvent::Reset => {
                 self.markdown.clear();
-                self.list.reset(store.read(cx).items().len())
+                self.reset = true;
             }
-            ThreadStoreEvent::ItemsInserted { range } => {
-                self.list.splice(range.start..range.start, range.len())
+            ThreadStoreEvent::ItemsInserted { range } => self.mark_dirty(range.start),
+            ThreadStoreEvent::ItemChanged { index } => self.mark_dirty(*index),
+        }
+    }
+
+    fn mark_dirty(&mut self, index: usize) {
+        self.dirty = Some(self.dirty.map_or(index, |dirty| dirty.min(index)));
+    }
+
+    fn sync_blocks(&mut self, cx: &mut Context<Self>) {
+        let dirty = self.dirty.take();
+        let blocks = match self.store() {
+            Some(store) => {
+                let store = store.read(cx);
+                let active = store.active_turn().map(|turn| turn.turn_id);
+                blocks::blocks(store.items(), active, &self.expanded)
             }
-            ThreadStoreEvent::ItemChanged { index } => self.list.splice(*index..*index + 1, 1),
+            None => Vec::new(),
+        };
+        if std::mem::take(&mut self.reset) {
+            self.list.reset(blocks.len());
+        } else if let Some((range, count)) = blocks::splice(&self.blocks, &blocks, dirty) {
+            self.list.splice(range, count);
+        }
+        self.blocks = blocks;
+    }
+
+    pub(crate) fn toggle(&mut self, fold: Fold, cx: &mut Context<Self>) {
+        if !self.expanded.remove(&fold) {
+            self.expanded.insert(fold);
+        }
+        let index = self.store().and_then(|store| {
+            let items = store.read(cx).items();
+            match fold {
+                Fold::Item(id) | Fold::Run(id) => items.iter().position(|item| item.id == id),
+                Fold::Turn(turn) => items.iter().position(|item| item.turn_id == Some(turn)),
+            }
+        });
+        if let Some(index) = index {
+            self.mark_dirty(index);
+        }
+        self.sync_blocks(cx);
+        cx.notify();
+    }
+
+    // The folder the thread runs in, for showing paths relative to it.
+    fn root(&self, cx: &App) -> Option<String> {
+        let host = self.host_store.read(cx);
+        let thread = host.thread(self.thread_id()?)?;
+        match &thread.worktree {
+            Some(worktree) => Some(worktree.path.to_string()),
+            None => host.project(thread.project_id).map(|project| project.root.to_string()),
         }
     }
 
@@ -304,8 +360,9 @@ impl ThreadView {
     ) {
         let opened = Self::open(thread_id, cx);
         self.markdown.clear();
-        self.list.reset(opened.store.read(cx).items().len());
         self.mode = Mode::Thread(opened);
+        self.reset = true;
+        self.sync_blocks(cx);
         self.fresh = true;
         cx.emit(ThreadViewEvent::Created {
             project_id,
@@ -538,19 +595,6 @@ impl ThreadView {
         .detach();
     }
 
-    fn toggle_reasoning(&mut self, id: ItemId, cx: &mut Context<Self>) {
-        if !self.expanded.remove(&id) {
-            self.expanded.insert(id);
-        }
-        if let Some(store) = self.store() {
-            let items = store.read(cx).items();
-            if let Some(ix) = items.iter().position(|item| item.id == id) {
-                self.list.splice(ix..ix + 1, 1);
-            }
-        }
-        cx.notify();
-    }
-
     fn starting(&self, cx: &App) -> bool {
         match &self.mode {
             Mode::Draft(_) => true,
@@ -565,29 +609,53 @@ impl ThreadView {
         let Some(entity) = self.store().cloned() else {
             return div().into_any_element();
         };
+        let root = self.root(cx);
         let store = entity.read(cx);
-        let count = store.items().len();
-        let Some(item) = store.items().get(ix) else {
+        let items = store.items();
+        let Some(block) = self.blocks.get(ix).filter(|b| b.items().end <= items.len()) else {
             return div().into_any_element();
         };
-        let id = item.id;
-        let expanded = self.expanded.contains(&id);
-        let markdown = match &item.kind {
-            ItemKind::AssistantMessage { text } => Some(text),
-            ItemKind::Reasoning { text } if expanded => Some(text),
+        let markdown = match block {
+            Block::Item(item_ix) => {
+                let item = &items[*item_ix];
+                match &item.kind {
+                    ItemKind::AssistantMessage { text } => Some(text),
+                    ItemKind::Reasoning { text }
+                        if self.expanded.contains(&Fold::Item(item.id)) =>
+                    {
+                        Some(text)
+                    }
+                    _ => None,
+                }
+                .map(|text| {
+                    let markdown = self.markdown.entry(item.id).or_default();
+                    markdown.set_source(text, item.status == ItemStatus::InProgress);
+                    &*markdown
+                })
+            }
             _ => None,
-        }
-        .map(|text| {
-            let markdown = self.markdown.entry(id).or_default();
-            markdown.set_source(text, item.status == ItemStatus::InProgress);
-            &*markdown
-        });
-        let on_toggle = Box::new(cx.listener(move |this, _, _, cx| this.toggle_reasoning(id, cx)));
-        let awaiting = (store.pending_approvals().iter()).any(|a| a.item_id == Some(id));
-        let content = item_content(item, markdown, expanded, awaiting, on_toggle, cx);
+        };
+        let awaiting: HashSet<ItemId> = (store.pending_approvals().iter())
+            .filter_map(|approval| approval.item_id)
+            .collect();
+        let timeline = Timeline {
+            items,
+            open: &self.expanded,
+            awaiting: &awaiting,
+            root: root.as_deref(),
+        };
+        let content = timeline::render_block(block, &timeline, markdown, cx);
+
+        let line = |block: &Block| timeline::is_line(block, items);
+        let gap = |neighbour: Option<&Block>| match neighbour {
+            None => px(20.),
+            Some(neighbour) if line(neighbour) && line(block) => px(0.),
+            Some(_) => px(6.),
+        };
+        let before = ix.checked_sub(1).and_then(|prev| self.blocks.get(prev));
         column(content)
-            .pt(if ix == 0 { px(20.) } else { px(6.) })
-            .pb(if ix + 1 == count { px(20.) } else { px(6.) })
+            .pt(gap(before))
+            .pb(gap(self.blocks.get(ix + 1)))
             .into_any_element()
     }
 

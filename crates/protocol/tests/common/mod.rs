@@ -35,6 +35,7 @@ pub fn item(n: u128, turn: TurnId, status: ItemStatus, kind: ItemKind) -> Item {
         turn_id: Some(turn),
         status,
         created_at: at(n as i64),
+        completed_at: None,
         kind,
     }
 }

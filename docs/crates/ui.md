@@ -35,6 +35,15 @@ Icon::new(IconName::WindowClose)
 Spinner::new().size(IconSize::Small).color(Color::Muted)
 ```
 
+### Shimmer
+
+- `Shimmer::new(id, text)` — text with a highlight sweeping across it, for something still in progress (a tool call's "Running"). `.size(TextSize)` (default `Medium`), `.color(Color)` (default `Muted`), `.highlight(Color)` (default `Default`). One line, no wrapping.
+- A `StyledText` whose per-character colors come from a band about 8 characters wide, moved by a repeating 1.6s animation on GPUI's shared clock (`repeat_synced`), so every shimmer sweeps in step, at most 30 fps. Re-renders the view each frame it runs; color changes don't re-shape the text. Plain `color` with reduce motion on.
+
+```rust
+Shimmer::new("running", "Running").color(Color::Muted)
+```
+
 ### Text
 
 - `Text::new(text)` — builder. `.size(TextSize)`, `.color(Color)`, `.weight(gpui::FontWeight)` (default `NORMAL`), `.truncate(bool)`, `.italic(bool)`, `.strikethrough(bool)`, `.monospace(bool)`; flags default to `false`.

@@ -60,7 +60,7 @@ fn golden_client_messages() {
         },
         json!({
             "type": "hello",
-            "version": { "major": 0, "minor": 2 },
+            "version": { "major": 0, "minor": 3 },
             "device_id": ID_1,
             "client_name": "MacBook",
             "client_version": "0.1.0",
@@ -151,7 +151,7 @@ fn golden_host_messages() {
         },
         json!({
             "type": "welcome",
-            "version": { "major": 0, "minor": 2 },
+            "version": { "major": 0, "minor": 3 },
             "host_id": ID_2,
             "host_name": "Studio",
             "host_version": "0.1.0",
@@ -231,6 +231,7 @@ fn golden_host_messages() {
                 turn_id: Some(TurnId::from_uuid(uuid(2))),
                 status: ItemStatus::InProgress,
                 created_at: Timestamp(5),
+                completed_at: None,
                 kind: ItemKind::ToolCall(ToolCall {
                     name: "Bash".into(),
                     title: "cargo test".into(),

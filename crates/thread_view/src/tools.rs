@@ -1,0 +1,420 @@
+use std::ops::{AddAssign, Range};
+
+use protocol::{Item, ToolCall, ToolKind};
+use serde_json::Value;
+
+/// Lines a call added and removed.
+#[derive(Clone, Copy, Default, PartialEq, Eq, Debug)]
+pub(crate) struct Change {
+    pub added: usize,
+    pub removed: usize,
+}
+
+impl AddAssign for Change {
+    fn add_assign(&mut self, other: Self) {
+        self.added += other.added;
+        self.removed += other.removed;
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) enum Tone {
+    Pass,
+    Fail,
+}
+
+/// The verb while running and once done: "Reading", "Read".
+pub(crate) fn verbs(kind: ToolKind) -> (&'static str, &'static str) {
+    match kind {
+        ToolKind::Shell => ("Running", "Ran"),
+        ToolKind::Read => ("Reading", "Read"),
+        ToolKind::Edit => ("Editing", "Edited"),
+        ToolKind::Write => ("Writing", "Wrote"),
+        ToolKind::Search => ("Searching", "Searched"),
+        ToolKind::Fetch => ("Fetching", "Fetched"),
+        ToolKind::Task => ("Running agent", "Ran agent"),
+        ToolKind::Other => ("Calling", "Called"),
+    }
+}
+
+fn str_field<'a>(call: &'a ToolCall, field: &str) -> Option<&'a str> {
+    call.input.get(field).and_then(Value::as_str)
+}
+
+pub(crate) fn path_of(call: &ToolCall) -> Option<String> {
+    ["file_path", "notebook_path", "path"]
+        .into_iter()
+        .find_map(|field| str_field(call, field))
+        .filter(|path| !path.is_empty())
+        .map(str::to_owned)
+}
+
+/// A command as its row shows it: its first line, without a leading `cd … &&`.
+pub(crate) fn command(call: &ToolCall) -> String {
+    let full = str_field(call, "command").unwrap_or(&call.title);
+    let first = full.lines().next().unwrap_or_default().trim();
+    let first = match first.strip_prefix("cd ").and_then(|rest| rest.split_once("&&")) {
+        Some((_, rest)) if !rest.trim().is_empty() => rest.trim(),
+        _ => first,
+    };
+    let more = full.trim().lines().count().saturating_sub(1);
+    match more {
+        0 => first.to_owned(),
+        _ => format!("{first} +{more} lines"),
+    }
+}
+
+/// What a row names: the command, pattern, URL or tool.
+pub(crate) fn title(call: &ToolCall) -> String {
+    match call.tool {
+        ToolKind::Shell => command(call),
+        ToolKind::Search => str_field(call, "pattern").map_or_else(|| call.title.clone(), str::to_owned),
+        ToolKind::Fetch => {
+            let url = str_field(call, "url").unwrap_or(&call.title);
+            (url.split_once("://").map_or(url, |(_, rest)| rest))
+                .trim_end_matches('/')
+                .to_owned()
+        }
+        ToolKind::Other => tool_name(&call.name),
+        _ if call.title.is_empty() => call.name.clone(),
+        _ => call.title.clone(),
+    }
+}
+
+/// `mcp__server__tool` as "server · tool"; other names as they are.
+fn tool_name(name: &str) -> String {
+    match name.strip_prefix("mcp__").and_then(|rest| rest.split_once("__")) {
+        Some((server, tool)) => format!("{server} · {tool}"),
+        None => name.to_owned(),
+    }
+}
+
+/// What a row's copy button copies, with its tooltip.
+pub(crate) fn copy_text(call: &ToolCall) -> Option<(&'static str, String)> {
+    match call.tool {
+        ToolKind::Read | ToolKind::Edit | ToolKind::Write => {
+            path_of(call).map(|path| ("Copy path", path))
+        }
+        ToolKind::Shell => str_field(call, "command").map(|c| ("Copy command", c.to_owned())),
+        ToolKind::Search => str_field(call, "pattern").map(|p| ("Copy pattern", p.to_owned())),
+        ToolKind::Fetch => str_field(call, "url").map(|u| ("Copy URL", u.to_owned())),
+        ToolKind::Task | ToolKind::Other => None,
+    }
+}
+
+/// What a call asked for, when its row cut it short.
+pub(crate) fn invocation(call: &ToolCall) -> Option<String> {
+    let text = match call.tool {
+        ToolKind::Search => {
+            let pattern = str_field(call, "pattern")?;
+            match str_field(call, "path") {
+                Some(path) => format!("{pattern}\nin {path}"),
+                None => pattern.to_owned(),
+            }
+        }
+        ToolKind::Fetch => {
+            let url = str_field(call, "url")?;
+            match str_field(call, "prompt") {
+                Some(prompt) => format!("{url}\n{prompt}"),
+                None => url.to_owned(),
+            }
+        }
+        ToolKind::Task => str_field(call, "prompt")
+            .or(str_field(call, "description"))?
+            .to_owned(),
+        _ => match &call.input {
+            Value::Null => return None,
+            Value::Object(map) if map.is_empty() => return None,
+            input => serde_json::to_string_pretty(input).ok()?,
+        },
+    };
+    (!text.trim().is_empty()).then_some(text)
+}
+
+/// "L120–236" for a read of part of a file.
+pub(crate) fn read_range(call: &ToolCall) -> Option<String> {
+    let offset = call.input.get("offset").and_then(Value::as_u64)?;
+    Some(match call.input.get("limit").and_then(Value::as_u64) {
+        Some(limit) if limit > 0 => format!("L{offset}–{}", offset + limit - 1),
+        _ => format!("from L{offset}"),
+    })
+}
+
+/// Lines an edit or write changed, from what the call asked for.
+pub(crate) fn change(call: &ToolCall) -> Change {
+    let text = |value: &Value, field: &str| value.get(field).and_then(Value::as_str).unwrap_or_default().to_owned();
+    match call.tool {
+        ToolKind::Write => Change {
+            added: text(&call.input, "content").lines().count(),
+            removed: 0,
+        },
+        ToolKind::Edit => match call.input.get("edits").and_then(Value::as_array) {
+            Some(edits) => edits.iter().fold(Change::default(), |mut total, edit| {
+                total += line_changes(&text(edit, "old_string"), &text(edit, "new_string"));
+                total
+            }),
+            None => line_changes(
+                &text(&call.input, "old_string"),
+                &text(&call.input, "new_string"),
+            ),
+        },
+        _ => Change::default(),
+    }
+}
+
+// Past this many line pairs the diff isn't worked out; every line counts as changed.
+const DIFF_LIMIT: usize = 250_000;
+
+/// Lines added and removed between two snippets: a line diff (longest common subsequence)
+/// after trimming what they share at both ends.
+pub(crate) fn line_changes(old: &str, new: &str) -> Change {
+    let old: Vec<&str> = old.lines().collect();
+    let new: Vec<&str> = new.lines().collect();
+    let prefix = old.iter().zip(&new).take_while(|(a, b)| a == b).count();
+    let (old, new) = (&old[prefix..], &new[prefix..]);
+    let suffix = (old.iter().rev())
+        .zip(new.iter().rev())
+        .take_while(|(a, b)| a == b)
+        .count();
+    let (old, new) = (&old[..old.len() - suffix], &new[..new.len() - suffix]);
+    if old.len() * new.len() > DIFF_LIMIT {
+        return Change {
+            added: new.len(),
+            removed: old.len(),
+        };
+    }
+    let mut previous = vec![0; new.len() + 1];
+    for a in old {
+        let mut current = vec![0; new.len() + 1];
+        for (j, b) in new.iter().enumerate() {
+            current[j + 1] = if a == b {
+                previous[j] + 1
+            } else {
+                current[j].max(previous[j + 1])
+            };
+        }
+        previous = current;
+    }
+    let common = previous[new.len()];
+    Change {
+        added: new.len() - common,
+        removed: old.len() - common,
+    }
+}
+
+/// "3 files", "no matches": what a search found, from its output.
+pub(crate) fn search_hits(output: &str) -> Option<String> {
+    let first = output.lines().next()?.trim();
+    if first.starts_with("No ") {
+        return Some("no matches".to_owned());
+    }
+    if let Some(found) = first.strip_prefix("Found ") {
+        let words: Vec<&str> = found.split_whitespace().take(2).collect();
+        return Some(words.join(" "));
+    }
+    let count = output.lines().filter(|l| !l.trim().is_empty()).count();
+    Some(plural(count, "result", "results"))
+}
+
+const DENIALS: [&str; 2] = ["The user denied this.", "doesn't want to proceed"];
+
+pub(crate) fn is_denied(output: Option<&str>) -> bool {
+    output.is_some_and(|output| DENIALS.iter().any(|denial| output.contains(denial)))
+}
+
+/// A failed call's note: "exit 101" when its output starts with Claude's "Exit code 101".
+pub(crate) fn failure(output: Option<&str>) -> String {
+    output
+        .and_then(|output| output.trim_start().strip_prefix("Exit code "))
+        .and_then(|rest| rest.split_whitespace().next())
+        .map_or_else(|| "failed".to_owned(), |code| format!("exit {code}"))
+}
+
+/// Whether an output line reads as a pass or a failure.
+pub(crate) fn tone(line: &str) -> Option<Tone> {
+    let trimmed = line.trim_start();
+    let lower = trimmed.to_lowercase();
+    let starts = |prefixes: &[&str]| prefixes.iter().any(|p| trimmed.starts_with(p));
+    if starts(&["✓", "√", "✔", "PASS"])
+        || lower.starts_with("ok ")
+        || lower.ends_with("... ok")
+        || lower.starts_with("test result: ok")
+    {
+        return Some(Tone::Pass);
+    }
+    if starts(&["✗", "×", "✘", "FAIL"])
+        || lower.ends_with("... failed")
+        || lower.contains("error")
+        || lower.contains("panicked")
+    {
+        return Some(Tone::Fail);
+    }
+    None
+}
+
+pub(crate) fn plural(n: usize, one: &str, many: &str) -> String {
+    format!("{n} {}", if n == 1 { one } else { many })
+}
+
+/// "4s", "1m 5s", "2h 3m".
+pub(crate) fn duration(ms: i64) -> String {
+    let s = ms.max(0) / 1000;
+    match s {
+        0..60 => format!("{s}s"),
+        60..3600 => format!("{}m {}s", s / 60, s % 60),
+        _ => format!("{}h {}m", s / 3600, s / 60 % 60),
+    }
+}
+
+/// How long a turn ran: from its first item (the user's message) to the last one finishing.
+/// `work` is any range inside the turn.
+pub(crate) fn turn_duration(items: &[Item], work: Range<usize>) -> Option<i64> {
+    let turn = items.get(work.start)?.turn_id?;
+    let same = |ix: &usize| items[*ix].turn_id == Some(turn);
+    let first = (0..work.start).rev().take_while(same).last().unwrap_or(work.start);
+    let end = (work.start..items.len()).take_while(same).map(|ix| {
+        let item = &items[ix];
+        item.completed_at.unwrap_or(item.created_at).0
+    });
+    Some(end.max()? - items[first].created_at.0)
+}
+
+/// A path as a row shows it: under `root` relative to it, split into its folder (with a
+/// trailing slash) and name.
+pub(crate) fn split_path(path: &str, root: Option<&str>) -> (String, String) {
+    let path = path.replace('\\', "/");
+    let relative = root
+        .map(|root| root.replace('\\', "/"))
+        .and_then(|root| {
+            let root = root.trim_end_matches('/');
+            path.strip_prefix(root)?
+                .strip_prefix('/')
+                .map(str::to_owned)
+        })
+        .unwrap_or(path);
+    match relative.rsplit_once('/') {
+        Some((dir, name)) => (format!("{dir}/"), name.to_owned()),
+        None => (String::new(), relative),
+    }
+}
+
+const PREVIEW_CHARS: usize = 120;
+
+/// A thought's line: the heading it opens with (the latest while live), else its first
+/// sentence.
+pub(crate) fn thought_preview(text: &str, live: bool) -> Option<String> {
+    let headings = text.lines().filter_map(|line| {
+        let line = line.trim();
+        let inner = line.strip_prefix("**")?.strip_suffix("**")?;
+        (!inner.is_empty() && !inner.contains("**")).then_some(inner)
+    });
+    let mut headings = headings;
+    let heading = if live { headings.next_back() } else { headings.next() };
+    let plain: String = match heading {
+        Some(heading) => heading.to_owned(),
+        None => {
+            let flat = text.replace("**", "").replace('`', "");
+            let flat = flat.split_whitespace().collect::<Vec<_>>().join(" ");
+            match flat.find(['.', '?', '!']) {
+                Some(end) => flat[..=end].to_owned(),
+                None => flat,
+            }
+        }
+    };
+    let plain = plain.trim();
+    if plain.is_empty() {
+        return None;
+    }
+    Some(match plain.char_indices().nth(PREVIEW_CHARS) {
+        Some((cut, _)) => format!("{}…", plain[..cut].trim_end()),
+        None => plain.to_owned(),
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::json;
+
+    use super::*;
+
+    fn call(tool: ToolKind, name: &str, input: Value) -> ToolCall {
+        ToolCall {
+            name: name.into(),
+            title: String::new(),
+            tool,
+            input,
+            output: None,
+        }
+    }
+
+    #[test]
+    fn line_changes_count_a_line_diff() {
+        assert_eq!(line_changes("a\nb\nc", "a\nB\nc"), Change { added: 1, removed: 1 });
+        assert_eq!(line_changes("a\nc", "a\nb\nc"), Change { added: 1, removed: 0 });
+        assert_eq!(line_changes("a\nb\nc\nd", "a\nd"), Change { added: 0, removed: 2 });
+        assert_eq!(line_changes("", "x\ny"), Change { added: 2, removed: 0 });
+    }
+
+    #[test]
+    fn edits_count_every_edit() {
+        let multi = call(
+            ToolKind::Edit,
+            "MultiEdit",
+            json!({ "edits": [
+                { "old_string": "a", "new_string": "b" },
+                { "old_string": "c", "new_string": "c\nd" },
+            ] }),
+        );
+        assert_eq!(change(&multi), Change { added: 2, removed: 1 });
+        let write = call(ToolKind::Write, "Write", json!({ "content": "1\n2\n3\n" }));
+        assert_eq!(change(&write), Change { added: 3, removed: 0 });
+    }
+
+    #[test]
+    fn commands_drop_cd_and_count_extra_lines() {
+        let cd = call(ToolKind::Shell, "Bash", json!({ "command": "cd /repo && cargo test" }));
+        assert_eq!(command(&cd), "cargo test");
+        let multi = call(ToolKind::Shell, "Bash", json!({ "command": "set -e\nmake\nmake test" }));
+        assert_eq!(command(&multi), "set -e +2 lines");
+    }
+
+    #[test]
+    fn notes_from_output() {
+        assert_eq!(failure(Some("Exit code 101\nerror: …")), "exit 101");
+        assert_eq!(failure(Some("boom")), "failed");
+        assert!(is_denied(Some("The user denied this.")));
+        assert_eq!(search_hits("Found 3 files\na\nb\nc").as_deref(), Some("3 files"));
+        assert_eq!(search_hits("No files found").as_deref(), Some("no matches"));
+        assert_eq!(search_hits("a.rs\nb.rs\n").as_deref(), Some("2 results"));
+        assert_eq!(tone("test a ... ok"), Some(Tone::Pass));
+        assert_eq!(tone("error[E0425]: cannot find value"), Some(Tone::Fail));
+        assert_eq!(tone("   Compiling ui"), None);
+    }
+
+    #[test]
+    fn paths_split_under_the_root() {
+        assert_eq!(
+            split_path(r"C:\dev\kune\crates\ui\src\lib.rs", Some(r"C:\dev\kune")),
+            ("crates/ui/src/".to_owned(), "lib.rs".to_owned())
+        );
+        assert_eq!(
+            split_path("/etc/hosts", Some("/home/me/kune")),
+            ("/etc/".to_owned(), "hosts".to_owned())
+        );
+        assert_eq!(split_path("README.md", None), (String::new(), "README.md".to_owned()));
+    }
+
+    #[test]
+    fn names_and_previews() {
+        assert_eq!(tool_name("mcp__github__get_me"), "github · get_me");
+        assert_eq!(duration(4_200), "4s");
+        assert_eq!(duration(65_000), "1m 5s");
+        let thought = "**Mapping it**\n\nThe row is inline.\n\n**Then this**";
+        assert_eq!(thought_preview(thought, false).as_deref(), Some("Mapping it"));
+        assert_eq!(thought_preview(thought, true).as_deref(), Some("Then this"));
+        assert_eq!(
+            thought_preview("First this. Then that.", false).as_deref(),
+            Some("First this.")
+        );
+    }
+}
