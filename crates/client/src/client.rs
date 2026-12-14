@@ -7,9 +7,9 @@ use futures::{
 };
 use gpui::{App, AppContext, AsyncApp, Entity, Global, Image, ImageFormat, Task, WeakEntity};
 use protocol::{
-    ApprovalDecision, ApprovalId, ClientMessage, Command, ContentBlock, DeviceId, ErrorCode,
-    HarnessId, HarnessInfo, HostMessage, HostPath, Project, ProjectIcon, ProjectId, ProtocolError,
-    ProtocolVersion, Reply, RequestId, RunConfig, Seq, Stream, Thread, ThreadId,
+    ApprovalDecision, ApprovalId, Attachment, ClientMessage, Command, ContentBlock, DeviceId,
+    ErrorCode, HarnessId, HarnessInfo, HostMessage, HostPath, Project, ProjectIcon, ProjectId,
+    ProtocolError, ProtocolVersion, Reply, RequestId, RunConfig, Seq, Stream, Thread, ThreadId,
 };
 use tokio::sync::mpsc::{self, error::TrySendError};
 
@@ -300,6 +300,46 @@ impl Client {
                 Err(error) => return Err(error),
             };
             Ok(icon.and_then(|icon| decode_icon(project_id, icon)))
+        })
+    }
+
+    pub fn upload_attachment(
+        &self,
+        name: String,
+        bytes: Vec<u8>,
+        cx: &App,
+    ) -> Task<Result<Attachment, ClientError>> {
+        let client = self.clone();
+        cx.spawn(async move |cx| {
+            let encode = async move { BASE64_STANDARD.encode(bytes) };
+            let data = cx.background_spawn(encode).await;
+            let command = Command::UploadAttachment { name, data };
+            match cx.update(|cx| client.request(command, cx)).await? {
+                Reply::Attachment { attachment } => Ok(attachment),
+                _ => Err(ClientError::UnexpectedReply),
+            }
+        })
+    }
+
+    // `None` if it's not a format GPUI draws.
+    pub fn attachment_image(
+        &self,
+        path: HostPath,
+        cx: &App,
+    ) -> Task<Result<Option<Arc<Image>>, ClientError>> {
+        let request = self.request(Command::GetAttachment { path }, cx);
+        cx.spawn(async move |cx| {
+            let Reply::AttachmentData { media_type, data } = request.await? else {
+                return Err(ClientError::UnexpectedReply);
+            };
+            let Some(format) = ImageFormat::from_mime_type(&media_type) else {
+                return Ok(None);
+            };
+            let decode = async move { BASE64_STANDARD.decode(data) };
+            match cx.background_spawn(decode).await {
+                Ok(bytes) => Ok(Some(Arc::new(Image::from_bytes(format, bytes)))),
+                Err(_) => Err(ClientError::UnexpectedReply),
+            }
         })
     }
 

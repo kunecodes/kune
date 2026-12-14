@@ -19,9 +19,10 @@ pub use ids::{
 };
 pub use message::{ClientMessage, HostMessage, Stream};
 pub use model::{
-    Access, Approval, ApprovalDecision, ContentBlock, DEFAULT_THREAD_TITLE, Effort, EndReason,
-    HarnessId, HarnessInfo, HostPath, Item, ItemKind, ItemStatus, ModelInfo, Project, ProjectIcon,
-    RunConfig, Session, Thread, ThreadStatus, ToolCall, ToolKind, TurnOutcome, Usage, Worktree,
+    Access, Approval, ApprovalDecision, Attachment, AttachmentKind, ContentBlock,
+    DEFAULT_THREAD_TITLE, Effort, EndReason, HarnessId, HarnessInfo, HostPath, Item, ItemKind,
+    ItemStatus, MAX_ATTACHMENT, ModelInfo, Project, ProjectIcon, RunConfig, Session, Thread,
+    ThreadStatus, ToolCall, ToolKind, TurnOutcome, Usage, Worktree,
 };
 pub use state::{ActiveTurn, Gap, HostState, ThreadState};
 pub use version::ProtocolVersion;

@@ -26,7 +26,15 @@ pub struct Host {
 impl Host {
     pub fn start(config: HostConfig) -> Result<Self, HostError> {
         let store = Store::open(&config.db_path)?;
-        let core = Shared::new(Core::load(store, config.harnesses, config.stop_grace)?);
+        if let Err(error) = std::fs::create_dir_all(&config.attachments_dir) {
+            tracing::warn!(%error, "couldn't create the attachments folder");
+        }
+        let core = Shared::new(Core::load(
+            store,
+            config.harnesses,
+            config.attachments_dir,
+            config.stop_grace,
+        )?);
         let runtime = runtime::Builder::new_multi_thread()
             .enable_all()
             .thread_name("kune-host-worker")

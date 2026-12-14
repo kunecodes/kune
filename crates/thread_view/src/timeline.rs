@@ -12,7 +12,8 @@ use gpui::{
 };
 use markdown::{Markdown, MarkdownStyle, render_markdown_in};
 use protocol::{
-    ContentBlock, Item, ItemId, ItemKind, ItemStatus, Timestamp, ToolCall, ToolKind, TurnId,
+    Attachment, ContentBlock, Item, ItemId, ItemKind, ItemStatus, Timestamp, ToolCall, ToolKind,
+    TurnId,
 };
 use theme::ActiveTheme;
 use ui::{
@@ -22,6 +23,7 @@ use ui::{
 
 use crate::{
     ThreadView,
+    attachments::{self, Thumbnails},
     blocks::{Block, Fold, RunKind},
     motion::{self, Heights, Measured, Motion},
     tools::{self, Change},
@@ -55,6 +57,7 @@ pub(crate) struct Timeline<'a> {
     pub copied: Option<Copied>,
     pub hovered_message: Option<ItemId>,
     pub selection: &'a TextSelection,
+    pub thumbnails: &'a Thumbnails,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -1023,7 +1026,7 @@ pub(crate) fn user_text(content: &[ContentBlock]) -> String {
             ContentBlock::Text { text } => Some(text.clone()),
             ContentBlock::Image { .. } => Some("[image]".to_owned()),
             ContentBlock::FileRef { path } => Some(path.to_string()),
-            ContentBlock::Unknown => None,
+            ContentBlock::Attachment(_) | ContentBlock::Unknown => None,
         })
         .collect::<Vec<_>>()
         .join("\n")
@@ -1044,6 +1047,28 @@ fn user_message(
     let colors = &cx.theme().colors;
     let id = item.id;
     let text = user_text(content);
+    let attached: Vec<&Attachment> = (content.iter())
+        .filter_map(|block| match block {
+            ContentBlock::Attachment(attachment) => Some(attachment),
+            _ => None,
+        })
+        .collect();
+    let attached = (!attached.is_empty()).then(|| {
+        div()
+            .max_w(relative(0.8))
+            .child(attachments::message_attachments(
+                &attached,
+                timeline.thumbnails,
+                cx,
+            ))
+    });
+    if text.trim().is_empty() {
+        return div()
+            .flex()
+            .justify_end()
+            .children(attached)
+            .into_any_element();
+    }
     let fold = Fold::Item(id);
     let key = Measured::Message(id);
     let collapsed = MESSAGE_LINE * MESSAGE_LINES;
@@ -1142,8 +1167,9 @@ fn user_message(
     let shown = copied || timeline.hovered_message == Some(id);
     let spring =
         SpringAnimation::new(SpringConfig::new(900., 60., 1.)).to(if shown { 1. } else { 0. });
-    div()
+    let bubble_row = div()
         .id(ElementId::Name(format!("user-{id}").into()))
+        .w_full()
         .flex()
         .justify_end()
         .items_end()
@@ -1166,7 +1192,14 @@ fn user_message(
                 .text_color(colors.text)
                 .child(frame.child(body).children(fade))
                 .children(toggle),
-        )
+        );
+    div()
+        .flex()
+        .flex_col()
+        .items_end()
+        .gap(px(6.))
+        .children(attached)
+        .child(bubble_row)
         .into_any_element()
 }
 

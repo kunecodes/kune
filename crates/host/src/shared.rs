@@ -1,6 +1,7 @@
 use std::{
     collections::HashMap,
     panic,
+    path::PathBuf,
     sync::{Arc, Mutex, PoisonError},
     time::Duration,
 };
@@ -24,6 +25,7 @@ pub(crate) struct Core {
     events: broadcast::Sender<HostEvent>,
     harnesses: HashMap<HarnessId, Arc<dyn Harness>>,
     owners: HashMap<ThreadId, ThreadHandle>,
+    pub attachments_dir: PathBuf,
     stop_grace: Duration,
 }
 
@@ -33,6 +35,7 @@ impl Core {
     pub fn load(
         store: Store,
         harnesses: Vec<Arc<dyn Harness>>,
+        attachments_dir: PathBuf,
         stop_grace: Duration,
     ) -> Result<Self, StoreError> {
         let mut threads = store.threads()?;
@@ -60,6 +63,7 @@ impl Core {
             events: broadcast::channel(EVENT_CAPACITY).0,
             harnesses,
             owners: HashMap::new(),
+            attachments_dir,
             stop_grace,
         })
     }
@@ -135,6 +139,7 @@ impl Core {
             harness: self.harnesses.get(&thread.harness).cloned(),
             cwd,
             status: thread.status,
+            attachments_dir: self.attachments_dir.clone(),
             stop_grace: self.stop_grace,
             state: self.store.thread_state(thread_id)?,
         };

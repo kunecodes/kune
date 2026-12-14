@@ -54,7 +54,7 @@ One open thread, or a new thread's draft, as a workspace tab: the timeline above
   - What's open is kept per `Fold`: an item, a run (by its first item) or a turn.
 - Opening and closing animate (`motion.rs`): over 180ms (ease-out quint) a body's height grows from 0 to its natural height, or shrinks back, fading with it, and the caret turns with it. The body is laid out whole inside a clipped box and measured each frame with a `canvas`; an opening shows nothing until it's measured, a closing shows it whole. A closing fold keeps its body (and a "Worked for" fold its rows) until its motion ends, when a timer settles it and the list re-measures. A "Worked for" fold's rows each grow on their own. A click mid-way turns the motion around from where it is. While anything moves the view asks for a frame each frame; with reduce motion nothing animates.
 - Rows: tool calls, runs and reasoning are 26px lines that sit flush against each other; other rows get 6px above and below (12px between two), 20px at the ends.
-  - User message: a right-aligned bubble (`raised`, no border, 12px corners, at most 80% wide), plain text with 21px lines, selectable (see [Selection](#selection)). Text blocks are joined by newlines; images show as `[image]`, file refs as their path.
+  - User message: a right-aligned bubble (`raised`, no border, 12px corners, at most 80% wide), plain text with 21px lines, selectable (see [Selection](#selection)). Text blocks are joined by newlines; inline images show as `[image]`, file refs as their path. Its attachments show above the bubble, right-aligned and wrapping, at most 80% wide (see [Attachments](#attachments)); a message with only attachments has no bubble and no copy button.
     - Taller than 6 lines, it's cut to 6 with a fade at the bottom and a muted "Show more" and chevron under it; a click opens it (`Fold::Item`, animated like the other folds: the height eases to its natural height, the fade goes, the chevron turns) and it says "Show less". The text is laid out whole and measured each frame (`Measured::Message`); until then it's cut to 6 lines anyway, and a change in whether it's long re-renders the view on the next frame.
     - Hovering its row (the view keeps which, `hovered_message`) fades in a ghost `Small` copy button left of the bubble, at its bottom, on a critically damped spring (`with_spring`, stiffness 900, damping 60, the `ui` toggles' spring; about 150ms), and fades it out after: it copies the message's text, with the same check and "Copied" as the answer footer.
   - Footer (`Block::Footer`, after a finished turn's answer: its assistant messages after the last bit of work, if any say something): a row of actions under the answer, 8px below it. For now one ghost `Small` copy button (5px left of the column so its icon lines up with the text) that copies the answer's messages, trimmed and joined by blank lines; it shows a check and "Copied" for 1.5s.
@@ -83,14 +83,30 @@ One open thread, or a new thread's draft, as a workspace tab: the timeline above
 - Two shapes (`composer.rs`, `Shape`):
   - One row, a capsule (23px corners): paperclip, the field, then the model trigger and the send button, all on one 32px row.
   - Two rows (14px corners): the field across the full width, its text lined up with the paperclip, and the controls as a toolbar under it (paperclip left, the rest right).
-  - Two rows once the text (or placeholder) has a newline, is wider on one line than the one-row field leaves it (`TextInput::line_width`), or that field would be under 128px. The deck's and the controls' widths are measured each frame with a `canvas`; until the deck is laid out it stays one row.
+  - Two rows with attachments (they sit above the field), or once the text (or placeholder) has a newline, is wider on one line than the one-row field leaves it (`TextInput::line_width`), or that field would be under 128px. The deck's and the controls' widths are measured each frame with a `canvas`; until the deck is laid out it stays one row.
   - A change of shape animates over 200ms (ease-out quint; none with reduced motion), starting from where the last frame drew things, so a change mid-way turns around smoothly. The corners ease between the shapes; the controls' stay concentric (the box's radius less 7px, at most a circle). The deck shows through a frame anchored at its bottom whose height eases between the two shapes' heights, so the controls' row stays put while the top grows or shrinks, and the field is drawn offset from its new place, easing from where the old shape had it. The target heights and field positions are worked out (one row: 32px; two rows: `TextInput::height_at` the deck's width, plus 4px and the 32px toolbar), since the new shape isn't laid out yet on the frame it starts.
-- Controls are 28px: the paperclip (ghost, "Attach files", does nothing yet), the [access chip](#access), the [model picker](#model-picker) and send.
-- Send (accent, arrow up) is `hover` with a muted arrow while the text is blank, while a send is in flight (spinner), and while a turn runs. Typing still works during a turn; the host refuses `SendMessage` then anyway.
-- Sending clears the composer and calls `Client::send_message` with one text block. If that fails, the text comes back, unless something new was typed meanwhile, and the error shows in red under the composer until the next send.
+- Controls are 28px: the paperclip (ghost, "Attach files", opens the file picker; see [Attachments](#attachments)), the [access chip](#access), the [model picker](#model-picker) and send.
+- Send (accent, arrow up) is `hover` with a muted arrow while there's neither text nor an attachment, while an attachment is still uploading or failed, while a send is in flight (spinner), and while a turn runs. Typing still works during a turn; the host refuses `SendMessage` then anyway.
+- Sending clears the composer and calls `Client::send_message` with a text block (unless the text is blank) and an `Attachment` block per attachment. If that fails, the text and the attachments come back, unless something new was typed or attached meanwhile, and the error shows in red under the composer until the next send.
 - While `active_turn` is set the button is Stop (accent, filled square), which calls `Client::interrupt`. Escape does the same; when no turn runs (and in a draft), escape passes on.
 - `StopSession` calls `Client::stop_thread` while the thread has a session without `ended_at` (and passes on otherwise). The host ends the session, interrupting any turn, even if the agent ignores `Interrupt`.
-- Auto-title: when the first user message is sent to a thread still titled `DEFAULT_THREAD_TITLE`, and the send succeeds, the thread is renamed to the message's first non-blank line, cut to 60 characters at a word boundary (if that keeps at least 40) with "…".
+- Auto-title: when the first user message is sent to a thread still titled `DEFAULT_THREAD_TITLE`, and the send succeeds, the thread is renamed to the message's first non-blank line, cut to 60 characters at a word boundary (if that keeps at least 40) with "…". A message with no text is titled from its first attachment's name.
+
+## Attachments
+
+`attachments.rs`, after zeron's: files go to the host first, and the message carries them by host path.
+
+- Three ways in, each attaching every file:
+  - The paperclip: `cx.prompt_for_paths`, files only, several at once.
+  - Dropping files anywhere on the view (`on_drop::<ExternalPaths>`). While files are dragged over it, an overlay covers the view, 12px in: `bg` at 85% under a 2px accent border at 50%, 16px corners, with a "Drop to attach" pill and a paperclip.
+  - Pasting: `ui::Paste` on the view's root; the composer's `TextInput` passes it on when the clipboard holds files or no text. Pasted files attach like picked ones. A pasted image (with no text) becomes "Pasted image.png" ("Pasted image 2.png", … in the same draft). Models take PNG, JPEG, GIF and WebP, so a pasted image in another format (Windows pastes screenshots as BMP) is converted to PNG with the `image` crate.
+  - Attaching focuses the composer.
+- Each is a `Pending` (a local ID, name, size, preview, state: `Uploading`, `Ready(Attachment)`, `Failed(error)`). A file is read on the background executor (a folder, an unreadable file, or one over `MAX_ATTACHMENT` fails there), then `Client::upload_attachment` sends it. Picked files named png, jpg, jpeg, gif or webp, and pasted images, get a preview (`gpui::Image`) from their bytes.
+- They show in a wrapping row above the field, 6px apart, centered vertically:
+  - An image the host took as one: a 56px thumbnail (cover, 10px corners, `border` border), with a spinner over it at 50% `bg` while it uploads. Hovering it shows an 18px round remove button (an × on `bg` at 75%) 4px inside its top-right corner.
+  - Anything else: a one-line pill, 30px tall and at most 200px wide (`raised`, `border` border, 8px corners): a muted file icon (a spinner while uploading), the name (small, truncated), the size (muted, XSmall), and an 18px × that shows on hover. A failed one has a red icon, "Failed" in red, a red border, and the error as its tooltip.
+- The row's height is measured each frame (`Shape::measure_strip`) for the composer's shape and its morph.
+- Sent: the timeline shows a message's `Attachment`s above its bubble, images as 96px thumbnails and other files as the same pills (without the ×), each with its name as a tooltip. Thumbnails come from the host (`Client::attachment_image`) the first time their row renders and are kept per view by path (`Thumbnail`: `Loading`, `Ready`, or `Failed`, which shows an image icon). An image sent from this view is seeded from its preview, so it doesn't load again.
 
 ## Model picker
 
@@ -151,17 +167,18 @@ One open thread, or a new thread's draft, as a workspace tab: the timeline above
 - `title.rs`: unit tests for the auto-title.
 - `blocks.rs`: which runs fold and when, a finished turn's "Worked" fold (closed and open) and answer footer, turns that don't fold, and where a splice starts and ends.
 - `motion.rs`: a click mid-way turns a motion around without a jump.
+- `attachments.rs`: sizes, pasted bitmaps becoming PNGs, which names get a preview.
 - `tools.rs`: line diff counts (edits, `MultiEdit`, writes), commands without `cd`, notes from output (exit codes, denials, search hits, tones), paths under the root, MCP names, durations and thought previews.
-- `tests/thread_view.rs`, against a real `Host` with a `FakeHarness`: typing and pressing enter in a thread streams the reply and titles the thread from the first message only; a draft's first message creates the thread (titled from the message, with the draft's harness), emits `Created`, turns the view into the thread and streams the reply; with an asking harness, `DenyApproval` and `AllowApprovalForSession` answer the shown approval (tool `Failed`, then `Completed`) and the next turn doesn't ask; `CycleAccess` in a draft creates the thread on full access (no asking), and again sets the thread back to supervised (asking again).
+- `tests/thread_view.rs`, against a real `Host` with a `FakeHarness`: a pasted image uploads (send waits for it) and goes with the message's text in a draft's first message (an `Attachment` of kind `Image` named "Pasted image.png", the bytes on the host, the thread titled from the text, the composer empty again); typing and pressing enter in a thread streams the reply and titles the thread from the first message only; a draft's first message creates the thread (titled from the message, with the draft's harness), emits `Created`, turns the view into the thread and streams the reply; with an asking harness, `DenyApproval` and `AllowApprovalForSession` answer the shown approval (tool `Failed`, then `Completed`) and the next turn doesn't ask; `CycleAccess` in a draft creates the thread on full access (no asking), and again sets the thread back to supervised (asking again).
 - `access.rs`: cycling wraps, and needs two levels. `lib.rs`: `shift-tab` resolves to `CycleAccess` in the composer, the timeline, the sidebar and the shell, and to the text input's own outside the thread view.
 
 ## Not yet
 
 - Diffs for edits and writes; a subagent's own timeline; showing an approval's full input (approvals move into the composer).
-- Attachments; copying a single assistant message; selecting tool calls' text; extending a selection with shift+arrows.
+- An image viewer (clicking a thumbnail); retrying a failed upload; inline mentions of attachments in the text; cleaning up the host's attachments; copying a single assistant message; selecting tool calls' text; extending a selection with shift+arrows.
 
 ## Dependencies
 
-- `gpui`, `serde_json`, `tracing`
+- `gpui`, `image` (PNG, BMP, TIFF: converting pasted images), `serde_json`, `tracing`
 - [`client`](client.md), [`keymap`](keymap.md), [`markdown`](markdown.md), [`protocol`](protocol.md), [`settings`](settings.md), [`theme`](theme.md), [`ui`](ui.md)
 - Dev: `futures`, `gpui` (`test-support`), `tempfile`, [`host`](host.md), [`identity`](identity.md), [`settings`](settings.md) (`test-support`)

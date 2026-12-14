@@ -1,0 +1,376 @@
+use std::{collections::HashMap, io::Cursor, path::Path, sync::Arc};
+
+use gpui::{
+    AnyElement, App, Context, ElementId, Image, ImageFormat, InteractiveElement, IntoElement,
+    ObjectFit, ParentElement, Pixels, SharedString, StatefulInteractiveElement, Styled,
+    StyledImage, div, img, prelude::FluentBuilder, px,
+};
+use protocol::{Attachment, AttachmentKind, HostPath, MAX_ATTACHMENT};
+use theme::ActiveTheme;
+use ui::{Color, Icon, IconName, IconSize, Spinner, Text, TextSize, Tooltip, TooltipExt};
+
+use crate::ThreadView;
+
+pub(crate) const CHIP: Pixels = px(56.);
+const THUMBNAIL: Pixels = px(96.);
+const PILL: Pixels = px(30.);
+const PILL_WIDTH: Pixels = px(200.);
+const RADIUS: Pixels = px(10.);
+const GAP: Pixels = px(6.);
+
+// An attachment in the composer: read, then uploaded to the host, before it can be sent.
+#[derive(Clone)]
+pub(crate) struct Pending {
+    pub id: usize,
+    pub name: SharedString,
+    pub size: u64,
+    pub preview: Option<Arc<Image>>,
+    pub state: PendingState,
+}
+
+#[derive(Clone)]
+pub(crate) enum PendingState {
+    Uploading,
+    Ready(Attachment),
+    Failed(SharedString),
+}
+
+impl Pending {
+    pub fn kind(&self) -> AttachmentKind {
+        match &self.state {
+            PendingState::Ready(attachment) => attachment.kind,
+            _ if self.preview.is_some() => AttachmentKind::Image,
+            _ => AttachmentKind::File,
+        }
+    }
+}
+
+pub(crate) enum Thumbnail {
+    Loading,
+    Ready(Arc<Image>),
+    Failed,
+}
+
+pub(crate) type Thumbnails = HashMap<HostPath, Thumbnail>;
+
+pub(crate) fn too_large(size: u64) -> bool {
+    size > MAX_ATTACHMENT
+}
+
+pub(crate) fn too_large_error(name: &str) -> SharedString {
+    format!(
+        "{name} is over the {} MB limit",
+        MAX_ATTACHMENT / (1024 * 1024)
+    )
+    .into()
+}
+
+// What a pasted image is sent as: models take PNG, JPEG, GIF and WebP, so anything else
+// (Windows pastes screenshots as BMP) becomes a PNG.
+pub(crate) fn pasted_image(image: &Image) -> (Vec<u8>, ImageFormat) {
+    if matches!(
+        image.format,
+        ImageFormat::Png | ImageFormat::Jpeg | ImageFormat::Gif | ImageFormat::Webp
+    ) {
+        return (image.bytes.clone(), image.format);
+    }
+    let mut png = Vec::new();
+    let converted = image::load_from_memory(&image.bytes)
+        .and_then(|decoded| decoded.write_to(&mut Cursor::new(&mut png), image::ImageFormat::Png));
+    match converted {
+        Ok(()) => (png, ImageFormat::Png),
+        Err(error) => {
+            tracing::warn!(%error, "couldn't convert a pasted image to PNG");
+            (image.bytes.clone(), image.format)
+        }
+    }
+}
+
+// A preview for a file the user picked, if its name says it's an image models take.
+pub(crate) fn preview(name: &str, bytes: &[u8]) -> Option<Arc<Image>> {
+    let ext = Path::new(name).extension()?.to_str()?.to_ascii_lowercase();
+    let format = match ext.as_str() {
+        "png" => ImageFormat::Png,
+        "jpg" | "jpeg" => ImageFormat::Jpeg,
+        "gif" => ImageFormat::Gif,
+        "webp" => ImageFormat::Webp,
+        _ => return None,
+    };
+    Some(Arc::new(Image::from_bytes(format, bytes.to_vec())))
+}
+
+pub(crate) fn format_size(bytes: u64) -> String {
+    const KB: f64 = 1024.;
+    let bytes = bytes as f64;
+    if bytes < KB {
+        format!("{bytes} B")
+    } else if bytes < KB * KB {
+        format!("{:.0} KB", bytes / KB)
+    } else {
+        format!("{:.1} MB", bytes / KB / KB)
+    }
+}
+
+// The composer's row of attachments, above the field.
+pub(crate) fn composer_strip(pending: &[Pending], cx: &Context<ThreadView>) -> AnyElement {
+    div()
+        .flex()
+        .flex_wrap()
+        .items_center()
+        .gap(GAP)
+        .children(pending.iter().map(|pending| composer_chip(pending, cx)))
+        .into_any_element()
+}
+
+fn composer_chip(pending: &Pending, cx: &Context<ThreadView>) -> AnyElement {
+    let id = pending.id;
+    let group = SharedString::from(format!("composer-attachment-{id}"));
+    let uploading = matches!(pending.state, PendingState::Uploading);
+    let failed = match &pending.state {
+        PendingState::Failed(error) => Some(error.clone()),
+        _ => None,
+    };
+    let colors = &cx.theme().colors;
+    let (hover, text) = (colors.hover, colors.text);
+    let remove = |size: Pixels| {
+        div()
+            .id(ElementId::Name(format!("{group}-remove").into()))
+            .flex_none()
+            .size(size)
+            .rounded(px(4.))
+            .flex()
+            .items_center()
+            .justify_center()
+            .cursor_pointer()
+            .on_click(cx.listener(move |this, _, _, cx| this.remove_attachment(id, cx)))
+            .with_tooltip(Tooltip::new("Remove"))
+    };
+    let body = match (&pending.preview, pending.kind()) {
+        (Some(preview), AttachmentKind::Image) => {
+            let tile = image_tile(ImageState::Ready(preview.clone()), CHIP, uploading, cx);
+            let remove = remove(px(18.))
+                .absolute()
+                .top(px(4.))
+                .right(px(4.))
+                .rounded_full()
+                .bg(colors.bg.opacity(0.75))
+                .opacity(0.)
+                .group_hover(group.clone(), |style| style.opacity(1.))
+                .child(
+                    Icon::new(IconName::WindowClose)
+                        .icon_size(IconSize::XSmall)
+                        .text_color(text),
+                );
+            div()
+                .relative()
+                .child(tile)
+                .child(remove)
+                .into_any_element()
+        }
+        _ => {
+            let remove = remove(px(18.))
+                .hover(move |style| style.bg(hover))
+                .opacity(0.)
+                .group_hover(group.clone(), |style| style.opacity(1.))
+                .child(
+                    Icon::new(IconName::WindowClose)
+                        .icon_size(IconSize::XSmall)
+                        .color(Color::Muted),
+                );
+            let file = File {
+                name: pending.name.clone(),
+                size: pending.size,
+                failed: failed.is_some(),
+                busy: uploading,
+            };
+            file_pill(file, Some(remove.into_any_element()), cx)
+        }
+    };
+    div()
+        .id(ElementId::Name(group.clone()))
+        .group(group)
+        .flex_none()
+        .child(body)
+        .when_some(failed, |this, error| this.with_tooltip(Tooltip::new(error)))
+        .into_any_element()
+}
+
+// A sent message's attachments, above its bubble.
+pub(crate) fn message_attachments(
+    attachments: &[&Attachment],
+    thumbnails: &Thumbnails,
+    cx: &App,
+) -> AnyElement {
+    div()
+        .flex()
+        .flex_wrap()
+        .items_center()
+        .justify_end()
+        .gap(GAP)
+        .children(attachments.iter().map(|attachment| {
+            let tile = match attachment.kind {
+                AttachmentKind::Image => {
+                    let state = match thumbnails.get(&attachment.path) {
+                        Some(Thumbnail::Ready(image)) => ImageState::Ready(image.clone()),
+                        Some(Thumbnail::Failed) => ImageState::Failed,
+                        Some(Thumbnail::Loading) | None => ImageState::Loading,
+                    };
+                    image_tile(state, THUMBNAIL, false, cx)
+                }
+                _ => {
+                    let file = File {
+                        name: attachment.name.clone().into(),
+                        size: attachment.size,
+                        failed: false,
+                        busy: false,
+                    };
+                    file_pill(file, None, cx)
+                }
+            };
+            div()
+                .id(ElementId::Name(
+                    format!("attachment-{}", attachment.path).into(),
+                ))
+                .flex_none()
+                .child(tile)
+                .with_tooltip(Tooltip::new(attachment.name.clone()))
+        }))
+        .into_any_element()
+}
+
+enum ImageState {
+    Loading,
+    Ready(Arc<Image>),
+    Failed,
+}
+
+fn image_tile(state: ImageState, size: Pixels, busy: bool, cx: &App) -> AnyElement {
+    let colors = &cx.theme().colors;
+    let tile = div()
+        .relative()
+        .size(size)
+        .rounded(RADIUS)
+        .overflow_hidden()
+        .border_1()
+        .border_color(colors.border)
+        .bg(colors.raised)
+        .flex()
+        .items_center()
+        .justify_center();
+    let tile = match state {
+        ImageState::Ready(image) => tile.child(
+            img(image)
+                .absolute()
+                .top_0()
+                .left_0()
+                .size_full()
+                .object_fit(ObjectFit::Cover),
+        ),
+        ImageState::Loading => tile,
+        ImageState::Failed => tile.child(
+            Icon::new(IconName::Image)
+                .icon_size(IconSize::Medium)
+                .color(Color::Muted),
+        ),
+    };
+    tile.when(busy, |this| {
+        this.child(
+            div()
+                .absolute()
+                .top_0()
+                .left_0()
+                .size_full()
+                .bg(colors.bg.opacity(0.5))
+                .flex()
+                .items_center()
+                .justify_center()
+                .child(Spinner::new().size(IconSize::Small)),
+        )
+    })
+    .into_any_element()
+}
+
+struct File {
+    name: SharedString,
+    size: u64,
+    failed: bool,
+    busy: bool,
+}
+
+// One line: icon, name, size, and the remove button in the composer.
+fn file_pill(file: File, remove: Option<AnyElement>, cx: &App) -> AnyElement {
+    let colors = &cx.theme().colors;
+    let icon = match file.busy {
+        true => Spinner::new()
+            .size(IconSize::XSmall)
+            .color(Color::Muted)
+            .into_any_element(),
+        false => Icon::new(IconName::File)
+            .icon_size(IconSize::Small)
+            .color(if file.failed {
+                Color::Danger
+            } else {
+                Color::Muted
+            })
+            .into_any_element(),
+    };
+    let detail = match file.failed {
+        true => Text::new("Failed").color(Color::Danger),
+        false => Text::new(format_size(file.size)).color(Color::Muted),
+    };
+    div()
+        .h(PILL)
+        .max_w(PILL_WIDTH)
+        .flex()
+        .items_center()
+        .gap(px(6.))
+        .pl(px(8.))
+        .pr(if remove.is_some() { px(5.) } else { px(10.) })
+        .rounded(px(8.))
+        .border_1()
+        .border_color(if file.failed {
+            colors.danger.opacity(0.5)
+        } else {
+            colors.border
+        })
+        .bg(colors.raised)
+        .child(icon)
+        .child(
+            div()
+                .min_w_0()
+                .child(Text::new(file.name).size(TextSize::Small).truncate(true)),
+        )
+        .child(div().flex_none().child(detail.size(TextSize::XSmall)))
+        .children(remove)
+        .into_any_element()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn sizes_read_short() {
+        assert_eq!(format_size(512), "512 B");
+        assert_eq!(format_size(2048), "2 KB");
+        assert_eq!(format_size(3 * 1024 * 1024 / 2), "1.5 MB");
+    }
+
+    #[test]
+    fn pasted_bitmaps_become_pngs() {
+        let mut bmp = Vec::new();
+        image::RgbaImage::new(2, 2)
+            .write_to(&mut Cursor::new(&mut bmp), image::ImageFormat::Bmp)
+            .unwrap();
+        let (bytes, format) = pasted_image(&Image::from_bytes(ImageFormat::Bmp, bmp));
+        assert_eq!(format, ImageFormat::Png);
+        assert!(bytes.starts_with(b"\x89PNG"));
+    }
+
+    #[test]
+    fn only_image_names_get_a_preview() {
+        assert!(preview("a.PNG", b"x").is_some());
+        assert!(preview("a.bmp", b"x").is_none());
+        assert!(preview("a", b"x").is_none());
+    }
+}

@@ -143,7 +143,7 @@ A text input, single-line by default or multi-line with `.multiline(true)`. It o
     - Moving: arrows, word left / right (ctrl-arrows; alt-arrows on macOS), home / end (line start / end; cmd-left / right on macOS), text start / end (ctrl-home / end; cmd-up / down on macOS). Add shift to select. mod-a selects all.
     - Up / down move by visual row and keep the column; on the first / last row they go to the start / end. A single-line input passes them on to its parents (lists, history).
     - Deleting: backspace / delete, a word at a time with ctrl (alt on macOS), to the line start with cmd-backspace on macOS.
-    - Clipboard: mod-c / x / v, plus ctrl-insert / shift-delete / shift-insert off macOS. Copy with nothing selected passes the keystroke on.
+    - Clipboard: mod-c / x / v, plus ctrl-insert / shift-delete / shift-insert off macOS. Copy with nothing selected passes the keystroke on. Paste (`ui::Paste`) passes the action on to its parents when the clipboard holds files, or no text (an image), so a parent can attach them (the thread view does).
     - Undo: mod-z; redo: mod-shift-z (and ctrl-y off macOS). Typing or deleting in one run within a second undoes as one step; a space, newline, caret jump, paste or cut starts a new one. Up to 200 steps.
     - Enter emits `Submitted` in a single-line input (multi-line: see above). Escape emits `Cancelled`; tab / shift-tab move focus.
 - Mouse: click places the caret, shift-click extends, drag selects. Double-click selects a word, triple-click a line (all of a single-line input); dragging then extends by words or lines.

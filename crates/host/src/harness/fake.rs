@@ -316,6 +316,7 @@ mod tests {
             session_id: SessionId::generate(),
             thread_id: ThreadId::generate(),
             cwd: std::env::temp_dir(),
+            add_dirs: Vec::new(),
             resume: None,
             config: Default::default(),
         };

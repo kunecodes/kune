@@ -14,6 +14,7 @@ getrandom = { version = "0.4", features = ["sys_rng"] }
 gpui = "0.3.0"
 gpui_platform = "0.3.0"
 hex = "0.4.3"
+image = { version = "0.25.10", default-features = false, features = ["png", "bmp", "tiff"] }
 interprocess = "2.4.11"
 pulldown-cmark = { version = "0.13.6", default-features = false }
 rand_core = "0.10"

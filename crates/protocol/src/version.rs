@@ -11,7 +11,7 @@ pub struct ProtocolVersion {
 }
 
 impl ProtocolVersion {
-    pub const CURRENT: Self = Self { major: 0, minor: 6 };
+    pub const CURRENT: Self = Self { major: 0, minor: 7 };
 
     /// Minor versions only add things the other side can ignore, so only majors must match.
     pub const fn is_compatible(&self, other: &Self) -> bool {

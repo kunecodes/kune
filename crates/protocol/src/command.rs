@@ -3,8 +3,8 @@ use serde::{Deserialize, Serialize};
 use crate::{
     ids::{ApprovalId, ProjectId, ThreadId},
     model::{
-        ApprovalDecision, ContentBlock, HarnessId, HarnessInfo, HostPath, Project, ProjectIcon,
-        RunConfig, Thread,
+        ApprovalDecision, Attachment, ContentBlock, HarnessId, HarnessInfo, HostPath, Project,
+        ProjectIcon, RunConfig, Thread,
     },
 };
 
@@ -63,6 +63,15 @@ pub enum Command {
         decision: ApprovalDecision,
     },
     ListHarnesses,
+    /// Added in 0.7. Stores the file on the host for a later `SendMessage`; `data` is base64.
+    UploadAttachment {
+        name: String,
+        data: String,
+    },
+    /// Added in 0.7. Only attachments the host stored.
+    GetAttachment {
+        path: HostPath,
+    },
     /// A command from a newer client. The host answers `ErrorCode::Unsupported`.
     #[serde(other)]
     Unknown,
@@ -83,6 +92,14 @@ pub enum Reply {
     },
     ProjectIcon {
         icon: Option<ProjectIcon>,
+    },
+    Attachment {
+        attachment: Attachment,
+    },
+    AttachmentData {
+        media_type: String,
+        /// Base64.
+        data: String,
     },
     #[serde(other)]
     Unknown,

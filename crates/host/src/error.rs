@@ -18,6 +18,8 @@ pub enum HostError {
     Store(#[from] StoreError),
     #[error(transparent)]
     Harness(#[from] HarnessError),
+    #[error("couldn't store the attachment")]
+    Attachment(#[source] io::Error),
     #[error("the host is stopping")]
     Stopped,
     #[error("failed to build the host runtime")]
@@ -36,6 +38,7 @@ impl HostError {
             Self::Harness(HarnessError::NotInstalled(_)) => ErrorCode::InvalidState,
             Self::Store(_)
             | Self::Harness(_)
+            | Self::Attachment(_)
             | Self::Stopped
             | Self::Runtime(_)
             | Self::Spawn(_) => ErrorCode::Internal,

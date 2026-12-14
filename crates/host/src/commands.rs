@@ -1,11 +1,11 @@
 use std::path::{Path, PathBuf};
 
 use protocol::{
-    Command, DEFAULT_THREAD_TITLE, HarnessId, HostEvent, HostPath, Project, ProjectId, Reply,
-    RunConfig, Thread, ThreadId, ThreadStatus, Timestamp,
+    Command, ContentBlock, DEFAULT_THREAD_TITLE, HarnessId, HostEvent, HostPath, Project,
+    ProjectId, Reply, RunConfig, Thread, ThreadId, ThreadStatus, Timestamp,
 };
 
-use crate::{HostError, git, project_icon, shared::Shared, thread::ThreadCommand};
+use crate::{HostError, attachments, git, project_icon, shared::Shared, thread::ThreadCommand};
 
 pub(crate) async fn handle(core: &Shared, command: Command) -> Result<Reply, HostError> {
     match command {
@@ -52,7 +52,18 @@ pub(crate) async fn handle(core: &Shared, command: Command) -> Result<Reply, Hos
             if content.is_empty() {
                 return Err(HostError::InvalidRequest("the message is empty".into()));
             }
+            check_attachments(core, &content).await?;
             thread_command(core, thread_id, ThreadCommand::SendMessage(content)).await
+        }
+        Command::UploadAttachment { name, data } => {
+            let dir = core.with(|core| core.attachments_dir.clone()).await?;
+            let attachment = blocking(move || attachments::store(&dir, &name, &data)).await??;
+            Ok(Reply::Attachment { attachment })
+        }
+        Command::GetAttachment { path } => {
+            let dir = core.with(|core| core.attachments_dir.clone()).await?;
+            let (media_type, data) = blocking(move || attachments::read(&dir, &path)).await??;
+            Ok(Reply::AttachmentData { media_type, data })
         }
         Command::Interrupt { thread_id } => {
             thread_command(core, thread_id, ThreadCommand::Interrupt).await
@@ -77,6 +88,34 @@ pub(crate) async fn handle(core: &Shared, command: Command) -> Result<Reply, Hos
             Ok(Reply::Harnesses { harnesses })
         }
         Command::Unknown => Err(HostError::Unsupported("unknown command".into())),
+    }
+}
+
+async fn blocking<R: Send + 'static>(
+    f: impl FnOnce() -> R + Send + 'static,
+) -> Result<R, HostError> {
+    tokio::task::spawn_blocking(f)
+        .await
+        .map_err(|_| HostError::Stopped)
+}
+
+// The harness reads them from disk, so they must be ones the host stored.
+async fn check_attachments(core: &Shared, content: &[ContentBlock]) -> Result<(), HostError> {
+    let paths: Vec<HostPath> = (content.iter())
+        .filter_map(|block| match block {
+            ContentBlock::Attachment(attachment) => Some(attachment.path.clone()),
+            _ => None,
+        })
+        .collect();
+    if paths.is_empty() {
+        return Ok(());
+    }
+    let dir = core.with(|core| core.attachments_dir.clone()).await?;
+    let missing =
+        blocking(move || (paths.into_iter()).find(|path| !attachments::exists(&dir, path))).await?;
+    match missing {
+        Some(path) => Err(HostError::InvalidRequest(format!("no attachment {path}"))),
+        None => Ok(()),
     }
 }
 

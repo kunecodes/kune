@@ -1,3 +1,4 @@
+mod attachments;
 mod commands;
 mod config;
 mod connection;

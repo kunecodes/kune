@@ -216,6 +216,7 @@ fn options(cwd: &Path) -> StartOptions {
         session_id: SessionId::generate(),
         thread_id: ThreadId::generate(),
         cwd: cwd.to_owned(),
+        add_dirs: Vec::new(),
         resume: None,
         config: RunConfig::default(),
     }
@@ -511,8 +512,9 @@ async fn a_thread_saves_the_claude_session_and_resumes_it() {
     let args = read(work.path(), "args");
     let runs: Vec<&str> = args.lines().collect();
     let defaults = "--permission-mode manual --model claude-opus-5-5 --effort high";
-    assert!(runs[0].ends_with(&format!("--session-id {id} {defaults}")));
-    assert!(runs[1].ends_with(&format!("--resume {id} {defaults}")));
+    let add_dir = format!("--add-dir {}", dir.path().join("attachments").display());
+    assert!(runs[0].ends_with(&format!("--session-id {id} {defaults} {add_dir}")));
+    assert!(runs[1].ends_with(&format!("--resume {id} {defaults} {add_dir}")));
 }
 
 // Plays the `approval` recording through a thread, answering as the recording did, so what

@@ -310,9 +310,46 @@ pub enum ContentBlock {
     FileRef {
         path: HostPath,
     },
+    /// Added in 0.7.
+    Attachment(Attachment),
     #[serde(other)]
     Unknown,
 }
+
+// A copy the host keeps (`UploadAttachment`); `path` is that copy, `name` the original's.
+#[derive(Clone, PartialEq, Eq, Debug, Serialize, Deserialize)]
+pub struct Attachment {
+    pub kind: AttachmentKind,
+    pub name: String,
+    pub path: HostPath,
+    pub media_type: String,
+    pub size: u64,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AttachmentKind {
+    // The types models take as images.
+    Image,
+    File,
+    #[serde(other)]
+    Unknown,
+}
+
+impl AttachmentKind {
+    pub const IMAGE_TYPES: &[&str] = &["image/png", "image/jpeg", "image/gif", "image/webp"];
+
+    pub fn of(media_type: &str) -> Self {
+        if Self::IMAGE_TYPES.contains(&media_type) {
+            AttachmentKind::Image
+        } else {
+            AttachmentKind::File
+        }
+    }
+}
+
+// Base64 in one frame (`MAX_FRAME`), with room to spare.
+pub const MAX_ATTACHMENT: u64 = 10 * 1024 * 1024;
 
 #[derive(Clone, PartialEq, Eq, Debug, Serialize, Deserialize)]
 pub struct Item {

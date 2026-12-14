@@ -28,6 +28,8 @@ pub struct StartOptions {
     pub session_id: SessionId,
     pub thread_id: ThreadId,
     pub cwd: PathBuf,
+    // Other folders the agent may read and write without asking, like the attachments.
+    pub add_dirs: Vec<PathBuf>,
     pub resume: Option<String>,
     pub config: RunConfig,
 }

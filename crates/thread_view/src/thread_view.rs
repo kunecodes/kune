@@ -1,32 +1,36 @@
 use std::{
     collections::{HashMap, HashSet},
+    path::PathBuf,
     time::{Duration, Instant},
 };
 
 use client::{Client, ClientError, ConnectionStatus, HostStore, ThreadStore, ThreadStoreEvent};
 use gpui::{
-    AnyElement, App, AppContext, ClipboardItem, Context, Div, Entity, EventEmitter, FocusHandle,
-    Focusable, FollowMode, FontWeight, InteractiveElement, IntoElement, ListAlignment, ListState,
-    MouseButton, ParentElement, Pixels, Render, SharedString, Styled, Subscription, Task, Window,
-    div, list, prelude::FluentBuilder, px,
+    AnyElement, App, AppContext, ClipboardEntry, ClipboardItem, Context, Div, Entity, EventEmitter,
+    ExternalPaths, FocusHandle, Focusable, FollowMode, FontWeight, Image, InteractiveElement,
+    IntoElement, ListAlignment, ListState, MouseButton, ParentElement, PathPromptOptions, Pixels,
+    Render, SharedString, Styled, Subscription, Task, Window, div, list, prelude::FluentBuilder,
+    px,
 };
 use markdown::Markdown;
 use protocol::{
-    Access, Approval, ApprovalDecision, ApprovalId, ContentBlock, DEFAULT_THREAD_TITLE, HarnessId,
-    HarnessInfo, ItemId, ItemKind, ItemStatus, ProjectId, RunConfig, ThreadId,
+    Access, Approval, ApprovalDecision, ApprovalId, AttachmentKind, ContentBlock,
+    DEFAULT_THREAD_TITLE, HarnessId, HarnessInfo, HostPath, ItemId, ItemKind, ItemStatus,
+    ProjectId, RunConfig, ThreadId,
 };
 use settings::Settings;
 use theme::ActiveTheme;
 use ui::{
-    Button, ButtonSize, ButtonVariant, Color, IconName, IconSize, InputSize, Scrollbar, Shelf,
-    ShelfItem, Spinner, Text, TextInput, TextInputEvent, TextSelection, TextSize, Tooltip,
-    TooltipExt, keep_press,
+    Button, ButtonSize, ButtonVariant, Color, Icon, IconName, IconSize, InputSize, Paste,
+    Scrollbar, Shelf, ShelfItem, Spinner, Text, TextInput, TextInputEvent, TextSelection, TextSize,
+    Tooltip, TooltipExt, keep_press,
 };
 
 use crate::{
     AllowApproval, AllowApprovalForSession, CONTEXT, CycleAccess, DenyApproval, Interrupt,
     StopSession,
     access::{self, Flip},
+    attachments::{self, Pending, PendingState, Thumbnail, Thumbnails},
     blocks::{self, Block, Fold},
     composer::{self, SendMode, Shape},
     model_picker::ModelPicker,
@@ -72,6 +76,37 @@ struct Opened {
 
 type Tail = (usize, Option<(ItemId, ItemStatus)>);
 
+// What a send takes out of the composer, and puts back if it fails.
+struct Outgoing {
+    text: String,
+    attachments: Vec<Pending>,
+}
+
+impl Outgoing {
+    fn content(&self) -> Vec<ContentBlock> {
+        let text = (!self.text.is_empty()).then(|| ContentBlock::Text {
+            text: self.text.clone(),
+        });
+        let attachments = self
+            .attachments
+            .iter()
+            .filter_map(|pending| match &pending.state {
+                PendingState::Ready(attachment) => {
+                    Some(ContentBlock::Attachment(attachment.clone()))
+                }
+                _ => None,
+            });
+        text.into_iter().chain(attachments).collect()
+    }
+
+    fn title(&self) -> Option<String> {
+        title_from_message(&self.text).or_else(|| {
+            let first = self.attachments.first()?;
+            title_from_message(&first.name)
+        })
+    }
+}
+
 enum Mode {
     Draft(Draft),
     Thread(Opened),
@@ -111,6 +146,11 @@ pub struct ThreadView {
     answering: HashSet<ApprovalId>,
     sending: bool,
     error: Option<SharedString>,
+    // In the composer, to go with the next message.
+    attachments: Vec<Pending>,
+    next_attachment: usize,
+    // Sent images' pictures, fetched from the host as their rows show.
+    thumbnails: Thumbnails,
     // Created from this view's draft: nothing to load, so the start screen stays until the
     // first item arrives instead of flashing a spinner.
     fresh: bool,
@@ -213,6 +253,9 @@ impl ThreadView {
             answering: HashSet::new(),
             sending: false,
             error: None,
+            attachments: Vec::new(),
+            next_attachment: 0,
+            thumbnails: Thumbnails::default(),
             fresh: false,
             focus_handle: cx.focus_handle(),
             _subscriptions,
@@ -478,8 +521,13 @@ impl ThreadView {
             .is_some_and(|store| store.read(cx).active_turn().is_some())
     }
 
-    fn can_send(&self, cx: &App) -> bool {
-        !self.sending && !self.turn_running(cx) && !self.composer.read(cx).value().trim().is_empty()
+    // Every attachment must be uploaded first; one that failed has to go before sending.
+    pub fn can_send(&self, cx: &App) -> bool {
+        let attachments_ready = (self.attachments.iter())
+            .all(|pending| matches!(pending.state, PendingState::Ready(_)));
+        let something =
+            !self.attachments.is_empty() || !self.composer.read(cx).value().trim().is_empty();
+        !self.sending && !self.turn_running(cx) && attachments_ready && something
     }
 
     // Typing goes on during a turn, but sending waits for it to end: the host refuses
@@ -488,11 +536,23 @@ impl ThreadView {
         if !self.can_send(cx) {
             return;
         }
-        let text = self.composer.read(cx).value().trim().to_owned();
+        let outgoing = Outgoing {
+            text: self.composer.read(cx).value().trim().to_owned(),
+            attachments: std::mem::take(&mut self.attachments),
+        };
         let title = match &self.mode {
             Mode::Draft(_) => None,
-            Mode::Thread(opened) => self.auto_title(opened, &text, cx),
+            Mode::Thread(opened) => self.auto_title(opened, &outgoing, cx),
         };
+        // The timeline shows the sent images from what the composer already has.
+        for pending in &outgoing.attachments {
+            if let (PendingState::Ready(attachment), Some(preview)) =
+                (&pending.state, &pending.preview)
+            {
+                (self.thumbnails)
+                    .insert(attachment.path.clone(), Thumbnail::Ready(preview.clone()));
+            }
+        }
 
         self.composer
             .update(cx, |composer, cx| composer.set_text("", cx));
@@ -504,16 +564,16 @@ impl ThreadView {
         match &self.mode {
             Mode::Draft(draft) => {
                 let draft = draft.clone();
-                self.start_thread(draft, text, cx);
+                self.start_thread(draft, outgoing, cx);
             }
             Mode::Thread(opened) => {
                 let thread_id = opened.thread_id;
-                self.send_to(thread_id, text, title, cx);
+                self.send_to(thread_id, outgoing, title, cx);
             }
         }
     }
 
-    fn auto_title(&self, opened: &Opened, text: &str, cx: &App) -> Option<String> {
+    fn auto_title(&self, opened: &Opened, outgoing: &Outgoing, cx: &App) -> Option<String> {
         let first_message = !opened
             .store
             .read(cx)
@@ -526,13 +586,13 @@ impl ThreadView {
             .thread(opened.thread_id)
             .is_some_and(|thread| thread.title == DEFAULT_THREAD_TITLE);
         (first_message && untitled)
-            .then(|| title_from_message(text))
+            .then(|| outgoing.title())
             .flatten()
     }
 
-    fn start_thread(&mut self, draft: Draft, text: String, cx: &mut Context<Self>) {
+    fn start_thread(&mut self, draft: Draft, outgoing: Outgoing, cx: &mut Context<Self>) {
         let project_id = draft.project_id;
-        let title = title_from_message(&text);
+        let title = outgoing.title();
         let created = Client::global(cx).create_thread(
             project_id,
             draft.harness,
@@ -546,9 +606,9 @@ impl ThreadView {
             this.update(cx, |this, cx| match result {
                 Ok(thread) => {
                     this.become_thread(project_id, thread.id, cx);
-                    this.send_to(thread.id, text, None, cx);
+                    this.send_to(thread.id, outgoing, None, cx);
                 }
-                Err(err) => this.failed(err, text, cx),
+                Err(err) => this.failed(err, outgoing, cx),
             })
             .ok();
         })
@@ -577,12 +637,11 @@ impl ThreadView {
     fn send_to(
         &mut self,
         thread_id: ThreadId,
-        text: String,
+        outgoing: Outgoing,
         title: Option<String>,
         cx: &mut Context<Self>,
     ) {
-        let content = vec![ContentBlock::Text { text: text.clone() }];
-        let sent = Client::global(cx).send_message(thread_id, content, cx);
+        let sent = Client::global(cx).send_message(thread_id, outgoing.content(), cx);
         cx.spawn(async move |this, cx| {
             let result = sent.await;
             this.update(cx, |this, cx| match result {
@@ -593,24 +652,233 @@ impl ThreadView {
                     }
                     cx.notify();
                 }
-                Err(err) => this.failed(err, text, cx),
+                Err(err) => this.failed(err, outgoing, cx),
             })
             .ok();
         })
         .detach();
     }
 
-    fn failed(&mut self, err: ClientError, text: String, cx: &mut Context<Self>) {
+    fn failed(&mut self, err: ClientError, outgoing: Outgoing, cx: &mut Context<Self>) {
         tracing::warn!(target = ?self.target(), "couldn't send the message: {err}");
         self.sending = false;
         self.error = Some(err.to_string().into());
-        // Unless something new was typed meanwhile.
+        // Unless something new was typed or attached meanwhile.
         self.composer.update(cx, |composer, cx| {
             if composer.value().is_empty() {
-                composer.set_text(text, cx);
+                composer.set_text(outgoing.text, cx);
             }
         });
+        if self.attachments.is_empty() {
+            self.attachments = outgoing.attachments;
+        }
         cx.notify();
+    }
+
+    fn pick_files(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let paths = cx.prompt_for_paths(PathPromptOptions {
+            files: true,
+            directories: false,
+            multiple: true,
+            prompt: Some("Attach".into()),
+        });
+        cx.spawn_in(window, async move |this, cx| {
+            let paths = match paths.await {
+                Ok(Ok(Some(paths))) => paths,
+                Ok(Err(err)) => {
+                    tracing::error!("file picker failed: {err:#}");
+                    return;
+                }
+                _ => return,
+            };
+            this.update_in(cx, |this, window, cx| this.attach_paths(paths, window, cx))
+                .ok();
+        })
+        .detach();
+    }
+
+    // Pasted files attach; so does an image pasted without text (the input takes text).
+    fn paste(&mut self, _: &Paste, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(item) = cx.read_from_clipboard() else {
+            return;
+        };
+        let mut paths = Vec::new();
+        let mut image = None;
+        for entry in item.into_entries() {
+            match entry {
+                ClipboardEntry::ExternalPaths(external) => paths.extend(external.0),
+                ClipboardEntry::Image(pasted) if image.is_none() => image = Some(pasted),
+                _ => {}
+            }
+        }
+        if !paths.is_empty() {
+            self.attach_paths(paths, window, cx);
+        } else if let Some(image) = image {
+            self.attach_image(image, window, cx);
+        }
+    }
+
+    fn drop_files(&mut self, paths: &ExternalPaths, window: &mut Window, cx: &mut Context<Self>) {
+        self.attach_paths(paths.paths().to_vec(), window, cx);
+    }
+
+    fn attach_paths(&mut self, paths: Vec<PathBuf>, window: &mut Window, cx: &mut Context<Self>) {
+        for path in paths {
+            let name = (path.file_name())
+                .map(|name| name.to_string_lossy().into_owned())
+                .unwrap_or_else(|| path.to_string_lossy().into_owned());
+            let id = self.add_pending(name.clone(), 0, None);
+            let read = cx.background_spawn(async move {
+                let meta = std::fs::metadata(&path).map_err(|err| err.to_string())?;
+                if meta.is_dir() {
+                    return Err(format!("{name} is a folder"));
+                }
+                if attachments::too_large(meta.len()) {
+                    return Err(attachments::too_large_error(&name).to_string());
+                }
+                std::fs::read(&path).map_err(|err| format!("couldn't read {name}: {err}"))
+            });
+            cx.spawn_in(window, async move |this, cx| {
+                let read = read.await;
+                this.update(cx, |this, cx| match read {
+                    Ok(bytes) => {
+                        let preview = (this.attachments.iter().find(|p| p.id == id))
+                            .and_then(|pending| attachments::preview(&pending.name, &bytes));
+                        this.upload(id, bytes, preview, cx);
+                    }
+                    Err(error) => this.attachment_failed(id, error.into(), cx),
+                })
+                .ok();
+            })
+            .detach();
+        }
+        self.focus_composer(window, cx);
+    }
+
+    fn attach_image(&mut self, image: Image, window: &mut Window, cx: &mut Context<Self>) {
+        let pasted = (self.attachments.iter())
+            .filter(|pending| pending.name.starts_with("Pasted image"))
+            .count();
+        let (bytes, format) = attachments::pasted_image(&image);
+        let name = match pasted {
+            0 => format!("Pasted image.{}", format.extension()),
+            n => format!("Pasted image {}.{}", n + 1, format.extension()),
+        };
+        let preview = std::sync::Arc::new(Image::from_bytes(format, bytes.clone()));
+        let id = self.add_pending(name, bytes.len() as u64, Some(preview.clone()));
+        self.upload(id, bytes, Some(preview), cx);
+        self.focus_composer(window, cx);
+    }
+
+    fn add_pending(
+        &mut self,
+        name: String,
+        size: u64,
+        preview: Option<std::sync::Arc<Image>>,
+    ) -> usize {
+        let id = self.next_attachment;
+        self.next_attachment += 1;
+        self.attachments.push(Pending {
+            id,
+            name: name.into(),
+            size,
+            preview,
+            state: PendingState::Uploading,
+        });
+        id
+    }
+
+    fn upload(
+        &mut self,
+        id: usize,
+        bytes: Vec<u8>,
+        preview: Option<std::sync::Arc<Image>>,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(pending) = self.attachments.iter_mut().find(|p| p.id == id) else {
+            return;
+        };
+        pending.size = bytes.len() as u64;
+        pending.preview = preview;
+        if attachments::too_large(pending.size) {
+            let error = attachments::too_large_error(&pending.name);
+            return self.attachment_failed(id, error, cx);
+        }
+        let name = pending.name.to_string();
+        let uploaded = Client::global(cx).upload_attachment(name, bytes, cx);
+        cx.spawn(async move |this, cx| {
+            let result = uploaded.await;
+            this.update(cx, |this, cx| match result {
+                Ok(attachment) => {
+                    if let Some(pending) = this.attachments.iter_mut().find(|p| p.id == id) {
+                        pending.state = PendingState::Ready(attachment);
+                        cx.notify();
+                    }
+                }
+                Err(err) => this.attachment_failed(id, err.to_string().into(), cx),
+            })
+            .ok();
+        })
+        .detach();
+        cx.notify();
+    }
+
+    fn attachment_failed(&mut self, id: usize, error: SharedString, cx: &mut Context<Self>) {
+        if let Some(pending) = self.attachments.iter_mut().find(|p| p.id == id) {
+            tracing::warn!(name = %pending.name, "couldn't attach: {error}");
+            pending.state = PendingState::Failed(error);
+            cx.notify();
+        }
+    }
+
+    pub(crate) fn remove_attachment(&mut self, id: usize, cx: &mut Context<Self>) {
+        self.attachments.retain(|pending| pending.id != id);
+        cx.notify();
+    }
+
+    fn load_thumbnails(&mut self, ix: usize, cx: &mut Context<Self>) {
+        let Some(Block::Item(item_ix)) = self.blocks.get(ix) else {
+            return;
+        };
+        let Some(store) = self.store() else {
+            return;
+        };
+        let Some(ItemKind::UserMessage { content }) =
+            store.read(cx).items().get(*item_ix).map(|item| &item.kind)
+        else {
+            return;
+        };
+        let missing: Vec<HostPath> = (content.iter())
+            .filter_map(|block| match block {
+                ContentBlock::Attachment(attachment)
+                    if attachment.kind == AttachmentKind::Image
+                        && !self.thumbnails.contains_key(&attachment.path) =>
+                {
+                    Some(attachment.path.clone())
+                }
+                _ => None,
+            })
+            .collect();
+        for path in missing {
+            self.thumbnails.insert(path.clone(), Thumbnail::Loading);
+            let image = Client::global(cx).attachment_image(path.clone(), cx);
+            cx.spawn(async move |this, cx| {
+                let thumbnail = match image.await {
+                    Ok(Some(image)) => Thumbnail::Ready(image),
+                    Ok(None) => Thumbnail::Failed,
+                    Err(err) => {
+                        tracing::warn!(%path, "couldn't load an attached image: {err}");
+                        Thumbnail::Failed
+                    }
+                };
+                this.update(cx, |this, cx| {
+                    this.thumbnails.insert(path, thumbnail);
+                    cx.notify();
+                })
+                .ok();
+            })
+            .detach();
+        }
     }
 
     fn interrupt(&mut self, _: &Interrupt, _: &mut Window, cx: &mut Context<Self>) {
@@ -893,6 +1161,7 @@ impl ThreadView {
 
     fn render_row(&mut self, ix: usize, _: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         self.selection.row(ix);
+        self.load_thumbnails(ix, cx);
         let Some(entity) = self.store().cloned() else {
             return div().into_any_element();
         };
@@ -939,6 +1208,7 @@ impl ThreadView {
             copied: self.copied,
             hovered_message: self.hovered_message,
             selection: &self.selection,
+            thumbnails: &self.thumbnails,
         };
         let content = timeline::render_block(block, &timeline, markdown, cx);
 
@@ -1126,7 +1396,8 @@ impl ThreadView {
     // newline) the field goes full width above and the controls become a toolbar below.
     fn composer_box(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let colors = cx.theme().colors.clone();
-        let frame = self.shape.frame(self.composer.read(cx), window, cx);
+        let has_attachments = !self.attachments.is_empty();
+        let frame = (self.shape).frame(self.composer.read(cx), has_attachments, window, cx);
         let focused = self.composer.focus_handle(cx).is_focused(window);
 
         let mode = if self.turn_running(cx) {
@@ -1162,7 +1433,19 @@ impl ThreadView {
             .children(picker)
             .child(send)
             .child(self.shape.measure_controls());
-        let attach = composer::attach_button(frame.control_radius, cx);
+        let attach = composer::attach_button(
+            frame.control_radius,
+            cx.listener(|this, _, window, cx| this.pick_files(window, cx)),
+            cx,
+        );
+        let strip = (has_attachments && frame.tall).then(|| {
+            div()
+                .relative()
+                .px(composer::FIELD_PADDING)
+                .pt(px(4.))
+                .child(attachments::composer_strip(&self.attachments, cx))
+                .child(self.shape.measure_strip())
+        });
         let field = div()
             .relative()
             .left(frame.field_offset.x)
@@ -1176,6 +1459,7 @@ impl ThreadView {
                 .flex()
                 .flex_col()
                 .gap(composer::GAP)
+                .children(strip)
                 .child(field)
                 .child(
                     div()
@@ -1249,10 +1533,14 @@ impl Render for ThreadView {
             .on_action(cx.listener(Self::allow_for_session))
             .on_action(cx.listener(Self::deny))
             .on_action(cx.listener(Self::on_cycle_access))
+            .on_action(cx.listener(Self::paste))
+            .on_drop(cx.listener(Self::drop_files))
+            .group(DROP_GROUP)
+            .relative()
             .size_full()
             .flex()
             .flex_col();
-        if self.starting(cx) {
+        let root = if self.starting(cx) {
             root.child(self.start_screen(window, cx))
         } else {
             root.child(self.timeline(cx)).child(
@@ -1260,8 +1548,54 @@ impl Render for ThreadView {
                     .flex_none()
                     .pb(px(16.)),
             )
-        }
+        };
+        root.child(drop_overlay(cx))
     }
+}
+
+const DROP_GROUP: &str = "thread-view-drop";
+
+// Shows while files are dragged over the view; it takes no input, so the drop lands on the
+// view itself.
+fn drop_overlay(cx: &App) -> impl IntoElement {
+    let colors = &cx.theme().colors;
+    div()
+        .absolute()
+        .top_0()
+        .left_0()
+        .size_full()
+        .p(px(12.))
+        .opacity(0.)
+        .group_drag_over::<ExternalPaths>(DROP_GROUP, |style| style.opacity(1.))
+        .child(
+            div()
+                .size_full()
+                .rounded(px(16.))
+                .border_2()
+                .border_color(colors.accent.opacity(0.5))
+                .bg(colors.bg.opacity(0.85))
+                .flex()
+                .items_center()
+                .justify_center()
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(px(8.))
+                        .px(px(14.))
+                        .py(px(8.))
+                        .rounded_full()
+                        .bg(colors.raised)
+                        .border_1()
+                        .border_color(colors.border)
+                        .child(
+                            Icon::new(IconName::Paperclip)
+                                .icon_size(IconSize::Small)
+                                .color(Color::Muted),
+                        )
+                        .child(Text::new("Drop to attach").size(TextSize::Small)),
+                ),
+        )
 }
 
 fn column(content: impl IntoElement) -> Div {

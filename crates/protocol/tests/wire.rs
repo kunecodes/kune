@@ -66,7 +66,7 @@ fn golden_client_messages() {
         },
         json!({
             "type": "hello",
-            "version": { "major": 0, "minor": 6 },
+            "version": { "major": 0, "minor": 7 },
             "device_id": ID_1,
             "client_name": "MacBook",
             "client_version": "0.1.0",
@@ -88,6 +88,13 @@ fn golden_client_messages() {
                     ContentBlock::FileRef {
                         path: "src/main.rs".into(),
                     },
+                    ContentBlock::Attachment(Attachment {
+                        kind: AttachmentKind::Image,
+                        name: "shot.png".into(),
+                        path: "/a/1/shot.png".into(),
+                        media_type: "image/png".into(),
+                        size: 42,
+                    }),
                 ],
             },
         },
@@ -101,8 +108,43 @@ fn golden_client_messages() {
                     { "type": "text", "text": "Look" },
                     { "type": "image", "media_type": "image/png", "data": "iVBORw0K" },
                     { "type": "file_ref", "path": "src/main.rs" },
+                    {
+                        "type": "attachment",
+                        "kind": "image",
+                        "name": "shot.png",
+                        "path": "/a/1/shot.png",
+                        "media_type": "image/png",
+                        "size": 42,
+                    },
                 ],
             },
+        }),
+    );
+    golden(
+        ClientMessage::Request {
+            id: RequestId::from_uuid(uuid(4)),
+            command: Command::UploadAttachment {
+                name: "notes.md".into(),
+                data: "IyBoaQ==".into(),
+            },
+        },
+        json!({
+            "type": "request",
+            "id": ID_4,
+            "command": { "type": "upload_attachment", "name": "notes.md", "data": "IyBoaQ==" },
+        }),
+    );
+    golden(
+        ClientMessage::Request {
+            id: RequestId::from_uuid(uuid(4)),
+            command: Command::GetAttachment {
+                path: "/a/1/shot.png".into(),
+            },
+        },
+        json!({
+            "type": "request",
+            "id": ID_4,
+            "command": { "type": "get_attachment", "path": "/a/1/shot.png" },
         }),
     );
     golden(
@@ -157,7 +199,7 @@ fn golden_host_messages() {
         },
         json!({
             "type": "welcome",
-            "version": { "major": 0, "minor": 6 },
+            "version": { "major": 0, "minor": 7 },
             "host_id": ID_2,
             "host_name": "Studio",
             "host_version": "0.1.0",
@@ -461,6 +503,19 @@ fn every_message_round_trips() {
             }),
         }),
         response(Reply::ProjectIcon { icon: None }),
+        response(Reply::Attachment {
+            attachment: Attachment {
+                kind: AttachmentKind::File,
+                name: "notes.md".into(),
+                path: "/a/2/notes.md".into(),
+                media_type: "text/markdown".into(),
+                size: 4,
+            },
+        }),
+        response(Reply::AttachmentData {
+            media_type: "image/png".into(),
+            data: "iVBORw0K".into(),
+        }),
         HostMessage::HostSnapshot {
             state: HostState {
                 projects: vec![project()],

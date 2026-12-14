@@ -1,6 +1,7 @@
 use std::collections::HashMap;
 
-use protocol::ContentBlock;
+use base64::prelude::{BASE64_STANDARD, Engine as _};
+use protocol::{Attachment, AttachmentKind, ContentBlock};
 use serde::{Deserialize, de::IgnoredAny};
 use serde_json::{Value, json};
 
@@ -228,22 +229,65 @@ pub(super) enum ControlRequest {
     Other,
 }
 
+// Attached images go first, as image blocks Claude sees; every attachment is also listed by
+// path after the text, so Claude can open or reuse it.
 pub(super) fn user_message(content: &[ContentBlock]) -> String {
-    let content: Vec<Value> = content
-        .iter()
-        .filter_map(|block| match block {
-            ContentBlock::Text { text } => Some(json!({ "type": "text", "text": text })),
-            ContentBlock::Image { media_type, data } => Some(json!({
-                "type": "image",
-                "source": { "type": "base64", "media_type": media_type, "data": data },
-            })),
-            ContentBlock::FileRef { path } => {
-                Some(json!({ "type": "text", "text": format!("@{path}") }))
+    let mut images = Vec::new();
+    let mut listed = Vec::new();
+    let mut blocks: Vec<Value> = Vec::new();
+    for block in content {
+        match block {
+            ContentBlock::Text { text } => blocks.push(json!({ "type": "text", "text": text })),
+            ContentBlock::Image { media_type, data } => {
+                images.push(image_block(media_type, data));
             }
-            ContentBlock::Unknown => None,
-        })
-        .collect();
-    json!({ "type": "user", "message": { "role": "user", "content": content } }).to_string()
+            ContentBlock::FileRef { path } => {
+                blocks.push(json!({ "type": "text", "text": format!("@{path}") }));
+            }
+            ContentBlock::Attachment(attachment) => {
+                let inlined = inline_image(attachment);
+                listed.push(match inlined {
+                    Some(_) => format!("- {} (image, shown above)", attachment.path),
+                    None => format!("- {}", attachment.path),
+                });
+                images.extend(inlined);
+            }
+            ContentBlock::Unknown => {}
+        }
+    }
+    if !listed.is_empty() {
+        let text = format!("Attached files:\n{}", listed.join("\n"));
+        blocks.push(json!({ "type": "text", "text": text }));
+    }
+    images.extend(blocks);
+    json!({ "type": "user", "message": { "role": "user", "content": images } }).to_string()
+}
+
+// The API refuses images over 5 MB of base64.
+const MAX_INLINE_IMAGE: u64 = 5 * 1024 * 1024 / 4 * 3;
+
+fn inline_image(attachment: &Attachment) -> Option<Value> {
+    if attachment.kind != AttachmentKind::Image || attachment.size > MAX_INLINE_IMAGE {
+        return None;
+    }
+    match std::fs::read(attachment.path.as_path()) {
+        Ok(bytes) if bytes.len() as u64 <= MAX_INLINE_IMAGE => Some(image_block(
+            &attachment.media_type,
+            &BASE64_STANDARD.encode(bytes),
+        )),
+        Ok(_) => None,
+        Err(error) => {
+            tracing::warn!(path = %attachment.path, %error, "couldn't read an attached image");
+            None
+        }
+    }
+}
+
+fn image_block(media_type: &str, data: &str) -> Value {
+    json!({
+        "type": "image",
+        "source": { "type": "base64", "media_type": media_type, "data": data },
+    })
 }
 
 pub(super) fn interrupt(request_id: &str) -> String {
@@ -278,4 +322,71 @@ pub(super) fn control_error(request_id: &str, error: &str) -> String {
         "response": { "subtype": "error", "request_id": request_id, "error": error },
     })
     .to_string()
+}
+
+#[cfg(test)]
+mod tests {
+    use protocol::HostPath;
+
+    use super::*;
+
+    #[test]
+    fn attachments_go_as_images_and_a_list_of_paths() {
+        let dir = tempfile::tempdir().unwrap();
+        let png = b"\x89PNG\r\n\x1a\nimage";
+        let image_path = dir.path().join("shot.png");
+        std::fs::write(&image_path, png).unwrap();
+        let attachment = |kind, name: &str, path: &std::path::Path, media_type: &str| {
+            ContentBlock::Attachment(Attachment {
+                kind,
+                name: name.into(),
+                path: HostPath::from(path),
+                media_type: media_type.into(),
+                size: 5,
+            })
+        };
+        let notes_path = dir.path().join("notes.md");
+        let content = [
+            ContentBlock::Text {
+                text: "what's this?".into(),
+            },
+            attachment(AttachmentKind::Image, "shot.png", &image_path, "image/png"),
+            attachment(
+                AttachmentKind::File,
+                "notes.md",
+                &notes_path,
+                "text/markdown",
+            ),
+        ];
+        let line: Value = serde_json::from_str(&user_message(&content)).unwrap();
+        let blocks = line["message"]["content"].as_array().unwrap();
+        assert_eq!(blocks.len(), 3);
+        assert_eq!(blocks[0]["type"], "image");
+        assert_eq!(blocks[0]["source"]["media_type"], "image/png");
+        assert_eq!(blocks[0]["source"]["data"], BASE64_STANDARD.encode(png));
+        assert_eq!(blocks[1]["text"], "what's this?");
+        assert_eq!(
+            blocks[2]["text"],
+            format!(
+                "Attached files:\n- {} (image, shown above)\n- {}",
+                image_path.display(),
+                notes_path.display()
+            )
+        );
+    }
+
+    #[test]
+    fn an_unreadable_image_is_only_listed() {
+        let content = [ContentBlock::Attachment(Attachment {
+            kind: AttachmentKind::Image,
+            name: "gone.png".into(),
+            path: HostPath::from("/nowhere/gone.png"),
+            media_type: "image/png".into(),
+            size: 5,
+        })];
+        let line: Value = serde_json::from_str(&user_message(&content)).unwrap();
+        let blocks = line["message"]["content"].as_array().unwrap();
+        assert_eq!(blocks.len(), 1);
+        assert_eq!(blocks[0]["text"], "Attached files:\n- /nowhere/gone.png");
+    }
 }

@@ -5,8 +5,8 @@ use std::{
 };
 
 use gpui::{
-    App, AvailableSpace, Bounds, ClipboardItem, ContentMask, Context, CursorStyle, Element,
-    ElementId, ElementInputHandler, Entity, EntityInputHandler, EventEmitter, FocusHandle,
+    App, AvailableSpace, Bounds, ClipboardEntry, ClipboardItem, ContentMask, Context, CursorStyle,
+    Element, ElementId, ElementInputHandler, Entity, EntityInputHandler, EventEmitter, FocusHandle,
     Focusable, Font, GlobalElementId, InspectorElementId, InteractiveElement, IntoElement,
     KeyBinding, LayoutId, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, PaintQuad,
     ParentElement, Pixels, Point, Render, ScrollEvent, SharedString, Size, Style, Styled, Task,
@@ -771,8 +771,18 @@ impl TextInput {
         }
     }
 
+    // Files, and images without text, go on to the input's parents, which may attach them.
     fn paste(&mut self, _: &Paste, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(text) = cx.read_from_clipboard().and_then(|item| item.text()) {
+        let Some(item) = cx.read_from_clipboard() else {
+            return;
+        };
+        let files =
+            (item.entries().iter()).any(|entry| matches!(entry, ClipboardEntry::ExternalPaths(_)));
+        let text = item.text().filter(|_| !files);
+        if text.is_none() {
+            cx.propagate();
+        }
+        if let Some(text) = text {
             let text = text.replace("\r\n", "\n").replace('\r', "\n");
             let text = if self.is_multiline() {
                 text

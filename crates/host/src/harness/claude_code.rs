@@ -97,6 +97,9 @@ impl Harness for ClaudeCode {
             .stderr(Stdio::piped())
             .kill_on_drop(true);
         command.args(models::config_args(&options.config));
+        for dir in options.add_dirs.iter().filter(|dir| dir.is_dir()) {
+            command.arg("--add-dir").arg(dir);
+        }
         #[cfg(windows)]
         command.creation_flags(CREATE_NO_WINDOW);
         let child = command.spawn().map_err(|source| HarnessError::Spawn {
@@ -148,6 +151,7 @@ mod tests {
             session_id: SessionId::generate(),
             thread_id: ThreadId::generate(),
             cwd: PathBuf::from("/"),
+            add_dirs: Vec::new(),
             resume: None,
             config: Default::default(),
         };

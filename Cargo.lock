@@ -2604,6 +2604,7 @@ dependencies = [
  "thiserror 2.0.21",
  "tokio",
  "tracing",
+ "uuid",
  "which",
 ]
 
@@ -5749,6 +5750,7 @@ dependencies = [
  "gpui",
  "host",
  "identity",
+ "image",
  "keymap",
  "markdown",
  "protocol",

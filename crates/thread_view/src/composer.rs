@@ -5,9 +5,9 @@ use std::{
 };
 
 use gpui::{
-    App, ClickEvent, ElementId, InteractiveElement, IntoElement, ParentElement, Pixels, Point,
-    SharedString, StatefulInteractiveElement, Styled, Window, canvas, div, ease_out_quint, point,
-    prelude::FluentBuilder, px,
+    App, Bounds, ClickEvent, ElementId, InteractiveElement, IntoElement, ParentElement, Pixels,
+    Point, SharedString, StatefulInteractiveElement, Styled, Window, canvas, div, ease_out_quint,
+    point, prelude::FluentBuilder, px,
 };
 use theme::ActiveTheme;
 use ui::{Icon, IconName, IconSize, Side, Spinner, TextInput, Tooltip, TooltipExt};
@@ -35,6 +35,8 @@ pub(crate) struct Shape {
     morph: Option<(Instant, Look)>,
     deck: Rc<Cell<Pixels>>,
     controls: Rc<Cell<Pixels>>,
+    // The attachments' height above the field; zero without any.
+    strip: Rc<Cell<Pixels>>,
 }
 
 #[derive(Clone, Copy)]
@@ -68,8 +70,18 @@ pub(crate) struct Frame {
 }
 
 impl Shape {
-    pub(crate) fn frame(&mut self, input: &TextInput, window: &mut Window, cx: &App) -> Frame {
-        let tall = self.wants_tall(input.line_width(window));
+    // With attachments the field always goes full width, under them.
+    pub(crate) fn frame(
+        &mut self,
+        input: &TextInput,
+        attachments: bool,
+        window: &mut Window,
+        cx: &App,
+    ) -> Frame {
+        if !attachments {
+            self.strip.set(px(0.));
+        }
+        let tall = attachments || self.wants_tall(input.line_width(window));
         let now = Instant::now();
         if tall != self.tall {
             self.tall = tall;
@@ -108,11 +120,13 @@ impl Shape {
     // starts, and that frame has to draw the field where the old one had it.
     fn look(&self, input: &TextInput, window: &mut Window) -> Look {
         if self.tall {
-            let height = input.height_at(self.deck.get(), window) + GAP + ROW;
+            let below = input.height_at(self.deck.get(), window) + GAP + ROW;
+            let strip = self.strip.get();
+            let above = if strip > px(0.) { strip + GAP } else { px(0.) };
             Look {
                 radius: px(RADIUS_TALL),
-                height,
-                field: point(px(0.), -height),
+                height: above + below,
+                field: point(px(0.), -below),
             }
         } else {
             Look {
@@ -144,13 +158,25 @@ impl Shape {
     pub(crate) fn measure_controls(&self) -> impl IntoElement {
         measure(self.controls.clone())
     }
+
+    pub(crate) fn measure_strip(&self) -> impl IntoElement {
+        measure_by(self.strip.clone(), |bounds| bounds.size.height)
+    }
 }
 
 // Records the parent's width; a change draws again so the shape can follow.
 fn measure(width: Rc<Cell<Pixels>>) -> impl IntoElement {
+    measure_by(width, |bounds| bounds.size.width)
+}
+
+fn measure_by(
+    value: Rc<Cell<Pixels>>,
+    of: impl Fn(Bounds<Pixels>) -> Pixels + 'static,
+) -> impl IntoElement {
     canvas(
         move |bounds, window, _| {
-            if width.replace(bounds.size.width) != bounds.size.width {
+            let measured = of(bounds);
+            if value.replace(measured) != measured {
                 window.request_animation_frame();
             }
         },
@@ -162,7 +188,11 @@ fn measure(width: Rc<Cell<Pixels>>) -> impl IntoElement {
     .size_full()
 }
 
-pub(crate) fn attach_button(radius: Pixels, cx: &App) -> impl IntoElement {
+pub(crate) fn attach_button(
+    radius: Pixels,
+    on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+    cx: &App,
+) -> impl IntoElement {
     let colors = &cx.theme().colors;
     let (hover, text) = (colors.hover, colors.text);
     div().flex_none().h(ROW).flex().items_center().child(
@@ -182,6 +212,7 @@ pub(crate) fn attach_button(radius: Pixels, cx: &App) -> impl IntoElement {
                     .text_color(colors.muted)
                     .group_hover("composer-attach", move |style| style.text_color(text)),
             )
+            .on_click(on_click)
             .with_tooltip(Tooltip::new("Attach files").side(Side::Top)),
     )
 }

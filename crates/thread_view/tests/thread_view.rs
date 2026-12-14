@@ -2,10 +2,10 @@ use std::{cell::RefCell, rc::Rc, sync::Arc};
 
 use client::{Client, ClientInfo, Connection, ConnectionStatus, Transport, TransportError};
 use futures::{FutureExt, future::BoxFuture};
-use gpui::TestAppContext;
+use gpui::{ClipboardItem, Image, ImageFormat, TestAppContext};
 use host::{FakeHarness, Host, HostConfig};
 use identity::Identity;
-use protocol::{Access, ItemKind, ItemStatus, Project};
+use protocol::{Access, AttachmentKind, ContentBlock, ItemKind, ItemStatus, Project};
 use settings::{DeviceSettings, SyncedSettings};
 use tempfile::TempDir;
 use theme::Theme;
@@ -287,5 +287,62 @@ async fn cycling_access_carries_into_the_thread_and_its_session(cx: &mut TestApp
     cx.simulate_keystrokes("enter");
     cx.condition(&store, |store, _| !store.pending_approvals().is_empty())
         .await;
+    setup.host.shutdown().await;
+}
+
+#[gpui::test]
+async fn a_pasted_image_is_uploaded_and_sent_with_the_message(cx: &mut TestAppContext) {
+    let setup = setup(FakeHarness::with_reply("A red square"), cx).await;
+    let project_id = setup.project.id;
+    let host_store = cx.update(|cx| Client::global(cx).host_store());
+    let (view, cx) = cx.add_window_view(|window, cx| {
+        ThreadView::draft(project_id, FakeHarness::id(), false, window, cx)
+    });
+
+    let mut png = Vec::new();
+    image::RgbaImage::from_pixel(2, 2, image::Rgba([255, 0, 0, 255]))
+        .write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png)
+        .unwrap();
+    cx.update(|_, cx| {
+        cx.write_to_clipboard(ClipboardItem::new_image(&Image::from_bytes(
+            ImageFormat::Png,
+            png.clone(),
+        )))
+    });
+    view.update_in(cx, |view, window, cx| view.focus_composer(window, cx));
+    cx.dispatch_action(ui::Paste);
+    assert!(!view.read_with(cx, |view, cx| view.can_send(cx)));
+    cx.condition(&view, |view, cx| view.can_send(cx)).await;
+
+    cx.simulate_input("What's this?");
+    cx.simulate_keystrokes("enter");
+    cx.condition(&view, |view, _| view.thread_id().is_some())
+        .await;
+    let store = view.read_with(cx, |view, _| view.store().unwrap().clone());
+    cx.condition(&store, |store, _| {
+        store.items().len() == 2 && store.active_turn().is_none()
+    })
+    .await;
+    let content = store.read_with(cx, |store, _| match &store.items()[0].kind {
+        ItemKind::UserMessage { content } => content.clone(),
+        other => panic!("unexpected {other:?}"),
+    });
+    let [
+        ContentBlock::Text { text },
+        ContentBlock::Attachment(attachment),
+    ] = &content[..]
+    else {
+        panic!("unexpected {content:?}");
+    };
+    assert_eq!(text, "What's this?");
+    assert_eq!(attachment.kind, AttachmentKind::Image);
+    assert_eq!(attachment.name, "Pasted image.png");
+    assert_eq!(std::fs::read(attachment.path.as_path()).unwrap(), png);
+    let thread = host_store.read_with(cx, |store, _| store.threads(project_id).active[0].clone());
+    assert_eq!(thread.title, "What's this?");
+    assert!(
+        !view.read_with(cx, |view, cx| view.can_send(cx)),
+        "the composer is empty again"
+    );
     setup.host.shutdown().await;
 }

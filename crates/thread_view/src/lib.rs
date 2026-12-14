@@ -1,4 +1,5 @@
 mod access;
+mod attachments;
 mod blocks;
 mod composer;
 mod model_picker;
