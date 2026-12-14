@@ -2,7 +2,7 @@ use gpui::{
     Action, App, InteractiveElement, ParentElement, Styled, Window, div, prelude::FluentBuilder, px,
 };
 use platform::TitleBar;
-use ui::{Button, ButtonSize, ButtonVariant, IconName, Side, TooltipExt};
+use ui::{Button, ButtonVariant, IconName, Side, TooltipExt};
 use workspace::{TabBar, Workspace};
 
 use crate::{
@@ -69,8 +69,8 @@ pub(crate) fn top_bar(left_open: bool, right_open: bool, window: &Window, cx: &A
             TabBar::new()
                 .close_keybinding(keymap::keys_for(&CloseTab, cx))
                 .end_slot(
-                    button("new-thread", IconName::PenNewSquare)
-                        .size(ButtonSize::XSmall)
+                    button("new-thread", IconName::Plus)
+                        .ml(px(2.))
                         .with_tooltip(tooltip("New thread", &NewThread, cx).side(Side::Bottom))
                         .on_click(|_, window, cx| {
                             window.dispatch_action(NewThread.boxed_clone(), cx)

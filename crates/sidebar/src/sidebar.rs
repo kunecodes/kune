@@ -393,7 +393,7 @@ impl Sidebar {
             )
             .child(
                 Button::new(row_id("new-thread", project_id))
-                    .icon(IconName::PenNewSquare)
+                    .icon(IconName::Plus)
                     .size(ButtonSize::XSmall)
                     .variant(ButtonVariant::Ghost)
                     .when(!selected, |this| {
@@ -414,7 +414,7 @@ impl Sidebar {
                 Menu::new()
                     .item(
                         MenuItem::new("New thread")
-                            .icon(IconName::PenNewSquare)
+                            .icon(IconName::Plus)
                             .on_click(move |window, cx| {
                                 new_thread
                                     .update(cx, |this, cx| this.new_thread(project_id, window, cx))
