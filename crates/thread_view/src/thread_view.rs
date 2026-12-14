@@ -14,6 +14,7 @@ use gpui::{
     px,
 };
 use markdown::Markdown;
+use model_picker::ModelPicker;
 use protocol::{
     Access, Approval, ApprovalDecision, ApprovalId, AttachmentKind, ContentBlock,
     DEFAULT_THREAD_TITLE, HarnessId, HarnessInfo, HostPath, ItemId, ItemKind, ItemStatus,
@@ -34,7 +35,6 @@ use crate::{
     attachments::{self, Pending, PendingState, Thumbnail, Thumbnails},
     blocks::{self, Block, Fold},
     composer::{self, SendMode, Shape},
-    model_picker::ModelPicker,
     motion::{self, Heights, Measured, Motion},
     timeline::{self, Copied, Timeline, TurnStatus},
     title::title_from_message,

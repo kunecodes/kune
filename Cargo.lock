@@ -3408,6 +3408,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "model_picker"
+version = "0.1.0"
+dependencies = [
+ "gpui",
+ "protocol",
+ "settings",
+ "theme",
+ "ui",
+]
+
+[[package]]
 name = "moxcms"
 version = "0.8.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -5231,9 +5242,12 @@ dependencies = [
 name = "settings_ui"
 version = "0.1.0"
 dependencies = [
+ "client",
  "gpui",
  "keymap",
+ "model_picker",
  "paths",
+ "protocol",
  "settings",
  "theme",
  "ui",
@@ -5753,6 +5767,7 @@ dependencies = [
  "image",
  "keymap",
  "markdown",
+ "model_picker",
  "protocol",
  "serde_json",
  "settings",

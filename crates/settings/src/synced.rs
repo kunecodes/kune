@@ -24,6 +24,15 @@ pub struct SyncedSettings {
     // The access new threads start with, as the protocol spells it (`full_access`); the last
     // one picked. `None` leaves it to the harness.
     pub default_access: Option<String>,
+    // The model short text (titles, commit messages) is written with. `None` leaves it to
+    // whatever asks.
+    pub text_generation_model: Option<ModelRef>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ModelRef {
+    pub harness: String,
+    pub model: String,
 }
 
 impl Default for SyncedSettings {
@@ -36,6 +45,7 @@ impl Default for SyncedSettings {
             default_worktree: false,
             starred_models: Vec::new(),
             default_access: None,
+            text_generation_model: None,
         }
     }
 }

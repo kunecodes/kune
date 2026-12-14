@@ -5,8 +5,11 @@ edition.workspace = true
 
 [dependencies]
 gpui.workspace = true
+client = { path = "../client" }
 keymap = { path = "../keymap" }
+model_picker = { path = "../model_picker" }
 paths = { path = "../paths" }
+protocol = { path = "../protocol" }
 settings = { path = "../settings" }
 theme = { path = "../theme" }
 ui = { path = "../ui" }

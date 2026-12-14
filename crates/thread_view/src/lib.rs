@@ -2,7 +2,6 @@ mod access;
 mod attachments;
 mod blocks;
 mod composer;
-mod model_picker;
 mod motion;
 mod status;
 mod thread_view;
@@ -37,7 +36,7 @@ const CYCLE_ACCESS_CONTEXT: &str = "(ThreadView > TextInput) || AppShell";
 // Call after `keymap::init`.
 pub fn init(cx: &mut App) {
     markdown::warm_up();
-    model_picker::bind_keys(cx);
+    model_picker::init(cx);
     keymap::register(
         cx,
         [

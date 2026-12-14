@@ -42,6 +42,7 @@ Keys are snake_case. `#[serde(default)]` on each struct fills every missing key 
 | `default_worktree` | whether new threads get their own git worktree | `false` (until the host has worktrees) |
 | `starred_models` | model IDs the model picker lists first (see [`thread_view`](thread_view.md#model-picker)) | `[]` |
 | `default_access` | the access new threads start with, as the protocol spells it (`"full_access"`); set to the last level picked (see [`thread_view`](thread_view.md#access)). `null` leaves it to the harness | `null` |
+| `text_generation_model` | `ModelRef { harness, model }` (harness ID, model ID): the model short text (titles, commit messages) is written with, picked in [settings_ui](settings_ui.md). `null` leaves it to the feature | `null` |
 
 `DeviceSettings`. Things that differ between machines:
 

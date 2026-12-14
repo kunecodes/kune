@@ -11,6 +11,7 @@ tracing.workspace = true
 client = { path = "../client" }
 keymap = { path = "../keymap" }
 markdown = { path = "../markdown" }
+model_picker = { path = "../model_picker" }
 protocol = { path = "../protocol" }
 settings = { path = "../settings" }
 theme = { path = "../theme" }

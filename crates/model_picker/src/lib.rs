@@ -15,12 +15,11 @@ use ui::{
     TextInputEvent, Tooltip, TooltipExt, harness_icon,
 };
 
-use crate::composer::CONTROL;
-
 actions!(model_picker, [SelectNext, SelectPrev, PageDown, PageUp]);
 
 const CONTEXT: &str = "ModelPicker";
 
+const CHIP: Pixels = px(28.);
 const WIDTH: Pixels = px(288.);
 const SIDE_WIDTH: Pixels = px(160.);
 const PAD: Pixels = px(4.);
@@ -33,7 +32,7 @@ const TEXT: Pixels = px(13.);
 // Its panel's padding and border: how far a footer row sits in from the card's edge.
 const INSET: Pixels = px(5.);
 
-pub(crate) fn bind_keys(cx: &mut App) {
+pub fn init(cx: &mut App) {
     let context = Some(CONTEXT);
     cx.bind_keys([
         KeyBinding::new("down", SelectNext, context),
@@ -44,16 +43,29 @@ pub(crate) fn bind_keys(cx: &mut App) {
 }
 
 type OnChange = Rc<dyn Fn(&RunConfig, &mut Window, &mut App)>;
+type TriggerFn = Box<dyn FnOnce(&TriggerState, &App) -> AnyElement>;
 
-// The composer's model chip and its card: the harness's models (starred first) with a search
-// above and the picked model's fast mode and effort below, each opening its choices in a card
-// beside it. Picking a model keeps the card open so its effort can be set next.
+pub struct TriggerState<'a> {
+    pub harness: &'a HarnessInfo,
+    pub model: &'a ModelInfo,
+    // Fitted to the harness.
+    pub config: &'a RunConfig,
+    pub open: bool,
+}
+
+// A model chip and its card: the harness's models (starred first) with a search above and the
+// picked model's fast mode and effort below, each opening its choices in a card beside it.
+// Picking a model keeps the card open so its effort can be set next.
 #[derive(IntoElement)]
-pub(crate) struct ModelPicker {
+pub struct ModelPicker {
     id: ElementId,
     harness: HarnessInfo,
     config: RunConfig,
     radius: Pixels,
+    model_only: bool,
+    side: Side,
+    align: Align,
+    trigger: Option<TriggerFn>,
     on_change: Option<OnChange>,
 }
 
@@ -65,12 +77,35 @@ impl ModelPicker {
             harness,
             config,
             radius: px(6.),
+            model_only: false,
+            side: Side::Top,
+            align: Align::End,
+            trigger: None,
             on_change: None,
         }
     }
 
     pub fn radius(mut self, radius: Pixels) -> Self {
         self.radius = radius;
+        self
+    }
+
+    pub fn model_only(mut self, model_only: bool) -> Self {
+        self.model_only = model_only;
+        self
+    }
+
+    pub fn placement(mut self, side: Side, align: Align) -> Self {
+        self.side = side;
+        self.align = align;
+        self
+    }
+
+    pub fn trigger(
+        mut self,
+        trigger: impl FnOnce(&TriggerState, &App) -> AnyElement + 'static,
+    ) -> Self {
+        self.trigger = Some(Box::new(trigger));
         self
     }
 
@@ -94,24 +129,41 @@ impl RenderOnce for ModelPicker {
             harness: self.harness,
             config: self.config,
             model,
+            model_only: self.model_only,
             on_change: self.on_change,
         });
-        let (open, trigger) = state.update(cx, |state, _| {
+        let (open, anchor) = state.update(cx, |state, _| {
             state.props = Some(props.clone());
             (state.open, state.trigger.clone())
         });
+        let trigger = match self.trigger {
+            Some(trigger) => {
+                let trigger_state = TriggerState {
+                    harness: &props.harness,
+                    model: &props.model,
+                    config: &props.config,
+                    open,
+                };
+                div()
+                    .flex_none()
+                    .child(trigger(&trigger_state, cx))
+                    .child(anchor.probe())
+                    .into_any_element()
+            }
+            None => chip(&props, self.radius, anchor, cx).into_any_element(),
+        };
 
         let content = state.clone();
         Popover::new(self.id)
-            .side(Side::Top)
-            .align(Align::End)
+            .side(self.side)
+            .align(self.align)
             .offset(px(8.))
             .open(open)
             .dismiss_on_outside_click(false)
             .on_open_change(move |open, _, cx| {
                 state.update(cx, |state, cx| state.set_open(open, cx));
             })
-            .trigger(chip(&props, self.radius, trigger, cx))
+            .trigger(trigger)
             .content(move |window, cx| content.update(cx, |state, cx| state.card(window, cx)))
             .into_any_element()
     }
@@ -122,6 +174,7 @@ struct Props {
     // Fitted to the harness.
     config: RunConfig,
     model: ModelInfo,
+    model_only: bool,
     on_change: Option<OnChange>,
 }
 
@@ -283,6 +336,9 @@ impl State {
         let Some(props) = self.props.clone() else {
             return;
         };
+        if props.model_only {
+            self.set_open(false, cx);
+        }
         if model.id == props.model.id {
             return;
         }
@@ -458,7 +514,7 @@ impl State {
         // Fast mode and effort belong to the picked model, not the highlighted one.
         let model = &props.model;
         let effort = props.config.effort.filter(|_| !model.efforts.is_empty());
-        let footer = (model.fast_mode || effort.is_some()).then(|| {
+        let footer = (!props.model_only && (model.fast_mode || effort.is_some())).then(|| {
             div()
                 .flex()
                 .flex_col()
@@ -750,19 +806,20 @@ impl State {
 fn chip(props: &Props, radius: Pixels, anchor: Anchor, cx: &App) -> impl IntoElement {
     let colors = &cx.theme().colors;
     let (hover, text) = (colors.hover, colors.text);
-    let mark = match props.config.fast_mode {
+    let mark = match props.config.fast_mode && !props.model_only {
         true => Icon::new(IconName::Bolt)
             .icon_size(IconSize::Small)
             .text_color(text)
             .into_any_element(),
         false => harness_mark(&props.harness.id).into_any_element(),
     };
-    let effort = (props.config.effort).filter(|_| !props.model.efforts.is_empty());
+    let effort =
+        (props.config.effort).filter(|_| !props.model_only && !props.model.efforts.is_empty());
     div()
         .id("model-picker-trigger")
         .group("model-picker-trigger")
         .flex_none()
-        .h(CONTROL)
+        .h(CHIP)
         .px(px(8.))
         .flex()
         .items_center()
@@ -790,7 +847,7 @@ fn chip(props: &Props, radius: Pixels, anchor: Anchor, cx: &App) -> impl IntoEle
         .child(anchor.probe())
 }
 
-fn harness_mark(id: &HarnessId) -> Icon {
+pub fn harness_mark(id: &HarnessId) -> Icon {
     harness_icon(id.as_str())
         .unwrap_or_else(|| Icon::new(IconName::ChatRound).icon_size(IconSize::Small))
 }

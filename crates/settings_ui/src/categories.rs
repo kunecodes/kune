@@ -2,16 +2,19 @@ use std::{path::Path, rc::Rc};
 
 use keymap::Command;
 
+use client::Client;
 use gpui::{
-    AnimationExt, AnyElement, App, Div, InteractiveElement, IntoElement, ParentElement,
-    RenderOnce, SharedString, SpringAnimation, SpringConfig, StatefulInteractiveElement, Styled,
+    AnimationExt, AnyElement, App, Div, InteractiveElement, IntoElement, ParentElement, RenderOnce,
+    SharedString, SpringAnimation, SpringConfig, StatefulInteractiveElement, Styled,
     Transformation, Window, div, prelude::FluentBuilder, px, radians, size,
 };
-use settings::{Settings, SyncedSettings};
+use model_picker::{ModelPicker, TriggerState, harness_mark};
+use protocol::{HarnessId, RunConfig};
+use settings::{ModelRef, Settings, SyncedSettings};
 use theme::{ActiveTheme, Theme};
 use ui::{
-    Button, ButtonSize, Color, Icon, IconName, IconSize, InputSize, Select, SelectOption, ShortcutInput, Text, TextSize,
-    Tooltip, TooltipExt,
+    Align, Button, Color, Icon, IconName, IconSize, Select, SelectOption, ShortcutInput, Side,
+    Text, TextSize, Tooltip, TooltipExt,
 };
 
 pub(crate) struct Group {
@@ -25,6 +28,11 @@ const GROUPS: &[Group] = &[
     Group {
         label: "Interface",
         categories: &[Category::Appearance, Category::Keyboard],
+        dev_only: false,
+    },
+    Group {
+        label: "Agents",
+        categories: &[Category::Chats],
         dev_only: false,
     },
     Group {
@@ -44,6 +52,7 @@ pub(crate) fn groups() -> impl Iterator<Item = &'static Group> {
 pub(crate) enum Category {
     Appearance,
     Keyboard,
+    Chats,
     Files,
 }
 
@@ -56,6 +65,7 @@ impl Category {
         match self {
             Category::Appearance => "Appearance",
             Category::Keyboard => "Keyboard",
+            Category::Chats => "Chats",
             Category::Files => "Files",
         }
     }
@@ -64,6 +74,7 @@ impl Category {
         match self {
             Category::Appearance => IconName::Palette,
             Category::Keyboard => IconName::Keyboard,
+            Category::Chats => IconName::ChatRound,
             Category::Files => IconName::Folder,
         }
     }
@@ -76,6 +87,11 @@ impl Category {
                 theme_row,
             )],
             Category::Keyboard => keymap::commands(cx).iter().map(shortcut_item).collect(),
+            Category::Chats => vec![Item::new(
+                "Text generation",
+                &["model", "title", "commit", "summary"],
+                text_model_row,
+            )],
             Category::Files => vec![
                 Item::new(
                     "Settings file",
@@ -311,10 +327,9 @@ fn theme_row(cx: &App) -> AnyElement {
             let default = default.clone();
             cx.update_settings(|settings| settings.theme = default);
         },
-        div().w(px(160.)).child(
+        div().w(px(180.)).child(
             Select::new("settings-theme", options)
                 .value(Some(current))
-                .size(InputSize::Small)
                 .full_width(true)
                 .on_change(|stem: &SharedString, _, cx| {
                     let stem = stem.to_string();
@@ -322,6 +337,100 @@ fn theme_row(cx: &App) -> AnyElement {
                 }),
         ),
     )
+}
+
+const TEXT_MODEL_LABEL: &str = "Text generation";
+const TEXT_MODEL_DESCRIPTION: &str = "Writes titles, commit messages and other short text";
+
+// The saved harness while the host still offers it, else the default one.
+fn text_model_row(cx: &App) -> AnyElement {
+    let saved = cx.settings().text_generation_model.clone();
+    let host = Client::global(cx).host_store().read(cx);
+    let harness = (saved.as_ref())
+        .and_then(|saved| host.harness(&HarnessId::new(saved.harness.clone())))
+        .or_else(|| host.harness(&HarnessId::new(cx.settings().default_harness.clone())))
+        .filter(|harness| !harness.models.is_empty())
+        .cloned();
+    let modified = saved.is_some();
+    let reset = |cx: &mut App| cx.update_settings(|settings| settings.text_generation_model = None);
+
+    let Some(harness) = harness else {
+        return setting_row(
+            TEXT_MODEL_LABEL,
+            TEXT_MODEL_DESCRIPTION,
+            modified,
+            reset,
+            model_trigger(None, false, true, cx),
+        );
+    };
+    let config = RunConfig {
+        model: (saved)
+            .filter(|saved| saved.harness == harness.id.as_str())
+            .map(|saved| saved.model),
+        ..RunConfig::default()
+    };
+    let harness_id = harness.id.clone();
+    setting_row(
+        TEXT_MODEL_LABEL,
+        TEXT_MODEL_DESCRIPTION,
+        modified,
+        reset,
+        ModelPicker::new("settings-text-model", harness, &config)
+            .model_only(true)
+            .placement(Side::Bottom, Align::End)
+            .trigger(|state, cx| model_trigger(Some(state), state.open, false, cx))
+            .on_change(move |config, _, cx| {
+                let Some(model) = config.model.clone() else {
+                    return;
+                };
+                let harness = harness_id.to_string();
+                cx.update_settings(|settings| {
+                    settings.text_generation_model = Some(ModelRef { harness, model })
+                });
+            }),
+    )
+}
+
+// Drawn like the theme's `Select`, with the harness's mark.
+fn model_trigger(state: Option<&TriggerState>, open: bool, disabled: bool, cx: &App) -> AnyElement {
+    let colors = cx.theme().colors.clone();
+    let border = if open { colors.muted } else { colors.border };
+    let hover_border = colors.muted.opacity(0.6);
+    div()
+        .w(px(180.))
+        .h(px(28.))
+        .flex()
+        .items_center()
+        .gap(px(6.))
+        .px(px(10.))
+        .rounded(px(6.))
+        .text_size(px(13.))
+        .line_height(px(18.))
+        .bg(colors.raised)
+        .border_1()
+        .border_color(border)
+        .whitespace_nowrap()
+        .map(|this| match disabled {
+            true => this.opacity(0.5),
+            false => this.cursor_pointer().when(!open, |this| {
+                this.hover(move |style| style.border_color(hover_border))
+            }),
+        })
+        .children(state.map(|state| harness_mark(&state.harness.id)))
+        .child(div().flex_1().min_w_0().truncate().map(|this| {
+            match state {
+                Some(state) => this
+                    .text_color(colors.text)
+                    .child(state.model.label.clone()),
+                None => this.text_color(colors.muted).child("No models available"),
+            }
+        }))
+        .child(
+            Icon::new(IconName::ChevronsUpDown)
+                .icon_size(IconSize::XSmall)
+                .color(Color::Muted),
+        )
+        .into_any_element()
 }
 
 fn shortcut_item(command: &Command) -> Item {
@@ -388,7 +497,6 @@ fn settings_file_row(_: &App) -> AnyElement {
         display_path(paths::settings_file()),
         Button::new("settings-open-file")
             .label("Open")
-            .size(ButtonSize::Small)
             .on_click(|_, _, cx| {
                 settings::ensure_settings_file(cx);
                 cx.open_with_system(paths::settings_file());
@@ -402,7 +510,6 @@ fn data_folder_row(_: &App) -> AnyElement {
         display_path(paths::home_dir()),
         Button::new("settings-open-folder")
             .label("Open")
-            .size(ButtonSize::Small)
             .on_click(|_, _, cx| cx.open_with_system(paths::home_dir())),
     )
 }

@@ -11,7 +11,7 @@ pub use device::{
     DeviceSettings, DisplayState, Rect, SavedTab, TabsState, WindowMode, WindowState,
     WorkbenchState,
 };
-pub use synced::SyncedSettings;
+pub use synced::{ModelRef, SyncedSettings};
 
 use file::Loaded;
 

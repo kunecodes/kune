@@ -9,6 +9,8 @@ The settings dialog. A separate crate because `settings` sits below `theme` and 
 │ Interface      │  │ Theme                   [ Dark    ⇅ ] │  │
 │ ◐ Appearance   │  │ Colors for the whole app              │  │
 │ ⌨ Keyboard     │  ╰───────────────────────────────────────╯  │
+│ Agents         │                                             │
+│ ◌ Chats        │                                             │
 │ Developer      │                                             │
 │ ▢ Files        │                                             │
 └────────────────┴─────────────────────────────────────────────┘
@@ -31,7 +33,7 @@ The settings dialog. A separate crate because `settings` sits below `theme` and 
 A `bare` `ui::Modal`, `XLarge` (880px) by 560px, split in two. Sized like the app's own sidebar rather than a page:
 
 - Sidebar (200px, `surface`, border on the right, scrolls): a `Small` clearable search input, then the categories under group headings (`XSmall` medium muted, like the app sidebar's "Projects"). Category rows are 28px with 1px between them: `Small` icon and `Small` label, both muted until selected; the selected row gets the `hover` background, others 60% of it on hover.
-- Content (`bg`): a 48px borderless header with the title (`Large` semibold, 28px in) and a small ghost ×, then the settings in cards (`surface`, `border`, 8px corners, rows split by dividers) with 28px side padding. Each run of items sharing a `section` is one card under that heading (`XSmall` medium muted), 20px between cards. Rows: 14px side / 10px vertical padding, label (13px) over a muted `Small` description on the left, control on the right (`Small` selects and buttons). Scrolls with a `Scrollbar`.
+- Content (`bg`): a 48px borderless header with the title (`Large` semibold, 28px in) and a small ghost ×, then the settings in cards (`surface`, `border`, 8px corners, rows split by dividers) with 28px side padding. Each run of items sharing a `section` is one card under that heading (`XSmall` medium muted), 20px between cards. Rows: 14px side / 10px vertical padding, label (13px) over a muted `Small` description on the left, control on the right (default-size selects and buttons). Scrolls with a `Scrollbar`.
 - A setting that differs from its `SyncedSettings::default()` value shows a 6px `text` dot 4px after its label. Hovering it swaps the dot for the `reset` icon ("Reset to default" tooltip); clicking writes the default back. Both moves run on a spring (the same feel as `ui`'s toggles): the dot grows in or shrinks away, and the icon fades in while scaling up from 60% and turning back from 45°. The slot stays mounted while unmodified so a reset can animate out. A newly shown dialog starts settled.
 - The state (`SettingsView`: search input, selected category, scroll) lives in element state under the modal's id, so it survives closing. Each time it opens the search is cleared and focused; the category stays.
 
@@ -48,6 +50,7 @@ A `bare` `ui::Modal`, `XLarge` (880px) by 560px, split in two. Sized like the ap
 | --- | --- | --- | --- | --- |
 | Interface | Appearance | Theme | `Select` of `theme::builtin_names()`, labeled by each theme's `name` | `settings.theme` |
 | Interface | Keyboard | One per [`keymap`](keymap.md) command, under its group | `ui::ShortcutInput` | `settings.keybindings` via `keymap::set_keys` |
+| Agents | Chats | Text generation | `ModelPicker` (model only), see [Chats](#chats) | `settings.text_generation_model` |
 | Developer | Files | Settings file | Open: `settings::ensure_settings_file` then `open_with_system` | — |
 | Developer | Files | Data folder | Open: `open_with_system(paths::home_dir())` | — |
 
@@ -59,7 +62,11 @@ Built from `keymap::commands(cx)`, so a crate's commands show up here as soon as
 
 Groups with `dev_only: true` (Developer) show in debug builds only, in the sidebar and in search.
 
+### Chats
+
+In the Agents group, with a chat bubble. Text generation (the model Kune writes short text with, outside threads) is a [`ModelPicker`](model_picker.md) with `model_only` (no effort or fast mode) opening below, right-aligned, with its own trigger drawn like the theme's `Select` (180px, the harness's mark, the model's label, `chevrons-up-down`). Its harness is the saved one while the host offers it, else `settings.default_harness`; with nothing saved it shows the harness's default model and no reset dot. While no harness with models is known, the trigger is dimmed and says "No models available". The view re-renders when the [`HostStore`](client.md) changes, so the harnesses arriving fill it in.
+
 ## Dependencies
 
 - `gpui`
-- [`keymap`](keymap.md), [`paths`](paths.md), [`settings`](settings.md), [`theme`](theme.md), [`ui`](ui.md)
+- [`client`](client.md), [`keymap`](keymap.md), [`model_picker`](model_picker.md), [`paths`](paths.md), [`protocol`](protocol.md), [`settings`](settings.md), [`theme`](theme.md), [`ui`](ui.md)
