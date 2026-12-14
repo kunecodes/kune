@@ -6,6 +6,7 @@ use gpui::{
 use settings_ui::SettingsModal;
 use sidebar::Sidebar;
 use theme::ActiveTheme;
+use thread_view::CycleAccess;
 use workspace::Workspace;
 
 use crate::{
@@ -113,6 +114,18 @@ impl AppShell {
         Workspace::global(cx).update(cx, |workspace, cx| workspace.go_forward(window, cx));
     }
 
+    // Focus outside the thread view (sidebar, top bar, nothing in particular) still switches
+    // the shown thread's access.
+    fn cycle_access(&mut self, _: &CycleAccess, _: &mut Window, cx: &mut Context<Self>) {
+        let view = Workspace::global(cx)
+            .read(cx)
+            .active_tab()
+            .map(|tab| tab.view().clone());
+        if let Some(view) = view {
+            view.update(cx, |view, cx| view.cycle_access(cx));
+        }
+    }
+
     fn toggle_left_sidebar(
         &mut self,
         _: &ToggleLeftSidebar,
@@ -158,6 +171,7 @@ impl Render for AppShell {
             .on_action(cx.listener(Self::activate_last_tab))
             .on_action(cx.listener(Self::go_back))
             .on_action(cx.listener(Self::go_forward))
+            .on_action(cx.listener(Self::cycle_access))
             .on_mouse_down(
                 MouseButton::Navigate(NavigationDirection::Back),
                 cx.listener(|this, _, window, cx| this.go_back(&GoBack, window, cx)),

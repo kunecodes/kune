@@ -81,6 +81,9 @@ pub struct HarnessInfo {
     pub models: Vec<ModelInfo>,
     #[serde(default)]
     pub default_model: Option<String>,
+    // Most careful first; the first is the default.
+    #[serde(default)]
+    pub access: Vec<Access>,
 }
 
 impl HarnessInfo {
@@ -92,8 +95,19 @@ impl HarnessInfo {
     }
 
     pub fn fit(&self, config: &RunConfig) -> RunConfig {
+        let access = match self.access.first() {
+            Some(&default) => Some(
+                (config.access)
+                    .filter(|access| self.access.contains(access))
+                    .unwrap_or(default),
+            ),
+            None => config.access,
+        };
         let Some(model) = self.model(config) else {
-            return config.clone();
+            return RunConfig {
+                access,
+                ..config.clone()
+            };
         };
         RunConfig {
             model: Some(model.id.clone()),
@@ -101,7 +115,44 @@ impl HarnessInfo {
                 .filter(|effort| model.efforts.contains(effort))
                 .or_else(|| model.default_effort()),
             fast_mode: config.fast_mode && model.fast_mode,
+            access,
         }
+    }
+}
+
+// Kune's levels; each harness maps the ones it offers onto its own modes.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Access {
+    Supervised,
+    AcceptEdits,
+    Auto,
+    FullAccess,
+    #[serde(other)]
+    Unknown,
+}
+
+impl Access {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Access::Supervised => "supervised",
+            Access::AcceptEdits => "accept_edits",
+            Access::Auto => "auto",
+            Access::FullAccess => "full_access",
+            Access::Unknown => "unknown",
+        }
+    }
+
+    pub fn parse(value: &str) -> Self {
+        [
+            Access::Supervised,
+            Access::AcceptEdits,
+            Access::Auto,
+            Access::FullAccess,
+        ]
+        .into_iter()
+        .find(|access| access.as_str() == value)
+        .unwrap_or(Access::Unknown)
     }
 }
 
@@ -158,6 +209,16 @@ pub struct RunConfig {
     pub model: Option<String>,
     pub effort: Option<Effort>,
     pub fast_mode: bool,
+    pub access: Option<Access>,
+}
+
+impl RunConfig {
+    // Access changes apply to a live session; the rest need a new one.
+    pub fn needs_restart(&self, other: &RunConfig) -> bool {
+        self.model != other.model
+            || self.effort != other.effort
+            || self.fast_mode != other.fast_mode
+    }
 }
 
 #[derive(Clone, PartialEq, Eq, Debug, Serialize, Deserialize)]
@@ -458,18 +519,21 @@ mod tests {
                 model("mid", &[Effort::Low, Effort::Medium], false),
             ],
             default_model: Some("big".into()),
+            access: vec![],
         };
         let fit = |model: Option<&str>, effort, fast_mode| {
             info.fit(&RunConfig {
                 model: model.map(Into::into),
                 effort,
                 fast_mode,
+                access: None,
             })
         };
         let config = |model: &str, effort, fast_mode| RunConfig {
             model: Some(model.into()),
             effort,
             fast_mode,
+            access: None,
         };
 
         assert_eq!(
@@ -498,7 +562,69 @@ mod tests {
             model: Some("x".into()),
             effort: Some(Effort::Max),
             fast_mode: true,
+            access: Some(Access::FullAccess),
         };
         assert_eq!(bare.fit(&config), config);
+    }
+
+    #[test]
+    fn access_fits_the_harness() {
+        let info = HarnessInfo {
+            id: HarnessId::CLAUDE_CODE,
+            name: "Claude Code".into(),
+            available: true,
+            version: None,
+            models: vec![],
+            default_model: None,
+            access: vec![Access::Supervised, Access::FullAccess],
+        };
+        let fit = |access| {
+            info.fit(&RunConfig {
+                access,
+                ..RunConfig::default()
+            })
+        };
+        assert_eq!(fit(None).access, Some(Access::Supervised));
+        assert_eq!(
+            fit(Some(Access::FullAccess)).access,
+            Some(Access::FullAccess)
+        );
+        assert_eq!(fit(Some(Access::Auto)).access, Some(Access::Supervised));
+        assert_eq!(fit(Some(Access::Unknown)).access, Some(Access::Supervised));
+
+        let parsed: Access = serde_json::from_str("\"read_only\"").unwrap();
+        assert_eq!(parsed, Access::Unknown);
+        assert_eq!(Access::parse("read_only"), Access::Unknown);
+        for access in [
+            Access::Supervised,
+            Access::AcceptEdits,
+            Access::Auto,
+            Access::FullAccess,
+        ] {
+            assert_eq!(serde_json::to_value(access).unwrap(), access.as_str());
+            assert_eq!(Access::parse(access.as_str()), access);
+        }
+        assert_eq!(
+            serde_json::to_value(Access::AcceptEdits).unwrap(),
+            "accept_edits"
+        );
+    }
+
+    #[test]
+    fn only_access_changes_skip_a_restart() {
+        let config = RunConfig {
+            model: Some("a".into()),
+            ..RunConfig::default()
+        };
+        let access = RunConfig {
+            access: Some(Access::FullAccess),
+            ..config.clone()
+        };
+        assert!(!config.needs_restart(&access));
+        let model = RunConfig {
+            model: Some("b".into()),
+            ..config.clone()
+        };
+        assert!(config.needs_restart(&model));
     }
 }

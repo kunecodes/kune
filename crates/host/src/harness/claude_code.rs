@@ -16,8 +16,8 @@ use self::{parser::Parser, process::Process};
 use super::{Harness, HarnessError, HarnessOutput, HarnessSession, StartOptions};
 
 // `--permission-prompt-tool stdio` is undocumented but needed: without it `--permission-prompts
-// host` denies every prompt instead of sending `can_use_tool` requests. The mode is forced to
-// `manual` so a user's default (e.g. `bypassPermissions`) can't skip Kune's approvals.
+// host` denies every prompt instead of sending `can_use_tool` requests. Allowing
+// `bypassPermissions` only lets the session switch to it; the mode comes from the config.
 const ARGS: &[&str] = &[
     "-p",
     "--input-format",
@@ -30,8 +30,7 @@ const ARGS: &[&str] = &[
     "host",
     "--permission-prompt-tool",
     "stdio",
-    "--permission-mode",
-    "manual",
+    "--allow-dangerously-skip-permissions",
 ];
 
 pub struct ClaudeCode {
@@ -73,6 +72,7 @@ impl Harness for ClaudeCode {
             version: self.version.get().cloned(),
             models: models::catalog(),
             default_model: Some(models::DEFAULT_MODEL.to_owned()),
+            access: models::ACCESS.to_vec(),
         }
     }
 

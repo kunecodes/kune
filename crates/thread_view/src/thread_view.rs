@@ -12,9 +12,10 @@ use gpui::{
 };
 use markdown::Markdown;
 use protocol::{
-    Approval, ApprovalDecision, ApprovalId, ContentBlock, DEFAULT_THREAD_TITLE, HarnessId, ItemId,
-    ItemKind, ItemStatus, ProjectId, RunConfig, ThreadId,
+    Access, Approval, ApprovalDecision, ApprovalId, ContentBlock, DEFAULT_THREAD_TITLE, HarnessId,
+    HarnessInfo, ItemId, ItemKind, ItemStatus, ProjectId, RunConfig, ThreadId,
 };
+use settings::Settings;
 use theme::ActiveTheme;
 use ui::{
     Button, ButtonSize, ButtonVariant, Color, IconName, IconSize, InputSize, Scrollbar, Shelf,
@@ -23,7 +24,9 @@ use ui::{
 };
 
 use crate::{
-    AllowApproval, AllowApprovalForSession, CONTEXT, DenyApproval, Interrupt, StopSession,
+    AllowApproval, AllowApprovalForSession, CONTEXT, CycleAccess, DenyApproval, Interrupt,
+    StopSession,
+    access::{self, Flip},
     blocks::{self, Block, Fold},
     composer::{self, SendMode, Shape},
     model_picker::ModelPicker,
@@ -81,6 +84,7 @@ pub struct ThreadView {
     list: ListState,
     composer: Entity<TextInput>,
     shape: Shape,
+    access_flip: Flip,
     expanded: HashSet<Fold>,
     // The list's rows, derived from the store's items; the list holds one entry per block.
     blocks: Vec<Block>,
@@ -131,11 +135,15 @@ impl ThreadView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
+        let access = cx.settings().default_access.as_deref().map(Access::parse);
         let draft = Draft {
             project_id,
             harness,
             worktree,
-            config: RunConfig::default(),
+            config: RunConfig {
+                access,
+                ..RunConfig::default()
+            },
         };
         Self::build(Mode::Draft(draft), window, cx)
     }
@@ -188,6 +196,7 @@ impl ThreadView {
             list,
             composer,
             shape: Shape::default(),
+            access_flip: Flip::default(),
             expanded: HashSet::new(),
             blocks: Vec::new(),
             dirty: None,
@@ -735,7 +744,8 @@ impl ThreadView {
         Some(item)
     }
 
-    fn model_picker(&self, radius: Pixels, cx: &mut Context<Self>) -> Option<ModelPicker> {
+    // The harness and the config as picked (unfitted); `None` until the harness is known.
+    fn harness_config(&self, cx: &App) -> Option<(HarnessInfo, RunConfig)> {
         let host = self.host_store.read(cx);
         let (harness, config) = match &self.mode {
             Mode::Draft(draft) => (&draft.harness, &draft.config),
@@ -744,7 +754,57 @@ impl ThreadView {
                 (&thread.harness, &thread.config)
             }
         };
-        let (harness, config) = (host.harness(harness)?.clone(), config.clone());
+        Some((host.harness(harness)?.clone(), config.clone()))
+    }
+
+    fn access_trigger(
+        &mut self,
+        radius: Pixels,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
+        let (harness, config) = self.harness_config(cx)?;
+        let current = harness.fit(&config).access?;
+        let next = access::next(&access::levels(&harness), current);
+        let progress = self.access_flip.progress(current, window, cx);
+        let keys = keymap::keys_for(&CycleAccess, cx);
+        let on_click = cx.listener(|this, _, _, cx| {
+            this.cycle_access(cx);
+        });
+        let trigger = access::trigger(current, next, progress, radius, keys, on_click, cx);
+        Some(trigger.into_any_element())
+    }
+
+    // Goes to the harness's next access level and makes it the default for new threads.
+    // `false` if there's no other level to go to.
+    pub fn cycle_access(&mut self, cx: &mut Context<Self>) -> bool {
+        let Some((harness, config)) = self.harness_config(cx) else {
+            return false;
+        };
+        let next = (harness.fit(&config).access)
+            .and_then(|current| access::next(&access::levels(&harness), current));
+        let Some(next) = next else {
+            return false;
+        };
+        cx.update_settings(|settings| settings.default_access = Some(next.as_str().to_owned()));
+        self.set_config(
+            RunConfig {
+                access: Some(next),
+                ..config
+            },
+            cx,
+        );
+        true
+    }
+
+    fn on_cycle_access(&mut self, _: &CycleAccess, _: &mut Window, cx: &mut Context<Self>) {
+        if !self.cycle_access(cx) {
+            cx.propagate();
+        }
+    }
+
+    fn model_picker(&self, radius: Pixels, cx: &mut Context<Self>) -> Option<ModelPicker> {
+        let (harness, config) = self.harness_config(cx)?;
         let picker = ModelPicker::new("composer-model", harness, &config)
             .radius(radius)
             .on_change(
@@ -767,7 +827,7 @@ impl ThreadView {
             let Err(err) = set.await else {
                 return;
             };
-            tracing::warn!(%thread_id, "couldn't change the model: {err}");
+            tracing::warn!(%thread_id, "couldn't change the thread's config: {err}");
             this.update(cx, |this, cx| {
                 this.error = Some(err.to_string().into());
                 cx.notify();
@@ -1079,6 +1139,7 @@ impl ThreadView {
                 sending: self.sending,
             }
         };
+        let access = self.access_trigger(frame.control_radius, window, cx);
         let picker = self.model_picker(frame.control_radius, cx);
         let stop = matches!(mode, SendMode::Stop { .. });
         let send = composer::send_button(
@@ -1097,7 +1158,7 @@ impl ThreadView {
             .flex()
             .items_center()
             .gap(px(2.))
-            .child(composer::access_trigger(frame.control_radius, cx))
+            .children(access)
             .children(picker)
             .child(send)
             .child(self.shape.measure_controls());
@@ -1187,6 +1248,7 @@ impl Render for ThreadView {
             .on_action(cx.listener(Self::allow))
             .on_action(cx.listener(Self::allow_for_session))
             .on_action(cx.listener(Self::deny))
+            .on_action(cx.listener(Self::on_cycle_access))
             .size_full()
             .flex()
             .flex_col();

@@ -1,4 +1,4 @@
-use protocol::{Effort, ModelInfo, RunConfig};
+use protocol::{Access, Effort, ModelInfo, RunConfig};
 use serde_json::{Map, Value};
 
 const EFFORTS: &[Effort] = &[
@@ -77,10 +77,32 @@ pub(super) fn catalog() -> Vec<ModelInfo> {
     ]
 }
 
-// Fast mode goes in as inline `--settings`, layered over the user's own; anything unset is
-// left out so theirs stands.
+// `plan` and `dontAsk` aren't offered.
+pub(super) const ACCESS: &[Access] = &[
+    Access::Supervised,
+    Access::AcceptEdits,
+    Access::Auto,
+    Access::FullAccess,
+];
+
+// Always set, so a user's default mode (e.g. `bypassPermissions`) can't skip Kune's
+// approvals. `manual` is what Claude reports back as `default`.
+pub(super) fn permission_mode(access: Option<Access>) -> &'static str {
+    match access {
+        Some(Access::AcceptEdits) => "acceptEdits",
+        Some(Access::Auto) => "auto",
+        Some(Access::FullAccess) => "bypassPermissions",
+        Some(Access::Supervised | Access::Unknown) | None => "manual",
+    }
+}
+
+// The permission mode, then the rest. Fast mode goes in as inline `--settings`, layered over
+// the user's own; anything else unset is left out so theirs stands.
 pub(super) fn config_args(config: &RunConfig) -> Vec<String> {
-    let mut args = Vec::new();
+    let mut args = vec![
+        "--permission-mode".into(),
+        permission_mode(config.access).into(),
+    ];
     if let Some(model) = config.model.as_deref().filter(|m| !m.is_empty()) {
         args.extend(["--model".into(), model.into()]);
     }
@@ -101,15 +123,21 @@ mod tests {
 
     #[test]
     fn the_config_becomes_flags() {
-        assert!(config_args(&RunConfig::default()).is_empty());
+        assert_eq!(
+            config_args(&RunConfig::default()),
+            ["--permission-mode", "manual"]
+        );
         let config = RunConfig {
             model: Some("claude-opus-5-5".into()),
             effort: Some(Effort::XHigh),
             fast_mode: true,
+            access: Some(Access::FullAccess),
         };
         assert_eq!(
             config_args(&config),
             [
+                "--permission-mode",
+                "bypassPermissions",
                 "--model",
                 "claude-opus-5-5",
                 "--effort",

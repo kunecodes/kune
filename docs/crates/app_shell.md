@@ -43,6 +43,7 @@ The window's layout: the top bar, the rail and the workbench. Named `app_shell` 
 - `AddProject` calls `sidebar::add_project` (the system folder picker, then `Client::create_project`).
 - `NewThread` calls `Workspace::new_thread` with `Sidebar::selected_project`; with no projects it does nothing.
 - The tab actions call the matching methods on `Workspace::global`. They're handled here rather than in the workspace so they work wherever focus is (the sidebar, a tab). The mouse back / forward buttons go back / forward too.
+- [`thread_view::CycleAccess`](thread_view.md#access) reaching the shell (focus outside the thread view) calls `ThreadView::cycle_access` on the active tab's view.
 
 ```rust
 cx.open_window(options, |window, cx| cx.new(|cx| AppShell::new(window, cx)))
@@ -72,4 +73,4 @@ cx.open_window(options, |window, cx| cx.new(|cx| AppShell::new(window, cx)))
 
 - `gpui`
 - `tracing`
-- [`command_palette`](command_palette.md), [`keymap`](keymap.md), [`platform`](platform.md), [`settings`](settings.md), [`settings_ui`](settings_ui.md), [`sidebar`](sidebar.md), [`theme`](theme.md), [`ui`](ui.md), [`workspace`](workspace.md)
+- [`command_palette`](command_palette.md), [`keymap`](keymap.md), [`platform`](platform.md), [`settings`](settings.md), [`settings_ui`](settings_ui.md), [`sidebar`](sidebar.md), [`theme`](theme.md), [`thread_view`](thread_view.md), [`ui`](ui.md), [`workspace`](workspace.md)

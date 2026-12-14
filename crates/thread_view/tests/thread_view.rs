@@ -5,11 +5,13 @@ use futures::{FutureExt, future::BoxFuture};
 use gpui::TestAppContext;
 use host::{FakeHarness, Host, HostConfig};
 use identity::Identity;
-use protocol::{ItemKind, ItemStatus, Project};
+use protocol::{Access, ItemKind, ItemStatus, Project};
 use settings::{DeviceSettings, SyncedSettings};
 use tempfile::TempDir;
 use theme::Theme;
-use thread_view::{AllowApprovalForSession, DenyApproval, ThreadView, ThreadViewEvent};
+use thread_view::{
+    AllowApprovalForSession, CycleAccess, DenyApproval, ThreadView, ThreadViewEvent,
+};
 
 struct InProcessTransport(Arc<Host>);
 
@@ -242,5 +244,48 @@ async fn approvals_are_answered_from_the_view(cx: &mut TestAppContext) {
         store.items().len() == 8 && store.active_turn().is_none()
     })
     .await;
+    setup.host.shutdown().await;
+}
+
+#[gpui::test]
+async fn cycling_access_carries_into_the_thread_and_its_session(cx: &mut TestAppContext) {
+    let setup = setup(FakeHarness::new().asking(), cx).await;
+    let project_id = setup.project.id;
+    let host_store = cx.update(|cx| Client::global(cx).host_store());
+    cx.condition(&host_store, |store, _| {
+        store.harness(&FakeHarness::id()).is_some()
+    })
+    .await;
+    let (view, cx) = cx.add_window_view(|window, cx| {
+        ThreadView::draft(project_id, FakeHarness::id(), false, window, cx)
+    });
+    view.update_in(cx, |view, window, cx| view.focus_composer(window, cx));
+
+    // The fake offers supervised, then full access, which doesn't ask.
+    cx.dispatch_action(CycleAccess);
+    cx.simulate_input("Make the file");
+    cx.simulate_keystrokes("enter");
+    cx.condition(&view, |view, _| view.thread_id().is_some())
+        .await;
+    let thread_id = view.read_with(cx, |view, _| view.thread_id().unwrap());
+    let store = view.read_with(cx, |view, _| view.store().unwrap().clone());
+    cx.condition(&store, |store, _| {
+        store.items().len() == 2 && store.active_turn().is_none()
+    })
+    .await;
+    let access = host_store.read_with(cx, |store, _| {
+        store.thread(thread_id).unwrap().config.access
+    });
+    assert_eq!(access, Some(Access::FullAccess));
+
+    cx.dispatch_action(CycleAccess);
+    cx.condition(&host_store, move |store, _| {
+        store.thread(thread_id).unwrap().config.access == Some(Access::Supervised)
+    })
+    .await;
+    cx.simulate_input("Again");
+    cx.simulate_keystrokes("enter");
+    cx.condition(&store, |store, _| !store.pending_approvals().is_empty())
+        .await;
     setup.host.shutdown().await;
 }

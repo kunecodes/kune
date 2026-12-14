@@ -1,7 +1,7 @@
 use protocol::{
-    Approval, ApprovalDecision, ApprovalId, ContentBlock, EndReason, HarnessId, HarnessInfo, Item,
-    ItemKind, ItemStatus, SessionId, ThreadDelta, ThreadEvent, Timestamp, ToolCall, ToolKind,
-    TurnId, TurnOutcome, Usage,
+    Access, Approval, ApprovalDecision, ApprovalId, ContentBlock, EndReason, HarnessId,
+    HarnessInfo, Item, ItemKind, ItemStatus, SessionId, ThreadDelta, ThreadEvent, Timestamp,
+    ToolCall, ToolKind, TurnId, TurnOutcome, Usage,
 };
 use serde_json::json;
 use tokio::sync::mpsc;
@@ -45,7 +45,7 @@ impl FakeHarness {
     }
 
     // Turns run a `Bash` tool call that needs approval before the reply, until one is
-    // allowed for the session.
+    // allowed for the session or the access is full.
     pub fn asking(mut self) -> Self {
         self.ask = true;
         self
@@ -73,6 +73,7 @@ impl Harness for FakeHarness {
             version: Some("0.0.0".into()),
             models: Vec::new(),
             default_model: None,
+            access: vec![Access::Supervised, Access::FullAccess],
         }
     }
 
@@ -90,6 +91,7 @@ impl Harness for FakeHarness {
             reply: self.reply.clone(),
             hold: self.hold,
             ask: self.ask,
+            access: options.config.access,
             ignore_stop: self.ignore_stop,
             input: io.input,
             output: io.output,
@@ -116,6 +118,7 @@ struct Script {
     reply: String,
     hold: bool,
     ask: bool,
+    access: Option<Access>,
     ignore_stop: bool,
     input: mpsc::Receiver<HarnessInput>,
     output: mpsc::Sender<HarnessOutput>,
@@ -126,6 +129,10 @@ impl Script {
         let end = loop {
             let result = match self.input.recv().await {
                 Some(HarnessInput::UserMessage(content)) => self.turn(content).await,
+                Some(HarnessInput::SetAccess(access)) => {
+                    self.access = Some(access);
+                    Ok(())
+                }
                 Some(HarnessInput::Stop) if !self.ignore_stop => Err(End::Stopped),
                 Some(_) => Ok(()),
                 None => Err(End::Gone),
@@ -155,6 +162,7 @@ impl Script {
         self.event(ThreadEvent::ItemCompleted(message)).await?;
 
         if self.ask
+            && self.access != Some(Access::FullAccess)
             && let Answer::Interrupted = self.ask_approval(turn_id).await?
         {
             return self.complete(turn_id, TurnOutcome::Interrupted).await;
@@ -244,6 +252,7 @@ impl Script {
                 Some(HarnessInput::Interrupt) => {
                     break (ApprovalDecision::Deny, Answer::Interrupted);
                 }
+                Some(HarnessInput::SetAccess(access)) => self.access = Some(access),
                 Some(HarnessInput::Stop) if !self.ignore_stop => return Err(End::Stopped),
                 Some(_) => {}
                 None => return Err(End::Gone),
@@ -275,6 +284,7 @@ impl Script {
         loop {
             match self.input.recv().await {
                 Some(HarnessInput::Interrupt) => return Ok(()),
+                Some(HarnessInput::SetAccess(access)) => self.access = Some(access),
                 Some(HarnessInput::Stop) if !self.ignore_stop => return Err(End::Stopped),
                 Some(_) => {}
                 None => return Err(End::Gone),

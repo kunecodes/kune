@@ -4,8 +4,8 @@ mod fake;
 use std::{io, path::PathBuf};
 
 use protocol::{
-    ApprovalDecision, ApprovalId, ContentBlock, EndReason, HarnessInfo, RunConfig, SessionId,
-    ThreadDelta, ThreadEvent, ThreadId,
+    Access, ApprovalDecision, ApprovalId, ContentBlock, EndReason, HarnessInfo, RunConfig,
+    SessionId, ThreadDelta, ThreadEvent, ThreadId,
 };
 use tokio::sync::mpsc;
 
@@ -66,6 +66,8 @@ pub enum HarnessInput {
         decision: ApprovalDecision,
     },
     Interrupt,
+    // Applies to the live session, turn or not; only ever one the harness offers.
+    SetAccess(Access),
     Stop,
 }
 

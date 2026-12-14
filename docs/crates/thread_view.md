@@ -28,7 +28,7 @@ One open thread, or a new thread's draft, as a workspace tab: the timeline above
 
 ## API
 
-- `thread_view::init(cx)`: binds the model picker's keys and registers the `Interrupt`, `StopSession`, `AllowApproval`, `AllowApprovalForSession` and `DenyApproval` commands. Call once at startup, after `keymap::init`.
+- `thread_view::init(cx)`: binds the model picker's keys and registers the `Interrupt`, `StopSession`, `AllowApproval`, `AllowApprovalForSession`, `DenyApproval` and `CycleAccess` commands. Call once at startup, after `keymap::init`.
 - `ThreadView::new(thread_id, window, cx)`: opens the thread's `ThreadStore` with `Client::open_thread` and holds it, so the view keeps the thread's stream subscribed until it's dropped (see [client](client.md#threadstore)).
 - `ThreadView::draft(project_id, harness, worktree, window, cx)`: a new thread that doesn't exist yet (see [Drafts](#drafts)).
 - `.target() -> ThreadTarget` (`Draft(ProjectId)` or `Thread(ThreadId)`), `.thread_id() -> Option<ThreadId>`, `.store() -> Option<&Entity<ThreadStore>>`; `None` while a draft.
@@ -44,6 +44,7 @@ One open thread, or a new thread's draft, as a workspace tab: the timeline above
 | `AllowApproval` | Allow | Allows what the agent is asking to do | Threads | none (in `ThreadView`) |
 | `AllowApprovalForSession` | Allow for session | Allows it, and the same again until the session ends | Threads | none (in `ThreadView`) |
 | `DenyApproval` | Deny | Denies what the agent is asking to do | Threads | none (in `ThreadView`) |
+| `CycleAccess` | Switch access | Switches what the agent may do without asking | Threads | `shift-tab` (in `(ThreadView > TextInput) \|\| AppShell`: in the composer as deep as the input's own `shift-tab`, so it wins; elsewhere in the shell too, where other inputs' and dialogs' `shift-tab` still win) |
 
 ## Timeline
 
@@ -88,7 +89,7 @@ One open thread, or a new thread's draft, as a workspace tab: the timeline above
   - Two rows (14px corners): the field across the full width, its text lined up with the paperclip, and the controls as a toolbar under it (paperclip left, the rest right).
   - Two rows once the text (or placeholder) has a newline, is wider on one line than the one-row field leaves it (`TextInput::line_width`), or that field would be under 128px. The deck's and the controls' widths are measured each frame with a `canvas`; until the deck is laid out it stays one row.
   - A change of shape animates over 200ms (ease-out quint; none with reduced motion), starting from where the last frame drew things, so a change mid-way turns around smoothly. The corners ease between the shapes; the controls' stay concentric (the box's radius less 7px, at most a circle). The deck shows through a frame anchored at its bottom whose height eases between the two shapes' heights, so the controls' row stays put while the top grows or shrinks, and the field is drawn offset from its new place, easing from where the old shape had it. The target heights and field positions are worked out (one row: 32px; two rows: `TextInput::height_at` the deck's width, plus 4px and the 32px toolbar), since the new shape isn't laid out yet on the frame it starts.
-- Controls are 28px: the paperclip (ghost, "Attach files", does nothing yet), the access trigger (a placeholder: a lock and "Supervised", muted, 13px; no menu yet), the [model picker](#model-picker) and send.
+- Controls are 28px: the paperclip (ghost, "Attach files", does nothing yet), the [access chip](#access), the [model picker](#model-picker) and send.
 - Send (accent, arrow up) is `hover` with a muted arrow while the text is blank, while a send is in flight (spinner), and while a turn runs. Typing still works during a turn; the host refuses `SendMessage` then anyway.
 - Sending clears the composer and calls `Client::send_message` with one text block. If that fails, the text comes back, unless something new was typed meanwhile, and the error shows in red under the composer until the next send.
 - While `active_turn` is set the button is Stop (accent, filled square), which calls `Client::interrupt`. Escape does the same; when no turn runs (and in a draft), escape passes on.
@@ -109,6 +110,22 @@ One open thread, or a new thread's draft, as a workspace tab: the timeline above
   - Below a rule, the picked model's Fast mode row (Opus) and Reasoning row (models with efforts), each with its value and a chevron. Clicking one opens its choices in a 160px card to the card's left, level with the row: On / Off, or the efforts highest first (Max, Extra high, High, Medium, Low), the current one checked. A choice applies and closes it.
   - Escape, or a click outside the card, its side card and the chip, closes it; focus goes back to the composer.
 - Each change calls `on_change` with the whole new config. A draft keeps it and creates its thread with it; a thread sends `Client::set_thread_config` (an error shows under the composer). The host restarts the thread's session with it at the next message.
+
+## Access
+
+`access.rs`: how much the agent may do without asking ([`Access`](protocol.md)), per thread in its config. The chip shows the config fitted to the harness, so a thread with no pick shows the harness's default (its first level, Supervised for Claude Code). Nothing shows while the harness is unknown or offers no levels.
+
+| Level | Icon |
+| --- | --- |
+| Supervised | lock |
+| Accept edits | pen |
+| Auto | shield with a check |
+| Full access | unlocked lock |
+
+- The chip: icon and label, 13px, muted, brightening to `text` on hover; full access is `warning` and stays so. `hover` background on hover, none otherwise. The tooltip is the level's name with the `CycleAccess` keys.
+- A click, or `CycleAccess` (`shift-tab`), goes to the harness's next level, wrapping; with one level the chip doesn't click. `.cycle_access(cx)` (pub, `false` with nowhere to go) does it; the app shell calls it on the active tab when focus is outside the view. Only the access changes in the config, through the same path as the model picker: a draft keeps it, a thread sends `Client::set_thread_config`, and the host passes it to a running session at once (mid-turn too), without restarting it.
+- The level picked becomes `settings.default_access`, which a new draft starts with, so it lasts across restarts (a thread's own is stored with it on the host).
+- Whatever changes it (a click, the keys, another client), the new level rises 6px into place and fades in over 220ms (ease-out quint; none with reduced motion).
 
 ## Approvals
 
@@ -139,7 +156,8 @@ One open thread, or a new thread's draft, as a workspace tab: the timeline above
 - `blocks.rs`: which runs fold and when, a finished turn's "Worked" fold (closed and open) and answer footer, turns that don't fold, and where a splice starts and ends.
 - `motion.rs`: a click mid-way turns a motion around without a jump.
 - `tools.rs`: line diff counts (edits, `MultiEdit`, writes), commands without `cd`, notes from output (exit codes, denials, search hits, tones), paths under the root, MCP names, durations and thought previews.
-- `tests/thread_view.rs`, against a real `Host` with a `FakeHarness`: typing and pressing enter in a thread streams the reply and titles the thread from the first message only; a draft's first message creates the thread (titled from the message, with the draft's harness), emits `Created`, turns the view into the thread and streams the reply; with an asking harness, `DenyApproval` and `AllowApprovalForSession` answer the shown approval (tool `Failed`, then `Completed`) and the next turn doesn't ask.
+- `tests/thread_view.rs`, against a real `Host` with a `FakeHarness`: typing and pressing enter in a thread streams the reply and titles the thread from the first message only; a draft's first message creates the thread (titled from the message, with the draft's harness), emits `Created`, turns the view into the thread and streams the reply; with an asking harness, `DenyApproval` and `AllowApprovalForSession` answer the shown approval (tool `Failed`, then `Completed`) and the next turn doesn't ask; `CycleAccess` in a draft creates the thread on full access (no asking), and again sets the thread back to supervised (asking again).
+- `access.rs`: cycling wraps, and needs two levels. `lib.rs`: `shift-tab` resolves to `CycleAccess` in the composer, the timeline, the sidebar and the shell, and to the text input's own outside the thread view.
 
 ## Not yet
 

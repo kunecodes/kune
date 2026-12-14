@@ -63,6 +63,7 @@ impl Process {
                         self.parser.resolve(approval_id, decision)
                     }
                     Some(HarnessInput::Interrupt) => self.parser.interrupt(),
+                    Some(HarnessInput::SetAccess(access)) => self.parser.set_access(access),
                     Some(HarnessInput::Stop) | None => break self.stop().await,
                 },
                 line = self.stdout.next_line() => match line {

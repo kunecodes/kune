@@ -17,8 +17,8 @@ use std::{
 use common::*;
 use host::{ClaudeCode, Harness, HarnessInput, HarnessOutput, HarnessSession, StartOptions};
 use protocol::{
-    ApprovalDecision, Command, ContentBlock, Effort, EndReason, HarnessId, HostMessage, ItemKind,
-    ItemStatus, Reply, RunConfig, Seq, SessionId, ThreadEvent, ThreadId, ThreadState,
+    Access, ApprovalDecision, Command, ContentBlock, Effort, EndReason, HarnessId, HostMessage,
+    ItemKind, ItemStatus, Reply, RunConfig, Seq, SessionId, ThreadEvent, ThreadId, ThreadState,
 };
 use tokio::sync::mpsc;
 
@@ -34,6 +34,9 @@ const TESTS: &[(&str, Test)] = &[
     }),
     ("a_resumed_session_passes_the_saved_id_and_model", || {
         Box::pin(a_resumed_session_passes_the_saved_id_and_model())
+    }),
+    ("access_changes_reach_the_live_session", || {
+        Box::pin(access_changes_reach_the_live_session())
     }),
     ("reports_its_version_and_exits_completed_or_crashed", || {
         Box::pin(reports_its_version_and_exits_completed_or_crashed())
@@ -121,7 +124,7 @@ fn run_tests(args: &[String]) -> ExitCode {
 // - `exit`: exits at once
 // - `crash`: reads a line, prints two lines to stderr, exits with 3
 // - `hang`: ignores stdin for 30 s
-// - anything else: reads stdin to the end
+// - anything else: reads (and logs) stdin to the end
 fn fake_claude(args: &[String]) -> ExitCode {
     let dir = std::env::current_dir().unwrap();
     append(&dir.join("args"), &args.join(" "));
@@ -164,7 +167,9 @@ fn fake_claude(args: &[String]) -> ExitCode {
             return ExitCode::from(3);
         }
         "hang" => std::thread::sleep(Duration::from_secs(30)),
-        _ => lines.for_each(drop),
+        _ => lines
+            .map_while(Result::ok)
+            .for_each(|line| append(&dir.join("stdin"), &line)),
     }
     ExitCode::SUCCESS
 }
@@ -292,9 +297,9 @@ async fn a_session_replays_a_recording_and_stops_on_request() {
     let args = read(dir.path(), "args");
     assert!(args.contains("-p --input-format stream-json --output-format stream-json"));
     assert!(args.contains(
-        "--permission-prompts host --permission-prompt-tool stdio --permission-mode manual"
+        "--permission-prompts host --permission-prompt-tool stdio --allow-dangerously-skip-permissions"
     ));
-    assert!(args.trim_end().ends_with(&format!("--session-id {id}")));
+    assert!((args.trim_end()).ends_with(&format!("--session-id {id} --permission-mode manual")));
     let stdin: Vec<serde_json::Value> = read(dir.path(), "stdin")
         .lines()
         .map(|l| serde_json::from_str(l).unwrap())
@@ -311,6 +316,7 @@ async fn a_resumed_session_passes_the_saved_id_and_model() {
             model: Some("sonnet".into()),
             effort: Some(Effort::Low),
             fast_mode: false,
+            access: Some(Access::AcceptEdits),
         },
         ..options(dir.path())
     };
@@ -328,7 +334,47 @@ async fn a_resumed_session_passes_the_saved_id_and_model() {
         outputs.last(),
         Some(&HarnessOutput::Exited(EndReason::Stopped))
     );
-    assert!(read(dir.path(), "args").contains("--resume abc --model sonnet --effort low"));
+    assert!(
+        read(dir.path(), "args")
+            .contains("--resume abc --permission-mode acceptEdits --model sonnet --effort low")
+    );
+}
+
+async fn access_changes_reach_the_live_session() {
+    let dir = tempfile::tempdir().unwrap();
+    let options = StartOptions {
+        config: RunConfig {
+            access: Some(Access::FullAccess),
+            ..RunConfig::default()
+        },
+        ..options(dir.path())
+    };
+    let HarnessSession { input, mut output } = fake().start(options).unwrap();
+    input
+        .send(HarnessInput::SetAccess(Access::Auto))
+        .await
+        .unwrap();
+    input
+        .send(HarnessInput::SetAccess(Access::Supervised))
+        .await
+        .unwrap();
+    drop(input);
+    until(&mut output, exited).await;
+
+    assert!(read(dir.path(), "args").contains("--permission-mode bypassPermissions"));
+    let stdin: Vec<serde_json::Value> = read(dir.path(), "stdin")
+        .lines()
+        .map(|l| serde_json::from_str(l).unwrap())
+        .collect();
+    let modes: Vec<_> = stdin
+        .iter()
+        .map(|line| {
+            assert_eq!(line["type"], "control_request");
+            assert_eq!(line["request"]["subtype"], "set_permission_mode");
+            line["request"]["mode"].as_str().unwrap()
+        })
+        .collect();
+    assert_eq!(modes, ["auto", "manual"]);
 }
 
 async fn reports_its_version_and_exits_completed_or_crashed() {
@@ -464,7 +510,7 @@ async fn a_thread_saves_the_claude_session_and_resumes_it() {
     );
     let args = read(work.path(), "args");
     let runs: Vec<&str> = args.lines().collect();
-    let defaults = "--model claude-opus-5-5 --effort high";
+    let defaults = "--permission-mode manual --model claude-opus-5-5 --effort high";
     assert!(runs[0].ends_with(&format!("--session-id {id} {defaults}")));
     assert!(runs[1].ends_with(&format!("--resume {id} {defaults}")));
 }

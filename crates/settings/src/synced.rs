@@ -21,6 +21,9 @@ pub struct SyncedSettings {
     pub default_worktree: bool,
     /// Model IDs the model picker lists first.
     pub starred_models: Vec<String>,
+    // The access new threads start with, as the protocol spells it (`full_access`); the last
+    // one picked. `None` leaves it to the harness.
+    pub default_access: Option<String>,
 }
 
 impl Default for SyncedSettings {
@@ -32,6 +35,7 @@ impl Default for SyncedSettings {
             default_harness: "claude_code".into(),
             default_worktree: false,
             starred_models: Vec::new(),
+            default_access: None,
         }
     }
 }

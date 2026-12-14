@@ -182,6 +182,7 @@ dependencies = [
  "settings_ui",
  "sidebar",
  "theme",
+ "thread_view",
  "tracing",
  "ui",
  "workspace",

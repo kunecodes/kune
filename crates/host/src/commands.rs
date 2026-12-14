@@ -20,10 +20,14 @@ pub(crate) async fn handle(core: &Shared, command: Command) -> Result<Reply, Hos
         } => create_thread(core, project_id, harness, title, worktree, config).await,
         Command::SetThreadConfig { thread_id, config } => {
             // Not a change to what's in the thread, so it keeps its place in the list.
-            update_thread(core, thread_id, false, move |t| {
+            let reply = update_thread(core, thread_id, false, move |t| {
                 replace(&mut t.config, config)
             })
-            .await
+            .await?;
+            if let Err(error) = sync_access(core, thread_id).await {
+                tracing::warn!(%thread_id, %error, "couldn't change the session's access");
+            }
+            Ok(reply)
         }
         Command::RenameThread { thread_id, title } => {
             let title = trimmed(Some(title))
@@ -89,6 +93,15 @@ async fn stop_started(core: &Shared, thread_id: ThreadId) -> Result<(), HostErro
     let owner = core.with(move |core| core.started_owner(thread_id)).await?;
     match owner {
         Some(owner) => owner.stop().await,
+        None => Ok(()),
+    }
+}
+
+// Access changes reach a running session at once; the rest waits for the next message.
+async fn sync_access(core: &Shared, thread_id: ThreadId) -> Result<(), HostError> {
+    let owner = core.with(move |core| core.started_owner(thread_id)).await?;
+    match owner {
+        Some(owner) => owner.command(ThreadCommand::SyncAccess).await,
         None => Ok(()),
     }
 }

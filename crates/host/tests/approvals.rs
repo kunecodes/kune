@@ -3,8 +3,8 @@ mod common;
 use common::*;
 use host::{FakeHarness, Host};
 use protocol::{
-    ApprovalDecision, ApprovalId, Command, ErrorCode, ItemKind, ItemStatus, ThreadEvent, ThreadId,
-    ThreadState, ThreadStatus, TurnOutcome,
+    Access, ApprovalDecision, ApprovalId, Command, ErrorCode, ItemKind, ItemStatus, RunConfig,
+    ThreadEvent, ThreadId, ThreadState, ThreadStatus, TurnOutcome,
 };
 use tempfile::TempDir;
 
@@ -134,6 +134,56 @@ async fn denying_fails_the_tool_and_allowing_for_the_session_stops_asking() {
         !(events.iter()).any(|e| matches!(e, ThreadEvent::ApprovalRequested(_))),
         "allowed for the session"
     );
+    host.shutdown().await;
+}
+
+#[tokio::test]
+async fn access_changes_apply_to_the_running_session() {
+    let (_dir, host) = asking();
+    let mut client = Client::connect(&host).await;
+    let (_root, thread) = fake_thread(&mut client).await;
+    client.subscribe_thread(thread.id, None).await;
+    let mut state = client.thread_snapshot().await;
+    let set_access = |access| Command::SetThreadConfig {
+        thread_id: thread.id,
+        config: RunConfig {
+            access: Some(access),
+            ..RunConfig::default()
+        },
+    };
+    let asked = |events: &[ThreadEvent]| {
+        (events.iter()).any(|e| matches!(e, ThreadEvent::ApprovalRequested(_)))
+    };
+
+    client.send_message(thread.id, "hi").await.unwrap();
+    client
+        .follow(&mut state, |s| !s.pending_approvals.is_empty())
+        .await;
+    let approval_id = state.pending_approvals[0].id;
+    (client
+        .ok(resolve(thread.id, approval_id, ApprovalDecision::Deny))
+        .await)
+        .unwrap();
+    client.follow(&mut state, |s| settled(s, 3)).await;
+
+    client
+        .request(set_access(Access::FullAccess))
+        .await
+        .unwrap();
+    client.send_message(thread.id, "go").await.unwrap();
+    let events = client.follow(&mut state, |s| settled(s, 5)).await;
+    assert!(!asked(&events), "full access doesn't ask");
+
+    client
+        .request(set_access(Access::Supervised))
+        .await
+        .unwrap();
+    client.send_message(thread.id, "again").await.unwrap();
+    let events = client
+        .follow(&mut state, |s| !s.pending_approvals.is_empty())
+        .await;
+    assert!(asked(&events));
+    assert_eq!(state.sessions.len(), 1, "no restart for access");
     host.shutdown().await;
 }
 

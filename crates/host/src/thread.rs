@@ -1,9 +1,9 @@
 use std::{collections::HashSet, path::PathBuf, sync::Arc, time::Duration};
 
 use protocol::{
-    ApprovalDecision, ApprovalId, ContentBlock, EndReason, HarnessId, HostMessage, ItemStatus,
-    RunConfig, Seq, Session, SessionId, ThreadEvent, ThreadId, ThreadState, ThreadStatus,
-    Timestamp, TurnOutcome,
+    Access, ApprovalDecision, ApprovalId, ContentBlock, EndReason, HarnessId, HostMessage,
+    ItemStatus, RunConfig, Seq, Session, SessionId, ThreadEvent, ThreadId, ThreadState,
+    ThreadStatus, Timestamp, TurnOutcome,
 };
 use tokio::{
     sync::{broadcast, mpsc, oneshot},
@@ -26,6 +26,8 @@ pub(crate) enum ThreadCommand {
         approval_id: ApprovalId,
         decision: ApprovalDecision,
     },
+    // The thread's access changed: pass it on to the live session, if there is one.
+    SyncAccess,
 }
 
 pub(crate) struct Subscription {
@@ -262,7 +264,7 @@ impl Owner {
     async fn command(&mut self, command: ThreadCommand) -> Result<(), HostError> {
         if self.stopping.is_some() {
             return match command {
-                ThreadCommand::Interrupt => Ok(()),
+                ThreadCommand::Interrupt | ThreadCommand::SyncAccess => Ok(()),
                 _ => Err(HostError::InvalidState("the session is stopping".into())),
             };
         }
@@ -273,13 +275,23 @@ impl Owner {
                     return Err(HostError::InvalidState("a turn is already running".into()));
                 }
                 let config = self.run_config().await?;
-                if (self.session.as_ref()).is_some_and(|running| running.config != config) {
+                if (self.session.as_ref())
+                    .is_some_and(|running| running.config.needs_restart(&config))
+                {
                     self.end_idle_session().await;
                 }
-                if self.session.is_none() {
-                    self.start_session(config).await?;
+                match self.session {
+                    Some(_) => self.set_access(config.access)?,
+                    None => self.start_session(config).await?,
                 }
                 HarnessInput::UserMessage(content)
+            }
+            ThreadCommand::SyncAccess => {
+                if self.session.is_some() {
+                    let access = self.run_config().await?.access;
+                    self.set_access(access)?;
+                }
+                return Ok(());
             }
             ThreadCommand::Interrupt => {
                 if !turn_running || self.session.is_none() {
@@ -354,6 +366,20 @@ impl Owner {
                 HostError::InvalidState("the session has ended".into())
             }
         })
+    }
+
+    fn set_access(&mut self, access: Option<Access>) -> Result<(), HostError> {
+        let Some(running) = &self.session else {
+            return Ok(());
+        };
+        let Some(access) = access.filter(|access| running.config.access != Some(*access)) else {
+            return Ok(());
+        };
+        self.send_input(HarnessInput::SetAccess(access))?;
+        if let Some(running) = &mut self.session {
+            running.config.access = Some(access);
+        }
+        Ok(())
     }
 
     async fn run_config(&self) -> Result<RunConfig, HostError> {

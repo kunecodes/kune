@@ -1,8 +1,9 @@
 use std::collections::{HashMap, HashSet};
 
 use protocol::{
-    Approval, ApprovalDecision, ApprovalId, ContentBlock, Item, ItemId, ItemKind, ItemStatus,
-    SessionId, ThreadDelta, ThreadEvent, Timestamp, ToolCall, ToolKind, TurnId, TurnOutcome, Usage,
+    Access, Approval, ApprovalDecision, ApprovalId, ContentBlock, Item, ItemId, ItemKind,
+    ItemStatus, SessionId, ThreadDelta, ThreadEvent, Timestamp, ToolCall, ToolKind, TurnId,
+    TurnOutcome, Usage,
 };
 use serde_json::{Value, json};
 
@@ -120,10 +121,22 @@ impl Parser {
             return actions;
         };
         turn.interrupted = true;
-        self.next_request += 1;
-        let request_id = format!("kune_{}", self.next_request);
+        let request_id = self.request_id();
         actions.stdin.push(wire::interrupt(&request_id));
         actions
+    }
+
+    pub fn set_access(&mut self, access: Access) -> Actions {
+        let mut actions = Actions::default();
+        let request_id = self.request_id();
+        let mode = super::models::permission_mode(Some(access));
+        (actions.stdin).push(wire::set_permission_mode(&request_id, mode));
+        actions
+    }
+
+    fn request_id(&mut self) -> String {
+        self.next_request += 1;
+        format!("kune_{}", self.next_request)
     }
 
     pub fn line(&mut self, line: &str) -> Actions {

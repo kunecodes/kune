@@ -255,6 +255,15 @@ pub(super) fn interrupt(request_id: &str) -> String {
     .to_string()
 }
 
+pub(super) fn set_permission_mode(request_id: &str, mode: &str) -> String {
+    json!({
+        "type": "control_request",
+        "request_id": request_id,
+        "request": { "subtype": "set_permission_mode", "mode": mode },
+    })
+    .to_string()
+}
+
 pub(super) fn control_success(request_id: &str, response: Value) -> String {
     json!({
         "type": "control_response",
