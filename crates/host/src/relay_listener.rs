@@ -10,7 +10,7 @@ use protocol::{
     Timestamp, decode, encode,
     relay::{FrameKind, RelayFrame},
 };
-use relay::{Handshake, LinkError, Session, Socket};
+use relay::{Handshake, Keepalive, LinkError, Session, Socket};
 use tokio::sync::{
     mpsc::{self, error::TrySendError},
     oneshot,
@@ -34,6 +34,22 @@ const FIRST_MESSAGE_TIMEOUT: Duration = Duration::from_secs(15);
 #[derive(Clone, Debug)]
 pub struct RelayConfig {
     pub url: String,
+    pub keepalive: Keepalive,
+    // A device session with nothing from the device for this long is dropped; clients ping
+    // well within it.
+    pub device_timeout: Duration,
+}
+
+impl RelayConfig {
+    pub const DEVICE_TIMEOUT: Duration = Duration::from_secs(60);
+
+    pub fn new(url: impl Into<String>) -> Self {
+        Self {
+            url: url.into(),
+            keepalive: Keepalive::DEFAULT,
+            device_timeout: Self::DEVICE_TIMEOUT,
+        }
+    }
 }
 
 pub struct RelayListener {
@@ -76,13 +92,15 @@ async fn listen(
             _ = &mut stop => return,
         };
         match socket {
-            Ok(socket) => {
+            Ok(mut socket) => {
                 tracing::info!(url = config.url, "listening on the relay");
                 attempt = 0;
+                socket.set_keepalive(config.keepalive);
                 let listener = Listener {
                     paired: &paired,
                     identity: &identity,
                     core: &core,
+                    device_timeout: config.device_timeout,
                 };
                 match listener.run(socket, &mut stop).await {
                     Ended::Stopped => return,
@@ -114,6 +132,7 @@ struct Listener<'a> {
     paired: &'a PairedDevices,
     identity: &'a Arc<Identity>,
     core: &'a Shared,
+    device_timeout: Duration,
 }
 
 struct DeviceSession {
@@ -209,7 +228,8 @@ impl Listener<'_> {
         let paired = self.paired.clone();
         let identity = self.identity.clone();
         let core = self.core.clone();
-        async move { device_session(first, &paired, identity, core, frames, outbox).await }
+        let timeout = self.device_timeout;
+        async move { device_session(first, &paired, identity, core, frames, outbox, timeout).await }
     }
 }
 
@@ -227,6 +247,7 @@ enum SessionEnd {
     Dropped,
     Served,
     Unpaired,
+    Silent,
     Failed(LinkError),
 }
 
@@ -253,6 +274,7 @@ async fn device_session(
     core: Shared,
     mut frames: mpsc::Receiver<RelayFrame>,
     outbox: mpsc::Sender<RelayFrame>,
+    timeout: Duration,
 ) {
     let device = first.from;
     let route = Route {
@@ -379,10 +401,12 @@ async fn device_session(
             if to_serve.send(message).await.is_err() {
                 return SessionEnd::Served;
             }
-            message = match next_message(&mut frames, &session).await {
-                Ok(Some(message)) => message,
-                Ok(None) => return SessionEnd::Dropped,
-                Err(error) => return SessionEnd::Failed(error),
+            let next = tokio::time::timeout(timeout, next_message(&mut frames, &session));
+            message = match next.await {
+                Ok(Ok(Some(message))) => message,
+                Ok(Ok(None)) => return SessionEnd::Dropped,
+                Ok(Err(error)) => return SessionEnd::Failed(error),
+                Err(_) => return SessionEnd::Silent,
             };
         }
     };
@@ -413,6 +437,7 @@ async fn device_session(
         SessionEnd::Dropped => tracing::info!(?device, "relay session ended"),
         SessionEnd::Served => tracing::info!(?device, "relay session closed by the host"),
         SessionEnd::Unpaired => tracing::info!(?device, "device unpaired, ending its session"),
+        SessionEnd::Silent => tracing::info!(?device, "device went quiet, ending its session"),
         SessionEnd::Failed(error) => tracing::warn!(?device, %error, "relay session failed"),
     }
     match end {
@@ -421,7 +446,7 @@ async fn device_session(
             let reason = "this device is no longer paired with the host";
             reject(ErrorCode::Unauthorized, reason).await;
         }
-        SessionEnd::Served | SessionEnd::Failed(_) => {
+        SessionEnd::Served | SessionEnd::Silent | SessionEnd::Failed(_) => {
             let _ = outbox.send(route.frame(FrameKind::Close, Vec::new())).await;
         }
     }

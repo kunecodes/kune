@@ -11,4 +11,4 @@ pub use host_store::{HostStore, HostStoreEvent, ProjectThreads};
 pub use relay::{HostTarget, LocalDevice};
 pub use relay_transport::RelayTransport;
 pub use thread_store::{ThreadStore, ThreadStoreEvent};
-pub use transport::{Connection, Transport};
+pub use transport::{Connection, Keepalive, Transport};

@@ -3,6 +3,8 @@ use std::{
     time::Duration,
 };
 
+use tokio::time::Instant;
+
 use futures::{SinkExt as _, StreamExt as _};
 use protocol::{
     DeviceId,
@@ -25,8 +27,26 @@ const MAX_WS_MESSAGE: usize = HEADER_LEN + NOISE_MAX_MESSAGE;
 
 type Ws = WebSocketStream<MaybeTlsStream<TcpStream>>;
 
+/// How long a quiet socket waits before pinging the relay, and how long it then waits for
+/// anything to come back before giving up with `LinkError::Timeout`.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct Keepalive {
+    pub interval: Duration,
+    pub timeout: Duration,
+}
+
+impl Keepalive {
+    pub const DEFAULT: Self = Self {
+        interval: Duration::from_secs(20),
+        timeout: Duration::from_secs(10),
+    };
+}
+
 pub struct Socket {
     ws: Ws,
+    keepalive: Keepalive,
+    heard: Instant,
+    pinged: Option<Instant>,
 }
 
 impl Socket {
@@ -48,7 +68,12 @@ impl Socket {
             )
             .await?;
             login(&mut ws, device, private_key).await?;
-            Ok(Self { ws })
+            Ok(Self {
+                ws,
+                keepalive: Keepalive::DEFAULT,
+                heard: Instant::now(),
+                pinged: None,
+            })
         })
         .await
         .map_err(|_| LinkError::Timeout)?
@@ -59,16 +84,39 @@ impl Socket {
         Ok(())
     }
 
-    /// Cancel-safe.
+    pub fn set_keepalive(&mut self, keepalive: Keepalive) {
+        self.keepalive = keepalive;
+    }
+
+    /// Cancel-safe. Also keeps the socket alive: anything from the relay counts as an answer,
+    /// and a dead connection fails with `LinkError::Timeout`.
     pub async fn recv(&mut self) -> Result<Option<RelayFrame>, LinkError> {
-        while let Some(message) = self.ws.next().await {
-            match message? {
-                Message::Binary(bytes) => return Ok(Some(RelayFrame::decode(&bytes)?)),
-                Message::Close(_) => return Ok(None),
-                _ => {}
+        loop {
+            let deadline = match self.pinged {
+                Some(pinged) => pinged + self.keepalive.timeout,
+                None => self.heard + self.keepalive.interval,
+            };
+            tokio::select! {
+                message = self.ws.next() => {
+                    let Some(message) = message else { return Ok(None) };
+                    let message = message?;
+                    self.heard = Instant::now();
+                    self.pinged = None;
+                    match message {
+                        Message::Binary(bytes) => return Ok(Some(RelayFrame::decode(&bytes)?)),
+                        Message::Close(_) => return Ok(None),
+                        _ => {}
+                    }
+                }
+                () = tokio::time::sleep_until(deadline) => {
+                    if self.pinged.is_some() {
+                        return Err(LinkError::Timeout);
+                    }
+                    self.pinged = Some(Instant::now());
+                    self.ws.send(Message::Ping(Default::default())).await?;
+                }
             }
         }
-        Ok(None)
     }
 
     pub async fn close(mut self) {

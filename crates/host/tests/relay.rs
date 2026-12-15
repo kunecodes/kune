@@ -10,7 +10,9 @@ use protocol::{
     ProtocolError, ProtocolVersion, PublicKey, RequestId, Stream, Timestamp,
     relay::{FrameKind, RelayFrame},
 };
-use relay::{HostLink, HostTarget, LinkError, LocalDevice, Socket, TestRelay, connect_to_host};
+use relay::{
+    HostLink, HostTarget, Keepalive, LinkError, LocalDevice, Socket, TestRelay, connect_to_host,
+};
 use tempfile::TempDir;
 
 struct Setup {
@@ -22,12 +24,14 @@ struct Setup {
 }
 
 async fn setup() -> Setup {
+    setup_with(|config| config).await
+}
+
+async fn setup_with(configure: impl FnOnce(RelayConfig) -> RelayConfig) -> Setup {
     let (dir, host) = start();
     let host_identity = Identity::load_or_create_in(dir.path()).unwrap();
     let relay = TestRelay::start().await;
-    let listener = host.listen_on_relay(RelayConfig {
-        url: relay.url().to_owned(),
-    });
+    let listener = host.listen_on_relay(configure(RelayConfig::new(relay.url())));
     wait_until(|| relay.is_connected(host_identity.id())).await;
     Setup {
         _dir: dir,
@@ -493,4 +497,43 @@ async fn paired_devices_survive_a_restart() {
     let host = start_in(dir.path());
     assert_eq!(host.paired_devices().list(), [device]);
     host.shutdown().await;
+}
+
+#[tokio::test]
+async fn a_quiet_device_loses_its_session() {
+    let setup = setup_with(|config| RelayConfig {
+        device_timeout: Duration::from_millis(300),
+        ..config
+    })
+    .await;
+    let device = Device::new();
+    device.pair(&setup);
+    let mut link = device.welcomed(&setup).await;
+    for _ in 0..5 {
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        ping(&mut link).await;
+    }
+    assert_eq!(recv(&mut link).await, None);
+    setup.host.shutdown().await;
+}
+
+#[tokio::test]
+async fn the_listener_notices_a_dead_relay() {
+    let keepalive = Keepalive {
+        interval: Duration::from_millis(100),
+        timeout: Duration::from_millis(200),
+    };
+    let setup = setup_with(|config| RelayConfig {
+        keepalive,
+        ..config
+    })
+    .await;
+    let device = Device::new();
+    device.pair(&setup);
+
+    setup.relay.stall(setup.host_identity.id());
+    tokio::time::sleep(keepalive.interval + keepalive.timeout + Duration::from_secs(1)).await;
+    let mut link = device.welcomed(&setup).await;
+    ping(&mut link).await;
+    setup.host.shutdown().await;
 }

@@ -13,7 +13,7 @@ use protocol::{
 };
 use tokio::{
     net::{TcpListener, TcpStream},
-    sync::mpsc,
+    sync::{Notify, mpsc},
 };
 use tokio_tungstenite::{
     WebSocketStream,
@@ -29,6 +29,7 @@ struct Peer {
     connection: u64,
     key: PublicKey,
     tx: mpsc::UnboundedSender<Vec<u8>>,
+    stall: Arc<Notify>,
 }
 
 type Peers = Arc<Mutex<HashMap<DeviceId, Peer>>>;
@@ -36,7 +37,7 @@ type Peers = Arc<Mutex<HashMap<DeviceId, Peer>>>;
 static NEXT_CONNECTION: AtomicU64 = AtomicU64::new(0);
 
 // Logs devices in and routes like `server/src/relay.ts`, but drops a replaced connection instead
-// of closing it with `LOGIN_REPLACED`, and has no keepalive.
+// of closing it with `LOGIN_REPLACED`, and doesn't ping devices itself (it does answer pings).
 #[derive(Clone)]
 pub struct TestRelay {
     url: String,
@@ -79,6 +80,14 @@ impl TestRelay {
     pub fn disconnect(&self, device: DeviceId) {
         self.peers.lock().unwrap().remove(&device);
     }
+
+    /// Stops reading and writing the device's connection but keeps it open, like a network
+    /// that silently went away.
+    pub fn stall(&self, device: DeviceId) {
+        if let Some(peer) = self.peers.lock().unwrap().get(&device) {
+            peer.stall.notify_one();
+        }
+    }
 }
 
 async fn refuse(ws: &mut WebSocketStream<TcpStream>, reason: &str) {
@@ -98,6 +107,7 @@ async fn connection(stream: TcpStream, peers: Peers, allowed: Arc<Option<Vec<Pub
         Err(reason) => return refuse(&mut ws, reason).await,
     };
     let (tx, mut rx) = mpsc::unbounded_channel();
+    let stall = Arc::new(Notify::new());
     let connection = NEXT_CONNECTION.fetch_add(1, Ordering::Relaxed);
     let taken = {
         let mut peers = peers.lock().unwrap();
@@ -110,6 +120,7 @@ async fn connection(stream: TcpStream, peers: Peers, allowed: Arc<Option<Vec<Pub
                     connection,
                     key,
                     tx,
+                    stall: stall.clone(),
                 },
             );
         }
@@ -131,8 +142,15 @@ async fn connection(stream: TcpStream, peers: Peers, allowed: Arc<Option<Vec<Pub
                     break;
                 }
             }
+            () = stall.notified() => {
+                std::future::pending::<()>().await;
+            }
             message = stream.next() => {
-                let Some(Ok(Message::Binary(bytes))) = message else { break };
+                let bytes = match message {
+                    Some(Ok(Message::Binary(bytes))) => bytes,
+                    Some(Ok(Message::Ping(_) | Message::Pong(_))) => continue,
+                    _ => break,
+                };
                 let Ok(frame) = RelayFrame::decode(&bytes) else { continue };
                 if frame.from != device {
                     continue;

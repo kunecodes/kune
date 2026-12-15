@@ -21,6 +21,7 @@ The client's side is `connect_to_host`; the host's side (`host::RelayListener`, 
 
 - `send(&RelayFrame)`: one binary WebSocket message per frame.
 - `recv() -> Result<Option<RelayFrame>, _>`: the next binary message, decoded; text, ping and pong are skipped (tungstenite answers pings). `None` once the relay closes. Cancel-safe, so it can sit in a `select!`.
+- Keepalive: `recv` also watches the connection. After `Keepalive::interval` with nothing from the relay it sends a WebSocket ping; if nothing at all (pong or anything else) arrives within `timeout`, it fails with `Timeout`, so a connection that died without closing is noticed instead of waiting forever. `Keepalive::DEFAULT` is 20 s / 10 s; `set_keepalive` changes it. The timer only runs while someone is in `recv`, which the host link and the host's listener always are. The Bun relay answers pings (and pings devices itself).
 - `close(self)`.
 
 ## Noise
@@ -65,11 +66,11 @@ link.tx.send(ClientMessage::Ping).await?;
 
 ## Errors
 
-`LinkError`: `InvalidUrl { url, reason }`, `Tls`, `Socket` (tungstenite: can't connect, or the socket broke), `Frame` (a malformed `RelayFrame`), `Noise` (handshake or decryption failed), `Codec`, `TooLarge`, `UnexpectedFrame(kind)`, `RelayClosed`, `PeerClosed`, `Timeout` (the login or the host's handshake), `Login(reason)` (the relay broke the login protocol), `LoginRefused(reason)` (the relay closed the login, e.g. `unknown key`).
+`LinkError`: `InvalidUrl { url, reason }`, `Tls`, `Socket` (tungstenite: can't connect, or the socket broke), `Frame` (a malformed `RelayFrame`), `Noise` (handshake or decryption failed), `Codec`, `TooLarge`, `UnexpectedFrame(kind)`, `RelayClosed`, `PeerClosed`, `Timeout` (the login, the host's handshake, or the relay going quiet), `Login(reason)` (the relay broke the login protocol), `LoginRefused(reason)` (the relay closed the login, e.g. `unknown key`).
 
 ## TestRelay
 
-With the `test-support` feature (the crate's own tests and `host`'s turn it on), `TestRelay::start().await` runs a relay on `127.0.0.1` inside the current tokio runtime that behaves like the [Bun one](../server.md#relay): the same challenge login (any key, or only the listed ones with `start_allowing(keys)`), a device ID held by one key at a time, registering before `Welcome`, routing by `to` and dropping frames whose `from` isn't the device. Unlike it, a replaced connection is dropped rather than closed with `LOGIN_REPLACED`, and there's no keepalive. `url()`, `is_connected(device)`, and `disconnect(device)` (drops the connection without a close handshake, like a network failure).
+With the `test-support` feature (the crate's own tests and `host`'s turn it on), `TestRelay::start().await` runs a relay on `127.0.0.1` inside the current tokio runtime that behaves like the [Bun one](../server.md#relay): the same challenge login (any key, or only the listed ones with `start_allowing(keys)`), a device ID held by one key at a time, registering before `Welcome`, routing by `to` and dropping frames whose `from` isn't the device. Unlike it, a replaced connection is dropped rather than closed with `LOGIN_REPLACED`, and it doesn't ping devices (it answers their pings). `url()`, `is_connected(device)`, `disconnect(device)` (drops the connection without a close handshake, like a network failure), and `stall(device)` (stops reading and writing the connection but keeps it open, like a network that silently went away).
 
 ## Tests
 
@@ -77,6 +78,7 @@ With the `test-support` feature (the crate's own tests and `host`'s turn it on),
 - `socket.rs`: URL validation.
 - `xeddsa.rs`: signatures verifying (and not for another message or key) across keys with both Edwards sign bits; every signature verifying with `ed25519-dalek`'s `verify_strict` against `edwards_key`; tampered signatures, a high `s` and a high-bit key refused; a fixed vector (`server/src/fixtures/`) that the Bun relay's tests verify too.
 - `tests/host_link.rs`: against a `TestRelay` and a fake host that accepts one paired key: `Hello` → `Welcome`, a 200 KB request and its echoed reply, `Ping` → `Pong`; dropping the link sending `Close`; the host's `Close` ending the link; an unpaired device and a wrong host key refused (`PeerClosed`); an offline host timing out; an unreachable relay (`Socket`); the relay refusing a key it doesn't know (`LoginRefused("unknown key")`) and a device ID another key holds.
+- `tests/keepalive.rs`: a quiet socket staying up while the `TestRelay` answers its pings; a stalled relay failing `recv` with `Timeout`; `the_bun_relay_answers_pings` (ignored, `KUNE_RELAY_URL` with device 1's key allowed) does the first against the real relay.
 - `through_the_bun_relay` (ignored) runs the client and fake host through the real relay: `cd server && KUNE_RELAY_KEYS="…" bun src/index.ts`, then `KUNE_RELAY_URL=ws://127.0.0.1:8787/relay cargo test -p relay --test host_link -- --ignored`. Without `KUNE_RELAY_URL` it fails with the two keys to allow.
 
 ## Dependencies

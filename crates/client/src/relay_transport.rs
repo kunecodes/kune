@@ -4,7 +4,7 @@ use futures::{FutureExt as _, future::BoxFuture};
 use relay::{HostTarget, LocalDevice};
 use tokio::runtime::Runtime;
 
-use crate::{Connection, Transport, TransportError};
+use crate::{Connection, Keepalive, Transport, TransportError};
 
 // GPUI's executor has no tokio reactor, so the socket runs on a runtime of its own.
 pub struct RelayTransport {
@@ -42,6 +42,10 @@ impl Transport for RelayTransport {
             })
         }
         .boxed()
+    }
+
+    fn keepalive(&self) -> Option<Keepalive> {
+        Some(Keepalive::DEFAULT)
     }
 }
 

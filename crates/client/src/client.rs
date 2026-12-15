@@ -1,4 +1,4 @@
-use std::{cell::RefCell, collections::HashMap, rc::Rc, sync::Arc, time::Duration};
+use std::{cell::RefCell, collections::HashMap, pin::pin, rc::Rc, sync::Arc, time::Duration};
 
 use base64::prelude::{BASE64_STANDARD, Engine as _};
 use futures::{
@@ -13,7 +13,7 @@ use protocol::{
 };
 use tokio::sync::mpsc::{self, error::TrySendError};
 
-use crate::{ClientError, Connection, HostStore, ThreadStore, Transport};
+use crate::{ClientError, Connection, HostStore, Keepalive, ThreadStore, Transport};
 
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
 const MIN_BACKOFF: Duration = Duration::from_millis(500);
@@ -466,7 +466,10 @@ async fn run(transport: Box<dyn Transport>, info: ClientInfo, inner: Rc<Inner>, 
     let mut attempt = 0;
     loop {
         let ended = match transport.connect().await {
-            Ok(connection) => session(connection, &info, &inner, cx).await,
+            Ok(connection) => {
+                let keepalive = transport.keepalive();
+                session(connection, keepalive, &info, &inner, cx).await
+            }
             Err(error) => {
                 tracing::warn!(%error, "couldn't connect to the host");
                 Ended::Closed { welcomed: false }
@@ -506,6 +509,7 @@ fn backoff(attempt: u32) -> Duration {
 
 async fn session(
     connection: Connection,
+    keepalive: Option<Keepalive>,
     info: &ClientInfo,
     inner: &Inner,
     cx: &mut AsyncApp,
@@ -523,10 +527,41 @@ async fn session(
     inner.state.borrow_mut().outbox = Some(tx.clone());
 
     let mut welcomed = false;
+    let mut pinged = false;
     let ended = loop {
-        let Some(message) = rx.recv().await else {
-            break Ended::Closed { welcomed };
+        let next = match keepalive {
+            None => Some(rx.recv().await),
+            Some(keepalive) => {
+                let wait = if pinged {
+                    keepalive.timeout
+                } else {
+                    keepalive.interval
+                };
+                let timer = cx.background_executor().timer(wait);
+                match future::select(pin!(rx.recv()), timer).await {
+                    Either::Left((message, _)) => Some(message),
+                    Either::Right(_) => None,
+                }
+            }
         };
+        // `None`: nothing from the host in time.
+        let message = match next {
+            Some(Some(message)) => message,
+            Some(None) => break Ended::Closed { welcomed },
+            None if pinged => {
+                tracing::warn!("the host stopped answering, reconnecting");
+                break Ended::Closed { welcomed };
+            }
+            None => {
+                pinged = true;
+                // A full outbox means the host isn't reading; the timeout catches that too.
+                if let Err(TrySendError::Closed(_)) = tx.try_send(ClientMessage::Ping) {
+                    break Ended::Closed { welcomed };
+                }
+                continue;
+            }
+        };
+        pinged = false;
         match message {
             HostMessage::Welcome {
                 host_id, host_name, ..
@@ -627,6 +662,7 @@ mod tests {
     struct FakeTransport {
         connections: Arc<Mutex<VecDeque<Connection>>>,
         attempts: Arc<Mutex<u32>>,
+        keepalive: Option<Keepalive>,
     }
 
     impl FakeTransport {
@@ -654,6 +690,10 @@ mod tests {
             let next = self.connections.lock().unwrap().pop_front();
             async move { next.ok_or_else(|| io::Error::from(io::ErrorKind::ConnectionRefused).into()) }
                 .boxed()
+        }
+
+        fn keepalive(&self) -> Option<Keepalive> {
+            self.keepalive
         }
     }
 
@@ -714,7 +754,10 @@ mod tests {
     }
 
     fn start(cx: &mut TestAppContext) -> (FakeTransport, FakeHost) {
-        let transport = FakeTransport::default();
+        start_with(FakeTransport::default(), cx)
+    }
+
+    fn start_with(transport: FakeTransport, cx: &mut TestAppContext) -> (FakeTransport, FakeHost) {
         let host = transport.push();
         let info = ClientInfo {
             device_id: DeviceId::generate(),
@@ -1067,5 +1110,78 @@ mod tests {
         assert!(next.rx.try_recv().is_err());
         assert!(matches!(status(cx), ConnectionStatus::Connected { .. }));
         assert!(!store.read_with(cx, |store, _| store.is_loading()));
+    }
+
+    fn start_keepalive(cx: &mut TestAppContext) -> (FakeTransport, FakeHost) {
+        let transport = FakeTransport {
+            keepalive: Some(Keepalive::DEFAULT),
+            ..FakeTransport::default()
+        };
+        let (transport, mut host) = start_with(transport, cx);
+        connect(&mut host, cx);
+        (transport, host)
+    }
+
+    fn advance(by: Duration, cx: &mut TestAppContext) {
+        cx.executor().advance_clock(by);
+        cx.run_until_parked();
+    }
+
+    #[gpui::test]
+    fn a_quiet_host_gets_pinged(cx: &mut TestAppContext) {
+        let (transport, mut host) = start_keepalive(cx);
+        let interval = Keepalive::DEFAULT.interval;
+        for _ in 0..3 {
+            advance(interval, cx);
+            assert_eq!(host.recv(), ClientMessage::Ping);
+            host.send(HostMessage::Pong);
+            cx.run_until_parked();
+        }
+        assert!(matches!(status(cx), ConnectionStatus::Connected { .. }));
+        assert_eq!(transport.attempts(), 1);
+    }
+
+    #[gpui::test]
+    fn any_message_puts_off_the_ping(cx: &mut TestAppContext) {
+        let (_transport, mut host) = start_keepalive(cx);
+        let interval = Keepalive::DEFAULT.interval;
+        advance(interval - Duration::from_secs(1), cx);
+        host.send(HostMessage::HostEvent {
+            event: protocol::HostEvent::ThreadRemoved {
+                thread_id: ThreadId::generate(),
+            },
+        });
+        cx.run_until_parked();
+        advance(Duration::from_secs(1), cx);
+        assert!(host.rx.try_recv().is_err());
+        advance(interval, cx);
+        assert_eq!(host.recv(), ClientMessage::Ping);
+    }
+
+    #[gpui::test]
+    fn a_silent_host_is_dropped_and_reconnected(cx: &mut TestAppContext) {
+        let (transport, mut host) = start_keepalive(cx);
+        let Keepalive { interval, timeout } = Keepalive::DEFAULT;
+        let mut next = transport.push();
+        advance(interval, cx);
+        assert_eq!(host.recv(), ClientMessage::Ping);
+        advance(timeout - Duration::from_millis(1), cx);
+        assert!(matches!(status(cx), ConnectionStatus::Connected { .. }));
+
+        advance(Duration::from_millis(1), cx);
+        assert_eq!(status(cx), ConnectionStatus::Reconnecting { attempt: 1 });
+        advance(backoff(1), cx);
+        assert_eq!(transport.attempts(), 2);
+        connect(&mut next, cx);
+        assert!(matches!(status(cx), ConnectionStatus::Connected { .. }));
+    }
+
+    #[gpui::test]
+    fn no_keepalive_no_pings(cx: &mut TestAppContext) {
+        let (_transport, mut host) = start(cx);
+        connect(&mut host, cx);
+        advance(Duration::from_secs(600), cx);
+        assert!(host.rx.try_recv().is_err());
+        assert!(matches!(status(cx), ConnectionStatus::Connected { .. }));
     }
 }

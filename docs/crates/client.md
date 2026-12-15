@@ -22,6 +22,11 @@ Everything runs on GPUI's executor; `tokio`'s `sync` channels don't need a tokio
 - `Connection { tx: mpsc::Sender<ClientMessage>, rx: mpsc::Receiver<HostMessage> }`: the same shape as `host::Connection`, so the in-process transport (`InProcessTransport` in the `kune` binary, which is the only crate that knows both; see [kune](kune.md#local-host)) just moves the fields across.
 - `Transport: 'static` with `connect(&self) -> BoxFuture<'static, Result<Connection, TransportError>>`. Transports that need framing, encoding or Noise encryption (a local socket, WebSocket, the relay) do it all inside `connect` and hand back the same pair of channels, so nothing past the transport changes.
 - `TransportError::Io` for when the host can't be reached; `TransportError::Relay(relay::LinkError)` for when it can't be through the relay.
+- `keepalive(&self) -> Option<Keepalive>`: `None` by default (an in-process connection can't go quiet without closing); `RelayTransport` returns `Keepalive::DEFAULT`.
+
+### Keepalive
+
+`Keepalive { interval, timeout }`, `DEFAULT` 15 s / 10 s. While a session is open, `interval` with nothing from the host sends `Ping`; then if nothing at all arrives within `timeout` (`Pong` or any other message), the client logs "the host stopped answering" and ends the connection, which fails pending requests and reconnects as in step 3. Every message from the host restarts the wait. A `Ping` that doesn't fit the outbox counts as sent, since a host that isn't reading is what the timeout catches. The client's pings are also what keeps the host from dropping a quiet device ([host](host.md#relay)); the relay socket under them has its own keepalive ([relay](relay.md#socket)).
 
 ### RelayTransport
 
@@ -41,7 +46,7 @@ Everything runs on GPUI's executor; `tokio`'s `sync` channels don't need a tokio
 
 1. `transport.connect()`, then `Hello` with `ProtocolVersion::CURRENT` and the `ClientInfo`. Requests can be sent from here on; the host handles them after the handshake.
 2. `Welcome` sets `Connected` and subscribes to the host stream (`since: None`) and to every open thread with `since: Some(store.seq)`, or `None` for a thread store that hasn't had its first snapshot (`Some(Seq::ZERO)` would get a full replay, which an unloaded store ignores). `Rejected` sets `Disconnected { error: Rejected(..) }`.
-3. When the connection closes or can't be made, pending requests fail with `Disconnected`, the status goes to `Reconnecting { attempt }`, and it calls `transport.connect()` again after a backoff (0.5 s doubling up to 10 s; the first attempt after a working connection waits 0.5 s). After the next `Welcome` every subscription is renewed (step 2): the host stream starts over with a fresh snapshot, and threads go by the host's replay rules (a `since` it can't replay from gets a snapshot). No keepalive yet: an in-process connection has no network to time out. A rejection retries the same way, except `VersionMismatch` and `Unauthorized` (an unpaired device), which stay `Disconnected` for good: retrying can't help until the app is updated or the device is paired again.
+3. When the connection closes or can't be made, pending requests fail with `Disconnected`, the status goes to `Reconnecting { attempt }`, and it calls `transport.connect()` again after a backoff (0.5 s doubling up to 10 s; the first attempt after a working connection waits 0.5 s). After the next `Welcome` every subscription is renewed (step 2): the host stream starts over with a fresh snapshot, and threads go by the host's replay rules (a `since` it can't replay from gets a snapshot). A transport whose connection can die silently asks for a keepalive (`Transport::keepalive`, see [Keepalive](#keepalive)); a dead connection then ends like a closed one. A rejection retries the same way, except `VersionMismatch` and `Unauthorized` (an unpaired device), which stay `Disconnected` for good: retrying can't help until the app is updated or the device is paired again.
 4. The read loop handles `Welcome`, `Rejected`, `Response` and `Pong`, hands `HostSnapshot`/`HostEvent` to the `HostStore`, and `ThreadSnapshot`/`ThreadEvent`/`ThreadDelta` to that thread's store if it's open (dropped otherwise).
 
 ### Requests
@@ -126,6 +131,7 @@ Unit tests drive the `Client` with a `FakeTransport` that hands out channel pair
   - the host stream feeding the `HostStore`: subscribing on welcome, keeping the old state across a reconnect until the new snapshot replaces it
   - `open_thread` sharing one store and sending `Unsubscribe` only when the last handle goes
   - a thread stream feeding its store: a thread opened before connecting subscribes on welcome; snapshot, event and delta; a gap
+  - keepalive: a quiet host pinged on schedule and kept while it answers; any message putting off the ping; a host silent past the timeout dropped and reconnected; no pings from a transport without keepalive
 - `host_store.rs`: the read methods' sorting; events applying and emitting, including a removed project's threads; a later snapshot replacing everything.
 - `thread_store.rs`:
   - loading
