@@ -10,6 +10,7 @@ The Kune account on this device: signing in through the browser, keeping the ses
   - `state() -> &AccountState`: `SignedOut`, `SigningIn` (waiting for the browser), `SignedIn(Profile)`.
   - `profile() -> Option<&Profile>`: `Profile { server, user: User { id, email, name, avatar_url }, device: DeviceRef { id, name } }`.
   - `error() -> Option<&AccountError>`: the last failure, cleared by the next sign-in or refresh.
+  - `avatar() -> Option<Arc<gpui::Image>>`: the user's avatar, downloaded in the background whenever the profile's `avatar_url` changes (GitHub's at 64px); `None` until it loads or if it fails.
   - `server()`: the server's base URL.
   - `sign_in(cx)`, `cancel_sign_in(cx)`, `sign_out(cx)`.
   - `access_token(cx) -> Task<Result<String, AccountError>>`: a valid access token, refreshed first if it expires within a minute. Concurrent callers share one refresh.
@@ -35,11 +36,12 @@ OAuth-style authorization code with PKCE (S256) and a loopback redirect:
 - **Refresh tokens rotate** on every refresh. The new one is saved to the keychain; if that fails, the session still works until quit.
 - **Rejected refresh** (revoked, expired, reused token): signs out locally and deletes the token and `account.json`. A network failure keeps the session and the `SignedIn` state, so it works offline.
 - **Sign-out** resets the state right away, then in the background ends the session on the server (refreshing first if the access token has expired) and deletes the token and `account.json`.
+- A finished sign-in shows a "Signed in as …" toast; a failed one (not a cancelled one) an error toast with the reason.
 - Sign-in and sign-out bump a generation counter, so a sign-in or refresh started before is dropped when it finishes.
 
 ## Dependencies
 
-[`keymap`](keymap.md), [`paths`](paths.md), [`protocol`](protocol.md), `gpui`, `futures`, `ureq` + `rustls` (ring, as in the host), `keyring`, `sha2`, `base64`, `getrandom`, `serde`, `serde_json`, `thiserror`, `tracing`.
+[`keymap`](keymap.md), [`paths`](paths.md), [`protocol`](protocol.md), [`ui`](ui.md) (toasts), `gpui`, `futures`, `ureq` + `rustls` (ring, as in the host), `keyring`, `sha2`, `base64`, `getrandom`, `serde`, `serde_json`, `thiserror`, `tracing`.
 
 ## Tests
 

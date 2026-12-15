@@ -4,6 +4,7 @@ version = "0.1.0"
 edition.workspace = true
 
 [dependencies]
+account = { path = "../account" }
 assets = { path = "../assets" }
 gpui.workspace = true
 file_search = { path = "../file_search" }

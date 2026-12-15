@@ -68,6 +68,7 @@ pub struct MenuItem {
     checked: bool,
     disabled: bool,
     destructive: bool,
+    keep_open: bool,
     submenu: Option<Menu>,
     on_click: Option<Handler>,
 }
@@ -82,6 +83,7 @@ impl MenuItem {
             checked: false,
             disabled: false,
             destructive: false,
+            keep_open: false,
             submenu: None,
             on_click: None,
         }
@@ -119,6 +121,12 @@ impl MenuItem {
         self
     }
 
+    // For items whose effect shows in the menu itself.
+    pub fn keep_open(mut self, keep_open: bool) -> Self {
+        self.keep_open = keep_open;
+        self
+    }
+
     /// Opens beside the item on hover, click, right or enter, instead of calling `on_click`.
     pub fn submenu(mut self, submenu: Menu) -> Self {
         self.submenu = Some(submenu);
@@ -132,11 +140,14 @@ impl MenuItem {
     }
 }
 
+type RenderElement = Rc<dyn Fn(&mut Window, &mut App) -> AnyElement>;
+
 #[derive(Clone)]
 enum Entry {
     Item(MenuItem),
     Separator,
     Header(SharedString),
+    Element(RenderElement),
 }
 
 #[derive(Clone)]
@@ -193,6 +204,15 @@ impl Menu {
 
     pub fn header(mut self, title: impl Into<SharedString>) -> Self {
         self.entries.push(Entry::Header(title.into()));
+        self
+    }
+
+    // Not measured for the menu's width; set `min_width` to fit it.
+    pub fn element(
+        mut self,
+        render: impl Fn(&mut Window, &mut App) -> AnyElement + 'static,
+    ) -> Self {
+        self.entries.push(Entry::Element(Rc::new(render)));
         self
     }
 
@@ -426,7 +446,7 @@ impl Ctx {
             });
             return;
         }
-        if let Some(dismiss) = &self.dismiss {
+        if let Some(dismiss) = self.dismiss.as_ref().filter(|_| !item.keep_open) {
             dismiss(window, cx);
         }
         if let Some(on_click) = &item.on_click {
@@ -508,6 +528,7 @@ impl Ctx {
                     .flex_none()
                     .bg(colors.border)
                     .into_any_element(),
+                Entry::Element(render) => render(window, cx),
                 Entry::Item(item) => {
                     let row = Row {
                         level,

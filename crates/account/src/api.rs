@@ -6,6 +6,7 @@ use serde_json::json;
 use crate::{AccountError, DeviceInfo};
 
 const TIMEOUT: Duration = Duration::from_secs(20);
+const MAX_IMAGE: u64 = 2 * 1024 * 1024;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct User {
@@ -102,6 +103,34 @@ impl Api {
     pub fn refresh(&self, refresh_token: &str) -> Result<TokenResponse, AccountError> {
         let body = json!({ "grant_type": "refresh_token", "refresh_token": refresh_token });
         self.post("/api/auth/token", &body, None).and_then(parse)
+    }
+
+    pub fn fetch_image(&self, url: &str) -> Result<(String, Vec<u8>), AccountError> {
+        let network = |reason: String| AccountError::Network {
+            server: url.to_owned(),
+            reason,
+        };
+        let mut response = self
+            .agent
+            .get(url)
+            .call()
+            .map_err(|error| network(error.to_string()))?;
+        if !response.status().is_success() {
+            return Err(network(format!("HTTP {}", response.status().as_u16())));
+        }
+        let media_type = response
+            .headers()
+            .get("content-type")
+            .and_then(|value| value.to_str().ok())
+            .unwrap_or_default()
+            .to_owned();
+        let bytes = response
+            .body_mut()
+            .with_config()
+            .limit(MAX_IMAGE)
+            .read_to_vec()
+            .map_err(|error| network(error.to_string()))?;
+        Ok((media_type, bytes))
     }
 
     pub fn logout(&self, access_token: &str) -> Result<(), AccountError> {

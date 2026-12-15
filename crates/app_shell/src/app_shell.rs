@@ -24,7 +24,7 @@ pub struct AppShell {
     workbench: Entity<Workbench>,
     settings_open: bool,
     command_palette_open: bool,
-    _observers: [Subscription; 2],
+    _observers: [Subscription; 3],
 }
 
 impl AppShell {
@@ -49,6 +49,8 @@ impl AppShell {
             cx.observe(&workbench, |_, _, cx| cx.notify()),
             // The tabs and back / forward live in the top bar.
             cx.observe(&workspace, |_, _, cx| cx.notify()),
+            // Who's signed in shows in the rail.
+            cx.observe(&account::Account::global(cx), |_, _, cx| cx.notify()),
         ];
         Self {
             focus_handle,

@@ -14,9 +14,10 @@ use std::{
 };
 
 use futures::{FutureExt as _, channel::oneshot, future::Shared};
-use gpui::{App, AppContext as _, Context, Entity, Global, Task, actions};
+use gpui::{App, AppContext as _, Context, Entity, Global, Image, ImageFormat, Task, actions};
 use keymap::Command;
 use protocol::{DeviceId, PublicKey};
+use ui::{Toast, ToastKind};
 
 pub use api::{DeviceRef, User};
 pub use error::AccountError;
@@ -57,6 +58,9 @@ pub struct Account {
     generation: u64,
     sign_in: Option<PendingSignIn>,
     refreshing: Option<Shared<Task<Result<String, AccountError>>>>,
+    avatar: Option<Arc<Image>>,
+    avatar_url: Option<String>,
+    avatar_task: Option<Task<()>>,
 }
 
 struct Session {
@@ -138,7 +142,11 @@ impl Account {
             generation: 0,
             sign_in: None,
             refreshing: None,
+            avatar: None,
+            avatar_url: None,
+            avatar_task: None,
         };
+        this.load_avatar(cx);
         if resume {
             let refresh = this.access_token(cx);
             cx.spawn(async move |_, _| {
@@ -160,6 +168,10 @@ impl Account {
             AccountState::SignedIn(profile) => Some(profile),
             _ => None,
         }
+    }
+
+    pub fn avatar(&self) -> Option<Arc<Image>> {
+        self.avatar.clone()
     }
 
     pub fn error(&self) -> Option<&AccountError> {
@@ -212,7 +224,14 @@ impl Account {
                 }
                 this.sign_in = None;
                 match result {
-                    Ok(tokens) => this.signed_in(tokens, cx),
+                    Ok(tokens) => {
+                        Toast::new(
+                            ToastKind::Success,
+                            format!("Signed in as {}", tokens.user.email),
+                        )
+                        .show(cx);
+                        this.signed_in(tokens, cx);
+                    }
                     Err(AccountError::Cancelled) => {}
                     Err(error) => this.fail(error, cx),
                 }
@@ -342,11 +361,54 @@ impl Account {
         });
         self.state = AccountState::SignedIn(profile);
         self.error = None;
+        self.load_avatar(cx);
         cx.notify();
+    }
+
+    fn load_avatar(&mut self, cx: &mut Context<Self>) {
+        let url = self
+            .profile()
+            .and_then(|profile| profile.user.avatar_url.clone());
+        if url == self.avatar_url {
+            return;
+        }
+        self.avatar = None;
+        self.avatar_url = url.clone();
+        let Some(url) = url else {
+            self.avatar_task = None;
+            return;
+        };
+        let api = self.api.clone();
+        self.avatar_task = Some(cx.spawn(async move |this, cx| {
+            let fetch = url.clone();
+            let result = cx
+                .background_spawn(async move { api.fetch_image(&avatar_size(&fetch)) })
+                .await;
+            this.update(cx, |this, cx| {
+                this.avatar_task = None;
+                if this.avatar_url.as_deref() != Some(url.as_str()) {
+                    return;
+                }
+                match result {
+                    Ok((media_type, bytes)) => match ImageFormat::from_mime_type(&media_type) {
+                        Some(format) => {
+                            this.avatar = Some(Arc::new(Image::from_bytes(format, bytes)));
+                            cx.notify();
+                        }
+                        None => tracing::warn!(media_type, "avatar isn't an image GPUI draws"),
+                    },
+                    Err(error) => tracing::warn!(%error, "couldn't load the avatar"),
+                }
+            })
+            .ok();
+        }));
     }
 
     fn fail(&mut self, error: AccountError, cx: &mut Context<Self>) {
         tracing::warn!(%error, "sign-in failed");
+        Toast::new(ToastKind::Error, "Couldn't sign in")
+            .description(error.to_string())
+            .show(cx);
         self.state = AccountState::SignedOut;
         self.error = Some(error);
         cx.notify();
@@ -358,6 +420,7 @@ impl Account {
         self.refreshing = None;
         self.state = AccountState::SignedOut;
         self.error = None;
+        self.load_avatar(cx);
         cx.notify();
     }
 
@@ -392,5 +455,15 @@ fn forget(path: &std::path::Path) {
     }
     if let Err(error) = store::delete_profile(path) {
         tracing::warn!(%error, ?path, "couldn't delete the account file");
+    }
+}
+
+// GitHub serves any size; the rail shows it at most 32px on a 2x screen.
+fn avatar_size(url: &str) -> String {
+    if url.starts_with("https://avatars.githubusercontent.com/") {
+        let separator = if url.contains('?') { '&' } else { '?' };
+        format!("{url}{separator}s=64")
+    } else {
+        url.to_owned()
     }
 }

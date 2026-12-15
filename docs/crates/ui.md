@@ -27,6 +27,10 @@ Icon::new(IconName::WindowClose)
     .color(Color::Muted)
 ```
 
+### Avatar
+
+`Avatar::new(name)` — builder: `.image(Option<Arc<Image>>)`, `.size(px)` (default 20px). A circle with the image, or the name's first letter or digit (uppercased) on `raised` when there's no image or it fails to decode.
+
 ### Spinner
 
 - `Spinner::new()` — a loading arc (`assets/icons/spinner.svg`) turning once every 800ms. `.size(IconSize)` (default `Medium`), `.color(Color)` (default `Color::Default`).
@@ -319,12 +323,12 @@ Popover::new("agent-menu")
 
 A list of actions in a floating panel. `Menu` is only the contents; `DropdownMenu` and `ContextMenu` open it.
 
-- `Menu::new()` — builder: `.item(MenuItem)`, `.separator()`, `.header(title)` (muted `XSmall` label), `.min_width(px)` (default 160px; grows to fit the widest row), `.max_height(px)` (scrolls past it, with a small `Scrollbar`; no limit by default).
-- `MenuItem::new(label)` — builder: `.icon(IconName)`, `.description(text)` (muted `XSmall` second line; the row grows to fit), `.keybinding(text)` (shown muted at the end, as given), `.checked(bool)` (check mark at the end), `.disabled(bool)`, `.destructive(bool)` (danger text and highlight), `.submenu(Menu)`, `.on_click(|window, cx| ...)`.
+- `Menu::new()` — builder: `.item(MenuItem)`, `.separator()`, `.header(title)` (muted `XSmall` label), `.element(|window, cx| AnyElement)` (a non-interactive row drawn as given, like a profile card; not measured for the width, so set `min_width` to fit it), `.min_width(px)` (default 160px; grows to fit the widest row), `.max_height(px)` (scrolls past it, with a small `Scrollbar`; no limit by default).
+- `MenuItem::new(label)` — builder: `.icon(IconName)`, `.description(text)` (muted `XSmall` second line; the row grows to fit), `.keybinding(text)` (shown muted at the end, as given), `.checked(bool)` (check mark at the end), `.disabled(bool)`, `.destructive(bool)` (danger text and highlight), `.keep_open(bool)` (clicking runs `on_click` without closing the menu, for items whose effect shows in the menu itself), `.submenu(Menu)`, `.on_click(|window, cx| ...)`.
 - `DropdownMenu::new(id)` — `.trigger(element)`, `.menu(|window, cx| Menu)` (built only while it shows, closing included, so it reflects current state), `.side(Side)` (default `Bottom`), `.align(Align)` (default `Start`). Clicking the trigger toggles it; it sits 4px off the trigger and flips / shifts like a `Popover`. The menu is at least as wide as the trigger. The trigger sits in an inner box that hugs it, so a stretching parent (a flex column) doesn't widen the clickable area or the menu.
 - `ContextMenu::new(id)` — wraps children (`ParentElement`, `Styled`, `InteractiveElement`; a plain `div` otherwise) and opens `.menu(|window, cx| Menu)` with its top-left corner at the pointer on right mouse down. Right-clicking elsewhere inside reopens it there; nested context menus open only the innermost.
 - Both keep their open state under `id`. Opening moves focus into the menu; closing hands it back if focus was still inside.
-- Clicking an item closes the menu, then calls `on_click`. Disabled items do nothing. Items with a submenu open it instead.
+- Clicking an item closes the menu (unless `keep_open`), then calls `on_click`. Disabled items do nothing. Items with a submenu open it instead.
 - Rows are 28px (more with a description) with 4px panel padding; labels truncate only when the menu has a fixed width (a `Select`'s). If any item in a menu has an icon, every row reserves the icon's 16px so labels line up. The panel looks like a `Popover`'s.
 - Hover highlights an item and opens its submenu (closing any other at that level). A submenu opens to the right of its item with its first row level with it, flipping left at the window edge.
 - Keys (needs `ui::init(cx)`): up / down move through enabled items and wrap, home / end (and page up / down) jump to the ends, enter / space activate, right opens a submenu and highlights its first item, left closes it. Escape closes the deepest submenu, then the menu. The keyboard acts on the level last hovered or navigated; moving within a level closes the submenus below it.

@@ -1,4 +1,5 @@
 mod animation;
+mod avatar;
 mod button;
 mod checkbox;
 mod color;
@@ -27,6 +28,7 @@ mod text_input;
 mod toast;
 mod tooltip;
 
+pub use avatar::Avatar;
 pub use button::{Button, ButtonSize, ButtonVariant, IconPosition};
 pub use checkbox::{CheckState, Checkbox, CheckboxSize};
 pub use color::Color;

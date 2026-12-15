@@ -35,7 +35,7 @@ The window's layout: the top bar, the rail and the workbench. Named `app_shell` 
 - `PanelTab`: `.id() -> PanelTabId` (stable for the tab's life), `.kind()`, `.title()` (the kind's label, then "Terminal 2", "Terminal 3", … for more of the same kind).
 - `PanelKind` — what a right sidebar tab shows: `Changes`, `Files`, `Terminal`, `Browser`. `ALL` (menu order), `.label()`, `.icon()`, `.one_tab_only()` (`Changes`, `Files`), `.id()` / `PanelKind::from_id` (the saved id; don't rename).
 - `app_shell::init(cx)` — registers the actions as [`keymap`](keymap.md) commands, in the `AppShell` key context. Call after `keymap::init`.
-- Actions: the top bar's toggles and the rail's settings button dispatch them, and their tooltips show the current shortcut. `AppShell` also renders the [`CommandPalette`](command_palette.md), before the `SettingsModal` so that running Settings from the palette hands focus back in the right order.
+- Actions: the top bar's toggles and the rail's account menu dispatch them, and their tooltips show the current shortcut. `AppShell` also renders the [`CommandPalette`](command_palette.md), before the `SettingsModal` so that running Settings from the palette hands focus back in the right order.
 
 | Action | Label | Description | Group | Default |
 | --- | --- | --- | --- | --- |
@@ -70,7 +70,12 @@ cx.open_window(options, |window, cx| cx.new(|cx| AppShell::new(window, cx)))
 - The shell mounts [the toast layer](ui.md#toast) at the bottom right so messages stay visible across tab changes.
 
 - Top bar (`top_bar.rs`): `platform::TitleBar` with the left sidebar toggle and back / forward on the left (disabled while the workspace has nowhere to go; they dispatch `GoBack` / `GoForward`), the workspace's `TabBar` filling the middle with a "New thread" button right after the tabs (dispatches `NewThread`; the space around the tabs is still drag area), and on the right, while the right sidebar is open, a maximize button (`maximize` / `minimize` icon, dispatches `ToggleRightSidebarMaximized`), then the right sidebar toggle and the file tree toggle with a branching folder icon that fills when open. Buttons are ghost, 28px, and `.occlude()` (Windows drag area). Tooltips open below. A sidebar toggle shows its `-filled` icon while that sidebar is open.
-- Rail (`rail.rs`): `TITLE_BAR_HEIGHT` wide (40px), no border. The top stack has a ghost button per `Category` (in `ALL` order; the shown one `.selected`), dispatching its action; settings is pinned to the bottom and opens the [`SettingsModal`](settings_ui.md), which `AppShell` renders and closes on dismiss. Tooltips open to the right.
+- Rail (`rail.rs`): `TITLE_BAR_HEIGHT` wide (40px), no border. The top stack has a ghost button per `Category` (in `ALL` order; the shown one `.selected`), dispatching its action; the account menu is pinned to the bottom. Tooltips open to the right.
+- Account menu (`rail.rs`): a `DropdownMenu` opening to the right, aligned to its bottom, at least 200px wide. The trigger is the user's `Avatar` (20px, in a 28px hover box; tooltip: the email) while signed in, else a ghost `User` icon button. Contents follow [`account`](account.md)'s state (`AppShell` observes it):
+  - Signed in: a profile card (32px avatar, name or email, email), Settings (with its shortcut), Sign out.
+  - Signing in: a spinner with "Finish signing in in your browser", Cancel sign-in, Settings.
+  - Signed out: Sign in, the last sign-in error in red if any, Settings.
+  - Settings opens the [`SettingsModal`](settings_ui.md), which `AppShell` renders and closes on dismiss; the account items dispatch `account`'s actions and keep the menu open, so it switches in place (Sign in → waiting → profile).
 - Workbench (`workbench.rs`): a framed box (1px `border`, 10px radius, `bg`) inset 6px from the window's right and bottom edges; the top bar and rail sit outside it on `surface` with no dividers. All three side panels are `ui::ResizablePanel`s on the same `bg` as the center, split from it by a border, resized by dragging that border; the center fills the rest. The left sidebar is open by default, the right one closed. The left sidebar holds the [`Sidebar`](sidebar.md); the center renders `Workspace::global` (the active tab, or a muted hint when there are no projects). While the right sidebar is maximized, its content fills the center instead and its resizable panel isn't shown; the left sidebar stays.
 
 | Sidebar | Default | Min | Max |
