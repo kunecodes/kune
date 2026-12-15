@@ -16,6 +16,7 @@ The wire types shared by the host, clients, the relay and any future web client.
 | `state` | `HostState`, `ThreadState` and the shared reducer |
 | `codec` | `encode`, `decode`, `MAX_FRAME` |
 | `relay` | `RelayFrame` binary format and Noise constants |
+| `pairing` | `PairingCode`, `PairingSecret`, `PairedDevice` |
 
 The common types are re-exported at the crate root.
 
@@ -25,7 +26,7 @@ The common types are re-exported at the crate root.
 - `PublicKey`: raw 32-byte X25519 key. `from_bytes`, `as_bytes`; `Display`, `FromStr` and serde use lowercase hex.
 - `Seq(u64)`: position in a stream. The first event is `Seq(1)`; `Seq::ZERO` means none yet. `next()`.
 - `Timestamp(i64)`: unix millis. `now()`.
-- `ProtocolVersion { major, minor }`, `CURRENT = 0.9`. `is_compatible` only compares majors; `check` returns the `VersionMismatch` error the host puts in `Rejected`.
+- `ProtocolVersion { major, minor }`, `CURRENT = 0.10`. `is_compatible` only compares majors; `check` returns the `VersionMismatch` error the host puts in `Rejected`.
 
 ## Model
 
@@ -53,8 +54,8 @@ The common types are re-exported at the crate root.
 
 ## Messages
 
-- `ClientMessage`: `Hello`, `Request { id, command }`, `Subscribe { stream, since }`, `Unsubscribe { stream }`, `Ping`.
-- `HostMessage`: `Welcome`, `Rejected { error }`, `Response { id, result }`, `HostSnapshot`/`HostEvent`, `ThreadSnapshot`/`ThreadEvent`/`ThreadDelta`, `Pong`. Host and thread streams have separate variants, so a `HostEvent` can't go out on a thread stream.
+- `ClientMessage`: `Hello`, `Request { id, command }`, `Subscribe { stream, since }`, `Unsubscribe { stream }`, `Ping`, `Pair { secret, name }`.
+- `HostMessage`: `Welcome`, `Rejected { error }`, `Response { id, result }`, `HostSnapshot`/`HostEvent`, `ThreadSnapshot`/`ThreadEvent`/`ThreadDelta`, `Pong`, `Paired { host_name }`. Host and thread streams have separate variants, so a `HostEvent` can't go out on a thread stream.
 - `Response.result` is `{"ok": reply}` or `{"error": {code, message}}`.
 - `Stream`: `Host` or `Thread { thread_id }`.
 
@@ -62,6 +63,10 @@ The common types are re-exported at the crate root.
 
 1. The client sends `Hello` first.
 2. The host answers `Welcome`, or `Rejected` and closes. A major version mismatch is `Rejected` with `VersionMismatch` (`ProtocolVersion::check`). Over the relay, a device that isn't paired, or whose `Hello` names another device than the one its Noise key proves, is `Rejected` with `Unauthorized`; the host can also send that mid-connection when the device is unpaired.
+
+### Pairing
+
+A host shows a `PairingCode`; a device that has it pairs over the relay. `PairingCode { host_id, host_key, secret }` is `kune-pair:` followed by the 64 bytes (host ID, X25519 key, 16-byte `PairingSecret`) in unpadded base64url; `FromStr` trims whitespace and fails with `PairingCodeError::Prefix` or `Encoding`. The device reaches `host_id` with a Noise handshake to `host_key`, so the code also tells it which key to trust, then sends `Pair { secret, name }` instead of `Hello`. The host answers `Paired { host_name }` and closes, or `Rejected` (`Unauthorized`) for a wrong, expired or used secret. Each side stores the other as a `PairedDevice { id, name, public_key, paired_at }`. `PairingSecret` serializes as hex, compares in constant time (`matches`), and leaves itself out of `Debug`.
 
 ### Subscribing and replay
 
@@ -81,6 +86,7 @@ The common types are re-exported at the crate root.
 - **0.6**: `Command::GetProjectIcon`, `Reply::ProjectIcon`, `ProjectIcon`. An older host answers `Unsupported`.
 - **0.7**: `ContentBlock::Attachment`, `Attachment`, `AttachmentKind`, `Command::UploadAttachment` / `GetAttachment`, `Reply::Attachment` / `AttachmentData`. An older host answers `Unsupported`; an older client reads an attachment block as `Unknown`.
 - **0.9**: `ErrorCode::Unauthorized`. An older client reads it as `Unknown` (and retries).
+- **0.10**: `ClientMessage::Pair`, `HostMessage::Paired`, `PairingCode`, `PairedDevice`. An older host turns an unpaired device away (`Unauthorized`) before it can send `Pair`.
 - **0.8**: `Command::GenerateText { harness, model, prompt }`, `Reply::Text { text }`. An older host answers `Unsupported`.
 - **0.3**: `Item.completed_at` (`#[serde(default)]`).
 - **0.2**: `CreateThread.worktree` (`#[serde(default)]`, so a 0.1 client's request means `false`: run in the project folder).
@@ -136,4 +142,4 @@ Before any frame, the relay and a device exchange text messages, `LoginMessage` 
 
 ## Dependencies
 
-`serde`, `serde_json`, `uuid` (`v7`, `serde`), `thiserror`, `hex`. Dev: `snow`, `x25519-dalek`.
+`serde`, `serde_json`, `uuid` (`v7`, `serde`), `thiserror`, `hex`, `base64` (pairing codes). Dev: `snow`, `x25519-dalek`.

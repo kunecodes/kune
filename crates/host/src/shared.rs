@@ -2,7 +2,7 @@ use std::{
     collections::HashMap,
     panic,
     path::PathBuf,
-    sync::{Arc, Mutex, PoisonError},
+    sync::{Arc, Mutex, MutexGuard, PoisonError},
     time::Duration,
 };
 
@@ -190,6 +190,11 @@ impl Shared {
             Err(error) if error.is_panic() => panic::resume_unwind(error.into_panic()),
             Err(_) => Err(HostError::Stopped),
         }
+    }
+
+    /// Blocks while a request holds the core; outside the runtime, or for quick work only.
+    pub fn lock(&self) -> MutexGuard<'_, Core> {
+        self.0.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
     pub async fn owner(&self, thread_id: ThreadId) -> Result<ThreadHandle, HostError> {

@@ -577,7 +577,7 @@ async fn session(
                     store.update(cx, |store, cx| store.apply_delta(&delta, cx));
                 }
             }
-            HostMessage::Pong => {}
+            HostMessage::Pong | HostMessage::Paired { .. } => {}
             HostMessage::Unknown => tracing::debug!("unknown message from the host"),
         }
     };

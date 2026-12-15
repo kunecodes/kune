@@ -2,7 +2,10 @@ mod migrations;
 
 use std::{path::Path, time::Duration};
 
-use protocol::{Gap, Project, ProjectId, Seq, Thread, ThreadEvent, ThreadId, ThreadState};
+use protocol::{
+    DeviceId, Gap, PairedDevice, Project, ProjectId, Seq, Thread, ThreadEvent, ThreadId,
+    ThreadState,
+};
 use rusqlite::{Connection, OptionalExtension, params};
 use serde::{Serialize, de::DeserializeOwned};
 
@@ -123,6 +126,26 @@ impl Store {
                 .map_err(|gap| StoreError::Gap { thread_id, gap })?;
         }
         Ok(state)
+    }
+
+    pub fn paired_devices(&self) -> Result<Vec<PairedDevice>, StoreError> {
+        self.json_rows("SELECT json FROM paired_devices ORDER BY rowid", [])
+    }
+
+    pub fn put_paired_device(&self, device: &PairedDevice) -> Result<(), StoreError> {
+        self.conn.execute(
+            "INSERT INTO paired_devices (id, json) VALUES (?1, ?2)
+             ON CONFLICT (id) DO UPDATE SET json = excluded.json",
+            params![device.id.to_string(), to_json(device)?],
+        )?;
+        Ok(())
+    }
+
+    pub fn delete_paired_device(&self, id: DeviceId) -> Result<bool, StoreError> {
+        let deleted = self
+            .conn
+            .execute("DELETE FROM paired_devices WHERE id = ?1", [id.to_string()])?;
+        Ok(deleted > 0)
     }
 
     pub fn checkpoint(&self) -> Result<(), StoreError> {
@@ -261,6 +284,27 @@ mod tests {
         store.put_thread(&kept).unwrap();
         store.delete_project(p.id).unwrap();
         assert_eq!(store.threads().unwrap(), [kept]);
+    }
+
+    #[test]
+    fn paired_devices_round_trip_and_delete() {
+        let store = Store::open_in_memory().unwrap();
+        let device = |name: &str| PairedDevice {
+            id: DeviceId::generate(),
+            name: name.into(),
+            public_key: protocol::PublicKey::from_bytes([1; 32]),
+            paired_at: Timestamp(1),
+        };
+        let (mut a, b) = (device("a"), device("b"));
+        store.put_paired_device(&a).unwrap();
+        store.put_paired_device(&b).unwrap();
+        a.public_key = protocol::PublicKey::from_bytes([2; 32]);
+        store.put_paired_device(&a).unwrap();
+        assert_eq!(store.paired_devices().unwrap(), [a.clone(), b.clone()]);
+
+        assert!(store.delete_paired_device(a.id).unwrap());
+        assert!(!store.delete_paired_device(a.id).unwrap());
+        assert_eq!(store.paired_devices().unwrap(), [b]);
     }
 
     fn turn_started(at: i64) -> ThreadEvent {

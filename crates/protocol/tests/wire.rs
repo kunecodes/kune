@@ -66,7 +66,7 @@ fn golden_client_messages() {
         },
         json!({
             "type": "hello",
-            "version": { "major": 0, "minor": 9 },
+            "version": { "major": 0, "minor": 10 },
             "device_id": ID_1,
             "client_name": "MacBook",
             "client_version": "0.1.0",
@@ -186,6 +186,13 @@ fn golden_client_messages() {
         json!({ "type": "subscribe", "stream": { "type": "host" }, "since": null }),
     );
     golden(ClientMessage::Ping, json!({ "type": "ping" }));
+    golden(
+        ClientMessage::Pair {
+            secret: PairingSecret::from_bytes([0xab; 16]),
+            name: "Laptop".into(),
+        },
+        json!({ "type": "pair", "secret": "ab".repeat(16), "name": "Laptop" }),
+    );
 }
 
 #[test]
@@ -199,7 +206,7 @@ fn golden_host_messages() {
         },
         json!({
             "type": "welcome",
-            "version": { "major": 0, "minor": 9 },
+            "version": { "major": 0, "minor": 10 },
             "host_id": ID_2,
             "host_name": "Studio",
             "host_version": "0.1.0",
@@ -402,6 +409,12 @@ fn golden_host_messages() {
         }),
     );
     golden(HostMessage::Pong, json!({ "type": "pong" }));
+    golden(
+        HostMessage::Paired {
+            host_name: "Studio".into(),
+        },
+        json!({ "type": "paired", "host_name": "Studio" }),
+    );
 }
 
 #[test]

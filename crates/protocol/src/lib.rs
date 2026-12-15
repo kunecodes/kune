@@ -5,6 +5,7 @@ pub mod event;
 pub mod ids;
 pub mod message;
 pub mod model;
+pub mod pairing;
 pub mod relay;
 pub mod state;
 pub mod version;
@@ -24,5 +25,6 @@ pub use model::{
     ItemStatus, MAX_ATTACHMENT, ModelInfo, Project, ProjectIcon, RunConfig, Session, Thread,
     ThreadStatus, ToolCall, ToolKind, TurnOutcome, Usage, Worktree,
 };
+pub use pairing::{PAIRING_SECRET_LEN, PairedDevice, PairingCode, PairingCodeError, PairingSecret};
 pub use state::{ActiveTurn, Gap, HostState, ThreadState};
 pub use version::ProtocolVersion;

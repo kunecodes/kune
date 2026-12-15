@@ -19,7 +19,8 @@ host.shutdown().await;
 - `HostConfig { identity, db_path, attachments_dir, harnesses }`: everything the host needs from outside. The app fills it; the host never reads the `settings` crate. `identity` gives the `host_id` and `host_name` in `Welcome`; `db_path` is the SQLite file (its directory must exist); `harnesses` are the agents threads can run, keyed by `info().id`. `.harness(h)` adds one. `attachments_dir` is where uploaded attachments go (default: `attachments` next to `db_path`; `.attachments_dir(dir)`); `Host::start` creates it. `stop_grace` (default `HostConfig::STOP_GRACE`, 5 s; `.stop_grace(d)`) is how long a stopped session gets to exit before it's dropped.
 - `Host::start(config) -> Result<Host, HostError>`: opens the store, loads projects and threads, builds the runtime and runs it on a thread named `kune-host` until shutdown.
 - `Host::connect() -> Connection`: a new in-process connection, served by its own task in the host runtime. After `shutdown` the connection closes immediately.
-- `Host::listen_on_relay(RelayConfig { url, paired }) -> RelayListener`: serves paired devices through the relay (see [Relay](#relay)) until the `RelayListener` is dropped or the host stops.
+- `Host::listen_on_relay(RelayConfig { url }) -> RelayListener`: serves paired devices through the relay (see [Relay](#relay)) until the `RelayListener` is dropped or the host stops.
+- `Host::paired_devices() -> &PairedDevices`, `pairing_code()`, `cancel_pairing_code()`, `pair_with(relay_url, code)`: see [Pairing](#pairing).
 - `Host::shutdown(&self)` (async, any executor; only the first call waits): shuts the runtime down (5 s timeout), which drops every connection, thread owner and harness task, checkpoints the store's WAL, and resolves once the host thread is done. Every open connection's `rx` then returns `None`. Dropping a `Host` also stops it, without waiting.
 - `Connection { tx: mpsc::Sender<ClientMessage>, rx: mpsc::Receiver<HostMessage> }`: bounded tokio channels (256). `tokio::sync` doesn't need a tokio runtime, so GPUI's executor can use them directly. This is the in-process transport; other transports bridge onto it.
 - `HostError` → `ErrorCode`: `Unsupported` → `Unsupported`; `InvalidRequest` → `InvalidRequest`; `InvalidState` → `InvalidState`; `NotFound` → `NotFound`; `Harness(NotInstalled)` → `InvalidState`; `Store`, other `Harness` errors, `Attachment` (writing an upload failed), `Stopped`, `Runtime`, `Spawn` → `Internal`. `From<HostError> for ProtocolError` is the only place host errors cross into the protocol. `Internal` failures of a request are logged with their source chain.
@@ -106,27 +107,29 @@ The reply is `FakeHarness::DEFAULT_REPLY` ("Done.") or the text given to `with_r
 
 ## Store
 
-`Store` is the host's SQLite database (`rusqlite`, bundled), at `HostConfig::db_path`. It blocks, so the host only uses it through `Shared::with`.
+`Store` is the host's SQLite database (`rusqlite`, bundled), at `HostConfig::db_path`. It blocks, so the host only uses it through `Shared::with`, or `Shared::lock` for quick writes from outside the runtime (pairings).
 
 - Rows are the protocol types stored as JSON blobs: `json TEXT NOT NULL CHECK (json_valid(json))`, in `STRICT` tables. A real column exists only for something SQL has to work with (keys, foreign keys, ordering), never just to mirror a field. So adding a field to a protocol type needs no migration, as long as it's `#[serde(default)]` or `Option`.
 - `Store::open(path)` / `open_in_memory()` turn on WAL, `synchronous = NORMAL`, `foreign_keys` and a 5 s busy timeout, then migrate.
 - Migrations are the SQL strings in `store/migrations.rs`. `PRAGMA user_version` counts how many have run. Each one runs in its own transaction together with its version bump, so a failed migration leaves the schema at the last good version. A database newer than the build fails with `StoreError::TooNew`. Only ever append; never edit a migration that has shipped.
 - Projects: `projects()` returns them in insertion order, `project(id) -> Option`, `put_project` upserts by ID (a replaced project keeps its place in the order), and `delete_project(id) -> bool` returns whether the project existed.
 - Threads: `threads()` returns them in insertion order, `thread(id) -> Option`, and `put_thread` upserts by ID. The `threads` table has a real `project_id` column for its foreign key, which cascades on project delete, so a thread can't be stored without its project.
+- Paired devices: `paired_devices()` in insertion order, `put_paired_device` upserts by device ID, `delete_paired_device(id) -> bool`.
 - Thread events: `append_thread_event(thread_id, seq, event)` (the `(thread_id, seq)` key refuses a seq stored twice; the thread must exist), `thread_events(thread_id, after) -> Vec<(Seq, ThreadEvent)>` in order, and `thread_state(thread_id)`, which replays them into a `ThreadState` and fails with `StoreError::Gap` if a seq is missing.
 - `checkpoint()` folds the WAL into the database file (`TRUNCATE`). Dropping the store closes it.
 - `StoreError`: `Sqlite`, `Json` (a stored row doesn't deserialize), `TooNew { found, supported }`, `Gap { thread_id, gap }`.
 
-Schema: v1 `projects`; v2 `threads` (+ index on `project_id`); v3 `thread_events` (`thread_id` cascading with its thread, `seq`, `json`; primary key `(thread_id, seq)`, `WITHOUT ROWID`).
+Schema: v1 `projects`; v2 `threads` (+ index on `project_id`); v3 `thread_events` (`thread_id` cascading with its thread, `seq`, `json`; primary key `(thread_id, seq)`, `WITHOUT ROWID`); v4 `paired_devices`.
 
 ## Modules
 
 | Module | Contents |
 | --- | --- |
 | `config` | `HostConfig` |
-| `host` | `Host`: `start`, `connect`, `listen_on_relay`, `shutdown` |
+| `host` | `Host`: `start`, `connect`, `listen_on_relay`, pairing, `shutdown` |
 | `connection` | `Connection`, the handshake, the task serving each client, and thread stream forwarding |
-| `relay_listener` | `RelayListener`, `RelayConfig`, `PairedDevices`: the relay socket and one Noise session per paired device, each served like a `Connection` |
+| `relay_listener` | `RelayListener`, `RelayConfig`: the relay socket and one Noise session per device, each served like a `Connection` once paired |
+| `pairing` | `PairedDevices` (stored, live), pairing codes, `PairingError`, joining another host (`join`) |
 | `shared` | `Core`, `Shared`: store + `HostState` + event broadcast + harnesses + thread owners behind one lock |
 | `thread` | the thread owner, `ThreadHandle`, `ThreadCommand`, `Subscription` |
 | `commands` | `handle(command)` |
@@ -147,7 +150,7 @@ Schema: v1 `projects`; v2 `threads` (+ index on `project_id`); v3 `thread_events
    - Otherwise (`None`, `n` ahead of the host, an item mid-stream whose deltas weren't stored, or the store failing): a `ThreadSnapshot`.
 
    Then everything live: events and deltas. Falling more than 1024 messages behind gets a fresh snapshot. An unknown thread gets nothing, and a removed thread's stream just ends.
-5. `Ping` gets `Pong`. A second `Hello` and `Unknown` are ignored.
+5. `Ping` gets `Pong`. A second `Hello`, a `Pair` (only meaningful first, over the relay) and `Unknown` are ignored.
 
 The task ends when the client drops its `tx` or the host stops.
 
@@ -156,25 +159,41 @@ The task ends when the client drops its `tx` or the host stops.
 Other devices reach the host through the relay (`server/`), over the [`relay`](relay.md) crate. Each device gets an end-to-end Noise IK session and is then served exactly like an in-process `Connection` (the same `serve` task), so nothing past the session knows the difference.
 
 ```rust
-let paired = PairedDevices::default();
-paired.insert(device_id, device_key);
-let listener = host.listen_on_relay(RelayConfig { url: "wss://kune.codes/relay".into(), paired });
+let listener = host.listen_on_relay(RelayConfig { url: "wss://kune.codes/relay".into() });
 ```
 
-- `PairedDevices`: a shared, cloneable `DeviceId → PublicKey` map (`insert`, `remove`, `get`), a `tokio::sync::watch` so live sessions see changes. In memory only for now; pairing will fill it.
-- `RelayConfig { url, paired }`. `RelayListener`: dropping it sends every session a `Close` and closes the socket.
+- `RelayConfig { url }`. Who may connect is the host's `PairedDevices` ([Pairing](#pairing)). `RelayListener`: dropping it sends every session a `Close` and closes the socket.
 - One task in the host runtime holds the socket (`Socket::connect(url, host_id, host_key)`, which logs in by signing the relay's challenge with the host's key; the relay must have that key on its allowlist, see [server](../server.md#configuration)). If it can't connect, the relay refuses the login, or it loses the connection, it retries after a backoff (0.5 s doubling to 30 s; 0.5 s after a working connection). Sessions don't survive a lost socket, since frames may have been lost and every frame advances the Noise nonce: their `serve` tasks end, and devices find out when their next frame gets a `Close`.
 - The task routes frames addressed to the host by `from`:
   - `Handshake`: starts a session task for that device, replacing any it had (a reconnecting device).
   - `Chunk` / `Final`: to the device's session. With no session (the host restarted, or the session ended) the device gets a `Close`, so it reconnects. Each session buffers up to 512 frames (a 16 MiB message); a session that falls further behind is closed rather than stalling the others on the socket.
   - `Close`: ends the device's session.
 - Authentication: a device is its static key. The Noise handshake proves the key; nothing the device says afterwards (the frame's `from`, the `Hello`'s `device_id`) is taken on its word.
-  1. The session task answers any valid handshake, so it knows the device's key and can talk to it encrypted. A handshake it can't read (the device used the wrong host key) gets a `Close`.
-  2. The key must be the one `PairedDevices` holds for the frame's `from` (the ID the relay routes the device under). If not, the device gets `Rejected` (`Unauthorized`, "this device isn't paired with the host") and a `Close`, and the refusal is logged with the key.
-  3. `serve` runs with `Origin::Paired(id)`, so a `Hello` naming another device is `Rejected` (`Unauthorized`).
-  4. While the session lives it watches `PairedDevices`: once the device is removed or paired with another key, it gets `Rejected` (`Unauthorized`, "no longer paired") and a `Close`.
+  1. The session task answers any valid handshake, so it knows the device's key and can talk to it encrypted. A handshake it can't read (the device used the wrong host key) gets a `Close`. Then it waits up to 15 s for the device's first message (else `Close`).
+  2. A `Pair` first message is a pairing request (see [Pairing](#pairing)), answered and closed either way.
+  3. Otherwise the key must be the one `PairedDevices` holds for the frame's `from` (the ID the relay routes the device under). If not, the device gets `Rejected` (`Unauthorized`, "this device isn't paired with the host") and a `Close`, and the refusal is logged with the key. If so, the first message goes to `serve` like the rest.
+  4. `serve` runs with `Origin::Paired(id)`, so a `Hello` naming another device is `Rejected` (`Unauthorized`).
+  5. While the session lives it watches `PairedDevices`: once the device is removed or paired with another key, it gets `Rejected` (`Unauthorized`, "no longer paired") and a `Close`.
 - Accepted, the session runs both directions concurrently, sharing the Noise state behind a mutex held only to seal or open: frames are opened, `decode`d and passed to `serve`; `serve`'s messages are `encode`d, sealed and queued for the socket.
 - A session ends when the listener drops it, when `serve` ends (a rejected `Hello`; its last messages go out first), when the device is unpaired, or when a frame fails to open or decode. All but the first send the device a `Close`.
+
+## Pairing
+
+Pairing is how two devices come to trust each other: each stores the other's `DeviceId`, name and static key. It's symmetric, so a paired device may reach this host through the relay, and this device may reach the paired one's host.
+
+```rust
+// On the host being paired with: show `code.to_string()`.
+let code = host.pairing_code();
+// On the joining device, with that text pasted in:
+let code: PairingCode = pasted.parse()?;
+let paired = host.pair_with("wss://kune.codes/relay", code).await?;
+```
+
+- `PairedDevices` (cloneable handle): the trusted devices, loaded from the store at start and kept in a `tokio::sync::watch` so live sessions see changes. `list()` (oldest first), `get(id)`, `subscribe()`; `insert(PairedDevice)` (replaces one with the same ID) and `remove(id) -> bool` write through to the store before changing the map, so they block briefly on the core lock.
+- `pairing_code() -> PairingCode`: this host's ID and key and a new random 16-byte secret, valid for `PAIRING_CODE_TTL` (10 min) and for one device. A new code replaces the last; `cancel_pairing_code()` drops it. Codes live only in memory.
+- Host side: a relay session whose first message is `Pair { secret, name }` redeems the secret (constant-time compare). A good one stores the device under the ID the relay routed it by and the key its handshake proved (`name` trimmed, control characters dropped, at most 64 characters, `Unknown device` if empty; replacing any key that ID had, which ends that key's live session), answers `Paired { host_name }` and closes. A wrong, expired, cancelled or used secret gets `Rejected` (`Unauthorized`, "the pairing code is wrong, expired or already used"); a store failure gets `Rejected` (`Internal`).
+- Joining side: `pair_with(relay_url, code)` (any executor; runs on the host runtime) connects to `code.host_id` with `relay::connect_to_host`, which checks the host's key against `code.host_key` in the handshake, sends `Pair` with this identity's name, waits up to 15 s, and stores the host as a `PairedDevice` with the name it answered. Both sides need their keys on the relay's allowlist.
+- `PairingError`: `OwnCode` (the code is this device's), `Link(LinkError)` (couldn't reach the host or the relay; a wrong key is `PeerClosed`), `Refused(ProtocolError)`, `NoAnswer` (the session closed, or something other than `Paired` came back), `Store`, `Stopped`.
 
 ## Tests
 
@@ -233,7 +252,7 @@ Unit tests:
 - `harness::claude_code`: a missing binary being unavailable and `NotInstalled`; `models`: the config becoming flags, only Opus offering fast mode.
 - `harness::claude_code::parser`: replays the recordings in `tests/fixtures/claude_code` (`<name>.jsonl` is Claude's stdout, `<name>.stdin.jsonl` what Kune wrote), playing Kune's side and checking every line it writes against the recording: plain answers, tool calls (one failing), approvals (allow, deny, allow for session), an interrupt, an interrupt with an approval pending, an API error, a resumed session's cost (the recorded thinking is empty, so none has a reasoning item); plus a synthetic stream: thinking with text getting an item, empty thinking getting none, and a cut-off message ending `Interrupted`; plus which suggestions allow-for-session keeps; plus skipping unreadable lines, refusing other control requests, and tool kinds and titles.
 
-`tests/relay.rs` runs a `Host` listening on a `relay::TestRelay`, with devices connecting through `relay::connect_to_host`: a paired device welcomed, subscribed and answered; an unpaired device `Rejected` (`Unauthorized`) then closed, and accepted once paired; a paired ID with another key, and that key's own device, rejected; a `Hello` naming another (paired) device rejected; a local connection still trusting its `Hello`; unpairing ending a live session while another device's keeps going, and re-pairing with another key doing the same (re-pairing the same key doesn't); a client using the wrong host key getting a `Close`; two devices at once, one leaving; a device reconnecting (with and without closing first); a rejected `Hello` followed by `Close`; a stray `Final` answered with `Close`; dropping the listener closing its sessions and the socket; and the listener reconnecting after the relay drops it. `relay_listener.rs` tests the backoff.
+`tests/relay.rs` runs a `Host` listening on a `relay::TestRelay`, with devices connecting through `relay::connect_to_host`: a paired device welcomed, subscribed and answered; an unpaired device `Rejected` (`Unauthorized`) then closed, and accepted once paired; a paired ID with another key, and that key's own device, rejected; a `Hello` naming another (paired) device rejected; a local connection still trusting its `Hello`; unpairing ending a live session while another device's keeps going, and re-pairing with another key doing the same (re-pairing the same key doesn't); a client using the wrong host key getting a `Close`; two devices at once, one leaving; a device reconnecting (with and without closing first); a rejected `Hello` followed by `Close`; a stray `Final` answered with `Close`; dropping the listener closing its sessions and the socket; and the listener reconnecting after the relay drops it. Pairing, with a second `Host` joining: a code pairing both hosts (each stores the other, and the joiner is then served) and refused when used again; a wrong or cancelled code refused with nothing stored; a host's own code refused (`OwnCode`); pairing replacing an ID's old key; paired devices surviving a restart. `relay_listener.rs` tests the backoff; `pairing.rs` tests codes (single use, replaced, expired, cancelled), storing and removing devices, and name tidying; `store.rs` tests the `paired_devices` table.
 
 `tests/claude_code.rs` has `harness = false`: its binary is also the fake `claude`. Started with `--version` it prints `9.9.9 (Claude Code)`; started with Claude's flags it logs them to `args` in its working directory and acts on the `behavior` file there (replay the `turnN.jsonl` files one per stdin line, exit, crash, hang, or read stdin to the end, logging it). So it runs on every platform. It covers a session replaying `plain` and stopping on request (flags, session ID, stdin lines), a resumed session's `--resume`, `--permission-mode`, `--model` and `--effort`, `SetAccess` writing `set_permission_mode` requests to a live session, the version and exiting `Completed` or `Crashed` with stderr, killing a session that ignores stdin, `ListHarnesses` reporting Claude Code with its version, a thread saving Claude's session ID (in its first `SessionStarted`, straight before `TurnStarted`) and resuming it after a restart (both runs on the default model and effort, with `--add-dir` for the attachments), and the `approval` recording played through a thread (allow, deny, allow for session) with what Kune writes to Claude's stdin matching the recording line for line (the fake pauses after each `control_request` for the answer). `cargo test -p host --test claude_code -- --ignored` runs one turn against the real CLI (costs a few tokens).
 
@@ -241,4 +260,4 @@ Tests need `git` on `PATH`.
 
 ## Dependencies
 
-[`protocol`](protocol.md), [`identity`](identity.md), [`relay`](relay.md), `base64`, `rusqlite` (`bundled`), `serde`, `serde_json`, `tokio` (`rt-multi-thread`, `sync`, `macros`, `process`, `io-util`, `time`), `tracing`, `thiserror`, `which` (finding `claude`). Dev: `tempfile`, `tokio` (`time`), `relay` (`test-support`: `TestRelay`).
+[`protocol`](protocol.md), [`identity`](identity.md), [`relay`](relay.md), `base64`, `getrandom` (pairing secrets), `rusqlite` (`bundled`), `serde`, `serde_json`, `tokio` (`rt-multi-thread`, `sync`, `macros`, `process`, `io-util`, `time`), `tracing`, `thiserror`, `which` (finding `claude`). Dev: `tempfile`, `tokio` (`time`), `relay` (`test-support`: `TestRelay`).

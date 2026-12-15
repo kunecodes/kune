@@ -141,6 +141,10 @@ pub(crate) async fn serve(peer: Peer, origin: Origin, identity: Arc<Identity>, c
                         tracing::warn!("ignoring a second hello");
                         None
                     }
+                    ClientMessage::Pair { .. } => {
+                        tracing::warn!("ignoring a pairing request after hello");
+                        None
+                    }
                     ClientMessage::Unknown => None,
                 }
             }

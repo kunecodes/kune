@@ -5,6 +5,7 @@ use crate::{
     error::ProtocolError,
     event::{HostEvent, ThreadDelta, ThreadEvent},
     ids::{DeviceId, RequestId, Seq, ThreadId},
+    pairing::PairingSecret,
     state::{HostState, ThreadState},
     version::ProtocolVersion,
 };
@@ -34,6 +35,12 @@ pub enum ClientMessage {
         stream: Stream,
     },
     Ping,
+    /// Sent instead of `Hello`, over the relay only, by a device shown the host's
+    /// `PairingCode`. The device is paired under the ID and key it reached the host with.
+    Pair {
+        secret: PairingSecret,
+        name: String,
+    },
     #[serde(other)]
     Unknown,
 }
@@ -77,6 +84,10 @@ pub enum HostMessage {
         delta: ThreadDelta,
     },
     Pong,
+    /// The answer to `Pair`; the host closes the session after it.
+    Paired {
+        host_name: String,
+    },
     #[serde(other)]
     Unknown,
 }

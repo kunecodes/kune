@@ -23,4 +23,10 @@ pub(super) const MIGRATIONS: &[&str] = &[
         PRIMARY KEY (thread_id, seq)
     ) STRICT, WITHOUT ROWID;
     "#,
+    r#"
+    CREATE TABLE paired_devices (
+        id TEXT PRIMARY KEY,
+        json TEXT NOT NULL CHECK (json_valid(json))
+    ) STRICT;
+    "#,
 ];

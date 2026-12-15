@@ -2663,6 +2663,7 @@ name = "host"
 version = "0.1.0"
 dependencies = [
  "base64",
+ "getrandom 0.4.4",
  "identity",
  "protocol",
  "relay",
@@ -4571,6 +4572,7 @@ dependencies = [
 name = "protocol"
 version = "0.1.0"
 dependencies = [
+ "base64",
  "hex",
  "serde",
  "serde_json",

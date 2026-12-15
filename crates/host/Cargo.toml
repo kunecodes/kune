@@ -5,6 +5,7 @@ edition.workspace = true
 
 [dependencies]
 base64.workspace = true
+getrandom.workspace = true
 identity = { path = "../identity" }
 protocol = { path = "../protocol" }
 relay = { path = "../relay" }

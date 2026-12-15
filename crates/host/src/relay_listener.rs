@@ -6,17 +6,19 @@ use std::{
 
 use identity::Identity;
 use protocol::{
-    DeviceId, ErrorCode, HostMessage, ProtocolError, PublicKey, decode, encode,
+    ClientMessage, DeviceId, ErrorCode, HostMessage, PairedDevice, ProtocolError, PublicKey,
+    Timestamp, decode, encode,
     relay::{FrameKind, RelayFrame},
 };
 use relay::{Handshake, LinkError, Session, Socket};
 use tokio::sync::{
     mpsc::{self, error::TrySendError},
-    oneshot, watch,
+    oneshot,
 };
 
 use crate::{
     connection::{self, Connection, Origin},
+    pairing::{PairedDevices, device_name},
     shared::Shared,
 };
 
@@ -26,44 +28,12 @@ const OUTBOX_CAPACITY: usize = 256;
 // Frames waiting for one device's session; past this the device is dropped rather than
 // stalling every other session on the same socket. Fits a 16 MiB message.
 const INBOX_CAPACITY: usize = 512;
-
-#[derive(Clone, Debug)]
-pub struct PairedDevices(Arc<watch::Sender<HashMap<DeviceId, PublicKey>>>);
-
-impl Default for PairedDevices {
-    fn default() -> Self {
-        Self(Arc::new(watch::channel(HashMap::new()).0))
-    }
-}
-
-impl PairedDevices {
-    pub fn insert(&self, device: DeviceId, key: PublicKey) {
-        self.0.send_modify(|paired| {
-            paired.insert(device, key);
-        });
-    }
-
-    pub fn remove(&self, device: DeviceId) {
-        self.0.send_modify(|paired| {
-            paired.remove(&device);
-        });
-    }
-
-    pub fn get(&self, device: DeviceId) -> Option<PublicKey> {
-        self.0.borrow().get(&device).copied()
-    }
-
-    /// A device is its static key; `device` is only the ID the relay routes it under, and the
-    /// key must be the one paired with it.
-    fn authorizes(&self, device: DeviceId, key: PublicKey) -> bool {
-        self.get(device) == Some(key)
-    }
-}
+// A device sends `Hello` or `Pair` right after its handshake.
+const FIRST_MESSAGE_TIMEOUT: Duration = Duration::from_secs(15);
 
 #[derive(Clone, Debug)]
 pub struct RelayConfig {
     pub url: String,
-    pub paired: PairedDevices,
 }
 
 pub struct RelayListener {
@@ -82,17 +52,19 @@ impl RelayListener {
     pub(crate) fn spawn(
         runtime: &tokio::runtime::Handle,
         config: RelayConfig,
+        paired: PairedDevices,
         identity: Arc<Identity>,
         core: Shared,
     ) -> Self {
         let (stop, stop_rx) = oneshot::channel();
-        runtime.spawn(listen(config, identity, core, stop_rx));
+        runtime.spawn(listen(config, paired, identity, core, stop_rx));
         Self { stop: Some(stop) }
     }
 }
 
 async fn listen(
     config: RelayConfig,
+    paired: PairedDevices,
     identity: Arc<Identity>,
     core: Shared,
     mut stop: oneshot::Receiver<()>,
@@ -108,7 +80,7 @@ async fn listen(
                 tracing::info!(url = config.url, "listening on the relay");
                 attempt = 0;
                 let listener = Listener {
-                    paired: &config.paired,
+                    paired: &paired,
                     identity: &identity,
                     core: &core,
                 };
@@ -314,19 +286,79 @@ async fn device_session(
         }
         Ok(true)
     };
-    let reject = async |reason: &str| {
-        let error = ProtocolError::new(ErrorCode::Unauthorized, reason);
-        if let Ok(true) = send(&HostMessage::Rejected { error }).await {
+    let send_and_close = async |message: HostMessage| {
+        if let Ok(true) = send(&message).await {
             let _ = outbox.send(route.frame(FrameKind::Close, Vec::new())).await;
         }
     };
+    let reject = async |code: ErrorCode, reason: &str| {
+        let error = ProtocolError::new(code, reason);
+        send_and_close(HostMessage::Rejected { error }).await;
+    };
 
-    // Finishing the handshake first lets an unpaired device hear why it was turned away.
-    if !paired.authorizes(device, key) {
-        tracing::warn!(?device, %key, "refused a relay session from an unpaired device");
-        reject("this device isn't paired with the host").await;
-        return;
-    }
+    // Finishing the handshake first lets an unpaired device pair, or hear why it was turned
+    // away.
+    let first = tokio::time::timeout(FIRST_MESSAGE_TIMEOUT, next_message(&mut frames, &session));
+    let first = match first.await {
+        Ok(Ok(Some(message))) => message,
+        Ok(Ok(None)) => return,
+        Ok(Err(error)) => {
+            tracing::warn!(?device, %error, "relay session failed");
+            let _ = outbox.send(route.frame(FrameKind::Close, Vec::new())).await;
+            return;
+        }
+        Err(_) => {
+            tracing::warn!(?device, "relay device sent nothing after the handshake");
+            let _ = outbox.send(route.frame(FrameKind::Close, Vec::new())).await;
+            return;
+        }
+    };
+    let first = match first {
+        ClientMessage::Pair { secret, name } => {
+            if !paired.redeem(&secret) {
+                tracing::warn!(
+                    ?device,
+                    "refused a pairing request with a wrong or stale code"
+                );
+                let reason = "the pairing code is wrong, expired or already used";
+                reject(ErrorCode::Unauthorized, reason).await;
+                return;
+            }
+            let record = PairedDevice {
+                id: device,
+                name: device_name(&name),
+                public_key: key,
+                paired_at: Timestamp::now(),
+            };
+            let insert = {
+                let (paired, record) = (paired.clone(), record.clone());
+                tokio::task::spawn_blocking(move || paired.insert(record))
+            };
+            match insert.await {
+                Ok(Ok(())) => {
+                    tracing::info!(?device, name = record.name, "paired a device");
+                    let host_name = identity.name().to_owned();
+                    send_and_close(HostMessage::Paired { host_name }).await;
+                }
+                Ok(Err(error)) => {
+                    tracing::error!(?device, %error, "couldn't store a paired device");
+                    reject(ErrorCode::Internal, "the host couldn't store the pairing").await;
+                }
+                Err(_) => {}
+            }
+            return;
+        }
+        message if paired.authorizes(device, key) => message,
+        _ => {
+            tracing::warn!(?device, %key, "refused a relay session from an unpaired device");
+            reject(
+                ErrorCode::Unauthorized,
+                "this device isn't paired with the host",
+            )
+            .await;
+            return;
+        }
+    };
     tracing::info!(?device, "relay session started");
     let (connection, peer) = Connection::pair();
     tokio::spawn(connection::serve(
@@ -339,24 +371,20 @@ async fn device_session(
         tx: to_serve,
         rx: mut from_serve,
     } = connection;
-    let mut changes = paired.0.subscribe();
+    let mut changes = paired.subscribe();
 
     let inbound = async {
-        while let Some(relay_frame) = frames.recv().await {
-            let opened = lock().open(relay_frame.kind, &relay_frame.payload);
-            let message = match opened {
-                Ok(Some(bytes)) => match decode(&bytes) {
-                    Ok(message) => message,
-                    Err(error) => return SessionEnd::Failed(error.into()),
-                },
-                Ok(None) => continue,
-                Err(error) => return SessionEnd::Failed(error),
-            };
+        let mut message = first;
+        loop {
             if to_serve.send(message).await.is_err() {
                 return SessionEnd::Served;
             }
+            message = match next_message(&mut frames, &session).await {
+                Ok(Some(message)) => message,
+                Ok(None) => return SessionEnd::Dropped,
+                Err(error) => return SessionEnd::Failed(error),
+            };
         }
-        SessionEnd::Dropped
     };
     let outbound = async {
         while let Some(message) = from_serve.recv().await {
@@ -389,11 +417,31 @@ async fn device_session(
     }
     match end {
         SessionEnd::Dropped => {}
-        SessionEnd::Unpaired => reject("this device is no longer paired with the host").await,
+        SessionEnd::Unpaired => {
+            let reason = "this device is no longer paired with the host";
+            reject(ErrorCode::Unauthorized, reason).await;
+        }
         SessionEnd::Served | SessionEnd::Failed(_) => {
             let _ = outbox.send(route.frame(FrameKind::Close, Vec::new())).await;
         }
     }
+}
+
+// `None` once the listener lets go of the session.
+async fn next_message(
+    frames: &mut mpsc::Receiver<RelayFrame>,
+    session: &Mutex<Session>,
+) -> Result<Option<ClientMessage>, LinkError> {
+    while let Some(frame) = frames.recv().await {
+        let opened = session
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .open(frame.kind, &frame.payload)?;
+        if let Some(bytes) = opened {
+            return Ok(Some(decode(&bytes)?));
+        }
+    }
+    Ok(None)
 }
 
 /// Any device can complete it; whether its key is paired is decided after.

@@ -6,6 +6,7 @@ mod error;
 mod git;
 mod harness;
 mod host;
+mod pairing;
 mod project_icon;
 mod relay_listener;
 mod shared;
@@ -20,5 +21,6 @@ pub use harness::{
     HarnessOutput, HarnessSession, SessionIo, StartOptions,
 };
 pub use host::Host;
-pub use relay_listener::{PairedDevices, RelayConfig, RelayListener};
+pub use pairing::{PAIRING_CODE_TTL, PairedDevices, PairingError};
+pub use relay_listener::{RelayConfig, RelayListener};
 pub use store::{Store, StoreError};
