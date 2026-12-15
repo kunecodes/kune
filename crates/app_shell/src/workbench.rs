@@ -18,8 +18,8 @@ const LEFT_SIDEBAR: SidebarSize = SidebarSize {
     max: px(480.),
 };
 const RIGHT_SIDEBAR: SidebarSize = SidebarSize {
-    default: px(320.),
-    min: px(280.),
+    default: px(420.),
+    min: px(320.),
     max: px(960.),
 };
 
@@ -57,7 +57,7 @@ impl Workbench {
                 .and_then(Category::from_id)
                 .unwrap_or_default(),
             left_sidebar_open: saved.left_sidebar_open.unwrap_or(true),
-            right_sidebar_open: saved.right_sidebar_open.unwrap_or(true),
+            right_sidebar_open: saved.right_sidebar_open.unwrap_or(false),
             right_sidebar_maximized: false,
             left_sidebar_width: LEFT_SIDEBAR.restore(saved.left_sidebar_width),
             right_sidebar_width: RIGHT_SIDEBAR.restore(saved.right_sidebar_width),
