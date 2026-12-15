@@ -17,6 +17,7 @@ fn resolve(thread_id: ThreadId, approval_id: ApprovalId, decision: ApprovalDecis
         thread_id,
         approval_id,
         decision,
+        answers: Vec::new(),
     }
 }
 

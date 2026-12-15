@@ -591,12 +591,19 @@ fn tool_row(item: &Item, call: &ToolCall, timeline: &Timeline) -> Row {
     if let Some(ms) = item_duration(item).filter(|ms| *ms >= SLOW_MS) {
         row.notes.push(Note::Faint(tools::duration(ms).into()));
     }
+    let question = call.tool == ToolKind::Question;
     if timeline.awaiting.contains(&item.id) && live {
-        row.notes.push(Note::Warning("needs approval".into()));
+        let note = if question {
+            "needs answer"
+        } else {
+            "needs approval"
+        };
+        row.notes.push(Note::Warning(note.into()));
     }
     match item.status {
         ItemStatus::Failed if tools::is_denied(output) => {
-            row.notes.push(Note::Faint("denied".into()))
+            let note = if question { "skipped" } else { "denied" };
+            row.notes.push(Note::Faint(note.into()))
         }
         ItemStatus::Failed => row.notes.push(Note::Danger(tools::failure(output).into())),
         ItemStatus::Interrupted => row.notes.push(Note::Faint("stopped".into())),
@@ -622,6 +629,7 @@ fn tool_icon(kind: ToolKind) -> IconName {
         ToolKind::Search => IconName::Search,
         ToolKind::Fetch => IconName::ToolFetch,
         ToolKind::Task => IconName::ToolTask,
+        ToolKind::Question => IconName::Question,
         ToolKind::Other => IconName::ToolOther,
     }
 }
@@ -634,6 +642,7 @@ fn has_body(item: &Item, call: &ToolCall) -> bool {
         ToolKind::Read | ToolKind::Edit | ToolKind::Write => {
             output && item.status == ItemStatus::Failed
         }
+        ToolKind::Question if !tools::asked(call).is_empty() => true,
         _ => output || tools::invocation(call).is_some(),
     }
 }
@@ -648,6 +657,10 @@ fn tool_body(item: &Item, call: &ToolCall, cx: &App) -> Option<AnyElement> {
         ToolKind::Read | ToolKind::Edit | ToolKind::Write => {
             let output = output.filter(|_| failed)?;
             Some(output_box(None, Some(output), true, cx))
+        }
+        ToolKind::Question if !tools::asked(call).is_empty() => {
+            let error = output.filter(|_| failed && !tools::is_denied(output));
+            Some(question_body(tools::asked(call), error, cx))
         }
         _ => {
             let invocation = tools::invocation(call);
@@ -712,6 +725,60 @@ fn output_box(
                 )
                 .children(output.map(|text| lines(text, false, false, failed, cx))),
         )
+        .into_any_element()
+}
+
+// Each question with its options, the picked ones checked; the user's own words after them.
+// Unanswered (skipped, or still waiting) leaves nothing checked.
+fn question_body(asked: Vec<tools::Asked>, error: Option<&str>, cx: &App) -> AnyElement {
+    let choice = |label: String, picked: bool| {
+        div()
+            .flex()
+            .items_center()
+            .gap(px(8.))
+            .min_h(px(20.))
+            .child(div().flex_none().size(px(12.)).when(picked, |this| {
+                this.child(
+                    Icon::new(IconName::Check)
+                        .icon_size(IconSize::XSmall)
+                        .color(Color::Accent),
+                )
+            }))
+            .child(
+                div().flex_1().min_w_0().child(
+                    Text::new(label)
+                        .size(TextSize::Medium)
+                        .color(if picked { Color::Default } else { Color::Muted })
+                        .truncate(true),
+                ),
+            )
+    };
+    let questions = asked.into_iter().map(|asked| {
+        div()
+            .flex()
+            .flex_col()
+            .gap(px(2.))
+            .child(
+                div().pb(px(2.)).child(
+                    Text::new(asked.question)
+                        .size(TextSize::Medium)
+                        .weight(gpui::FontWeight::MEDIUM),
+                ),
+            )
+            .children((asked.options.into_iter()).map(|(label, picked)| choice(label, picked)))
+            .children(asked.own.map(|own| choice(format!("“{own}”"), true)))
+    });
+    boxed(cx)
+        .child(
+            div()
+                .px(px(12.))
+                .py(px(10.))
+                .flex()
+                .flex_col()
+                .gap(px(12.))
+                .children(questions),
+        )
+        .children(error.map(|error| code(cx).child(lines(error, false, false, true, cx))))
         .into_any_element()
 }
 

@@ -79,10 +79,12 @@ pub(crate) async fn handle(core: &Shared, command: Command) -> Result<Reply, Hos
             thread_id,
             approval_id,
             decision,
+            answers,
         } => {
             let command = ThreadCommand::ResolveApproval {
                 approval_id,
                 decision,
+                answers,
             };
             thread_command(core, thread_id, command).await
         }

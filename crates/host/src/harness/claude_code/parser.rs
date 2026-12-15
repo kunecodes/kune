@@ -2,8 +2,8 @@ use std::collections::{HashMap, HashSet};
 
 use protocol::{
     Access, Approval, ApprovalDecision, ApprovalId, ContentBlock, Item, ItemId, ItemKind,
-    ItemStatus, SessionId, ThreadDelta, ThreadEvent, Timestamp, ToolCall, ToolKind, TurnId,
-    TurnOutcome, Usage,
+    ItemStatus, Question, SessionId, ThreadDelta, ThreadEvent, Timestamp, ToolCall, ToolKind,
+    TurnId, TurnOutcome, Usage,
 };
 use serde_json::{Value, json};
 
@@ -13,6 +13,8 @@ use super::wire::{
 use crate::harness::HarnessOutput;
 
 const DENIED: &str = "The user denied this.";
+const SKIPPED: &str = "The user skipped these questions.";
+const ASK: &str = "AskUserQuestion";
 
 #[derive(Default, Debug)]
 pub(super) struct Actions {
@@ -58,8 +60,10 @@ struct Turn {
 struct PendingApproval {
     id: ApprovalId,
     request_id: String,
+    item_id: Option<ItemId>,
     input: Value,
     suggestions: Vec<Value>,
+    questions: Vec<Question>,
 }
 
 impl Parser {
@@ -89,12 +93,28 @@ impl Parser {
         actions
     }
 
-    pub fn resolve(&mut self, approval_id: ApprovalId, decision: ApprovalDecision) -> Actions {
+    pub fn resolve(
+        &mut self,
+        approval_id: ApprovalId,
+        decision: ApprovalDecision,
+        answers: Vec<Vec<String>>,
+    ) -> Actions {
         let mut actions = Actions::default();
         let Some(pending) = self.take_approval(|a| a.id == approval_id) else {
             return actions;
         };
+        let answering = !pending.questions.is_empty();
         let response = match decision {
+            ApprovalDecision::Allow | ApprovalDecision::AllowForSession if answering => {
+                let answers = answer_map(&pending.questions, answers);
+                self.note_answers(pending.item_id, &answers);
+                let mut input = pending.input;
+                input["answers"] = answers;
+                json!({ "behavior": "allow", "updatedInput": input })
+            }
+            ApprovalDecision::Deny | ApprovalDecision::Unknown if answering => {
+                json!({ "behavior": "deny", "message": SKIPPED })
+            }
             ApprovalDecision::Allow => {
                 json!({ "behavior": "allow", "updatedInput": pending.input })
             }
@@ -112,6 +132,19 @@ impl Parser {
             .push(wire::control_success(&pending.request_id, response));
         actions.event(resolved(approval_id, decision));
         actions
+    }
+
+    // Kept on the question call's input, as Claude gets them, so the timeline can show them.
+    fn note_answers(&mut self, item_id: Option<ItemId>, answers: &Value) {
+        let open = self.turn.as_mut().map(|turn| &mut turn.open);
+        let item = open.and_then(|open| open.iter_mut().find(|i| Some(i.id) == item_id));
+        if let Some(Item {
+            kind: ItemKind::ToolCall(call),
+            ..
+        }) = item
+        {
+            call.input["answers"] = answers.clone();
+        }
     }
 
     // Asks Claude to stop the running turn; its `result` then ends the turn as interrupted.
@@ -432,6 +465,19 @@ impl Parser {
             return;
         };
         let item_id = tool_use_id.and_then(|id| self.turn.as_ref()?.tools.get(&id).copied());
+        // Claude asks for every question call, whatever the mode: the answers come back in
+        // the reply, as the call's `answers`.
+        let questions = match tool_name.as_str() {
+            ASK => wire::questions(&input),
+            _ => Vec::new(),
+        };
+        if tool_name == ASK && questions.is_empty() {
+            let response = json!({ "behavior": "deny", "message": "No questions to ask." });
+            actions
+                .stdin
+                .push(wire::control_success(&request_id, response));
+            return;
+        }
         let summary = tool_title(&tool_name, &input);
         let name = display_name.unwrap_or(tool_name);
         let title = if summary == name {
@@ -440,6 +486,10 @@ impl Parser {
             format!("{name}: {summary}")
         };
         let detail = description.filter(|d| !title.contains(d.as_str()));
+        let (title, detail) = match questions.first() {
+            Some(first) => (first.question.clone(), None),
+            None => (title, detail),
+        };
         let approval = Approval {
             id: ApprovalId::generate(),
             session_id: self.session_id,
@@ -447,12 +497,15 @@ impl Parser {
             title,
             detail,
             requested_at: Timestamp::now(),
+            questions: questions.clone(),
         };
         self.approvals.push(PendingApproval {
             id: approval.id,
             request_id,
+            item_id,
             input,
             suggestions: permission_suggestions,
+            questions,
         });
         actions.event(ThreadEvent::ApprovalRequested(approval));
     }
@@ -546,8 +599,25 @@ fn session_permissions(suggestions: Vec<Value>) -> Vec<Value> {
         .collect()
 }
 
+// Keyed by question, as Claude takes them; several picks are joined as Claude joins them.
+// Unanswered questions are left out.
+fn answer_map(questions: &[Question], answers: Vec<Vec<String>>) -> Value {
+    let map: serde_json::Map<String, Value> = (questions.iter())
+        .zip(answers)
+        .filter_map(|(question, picked)| {
+            let picked: Vec<String> = (picked.into_iter())
+                .map(|answer| answer.trim().to_owned())
+                .filter(|answer| !answer.is_empty())
+                .collect();
+            (!picked.is_empty()).then(|| (question.question.clone(), json!(picked.join(", "))))
+        })
+        .collect();
+    Value::Object(map)
+}
+
 pub(super) fn tool_kind(name: &str) -> ToolKind {
     match name {
+        ASK => ToolKind::Question,
         "Bash" => ToolKind::Shell,
         "Read" => ToolKind::Read,
         "Edit" | "MultiEdit" => ToolKind::Edit,
@@ -569,6 +639,11 @@ pub(super) fn tool_title(name: &str, input: &Value) -> String {
         "WebFetch" => "url",
         "WebSearch" => "query",
         "Task" | "Agent" => "description",
+        ASK => {
+            return (input["questions"][0]["question"].as_str())
+                .filter(|question| !question.trim().is_empty())
+                .map_or_else(|| name.to_owned(), str::to_owned);
+        }
         _ => return name.to_owned(),
     };
     input[field]

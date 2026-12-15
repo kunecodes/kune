@@ -250,6 +250,7 @@ impl Script {
             title: format!("Bash: {}", FakeHarness::COMMAND),
             detail: Some("Create an empty file".into()),
             requested_at: Timestamp::now(),
+            questions: Vec::new(),
         };
         let approval_id = approval.id;
         self.event(ThreadEvent::ApprovalRequested(approval)).await?;
@@ -258,6 +259,7 @@ impl Script {
                 Some(HarnessInput::ResolveApproval {
                     approval_id: id,
                     decision,
+                    ..
                 }) if id == approval_id => match decision {
                     ApprovalDecision::Allow | ApprovalDecision::AllowForSession => {
                         break (decision, Answer::Allowed);

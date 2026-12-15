@@ -557,6 +557,7 @@ async fn approvals_reach_claude_as_control_responses() {
                 thread_id: thread.id,
                 approval_id,
                 decision,
+                answers: Vec::new(),
             })
             .await
             .unwrap();

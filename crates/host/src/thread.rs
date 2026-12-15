@@ -25,6 +25,7 @@ pub(crate) enum ThreadCommand {
     ResolveApproval {
         approval_id: ApprovalId,
         decision: ApprovalDecision,
+        answers: Vec<Vec<String>>,
     },
     // The thread's access changed: pass it on to the live session, if there is one.
     SyncAccess,
@@ -305,6 +306,7 @@ impl Owner {
             ThreadCommand::ResolveApproval {
                 approval_id,
                 decision,
+                answers,
             } => {
                 if !(self.state.pending_approvals.iter()).any(|a| a.id == approval_id) {
                     return Err(HostError::NotFound(format!("approval {approval_id}")));
@@ -317,6 +319,7 @@ impl Owner {
                 HarnessInput::ResolveApproval {
                     approval_id,
                     decision,
+                    answers,
                 }
             }
         };

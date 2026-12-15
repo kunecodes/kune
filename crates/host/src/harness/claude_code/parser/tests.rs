@@ -190,7 +190,11 @@ fn replay(fixture: &Fixture, resume: Option<&str>) -> Replay {
         if let Some(approval_id) = requested
             && let Some(response) = take("response", value["request_id"].as_str())
         {
-            let resolved = parser.resolve(approval_id, decision(&response["response"]["response"]));
+            let resolved = parser.resolve(
+                approval_id,
+                decision(&response["response"]["response"]),
+                Vec::new(),
+            );
             outputs.extend(resolved.outputs);
             written.push((resolved.stdin, response));
         }
@@ -632,8 +636,93 @@ fn unsupported_control_requests_get_an_error_reply() {
     assert_eq!(reply["response"]["request_id"], "r1");
 }
 
+const ASK_REQUEST: &str = r#"{"type":"control_request","request_id":"q1","request":{"subtype":"can_use_tool","tool_name":"AskUserQuestion","input":{"questions":[{"question":"Which database?","header":"Database","options":[{"label":"SQLite","description":"Embedded"},{"label":"Postgres"}],"multiSelect":false},{"question":"Which features?","header":"Features","options":[{"label":"Auth"},{"label":"Sync"}],"multiSelect":true}]},"permission_suggestions":[]}}"#;
+
+#[test]
+fn questions_come_as_an_approval_and_answers_go_back_in_the_input() {
+    let mut parser = Parser::new(SessionId::generate(), None);
+    let actions = parser.line(ASK_REQUEST);
+    assert!(actions.stdin.is_empty());
+    let [HarnessOutput::Event(ThreadEvent::ApprovalRequested(approval))] = &actions.outputs[..]
+    else {
+        panic!("expected one approval: {:?}", actions.outputs);
+    };
+    assert_eq!(approval.title, "Which database?");
+    assert_eq!(approval.questions.len(), 2);
+    assert_eq!(approval.questions[0].header.as_deref(), Some("Database"));
+    assert_eq!(
+        approval.questions[0].options[0].description.as_deref(),
+        Some("Embedded")
+    );
+    assert!(approval.questions[1].multi_select);
+
+    let answers = vec![
+        vec!["Postgres".to_owned()],
+        vec!["Auth".to_owned(), "Sync".to_owned()],
+    ];
+    let actions = parser.resolve(approval.id, ApprovalDecision::Allow, answers);
+    let reply = json(&actions.stdin[0]);
+    assert_eq!(reply["response"]["request_id"], "q1");
+    let response = &reply["response"]["response"];
+    assert_eq!(response["behavior"], "allow");
+    assert_eq!(
+        response["updatedInput"]["questions"][0]["header"],
+        "Database"
+    );
+    assert_eq!(
+        response["updatedInput"]["answers"],
+        json!({ "Which database?": "Postgres", "Which features?": "Auth, Sync" })
+    );
+}
+
+#[test]
+fn answers_are_kept_on_the_question_call() {
+    let mut parser = Parser::new(SessionId::generate(), None);
+    parser.send(text_content("ask me"));
+    parser.line(
+        r#"{"type":"assistant","message":{"id":"m1","content":[{"type":"tool_use","id":"t1","name":"AskUserQuestion","input":{"questions":[{"question":"Which?","options":[{"label":"A"},{"label":"B"}]}]}}]}}"#,
+    );
+    let actions = parser.line(
+        r#"{"type":"control_request","request_id":"q1","request":{"subtype":"can_use_tool","tool_name":"AskUserQuestion","tool_use_id":"t1","input":{"questions":[{"question":"Which?","options":[{"label":"A"},{"label":"B"}]}]}}}"#,
+    );
+    let [HarnessOutput::Event(ThreadEvent::ApprovalRequested(approval))] = &actions.outputs[..]
+    else {
+        panic!("expected one approval");
+    };
+    assert!(approval.item_id.is_some());
+    parser.resolve(approval.id, ApprovalDecision::Allow, vec![vec!["B".into()]]);
+    let actions = parser.line(
+        r#"{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"t1","content":"answered"}]}}"#,
+    );
+    let [HarnessOutput::Event(ThreadEvent::ItemCompleted(item))] = &actions.outputs[..] else {
+        panic!("expected the call to complete: {:?}", actions.outputs);
+    };
+    let ItemKind::ToolCall(call) = &item.kind else {
+        panic!("expected a tool call");
+    };
+    assert_eq!(call.tool, ToolKind::Question);
+    assert_eq!(call.input["answers"], json!({ "Which?": "B" }));
+}
+
+#[test]
+fn skipped_questions_are_denied() {
+    let mut parser = Parser::new(SessionId::generate(), None);
+    let actions = parser.line(ASK_REQUEST);
+    let [HarnessOutput::Event(ThreadEvent::ApprovalRequested(approval))] = &actions.outputs[..]
+    else {
+        panic!("expected one approval");
+    };
+    let actions = parser.resolve(approval.id, ApprovalDecision::Deny, Vec::new());
+    let response = &json(&actions.stdin[0])["response"]["response"];
+    assert_eq!(response["behavior"], "deny");
+    assert_eq!(response["message"], SKIPPED);
+}
+
 #[test]
 fn tools_map_to_kinds_and_titles() {
+    assert_eq!(tool_kind("AskUserQuestion"), ToolKind::Question);
+    let ask = json!({ "questions": [{ "question": "Which one?", "options": [] }] });
+    assert_eq!(tool_title("AskUserQuestion", &ask), "Which one?");
     assert_eq!(tool_kind("MultiEdit"), ToolKind::Edit);
     assert_eq!(tool_kind("Glob"), ToolKind::Search);
     assert_eq!(tool_kind("Agent"), ToolKind::Task);

@@ -268,12 +268,14 @@ impl Client {
         thread_id: ThreadId,
         approval_id: ApprovalId,
         decision: ApprovalDecision,
+        answers: Vec<Vec<String>>,
         cx: &App,
     ) -> Task<Result<(), ClientError>> {
         let command = Command::ResolveApproval {
             thread_id,
             approval_id,
             decision,
+            answers,
         };
         self.request_as(command, cx, ok)
     }

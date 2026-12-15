@@ -79,6 +79,7 @@ pub enum HarnessInput {
     ResolveApproval {
         approval_id: ApprovalId,
         decision: ApprovalDecision,
+        answers: Vec<Vec<String>>,
     },
     Interrupt,
     // Applies to the live session, turn or not; only ever one the harness offers.

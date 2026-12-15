@@ -25,7 +25,7 @@ The common types are re-exported at the crate root.
 - `PublicKey`: raw 32-byte X25519 key. `from_bytes`, `as_bytes`; `Display`, `FromStr` and serde use lowercase hex.
 - `Seq(u64)`: position in a stream. The first event is `Seq(1)`; `Seq::ZERO` means none yet. `next()`.
 - `Timestamp(i64)`: unix millis. `now()`.
-- `ProtocolVersion { major, minor }`, `CURRENT = 0.8`. `is_compatible` only compares majors; `check` returns the `VersionMismatch` error the host puts in `Rejected`.
+- `ProtocolVersion { major, minor }`, `CURRENT = 0.9`. `is_compatible` only compares majors; `check` returns the `VersionMismatch` error the host puts in `Rejected`.
 
 ## Model
 
@@ -42,7 +42,7 @@ The common types are re-exported at the crate root.
 - `ToolCall { name, title, tool: ToolKind, input, output }`. `ToolKind` is the UI category; unknown kinds decode to `Other`.
 - `ContentBlock`: `Text`, `Image { media_type, data }` (base64), `FileRef { path }`, `Attachment(Attachment)`.
 - `Attachment { kind, name, path, media_type, size }`: a file attached to a message, stored on the host by `UploadAttachment`. `path` is the host's copy, `name` the original file's. `AttachmentKind`: `Image` (the types models take as images, `AttachmentKind::IMAGE_TYPES`: PNG, JPEG, GIF, WebP; `AttachmentKind::of(media_type)`), `File`. `MAX_ATTACHMENT` (10 MiB): the most one may be, so its base64 fits a frame.
-- `Approval`, `ApprovalDecision`, `TurnOutcome`.
+- `Approval { id, session_id, item_id, title, detail, requested_at, questions }`, `ApprovalDecision`, `TurnOutcome`. `questions` (`Question { question, header, options: Vec<QuestionOption { label, description }>, multi_select }`, left out of the JSON when empty) makes it a request for answers instead of permission: `ResolveApproval` with `Allow` carries `answers` (one per question: picked labels or the user's own words), `Deny` skips them.
 - `Usage`: token counts and optional `cost_usd`, with `AddAssign` for totals.
 
 ## Streams
@@ -80,6 +80,7 @@ The common types are re-exported at the crate root.
 - **0.5**: `RunConfig.access` and `HarnessInfo.access` (`#[serde(default)]`), `Access`.
 - **0.6**: `Command::GetProjectIcon`, `Reply::ProjectIcon`, `ProjectIcon`. An older host answers `Unsupported`.
 - **0.7**: `ContentBlock::Attachment`, `Attachment`, `AttachmentKind`, `Command::UploadAttachment` / `GetAttachment`, `Reply::Attachment` / `AttachmentData`. An older host answers `Unsupported`; an older client reads an attachment block as `Unknown`.
+- **0.9**: `Approval.questions`, `Question`, `QuestionOption`, `ResolveApproval.answers` (both `#[serde(default)]`, left out when empty), `ToolKind::Question` (an older peer reads it as `Other`).
 - **0.8**: `Command::GenerateText { harness, model, prompt }`, `Reply::Text { text }`. An older host answers `Unsupported`.
 - **0.3**: `Item.completed_at` (`#[serde(default)]`).
 - **0.2**: `CreateThread.worktree` (`#[serde(default)]`, so a 0.1 client's request means `false`: run in the project folder).

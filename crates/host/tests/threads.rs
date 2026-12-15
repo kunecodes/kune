@@ -422,6 +422,7 @@ async fn refuses_bad_thread_commands() {
         thread_id: thread.id,
         approval_id: protocol::ApprovalId::generate(),
         decision: protocol::ApprovalDecision::Allow,
+        answers: Vec::new(),
     };
     assert_eq!(
         client.ok(resolve).await.unwrap_err().code,

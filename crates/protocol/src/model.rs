@@ -437,6 +437,8 @@ pub enum ToolKind {
     Search,
     Fetch,
     Task,
+    /// Added in 0.9. Asks the user questions (an approval with `questions`).
+    Question,
     #[serde(other)]
     Other,
 }
@@ -449,6 +451,30 @@ pub struct Approval {
     pub title: String,
     pub detail: Option<String>,
     pub requested_at: Timestamp,
+    /// Added in 0.9. Set when the agent asks the user questions instead of for permission;
+    /// the answers go back in `ResolveApproval`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub questions: Vec<Question>,
+}
+
+#[derive(Clone, PartialEq, Eq, Debug, Serialize, Deserialize)]
+pub struct Question {
+    pub question: String,
+    /// A short label for it, e.g. "Auth method".
+    #[serde(default)]
+    pub header: Option<String>,
+    /// Empty for a question the user answers in their own words.
+    #[serde(default)]
+    pub options: Vec<QuestionOption>,
+    #[serde(default)]
+    pub multi_select: bool,
+}
+
+#[derive(Clone, PartialEq, Eq, Debug, Serialize, Deserialize)]
+pub struct QuestionOption {
+    pub label: String,
+    #[serde(default)]
+    pub description: Option<String>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Serialize, Deserialize)]

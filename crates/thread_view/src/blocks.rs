@@ -161,7 +161,7 @@ fn run_kind(item: &Item) -> Option<RunKind> {
         ToolKind::Read | ToolKind::Search | ToolKind::Fetch => Some(RunKind::Explored),
         ToolKind::Edit | ToolKind::Write => Some(RunKind::Edits),
         ToolKind::Shell => Some(RunKind::Commands),
-        ToolKind::Task | ToolKind::Other => None,
+        ToolKind::Task | ToolKind::Question | ToolKind::Other => None,
     }
 }
 

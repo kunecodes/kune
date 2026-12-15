@@ -33,6 +33,7 @@ pub(crate) fn verbs(kind: ToolKind) -> (&'static str, &'static str) {
         ToolKind::Search => ("Searching", "Searched"),
         ToolKind::Fetch => ("Fetching", "Fetched"),
         ToolKind::Task => ("Running agent", "Ran agent"),
+        ToolKind::Question => ("Asking", "Asked"),
         ToolKind::Other => ("Calling", "Called"),
     }
 }
@@ -106,7 +107,7 @@ pub(crate) fn copy_text(call: &ToolCall) -> Option<(&'static str, String)> {
         ToolKind::Shell => str_field(call, "command").map(|c| ("Copy command", c.to_owned())),
         ToolKind::Search => str_field(call, "pattern").map(|p| ("Copy pattern", p.to_owned())),
         ToolKind::Fetch => str_field(call, "url").map(|u| ("Copy URL", u.to_owned())),
-        ToolKind::Task | ToolKind::Other => None,
+        ToolKind::Task | ToolKind::Question | ToolKind::Other => None,
     }
 }
 
@@ -130,6 +131,7 @@ pub(crate) fn invocation(call: &ToolCall) -> Option<String> {
         ToolKind::Task => str_field(call, "prompt")
             .or(str_field(call, "description"))?
             .to_owned(),
+        ToolKind::Question => questions(call)?,
         _ => match &call.input {
             Value::Null => return None,
             Value::Object(map) if map.is_empty() => return None,
@@ -137,6 +139,70 @@ pub(crate) fn invocation(call: &ToolCall) -> Option<String> {
         },
     };
     (!text.trim().is_empty()).then_some(text)
+}
+
+pub(crate) struct Asked {
+    pub question: String,
+    // Each option's label, and whether it was picked.
+    pub options: Vec<(String, bool)>,
+    // The user's own words.
+    pub own: Option<String>,
+}
+
+// A question call's questions with what was answered, from the `answers` the host keeps on
+// its input (keyed by question; several picks joined with ", ").
+pub(crate) fn asked(call: &ToolCall) -> Vec<Asked> {
+    let Some(questions) = call.input.get("questions").and_then(Value::as_array) else {
+        return Vec::new();
+    };
+    let answers = call.input.get("answers");
+    questions
+        .iter()
+        .filter_map(|question| {
+            let text = question.get("question")?.as_str()?.to_owned();
+            let labels: Vec<&str> = (question.get("options").and_then(Value::as_array))
+                .into_iter()
+                .flatten()
+                .filter_map(|option| option.get("label")?.as_str())
+                .collect();
+            let answer = answers
+                .and_then(|answers| answers.get(&text))
+                .and_then(Value::as_str)
+                .unwrap_or_default();
+            let parts: Vec<&str> = match labels.contains(&answer) {
+                true => vec![answer],
+                false => answer.split(", ").filter(|p| !p.is_empty()).collect(),
+            };
+            let own: Vec<&str> = (parts.iter().copied())
+                .filter(|part| !labels.contains(part))
+                .collect();
+            Some(Asked {
+                options: (labels.iter())
+                    .map(|label| (label.to_string(), parts.contains(label)))
+                    .collect(),
+                own: (!own.is_empty()).then(|| own.join(", ")),
+                question: text,
+            })
+        })
+        .collect()
+}
+
+// Each question with its options under it.
+fn questions(call: &ToolCall) -> Option<String> {
+    let questions = call.input.get("questions")?.as_array()?;
+    let text: Vec<String> = (questions.iter())
+        .filter_map(|question| {
+            let mut lines = vec![question.get("question")?.as_str()?.to_owned()];
+            let options = question.get("options").and_then(Value::as_array);
+            lines.extend(
+                (options.into_iter().flatten())
+                    .filter_map(|option| option.get("label")?.as_str())
+                    .map(|label| format!("  - {label}")),
+            );
+            Some(lines.join("\n"))
+        })
+        .collect();
+    (!text.is_empty()).then(|| text.join("\n\n"))
 }
 
 /// "L120–236" for a read of part of a file.
@@ -230,7 +296,11 @@ pub(crate) fn search_hits(output: &str) -> Option<String> {
     Some(plural(count, "result", "results"))
 }
 
-const DENIALS: [&str; 2] = ["The user denied this.", "doesn't want to proceed"];
+const DENIALS: [&str; 3] = [
+    "The user denied this.",
+    "The user skipped these questions.",
+    "doesn't want to proceed",
+];
 
 pub(crate) fn is_denied(output: Option<&str>) -> bool {
     output.is_some_and(|output| DENIALS.iter().any(|denial| output.contains(denial)))
@@ -367,6 +437,36 @@ mod tests {
             input,
             output: None,
         }
+    }
+
+    #[test]
+    fn questions_show_what_was_picked() {
+        let options = |labels: &[&str]| {
+            let options: Vec<Value> = (labels.iter())
+                .map(|label| json!({ "label": label }))
+                .collect();
+            options
+        };
+        let ask = call(
+            ToolKind::Question,
+            "AskUserQuestion",
+            json!({
+                "questions": [
+                    { "question": "One?", "options": options(&["A", "B, C"]) },
+                    { "question": "Many?", "options": options(&["X", "Y", "Z"]) },
+                    { "question": "Skipped?", "options": options(&["P"]) },
+                ],
+                "answers": { "One?": "B, C", "Many?": "X, Z, my own" },
+            }),
+        );
+        let asked = asked(&ask);
+        let picked = |ix: usize| -> Vec<bool> { asked[ix].options.iter().map(|o| o.1).collect() };
+        assert_eq!(picked(0), [false, true]);
+        assert_eq!(asked[0].own, None);
+        assert_eq!(picked(1), [true, false, true]);
+        assert_eq!(asked[1].own.as_deref(), Some("my own"));
+        assert_eq!(picked(2), [false]);
+        assert_eq!(asked[2].own, None);
     }
 
     #[test]

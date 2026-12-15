@@ -125,6 +125,7 @@ pub fn fake_session() -> Vec<Step> {
             title: "Run cargo test?".into(),
             detail: Some("cargo test".into()),
             requested_at: at(3),
+            questions: Vec::new(),
         })),
         Event(ApprovalResolved {
             approval_id: APPROVAL,

@@ -61,6 +61,10 @@ pub enum Command {
         thread_id: ThreadId,
         approval_id: ApprovalId,
         decision: ApprovalDecision,
+        /// Added in 0.9. For an approval with questions, one per question: the picked
+        /// options' labels, or the user's own words.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        answers: Vec<Vec<String>>,
     },
     ListHarnesses,
     /// Added in 0.7. Stores the file on the host for a later `SendMessage`; `data` is base64.

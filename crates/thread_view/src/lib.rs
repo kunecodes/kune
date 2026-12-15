@@ -3,6 +3,7 @@ mod attachments;
 mod blocks;
 mod composer;
 mod motion;
+mod questions;
 mod status;
 mod thread_view;
 mod timeline;

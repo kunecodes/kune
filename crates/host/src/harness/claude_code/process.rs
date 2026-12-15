@@ -59,8 +59,8 @@ impl Process {
             let actions = tokio::select! {
                 input = self.input.recv() => match input {
                     Some(HarnessInput::UserMessage(content)) => self.parser.send(content),
-                    Some(HarnessInput::ResolveApproval { approval_id, decision }) => {
-                        self.parser.resolve(approval_id, decision)
+                    Some(HarnessInput::ResolveApproval { approval_id, decision, answers }) => {
+                        self.parser.resolve(approval_id, decision, answers)
                     }
                     Some(HarnessInput::Interrupt) => self.parser.interrupt(),
                     Some(HarnessInput::SetAccess(access)) => self.parser.set_access(access),

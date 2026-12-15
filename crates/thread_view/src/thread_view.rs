@@ -16,9 +16,8 @@ use gpui::{
 use markdown::Markdown;
 use model_picker::ModelPicker;
 use protocol::{
-    Access, Approval, ApprovalDecision, ApprovalId, AttachmentKind, ContentBlock,
-    DEFAULT_THREAD_TITLE, HarnessId, HarnessInfo, HostPath, ItemId, ItemKind, ItemStatus,
-    ProjectId, RunConfig, ThreadId,
+    Access, ApprovalDecision, ApprovalId, AttachmentKind, ContentBlock, DEFAULT_THREAD_TITLE,
+    HarnessId, HarnessInfo, HostPath, ItemId, ItemKind, ItemStatus, ProjectId, RunConfig, ThreadId,
 };
 use settings::Settings;
 use theme::ActiveTheme;
@@ -36,6 +35,7 @@ use crate::{
     blocks::{self, Block, Fold},
     composer::{self, SendMode, Shape},
     motion::{self, Heights, Measured, Motion},
+    questions::QuestionForm,
     timeline::{self, Copied, Timeline, TurnStatus},
     title::{clean_generated, title_from_message, title_prompt},
 };
@@ -177,6 +177,8 @@ pub struct ThreadView {
     selection: TextSelection,
     // Answers on their way or given: the buttons stay off until the approval is gone.
     answering: HashSet<ApprovalId>,
+    // For the shown approval, when it asks questions.
+    questions: Option<QuestionForm>,
     sending: bool,
     error: Option<SharedString>,
     // In the composer, to go with the next message.
@@ -286,6 +288,7 @@ impl ThreadView {
             markdown: HashMap::new(),
             selection,
             answering: HashSet::new(),
+            questions: None,
             sending: false,
             error: None,
             attachments: Vec::new(),
@@ -1055,13 +1058,15 @@ impl ThreadView {
         thread_id: ThreadId,
         approval_id: ApprovalId,
         decision: ApprovalDecision,
+        answers: Vec<Vec<String>>,
         cx: &mut Context<Self>,
     ) {
         if !self.answering.insert(approval_id) {
             return;
         }
         self.error = None;
-        let resolved = Client::global(cx).resolve_approval(thread_id, approval_id, decision, cx);
+        let resolved =
+            Client::global(cx).resolve_approval(thread_id, approval_id, decision, answers, cx);
         cx.spawn(async move |this, cx| {
             let result = resolved.await;
             this.update(cx, |this, cx| {
@@ -1078,16 +1083,82 @@ impl ThreadView {
         cx.notify();
     }
 
-    // The card shows the first pending approval; the actions answer that one.
+    // The card shows the first pending approval; the actions answer that one. Questions take
+    // answers, so only denying (skipping) works on them.
     fn answer_shown(&mut self, decision: ApprovalDecision, cx: &mut Context<Self>) {
         let shown = self.thread_id().zip(
             self.store()
                 .and_then(|store| store.read(cx).pending_approvals().first())
+                .filter(|approval| {
+                    approval.questions.is_empty() || decision == ApprovalDecision::Deny
+                })
                 .map(|approval| approval.id),
         );
         match shown {
-            Some((thread_id, approval_id)) => self.answer(thread_id, approval_id, decision, cx),
+            Some((thread_id, approval_id)) => {
+                self.answer(thread_id, approval_id, decision, Vec::new(), cx)
+            }
             None => cx.propagate(),
+        }
+    }
+
+    // The question form, if it's for the approval the card shows.
+    fn shown_form(&mut self, cx: &App) -> Option<(ThreadId, &mut QuestionForm)> {
+        let thread_id = self.thread_id()?;
+        let shown = self.store()?.read(cx).pending_approvals().first()?.id;
+        (self.questions.as_mut())
+            .filter(|form| form.approval_id == shown)
+            .map(|form| (thread_id, form))
+    }
+
+    pub(crate) fn pick_option(&mut self, option: usize, cx: &mut Context<Self>) {
+        if let Some((_, form)) = self.shown_form(cx) {
+            form.pick(option, cx);
+            cx.notify();
+        }
+    }
+
+    pub(crate) fn typed_answer(&mut self, question: usize, cx: &mut Context<Self>) {
+        if let Some((_, form)) = self.shown_form(cx) {
+            form.typed(question, cx);
+            cx.notify();
+        }
+    }
+
+    pub(crate) fn previous_question(&mut self, cx: &mut Context<Self>) {
+        if let Some((_, form)) = self.shown_form(cx) {
+            form.step(false);
+            cx.notify();
+        }
+    }
+
+    // On to the next question once this one has an answer; after the last, sends them all.
+    pub(crate) fn next_question(&mut self, _: &mut Window, cx: &mut Context<Self>) {
+        let Some((thread_id, form)) = self.shown_form(cx) else {
+            return;
+        };
+        if !form.answered(cx) {
+            return;
+        }
+        if !form.is_last() {
+            form.step(true);
+            cx.notify();
+            return;
+        }
+        let (approval_id, answers) = (form.approval_id, form.answers(cx));
+        self.answer(thread_id, approval_id, ApprovalDecision::Allow, answers, cx);
+    }
+
+    pub(crate) fn skip_questions(&mut self, cx: &mut Context<Self>) {
+        if let Some((thread_id, form)) = self.shown_form(cx) {
+            let approval_id = form.approval_id;
+            self.answer(
+                thread_id,
+                approval_id,
+                ApprovalDecision::Deny,
+                Vec::new(),
+                cx,
+            );
         }
     }
 
@@ -1108,12 +1179,26 @@ impl ThreadView {
         self.answer_shown(ApprovalDecision::Deny, cx);
     }
 
-    fn approval_card(&self, cx: &mut Context<Self>) -> Option<ShelfItem> {
-        let thread_id = self.thread_id()?;
+    fn approval_card(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Option<ShelfItem> {
+        let Some(thread_id) = self.thread_id() else {
+            self.questions = None;
+            return None;
+        };
         let approvals = self.store()?.read(cx).pending_approvals();
-        let approval: Approval = approvals.first()?.clone();
+        let Some(approval) = approvals.first().cloned() else {
+            self.questions = None;
+            return None;
+        };
         let count = approvals.len();
         let busy = self.answering.contains(&approval.id);
+        if !approval.questions.is_empty() {
+            if self.questions.as_ref().map(|form| form.approval_id) != Some(approval.id) {
+                self.questions = Some(QuestionForm::new(&approval, window, cx));
+            }
+            let form = self.questions.as_ref()?;
+            return Some(form.card(busy, cx));
+        }
+        self.questions = None;
         let id = approval.id;
         let button = |element_id: &'static str, label: &'static str, decision, variant| {
             Button::new(element_id)
@@ -1121,9 +1206,9 @@ impl ThreadView {
                 .size(ButtonSize::Small)
                 .variant(variant)
                 .disabled(busy)
-                .on_click(
-                    cx.listener(move |this, _, _, cx| this.answer(thread_id, id, decision, cx)),
-                )
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.answer(thread_id, id, decision, Vec::new(), cx)
+                }))
         };
         let item = ShelfItem::new(IconName::ShieldWarning, approval.title)
             .icon_color(Color::Warning)
@@ -1451,7 +1536,9 @@ impl ThreadView {
         let store = self.host_store.read(cx);
         let project_id = match &self.mode {
             Mode::Draft(draft) => Some(draft.project_id),
-            Mode::Thread(opened) => store.thread(opened.thread_id).map(|thread| thread.project_id),
+            Mode::Thread(opened) => store
+                .thread(opened.thread_id)
+                .map(|thread| thread.project_id),
         };
         match project_id.and_then(|id| store.project(id)) {
             Some(project) => format!("What should we build in {}?", project.name),
@@ -1507,7 +1594,7 @@ impl ThreadView {
                     .child(
                         Shelf::new()
                             .tuck(composer::SHELF_TUCK)
-                            .children(self.approval_card(cx)),
+                            .children(self.approval_card(window, cx)),
                     )
                     .child(self.composer_box(window, cx)),
             )

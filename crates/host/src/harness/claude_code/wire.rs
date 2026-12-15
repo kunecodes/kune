@@ -1,7 +1,7 @@
 use std::collections::HashMap;
 
 use base64::prelude::{BASE64_STANDARD, Engine as _};
-use protocol::{Attachment, AttachmentKind, ContentBlock};
+use protocol::{Attachment, AttachmentKind, ContentBlock, Question, QuestionOption};
 use serde::{Deserialize, de::IgnoredAny};
 use serde_json::{Value, json};
 
@@ -227,6 +227,51 @@ pub(super) enum ControlRequest {
     },
     #[serde(other)]
     Other,
+}
+
+#[derive(Debug, Deserialize)]
+struct AskInput {
+    #[serde(default)]
+    questions: Vec<AskedQuestion>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct AskedQuestion {
+    question: String,
+    #[serde(default)]
+    header: Option<String>,
+    #[serde(default)]
+    options: Vec<AskedOption>,
+    #[serde(default)]
+    multi_select: bool,
+}
+
+#[derive(Debug, Deserialize)]
+struct AskedOption {
+    label: String,
+    #[serde(default)]
+    description: Option<String>,
+}
+
+// The questions of an `AskUserQuestion` call; empty if its input isn't readable.
+pub(super) fn questions(input: &Value) -> Vec<Question> {
+    let Ok(ask) = AskInput::deserialize(input) else {
+        return Vec::new();
+    };
+    (ask.questions.into_iter())
+        .map(|asked| Question {
+            question: asked.question,
+            header: asked.header.filter(|header| !header.trim().is_empty()),
+            options: (asked.options.into_iter())
+                .map(|option| QuestionOption {
+                    label: option.label,
+                    description: option.description.filter(|d| !d.trim().is_empty()),
+                })
+                .collect(),
+            multi_select: asked.multi_select,
+        })
+        .collect()
 }
 
 // Attached images go first, as image blocks Claude sees; every attachment is also listed by
