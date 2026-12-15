@@ -30,7 +30,7 @@ The window's layout: the top bar, the rail and the workbench. Named `app_shell` 
 - `RightSidebar` — entity for the right sidebar's tabs (see [Right sidebar](#right-sidebar)). `RightSidebar::new(cx)` restores them from the device settings.
   - Reading: `.tabs() -> &[PanelTab]`, `.active_index()`, `.active_tab()`.
   - `.open(kind, cx)`: activates the tab of a one-tab-only kind if there is one, or else appends a new tab and activates it.
-  - `.activate(id, cx)`, `.close(id, cx)`, `.close_others(id, cx)`, `.close_to_right(id, cx)`, `.move_tab(id, to, cx)`; all save.
+  - `.activate(id, cx)`, `.close(id, cx)`, `.close_active(cx)`, `.close_others(id, cx)`, `.close_to_right(id, cx)`, `.move_tab(id, to, cx)`; all save.
 - `PanelTab`: `.id() -> PanelTabId` (stable for the tab's life), `.kind()`, `.title()` (the kind's label, then "Terminal 2", "Terminal 3", … for more of the same kind).
 - `PanelKind` — what a right sidebar tab shows: `Changes`, `Files`, `Terminal`, `Browser`. `ALL` (menu order), `.label()`, `.icon()`, `.one_tab_only()` (`Changes`, `Files`), `.id()` / `PanelKind::from_id` (the saved id; don't rename).
 - `app_shell::init(cx)` — registers the actions as [`keymap`](keymap.md) commands, in the `AppShell` key context. Call after `keymap::init`.
@@ -56,7 +56,7 @@ The window's layout: the top bar, the rail and the workbench. Named `app_shell` 
 
 - `AddProject` calls `sidebar::add_project` (the system folder picker, then `Client::create_project`).
 - `NewThread` calls `Workspace::new_thread` with `Sidebar::selected_project`; with no projects it does nothing.
-- The tab actions call the matching methods on `Workspace::global`. They're handled here rather than in the workspace so they work wherever focus is (the sidebar, a tab). The mouse back / forward buttons go back / forward too.
+- The tab actions call the matching methods on `Workspace::global` (except `CloseTab` with focus in the right sidebar, which handles it first). They're handled here rather than in the workspace so they work wherever focus is (the sidebar, a tab). The mouse back / forward buttons go back / forward too.
 - [`thread_view::CycleAccess`](thread_view.md#access) reaching the shell (focus outside the thread view) calls `ThreadView::cycle_access` on the active tab's view.
 
 ```rust
@@ -85,13 +85,14 @@ cx.open_window(options, |window, cx| cx.new(|cx| AppShell::new(window, cx)))
 - A ghost "+" right after the tabs opens a menu of `PanelKind::ALL`, calling `open`.
 - Click activates; middle-click, the close button or the right-click menu ("Close tab", "Close other tabs", "Close tabs to the right") close. Every tab can close; with none open the content shows "No open tabs" and a button per kind. Closing the active tab activates the one that slides into its place, or the one before it at the end.
 - Drag a tab onto another to move it, as in the workspace's tab bar.
+- Focus: it's `Focusable`, in the `RightSidebar` key context. A click anywhere in it focuses it, unless something inside took focus on that click. While focus is in it, `CloseTab` closes its active tab (and with no tabs does nothing) instead of the workspace's; the right-click menu shows that shortcut. A click in the center moves focus from it to the workspace's active tab (not while maximized, where it is the center). Hiding it with focus inside hands focus to the workspace's active tab, or `AppShell` with none.
 - Content is a mock for now: the kind's icon, the tab's title and a muted line about what it will show.
 - Saved as `right_tabs` (kind ids, in order) and `right_active_tab` in `workbench` on every change. Never saved means the defaults (Changes, Files, Terminal; Changes active); unknown ids and extra tabs of a one-tab-only kind are skipped on load, and the active tab falls back to the first.
 
 ## Not yet
 
 - Categories besides Threads.
-- Right sidebar tabs show mocks: no diff, file tree, terminal or browser yet, and no shortcuts for them.
+- Right sidebar tabs show mocks: no diff, file tree, terminal or browser yet, and of the tab shortcuts only `CloseTab` works there.
 - Nothing stops the two sidebars from squeezing the center to nothing in a narrow window.
 
 ## Dependencies

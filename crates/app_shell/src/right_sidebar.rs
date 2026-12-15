@@ -1,9 +1,9 @@
 mod panel;
 
 use gpui::{
-    AnyElement, AppContext, Context, InteractiveElement, IntoElement, ParentElement, Render,
-    SharedString, StatefulInteractiveElement, Styled, WeakEntity, Window, div,
-    prelude::FluentBuilder, px,
+    AnyElement, App, AppContext, Context, FocusHandle, Focusable, InteractiveElement, IntoElement,
+    MouseButton, ParentElement, Render, SharedString, StatefulInteractiveElement, Styled,
+    WeakEntity, Window, div, prelude::FluentBuilder, px,
 };
 use settings::Settings;
 use theme::{ActiveTheme, ThemeColors};
@@ -14,6 +14,9 @@ use ui::{
 
 pub use panel::PanelKind;
 
+use crate::CloseTab;
+
+const CONTEXT: &str = "RightSidebar";
 const DEFAULT_TABS: &[PanelKind] = &[PanelKind::Changes, PanelKind::Files, PanelKind::Terminal];
 const TAB_STRIP_HEIGHT: gpui::Pixels = px(40.);
 
@@ -47,6 +50,13 @@ pub struct RightSidebar {
     tabs: Vec<PanelTab>,
     active: Option<usize>,
     next_id: u64,
+    focus_handle: FocusHandle,
+}
+
+impl Focusable for RightSidebar {
+    fn focus_handle(&self, _: &App) -> FocusHandle {
+        self.focus_handle.clone()
+    }
 }
 
 impl RightSidebar {
@@ -66,6 +76,7 @@ impl RightSidebar {
             tabs: Vec::new(),
             active: None,
             next_id: 0,
+            focus_handle: cx.focus_handle(),
         };
         for (saved_ix, kind) in kinds {
             if kind.one_tab_only() && this.tabs.iter().any(|tab| tab.kind == kind) {
@@ -129,6 +140,12 @@ impl RightSidebar {
         self.save(cx);
     }
 
+    pub fn close_active(&mut self, cx: &mut Context<Self>) {
+        if let Some(id) = self.active_tab().map(|tab| tab.id) {
+            self.close(id, cx);
+        }
+    }
+
     pub fn close_others(&mut self, id: PanelTabId, cx: &mut Context<Self>) {
         self.tabs.retain(|tab| tab.id == id);
         self.active = (!self.tabs.is_empty()).then_some(0);
@@ -183,7 +200,11 @@ impl RightSidebar {
     }
 
     fn save(&self, cx: &mut Context<Self>) {
-        let ids = self.tabs.iter().map(|tab| tab.kind.id().to_owned()).collect();
+        let ids = self
+            .tabs
+            .iter()
+            .map(|tab| tab.kind.id().to_owned())
+            .collect();
         let active = self.active;
         cx.update_device_settings(|settings| {
             settings.workbench.right_tabs = Some(ids);
@@ -197,22 +218,40 @@ impl Render for RightSidebar {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let colors = cx.theme().colors.clone();
         let this = cx.entity().downgrade();
+        let close_keybinding = keymap::keys_for(&CloseTab, cx);
         let content = match self.active_tab() {
             Some(tab) => panel::mock_content(tab.kind, tab.title()).into_any_element(),
             None => empty_state(&this).into_any_element(),
         };
 
         div()
+            .key_context(CONTEXT)
+            .track_focus(&self.focus_handle)
+            .on_action(cx.listener(|this, _: &CloseTab, _, cx| this.close_active(cx)))
+            // Something inside that took focus on this click (a future terminal) keeps it.
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|this, _, window, cx| {
+                    if !this.focus_handle.contains_focused(window, cx) {
+                        window.focus(&this.focus_handle, cx);
+                    }
+                }),
+            )
             .size_full()
             .flex()
             .flex_col()
-            .child(self.tab_strip(&this, &colors))
+            .child(self.tab_strip(&this, close_keybinding, &colors))
             .child(div().flex_1().min_h_0().child(content))
     }
 }
 
 impl RightSidebar {
-    fn tab_strip(&self, this: &WeakEntity<Self>, colors: &ThemeColors) -> impl IntoElement {
+    fn tab_strip(
+        &self,
+        this: &WeakEntity<Self>,
+        close_keybinding: Option<SharedString>,
+        colors: &ThemeColors,
+    ) -> impl IntoElement {
         let len = self.tabs.len();
         let mut tabs: Vec<AnyElement> = Vec::with_capacity(len * 2);
         for (ix, tab) in self.tabs.iter().enumerate() {
@@ -237,6 +276,7 @@ impl RightSidebar {
                     has_right: ix + 1 < len,
                     single: len == 1,
                 },
+                &close_keybinding,
                 this,
                 colors,
             ));
@@ -279,11 +319,13 @@ fn new_tab_menu(this: &WeakEntity<RightSidebar>) -> impl IntoElement {
             PanelKind::ALL.iter().fold(Menu::new(), |menu, kind| {
                 let this = this.clone();
                 let kind = *kind;
-                menu.item(MenuItem::new(kind.label()).icon(kind.icon()).on_click(
-                    move |_, cx| {
-                        this.update(cx, |this, cx| this.open(kind, cx)).ok();
-                    },
-                ))
+                menu.item(
+                    MenuItem::new(kind.label())
+                        .icon(kind.icon())
+                        .on_click(move |_, cx| {
+                            this.update(cx, |this, cx| this.open(kind, cx)).ok();
+                        }),
+                )
             })
         })
 }
@@ -310,14 +352,17 @@ fn empty_state(this: &WeakEntity<RightSidebar>) -> impl IntoElement {
                 .children(PanelKind::ALL.iter().map(|kind| {
                     let this = this.clone();
                     let kind = *kind;
-                    Button::new(SharedString::from(format!("right-sidebar-open-{}", kind.id())))
-                        .icon(kind.icon())
-                        .label(kind.label())
-                        .variant(ButtonVariant::Ghost)
-                        .size(ButtonSize::Small)
-                        .on_click(move |_, _, cx| {
-                            this.update(cx, |this, cx| this.open(kind, cx)).ok();
-                        })
+                    Button::new(SharedString::from(format!(
+                        "right-sidebar-open-{}",
+                        kind.id()
+                    )))
+                    .icon(kind.icon())
+                    .label(kind.label())
+                    .variant(ButtonVariant::Ghost)
+                    .size(ButtonSize::Small)
+                    .on_click(move |_, _, cx| {
+                        this.update(cx, |this, cx| this.open(kind, cx)).ok();
+                    })
                 })),
         )
 }
@@ -408,6 +453,7 @@ fn drop_zone(
 
 fn tab_element(
     info: TabInfo,
+    close_keybinding: &Option<SharedString>,
     this: &WeakEntity<RightSidebar>,
     colors: &ThemeColors,
 ) -> AnyElement {
@@ -508,6 +554,7 @@ fn tab_element(
         );
 
     let this = this.clone();
+    let close_keybinding = close_keybinding.clone();
     ContextMenu::new(("right-tab-menu", key))
         .h_full()
         .flex_none()
@@ -517,21 +564,21 @@ fn tab_element(
             let close = this.clone();
             let others = this.clone();
             let right = this.clone();
+            let mut close_item = MenuItem::new("Close tab").icon(IconName::WindowClose);
+            if let Some(keys) = close_keybinding.clone() {
+                close_item = close_item.keybinding(keys);
+            }
             Menu::new()
+                .item(close_item.on_click(move |_, cx| {
+                    close.update(cx, |this, cx| this.close(id, cx)).ok();
+                }))
                 .item(
-                    MenuItem::new("Close tab")
-                        .icon(IconName::WindowClose)
+                    MenuItem::new("Close other tabs")
+                        .disabled(single)
                         .on_click(move |_, cx| {
-                            close.update(cx, |this, cx| this.close(id, cx)).ok();
+                            others.update(cx, |this, cx| this.close_others(id, cx)).ok();
                         }),
                 )
-                .item(MenuItem::new("Close other tabs").disabled(single).on_click(
-                    move |_, cx| {
-                        others
-                            .update(cx, |this, cx| this.close_others(id, cx))
-                            .ok();
-                    },
-                ))
                 .item(
                     MenuItem::new("Close tabs to the right")
                         .disabled(!has_right)

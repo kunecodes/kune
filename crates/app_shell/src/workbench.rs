@@ -1,6 +1,6 @@
 use gpui::{
-    AppContext, Context, Entity, IntoElement, ParentElement, Pixels, Render, Styled, Window, div,
-    prelude::FluentBuilder, px,
+    AppContext, Context, Entity, Focusable, InteractiveElement, IntoElement, MouseButton,
+    ParentElement, Pixels, Render, Styled, Window, div, prelude::FluentBuilder, px,
 };
 use settings::Settings;
 use sidebar::Sidebar;
@@ -193,7 +193,24 @@ impl Render for Workbench {
                         .child(left),
                 )
             })
-            .child(div().flex_1().min_w_0().h_full().child(center))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .h_full()
+                    // Most of a thread view takes no focus on click, which would leave it in the
+                    // right sidebar and send its keys (close tab) there.
+                    .when(!maximized, |el| {
+                        let right_sidebar = self.right_sidebar.clone();
+                        el.on_mouse_down(MouseButton::Left, move |_, window, cx| {
+                            if right_sidebar.focus_handle(cx).contains_focused(window, cx) {
+                                Workspace::global(cx)
+                                    .update(cx, |workspace, cx| workspace.focus_active(window, cx));
+                            }
+                        })
+                    })
+                    .child(center),
+            )
             .when(self.right_sidebar_open && !maximized, |el| {
                 el.child(
                     ResizablePanel::new("right-sidebar", Side::Left)

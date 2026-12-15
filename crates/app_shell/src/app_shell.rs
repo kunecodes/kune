@@ -1,7 +1,7 @@
 use command_palette::CommandPalette;
 use gpui::{
-    AppContext, Context, Entity, FocusHandle, InteractiveElement, IntoElement, MouseButton,
-    NavigationDirection, ParentElement, Render, Styled, Subscription, Window, div, px,
+    AppContext, Context, Entity, FocusHandle, Focusable, InteractiveElement, IntoElement,
+    MouseButton, NavigationDirection, ParentElement, Render, Styled, Subscription, Window, div, px,
 };
 use settings_ui::SettingsModal;
 use sidebar::{NavItem, Sidebar};
@@ -155,11 +155,23 @@ impl AppShell {
     fn toggle_right_sidebar(
         &mut self,
         _: &ToggleRightSidebar,
-        _: &mut Window,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        let right_sidebar = self.workbench.read(cx).right_sidebar().clone();
+        let had_focus = right_sidebar.focus_handle(cx).contains_focused(window, cx);
         self.workbench
             .update(cx, |workbench, cx| workbench.toggle_right_sidebar(cx));
+        // A focused view leaving the tree leaves nothing focused, and actions then dispatch
+        // above the shell's handlers.
+        if had_focus && !self.workbench.read(cx).right_sidebar_open() {
+            let workspace = Workspace::global(cx);
+            if workspace.read(cx).active_tab().is_some() {
+                workspace.update(cx, |workspace, cx| workspace.focus_active(window, cx));
+            } else {
+                window.focus(&self.focus_handle, cx);
+            }
+        }
     }
 
     fn toggle_right_sidebar_maximized(
