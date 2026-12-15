@@ -303,6 +303,12 @@ impl Sidebar {
         cx.notify();
     }
 
+    // Clicking a toggle row leaves the selection on the active tab's row; only keyboard
+    // navigation selects toggle rows.
+    fn reset_selection(&mut self, cx: &App) {
+        self.selected = active_row(&Workspace::global(cx), cx);
+    }
+
     fn step(&mut self, delta: isize, cx: &mut Context<Self>) {
         if self.renaming.is_some() {
             return;
@@ -548,7 +554,7 @@ impl Sidebar {
             .pl(PROJECT_INDENT)
             .pr(px(4.))
             .on_click(cx.listener(move |this, _, _, cx| {
-                this.selected = Some(Row::Project(project_id));
+                this.reset_selection(cx);
                 this.toggle_project(project_id, cx);
             }))
             .child(self.project_icon(project_id, expanded, group.clone()))
@@ -759,9 +765,10 @@ impl Sidebar {
                     .text_color(if selected { text } else { colors.muted })
                     .cursor_pointer()
                     .hover(move |style| style.text_color(text))
-                    .on_click(
-                        cx.listener(move |this, _, _, cx| this.set_expanded(id, !expanded, cx)),
-                    )
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.reset_selection(cx);
+                        this.set_expanded(id, !expanded, cx)
+                    }))
                     .child(if expanded {
                         "Show less".to_owned()
                     } else {
@@ -784,7 +791,7 @@ impl Sidebar {
             .pl(THREAD_INDENT)
             .pr(px(8.))
             .on_click(cx.listener(move |this, _, _, cx| {
-                this.selected = Some(Row::Archived(project_id));
+                this.reset_selection(cx);
                 this.toggle_archived(project_id, cx);
             }))
             .child(chevron(open))
