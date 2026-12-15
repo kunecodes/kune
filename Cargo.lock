@@ -176,8 +176,8 @@ version = "0.1.0"
 dependencies = [
  "assets",
  "command_palette",
+ "file_search",
  "gpui",
- "ignore",
  "keymap",
  "platform",
  "settings",
@@ -1618,6 +1618,15 @@ name = "fiat-crypto"
 version = "0.3.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "64cd1e32ddd350061ae6edb1b082d7c54915b5c672c389143b9a63403a109f24"
+
+[[package]]
+name = "file_search"
+version = "0.1.0"
+dependencies = [
+ "gpui",
+ "ignore",
+ "tempfile",
+]
 
 [[package]]
 name = "find-msvc-tools"
@@ -5823,7 +5832,9 @@ dependencies = [
 name = "thread_view"
 version = "0.1.0"
 dependencies = [
+ "assets",
  "client",
+ "file_search",
  "futures",
  "gpui",
  "host",

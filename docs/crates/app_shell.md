@@ -111,6 +111,6 @@ The background search starts after 140 ms without edits. It shows up to 500 file
 ## Dependencies
 
 - `gpui`
-- `ignore`
+- [`file_search`](file_search.md)
 - `tracing`
 - [`assets`](assets.md), [`command_palette`](command_palette.md), [`keymap`](keymap.md), [`platform`](platform.md), [`settings`](settings.md), [`settings_ui`](settings_ui.md), [`sidebar`](sidebar.md), [`theme`](theme.md), [`thread_view`](thread_view.md), [`ui`](ui.md), [`workspace`](workspace.md)

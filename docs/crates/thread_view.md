@@ -80,6 +80,8 @@ One open thread, or a new thread's draft, as a workspace tab: the timeline above
 
 ## Composer
 
+- Typing `@` at the start of the field or after whitespace opens the mention menu above the composer (`mention_menu.rs`). Tab cycles between All and Files while keeping the search field focused and its text intact. Escape or a click outside dismisses the menu without changing the draft.
+  - Both tabs list files from the thread’s worktree or project root, using the project root for drafts. Typing filters filenames and relative paths with the same [search](file_search.md) as the file tree. Clearing the query lists files again. Each row shows the file icon, filename and parent folder, with the full relative path on hover. Counts show `500+` when truncated. Results are read-only.
 - A borderless, unfilled, `Large` multiline `TextInput` (1 to 12 rows, 6px side padding, "Ask anything") with `submit_on_enter`: enter sends, shift-enter adds a line. It sits in a `surface` box with 6px padding and a `border` border (`muted` at 60% while the input is focused). A mouse down anywhere in the box focuses the input.
 - Two shapes (`composer.rs`, `Shape`):
   - One row, a capsule (23px corners): paperclip, the field, then the model trigger and the send button, all on one 32px row.
@@ -180,5 +182,5 @@ The [`model_picker`](model_picker.md) crate's `ModelPicker` with its slim chip, 
 ## Dependencies
 
 - `gpui`, `image` (PNG, BMP, TIFF: converting pasted images), `serde_json`, `tracing`
-- [`client`](client.md), [`keymap`](keymap.md), [`markdown`](markdown.md), [`model_picker`](model_picker.md), [`protocol`](protocol.md), [`settings`](settings.md), [`theme`](theme.md), [`ui`](ui.md)
+- [`assets`](assets.md), [`client`](client.md), [`file_search`](file_search.md), [`keymap`](keymap.md), [`markdown`](markdown.md), [`model_picker`](model_picker.md), [`protocol`](protocol.md), [`settings`](settings.md), [`theme`](theme.md), [`ui`](ui.md)
 - Dev: `futures`, `gpui` (`test-support`), `tempfile`, [`host`](host.md), [`identity`](identity.md), [`settings`](settings.md) (`test-support`)

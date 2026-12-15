@@ -1,12 +1,8 @@
-mod search;
-
 use std::{
     collections::HashMap,
     fs, io,
     path::{Path, PathBuf},
     rc::Rc,
-    sync::Arc,
-    time::Duration,
 };
 
 use gpui::{
@@ -66,7 +62,7 @@ pub(crate) struct FileTree {
     scroll: UniformListScrollHandle,
     input: Entity<TextInput>,
     search_task: Option<Task<()>>,
-    matches: Option<search::Matches>,
+    matches: Option<file_search::Matches>,
     results_scroll: UniformListScrollHandle,
 }
 
@@ -146,17 +142,7 @@ impl FileTree {
         }
         self.results_scroll = UniformListScrollHandle::new();
         self.search_task = Some(cx.spawn(async move |this, cx| {
-            cx.background_executor()
-                .timer(Duration::from_millis(140))
-                .await;
-            // Dropping the foreground task also stops a walk already running on a worker.
-            let active = Arc::new(());
-            let token = Arc::downgrade(&active);
-            let matches = cx
-                .background_spawn(async move {
-                    search::find(&root, &query, || token.strong_count() == 0)
-                })
-                .await;
+            let matches = file_search::search(root, query, cx).await;
             this.update(cx, |this, cx| {
                 this.search_task = None;
                 this.matches = Some(matches);

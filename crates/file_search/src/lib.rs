@@ -1,17 +1,34 @@
 use std::{
     collections::BinaryHeap,
     path::{Path, PathBuf},
+    sync::Arc,
+    time::Duration,
 };
+
+use gpui::{AppContext, AsyncApp};
 
 const LIMIT: usize = 500;
 
-pub(super) struct Matches {
+pub struct Matches {
     pub paths: Vec<PathBuf>,
     pub truncated: bool,
     pub incomplete: bool,
 }
 
-pub(super) fn find(root: &Path, query: &str, cancelled: impl Fn() -> bool) -> Matches {
+pub async fn search(root: PathBuf, query: String, cx: &mut AsyncApp) -> Matches {
+    if !query.is_empty() {
+        cx.background_executor()
+            .timer(Duration::from_millis(140))
+            .await;
+    }
+    // Dropping the foreground task also stops a walk already running on a worker.
+    let active = Arc::new(());
+    let token = Arc::downgrade(&active);
+    cx.background_spawn(async move { find(&root, &query, || token.strong_count() == 0) })
+        .await
+}
+
+fn find(root: &Path, query: &str, cancelled: impl Fn() -> bool) -> Matches {
     let query = query.to_lowercase().replace('\\', "/");
     let words: Vec<_> = query.split_whitespace().collect();
     let mut best = BinaryHeap::new();

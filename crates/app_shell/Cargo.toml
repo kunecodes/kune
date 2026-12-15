@@ -6,7 +6,7 @@ edition.workspace = true
 [dependencies]
 assets = { path = "../assets" }
 gpui.workspace = true
-ignore.workspace = true
+file_search = { path = "../file_search" }
 tracing.workspace = true
 command_palette = { path = "../command_palette" }
 keymap = { path = "../keymap" }

@@ -133,6 +133,40 @@ async fn sending_a_message_streams_the_reply_and_titles_the_thread(cx: &mut Test
 }
 
 #[gpui::test]
+async fn mention_search_keeps_the_draft_intact(cx: &mut TestAppContext) {
+    let setup = setup(FakeHarness::with_reply("Sure"), cx).await;
+    let (view, cx) = cx.add_window_view(|window, cx| {
+        ThreadView::draft(setup.project.id, FakeHarness::id(), false, window, cx)
+    });
+    view.update_in(cx, |view, window, cx| view.focus_composer(window, cx));
+    cx.simulate_input("Email dev");
+    cx.simulate_input("@");
+    cx.simulate_input("example.com ");
+    cx.simulate_input("@");
+    cx.simulate_input("search only");
+    cx.simulate_keystrokes("escape");
+    cx.simulate_input("today");
+    cx.simulate_keystrokes("enter");
+    cx.condition(&view, |view, cx| {
+        view.store()
+            .is_some_and(|store| !store.read(cx).items().is_empty())
+    })
+    .await;
+    view.read_with(cx, |view, cx| {
+        let items = view.store().unwrap().read(cx).items();
+        let ItemKind::UserMessage { content } = &items[0].kind else {
+            panic!("expected a user message");
+        };
+        assert_eq!(
+            content,
+            &[ContentBlock::Text {
+                text: "Email dev@example.com today".into()
+            }]
+        );
+    });
+}
+
+#[gpui::test]
 async fn a_drafts_first_message_creates_the_thread(cx: &mut TestAppContext) {
     let setup = setup(FakeHarness::with_reply("Sure"), cx).await;
     let project_id = setup.project.id;

@@ -3,6 +3,7 @@ mod attachments;
 mod blocks;
 mod composer;
 mod context;
+mod mention_menu;
 mod motion;
 mod questions;
 mod status;
@@ -39,6 +40,7 @@ const CYCLE_ACCESS_CONTEXT: &str = "(ThreadView > TextInput) || AppShell";
 pub fn init(cx: &mut App) {
     markdown::warm_up();
     model_picker::init(cx);
+    mention_menu::init(cx);
     keymap::register(
         cx,
         [

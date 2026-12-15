@@ -1,0 +1,333 @@
+use std::path::{Path, PathBuf};
+
+use gpui::{
+    App, AppContext, Context, Div, Entity, Focusable, InteractiveElement, IntoElement, KeyBinding,
+    MouseButton, ParentElement, Render, StatefulInteractiveElement, Styled, Task,
+    UniformListScrollHandle, Window, actions, div, img, prelude::FluentBuilder, px, uniform_list,
+};
+use theme::ActiveTheme;
+use ui::{
+    Color, Popover, Scrollbar, Side, Text, TextInput, TextInputEvent, TextSize, Tooltip, TooltipExt,
+};
+
+const TABS: [&str; 2] = ["All", "Files"];
+
+actions!(mention_menu, [NextTab]);
+
+pub(crate) fn init(cx: &mut App) {
+    cx.bind_keys([KeyBinding::new(
+        "tab",
+        NextTab,
+        Some("MentionMenu > TextInput"),
+    )]);
+}
+
+pub(crate) struct MentionMenu {
+    search: Entity<TextInput>,
+    active: usize,
+    open: bool,
+    focus_search: bool,
+    root: Option<PathBuf>,
+    task: Option<Task<()>>,
+    matches: Option<file_search::Matches>,
+    scroll: UniformListScrollHandle,
+}
+
+impl MentionMenu {
+    pub(crate) fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let search = cx.new(|cx| {
+            TextInput::new(window, cx)
+                .placeholder("Search files")
+                .bordered(false)
+                .filled(false)
+                .padding_x(px(0.))
+        });
+        cx.subscribe(&search, |this, _, event: &TextInputEvent, cx| {
+            if this.open && matches!(event, TextInputEvent::Changed) {
+                this.refresh(cx);
+            }
+        })
+        .detach();
+        Self {
+            search,
+            root: None,
+            task: None,
+            matches: None,
+            scroll: UniformListScrollHandle::new(),
+            active: 0,
+            open: false,
+            focus_search: false,
+        }
+    }
+
+    pub(crate) fn open(&mut self, root: Option<PathBuf>, cx: &mut Context<Self>) {
+        self.root = root;
+        self.matches = None;
+        self.search.update(cx, |input, cx| input.set_text("", cx));
+        self.active = 0;
+        self.open = true;
+        self.focus_search = true;
+        self.refresh(cx);
+    }
+
+    fn refresh(&mut self, cx: &mut Context<Self>) {
+        self.task = self.root.clone().map(|root| {
+            let query = self.search.read(cx).value().trim().to_owned();
+            cx.spawn(async move |this, cx| {
+                let matches = file_search::search(root, query, cx).await;
+                this.update(cx, |this, cx| {
+                    this.scroll = UniformListScrollHandle::new();
+                    this.matches = Some(matches);
+                    this.task = None;
+                    cx.notify();
+                })
+                .ok();
+            })
+        });
+        cx.notify();
+    }
+
+    fn results(&self, window: &Window, cx: &Context<Self>) -> Div {
+        let area = div()
+            .border_t_1()
+            .border_color(cx.theme().colors.border)
+            .pt(px(4.));
+        let hint = |text| {
+            div()
+                .px(px(8.))
+                .py(px(6.))
+                .child(Text::new(text).size(TextSize::Small).color(Color::Muted))
+        };
+        let Some(matches) = &self.matches else {
+            return area.child(hint(if self.root.is_some() {
+                "Searching…"
+            } else {
+                "Project unavailable"
+            }));
+        };
+        let count = matches.paths.len();
+        if count == 0 && !matches.incomplete {
+            return area.child(hint("No matching files"));
+        }
+        area.when(matches.incomplete, |area| {
+            area.child(hint("Couldn’t search all folders"))
+        })
+        .when(count > 0, |area| {
+            let list = uniform_list(
+                "mention-files",
+                count,
+                cx.processor(|this, range: std::ops::Range<usize>, _, cx| {
+                    let Some(matches) = &this.matches else {
+                        return Vec::new();
+                    };
+                    range.map(|i| file_row(i, &matches.paths[i], cx)).collect()
+                }),
+            )
+            .track_scroll(&self.scroll)
+            .size_full();
+            area.child(
+                div()
+                    .relative()
+                    .h(px(28. * count.min(10) as f32).min(window.viewport_size().height * 0.45))
+                    .child(list)
+                    .child(Scrollbar::vertical(&self.scroll.0.borrow().base_handle)),
+            )
+        })
+    }
+
+    fn panel(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Div {
+        if std::mem::take(&mut self.focus_search) {
+            window.focus(&self.search.focus_handle(cx), cx);
+        }
+        let hover = cx.theme().colors.hover;
+        let count = match &self.matches {
+            _ if self.task.is_some() => "…".into(),
+            Some(m) if m.truncated => format!("{}+", m.paths.len()),
+            Some(m) => m.paths.len().to_string(),
+            None => "0".into(),
+        };
+        let tabs = TABS.into_iter().enumerate().map(|(index, label)| {
+            let active = self.active == index;
+            div()
+                .id(label)
+                .flex()
+                .items_center()
+                .gap(px(6.))
+                .h(px(24.))
+                .px(px(8.))
+                .rounded(px(4.))
+                .cursor_pointer()
+                .map(|tab| {
+                    if active {
+                        tab.bg(hover)
+                    } else {
+                        tab.hover(move |tab| tab.bg(hover.opacity(0.5)))
+                    }
+                })
+                .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.active = index;
+                    cx.notify();
+                }))
+                .child(Text::new(label).size(TextSize::Small).color(if active {
+                    Color::Default
+                } else {
+                    Color::Muted
+                }))
+                .child(
+                    Text::new(count.clone())
+                        .size(TextSize::XSmall)
+                        .color(Color::Muted),
+                )
+        });
+        div()
+            .key_context("MentionMenu")
+            .on_action(cx.listener(|this, _: &NextTab, _, cx| {
+                this.active = (this.active + 1) % TABS.len();
+                cx.notify();
+            }))
+            .flex()
+            .flex_col()
+            .w(px(438.))
+            .max_w(window.viewport_size().width - px(20.))
+            .p(px(4.))
+            .gap(px(4.))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(10.))
+                    .px(px(10.))
+                    .h(px(32.))
+                    .child(Text::new("@").color(Color::Muted))
+                    .child(div().flex_1().min_w_0().child(self.search.clone())),
+            )
+            .child(div().flex().flex_wrap().gap(px(2.)).children(tabs))
+            .child(self.results(window, cx))
+    }
+}
+
+impl Render for MentionMenu {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let menu = cx.entity();
+        let state = menu.clone();
+        Popover::new("mention-menu")
+            .side(Side::Top)
+            .offset(px(8.))
+            .open(self.open)
+            .on_open_change(move |open, _, cx| {
+                state.update(cx, |menu, cx| {
+                    menu.open = open;
+                    if !open {
+                        menu.task = None;
+                    }
+                    cx.notify();
+                });
+            })
+            .content(move |window, cx| menu.update(cx, |menu, cx| menu.panel(window, cx)))
+    }
+}
+
+fn file_row(index: usize, path: &Path, cx: &App) -> impl IntoElement + use<> {
+    let name = path.file_name().unwrap().to_string_lossy();
+    let parent = path.parent().unwrap().to_string_lossy();
+    let hover = cx.theme().colors.hover;
+    div()
+        .id(("mention-file", index))
+        .h(px(28.))
+        .w_full()
+        .flex()
+        .items_center()
+        .gap(px(7.))
+        .px(px(8.))
+        .rounded(px(4.))
+        .hover(move |row| row.bg(hover))
+        .with_tooltip(Tooltip::new(path.to_string_lossy().into_owned()))
+        .child(
+            img(assets::file_icon(&name, false))
+                .size(px(16.))
+                .flex_none(),
+        )
+        .child(
+            div().min_w_0().max_w_full().child(
+                Text::new(name.into_owned())
+                    .size(TextSize::Small)
+                    .truncate(true),
+            ),
+        )
+        .child(div().flex_1().min_w_0())
+        .when(!parent.is_empty(), |row| {
+            row.child(
+                div().min_w_0().max_w(px(210.)).child(
+                    Text::new(parent.into_owned())
+                        .size(TextSize::XSmall)
+                        .color(Color::Muted)
+                        .truncate(true),
+                ),
+            )
+        })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn setup(cx: &mut gpui::TestAppContext) {
+        cx.update(|cx| {
+            settings::init_in_memory(Default::default(), Default::default(), cx);
+            cx.set_global(theme::Theme::dark());
+            ui::init(cx);
+            init(cx);
+        });
+    }
+
+    #[gpui::test]
+    fn searches_only_the_open_project(cx: &mut gpui::TestAppContext) {
+        setup(cx);
+        let project = tempfile::tempdir().unwrap();
+        let other = tempfile::tempdir().unwrap();
+        std::fs::create_dir(project.path().join("src")).unwrap();
+        for path in ["src/main.rs", "notes.md"] {
+            std::fs::write(project.path().join(path), "").unwrap();
+        }
+        std::fs::write(other.path().join("other.rs"), "").unwrap();
+        let (menu, cx) = cx.add_window_view(MentionMenu::new);
+        let paths = |menu: &MentionMenu, _: &App| menu.matches.as_ref().unwrap().paths.clone();
+        menu.update(cx, |menu, cx| menu.open(Some(project.path().into()), cx));
+        cx.run_until_parked();
+        assert_eq!(menu.read_with(cx, paths).len(), 2);
+        cx.simulate_input("s");
+        cx.simulate_input("rc");
+        cx.executor()
+            .advance_clock(std::time::Duration::from_millis(150));
+        cx.run_until_parked();
+        assert_eq!(menu.read_with(cx, paths), [Path::new("src/main.rs")]);
+        cx.simulate_keystrokes("backspace backspace backspace");
+        cx.run_until_parked();
+        assert_eq!(menu.read_with(cx, paths).len(), 2);
+        cx.simulate_input("notes");
+        cx.simulate_keystrokes("escape");
+        menu.update(cx, |menu, cx| menu.open(Some(other.path().into()), cx));
+        cx.executor()
+            .advance_clock(std::time::Duration::from_millis(150));
+        cx.run_until_parked();
+        assert_eq!(menu.read_with(cx, paths), [Path::new("other.rs")]);
+    }
+
+    #[gpui::test]
+    fn tab_cycles_without_leaving_search(cx: &mut gpui::TestAppContext) {
+        setup(cx);
+        let (menu, cx) = cx.add_window_view(MentionMenu::new);
+        menu.update(cx, |menu, cx| menu.open(None, cx));
+        cx.run_until_parked();
+        cx.simulate_input("src");
+        for expected in ["Files", "All"] {
+            cx.simulate_keystrokes("tab");
+            menu.update_in(cx, |menu, window, cx| {
+                assert_eq!(TABS[menu.active], expected);
+                assert!(menu.search.focus_handle(cx).is_focused(window));
+                assert_eq!(menu.search.read(cx).value().as_ref(), "src");
+            });
+        }
+    }
+}

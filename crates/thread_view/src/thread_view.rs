@@ -35,6 +35,7 @@ use crate::{
     blocks::{self, Block, Fold},
     composer::{self, SendMode, Shape},
     context,
+    mention_menu::MentionMenu,
     motion::{self, Heights, Measured, Motion},
     questions::QuestionForm,
     timeline::{self, Copied, Timeline, TurnStatus},
@@ -152,6 +153,7 @@ pub struct ThreadView {
     status: Entity<ConnectionStatus>,
     list: ListState,
     composer: Entity<TextInput>,
+    mention_menu: Entity<MentionMenu>,
     shape: Shape,
     access_flip: Flip,
     expanded: HashSet<Fold>,
@@ -250,6 +252,7 @@ impl ThreadView {
                 .min_rows(1)
                 .max_rows(12)
                 .submit_on_enter(true)
+                .word_trigger('@')
                 .bordered(false)
                 .filled(false)
                 .placeholder("Ask anything")
@@ -260,6 +263,10 @@ impl ThreadView {
             cx.observe(&status, |_, _, cx| cx.notify()),
             cx.subscribe_in(&composer, window, |this, _, event, _, cx| match event {
                 TextInputEvent::Submitted => this.send(cx),
+                TextInputEvent::WordTriggered('@') => {
+                    let root = this.root(cx).map(PathBuf::from);
+                    this.mention_menu.update(cx, |menu, cx| menu.open(root, cx))
+                }
                 TextInputEvent::Changed | TextInputEvent::Focused | TextInputEvent::Blurred => {
                     cx.notify()
                 }
@@ -273,6 +280,7 @@ impl ThreadView {
             status,
             list,
             composer,
+            mention_menu: cx.new(|cx| MentionMenu::new(window, cx)),
             shape: Shape::default(),
             access_flip: Flip::default(),
             expanded: HashSet::new(),
@@ -477,13 +485,17 @@ impl ThreadView {
     // The folder the thread runs in, for showing paths relative to it.
     fn root(&self, cx: &App) -> Option<String> {
         let host = self.host_store.read(cx);
-        let thread = host.thread(self.thread_id()?)?;
-        match &thread.worktree {
-            Some(worktree) => Some(worktree.path.to_string()),
-            None => host
-                .project(thread.project_id)
-                .map(|project| project.root.to_string()),
-        }
+        let project_id = match self.target() {
+            ThreadTarget::Draft(id) => id,
+            ThreadTarget::Thread(id) => {
+                let thread = host.thread(id)?;
+                if let Some(tree) = &thread.worktree {
+                    return Some(tree.path.to_string());
+                }
+                thread.project_id
+            }
+        };
+        Some(host.project(project_id)?.root.to_string())
     }
 
     fn update_turn_status(&mut self, now: Instant, cx: &mut Context<Self>) {
@@ -1598,6 +1610,7 @@ impl ThreadView {
                             .tuck(composer::SHELF_TUCK)
                             .children(self.approval_card(window, cx)),
                     )
+                    .child(self.mention_menu.clone())
                     .child(self.composer_box(window, cx))
                     .child(self.composer_footer(window, cx)),
             )

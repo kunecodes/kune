@@ -204,6 +204,7 @@ pub enum TextInputEvent {
     /// The user changed the text (typing, deleting, pasting, undo). Not emitted by
     /// [`TextInput::set_text`].
     Changed,
+    WordTriggered(char),
     /// Enter in a single-line input; see [`TextInput::submit_on_enter`] for multi-line ones.
     Submitted,
     /// Escape. The keystroke also goes on to the input's parents.
@@ -258,6 +259,7 @@ pub struct TextInput {
     min_rows: usize,
     max_rows: usize,
     submit_on_enter: bool,
+    word_trigger: Option<char>,
     selected_range: Range<usize>,
     selection_reversed: bool,
     marked_range: Option<Range<usize>>,
@@ -326,6 +328,7 @@ impl TextInput {
             min_rows: 3,
             max_rows: 10,
             submit_on_enter: false,
+            word_trigger: None,
             selected_range: 0..0,
             selection_reversed: false,
             marked_range: None,
@@ -435,6 +438,11 @@ impl TextInput {
     /// default: enter adds a line and ctrl/cmd-enter submits.
     pub fn submit_on_enter(mut self, submit_on_enter: bool) -> Self {
         self.submit_on_enter = submit_on_enter;
+        self
+    }
+
+    pub fn word_trigger(mut self, trigger: char) -> Self {
+        self.word_trigger = Some(trigger);
         self
     }
 
@@ -1290,6 +1298,16 @@ impl EntityInputHandler for TextInput {
         } else {
             EditKind::Typing
         };
+        if let Some(trigger) = self.word_trigger
+            && !self.disabled
+            && self.marked_range.is_none()
+            && range.is_empty()
+            && new_text.chars().eq([trigger])
+            && (range.start == 0 || self.content[..range.start].ends_with(char::is_whitespace))
+        {
+            cx.emit(TextInputEvent::WordTriggered(trigger));
+            return;
+        }
         self.edit(range, new_text, kind, window, cx);
     }
 
