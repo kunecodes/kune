@@ -1,7 +1,7 @@
 mod relative_time;
 mod sidebar;
 
-use client::Client;
+use client::Hosts;
 use gpui::{App, KeyBinding, PathPromptOptions, actions};
 
 pub use sidebar::{NavItem, Sidebar};
@@ -40,8 +40,13 @@ pub fn add_project(cx: &mut App) {
         let Some(path) = path else {
             return;
         };
-        let created =
-            cx.update(|cx| Client::global(cx).create_project(path.as_path().into(), None, cx));
+        let created = cx.update(|cx| {
+            let client = Hosts::global(cx).read(cx).local()?;
+            Some(client.create_project(path.as_path().into(), None, cx))
+        });
+        let Some(created) = created else {
+            return;
+        };
         if let Err(err) = created.await {
             tracing::warn!(path = %path.display(), "couldn't add project: {err}");
         }

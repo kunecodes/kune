@@ -12,7 +12,8 @@ Everything runs on GPUI's executor; `tokio`'s `sync` channels don't need a tokio
 | --- | --- |
 | `transport` | The client's end of a connection |
 | `relay_transport` | `RelayTransport`: a paired host through the relay |
-| `client` | `Client`, `init`, `ClientInfo`, `ConnectionStatus`: the handshake, reconnecting, request/reply matching, subscriptions and routing stream messages to the stores |
+| `hosts` | `Hosts`, `HostsEvent`, `HostSpec`, `HostId`, `init`: every host the app talks to, each with its own `Client` |
+| `client` | `Client`, `ClientInfo`, `ConnectionStatus`: one host's connection: the handshake, reconnecting, request/reply matching, subscriptions and routing stream messages to the stores |
 | `host_store` | `HostStore`, `HostStoreEvent`, `ProjectThreads`: the host stream's state, for the sidebar |
 | `thread_store` | `ThreadStore`, `ThreadStoreEvent`: one open thread's stream state |
 | `error` | `TransportError`, `ClientError` |
@@ -34,10 +35,22 @@ Everything runs on GPUI's executor; `tokio`'s `sync` channels don't need a tokio
 - GPUI's executor has no tokio reactor, so it owns a one-worker tokio runtime (`kune-relay` thread). Each `connect` runs `relay::connect_to_host` there (WebSocket, Noise IK handshake to the host's key, 15 s timeout) and awaits the task from GPUI's side; the link's task stays on that runtime, framing and encrypting, until the connection ends.
 - A host that refuses, is offline or can't be reached fails `connect` like any other transport, so the client's reconnect loop retries it with backoff.
 
+## Hosts
+
+The app talks to any number of hosts: its own, in process, and the hosts of paired devices, through the relay. Each has its own `Client`, with its own transport, connection loop, `HostStore` and thread stores; nothing is shared between them.
+
+- `client::init(cx) -> Entity<Hosts>`: call once at startup. Sets the `Hosts` global, empty.
+- `Hosts::global(cx) -> Entity<Hosts>`; `Hosts::client(host_id, cx) -> Option<Client>` for the common lookup.
+- `hosts.add(HostSpec { id, name, local }, transport, ClientInfo { device_id, name, version }, cx) -> Client`: starts the host's connection loop with `cx.spawn` (everything runs on the main thread); `Hosts` owns the task. A host already added under the same ID is replaced. `name` is shown until the host's `Welcome` names it; `local` marks the host on this device.
+- `hosts.remove(host_id, cx) -> bool`: stops the connection loop and closes the connection. Views still holding its `Client` see it `Disconnected`.
+- Reading: `clients()` (in the order they were added), `get(host_id)`, `local()`, `len()`, `is_empty()`.
+- `HostsEvent::Added(host_id)` / `Removed(host_id)`; every change also notifies. Views that show every host (the sidebar, the workspace) watch each host's `HostStore` as it's added and drop it when it's removed.
+- `HostId` is the host device's `DeviceId`.
+
 ## Client
 
-- `client::init(transport, ClientInfo { device_id, name, version }, cx)`: call once at startup. Sets the `Client` global and starts its connection loop with `cx.spawn`, so everything runs on the main thread.
-- `Client::global(cx) -> Client`: a cheap handle (an `Rc`), so `Client::global(cx).open_thread(id, cx)` works with `&mut App`.
+- `Client` is a cheap handle (an `Rc`), so `client.open_thread(id, cx)` works with `&mut App`. Views keep the `Client` of the host they show.
+- `host_id()`, `is_local()`, `name()` (the host's own name once `Welcome` gives it, else the `HostSpec` name).
 - `client.status()` is an `Entity<ConnectionStatus>` that notifies on every change: `Connecting`, `Connected { host_id, host_name }`, `Reconnecting { attempt }`, `Disconnected { error }`.
 - `client.host_store()`: the `Entity<HostStore>` (see [HostStore](#hoststore)).
 - `client.open_thread(thread_id, cx) -> Entity<ThreadStore>` (see [ThreadStore](#threadstore)).
@@ -55,7 +68,7 @@ Everything runs on GPUI's executor; `tokio`'s `sync` channels don't need a tokio
 - Typed helpers convert the `Reply`, failing with `UnexpectedReply` when it's the wrong variant: `create_project(root, name) -> Project`, `remove_project(project_id)`, `create_thread(project_id, harness, title, worktree, config) -> Thread`, `set_thread_config(thread_id, config) -> Thread`, `rename_thread(thread_id, title) -> Thread`, `archive_thread(thread_id, archived) -> Thread`, `send_message(thread_id, content)`, `interrupt(thread_id)`, `stop_thread(thread_id)`, `resolve_approval(thread_id, approval_id, decision)`, `list_harnesses() -> Vec<HarnessInfo>`, `generate_text(harness, model, prompt) -> String`, `project_icon(project_id) -> Option<Arc<gpui::Image>>` (decoded from base64; `None` when there's no icon, its media type isn't one GPUI draws, it won't decode, or the host predates 0.6 and answers `Unsupported`). `upload_attachment(name, bytes) -> Attachment` (base64-encoded on the background executor, then `UploadAttachment`) and `attachment_image(path) -> Option<Arc<gpui::Image>>` (`GetAttachment`, decoded on the background executor; `None` when its media type isn't one GPUI draws). The ones without a value return `()`. All take `cx: &App` last.
 
 ```rust
-let task = Client::global(cx).create_thread(project_id, HarnessId::CLAUDE_CODE, None, false, RunConfig::default(), cx);
+let task = client.create_thread(project_id, HarnessId::CLAUDE_CODE, None, false, RunConfig::default(), cx);
 ```
 
 ### Errors
@@ -119,7 +132,7 @@ cx.subscribe(&store, |this, _, event, cx| match event {
 
 ## Tests
 
-All `#[gpui::test]`, except `relay_transport.rs`'s. Dev-dependencies: `gpui` (`test-support`), [`host`](host.md), [`identity`](identity.md), `serde_json`, `tempfile`.
+All `#[gpui::test]`, except `relay_transport.rs`'s. Dev-dependencies: `gpui` (`test-support`), [`host`](host.md), [`identity`](identity.md), `serde_json`, `tempfile`, `uuid`.
 
 Unit tests drive the `Client` with a `FakeTransport` that hands out channel pairs, while the test plays the host on the other end and scripts its `HostMessage`s:
 
@@ -131,6 +144,7 @@ Unit tests drive the `Client` with a `FakeTransport` that hands out channel pair
   - the host stream feeding the `HostStore`: subscribing on welcome, keeping the old state across a reconnect until the new snapshot replaces it
   - `open_thread` sharing one store and sending `Unsubscribe` only when the last handle goes
   - a thread stream feeding its store: a thread opened before connecting subscribes on welcome; snapshot, event and delta; a gap
+  - two hosts connecting on their own, and removing one leaving it `Disconnected` while the other stays connected
   - keepalive: a quiet host pinged on schedule and kept while it answers; any message putting off the ping; a host silent past the timeout dropped and reconnected; no pings from a transport without keepalive
 - `host_store.rs`: the read methods' sorting; events applying and emitting, including a removed project's threads; a later snapshot replacing everything.
 - `thread_store.rs`:

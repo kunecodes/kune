@@ -51,7 +51,8 @@ Keys are snake_case. `#[serde(default)]` on each struct fills every missing key 
 | `version` | `u32` | `VERSION` |
 | `window` | `WindowState { mode, bounds, display }`, written by `platform` | none |
 | `workbench` | `WorkbenchState { left_sidebar_open, right_sidebar_open, left_sidebar_width, right_sidebar_width }` (`Option<bool>` / `Option<f32>` logical px), written by `app_shell` | empty |
-| `tabs` | `TabsState { open: Vec<SavedTab>, active: Option<usize> }`, written by [`workspace`](workspace.md). `SavedTab` is tagged by `type`: `{"type":"thread","thread_id":"…"}` or `{"type":"draft","project_id":"…"}`; kinds from a newer version load as `Unknown` | empty |
+| `tabs` | `TabsState { open: Vec<SavedTab>, active: Option<usize> }`, written by [`workspace`](workspace.md). `SavedTab` is tagged by `type`: `{"type":"thread","host_id":"…","thread_id":"…"}` or `{"type":"draft","host_id":"…","project_id":"…"}`; `host_id` is missing in tabs saved before there were remote hosts (the local host); kinds from a newer version load as `Unknown` | empty |
+| `relay_url` | `Option<String>`: the relay this device reaches its paired devices through (`wss://…/relay`), read once at startup. With it, the local host listens on the relay and every paired device's host is added as a remote host; without it the device keeps to itself | none |
 | `claude_path` | `Option<PathBuf>`: the `claude` binary, read once when the host starts; `None` looks it up on `PATH` | none |
 
 `Rect` converts to and from `gpui::Bounds<Pixels>`.

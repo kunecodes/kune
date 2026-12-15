@@ -86,15 +86,18 @@ impl RenderOnce for TabBar {
         let colors = cx.theme().colors.clone();
         let entity = Workspace::global(cx);
         let workspace = entity.read(cx);
-        let store = workspace.host_store().read(cx);
         let len = workspace.tabs().len();
         let infos: Vec<TabInfo> = workspace
             .tabs()
             .iter()
             .enumerate()
             .map(|(ix, tab)| {
-                let (title, tooltip, status) = match tab.location(cx) {
-                    Location::Thread(id) => match store.thread(id) {
+                let location = tab.location(cx);
+                let store = workspace
+                    .host_store(location.host_id())
+                    .map(|store| store.read(cx));
+                let (title, tooltip, status) = match location {
+                    Location::Thread(_, id) => match store.and_then(|store| store.thread(id)) {
                         Some(thread) => {
                             let title = SharedString::from(thread.title.clone());
                             (
@@ -109,8 +112,8 @@ impl RenderOnce for TabBar {
                             None,
                         ),
                     },
-                    Location::Draft(project_id) => {
-                        let tooltip = match store.project(project_id) {
+                    Location::Draft(_, project_id) => {
+                        let tooltip = match store.and_then(|store| store.project(project_id)) {
                             Some(project) => format!("New thread in {}", project.name).into(),
                             None => DEFAULT_THREAD_TITLE.into(),
                         };

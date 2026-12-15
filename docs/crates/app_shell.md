@@ -40,8 +40,8 @@ The window's layout: the top bar, the rail and the workbench. Named `app_shell` 
 | `GoBack` | Go back | Goes back to what the tab showed before | Tabs | `secondary-[` |
 | `GoForward` | Go forward | Goes forward again after going back | Tabs | `secondary-]` |
 
-- `AddProject` calls `sidebar::add_project` (the system folder picker, then `Client::create_project`).
-- `NewThread` calls `Workspace::new_thread` with `Sidebar::selected_project`; with no projects it does nothing.
+- `AddProject` calls `sidebar::add_project` (the system folder picker, then `Client::create_project` on the local host).
+- `NewThread` calls `Workspace::new_thread` with `Sidebar::selected_project` (a host and a project); with no projects it does nothing.
 - The tab actions call the matching methods on `Workspace::global`. They're handled here rather than in the workspace so they work wherever focus is (the sidebar, a tab). The mouse back / forward buttons go back / forward too.
 - [`thread_view::CycleAccess`](thread_view.md#access) reaching the shell (focus outside the thread view) calls `ThreadView::cycle_access` on the active tab's view.
 

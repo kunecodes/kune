@@ -16,6 +16,7 @@ assets = { path = "../assets" }
 client = { path = "../client" }
 command_palette = { path = "../command_palette" }
 host = { path = "../host" }
+protocol = { path = "../protocol" }
 identity = { path = "../identity" }
 keymap = { path = "../keymap" }
 logging = { path = "../logging" }
@@ -27,6 +28,7 @@ theme = { path = "../theme" }
 thread_view = { path = "../thread_view" }
 ui = { path = "../ui" }
 tracing.workspace = true
+tokio = { workspace = true, features = ["sync"] }
 
 [build-dependencies]
 resvg = { version = "0.49.0", default-features = false }

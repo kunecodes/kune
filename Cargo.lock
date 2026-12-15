@@ -903,6 +903,7 @@ dependencies = [
  "thiserror 2.0.21",
  "tokio",
  "tracing",
+ "uuid",
 ]
 
 [[package]]
@@ -3152,6 +3153,7 @@ dependencies = [
  "logging",
  "paths",
  "platform",
+ "protocol",
  "resvg",
  "serde",
  "serde_json",
@@ -3159,6 +3161,7 @@ dependencies = [
  "sidebar",
  "theme",
  "thread_view",
+ "tokio",
  "tracing",
  "ui",
  "winresource",
@@ -7371,9 +7374,13 @@ name = "workspace"
 version = "0.1.0"
 dependencies = [
  "client",
+ "futures",
  "gpui",
+ "host",
+ "identity",
  "protocol",
  "settings",
+ "tempfile",
  "theme",
  "thread_view",
  "tracing",

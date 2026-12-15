@@ -275,6 +275,7 @@ mod tests {
             [
                 SavedTab::Unknown,
                 SavedTab::Thread {
+                    host_id: None,
                     thread_id: "x".into()
                 }
             ]
@@ -303,11 +304,13 @@ mod tests {
             },
             tabs: TabsState {
                 open: vec![SavedTab::Thread {
+                    host_id: Some("0193b2c4-0000-7000-8000-0000000000aa".into()),
                     thread_id: "0193b2c4-0000-7000-8000-000000000001".into(),
                 }],
                 active: Some(0),
             },
             claude_path: Some("/opt/bin/claude".into()),
+            relay_url: Some("wss://kune.codes/relay".into()),
             ..DeviceSettings::default()
         };
         file::save(&path, &settings).unwrap();

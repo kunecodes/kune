@@ -29,8 +29,9 @@ One open thread, or a new thread's draft, as a workspace tab: the timeline above
 ## API
 
 - `thread_view::init(cx)`: calls `model_picker::init` and registers the `Interrupt` and `CycleAccess` commands. Call once at startup, after `keymap::init`. `StopSession`, `AllowApproval`, `AllowApprovalForSession` and `DenyApproval` are actions the view handles but not commands: they have no shortcut and don't show in the palette or settings.
-- `ThreadView::new(thread_id, window, cx)`: opens the thread's `ThreadStore` with `Client::open_thread` and holds it, so the view keeps the thread's stream subscribed until it's dropped (see [client](client.md#threadstore)).
-- `ThreadView::draft(project_id, harness, worktree, window, cx)`: a new thread that doesn't exist yet (see [Drafts](#drafts)).
+- `ThreadView::new(client, thread_id, window, cx)`: opens the thread's `ThreadStore` with the host's `client.open_thread` and holds it, so the view keeps the thread's stream subscribed until it's dropped (see [client](client.md#threadstore)).
+- `ThreadView::draft(client, project_id, harness, worktree, window, cx)`: a new thread that doesn't exist yet, on that host (see [Drafts](#drafts)).
+- `.client() -> &Client`: the host the view is on; every request goes through it ([client](client.md#hosts)). The text generation model for the auto-title is looked up on that host too.
 - `.target() -> ThreadTarget` (`Draft(ProjectId)` or `Thread(ThreadId)`), `.thread_id() -> Option<ThreadId>`, `.store() -> Option<&Entity<ThreadStore>>`; `None` while a draft.
 - Emits `ThreadViewEvent::Created { project_id, thread_id }` when a draft becomes its thread.
 - `.focus_composer(window, cx)`: focuses the composer.

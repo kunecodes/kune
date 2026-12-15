@@ -28,7 +28,9 @@ Only one app process runs per Kune home directory. Debug and release builds use 
 
 `src/local_host.rs` is the glue between [`host`](host.md) and [`client`](client.md), the only place that knows both.
 
-- `local_host::init(identity, cx)`: builds a `HostConfig` from the identity and `paths::host_db_file()`, with `ClaudeCode` (using the device setting `claude_path`, read once here) and, in debug builds, the `FakeHarness` (harness `fake`), starts the `Host`, keeps it as `Arc<Host>` in the `LocalHost` global, and calls `client::init` with an `InProcessTransport` and `ClientInfo { device_id, name: "kune", version: CARGO_PKG_VERSION }`.
+- `local_host::init(identity, cx)`: builds a `HostConfig` from the identity and `paths::host_db_file()`, with `ClaudeCode` (using the device setting `claude_path`, read once here) and, in debug builds, the `FakeHarness` (harness `fake`), starts the `Host`, keeps it as `Arc<Host>` in the `LocalHost` global, calls `client::init`, and adds the host to `Hosts` (`HostSpec { id: device ID, name: device name, local: true }`) with an `InProcessTransport` and `ClientInfo { device_id, name: "kune", version: CARGO_PKG_VERSION }`.
+- With the device setting `relay_url` (read once here), the host also listens on the relay (`host.listen_on_relay`, the `RelayListener` kept in `LocalHost`), and every paired device's host is added as a remote host: a `RelayTransport` from this device's ID and private key to the device's ID and public key, named after the device until its `Welcome`. A task follows `paired_devices().subscribe()` (a tokio `watch`, awaited on GPUI's executor), adding newly paired devices and removing unpaired ones. Without `relay_url` there's only the local host.
+- The host only runs while the app is open; a headless daemon that keeps it reachable from other devices comes later.
 - `InProcessTransport(Arc<Host>)`: `connect()` calls `host.connect()` and moves its `tx`/`rx` into a `client::Connection`.
 - Quitting: GPUI only waits 200 ms for `on_app_quit` futures, and `Host::shutdown` can take seconds while sessions stop. So the quit handler blocks instead, running `shutdown` on a thread and waiting at most 3 s. Past that the app quits anyway; nothing is lost, since the next start ends any open sessions as `Stopped`.
 
@@ -52,9 +54,9 @@ On macOS, `scripts/dev.ts` runs the app from `Kune Dev.app` too, so the dock sho
 ## Dependencies
 
 - `gpui`, `gpui_platform`
-- `anyhow`, `futures`, `interprocess`, `serde`, `serde_json`, `tracing`
+- `anyhow`, `futures`, `interprocess`, `serde`, `serde_json`, `tokio` (`sync`), `tracing`
 - Build: `resvg`, `winresource`
-- [`app_shell`](app_shell.md), [`assets`](assets.md), [`client`](client.md), [`command_palette`](command_palette.md), [`host`](host.md), [`identity`](identity.md), [`keymap`](keymap.md), [`logging`](logging.md), [`paths`](paths.md), [`platform`](platform.md), [`settings`](settings.md), [`sidebar`](sidebar.md), [`theme`](theme.md), [`thread_view`](thread_view.md), [`ui`](ui.md)
+- [`app_shell`](app_shell.md), [`assets`](assets.md), [`client`](client.md), [`command_palette`](command_palette.md), [`host`](host.md), [`identity`](identity.md), [`keymap`](keymap.md), [`logging`](logging.md), [`paths`](paths.md), [`platform`](platform.md), [`protocol`](protocol.md), [`settings`](settings.md), [`sidebar`](sidebar.md), [`theme`](theme.md), [`thread_view`](thread_view.md), [`ui`](ui.md)
 
 ## Run
 

@@ -19,6 +19,10 @@ pub struct DeviceSettings {
     /// The `claude` binary. `None` looks it up on `PATH`.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub claude_path: Option<PathBuf>,
+    /// The relay other devices are reached through (`wss://.../relay`). `None` keeps this
+    /// device to itself: no listening, no remote hosts.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub relay_url: Option<String>,
 }
 
 impl Default for DeviceSettings {
@@ -29,6 +33,7 @@ impl Default for DeviceSettings {
             workbench: WorkbenchState::default(),
             tabs: TabsState::default(),
             claude_path: None,
+            relay_url: None,
         }
     }
 }
@@ -73,10 +78,15 @@ impl TabsState {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum SavedTab {
+    /// `host_id` is `None` in tabs saved before there were remote hosts: the local host.
     Thread {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        host_id: Option<String>,
         thread_id: String,
     },
     Draft {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        host_id: Option<String>,
         project_id: String,
     },
     /// A tab kind from a newer version; skipped when restoring.
