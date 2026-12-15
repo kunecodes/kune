@@ -1,0 +1,197 @@
+import type { Db } from "../db.ts";
+import { daysFromNow, hashToken, minutesFromNow, pkceChallenge, randomToken } from "../tokens.ts";
+
+export const ACCESS_TTL_MINUTES = 60;
+export const REFRESH_TTL_DAYS = 60;
+const AUTH_CODE_TTL_MINUTES = 5;
+
+export interface User {
+    id: string;
+    email: string;
+    name: string | null;
+    avatar_url: string | null;
+}
+
+export interface DeviceInfo {
+    id: string;
+    name: string;
+    public_key: string;
+    platform: string;
+    version: string;
+}
+
+export interface TokenResponse {
+    access_token: string;
+    expires_in: number;
+    refresh_token: string;
+    user: User;
+    device: { id: string; name: string };
+}
+
+export interface Authenticated {
+    sessionId: string;
+    user: User;
+    device: { id: string; name: string };
+}
+
+export class AuthError extends Error {
+    constructor(
+        readonly code: "invalid_grant" | "invalid_request" | "invalid_token",
+        message: string,
+    ) {
+        super(message);
+    }
+}
+
+export async function upsertUser(
+    sql: Db,
+    identity: { provider: string; subject: string; email: string; name?: string | null; avatarUrl?: string | null },
+): Promise<User> {
+    const email = identity.email.trim().toLowerCase();
+    return sql.begin(async (tx) => {
+        const [linked] = await tx`
+            select u.* from identities i join users u on u.id = i.user_id
+            where i.provider = ${identity.provider} and i.subject = ${identity.subject}`;
+        if (linked) {
+            const [user] = await tx`
+                update users set
+                    name = coalesce(${identity.name ?? null}, name),
+                    avatar_url = coalesce(${identity.avatarUrl ?? null}, avatar_url)
+                where id = ${linked.id}
+                returning id, email, name, avatar_url`;
+            return user as User;
+        }
+        let [user] = await tx`select id, email, name, avatar_url from users where email = ${email}`;
+        if (!user) {
+            [user] = await tx`
+                insert into users (id, email, name, avatar_url)
+                values (${Bun.randomUUIDv7()}, ${email}, ${identity.name ?? null}, ${identity.avatarUrl ?? null})
+                returning id, email, name, avatar_url`;
+        }
+        await tx`
+            insert into identities (provider, subject, user_id)
+            values (${identity.provider}, ${identity.subject}, ${user.id})`;
+        return user as User;
+    });
+}
+
+export async function completeRequest(sql: Db, requestId: string, userId: string): Promise<string> {
+    const [request] = await sql`
+        update auth_requests set completed_at = now()
+        where id = ${requestId} and completed_at is null and expires_at > now()
+        returning code_challenge, redirect_uri, client_state`;
+    if (!request) throw new AuthError("invalid_request", "This sign-in has expired.");
+    const code = randomToken();
+    await sql`
+        insert into auth_codes (code_hash, user_id, code_challenge, redirect_uri, expires_at)
+        values (${hashToken(code)}, ${userId}, ${request.code_challenge}, ${request.redirect_uri},
+                ${minutesFromNow(AUTH_CODE_TTL_MINUTES)})`;
+    const redirect = new URL(request.redirect_uri);
+    redirect.searchParams.set("code", code);
+    redirect.searchParams.set("state", request.client_state);
+    return redirect.toString();
+}
+
+export async function exchangeCode(
+    sql: Db,
+    params: { code: string; codeVerifier: string; redirectUri: string; device: DeviceInfo },
+): Promise<TokenResponse> {
+    const [code] = await sql`
+        update auth_codes set used_at = now()
+        where code_hash = ${hashToken(params.code)} and used_at is null and expires_at > now()
+        returning user_id, code_challenge, redirect_uri`;
+    if (!code) throw new AuthError("invalid_grant", "The sign-in code is invalid or expired.");
+    if (pkceChallenge(params.codeVerifier) !== code.code_challenge || params.redirectUri !== code.redirect_uri) {
+        throw new AuthError("invalid_grant", "The sign-in code doesn't match this request.");
+    }
+    const device = params.device;
+    return sql.begin(async (tx) => {
+        await tx`
+            insert into devices (user_id, id, name, public_key, platform, version)
+            values (${code.user_id}, ${device.id}, ${device.name}, ${device.public_key}, ${device.platform},
+                    ${device.version})
+            on conflict (user_id, id) do update set
+                name = excluded.name,
+                public_key = excluded.public_key,
+                platform = excluded.platform,
+                version = excluded.version,
+                last_seen_at = now(),
+                revoked_at = null`;
+        await tx`
+            update sessions set revoked_at = now()
+            where user_id = ${code.user_id} and device_id = ${device.id} and revoked_at is null`;
+        const access = randomToken();
+        const refresh = randomToken();
+        await tx`
+            insert into sessions (id, user_id, device_id, access_hash, access_expires_at, refresh_hash,
+                                  refresh_expires_at)
+            values (${Bun.randomUUIDv7()}, ${code.user_id}, ${device.id}, ${hashToken(access)},
+                    ${minutesFromNow(ACCESS_TTL_MINUTES)}, ${hashToken(refresh)}, ${daysFromNow(REFRESH_TTL_DAYS)})`;
+        const [user] = await tx`select id, email, name, avatar_url from users where id = ${code.user_id}`;
+        return {
+            access_token: access,
+            expires_in: ACCESS_TTL_MINUTES * 60,
+            refresh_token: refresh,
+            user: user as User,
+            device: { id: device.id, name: device.name },
+        };
+    });
+}
+
+export async function refresh(sql: Db, refreshToken: string): Promise<TokenResponse> {
+    const hash = hashToken(refreshToken);
+    const [session] = await sql`
+        select s.id, s.user_id, s.device_id, s.revoked_at, s.refresh_expires_at, d.name as device_name,
+               d.revoked_at as device_revoked_at
+        from sessions s join devices d on d.user_id = s.user_id and d.id = s.device_id
+        where s.refresh_hash = ${hash}`;
+    if (!session) {
+        // A rotated-out token coming back means it leaked: end the session it belonged to.
+        await sql`update sessions set revoked_at = now() where previous_refresh_hash = ${hash} and revoked_at is null`;
+        throw new AuthError("invalid_grant", "The refresh token is invalid.");
+    }
+    if (session.revoked_at || session.device_revoked_at || session.refresh_expires_at <= new Date()) {
+        throw new AuthError("invalid_grant", "The session has ended.");
+    }
+    const access = randomToken();
+    const next = randomToken();
+    const rotated = await sql`
+        update sessions set
+            access_hash = ${hashToken(access)},
+            access_expires_at = ${minutesFromNow(ACCESS_TTL_MINUTES)},
+            previous_refresh_hash = refresh_hash,
+            refresh_hash = ${hashToken(next)},
+            refresh_expires_at = ${daysFromNow(REFRESH_TTL_DAYS)}
+        where id = ${session.id} and refresh_hash = ${hash}
+        returning id`;
+    if (rotated.length === 0) throw new AuthError("invalid_grant", "The refresh token is invalid.");
+    await sql`update devices set last_seen_at = now() where user_id = ${session.user_id} and id = ${session.device_id}`;
+    const [user] = await sql`select id, email, name, avatar_url from users where id = ${session.user_id}`;
+    return {
+        access_token: access,
+        expires_in: ACCESS_TTL_MINUTES * 60,
+        refresh_token: next,
+        user: user as User,
+        device: { id: session.device_id, name: session.device_name },
+    };
+}
+
+export async function authenticate(sql: Db, accessToken: string): Promise<Authenticated | null> {
+    const [row] = await sql`
+        select s.id as session_id, u.id, u.email, u.name, u.avatar_url, d.id as device_id, d.name as device_name
+        from sessions s
+        join users u on u.id = s.user_id
+        join devices d on d.user_id = s.user_id and d.id = s.device_id
+        where s.access_hash = ${hashToken(accessToken)} and s.revoked_at is null and s.access_expires_at > now()
+          and d.revoked_at is null`;
+    if (!row) return null;
+    return {
+        sessionId: row.session_id,
+        user: { id: row.id, email: row.email, name: row.name, avatar_url: row.avatar_url },
+        device: { id: row.device_id, name: row.device_name },
+    };
+}
+
+export async function revokeSession(sql: Db, sessionId: string): Promise<void> {
+    await sql`update sessions set revoked_at = now() where id = ${sessionId} and revoked_at is null`;
+}

@@ -17,12 +17,14 @@ hex = "0.4.3"
 ignore = "0.4"
 image = { version = "0.25.10", default-features = false, features = ["png", "bmp", "tiff"] }
 interprocess = "2.4.11"
+keyring = "4.2.0"
 pulldown-cmark = { version = "0.13.6", default-features = false }
 rand_core = "0.10"
 rusqlite = { version = "0.44.0", features = ["bundled"] }
 rust-embed ={ version = "8.14.0", features = ["include-exclude"] }
 serde = { version = "1.0.230", features = ["derive"] }
 serde_json = "1.0.157"
+sha2 = "0.11.3"
 snow = "0.10.3"
 syntect = { version = "5.3.0", default-features = false, features = ["parsing", "regex-fancy"] }
 tempfile = "3.27.0"

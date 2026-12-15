@@ -1,0 +1,21 @@
+[package]
+name = "account"
+version = "0.1.0"
+edition.workspace = true
+
+[dependencies]
+base64.workspace = true
+futures.workspace = true
+getrandom.workspace = true
+gpui.workspace = true
+keymap = { path = "../keymap" }
+keyring.workspace = true
+paths = { path = "../paths" }
+protocol = { path = "../protocol" }
+rustls.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+thiserror.workspace = true
+tracing.workspace = true
+ureq.workspace = true

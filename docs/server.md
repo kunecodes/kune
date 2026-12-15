@@ -1,6 +1,6 @@
 # server
 
-Backend for kune.codes. Bun + Hono, in `server/`. Entry point: `server/src/index.ts`.
+Backend for kune.codes: accounts and desktop sign-in so far. Bun + Hono, in `server/`, Postgres through `Bun.sql`. Entry point: `server/src/index.ts`.
 
 ## Commands
 
@@ -8,14 +8,74 @@ Run from `server/`:
 
 ```sh
 bun install         # install dependencies
-bun run dev         # watch mode (bun --hot)
+bun run dev         # watch mode (bun --hot); applies migrations on start
 bun run start       # run once
+bun run migrate     # apply migrations only
+bun run test        # tests (needs TEST_DATABASE_URL; drops and recreates its schema)
 bun run typecheck   # bun check
 bun fmt             # format
 ```
 
-Listens on port `8787`.
+Listens on `PORT` (default `8787`).
+
+## Configuration
+
+Environment, from `server/.env` locally (gitignored):
+
+| Variable | |
+| --- | --- |
+| `DATABASE_URL` | Postgres URL. Required. Local dev: database `kune_dev`. |
+| `TEST_DATABASE_URL` | Database the tests wipe. Local: `kune_test`. |
+| `PUBLIC_URL` | Where the server is reached, for OAuth and email links. Default `http://localhost:8787`. |
+| `GITHUB_CLIENT_ID`, `GITHUB_CLIENT_SECRET` | GitHub OAuth app; callback `{PUBLIC_URL}/auth/github/callback`. Without them the GitHub button is hidden. |
+| `RESEND_API_KEY` | Sends sign-in emails through Resend. Without it the link is printed to the console. |
+| `EMAIL_FROM` | Default `Kune <login@kune.codes>`. |
+
+## Layout
+
+| Path | |
+| --- | --- |
+| `src/index.ts` | Loads config, migrates, serves |
+| `src/app.ts` | `createApp(sql, config, mailer)`: the routes (tests use it directly) |
+| `src/db.ts` | `connect`, `migrate` |
+| `src/auth/web.ts` | Browser pages: desktop sign-in, GitHub, email links |
+| `src/auth/api.ts` | `/api/auth/*` JSON, `requireAuth` middleware |
+| `src/auth/accounts.ts` | Users, codes, sessions, tokens |
+| `src/auth/pages.ts` | HTML |
+| `migrations/` | `NNNN_name.sql`, append-only |
+
+## Database
+
+Migrations in `migrations/` run in name order, once each, recorded in `schema_migrations`, all in one transaction under an advisory lock. Never edit a migration that has shipped; add a new one.
+
+- `users` (email unique, lowercased), `identities` (`provider` + `subject` → user; `github` by GitHub user ID, `email` by address). A sign-in with a verified email matching an existing user links to that user.
+- `devices`: keyed by `(user_id, id)`. Device IDs aren't secret, so a device is only unique within its account.
+- `sessions`: one per signed-in device; tokens stored as SHA-256 hashes.
+- `auth_requests`, `auth_codes`, `email_tokens`: short-lived sign-in state.
 
 ## Routes
 
 - `GET /health` → `{ "ok": true }`
+
+### Desktop sign-in (browser)
+
+1. `GET /auth/desktop?code_challenge&code_challenge_method=S256&redirect_uri&state`: the app opens this. `redirect_uri` must be `http://127.0.0.1|localhost|[::1]:<port>/callback`. Stores the request (15 min) and redirects to `/auth/sign-in?request=…`.
+2. `GET /auth/sign-in`: "Continue with GitHub" and an email form.
+3. GitHub: `GET /auth/github?request` → GitHub (state also in an httpOnly cookie) → `GET /auth/github/callback`. Uses the account's primary verified email.
+4. Email: `POST /auth/email` sends a link (15 min, one use; at most 3 per address per 15 min). `GET /auth/email/verify?token` only shows a "Sign in" button, since mail scanners follow links; `POST /auth/email/verify` signs in.
+5. Either way, the browser is redirected to `redirect_uri?code=…&state=…` (code valid 5 min, once).
+
+### API
+
+Errors are `{ error, error_description }`: `invalid_request` (400), `invalid_grant` / `invalid_token` (401).
+
+- `POST /api/auth/token`
+  - `{ grant_type: "authorization_code", code, code_verifier, redirect_uri, device: { id, name, public_key, platform, version } }`: checks PKCE, registers or updates the device, ends its earlier sessions, starts a new one.
+  - `{ grant_type: "refresh_token", refresh_token }`: rotates both tokens. Presenting an already-rotated refresh token ends the session.
+  - Both return `{ access_token, expires_in, refresh_token, user: { id, email, name, avatar_url }, device: { id, name } }`. Access tokens last 1 hour, refresh tokens 60 days from their last use.
+- `POST /api/auth/logout` (Bearer): ends the session. 204.
+- `GET /api/me` (Bearer) → `{ user, device }`.
+
+## Tests
+
+`test/auth.test.ts` runs the app against `TEST_DATABASE_URL`: the email flow through code, tokens, `/api/me`, refresh and logout; code reuse; a wrong PKCE verifier; refresh-token reuse ending the session; the same device ID in two accounts; the email rate limit; loopback redirect validation.

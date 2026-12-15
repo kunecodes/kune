@@ -7,9 +7,9 @@ The desktop app binary. Entry point: `crates/kune/src/main.rs`.
 - Calls `paths::ensure_dirs()` first, before anything else, and panics if the data directories can't be created.
 - Then calls `logging::init("kune")` and holds the returned guard for the life of `main`.
 - Then runs the single-instance check (`src/single_instance.rs`), see below.
-- Then calls `identity::Identity::load_or_create()` and logs the device ID. It panics if the identity is corrupt or incomplete, rather than generating a new one.
+- Then calls `identity::Identity::load_or_create()` and logs the device ID. It panics if the identity is corrupt or incomplete, rather than generating a new one. Its ID, name and public key, with the app version, become the `account::DeviceInfo`.
 - Boots the GPUI application via `gpui_platform::application()` with `assets::Assets` as the asset source.
-- Inside GPUI, first calls `Primary::serve(cx)`, then each crate's `init(cx)` before opening windows, `settings::init` first (`theme::init` reads it), then `local_host::init` (see below; if the host can't start, the error is logged and the app quits), then `theme::init`, `ui::init`, `command_palette::init`, `sidebar::init`, `keymap::init`, then `app_shell::init` and `thread_view::init` (they register their shortcuts).
+- Inside GPUI, first calls `Primary::serve(cx)`, then each crate's `init(cx)` before opening windows, `settings::init` first (`theme::init` reads it), then `local_host::init` (see below; if the host can't start, the error is logged and the app quits), then `theme::init`, `ui::init`, `command_palette::init`, `sidebar::init`, `keymap::init`, then `account::init`, `app_shell::init` and `thread_view::init` (they register their shortcuts).
 - Opens the main window (min 800×500) with `platform::window_options()` at its last position from `platform::restore_window_bounds` (first launch: 1200×800, centered), and activates the app. The root view calls `platform::persist_window_state`.
 - Quits when the last window closes (`QuitMode::LastWindowClosed`).
 

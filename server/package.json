@@ -6,6 +6,8 @@
     "scripts": {
         "dev": "bun --hot src/index.ts",
         "start": "bun src/index.ts",
+        "migrate": "bun src/migrate.ts",
+        "test": "bun test",
         "typecheck": "bun check"
     },
     "devDependencies": {

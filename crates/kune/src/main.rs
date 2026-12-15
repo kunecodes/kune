@@ -24,6 +24,12 @@ fn main() {
     };
     let identity = identity::Identity::load_or_create().expect("failed to load device identity");
     tracing::info!(device_id = %identity.id(), name = identity.name(), "loaded device identity");
+    let device = account::DeviceInfo {
+        id: identity.id(),
+        name: identity.name().to_owned(),
+        public_key: identity.public_key(),
+        version: env!("CARGO_PKG_VERSION").into(),
+    };
 
     application()
         .with_assets(Assets)
@@ -44,6 +50,7 @@ fn main() {
             command_palette::init(cx);
             sidebar::init(cx);
             keymap::init(cx);
+            account::init(device, cx);
             app_shell::init(cx);
             thread_view::init(cx);
             let (window_bounds, display_id) =
