@@ -39,6 +39,8 @@ impl Global for DeviceSettings {}
 #[serde(default)]
 pub struct WorkbenchState {
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub category: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub left_sidebar_open: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub right_sidebar_open: Option<bool>,

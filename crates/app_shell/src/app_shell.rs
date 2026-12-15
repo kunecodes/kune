@@ -12,9 +12,10 @@ use workspace::Workspace;
 
 use crate::{
     ActivateLastTab, ActivateTab1, ActivateTab2, ActivateTab3, ActivateTab4, ActivateTab5,
-    ActivateTab6, ActivateTab7, ActivateTab8, AddProject, CONTEXT, CloseTab, GoBack, GoForward,
-    NewThread, NextTab, PreviousTab, ToggleCommandPalette, ToggleLeftSidebar, ToggleRightSidebar,
-    ToggleSettings, rail::rail, top_bar::top_bar, workbench::Workbench,
+    ActivateTab6, ActivateTab7, ActivateTab8, AddProject, CONTEXT, Category, CloseTab, GoBack,
+    GoForward, NewThread, NextTab, PreviousTab, ShowThreads, ToggleCommandPalette,
+    ToggleLeftSidebar, ToggleRightSidebar, ToggleSettings, rail::rail, top_bar::top_bar,
+    workbench::Workbench,
 };
 
 pub struct AppShell {
@@ -136,6 +137,11 @@ impl AppShell {
         }
     }
 
+    fn show_category(&mut self, category: Category, cx: &mut Context<Self>) {
+        self.workbench
+            .update(cx, |workbench, cx| workbench.set_category(category, cx));
+    }
+
     fn toggle_left_sidebar(
         &mut self,
         _: &ToggleLeftSidebar,
@@ -182,6 +188,11 @@ impl Render for AppShell {
             .on_action(cx.listener(Self::go_back))
             .on_action(cx.listener(Self::go_forward))
             .on_action(cx.listener(Self::cycle_access))
+            .on_action(
+                cx.listener(|this, _: &ShowThreads, _, cx| {
+                    this.show_category(Category::Threads, cx)
+                }),
+            )
             .on_mouse_down(
                 MouseButton::Navigate(NavigationDirection::Back),
                 cx.listener(|this, _, window, cx| this.go_back(&GoBack, window, cx)),
@@ -210,15 +221,20 @@ impl Render for AppShell {
                 cx,
             ))
             .child(
-                div().flex_1().min_h_0().flex().child(rail(cx)).child(
-                    div()
-                        .flex_1()
-                        .min_w_0()
-                        .h_full()
-                        .pr(px(6.))
-                        .pb(px(6.))
-                        .child(self.workbench.clone()),
-                ),
+                div()
+                    .flex_1()
+                    .min_h_0()
+                    .flex()
+                    .child(rail(workbench.category(), cx))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .h_full()
+                            .pr(px(6.))
+                            .pb(px(6.))
+                            .child(self.workbench.clone()),
+                    ),
             )
             // Before the settings: a command that opens them runs as the palette closes, and the
             // palette has to hand focus back first so the settings return it here, not to it.

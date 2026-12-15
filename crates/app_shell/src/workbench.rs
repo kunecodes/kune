@@ -8,6 +8,8 @@ use theme::ActiveTheme;
 use ui::{Color, ResizablePanel, Side, Text, TextSize};
 use workspace::Workspace;
 
+use crate::Category;
+
 const RADIUS: Pixels = px(10.);
 
 const LEFT_SIDEBAR: SidebarSize = SidebarSize {
@@ -37,6 +39,7 @@ impl SidebarSize {
 }
 
 pub struct Workbench {
+    category: Category,
     left_sidebar_open: bool,
     right_sidebar_open: bool,
     left_sidebar_width: Pixels,
@@ -49,11 +52,25 @@ impl Workbench {
     pub fn new(sidebar: Entity<Sidebar>, cx: &mut Context<Self>) -> Self {
         let saved = &cx.device_settings().workbench;
         Self {
+            category: (saved.category.as_deref())
+                .and_then(Category::from_id)
+                .unwrap_or_default(),
             left_sidebar_open: saved.left_sidebar_open.unwrap_or(true),
             right_sidebar_open: saved.right_sidebar_open.unwrap_or(true),
             left_sidebar_width: LEFT_SIDEBAR.restore(saved.left_sidebar_width),
             right_sidebar_width: RIGHT_SIDEBAR.restore(saved.right_sidebar_width),
             sidebar,
+        }
+    }
+
+    pub fn category(&self) -> Category {
+        self.category
+    }
+
+    pub fn set_category(&mut self, category: Category, cx: &mut Context<Self>) {
+        if self.category != category {
+            self.category = category;
+            self.save(cx);
         }
     }
 
@@ -95,6 +112,7 @@ impl Workbench {
 
     fn save(&self, cx: &mut Context<Self>) {
         let state = WorkbenchState {
+            category: Some(self.category.id().to_owned()),
             left_sidebar_open: Some(self.left_sidebar_open),
             right_sidebar_open: Some(self.right_sidebar_open),
             left_sidebar_width: Some(self.left_sidebar_width.as_f32()),
@@ -109,6 +127,12 @@ impl Render for Workbench {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let colors = &cx.theme().colors;
         let this = cx.entity().downgrade();
+        let (left, center) = match self.category {
+            Category::Threads => (
+                self.sidebar.clone().into_any_element(),
+                Workspace::global(cx).into_any_element(),
+            ),
+        };
 
         div()
             .size_full()
@@ -132,16 +156,10 @@ impl Render for Workbench {
                         .h_full()
                         .border_r_1()
                         .border_color(colors.border)
-                        .child(self.sidebar.clone()),
+                        .child(left),
                 )
             })
-            .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .h_full()
-                    .child(Workspace::global(cx)),
-            )
+            .child(div().flex_1().min_w_0().h_full().child(center))
             .when(self.right_sidebar_open, |el| {
                 el.child(
                     ResizablePanel::new("right-sidebar", Side::Left)

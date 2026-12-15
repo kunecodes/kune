@@ -1,4 +1,5 @@
 mod app_shell;
+mod category;
 mod rail;
 mod top_bar;
 mod workbench;
@@ -8,6 +9,7 @@ use keymap::Command;
 use ui::Tooltip;
 
 pub use app_shell::AppShell;
+pub use category::Category;
 pub use workbench::Workbench;
 
 actions!(
@@ -29,6 +31,7 @@ actions!(
         NewThread,
         NextTab,
         PreviousTab,
+        ShowThreads,
         ToggleCommandPalette,
         ToggleLeftSidebar,
         ToggleRightSidebar,
@@ -93,6 +96,9 @@ pub fn init(cx: &mut App) {
                 .description("Goes forward again after going back")
                 .group("Tabs")
                 .default_keys("secondary-]"),
+            command("Threads", ShowThreads)
+                .description("Shows your projects and their threads")
+                .group("Workbench"),
             command("Left sidebar", ToggleLeftSidebar)
                 .description("Shows or hides the left sidebar")
                 .group("Workbench")

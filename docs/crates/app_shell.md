@@ -17,8 +17,12 @@ The window's layout: the top bar, the rail and the workbench. Named `app_shell` 
 
 - `AppShell::new(window, cx)` — the root view. Focuses itself so its actions dispatch. Sets up the global [`Workspace`](workspace.md) (`Workspace::init`), then the [`Sidebar`](sidebar.md) (with its nav: New thread, Search for the command palette, Add project) and the `Workbench`, and re-renders when the workspace changes, for the tabs and back / forward.
   - `.workbench() -> &Entity<Workbench>`
+- `Category` — what the rail switches between; decides what the workbench's left sidebar and center show. Only `Threads` (the [`Sidebar`](sidebar.md) and the [`Workspace`](workspace.md)'s tabs) so far.
+  - `Category::ALL` (rail order), `.label()`, `.icon()`, `.action()` (the action that shows it), `.id()` / `Category::from_id` (the saved id; don't rename).
+  - Adding one: a variant and its arms in `category.rs`, an entry in `ALL`, a `Show…` action registered in `init` and handled in `AppShell`, and its arm in `Workbench::render`.
 - `Workbench` — entity for the main area: left sidebar, center, right sidebar.
-  - `Workbench::new(sidebar, cx)` restores the sidebars' open state and widths from the device settings.
+  - `Workbench::new(sidebar, cx)` restores the category, the sidebars' open state and widths from the device settings.
+  - `.category()`, `.set_category(category, cx)`; saves.
   - `.left_sidebar_open()`, `.right_sidebar_open()`, `.toggle_left_sidebar(cx)`, `.toggle_right_sidebar(cx)`; toggles save.
   - `.left_sidebar_width()`, `.right_sidebar_width()`, `.set_left_sidebar_width(px, cx)`, `.set_right_sidebar_width(px, cx)`; setters clamp and save.
 - `app_shell::init(cx)` — registers the actions as [`keymap`](keymap.md) commands, in the `AppShell` key context. Call after `keymap::init`.
@@ -28,6 +32,7 @@ The window's layout: the top bar, the rail and the workbench. Named `app_shell` 
 | --- | --- | --- | --- | --- |
 | `ToggleCommandPalette` | Command palette | Searches and runs commands (not listed in the palette) | General | `secondary-shift-p` |
 | `ToggleSettings` | Settings | Opens or closes the settings | General | `secondary-,` |
+| `ShowThreads` | Threads | Shows your projects and their threads | Workbench | — |
 | `ToggleLeftSidebar` | Left sidebar | Shows or hides the left sidebar | Workbench | `secondary-b` |
 | `ToggleRightSidebar` | Right sidebar | Shows or hides the right sidebar | Workbench | `secondary-alt-b` |
 | `AddProject` | Add project… | Adds a folder as a project | Projects | `secondary-o` |
@@ -52,7 +57,7 @@ cx.open_window(options, |window, cx| cx.new(|cx| AppShell::new(window, cx)))
 ## Layout
 
 - Top bar (`top_bar.rs`): `platform::TitleBar` with the left sidebar toggle and back / forward on the left (disabled while the workspace has nowhere to go; they dispatch `GoBack` / `GoForward`), the workspace's `TabBar` filling the middle with a "New thread" button right after the tabs (dispatches `NewThread`; the space around the tabs is still drag area), and the right sidebar toggle on the right. Buttons are ghost, 28px, and `.occlude()` (Windows drag area). Tooltips open below. A sidebar toggle shows its `-filled` icon while that sidebar is open.
-- Rail (`rail.rs`): `TITLE_BAR_HEIGHT` wide (40px), no border. Category buttons go in the top stack; settings is pinned to the bottom and opens the [`SettingsModal`](settings_ui.md), which `AppShell` renders and closes on dismiss. Tooltips open to the right.
+- Rail (`rail.rs`): `TITLE_BAR_HEIGHT` wide (40px), no border. The top stack has a ghost button per `Category` (in `ALL` order; the shown one `.selected`), dispatching its action; settings is pinned to the bottom and opens the [`SettingsModal`](settings_ui.md), which `AppShell` renders and closes on dismiss. Tooltips open to the right.
 - Workbench (`workbench.rs`): a framed box (1px `border`, 10px radius, `bg`) inset 6px from the window's right and bottom edges; the top bar and rail sit outside it on `surface` with no dividers. Both sidebars are `ui::ResizablePanel`s on the same `bg` as the center, split from it by a border, resized by dragging that border; the center fills the rest. Both sidebars are open by default. The left sidebar holds the [`Sidebar`](sidebar.md); the center renders `Workspace::global` (the active tab, or a muted hint when there are no projects).
 
 | Sidebar | Default | Min | Max |
@@ -60,12 +65,12 @@ cx.open_window(options, |window, cx| cx.new(|cx| AppShell::new(window, cx)))
 | Left | 256px | 180px | 480px |
 | Right | 320px | 280px | 960px |
 
-- Open state and widths are saved as `workbench` in `device.json` (see [`settings`](settings.md)) on every toggle and while dragging; the settings crate debounces the write. Missing values fall back to the defaults; out-of-range widths get clamped on load.
+- The category, open state and widths are saved as `workbench` in `device.json` (see [`settings`](settings.md)) on every toggle and while dragging; the settings crate debounces the write. Missing values fall back to the defaults; out-of-range widths get clamped on load.
 - When the traffic lights aren't shown (Windows, Linux, macOS fullscreen), the top bar's left cluster is inset 6px so the sidebar toggle lines up with the rail's buttons.
 
 ## Not yet
 
-- Rail categories.
+- Categories besides Threads.
 - The right sidebar is a muted placeholder label.
 - Nothing stops the two sidebars from squeezing the center to nothing in a narrow window.
 
