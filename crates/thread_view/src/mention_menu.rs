@@ -216,7 +216,6 @@ impl MentionMenu {
         }
         let hover = cx.theme().colors.hover;
         let count = match &self.matches {
-            _ if self.task.is_some() => "…".into(),
             Some(m) if m.truncated => format!("{}+", m.paths.len()),
             Some(m) => m.paths.len().to_string(),
             None => "0".into(),
