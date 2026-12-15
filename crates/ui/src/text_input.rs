@@ -791,18 +791,25 @@ impl TextInput {
             cx.propagate();
         }
         if let Some(text) = text {
-            let text = text.replace("\r\n", "\n").replace('\r', "\n");
-            let text = if self.is_multiline() {
-                text
-            } else {
-                text.replace('\n', " ")
-            };
-            let range = self
-                .marked_range
-                .clone()
-                .unwrap_or(self.selected_range.clone());
-            self.edit(range, &text, EditKind::Other, window, cx);
+            self.insert_text(&text, window, cx);
         }
+    }
+
+    pub fn insert_text(&mut self, text: &str, window: &mut Window, cx: &mut Context<Self>) {
+        if self.disabled {
+            return;
+        }
+        let text = text.replace("\r\n", "\n").replace('\r', "\n");
+        let text = if self.is_multiline() {
+            text
+        } else {
+            text.replace('\n', " ")
+        };
+        let range = self
+            .marked_range
+            .clone()
+            .unwrap_or(self.selected_range.clone());
+        self.edit(range, &text, EditKind::Other, window, cx);
     }
 
     fn undo(&mut self, _: &Undo, window: &mut Window, cx: &mut Context<Self>) {

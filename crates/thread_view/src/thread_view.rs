@@ -35,7 +35,7 @@ use crate::{
     blocks::{self, Block, Fold},
     composer::{self, SendMode, Shape},
     context,
-    mention_menu::MentionMenu,
+    mention_menu::{FilePicked, MentionMenu},
     motion::{self, Heights, Measured, Motion},
     questions::QuestionForm,
     timeline::{self, Copied, Timeline, TurnStatus},
@@ -258,7 +258,18 @@ impl ThreadView {
                 .placeholder("Ask anything")
         });
 
+        let mention_menu = cx.new(|cx| MentionMenu::new(window, cx));
         let _subscriptions = vec![
+            cx.subscribe_in(
+                &mention_menu,
+                window,
+                |this, _, file: &FilePicked, window, cx| {
+                    this.composer.update(cx, |input, cx| {
+                        input.insert_text(&format!("@{} ", file.0), window, cx);
+                    });
+                    this.focus_composer(window, cx);
+                },
+            ),
             cx.observe(&host_store, |_, _, cx| cx.notify()),
             cx.observe(&status, |_, _, cx| cx.notify()),
             cx.subscribe_in(&composer, window, |this, _, event, _, cx| match event {
@@ -280,7 +291,7 @@ impl ThreadView {
             status,
             list,
             composer,
-            mention_menu: cx.new(|cx| MentionMenu::new(window, cx)),
+            mention_menu,
             shape: Shape::default(),
             access_flip: Flip::default(),
             expanded: HashSet::new(),

@@ -1,30 +1,37 @@
 use std::path::{Path, PathBuf};
 
 use gpui::{
-    App, AppContext, Context, Div, Entity, Focusable, InteractiveElement, IntoElement, KeyBinding,
-    MouseButton, ParentElement, Render, StatefulInteractiveElement, Styled, Task,
-    UniformListScrollHandle, Window, actions, div, img, prelude::FluentBuilder, px, uniform_list,
+    App, AppContext, Context, Div, Entity, EventEmitter, Focusable, InteractiveElement,
+    IntoElement, KeyBinding, MouseButton, ParentElement, Render, ScrollStrategy,
+    StatefulInteractiveElement, Styled, Task, UniformListScrollHandle, Window, actions, div, img,
+    prelude::FluentBuilder, px, uniform_list,
 };
 use theme::ActiveTheme;
-use ui::{
-    Color, Popover, Scrollbar, Side, Text, TextInput, TextInputEvent, TextSize, Tooltip, TooltipExt,
-};
+use ui::{Color, Popover, Scrollbar, Side, Text, TextInput, TextInputEvent, TextSize};
 
 const TABS: [&str; 2] = ["All", "Files"];
 
-actions!(mention_menu, [NextTab]);
+actions!(mention_menu, [NextTab, NextFile, PreviousFile]);
 
 pub(crate) fn init(cx: &mut App) {
-    cx.bind_keys([KeyBinding::new(
-        "tab",
-        NextTab,
-        Some("MentionMenu > TextInput"),
-    )]);
+    let context = Some("MentionMenu > TextInput");
+    cx.bind_keys([
+        KeyBinding::new("tab", NextTab, context),
+        KeyBinding::new("down", NextFile, context),
+        KeyBinding::new("up", PreviousFile, context),
+    ]);
 }
+
+pub(crate) struct FilePicked(pub String);
+
+impl EventEmitter<FilePicked> for MentionMenu {}
 
 pub(crate) struct MentionMenu {
     search: Entity<TextInput>,
     active: usize,
+    selected: usize,
+    pending_steps: isize,
+    pending_enter: bool,
     open: bool,
     focus_search: bool,
     root: Option<PathBuf>,
@@ -43,8 +50,12 @@ impl MentionMenu {
                 .padding_x(px(0.))
         });
         cx.subscribe(&search, |this, _, event: &TextInputEvent, cx| {
-            if this.open && matches!(event, TextInputEvent::Changed) {
-                this.refresh(cx);
+            if this.open {
+                match event {
+                    TextInputEvent::Changed => this.refresh(cx),
+                    TextInputEvent::Submitted => this.confirm(cx),
+                    _ => {}
+                }
             }
         })
         .detach();
@@ -55,6 +66,9 @@ impl MentionMenu {
             matches: None,
             scroll: UniformListScrollHandle::new(),
             active: 0,
+            selected: 0,
+            pending_steps: 0,
+            pending_enter: false,
             open: false,
             focus_search: false,
         }
@@ -71,19 +85,63 @@ impl MentionMenu {
     }
 
     fn refresh(&mut self, cx: &mut Context<Self>) {
+        self.pending_steps = 0;
+        self.pending_enter = false;
         self.task = self.root.clone().map(|root| {
             let query = self.search.read(cx).value().trim().to_owned();
             cx.spawn(async move |this, cx| {
                 let matches = file_search::search(root, query, cx).await;
                 this.update(cx, |this, cx| {
                     this.scroll = UniformListScrollHandle::new();
+                    this.selected = 0;
                     this.matches = Some(matches);
                     this.task = None;
+                    if this.pending_steps != 0 {
+                        this.step(this.pending_steps, cx);
+                    }
+                    if std::mem::take(&mut this.pending_enter) {
+                        this.confirm(cx);
+                    }
                     cx.notify();
                 })
                 .ok();
             })
         });
+        cx.notify();
+    }
+
+    fn step(&mut self, direction: isize, cx: &mut Context<Self>) {
+        if self.task.is_some() {
+            self.pending_steps += direction;
+            return;
+        }
+        let count = self.matches.as_ref().map_or(0, |m| m.paths.len());
+        if count == 0 {
+            return;
+        }
+        self.selected = (self.selected as isize + direction).rem_euclid(count as isize) as usize;
+        self.scroll
+            .scroll_to_item(self.selected, ScrollStrategy::Nearest);
+        cx.notify();
+    }
+
+    fn confirm(&mut self, cx: &mut Context<Self>) {
+        if self.task.is_some() {
+            self.pending_enter = true;
+            return;
+        }
+        let Some(path) = self
+            .matches
+            .as_ref()
+            .and_then(|m| m.paths.get(self.selected))
+        else {
+            return;
+        };
+        let path = path
+            .to_string_lossy()
+            .replace(std::path::MAIN_SEPARATOR, "/");
+        self.open = false;
+        cx.emit(FilePicked(path));
         cx.notify();
     }
 
@@ -120,12 +178,20 @@ impl MentionMenu {
                     let Some(matches) = &this.matches else {
                         return Vec::new();
                     };
-                    range.map(|i| file_row(i, &matches.paths[i], cx)).collect()
+                    let selection = this.task.is_none().then_some(this.selected);
+                    range
+                        .map(|i| file_row(i, &matches.paths[i], selection, cx))
+                        .collect()
                 }),
             )
             .track_scroll(&self.scroll)
             .size_full();
-            area.child(
+            let heading = div().flex().items_center().h(px(22.)).px(px(8.)).child(
+                Text::new("Files")
+                    .size(TextSize::XSmall)
+                    .color(Color::Muted),
+            );
+            area.child(heading).child(
                 div()
                     .relative()
                     .h(px(28. * count.min(10) as f32).min(window.viewport_size().height * 0.45))
@@ -182,6 +248,8 @@ impl MentionMenu {
         });
         div()
             .key_context("MentionMenu")
+            .on_action(cx.listener(|this, _: &NextFile, _, cx| this.step(1, cx)))
+            .on_action(cx.listener(|this, _: &PreviousFile, _, cx| this.step(-1, cx)))
             .on_action(cx.listener(|this, _: &NextTab, _, cx| {
                 this.active = (this.active + 1) % TABS.len();
                 cx.notify();
@@ -228,12 +296,18 @@ impl Render for MentionMenu {
     }
 }
 
-fn file_row(index: usize, path: &Path, cx: &App) -> impl IntoElement + use<> {
+fn file_row(
+    index: usize,
+    path: &Path,
+    selection: Option<usize>,
+    cx: &Context<MentionMenu>,
+) -> impl IntoElement + use<> {
     let name = path.file_name().unwrap().to_string_lossy();
     let parent = path.parent().unwrap().to_string_lossy();
     let hover = cx.theme().colors.hover;
     div()
         .id(("mention-file", index))
+        .debug_selector(|| format!("mention-file-{index}"))
         .h(px(28.))
         .w_full()
         .flex()
@@ -241,8 +315,22 @@ fn file_row(index: usize, path: &Path, cx: &App) -> impl IntoElement + use<> {
         .gap(px(7.))
         .px(px(8.))
         .rounded(px(4.))
-        .hover(move |row| row.bg(hover))
-        .with_tooltip(Tooltip::new(path.to_string_lossy().into_owned()))
+        .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
+        .when_some(selection, |row, selected| {
+            let row = row
+                .cursor_pointer()
+                .on_click(cx.listener(move |menu, _, _, cx| {
+                    if menu.open && menu.task.is_none() {
+                        menu.selected = index;
+                        menu.confirm(cx);
+                    }
+                }));
+            if selected == index {
+                row.bg(hover)
+            } else {
+                row.hover(move |row| row.bg(hover.opacity(0.5)))
+            }
+        })
         .child(
             img(assets::file_icon(&name, false))
                 .size(px(16.))
@@ -278,6 +366,38 @@ mod tests {
             cx.set_global(theme::Theme::dark());
             ui::init(cx);
             init(cx);
+        });
+    }
+
+    #[gpui::test]
+    fn arrows_wrap_scroll_and_ignore_empty_results(cx: &mut gpui::TestAppContext) {
+        setup(cx);
+        let project = tempfile::tempdir().unwrap();
+        for i in 0..20 {
+            std::fs::write(project.path().join(format!("{i}.rs")), "").unwrap();
+        }
+        let (menu, cx) = cx.add_window_view(MentionMenu::new);
+        menu.update(cx, |menu, cx| menu.open(Some(project.path().into()), cx));
+        cx.run_until_parked();
+        cx.simulate_keystrokes("up");
+        menu.read_with(cx, |menu, _| {
+            assert_eq!(menu.selected, 19);
+            assert!(menu.scroll.0.borrow().base_handle.offset().y < px(0.));
+        });
+        cx.simulate_keystrokes("down");
+        menu.read_with(cx, |menu, _| {
+            assert_eq!(menu.selected, 0);
+            assert_eq!(menu.scroll.0.borrow().base_handle.offset().y, px(0.));
+        });
+        cx.simulate_input("absent");
+        cx.simulate_keystrokes("down enter");
+        cx.executor()
+            .advance_clock(std::time::Duration::from_millis(150));
+        cx.run_until_parked();
+        cx.simulate_keystrokes("up enter");
+        menu.read_with(cx, |menu, _| {
+            assert!(menu.matches.as_ref().unwrap().paths.is_empty());
+            assert!(menu.open);
         });
     }
 

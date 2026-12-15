@@ -132,6 +132,97 @@ async fn sending_a_message_streams_the_reply_and_titles_the_thread(cx: &mut Test
     setup.host.shutdown().await;
 }
 
+#[cfg(debug_assertions)]
+#[gpui::test]
+async fn clicking_a_file_inserts_that_row_and_refocuses_the_draft(cx: &mut TestAppContext) {
+    let setup = setup(FakeHarness::with_reply("Sure"), cx).await;
+    for name in ["a.rs", "b.rs"] {
+        std::fs::write(setup._dir.path().join("project").join(name), "").unwrap();
+    }
+    let (view, cx) = cx.add_window_view(|window, cx| {
+        ThreadView::draft(setup.project.id, FakeHarness::id(), false, window, cx)
+    });
+    view.update_in(cx, |view, window, cx| view.focus_composer(window, cx));
+    cx.simulate_input("Review ");
+    cx.simulate_input("@");
+    cx.run_until_parked();
+    let row = cx.debug_bounds("mention-file-1").unwrap();
+    cx.simulate_click(row.center(), Default::default());
+    cx.simulate_input("today");
+    cx.simulate_keystrokes("enter");
+    cx.condition(&view, |view, cx| {
+        view.store()
+            .is_some_and(|store| !store.read(cx).items().is_empty())
+    })
+    .await;
+    view.read_with(cx, |view, cx| {
+        let items = view.store().unwrap().read(cx).items();
+        let ItemKind::UserMessage { content } = &items[0].kind else {
+            panic!("expected a user message");
+        };
+        assert_eq!(
+            content,
+            &[ContentBlock::Text {
+                text: "Review @b.rs today".into()
+            }]
+        );
+    });
+}
+
+#[gpui::test]
+async fn arrows_and_enter_insert_a_mention_at_the_caret(cx: &mut TestAppContext) {
+    let setup = setup(FakeHarness::with_reply("Sure"), cx).await;
+    cx.update(|cx| {
+        keymap::init(cx);
+        thread_view::init(cx);
+    });
+    let src = setup._dir.path().join("project/src");
+    std::fs::create_dir(&src).unwrap();
+    for name in ["a.rs", "b.rs", "c.rs"] {
+        std::fs::write(src.join(name), "").unwrap();
+    }
+    let (view, cx) = cx.add_window_view(|window, cx| {
+        ThreadView::draft(setup.project.id, FakeHarness::id(), false, window, cx)
+    });
+    view.update_in(cx, |view, window, cx| view.focus_composer(window, cx));
+    cx.simulate_input("Review now");
+    cx.simulate_keystrokes("left left left");
+    cx.simulate_input("@");
+    cx.simulate_keystrokes("up down down enter");
+    assert!(view.read_with(cx, |view, _| view.thread_id().is_none()));
+    cx.simulate_keystrokes(if cfg!(target_os = "macos") {
+        "cmd-z"
+    } else {
+        "ctrl-z"
+    });
+    cx.simulate_input("@");
+    cx.simulate_input("c.rs");
+    cx.simulate_keystrokes("enter");
+    cx.executor()
+        .advance_clock(std::time::Duration::from_millis(150));
+    cx.run_until_parked();
+    cx.simulate_input("@");
+    cx.simulate_keystrokes("up down down enter");
+    cx.simulate_keystrokes("enter");
+    cx.condition(&view, |view, cx| {
+        view.store()
+            .is_some_and(|store| !store.read(cx).items().is_empty())
+    })
+    .await;
+    view.read_with(cx, |view, cx| {
+        let items = view.store().unwrap().read(cx).items();
+        let ItemKind::UserMessage { content } = &items[0].kind else {
+            panic!("expected a user message");
+        };
+        assert_eq!(
+            content,
+            &[ContentBlock::Text {
+                text: "Review @src/c.rs @src/b.rs now".into()
+            }]
+        );
+    });
+}
+
 #[gpui::test]
 async fn mention_search_keeps_the_draft_intact(cx: &mut TestAppContext) {
     let setup = setup(FakeHarness::with_reply("Sure"), cx).await;
