@@ -1,19 +1,23 @@
+mod search;
+
 use std::{
     collections::HashMap,
     fs, io,
     path::{Path, PathBuf},
     rc::Rc,
+    sync::Arc,
+    time::Duration,
 };
 
 use gpui::{
-    AppContext, Context, FontWeight, InteractiveElement, IntoElement, ParentElement, Render,
-    SharedString, StatefulInteractiveElement, Styled, Task, UniformListScrollHandle, Window, div,
-    img, prelude::FluentBuilder, px, uniform_list,
+    AppContext, Context, Entity, Focusable, FontWeight, InteractiveElement, IntoElement,
+    ParentElement, Render, SharedString, StatefulInteractiveElement, Styled, Task,
+    UniformListScrollHandle, Window, div, img, prelude::FluentBuilder, px, uniform_list,
 };
 use theme::ActiveTheme;
 use ui::{
-    Button, ButtonSize, ButtonVariant, Color, Icon, IconName, IconSize, Scrollbar, Text, TextSize,
-    Tooltip, TooltipExt,
+    Button, ButtonSize, ButtonVariant, Color, Icon, IconName, IconSize, InputSize, Scrollbar, Text,
+    TextInput, TextInputEvent, TextSize, Tooltip, TooltipExt,
 };
 use workspace::Workspace;
 
@@ -60,10 +64,34 @@ pub(crate) struct FileTree {
     open: HashMap<PathBuf, Directory>,
     rows: Vec<(usize, Row)>,
     scroll: UniformListScrollHandle,
+    input: Entity<TextInput>,
+    search_task: Option<Task<()>>,
+    matches: Option<search::Matches>,
+    results_scroll: UniformListScrollHandle,
 }
 
 impl FileTree {
-    pub(crate) fn new(cx: &mut Context<Self>) -> Self {
+    pub(crate) fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let input = cx.new(|cx| {
+            TextInput::new(window, cx)
+                .placeholder("Search files…")
+                .start_icon(IconName::Search)
+                .size(InputSize::Medium)
+                .filled(false)
+                .clearable(true)
+        });
+        cx.subscribe(
+            &input,
+            |this, input, event: &TextInputEvent, cx| match event {
+                TextInputEvent::Changed => this.search(cx),
+                TextInputEvent::Cancelled => {
+                    input.update(cx, |input, cx| input.set_text("", cx));
+                    this.search(cx);
+                }
+                _ => {}
+            },
+        )
+        .detach();
         cx.observe(&Workspace::global(cx), |this, _, cx| this.sync(cx))
             .detach();
         let mut tree = Self {
@@ -71,6 +99,10 @@ impl FileTree {
             open: HashMap::new(),
             rows: Vec::new(),
             scroll: UniformListScrollHandle::new(),
+            input,
+            search_task: None,
+            matches: None,
+            results_scroll: UniformListScrollHandle::new(),
         };
         tree.sync(cx);
         tree
@@ -93,7 +125,45 @@ impl FileTree {
         if let Some(root) = self.root.clone() {
             self.load(root, cx);
         }
+        self.search(cx);
         self.rebuild(cx);
+    }
+
+    pub(super) fn search_focused(&self, window: &Window, cx: &gpui::App) -> bool {
+        self.input.focus_handle(cx).is_focused(window)
+    }
+
+    fn search(&mut self, cx: &mut Context<Self>) {
+        self.search_task = None;
+        self.matches = None;
+        cx.notify();
+        let Some(root) = self.root.clone() else {
+            return;
+        };
+        let query = self.input.read(cx).value().trim().to_owned();
+        if query.is_empty() {
+            return;
+        }
+        self.results_scroll = UniformListScrollHandle::new();
+        self.search_task = Some(cx.spawn(async move |this, cx| {
+            cx.background_executor()
+                .timer(Duration::from_millis(140))
+                .await;
+            // Dropping the foreground task also stops a walk already running on a worker.
+            let active = Arc::new(());
+            let token = Arc::downgrade(&active);
+            let matches = cx
+                .background_spawn(async move {
+                    search::find(&root, &query, || token.strong_count() == 0)
+                })
+                .await;
+            this.update(cx, |this, cx| {
+                this.search_task = None;
+                this.matches = Some(matches);
+                cx.notify();
+            })
+            .ok();
+        }));
     }
 
     fn load(&mut self, path: PathBuf, cx: &mut Context<Self>) {
@@ -185,6 +255,52 @@ impl FileTree {
                 ),
             )
     }
+
+    fn result(&self, index: usize, cx: &Context<Self>) -> impl IntoElement + use<> {
+        let path = &self.matches.as_ref().unwrap().paths[index];
+        let name = path.file_name().unwrap().to_string_lossy();
+        let parent = path.parent().unwrap().to_string_lossy();
+        let hover = cx.theme().colors.hover;
+        div()
+            .id(("match", index))
+            .h(px(42.))
+            .w_full()
+            .rounded(px(5.))
+            .flex()
+            .items_center()
+            .px(px(8.))
+            .gap(px(7.))
+            .cursor_pointer()
+            .hover(move |style| style.bg(hover))
+            .with_tooltip(Tooltip::new(path.to_string_lossy().into_owned()))
+            .child(
+                img(assets::file_icon(&name, false))
+                    .size(px(18.))
+                    .flex_none(),
+            )
+            .child(
+                div()
+                    .min_w_0()
+                    .flex_1()
+                    .flex()
+                    .flex_col()
+                    .child(
+                        Text::new(name.into_owned())
+                            .size(TextSize::Small)
+                            .truncate(true),
+                    )
+                    .child(
+                        Text::new(if parent.is_empty() {
+                            ".".to_owned()
+                        } else {
+                            parent.into_owned()
+                        })
+                        .size(TextSize::XSmall)
+                        .color(Color::Muted)
+                        .truncate(true),
+                    ),
+            )
+    }
 }
 
 fn flatten(
@@ -224,14 +340,33 @@ impl Render for FileTree {
             })
             .unwrap_or_else(|| "Files".into());
         let border = cx.theme().colors.border;
+        let searching = self.matches.is_some() || self.search_task.is_some();
+        let scroll = if searching {
+            &self.results_scroll
+        } else {
+            &self.scroll
+        };
+        let count = if searching {
+            self.matches.as_ref().map_or(0, |m| m.paths.len())
+        } else {
+            self.rows.len()
+        };
         let list = uniform_list(
-            "files",
-            self.rows.len(),
+            if searching { "file-results" } else { "files" },
+            count,
             cx.processor(|this, range: std::ops::Range<usize>, _, cx| {
-                range.map(|i| this.row(i, cx)).collect()
+                range
+                    .map(|i| {
+                        if this.matches.is_some() {
+                            this.result(i, cx).into_any_element()
+                        } else {
+                            this.row(i, cx).into_any_element()
+                        }
+                    })
+                    .collect()
             }),
         )
-        .track_scroll(&self.scroll)
+        .track_scroll(scroll)
         .size_full();
         div()
             .size_full()
@@ -267,6 +402,35 @@ impl Render for FileTree {
                         )
                     }),
             )
+            .when(self.root.is_some(), |el| {
+                el.child(
+                    div()
+                        .flex_none()
+                        .px(px(8.))
+                        .pt(px(5.))
+                        .child(self.input.clone()),
+                )
+            })
+            .when(searching, |el| {
+                let label = match &self.matches {
+                    None => "Searching…".to_owned(),
+                    Some(m) if m.paths.is_empty() && m.incomplete => {
+                        "Couldn’t search all folders".into()
+                    }
+                    Some(m) if m.paths.is_empty() => "No matching files".into(),
+                    Some(m) if m.truncated => format!("Top {} matches", m.paths.len()),
+                    Some(m) if m.incomplete => format!("{} found · partial results", m.paths.len()),
+                    Some(m) if m.paths.len() == 1 => "1 file".into(),
+                    Some(m) => format!("{} files", m.paths.len()),
+                };
+                el.child(
+                    div()
+                        .flex_none()
+                        .pl(px(14.))
+                        .pt(px(6.))
+                        .child(Text::new(label).size(TextSize::XSmall).color(Color::Muted)),
+                )
+            })
             .when(self.root.is_none(), |el| {
                 el.child(
                     div().p(px(14.)).child(
@@ -284,7 +448,7 @@ impl Render for FileTree {
                     .px(px(5.))
                     .py(px(6.))
                     .child(list)
-                    .child(Scrollbar::vertical(&self.scroll.0.borrow().base_handle)),
+                    .child(Scrollbar::vertical(&scroll.0.borrow().base_handle)),
             )
     }
 }

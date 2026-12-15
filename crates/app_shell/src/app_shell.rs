@@ -44,7 +44,7 @@ impl AppShell {
                 cx,
             )
         });
-        let workbench = cx.new(|cx| Workbench::new(sidebar.clone(), cx));
+        let workbench = cx.new(|cx| Workbench::new(sidebar.clone(), window, cx));
         let _observers = [
             cx.observe(&workbench, |_, _, cx| cx.notify()),
             // The tabs and back / forward live in the top bar.
@@ -165,12 +165,18 @@ impl AppShell {
         // A focused view leaving the tree leaves nothing focused, and actions then dispatch
         // above the shell's handlers.
         if had_focus && !self.workbench.read(cx).right_sidebar_open() {
-            let workspace = Workspace::global(cx);
-            if workspace.read(cx).active_tab().is_some() {
-                workspace.update(cx, |workspace, cx| workspace.focus_active(window, cx));
-            } else {
-                window.focus(&self.focus_handle, cx);
-            }
+            self.focus_workspace(window, cx);
+        }
+    }
+
+    fn focus_workspace(&self, window: &mut Window, cx: &mut Context<Self>) {
+        let workspace = Workspace::global(cx);
+        if workspace.read(cx).active_tab().is_some()
+            && !self.workbench.read(cx).right_sidebar_maximized()
+        {
+            workspace.update(cx, |workspace, cx| workspace.focus_active(window, cx));
+        } else {
+            window.focus(&self.focus_handle, cx);
         }
     }
 
@@ -224,9 +230,12 @@ impl Render for AppShell {
                 MouseButton::Navigate(NavigationDirection::Forward),
                 cx.listener(|this, _, window, cx| this.go_forward(&GoForward, window, cx)),
             )
-            .on_action(cx.listener(|this, _: &ToggleFileTree, _, cx| {
+            .on_action(cx.listener(|this, _: &ToggleFileTree, window, cx| {
+                if this.workbench.read(cx).file_search_focused(window, cx) {
+                    this.focus_workspace(window, cx);
+                }
                 this.workbench
-                    .update(cx, |bench, cx| bench.toggle_file_tree(cx));
+                    .update(cx, |bench, cx| bench.toggle_file_tree(window, cx));
             }))
             .on_action(cx.listener(Self::toggle_left_sidebar))
             .on_action(cx.listener(Self::toggle_right_sidebar))

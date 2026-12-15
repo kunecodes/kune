@@ -21,12 +21,12 @@ The window's layout: the top bar, the rail and the workbench. Named `app_shell` 
   - `Category::ALL` (rail order), `.label()`, `.icon()`, `.action()` (the action that shows it), `.id()` / `Category::from_id` (the saved id; don't rename).
   - Adding one: a variant and its arms in `category.rs`, an entry in `ALL`, a `Show…` action registered in `init` and handled in `AppShell`, and its arm in `Workbench::render`.
 - `Workbench` — entity for the main area: left sidebar, center, right sidebar, and a separate file tree on the far right.
-  - `Workbench::new(sidebar, cx)` restores the category, the sidebars' open state and widths from the device settings.
+  - `Workbench::new(sidebar, window, cx)` restores the category, the sidebars' open state and widths from the device settings.
   - `.category()`, `.set_category(category, cx)`; saves.
   - `.left_sidebar_open()`, `.right_sidebar_open()`, `.toggle_left_sidebar(cx)`, `.toggle_right_sidebar(cx)`; toggles save.
   - `.right_sidebar_maximized()`, `.toggle_right_sidebar_maximized(cx)`: the right sidebar takes the center's place (opening it if closed). Not saved; hiding the right sidebar un-maximizes it.
   - `.left_sidebar_width()`, `.right_sidebar_width()`, `.set_left_sidebar_width(px, cx)`, `.set_right_sidebar_width(px, cx)`; setters clamp and save.
-  - `.file_tree_open()`, `.toggle_file_tree(cx)` control the file tree independently.
+  - `.file_tree_open()`, `.toggle_file_tree(window, cx)` control the file tree independently.
   - `.right_sidebar() -> &Entity<RightSidebar>`
 - `RightSidebar` — entity for the right sidebar's tabs (see [Right sidebar](#right-sidebar)). `RightSidebar::new(cx)` restores them from the device settings.
   - Reading: `.tabs() -> &[PanelTab]`, `.active_index()`, `.active_tab()`.
@@ -86,6 +86,10 @@ cx.open_window(options, |window, cx| cx.new(|cx| AppShell::new(window, cx)))
 
 File and folder rows show a pointer cursor and a rounded highlight inset 5px from both sides on hover. Only folders respond to clicks. Directory reads run in the background, skip `.git`, and sort folders first. The list renders visible rows with [Symbols icons](assets.md). Refresh reloads from the root. Switching roots or hiding the panel discards the old listing.
 
+A medium search field with a standard border and transparent background sits below the project header. Search checks filenames and relative paths across the active root, including collapsed folders and dotfiles. It skips `.git`, respects ignore files, and never reads file contents for matches. Each space-separated term must occur somewhere in the path. Matching ignores case and accepts both slash styles.
+
+The background search starts after 140 ms without edits. It shows up to 500 files, ranking exact filenames first. Each result shows its parent folder and has a full relative path tooltip. Clearing the field restores the tree and its scroll position. Escape clears the query. Refresh reruns the query, as does switching roots.
+
 ## Right sidebar
 
 `right_sidebar.rs` (`RightSidebar`) and `right_sidebar/panel.rs` (`PanelKind` and its content). The same entity renders in the right panel or, maximized, in the center.
@@ -107,5 +111,6 @@ File and folder rows show a pointer cursor and a rounded highlight inset 5px fro
 ## Dependencies
 
 - `gpui`
+- `ignore`
 - `tracing`
 - [`assets`](assets.md), [`command_palette`](command_palette.md), [`keymap`](keymap.md), [`platform`](platform.md), [`settings`](settings.md), [`settings_ui`](settings_ui.md), [`sidebar`](sidebar.md), [`theme`](theme.md), [`thread_view`](thread_view.md), [`ui`](ui.md), [`workspace`](workspace.md)

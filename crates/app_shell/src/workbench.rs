@@ -59,14 +59,14 @@ pub struct Workbench {
 
 impl Workbench {
     /// The sidebars come back from the device settings as they were last left.
-    pub fn new(sidebar: Entity<Sidebar>, cx: &mut Context<Self>) -> Self {
+    pub fn new(sidebar: Entity<Sidebar>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let right_sidebar = cx.new(RightSidebar::new);
         let file_tree = cx
             .device_settings()
             .workbench
             .file_tree_open
             .unwrap_or(true)
-            .then(|| cx.new(FileTree::new));
+            .then(|| cx.new(|cx| FileTree::new(window, cx)));
         let saved = &cx.device_settings().workbench;
         Self {
             category: (saved.category.as_deref())
@@ -123,8 +123,17 @@ impl Workbench {
         self.file_tree.is_some()
     }
 
-    pub fn toggle_file_tree(&mut self, cx: &mut Context<Self>) {
-        self.file_tree = self.file_tree.is_none().then(|| cx.new(FileTree::new));
+    pub(super) fn file_search_focused(&self, window: &Window, cx: &gpui::App) -> bool {
+        self.file_tree
+            .as_ref()
+            .is_some_and(|tree| tree.read(cx).search_focused(window, cx))
+    }
+
+    pub fn toggle_file_tree(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.file_tree = self
+            .file_tree
+            .is_none()
+            .then(|| cx.new(|cx| FileTree::new(window, cx)));
         self.save(cx);
     }
 
