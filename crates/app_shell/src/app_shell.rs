@@ -305,6 +305,7 @@ impl Render for AppShell {
                         }
                     }),
             )
+            .child(ui::toast_layer(cx))
             .children(platform::resize_handles(window))
     }
 }

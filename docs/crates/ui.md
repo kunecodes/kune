@@ -257,6 +257,31 @@ ResizablePanel::new("left-sidebar", Side::Right)
 Kbd::new("secondary-shift-n").size(KbdSize::XSmall)
 ```
 
+### Toast
+
+Mount `ui::toast_layer(cx)` once inside a relative app root after `ui::init(cx)`. Any view can then call `Toast::new(ToastKind::Success, "Changes saved.").show(cx)`.
+
+The bottom-right stack shows the newest toast with up to two card edges behind it. Hovering expands the stack upward and pauses the timers, including for new messages and promise results. Moving off the stack collapses it and resumes the remaining time on each card.
+
+The stack keeps up to three timed messages, plus all persistent and pending cards. Scroll to reach older cards when the expanded stack fills 70% of the window height. The status dot uses the theme color for `Info`, `Success`, `Warning` or `Error`.
+
+- Add detail with `.description(text)` and one or more buttons with `.action(label, |window, cx| ...)`. Clicking an action closes the card before running its callback.
+- Timed cards expire after four seconds by default. Set `.duration(Duration)` or use `.persistent()` to keep a card until dismissed. Each card has a close button. Both `.show(cx)` and `.promise(...)` return a `ToastId` for `id.dismiss(cx)`.
+- `.promise(future, resolved, cx)` shows a spinner while a Rust future returning `Result<T, E>` runs. The callback turns the result into a replacement toast with its own actions and timeout. Closing the pending card suppresses the replacement and lets the work finish.
+
+```rust
+Toast::new(ToastKind::Info, "Saving…").promise(
+    save,
+    |result| match result {
+        Ok(()) => Toast::new(ToastKind::Success, "Saved"),
+        Err(error) => Toast::new(ToastKind::Error, "Save failed")
+            .description(error.to_string())
+            .persistent(),
+    },
+    cx,
+);
+```
+
 ### Tooltip
 
 - `Tooltip::new(title)` — builder. `.meta(text)` adds a second line in muted `XSmall`; `.side(Side)` (default `Top`); `.keybinding(keys)` (e.g. `"ctrl-shift-n"`, `Kbd` syntax) shows muted after the title, 8px away, as plain text joined with `+` (`Ctrl+Shift+N`; chords separated by a space) with `Kbd`'s key names.

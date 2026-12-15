@@ -24,6 +24,7 @@ mod spinner;
 mod switch;
 mod text;
 mod text_input;
+mod toast;
 mod tooltip;
 
 pub use button::{Button, ButtonSize, ButtonVariant, IconPosition};
@@ -51,9 +52,11 @@ pub use spinner::Spinner;
 pub use switch::{LabelPosition, Switch, SwitchSize};
 pub use text::{MONOSPACE, SANS, Text, TextSize};
 pub use text_input::{InputSize, InputSnapshot, Paste, Pill, TextInput, TextInputEvent};
+pub use toast::{Toast, ToastId, ToastKind, toast_layer};
 pub use tooltip::{Tooltip, TooltipExt};
 
 pub fn init(cx: &mut gpui::App) {
+    toast::init(cx);
     text_input::bind_keys(cx);
     popover::bind_keys(cx);
     menu::bind_keys(cx);
