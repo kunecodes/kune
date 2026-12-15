@@ -6,7 +6,8 @@ use common::*;
 use host::{FakeHarness, Harness, Host};
 use protocol::{
     Command, ContextUsage, EndReason, ErrorCode, HarnessId, HostMessage, ItemKind, ItemStatus,
-    RunConfig, Seq, ThreadEvent, ThreadId, ThreadState, ThreadStatus, TurnOutcome,
+    ProjectId, Reply, RunConfig, Seq, Skill, SkillScope, ThreadEvent, ThreadId, ThreadState,
+    ThreadStatus, TurnOutcome,
 };
 use tempfile::TempDir;
 
@@ -479,6 +480,36 @@ async fn generates_text() {
     assert_eq!(error.code, ErrorCode::InvalidRequest);
     let error = (client.request(generate(HarnessId::CODEX, "a title")).await).unwrap_err();
     assert_eq!(error.code, ErrorCode::InvalidState);
+    host.shutdown().await;
+}
+
+#[tokio::test]
+async fn lists_a_harness_s_skills_for_a_project() {
+    let skill = Skill {
+        name: "deploy".into(),
+        description: Some("Ships it".into()),
+        scope: SkillScope::Project,
+    };
+    let skills = vec![skill.clone()];
+    let (_dir, host) =
+        start_with(move |config| config.harness(FakeHarness::new().with_skills(skills)));
+    let mut client = Client::connect(&host).await;
+    let (_root, project) = project_in_plain_dir(&mut client).await;
+    let list = |harness: HarnessId, project_id| Command::ListSkills {
+        harness,
+        project_id,
+    };
+    match client.request(list(FakeHarness::id(), project.id)).await {
+        Ok(Reply::Skills { skills }) => assert_eq!(skills, [skill]),
+        other => panic!("expected skills, got {other:?}"),
+    }
+    let error = (client
+        .request(list(FakeHarness::id(), ProjectId::generate()))
+        .await)
+        .unwrap_err();
+    assert_eq!(error.code, ErrorCode::NotFound);
+    let error = (client.request(list(HarnessId::CODEX, project.id)).await).unwrap_err();
+    assert_eq!(error.code, ErrorCode::NotFound);
     host.shutdown().await;
 }
 

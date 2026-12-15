@@ -23,7 +23,7 @@ pub use model::{
     ContentBlock, ContextUsage, DEFAULT_THREAD_TITLE, Effort, EndReason, HarnessAccount,
     HarnessActivity, HarnessId, HarnessInfo, HarnessStatus, HostPath, Item, ItemKind, ItemStatus,
     MAX_ATTACHMENT, ModelInfo, Project, ProjectIcon, Question, QuestionOption, RunConfig, Session,
-    Thread, ThreadStatus, ToolCall, ToolKind, TurnOutcome, Usage, Worktree,
+    Skill, SkillScope, Thread, ThreadStatus, ToolCall, ToolKind, TurnOutcome, Usage, Worktree,
 };
 pub use state::{ActiveTurn, Gap, HostState, ThreadState};
 pub use version::ProtocolVersion;

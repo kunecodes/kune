@@ -1124,12 +1124,13 @@ fn reasoning(
 }
 
 pub(crate) fn user_text(content: &[ContentBlock]) -> String {
-    message_text(content, |_| {})
+    message_text(content, |_, _| {})
 }
 
+// `mention` gets each file's (`@`) and skill's (`$`) range in the text.
 fn message_text(
     content: &[ContentBlock],
-    mut mention: impl FnMut(std::ops::Range<usize>),
+    mut mention: impl FnMut(std::ops::Range<usize>, char),
 ) -> String {
     let mut text = String::new();
     let mut separate = false;
@@ -1139,7 +1140,14 @@ fn message_text(
                 let start = text.len();
                 text.push('@');
                 text.push_str(path.as_str());
-                mention(start..text.len());
+                mention(start..text.len(), '@');
+                separate = false;
+            }
+            ContentBlock::Skill { name } => {
+                let start = text.len();
+                text.push('$');
+                text.push_str(name);
+                mention(start..text.len(), '$');
                 separate = false;
             }
             ContentBlock::Text { .. } | ContentBlock::Image { .. } => {
@@ -1161,7 +1169,11 @@ fn message_text(
 
 fn message_pills(content: &[ContentBlock]) -> (String, Vec<ui::Pill>) {
     let mut ranges = Vec::new();
-    let text = message_text(content, |range| ranges.push(range));
+    let mut skills = Vec::new();
+    let text = message_text(content, |range, sigil| match sigil {
+        '$' => skills.push(range),
+        _ => ranges.push(range),
+    });
     // Older messages stored mentions as plain text with no file boundaries.
     if ranges.is_empty() {
         for (start, _) in text.match_indices('@') {
@@ -1181,8 +1193,12 @@ fn message_pills(content: &[ContentBlock]) -> (String, Vec<ui::Pill>) {
             }
         }
     }
-    let command = crate::slash_menu::leading(&text)
+    let command = crate::command_menu::leading(&text)
         .map(|(range, command)| ui::Pill::new(range, command.name, command.icon));
+    let skills = skills.into_iter().map(|range| {
+        let name = text[range.start + 1..range.end].to_owned();
+        ui::Pill::new(range, name, crate::command_menu::SKILL_ICON)
+    });
     let files = ranges.into_iter().filter_map(|range| {
         let path = &text[range.start + 1..range.end];
         let name = path.rsplit(['/', '\\']).next()?;
@@ -1195,7 +1211,8 @@ fn message_pills(content: &[ContentBlock]) -> (String, Vec<ui::Pill>) {
             assets::file_icon(name, false),
         ))
     });
-    let pills = command.into_iter().chain(files).collect();
+    let mut pills: Vec<ui::Pill> = command.into_iter().chain(files).chain(skills).collect();
+    pills.sort_by_key(|pill| pill.range().start);
     (text, pills)
 }
 
@@ -1476,5 +1493,28 @@ mod tests {
         assert_eq!(pills("/compact but keep @src/main.rs"), 2);
         assert_eq!(pills("/usr/bin is missing"), 0);
         assert_eq!(pills("run /compact"), 0);
+    }
+
+    #[test]
+    fn skills_are_pills_in_order_with_the_files() {
+        let content = [
+            ContentBlock::Text {
+                text: "/compact then ".into(),
+            },
+            ContentBlock::Skill {
+                name: "deploy".into(),
+            },
+            ContentBlock::Text {
+                text: " with ".into(),
+            },
+            ContentBlock::FileRef {
+                path: "a.rs".into(),
+            },
+        ];
+        let (text, pills) = message_pills(&content);
+        assert_eq!(text, "/compact then $deploy with @a.rs");
+        assert_eq!(user_text(&content), text);
+        let ranges: Vec<_> = pills.iter().map(ui::Pill::range).collect();
+        assert_eq!(ranges, [0..8, 14..21, 27..32]);
     }
 }

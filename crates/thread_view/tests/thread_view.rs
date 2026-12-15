@@ -7,6 +7,7 @@ use host::{FakeHarness, Host, HostConfig};
 use identity::Identity;
 use protocol::{
     Access, AttachmentKind, ContentBlock, DEFAULT_THREAD_TITLE, ItemKind, ItemStatus, Project,
+    Skill, SkillScope,
 };
 use settings::{DeviceSettings, Settings, SyncedSettings};
 use tempfile::TempDir;
@@ -360,6 +361,90 @@ async fn a_slash_types_as_is_for_a_harness_without_commands(cx: &mut TestAppCont
             }]
         );
     });
+}
+
+fn deploy_skill() -> FakeHarness {
+    FakeHarness::with_reply("Sure").with_skills(vec![Skill {
+        name: "deploy".into(),
+        description: Some("Ships it".into()),
+        scope: SkillScope::Project,
+    }])
+}
+
+async fn first_message(
+    view: &gpui::Entity<ThreadView>,
+    cx: &mut gpui::VisualTestContext,
+) -> Vec<ContentBlock> {
+    cx.condition(view, |view, cx| {
+        view.store()
+            .is_some_and(|store| !store.read(cx).items().is_empty())
+    })
+    .await;
+    view.read_with(cx, |view, cx| {
+        let items = view.store().unwrap().read(cx).items();
+        let ItemKind::UserMessage { content } = &items[0].kind else {
+            panic!("expected a user message");
+        };
+        content.clone()
+    })
+}
+
+#[cfg(debug_assertions)]
+#[gpui::test]
+async fn a_picked_skill_goes_with_the_message(cx: &mut TestAppContext) {
+    let setup = setup(deploy_skill(), cx).await;
+    let (view, cx) = cx.add_window_view(|window, cx| {
+        ThreadView::draft(setup.project.id, FakeHarness::id(), false, window, cx)
+    });
+    view.update_in(cx, |view, window, cx| view.focus_composer(window, cx));
+    cx.simulate_input("$");
+    // The host answers from its own thread.
+    let row = (0..500)
+        .find_map(|_| {
+            cx.run_until_parked();
+            let row = cx.debug_bounds("command-menu-entry-0");
+            if row.is_none() {
+                std::thread::sleep(std::time::Duration::from_millis(5));
+            }
+            row
+        })
+        .expect("the skills load");
+    cx.simulate_click(row.center(), Default::default());
+    cx.simulate_input("to staging");
+    cx.simulate_keystrokes("enter");
+    assert_eq!(
+        first_message(&view, cx).await,
+        [
+            ContentBlock::Skill {
+                name: "deploy".into()
+            },
+            ContentBlock::Text {
+                text: " to staging".into()
+            }
+        ]
+    );
+}
+
+#[gpui::test]
+async fn a_dismissed_skill_menu_leaves_a_dollar_sign(cx: &mut TestAppContext) {
+    let setup = setup(deploy_skill(), cx).await;
+    let (view, cx) = cx.add_window_view(|window, cx| {
+        ThreadView::draft(setup.project.id, FakeHarness::id(), false, window, cx)
+    });
+    view.update_in(cx, |view, window, cx| view.focus_composer(window, cx));
+    cx.simulate_input("costs ");
+    cx.simulate_input("$");
+    cx.run_until_parked();
+    cx.simulate_input("5");
+    cx.simulate_keystrokes("escape");
+    cx.simulate_input(" total");
+    cx.simulate_keystrokes("enter");
+    assert_eq!(
+        first_message(&view, cx).await,
+        [ContentBlock::Text {
+            text: "costs $5 total".into()
+        }]
+    );
 }
 
 #[gpui::test]

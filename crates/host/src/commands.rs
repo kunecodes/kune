@@ -105,6 +105,10 @@ pub(crate) async fn handle(core: &Shared, command: Command) -> Result<Reply, Hos
         Command::CancelSignIn { harness } => providers::cancel_sign_in(core, harness).await,
         Command::SignOut { harness } => providers::sign_out(core, harness).await,
         Command::UpdateHarness { harness } => providers::update(core, harness).await,
+        Command::ListSkills {
+            harness,
+            project_id,
+        } => list_skills(core, harness, project_id).await,
         Command::Unknown => Err(HostError::Unsupported("unknown command".into())),
     }
 }
@@ -247,6 +251,29 @@ async fn project_icon(core: &Shared, project_id: ProjectId) -> Result<Reply, Hos
         .await
         .map_err(|_| HostError::Stopped)?;
     Ok(Reply::ProjectIcon { icon })
+}
+
+async fn list_skills(
+    core: &Shared,
+    harness_id: HarnessId,
+    project_id: ProjectId,
+) -> Result<Reply, HostError> {
+    let id = harness_id.clone();
+    let (harness, root) = core
+        .with(move |core| {
+            let root = (core.state.projects.iter())
+                .find(|p| p.id == project_id)
+                .map(|p| p.root.clone());
+            (core.harness(&id), root)
+        })
+        .await?;
+    let harness = harness.ok_or_else(|| HostError::NotFound(format!("no harness {harness_id}")))?;
+    let root = root.ok_or_else(|| HostError::NotFound(format!("no project {project_id}")))?;
+    if !harness.info().skills {
+        return Ok(Reply::Skills { skills: Vec::new() });
+    }
+    let skills = blocking(move || harness.skills(root.as_path())).await?;
+    Ok(Reply::Skills { skills })
 }
 
 async fn create_thread(

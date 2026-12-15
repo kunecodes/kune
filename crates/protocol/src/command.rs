@@ -4,7 +4,7 @@ use crate::{
     ids::{ApprovalId, ProjectId, ThreadId},
     model::{
         ApprovalDecision, Attachment, ContentBlock, HarnessId, HarnessInfo, HostPath, Project,
-        ProjectIcon, RunConfig, Thread,
+        ProjectIcon, RunConfig, Skill, Thread,
     },
 };
 
@@ -112,6 +112,11 @@ pub enum Command {
     UpdateHarness {
         harness: HarnessId,
     },
+    // Added in 0.14. The harness's skills for a project: the user's and the project's.
+    ListSkills {
+        harness: HarnessId,
+        project_id: ProjectId,
+    },
     /// A command from a newer client. The host answers `ErrorCode::Unsupported`.
     #[serde(other)]
     Unknown,
@@ -143,6 +148,9 @@ pub enum Reply {
     },
     Text {
         text: String,
+    },
+    Skills {
+        skills: Vec<Skill>,
     },
     #[serde(other)]
     Unknown,

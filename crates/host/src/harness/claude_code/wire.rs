@@ -312,15 +312,25 @@ pub(super) fn user_message(content: &[ContentBlock]) -> String {
     let mut images = Vec::new();
     let mut listed = Vec::new();
     let mut blocks: Vec<Value> = Vec::new();
+    // One text block, as typed: Claude Code only runs a leading `/name` that starts the text.
+    // Back-to-back texts are separate paragraphs, as the timeline shows them.
+    let mut text = String::new();
+    let mut separate = false;
     for block in content {
         match block {
-            ContentBlock::Text { text } => blocks.push(json!({ "type": "text", "text": text })),
+            ContentBlock::Text { text: part } => {
+                if separate {
+                    text.push('\n');
+                }
+                text.push_str(part);
+                separate = true;
+                continue;
+            }
             ContentBlock::Image { media_type, data } => {
                 images.push(image_block(media_type, data));
             }
-            ContentBlock::FileRef { path } => {
-                blocks.push(json!({ "type": "text", "text": format!("@{path}") }));
-            }
+            ContentBlock::FileRef { path } => text.push_str(&format!("@{path}")),
+            ContentBlock::Skill { name } => text.push_str(&format!("/{name}")),
             ContentBlock::Attachment(attachment) => {
                 let inlined = inline_image(attachment);
                 listed.push(match inlined {
@@ -331,6 +341,10 @@ pub(super) fn user_message(content: &[ContentBlock]) -> String {
             }
             ContentBlock::Unknown => {}
         }
+        separate = false;
+    }
+    if !text.is_empty() {
+        blocks.push(json!({ "type": "text", "text": text }));
     }
     if !listed.is_empty() {
         let text = format!("Attached files:\n{}", listed.join("\n"));
@@ -450,6 +464,31 @@ mod tests {
                 notes_path.display()
             )
         );
+    }
+
+    #[test]
+    fn skills_and_files_go_inline_in_one_text_block() {
+        let content = [
+            ContentBlock::Skill {
+                name: "review".into(),
+            },
+            ContentBlock::Text {
+                text: " check ".into(),
+            },
+            ContentBlock::FileRef {
+                path: HostPath::from("src/a.rs"),
+            },
+            ContentBlock::Text {
+                text: " now".into(),
+            },
+            ContentBlock::Text {
+                text: "thanks".into(),
+            },
+        ];
+        let line: Value = serde_json::from_str(&user_message(&content)).unwrap();
+        let blocks = line["message"]["content"].as_array().unwrap();
+        assert_eq!(blocks.len(), 1);
+        assert_eq!(blocks[0]["text"], "/review check @src/a.rs now\nthanks");
     }
 
     #[test]

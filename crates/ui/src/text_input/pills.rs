@@ -54,6 +54,10 @@ impl Pill {
         }
     }
 
+    pub fn range(&self) -> Range<usize> {
+        self.range.clone()
+    }
+
     pub(super) fn apply_edit(&mut self, edit: &Range<usize>, len: usize) -> bool {
         if edit.end <= self.range.start {
             self.range = self.range.start - edit.len() + len..self.range.end - edit.len() + len;

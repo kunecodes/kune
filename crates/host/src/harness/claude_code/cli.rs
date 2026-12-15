@@ -143,12 +143,15 @@ fn fetch_latest(base: &str) -> Result<Option<String>, HarnessError> {
     Ok(parse_version(&body))
 }
 
+pub(super) fn config_dir() -> Option<PathBuf> {
+    std::env::var_os("CLAUDE_CONFIG_DIR")
+        .map(PathBuf::from)
+        .or_else(|| std::env::home_dir().map(|home| home.join(".claude")))
+}
+
 // The channel `claude update` follows: `autoUpdatesChannel` in Claude's own settings.
 fn release_channel() -> &'static str {
-    let dir = std::env::var_os("CLAUDE_CONFIG_DIR")
-        .map(PathBuf::from)
-        .or_else(|| std::env::home_dir().map(|home| home.join(".claude")));
-    let channel = dir
+    let channel = config_dir()
         .and_then(|dir| std::fs::read_to_string(dir.join("settings.json")).ok())
         .and_then(|text| serde_json::from_str::<Value>(&text).ok())
         .and_then(|json| json.get("autoUpdatesChannel")?.as_str().map(str::to_owned));

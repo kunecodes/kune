@@ -6,7 +6,7 @@ use std::sync::{
 use protocol::{
     Access, Approval, ApprovalDecision, ApprovalId, ContentBlock, ContextUsage, EndReason,
     HarnessAccount, HarnessId, HarnessInfo, HarnessStatus, Item, ItemKind, ItemStatus, SessionId,
-    ThreadDelta, ThreadEvent, Timestamp, ToolCall, ToolKind, TurnId, TurnOutcome, Usage,
+    Skill, ThreadDelta, ThreadEvent, Timestamp, ToolCall, ToolKind, TurnId, TurnOutcome, Usage,
 };
 use serde_json::json;
 use tokio::sync::{mpsc, oneshot};
@@ -22,6 +22,7 @@ pub struct FakeHarness {
     hold: bool,
     ask: bool,
     ignore_stop: bool,
+    skills: Vec<Skill>,
     cli: Arc<FakeCli>,
 }
 
@@ -54,6 +55,7 @@ impl FakeHarness {
             hold: false,
             ask: false,
             ignore_stop: false,
+            skills: Vec::new(),
             cli: Arc::new(FakeCli {
                 signed_in: AtomicBool::new(true),
                 version: Mutex::new(Self::VERSION.to_owned()),
@@ -77,6 +79,12 @@ impl FakeHarness {
     // allowed for the session or the access is full.
     pub fn asking(mut self) -> Self {
         self.ask = true;
+        self
+    }
+
+    // What `skills` lists, whatever the root.
+    pub fn with_skills(mut self, skills: Vec<Skill>) -> Self {
+        self.skills = skills;
         self
     }
 
@@ -104,7 +112,12 @@ impl Harness for FakeHarness {
             default_model: None,
             access: vec![Access::Supervised, Access::FullAccess],
             status: HarnessStatus::default(),
+            skills: !self.skills.is_empty(),
         }
+    }
+
+    fn skills(&self, _root: &std::path::Path) -> Vec<Skill> {
+        self.skills.clone()
     }
 
     // Reports the model it was started with, as Claude Code does.

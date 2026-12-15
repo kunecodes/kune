@@ -87,6 +87,10 @@ pub struct HarnessInfo {
     /// Added in 0.11.
     #[serde(default)]
     pub status: HarnessStatus,
+    // Added in 0.14. Whether it has skills to list (`ListSkills`) and take
+    // (`ContentBlock::Skill`).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub skills: bool,
 }
 
 /// The CLI behind a harness, as the host last checked it (`RefreshHarnesses`).
@@ -392,6 +396,30 @@ pub enum ContentBlock {
     },
     /// Added in 0.7.
     Attachment(Attachment),
+    // Added in 0.14. One of the harness's skills (`ListSkills`), for it to use.
+    Skill {
+        name: String,
+    },
+    #[serde(other)]
+    Unknown,
+}
+
+// Added in 0.14. Something the harness does on request, from its own files.
+#[derive(Clone, PartialEq, Eq, Debug, Serialize, Deserialize)]
+pub struct Skill {
+    pub name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub description: Option<String>,
+    #[serde(default)]
+    pub scope: SkillScope,
+}
+
+#[derive(Clone, Copy, Default, PartialEq, Eq, Hash, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SkillScope {
+    User,
+    Project,
+    #[default]
     #[serde(other)]
     Unknown,
 }
@@ -721,6 +749,7 @@ mod tests {
             ],
             default_model: Some("big".into()),
             access: vec![],
+            skills: false,
             status: HarnessStatus::default(),
         };
         let fit = |model: Option<&str>, effort, fast_mode| {
@@ -787,6 +816,7 @@ mod tests {
             models: vec![],
             default_model: None,
             access: vec![],
+            skills: false,
             status: HarnessStatus {
                 latest_version: Some("2.1.347".into()),
                 ..HarnessStatus::default()
@@ -809,6 +839,7 @@ mod tests {
             models: vec![],
             default_model: None,
             access: vec![Access::Supervised, Access::FullAccess],
+            skills: false,
             status: HarnessStatus::default(),
         };
         let fit = |access| {

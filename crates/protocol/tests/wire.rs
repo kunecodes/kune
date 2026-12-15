@@ -66,7 +66,7 @@ fn golden_client_messages() {
         },
         json!({
             "type": "hello",
-            "version": { "major": 0, "minor": 13 },
+            "version": { "major": 0, "minor": 14 },
             "device_id": ID_1,
             "client_name": "MacBook",
             "client_version": "0.1.0",
@@ -200,7 +200,7 @@ fn golden_host_messages() {
         },
         json!({
             "type": "welcome",
-            "version": { "major": 0, "minor": 13 },
+            "version": { "major": 0, "minor": 14 },
             "host_id": ID_2,
             "host_name": "Studio",
             "host_version": "0.1.0",
@@ -474,6 +474,7 @@ fn golden_harness_status() {
             models: vec![],
             default_model: None,
             access: vec![],
+            skills: false,
             status: HarnessStatus {
                 checked: true,
                 path: Some("/bin/claude".into()),
@@ -583,6 +584,21 @@ fn every_message_round_trips() {
         request(Command::UpdateHarness {
             harness: HarnessId::CLAUDE_CODE,
         }),
+        request(Command::ListSkills {
+            harness: HarnessId::CLAUDE_CODE,
+            project_id: PROJECT,
+        }),
+        request(Command::SendMessage {
+            thread_id: THREAD,
+            content: vec![
+                ContentBlock::Skill {
+                    name: "deploy".into(),
+                },
+                ContentBlock::Text {
+                    text: " to staging".into(),
+                },
+            ],
+        }),
         ClientMessage::Unsubscribe {
             stream: Stream::Host,
         },
@@ -609,11 +625,13 @@ fn every_message_round_trips() {
         }],
         default_model: Some("gpt-5-codex".into()),
         access: vec![Access::Supervised, Access::FullAccess],
+        skills: false,
         status: HarnessStatus::default(),
     };
     let checked = HarnessInfo {
         available: true,
         version: Some("0.170.0".into()),
+        skills: true,
         status: HarnessStatus {
             checked: true,
             path: Some("/usr/local/bin/codex".into()),
@@ -661,6 +679,20 @@ fn every_message_round_trips() {
         }),
         response(Reply::Text {
             text: "Fix the build".into(),
+        }),
+        response(Reply::Skills {
+            skills: vec![
+                Skill {
+                    name: "deploy".into(),
+                    description: Some("Ships it".into()),
+                    scope: SkillScope::Project,
+                },
+                Skill {
+                    name: "pdf".into(),
+                    description: None,
+                    scope: SkillScope::User,
+                },
+            ],
         }),
         HostMessage::HostSnapshot {
             state: HostState {

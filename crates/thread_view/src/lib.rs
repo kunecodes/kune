@@ -1,12 +1,12 @@
 mod access;
 mod attachments;
 mod blocks;
+mod command_menu;
 mod composer;
 mod context;
 mod mention_menu;
 mod motion;
 mod questions;
-mod slash_menu;
 mod status;
 mod thread_view;
 mod timeline;
@@ -42,7 +42,7 @@ pub fn init(cx: &mut App) {
     markdown::warm_up();
     model_picker::init(cx);
     mention_menu::init(cx);
-    slash_menu::init(cx);
+    command_menu::init(cx);
     keymap::register(
         cx,
         [

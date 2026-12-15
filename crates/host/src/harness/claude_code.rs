@@ -3,6 +3,7 @@ mod generate;
 mod models;
 mod parser;
 mod process;
+mod skills;
 mod wire;
 
 use std::{
@@ -11,7 +12,7 @@ use std::{
     sync::{Arc, RwLock},
 };
 
-use protocol::{HarnessId, HarnessInfo, HarnessStatus, HostPath};
+use protocol::{HarnessId, HarnessInfo, HarnessStatus, HostPath, Skill};
 use tokio::process::Command;
 
 use self::{parser::Parser, process::Process};
@@ -106,7 +107,12 @@ impl Harness for ClaudeCode {
                 path: binary.as_deref().map(HostPath::from),
                 ..HarnessStatus::default()
             },
+            skills: true,
         }
+    }
+
+    fn skills(&self, root: &Path) -> Vec<Skill> {
+        skills::find(cli::config_dir().as_deref(), root)
     }
 
     fn check(&self) -> HarnessFuture<HarnessCheck> {

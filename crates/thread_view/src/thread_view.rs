@@ -17,7 +17,8 @@ use markdown::Markdown;
 use model_picker::ModelPicker;
 use protocol::{
     Access, ApprovalDecision, ApprovalId, AttachmentKind, ContentBlock, DEFAULT_THREAD_TITLE,
-    HarnessId, HarnessInfo, HostPath, ItemId, ItemKind, ItemStatus, ProjectId, RunConfig, ThreadId,
+    HarnessId, HarnessInfo, HostPath, ItemId, ItemKind, ItemStatus, ProjectId, RunConfig, Skill,
+    ThreadId,
 };
 use settings::Settings;
 use theme::ActiveTheme;
@@ -33,12 +34,12 @@ use crate::{
     access::{self, Flip},
     attachments::{self, Pending, PendingState, Thumbnail, Thumbnails},
     blocks::{self, Block, Fold},
+    command_menu::{self, CommandMenu, Entry, Kind, MenuEvent, SKILL_ICON},
     composer::{self, SendMode, Shape},
     context,
     mention_menu::{FilePicked, MentionMenu},
     motion::{self, Heights, Measured, Motion},
     questions::QuestionForm,
-    slash_menu::{self, CommandPicked, SlashMenu},
     timeline::{self, Copied, Timeline, TurnStatus},
     title::{clean_generated, title_from_message, title_prompt},
 };
@@ -109,17 +110,20 @@ impl Outgoing {
         let mut blocks = Vec::new();
         let mut start = text.len() - text.trim_start().len();
         // A command's pill goes as its text, which the harness runs.
-        let files = (self.draft.pill_ranges()).filter(|range| text[range.clone()].starts_with('@'));
-        for range in files {
+        for range in self.draft.pill_ranges() {
+            let name = &text[range.start + 1..range.end];
+            let block = match &text[range.start..range.start + 1] {
+                "@" => ContentBlock::FileRef { path: name.into() },
+                "$" => ContentBlock::Skill { name: name.into() },
+                _ => continue,
+            };
             if start < range.start {
                 blocks.push(ContentBlock::Text {
                     text: text[start..range.start].to_owned(),
                 });
             }
             start = range.end;
-            blocks.push(ContentBlock::FileRef {
-                path: text[range.start + 1..range.end].into(),
-            });
+            blocks.push(block);
         }
         let tail = text[start..].trim_end();
         if !tail.is_empty() {
@@ -149,7 +153,7 @@ impl Outgoing {
 
     fn auto_title(&self) -> Option<AutoTitle> {
         let text = self.draft.value().trim();
-        if let Some((range, command)) = slash_menu::leading(text)
+        if let Some((range, command)) = command_menu::leading(text)
             && text[range.end..].trim().is_empty()
             && self.attachments.is_empty()
         {
@@ -185,7 +189,7 @@ pub struct ThreadView {
     list: ListState,
     composer: Entity<TextInput>,
     mention_menu: Entity<MentionMenu>,
-    slash_menu: Entity<SlashMenu>,
+    command_menu: Entity<CommandMenu>,
     shape: Shape,
     access_flip: Flip,
     expanded: HashSet<Fold>,
@@ -285,6 +289,7 @@ impl ThreadView {
                 .max_rows(12)
                 .submit_on_enter(true)
                 .word_trigger('@')
+                .word_trigger('$')
                 .start_trigger('/')
                 .bordered(false)
                 .filled(false)
@@ -292,7 +297,7 @@ impl ThreadView {
         });
 
         let mention_menu = cx.new(|cx| MentionMenu::new(window, cx));
-        let slash_menu = cx.new(|cx| SlashMenu::new(window, cx));
+        let command_menu = cx.new(|cx| CommandMenu::new(window, cx));
         let _subscriptions = vec![
             cx.subscribe_in(
                 &mention_menu,
@@ -312,13 +317,24 @@ impl ThreadView {
                 },
             ),
             cx.subscribe_in(
-                &slash_menu,
+                &command_menu,
                 window,
-                |this, _, picked: &CommandPicked, window, cx| {
-                    let command = picked.0;
-                    this.composer.update(cx, |input, cx| {
-                        let text = format!("/{}", command.name);
-                        input.insert_pill(&text, command.name, command.icon, window, cx);
+                |this, _, event: &MenuEvent, window, cx| {
+                    this.composer.update(cx, |input, cx| match event {
+                        MenuEvent::Picked(Entry::Command(command)) => {
+                            let text = format!("/{}", command.name);
+                            input.insert_pill(&text, command.name, command.icon, window, cx);
+                        }
+                        MenuEvent::Picked(Entry::Skill(skill)) => {
+                            let text = format!("${}", skill.name);
+                            input.insert_pill(&text, &skill.name, SKILL_ICON, window, cx);
+                        }
+                        // `$` is also just a dollar sign, so it comes back unless picked.
+                        MenuEvent::Dismissed {
+                            kind: Kind::Skills,
+                            query,
+                        } => input.insert_text(&format!("${query}"), window, cx),
+                        MenuEvent::Dismissed { .. } => {}
                     });
                     this.focus_composer(window, cx);
                 },
@@ -340,10 +356,17 @@ impl ThreadView {
                             (this.composer)
                                 .update(cx, |input, cx| input.insert_text("/", window, cx));
                         } else {
-                            this.slash_menu
-                                .update(cx, |menu, cx| menu.open(commands, cx));
+                            (this.command_menu)
+                                .update(cx, |menu, cx| menu.open_commands(commands, cx));
                         }
                     }
+                    TextInputEvent::WordTriggered('$') => match this.list_skills(cx) {
+                        Some(load) => {
+                            (this.command_menu).update(cx, |menu, cx| menu.open_skills(load, cx))
+                        }
+                        None => (this.composer)
+                            .update(cx, |input, cx| input.insert_text("$", window, cx)),
+                    },
                     TextInputEvent::Changed | TextInputEvent::Focused | TextInputEvent::Blurred => {
                         cx.notify()
                     }
@@ -359,7 +382,7 @@ impl ThreadView {
             list,
             composer,
             mention_menu,
-            slash_menu,
+            command_menu,
             shape: Shape::default(),
             access_flip: Flip::default(),
             expanded: HashSet::new(),
@@ -1337,15 +1360,31 @@ impl ThreadView {
         Some(item)
     }
 
-    fn slash_commands(&self, cx: &App) -> Vec<slash_menu::SlashCommand> {
+    fn slash_commands(&self, cx: &App) -> Vec<command_menu::SlashCommand> {
         let host = self.host_store.read(cx);
         let harness = match &self.mode {
             Mode::Draft(draft) => Some(&draft.harness),
             Mode::Thread(opened) => host.thread(opened.thread_id).map(|thread| &thread.harness),
         };
         harness.map_or_else(Vec::new, |harness| {
-            slash_menu::commands(harness, !self.blocks.is_empty())
+            command_menu::commands(harness, !self.blocks.is_empty())
         })
+    }
+
+    // `None` while the harness is unknown or has no skills.
+    fn list_skills(&self, cx: &App) -> Option<Task<Result<Vec<Skill>, ClientError>>> {
+        let host = self.host_store.read(cx);
+        let (harness, project_id) = match &self.mode {
+            Mode::Draft(draft) => (draft.harness.clone(), draft.project_id),
+            Mode::Thread(opened) => {
+                let thread = host.thread(opened.thread_id)?;
+                (thread.harness.clone(), thread.project_id)
+            }
+        };
+        if !host.harness(&harness)?.skills {
+            return None;
+        }
+        Some(Client::global(cx).list_skills(harness, project_id, cx))
     }
 
     // The harness and the config as picked (unfitted); `None` until the harness is known.
@@ -1723,7 +1762,7 @@ impl ThreadView {
                             .children(self.approval_card(window, cx)),
                     )
                     .child(self.mention_menu.clone())
-                    .child(self.slash_menu.clone())
+                    .child(self.command_menu.clone())
                     .child(self.composer_box(window, cx))
                     .child(self.composer_footer(window, cx)),
             )

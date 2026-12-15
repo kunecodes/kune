@@ -274,7 +274,7 @@ pub struct TextInput {
     min_rows: usize,
     max_rows: usize,
     submit_on_enter: bool,
-    word_trigger: Option<char>,
+    word_triggers: Vec<char>,
     start_trigger: Option<char>,
     selected_range: Range<usize>,
     selection_reversed: bool,
@@ -345,7 +345,7 @@ impl TextInput {
             min_rows: 3,
             max_rows: 10,
             submit_on_enter: false,
-            word_trigger: None,
+            word_triggers: Vec::new(),
             start_trigger: None,
             selected_range: 0..0,
             selection_reversed: false,
@@ -369,6 +369,15 @@ impl TextInput {
     pub fn placeholder(mut self, placeholder: impl Into<SharedString>) -> Self {
         self.placeholder = placeholder.into();
         self
+    }
+
+    pub fn set_placeholder(
+        &mut self,
+        placeholder: impl Into<SharedString>,
+        cx: &mut Context<Self>,
+    ) {
+        self.placeholder = placeholder.into();
+        cx.notify();
     }
 
     pub fn text(mut self, text: impl Into<SharedString>) -> Self {
@@ -460,7 +469,7 @@ impl TextInput {
     }
 
     pub fn word_trigger(mut self, trigger: char) -> Self {
-        self.word_trigger = Some(trigger);
+        self.word_triggers.push(trigger);
         self
     }
 
@@ -1389,7 +1398,7 @@ impl EntityInputHandler for TextInput {
         let before = &self.content[..range.start];
         let triggered = typed.filter(|&typed| {
             (self.start_trigger == Some(typed) && before.trim().is_empty())
-                || (self.word_trigger == Some(typed)
+                || (self.word_triggers.contains(&typed)
                     && (before.is_empty() || before.ends_with(char::is_whitespace)))
         });
         if let Some(trigger) = triggered {

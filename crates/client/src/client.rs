@@ -9,7 +9,8 @@ use gpui::{App, AppContext, AsyncApp, Entity, Global, Image, ImageFormat, Task, 
 use protocol::{
     ApprovalDecision, ApprovalId, Attachment, ClientMessage, Command, ContentBlock, DeviceId,
     ErrorCode, HarnessId, HarnessInfo, HostMessage, HostPath, Project, ProjectIcon, ProjectId,
-    ProtocolError, ProtocolVersion, Reply, RequestId, RunConfig, Seq, Stream, Thread, ThreadId,
+    ProtocolError, ProtocolVersion, Reply, RequestId, RunConfig, Seq, Skill, Stream, Thread,
+    ThreadId,
 };
 use tokio::sync::mpsc::{self, error::TrySendError};
 
@@ -335,6 +336,30 @@ impl Client {
         self.request_as(command, cx, |reply| match reply {
             Reply::Text { text } => Some(text),
             _ => None,
+        })
+    }
+
+    // Empty from a host too old to list them.
+    pub fn list_skills(
+        &self,
+        harness: HarnessId,
+        project_id: ProjectId,
+        cx: &App,
+    ) -> Task<Result<Vec<Skill>, ClientError>> {
+        let request = self.request(
+            Command::ListSkills {
+                harness,
+                project_id,
+            },
+            cx,
+        );
+        cx.spawn(async move |_| match request.await {
+            Ok(Reply::Skills { skills }) => Ok(skills),
+            Ok(_) => Err(ClientError::UnexpectedReply),
+            Err(ClientError::Command(error)) if error.code == ErrorCode::Unsupported => {
+                Ok(Vec::new())
+            }
+            Err(error) => Err(error),
         })
     }
 
