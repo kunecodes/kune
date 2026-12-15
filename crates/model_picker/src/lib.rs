@@ -626,6 +626,7 @@ impl State {
                             .filter(|_| active)
                             .map(|description| {
                                 div()
+                                    .flex_1()
                                     .min_w_0()
                                     .truncate()
                                     .text_size(px(11.))
