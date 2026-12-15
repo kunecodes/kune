@@ -63,6 +63,7 @@ pub struct ModelPicker {
     config: RunConfig,
     radius: Pixels,
     model_only: bool,
+    slim: bool,
     side: Side,
     align: Align,
     trigger: Option<TriggerFn>,
@@ -78,6 +79,7 @@ impl ModelPicker {
             config,
             radius: px(6.),
             model_only: false,
+            slim: false,
             side: Side::Top,
             align: Align::End,
             trigger: None,
@@ -92,6 +94,12 @@ impl ModelPicker {
 
     pub fn model_only(mut self, model_only: bool) -> Self {
         self.model_only = model_only;
+        self
+    }
+
+    // A quieter chip: all muted, no harness mark.
+    pub fn slim(mut self, slim: bool) -> Self {
+        self.slim = slim;
         self
     }
 
@@ -149,6 +157,9 @@ impl RenderOnce for ModelPicker {
                     .child(trigger(&trigger_state, cx))
                     .child(anchor.probe())
                     .into_any_element()
+            }
+            None if self.slim => {
+                slim_chip(&props, self.radius, open, anchor, cx).into_any_element()
             }
             None => chip(&props, self.radius, anchor, cx).into_any_element(),
         };
@@ -845,6 +856,51 @@ fn chip(props: &Props, radius: Pixels, anchor: Anchor, cx: &App) -> impl IntoEle
                 .text_color(colors.muted)
                 .group_hover("model-picker-trigger", move |style| style.text_color(text)),
         )
+        .child(anchor.probe())
+}
+
+fn slim_chip(
+    props: &Props,
+    radius: Pixels,
+    open: bool,
+    anchor: Anchor,
+    cx: &App,
+) -> impl IntoElement {
+    let colors = &cx.theme().colors;
+    let (hover, text) = (colors.hover, colors.text);
+    let color = if open { text } else { colors.muted };
+    let group = "model-picker-trigger";
+    let quiet = move |icon: Icon| {
+        icon.icon_size(IconSize::Small)
+            .text_color(color)
+            .group_hover(group, move |style| style.text_color(text))
+    };
+    // The harness's mark keeps its brand color.
+    let mark = match props.config.fast_mode && !props.model_only {
+        true => quiet(Icon::new(IconName::Bolt)),
+        false => harness_mark(&props.harness.id),
+    };
+    let effort =
+        (props.config.effort).filter(|_| !props.model_only && !props.model.efforts.is_empty());
+    div()
+        .id("model-picker-trigger")
+        .group(group)
+        .flex_none()
+        .h(CHIP)
+        .px(px(8.))
+        .flex()
+        .items_center()
+        .gap(px(6.))
+        .rounded(radius)
+        .text_size(TEXT)
+        .text_color(color)
+        .whitespace_nowrap()
+        .cursor_pointer()
+        .when(open, |this| this.bg(hover))
+        .hover(move |style| style.bg(hover).text_color(text))
+        .child(mark)
+        .child(props.model.label.clone())
+        .children(effort.map(|effort| div().ml(px(2.)).child(effort_label(effort))))
         .child(anchor.probe())
 }
 

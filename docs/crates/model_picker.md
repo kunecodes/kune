@@ -9,6 +9,7 @@ A harness's models in a popover card: the composer's model chip (see [thread_vie
   - `.on_change(|config, window, cx| ...)`: called with the whole new config (fitted) on each change.
   - `.radius(px)`: the default chip's corners (default 6px).
   - `.model_only(bool)`: just the model: no fast mode or effort rows, the chip leaves them out, and picking a model closes the card.
+  - `.slim(bool)`: the slim chip instead of the default one.
   - `.placement(side, align)`: where the card opens (default `Top`, `End`).
   - `.trigger(|state: &TriggerState, cx| -> AnyElement)`: replaces the chip. `TriggerState` has the `harness`, the shown `model`, the fitted `config` and whether it's `open`. The picker adds the click and an anchor for outside clicks.
 - `harness_mark(&HarnessId) -> Icon`: the harness's brand mark (`ui::harness_icon`), or a chat bubble.
@@ -16,6 +17,7 @@ A harness's models in a popover card: the composer's model chip (see [thread_vie
 ## Behavior
 
 - The chip: the harness's mark (Claude's, in its orange; a bolt instead while fast mode is on), the model's label in medium `text`, the effort muted, and a chevron; 13px, 28px tall, `hover` on hover.
+- The slim chip: the harness's mark (a bolt while fast mode is on) and the model's label, then the effort 8px on; no chevron. Everything but the mark (in its brand color) `muted`, brightening to `text` with a `hover` background on hover (open: `text` and `hover`); 13px regular, 28px tall.
 - Clicking the trigger opens a [`Popover`](ui.md#popover) 8px off: a 288px card.
   - Tabs (28px icon buttons) jump to the starred models (a filled star) or the harness's (its mark), with a tooltip; the lit one is the highlighted row's group. Hidden while searching or with only one group.
   - A search field ("Search models…", focused as it opens, and again on any press inside the card) over a rule; it filters by label and ID and resets the highlight to the first row.

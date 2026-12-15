@@ -23,7 +23,7 @@ One open thread, or a new thread's draft, as a workspace tab: the timeline above
 │ │ Message                                   │ │
 │ │                                     [↑]  │ │  send, or stop during a turn
 │ ╰───────────────────────────────────────────╯ │
-│                             Supervised  ◔     │  footer: access, context meter
+│           ✳ Opus 4.5  High  ⊡ Supervised  ◔   │  footer: model, effort, access, context
 └───────────────────────────────────────────────┘
 ```
 
@@ -86,8 +86,8 @@ One open thread, or a new thread's draft, as a workspace tab: the timeline above
   - Two rows (14px corners): the field across the full width, its text lined up with the paperclip, and the controls as a toolbar under it (paperclip left, the rest right).
   - Two rows with attachments (they sit above the field), or once the text (or placeholder) has a newline, is wider on one line than the one-row field leaves it (`TextInput::line_width`), or that field would be under 128px. The deck's and the controls' widths are measured each frame with a `canvas`; until the deck is laid out it stays one row.
   - A change of shape animates over 200ms (ease-out quint; none with reduced motion), starting from where the last frame drew things, so a change mid-way turns around smoothly. The corners ease between the shapes; the controls' stay concentric (the box's radius less 7px, at most a circle). The deck shows through a frame anchored at its bottom whose height eases between the two shapes' heights, so the controls' row stays put while the top grows or shrinks, and the field is drawn offset from its new place, easing from where the old shape had it. The target heights and field positions are worked out (one row: 32px; two rows: `TextInput::height_at` the deck's width, plus 4px and the 32px toolbar), since the new shape isn't laid out yet on the frame it starts.
-- Controls are 28px: the paperclip (ghost, "Attach files", opens the file picker; see [Attachments](#attachments)), the [model picker](#model-picker) and send.
-- Under the composer, a footer row right-aligned, 4px from it and 4px in from its sides: the [access chip](#access) (8px corners) and the [context meter](#context-meter).
+- Controls are 28px: the paperclip (ghost, "Attach files", opens the file picker; see [Attachments](#attachments)) and send.
+- Under the composer, a footer row right-aligned, 4px from it and 4px in from its sides: the [model picker](#model-picker), the [access chip](#access) (8px corners) and the [context meter](#context-meter).
 - Send (accent, arrow up) is `hover` with a muted arrow while there's neither text nor an attachment, while an attachment is still uploading or failed, while a send is in flight (spinner), and while a turn runs. Typing still works during a turn; the host refuses `SendMessage` then anyway.
 - Sending clears the composer and calls `Client::send_message` with a text block (unless the text is blank) and an `Attachment` block per attachment. If that fails, the text and the attachments come back, unless something new was typed or attached meanwhile, and the error shows in red under the composer until the next send.
 - While `active_turn` is set the button is Stop (accent, filled square), which calls `Client::interrupt`. Escape does the same; when no turn runs (and in a draft), escape passes on.
@@ -119,7 +119,7 @@ One open thread, or a new thread's draft, as a workspace tab: the timeline above
 
 ## Model picker
 
-The [`model_picker`](model_picker.md) crate's `ModelPicker` with its default chip, opening above it, right-aligned, its corners the composer's control radius. Nothing shows while the harness is unknown (before the first snapshot). Closing it hands focus back to the composer.
+The [`model_picker`](model_picker.md) crate's `ModelPicker` with its slim chip, in the composer's footer left of the access chip, opening above it, right-aligned, 8px corners. Nothing shows while the harness is unknown (before the first snapshot). Closing it hands focus back to the composer.
 
 - Each change calls `on_change` with the whole new config. A draft keeps it and creates its thread with it; a thread sends `Client::set_thread_config` (an error shows under the composer). The host restarts the thread's session with it at the next message.
 
@@ -134,7 +134,7 @@ The [`model_picker`](model_picker.md) crate's `ModelPicker` with its default chi
 | Auto | shield with a check |
 | Full access | unlocked lock |
 
-- The chip: icon and label, 13px, muted, brightening to `text` on hover; full access is `warning` and stays so. `hover` background on hover, none otherwise. The tooltip is the level's name with the `CycleAccess` keys.
+- The chip: icon and label, 13px, muted, brightening to `text` on hover. `hover` background on hover, none otherwise. The tooltip is the level's name with the `CycleAccess` keys.
 - A click, or `CycleAccess` (`shift-tab`), goes to the harness's next level, wrapping; with one level the chip doesn't click. `.cycle_access(cx)` (pub, `false` with nowhere to go) does it; the app shell calls it on the active tab when focus is outside the view. Only the access changes in the config, through the same path as the model picker: a draft keeps it, a thread sends `Client::set_thread_config`, and the host passes it to a running session at once (mid-turn too), without restarting it.
 - The level picked becomes `settings.default_access`, which a new draft starts with, so it lasts across restarts (a thread's own is stored with it on the host).
 - Whatever changes it (a click, the keys, another client), the new level rises 6px into place and fades in over 220ms (ease-out quint; none with reduced motion).

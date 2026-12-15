@@ -1309,6 +1309,7 @@ impl ThreadView {
         let (harness, config) = self.harness_config(cx)?;
         let picker = ModelPicker::new("composer-model", harness, &config)
             .radius(radius)
+            .slim(true)
             .on_change(
                 cx.listener(|this, config: &RunConfig, _, cx| this.set_config(config.clone(), cx)),
             );
@@ -1611,6 +1612,7 @@ impl ThreadView {
         let context = (self.store())
             .and_then(|store| store.read(cx).context())
             .map(context::meter);
+        let picker = self.model_picker(px(8.), cx);
         let access = self.access_trigger(px(8.), window, cx);
         div()
             .flex()
@@ -1619,6 +1621,7 @@ impl ThreadView {
             .gap(px(2.))
             .pt(px(4.))
             .px(px(4.))
+            .children(picker)
             .children(access)
             .children(context)
     }
@@ -1641,7 +1644,6 @@ impl ThreadView {
                 sending: self.sending,
             }
         };
-        let picker = self.model_picker(frame.control_radius, cx);
         let stop = matches!(mode, SendMode::Stop { .. });
         let send = composer::send_button(
             mode,
@@ -1659,7 +1661,6 @@ impl ThreadView {
             .flex()
             .items_center()
             .gap(px(2.))
-            .children(picker)
             .child(send)
             .child(self.shape.measure_controls());
         let attach = composer::attach_button(

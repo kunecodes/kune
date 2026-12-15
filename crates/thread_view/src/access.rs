@@ -87,10 +87,7 @@ pub(crate) fn trigger(
     cx: &App,
 ) -> impl IntoElement {
     let colors = &cx.theme().colors;
-    let (hover, text) = (colors.hover, colors.text);
-    // Full access stays orange, hovered or not; the rest are muted and brighten on hover.
-    let warning = (access == Access::FullAccess).then_some(colors.warning);
-    let color = warning.unwrap_or(colors.muted);
+    let (hover, text, color) = (colors.hover, colors.text, colors.muted);
 
     let tooltip = Tooltip::new(label(access)).side(Side::Top);
     let tooltip = match keys.filter(|_| next.is_some()) {
@@ -119,16 +116,12 @@ pub(crate) fn trigger(
                 .flex()
                 .items_center()
                 .gap(px(6.))
-                .when(warning.is_none(), |this| {
-                    this.group_hover("composer-access", move |style| style.text_color(text))
-                })
+                .group_hover("composer-access", move |style| style.text_color(text))
                 .child(
                     Icon::new(icon(access))
                         .icon_size(IconSize::Small)
                         .text_color(color)
-                        .when(warning.is_none(), |icon| {
-                            icon.group_hover("composer-access", move |style| style.text_color(text))
-                        }),
+                        .group_hover("composer-access", move |style| style.text_color(text)),
                 )
                 .child(label(access)),
         )
