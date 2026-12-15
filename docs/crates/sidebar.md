@@ -30,11 +30,12 @@ The left sidebar: every project from the `HostStore` as a collapsible group of i
 ## Rows
 
 - The nav buttons: rows like the others (never selected), a muted 16px icon, the label, and the shortcut as muted `XSmall` plain text (`Ctrl+N`, `ui::keys_text`). 10px below them, the projects.
-- Each project is a row with its icon, its name, and a "New thread" button that shows on hover or while it's selected. The icon is the image `Client::project_icon` finds in the project folder (14px, 3px corners), or else a muted folder icon (also when the image won't decode); while the row is hovered, a chevron takes its place. Icons load for every project when a snapshot arrives (each connect, so a newly added favicon shows up after a restart), and when a project is added or updated; a failed load keeps the old icon. Clicking the row collapses or expands it. Under it, its active threads, most recently updated first, then an "Archived" row with a count, collapsed by default, and under that the archived threads.
+- Each project is a row with its icon, its name, and a "New thread" button that shows on hover or while it's selected. The icon is the image `Client::project_icon` finds in the project folder (14px, 3px corners), or else a muted folder icon (also when the image won't decode); while the row is hovered, a chevron takes its place. Icons load for every project when a snapshot arrives (each connect, so a newly added favicon shows up after a restart), and when a project is added or updated; a failed load keeps the old icon. Clicking the row collapses or expands it. Below the active threads, an "Archived" row with a count expands to show archived threads. It starts closed.
+- Each project shows its five most recently updated active threads. Older threads stay above the toggle if open in the active tab, running or awaiting approval. The compact list also keeps the sidebar selection visible. A muted link aligned with the titles shows the number of hidden threads, such as "Show 3 more". It brightens on hover without an underline. Clicking it restores the full list in date order, with "Show less" at the end. Expanding with the keyboard selects the first newly revealed thread.
 - Each thread row has a `ThreadStatusIcon` with the thread's harness (so an idle thread shows its harness's mark), the title (muted unless selected) and how long ago it was updated ("now", "5m", "3h", "2d", "1w", "4mo", "2y"). Clicking shows it in the active tab (or activates the tab already showing it); ctrl-click (cmd on macOS) or middle-click opens it in a new tab. Focus stays in the sidebar.
 - Rows are 28px with 6px corners. The selected one has the `hover` background; others get it at 60% on hover. Threads are indented 24px, archived threads 40px.
 - Relative times re-render every 30 seconds.
-- Collapsed projects and open archive groups aren't saved yet.
+- Collapsed projects, expanded thread lists and open archive groups aren't saved yet.
 
 ## Empty states
 
@@ -58,15 +59,15 @@ The sidebar takes focus on a left mouse down anywhere in it (except in the renam
 | Key | Does |
 | --- | --- |
 | up / down | Moves the selection through the visible rows (stops at the ends) and scrolls it into view |
-| enter | Opens a thread and focuses its composer; collapses or expands a project or the archived group |
-| left | Collapses a project or the archived group; on a thread, selects its parent row |
-| right | Expands a project or the archived group |
+| enter | Opens a thread and focuses its composer; collapses or expands a project, older threads or the archived group |
+| left | Collapses a project, older threads or the archived group; on a thread, selects its parent row |
+| right | Expands a project, older threads or the archived group |
 
 The selection follows the active tab; a new thread's draft selects its project. Keys do nothing while renaming.
 
 ## Tests
 
-`relative_time` has unit tests. The rest is covered by running the app.
+`relative_time` and the compact and expanded thread lists have unit tests. The rest is covered by running the app.
 
 ## Dependencies
 

@@ -13,7 +13,7 @@ use gpui::{
     Subscription, Task, Transformation, WeakEntity, Window, div, img, prelude::FluentBuilder, px,
     radians,
 };
-use protocol::{Project, ProjectId, Thread, ThreadId, Timestamp};
+use protocol::{Project, ProjectId, Thread, ThreadId, ThreadStatus, Timestamp};
 use theme::{ActiveTheme, ThemeColors};
 use thread_view::ThreadStatusIcon;
 use ui::{
@@ -27,6 +27,7 @@ use crate::{
     CONTEXT, Collapse, Confirm, Expand, SelectNext, SelectPrev, relative_time::relative_time,
 };
 
+const RECENT_THREADS: usize = 5;
 const ROW_HEIGHT: gpui::Pixels = px(28.);
 const PROJECT_ICON_SIZE: gpui::Pixels = px(14.);
 const PROJECT_INDENT: gpui::Pixels = px(8.);
@@ -38,8 +39,54 @@ const TICK: Duration = Duration::from_secs(30);
 enum Row {
     Project(ProjectId),
     Thread(ThreadId),
+    More(ProjectId),
     /// The collapsible group of a project's archived threads.
     Archived(ProjectId),
+}
+
+#[derive(Default)]
+struct Rows {
+    items: Vec<Row>,
+    counts: HashMap<Row, usize>,
+    first_hidden: Option<ThreadId>,
+}
+
+impl Rows {
+    fn active_threads(
+        &mut self,
+        project: ProjectId,
+        threads: &[&Thread],
+        expanded: bool,
+        active: Option<Row>,
+        selected: Option<Row>,
+    ) {
+        let (recent, older) = threads.split_at(threads.len().min(RECENT_THREADS));
+        self.items
+            .extend(recent.iter().map(|thread| Row::Thread(thread.id)));
+        let mut more = 0;
+        for thread in older {
+            let row = Row::Thread(thread.id);
+            let keep = Some(row) == active
+                || (!expanded && Some(row) == selected)
+                || matches!(
+                    thread.status,
+                    ThreadStatus::Running | ThreadStatus::AwaitingApproval
+                );
+            if !keep {
+                if more == 0 && selected == Some(Row::More(project)) {
+                    self.first_hidden = Some(thread.id);
+                }
+                more += 1;
+            }
+            if expanded || keep {
+                self.items.push(row);
+            }
+        }
+        if more > 0 {
+            self.items.push(Row::More(project));
+            self.counts.insert(Row::More(project), more);
+        }
+    }
 }
 
 // A draft selects its project.
@@ -88,6 +135,7 @@ pub struct Sidebar {
     scroll: ScrollHandle,
     nav: Vec<NavItem>,
     collapsed: HashSet<ProjectId>,
+    expanded_threads: HashSet<ProjectId>,
     archived_open: HashSet<ProjectId>,
     selected: Option<Row>,
     renaming: Option<Rename>,
@@ -115,6 +163,7 @@ impl Sidebar {
                     this.load_icon(*id, cx)
                 }
                 HostStoreEvent::ProjectRemoved(id) => {
+                    this.expanded_threads.remove(id);
                     this.icons.remove(id);
                     this.icon_tasks.remove(id);
                 }
@@ -146,6 +195,7 @@ impl Sidebar {
             scroll: ScrollHandle::new(),
             nav,
             collapsed: HashSet::new(),
+            expanded_threads: HashSet::new(),
             archived_open: HashSet::new(),
             selected,
             renaming: None,
@@ -206,7 +256,7 @@ impl Sidebar {
     pub fn selected_project(&self, cx: &App) -> Option<ProjectId> {
         let store = self.host_store.read(cx);
         let selected = match self.selected? {
-            Row::Project(id) | Row::Archived(id) => Some(id),
+            Row::Project(id) | Row::More(id) | Row::Archived(id) => Some(id),
             Row::Thread(id) => store.thread(id).map(|thread| thread.project_id),
         };
         selected
@@ -214,22 +264,32 @@ impl Sidebar {
             .or_else(|| store.projects().first().map(|project| project.id))
     }
 
-    fn rows(&self, cx: &App) -> Vec<Row> {
+    fn rows(&self, cx: &App) -> Rows {
         let store = self.host_store.read(cx);
-        let mut rows = Vec::new();
+        let active = active_row(&Workspace::global(cx), cx);
+        let mut rows = Rows::default();
         for project in store.projects() {
-            rows.push(Row::Project(project.id));
+            rows.items.push(Row::Project(project.id));
             if self.collapsed.contains(&project.id) {
                 continue;
             }
             let threads = store.threads(project.id);
-            rows.extend(threads.active.iter().map(|thread| Row::Thread(thread.id)));
+            rows.active_threads(
+                project.id,
+                &threads.active,
+                self.expanded_threads.contains(&project.id),
+                active,
+                self.selected,
+            );
             if threads.archived.is_empty() {
                 continue;
             }
-            rows.push(Row::Archived(project.id));
+            rows.items.push(Row::Archived(project.id));
+            rows.counts
+                .insert(Row::Archived(project.id), threads.archived.len());
             if self.archived_open.contains(&project.id) {
-                rows.extend(threads.archived.iter().map(|thread| Row::Thread(thread.id)));
+                rows.items
+                    .extend(threads.archived.iter().map(|thread| Row::Thread(thread.id)));
             }
         }
         rows
@@ -237,7 +297,7 @@ impl Sidebar {
 
     fn select(&mut self, row: Row, cx: &mut Context<Self>) {
         self.selected = Some(row);
-        if let Some(ix) = self.rows(cx).iter().position(|r| *r == row) {
+        if let Some(ix) = self.rows(cx).items.iter().position(|r| *r == row) {
             self.scroll.scroll_to_item(ix);
         }
         cx.notify();
@@ -247,7 +307,7 @@ impl Sidebar {
         if self.renaming.is_some() {
             return;
         }
-        let rows = self.rows(cx);
+        let rows = self.rows(cx).items;
         if rows.is_empty() {
             return;
         }
@@ -274,6 +334,10 @@ impl Sidebar {
         match self.selected {
             Some(Row::Thread(id)) => open_thread(id, false, true, window, cx),
             Some(Row::Project(id)) => self.toggle_project(id, cx),
+            Some(Row::More(id)) => {
+                let expanded = self.expanded_threads.contains(&id);
+                self.set_expanded(id, !expanded, cx);
+            }
             Some(Row::Archived(id)) => self.toggle_archived(id, cx),
             None => {}
         }
@@ -287,7 +351,10 @@ impl Sidebar {
                 }
             }
             Some(Row::Archived(id)) if self.archived_open.remove(&id) => cx.notify(),
-            Some(Row::Archived(id)) => self.select(Row::Project(id), cx),
+            Some(Row::More(id)) if self.expanded_threads.contains(&id) => {
+                self.set_expanded(id, false, cx)
+            }
+            Some(Row::More(id) | Row::Archived(id)) => self.select(Row::Project(id), cx),
             Some(Row::Thread(id)) => {
                 let Some(thread) = self.host_store.read(cx).thread(id) else {
                     return;
@@ -306,6 +373,9 @@ impl Sidebar {
     fn expand(&mut self, _: &Expand, _: &mut Window, cx: &mut Context<Self>) {
         match self.selected {
             Some(Row::Project(id)) if self.collapsed.remove(&id) => cx.notify(),
+            Some(Row::More(id)) if !self.expanded_threads.contains(&id) => {
+                self.set_expanded(id, true, cx)
+            }
             Some(Row::Archived(id)) if self.archived_open.insert(id) => cx.notify(),
             _ => {}
         }
@@ -314,6 +384,27 @@ impl Sidebar {
     fn toggle_project(&mut self, id: ProjectId, cx: &mut Context<Self>) {
         if !self.collapsed.remove(&id) {
             self.collapsed.insert(id);
+        }
+        cx.notify();
+    }
+
+    fn set_expanded(&mut self, id: ProjectId, expanded: bool, cx: &mut Context<Self>) {
+        let link = Row::More(id);
+        if expanded {
+            let first = (self.selected == Some(link))
+                .then(|| self.rows(cx).first_hidden)
+                .flatten();
+            self.expanded_threads.insert(id);
+            if let Some(first) = first {
+                self.select(Row::Thread(first), cx);
+                return;
+            }
+        } else {
+            self.expanded_threads.remove(&id);
+            if self.selected == Some(link) {
+                self.select(link, cx);
+                return;
+            }
         }
         cx.notify();
     }
@@ -646,6 +737,40 @@ impl Sidebar {
             .into_any_element()
     }
 
+    fn more_link(
+        &self,
+        id: ProjectId,
+        count: usize,
+        selected: bool,
+        colors: &ThemeColors,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let expanded = self.expanded_threads.contains(&id);
+        let text = colors.text;
+        div()
+            .flex_none()
+            .flex()
+            .pl(THREAD_INDENT + IconSize::Small.px() + px(6.))
+            .child(
+                div()
+                    .id(row_id("more", id))
+                    .py(px(4.))
+                    .text_size(TextSize::Small.px())
+                    .text_color(if selected { text } else { colors.muted })
+                    .cursor_pointer()
+                    .hover(move |style| style.text_color(text))
+                    .on_click(
+                        cx.listener(move |this, _, _, cx| this.set_expanded(id, !expanded, cx)),
+                    )
+                    .child(if expanded {
+                        "Show less".to_owned()
+                    } else {
+                        format!("Show {count} more")
+                    }),
+            )
+            .into_any_element()
+    }
+
     fn archived_row(
         &self,
         project_id: ProjectId,
@@ -680,7 +805,11 @@ impl Sidebar {
     }
 
     fn list(&self, colors: &ThemeColors, cx: &mut Context<Self>) -> AnyElement {
-        let rows = self.rows(cx);
+        let Rows {
+            items: rows,
+            counts,
+            ..
+        } = self.rows(cx);
         let store = self.host_store.read(cx);
         let threads: HashMap<ThreadId, Thread> = rows
             .iter()
@@ -689,13 +818,10 @@ impl Sidebar {
                 _ => None,
             })
             .collect();
-        let projects: HashMap<ProjectId, (Project, usize)> = store
+        let projects: HashMap<ProjectId, Project> = store
             .projects()
             .iter()
-            .map(|project| {
-                let archived = store.threads(project.id).archived.len();
-                (project.id, (project.clone(), archived))
-            })
+            .map(|project| (project.id, project.clone()))
             .collect();
         let now = Timestamp::now();
 
@@ -704,14 +830,10 @@ impl Sidebar {
             .filter_map(|row| {
                 let selected = self.selected == Some(*row);
                 Some(match row {
-                    Row::Project(id) => {
-                        self.project_row(&projects.get(id)?.0, selected, colors, cx)
-                    }
+                    Row::Project(id) => self.project_row(projects.get(id)?, selected, colors, cx),
                     Row::Thread(id) => self.thread_row(threads.get(id)?, selected, now, colors, cx),
-                    Row::Archived(id) => {
-                        let count = projects.get(id)?.1;
-                        self.archived_row(*id, count, selected, colors, cx)
-                    }
+                    Row::More(id) => self.more_link(*id, counts[row], selected, colors, cx),
+                    Row::Archived(id) => self.archived_row(*id, counts[row], selected, colors, cx),
                 })
             })
             .collect();
@@ -973,4 +1095,78 @@ fn archive(thread_id: ThreadId, archived: bool, cx: &mut App) {
         }
     })
     .detach();
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn threads(project_id: ProjectId, count: usize) -> Vec<Thread> {
+        (0..count)
+            .map(|_| Thread {
+                id: ThreadId::generate(),
+                project_id,
+                title: String::new(),
+                harness: protocol::HarnessId::CLAUDE_CODE,
+                worktree: None,
+                status: ThreadStatus::Idle,
+                archived: false,
+                config: Default::default(),
+                created_at: Timestamp(1),
+                updated_at: Timestamp(1),
+            })
+            .collect()
+    }
+
+    #[test]
+    fn only_long_projects_get_a_toggle() {
+        let project = ProjectId::generate();
+        let threads = threads(project, RECENT_THREADS + 2);
+        let refs: Vec<_> = threads.iter().collect();
+        let mut rows = Rows::default();
+        rows.active_threads(project, &refs[..RECENT_THREADS], false, None, None);
+        let mut expected: Vec<_> = refs[..RECENT_THREADS]
+            .iter()
+            .map(|t| Row::Thread(t.id))
+            .collect();
+        assert_eq!(rows.items, expected);
+
+        let mut rows = Rows::default();
+        rows.active_threads(project, &refs, false, None, Some(Row::More(project)));
+        assert_eq!(rows.first_hidden, Some(refs[RECENT_THREADS].id));
+        assert_eq!(rows.counts[&Row::More(project)], 2);
+        expected.push(Row::More(project));
+        assert_eq!(rows.items, expected);
+
+        let mut rows = Rows::default();
+        rows.active_threads(project, &refs, true, None, None);
+        expected.pop();
+        expected.extend(refs[RECENT_THREADS..].iter().map(|t| Row::Thread(t.id)));
+        expected.push(Row::More(project));
+        assert_eq!(rows.items, expected);
+    }
+
+    #[test]
+    fn keeps_open_and_busy_threads_visible_and_restores_date_order() {
+        let project = ProjectId::generate();
+        let mut threads = threads(project, RECENT_THREADS + 4);
+        let older = &mut threads[RECENT_THREADS..];
+        older[1].status = ThreadStatus::Running;
+        older[2].status = ThreadStatus::AwaitingApproval;
+        let active = Row::Thread(older[3].id);
+        let hidden = Row::Thread(older[0].id);
+        let refs: Vec<_> = threads.iter().collect();
+        for expanded in [false, true] {
+            let mut rows = Rows::default();
+            rows.active_threads(project, &refs, expanded, Some(active), None);
+            let mut expected: Vec<_> = refs
+                .iter()
+                .map(|t| Row::Thread(t.id))
+                .filter(|row| expanded || *row != hidden)
+                .collect();
+            expected.push(Row::More(project));
+            assert_eq!(rows.items, expected);
+            assert_eq!(rows.counts[&Row::More(project)], 1);
+        }
+    }
 }
