@@ -14,8 +14,8 @@ use crate::{
     ActivateLastTab, ActivateTab1, ActivateTab2, ActivateTab3, ActivateTab4, ActivateTab5,
     ActivateTab6, ActivateTab7, ActivateTab8, AddProject, CONTEXT, Category, CloseTab, GoBack,
     GoForward, NewThread, NextTab, PreviousTab, ShowThreads, ToggleCommandPalette,
-    ToggleLeftSidebar, ToggleRightSidebar, ToggleSettings, rail::rail, top_bar::top_bar,
-    workbench::Workbench,
+    ToggleLeftSidebar, ToggleRightSidebar, ToggleRightSidebarMaximized, ToggleSettings, rail::rail,
+    top_bar::top_bar, workbench::Workbench,
 };
 
 pub struct AppShell {
@@ -161,6 +161,17 @@ impl AppShell {
         self.workbench
             .update(cx, |workbench, cx| workbench.toggle_right_sidebar(cx));
     }
+
+    fn toggle_right_sidebar_maximized(
+        &mut self,
+        _: &ToggleRightSidebarMaximized,
+        _: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.workbench.update(cx, |workbench, cx| {
+            workbench.toggle_right_sidebar_maximized(cx)
+        });
+    }
 }
 
 impl Render for AppShell {
@@ -203,6 +214,7 @@ impl Render for AppShell {
             )
             .on_action(cx.listener(Self::toggle_left_sidebar))
             .on_action(cx.listener(Self::toggle_right_sidebar))
+            .on_action(cx.listener(Self::toggle_right_sidebar_maximized))
             .on_action(cx.listener(Self::toggle_settings))
             .on_action(cx.listener(Self::toggle_command_palette))
             .relative()
@@ -217,6 +229,7 @@ impl Render for AppShell {
             .child(top_bar(
                 workbench.left_sidebar_open(),
                 workbench.right_sidebar_open(),
+                workbench.right_sidebar_maximized(),
                 window,
                 cx,
             ))

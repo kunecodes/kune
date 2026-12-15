@@ -42,6 +42,7 @@ pub struct Workbench {
     category: Category,
     left_sidebar_open: bool,
     right_sidebar_open: bool,
+    right_sidebar_maximized: bool,
     left_sidebar_width: Pixels,
     right_sidebar_width: Pixels,
     sidebar: Entity<Sidebar>,
@@ -57,6 +58,7 @@ impl Workbench {
                 .unwrap_or_default(),
             left_sidebar_open: saved.left_sidebar_open.unwrap_or(true),
             right_sidebar_open: saved.right_sidebar_open.unwrap_or(true),
+            right_sidebar_maximized: false,
             left_sidebar_width: LEFT_SIDEBAR.restore(saved.left_sidebar_width),
             right_sidebar_width: RIGHT_SIDEBAR.restore(saved.right_sidebar_width),
             sidebar,
@@ -82,6 +84,10 @@ impl Workbench {
         self.right_sidebar_open
     }
 
+    pub fn right_sidebar_maximized(&self) -> bool {
+        self.right_sidebar_open && self.right_sidebar_maximized
+    }
+
     pub fn left_sidebar_width(&self) -> Pixels {
         self.left_sidebar_width
     }
@@ -97,7 +103,19 @@ impl Workbench {
 
     pub fn toggle_right_sidebar(&mut self, cx: &mut Context<Self>) {
         self.right_sidebar_open = !self.right_sidebar_open;
+        self.right_sidebar_maximized = false;
         self.save(cx);
+    }
+
+    pub fn toggle_right_sidebar_maximized(&mut self, cx: &mut Context<Self>) {
+        if self.right_sidebar_open {
+            self.right_sidebar_maximized = !self.right_sidebar_maximized;
+            cx.notify();
+        } else {
+            self.right_sidebar_open = true;
+            self.right_sidebar_maximized = true;
+            self.save(cx);
+        }
     }
 
     pub fn set_left_sidebar_width(&mut self, width: Pixels, cx: &mut Context<Self>) {
@@ -133,6 +151,12 @@ impl Render for Workbench {
                 Workspace::global(cx).into_any_element(),
             ),
         };
+        let maximized = self.right_sidebar_maximized();
+        let center = if maximized {
+            right_sidebar().into_any_element()
+        } else {
+            center
+        };
 
         div()
             .size_full()
@@ -160,7 +184,7 @@ impl Render for Workbench {
                 )
             })
             .child(div().flex_1().min_w_0().h_full().child(center))
-            .when(self.right_sidebar_open, |el| {
+            .when(self.right_sidebar_open && !maximized, |el| {
                 el.child(
                     ResizablePanel::new("right-sidebar", Side::Left)
                         .size(self.right_sidebar_width)
@@ -173,10 +197,14 @@ impl Render for Workbench {
                         .h_full()
                         .border_l_1()
                         .border_color(colors.border)
-                        .child(placeholder("Right sidebar")),
+                        .child(right_sidebar()),
                 )
             })
     }
+}
+
+fn right_sidebar() -> gpui::Div {
+    placeholder("Right sidebar")
 }
 
 fn placeholder(label: impl Into<SharedString>) -> gpui::Div {

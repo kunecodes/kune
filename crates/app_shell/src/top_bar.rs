@@ -6,10 +6,17 @@ use ui::{Button, ButtonVariant, IconName, Side, TooltipExt};
 use workspace::{TabBar, Workspace};
 
 use crate::{
-    CloseTab, GoBack, GoForward, NewThread, ToggleLeftSidebar, ToggleRightSidebar, tooltip,
+    CloseTab, GoBack, GoForward, NewThread, ToggleLeftSidebar, ToggleRightSidebar,
+    ToggleRightSidebarMaximized, tooltip,
 };
 
-pub(crate) fn top_bar(left_open: bool, right_open: bool, window: &Window, cx: &App) -> TitleBar {
+pub(crate) fn top_bar(
+    left_open: bool,
+    right_open: bool,
+    right_maximized: bool,
+    window: &Window,
+    cx: &App,
+) -> TitleBar {
     let traffic_lights = cfg!(target_os = "macos") && !window.is_fullscreen();
     let workspace = Workspace::global(cx).read(cx);
     let can_go_back = workspace.can_go_back();
@@ -84,6 +91,33 @@ pub(crate) fn top_bar(left_open: bool, right_open: bool, window: &Window, cx: &A
                 .items_center()
                 .gap(px(2.))
                 .pr(px(6.))
+                .when(right_open, |this| {
+                    this.child(
+                        button(
+                            "toggle-right-sidebar-maximized",
+                            if right_maximized {
+                                IconName::Minimize
+                            } else {
+                                IconName::Maximize
+                            },
+                        )
+                        .with_tooltip(
+                            tooltip(
+                                if right_maximized {
+                                    "Restore right sidebar"
+                                } else {
+                                    "Maximize right sidebar"
+                                },
+                                &ToggleRightSidebarMaximized,
+                                cx,
+                            )
+                            .side(Side::Bottom),
+                        )
+                        .on_click(|_, window, cx| {
+                            window.dispatch_action(ToggleRightSidebarMaximized.boxed_clone(), cx)
+                        }),
+                    )
+                })
                 .child(
                     button(
                         "toggle-right-sidebar",

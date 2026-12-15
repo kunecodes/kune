@@ -24,6 +24,7 @@ The window's layout: the top bar, the rail and the workbench. Named `app_shell` 
   - `Workbench::new(sidebar, cx)` restores the category, the sidebars' open state and widths from the device settings.
   - `.category()`, `.set_category(category, cx)`; saves.
   - `.left_sidebar_open()`, `.right_sidebar_open()`, `.toggle_left_sidebar(cx)`, `.toggle_right_sidebar(cx)`; toggles save.
+  - `.right_sidebar_maximized()`, `.toggle_right_sidebar_maximized(cx)`: the right sidebar takes the center's place (opening it if closed). Not saved; hiding the right sidebar un-maximizes it.
   - `.left_sidebar_width()`, `.right_sidebar_width()`, `.set_left_sidebar_width(px, cx)`, `.set_right_sidebar_width(px, cx)`; setters clamp and save.
 - `app_shell::init(cx)` — registers the actions as [`keymap`](keymap.md) commands, in the `AppShell` key context. Call after `keymap::init`.
 - Actions: the top bar's toggles and the rail's settings button dispatch them, and their tooltips show the current shortcut. `AppShell` also renders the [`CommandPalette`](command_palette.md), before the `SettingsModal` so that running Settings from the palette hands focus back in the right order.
@@ -35,6 +36,7 @@ The window's layout: the top bar, the rail and the workbench. Named `app_shell` 
 | `ShowThreads` | Threads | Shows your projects and their threads | Workbench | — |
 | `ToggleLeftSidebar` | Left sidebar | Shows or hides the left sidebar | Workbench | `secondary-b` |
 | `ToggleRightSidebar` | Right sidebar | Shows or hides the right sidebar | Workbench | `secondary-alt-b` |
+| `ToggleRightSidebarMaximized` | Maximize right sidebar | Lets the right sidebar fill the center, or puts it back | Workbench | `secondary-alt-shift-b` |
 | `AddProject` | Add project… | Adds a folder as a project | Projects | `secondary-o` |
 | `NewThread` | New thread | Starts a thread in the selected project | Threads | `secondary-n` |
 | `CloseTab` | Close tab | Closes the active tab | Tabs | `secondary-w` |
@@ -56,9 +58,9 @@ cx.open_window(options, |window, cx| cx.new(|cx| AppShell::new(window, cx)))
 
 ## Layout
 
-- Top bar (`top_bar.rs`): `platform::TitleBar` with the left sidebar toggle and back / forward on the left (disabled while the workspace has nowhere to go; they dispatch `GoBack` / `GoForward`), the workspace's `TabBar` filling the middle with a "New thread" button right after the tabs (dispatches `NewThread`; the space around the tabs is still drag area), and the right sidebar toggle on the right. Buttons are ghost, 28px, and `.occlude()` (Windows drag area). Tooltips open below. A sidebar toggle shows its `-filled` icon while that sidebar is open.
+- Top bar (`top_bar.rs`): `platform::TitleBar` with the left sidebar toggle and back / forward on the left (disabled while the workspace has nowhere to go; they dispatch `GoBack` / `GoForward`), the workspace's `TabBar` filling the middle with a "New thread" button right after the tabs (dispatches `NewThread`; the space around the tabs is still drag area), and on the right, while the right sidebar is open, a maximize button (`maximize` / `minimize` icon, dispatches `ToggleRightSidebarMaximized`), then the right sidebar toggle. Buttons are ghost, 28px, and `.occlude()` (Windows drag area). Tooltips open below. A sidebar toggle shows its `-filled` icon while that sidebar is open.
 - Rail (`rail.rs`): `TITLE_BAR_HEIGHT` wide (40px), no border. The top stack has a ghost button per `Category` (in `ALL` order; the shown one `.selected`), dispatching its action; settings is pinned to the bottom and opens the [`SettingsModal`](settings_ui.md), which `AppShell` renders and closes on dismiss. Tooltips open to the right.
-- Workbench (`workbench.rs`): a framed box (1px `border`, 10px radius, `bg`) inset 6px from the window's right and bottom edges; the top bar and rail sit outside it on `surface` with no dividers. Both sidebars are `ui::ResizablePanel`s on the same `bg` as the center, split from it by a border, resized by dragging that border; the center fills the rest. Both sidebars are open by default. The left sidebar holds the [`Sidebar`](sidebar.md); the center renders `Workspace::global` (the active tab, or a muted hint when there are no projects).
+- Workbench (`workbench.rs`): a framed box (1px `border`, 10px radius, `bg`) inset 6px from the window's right and bottom edges; the top bar and rail sit outside it on `surface` with no dividers. Both sidebars are `ui::ResizablePanel`s on the same `bg` as the center, split from it by a border, resized by dragging that border; the center fills the rest. Both sidebars are open by default. The left sidebar holds the [`Sidebar`](sidebar.md); the center renders `Workspace::global` (the active tab, or a muted hint when there are no projects). While the right sidebar is maximized, its content fills the center instead and its resizable panel isn't shown; the left sidebar stays.
 
 | Sidebar | Default | Min | Max |
 | --- | --- | --- | --- |

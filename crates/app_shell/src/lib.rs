@@ -35,6 +35,7 @@ actions!(
         ToggleCommandPalette,
         ToggleLeftSidebar,
         ToggleRightSidebar,
+        ToggleRightSidebarMaximized,
         ToggleSettings
     ]
 );
@@ -107,6 +108,10 @@ pub fn init(cx: &mut App) {
                 .description("Shows or hides the right sidebar")
                 .group("Workbench")
                 .default_keys("secondary-alt-b"),
+            command("Maximize right sidebar", ToggleRightSidebarMaximized)
+                .description("Lets the right sidebar fill the center, or puts it back")
+                .group("Workbench")
+                .default_keys("secondary-alt-shift-b"),
         ],
     );
 }
