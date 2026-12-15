@@ -1597,13 +1597,30 @@ impl ThreadView {
                             .tuck(composer::SHELF_TUCK)
                             .children(self.approval_card(window, cx)),
                     )
-                    .child(self.composer_box(window, cx)),
+                    .child(self.composer_box(window, cx))
+                    .child(self.composer_footer(window, cx)),
             )
             .children(self.error.clone().map(|error| {
                 div()
                     .px(px(4.))
                     .child(Text::new(error).size(TextSize::Small).color(Color::Danger))
             }))
+    }
+
+    fn composer_footer(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Div {
+        let context = (self.store())
+            .and_then(|store| store.read(cx).context())
+            .map(context::meter);
+        let access = self.access_trigger(px(8.), window, cx);
+        div()
+            .flex()
+            .items_center()
+            .justify_end()
+            .gap(px(2.))
+            .pt(px(4.))
+            .px(px(4.))
+            .children(access)
+            .children(context)
     }
 
     // A capsule while the text fits on one row beside the controls; past that (or with a
@@ -1624,10 +1641,6 @@ impl ThreadView {
                 sending: self.sending,
             }
         };
-        let context = (self.store())
-            .and_then(|store| store.read(cx).context())
-            .map(context::meter);
-        let access = self.access_trigger(frame.control_radius, window, cx);
         let picker = self.model_picker(frame.control_radius, cx);
         let stop = matches!(mode, SendMode::Stop { .. });
         let send = composer::send_button(
@@ -1646,8 +1659,6 @@ impl ThreadView {
             .flex()
             .items_center()
             .gap(px(2.))
-            .children(context)
-            .children(access)
             .children(picker)
             .child(send)
             .child(self.shape.measure_controls());

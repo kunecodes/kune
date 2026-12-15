@@ -2,12 +2,12 @@ use gpui::{InteractiveElement, IntoElement, ParentElement, Styled, div, px};
 use protocol::ContextUsage;
 use ui::{Color, ProgressRing, Side, Tooltip, TooltipExt};
 
-use crate::composer::{CONTROL, ROW};
+use crate::composer::CONTROL;
 
 const WARN_AT: f32 = 0.8;
 const FULL_AT: f32 = 0.95;
 
-// How full the context window is, as a ring beside the composer's controls.
+// How full the context window is, as a ring in the composer's footer.
 pub(crate) fn meter(context: ContextUsage) -> impl IntoElement {
     let fraction = context.fraction();
     let color = match fraction {
@@ -24,20 +24,19 @@ pub(crate) fn meter(context: ContextUsage) -> impl IntoElement {
         )),
         _ => Tooltip::new(format!("{used} tokens")),
     };
-    div().flex_none().h(ROW).flex().items_center().child(
-        div()
-            .id("composer-context")
-            .size(CONTROL)
-            .flex()
-            .items_center()
-            .justify_center()
-            .child(
-                ProgressRing::new(fraction.unwrap_or(0.))
-                    .size(px(14.))
-                    .color(color),
-            )
-            .with_tooltip(tooltip.side(Side::Top)),
-    )
+    div()
+        .id("composer-context")
+        .flex_none()
+        .size(CONTROL)
+        .flex()
+        .items_center()
+        .justify_center()
+        .child(
+            ProgressRing::new(fraction.unwrap_or(0.))
+                .size(px(14.))
+                .color(color),
+        )
+        .with_tooltip(tooltip.side(Side::Top))
 }
 
 // Rounded down, so it reads 100% only when full.
