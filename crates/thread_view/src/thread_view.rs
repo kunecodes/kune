@@ -148,6 +148,16 @@ impl Outgoing {
     }
 
     fn auto_title(&self) -> Option<AutoTitle> {
+        let text = self.draft.value().trim();
+        if let Some((range, command)) = slash_menu::leading(text)
+            && text[range.end..].trim().is_empty()
+            && self.attachments.is_empty()
+        {
+            return Some(AutoTitle {
+                fallback: command.title.to_owned(),
+                prompt: None,
+            });
+        }
         Some(AutoTitle {
             fallback: self.title()?,
             prompt: title_prompt(self.draft.value().trim()),

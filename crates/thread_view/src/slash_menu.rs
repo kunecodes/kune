@@ -15,16 +15,28 @@ pub(crate) struct SlashCommand {
     pub name: &'static str,
     pub description: &'static str,
     pub icon: IconName,
+    // A new thread's title when its first message is just the command.
+    pub title: &'static str,
     // Only in a thread that has something in it.
     pub needs_conversation: bool,
 }
 
-const CLAUDE_CODE: &[SlashCommand] = &[SlashCommand {
-    name: "compact",
-    description: "Summarize the conversation to free up context",
-    icon: IconName::Layers,
-    needs_conversation: true,
-}];
+const CLAUDE_CODE: &[SlashCommand] = &[
+    SlashCommand {
+        name: "compact",
+        description: "Summarize the conversation to free up context",
+        icon: IconName::Layers,
+        title: "Compact conversation",
+        needs_conversation: true,
+    },
+    SlashCommand {
+        name: "init",
+        description: "Write a CLAUDE.md guide for this project",
+        icon: IconName::DocumentAdd,
+        title: "Set up CLAUDE.md",
+        needs_conversation: false,
+    },
+];
 
 pub(crate) fn commands(harness: &HarnessId, conversation: bool) -> Vec<SlashCommand> {
     let all: &[SlashCommand] = if *harness == HarnessId::CLAUDE_CODE {
@@ -296,19 +308,20 @@ mod tests {
             name,
             description: "",
             icon: IconName::Layers,
+            title: "",
             needs_conversation: false,
         }
     }
 
     #[test]
-    fn claude_code_offers_compact_once_there_is_a_conversation() {
+    fn claude_code_offers_compact_once_there_is_a_conversation_and_init_always() {
         let names = |conversation| -> Vec<_> {
             (commands(&HarnessId::CLAUDE_CODE, conversation).iter())
                 .map(|command| command.name)
                 .collect()
         };
-        assert_eq!(names(true), ["compact"]);
-        assert!(names(false).is_empty());
+        assert_eq!(names(true), ["compact", "init"]);
+        assert_eq!(names(false), ["init"]);
         assert!(commands(&HarnessId::CODEX, true).is_empty());
     }
 
@@ -317,6 +330,7 @@ mod tests {
         let leading = |text| leading(text).map(|(range, command)| (range, command.name));
         assert_eq!(leading("/compact"), Some((0..8, "compact")));
         assert_eq!(leading("/compact keep the plan"), Some((0..8, "compact")));
+        assert_eq!(leading("/init"), Some((0..5, "init")));
         assert_eq!(leading("/compacting"), None);
         assert_eq!(leading("/usr/bin"), None);
         assert_eq!(leading("see /compact"), None);
