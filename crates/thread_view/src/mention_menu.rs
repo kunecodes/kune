@@ -11,7 +11,10 @@ use ui::{Color, Popover, Scrollbar, Side, Text, TextInput, TextInputEvent, TextS
 
 const TABS: [&str; 2] = ["All", "Files"];
 
-actions!(mention_menu, [NextTab, NextFile, PreviousFile]);
+actions!(
+    mention_menu,
+    [NextTab, NextFile, PreviousFile, CloseIfEmpty]
+);
 
 pub(crate) fn init(cx: &mut App) {
     let context = Some("MentionMenu > TextInput");
@@ -19,6 +22,7 @@ pub(crate) fn init(cx: &mut App) {
         KeyBinding::new("tab", NextTab, context),
         KeyBinding::new("down", NextFile, context),
         KeyBinding::new("up", PreviousFile, context),
+        KeyBinding::new("backspace", CloseIfEmpty, context),
     ]);
 }
 
@@ -140,8 +144,13 @@ impl MentionMenu {
         let path = path
             .to_string_lossy()
             .replace(std::path::MAIN_SEPARATOR, "/");
-        self.open = false;
+        self.close(cx);
         cx.emit(FilePicked(path));
+    }
+
+    fn close(&mut self, cx: &mut Context<Self>) {
+        self.open = false;
+        self.task = None;
         cx.notify();
     }
 
@@ -248,6 +257,13 @@ impl MentionMenu {
         });
         div()
             .key_context("MentionMenu")
+            .on_action(cx.listener(|this, _: &CloseIfEmpty, _, cx| {
+                if this.search.read(cx).value().is_empty() {
+                    this.close(cx);
+                } else {
+                    cx.propagate();
+                }
+            }))
             .on_action(cx.listener(|this, _: &NextFile, _, cx| this.step(1, cx)))
             .on_action(cx.listener(|this, _: &PreviousFile, _, cx| this.step(-1, cx)))
             .on_action(cx.listener(|this, _: &NextTab, _, cx| {
@@ -284,13 +300,9 @@ impl Render for MentionMenu {
             .offset(px(8.))
             .open(self.open)
             .on_open_change(move |open, _, cx| {
-                state.update(cx, |menu, cx| {
-                    menu.open = open;
-                    if !open {
-                        menu.task = None;
-                    }
-                    cx.notify();
-                });
+                if !open {
+                    state.update(cx, MentionMenu::close);
+                }
             })
             .content(move |window, cx| menu.update(cx, |menu, cx| menu.panel(window, cx)))
     }
@@ -367,6 +379,22 @@ mod tests {
             ui::init(cx);
             init(cx);
         });
+    }
+
+    #[gpui::test]
+    fn backspace_closes_only_an_already_empty_search(cx: &mut gpui::TestAppContext) {
+        setup(cx);
+        let (menu, cx) = cx.add_window_view(MentionMenu::new);
+        menu.update(cx, |menu, cx| menu.open(None, cx));
+        cx.run_until_parked();
+        cx.simulate_input("x");
+        cx.simulate_keystrokes("backspace");
+        menu.read_with(cx, |menu, cx| {
+            assert!(menu.open);
+            assert!(menu.search.read(cx).value().is_empty());
+        });
+        cx.simulate_keystrokes("backspace");
+        assert!(!menu.read_with(cx, |menu, _| menu.open));
     }
 
     #[gpui::test]
