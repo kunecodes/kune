@@ -98,14 +98,15 @@ enum ViewerImage {
 
 // What a send takes out of the composer, and puts back if it fails.
 struct Outgoing {
-    text: String,
+    draft: ui::InputSnapshot,
     attachments: Vec<Pending>,
 }
 
 impl Outgoing {
     fn content(&self) -> Vec<ContentBlock> {
-        let text = (!self.text.is_empty()).then(|| ContentBlock::Text {
-            text: self.text.clone(),
+        let text = self.draft.value().trim();
+        let text = (!text.is_empty()).then(|| ContentBlock::Text {
+            text: text.to_owned(),
         });
         let attachments = self
             .attachments
@@ -120,7 +121,7 @@ impl Outgoing {
     }
 
     fn title(&self) -> Option<String> {
-        title_from_message(&self.text).or_else(|| {
+        title_from_message(self.draft.value().trim()).or_else(|| {
             let first = self.attachments.first()?;
             title_from_message(&first.name)
         })
@@ -129,7 +130,7 @@ impl Outgoing {
     fn auto_title(&self) -> Option<AutoTitle> {
         Some(AutoTitle {
             fallback: self.title()?,
-            prompt: title_prompt(&self.text),
+            prompt: title_prompt(self.draft.value().trim()),
         })
     }
 }
@@ -265,7 +266,14 @@ impl ThreadView {
                 window,
                 |this, _, file: &FilePicked, window, cx| {
                     this.composer.update(cx, |input, cx| {
-                        input.insert_text(&format!("@{} ", file.0), window, cx);
+                        let name = file.0.rsplit('/').next().unwrap();
+                        input.insert_pill(
+                            &format!("@{}", file.0),
+                            name,
+                            assets::file_icon(name, false),
+                            window,
+                            cx,
+                        );
                     });
                     this.focus_composer(window, cx);
                 },
@@ -600,7 +608,7 @@ impl ThreadView {
             return;
         }
         let outgoing = Outgoing {
-            text: self.composer.read(cx).value().trim().to_owned(),
+            draft: self.composer.read(cx).snapshot(),
             attachments: std::mem::take(&mut self.attachments),
         };
         let title = match &self.mode {
@@ -729,7 +737,7 @@ impl ThreadView {
         // Unless something new was typed or attached meanwhile.
         self.composer.update(cx, |composer, cx| {
             if composer.value().is_empty() {
-                composer.set_text(outgoing.text, cx);
+                composer.set_snapshot(outgoing.draft, cx);
             }
         });
         if self.attachments.is_empty() {

@@ -148,6 +148,8 @@ async fn clicking_a_file_inserts_that_row_and_refocuses_the_draft(cx: &mut TestA
     cx.run_until_parked();
     let row = cx.debug_bounds("mention-file-1").unwrap();
     cx.simulate_click(row.center(), Default::default());
+    let pill = cx.debug_bounds("input-pill-7").unwrap();
+    assert!(pill.size.width > pill.size.height);
     cx.simulate_input("today");
     cx.simulate_keystrokes("enter");
     cx.condition(&view, |view, cx| {
@@ -167,6 +169,40 @@ async fn clicking_a_file_inserts_that_row_and_refocuses_the_draft(cx: &mut TestA
             }]
         );
     });
+}
+
+#[cfg(debug_assertions)]
+#[gpui::test]
+async fn file_pills_move_wrap_and_undo_as_one_unit(cx: &mut TestAppContext) {
+    let setup = setup(FakeHarness::with_reply("Sure"), cx).await;
+    let name = "long filename with spaces and unicode é.rs";
+    std::fs::write(setup._dir.path().join("project").join(name), "").unwrap();
+    let (view, cx) = cx.add_window_view(|window, cx| {
+        ThreadView::draft(setup.project.id, FakeHarness::id(), false, window, cx)
+    });
+    view.update_in(cx, |view, window, cx| view.focus_composer(window, cx));
+    cx.simulate_input("@");
+    cx.simulate_keystrokes("enter");
+    let first = cx.debug_bounds("input-pill-0").unwrap();
+    assert!(first.size.width <= gpui::px(220.));
+    cx.simulate_keystrokes("left left");
+    cx.simulate_input("See ");
+    assert!(cx.debug_bounds("input-pill-4").is_some());
+    cx.simulate_keystrokes("delete");
+    assert!(cx.debug_bounds("input-pill-4").is_none());
+    cx.simulate_keystrokes(if cfg!(target_os = "macos") {
+        "cmd-z"
+    } else {
+        "ctrl-z"
+    });
+    assert!(cx.debug_bounds("input-pill-4").is_some());
+    cx.simulate_keystrokes("right right");
+    for _ in 0..5 {
+        cx.simulate_input("@");
+        cx.simulate_keystrokes("enter");
+    }
+    let last = cx.debug_bounds("input-pill-229").unwrap();
+    assert!(last.top() > cx.debug_bounds("input-pill-4").unwrap().top());
 }
 
 #[gpui::test]

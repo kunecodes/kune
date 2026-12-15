@@ -50,7 +50,7 @@ pub use shortcut_input::ShortcutInput;
 pub use spinner::Spinner;
 pub use switch::{LabelPosition, Switch, SwitchSize};
 pub use text::{MONOSPACE, SANS, Text, TextSize};
-pub use text_input::{InputSize, Paste, TextInput, TextInputEvent};
+pub use text_input::{InputSize, InputSnapshot, Paste, TextInput, TextInputEvent};
 pub use tooltip::{Tooltip, TooltipExt};
 
 pub fn init(cx: &mut gpui::App) {

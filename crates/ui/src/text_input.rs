@@ -1,3 +1,6 @@
+mod pills;
+use pills::Pill;
+
 use std::{
     ops::Range,
     rc::Rc,
@@ -214,10 +217,17 @@ pub enum TextInputEvent {
 }
 
 #[derive(Clone)]
-struct Snapshot {
+pub struct InputSnapshot {
     content: SharedString,
+    pills: Vec<Pill>,
     selected_range: Range<usize>,
     selection_reversed: bool,
+}
+
+impl InputSnapshot {
+    pub fn value(&self) -> &str {
+        &self.content
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -244,6 +254,7 @@ enum Unit {
 pub struct TextInput {
     focus_handle: FocusHandle,
     content: SharedString,
+    pills: Vec<Pill>,
     placeholder: SharedString,
     size: InputSize,
     padding_x: Option<Pixels>,
@@ -271,8 +282,8 @@ pub struct TextInput {
     focused: bool,
     caret_visible: bool,
     blink: Option<Task<()>>,
-    undo_stack: Vec<Snapshot>,
-    redo_stack: Vec<Snapshot>,
+    undo_stack: Vec<InputSnapshot>,
+    redo_stack: Vec<InputSnapshot>,
     last_edit: Option<LastEdit>,
     scroll: Point<Pixels>,
     /// Scroll the caret into view on the next paint; set when it moves or the text changes.
@@ -313,6 +324,7 @@ impl TextInput {
         Self {
             focus_handle,
             content: SharedString::default(),
+            pills: Vec::new(),
             placeholder: SharedString::default(),
             size: InputSize::default(),
             padding_x: None,
@@ -450,7 +462,6 @@ impl TextInput {
         &self.content
     }
 
-    /// Replaces the text, puts the caret at its end and clears undo history.
     pub fn line_width(&self, window: &mut Window) -> Option<Pixels> {
         let (text, inset) = self.measured_text();
         if text.contains('\n') {
@@ -458,6 +469,10 @@ impl TextInput {
         }
         let run = plain_run(text.len(), window.text_style().font(), gpui::black());
         let font_size = self.size.metrics().text;
+        if !self.visible_pills().is_empty() {
+            let lines = shape(text, &[run], font_size, None, self.visible_pills(), window);
+            return Some(lines.first()?.unwrapped_layout.width + inset);
+        }
         let line = window
             .text_system()
             .shape_line(text, font_size, &[run], None);
@@ -480,10 +495,17 @@ impl TextInput {
             window.text_style().font(),
             gpui::black(),
         )];
-        let rows: usize = shape(text, &runs, m.text, Some(wrap_width), window)
-            .iter()
-            .map(|line| line.wrap_boundaries.len() + 1)
-            .sum();
+        let rows: usize = shape(
+            text,
+            &runs,
+            m.text,
+            Some(wrap_width),
+            self.visible_pills(),
+            window,
+        )
+        .iter()
+        .map(|line| line.wrap_boundaries.len() + 1)
+        .sum();
         let rows = rows.clamp(self.min_rows, self.max_rows.max(self.min_rows));
         m.line_height * rows as f32 + (padding_y + border) * 2.
     }
@@ -499,6 +521,16 @@ impl TextInput {
 
     pub fn set_text(&mut self, text: impl Into<SharedString>, cx: &mut Context<Self>) {
         self.replace_content(text.into());
+        cx.notify();
+    }
+
+    pub fn set_snapshot(&mut self, snapshot: InputSnapshot, cx: &mut Context<Self>) {
+        self.replace_content(snapshot.content.clone());
+        if self.content == snapshot.content {
+            self.pills = snapshot.pills;
+            self.selected_range = snapshot.selected_range;
+            self.selection_reversed = snapshot.selection_reversed;
+        }
         cx.notify();
     }
 
@@ -532,6 +564,7 @@ impl TextInput {
     }
 
     fn replace_content(&mut self, text: SharedString) {
+        self.pills.clear();
         let text = text.replace("\r\n", "\n").replace('\r', "\n");
         let text = clip_to_max_length("", 0..0, &text, self.max_length);
         self.content = text.to_owned().into();
@@ -980,7 +1013,7 @@ impl TextInput {
         window: &Window,
         cx: &mut Context<Self>,
     ) {
-        self.selected_range = range;
+        self.selected_range = self.pill_aligned(range);
         self.selection_reversed = reversed;
         self.goal_x = None;
         self.autoscroll = true;
@@ -1032,16 +1065,18 @@ impl TextInput {
         }
     }
 
-    fn snapshot(&self) -> Snapshot {
-        Snapshot {
+    pub fn snapshot(&self) -> InputSnapshot {
+        InputSnapshot {
             content: self.content.clone(),
+            pills: self.pills.clone(),
             selected_range: self.selected_range.clone(),
             selection_reversed: self.selection_reversed,
         }
     }
 
-    fn restore(&mut self, snapshot: Snapshot, window: &mut Window, cx: &mut Context<Self>) {
+    fn restore(&mut self, snapshot: InputSnapshot, window: &mut Window, cx: &mut Context<Self>) {
         self.content = snapshot.content;
+        self.pills = snapshot.pills;
         self.selected_range = snapshot.selected_range;
         self.selection_reversed = snapshot.selection_reversed;
         self.marked_range = None;
@@ -1093,6 +1128,8 @@ impl TextInput {
         }
         self.redo_stack.clear();
 
+        self.pills
+            .retain_mut(|pill| pill.apply_edit(&range, text.len()));
         self.content = format!(
             "{}{}{}",
             &self.content[..range.start],
@@ -1118,6 +1155,9 @@ impl TextInput {
     }
 
     fn previous_boundary(&self, offset: usize) -> usize {
+        if let Some(pill) = self.pills.iter().find(|p| p.range.end == offset) {
+            return pill.range.start;
+        }
         self.content
             .grapheme_indices(true)
             .rev()
@@ -1126,6 +1166,9 @@ impl TextInput {
     }
 
     fn next_boundary(&self, offset: usize) -> usize {
+        if let Some(pill) = self.pills.iter().find(|p| p.range.start == offset) {
+            return pill.range.end;
+        }
         self.content
             .grapheme_indices(true)
             .find_map(|(index, _)| (index > offset).then_some(index))
@@ -1136,14 +1179,22 @@ impl TextInput {
         if self.masked {
             return 0;
         }
-        previous_word_start(&self.content, offset)
+        let start = previous_word_start(&self.content, offset);
+        self.pills
+            .iter()
+            .find(|p| p.range.contains(&start))
+            .map_or(start, |p| p.range.start)
     }
 
     fn next_word_end(&self, offset: usize) -> usize {
         if self.masked {
             return self.content.len();
         }
-        next_word_end(&self.content, offset)
+        let end = next_word_end(&self.content, offset);
+        self.pills
+            .iter()
+            .find(|p| p.range.start < end && end < p.range.end)
+            .map_or(end, |p| p.range.end)
     }
 
     /// The word (or run of spaces or punctuation) or the line at `offset`. Masked text is one
@@ -1151,7 +1202,11 @@ impl TextInput {
     fn unit_range(&self, unit: Unit, offset: usize) -> Range<usize> {
         match unit {
             _ if self.masked => 0..self.content.len(),
-            Unit::Word => word_range(&self.content, offset),
+            Unit::Word => self
+                .pills
+                .iter()
+                .find(|p| p.range.contains(&offset))
+                .map_or_else(|| word_range(&self.content, offset), |p| p.range.clone()),
             Unit::Line => line_start(&self.content, offset)..line_end(&self.content, offset),
         }
     }
@@ -1179,6 +1234,15 @@ impl TextInput {
                 .to_string()
                 .repeat(self.content.chars().count())
                 .into()
+        } else if !self.pills.is_empty() {
+            let mut display = self.content.to_string();
+            for pill in &self.pills {
+                display.replace_range(pill.range.clone(), &" ".repeat(pill.range.len()));
+            }
+            if !self.multiline {
+                display = display.replace('\n', " ");
+            }
+            display.into()
         } else if !self.multiline && self.content.contains('\n') {
             self.content.replace('\n', " ").into()
         } else {
@@ -1198,7 +1262,7 @@ impl TextInput {
         if self.masked {
             unmasked_offset(&self.content, offset)
         } else {
-            offset
+            self.pill_aligned(offset..offset).start
         }
     }
 
@@ -1658,6 +1722,7 @@ struct TextElement {
 }
 
 struct PrepaintState {
+    pills: Vec<gpui::AnyElement>,
     layout: Rc<TextLayout>,
     placeholder: Option<TextLayout>,
     origin: Point<Pixels>,
@@ -1671,13 +1736,25 @@ fn shape(
     runs: &[TextRun],
     font_size: Pixels,
     wrap_width: Option<Pixels>,
+    pills: &[Pill],
     window: &Window,
 ) -> Vec<WrappedLine> {
-    window
+    let mut lines: Vec<_> = window
         .text_system()
         .shape_text(text, font_size, runs, wrap_width, None)
         .map(|lines| lines.into_iter().collect())
-        .unwrap_or_default()
+        .unwrap_or_default();
+    if !pills.is_empty() {
+        pills::layout(
+            &mut lines,
+            pills,
+            runs[0].font.clone(),
+            font_size,
+            wrap_width,
+            window,
+        );
+    }
+    lines
 }
 
 fn plain_run(len: usize, font: Font, color: gpui::Hsla) -> TextRun {
@@ -1729,6 +1806,7 @@ impl Element for TextElement {
             (input.display_text(), CARET_WIDTH)
         };
         let (min_rows, max_rows) = (input.min_rows, input.max_rows.max(input.min_rows));
+        let pills = input.visible_pills().to_vec();
         let layout_id = window.request_measured_layout(
             style,
             move |known: Size<Option<Pixels>>, available: Size<AvailableSpace>, window, _| {
@@ -1738,7 +1816,7 @@ impl Element for TextElement {
                 });
                 let runs = [plain_run(text.len(), font.clone(), gpui::black())];
                 let wrap_width = width.map(|width| (width - inset).max(px(1.)));
-                let rows: usize = shape(text.clone(), &runs, font_size, wrap_width, window)
+                let rows: usize = shape(text.clone(), &runs, font_size, wrap_width, &pills, window)
                     .iter()
                     .map(|line| line.wrap_boundaries.len() + 1)
                     .sum();
@@ -1796,14 +1874,21 @@ impl Element for TextElement {
             }
             None => vec![run],
         };
-        let lines = shape(text.clone(), &runs, font_size, wrap_width, window);
+        let lines = shape(
+            text.clone(),
+            &runs,
+            font_size,
+            wrap_width,
+            input.visible_pills(),
+            window,
+        );
         let layout = TextLayout::new(text, lines, line_height);
 
         let placeholder = (input.content.is_empty() && !input.placeholder.is_empty()).then(|| {
             let text = input.placeholder.clone();
             let runs = [plain_run(text.len(), style.font(), colors.muted)];
             let wrap_width = wrap_width.map(|width| (width - PLACEHOLDER_GAP).max(px(1.)));
-            let lines = shape(text.clone(), &runs, font_size, wrap_width, window);
+            let lines = shape(text.clone(), &runs, font_size, wrap_width, &[], window);
             TextLayout::new(text, lines, line_height)
         });
 
@@ -1880,7 +1965,10 @@ impl Element for TextElement {
             )
         });
 
+        let pills = input.visible_pills().to_vec();
+        let pills = pills::prepaint(&pills, &layout, origin, bounds, window, cx);
         PrepaintState {
+            pills,
             layout: Rc::new(layout),
             placeholder,
             origin,
@@ -1913,6 +2001,9 @@ impl Element for TextElement {
         }
 
         window.with_content_mask(Some(ContentMask { bounds }), |window| {
+            for pill in &mut prepaint.pills {
+                pill.paint(window, cx);
+            }
             if focused {
                 for selection in prepaint.selections.drain(..) {
                     window.paint_quad(selection);
