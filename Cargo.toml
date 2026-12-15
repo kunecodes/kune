@@ -8,6 +8,8 @@ edition = "2024"
 [workspace.dependencies]
 anyhow = "1.0.105"
 base64 = "0.23.1"
+curve25519-dalek = "5.1.0"
+ed25519-dalek = "3.0.0"
 futures = "0.3.34"
 gethostname = "1.1.0"
 getrandom = { version = "0.4", features = ["sys_rng"] }
@@ -23,6 +25,7 @@ rust-embed ={ version = "8.14.0", features = ["include-exclude"] }
 rustls = "0.23.49"
 serde = { version = "1.0.230", features = ["derive"] }
 serde_json = "1.0.157"
+sha2 = "0.11.3"
 snow = "0.10.3"
 syntect = { version = "5.3.0", default-features = false, features = ["parsing", "regex-fancy"] }
 tempfile = "3.27.0"

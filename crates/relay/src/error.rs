@@ -23,6 +23,10 @@ pub enum LinkError {
     RelayClosed,
     #[error("the peer ended the session")]
     PeerClosed,
-    #[error("the host didn't answer in time")]
+    #[error("the relay or the host didn't answer in time")]
     Timeout,
+    #[error("relay login failed: {0}")]
+    Login(String),
+    #[error("the relay refused the login: {0}")]
+    LoginRefused(String),
 }

@@ -10,13 +10,15 @@ The client's side is `connect_to_host`; the host's side (`host::RelayListener`, 
 | --- | --- |
 | `socket` | `Socket`: the WebSocket to the relay |
 | `noise` | `Handshake`, `Session`: Noise IK, and sealing / opening messages as frame payloads |
+| `xeddsa` | `sign`, `verify`, `public_key`, `edwards_key`: signing with an X25519 key, for the relay login |
 | `host_link` | `connect_to_host`, `HostLink`, `HostTarget`, `LocalDevice` |
 | `error` | `LinkError` |
 | `test_relay` | `TestRelay` (feature `test-support`) |
 
 ## Socket
 
-- `Socket::connect(relay_url, device_id)`: `relay_url` is `ws://` or `wss://` (anything else is `InvalidUrl`); the device announces itself with a `device=<uuid>` query parameter. Provisional until the relay's login is built. TLS is `rustls` (its default `aws-lc-rs` provider) with the `webpki-roots` CA set. The WebSocket message limit is one frame (`HEADER_LEN + NOISE_MAX_MESSAGE`).
+- `Socket::connect(relay_url, device_id, private_key)`: connects and logs in (see [server](../server.md#login)): reads the relay's `Challenge`, signs `login_payload(nonce, device_id)` with `xeddsa::sign`, sends `Login` with the public key derived from `private_key`, and waits for `Welcome`. The relay closing instead is `LoginRefused(reason)`; anything else unexpected is `Login`. Connecting and logging in together get `LOGIN_TIMEOUT` (10 s), else `Timeout`. `relay_url` is `ws://` or `wss://` (anything else is `InvalidUrl`). TLS is `rustls` (its default `aws-lc-rs` provider) with the `webpki-roots` CA set. The WebSocket message limit is one frame (`HEADER_LEN + NOISE_MAX_MESSAGE`).
+
 - `send(&RelayFrame)`: one binary WebSocket message per frame.
 - `recv() -> Result<Option<RelayFrame>, _>`: the next binary message, decoded; text, ping and pong are skipped (tungstenite answers pings). `None` once the relay closes. Cancel-safe, so it can sit in a `select!`.
 - `close(self)`.
@@ -32,6 +34,16 @@ The client's side is `connect_to_host`; the host's side (`host::RelayListener`, 
 - `Session::seal(&message) -> Vec<(FrameKind, Vec<u8>)>`: encrypts each `split_message` piece into a frame payload (`Chunk`s, then a `Final`). Over `MAX_FRAME` is `TooLarge`.
 - `Session::open(kind, &payload) -> Option<Vec<u8>>`: decrypts a `Chunk` or `Final` and returns the whole message once its `Final` arrives. A `Handshake` or `Close` is `UnexpectedFrame`; a message growing past `MAX_FRAME` is `TooLarge`.
 - Each frame advances the Noise nonce, so frames must be opened in the order they were sealed; a dropped, reordered or tampered frame fails `open` with `Noise`, and the session is over.
+
+## XEdDSA
+
+The relay login needs a signature, and a device's only key is its X25519 one (for Noise), which can't sign. `xeddsa` implements Signal's XEdDSA over `curve25519-dalek` and `sha2`, so the relay's allowlist holds the same keys devices pair with:
+
+- `sign(private_key, message) -> [u8; 64]`: the clamped X25519 scalar, negated if its Edwards point has sign bit 1, signs like Ed25519 with a nonce from `SHA-512(0xFE ‖ 0xFF×31 ‖ a ‖ M ‖ 64 random bytes)`.
+- `verify(&public_key, message, &signature)`: Ed25519 verification against `edwards_key(&public_key)`, the Edwards point with the key's `u` and sign bit 0 (`None` for keys with the top bit set or that don't map to a point). Non-canonical `s` is refused.
+- `public_key(private_key)`: the X25519 public key.
+
+The signatures are plain Ed25519 against `edwards_key`, which is how the Bun relay checks them (WebCrypto).
 
 ## Connecting to a host
 
@@ -53,18 +65,20 @@ link.tx.send(ClientMessage::Ping).await?;
 
 ## Errors
 
-`LinkError`: `InvalidUrl { url, reason }`, `Tls`, `Socket` (tungstenite: can't connect, or the socket broke), `Frame` (a malformed `RelayFrame`), `Noise` (handshake or decryption failed), `Codec`, `TooLarge`, `UnexpectedFrame(kind)`, `RelayClosed`, `PeerClosed`, `Timeout`.
+`LinkError`: `InvalidUrl { url, reason }`, `Tls`, `Socket` (tungstenite: can't connect, or the socket broke), `Frame` (a malformed `RelayFrame`), `Noise` (handshake or decryption failed), `Codec`, `TooLarge`, `UnexpectedFrame(kind)`, `RelayClosed`, `PeerClosed`, `Timeout` (the login or the host's handshake), `Login(reason)` (the relay broke the login protocol), `LoginRefused(reason)` (the relay closed the login, e.g. `unknown key`).
 
 ## TestRelay
 
-With the `test-support` feature (the crate's own tests and `host`'s turn it on), `TestRelay::start().await` runs a relay on `127.0.0.1` inside the current tokio runtime: it registers each device by its `device` query parameter before the upgrade completes (so a connected peer is always reachable), routes frames by `to`, drops frames whose `from` isn't the connection's device, and lets a device reconnecting replace its old connection. `url()`, `is_connected(device)`, and `disconnect(device)` (drops the connection without a close handshake, like a network failure).
+With the `test-support` feature (the crate's own tests and `host`'s turn it on), `TestRelay::start().await` runs a relay on `127.0.0.1` inside the current tokio runtime that behaves like the [Bun one](../server.md#relay): the same challenge login (any key, or only the listed ones with `start_allowing(keys)`), a device ID held by one key at a time, registering before `Welcome`, routing by `to` and dropping frames whose `from` isn't the device. Unlike it, a replaced connection is dropped rather than closed with `LOGIN_REPLACED`, and there's no keepalive. `url()`, `is_connected(device)`, and `disconnect(device)` (drops the connection without a close handshake, like a network failure).
 
 ## Tests
 
 - `noise.rs`: the responder learning the initiator's key; messages of 0, 2 and 3½ Noise-messages' worth of bytes both ways; a wrong host key failing the handshake; a tampered payload and a handshake frame failing `open`; an oversized message.
-- `socket.rs`: the `device` query parameter and URL validation.
-- `tests/host_link.rs`: against a `TestRelay` and a fake host that accepts one paired key: `Hello` → `Welcome`, a 200 KB request and its echoed reply, `Ping` → `Pong`; dropping the link sending `Close`; the host's `Close` ending the link; an unpaired device and a wrong host key refused (`PeerClosed`); an offline host timing out; an unreachable relay (`Socket`).
+- `socket.rs`: URL validation.
+- `xeddsa.rs`: signatures verifying (and not for another message or key) across keys with both Edwards sign bits; every signature verifying with `ed25519-dalek`'s `verify_strict` against `edwards_key`; tampered signatures, a high `s` and a high-bit key refused; a fixed vector (`server/src/fixtures/`) that the Bun relay's tests verify too.
+- `tests/host_link.rs`: against a `TestRelay` and a fake host that accepts one paired key: `Hello` → `Welcome`, a 200 KB request and its echoed reply, `Ping` → `Pong`; dropping the link sending `Close`; the host's `Close` ending the link; an unpaired device and a wrong host key refused (`PeerClosed`); an offline host timing out; an unreachable relay (`Socket`); the relay refusing a key it doesn't know (`LoginRefused("unknown key")`) and a device ID another key holds.
+- `through_the_bun_relay` (ignored) runs the client and fake host through the real relay: `cd server && KUNE_RELAY_KEYS="…" bun src/index.ts`, then `KUNE_RELAY_URL=ws://127.0.0.1:8787/relay cargo test -p relay --test host_link -- --ignored`. Without `KUNE_RELAY_URL` it fails with the two keys to allow.
 
 ## Dependencies
 
-[`protocol`](protocol.md), `snow`, `tokio` (`sync`, `time`, `macros`, `rt`, `net`), `tokio-tungstenite` (`rustls-tls-webpki-roots`), `rustls`, `webpki-roots`, `url`, `futures`, `zeroize`, `thiserror`, `tracing`. Dev: `uuid`, `x25519-dalek`, itself with `test-support`.
+[`protocol`](protocol.md), `snow`, `curve25519-dalek`, `sha2`, `getrandom`, `hex`, `serde_json`, `tokio` (`sync`, `time`, `macros`, `rt`, `net`), `tokio-tungstenite` (`rustls-tls-webpki-roots`), `rustls`, `webpki-roots`, `url`, `futures`, `zeroize`, `thiserror`, `tracing`. Dev: `uuid`, `x25519-dalek`, `ed25519-dalek`, itself with `test-support`.

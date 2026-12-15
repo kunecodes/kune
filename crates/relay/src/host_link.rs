@@ -107,7 +107,7 @@ async fn handshake(
         local: local.id,
         host: target.host_id,
     };
-    let mut socket = Socket::connect(&target.relay_url, local.id).await?;
+    let mut socket = Socket::connect(&target.relay_url, local.id, &local.private_key).await?;
     let mut handshake = Handshake::initiator(&local.private_key, &target.host_key)?;
     socket
         .send(&route.frame(FrameKind::Handshake, handshake.write()?))

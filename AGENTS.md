@@ -29,7 +29,7 @@ Workspace crates live in `crates/`. Each has a doc in `docs/crates/`; read it be
 - `paths` — filesystem locations (`~/.kune`, `~/.kune.dev` in debug). [docs/crates/paths.md](docs/crates/paths.md)
 - `protocol` — wire types shared by host, client and relay: IDs, domain model, events, commands, messages, the shared state reducer, the codec, and the relay frame format. No I/O. [docs/crates/protocol.md](docs/crates/protocol.md)
 - `platform` — per-platform window chrome (`window_options`, `TitleBar`, window controls, Linux resize handles) and main window state persistence. [docs/crates/platform.md](docs/crates/platform.md)
-- `relay` — a device's end of the relay, no GPUI: `Socket` (WebSocket to the relay, one `RelayFrame` per binary message), Noise IK `Handshake` / `Session` (sealing messages into `Chunk` / `Final` payloads and reassembling them), and `connect_to_host`: handshake to a paired host's key, then a task on the caller's tokio runtime turning `ClientMessage` / `HostMessage` channels into frames. [docs/crates/relay.md](docs/crates/relay.md)
+- `relay` — a device's end of the relay, no GPUI: `Socket` (WebSocket to the relay: logs in by signing its challenge with the device's X25519 key via `xeddsa`, then one `RelayFrame` per binary message), Noise IK `Handshake` / `Session` (sealing messages into `Chunk` / `Final` payloads and reassembling them), and `connect_to_host`: handshake to a paired host's key, then a task on the caller's tokio runtime turning `ClientMessage` / `HostMessage` channels into frames. [docs/crates/relay.md](docs/crates/relay.md)
 - `settings` — `SyncedSettings` (`settings.json`) and `DeviceSettings` (`device.json`) as GPUI globals: `cx.settings()`, `cx.device_settings()`, atomic saves, live reload of `settings.json`. [docs/crates/settings.md](docs/crates/settings.md)
 - `sidebar` — the left sidebar (`Sidebar`): nav buttons at the top (`NavItem`: label, icon, action, its shortcut), projects (with the icon found in their folder) as collapsible groups of threads, archived group, context menus (rename, archive, remove project), keyboard navigation, `add_project`. [docs/crates/sidebar.md](docs/crates/sidebar.md)
 - `settings_ui` — the settings dialog (`SettingsModal`): search and grouped categories on the left, the category's settings on the right (appearance, chats: the text generation model, keyboard). [docs/crates/settings_ui.md](docs/crates/settings_ui.md)
@@ -46,7 +46,7 @@ macOS app bundle: `bun scripts/bundle.ts` (`--dev` for the debug build).
 
 ## Server
 
-`server/` is a separate Bun + Hono app. [docs/server.md](docs/server.md)
+`server/` is a separate Bun + Hono app: the kune.codes backend and the relay (`/relay`: devices log in by signing a challenge with a key on its allowlist, `KUNE_RELAY_KEYS`, and it forwards frames by `to`). [docs/server.md](docs/server.md)
 
 ## Icons
 

@@ -1,6 +1,37 @@
+use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
-use crate::ids::DeviceId;
+use crate::ids::{DeviceId, PublicKey};
+
+pub const LOGIN_CONTEXT: &[u8] = b"kune relay login v1\0";
+pub const LOGIN_NONCE_LEN: usize = 32;
+pub const LOGIN_REFUSED: u16 = 4001;
+pub const LOGIN_REPLACED: u16 = 4002;
+
+/// Text WebSocket messages, before any frame: the relay's `Challenge`, the device's `Login`,
+/// and the relay's `Welcome`. A refused login is a close with `LOGIN_REFUSED` and a reason.
+#[derive(Clone, PartialEq, Eq, Debug, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum LoginMessage {
+    Challenge {
+        nonce: String,
+    },
+    Login {
+        device_id: DeviceId,
+        public_key: PublicKey,
+        signature: String,
+    },
+    Welcome,
+    #[serde(other)]
+    Unknown,
+}
+
+pub fn login_payload(nonce: &[u8; LOGIN_NONCE_LEN], device_id: DeviceId) -> Vec<u8> {
+    let mut payload = LOGIN_CONTEXT.to_vec();
+    payload.extend_from_slice(nonce);
+    payload.extend_from_slice(device_id.as_uuid().as_bytes());
+    payload
+}
 
 pub const NOISE_PATTERN: &str = "Noise_IK_25519_ChaChaPoly_BLAKE2s";
 pub const NOISE_MAX_MESSAGE: usize = 65_535;
@@ -118,6 +149,35 @@ fn check_payload(len: usize) -> Result<(), RelayError> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn login_wire_format_is_fixed() {
+        let login = LoginMessage::Login {
+            device_id: id(1),
+            public_key: PublicKey::from_bytes([0xab; 32]),
+            signature: "00ff".into(),
+        };
+        let json = serde_json::to_value(&login).unwrap();
+        assert_eq!(
+            json,
+            serde_json::json!({
+                "type": "login",
+                "device_id": "00000000-0000-0000-0000-000000000001",
+                "public_key": "ab".repeat(32),
+                "signature": "00ff",
+            })
+        );
+        let challenge: LoginMessage =
+            serde_json::from_str(r#"{"type":"challenge","nonce":"01"}"#).unwrap();
+        assert_eq!(challenge, LoginMessage::Challenge { nonce: "01".into() });
+        let welcome: LoginMessage = serde_json::from_str(r#"{"type":"welcome"}"#).unwrap();
+        assert_eq!(welcome, LoginMessage::Welcome);
+
+        let payload = login_payload(&[7; LOGIN_NONCE_LEN], id(1));
+        assert_eq!(&payload[..LOGIN_CONTEXT.len()], LOGIN_CONTEXT);
+        assert_eq!(payload.len(), LOGIN_CONTEXT.len() + LOGIN_NONCE_LEN + 16);
+        assert_eq!(payload[payload.len() - 1], 1);
+    }
 
     fn id(n: u128) -> DeviceId {
         DeviceId::from_uuid(Uuid::from_u128(n))

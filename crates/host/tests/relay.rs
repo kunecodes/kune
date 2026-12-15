@@ -247,9 +247,13 @@ async fn frames_without_a_session_get_a_close() {
     let setup = setup().await;
     let device = Device::new();
     device.pair(&setup);
-    let mut socket = Socket::connect(setup.relay.url(), device.identity.id())
-        .await
-        .unwrap();
+    let mut socket = Socket::connect(
+        setup.relay.url(),
+        device.identity.id(),
+        device.identity.private_key().as_bytes(),
+    )
+    .await
+    .unwrap();
     let frame = RelayFrame {
         kind: FrameKind::Final,
         to: setup.host_identity.id(),

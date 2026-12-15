@@ -56,7 +56,9 @@ struct FakeHost {
 }
 
 async fn start_host(relay_url: &str, host: Device, allowed: PublicKey) -> FakeHost {
-    let mut socket = Socket::connect(relay_url, host.id).await.unwrap();
+    let mut socket = Socket::connect(relay_url, host.id, &host.key)
+        .await
+        .unwrap();
     let (seen_tx, seen) = mpsc::unbounded_channel();
     let (close, mut close_rx) = mpsc::unbounded_channel();
     tokio::spawn(async move {
@@ -287,4 +289,71 @@ async fn unreachable_relay_fails() {
 
     let result = connect_to_host(&client.local(), &target(&relay_url, &host)).await;
     assert!(matches!(result, Err(LinkError::Socket(_))));
+}
+
+#[tokio::test]
+async fn relay_refuses_keys_it_doesnt_know() {
+    let (client, host, stranger) = (Device::new(1), Device::new(2), Device::new(3));
+    let relay = TestRelay::start_allowing([client.public_key(), host.public_key()]).await;
+    let _fake = start_host(relay.url(), host.clone(), client.public_key()).await;
+
+    let result = connect_to_host(&stranger.local(), &target(relay.url(), &host)).await;
+    assert!(
+        matches!(&result, Err(LinkError::LoginRefused(reason)) if reason == "unknown key"),
+        "{:?}",
+        result.err()
+    );
+    let link = connect_to_host(&client.local(), &target(relay.url(), &host)).await;
+    assert!(link.is_ok());
+}
+
+#[tokio::test]
+async fn relay_refuses_a_device_id_held_by_another_key() {
+    let relay = start_relay().await;
+    let (client, host) = (Device::new(1), Device::new(2));
+    let _fake = start_host(&relay, host.clone(), client.public_key()).await;
+
+    let impostor = LocalDevice::new(host.id, [9; 32]);
+    let result = Socket::connect(&relay, impostor.id, &impostor.private_key).await;
+    assert!(matches!(result, Err(LinkError::LoginRefused(_))));
+}
+
+// Against the real relay (`server/`); see docs/crates/relay.md#tests.
+#[tokio::test]
+#[ignore]
+async fn through_the_bun_relay() {
+    let (client, host) = (Device::new(1), Device::new(2));
+    let Ok(relay_url) = std::env::var("KUNE_RELAY_URL") else {
+        panic!(
+            "set KUNE_RELAY_URL to a relay started with KUNE_RELAY_KEYS=\"{} {}\"",
+            client.public_key(),
+            host.public_key()
+        );
+    };
+    let mut fake = start_host(&relay_url, host.clone(), client.public_key()).await;
+    let mut link = connect_to_host(&client.local(), &target(&relay_url, &host))
+        .await
+        .unwrap();
+    link.tx.send(hello(&client)).await.unwrap();
+    assert!(matches!(
+        link.rx.recv().await,
+        Some(HostMessage::Welcome { .. })
+    ));
+    assert_eq!(next(&mut fake.seen).await, Seen::Message(hello(&client)));
+
+    let prompt = "x".repeat(200_000);
+    let id = RequestId::from_uuid(Uuid::from_u128(3));
+    let request = ClientMessage::Request {
+        id,
+        command: Command::GenerateText {
+            harness: HarnessId::CLAUDE_CODE,
+            model: None,
+            prompt: prompt.clone(),
+        },
+    };
+    link.tx.send(request).await.unwrap();
+    let Some(HostMessage::Response { result, .. }) = link.rx.recv().await else {
+        panic!("expected a response");
+    };
+    assert_eq!(result, Ok(Reply::Text { text: prompt }));
 }

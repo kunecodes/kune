@@ -128,6 +128,10 @@ version: u8 | kind: u8 | to: [u8; 16] | from: [u8; 16] | payload…
 - Session: the client sends the IK first message in a `Handshake` frame, the host answers with one (or a `Close` to refuse), then both send `Chunk` / `Final` frames. Either side ends it with a `Close`.
 - The relay must check that `from` is the device that logged in on that connection.
 
+### Relay login
+
+Before any frame, the relay and a device exchange text messages, `LoginMessage` (`{"type": …}`, `Unknown` for anything else): the relay's `Challenge { nonce }` (`LOGIN_NONCE_LEN = 32` bytes, hex), the device's `Login { device_id, public_key, signature }` (signature hex), and the relay's `Welcome`. The device signs `login_payload(nonce, device_id)`: `LOGIN_CONTEXT` (`"kune relay login v1\0"`) ‖ nonce ‖ the device ID's 16 bytes, with XEdDSA ([`relay::xeddsa`](relay.md#xeddsa)). The relay refuses by closing with `LOGIN_REFUSED` (`4001`) and a reason, and closes a connection a newer login of the same device replaces with `LOGIN_REPLACED` (`4002`). See [server](../server.md#login).
+
 `tests/noise.rs` runs an IK handshake between two `identity`-style keys and sends a small and a 200 KB `ClientMessage` through encrypt → split → frame → unframe → decrypt → decode.
 
 ## Dependencies

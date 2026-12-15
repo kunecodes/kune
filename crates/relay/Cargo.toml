@@ -4,9 +4,14 @@ version = "0.1.0"
 edition.workspace = true
 
 [dependencies]
+curve25519-dalek.workspace = true
 futures.workspace = true
+getrandom.workspace = true
+hex.workspace = true
 protocol = { path = "../protocol" }
 rustls.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
 snow.workspace = true
 thiserror.workspace = true
 tokio = { workspace = true, features = ["sync", "time", "macros", "rt", "net"] }
@@ -20,6 +25,7 @@ zeroize.workspace = true
 test-support = []
 
 [dev-dependencies]
+ed25519-dalek.workspace = true
 relay = { path = ".", features = ["test-support"] }
 tokio = { workspace = true, features = ["rt-multi-thread"] }
 uuid.workspace = true

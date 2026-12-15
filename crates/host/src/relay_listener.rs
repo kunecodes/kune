@@ -100,7 +100,7 @@ async fn listen(
     let mut attempt = 0;
     loop {
         let socket = tokio::select! {
-            socket = Socket::connect(&config.url, identity.id()) => socket,
+            socket = Socket::connect(&config.url, identity.id(), identity.private_key().as_bytes()) => socket,
             _ = &mut stop => return,
         };
         match socket {
