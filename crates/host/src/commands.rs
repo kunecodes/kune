@@ -6,7 +6,7 @@ use protocol::{
 };
 
 use crate::{
-    HostError, attachments, git, harness::GenerateOptions, project_icon, shared::Shared,
+    HostError, attachments, folders, git, harness::GenerateOptions, project_icon, shared::Shared,
     thread::ThreadCommand,
 };
 
@@ -95,6 +95,14 @@ pub(crate) async fn handle(core: &Shared, command: Command) -> Result<Reply, Hos
             model,
             prompt,
         } => generate_text(core, harness, model, prompt).await,
+        Command::ListFolders { path } => {
+            let listing = tokio::task::spawn_blocking(move || {
+                folders::list(path.as_ref().map(HostPath::as_str))
+            })
+            .await
+            .map_err(|_| HostError::Stopped)??;
+            Ok(Reply::Folders { listing })
+        }
         Command::Unknown => Err(HostError::Unsupported("unknown command".into())),
     }
 }

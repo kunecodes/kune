@@ -24,7 +24,10 @@ use ui::{
 use workspace::{Location, Workspace, WorkspaceEvent};
 
 use crate::{
-    CONTEXT, Collapse, Confirm, Expand, SelectNext, SelectPrev, relative_time::relative_time,
+    CONTEXT, Collapse, Confirm, Expand, SelectNext, SelectPrev,
+    folder_picker::{FolderPicker, FolderPickerEvent},
+    pick_local_folder,
+    relative_time::relative_time,
 };
 
 const ROW_HEIGHT: gpui::Pixels = px(28.);
@@ -120,6 +123,9 @@ pub struct Sidebar {
     /// The project the remove dialog asks about; kept after it closes so it can animate out.
     removing: Option<(HostId, Project)>,
     remove_open: bool,
+    // Likewise kept after it closes.
+    adding: Option<(Entity<FolderPicker>, Subscription)>,
+    add_open: bool,
     icons: HashMap<ProjectId, Arc<Image>>,
     icon_tasks: HashMap<ProjectId, Task<()>>,
     _tick: Task<()>,
@@ -172,6 +178,8 @@ impl Sidebar {
             renaming: None,
             removing: None,
             remove_open: false,
+            adding: None,
+            add_open: false,
             icons: HashMap::new(),
             icon_tasks: HashMap::new(),
             _tick,
@@ -606,6 +614,38 @@ impl Sidebar {
         .detach();
     }
 
+    pub fn add_project(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(host) = self.selected_host(cx) {
+            self.add_project_on(host, window, cx);
+        }
+    }
+
+    fn add_project_on(&mut self, host: HostId, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(client) = self.client(host).cloned() else {
+            return;
+        };
+        if client.is_local() {
+            pick_local_folder(client, cx);
+            return;
+        }
+        let picker = cx.new(|cx| FolderPicker::new(client, window, cx));
+        let events = cx.subscribe(&picker, |this, _, event, cx| match event {
+            FolderPickerEvent::Added => this.close_add_dialog(cx),
+        });
+        // The modal focuses its panel on the first frame; take focus after that.
+        let focus = picker.read(cx).input().focus_handle(cx);
+        window.on_next_frame(move |window, cx| window.focus(&focus, cx));
+        self.collapsed_hosts.remove(&host);
+        self.adding = Some((picker, events));
+        self.add_open = true;
+        cx.notify();
+    }
+
+    fn close_add_dialog(&mut self, cx: &mut Context<Self>) {
+        self.add_open = false;
+        cx.notify();
+    }
+
     fn host_row(
         &self,
         client: &Client,
@@ -621,9 +661,12 @@ impl Sidebar {
             .map(|(dot, label)| (Some(dot), label))
             .or_else(|| empty.then(|| (None, "No projects".to_owned())));
 
+        let group = SharedString::from(format!("host-{host}"));
+
         row_base(row_id("host", host), selected, colors)
+            .group(group.clone())
             .pl(PROJECT_INDENT)
-            .pr(px(8.))
+            .pr(px(4.))
             .on_click(cx.listener(move |this, _, _, cx| {
                 this.selected = Some(Row::Host(host));
                 this.toggle_host(host, cx);
@@ -661,6 +704,21 @@ impl Sidebar {
                             .truncate(true),
                     )
             }))
+            .child(
+                Button::new(row_id("add-project", host))
+                    .icon(IconName::AddFolder)
+                    .size(ButtonSize::XSmall)
+                    .variant(ButtonVariant::Ghost)
+                    .when(!selected, |this| {
+                        this.invisible().group_hover(group, |style| style.visible())
+                    })
+                    .with_tooltip(Tooltip::new("Add project").side(Side::Bottom))
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        cx.stop_propagation();
+                        this.selected = Some(Row::Host(host));
+                        this.add_project_on(host, window, cx);
+                    })),
+            )
             .into_any_element()
     }
 
@@ -1071,6 +1129,50 @@ impl Sidebar {
         )
     }
 
+    fn add_dialog(&self, cx: &mut Context<Self>) -> Option<impl IntoElement> {
+        let (picker, _) = self.adding.as_ref()?;
+        let name = picker.read(cx).client().name();
+        let busy = picker.read(cx).is_busy();
+        let cancel = cx.listener(|this, _, _, cx| this.close_add_dialog(cx));
+        let add = {
+            let picker = picker.clone();
+            move |_: &ClickEvent, _: &mut Window, cx: &mut App| {
+                picker.update(cx, |picker, cx| picker.add(cx));
+            }
+        };
+        let this = cx.entity().downgrade();
+
+        Some(
+            Modal::new("sidebar-add-project")
+                .open(self.add_open)
+                .title(format!("Add project on {name}"))
+                .description(format!(
+                    "Pick a folder on {name}, or type its path and press enter."
+                ))
+                .content(picker.clone())
+                .footer(
+                    div()
+                        .flex()
+                        .gap(px(8.))
+                        .child(
+                            Button::new("sidebar-add-cancel")
+                                .label("Cancel")
+                                .on_click(cancel),
+                        )
+                        .child(
+                            Button::new("sidebar-add-confirm")
+                                .label("Add project")
+                                .variant(ButtonVariant::Accent)
+                                .disabled(busy)
+                                .on_click(add),
+                        ),
+                )
+                .on_dismiss(move |_, cx| {
+                    this.update(cx, |this, cx| this.close_add_dialog(cx)).ok();
+                }),
+        )
+    }
+
     fn remove_dialog(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let name = self
             .removing
@@ -1146,7 +1248,7 @@ impl Render for Sidebar {
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(|this, _, window, cx| {
-                    if !this.rename_has_focus(window, cx) {
+                    if !this.add_open && !this.rename_has_focus(window, cx) {
                         window.focus(&this.focus_handle, cx);
                     }
                 }),
@@ -1158,6 +1260,7 @@ impl Render for Sidebar {
             .child(body)
             .children(self.connection_status(cx))
             .child(self.remove_dialog(cx))
+            .children(self.add_dialog(cx))
     }
 }
 

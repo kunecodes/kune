@@ -436,6 +436,33 @@ async fn project_icons() {
 }
 
 #[tokio::test]
+async fn list_folders() {
+    let (dir, host) = start();
+    let mut client = Client::connect(&host).await;
+    std::fs::create_dir(dir.path().join("code")).unwrap();
+    let path = dir.path().join("code").join("..");
+    let reply = client
+        .request(Command::ListFolders {
+            path: Some(path.as_path().into()),
+        })
+        .await;
+    let Ok(Reply::Folders { listing }) = reply else {
+        panic!("expected folders, got {reply:?}");
+    };
+    assert_eq!(listing.path, dir.path().into());
+    assert!(listing.folders.contains(&"code".to_owned()));
+
+    let error = client
+        .request(Command::ListFolders {
+            path: Some("relative".into()),
+        })
+        .await
+        .unwrap_err();
+    assert_eq!(error.code, ErrorCode::InvalidRequest);
+    host.shutdown().await;
+}
+
+#[tokio::test]
 async fn shutdown_closes_connections() {
     let (_dir, host) = start();
     let mut client = Client::connect(&host).await;

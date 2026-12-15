@@ -5444,9 +5444,14 @@ name = "sidebar"
 version = "0.1.0"
 dependencies = [
  "client",
+ "futures",
  "gpui",
+ "host",
+ "identity",
  "keymap",
  "protocol",
+ "settings",
+ "tempfile",
  "theme",
  "thread_view",
  "tracing",

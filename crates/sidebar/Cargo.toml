@@ -16,3 +16,8 @@ workspace = { path = "../workspace" }
 
 [dev-dependencies]
 gpui = { workspace = true, features = ["test-support"] }
+futures.workspace = true
+host = { path = "../host" }
+identity = { path = "../identity" }
+settings = { path = "../settings", features = ["test-support"] }
+tempfile.workspace = true

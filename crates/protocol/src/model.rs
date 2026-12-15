@@ -237,6 +237,15 @@ pub struct ProjectIcon {
     pub data: String,
 }
 
+/// A folder on the host and the folders in it, for picking a project's root on another device.
+#[derive(Clone, PartialEq, Eq, Debug, Serialize, Deserialize)]
+pub struct FolderListing {
+    pub path: HostPath,
+    pub parent: Option<HostPath>,
+    /// Sorted; hidden ones left out.
+    pub folders: Vec<String>,
+}
+
 #[derive(Clone, PartialEq, Eq, Debug, Serialize, Deserialize)]
 pub struct Thread {
     pub id: ThreadId,

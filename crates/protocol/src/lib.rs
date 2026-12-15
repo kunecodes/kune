@@ -21,9 +21,9 @@ pub use ids::{
 pub use message::{ClientMessage, HostMessage, Stream};
 pub use model::{
     Access, Approval, ApprovalDecision, Attachment, AttachmentKind, ContentBlock,
-    DEFAULT_THREAD_TITLE, Effort, EndReason, HarnessId, HarnessInfo, HostPath, Item, ItemKind,
-    ItemStatus, MAX_ATTACHMENT, ModelInfo, Project, ProjectIcon, RunConfig, Session, Thread,
-    ThreadStatus, ToolCall, ToolKind, TurnOutcome, Usage, Worktree,
+    DEFAULT_THREAD_TITLE, Effort, EndReason, FolderListing, HarnessId, HarnessInfo, HostPath, Item,
+    ItemKind, ItemStatus, MAX_ATTACHMENT, ModelInfo, Project, ProjectIcon, RunConfig, Session,
+    Thread, ThreadStatus, ToolCall, ToolKind, TurnOutcome, Usage, Worktree,
 };
 pub use pairing::{PAIRING_SECRET_LEN, PairedDevice, PairingCode, PairingCodeError, PairingSecret};
 pub use state::{ActiveTurn, Gap, HostState, ThreadState};

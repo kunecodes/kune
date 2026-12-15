@@ -3,8 +3,8 @@ use serde::{Deserialize, Serialize};
 use crate::{
     ids::{ApprovalId, ProjectId, ThreadId},
     model::{
-        ApprovalDecision, Attachment, ContentBlock, HarnessId, HarnessInfo, HostPath, Project,
-        ProjectIcon, RunConfig, Thread,
+        ApprovalDecision, Attachment, ContentBlock, FolderListing, HarnessId, HarnessInfo,
+        HostPath, Project, ProjectIcon, RunConfig, Thread,
     },
 };
 
@@ -79,6 +79,11 @@ pub enum Command {
         model: Option<String>,
         prompt: String,
     },
+    /// Added in 0.11. The folders in `path` (absolute, or starting with `~`), or in the home
+    /// folder of the user the host runs as with `None`.
+    ListFolders {
+        path: Option<HostPath>,
+    },
     /// A command from a newer client. The host answers `ErrorCode::Unsupported`.
     #[serde(other)]
     Unknown,
@@ -110,6 +115,9 @@ pub enum Reply {
     },
     Text {
         text: String,
+    },
+    Folders {
+        listing: FolderListing,
     },
     #[serde(other)]
     Unknown,

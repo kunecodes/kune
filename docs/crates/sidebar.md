@@ -26,7 +26,15 @@ The left sidebar: every host's projects (from each host's `HostStore`) as collap
 - `NavItem::new(label, icon, action)`: a nav button. Clicking dispatches the action from the sidebar; the shortcut shown is `keymap::keys_for(action)`, so it follows rebinds. `AppShell` passes "New thread" (`NewThread`), "Search" (`ToggleCommandPalette`) and "Add project" (`AddProject`); the actions live in `app_shell`, which depends on this crate.
 - `.selected_project(cx) -> Option<(HostId, ProjectId)>`: where a new thread goes. The selected row's project (the selection follows the active tab), or else the first project of the selected row's host, or of the first host with one.
 - `.selected_host(cx) -> Option<HostId>`: the selected row's host, else the first host.
-- `sidebar::add_project(cx)`: opens the system folder picker (one directory) and calls `Client::create_project` on the local host. A failure is only logged for now; the project shows up through the `HostStore`. `AppShell`'s `AddProject` action calls it.
+- `.add_project(window, cx)`: adds a project on the selected row's host (see [Adding a project](#adding-a-project)). `AppShell`'s `AddProject` action calls it.
+
+## Adding a project
+
+- On this device's host: the system folder picker (one directory), then `Client::create_project`. A failure is only logged for now; the project shows up through the `HostStore`.
+- On another host, whose folders the system picker can't see: a `Medium` `Modal`, "Add project on {host}", with a `FolderPicker` (`folder_picker.rs`). It opens on the host's home folder (`Client::list_folders(None)`) with the path in a `Small` `TextInput` (focused), and below it a 280px scrolling list: ".." for the parent, then the folders; clicking one lists it. Typing a path and pressing enter lists it too (`~` and `..` work; the host resolves them). A `Spinner` shows next to the path while a request is out, and errors (an offline host, a missing folder) show in red under it.
+- "Add project" (accent, disabled while busy) lists the path in the input first, so the host resolves it, then calls `create_project` with it; the dialog closes once that succeeds, and an error keeps it open. Cancel, escape or clicking outside close it.
+- Folder names are joined with the host's separator (`\` when its paths have only those, else `/`), not this device's.
+- The host heading has an "Add project" button (`AddFolder`, on hover or while selected) that does the same for that host.
 
 ## Rows
 
@@ -67,9 +75,10 @@ The selection follows the active tab; a new thread's draft selects its project. 
 
 ## Tests
 
-`relative_time` has unit tests. The rest is covered by running the app.
+`relative_time` has unit tests, and `folder_picker` tests joining with the host's separator. A `#[gpui::test]` runs the `FolderPicker` against a real `Host` in a test window: home listed first, a folder listed with its path in the input, a typed path with `..` added as a project at its resolved root (emitting `Added`), and a path that isn't absolute showing an error. The rest is covered by running the app.
 
 ## Dependencies
 
 - `gpui`, `tracing`
 - [`client`](client.md), [`keymap`](keymap.md), [`protocol`](protocol.md), [`theme`](theme.md), [`thread_view`](thread_view.md), [`ui`](ui.md), [`workspace`](workspace.md)
+- Dev: `gpui` (`test-support`), `futures`, [`host`](host.md), [`identity`](identity.md), [`settings`](settings.md) (`test-support`), `tempfile`

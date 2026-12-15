@@ -4,7 +4,7 @@ The host owns projects, threads and their harness sessions, and serves [`protoco
 
 Clients only ever talk to it in protocol messages, over a `Connection`. There is no separate Rust API for the UI: the in-process app and a remote client speak the same protocol.
 
-Stripped back to a skeleton on 2026-12-13 and being rebuilt one feature at a time. Working so far: startup, shutdown, in-process connections, the handshake, pings, the SQLite store, projects (`CreateProject`, `RemoveProject`, `GetProjectIcon`), attachments (`UploadAttachment`, `GetAttachment`), thread records (`CreateThread`, `RenameThread`, `ArchiveThread`; no worktrees), the host stream, and running threads (`SendMessage`, `Interrupt`, `StopThread`, `ResolveApproval`, `ListHarnesses`, thread streams) on the `Harness` session interface, with two harnesses: `ClaudeCode` and the `FakeHarness`.
+Stripped back to a skeleton on 2026-12-13 and being rebuilt one feature at a time. Working so far: startup, shutdown, in-process connections, the handshake, pings, the SQLite store, projects (`CreateProject`, `RemoveProject`, `GetProjectIcon`, and `ListFolders` for picking a root from another device), attachments (`UploadAttachment`, `GetAttachment`), thread records (`CreateThread`, `RenameThread`, `ArchiveThread`; no worktrees), the host stream, and running threads (`SendMessage`, `Interrupt`, `StopThread`, `ResolveApproval`, `ListHarnesses`, thread streams) on the `Harness` session interface, with two harnesses: `ClaudeCode` and the `FakeHarness`.
 
 ## API
 
@@ -63,6 +63,7 @@ Each thread has one owner (`thread.rs`): a task that holds the thread's `ThreadS
 - `SendMessage { thread_id, content }` (empty `content` is `InvalidRequest`), `Interrupt`, `ResolveApproval`: go to the thread's owner (see [Threads](#threads)) and reply `Reply::Ok` once it has passed the input on, not when the turn ends. `StopThread` replies `Reply::Ok` once the session has ended.
 - `ListHarnesses`: `Reply::Harnesses` with each registered harness's `info()`, sorted by ID.
 - `GenerateText { harness, model, prompt }`: a blank `prompt` is `InvalidRequest`, an unregistered harness `InvalidState`. The model is fitted to the harness (`model: None` is its default) at `Low` effort where the model takes it, then `Harness::generate` answers; `Reply::Text`. A harness that isn't installed is `InvalidState`, a failed answer `Internal`.
+- `ListFolders { path }`: the folders in `path`, or in the home folder of the user the host runs as with `None` (`folders.rs`, on `spawn_blocking`). A leading `~` is the home folder, and `.` and `..` are resolved without touching the disk, so the path comes back as asked (no `\\?\` prefix on Windows, symlinks kept). A relative path is `InvalidRequest`, a missing one `NotFound`, a file or an unreadable folder `InvalidRequest`. `Reply::Folders` with the path, its parent and the folder names (symlinks to folders count), sorted case-insensitively, at most 5000; names starting with `.`, and on Windows hidden or system folders, are left out.
 - `Unknown`: `Unsupported`.
 
 `git.rs`: `run(cwd, args)` (trimmed stdout, or `GitError::Failed { args, stderr }`) and `toplevel(path)`. It uses `tokio::process` with `kill_on_drop`, and `CREATE_NO_WINDOW` on Windows so no console window flashes.
@@ -135,6 +136,7 @@ Schema: v1 `projects`; v2 `threads` (+ index on `project_id`); v3 `thread_events
 | `commands` | `handle(command)` |
 | `git` | `run`, `toplevel` |
 | `project_icon` | `find`: a project's icon file |
+| `folders` | `list`: the folders in a host folder, for `ListFolders` |
 | `attachments` | `store`, `read`, `exists`: uploaded attachments on disk; `file_name`, `media_type` |
 | `harness` | `Harness`, `StartOptions`, `HarnessSession` / `SessionIo`, `HarnessInput` / `HarnessOutput`, `HarnessError`; `harness/fake.rs`: `FakeHarness`; `harness/claude_code.rs`: `ClaudeCode`, with `generate.rs` (one-off text), `models.rs` (the catalog and its flags), `process.rs` (the child process), `wire.rs` (stream-json lines) and `parser.rs` (lines to events) |
 | `error` | `HostError` and its mapping to `ProtocolError` |
@@ -237,6 +239,7 @@ let paired = host.pair_with("wss://kune.codes/relay", code).await?;
 - refusals: an unknown thread, empty content, an unknown approval, an unregistered harness
 - `ListHarnesses`
 - `GenerateText`: the fake's answer; a blank prompt and an unregistered harness refused
+- `ListFolders`: a path with `..` listed as resolved; a relative path refused
 - removing the project stopping its running thread
 
 `tests/attachments.rs`: an upload of an image and a file (kind, name, media type, under `attachments/`), reading the image back, and sending both with text (the user message keeps them); reading a file outside the attachments and sending one as an attachment both refused.
@@ -246,6 +249,7 @@ Unit tests:
 - `store`: migrating once and reopening, rejecting a newer schema, a failed migration rolling back to the last good version, project upsert / order / lookup / delete, thread upsert / lookup, a thread needing its project, project delete cascading to threads, thread events in order / after a seq / refusing a duplicate seq / needing their thread / going with it, `thread_state` replaying and refusing a gap, the `json_valid` check, unreadable rows coming back as `Json` errors, `checkpoint` truncating the WAL.
 - `git`: `toplevel` from a subdirectory (native separators), failing outside a repo.
 - `project_icon`: name ranking, nothing found (other icons don't count), name before format before folder, monorepo packages, skipping empty and oversized files.
+- `folders`: visible folders only, sorted case-insensitively, with the parent; `..` resolved; `None` and `~` as the home folder; relative, missing and file paths refused.
 - `attachments`: storing under the original name in a folder of its own, reading back only what's inside the folder (not `..`, not the folder itself), refusing bad base64 and oversized uploads, safe names, media types trusting the bytes for images.
 - `harness::claude_code::wire`: attachments as an image block first and a list of paths after the text; an unreadable image only listed.
 - `harness::fake`: two turns through the session interface reducing into a `ThreadState` (items, deltas, usage); a holding turn waiting for `Interrupt`; `Stop` exiting as `Stopped`; dropping `input` ending the session; `info`.

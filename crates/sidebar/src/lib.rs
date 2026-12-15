@@ -1,7 +1,8 @@
+mod folder_picker;
 mod relative_time;
 mod sidebar;
 
-use client::Hosts;
+use client::Client;
 use gpui::{App, KeyBinding, PathPromptOptions, actions};
 
 pub use sidebar::{NavItem, Sidebar};
@@ -21,7 +22,7 @@ pub fn init(cx: &mut App) {
     ]);
 }
 
-pub fn add_project(cx: &mut App) {
+fn pick_local_folder(client: Client, cx: &mut App) {
     let paths = cx.prompt_for_paths(PathPromptOptions {
         files: false,
         directories: true,
@@ -40,13 +41,7 @@ pub fn add_project(cx: &mut App) {
         let Some(path) = path else {
             return;
         };
-        let created = cx.update(|cx| {
-            let client = Hosts::global(cx).read(cx).local()?;
-            Some(client.create_project(path.as_path().into(), None, cx))
-        });
-        let Some(created) = created else {
-            return;
-        };
+        let created = cx.update(|cx| client.create_project(path.as_path().into(), None, cx));
         if let Err(err) = created.await {
             tracing::warn!(path = %path.display(), "couldn't add project: {err}");
         }

@@ -66,7 +66,7 @@ fn golden_client_messages() {
         },
         json!({
             "type": "hello",
-            "version": { "major": 0, "minor": 10 },
+            "version": { "major": 0, "minor": 11 },
             "device_id": ID_1,
             "client_name": "MacBook",
             "client_version": "0.1.0",
@@ -193,6 +193,19 @@ fn golden_client_messages() {
         },
         json!({ "type": "pair", "secret": "ab".repeat(16), "name": "Laptop" }),
     );
+    golden(
+        ClientMessage::Request {
+            id: RequestId::from_uuid(uuid(4)),
+            command: Command::ListFolders {
+                path: Some("~/code".into()),
+            },
+        },
+        json!({
+            "type": "request",
+            "id": ID_4,
+            "command": { "type": "list_folders", "path": "~/code" },
+        }),
+    );
 }
 
 #[test]
@@ -206,7 +219,7 @@ fn golden_host_messages() {
         },
         json!({
             "type": "welcome",
-            "version": { "major": 0, "minor": 10 },
+            "version": { "major": 0, "minor": 11 },
             "host_id": ID_2,
             "host_name": "Studio",
             "host_version": "0.1.0",
@@ -274,6 +287,28 @@ fn golden_host_messages() {
             "type": "response",
             "id": ID_4,
             "result": { "error": { "code": "not_found", "message": "no such thread" } },
+        }),
+    );
+    golden(
+        HostMessage::Response {
+            id: RequestId::from_uuid(uuid(4)),
+            result: Ok(Reply::Folders {
+                listing: FolderListing {
+                    path: "C:\\Users\\me".into(),
+                    parent: Some("C:\\Users".into()),
+                    folders: vec!["code".into()],
+                },
+            }),
+        },
+        json!({
+            "type": "response",
+            "id": ID_4,
+            "result": {
+                "ok": {
+                    "type": "folders",
+                    "listing": { "path": "C:\\Users\\me", "parent": "C:\\Users", "folders": ["code"] },
+                },
+            },
         }),
     );
     golden(
@@ -490,6 +525,10 @@ fn every_message_round_trips() {
             model: None,
             prompt: "Title this".into(),
         }),
+        request(Command::ListFolders { path: None }),
+        request(Command::ListFolders {
+            path: Some("~/code".into()),
+        }),
         ClientMessage::Unsubscribe {
             stream: Stream::Host,
         },
@@ -545,6 +584,13 @@ fn every_message_round_trips() {
         }),
         response(Reply::Text {
             text: "Fix the build".into(),
+        }),
+        response(Reply::Folders {
+            listing: FolderListing {
+                path: "/home/me".into(),
+                parent: Some("/home".into()),
+                folders: vec!["code".into(), "notes".into()],
+            },
         }),
         HostMessage::HostSnapshot {
             state: HostState {
