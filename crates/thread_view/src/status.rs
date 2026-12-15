@@ -1,6 +1,6 @@
 use gpui::{App, IntoElement, ParentElement, RenderOnce, Styled, Window, div, px};
 use protocol::{HarnessId, ThreadStatus};
-use ui::{Color, Icon, IconName, IconSize, Spinner, harness_icon};
+use ui::{Color, DotSpinner, DotSpinnerMode, Icon, IconName, IconSize, harness_icon};
 
 #[derive(IntoElement)]
 pub struct ThreadStatusIcon {
@@ -33,11 +33,10 @@ impl RenderOnce for ThreadStatusIcon {
                 .into_any_element()
         };
         let content = match self.status {
-            ThreadStatus::Running => Spinner::new()
-                .size(size)
-                .color(Color::Muted)
+            ThreadStatus::Running => DotSpinner::new("thread-status-dots").into_any_element(),
+            ThreadStatus::AwaitingApproval => DotSpinner::new("thread-status-dots")
+                .mode(DotSpinnerMode::Breathe)
                 .into_any_element(),
-            ThreadStatus::AwaitingApproval => dot(Color::Warning),
             ThreadStatus::Errored => dot(Color::Danger),
             ThreadStatus::Idle | ThreadStatus::Unknown => self
                 .harness
