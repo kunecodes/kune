@@ -38,6 +38,7 @@ use crate::{
     mention_menu::{FilePicked, MentionMenu},
     motion::{self, Heights, Measured, Motion},
     questions::QuestionForm,
+    slash_menu::{self, CommandPicked, SlashMenu},
     timeline::{self, Copied, Timeline, TurnStatus},
     title::{clean_generated, title_from_message, title_prompt},
 };
@@ -172,6 +173,7 @@ pub struct ThreadView {
     list: ListState,
     composer: Entity<TextInput>,
     mention_menu: Entity<MentionMenu>,
+    slash_menu: Entity<SlashMenu>,
     shape: Shape,
     access_flip: Flip,
     expanded: HashSet<Fold>,
@@ -271,12 +273,14 @@ impl ThreadView {
                 .max_rows(12)
                 .submit_on_enter(true)
                 .word_trigger('@')
+                .start_trigger('/')
                 .bordered(false)
                 .filled(false)
                 .placeholder("Ask anything")
         });
 
         let mention_menu = cx.new(|cx| MentionMenu::new(window, cx));
+        let slash_menu = cx.new(|cx| SlashMenu::new(window, cx));
         let _subscriptions = vec![
             cx.subscribe_in(
                 &mention_menu,
@@ -295,19 +299,42 @@ impl ThreadView {
                     this.focus_composer(window, cx);
                 },
             ),
+            cx.subscribe_in(
+                &slash_menu,
+                window,
+                |this, _, picked: &CommandPicked, window, cx| {
+                    let text = format!("/{} ", picked.0.name);
+                    (this.composer).update(cx, |input, cx| input.insert_text(&text, window, cx));
+                    this.focus_composer(window, cx);
+                },
+            ),
             cx.observe(&host_store, |_, _, cx| cx.notify()),
             cx.observe(&status, |_, _, cx| cx.notify()),
-            cx.subscribe_in(&composer, window, |this, _, event, _, cx| match event {
-                TextInputEvent::Submitted => this.send(cx),
-                TextInputEvent::WordTriggered('@') => {
-                    let root = this.root(cx).map(PathBuf::from);
-                    this.mention_menu.update(cx, |menu, cx| menu.open(root, cx))
-                }
-                TextInputEvent::Changed | TextInputEvent::Focused | TextInputEvent::Blurred => {
-                    cx.notify()
-                }
-                _ => {}
-            }),
+            cx.subscribe_in(
+                &composer,
+                window,
+                |this, _, event, window, cx| match event {
+                    TextInputEvent::Submitted => this.send(cx),
+                    TextInputEvent::WordTriggered('@') => {
+                        let root = this.root(cx).map(PathBuf::from);
+                        this.mention_menu.update(cx, |menu, cx| menu.open(root, cx))
+                    }
+                    TextInputEvent::WordTriggered('/') => {
+                        let commands = this.slash_commands(cx);
+                        if commands.is_empty() {
+                            (this.composer)
+                                .update(cx, |input, cx| input.insert_text("/", window, cx));
+                        } else {
+                            this.slash_menu
+                                .update(cx, |menu, cx| menu.open(commands, cx));
+                        }
+                    }
+                    TextInputEvent::Changed | TextInputEvent::Focused | TextInputEvent::Blurred => {
+                        cx.notify()
+                    }
+                    _ => {}
+                },
+            ),
         ];
 
         Self {
@@ -317,6 +344,7 @@ impl ThreadView {
             list,
             composer,
             mention_menu,
+            slash_menu,
             shape: Shape::default(),
             access_flip: Flip::default(),
             expanded: HashSet::new(),
@@ -1294,6 +1322,17 @@ impl ThreadView {
         Some(item)
     }
 
+    fn slash_commands(&self, cx: &App) -> Vec<slash_menu::SlashCommand> {
+        let host = self.host_store.read(cx);
+        let harness = match &self.mode {
+            Mode::Draft(draft) => Some(&draft.harness),
+            Mode::Thread(opened) => host.thread(opened.thread_id).map(|thread| &thread.harness),
+        };
+        harness.map_or_else(Vec::new, |harness| {
+            slash_menu::commands(harness, !self.blocks.is_empty())
+        })
+    }
+
     // The harness and the config as picked (unfitted); `None` until the harness is known.
     fn harness_config(&self, cx: &App) -> Option<(HarnessInfo, RunConfig)> {
         let host = self.host_store.read(cx);
@@ -1669,6 +1708,7 @@ impl ThreadView {
                             .children(self.approval_card(window, cx)),
                     )
                     .child(self.mention_menu.clone())
+                    .child(self.slash_menu.clone())
                     .child(self.composer_box(window, cx))
                     .child(self.composer_footer(window, cx)),
             )

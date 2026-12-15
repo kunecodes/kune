@@ -275,6 +275,7 @@ pub struct TextInput {
     max_rows: usize,
     submit_on_enter: bool,
     word_trigger: Option<char>,
+    start_trigger: Option<char>,
     selected_range: Range<usize>,
     selection_reversed: bool,
     marked_range: Option<Range<usize>>,
@@ -345,6 +346,7 @@ impl TextInput {
             max_rows: 10,
             submit_on_enter: false,
             word_trigger: None,
+            start_trigger: None,
             selected_range: 0..0,
             selection_reversed: false,
             marked_range: None,
@@ -459,6 +461,11 @@ impl TextInput {
 
     pub fn word_trigger(mut self, trigger: char) -> Self {
         self.word_trigger = Some(trigger);
+        self
+    }
+
+    pub fn start_trigger(mut self, trigger: char) -> Self {
+        self.start_trigger = Some(trigger);
         self
     }
 
@@ -1370,13 +1377,22 @@ impl EntityInputHandler for TextInput {
         } else {
             EditKind::Typing
         };
-        if let Some(trigger) = self.word_trigger
-            && !self.disabled
-            && self.marked_range.is_none()
-            && range.is_empty()
-            && new_text.chars().eq([trigger])
-            && (range.start == 0 || self.content[..range.start].ends_with(char::is_whitespace))
-        {
+        let mut chars = new_text.chars();
+        let typed = match (chars.next(), chars.next()) {
+            (Some(typed), None)
+                if !self.disabled && self.marked_range.is_none() && range.is_empty() =>
+            {
+                Some(typed)
+            }
+            _ => None,
+        };
+        let before = &self.content[..range.start];
+        let triggered = typed.filter(|&typed| {
+            (self.start_trigger == Some(typed) && before.trim().is_empty())
+                || (self.word_trigger == Some(typed)
+                    && (before.is_empty() || before.ends_with(char::is_whitespace)))
+        });
+        if let Some(trigger) = triggered {
             cx.emit(TextInputEvent::WordTriggered(trigger));
             return;
         }

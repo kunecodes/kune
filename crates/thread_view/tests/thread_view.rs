@@ -332,6 +332,37 @@ async fn mention_search_keeps_the_draft_intact(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+async fn a_slash_types_as_is_for_a_harness_without_commands(cx: &mut TestAppContext) {
+    let setup = setup(FakeHarness::with_reply("Sure"), cx).await;
+    let (view, cx) = cx.add_window_view(|window, cx| {
+        ThreadView::draft(setup.project.id, FakeHarness::id(), false, window, cx)
+    });
+    view.update_in(cx, |view, window, cx| view.focus_composer(window, cx));
+    cx.simulate_input("/");
+    cx.simulate_input("tmp and a");
+    cx.simulate_input("/");
+    cx.simulate_input("b");
+    cx.simulate_keystrokes("enter");
+    cx.condition(&view, |view, cx| {
+        view.store()
+            .is_some_and(|store| !store.read(cx).items().is_empty())
+    })
+    .await;
+    view.read_with(cx, |view, cx| {
+        let items = view.store().unwrap().read(cx).items();
+        let ItemKind::UserMessage { content } = &items[0].kind else {
+            panic!("expected a user message");
+        };
+        assert_eq!(
+            content,
+            &[ContentBlock::Text {
+                text: "/tmp and a/b".into()
+            }]
+        );
+    });
+}
+
+#[gpui::test]
 async fn a_drafts_first_message_creates_the_thread(cx: &mut TestAppContext) {
     let setup = setup(FakeHarness::with_reply("Sure"), cx).await;
     let project_id = setup.project.id;
