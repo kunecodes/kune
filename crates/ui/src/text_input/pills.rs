@@ -8,7 +8,7 @@ use gpui::{
 use theme::ActiveTheme;
 
 use super::{TextInput, TextLayout, plain_run};
-use crate::{Text, TextSize};
+use crate::{Color, Icon, IconName, Text, TextSize};
 
 const ICON: Pixels = px(16.);
 const GAP: Pixels = px(4.);
@@ -16,19 +16,41 @@ const LEFT: Pixels = px(5.);
 const RIGHT: Pixels = px(7.);
 const LABEL: TextSize = TextSize::Medium;
 
+#[derive(Clone, Copy)]
+pub enum PillIcon {
+    Image(&'static str),
+    Icon(IconName),
+}
+
+impl From<&'static str> for PillIcon {
+    fn from(path: &'static str) -> Self {
+        Self::Image(path)
+    }
+}
+
+impl From<IconName> for PillIcon {
+    fn from(name: IconName) -> Self {
+        Self::Icon(name)
+    }
+}
+
 #[derive(Clone)]
 pub struct Pill {
     pub(crate) range: Range<usize>,
     label: SharedString,
-    icon: &'static str,
+    icon: PillIcon,
 }
 
 impl Pill {
-    pub fn new(range: Range<usize>, label: impl Into<SharedString>, icon: &'static str) -> Self {
+    pub fn new(
+        range: Range<usize>,
+        label: impl Into<SharedString>,
+        icon: impl Into<PillIcon>,
+    ) -> Self {
         Self {
             range,
             label: label.into(),
-            icon,
+            icon: icon.into(),
         }
     }
 
@@ -74,7 +96,7 @@ impl TextInput {
         &mut self,
         text: &str,
         label: &str,
-        icon: &'static str,
+        icon: impl Into<PillIcon>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -236,7 +258,13 @@ pub(crate) fn prepaint(
             .rounded(px(5.))
             .overflow_hidden()
             .bg(colors.hover)
-            .child(img(pill.icon).size(ICON).flex_none())
+            .child(match pill.icon {
+                PillIcon::Image(path) => img(path).size(ICON).flex_none().into_any_element(),
+                PillIcon::Icon(name) => Icon::new(name)
+                    .size(ICON)
+                    .color(Color::Muted)
+                    .into_any_element(),
+            })
             .child(
                 div()
                     .min_w_0()

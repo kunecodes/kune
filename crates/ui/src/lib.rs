@@ -51,7 +51,7 @@ pub use shortcut_input::ShortcutInput;
 pub use spinner::Spinner;
 pub use switch::{LabelPosition, Switch, SwitchSize};
 pub use text::{MONOSPACE, SANS, Text, TextSize};
-pub use text_input::{InputSize, InputSnapshot, Paste, Pill, TextInput, TextInputEvent};
+pub use text_input::{InputSize, InputSnapshot, Paste, Pill, PillIcon, TextInput, TextInputEvent};
 pub use toast::{Toast, ToastId, ToastKind, toast_layer};
 pub use tooltip::{Tooltip, TooltipExt};
 

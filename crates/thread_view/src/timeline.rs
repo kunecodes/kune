@@ -1172,21 +1172,21 @@ fn message_pills(content: &[ContentBlock]) -> (String, Vec<ui::Pill>) {
             }
         }
     }
-    let pills = ranges
-        .into_iter()
-        .filter_map(|range| {
-            let path = &text[range.start + 1..range.end];
-            let name = path.rsplit(['/', '\\']).next()?;
-            if name.is_empty() || path.contains(['\n', '\r']) {
-                return None;
-            }
-            Some(ui::Pill::new(
-                range,
-                name.to_owned(),
-                assets::file_icon(name, false),
-            ))
-        })
-        .collect();
+    let command = crate::slash_menu::leading(&text)
+        .map(|(range, command)| ui::Pill::new(range, command.name, command.icon));
+    let files = ranges.into_iter().filter_map(|range| {
+        let path = &text[range.start + 1..range.end];
+        let name = path.rsplit(['/', '\\']).next()?;
+        if name.is_empty() || path.contains(['\n', '\r']) {
+            return None;
+        }
+        Some(ui::Pill::new(
+            range,
+            name.to_owned(),
+            assets::file_icon(name, false),
+        ))
+    });
+    let pills = command.into_iter().chain(files).collect();
     (text, pills)
 }
 
@@ -1458,5 +1458,17 @@ mod tests {
         assert_eq!(text, "Check @my project/README, then @lib.rs.");
         assert_eq!(user_text(&content), text);
         assert_eq!(pills.len(), 2);
+    }
+
+    #[test]
+    fn a_leading_command_is_a_pill_with_the_files_after_it() {
+        let pills = |text: &str| {
+            let content = [ContentBlock::Text { text: text.into() }];
+            message_pills(&content).1.len()
+        };
+        assert_eq!(pills("/compact"), 1);
+        assert_eq!(pills("/compact but keep @src/main.rs"), 2);
+        assert_eq!(pills("/usr/bin is missing"), 0);
+        assert_eq!(pills("run /compact"), 0);
     }
 }

@@ -108,7 +108,9 @@ impl Outgoing {
         let text = self.draft.value();
         let mut blocks = Vec::new();
         let mut start = text.len() - text.trim_start().len();
-        for range in self.draft.pill_ranges() {
+        // A command's pill goes as its text, which the harness runs.
+        let files = (self.draft.pill_ranges()).filter(|range| text[range.clone()].starts_with('@'));
+        for range in files {
             if start < range.start {
                 blocks.push(ContentBlock::Text {
                     text: text[start..range.start].to_owned(),
@@ -303,8 +305,11 @@ impl ThreadView {
                 &slash_menu,
                 window,
                 |this, _, picked: &CommandPicked, window, cx| {
-                    let text = format!("/{} ", picked.0.name);
-                    (this.composer).update(cx, |input, cx| input.insert_text(&text, window, cx));
+                    let command = picked.0;
+                    this.composer.update(cx, |input, cx| {
+                        let text = format!("/{}", command.name);
+                        input.insert_pill(&text, command.name, command.icon, window, cx);
+                    });
                     this.focus_composer(window, cx);
                 },
             ),

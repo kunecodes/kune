@@ -1,5 +1,5 @@
 pub(crate) mod pills;
-pub use pills::Pill;
+pub use pills::{Pill, PillIcon};
 
 use std::{
     ops::Range,

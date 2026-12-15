@@ -6,12 +6,15 @@ use gpui::{
 };
 use protocol::HarnessId;
 use theme::ActiveTheme;
-use ui::{Color, Popover, Scrollbar, Side, Text, TextInput, TextInputEvent, TextSize};
+use ui::{
+    Color, Icon, IconName, Popover, Scrollbar, Side, Text, TextInput, TextInputEvent, TextSize,
+};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct SlashCommand {
     pub name: &'static str,
     pub description: &'static str,
+    pub icon: IconName,
     // Only in a thread that has something in it.
     pub needs_conversation: bool,
 }
@@ -19,6 +22,7 @@ pub(crate) struct SlashCommand {
 const CLAUDE_CODE: &[SlashCommand] = &[SlashCommand {
     name: "compact",
     description: "Summarize the conversation to free up context",
+    icon: IconName::Layers,
     needs_conversation: true,
 }];
 
@@ -32,6 +36,13 @@ pub(crate) fn commands(harness: &HarnessId, conversation: bool) -> Vec<SlashComm
         .filter(|command| conversation || !command.needs_conversation)
         .copied()
         .collect()
+}
+
+// A message starting with a command's `/name` runs it, so it shows as the command's pill.
+pub(crate) fn leading(text: &str) -> Option<(std::ops::Range<usize>, SlashCommand)> {
+    let name = text.strip_prefix('/')?.split(char::is_whitespace).next()?;
+    let command = CLAUDE_CODE.iter().find(|command| command.name == name)?;
+    Some((0..1 + name.len(), *command))
 }
 
 // Names starting with the query first, then ones containing it.
@@ -260,6 +271,10 @@ fn command_row(
         .child(
             div()
                 .flex_none()
+                .flex()
+                .items_center()
+                .gap(px(7.))
+                .child(Icon::new(command.icon).size(px(16.)).color(Color::Muted))
                 .child(Text::new(format!("/{}", command.name)).size(TextSize::Small)),
         )
         .child(
@@ -280,6 +295,7 @@ mod tests {
         SlashCommand {
             name,
             description: "",
+            icon: IconName::Layers,
             needs_conversation: false,
         }
     }
@@ -294,6 +310,16 @@ mod tests {
         assert_eq!(names(true), ["compact"]);
         assert!(names(false).is_empty());
         assert!(commands(&HarnessId::CODEX, true).is_empty());
+    }
+
+    #[test]
+    fn a_leading_command_name_is_its_command() {
+        let leading = |text| leading(text).map(|(range, command)| (range, command.name));
+        assert_eq!(leading("/compact"), Some((0..8, "compact")));
+        assert_eq!(leading("/compact keep the plan"), Some((0..8, "compact")));
+        assert_eq!(leading("/compacting"), None);
+        assert_eq!(leading("/usr/bin"), None);
+        assert_eq!(leading("see /compact"), None);
     }
 
     #[test]
