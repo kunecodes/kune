@@ -8,11 +8,13 @@ base64.workspace = true
 identity = { path = "../identity" }
 protocol = { path = "../protocol" }
 rusqlite.workspace = true
+rustls.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 thiserror.workspace = true
 tokio = { workspace = true, features = ["rt-multi-thread", "sync", "macros", "process", "io-util", "time"] }
 tracing.workspace = true
+ureq.workspace = true
 uuid.workspace = true
 which.workspace = true
 

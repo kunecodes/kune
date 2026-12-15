@@ -83,6 +83,35 @@ pub enum Command {
         model: Option<String>,
         prompt: String,
     },
+    /// Added in 0.11. Checks the CLI (where it is, its version and the latest one, who's
+    /// signed in); `None` checks every harness. Replies once done; the results come as
+    /// `HarnessUpdated`.
+    RefreshHarnesses {
+        harness: Option<HarnessId>,
+    },
+    /// Added in 0.11. Starts the CLI's own sign-in and replies at once; the activity
+    /// (`SigningIn`, with the page once shown) and the result come as `HarnessUpdated`.
+    SignIn {
+        harness: HarnessId,
+    },
+    /// Added in 0.11. The code the sign-in page shows, for a sign-in that `takes_code`.
+    SubmitSignInCode {
+        harness: HarnessId,
+        code: String,
+    },
+    /// Added in 0.11.
+    CancelSignIn {
+        harness: HarnessId,
+    },
+    /// Added in 0.11. Replies once signed out.
+    SignOut {
+        harness: HarnessId,
+    },
+    /// Added in 0.11. Updates the CLI to its latest version; replies at once, and the
+    /// result comes as `HarnessUpdated`.
+    UpdateHarness {
+        harness: HarnessId,
+    },
     /// A command from a newer client. The host answers `ErrorCode::Unsupported`.
     #[serde(other)]
     Unknown,

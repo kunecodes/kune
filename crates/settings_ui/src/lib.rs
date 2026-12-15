@@ -1,4 +1,5 @@
 mod categories;
+mod providers;
 mod view;
 
 use std::{rc::Rc, sync::Arc};

@@ -1,11 +1,11 @@
 mod claude_code;
 mod fake;
 
-use std::{future::Future, io, path::PathBuf, pin::Pin};
+use std::{future::Future, io, path::PathBuf, pin::Pin, sync::Arc};
 
 use protocol::{
-    Access, ApprovalDecision, ApprovalId, ContentBlock, EndReason, HarnessInfo, RunConfig,
-    SessionId, ThreadDelta, ThreadEvent, ThreadId,
+    Access, ApprovalDecision, ApprovalId, ContentBlock, EndReason, HarnessAccount, HarnessInfo,
+    RunConfig, SessionId, ThreadDelta, ThreadEvent, ThreadId,
 };
 use tokio::sync::mpsc;
 
@@ -15,19 +15,70 @@ const INPUT_BUFFER: usize = 16;
 const OUTPUT_BUFFER: usize = 256;
 
 /// Sessions talk over channels rather than async methods, so `dyn Harness` works without
-/// `async-trait`.
+/// `async-trait`. Called inside the host runtime, so an adapter can `tokio::spawn` its tasks.
 pub trait Harness: Send + Sync + 'static {
+    /// Of `status`, only `path` is read; the host keeps the rest.
     fn info(&self) -> HarnessInfo;
 
-    /// Called inside the host runtime, so an adapter can `tokio::spawn` its tasks.
     fn start(&self, options: StartOptions) -> Result<HarnessSession, HarnessError>;
 
-    /// A one-off answer with no tools and no session left behind. Called inside the host
-    /// runtime.
     fn generate(&self, options: GenerateOptions) -> Generation;
+
+    /// Also looks for the CLI again, since it may have been installed or moved since.
+    fn check(&self) -> HarnessFuture<HarnessCheck> {
+        Box::pin(std::future::ready(HarnessCheck::default()))
+    }
+
+    fn latest_version(&self) -> HarnessFuture<Result<Option<String>, HarnessError>> {
+        Box::pin(std::future::ready(Ok(None)))
+    }
+
+    /// Resolves once the sign-in page is up.
+    fn sign_in(&self) -> HarnessFuture<Result<SignIn, HarnessError>> {
+        unsupported(self.info().name, "sign in")
+    }
+
+    fn sign_out(&self) -> HarnessFuture<Result<(), HarnessError>> {
+        unsupported(self.info().name, "sign out")
+    }
+
+    fn update(&self) -> HarnessFuture<Result<(), HarnessError>> {
+        unsupported(self.info().name, "update")
+    }
+
+    /// Running sessions keep the binary they started with.
+    fn set_path(&self, _path: Option<PathBuf>) {}
 }
 
-pub type Generation = Pin<Box<dyn Future<Output = Result<String, HarnessError>> + Send>>;
+fn unsupported<T: Send + 'static>(
+    name: String,
+    what: &'static str,
+) -> HarnessFuture<Result<T, HarnessError>> {
+    Box::pin(std::future::ready(Err(HarnessError::Unsupported {
+        name,
+        what,
+    })))
+}
+
+pub type HarnessFuture<T> = Pin<Box<dyn Future<Output = T> + Send>>;
+
+pub type Generation = HarnessFuture<Result<String, HarnessError>>;
+
+#[derive(Clone, Default, PartialEq, Eq, Debug)]
+pub struct HarnessCheck {
+    pub account: Option<HarnessAccount>,
+    pub error: Option<String>,
+}
+
+/// Dropping it ends the sign-in.
+pub struct SignIn {
+    pub url: Option<String>,
+    pub code: Option<CodeSubmitter>,
+    pub done: HarnessFuture<Result<(), HarnessError>>,
+}
+
+pub type CodeSubmitter =
+    Arc<dyn Fn(String) -> HarnessFuture<Result<(), HarnessError>> + Send + Sync>;
 
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub struct GenerateOptions {
@@ -113,4 +164,11 @@ pub enum HarnessError {
     },
     #[error("{name} couldn't generate text: {message}")]
     Generate { name: String, message: String },
+    #[error("{name} can't {what} from Kune")]
+    Unsupported { name: String, what: &'static str },
+    /// Shown to the user as it is.
+    #[error("{0}")]
+    Failed(String),
+    #[error("{0}")]
+    InvalidCode(String),
 }

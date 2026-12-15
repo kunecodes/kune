@@ -36,6 +36,8 @@ impl HostError {
             Self::InvalidState(_) => ErrorCode::InvalidState,
             Self::NotFound(_) => ErrorCode::NotFound,
             Self::Harness(HarnessError::NotInstalled(_)) => ErrorCode::InvalidState,
+            Self::Harness(HarnessError::Unsupported { .. }) => ErrorCode::Unsupported,
+            Self::Harness(HarnessError::InvalidCode(_)) => ErrorCode::InvalidRequest,
             Self::Store(_)
             | Self::Harness(_)
             | Self::Attachment(_)

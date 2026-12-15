@@ -7,13 +7,15 @@ use std::{
 };
 
 use protocol::{
-    HarnessId, HarnessInfo, HostEvent, HostState, RunConfig, ThreadId, ThreadStatus, Timestamp,
+    HarnessId, HarnessInfo, HarnessStatus, HostEvent, HostState, RunConfig, ThreadId, ThreadStatus,
+    Timestamp,
 };
 use tokio::sync::broadcast;
 
 use crate::{
     HostError, Store, StoreError,
     harness::Harness,
+    providers::ActiveSignIn,
     thread::{OwnerSpec, ThreadHandle},
 };
 
@@ -24,6 +26,9 @@ pub(crate) struct Core {
     pub state: HostState,
     events: broadcast::Sender<HostEvent>,
     harnesses: HashMap<HarnessId, Arc<dyn Harness>>,
+    statuses: HashMap<HarnessId, HarnessStatus>,
+    pub sign_ins: HashMap<HarnessId, ActiveSignIn>,
+    next_sign_in: u64,
     owners: HashMap<ThreadId, ThreadHandle>,
     pub attachments_dir: PathBuf,
     stop_grace: Duration,
@@ -62,6 +67,9 @@ impl Core {
             state,
             events: broadcast::channel(EVENT_CAPACITY).0,
             harnesses,
+            statuses: HashMap::new(),
+            sign_ins: HashMap::new(),
+            next_sign_in: 0,
             owners: HashMap::new(),
             attachments_dir,
             stop_grace,
@@ -102,9 +110,41 @@ impl Core {
     }
 
     pub fn harness_infos(&self) -> Vec<HarnessInfo> {
-        let mut infos: Vec<HarnessInfo> = self.harnesses.values().map(|h| h.info()).collect();
+        let mut infos: Vec<HarnessInfo> = (self.harnesses.keys())
+            .filter_map(|id| self.harness_info(id))
+            .collect();
         infos.sort_by(|a, b| a.id.cmp(&b.id));
         infos
+    }
+
+    // The harness's own info, with the status the host keeps for it.
+    pub fn harness_info(&self, id: &HarnessId) -> Option<HarnessInfo> {
+        let mut info = self.harnesses.get(id)?.info();
+        let path = info.status.path.take();
+        info.status = self.statuses.get(id).cloned().unwrap_or_default();
+        info.status.path = path;
+        Some(info)
+    }
+
+    pub fn status(&self, id: &HarnessId) -> HarnessStatus {
+        self.statuses.get(id).cloned().unwrap_or_default()
+    }
+
+    // Sends `HarnessUpdated` whether or not `change` changed anything: the harness's own
+    // info (its version, where it is) may have.
+    pub fn update_status(&mut self, id: &HarnessId, change: impl FnOnce(&mut HarnessStatus)) {
+        if !self.harnesses.contains_key(id) {
+            return;
+        }
+        change(self.statuses.entry(id.clone()).or_default());
+        if let Some(info) = self.harness_info(id) {
+            self.emit(HostEvent::HarnessUpdated(info));
+        }
+    }
+
+    pub fn next_sign_in(&mut self) -> u64 {
+        self.next_sign_in += 1;
+        self.next_sign_in
     }
 
     pub fn harness(&self, id: &HarnessId) -> Option<Arc<dyn Harness>> {

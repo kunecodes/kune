@@ -45,6 +45,11 @@ mod tests {
     #[test]
     fn fonts_are_embedded() {
         assert!(Assets.load("fonts/Geist-Regular.ttf").unwrap().is_some());
-        assert!(Assets.load("fonts/GeistMono-Regular.ttf").unwrap().is_some());
+        assert!(
+            Assets
+                .load("fonts/GeistMono-Regular.ttf")
+                .unwrap()
+                .is_some()
+        );
     }
 }

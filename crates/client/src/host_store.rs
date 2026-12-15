@@ -22,6 +22,7 @@ pub enum HostStoreEvent {
     ThreadCreated(ThreadId),
     ThreadUpdated(ThreadId),
     ThreadRemoved(ThreadId),
+    HarnessUpdated,
 }
 
 impl EventEmitter<HostStoreEvent> for HostStore {}
@@ -63,9 +64,12 @@ impl HostStore {
         self.state.threads.iter().find(|t| t.id == id)
     }
 
-    /// As of the last snapshot.
     pub fn harness(&self, id: &HarnessId) -> Option<&HarnessInfo> {
         self.state.harnesses.iter().find(|h| h.id == *id)
+    }
+
+    pub fn harnesses(&self) -> &[HarnessInfo] {
+        &self.state.harnesses
     }
 
     pub(crate) fn apply_snapshot(&mut self, state: HostState, cx: &mut Context<Self>) {
@@ -97,6 +101,7 @@ impl HostStore {
             HostEvent::ThreadCreated(thread) => HostStoreEvent::ThreadCreated(thread.id),
             HostEvent::ThreadUpdated(thread) => HostStoreEvent::ThreadUpdated(thread.id),
             HostEvent::ThreadRemoved { thread_id } => HostStoreEvent::ThreadRemoved(*thread_id),
+            HostEvent::HarnessUpdated(_) => HostStoreEvent::HarnessUpdated,
             HostEvent::Unknown => return,
         };
         cx.emit(change);

@@ -66,7 +66,7 @@ fn golden_client_messages() {
         },
         json!({
             "type": "hello",
-            "version": { "major": 0, "minor": 10 },
+            "version": { "major": 0, "minor": 11 },
             "device_id": ID_1,
             "client_name": "MacBook",
             "client_version": "0.1.0",
@@ -200,7 +200,7 @@ fn golden_host_messages() {
         },
         json!({
             "type": "welcome",
-            "version": { "major": 0, "minor": 10 },
+            "version": { "major": 0, "minor": 11 },
             "host_id": ID_2,
             "host_name": "Studio",
             "host_version": "0.1.0",
@@ -449,6 +449,62 @@ fn create_thread_worktree_defaults_to_false() {
 }
 
 #[test]
+fn golden_harness_status() {
+    golden(
+        HostEvent::HarnessUpdated(HarnessInfo {
+            id: HarnessId::CLAUDE_CODE,
+            name: "Claude Code".into(),
+            available: true,
+            version: Some("2.1.345".into()),
+            models: vec![],
+            default_model: None,
+            access: vec![],
+            status: HarnessStatus {
+                checked: true,
+                path: Some("/bin/claude".into()),
+                latest_version: Some("2.1.347".into()),
+                account: Some(HarnessAccount {
+                    signed_in: true,
+                    email: Some("a@example.com".into()),
+                    method: None,
+                    plan: Some("Max 5×".into()),
+                    organization: None,
+                }),
+                activity: Some(HarnessActivity::Updating),
+                error: None,
+            },
+        }),
+        json!({
+            "type": "harness_updated",
+            "id": "claude_code",
+            "name": "Claude Code",
+            "available": true,
+            "version": "2.1.345",
+            "models": [],
+            "default_model": null,
+            "access": [],
+            "status": {
+                "checked": true,
+                "path": "/bin/claude",
+                "latest_version": "2.1.347",
+                "account": { "signed_in": true, "email": "a@example.com", "plan": "Max 5×" },
+                "activity": { "type": "updating" },
+            },
+        }),
+    );
+
+    // From a host before 0.11.
+    let info: HarnessInfo = serde_json::from_value(json!({
+        "id": "claude_code",
+        "name": "Claude Code",
+        "available": true,
+        "version": null,
+    }))
+    .unwrap();
+    assert_eq!(info.status, HarnessStatus::default());
+}
+
+#[test]
 fn every_message_round_trips() {
     let request = |command| ClientMessage::Request {
         id: RequestId::from_uuid(uuid(9)),
@@ -492,6 +548,26 @@ fn every_message_round_trips() {
             model: None,
             prompt: "Title this".into(),
         }),
+        request(Command::RefreshHarnesses { harness: None }),
+        request(Command::RefreshHarnesses {
+            harness: Some(HarnessId::CLAUDE_CODE),
+        }),
+        request(Command::SignIn {
+            harness: HarnessId::CLAUDE_CODE,
+        }),
+        request(Command::SubmitSignInCode {
+            harness: HarnessId::CLAUDE_CODE,
+            code: "abc#def".into(),
+        }),
+        request(Command::CancelSignIn {
+            harness: HarnessId::CLAUDE_CODE,
+        }),
+        request(Command::SignOut {
+            harness: HarnessId::CLAUDE_CODE,
+        }),
+        request(Command::UpdateHarness {
+            harness: HarnessId::CLAUDE_CODE,
+        }),
         ClientMessage::Unsubscribe {
             stream: Stream::Host,
         },
@@ -518,6 +594,29 @@ fn every_message_round_trips() {
         }],
         default_model: Some("gpt-5-codex".into()),
         access: vec![Access::Supervised, Access::FullAccess],
+        status: HarnessStatus::default(),
+    };
+    let checked = HarnessInfo {
+        available: true,
+        version: Some("0.170.0".into()),
+        status: HarnessStatus {
+            checked: true,
+            path: Some("/usr/local/bin/codex".into()),
+            latest_version: Some("0.177.4".into()),
+            account: Some(HarnessAccount {
+                signed_in: true,
+                email: Some("a@example.com".into()),
+                method: Some("ChatGPT".into()),
+                plan: Some("Plus".into()),
+                organization: None,
+            }),
+            activity: Some(HarnessActivity::SigningIn {
+                url: Some("https://example.com/sign-in".into()),
+                takes_code: true,
+            }),
+            error: Some("Couldn't read the login status.".into()),
+        },
+        ..harness.clone()
     };
     let host = [
         response(Reply::Ok),
@@ -561,6 +660,9 @@ fn every_message_round_trips() {
         HostMessage::HostEvent {
             event: HostEvent::ThreadRemoved { thread_id: THREAD },
         },
+        HostMessage::HostEvent {
+            event: HostEvent::HarnessUpdated(checked),
+        },
         HostMessage::ThreadSnapshot {
             thread_id: THREAD,
             state: play(&fake_session_messages()[..15]),
@@ -591,6 +693,10 @@ fn unknown_variants_decode_instead_of_failing() {
     let host_event: HostEvent =
         serde_json::from_value(json!({ "type": "host_renamed", "name": "x" })).unwrap();
     assert_eq!(host_event, HostEvent::Unknown);
+
+    let activity: HarnessActivity =
+        serde_json::from_value(json!({ "type": "installing" })).unwrap();
+    assert_eq!(activity, HarnessActivity::Unknown);
 
     let message: HostMessage =
         serde_json::from_value(json!({ "type": "terminal_output", "bytes": "AAEC" })).unwrap();

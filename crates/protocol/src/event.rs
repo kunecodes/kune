@@ -3,8 +3,8 @@ use serde::{Deserialize, Serialize};
 use crate::{
     ids::{ApprovalId, ItemId, ProjectId, SessionId, ThreadId, Timestamp, TurnId},
     model::{
-        Approval, ApprovalDecision, ContextUsage, EndReason, Item, Project, Session, Thread,
-        TurnOutcome, Usage,
+        Approval, ApprovalDecision, ContextUsage, EndReason, HarnessInfo, Item, Project, Session,
+        Thread, TurnOutcome, Usage,
     },
 };
 
@@ -21,6 +21,8 @@ pub enum HostEvent {
     ThreadRemoved {
         thread_id: ThreadId,
     },
+    /// Added in 0.11.
+    HarnessUpdated(HarnessInfo),
     #[serde(other)]
     Unknown,
 }

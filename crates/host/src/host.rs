@@ -1,6 +1,7 @@
-use std::{sync::Arc, sync::Mutex, time::Duration};
+use std::{path::PathBuf, sync::Arc, sync::Mutex, time::Duration};
 
 use identity::Identity;
+use protocol::HarnessId;
 use tokio::{
     runtime::{self, Runtime},
     sync::oneshot,
@@ -9,6 +10,7 @@ use tokio::{
 use crate::{
     HostConfig, HostError, Store,
     connection::{self, Connection},
+    providers,
     shared::{Core, Shared},
 };
 
@@ -69,6 +71,25 @@ impl Host {
             self.core.clone(),
         ));
         connection
+    }
+
+    /// `None` looks the harness's CLI up on `PATH`. Checks it again afterwards.
+    pub fn set_harness_path(&self, harness: HarnessId, path: Option<PathBuf>) {
+        let core = self.core.clone();
+        self.runtime.spawn(async move {
+            let id = harness.clone();
+            let found = core
+                .with(move |core| {
+                    let found = core.harness(&id)?;
+                    found.set_path(path);
+                    core.update_status(&id, |_| {});
+                    Some(found)
+                })
+                .await;
+            if matches!(found, Ok(Some(_))) {
+                providers::refresh_one(core, harness).await;
+            }
+        });
     }
 
     /// Works on any executor. Takes `&self` so a shared host can be stopped; only the first

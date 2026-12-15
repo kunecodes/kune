@@ -28,7 +28,7 @@ Only one app process runs per Kune home directory. Debug and release builds use 
 
 `src/local_host.rs` is the glue between [`host`](host.md) and [`client`](client.md), the only place that knows both.
 
-- `local_host::init(identity, cx)`: builds a `HostConfig` from the identity and `paths::host_db_file()`, with `ClaudeCode` (using the device setting `claude_path`, read once here) and, in debug builds, the `FakeHarness` (harness `fake`), starts the `Host`, keeps it as `Arc<Host>` in the `LocalHost` global, and calls `client::init` with an `InProcessTransport` and `ClientInfo { device_id, name: "kune", version: CARGO_PKG_VERSION }`.
+- `local_host::init(identity, cx)`: builds a `HostConfig` from the identity and `paths::host_db_file()`, with `ClaudeCode` (using the device setting `claude_path`; later changes, from the settings' Providers page, go to `Host::set_harness_path` through an `observe_global::<DeviceSettings>`) and, in debug builds, the `FakeHarness` (harness `fake`), starts the `Host`, keeps it as `Arc<Host>` in the `LocalHost` global, and calls `client::init` with an `InProcessTransport` and `ClientInfo { device_id, name: "kune", version: CARGO_PKG_VERSION }`.
 - `InProcessTransport(Arc<Host>)`: `connect()` calls `host.connect()` and moves its `tx`/`rx` into a `client::Connection`.
 - Quitting: GPUI only waits 200 ms for `on_app_quit` futures, and `Host::shutdown` can take seconds while sessions stop. So the quit handler blocks instead, running `shutdown` on a thread and waiting at most 3 s. Past that the app quits anyway; nothing is lost, since the next start ends any open sessions as `Stopped`.
 

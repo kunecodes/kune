@@ -52,7 +52,7 @@ Keys are snake_case. `#[serde(default)]` on each struct fills every missing key 
 | `window` | `WindowState { mode, bounds, display }`, written by `platform` | none |
 | `workbench` | `WorkbenchState { category, left_sidebar_open, right_sidebar_open, left_sidebar_width, right_sidebar_width, right_tabs, right_active_tab }` (`Option<String>` category id / `Option<bool>` / `Option<f32>` logical px / `Option<Vec<String>>` right sidebar tab kind ids / `Option<usize>` index into them), written by `app_shell` | empty |
 | `tabs` | `TabsState { open: Vec<SavedTab>, active: Option<usize> }`, written by [`workspace`](workspace.md). `SavedTab` is tagged by `type`: `{"type":"thread","thread_id":"…"}` or `{"type":"draft","project_id":"…"}`; kinds from a newer version load as `Unknown` | empty |
-| `claude_path` | `Option<PathBuf>`: the `claude` binary, read once when the host starts; `None` looks it up on `PATH` | none |
+| `claude_path` | `Option<PathBuf>`: the `claude` binary; `None` looks it up on `PATH`. Set on the settings' Providers page; the app applies changes to the running host | none |
 
 `Rect` converts to and from `gpui::Bounds<Pixels>`.
 

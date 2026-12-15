@@ -12,4 +12,5 @@ paths = { path = "../paths" }
 protocol = { path = "../protocol" }
 settings = { path = "../settings" }
 theme = { path = "../theme" }
+tracing.workspace = true
 ui = { path = "../ui" }

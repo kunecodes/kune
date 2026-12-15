@@ -32,7 +32,7 @@ const GROUPS: &[Group] = &[
     },
     Group {
         label: "Agents",
-        categories: &[Category::Chats],
+        categories: &[Category::Providers, Category::Chats],
         dev_only: false,
     },
     Group {
@@ -52,6 +52,7 @@ pub(crate) fn groups() -> impl Iterator<Item = &'static Group> {
 pub(crate) enum Category {
     Appearance,
     Keyboard,
+    Providers,
     Chats,
     Files,
 }
@@ -65,6 +66,7 @@ impl Category {
         match self {
             Category::Appearance => "Appearance",
             Category::Keyboard => "Keyboard",
+            Category::Providers => "Providers",
             Category::Chats => "Chats",
             Category::Files => "Files",
         }
@@ -74,6 +76,7 @@ impl Category {
         match self {
             Category::Appearance => IconName::Palette,
             Category::Keyboard => IconName::Keyboard,
+            Category::Providers => IconName::Plug,
             Category::Chats => IconName::ChatRound,
             Category::Files => IconName::Folder,
         }
@@ -87,6 +90,7 @@ impl Category {
                 theme_row,
             )],
             Category::Keyboard => keymap::commands(cx).iter().map(shortcut_item).collect(),
+            Category::Providers => crate::providers::items(cx),
             Category::Chats => vec![Item::new(
                 "Text generation",
                 &["model", "title", "commit", "summary"],
@@ -184,11 +188,11 @@ fn spring(on: bool) -> SpringAnimation<f32> {
 }
 
 #[derive(IntoElement)]
-struct ResetDot {
+pub(crate) struct ResetDot {
     /// Unique among the dialog's settings.
-    id: SharedString,
-    modified: bool,
-    on_reset: Rc<dyn Fn(&mut App)>,
+    pub id: SharedString,
+    pub modified: bool,
+    pub on_reset: Rc<dyn Fn(&mut App)>,
 }
 
 impl RenderOnce for ResetDot {
@@ -270,7 +274,7 @@ fn centered() -> Div {
         .justify_center()
 }
 
-fn row_with_reset(
+pub(crate) fn row_with_reset(
     label: SharedString,
     (description, description_color): (SharedString, Color),
     reset: Option<AnyElement>,
@@ -514,7 +518,7 @@ fn data_folder_row(_: &App) -> AnyElement {
     )
 }
 
-fn display_path(path: &Path) -> SharedString {
+pub(crate) fn display_path(path: &Path) -> SharedString {
     let home = std::env::home_dir();
     let shown = match home
         .as_deref()

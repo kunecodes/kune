@@ -3,6 +3,7 @@ use gpui::{
     IntoElement, ParentElement, Pixels, Render, ScrollHandle, SharedString,
     StatefulInteractiveElement, Styled, Subscription, Window, div, prelude::FluentBuilder, px,
 };
+use protocol::HarnessId;
 use theme::ActiveTheme;
 use ui::{
     Button, ButtonSize, ButtonVariant, Color, Divider, Icon, IconName, IconSize, InputSize,
@@ -12,6 +13,7 @@ use ui::{
 use crate::{
     DismissHandler,
     categories::{Category, Item, groups},
+    providers,
 };
 
 const SIDEBAR_WIDTH: Pixels = px(200.);
@@ -24,6 +26,7 @@ const NAV_ROW_HEIGHT: Pixels = px(28.);
 pub(crate) struct SettingsView {
     search: Entity<TextInput>,
     category: Category,
+    provider: Option<HarnessId>,
     scroll: ScrollHandle,
     open: bool,
     pub(crate) on_dismiss: Option<DismissHandler>,
@@ -51,6 +54,7 @@ impl SettingsView {
         Self {
             search,
             category: Category::Appearance,
+            provider: None,
             scroll: ScrollHandle::new(),
             open: false,
             on_dismiss: None,
@@ -62,6 +66,9 @@ impl SettingsView {
     /// Each time it opens: clears the search and focuses it.
     pub(crate) fn set_open(&mut self, open: bool, window: &mut Window, cx: &mut Context<Self>) {
         if open && !self.open {
+            if self.category == Category::Providers {
+                providers::refresh(None, cx);
+            }
             self.search.update(cx, |search, cx| search.set_text("", cx));
             // The modal focuses its panel on the first frame; take focus after that.
             let focus = self.search.read(cx).focus_handle(cx);
@@ -71,6 +78,9 @@ impl SettingsView {
     }
 
     fn select(&mut self, category: Category, cx: &mut Context<Self>) {
+        if category == Category::Providers && self.category != category {
+            providers::refresh(None, cx);
+        }
         self.category = category;
         self.search.update(cx, |search, cx| search.set_text("", cx));
         self.scroll.set_offset(Default::default());
@@ -214,7 +224,13 @@ impl Render for SettingsView {
             };
             ("Search results".into(), body)
         } else {
-            let items = self.category.items(cx);
+            let tab = (self.category == Category::Providers)
+                .then(|| providers::selected(self.provider.as_ref(), cx))
+                .flatten();
+            let items = match &tab {
+                Some(tab) => providers::tab_items(tab, cx),
+                None => self.category.items(cx),
+            };
             (
                 self.category.label().into(),
                 div()
@@ -224,6 +240,20 @@ impl Render for SettingsView {
                     .into_any_element(),
             )
         };
+        let tabs = (!searching && self.category == Category::Providers)
+            .then(|| providers::selected(self.provider.as_ref(), cx))
+            .flatten()
+            .map(|selected| {
+                let select = cx.listener(|this, id: &HarnessId, _, cx| {
+                    this.provider = Some(id.clone());
+                    this.scroll.set_offset(Default::default());
+                    cx.notify();
+                });
+                div()
+                    .flex_none()
+                    .px(CONTENT_PADDING)
+                    .child(providers::tab_bar(&selected, select, cx))
+            });
 
         let colors = cx.theme().colors.clone();
         let content = div()
@@ -235,6 +265,7 @@ impl Render for SettingsView {
             .bg(colors.bg)
             .rounded_r(RADIUS)
             .child(self.header(title))
+            .children(tabs)
             .child(
                 div()
                     .relative()

@@ -6,7 +6,7 @@ use protocol::{
 };
 
 use crate::{
-    HostError, attachments, git, harness::GenerateOptions, project_icon, shared::Shared,
+    HostError, attachments, git, harness::GenerateOptions, project_icon, providers, shared::Shared,
     thread::ThreadCommand,
 };
 
@@ -97,6 +97,14 @@ pub(crate) async fn handle(core: &Shared, command: Command) -> Result<Reply, Hos
             model,
             prompt,
         } => generate_text(core, harness, model, prompt).await,
+        Command::RefreshHarnesses { harness } => providers::refresh(core, harness).await,
+        Command::SignIn { harness } => providers::sign_in(core, harness).await,
+        Command::SubmitSignInCode { harness, code } => {
+            providers::submit_code(core, harness, code).await
+        }
+        Command::CancelSignIn { harness } => providers::cancel_sign_in(core, harness).await,
+        Command::SignOut { harness } => providers::sign_out(core, harness).await,
+        Command::UpdateHarness { harness } => providers::update(core, harness).await,
         Command::Unknown => Err(HostError::Unsupported("unknown command".into())),
     }
 }

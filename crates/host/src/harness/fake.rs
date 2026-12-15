@@ -1,14 +1,19 @@
+use std::sync::{
+    Arc, Mutex, MutexGuard,
+    atomic::{AtomicBool, Ordering},
+};
+
 use protocol::{
     Access, Approval, ApprovalDecision, ApprovalId, ContentBlock, ContextUsage, EndReason,
-    HarnessId, HarnessInfo, Item, ItemKind, ItemStatus, SessionId, ThreadDelta, ThreadEvent,
-    Timestamp, ToolCall, ToolKind, TurnId, TurnOutcome, Usage,
+    HarnessAccount, HarnessId, HarnessInfo, HarnessStatus, Item, ItemKind, ItemStatus, SessionId,
+    ThreadDelta, ThreadEvent, Timestamp, ToolCall, ToolKind, TurnId, TurnOutcome, Usage,
 };
 use serde_json::json;
-use tokio::sync::mpsc;
+use tokio::sync::{mpsc, oneshot};
 
 use super::{
-    GenerateOptions, Generation, Harness, HarnessError, HarnessInput, HarnessOutput,
-    HarnessSession, StartOptions,
+    CodeSubmitter, GenerateOptions, Generation, Harness, HarnessCheck, HarnessError, HarnessFuture,
+    HarnessInput, HarnessOutput, HarnessSession, SignIn, StartOptions,
 };
 
 pub struct FakeHarness {
@@ -17,10 +22,16 @@ pub struct FakeHarness {
     hold: bool,
     ask: bool,
     ignore_stop: bool,
+    cli: Arc<FakeCli>,
 }
 
 impl FakeHarness {
     pub const NAME: &str = "Fake";
+    pub const VERSION: &str = "0.0.0";
+    pub const LATEST_VERSION: &str = "0.0.1";
+    pub const EMAIL: &str = "fake@kune.codes";
+    pub const PLAN: &str = "Fake plan";
+    pub const SIGN_IN_URL: &str = "https://kune.codes/sign-in";
     pub const DEFAULT_REPLY: &str = "Done.";
     pub const COMMAND: &str = "touch fake.txt";
     pub const DENIED: &str = "The user denied this.";
@@ -43,6 +54,10 @@ impl FakeHarness {
             hold: false,
             ask: false,
             ignore_stop: false,
+            cli: Arc::new(FakeCli {
+                signed_in: AtomicBool::new(true),
+                version: Mutex::new(Self::VERSION.to_owned()),
+            }),
         }
     }
 
@@ -84,10 +99,11 @@ impl Harness for FakeHarness {
             id: Self::id(),
             name: Self::NAME.to_owned(),
             available: true,
-            version: Some("0.0.0".into()),
+            version: Some(lock(&self.cli.version).clone()),
             models: Vec::new(),
             default_model: None,
             access: vec![Access::Supervised, Access::FullAccess],
+            status: HarnessStatus::default(),
         }
     }
 
@@ -119,6 +135,76 @@ impl Harness for FakeHarness {
         let generated = self.generated.clone();
         Box::pin(async move { Ok(generated) })
     }
+
+    fn check(&self) -> HarnessFuture<HarnessCheck> {
+        let signed_in = self.cli.signed_in.load(Ordering::SeqCst);
+        let account = HarnessAccount {
+            signed_in,
+            email: signed_in.then(|| Self::EMAIL.to_owned()),
+            plan: signed_in.then(|| Self::PLAN.to_owned()),
+            ..HarnessAccount::default()
+        };
+        Box::pin(std::future::ready(HarnessCheck {
+            account: Some(account),
+            error: None,
+        }))
+    }
+
+    fn latest_version(&self) -> HarnessFuture<Result<Option<String>, HarnessError>> {
+        Box::pin(std::future::ready(Ok(Some(
+            Self::LATEST_VERSION.to_owned(),
+        ))))
+    }
+
+    // Signed in once a code is submitted; a blank one is refused.
+    fn sign_in(&self) -> HarnessFuture<Result<SignIn, HarnessError>> {
+        let (done_tx, done_rx) = oneshot::channel::<()>();
+        let done_tx = Arc::new(Mutex::new(Some(done_tx)));
+        let cli = self.cli.clone();
+        let code: CodeSubmitter = Arc::new(move |code: String| {
+            let result = if code.trim().is_empty() {
+                Err(HarnessError::InvalidCode(
+                    "Paste the code the page shows.".into(),
+                ))
+            } else {
+                cli.signed_in.store(true, Ordering::SeqCst);
+                if let Some(done) = lock(&done_tx).take() {
+                    let _ = done.send(());
+                }
+                Ok(())
+            };
+            Box::pin(std::future::ready(result))
+        });
+        let done: HarnessFuture<Result<(), HarnessError>> = Box::pin(async move {
+            done_rx
+                .await
+                .map_err(|_| HarnessError::Failed("The sign-in ended.".into()))
+        });
+        Box::pin(std::future::ready(Ok(SignIn {
+            url: Some(Self::SIGN_IN_URL.to_owned()),
+            code: Some(code),
+            done,
+        })))
+    }
+
+    fn sign_out(&self) -> HarnessFuture<Result<(), HarnessError>> {
+        self.cli.signed_in.store(false, Ordering::SeqCst);
+        Box::pin(std::future::ready(Ok(())))
+    }
+
+    fn update(&self) -> HarnessFuture<Result<(), HarnessError>> {
+        *lock(&self.cli.version) = Self::LATEST_VERSION.to_owned();
+        Box::pin(std::future::ready(Ok(())))
+    }
+}
+
+struct FakeCli {
+    signed_in: AtomicBool,
+    version: Mutex<String>,
+}
+
+fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+    mutex.lock().unwrap_or_else(|e| e.into_inner())
 }
 
 enum End {

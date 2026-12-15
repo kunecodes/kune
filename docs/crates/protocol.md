@@ -25,14 +25,17 @@ The common types are re-exported at the crate root.
 - `PublicKey`: raw 32-byte X25519 key. `from_bytes`, `as_bytes`; `Display`, `FromStr` and serde use lowercase hex.
 - `Seq(u64)`: position in a stream. The first event is `Seq(1)`; `Seq::ZERO` means none yet. `next()`.
 - `Timestamp(i64)`: unix millis. `now()`.
-- `ProtocolVersion { major, minor }`, `CURRENT = 0.10`. `is_compatible` only compares majors; `check` returns the `VersionMismatch` error the host puts in `Rejected`.
+- `ProtocolVersion { major, minor }`, `CURRENT = 0.11`. `is_compatible` only compares majors; `check` returns the `VersionMismatch` error the host puts in `Rejected`.
 
 ## Model
 
 - `HostPath(String)`: a path on the host. Not a `PathBuf`, since the host may run a different OS than the client. On the host itself, `as_path()` gives it as a native `Path` and `From<&Path>` makes one.
 - `DEFAULT_THREAD_TITLE` (`"New thread"`): the title the host gives a thread created without one. Clients compare against it to auto-title a thread from its first message.
 - `HarnessId`: string newtype with `CLAUDE_CODE`, `CODEX`, `RAW_PTY` (`"claude_code"`, `"codex"`, `"raw_pty"`). Not an enum, so a newer host can offer harnesses an older client doesn't know.
-- `HarnessInfo { id, name, available, version, models, default_model, access }`: `models` (`ModelInfo { id, label, description, efforts, fast_mode }`, newest and most used first) is empty for a harness without a choice. `access` is the `Access` levels it offers, most careful first (the first is the default). `.model(&config)` is the model a config runs on (its pick, else the default, else the first); `.fit(&config)` makes a config valid for the harness: a model it has, an effort that model takes (else `ModelInfo::default_effort`: High, else Medium, else its first), fast mode only where offered, an access level it offers (else its first); the model fields unchanged without models, the access unchanged without levels.
+- `HarnessInfo { id, name, available, version, models, default_model, access, status }`: `models` (`ModelInfo { id, label, description, efforts, fast_mode }`, newest and most used first) is empty for a harness without a choice. `access` is the `Access` levels it offers, most careful first (the first is the default). `.model(&config)` is the model a config runs on (its pick, else the default, else the first); `.fit(&config)` makes a config valid for the harness: a model it has, an effort that model takes (else `ModelInfo::default_effort`: High, else Medium, else its first), fast mode only where offered, an access level it offers (else its first); the model fields unchanged without models, the access unchanged without levels. `.update_available() -> Option<&str>`: the latest version, when the CLI is installed and its version is older (dotted numbers compared part by part, anything after `-` or `+` ignored).
+- `HarnessStatus` (`#[serde(default)]`, `None`s left out): the CLI behind a harness as the host last checked it. `checked` (whether it has been, by `RefreshHarnesses`), `path` (the binary, a `HostPath`), `latest_version`, `account: Option<HarnessAccount>` (`None`: no accounts, or it couldn't tell), `activity: Option<HarnessActivity>`, `error` (what last went wrong checking, signing in or out, or updating; a message for the user).
+- `HarnessAccount { signed_in, email, method, plan, organization }`: labels for the user to read ("Max 5×", "Claude account"), not the CLI's raw values.
+- `HarnessActivity`: `Checking`, `SigningIn { url, takes_code }` (`url` once the CLI has shown the sign-in page; `takes_code`: that page shows a code to send back with `SubmitSignInCode`), `SigningOut`, `Updating`, anything else `Unknown`.
 - `Access`: how much the agent may do without asking, in Kune's terms; each harness maps the levels it offers onto its own modes. `Supervised` (asks before edits and commands), `AcceptEdits` (edits without asking), `Auto` (the harness decides what's safe, asks for the rest), `FullAccess` (never asks); `"supervised"`, `"accept_edits"`, `"auto"`, `"full_access"`, anything else `Unknown`. No plan mode.
 - `Effort`: `Low`, `Medium`, `High`, `XHigh`, `Max` (`"low"` … `"xhigh"`, `"max"`, as the CLIs spell them; `as_str()`).
 - `RunConfig { model, effort, fast_mode, access }` (`#[serde(default)]`): what a thread's sessions run on; unset fields leave it to the harness. `.needs_restart(&other)`: whether a session started with one has to restart to run the other (model, effort or fast mode differ); an access change applies to a live session.
@@ -48,7 +51,7 @@ The common types are re-exported at the crate root.
 
 ## Streams
 
-- **Host stream** (`HostEvent`): the sidebar. `ProjectAdded`/`Updated`/`Removed`, `ThreadCreated`/`Updated`/`Removed`. Updates carry the whole `Project` or `Thread`. No `Seq`: subscribing gets a `HostSnapshot`, then live events.
+- **Host stream** (`HostEvent`): the sidebar and the providers. `ProjectAdded`/`Updated`/`Removed`, `ThreadCreated`/`Updated`/`Removed`, `HarnessUpdated(HarnessInfo)`. Updates carry the whole `Project`, `Thread` or `HarnessInfo`. No `Seq`: subscribing gets a `HostSnapshot`, then live events.
 - **Thread stream** (`ThreadEvent`), one per thread and persisted with its `Seq`: `SessionStarted`/`Ended`, `TurnStarted`/`Completed`, `ItemStarted`/`Completed`, `ApprovalRequested`/`Resolved`, `ContextUpdated { session_id, context }` (the harness's report of its context window, whenever it changes; any harness can send it). The `Seq` is per thread, not per session, so one thread's history is one ordered log across harness restarts.
 - **Deltas** (`ThreadDelta`): `Text { item_id, text }` and `ToolOutput { item_id, chunk }`. Ephemeral: no `Seq`, never stored. The `ItemCompleted` that follows has the full content.
 
@@ -73,7 +76,7 @@ The common types are re-exported at the crate root.
 
 ### Commands
 
-`CreateProject`, `RemoveProject`, `GetProjectIcon { project_id }`, `CreateThread { project_id, harness, title, worktree, config }`, `SetThreadConfig { thread_id, config }`, `RenameThread`, `ArchiveThread`, `SendMessage`, `Interrupt`, `StopThread`, `ResolveApproval`, `ListHarnesses`, `UploadAttachment { name, data }` (base64), `GetAttachment { path }`, `GenerateText { harness, model, prompt }` (a one-off answer outside any thread; `model: None` is the harness default). `Reply`: `Ok`, `Project { project }`, `Thread { thread }`, `Harnesses { harnesses }`, `ProjectIcon { icon: Option<ProjectIcon> }`, `Attachment { attachment }`, `AttachmentData { media_type, data }` (base64), `Text { text }`. Errors are `ProtocolError { code, message }` (a `thiserror` error) with `ErrorCode`: `NotFound`, `InvalidRequest`, `InvalidState`, `Unsupported`, `VersionMismatch`, `Internal`. The host answers `Command::Unknown` with `Unsupported`.
+`CreateProject`, `RemoveProject`, `GetProjectIcon { project_id }`, `CreateThread { project_id, harness, title, worktree, config }`, `SetThreadConfig { thread_id, config }`, `RenameThread`, `ArchiveThread`, `SendMessage`, `Interrupt`, `StopThread`, `ResolveApproval`, `ListHarnesses`, `UploadAttachment { name, data }` (base64), `GetAttachment { path }`, `GenerateText { harness, model, prompt }` (a one-off answer outside any thread; `model: None` is the harness default), and for the providers: `RefreshHarnesses { harness }` (`None`: all), `SignIn { harness }`, `SubmitSignInCode { harness, code }`, `CancelSignIn { harness }`, `SignOut { harness }`, `UpdateHarness { harness }`, whose results come as `HarnessUpdated`. `Reply`: `Ok`, `Project { project }`, `Thread { thread }`, `Harnesses { harnesses }`, `ProjectIcon { icon: Option<ProjectIcon> }`, `Attachment { attachment }`, `AttachmentData { media_type, data }` (base64), `Text { text }`. Errors are `ProtocolError { code, message }` (a `thiserror` error) with `ErrorCode`: `NotFound`, `InvalidRequest`, `InvalidState`, `Unsupported`, `VersionMismatch`, `Internal`. The host answers `Command::Unknown` with `Unsupported`.
 
 ### Version history
 
@@ -81,6 +84,7 @@ The common types are re-exported at the crate root.
 - **0.5**: `RunConfig.access` and `HarnessInfo.access` (`#[serde(default)]`), `Access`.
 - **0.6**: `Command::GetProjectIcon`, `Reply::ProjectIcon`, `ProjectIcon`. An older host answers `Unsupported`.
 - **0.7**: `ContentBlock::Attachment`, `Attachment`, `AttachmentKind`, `Command::UploadAttachment` / `GetAttachment`, `Reply::Attachment` / `AttachmentData`. An older host answers `Unsupported`; an older client reads an attachment block as `Unknown`.
+- **0.11**: `HarnessInfo.status` (`#[serde(default)]`), `HarnessStatus`, `HarnessAccount`, `HarnessActivity`, `HostEvent::HarnessUpdated`, `Command::RefreshHarnesses` / `SignIn` / `SubmitSignInCode` / `CancelSignIn` / `SignOut` / `UpdateHarness`. An older host answers `Unsupported`; an older client reads the event as `Unknown`.
 - **0.10**: `ThreadEvent::ContextUpdated`, `ContextUsage`, `ThreadState.context` (`#[serde(default)]`). An older peer reads the event as `Unknown`.
 - **0.9**: `Approval.questions`, `Question`, `QuestionOption`, `ResolveApproval.answers` (both `#[serde(default)]`, left out when empty), `ToolKind::Question` (an older peer reads it as `Other`).
 - **0.8**: `Command::GenerateText { harness, model, prompt }`, `Reply::Text { text }`. An older host answers `Unsupported`.
@@ -99,7 +103,7 @@ The common types are re-exported at the crate root.
 
 `HostState { projects, threads, harnesses }` and `ThreadState { thread_id, seq, sessions, items, pending_approvals, active_turn, usage, context }` are both the client's model and the snapshots the host sends. The host and clients run the same code:
 
-- `HostState::apply(&event)`: applies the event as it is. `harnesses` comes only with a snapshot; no event changes it.
+- `HostState::apply(&event)`: applies the event as it is. `harnesses` comes with a snapshot; `HarnessUpdated` replaces one by ID (or adds it at the end).
 - `ThreadState::apply(seq, &event) -> Result<(), Gap>`: `seq <= self.seq` is a duplicate and is ignored; `self.seq + 1` is applied; anything else returns `Gap { expected, got }` and leaves the state alone.
 - `ThreadState::new(thread_id)`, `ThreadState::apply_delta(&delta) -> bool`: appends to the matching item if it's in progress and of the right kind (text to an assistant message or reasoning item, chunks to a tool call's `output`). Deltas for unknown or finished items are dropped.
 - Rules:

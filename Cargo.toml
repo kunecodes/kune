@@ -32,6 +32,8 @@ tracing-appender = "0.2.5"
 tracing-subscriber = { version = "0.3.23", features = ["env-filter", "tracing-log"] }
 two-face = { version = "0.5.3", default-features = false, features = ["syntect-fancy"] }
 unicode-segmentation = "1.14.0"
+rustls = { version = "0.23.48", default-features = false, features = ["ring", "std", "tls12"] }
+ureq = { version = "3.6.0", default-features = false, features = ["rustls-no-provider", "rustls-webpki-roots"] }
 uuid = { version = "1.29.3", features = ["v7", "serde"] }
 which = "8.0.7"
 x25519-dalek = { version = "3.0.0", features = ["static_secrets"] }

@@ -287,6 +287,39 @@ impl Client {
         })
     }
 
+    pub fn refresh_harnesses(
+        &self,
+        harness: Option<HarnessId>,
+        cx: &App,
+    ) -> Task<Result<(), ClientError>> {
+        self.request_as(Command::RefreshHarnesses { harness }, cx, ok)
+    }
+
+    pub fn sign_in(&self, harness: HarnessId, cx: &App) -> Task<Result<(), ClientError>> {
+        self.request_as(Command::SignIn { harness }, cx, ok)
+    }
+
+    pub fn submit_sign_in_code(
+        &self,
+        harness: HarnessId,
+        code: String,
+        cx: &App,
+    ) -> Task<Result<(), ClientError>> {
+        self.request_as(Command::SubmitSignInCode { harness, code }, cx, ok)
+    }
+
+    pub fn cancel_sign_in(&self, harness: HarnessId, cx: &App) -> Task<Result<(), ClientError>> {
+        self.request_as(Command::CancelSignIn { harness }, cx, ok)
+    }
+
+    pub fn sign_out(&self, harness: HarnessId, cx: &App) -> Task<Result<(), ClientError>> {
+        self.request_as(Command::SignOut { harness }, cx, ok)
+    }
+
+    pub fn update_harness(&self, harness: HarnessId, cx: &App) -> Task<Result<(), ClientError>> {
+        self.request_as(Command::UpdateHarness { harness }, cx, ok)
+    }
+
     pub fn generate_text(
         &self,
         harness: HarnessId,

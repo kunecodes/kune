@@ -15,10 +15,13 @@ use std::{
 };
 
 use common::*;
-use host::{ClaudeCode, Harness, HarnessInput, HarnessOutput, HarnessSession, StartOptions};
+use host::{
+    ClaudeCode, Harness, HarnessError, HarnessInput, HarnessOutput, HarnessSession, StartOptions,
+};
 use protocol::{
-    Access, ApprovalDecision, Command, ContentBlock, Effort, EndReason, HarnessId, HostMessage,
-    ItemKind, ItemStatus, Reply, RunConfig, Seq, SessionId, ThreadEvent, ThreadId, ThreadState,
+    Access, ApprovalDecision, Command, ContentBlock, Effort, EndReason, HarnessAccount, HarnessId,
+    HostMessage, ItemKind, ItemStatus, Reply, RunConfig, Seq, SessionId, ThreadEvent, ThreadId,
+    ThreadState,
 };
 use tokio::sync::mpsc;
 
@@ -53,6 +56,9 @@ const TESTS: &[(&str, Test)] = &[
     ("approvals_reach_claude_as_control_responses", || {
         Box::pin(approvals_reach_claude_as_control_responses())
     }),
+    ("the_cli_reports_its_account_and_signs_in_and_out", || {
+        Box::pin(the_cli_reports_its_account_and_signs_in_and_out())
+    }),
 ];
 
 // Costs a few tokens: `cargo test -p host --test claude_code -- --ignored`.
@@ -69,8 +75,51 @@ fn main() -> ExitCode {
     if args.iter().any(|arg| arg == "--input-format") {
         return fake_claude(&args);
     }
+    if matches!(args.first().map(String::as_str), Some("auth" | "update")) {
+        return fake_cli(&args);
+    }
     run_tests(&args)
 }
+
+// `auth status` is signed in; `auth login` shows a page, then takes `good#code` and
+// refuses anything else.
+fn fake_cli(args: &[String]) -> ExitCode {
+    let args: Vec<&str> = args.iter().map(String::as_str).collect();
+    match args.as_slice() {
+        ["auth", "status", ..] => println!("{ACCOUNT}"),
+        ["auth", "logout"] => println!("Successfully logged out from your Anthropic account."),
+        ["auth", "login"] => {
+            let mut stdout = std::io::stdout().lock();
+            writeln!(stdout, "Opening browser to sign in…").unwrap();
+            writeln!(stdout, "If the browser didn't open, visit: {SIGN_IN_URL}\n").unwrap();
+            write!(stdout, "Paste code here if prompted > ").unwrap();
+            stdout.flush().unwrap();
+            for line in std::io::stdin().lock().lines().map_while(Result::ok) {
+                if line.trim() == "good#code" {
+                    writeln!(stdout, "Login successful.").unwrap();
+                    return ExitCode::SUCCESS;
+                }
+                writeln!(stdout, "Invalid code. Try again.").unwrap();
+                stdout.flush().unwrap();
+            }
+            return ExitCode::FAILURE;
+        }
+        ["update"] => println!("Successfully updated."),
+        _ => return ExitCode::FAILURE,
+    }
+    ExitCode::SUCCESS
+}
+
+const SIGN_IN_URL: &str = "https://claude.com/cai/oauth/authorize?code=true";
+const ACCOUNT: &str = r#"{
+  "loggedIn": true,
+  "authMethod": "claude.ai",
+  "apiProvider": "firstParty",
+  "email": "fake@example.com",
+  "orgName": "fake@example.com's Organization",
+  "subscriptionType": "max",
+  "planTier": "max_20x"
+}"#;
 
 fn run_tests(args: &[String]) -> ExitCode {
     let filters: Vec<&str> = (args.iter())
@@ -185,6 +234,50 @@ fn append(path: &Path, line: &str) {
 
 fn fake() -> ClaudeCode {
     ClaudeCode::new(Some(&std::env::current_exe().unwrap()))
+}
+
+async fn the_cli_reports_its_account_and_signs_in_and_out() {
+    let claude = fake().without_update_check();
+    let check = claude.check().await;
+    assert_eq!(check.error, None);
+    assert_eq!(
+        check.account,
+        Some(HarnessAccount {
+            signed_in: true,
+            email: Some("fake@example.com".into()),
+            method: Some("Claude account".into()),
+            plan: Some("Max 20×".into()),
+            organization: None,
+        })
+    );
+    let info = claude.info();
+    assert_eq!(info.version.as_deref(), Some("9.9.9"));
+    let exe = std::env::current_exe().unwrap();
+    assert!(same_dir(info.status.path.unwrap().as_path(), exe.as_path()));
+    assert_eq!(claude.latest_version().await.unwrap(), None);
+
+    let sign_in = claude.sign_in().await.unwrap();
+    assert_eq!(sign_in.url.as_deref(), Some(SIGN_IN_URL));
+    let code = sign_in.code.unwrap();
+    for bad in ["no-state", "bad#code"] {
+        let error = code(bad.into()).await.unwrap_err();
+        assert!(matches!(error, HarnessError::InvalidCode(_)), "{error:?}");
+    }
+    code("good#code".into()).await.unwrap();
+    sign_in.done.await.unwrap();
+
+    claude.sign_out().await.unwrap();
+    claude.update().await.unwrap();
+
+    claude.set_path(Some("/nonexistent/claude".into()));
+    assert!(!claude.info().available);
+    let check = claude.check().await;
+    assert_eq!(check.account, None);
+    assert!(check.error.unwrap().contains("wasn't found"));
+    assert!(matches!(
+        claude.sign_in().await,
+        Err(HarnessError::NotInstalled(_))
+    ));
 }
 
 fn behave(dir: &Path, behavior: &str) {

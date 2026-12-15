@@ -21,7 +21,7 @@ pub struct Gap {
 pub struct HostState {
     pub projects: Vec<Project>,
     pub threads: Vec<Thread>,
-    /// Filled in each snapshot; no events change it. Added in 0.4.
+    /// Added in 0.4; kept current by `HarnessUpdated` since 0.11.
     #[serde(default)]
     pub harnesses: Vec<HarnessInfo>,
 }
@@ -41,6 +41,9 @@ impl HostState {
             }
             HostEvent::ThreadRemoved { thread_id } => {
                 self.threads.retain(|t| t.id != *thread_id);
+            }
+            HostEvent::HarnessUpdated(harness) => {
+                upsert(&mut self.harnesses, harness.clone(), |h| h.id.clone());
             }
             HostEvent::Unknown => {}
         }

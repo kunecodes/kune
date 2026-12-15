@@ -7,6 +7,7 @@ mod git;
 mod harness;
 mod host;
 mod project_icon;
+mod providers;
 mod shared;
 mod store;
 mod thread;
@@ -15,8 +16,9 @@ pub use config::HostConfig;
 pub use connection::Connection;
 pub use error::HostError;
 pub use harness::{
-    ClaudeCode, FakeHarness, GenerateOptions, Generation, Harness, HarnessError, HarnessInput,
-    HarnessOutput, HarnessSession, SessionIo, StartOptions,
+    ClaudeCode, CodeSubmitter, FakeHarness, GenerateOptions, Generation, Harness, HarnessCheck,
+    HarnessError, HarnessFuture, HarnessInput, HarnessOutput, HarnessSession, SessionIo, SignIn,
+    StartOptions,
 };
 pub use host::Host;
 pub use store::{Store, StoreError};

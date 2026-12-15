@@ -84,9 +84,68 @@ pub struct HarnessInfo {
     // Most careful first; the first is the default.
     #[serde(default)]
     pub access: Vec<Access>,
+    /// Added in 0.11.
+    #[serde(default)]
+    pub status: HarnessStatus,
+}
+
+/// The CLI behind a harness, as the host last checked it (`RefreshHarnesses`).
+#[derive(Clone, Default, PartialEq, Eq, Debug, Serialize, Deserialize)]
+#[serde(default)]
+pub struct HarnessStatus {
+    pub checked: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub path: Option<HostPath>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub latest_version: Option<String>,
+    /// `None` when the harness has no accounts, or it couldn't tell.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub account: Option<HarnessAccount>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub activity: Option<HarnessActivity>,
+    /// What last went wrong checking, signing in or out, or updating.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+}
+
+/// Labels as the user should read them ("Max 5×", not "max_5x").
+#[derive(Clone, Default, PartialEq, Eq, Debug, Serialize, Deserialize)]
+#[serde(default)]
+pub struct HarnessAccount {
+    pub signed_in: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub email: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub method: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub plan: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub organization: Option<String>,
+}
+
+#[derive(Clone, PartialEq, Eq, Debug, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum HarnessActivity {
+    Checking,
+    /// `url` is the sign-in page once the CLI has shown it; with `takes_code`, that page
+    /// shows a code to send back with `SubmitSignInCode`.
+    SigningIn {
+        url: Option<String>,
+        takes_code: bool,
+    },
+    SigningOut,
+    Updating,
+    #[serde(other)]
+    Unknown,
 }
 
 impl HarnessInfo {
+    /// The newer version the CLI can update to.
+    pub fn update_available(&self) -> Option<&str> {
+        let latest = self.status.latest_version.as_deref()?;
+        let current = self.version.as_deref()?;
+        (self.available && is_newer(latest, current)).then_some(latest)
+    }
     pub fn model(&self, config: &RunConfig) -> Option<&ModelInfo> {
         let find = |id: Option<&String>| self.models.iter().find(|model| Some(&model.id) == id);
         find(config.model.as_ref())
@@ -118,6 +177,27 @@ impl HarnessInfo {
             access,
         }
     }
+}
+
+// Dotted numbers compared part by part; anything after a `-` or `+` is ignored.
+fn is_newer(version: &str, than: &str) -> bool {
+    let parts = |version: &str| -> Vec<u64> {
+        let core = version.trim().trim_start_matches('v');
+        let core = core.split(['-', '+']).next().unwrap_or_default();
+        core.split('.')
+            .map(|part| part.parse().unwrap_or(0))
+            .collect()
+    };
+    let (a, b) = (parts(version), parts(than));
+    let len = a.len().max(b.len());
+    let get = |parts: &[u64], i: usize| parts.get(i).copied().unwrap_or(0);
+    for i in 0..len {
+        match get(&a, i).cmp(&get(&b, i)) {
+            std::cmp::Ordering::Equal => continue,
+            order => return order.is_gt(),
+        }
+    }
+    false
 }
 
 // Kune's levels; each harness maps the ones it offers onto its own modes.
@@ -620,6 +700,7 @@ mod tests {
             ],
             default_model: Some("big".into()),
             access: vec![],
+            status: HarnessStatus::default(),
         };
         let fit = |model: Option<&str>, effort, fast_mode| {
             info.fit(&RunConfig {
@@ -668,6 +749,36 @@ mod tests {
     }
 
     #[test]
+    fn updates_need_a_newer_version() {
+        assert!(is_newer("2.1.347", "2.1.345"));
+        assert!(is_newer("2.2.0", "2.1.999"));
+        assert!(is_newer("v1.10", "1.9.9"));
+        assert!(!is_newer("2.1.345", "2.1.345"));
+        assert!(!is_newer("2.1.345", "2.1.347"));
+        assert!(!is_newer("2.1.345-beta", "2.1.345"));
+        assert!(!is_newer("2.1", "2.1.0"));
+
+        let mut info = HarnessInfo {
+            id: HarnessId::CLAUDE_CODE,
+            name: "Claude Code".into(),
+            available: true,
+            version: Some("2.1.345".into()),
+            models: vec![],
+            default_model: None,
+            access: vec![],
+            status: HarnessStatus {
+                latest_version: Some("2.1.347".into()),
+                ..HarnessStatus::default()
+            },
+        };
+        assert_eq!(info.update_available(), Some("2.1.347"));
+        info.version = Some("2.1.347".into());
+        assert_eq!(info.update_available(), None);
+        info.version = None;
+        assert_eq!(info.update_available(), None);
+    }
+
+    #[test]
     fn access_fits_the_harness() {
         let info = HarnessInfo {
             id: HarnessId::CLAUDE_CODE,
@@ -677,6 +788,7 @@ mod tests {
             models: vec![],
             default_model: None,
             access: vec![Access::Supervised, Access::FullAccess],
+            status: HarnessStatus::default(),
         };
         let fit = |access| {
             info.fit(&RunConfig {

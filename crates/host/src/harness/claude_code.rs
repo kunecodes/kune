@@ -1,3 +1,4 @@
+mod cli;
 mod generate;
 mod models;
 mod parser;
@@ -7,15 +8,16 @@ mod wire;
 use std::{
     path::{Path, PathBuf},
     process::Stdio,
-    sync::{Arc, OnceLock},
+    sync::{Arc, RwLock},
 };
 
-use protocol::{HarnessId, HarnessInfo};
+use protocol::{HarnessId, HarnessInfo, HarnessStatus, HostPath};
 use tokio::process::Command;
 
 use self::{parser::Parser, process::Process};
 use super::{
-    GenerateOptions, Generation, Harness, HarnessError, HarnessOutput, HarnessSession, StartOptions,
+    GenerateOptions, Generation, Harness, HarnessCheck, HarnessError, HarnessFuture, HarnessOutput,
+    HarnessSession, SignIn, StartOptions,
 };
 
 // `--permission-prompt-tool stdio` is undocumented but needed: without it `--permission-prompts
@@ -37,8 +39,10 @@ const ARGS: &[&str] = &[
 ];
 
 pub struct ClaudeCode {
-    binary: Option<PathBuf>,
-    version: Arc<OnceLock<String>>,
+    path: Arc<RwLock<Option<PathBuf>>>,
+    binary: Arc<RwLock<Option<PathBuf>>>,
+    version: Arc<RwLock<Option<String>>>,
+    releases_url: Option<String>,
 }
 
 impl ClaudeCode {
@@ -47,43 +51,138 @@ impl ClaudeCode {
     // `path` overrides the `PATH` lookup. The version is read in the background, so it's
     // missing from `info()` until `claude --version` has answered.
     pub fn new(path: Option<&Path>) -> Self {
-        let binary = which::which(path.unwrap_or(Path::new("claude"))).ok();
-        let version = Arc::new(OnceLock::new());
+        let binary = cli::find(path);
+        let version = Arc::new(RwLock::new(None));
         if let Some(binary) = binary.clone() {
             let version = version.clone();
             let spawned = std::thread::Builder::new()
                 .name("kune-claude-version".into())
                 .spawn(move || {
-                    if let Some(found) = read_version(&binary) {
-                        let _ = version.set(found);
+                    let found = read_version(&binary);
+                    let mut version = write(&version);
+                    if version.is_none() {
+                        *version = found;
                     }
                 });
             if let Err(error) = spawned {
                 tracing::warn!(%error, "couldn't read the claude version");
             }
         }
-        Self { binary, version }
+        Self {
+            path: Arc::new(RwLock::new(path.map(Path::to_owned))),
+            binary: Arc::new(RwLock::new(binary)),
+            version,
+            releases_url: Some(cli::RELEASES_URL.to_owned()),
+        }
+    }
+
+    // `latest_version` answers `None` instead of asking Anthropic's servers.
+    pub fn without_update_check(mut self) -> Self {
+        self.releases_url = None;
+        self
+    }
+
+    fn binary(&self) -> Option<PathBuf> {
+        read(&self.binary).clone()
+    }
+
+    fn not_installed() -> HarnessError {
+        HarnessError::NotInstalled(Self::NAME.to_owned())
     }
 }
 
 impl Harness for ClaudeCode {
     fn info(&self) -> HarnessInfo {
+        let binary = self.binary();
         HarnessInfo {
             id: HarnessId::CLAUDE_CODE,
             name: Self::NAME.to_owned(),
-            available: self.binary.is_some(),
-            version: self.version.get().cloned(),
+            available: binary.is_some(),
+            version: read(&self.version).clone(),
             models: models::catalog(),
             default_model: Some(models::DEFAULT_MODEL.to_owned()),
             access: models::ACCESS.to_vec(),
+            status: HarnessStatus {
+                path: binary.as_deref().map(HostPath::from),
+                ..HarnessStatus::default()
+            },
         }
+    }
+
+    fn check(&self) -> HarnessFuture<HarnessCheck> {
+        let (path, binary, version) =
+            (self.path.clone(), self.binary.clone(), self.version.clone());
+        Box::pin(async move {
+            // Again if `set_path` changed it meanwhile.
+            let (requested, found) = loop {
+                let requested = read(&path).clone();
+                let lookup = requested.clone();
+                let found = tokio::task::spawn_blocking(move || cli::find(lookup.as_deref()))
+                    .await
+                    .ok()
+                    .flatten();
+                if *read(&path) == requested {
+                    break (requested, found);
+                }
+            };
+            *write(&binary) = found.clone();
+            let Some(found) = found else {
+                *write(&version) = None;
+                let error = requested.map(|path| format!("{} wasn't found.", path.display()));
+                return HarnessCheck {
+                    account: None,
+                    error,
+                };
+            };
+            let (found_version, account) = tokio::join!(cli::version(&found), cli::account(&found));
+            *write(&version) = found_version;
+            match account {
+                Ok(account) => HarnessCheck {
+                    account: Some(account),
+                    error: None,
+                },
+                Err(error) => HarnessCheck {
+                    account: None,
+                    error: Some(error),
+                },
+            }
+        })
+    }
+
+    fn latest_version(&self) -> HarnessFuture<Result<Option<String>, HarnessError>> {
+        match self.releases_url.clone() {
+            Some(url) => Box::pin(cli::latest_version(url)),
+            None => Box::pin(std::future::ready(Ok(None))),
+        }
+    }
+
+    fn sign_in(&self) -> HarnessFuture<Result<SignIn, HarnessError>> {
+        let binary = self.binary();
+        Box::pin(async move { cli::sign_in(binary.ok_or_else(Self::not_installed)?).await })
+    }
+
+    fn sign_out(&self) -> HarnessFuture<Result<(), HarnessError>> {
+        let binary = self.binary();
+        Box::pin(async move { cli::sign_out(binary.ok_or_else(Self::not_installed)?).await })
+    }
+
+    fn update(&self) -> HarnessFuture<Result<(), HarnessError>> {
+        let binary = self.binary();
+        Box::pin(async move { cli::update(binary.ok_or_else(Self::not_installed)?).await })
+    }
+
+    fn set_path(&self, path: Option<PathBuf>) {
+        let found = cli::find(path.as_deref());
+        *write(&self.path) = path;
+        *write(&self.binary) = found;
+        *write(&self.version) = None;
     }
 
     // A new session gets the Kune session ID as its `--session-id`; a resumed one keeps its
     // ID. Either way the ID is reported first, so it's saved before any output.
     fn start(&self, options: StartOptions) -> Result<HarnessSession, HarnessError> {
-        let Some(binary) = &self.binary else {
-            return Err(HarnessError::NotInstalled(Self::NAME.to_owned()));
+        let Some(binary) = self.binary() else {
+            return Err(Self::not_installed());
         };
         let (flag, harness_session_id) = match options.resume {
             Some(id) => ("--resume", id),
@@ -121,12 +220,20 @@ impl Harness for ClaudeCode {
     }
 
     fn generate(&self, options: GenerateOptions) -> Generation {
-        let binary = self.binary.clone();
+        let binary = self.binary();
         Box::pin(async move {
-            let binary = binary.ok_or_else(|| HarnessError::NotInstalled(Self::NAME.to_owned()))?;
+            let binary = binary.ok_or_else(Self::not_installed)?;
             generate::run(&binary, options).await
         })
     }
+}
+
+fn read<T>(lock: &RwLock<T>) -> std::sync::RwLockReadGuard<'_, T> {
+    lock.read().unwrap_or_else(|e| e.into_inner())
+}
+
+fn write<T>(lock: &RwLock<T>) -> std::sync::RwLockWriteGuard<'_, T> {
+    lock.write().unwrap_or_else(|e| e.into_inner())
 }
 
 // Without this, a GUI app spawning a console program flashes a window.
@@ -142,8 +249,7 @@ fn read_version(binary: &Path) -> Option<String> {
     #[cfg(windows)]
     std::os::windows::process::CommandExt::creation_flags(&mut command, CREATE_NO_WINDOW);
     let output = command.output().ok()?;
-    let stdout = String::from_utf8(output.stdout).ok()?;
-    stdout.split_whitespace().next().map(str::to_owned)
+    cli::parse_version(&String::from_utf8_lossy(&output.stdout))
 }
 
 #[cfg(test)]
