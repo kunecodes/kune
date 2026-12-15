@@ -30,7 +30,7 @@ mod tooltip;
 pub use button::{Button, ButtonSize, ButtonVariant, IconPosition};
 pub use checkbox::{CheckState, Checkbox, CheckboxSize};
 pub use color::Color;
-pub use divider::Divider;
+pub use divider::{Divider, LabeledDivider};
 pub use dot_spinner::{DotSpinner, DotSpinnerMode};
 pub use harness_icon::harness_icon;
 pub use icon::{Icon, IconName, IconSize};

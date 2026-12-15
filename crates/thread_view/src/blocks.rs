@@ -95,8 +95,14 @@ fn finished_turn(
     open: &HashSet<Fold>,
     blocks: &mut Vec<Block>,
 ) {
+    // A compaction before the work stays out of the fold, with the message that set it off.
     let work_start = (turn_items.clone())
-        .find(|&ix| !matches!(items[ix].kind, ItemKind::UserMessage { .. }))
+        .find(|&ix| {
+            !matches!(
+                items[ix].kind,
+                ItemKind::UserMessage { .. } | ItemKind::Compaction(_)
+            )
+        })
         .unwrap_or(turn_items.end);
     let answer = (work_start..turn_items.end)
         .rev()
@@ -319,6 +325,28 @@ mod tests {
                 Block::Item(3),
                 Block::Item(4),
                 Block::Footer { turn, answer: 4..5 },
+            ]
+        );
+    }
+
+    #[test]
+    fn a_compaction_before_the_work_stays_out_of_the_fold() {
+        let turn = TurnId::generate();
+        let compaction = ItemKind::Compaction(Default::default());
+        let items = vec![
+            user(turn),
+            item(Some(turn), Done, compaction),
+            tool(turn, Read, Done),
+            answer(turn),
+        ];
+        assert_eq!(
+            blocks(&items, None, &HashSet::new()),
+            [
+                Block::Item(0),
+                Block::Item(1),
+                Block::Worked { turn, items: 2..3 },
+                Block::Item(3),
+                Block::Footer { turn, answer: 3..4 },
             ]
         );
     }

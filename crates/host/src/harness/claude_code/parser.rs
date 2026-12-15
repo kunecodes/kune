@@ -1,9 +1,9 @@
 use std::collections::{HashMap, HashSet};
 
 use protocol::{
-    Access, Approval, ApprovalDecision, ApprovalId, ContentBlock, ContextUsage, Item, ItemId,
-    ItemKind, ItemStatus, Question, SessionId, ThreadDelta, ThreadEvent, Timestamp, ToolCall,
-    ToolKind, TurnId, TurnOutcome, Usage,
+    Access, Approval, ApprovalDecision, ApprovalId, Compaction, CompactionTrigger, ContentBlock,
+    ContextUsage, Item, ItemId, ItemKind, ItemStatus, Question, SessionId, ThreadDelta,
+    ThreadEvent, Timestamp, ToolCall, ToolKind, TurnId, TurnOutcome, Usage,
 };
 use serde_json::{Value, json};
 
@@ -40,6 +40,10 @@ pub(super) struct Parser {
     context: ContextUsage,
     reported: Option<ContextUsage>,
     next_request: u64,
+    // The running compaction, one of the turn's open items.
+    compacting: Option<ItemId>,
+    // The last compaction, until the next API call measures the context it left.
+    compacted: Option<Item>,
 }
 
 struct Turn {
@@ -82,6 +86,8 @@ impl Parser {
             context: ContextUsage::default(),
             reported: None,
             next_request: 0,
+            compacting: None,
+            compacted: None,
         }
     }
 
@@ -222,9 +228,68 @@ impl Parser {
     }
 
     fn system(&mut self, system: wire::System, actions: &mut Actions) {
-        if system.subtype != "init" {
+        match system.subtype.as_str() {
+            "init" => self.init(system, actions),
+            "status" if system.status.as_deref() == Some("compacting") => {
+                self.start_compaction(actions)
+            }
+            "compact_boundary" => self.finish_compaction(system.compact_metadata, actions),
+            _ => {}
+        }
+    }
+
+    fn start_compaction(&mut self, actions: &mut Actions) {
+        if self.compacting.is_some() {
             return;
         }
+        let turn_id = self.turn(actions).id;
+        let kind = ItemKind::Compaction(Compaction::default());
+        let item = self.item(turn_id, ItemStatus::InProgress, kind);
+        self.compacting = Some(item.id);
+        let turn = self.turn.as_mut().expect("started above");
+        turn.open.push(item.clone());
+        actions.event(ThreadEvent::ItemStarted(item));
+    }
+
+    fn finish_compaction(
+        &mut self,
+        metadata: Option<wire::CompactMetadata>,
+        actions: &mut Actions,
+    ) {
+        let turn_id = self.turn(actions).id;
+        let open = self.compacting.take().and_then(|id| self.take_open(id));
+        let mut item = open.unwrap_or_else(|| {
+            let kind = ItemKind::Compaction(Compaction::default());
+            self.item(turn_id, ItemStatus::Completed, kind)
+        });
+        let metadata = metadata.unwrap_or_default();
+        item.status = ItemStatus::Completed;
+        item.completed_at = Some(Timestamp::now());
+        item.kind = ItemKind::Compaction(Compaction {
+            trigger: metadata.trigger.as_deref().map(|trigger| match trigger {
+                "auto" => CompactionTrigger::Auto,
+                "manual" => CompactionTrigger::Manual,
+                _ => CompactionTrigger::Unknown,
+            }),
+            tokens_before: metadata.pre_tokens,
+            tokens_after: None,
+        });
+        actions.event(ThreadEvent::ItemCompleted(item.clone()));
+        self.compacted = Some(item);
+    }
+
+    // Completes the last compaction again, with the context it left.
+    fn measure_compaction(&mut self, tokens: u64, actions: &mut Actions) {
+        let Some(mut item) = self.compacted.take() else {
+            return;
+        };
+        if let ItemKind::Compaction(compaction) = &mut item.kind {
+            compaction.tokens_after = Some(tokens);
+        }
+        actions.event(ThreadEvent::ItemCompleted(item));
+    }
+
+    fn init(&mut self, system: wire::System, actions: &mut Actions) {
         let harness_session_id = changed(&mut self.harness_session_id, system.session_id);
         let model = changed(&mut self.model, system.model);
         if harness_session_id.is_some() || model.is_some() {
@@ -243,6 +308,7 @@ impl Parser {
                 if prompt > 0 {
                     self.context.used_tokens = prompt;
                     self.report_context(actions);
+                    self.measure_compaction(prompt, actions);
                 }
             }
             // Kept for the turn's end: the answer is in the next call's context.
@@ -412,6 +478,7 @@ impl Parser {
         let Some(turn) = self.turn.take() else {
             return;
         };
+        self.compacting = None;
         let outcome = if result.subtype == "success" && !result.is_error {
             TurnOutcome::Completed
         } else if turn.interrupted {

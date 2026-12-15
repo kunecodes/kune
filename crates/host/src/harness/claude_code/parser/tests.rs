@@ -241,6 +241,7 @@ fn labels(outputs: &[HarnessOutput]) -> Vec<String> {
             ItemKind::Reasoning { .. } => "reasoning".into(),
             ItemKind::ToolCall(call) => format!("tool {}", call.name),
             ItemKind::Error { .. } => "error".into(),
+            ItemKind::Compaction(_) => "compaction".into(),
             ItemKind::Unknown => "unknown".into(),
         }
     }
@@ -671,6 +672,77 @@ fn unsupported_control_requests_get_an_error_reply() {
     let reply = json(&actions.stdin[0]);
     assert_eq!(reply["response"]["subtype"], "error");
     assert_eq!(reply["response"]["request_id"], "r1");
+}
+
+const COMPACTING: &str = r#"{"type":"system","subtype":"status","status":"compacting"}"#;
+const DONE: &str = r#"{"type":"result","subtype":"success","is_error":false,"usage":{}}"#;
+
+fn feed(parser: &mut Parser, lines: &[&str]) -> Vec<HarnessOutput> {
+    let mut outputs = parser.send(text_content("go")).outputs;
+    for line in lines {
+        outputs.extend(parser.line(line).outputs);
+    }
+    outputs
+}
+
+fn compactions(replay: &Replay) -> Vec<(ItemStatus, &Compaction)> {
+    (replay.state.items.iter())
+        .filter_map(|item| match &item.kind {
+            ItemKind::Compaction(compaction) => Some((item.status, compaction)),
+            _ => None,
+        })
+        .collect()
+}
+
+#[test]
+fn compaction_shows_while_running_and_measures_what_it_left() {
+    let mut parser = Parser::new(SessionId::generate(), None);
+    let outputs = feed(
+        &mut parser,
+        &[
+            COMPACTING,
+            r#"{"type":"system","subtype":"compact_boundary","compact_metadata":{"trigger":"manual","pre_tokens":182000}}"#,
+            r#"{"type":"system","subtype":"status","status":null}"#,
+            r#"{"type":"stream_event","event":{"type":"message_start","message":{"id":"m1","usage":{"input_tokens":10,"cache_read_input_tokens":23990}}}}"#,
+            DONE,
+        ],
+    );
+    assert_eq!(
+        labels(&outputs),
+        [
+            "turn_started",
+            "completed user",
+            "started compaction",
+            "completed compaction",
+            "completed compaction",
+            "turn_completed Completed",
+        ]
+    );
+    let replay = apply(outputs);
+    let compactions = compactions(&replay);
+    assert_eq!(
+        compactions,
+        [(
+            ItemStatus::Completed,
+            &Compaction {
+                trigger: Some(CompactionTrigger::Manual),
+                tokens_before: Some(182000),
+                tokens_after: Some(24000),
+            }
+        )]
+    );
+    assert!(replay.state.items[1].completed_at.is_some());
+}
+
+#[test]
+fn an_unfinished_compaction_fails_with_its_turn() {
+    let mut parser = Parser::new(SessionId::generate(), None);
+    let outputs = feed(&mut parser, &[COMPACTING, COMPACTING, DONE]);
+    let replay = apply(outputs);
+    assert_eq!(
+        compactions(&replay),
+        [(ItemStatus::Failed, &Compaction::default())]
+    );
 }
 
 const ASK_REQUEST: &str = r#"{"type":"control_request","request_id":"q1","request":{"subtype":"can_use_tool","tool_name":"AskUserQuestion","input":{"questions":[{"question":"Which database?","header":"Database","options":[{"label":"SQLite","description":"Embedded"},{"label":"Postgres"}],"multiSelect":false},{"question":"Which features?","header":"Features","options":[{"label":"Auth"},{"label":"Sync"}],"multiSelect":true}]},"permission_suggestions":[]}}"#;

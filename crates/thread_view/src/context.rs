@@ -44,7 +44,7 @@ fn percent(fraction: f32) -> u32 {
     (fraction * 100.).floor() as u32
 }
 
-fn tokens(count: u64) -> String {
+pub(crate) fn tokens(count: u64) -> String {
     let short = |value: f64, unit: &str| {
         let text = format!("{value:.1}");
         format!("{}{unit}", text.trim_end_matches(".0"))

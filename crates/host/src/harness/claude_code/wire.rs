@@ -46,6 +46,20 @@ pub(super) struct System {
     pub session_id: Option<String>,
     #[serde(default)]
     pub model: Option<String>,
+    // `status` lines: "compacting" while it compacts, then null.
+    #[serde(default)]
+    pub status: Option<String>,
+    // `compact_boundary` lines.
+    #[serde(default)]
+    pub compact_metadata: Option<CompactMetadata>,
+}
+
+#[derive(Debug, Default, Deserialize)]
+pub(super) struct CompactMetadata {
+    #[serde(default)]
+    pub trigger: Option<String>,
+    #[serde(default)]
+    pub pre_tokens: Option<u64>,
 }
 
 #[derive(Debug, Deserialize)]

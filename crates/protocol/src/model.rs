@@ -492,6 +492,27 @@ pub enum ItemKind {
     Error {
         message: String,
     },
+    // Added in 0.12. In progress while the harness summarizes the conversation to free its
+    // context; completed again once the next model call measures what's left.
+    Compaction(Compaction),
+    #[serde(other)]
+    Unknown,
+}
+
+#[derive(Clone, Default, PartialEq, Eq, Debug, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Compaction {
+    pub trigger: Option<CompactionTrigger>,
+    pub tokens_before: Option<u64>,
+    pub tokens_after: Option<u64>,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CompactionTrigger {
+    Auto,
+    // The user asked for it, e.g. with `/compact`.
+    Manual,
     #[serde(other)]
     Unknown,
 }

@@ -12,19 +12,21 @@ use gpui::{
 };
 use markdown::{Markdown, MarkdownStyle, render_markdown_in};
 use protocol::{
-    Attachment, ContentBlock, Item, ItemId, ItemKind, ItemStatus, Timestamp, ToolCall, ToolKind,
-    TurnId,
+    Attachment, Compaction, CompactionTrigger, ContentBlock, Item, ItemId, ItemKind, ItemStatus,
+    Timestamp, ToolCall, ToolKind, TurnId,
 };
 use theme::ActiveTheme;
 use ui::{
     Button, ButtonSize, ButtonVariant, Color, DotSpinner, DotSpinnerMode, Icon, IconName, IconSize,
-    MONOSPACE, Shimmer, Text, TextSelection, TextSize, Tooltip, TooltipExt, keep_press,
+    LabeledDivider, MONOSPACE, Shimmer, Text, TextSelection, TextSize, Tooltip, TooltipExt,
+    keep_press,
 };
 
 use crate::{
     ThreadView,
     attachments::{self, Thumbnails},
     blocks::{Block, Fold, RunKind},
+    context,
     motion::{self, Heights, Measured, Motion},
     tools::{self, Change},
 };
@@ -133,6 +135,7 @@ pub(crate) fn render_block(
                 ItemKind::Reasoning { text } => reasoning(item, text, markdown, timeline, cx),
                 ItemKind::ToolCall(call) => tool_call(item, call, timeline, cx),
                 ItemKind::Error { message } => error_banner(message, cx),
+                ItemKind::Compaction(compaction) => compaction_marker(item, compaction),
                 ItemKind::Unknown => div().into_any_element(),
             }
         }
@@ -165,6 +168,33 @@ pub(crate) fn render_block(
             None => div().into_any_element(),
         },
     }
+}
+
+fn compaction_marker(item: &Item, compaction: &Compaction) -> AnyElement {
+    let id = format!("compaction-{}", item.id);
+    let label = match item.status {
+        ItemStatus::InProgress => "Compacting…",
+        ItemStatus::Completed => "Compacted",
+        ItemStatus::Interrupted => "Compaction stopped",
+        ItemStatus::Failed | ItemStatus::Unknown => "Couldn't compact",
+    };
+    let mut divider = LabeledDivider::new(id, label)
+        .icon(IconName::Layers)
+        .live(item.status == ItemStatus::InProgress);
+    if item.status == ItemStatus::Completed {
+        let tokens = context::tokens;
+        match (compaction.tokens_before, compaction.tokens_after) {
+            (Some(before), Some(after)) => {
+                divider = divider.detail(format!("{} → {} tokens", tokens(before), tokens(after)));
+            }
+            (Some(before), None) => divider = divider.detail(format!("{} tokens", tokens(before))),
+            (None, _) => {}
+        }
+        if compaction.trigger == Some(CompactionTrigger::Manual) {
+            divider = divider.detail("manual");
+        }
+    }
+    div().py(px(8.)).child(divider).into_any_element()
 }
 
 fn answer_text(items: &[Item]) -> String {
