@@ -293,7 +293,7 @@ impl Menu {
                     }
                 };
                 let icon = match icons {
-                    true => IconSize::Medium.px() + ROW_GAP,
+                    true => IconSize::Small.px() + ROW_GAP,
                     false => Pixels::ZERO,
                 };
                 icon + text + trailing
@@ -590,8 +590,12 @@ impl Ctx {
                     div()
                         .flex()
                         .flex_none()
-                        .size(IconSize::Medium.px())
-                        .children(item.icon.map(|icon| Icon::new(icon).text_color(icon_fg))),
+                        .size(IconSize::Small.px())
+                        .children(item.icon.map(|icon| {
+                            Icon::new(icon)
+                                .icon_size(IconSize::Small)
+                                .text_color(icon_fg)
+                        })),
                 )
             })
             .child(
