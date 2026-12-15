@@ -272,10 +272,16 @@ impl Parser {
                 _ => CompactionTrigger::Unknown,
             }),
             tokens_before: metadata.pre_tokens,
-            tokens_after: None,
+            tokens_after: metadata.post_tokens,
         });
         actions.event(ThreadEvent::ItemCompleted(item.clone()));
         self.compacted = Some(item);
+        // A `/compact` makes no call after it, so this is all the context there is until
+        // the next message.
+        if let Some(post) = metadata.post_tokens {
+            self.context.used_tokens = post;
+            self.report_context(actions);
+        }
     }
 
     // Completes the last compaction again, with the context it left.

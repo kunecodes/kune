@@ -60,6 +60,9 @@ pub(super) struct CompactMetadata {
     pub trigger: Option<String>,
     #[serde(default)]
     pub pre_tokens: Option<u64>,
+    // Counts the messages only, not the system prompt and tools the next call also sends.
+    #[serde(default)]
+    pub post_tokens: Option<u64>,
 }
 
 #[derive(Debug, Deserialize)]

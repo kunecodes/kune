@@ -12,8 +12,8 @@ use gpui::{
 };
 use markdown::{Markdown, MarkdownStyle, render_markdown_in};
 use protocol::{
-    Attachment, Compaction, CompactionTrigger, ContentBlock, Item, ItemId, ItemKind, ItemStatus,
-    Timestamp, ToolCall, ToolKind, TurnId,
+    Attachment, Compaction, ContentBlock, Item, ItemId, ItemKind, ItemStatus, Timestamp, ToolCall,
+    ToolKind, TurnId,
 };
 use theme::ActiveTheme;
 use ui::{
@@ -189,9 +189,6 @@ fn compaction_marker(item: &Item, compaction: &Compaction) -> AnyElement {
             }
             (Some(before), None) => divider = divider.detail(format!("{} tokens", tokens(before))),
             (None, _) => {}
-        }
-        if compaction.trigger == Some(CompactionTrigger::Manual) {
-            divider = divider.detail("manual");
         }
     }
     div().py(px(8.)).child(divider).into_any_element()

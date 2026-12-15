@@ -735,6 +735,39 @@ fn compaction_shows_while_running_and_measures_what_it_left() {
 }
 
 #[test]
+fn a_manual_compaction_reports_what_it_left_without_another_call() {
+    let mut parser = Parser::new(SessionId::generate(), None);
+    let outputs = feed(
+        &mut parser,
+        &[
+            COMPACTING,
+            r#"{"type":"system","subtype":"status","status":null,"compact_result":"success"}"#,
+            r#"{"type":"system","subtype":"compact_boundary","compact_metadata":{"trigger":"manual","pre_tokens":52321,"post_tokens":10879}}"#,
+            DONE,
+        ],
+    );
+    let replay = apply(outputs);
+    assert_eq!(
+        compactions(&replay),
+        [(
+            ItemStatus::Completed,
+            &Compaction {
+                trigger: Some(CompactionTrigger::Manual),
+                tokens_before: Some(52321),
+                tokens_after: Some(10879),
+            }
+        )]
+    );
+    let reported: Vec<u64> = (replay.events())
+        .filter_map(|e| match e {
+            ThreadEvent::ContextUpdated { context, .. } => Some(context.used_tokens),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(reported, [10879]);
+}
+
+#[test]
 fn an_unfinished_compaction_fails_with_its_turn() {
     let mut parser = Parser::new(SessionId::generate(), None);
     let outputs = feed(&mut parser, &[COMPACTING, COMPACTING, DONE]);
