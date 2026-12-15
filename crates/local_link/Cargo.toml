@@ -1,0 +1,15 @@
+[package]
+name = "local_link"
+version = "0.1.0"
+edition.workspace = true
+
+[dependencies]
+interprocess = { workspace = true, features = ["tokio"] }
+protocol = { path = "../protocol" }
+serde.workspace = true
+tokio = { workspace = true, features = ["sync", "io-util", "rt", "macros"] }
+tracing.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
+tokio = { workspace = true, features = ["rt-multi-thread", "macros"] }

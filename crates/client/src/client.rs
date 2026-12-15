@@ -8,9 +8,9 @@ use futures::{
 use gpui::{App, AppContext, AsyncApp, Entity, Image, ImageFormat, SharedString, Task, WeakEntity};
 use protocol::{
     ApprovalDecision, ApprovalId, Attachment, ClientMessage, Command, ContentBlock, DeviceId,
-    ErrorCode, FolderListing, HarnessId, HarnessInfo, HostMessage, HostPath, Project, ProjectIcon,
-    ProjectId, ProtocolError, ProtocolVersion, Reply, RequestId, RunConfig, Seq, Stream, Thread,
-    ThreadId,
+    ErrorCode, FolderListing, HarnessId, HarnessInfo, HostMessage, HostPath, PairedDevice, Project,
+    ProjectIcon, ProjectId, ProtocolError, ProtocolVersion, Reply, RequestId, RunConfig, Seq,
+    Stream, Thread, ThreadId,
 };
 use tokio::sync::mpsc::{self, error::TrySendError};
 
@@ -316,6 +316,13 @@ impl Client {
         };
         self.request_as(command, cx, |reply| match reply {
             Reply::Text { text } => Some(text),
+            _ => None,
+        })
+    }
+
+    pub fn list_paired_devices(&self, cx: &App) -> Task<Result<Vec<PairedDevice>, ClientError>> {
+        self.request_as(Command::ListPairedDevices, cx, |reply| match reply {
+            Reply::PairedDevices { devices } => Some(devices),
             _ => None,
         })
     }

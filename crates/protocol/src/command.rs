@@ -6,6 +6,7 @@ use crate::{
         ApprovalDecision, Attachment, ContentBlock, FolderListing, HarnessId, HarnessInfo,
         HostPath, Project, ProjectIcon, RunConfig, Thread,
     },
+    pairing::PairedDevice,
 };
 
 #[derive(Clone, PartialEq, Eq, Debug, Serialize, Deserialize)]
@@ -84,6 +85,8 @@ pub enum Command {
     ListFolders {
         path: Option<HostPath>,
     },
+    /// Added in 0.12. Only from this device (not through the relay).
+    ListPairedDevices,
     /// A command from a newer client. The host answers `ErrorCode::Unsupported`.
     #[serde(other)]
     Unknown,
@@ -118,6 +121,9 @@ pub enum Reply {
     },
     Folders {
         listing: FolderListing,
+    },
+    PairedDevices {
+        devices: Vec<PairedDevice>,
     },
     #[serde(other)]
     Unknown,

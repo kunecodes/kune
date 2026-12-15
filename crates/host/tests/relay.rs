@@ -537,3 +537,26 @@ async fn the_listener_notices_a_dead_relay() {
     ping(&mut link).await;
     setup.host.shutdown().await;
 }
+
+#[tokio::test]
+async fn paired_devices_are_listed_only_to_this_device() {
+    let setup = setup().await;
+    let device = Device::new();
+    device.pair(&setup);
+    let mut link = device.welcomed(&setup).await;
+    let id = RequestId::generate();
+    link.tx
+        .send(ClientMessage::Request {
+            id,
+            command: Command::ListPairedDevices,
+        })
+        .await
+        .unwrap();
+    match recv(&mut link).await {
+        Some(HostMessage::Response {
+            result: Err(error), ..
+        }) => assert_eq!(error.code, ErrorCode::Unauthorized),
+        other => panic!("expected a refusal, got {other:?}"),
+    }
+    setup.host.shutdown().await;
+}

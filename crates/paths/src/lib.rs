@@ -77,6 +77,11 @@ pub fn socket_path() -> &'static Path {
     &PATH
 }
 
+pub fn host_socket_path() -> &'static Path {
+    static PATH: LazyLock<PathBuf> = LazyLock::new(|| home_dir().join("host.sock"));
+    &PATH
+}
+
 fn dir_name() -> &'static str {
     if cfg!(debug_assertions) {
         ".kune.dev"

@@ -1,4 +1,4 @@
-use std::io;
+use std::{io, path::PathBuf};
 
 use protocol::{ErrorCode, ProtocolError};
 
@@ -26,6 +26,10 @@ pub enum HostError {
     Runtime(#[source] io::Error),
     #[error("failed to spawn a host thread")]
     Spawn(#[source] io::Error),
+    #[error("another Kune host is already running on {}", .0.display())]
+    Locked(PathBuf),
+    #[error("couldn't lock {}", .0.display())]
+    Lock(PathBuf, #[source] io::Error),
 }
 
 impl HostError {
@@ -41,7 +45,9 @@ impl HostError {
             | Self::Attachment(_)
             | Self::Stopped
             | Self::Runtime(_)
-            | Self::Spawn(_) => ErrorCode::Internal,
+            | Self::Spawn(_)
+            | Self::Locked(_)
+            | Self::Lock(..) => ErrorCode::Internal,
         }
     }
 }

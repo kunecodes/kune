@@ -84,6 +84,13 @@ impl Client {
         }
     }
 
+    pub fn over(conn: Connection) -> Self {
+        Self {
+            conn,
+            inbox: VecDeque::new(),
+        }
+    }
+
     pub async fn send(&self, message: ClientMessage) {
         self.conn.tx.send(message).await.unwrap();
     }

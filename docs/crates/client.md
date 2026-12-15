@@ -2,9 +2,9 @@
 
 The one layer between the GPUI views and the host. It does the handshake, sends requests and matches up their replies, and keeps the host and thread states current with `protocol`'s reducer, exposing them as GPUI entities that notify on change. Views never touch channels, the host or processes.
 
-It depends on `protocol`, [`relay`](relay.md) and GPUI, not on `host`: a remote client won't embed a host, so the glue between the two lives in the `kune` binary. It's GPUI-only on purpose; a web or mobile client would be written in another language anyway.
+It depends on `protocol`, [`relay`](relay.md), [`local_link`](local_link.md) and GPUI, not on `host`: a remote client won't embed a host, so the glue between the two lives in the `kune` binary. It's GPUI-only on purpose; a web or mobile client would be written in another language anyway.
 
-Everything runs on GPUI's executor; `tokio`'s `sync` channels don't need a tokio runtime. The one exception is `RelayTransport`, whose socket runs on a tokio runtime of its own.
+Everything runs on GPUI's executor; `tokio`'s `sync` channels don't need a tokio runtime. The exceptions are `RelayTransport` and `LocalTransport`, whose sockets run on tokio runtimes of their own.
 
 ## Modules
 
@@ -12,6 +12,7 @@ Everything runs on GPUI's executor; `tokio`'s `sync` channels don't need a tokio
 | --- | --- |
 | `transport` | The client's end of a connection |
 | `relay_transport` | `RelayTransport`: a paired host through the relay |
+| `local_transport` | `LocalTransport`: a host in another process on this device |
 | `hosts` | `Hosts`, `HostsEvent`, `HostSpec`, `HostId`, `init`: every host the app talks to, each with its own `Client` |
 | `client` | `Client`, `ClientInfo`, `ConnectionStatus`: one host's connection: the handshake, reconnecting, request/reply matching, subscriptions and routing stream messages to the stores |
 | `host_store` | `HostStore`, `HostStoreEvent`, `ProjectThreads`: the host stream's state, for the sidebar |
@@ -34,6 +35,11 @@ Everything runs on GPUI's executor; `tokio`'s `sync` channels don't need a tokio
 - `RelayTransport::new(LocalDevice, HostTarget) -> io::Result<Self>` (both re-exported from [`relay`](relay.md)): this device's ID and private key, and the paired host's relay URL, ID and public key.
 - GPUI's executor has no tokio reactor, so it owns a one-worker tokio runtime (`kune-relay` thread). Each `connect` runs `relay::connect_to_host` there (WebSocket, Noise IK handshake to the host's key, 15 s timeout) and awaits the task from GPUI's side; the link's task stays on that runtime, framing and encrypting, until the connection ends.
 - A host that refuses, is offline or can't be reached fails `connect` like any other transport, so the client's reconnect loop retries it with backoff.
+
+### LocalTransport
+
+- `LocalTransport::new(path) -> io::Result<Self>`: a host in another process on this device ([`kune-host`](kune_host.md)), over the local socket at `path` ([`local_link`](local_link.md)). Like `RelayTransport` it owns a one-worker tokio runtime (`kune-local-host`), where each `connect` runs `local_link::connect_channels`.
+- No keepalive: the socket closes when the other process stops, which ends the connection and starts the reconnect loop. Nothing listening fails `connect` with `TransportError::Io`.
 
 ## Hosts
 
@@ -65,7 +71,7 @@ The app talks to any number of hosts: its own, in process, and the hosts of pair
 ### Requests
 
 - `request(Command, cx) -> Task<Result<Reply, ClientError>>`: a fresh `RequestId`, a pending `oneshot`, and a 30 s timeout that counts from the call. Replies are matched only by `RequestId`, so they can arrive in any order and before or after the events their command caused. A late reply after a timeout is logged and dropped.
-- Typed helpers convert the `Reply`, failing with `UnexpectedReply` when it's the wrong variant: `create_project(root, name) -> Project`, `remove_project(project_id)`, `create_thread(project_id, harness, title, worktree, config) -> Thread`, `set_thread_config(thread_id, config) -> Thread`, `rename_thread(thread_id, title) -> Thread`, `archive_thread(thread_id, archived) -> Thread`, `send_message(thread_id, content)`, `interrupt(thread_id)`, `stop_thread(thread_id)`, `resolve_approval(thread_id, approval_id, decision)`, `list_harnesses() -> Vec<HarnessInfo>`, `generate_text(harness, model, prompt) -> String`, `list_folders(path) -> FolderListing`, `project_icon(project_id) -> Option<Arc<gpui::Image>>` (decoded from base64; `None` when there's no icon, its media type isn't one GPUI draws, it won't decode, or the host predates 0.6 and answers `Unsupported`). `upload_attachment(name, bytes) -> Attachment` (base64-encoded on the background executor, then `UploadAttachment`) and `attachment_image(path) -> Option<Arc<gpui::Image>>` (`GetAttachment`, decoded on the background executor; `None` when its media type isn't one GPUI draws). The ones without a value return `()`. All take `cx: &App` last.
+- Typed helpers convert the `Reply`, failing with `UnexpectedReply` when it's the wrong variant: `create_project(root, name) -> Project`, `remove_project(project_id)`, `create_thread(project_id, harness, title, worktree, config) -> Thread`, `set_thread_config(thread_id, config) -> Thread`, `rename_thread(thread_id, title) -> Thread`, `archive_thread(thread_id, archived) -> Thread`, `send_message(thread_id, content)`, `interrupt(thread_id)`, `stop_thread(thread_id)`, `resolve_approval(thread_id, approval_id, decision)`, `list_harnesses() -> Vec<HarnessInfo>`, `generate_text(harness, model, prompt) -> String`, `list_folders(path) -> FolderListing`, `list_paired_devices() -> Vec<PairedDevice>` (only this device's host answers), `project_icon(project_id) -> Option<Arc<gpui::Image>>` (decoded from base64; `None` when there's no icon, its media type isn't one GPUI draws, it won't decode, or the host predates 0.6 and answers `Unsupported`). `upload_attachment(name, bytes) -> Attachment` (base64-encoded on the background executor, then `UploadAttachment`) and `attachment_image(path) -> Option<Arc<gpui::Image>>` (`GetAttachment`, decoded on the background executor; `None` when its media type isn't one GPUI draws). The ones without a value return `()`. All take `cx: &App` last.
 
 ```rust
 let task = client.create_thread(project_id, HarnessId::CLAUDE_CODE, None, false, RunConfig::default(), cx);
@@ -158,5 +164,6 @@ Integration tests (`tests/host.rs`) run the `Client` against a real `Host` with 
 
 - a message reaching the `ThreadStore` (the user message and the streamed reply, completed, one session), the thread going back to `Idle`, and a second `open_thread` sharing the store
 - with a holding `FakeHarness`: the thread `Running` mid-turn, `interrupt` ending the turn with the message `Interrupted`, and `stop_thread` ending the session as `Stopped`
+- a host listening on a local socket, reached with `LocalTransport`: connecting, `list_paired_devices`, and `Reconnecting` once the host stops
 
 `relay_transport.rs` (a plain `#[test]`): `connect` awaited outside any tokio runtime (`futures::executor::block_on`), reaching an unreachable relay and failing with `TransportError::Relay`. The link itself is tested in [`relay`](relay.md#tests).

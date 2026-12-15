@@ -24,6 +24,7 @@ Every other location lives under `home_dir()`, and each is computed once:
 | `worktrees_dir()` | `data/worktrees/` | Git worktrees the host creates for threads |
 | `lock_file()` | `app.lock` | Single-instance lock for the app (the daemon will use its own `host.lock`) |
 | `socket_path()` | `app.sock` | Single-instance IPC socket (on Windows, the named pipe name is derived from it) |
+| `host_socket_path()` | `host.sock` | Where a host running as a daemon (`kune-host`) takes local connections, and the app looks for one (on Windows, the named pipe name is derived from it) |
 
 - `paths::ensure_dirs() -> io::Result<()>` — creates `home_dir()`, `identity_dir()`, `logs_dir()`, `data_dir()` and `worktrees_dir()` if missing, and sets `identity_dir()` to `0700` on Unix on every call. Idempotent. Files are not created. `kune` calls it once at startup, before booting GPUI, and panics on error.
 

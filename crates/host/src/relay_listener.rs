@@ -388,6 +388,7 @@ async fn device_session(
         Origin::Paired(device),
         identity.clone(),
         core,
+        paired.clone(),
     ));
     let Connection {
         tx: to_serve,

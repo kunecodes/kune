@@ -1,4 +1,10 @@
-use std::{sync::Arc, sync::Mutex, time::Duration};
+use std::{
+    fs::{File, OpenOptions, TryLockError},
+    io,
+    path::{Path, PathBuf},
+    sync::{Arc, Mutex},
+    time::Duration,
+};
 
 use identity::Identity;
 use protocol::{PairedDevice, PairingCode};
@@ -8,8 +14,10 @@ use tokio::{
 };
 
 use crate::{
-    HostConfig, HostError, PairedDevices, PairingError, RelayConfig, RelayListener, Store,
+    HostConfig, HostError, LocalListener, PairedDevices, PairingError, RelayConfig, RelayListener,
+    Store,
     connection::{self, Connection, Origin},
+    local_listener::LocalConnections,
     pairing,
     shared::{Core, Shared},
 };
@@ -22,12 +30,14 @@ pub struct Host {
     core: Shared,
     paired: PairedDevices,
     runtime: runtime::Handle,
+    local: Arc<LocalConnections>,
     stop: Mutex<Option<oneshot::Sender<()>>>,
     stopped: Mutex<Option<oneshot::Receiver<()>>>,
 }
 
 impl Host {
     pub fn start(config: HostConfig) -> Result<Self, HostError> {
+        let lock = lock_db(&config.db_path)?;
         let store = Store::open(&config.db_path)?;
         if let Err(error) = std::fs::create_dir_all(&config.attachments_dir) {
             tracing::warn!(%error, "couldn't create the attachments folder");
@@ -48,10 +58,14 @@ impl Host {
         let (stop_tx, stop_rx) = oneshot::channel();
         let (stopped_tx, stopped_rx) = oneshot::channel();
         let run_core = core.clone();
+        let local = LocalConnections::new();
+        let run_local = local.clone();
         std::thread::Builder::new()
             .name("kune-host".into())
             .spawn(move || {
-                run(runtime, stop_rx, run_core);
+                // Held until the store closes with the runtime.
+                let _lock = lock;
+                run(runtime, stop_rx, run_core, run_local);
                 let _ = stopped_tx.send(());
             })
             .map_err(HostError::Spawn)?;
@@ -60,6 +74,7 @@ impl Host {
             core,
             paired,
             runtime: handle,
+            local,
             stop: Mutex::new(Some(stop_tx)),
             stopped: Mutex::new(Some(stopped_rx)),
         })
@@ -73,8 +88,24 @@ impl Host {
             Origin::Local,
             self.identity.clone(),
             self.core.clone(),
+            self.paired.clone(),
         ));
         connection
+    }
+
+    pub fn listen_locally(&self, path: &Path) -> io::Result<LocalListener> {
+        let listener = {
+            let _runtime = self.runtime.enter();
+            local_link::listen(path)?
+        };
+        Ok(LocalListener::spawn(
+            &self.runtime,
+            listener,
+            self.identity.clone(),
+            self.core.clone(),
+            self.paired.clone(),
+            self.local.clone(),
+        ))
     }
 
     pub fn listen_on_relay(&self, config: RelayConfig) -> RelayListener {
@@ -151,12 +182,31 @@ fn take<T>(slot: &Mutex<Option<T>>) -> Option<T> {
 }
 
 /// Shutting the runtime down drops every connection task, which closes the clients' `rx`.
-fn run(runtime: Runtime, stop: oneshot::Receiver<()>, core: Shared) {
+fn run(runtime: Runtime, stop: oneshot::Receiver<()>, core: Shared, local: Arc<LocalConnections>) {
     tracing::info!("host started");
     runtime.block_on(async {
         let _ = stop.await;
+        local.close().await;
     });
     runtime.shutdown_timeout(RUNTIME_SHUTDOWN_TIMEOUT);
     core.checkpoint();
     tracing::info!("host stopped");
+}
+
+// One host per database: the app and a daemon must never both run one.
+fn lock_db(db_path: &Path) -> Result<File, HostError> {
+    let mut path = db_path.as_os_str().to_owned();
+    path.push(".lock");
+    let path = PathBuf::from(path);
+    let file = OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .open(&path)
+        .map_err(|error| HostError::Lock(path.clone(), error))?;
+    match file.try_lock() {
+        Ok(()) => Ok(file),
+        Err(TryLockError::WouldBlock) => Err(HostError::Locked(db_path.to_path_buf())),
+        Err(TryLockError::Error(error)) => Err(HostError::Lock(path, error)),
+    }
 }

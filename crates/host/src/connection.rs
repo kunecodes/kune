@@ -2,8 +2,8 @@ use std::{collections::HashMap, sync::Arc};
 
 use identity::Identity;
 use protocol::{
-    ClientMessage, DeviceId, ErrorCode, HostEvent, HostMessage, ProtocolError, ProtocolVersion,
-    Seq, Stream, ThreadId,
+    ClientMessage, Command, DeviceId, ErrorCode, HostEvent, HostMessage, ProtocolError,
+    ProtocolVersion, Reply, Seq, Stream, ThreadId,
 };
 use tokio::{
     sync::{
@@ -13,7 +13,7 @@ use tokio::{
     task::JoinHandle,
 };
 
-use crate::{HostError, commands, shared::Shared, thread::Subscription};
+use crate::{HostError, PairedDevices, commands, shared::Shared, thread::Subscription};
 
 const CHANNEL_CAPACITY: usize = 256;
 
@@ -45,13 +45,19 @@ impl Connection {
 
 #[derive(Clone, Copy, Debug)]
 pub(crate) enum Origin {
-    // In-process: the client's `Hello` is trusted.
+    // In-process or the local socket (this user only): the client's `Hello` is trusted.
     Local,
     // Proved its paired static key in the relay's Noise handshake; its `Hello` must agree.
     Paired(DeviceId),
 }
 
-pub(crate) async fn serve(peer: Peer, origin: Origin, identity: Arc<Identity>, core: Shared) {
+pub(crate) async fn serve(
+    peer: Peer,
+    origin: Origin,
+    identity: Arc<Identity>,
+    core: Shared,
+    paired: PairedDevices,
+) {
     let Peer { mut rx, tx } = peer;
     let Some(hello) = rx.recv().await else {
         return;
@@ -103,6 +109,16 @@ pub(crate) async fn serve(peer: Peer, origin: Origin, identity: Arc<Identity>, c
             message = rx.recv() => {
                 let Some(message) = message else { break };
                 match message {
+                    ClientMessage::Request { id, command: Command::ListPairedDevices } => {
+                        let result = match origin {
+                            Origin::Local => Ok(Reply::PairedDevices { devices: paired.list() }),
+                            Origin::Paired(_) => Err(ProtocolError::new(
+                                ErrorCode::Unauthorized,
+                                "only this device can list its paired devices",
+                            )),
+                        };
+                        Some(HostMessage::Response { id, result })
+                    }
                     ClientMessage::Request { id, command } => {
                         let (tx, core) = (tx.clone(), core.clone());
                         tokio::spawn(async move {

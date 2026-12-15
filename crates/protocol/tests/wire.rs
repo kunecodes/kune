@@ -66,7 +66,7 @@ fn golden_client_messages() {
         },
         json!({
             "type": "hello",
-            "version": { "major": 0, "minor": 11 },
+            "version": { "major": 0, "minor": 12 },
             "device_id": ID_1,
             "client_name": "MacBook",
             "client_version": "0.1.0",
@@ -219,7 +219,7 @@ fn golden_host_messages() {
         },
         json!({
             "type": "welcome",
-            "version": { "major": 0, "minor": 11 },
+            "version": { "major": 0, "minor": 12 },
             "host_id": ID_2,
             "host_name": "Studio",
             "host_version": "0.1.0",
@@ -526,6 +526,7 @@ fn every_message_round_trips() {
             prompt: "Title this".into(),
         }),
         request(Command::ListFolders { path: None }),
+        request(Command::ListPairedDevices),
         request(Command::ListFolders {
             path: Some("~/code".into()),
         }),
@@ -584,6 +585,14 @@ fn every_message_round_trips() {
         }),
         response(Reply::Text {
             text: "Fix the build".into(),
+        }),
+        response(Reply::PairedDevices {
+            devices: vec![PairedDevice {
+                id: DeviceId::from_uuid(uuid(3)),
+                name: "Laptop".into(),
+                public_key: PublicKey::from_bytes([7; 32]),
+                paired_at: Timestamp(3),
+            }],
         }),
         response(Reply::Folders {
             listing: FolderListing {

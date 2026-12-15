@@ -203,3 +203,52 @@ async fn interrupting_and_stopping_a_thread(cx: &mut TestAppContext) {
     .await;
     setup.host.shutdown().await;
 }
+
+#[gpui::test]
+async fn a_host_in_another_process_over_the_local_socket(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    let dir = tempfile::tempdir().unwrap();
+    let identity = Identity::load_or_create_in(dir.path()).unwrap();
+    let id = identity.id();
+    let host = Host::start(HostConfig::new(identity, dir.path().join("host.db"))).unwrap();
+    let path = dir.path().join("host.sock");
+    let _listener = host.listen_locally(&path).unwrap();
+    let device = protocol::PairedDevice {
+        id: protocol::DeviceId::generate(),
+        name: "Laptop".into(),
+        public_key: protocol::PublicKey::from_bytes([5; 32]),
+        paired_at: protocol::Timestamp::now(),
+    };
+    host.paired_devices().insert(device.clone()).unwrap();
+
+    let client = cx.update(|cx| {
+        let info = ClientInfo {
+            device_id: id,
+            name: "test".into(),
+            version: "0.0.0".into(),
+        };
+        let spec = HostSpec {
+            id,
+            name: "test".into(),
+            local: true,
+        };
+        let transport = client::LocalTransport::new(&path).unwrap();
+        client::init(cx).update(cx, |hosts, cx| hosts.add(spec, transport, info, cx))
+    });
+    let status = client.status();
+    cx.condition(&status, |status, _| {
+        matches!(status, ConnectionStatus::Connected { .. })
+    })
+    .await;
+    let devices = cx
+        .update(|cx| client.list_paired_devices(cx))
+        .await
+        .unwrap();
+    assert_eq!(devices, [device]);
+
+    host.shutdown().await;
+    cx.condition(&status, |status, _| {
+        matches!(status, ConnectionStatus::Reconnecting { .. })
+    })
+    .await;
+}

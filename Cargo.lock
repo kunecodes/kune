@@ -896,6 +896,7 @@ dependencies = [
  "gpui",
  "host",
  "identity",
+ "local_link",
  "protocol",
  "relay",
  "serde_json",
@@ -2666,6 +2667,7 @@ dependencies = [
  "base64",
  "getrandom 0.4.4",
  "identity",
+ "local_link",
  "protocol",
  "relay",
  "rusqlite",
@@ -2966,8 +2968,10 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "3224ab05fe77e9d2dc7bb73963d0f6fdcac2df6cbc2f40d4fae55920193a7e3b"
 dependencies = [
  "doctest-file",
+ "futures-core",
  "libc",
  "recvmsg",
+ "tokio",
  "widestring",
  "windows-sys 0.61.2",
 ]
@@ -3168,6 +3172,22 @@ dependencies = [
 ]
 
 [[package]]
+name = "kune_host"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "futures",
+ "host",
+ "identity",
+ "logging",
+ "paths",
+ "serde",
+ "serde_json",
+ "tokio",
+ "tracing",
+]
+
+[[package]]
 name = "kurbo"
 version = "0.13.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3279,6 +3299,18 @@ name = "litrs"
 version = "1.1.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "02b614978e47ce529faee66579f2b2fe19c94aa96d910a6a9a8043b2b02d8175"
+
+[[package]]
+name = "local_link"
+version = "0.1.0"
+dependencies = [
+ "interprocess",
+ "protocol",
+ "serde",
+ "tempfile",
+ "tokio",
+ "tracing",
+]
 
 [[package]]
 name = "lock_api"

@@ -95,6 +95,9 @@ pub(crate) async fn handle(core: &Shared, command: Command) -> Result<Reply, Hos
             model,
             prompt,
         } => generate_text(core, harness, model, prompt).await,
+        Command::ListPairedDevices => Err(HostError::Unsupported(
+            "the connection answers ListPairedDevices".into(),
+        )),
         Command::ListFolders { path } => {
             let listing = tokio::task::spawn_blocking(move || {
                 folders::list(path.as_ref().map(HostPath::as_str))
