@@ -36,6 +36,27 @@ const CLAUDE_CODE: &[SlashCommand] = &[
         title: "Set up CLAUDE.md",
         needs_conversation: false,
     },
+    SlashCommand {
+        name: "code-review",
+        description: "Review the current changes for bugs",
+        icon: IconName::CodeScan,
+        title: "Code review",
+        needs_conversation: false,
+    },
+    SlashCommand {
+        name: "simplify",
+        description: "Clean up the changed code and apply the fixes",
+        icon: IconName::MagicStick,
+        title: "Simplify changes",
+        needs_conversation: false,
+    },
+    SlashCommand {
+        name: "security-review",
+        description: "Check the branch's changes for security issues",
+        icon: IconName::ShieldKeyhole,
+        title: "Security review",
+        needs_conversation: false,
+    },
 ];
 
 pub(crate) fn commands(harness: &HarnessId, conversation: bool) -> Vec<SlashCommand> {
@@ -314,14 +335,15 @@ mod tests {
     }
 
     #[test]
-    fn claude_code_offers_compact_once_there_is_a_conversation_and_init_always() {
+    fn claude_code_offers_compact_once_there_is_a_conversation_and_the_rest_always() {
         let names = |conversation| -> Vec<_> {
             (commands(&HarnessId::CLAUDE_CODE, conversation).iter())
                 .map(|command| command.name)
                 .collect()
         };
-        assert_eq!(names(true), ["compact", "init"]);
-        assert_eq!(names(false), ["init"]);
+        let reviews = ["code-review", "simplify", "security-review"];
+        assert_eq!(names(true), [&["compact", "init"][..], &reviews].concat());
+        assert_eq!(names(false), [&["init"][..], &reviews].concat());
         assert!(commands(&HarnessId::CODEX, true).is_empty());
     }
 
@@ -331,6 +353,7 @@ mod tests {
         assert_eq!(leading("/compact"), Some((0..8, "compact")));
         assert_eq!(leading("/compact keep the plan"), Some((0..8, "compact")));
         assert_eq!(leading("/init"), Some((0..5, "init")));
+        assert_eq!(leading("/code-review 123"), Some((0..12, "code-review")));
         assert_eq!(leading("/compacting"), None);
         assert_eq!(leading("/usr/bin"), None);
         assert_eq!(leading("see /compact"), None);
