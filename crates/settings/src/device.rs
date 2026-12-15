@@ -49,6 +49,10 @@ pub struct WorkbenchState {
     pub left_sidebar_width: Option<f32>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub right_sidebar_width: Option<f32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub right_tabs: Option<Vec<String>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub right_active_tab: Option<usize>,
 }
 
 impl WorkbenchState {

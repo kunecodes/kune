@@ -26,6 +26,13 @@ The window's layout: the top bar, the rail and the workbench. Named `app_shell` 
   - `.left_sidebar_open()`, `.right_sidebar_open()`, `.toggle_left_sidebar(cx)`, `.toggle_right_sidebar(cx)`; toggles save.
   - `.right_sidebar_maximized()`, `.toggle_right_sidebar_maximized(cx)`: the right sidebar takes the center's place (opening it if closed). Not saved; hiding the right sidebar un-maximizes it.
   - `.left_sidebar_width()`, `.right_sidebar_width()`, `.set_left_sidebar_width(px, cx)`, `.set_right_sidebar_width(px, cx)`; setters clamp and save.
+  - `.right_sidebar() -> &Entity<RightSidebar>`
+- `RightSidebar` — entity for the right sidebar's tabs (see [Right sidebar](#right-sidebar)). `RightSidebar::new(cx)` restores them from the device settings.
+  - Reading: `.tabs() -> &[PanelTab]`, `.active_index()`, `.active_tab()`.
+  - `.open(kind, cx)`: activates the tab of a one-tab-only kind if there is one, or else appends a new tab and activates it.
+  - `.activate(id, cx)`, `.close(id, cx)`, `.close_others(id, cx)`, `.close_to_right(id, cx)`, `.move_tab(id, to, cx)`; all save.
+- `PanelTab`: `.id() -> PanelTabId` (stable for the tab's life), `.kind()`, `.title()` (the kind's label, then "Terminal 2", "Terminal 3", … for more of the same kind).
+- `PanelKind` — what a right sidebar tab shows: `Changes`, `Files`, `Terminal`, `Browser`. `ALL` (menu order), `.label()`, `.icon()`, `.one_tab_only()` (`Changes`, `Files`), `.id()` / `PanelKind::from_id` (the saved id; don't rename).
 - `app_shell::init(cx)` — registers the actions as [`keymap`](keymap.md) commands, in the `AppShell` key context. Call after `keymap::init`.
 - Actions: the top bar's toggles and the rail's settings button dispatch them, and their tooltips show the current shortcut. `AppShell` also renders the [`CommandPalette`](command_palette.md), before the `SettingsModal` so that running Settings from the palette hands focus back in the right order.
 
@@ -70,10 +77,21 @@ cx.open_window(options, |window, cx| cx.new(|cx| AppShell::new(window, cx)))
 - The category, open state and widths are saved as `workbench` in `device.json` (see [`settings`](settings.md)) on every toggle and while dragging; the settings crate debounces the write. Missing values fall back to the defaults; out-of-range widths get clamped on load.
 - When the traffic lights aren't shown (Windows, Linux, macOS fullscreen), the top bar's left cluster is inset 6px so the sidebar toggle lines up with the rail's buttons.
 
+## Right sidebar
+
+`right_sidebar.rs` (`RightSidebar`) and `right_sidebar/panel.rs` (`PanelKind` and its content). The same entity renders in the right panel or, maximized, in the center.
+
+- A 40px tab strip (bottom `border`) over the active tab's content. Tabs look like the workspace's [tab bar](workspace.md#tab-bar) (28px, 6px corners, `hover` fill when active, 1px dividers hidden beside the active tab, close button shown on the active tab and on hover) but fit their title, up to 160px; the kind's icon is muted unless active. The strip scrolls sideways when full.
+- A ghost "+" right after the tabs opens a menu of `PanelKind::ALL`, calling `open`.
+- Click activates; middle-click, the close button or the right-click menu ("Close tab", "Close other tabs", "Close tabs to the right") close. Every tab can close; with none open the content shows "No open tabs" and a button per kind. Closing the active tab activates the one that slides into its place, or the one before it at the end.
+- Drag a tab onto another to move it, as in the workspace's tab bar.
+- Content is a mock for now: the kind's icon, the tab's title and a muted line about what it will show.
+- Saved as `right_tabs` (kind ids, in order) and `right_active_tab` in `workbench` on every change. Never saved means the defaults (Changes, Files, Terminal; Changes active); unknown ids and extra tabs of a one-tab-only kind are skipped on load, and the active tab falls back to the first.
+
 ## Not yet
 
 - Categories besides Threads.
-- The right sidebar is a muted placeholder label.
+- Right sidebar tabs show mocks: no diff, file tree, terminal or browser yet, and no shortcuts for them.
 - Nothing stops the two sidebars from squeezing the center to nothing in a narrow window.
 
 ## Dependencies

@@ -1,14 +1,14 @@
 use gpui::{
-    Context, Entity, IntoElement, ParentElement, Pixels, Render, SharedString, Styled, Window, div,
+    AppContext, Context, Entity, IntoElement, ParentElement, Pixels, Render, Styled, Window, div,
     prelude::FluentBuilder, px,
 };
-use settings::{Settings, WorkbenchState};
+use settings::Settings;
 use sidebar::Sidebar;
 use theme::ActiveTheme;
-use ui::{Color, ResizablePanel, Side, Text, TextSize};
+use ui::{ResizablePanel, Side};
 use workspace::Workspace;
 
-use crate::Category;
+use crate::{Category, RightSidebar};
 
 const RADIUS: Pixels = px(10.);
 
@@ -46,11 +46,13 @@ pub struct Workbench {
     left_sidebar_width: Pixels,
     right_sidebar_width: Pixels,
     sidebar: Entity<Sidebar>,
+    right_sidebar: Entity<RightSidebar>,
 }
 
 impl Workbench {
     /// The sidebars come back from the device settings as they were last left.
     pub fn new(sidebar: Entity<Sidebar>, cx: &mut Context<Self>) -> Self {
+        let right_sidebar = cx.new(RightSidebar::new);
         let saved = &cx.device_settings().workbench;
         Self {
             category: (saved.category.as_deref())
@@ -62,7 +64,12 @@ impl Workbench {
             left_sidebar_width: LEFT_SIDEBAR.restore(saved.left_sidebar_width),
             right_sidebar_width: RIGHT_SIDEBAR.restore(saved.right_sidebar_width),
             sidebar,
+            right_sidebar,
         }
+    }
+
+    pub fn right_sidebar(&self) -> &Entity<RightSidebar> {
+        &self.right_sidebar
     }
 
     pub fn category(&self) -> Category {
@@ -129,14 +136,17 @@ impl Workbench {
     }
 
     fn save(&self, cx: &mut Context<Self>) {
-        let state = WorkbenchState {
-            category: Some(self.category.id().to_owned()),
-            left_sidebar_open: Some(self.left_sidebar_open),
-            right_sidebar_open: Some(self.right_sidebar_open),
-            left_sidebar_width: Some(self.left_sidebar_width.as_f32()),
-            right_sidebar_width: Some(self.right_sidebar_width.as_f32()),
-        };
-        cx.update_device_settings(|settings| settings.workbench = state);
+        let category = self.category.id().to_owned();
+        let (left_open, right_open) = (self.left_sidebar_open, self.right_sidebar_open);
+        let (left_width, right_width) = (self.left_sidebar_width, self.right_sidebar_width);
+        cx.update_device_settings(|settings| {
+            let state = &mut settings.workbench;
+            state.category = Some(category);
+            state.left_sidebar_open = Some(left_open);
+            state.right_sidebar_open = Some(right_open);
+            state.left_sidebar_width = Some(left_width.as_f32());
+            state.right_sidebar_width = Some(right_width.as_f32());
+        });
         cx.notify();
     }
 }
@@ -153,7 +163,7 @@ impl Render for Workbench {
         };
         let maximized = self.right_sidebar_maximized();
         let center = if maximized {
-            right_sidebar().into_any_element()
+            self.right_sidebar.clone().into_any_element()
         } else {
             center
         };
@@ -197,25 +207,8 @@ impl Render for Workbench {
                         .h_full()
                         .border_l_1()
                         .border_color(colors.border)
-                        .child(right_sidebar()),
+                        .child(self.right_sidebar.clone()),
                 )
             })
     }
-}
-
-fn right_sidebar() -> gpui::Div {
-    placeholder("Right sidebar")
-}
-
-fn placeholder(label: impl Into<SharedString>) -> gpui::Div {
-    div()
-        .size_full()
-        .flex()
-        .items_center()
-        .justify_center()
-        .child(
-            Text::new(label.into())
-                .size(TextSize::Small)
-                .color(Color::Muted),
-        )
 }
