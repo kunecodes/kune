@@ -479,7 +479,11 @@ async fn run(transport: Box<dyn Transport>, info: ClientInfo, inner: Rc<Inner>, 
         match ended {
             Ended::Rejected(error) => {
                 tracing::warn!(%error, "host rejected the connection");
-                let fatal = error.code == ErrorCode::VersionMismatch;
+                // Retrying can't help until the app is updated or the device is paired again.
+                let fatal = matches!(
+                    error.code,
+                    ErrorCode::VersionMismatch | ErrorCode::Unauthorized
+                );
                 let error = ClientError::Rejected(error);
                 inner.set_status(ConnectionStatus::Disconnected { error }, cx);
                 if fatal {
@@ -745,9 +749,18 @@ mod tests {
 
     #[gpui::test]
     fn version_mismatch_stops_retrying(cx: &mut TestAppContext) {
+        fatal_rejection_stops_retrying(ErrorCode::VersionMismatch, cx);
+    }
+
+    #[gpui::test]
+    fn unauthorized_stops_retrying(cx: &mut TestAppContext) {
+        fatal_rejection_stops_retrying(ErrorCode::Unauthorized, cx);
+    }
+
+    fn fatal_rejection_stops_retrying(code: ErrorCode, cx: &mut TestAppContext) {
         let (transport, mut host) = start(cx);
         host.recv();
-        let error = ProtocolError::new(ErrorCode::VersionMismatch, "too old");
+        let error = ProtocolError::new(code, "no");
         host.send(HostMessage::Rejected {
             error: error.clone(),
         });

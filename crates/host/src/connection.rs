@@ -2,8 +2,8 @@ use std::{collections::HashMap, sync::Arc};
 
 use identity::Identity;
 use protocol::{
-    ClientMessage, ErrorCode, HostEvent, HostMessage, ProtocolError, ProtocolVersion, Seq, Stream,
-    ThreadId,
+    ClientMessage, DeviceId, ErrorCode, HostEvent, HostMessage, ProtocolError, ProtocolVersion,
+    Seq, Stream, ThreadId,
 };
 use tokio::{
     sync::{
@@ -43,7 +43,15 @@ impl Connection {
     }
 }
 
-pub(crate) async fn serve(peer: Peer, identity: Arc<Identity>, core: Shared) {
+#[derive(Clone, Copy, Debug)]
+pub(crate) enum Origin {
+    // In-process: the client's `Hello` is trusted.
+    Local,
+    // Proved its paired static key in the relay's Noise handshake; its `Hello` must agree.
+    Paired(DeviceId),
+}
+
+pub(crate) async fn serve(peer: Peer, origin: Origin, identity: Arc<Identity>, core: Shared) {
     let Peer { mut rx, tx } = peer;
     let Some(hello) = rx.recv().await else {
         return;
@@ -63,6 +71,14 @@ pub(crate) async fn serve(peer: Peer, identity: Arc<Identity>, core: Shared) {
         let _ = tx.send(HostMessage::Rejected { error }).await;
         return;
     }
+    if let Origin::Paired(paired) = origin
+        && device_id != paired
+    {
+        let message = format!("this session belongs to device {paired}, not {device_id}");
+        let error = ProtocolError::new(ErrorCode::Unauthorized, message);
+        let _ = tx.send(HostMessage::Rejected { error }).await;
+        return;
+    }
     let welcome = HostMessage::Welcome {
         version: ProtocolVersion::CURRENT,
         host_id: identity.id(),
@@ -72,7 +88,13 @@ pub(crate) async fn serve(peer: Peer, identity: Arc<Identity>, core: Shared) {
     if tx.send(welcome).await.is_err() {
         return;
     }
-    tracing::info!(?device_id, client_name, client_version, "client connected");
+    tracing::info!(
+        ?device_id,
+        ?origin,
+        client_name,
+        client_version,
+        "client connected"
+    );
 
     let mut host_events = None;
     let mut threads: HashMap<ThreadId, Forward> = HashMap::new();

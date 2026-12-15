@@ -24,6 +24,8 @@ pub enum ErrorCode {
     InvalidState,
     Unsupported,
     VersionMismatch,
+    /// Added in 0.9. The connection isn't from a device paired with the host.
+    Unauthorized,
     Internal,
     #[serde(other)]
     Unknown,

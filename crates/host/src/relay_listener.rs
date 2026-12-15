@@ -1,22 +1,22 @@
 use std::{
     collections::HashMap,
-    sync::{Arc, Mutex, PoisonError, RwLock},
+    sync::{Arc, Mutex, PoisonError},
     time::Duration,
 };
 
 use identity::Identity;
 use protocol::{
-    DeviceId, PublicKey, decode, encode,
+    DeviceId, ErrorCode, HostMessage, ProtocolError, PublicKey, decode, encode,
     relay::{FrameKind, RelayFrame},
 };
 use relay::{Handshake, LinkError, Session, Socket};
 use tokio::sync::{
     mpsc::{self, error::TrySendError},
-    oneshot,
+    oneshot, watch,
 };
 
 use crate::{
-    connection::{self, Connection},
+    connection::{self, Connection, Origin},
     shared::Shared,
 };
 
@@ -27,32 +27,36 @@ const OUTBOX_CAPACITY: usize = 256;
 // stalling every other session on the same socket. Fits a 16 MiB message.
 const INBOX_CAPACITY: usize = 512;
 
-/// The devices allowed to connect through the relay, by ID and static key. Shared, so pairing
-/// and unpairing apply to new sessions while the listener runs.
-#[derive(Clone, Default, Debug)]
-pub struct PairedDevices(Arc<RwLock<HashMap<DeviceId, PublicKey>>>);
+#[derive(Clone, Debug)]
+pub struct PairedDevices(Arc<watch::Sender<HashMap<DeviceId, PublicKey>>>);
+
+impl Default for PairedDevices {
+    fn default() -> Self {
+        Self(Arc::new(watch::channel(HashMap::new()).0))
+    }
+}
 
 impl PairedDevices {
     pub fn insert(&self, device: DeviceId, key: PublicKey) {
-        self.0
-            .write()
-            .unwrap_or_else(PoisonError::into_inner)
-            .insert(device, key);
+        self.0.send_modify(|paired| {
+            paired.insert(device, key);
+        });
     }
 
     pub fn remove(&self, device: DeviceId) {
-        self.0
-            .write()
-            .unwrap_or_else(PoisonError::into_inner)
-            .remove(&device);
+        self.0.send_modify(|paired| {
+            paired.remove(&device);
+        });
     }
 
     pub fn get(&self, device: DeviceId) -> Option<PublicKey> {
-        self.0
-            .read()
-            .unwrap_or_else(PoisonError::into_inner)
-            .get(&device)
-            .copied()
+        self.0.borrow().get(&device).copied()
+    }
+
+    /// A device is its static key; `device` is only the ID the relay routes it under, and the
+    /// key must be the one paired with it.
+    fn authorizes(&self, device: DeviceId, key: PublicKey) -> bool {
+        self.get(device) == Some(key)
     }
 }
 
@@ -62,7 +66,6 @@ pub struct RelayConfig {
     pub paired: PairedDevices,
 }
 
-/// Dropping it stops listening and ends every relay session with a `Close`.
 pub struct RelayListener {
     stop: Option<oneshot::Sender<()>>,
 }
@@ -147,8 +150,8 @@ struct DeviceSession {
 }
 
 impl Listener<'_> {
-    /// Routes frames between the socket and one task per device. Sessions don't survive a lost
-    /// socket: frames may have been dropped, and every frame advances the Noise nonce.
+    // Sessions don't survive a lost socket: frames may have been dropped, and every frame
+    // advances the Noise nonce.
     async fn run(&self, mut socket: Socket, stop: &mut oneshot::Receiver<()>) -> Ended {
         let host_id = self.identity.id();
         let (outbox, mut outgoing) = mpsc::channel(OUTBOX_CAPACITY);
@@ -190,7 +193,6 @@ impl Listener<'_> {
                                 run.await;
                                 let _ = done.send((device, next_id));
                             });
-                            // A device reconnecting replaces its old session, which then ends.
                             sessions.insert(device, session);
                         }
                         FrameKind::Close => {
@@ -252,7 +254,24 @@ enum SessionEnd {
     // The listener let go of it: the device closed or reconnected, or the listener stopped.
     Dropped,
     Served,
+    Unpaired,
     Failed(LinkError),
+}
+
+struct Route {
+    device: DeviceId,
+    host: DeviceId,
+}
+
+impl Route {
+    fn frame(&self, kind: FrameKind, payload: Vec<u8>) -> RelayFrame {
+        RelayFrame {
+            kind,
+            to: self.device,
+            from: self.host,
+            payload,
+        }
+    }
 }
 
 async fn device_session(
@@ -264,39 +283,63 @@ async fn device_session(
     outbox: mpsc::Sender<RelayFrame>,
 ) {
     let device = first.from;
-    let frame = |kind, payload| RelayFrame {
-        kind,
-        to: device,
-        from: identity.id(),
-        payload,
+    let route = Route {
+        device,
+        host: identity.id(),
     };
-    let session = match accept(&first, paired, &identity) {
-        Ok((session, reply)) => {
-            if outbox
-                .send(frame(FrameKind::Handshake, reply))
-                .await
-                .is_err()
-            {
-                return;
-            }
-            session
-        }
-        Err(reason) => {
-            tracing::warn!(?device, reason, "refused a relay session");
-            let _ = outbox.send(frame(FrameKind::Close, Vec::new())).await;
+    let (session, key, reply) = match handshake(&first, &identity) {
+        Ok(accepted) => accepted,
+        Err(error) => {
+            tracing::warn!(?device, %error, "relay handshake failed");
+            let _ = outbox.send(route.frame(FrameKind::Close, Vec::new())).await;
             return;
         }
     };
-    tracing::info!(?device, "relay session started");
+    if outbox
+        .send(route.frame(FrameKind::Handshake, reply))
+        .await
+        .is_err()
+    {
+        return;
+    }
     // Both directions advance the same Noise state; each lock is held only to seal or open.
     let session = Mutex::new(session);
     let lock = || session.lock().unwrap_or_else(PoisonError::into_inner);
+    let send = async |message: &HostMessage| -> Result<bool, LinkError> {
+        let pieces = lock().seal(&encode(message)?)?;
+        for (kind, payload) in pieces {
+            if outbox.send(route.frame(kind, payload)).await.is_err() {
+                return Ok(false);
+            }
+        }
+        Ok(true)
+    };
+    let reject = async |reason: &str| {
+        let error = ProtocolError::new(ErrorCode::Unauthorized, reason);
+        if let Ok(true) = send(&HostMessage::Rejected { error }).await {
+            let _ = outbox.send(route.frame(FrameKind::Close, Vec::new())).await;
+        }
+    };
+
+    // Finishing the handshake first lets an unpaired device hear why it was turned away.
+    if !paired.authorizes(device, key) {
+        tracing::warn!(?device, %key, "refused a relay session from an unpaired device");
+        reject("this device isn't paired with the host").await;
+        return;
+    }
+    tracing::info!(?device, "relay session started");
     let (connection, peer) = Connection::pair();
-    tokio::spawn(connection::serve(peer, identity.clone(), core));
+    tokio::spawn(connection::serve(
+        peer,
+        Origin::Paired(device),
+        identity.clone(),
+        core,
+    ));
     let Connection {
         tx: to_serve,
         rx: mut from_serve,
     } = connection;
+    let mut changes = paired.0.subscribe();
 
     let inbound = async {
         while let Some(relay_frame) = frames.recv().await {
@@ -317,55 +360,54 @@ async fn device_session(
     };
     let outbound = async {
         while let Some(message) = from_serve.recv().await {
-            let sealed = encode(&message)
-                .map_err(LinkError::from)
-                .and_then(|bytes| lock().seal(&bytes));
-            let pieces = match sealed {
-                Ok(pieces) => pieces,
+            match send(&message).await {
+                Ok(true) => {}
+                Ok(false) => return SessionEnd::Dropped,
                 Err(error) => return SessionEnd::Failed(error),
-            };
-            for (kind, payload) in pieces {
-                if outbox.send(frame(kind, payload)).await.is_err() {
-                    return SessionEnd::Dropped;
-                }
             }
         }
         SessionEnd::Served
     };
+    let unpaired = async {
+        while changes.changed().await.is_ok() {
+            if !paired.authorizes(device, key) {
+                return SessionEnd::Unpaired;
+            }
+        }
+        std::future::pending().await
+    };
     let end = tokio::select! {
         end = inbound => end,
         end = outbound => end,
+        end = unpaired => end,
     };
     match &end {
         SessionEnd::Dropped => tracing::info!(?device, "relay session ended"),
         SessionEnd::Served => tracing::info!(?device, "relay session closed by the host"),
+        SessionEnd::Unpaired => tracing::info!(?device, "device unpaired, ending its session"),
         SessionEnd::Failed(error) => tracing::warn!(?device, %error, "relay session failed"),
     }
-    if !matches!(end, SessionEnd::Dropped) {
-        let _ = outbox.send(frame(FrameKind::Close, Vec::new())).await;
+    match end {
+        SessionEnd::Dropped => {}
+        SessionEnd::Unpaired => reject("this device is no longer paired with the host").await,
+        SessionEnd::Served | SessionEnd::Failed(_) => {
+            let _ = outbox.send(route.frame(FrameKind::Close, Vec::new())).await;
+        }
     }
 }
 
-/// The device must be paired, under the ID the relay vouches for and the key it just proved.
-fn accept(
+/// Any device can complete it; whether its key is paired is decided after.
+fn handshake(
     first: &RelayFrame,
-    paired: &PairedDevices,
     identity: &Identity,
-) -> Result<(Session, Vec<u8>), &'static str> {
-    let Some(expected) = paired.get(first.from) else {
-        return Err("not a paired device");
-    };
-    let mut handshake =
-        Handshake::responder(identity.private_key().as_bytes()).map_err(|_| "bad host key")?;
-    handshake
-        .read(&first.payload)
-        .map_err(|_| "handshake failed")?;
-    if handshake.remote_key() != Some(expected) {
-        return Err("key doesn't match the paired device");
-    }
-    let reply = handshake.write().map_err(|_| "handshake failed")?;
-    let session = handshake.finish().map_err(|_| "handshake failed")?;
-    Ok((session, reply))
+) -> Result<(Session, PublicKey, Vec<u8>), LinkError> {
+    let mut handshake = Handshake::responder(identity.private_key().as_bytes())?;
+    handshake.read(&first.payload)?;
+    let key = handshake
+        .remote_key()
+        .expect("IK reveals the initiator's key in its first message");
+    let reply = handshake.write()?;
+    Ok((handshake.finish()?, key, reply))
 }
 
 #[cfg(test)]

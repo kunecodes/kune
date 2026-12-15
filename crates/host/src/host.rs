@@ -8,7 +8,7 @@ use tokio::{
 
 use crate::{
     HostConfig, HostError, RelayConfig, RelayListener, Store,
-    connection::{self, Connection},
+    connection::{self, Connection, Origin},
     shared::{Core, Shared},
 };
 
@@ -65,14 +65,13 @@ impl Host {
         let (connection, peer) = Connection::pair();
         self.runtime.spawn(connection::serve(
             peer,
+            Origin::Local,
             self.identity.clone(),
             self.core.clone(),
         ));
         connection
     }
 
-    /// Accepts sessions from `config.paired` through the relay, each served like a `connect`,
-    /// until the listener is dropped or the host stops. Keeps reconnecting to the relay.
     pub fn listen_on_relay(&self, config: RelayConfig) -> RelayListener {
         RelayListener::spawn(
             &self.runtime,

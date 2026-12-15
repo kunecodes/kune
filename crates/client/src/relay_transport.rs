@@ -6,8 +6,7 @@ use tokio::runtime::Runtime;
 
 use crate::{Connection, Transport, TransportError};
 
-/// A paired host through the relay. GPUI's executor has no tokio reactor, so the socket and its
-/// Noise session run on a runtime of the transport's own.
+// GPUI's executor has no tokio reactor, so the socket runs on a runtime of its own.
 pub struct RelayTransport {
     runtime: Arc<Runtime>,
     local: LocalDevice,

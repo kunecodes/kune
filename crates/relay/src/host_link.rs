@@ -9,12 +9,10 @@ use zeroize::Zeroizing;
 
 use crate::{Handshake, LinkError, Session, Socket};
 
-/// Reaching the relay and the host's handshake reply, together.
 pub const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(15);
 
 const CHANNEL_CAPACITY: usize = 256;
 
-/// This device: who it says it is to the relay, and the key it proves it with to the host.
 #[derive(Clone)]
 pub struct LocalDevice {
     pub id: DeviceId,
@@ -38,7 +36,6 @@ impl fmt::Debug for LocalDevice {
     }
 }
 
-/// A paired host, reached through a relay.
 #[derive(Clone, Debug)]
 pub struct HostTarget {
     pub relay_url: String,
@@ -46,8 +43,6 @@ pub struct HostTarget {
     pub host_key: PublicKey,
 }
 
-/// Plain messages; framing and encryption happen in a task on the caller's tokio runtime.
-/// Dropping `tx` or `rx` ends the session with a `Close` frame.
 pub struct HostLink {
     pub tx: mpsc::Sender<ClientMessage>,
     pub rx: mpsc::Receiver<HostMessage>,

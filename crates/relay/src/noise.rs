@@ -6,7 +6,6 @@ use snow::{Builder, HandshakeState, TransportState};
 
 use crate::LinkError;
 
-/// IK: the initiator knows the responder's static key up front, so it's one round trip.
 pub struct Handshake(HandshakeState);
 
 impl Handshake {
@@ -39,7 +38,6 @@ impl Handshake {
         Ok(())
     }
 
-    /// For a responder, who is connecting; known once the first message is read.
     pub fn remote_key(&self) -> Option<PublicKey> {
         let bytes = self.0.get_remote_static()?;
         Some(PublicKey::from_bytes(bytes.try_into().ok()?))
@@ -68,7 +66,6 @@ pub struct Session {
 }
 
 impl Session {
-    /// One encrypted payload per piece of `split_message`, each to go in its own frame.
     pub fn seal(&mut self, message: &[u8]) -> Result<Vec<(FrameKind, Vec<u8>)>, LinkError> {
         if message.len() > MAX_FRAME {
             return Err(LinkError::TooLarge);
@@ -83,7 +80,6 @@ impl Session {
             .collect()
     }
 
-    /// The whole message once its `Final` piece arrives.
     pub fn open(&mut self, kind: FrameKind, payload: &[u8]) -> Result<Option<Vec<u8>>, LinkError> {
         match kind {
             FrameKind::Chunk | FrameKind::Final => {}

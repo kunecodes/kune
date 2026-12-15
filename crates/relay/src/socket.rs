@@ -16,13 +16,11 @@ use crate::LinkError;
 
 const MAX_WS_MESSAGE: usize = HEADER_LEN + NOISE_MAX_MESSAGE;
 
-/// One device's WebSocket to the relay, carrying `RelayFrame`s as binary messages.
 pub struct Socket {
     ws: WebSocketStream<MaybeTlsStream<TcpStream>>,
 }
 
 impl Socket {
-    /// `relay_url` is `ws://` or `wss://`; the device announces itself with a `device` query parameter.
     pub async fn connect(relay_url: &str, device: DeviceId) -> Result<Self, LinkError> {
         let url = relay_url_for(relay_url, device)?;
         let config = WebSocketConfig::default()
@@ -43,7 +41,7 @@ impl Socket {
         Ok(())
     }
 
-    /// `None` once the relay closes the socket. Cancel-safe.
+    /// Cancel-safe.
     pub async fn recv(&mut self) -> Result<Option<RelayFrame>, LinkError> {
         while let Some(message) = self.ws.next().await {
             match message? {

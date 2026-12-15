@@ -41,7 +41,7 @@ Everything runs on GPUI's executor; `tokio`'s `sync` channels don't need a tokio
 
 1. `transport.connect()`, then `Hello` with `ProtocolVersion::CURRENT` and the `ClientInfo`. Requests can be sent from here on; the host handles them after the handshake.
 2. `Welcome` sets `Connected` and subscribes to the host stream (`since: None`) and to every open thread with `since: Some(store.seq)`, or `None` for a thread store that hasn't had its first snapshot (`Some(Seq::ZERO)` would get a full replay, which an unloaded store ignores). `Rejected` sets `Disconnected { error: Rejected(..) }`.
-3. When the connection closes or can't be made, pending requests fail with `Disconnected`, the status goes to `Reconnecting { attempt }`, and it calls `transport.connect()` again after a backoff (0.5 s doubling up to 10 s; the first attempt after a working connection waits 0.5 s). After the next `Welcome` every subscription is renewed (step 2): the host stream starts over with a fresh snapshot, and threads go by the host's replay rules (a `since` it can't replay from gets a snapshot). No keepalive yet: an in-process connection has no network to time out. A rejection retries the same way, except `VersionMismatch`, which stays `Disconnected` for good.
+3. When the connection closes or can't be made, pending requests fail with `Disconnected`, the status goes to `Reconnecting { attempt }`, and it calls `transport.connect()` again after a backoff (0.5 s doubling up to 10 s; the first attempt after a working connection waits 0.5 s). After the next `Welcome` every subscription is renewed (step 2): the host stream starts over with a fresh snapshot, and threads go by the host's replay rules (a `since` it can't replay from gets a snapshot). No keepalive yet: an in-process connection has no network to time out. A rejection retries the same way, except `VersionMismatch` and `Unauthorized` (an unpaired device), which stay `Disconnected` for good: retrying can't help until the app is updated or the device is paired again.
 4. The read loop handles `Welcome`, `Rejected`, `Response` and `Pong`, hands `HostSnapshot`/`HostEvent` to the `HostStore`, and `ThreadSnapshot`/`ThreadEvent`/`ThreadDelta` to that thread's store if it's open (dropped otherwise).
 
 ### Requests
@@ -119,7 +119,7 @@ All `#[gpui::test]`, except `relay_transport.rs`'s. Dev-dependencies: `gpui` (`t
 Unit tests drive the `Client` with a `FakeTransport` that hands out channel pairs, while the test plays the host on the other end and scripts its `HostMessage`s:
 
 - `client.rs`:
-  - the handshake; a version mismatch never retrying; any other rejection retrying
+  - the handshake; a version mismatch or `Unauthorized` never retrying; any other rejection retrying
   - out-of-order replies; a reply of the wrong variant; timeouts
   - a dropped connection failing pending requests; backoff doubling to its cap; a failed connect retrying on schedule
   - after a reconnect, the host stream resubscribing and every open thread resubscribing from its `seq`

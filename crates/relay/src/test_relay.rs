@@ -21,8 +21,6 @@ type Peers = Arc<Mutex<HashMap<DeviceId, (u64, mpsc::UnboundedSender<Vec<u8>>)>>
 
 static NEXT_CONNECTION: AtomicU64 = AtomicU64::new(0);
 
-/// A relay for tests: routes frames by `to` like the real one, and drops any whose `from`
-/// isn't the device that connected. A device connecting again replaces its old connection.
 #[derive(Clone)]
 pub struct TestRelay {
     url: String,
