@@ -83,7 +83,7 @@ Text::new(agent.name.clone())
 ### Divider
 
 - `Divider::horizontal()` / `Divider::vertical()` — a 1px line in the theme's `border` color, spanning the parent's width / height. Implements `Styled`: `.w(...)`, `.mx_2()`, `.bg(...)` override the defaults.
-- `LabeledDivider::new(id, label)` — a 26px full-width rule with a label in its middle, for a moment in a timeline (a compaction). 12px muted text, the rules in `border`, 10px between them and the label. `.icon(IconName)` (14px, `.icon_color(Color)`, muted by default) goes before the label; each `.detail(text)` follows it, set off by a "·" (muted at 50%) and muted at 70%; `.live(true)` makes the label a `Shimmer` (with `id`).
+- `LabeledDivider::new(id, label)` — a 26px full-width rule with a label in its middle, for a moment in a timeline (a compaction). 12px muted text, the rules in `border`, 10px between them and the label. `.icon(IconName)` (`.icon_size(IconSize)`, 14px by default, `.icon_color(Color)`, muted by default) goes before the label; each `.detail(text)` follows it, set off by a "·" (muted at 50%) and muted at 70%; `.live(true)` makes the label a `Shimmer` (with `id`).
 
 ### Shelf
 

@@ -25,7 +25,7 @@ The common types are re-exported at the crate root.
 - `PublicKey`: raw 32-byte X25519 key. `from_bytes`, `as_bytes`; `Display`, `FromStr` and serde use lowercase hex.
 - `Seq(u64)`: position in a stream. The first event is `Seq(1)`; `Seq::ZERO` means none yet. `next()`.
 - `Timestamp(i64)`: unix millis. `now()`.
-- `ProtocolVersion { major, minor }`, `CURRENT = 0.12`. `is_compatible` only compares majors; `check` returns the `VersionMismatch` error the host puts in `Rejected`.
+- `ProtocolVersion { major, minor }`, `CURRENT = 0.13`. `is_compatible` only compares majors; `check` returns the `VersionMismatch` error the host puts in `Rejected`.
 
 ## Model
 
@@ -85,6 +85,7 @@ The common types are re-exported at the crate root.
 - **0.5**: `RunConfig.access` and `HarnessInfo.access` (`#[serde(default)]`), `Access`.
 - **0.6**: `Command::GetProjectIcon`, `Reply::ProjectIcon`, `ProjectIcon`. An older host answers `Unsupported`.
 - **0.7**: `ContentBlock::Attachment`, `Attachment`, `AttachmentKind`, `Command::UploadAttachment` / `GetAttachment`, `Reply::Attachment` / `AttachmentData`. An older host answers `Unsupported`; an older client reads an attachment block as `Unknown`.
+- **0.13** adds `ThreadState.interrupted_turns`. Older snapshots default to an empty set.
 - **0.12**: `ItemKind::Compaction`, `Compaction`, `CompactionTrigger`. An older client reads the item as `Unknown`.
 - **0.11**: `HarnessInfo.status` (`#[serde(default)]`), `HarnessStatus`, `HarnessAccount`, `HarnessActivity`, `HostEvent::HarnessUpdated`, `Command::RefreshHarnesses` / `SignIn` / `SubmitSignInCode` / `CancelSignIn` / `SignOut` / `UpdateHarness`. An older host answers `Unsupported`; an older client reads the event as `Unknown`.
 - **0.10**: `ThreadEvent::ContextUpdated`, `ContextUsage`, `ThreadState.context` (`#[serde(default)]`). An older peer reads the event as `Unknown`.
@@ -111,7 +112,7 @@ The common types are re-exported at the crate root.
 - Rules:
   - `ItemStarted`/`ItemCompleted` replace the item with the same ID, or append it. Same for sessions, approvals, projects and threads.
   - `SessionEnded` sets the session's `ended_at` and `end_reason`, marks its in-progress items `Interrupted`, drops its pending approvals, and clears `active_turn` if it belonged to that session.
-  - `TurnCompleted` adds its usage to `usage` and clears `active_turn` if it's the same turn.
+  - `TurnCompleted` adds its usage to `usage`, records the turn ID in `interrupted_turns` for an interrupted outcome, and clears `active_turn` if it's the same turn.
   - `ApprovalResolved` removes the approval from `pending_approvals`.
   - `ContextUpdated` replaces `context`, keeping the last known `window_tokens` when the event has none (a harness process that hasn't learned the window yet).
   - `ProjectRemoved` also removes the project's threads.

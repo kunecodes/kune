@@ -114,7 +114,7 @@ pub(crate) fn is_line(block: &Block, items: &[Item]) -> bool {
             items[*ix].kind,
             ItemKind::ToolCall(_) | ItemKind::Reasoning { .. }
         ),
-        Block::Worked { .. } | Block::Footer { .. } => false,
+        Block::Worked { .. } | Block::Footer { .. } | Block::Interrupted(_) => false,
     }
 }
 
@@ -163,6 +163,11 @@ pub(crate) fn render_block(
                 cx,
             )
         }
+        Block::Interrupted(at) => timeline_marker(
+            LabeledDivider::new(format!("interrupted-{at}"), "Interrupted")
+                .icon(IconName::Stop)
+                .icon_size(IconSize::XSmall),
+        ),
         Block::Status(_) => match timeline.status {
             Some(status) => turn_status(status, cx),
             None => div().into_any_element(),
@@ -191,6 +196,10 @@ fn compaction_marker(item: &Item, compaction: &Compaction) -> AnyElement {
             (None, _) => {}
         }
     }
+    timeline_marker(divider)
+}
+
+fn timeline_marker(divider: LabeledDivider) -> AnyElement {
     div().py(px(8.)).child(divider).into_any_element()
 }
 
@@ -1382,17 +1391,14 @@ fn assistant_message(
                 cx,
             )
         }))
-        .children(status_note(item.status))
+        .when(item.status == ItemStatus::Failed, |this| {
+            this.child(
+                Text::new("Failed")
+                    .size(TextSize::XSmall)
+                    .color(Color::Muted),
+            )
+        })
         .into_any_element()
-}
-
-fn status_note(status: ItemStatus) -> Option<Text> {
-    let note = match status {
-        ItemStatus::Interrupted => "Interrupted",
-        ItemStatus::Failed => "Failed",
-        _ => return None,
-    };
-    Some(Text::new(note).size(TextSize::XSmall).color(Color::Muted))
 }
 
 fn error_banner(message: &str, cx: &App) -> AnyElement {

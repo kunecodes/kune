@@ -548,6 +548,25 @@ fn interrupts_end_the_turn_as_interrupted() {
 }
 
 #[test]
+fn interrupt_survives_a_final_assistant_line_and_success_result() {
+    let mut parser = Parser::new(SessionId::generate(), None);
+    let mut outputs = parser.send(text_content("hi")).outputs;
+    parser.interrupt();
+    for line in [
+        r#"{"type":"assistant","message":{"id":"m1","content":[{"type":"text","text":"partial"}]}}"#,
+        r#"{"type":"result","subtype":"success"}"#,
+    ] {
+        outputs.extend(parser.line(line).outputs);
+    }
+    let replay = apply(outputs);
+    assert_settled(&replay);
+    assert_eq!(replay.assistant_texts(), ["partial"]);
+    assert_eq!(replay.outcomes(), [TurnOutcome::Interrupted]);
+    let turn = replay.state.items[0].turn_id.unwrap();
+    assert!(replay.state.interrupted_turns.contains(&turn));
+}
+
+#[test]
 fn thinking_gets_an_item_only_with_text_and_cut_off_items_are_interrupted() {
     let mut parser = Parser::new(SessionId::generate(), None);
     let mut outputs = parser.send(text_content("hi")).outputs;

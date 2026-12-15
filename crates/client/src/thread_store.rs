@@ -1,9 +1,9 @@
-use std::ops::Range;
+use std::{collections::HashSet, ops::Range};
 
 use gpui::{Context, EventEmitter};
 use protocol::{
     ActiveTurn, Approval, ContextUsage, Item, ItemId, ItemStatus, Seq, Session, ThreadDelta,
-    ThreadEvent, ThreadId, ThreadState, Usage,
+    ThreadEvent, ThreadId, ThreadState, TurnId, Usage,
 };
 
 /// Views of the same thread share one store; the subscription ends when the last drops it.
@@ -57,6 +57,10 @@ impl ThreadStore {
 
     pub fn active_turn(&self) -> Option<ActiveTurn> {
         self.state.active_turn
+    }
+
+    pub fn interrupted_turns(&self) -> &HashSet<TurnId> {
+        &self.state.interrupted_turns
     }
 
     pub fn sessions(&self) -> &[Session] {

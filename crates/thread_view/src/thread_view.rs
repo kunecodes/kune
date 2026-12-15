@@ -464,7 +464,7 @@ impl ThreadView {
             Some(store) => {
                 let store = store.read(cx);
                 let active = store.active_turn().map(|turn| turn.turn_id);
-                blocks::blocks(store.items(), active, &shown)
+                blocks::blocks(store.items(), active, store.interrupted_turns(), &shown)
             }
             None => Vec::new(),
         };

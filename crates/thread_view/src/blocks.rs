@@ -29,6 +29,7 @@ pub(crate) enum Block {
     Worked { turn: TurnId, items: Range<usize> },
     // Under a running turn, after all the items.
     Status(usize),
+    Interrupted(usize),
     // Under a finished turn's answer: the messages after its last bit of work.
     Footer { turn: TurnId, answer: Range<usize> },
 }
@@ -38,7 +39,7 @@ impl Block {
         match self {
             Block::Item(ix) => *ix..*ix + 1,
             Block::Run { items, .. } | Block::Worked { items, .. } => items.clone(),
-            Block::Status(at) => *at..*at,
+            Block::Status(at) | Block::Interrupted(at) => *at..*at,
             Block::Footer { answer, .. } => answer.clone(),
         }
     }
@@ -48,7 +49,12 @@ impl Block {
 /// fetches once they've all finished, edits and writes always, commands once they've all
 /// finished, so the call that's running is never hidden. A finished turn's work up to its last
 /// answer folds behind "Worked for", which `open` can open.
-pub(crate) fn blocks(items: &[Item], active: Option<TurnId>, open: &HashSet<Fold>) -> Vec<Block> {
+pub(crate) fn blocks(
+    items: &[Item],
+    active: Option<TurnId>,
+    interrupted: &HashSet<TurnId>,
+    open: &HashSet<Fold>,
+) -> Vec<Block> {
     let mut blocks = Vec::new();
     let mut start = 0;
     while start < items.len() {
@@ -60,6 +66,14 @@ pub(crate) fn blocks(items: &[Item], active: Option<TurnId>, open: &HashSet<Fold
             Some(turn) => {
                 finished_turn(items, start..end, turn, open, &mut blocks);
                 footer(items, start..end, turn, &mut blocks);
+                let last = &items[end - 1];
+                let stopped = last.status == ItemStatus::Interrupted;
+                let stopped_answer =
+                    stopped && matches!(last.kind, ItemKind::AssistantMessage { .. });
+                let stopped_compaction = stopped && matches!(last.kind, ItemKind::Compaction(_));
+                if stopped_answer || (interrupted.contains(&turn) && !stopped_compaction) {
+                    blocks.push(Block::Interrupted(end));
+                }
             }
             None => runs(items, start..end, &mut blocks),
         }
@@ -237,6 +251,29 @@ mod tests {
     use ToolKind::{Edit, Read, Search, Shell, Write};
 
     #[test]
+    fn interrupted_turn_shows_one_divider_with_or_without_a_partial_answer() {
+        let turn = TurnId::generate();
+        let interrupted = HashSet::from([turn]);
+        let rows = |items: &[Item]| blocks(items, None, &interrupted, &HashSet::new());
+        let mut items = vec![user(turn)];
+        assert_eq!(rows(&items), [Block::Item(0), Block::Interrupted(1)]);
+        items.push(answer(turn));
+        let expected = [
+            Block::Item(0),
+            Block::Item(1),
+            Block::Footer { turn, answer: 1..2 },
+            Block::Interrupted(2),
+        ];
+        assert_eq!(rows(&items), expected);
+        items[1].status = ItemStatus::Interrupted;
+        assert_eq!(rows(&items), expected);
+        assert_eq!(
+            blocks(&items, None, &HashSet::new(), &HashSet::new()),
+            expected
+        );
+    }
+
+    #[test]
     fn runs_fold_once_finished_except_edits() {
         let turn = TurnId::generate();
         let items = vec![
@@ -248,7 +285,7 @@ mod tests {
             tool(turn, Shell, Done),
             tool(turn, Shell, Live),
         ];
-        let blocks = blocks(&items, Some(turn), &HashSet::new());
+        let blocks = blocks(&items, Some(turn), &HashSet::new(), &HashSet::new());
         assert_eq!(
             blocks,
             [
@@ -276,7 +313,7 @@ mod tests {
             tool(turn, Shell, ItemStatus::Failed),
             tool(turn, Read, Done),
         ];
-        let blocks = blocks(&items, Some(turn), &HashSet::new());
+        let blocks = blocks(&items, Some(turn), &HashSet::new(), &HashSet::new());
         assert_eq!(
             blocks,
             [
@@ -304,7 +341,7 @@ mod tests {
             tool(turn, Shell, Done),
             answer(turn),
         ];
-        let closed = blocks(&items, None, &HashSet::new());
+        let closed = blocks(&items, None, &HashSet::new(), &HashSet::new());
         assert_eq!(
             closed,
             [
@@ -316,7 +353,7 @@ mod tests {
         );
         let open = HashSet::from([Fold::Turn(turn)]);
         assert_eq!(
-            blocks(&items, None, &open),
+            blocks(&items, None, &HashSet::new(), &open),
             [
                 Block::Item(0),
                 Block::Worked { turn, items: 1..4 },
@@ -340,7 +377,7 @@ mod tests {
             answer(turn),
         ];
         assert_eq!(
-            blocks(&items, None, &HashSet::new()),
+            blocks(&items, None, &HashSet::new(), &HashSet::new()),
             [
                 Block::Item(0),
                 Block::Item(1),
@@ -362,7 +399,7 @@ mod tests {
             tool(cut, Shell, ItemStatus::Interrupted),
         ];
         assert_eq!(
-            blocks(&items, None, &HashSet::new()),
+            blocks(&items, None, &HashSet::new(), &HashSet::new()),
             [
                 Block::Item(0),
                 Block::Item(1),

@@ -82,7 +82,7 @@ cx.subscribe(&host_store, |this, _, event, cx| {
 
 - `Client::open_thread(thread_id, cx)` returns the open store for that thread if there is one (the `Client` keeps a `ThreadId → WeakEntity` map), so two views of a thread share it. Otherwise it makes one and, if connected, subscribes with `since: None`.
 - The store's `on_release` sends `Unsubscribe` once the last handle is dropped, so subscriptions follow what's on screen. While disconnected nothing is sent: the next `Welcome` only resubscribes stores that are still open.
-- Read methods: `thread_id()`, `items()`, `pending_approvals()`, `sessions()`, `active_turn()`, `usage()` (summed over completed turns), `context()` (the latest `ContextUsage`, `None` until the harness reports one), `is_loading()` (true until the first snapshot).
+- Read methods: `thread_id()`, `items()`, `pending_approvals()`, `sessions()`, `active_turn()`, `interrupted_turns()` (IDs of turns that ended with an interrupted outcome), `usage()` (summed over completed turns), `context()` (the latest `ContextUsage`, `None` until the harness reports one), `is_loading()` (true until the first snapshot).
 - Applies `ThreadSnapshot`, `ThreadEvent` (`ThreadState::apply`) and `ThreadDelta` (`apply_delta`). A `Gap` resubscribes with `since: Some(state.seq)` (the host replaces the old subscription); further gaps are ignored until an event applies or a snapshot arrives, since events still in flight from the old subscription would gap too. Events before the first snapshot are ignored: a snapshot is on its way, and anything earlier is left over from an older subscription.
 - Every change calls `cx.notify()`, including once per delta; GPUI merges notifies into one render per frame, so there's no batching of our own.
 

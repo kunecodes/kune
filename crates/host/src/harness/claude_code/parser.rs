@@ -485,10 +485,10 @@ impl Parser {
             return;
         };
         self.compacting = None;
-        let outcome = if result.subtype == "success" && !result.is_error {
-            TurnOutcome::Completed
-        } else if turn.interrupted {
+        let outcome = if turn.interrupted {
             TurnOutcome::Interrupted
+        } else if result.subtype == "success" && !result.is_error {
+            TurnOutcome::Completed
         } else {
             TurnOutcome::Failed
         };

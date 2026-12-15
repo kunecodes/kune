@@ -1,3 +1,5 @@
+use std::collections::HashSet;
+
 use serde::{Deserialize, Serialize};
 
 use crate::{
@@ -5,7 +7,7 @@ use crate::{
     ids::{Seq, SessionId, ThreadId, Timestamp, TurnId},
     model::{
         Approval, ContextUsage, HarnessInfo, Item, ItemKind, ItemStatus, Project, Session, Thread,
-        Usage,
+        TurnOutcome, Usage,
     },
 };
 
@@ -58,6 +60,8 @@ pub struct ThreadState {
     pub items: Vec<Item>,
     pub pending_approvals: Vec<Approval>,
     pub active_turn: Option<ActiveTurn>,
+    #[serde(default, skip_serializing_if = "HashSet::is_empty")]
+    pub interrupted_turns: HashSet<TurnId>,
     /// Summed over every completed turn.
     pub usage: Usage,
     // The latest `ContextUpdated`. Added in 0.10.
@@ -81,6 +85,7 @@ impl ThreadState {
             items: Vec::new(),
             pending_approvals: Vec::new(),
             active_turn: None,
+            interrupted_turns: HashSet::new(),
             usage: Usage::default(),
             context: None,
         }
@@ -129,7 +134,15 @@ impl ThreadState {
                     started_at: *at,
                 });
             }
-            ThreadEvent::TurnCompleted { turn_id, usage, .. } => {
+            ThreadEvent::TurnCompleted {
+                turn_id,
+                outcome,
+                usage,
+                ..
+            } => {
+                if *outcome == TurnOutcome::Interrupted {
+                    self.interrupted_turns.insert(*turn_id);
+                }
                 self.usage += *usage;
                 if self
                     .active_turn

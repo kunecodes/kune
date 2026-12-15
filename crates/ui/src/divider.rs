@@ -45,6 +45,7 @@ pub struct LabeledDivider {
     id: ElementId,
     label: SharedString,
     icon: Option<IconName>,
+    icon_size: IconSize,
     icon_color: Color,
     details: Vec<SharedString>,
     live: bool,
@@ -56,6 +57,7 @@ impl LabeledDivider {
             id: id.into(),
             label: label.into(),
             icon: None,
+            icon_size: IconSize::Small,
             icon_color: Color::Muted,
             details: Vec::new(),
             live: false,
@@ -64,6 +66,11 @@ impl LabeledDivider {
 
     pub fn icon(mut self, icon: IconName) -> Self {
         self.icon = Some(icon);
+        self
+    }
+
+    pub fn icon_size(mut self, size: IconSize) -> Self {
+        self.icon_size = size;
         self
     }
 
@@ -108,7 +115,7 @@ impl RenderOnce for LabeledDivider {
             .whitespace_nowrap()
             .children((self.icon).map(|icon| {
                 Icon::new(icon)
-                    .icon_size(IconSize::Small)
+                    .icon_size(self.icon_size)
                     .color(self.icon_color)
             }))
             .child(label)
