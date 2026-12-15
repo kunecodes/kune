@@ -143,8 +143,7 @@ impl<T: Clone + PartialEq + 'static> RenderOnce for Select<T> {
         let current = selected.map(|ix| &self.options[ix]);
         let icon = current.and_then(|option| option.icon).or(self.icon);
         let label = current.map(|option| option.label.clone());
-        let (size, full_width, disabled, invalid) =
-            (self.size, self.full_width, self.disabled, self.invalid);
+        let (full_width, disabled, invalid) = (self.full_width, self.disabled, self.invalid);
         let options = Rc::new(self.options);
         let (on_change, max_height) = (self.on_change, self.max_height);
         let build = move || menu(&options, selected, max_height, on_change.clone());
@@ -200,10 +199,7 @@ impl<T: Clone + PartialEq + 'static> RenderOnce for Select<T> {
                 )
                 .child(
                     Icon::new(IconName::ChevronsUpDown)
-                        .icon_size(match size {
-                            InputSize::XSmall | InputSize::Small => IconSize::XSmall,
-                            InputSize::Medium | InputSize::Large => IconSize::Small,
-                        })
+                        .icon_size(IconSize::XSmall)
                         .color(Color::Muted),
                 )
                 .into_any_element()

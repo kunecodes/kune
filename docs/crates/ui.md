@@ -315,7 +315,7 @@ Picks one value from a list, in a `DropdownMenu` under a trigger styled like a `
 - `Select::new(id, options: Vec<SelectOption<T>>)` with `T: Clone + PartialEq + 'static` — builder: `.value(Option<T>)`, `.placeholder(text)` (default "Select…"), `.size(InputSize)`, `.icon(IconName)`, `.full_width(bool)`, `.disabled(bool)`, `.invalid(bool)`, `.max_height(px)` (the menu scrolls past it), `.on_change(|value: &T, window, cx| ...)`.
 - `SelectOption::new(value, label)` — builder: `.icon(IconName)`, `.description(text)` (menu only), `.disabled(bool)`.
 - Controlled: it shows `value` and calls `on_change` with the picked option's value, even if it's already selected. A `value` matching no option shows the placeholder.
-- Trigger: same heights, padding, corners, text and `raised` fill as a `TextInput` of the same `InputSize`, with a border that's `danger` when `invalid`, lighter on hover and `muted` while open. It shows the selected option's icon (or `.icon`), its label (or the muted placeholder) and an up-down chevron. `disabled` is 50% opacity and doesn't open.
+- Trigger: same heights, padding, corners, text and `raised` fill as a `TextInput` of the same `InputSize`, with a border that's `danger` when `invalid`, lighter on hover and `muted` while open. It shows the selected option's icon (or `.icon`), its label (or the muted placeholder) and a muted `XSmall` up-down chevron. `disabled` is 50% opacity and doesn't open.
 - Width: like a native select, the trigger is at least wide enough for any option, and the menu is exactly the trigger's width. With `full_width` it fills the parent, and the menu follows.
 - The menu checks the selected option and opens with it highlighted and scrolled into view. Keys, hover and dismissal are `Menu`'s.
 
