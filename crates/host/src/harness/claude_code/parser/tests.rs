@@ -278,6 +278,8 @@ fn labels(outputs: &[HarnessOutput]) -> Vec<String> {
                 ThreadEvent::ApprovalResolved { decision, .. } => {
                     format!("approval_resolved {decision:?}")
                 }
+                // Checked in `context_follows_each_api_call`.
+                ThreadEvent::ContextUpdated { .. } => continue,
                 other => format!("{other:?}"),
             },
         };
@@ -288,6 +290,41 @@ fn labels(outputs: &[HarnessOutput]) -> Vec<String> {
 
 fn assert_events(fixture: &Fixture, resume: Option<&str>, expected: &[&str]) {
     assert_eq!(labels(&replay(fixture, resume).outputs), expected);
+}
+
+#[test]
+fn context_follows_each_api_call() {
+    let replay = replay(&TOOL, None);
+    let reported: Vec<(u64, Option<u64>)> = replay
+        .events()
+        .filter_map(|e| match e {
+            ThreadEvent::ContextUpdated { context, .. } => {
+                Some((context.used_tokens, context.window_tokens))
+            }
+            _ => None,
+        })
+        .collect();
+    let window = Some(1_000_000);
+    // Each call's prompt as it starts; at the turn's end the last answer added, with the
+    // window from `result`.
+    assert_eq!(
+        reported,
+        [
+            (23_462, None),
+            (26_061, None),
+            (26_111, window),
+            (26_163, window),
+            (26_297, window),
+            (26_356, window),
+        ]
+    );
+    assert_eq!(
+        replay.state.context,
+        Some(ContextUsage {
+            used_tokens: 26_356,
+            window_tokens: window,
+        })
+    );
 }
 
 const USER_TURN: [&str; 2] = ["turn_started", "completed user"];

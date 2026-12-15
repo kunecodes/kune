@@ -5,8 +5,8 @@ use std::time::Duration;
 use common::*;
 use host::{FakeHarness, Harness, Host};
 use protocol::{
-    Command, EndReason, ErrorCode, HarnessId, HostMessage, ItemKind, ItemStatus, RunConfig, Seq,
-    ThreadEvent, ThreadId, ThreadState, ThreadStatus, TurnOutcome,
+    Command, ContextUsage, EndReason, ErrorCode, HarnessId, HostMessage, ItemKind, ItemStatus,
+    RunConfig, Seq, ThreadEvent, ThreadId, ThreadState, ThreadStatus, TurnOutcome,
 };
 use tempfile::TempDir;
 
@@ -55,6 +55,7 @@ async fn a_message_starts_a_session_and_streams_the_turn() {
             ThreadEvent::TurnStarted { .. } => "turn",
             ThreadEvent::ItemStarted(_) => "item started",
             ThreadEvent::ItemCompleted(_) => "item completed",
+            ThreadEvent::ContextUpdated { .. } => "context",
             ThreadEvent::TurnCompleted { .. } => "turn completed",
             other => panic!("unexpected {other:?}"),
         })
@@ -67,10 +68,11 @@ async fn a_message_starts_a_session_and_streams_the_turn() {
             "item completed",
             "item started",
             "item completed",
+            "context",
             "turn completed"
         ]
     );
-    assert_eq!(state.seq, Seq(6));
+    assert_eq!(state.seq, Seq(7));
     assert_eq!(state.sessions.len(), 1);
     assert_eq!(state.sessions[0].harness, FakeHarness::id());
     assert_eq!(state.sessions[0].ended_at, None);
@@ -81,6 +83,13 @@ async fn a_message_starts_a_session_and_streams_the_turn() {
         }
     );
     assert_eq!(state.items[1].kind, assistant("Hello there"));
+    assert_eq!(
+        state.context,
+        Some(ContextUsage {
+            used_tokens: FakeHarness::CONTEXT_PER_TURN,
+            window_tokens: Some(FakeHarness::CONTEXT_WINDOW),
+        })
+    );
 
     assert_eq!(
         statuses_until(&mut watcher, thread.id, ThreadStatus::Idle).await,

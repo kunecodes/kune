@@ -3,7 +3,10 @@ use serde::{Deserialize, Serialize};
 use crate::{
     event::{HostEvent, ThreadDelta, ThreadEvent},
     ids::{Seq, SessionId, ThreadId, Timestamp, TurnId},
-    model::{Approval, HarnessInfo, Item, ItemKind, ItemStatus, Project, Session, Thread, Usage},
+    model::{
+        Approval, ContextUsage, HarnessInfo, Item, ItemKind, ItemStatus, Project, Session, Thread,
+        Usage,
+    },
 };
 
 /// The client should resubscribe from its current `seq`.
@@ -54,6 +57,9 @@ pub struct ThreadState {
     pub active_turn: Option<ActiveTurn>,
     /// Summed over every completed turn.
     pub usage: Usage,
+    // The latest `ContextUpdated`. Added in 0.10.
+    #[serde(default)]
+    pub context: Option<ContextUsage>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Serialize, Deserialize)]
@@ -73,6 +79,7 @@ impl ThreadState {
             pending_approvals: Vec::new(),
             active_turn: None,
             usage: Usage::default(),
+            context: None,
         }
     }
 
@@ -136,6 +143,14 @@ impl ThreadState {
             }
             ThreadEvent::ApprovalResolved { approval_id, .. } => {
                 self.pending_approvals.retain(|a| a.id != *approval_id);
+            }
+            // A harness that doesn't know the window yet (a new process) keeps the last one.
+            ThreadEvent::ContextUpdated { context, .. } => {
+                let previous = self.context.and_then(|c| c.window_tokens);
+                self.context = Some(ContextUsage {
+                    window_tokens: context.window_tokens.or(previous),
+                    ..*context
+                });
             }
             ThreadEvent::Unknown => {}
         }

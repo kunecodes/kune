@@ -2,8 +2,8 @@ use std::ops::Range;
 
 use gpui::{Context, EventEmitter};
 use protocol::{
-    ActiveTurn, Approval, Item, ItemId, ItemStatus, Seq, Session, ThreadDelta, ThreadEvent,
-    ThreadId, ThreadState, Usage,
+    ActiveTurn, Approval, ContextUsage, Item, ItemId, ItemStatus, Seq, Session, ThreadDelta,
+    ThreadEvent, ThreadId, ThreadState, Usage,
 };
 
 /// Views of the same thread share one store; the subscription ends when the last drops it.
@@ -66,6 +66,10 @@ impl ThreadStore {
     /// Summed over every completed turn.
     pub fn usage(&self) -> Usage {
         self.state.usage
+    }
+
+    pub fn context(&self) -> Option<ContextUsage> {
+        self.state.context
     }
 
     /// The `since` for a fresh subscription: replay from where this store is, or a snapshot if

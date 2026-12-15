@@ -36,6 +36,14 @@ Icon::new(IconName::WindowClose)
 Spinner::new().size(IconSize::Small).color(Color::Muted)
 ```
 
+### ProgressRing
+
+- `ProgressRing::new(fraction)` — a ring filled clockwise from 12 o'clock (`fraction` clamped to 0–1) over a track of `muted` at 25%, painted with stroked `PathBuilder` arcs on a `canvas`. Anything above zero shows at least 3%, so a sliver stays visible. `.size(Pixels)` (default 14px), `.stroke(Pixels)` (default 2px), `.color(Color)` (default `Muted`).
+
+```rust
+ProgressRing::new(0.42).color(Color::Warning)
+```
+
 ### DotSpinner
 
 - `DotSpinner::new(id)` — a 3×3 grid of dots fading in a slow pattern; nothing moves, only opacity changes. `.size(Pixels)` (default 10px; 15% gaps), `.color(Color)` (default `Muted`), `.mode(DotSpinnerMode)`:

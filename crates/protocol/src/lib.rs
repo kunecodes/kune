@@ -19,7 +19,7 @@ pub use ids::{
 };
 pub use message::{ClientMessage, HostMessage, Stream};
 pub use model::{
-    Access, Approval, ApprovalDecision, Attachment, AttachmentKind, ContentBlock,
+    Access, Approval, ApprovalDecision, Attachment, AttachmentKind, ContentBlock, ContextUsage,
     DEFAULT_THREAD_TITLE, Effort, EndReason, HarnessId, HarnessInfo, HostPath, Item, ItemKind,
     ItemStatus, MAX_ATTACHMENT, ModelInfo, Project, ProjectIcon, Question, QuestionOption,
     RunConfig, Session, Thread, ThreadStatus, ToolCall, ToolKind, TurnOutcome, Usage, Worktree,

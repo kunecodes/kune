@@ -201,6 +201,35 @@ fn ending_a_session_drops_its_pending_approvals_and_turn() {
 }
 
 #[test]
+fn context_updates_keep_the_last_known_window() {
+    let mut state = ThreadState::new(THREAD);
+    let update = |used_tokens, window_tokens| ThreadEvent::ContextUpdated {
+        session_id: SESSION,
+        context: ContextUsage {
+            used_tokens,
+            window_tokens,
+        },
+    };
+    state.apply(Seq(1), &update(100, None)).unwrap();
+    assert_eq!(
+        state.context,
+        Some(ContextUsage {
+            used_tokens: 100,
+            window_tokens: None
+        })
+    );
+    state.apply(Seq(2), &update(200, Some(1000))).unwrap();
+    state.apply(Seq(3), &update(300, None)).unwrap();
+    assert_eq!(
+        state.context,
+        Some(ContextUsage {
+            used_tokens: 300,
+            window_tokens: Some(1000)
+        })
+    );
+}
+
+#[test]
 fn unknown_events_still_advance_the_seq() {
     let mut state = ThreadState::new(THREAD);
     state.apply(Seq(1), &ThreadEvent::Unknown).unwrap();

@@ -520,9 +520,38 @@ impl AddAssign for Usage {
     }
 }
 
+// How full the conversation's context window is, as of the harness's last model call.
+#[derive(Clone, Copy, Default, PartialEq, Eq, Debug, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ContextUsage {
+    pub used_tokens: u64,
+    // `None` until the harness knows the model's window.
+    pub window_tokens: Option<u64>,
+}
+
+impl ContextUsage {
+    // Of the window, 0 to 1; `None` without a window.
+    pub fn fraction(&self) -> Option<f32> {
+        let window = self.window_tokens.filter(|&window| window > 0)?;
+        Some((self.used_tokens as f64 / window as f64).clamp(0., 1.) as f32)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn context_fraction() {
+        let context = |used_tokens, window_tokens| ContextUsage {
+            used_tokens,
+            window_tokens,
+        };
+        assert_eq!(context(50, Some(200)).fraction(), Some(0.25));
+        assert_eq!(context(500, Some(200)).fraction(), Some(1.));
+        assert_eq!(context(50, Some(0)).fraction(), None);
+        assert_eq!(context(50, None).fraction(), None);
+    }
 
     #[test]
     fn usage_sums() {

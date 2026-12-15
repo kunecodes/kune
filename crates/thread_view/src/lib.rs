@@ -2,6 +2,7 @@ mod access;
 mod attachments;
 mod blocks;
 mod composer;
+mod context;
 mod motion;
 mod questions;
 mod status;

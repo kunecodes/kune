@@ -3,7 +3,8 @@ use serde::{Deserialize, Serialize};
 use crate::{
     ids::{ApprovalId, ItemId, ProjectId, SessionId, ThreadId, Timestamp, TurnId},
     model::{
-        Approval, ApprovalDecision, EndReason, Item, Project, Session, Thread, TurnOutcome, Usage,
+        Approval, ApprovalDecision, ContextUsage, EndReason, Item, Project, Session, Thread,
+        TurnOutcome, Usage,
     },
 };
 
@@ -51,6 +52,11 @@ pub enum ThreadEvent {
         approval_id: ApprovalId,
         decision: ApprovalDecision,
         at: Timestamp,
+    },
+    // Added in 0.10.
+    ContextUpdated {
+        session_id: SessionId,
+        context: ContextUsage,
     },
     #[serde(other)]
     Unknown,

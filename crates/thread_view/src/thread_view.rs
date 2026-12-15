@@ -34,6 +34,7 @@ use crate::{
     attachments::{self, Pending, PendingState, Thumbnail, Thumbnails},
     blocks::{self, Block, Fold},
     composer::{self, SendMode, Shape},
+    context,
     motion::{self, Heights, Measured, Motion},
     questions::QuestionForm,
     timeline::{self, Copied, Timeline, TurnStatus},
@@ -1623,6 +1624,9 @@ impl ThreadView {
                 sending: self.sending,
             }
         };
+        let context = (self.store())
+            .and_then(|store| store.read(cx).context())
+            .map(context::meter);
         let access = self.access_trigger(frame.control_radius, window, cx);
         let picker = self.model_picker(frame.control_radius, cx);
         let stop = matches!(mode, SendMode::Stop { .. });
@@ -1642,6 +1646,7 @@ impl ThreadView {
             .flex()
             .items_center()
             .gap(px(2.))
+            .children(context)
             .children(access)
             .children(picker)
             .child(send)

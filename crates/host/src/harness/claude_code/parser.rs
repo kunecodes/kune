@@ -1,9 +1,9 @@
 use std::collections::{HashMap, HashSet};
 
 use protocol::{
-    Access, Approval, ApprovalDecision, ApprovalId, ContentBlock, Item, ItemId, ItemKind,
-    ItemStatus, Question, SessionId, ThreadDelta, ThreadEvent, Timestamp, ToolCall, ToolKind,
-    TurnId, TurnOutcome, Usage,
+    Access, Approval, ApprovalDecision, ApprovalId, ContentBlock, ContextUsage, Item, ItemId,
+    ItemKind, ItemStatus, Question, SessionId, ThreadDelta, ThreadEvent, Timestamp, ToolCall,
+    ToolKind, TurnId, TurnOutcome, Usage,
 };
 use serde_json::{Value, json};
 
@@ -36,6 +36,9 @@ pub(super) struct Parser {
     approvals: Vec<PendingApproval>,
     // The session's `total_cost_usd` at the last `result`.
     cost_total: Option<f64>,
+    // As of the last API call; `reported` is what the host has.
+    context: ContextUsage,
+    reported: Option<ContextUsage>,
     next_request: u64,
 }
 
@@ -76,6 +79,8 @@ impl Parser {
             turn: None,
             approvals: Vec::new(),
             cost_total: None,
+            context: ContextUsage::default(),
+            reported: None,
             next_request: 0,
         }
     }
@@ -232,7 +237,22 @@ impl Parser {
 
     fn stream(&mut self, event: StreamEvent, actions: &mut Actions) {
         match event {
-            StreamEvent::MessageStart { message } => self.turn(actions).message = Some(message.id),
+            StreamEvent::MessageStart { message } => {
+                self.turn(actions).message = Some(message.id);
+                let prompt = message.usage.prompt();
+                if prompt > 0 {
+                    self.context.used_tokens = prompt;
+                    self.report_context(actions);
+                }
+            }
+            // Kept for the turn's end: the answer is in the next call's context.
+            StreamEvent::MessageDelta { usage } => {
+                let prompt = usage.prompt();
+                if prompt > 0 {
+                    self.context.used_tokens = prompt;
+                }
+                self.context.used_tokens += usage.output_tokens;
+            }
             StreamEvent::ContentBlockStart {
                 index,
                 content_block,
@@ -413,6 +433,12 @@ impl Parser {
         for pending in self.approvals.drain(..) {
             actions.event(resolved(pending.id, ApprovalDecision::Deny));
         }
+        if let Some(window) = self.context_window(&result) {
+            self.context.window_tokens = Some(window);
+        }
+        if self.context.used_tokens > 0 {
+            self.report_context(actions);
+        }
         let usage = &result.usage;
         actions.event(ThreadEvent::TurnCompleted {
             turn_id: turn.id,
@@ -441,6 +467,31 @@ impl Parser {
         });
         self.cost_total = Some(total);
         Some((total - previous).max(0.0))
+    }
+
+    // The session model's, else the largest; Claude can call others (e.g. Haiku) for itself.
+    fn context_window(&self, result: &ResultLine) -> Option<u64> {
+        let models = result.model_usage_since_last_result.as_ref()?;
+        let own = (self.model.as_ref())
+            .and_then(|model| models.get(model))
+            .and_then(|usage| usage.context_window);
+        own.or_else(|| {
+            models
+                .values()
+                .filter_map(|usage| usage.context_window)
+                .max()
+        })
+    }
+
+    fn report_context(&mut self, actions: &mut Actions) {
+        if self.reported == Some(self.context) {
+            return;
+        }
+        self.reported = Some(self.context);
+        actions.event(ThreadEvent::ContextUpdated {
+            session_id: self.session_id,
+            context: self.context,
+        });
     }
 
     fn control_request(

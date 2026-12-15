@@ -25,7 +25,7 @@ The common types are re-exported at the crate root.
 - `PublicKey`: raw 32-byte X25519 key. `from_bytes`, `as_bytes`; `Display`, `FromStr` and serde use lowercase hex.
 - `Seq(u64)`: position in a stream. The first event is `Seq(1)`; `Seq::ZERO` means none yet. `next()`.
 - `Timestamp(i64)`: unix millis. `now()`.
-- `ProtocolVersion { major, minor }`, `CURRENT = 0.9`. `is_compatible` only compares majors; `check` returns the `VersionMismatch` error the host puts in `Rejected`.
+- `ProtocolVersion { major, minor }`, `CURRENT = 0.10`. `is_compatible` only compares majors; `check` returns the `VersionMismatch` error the host puts in `Rejected`.
 
 ## Model
 
@@ -44,11 +44,12 @@ The common types are re-exported at the crate root.
 - `Attachment { kind, name, path, media_type, size }`: a file attached to a message, stored on the host by `UploadAttachment`. `path` is the host's copy, `name` the original file's. `AttachmentKind`: `Image` (the types models take as images, `AttachmentKind::IMAGE_TYPES`: PNG, JPEG, GIF, WebP; `AttachmentKind::of(media_type)`), `File`. `MAX_ATTACHMENT` (10 MiB): the most one may be, so its base64 fits a frame.
 - `Approval { id, session_id, item_id, title, detail, requested_at, questions }`, `ApprovalDecision`, `TurnOutcome`. `questions` (`Question { question, header, options: Vec<QuestionOption { label, description }>, multi_select }`, left out of the JSON when empty) makes it a request for answers instead of permission: `ResolveApproval` with `Allow` carries `answers` (one per question: picked labels or the user's own words), `Deny` skips them.
 - `Usage`: token counts and optional `cost_usd`, with `AddAssign` for totals.
+- `ContextUsage { used_tokens, window_tokens }`: how full the conversation's context window is, as of the harness's last model call; `window_tokens` is `None` until the harness knows the model's window. `.fraction()` is 0 to 1 (`None` without a window).
 
 ## Streams
 
 - **Host stream** (`HostEvent`): the sidebar. `ProjectAdded`/`Updated`/`Removed`, `ThreadCreated`/`Updated`/`Removed`. Updates carry the whole `Project` or `Thread`. No `Seq`: subscribing gets a `HostSnapshot`, then live events.
-- **Thread stream** (`ThreadEvent`), one per thread and persisted with its `Seq`: `SessionStarted`/`Ended`, `TurnStarted`/`Completed`, `ItemStarted`/`Completed`, `ApprovalRequested`/`Resolved`. The `Seq` is per thread, not per session, so one thread's history is one ordered log across harness restarts.
+- **Thread stream** (`ThreadEvent`), one per thread and persisted with its `Seq`: `SessionStarted`/`Ended`, `TurnStarted`/`Completed`, `ItemStarted`/`Completed`, `ApprovalRequested`/`Resolved`, `ContextUpdated { session_id, context }` (the harness's report of its context window, whenever it changes; any harness can send it). The `Seq` is per thread, not per session, so one thread's history is one ordered log across harness restarts.
 - **Deltas** (`ThreadDelta`): `Text { item_id, text }` and `ToolOutput { item_id, chunk }`. Ephemeral: no `Seq`, never stored. The `ItemCompleted` that follows has the full content.
 
 ## Messages
@@ -80,6 +81,7 @@ The common types are re-exported at the crate root.
 - **0.5**: `RunConfig.access` and `HarnessInfo.access` (`#[serde(default)]`), `Access`.
 - **0.6**: `Command::GetProjectIcon`, `Reply::ProjectIcon`, `ProjectIcon`. An older host answers `Unsupported`.
 - **0.7**: `ContentBlock::Attachment`, `Attachment`, `AttachmentKind`, `Command::UploadAttachment` / `GetAttachment`, `Reply::Attachment` / `AttachmentData`. An older host answers `Unsupported`; an older client reads an attachment block as `Unknown`.
+- **0.10**: `ThreadEvent::ContextUpdated`, `ContextUsage`, `ThreadState.context` (`#[serde(default)]`). An older peer reads the event as `Unknown`.
 - **0.9**: `Approval.questions`, `Question`, `QuestionOption`, `ResolveApproval.answers` (both `#[serde(default)]`, left out when empty), `ToolKind::Question` (an older peer reads it as `Other`).
 - **0.8**: `Command::GenerateText { harness, model, prompt }`, `Reply::Text { text }`. An older host answers `Unsupported`.
 - **0.3**: `Item.completed_at` (`#[serde(default)]`).
@@ -95,7 +97,7 @@ The common types are re-exported at the crate root.
 
 ## State and reducer
 
-`HostState { projects, threads, harnesses }` and `ThreadState { thread_id, seq, sessions, items, pending_approvals, active_turn, usage }` are both the client's model and the snapshots the host sends. The host and clients run the same code:
+`HostState { projects, threads, harnesses }` and `ThreadState { thread_id, seq, sessions, items, pending_approvals, active_turn, usage, context }` are both the client's model and the snapshots the host sends. The host and clients run the same code:
 
 - `HostState::apply(&event)`: applies the event as it is. `harnesses` comes only with a snapshot; no event changes it.
 - `ThreadState::apply(seq, &event) -> Result<(), Gap>`: `seq <= self.seq` is a duplicate and is ignored; `self.seq + 1` is applied; anything else returns `Gap { expected, got }` and leaves the state alone.
@@ -105,6 +107,7 @@ The common types are re-exported at the crate root.
   - `SessionEnded` sets the session's `ended_at` and `end_reason`, marks its in-progress items `Interrupted`, drops its pending approvals, and clears `active_turn` if it belonged to that session.
   - `TurnCompleted` adds its usage to `usage` and clears `active_turn` if it's the same turn.
   - `ApprovalResolved` removes the approval from `pending_approvals`.
+  - `ContextUpdated` replaces `context`, keeping the last known `window_tokens` when the event has none (a harness process that hasn't learned the window yet).
   - `ProjectRemoved` also removes the project's threads.
   - Lookups search from the end, since recent entries are the ones that change.
 

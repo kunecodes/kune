@@ -1,7 +1,7 @@
 use protocol::{
-    Access, Approval, ApprovalDecision, ApprovalId, ContentBlock, EndReason, HarnessId,
-    HarnessInfo, Item, ItemKind, ItemStatus, SessionId, ThreadDelta, ThreadEvent, Timestamp,
-    ToolCall, ToolKind, TurnId, TurnOutcome, Usage,
+    Access, Approval, ApprovalDecision, ApprovalId, ContentBlock, ContextUsage, EndReason,
+    HarnessId, HarnessInfo, Item, ItemKind, ItemStatus, SessionId, ThreadDelta, ThreadEvent,
+    Timestamp, ToolCall, ToolKind, TurnId, TurnOutcome, Usage,
 };
 use serde_json::json;
 use tokio::sync::mpsc;
@@ -25,6 +25,8 @@ impl FakeHarness {
     pub const COMMAND: &str = "touch fake.txt";
     pub const DENIED: &str = "The user denied this.";
     pub const DEFAULT_GENERATED: &str = "Generated text";
+    pub const CONTEXT_WINDOW: u64 = 200_000;
+    pub const CONTEXT_PER_TURN: u64 = 18_000;
 
     pub fn id() -> HarnessId {
         HarnessId::new("fake")
@@ -104,6 +106,7 @@ impl Harness for FakeHarness {
             hold: self.hold,
             ask: self.ask,
             access: options.config.access,
+            context_used: 0,
             ignore_stop: self.ignore_stop,
             input: io.input,
             output: io.output,
@@ -136,6 +139,7 @@ struct Script {
     hold: bool,
     ask: bool,
     access: Option<Access>,
+    context_used: u64,
     ignore_stop: bool,
     input: mpsc::Receiver<HarnessInput>,
     output: mpsc::Sender<HarnessOutput>,
@@ -218,7 +222,16 @@ impl Script {
         self.complete(turn_id, outcome).await
     }
 
-    async fn complete(&self, turn_id: TurnId, outcome: TurnOutcome) -> Result<(), End> {
+    async fn complete(&mut self, turn_id: TurnId, outcome: TurnOutcome) -> Result<(), End> {
+        self.context_used += FakeHarness::CONTEXT_PER_TURN;
+        self.event(ThreadEvent::ContextUpdated {
+            session_id: self.session_id,
+            context: ContextUsage {
+                used_tokens: self.context_used,
+                window_tokens: Some(FakeHarness::CONTEXT_WINDOW),
+            },
+        })
+        .await?;
         self.event(ThreadEvent::TurnCompleted {
             turn_id,
             outcome,
@@ -378,7 +391,7 @@ mod tests {
             .unwrap();
         play_turn(&mut session, &mut state).await;
 
-        assert_eq!(state.seq, Seq(5));
+        assert_eq!(state.seq, Seq(6));
         assert_eq!(state.active_turn, None);
         assert_eq!(state.usage.input_tokens, 1);
         let kinds: Vec<_> = state.items.iter().map(|i| &i.kind).collect();
@@ -407,6 +420,13 @@ mod tests {
         play_turn(&mut session, &mut state).await;
         assert_eq!(state.items.len(), 4);
         assert_eq!(state.usage.input_tokens, 2);
+        assert_eq!(
+            state.context,
+            Some(ContextUsage {
+                used_tokens: FakeHarness::CONTEXT_PER_TURN * 2,
+                window_tokens: Some(FakeHarness::CONTEXT_WINDOW),
+            })
+        );
     }
 
     #[tokio::test]

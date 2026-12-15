@@ -62,6 +62,10 @@ pub(super) enum StreamEvent {
         index: usize,
         delta: BlockDelta,
     },
+    MessageDelta {
+        #[serde(default)]
+        usage: TokenUsage,
+    },
     #[serde(other)]
     Other,
 }
@@ -69,6 +73,8 @@ pub(super) enum StreamEvent {
 #[derive(Debug, Deserialize)]
 pub(super) struct MessageStart {
     pub id: String,
+    #[serde(default)]
+    pub usage: TokenUsage,
 }
 
 #[derive(Debug, Deserialize)]
@@ -186,7 +192,7 @@ pub(super) struct ResultLine {
     #[serde(default)]
     pub is_error: bool,
     #[serde(default)]
-    pub usage: ResultUsage,
+    pub usage: TokenUsage,
     // Cumulative over the whole Claude session, across `--resume` too.
     #[serde(default)]
     pub total_cost_usd: Option<f64>,
@@ -196,17 +202,26 @@ pub(super) struct ResultLine {
 
 #[derive(Debug, Default, Deserialize)]
 #[serde(default)]
-pub(super) struct ResultUsage {
+pub(super) struct TokenUsage {
     pub input_tokens: u64,
     pub output_tokens: u64,
     pub cache_read_input_tokens: u64,
     pub cache_creation_input_tokens: u64,
 }
 
+impl TokenUsage {
+    // Everything the model was sent: the context before its answer.
+    pub fn prompt(&self) -> u64 {
+        self.input_tokens + self.cache_read_input_tokens + self.cache_creation_input_tokens
+    }
+}
+
 #[derive(Debug, Deserialize)]
 pub(super) struct ModelUsage {
     #[serde(rename = "costUSD", default)]
     pub cost_usd: f64,
+    #[serde(rename = "contextWindow", default)]
+    pub context_window: Option<u64>,
 }
 
 #[derive(Debug, Deserialize)]
