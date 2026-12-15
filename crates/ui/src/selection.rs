@@ -1,3 +1,4 @@
+mod inline;
 mod shape;
 
 use std::{
@@ -18,6 +19,7 @@ use gpui::{
 use theme::ActiveTheme;
 
 use crate::{ContextMenu, Menu, MenuItem, kbd::keys_text, text_input::word_range};
+use inline::Layout;
 use shape::{Piece, Rect};
 
 const CONTEXT: &str = "TextSelection";
@@ -103,7 +105,7 @@ struct Segment {
     start: usize,
     text: SharedString,
     separator: &'static str,
-    layout: TextLayout,
+    layout: Layout,
     shown: Rc<Shown>,
 }
 
@@ -253,7 +255,7 @@ impl TextSelection {
             start,
             text,
             separator,
-            layout: styled.layout().clone(),
+            layout: Layout::Text(styled.layout().clone()),
             shown: shown.clone(),
         });
         SelectableText {
@@ -535,7 +537,7 @@ impl TextSelection {
         &self,
         row: usize,
         start: usize,
-        layout: &TextLayout,
+        layout: &Layout,
         shown: &Shown,
         window: &mut Window,
     ) {
@@ -694,7 +696,10 @@ impl State {
             .offset
             .saturating_sub(segment.start)
             .min(segment.text.len());
-        let range = word_range(&segment.text, local);
+        let range = segment
+            .layout
+            .pill_at(local)
+            .unwrap_or_else(|| word_range(&segment.text, local));
         segment.pos(range.start)..segment.pos(range.end)
     }
 
@@ -798,13 +803,13 @@ impl Row {
     }
 }
 
-fn rows(layout: &TextLayout, align: TextAlign) -> Vec<Row> {
+fn rows(layout: &Layout, align: TextAlign) -> Vec<Row> {
     let bounds = layout.bounds();
     let line_height = layout.line_height();
     let mut rows = Vec::new();
     let mut top = bounds.top();
     let mut base = 0;
-    for line in layout.line_layouts() {
+    for line in layout.lines() {
         let unwrapped = &line.unwrapped_layout;
         let at = |ix: usize| {
             let boundary = line.wrap_boundaries[ix];
@@ -844,7 +849,7 @@ fn rows(layout: &TextLayout, align: TextAlign) -> Vec<Row> {
 
 // Like `TextLayout::index_for_position`, but rounding to the nearest character boundary and
 // following the text's alignment.
-fn index_at(layout: &TextLayout, align: TextAlign, position: Point<Pixels>) -> usize {
+fn index_at(layout: &Layout, align: TextAlign, position: Point<Pixels>) -> usize {
     let line_height = layout.line_height();
     let rows = rows(layout, align);
     let row = (rows.iter())
@@ -861,7 +866,7 @@ fn index_at(layout: &TextLayout, align: TextAlign, position: Point<Pixels>) -> u
 // One rect per row the range covers, each the full line height, in window coordinates. An
 // empty line whose break is selected shows a sliver, as in an editor.
 fn selection_rects(
-    layout: &TextLayout,
+    layout: &Layout,
     align: TextAlign,
     range: Range<usize>,
     past_end: bool,
@@ -1002,7 +1007,7 @@ impl SelectableText {
             start,
             shown,
         } = self;
-        let layout = styled.layout().clone();
+        let layout = Layout::Text(styled.layout().clone());
         let prepainted = shown.clone();
         let aligned = shown.clone();
         div()

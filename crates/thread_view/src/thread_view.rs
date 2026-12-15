@@ -104,10 +104,26 @@ struct Outgoing {
 
 impl Outgoing {
     fn content(&self) -> Vec<ContentBlock> {
-        let text = self.draft.value().trim();
-        let text = (!text.is_empty()).then(|| ContentBlock::Text {
-            text: text.to_owned(),
-        });
+        let text = self.draft.value();
+        let mut blocks = Vec::new();
+        let mut start = text.len() - text.trim_start().len();
+        for range in self.draft.pill_ranges() {
+            if start < range.start {
+                blocks.push(ContentBlock::Text {
+                    text: text[start..range.start].to_owned(),
+                });
+            }
+            start = range.end;
+            blocks.push(ContentBlock::FileRef {
+                path: text[range.start + 1..range.end].into(),
+            });
+        }
+        let tail = text[start..].trim_end();
+        if !tail.is_empty() {
+            blocks.push(ContentBlock::Text {
+                text: tail.to_owned(),
+            });
+        }
         let attachments = self
             .attachments
             .iter()
@@ -117,7 +133,8 @@ impl Outgoing {
                 }
                 _ => None,
             });
-        text.into_iter().chain(attachments).collect()
+        blocks.extend(attachments);
+        blocks
     }
 
     fn title(&self) -> Option<String> {

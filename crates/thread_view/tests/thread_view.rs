@@ -136,7 +136,8 @@ async fn sending_a_message_streams_the_reply_and_titles_the_thread(cx: &mut Test
 #[gpui::test]
 async fn clicking_a_file_inserts_that_row_and_refocuses_the_draft(cx: &mut TestAppContext) {
     let setup = setup(FakeHarness::with_reply("Sure"), cx).await;
-    for name in ["a.rs", "b.rs"] {
+    std::fs::create_dir(setup._dir.path().join("project/src")).unwrap();
+    for name in ["a.rs", "src/b file.rs"] {
         std::fs::write(setup._dir.path().join("project").join(name), "").unwrap();
     }
     let (view, cx) = cx.add_window_view(|window, cx| {
@@ -164,11 +165,36 @@ async fn clicking_a_file_inserts_that_row_and_refocuses_the_draft(cx: &mut TestA
         };
         assert_eq!(
             content,
-            &[ContentBlock::Text {
-                text: "Review @b.rs today".into()
-            }]
+            &[
+                ContentBlock::Text {
+                    text: "Review ".into()
+                },
+                ContentBlock::FileRef {
+                    path: "src/b file.rs".into()
+                },
+                ContentBlock::Text {
+                    text: " today".into()
+                }
+            ]
         );
     });
+    cx.run_until_parked();
+    let sent = cx.debug_bounds("input-pill-7").unwrap();
+    assert_eq!(sent.size.width, pill.size.width);
+    let left = gpui::point(sent.left() + gpui::px(1.), sent.center().y);
+    let right = gpui::point(sent.right() - gpui::px(1.), sent.center().y);
+    cx.simulate_mouse_down(left, gpui::MouseButton::Left, Default::default());
+    cx.simulate_mouse_move(right, gpui::MouseButton::Left, Default::default());
+    cx.simulate_mouse_up(right, gpui::MouseButton::Left, Default::default());
+    cx.simulate_keystrokes(if cfg!(target_os = "macos") {
+        "cmd-c"
+    } else {
+        "ctrl-c"
+    });
+    assert_eq!(
+        cx.read_from_clipboard().unwrap().text().unwrap(),
+        "@src/b file.rs"
+    );
 }
 
 #[cfg(debug_assertions)]
@@ -252,9 +278,21 @@ async fn arrows_and_enter_insert_a_mention_at_the_caret(cx: &mut TestAppContext)
         };
         assert_eq!(
             content,
-            &[ContentBlock::Text {
-                text: "Review @src/c.rs @src/b.rs now".into()
-            }]
+            &[
+                ContentBlock::Text {
+                    text: "Review ".into()
+                },
+                ContentBlock::FileRef {
+                    path: "src/c.rs".into()
+                },
+                ContentBlock::Text { text: " ".into() },
+                ContentBlock::FileRef {
+                    path: "src/b.rs".into()
+                },
+                ContentBlock::Text {
+                    text: " now".into()
+                }
+            ]
         );
     });
 }

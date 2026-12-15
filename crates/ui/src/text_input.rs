@@ -1,5 +1,5 @@
-mod pills;
-use pills::Pill;
+pub(crate) mod pills;
+pub use pills::Pill;
 
 use std::{
     ops::Range,
@@ -225,6 +225,10 @@ pub struct InputSnapshot {
 }
 
 impl InputSnapshot {
+    pub fn pill_ranges(&self) -> impl Iterator<Item = Range<usize>> + '_ {
+        self.pills.iter().map(|pill| pill.range.clone())
+    }
+
     pub fn value(&self) -> &str {
         &self.content
     }
@@ -1235,10 +1239,7 @@ impl TextInput {
                 .repeat(self.content.chars().count())
                 .into()
         } else if !self.pills.is_empty() {
-            let mut display = self.content.to_string();
-            for pill in &self.pills {
-                display.replace_range(pill.range.clone(), &" ".repeat(pill.range.len()));
-            }
+            let mut display = pills::display_text(&self.content, &self.pills);
             if !self.multiline {
                 display = display.replace('\n', " ");
             }
@@ -1609,7 +1610,7 @@ impl Render for TextInput {
 
 /// Shaped text, one entry per hard line, each possibly wrapped over several rows. Offsets are
 /// into the display text.
-struct TextLayout {
+pub(crate) struct TextLayout {
     text: SharedString,
     lines: Vec<LaidLine>,
     pub(crate) line_height: Pixels,
@@ -1644,6 +1645,26 @@ impl LaidLine {
 }
 
 impl TextLayout {
+    pub(crate) fn with_pills(
+        text: SharedString,
+        pills: &[Pill],
+        width: Option<Pixels>,
+        style: &gpui::TextStyle,
+        line_height: Pixels,
+        window: &Window,
+    ) -> Self {
+        let run = plain_run(text.len(), style.font(), style.color);
+        let size = style.font_size.to_pixels(window.rem_size());
+        let lines = shape(text.clone(), &[run], size, width, pills, window);
+        Self::new(text, lines, line_height)
+    }
+
+    pub(crate) fn line_layouts(
+        &self,
+    ) -> impl Iterator<Item = std::sync::Arc<gpui::WrappedLineLayout>> + '_ {
+        self.lines.iter().map(|line| (*line.line).clone())
+    }
+
     fn new(
         text: SharedString,
         lines: impl IntoIterator<Item = WrappedLine>,
@@ -1667,7 +1688,7 @@ impl TextLayout {
         }
     }
 
-    fn height(&self) -> Pixels {
+    pub(crate) fn height(&self) -> Pixels {
         self.lines.last().map_or(self.line_height, |line| {
             line.top + self.line_height * line.rows() as f32
         })
@@ -2035,7 +2056,7 @@ impl Element for TextElement {
     }
 }
 
-fn paint_lines(
+pub(crate) fn paint_lines(
     layout: &TextLayout,
     origin: Point<Pixels>,
     bounds: Bounds<Pixels>,

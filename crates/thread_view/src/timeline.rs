@@ -1088,16 +1088,79 @@ fn reasoning(
 }
 
 pub(crate) fn user_text(content: &[ContentBlock]) -> String {
-    content
-        .iter()
-        .filter_map(|block| match block {
-            ContentBlock::Text { text } => Some(text.clone()),
-            ContentBlock::Image { .. } => Some("[image]".to_owned()),
-            ContentBlock::FileRef { path } => Some(path.to_string()),
-            ContentBlock::Attachment(_) | ContentBlock::Unknown => None,
+    message_text(content, |_| {})
+}
+
+fn message_text(
+    content: &[ContentBlock],
+    mut mention: impl FnMut(std::ops::Range<usize>),
+) -> String {
+    let mut text = String::new();
+    let mut separate = false;
+    for block in content {
+        match block {
+            ContentBlock::FileRef { path } => {
+                let start = text.len();
+                text.push('@');
+                text.push_str(path.as_str());
+                mention(start..text.len());
+                separate = false;
+            }
+            ContentBlock::Text { .. } | ContentBlock::Image { .. } => {
+                if separate {
+                    text.push('\n');
+                }
+                if let ContentBlock::Text { text: part } = block {
+                    text.push_str(part);
+                } else {
+                    text.push_str("[image]");
+                }
+                separate = true;
+            }
+            ContentBlock::Attachment(_) | ContentBlock::Unknown => {}
+        }
+    }
+    text
+}
+
+fn message_pills(content: &[ContentBlock]) -> (String, Vec<ui::Pill>) {
+    let mut ranges = Vec::new();
+    let text = message_text(content, |range| ranges.push(range));
+    // Older messages stored mentions as plain text with no file boundaries.
+    if ranges.is_empty() {
+        for (start, _) in text.match_indices('@') {
+            if start != 0 && !text[..start].ends_with(char::is_whitespace) {
+                continue;
+            }
+            let path = text[start + 1..]
+                .split(char::is_whitespace)
+                .next()
+                .unwrap()
+                .trim_end_matches([',', '.', ';', ':', '!', '?', ')', ']']);
+            if path.contains(['.', '/', '\\'])
+                && !path.contains(['@', ':'])
+                && !path.starts_with("..")
+            {
+                ranges.push(start..start + 1 + path.len());
+            }
+        }
+    }
+    let pills = ranges
+        .into_iter()
+        .filter_map(|range| {
+            let path = &text[range.start + 1..range.end];
+            let name = path.rsplit(['/', '\\']).next()?;
+            if name.is_empty() || path.contains(['\n', '\r']) {
+                return None;
+            }
+            Some(ui::Pill::new(
+                range,
+                name.to_owned(),
+                assets::file_icon(name, false),
+            ))
         })
-        .collect::<Vec<_>>()
-        .join("\n")
+        .collect();
+    (text, pills)
 }
 
 // A user message taller than this many lines shows that many until "Show more".
@@ -1114,7 +1177,7 @@ fn user_message(
 ) -> AnyElement {
     let colors = &cx.theme().colors;
     let id = item.id;
-    let text = user_text(content);
+    let (text, pills) = message_pills(content);
     let attached: Vec<&Attachment> = (content.iter())
         .filter_map(|block| match block {
             ContentBlock::Attachment(attachment) => Some(attachment),
@@ -1169,7 +1232,7 @@ fn user_message(
     let body = div()
         .relative()
         .flex_none()
-        .child(timeline.selection.text(text.clone(), [], ""))
+        .child(timeline.selection.text_with_pills(text.clone(), pills))
         .child(measure);
 
     let frame = div().relative().flex().flex_col().overflow_hidden();
@@ -1330,4 +1393,43 @@ fn error_banner(message: &str, cx: &App) -> AnyElement {
             ),
         )
         .into_any_element()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn old_file_mentions_keep_their_copy_text_and_skip_email_addresses() {
+        let original = "@.gitignore just testing file mentions\nEmail dev@example.org about @src/main.rs, @team";
+        let content = [ContentBlock::Text {
+            text: original.into(),
+        }];
+        let (text, pills) = message_pills(&content);
+        assert_eq!(text, original);
+        assert_eq!(pills.len(), 2);
+    }
+
+    #[test]
+    fn file_refs_keep_spaces_and_punctuation_inline() {
+        let content = [
+            ContentBlock::Text {
+                text: "Check ".into(),
+            },
+            ContentBlock::FileRef {
+                path: "my project/README".into(),
+            },
+            ContentBlock::Text {
+                text: ", then ".into(),
+            },
+            ContentBlock::FileRef {
+                path: "lib.rs".into(),
+            },
+            ContentBlock::Text { text: ".".into() },
+        ];
+        let (text, pills) = message_pills(&content);
+        assert_eq!(text, "Check @my project/README, then @lib.rs.");
+        assert_eq!(user_text(&content), text);
+        assert_eq!(pills.len(), 2);
+    }
 }

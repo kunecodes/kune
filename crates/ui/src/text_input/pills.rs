@@ -17,14 +17,22 @@ const RIGHT: Pixels = px(7.);
 const LABEL: TextSize = TextSize::Medium;
 
 #[derive(Clone)]
-pub(super) struct Pill {
-    pub range: Range<usize>,
+pub struct Pill {
+    pub(crate) range: Range<usize>,
     label: SharedString,
     icon: &'static str,
 }
 
 impl Pill {
-    pub fn apply_edit(&mut self, edit: &Range<usize>, len: usize) -> bool {
+    pub fn new(range: Range<usize>, label: impl Into<SharedString>, icon: &'static str) -> Self {
+        Self {
+            range,
+            label: label.into(),
+            icon,
+        }
+    }
+
+    pub(super) fn apply_edit(&mut self, edit: &Range<usize>, len: usize) -> bool {
         if edit.end <= self.range.start {
             self.range = self.range.start - edit.len() + len..self.range.end - edit.len() + len;
             true
@@ -87,11 +95,7 @@ impl TextInput {
             let at = self.pills.partition_point(|p| p.range.start < start);
             self.pills.insert(
                 at,
-                Pill {
-                    range: start..start + text.len(),
-                    label: label.to_owned().into(),
-                    icon,
-                },
+                Pill::new(start..start + text.len(), label.to_owned(), icon),
             );
         }
     }
@@ -99,6 +103,14 @@ impl TextInput {
     pub(super) fn visible_pills(&self) -> &[Pill] {
         if self.masked { &[] } else { &self.pills }
     }
+}
+
+pub(crate) fn display_text(text: &str, pills: &[Pill]) -> String {
+    let mut display = text.to_owned();
+    for pill in pills {
+        display.replace_range(pill.range.clone(), &" ".repeat(pill.range.len()));
+    }
+    display
 }
 
 // Keep the original byte offsets for IME and selection. Each pill's spaces become one
@@ -186,7 +198,7 @@ pub(super) fn layout(
     }
 }
 
-pub(super) fn prepaint(
+pub(crate) fn prepaint(
     pills: &[Pill],
     layout: &TextLayout,
     origin: Point<Pixels>,
