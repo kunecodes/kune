@@ -1,5 +1,6 @@
 mod app_shell;
 mod category;
+mod file_tree;
 mod rail;
 mod right_sidebar;
 mod top_bar;
@@ -36,6 +37,7 @@ actions!(
         ShowThreads,
         ToggleCommandPalette,
         ToggleLeftSidebar,
+        ToggleFileTree,
         ToggleRightSidebar,
         ToggleRightSidebarMaximized,
         ToggleSettings
@@ -106,6 +108,9 @@ pub fn init(cx: &mut App) {
                 .description("Shows or hides the left sidebar")
                 .group("Workbench")
                 .default_keys("secondary-b"),
+            command("File tree", ToggleFileTree)
+                .description("Shows or hides the project file tree")
+                .group("Workbench"),
             command("Right sidebar", ToggleRightSidebar)
                 .description("Shows or hides the right sidebar")
                 .group("Workbench")

@@ -8,7 +8,7 @@ use theme::ActiveTheme;
 use ui::{ResizablePanel, Side};
 use workspace::Workspace;
 
-use crate::{Category, RightSidebar};
+use crate::{Category, RightSidebar, file_tree::FileTree};
 
 const RADIUS: Pixels = px(10.);
 
@@ -21,6 +21,12 @@ const RIGHT_SIDEBAR: SidebarSize = SidebarSize {
     default: px(420.),
     min: px(320.),
     max: px(960.),
+};
+
+const FILE_TREE: SidebarSize = SidebarSize {
+    default: px(240.),
+    min: px(160.),
+    max: px(480.),
 };
 
 struct SidebarSize {
@@ -45,6 +51,8 @@ pub struct Workbench {
     right_sidebar_maximized: bool,
     left_sidebar_width: Pixels,
     right_sidebar_width: Pixels,
+    file_tree: Option<Entity<FileTree>>,
+    file_tree_width: Pixels,
     sidebar: Entity<Sidebar>,
     right_sidebar: Entity<RightSidebar>,
 }
@@ -53,6 +61,12 @@ impl Workbench {
     /// The sidebars come back from the device settings as they were last left.
     pub fn new(sidebar: Entity<Sidebar>, cx: &mut Context<Self>) -> Self {
         let right_sidebar = cx.new(RightSidebar::new);
+        let file_tree = cx
+            .device_settings()
+            .workbench
+            .file_tree_open
+            .unwrap_or(true)
+            .then(|| cx.new(FileTree::new));
         let saved = &cx.device_settings().workbench;
         Self {
             category: (saved.category.as_deref())
@@ -63,6 +77,8 @@ impl Workbench {
             right_sidebar_maximized: false,
             left_sidebar_width: LEFT_SIDEBAR.restore(saved.left_sidebar_width),
             right_sidebar_width: RIGHT_SIDEBAR.restore(saved.right_sidebar_width),
+            file_tree,
+            file_tree_width: FILE_TREE.restore(saved.file_tree_width),
             sidebar,
             right_sidebar,
         }
@@ -103,6 +119,15 @@ impl Workbench {
         self.right_sidebar_width
     }
 
+    pub fn file_tree_open(&self) -> bool {
+        self.file_tree.is_some()
+    }
+
+    pub fn toggle_file_tree(&mut self, cx: &mut Context<Self>) {
+        self.file_tree = self.file_tree.is_none().then(|| cx.new(FileTree::new));
+        self.save(cx);
+    }
+
     pub fn toggle_left_sidebar(&mut self, cx: &mut Context<Self>) {
         self.left_sidebar_open = !self.left_sidebar_open;
         self.save(cx);
@@ -141,6 +166,8 @@ impl Workbench {
         let (left_width, right_width) = (self.left_sidebar_width, self.right_sidebar_width);
         cx.update_device_settings(|settings| {
             let state = &mut settings.workbench;
+            state.file_tree_open = Some(self.file_tree_open());
+            state.file_tree_width = Some(self.file_tree_width.as_f32());
             state.category = Some(category);
             state.left_sidebar_open = Some(left_open);
             state.right_sidebar_open = Some(right_open);
@@ -212,6 +239,7 @@ impl Render for Workbench {
                     .child(center),
             )
             .when(self.right_sidebar_open && !maximized, |el| {
+                let this = this.clone();
                 el.child(
                     ResizablePanel::new("right-sidebar", Side::Left)
                         .size(self.right_sidebar_width)
@@ -225,6 +253,25 @@ impl Render for Workbench {
                         .border_l_1()
                         .border_color(colors.border)
                         .child(self.right_sidebar.clone()),
+                )
+            })
+            .when_some(self.file_tree.as_ref(), |el, tree| {
+                el.child(
+                    ResizablePanel::new("file-tree", Side::Left)
+                        .size(self.file_tree_width)
+                        .min_size(FILE_TREE.min)
+                        .max_size(FILE_TREE.max)
+                        .on_resize(move |width, _, cx| {
+                            this.update(cx, |this, cx| {
+                                this.file_tree_width = width.clamp(FILE_TREE.min, FILE_TREE.max);
+                                this.save(cx);
+                            })
+                            .ok();
+                        })
+                        .h_full()
+                        .border_l_1()
+                        .border_color(colors.border)
+                        .child(tree.clone()),
                 )
             })
     }

@@ -11,8 +11,14 @@ Paths are relative to `assets/`, e.g. `svg().path("icons/window-close.svg")`.
 
 ## Notes
 
-- Only `icons/**` and `fonts/*.ttf` are embedded (`rust-embed` `include`). Fonts are static Geist / Geist Mono TTFs (v1.10.0, Regular / Medium / SemiBold / Bold + italics) under the OFL (`assets/fonts/OFL.txt`). Themes are embedded separately by the [`theme`](theme.md) crate with `include_str!`.
+- `icons/**`, `file-icons/*` and `fonts/*.ttf` are embedded (`rust-embed` `include`). Fonts are static Geist / Geist Mono TTFs (v1.10.0, Regular / Medium / SemiBold / Bold + italics) under the OFL (`assets/fonts/OFL.txt`). Themes are embedded separately by the [`theme`](theme.md) crate with `include_str!`.
 - Add icons with `bun scripts/icon.ts` (see AGENTS.md). Render them with [`ui::Icon`](ui.md), which generates an `IconName` per file.
+
+## File tree icons
+
+`assets::file_icon(name, directory)` returns an embedded SVG path. Use GPUI's `img` to preserve the colors. Exact names take priority over compound extensions and then simple extensions. Files named `AGENTS.md` in any letter case use Kune's custom `agents.svg` robot icon. Folders use their own name mapping.
+
+[Symbols](https://github.com/miguelsolorio/vscode-symbols/tree/a405d32cca082d838ad7739b6d0044dea9dbbb79) is vendored under `assets/file-icons` with its MIT license. Run `bun scripts/file-icons.ts <local vscode-symbols checkout>` to optimize the mapped icons with SVGO and regenerate the Rust lookups. No theme JSON is parsed at runtime.
 
 ## Dependencies
 

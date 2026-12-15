@@ -8,6 +8,7 @@ The open tabs, browser style: each tab shows one location (a thread or a new thr
 - `Workspace::global(cx) -> Entity<Workspace>`: the global, for any view that opens threads or reads tabs (`Sidebar`, `Workbench`, the top bar). Panics before `init`.
 - `Location`: `Thread(ThreadId)` or `Draft(ProjectId)`, what a tab shows.
 - `Tab`: `.id() -> TabId` (stable for the tab's life, for element IDs and drag and drop), `.view() -> &Entity<ThreadView>`, `.location(cx)`.
+- `active_root(cx) -> Option<&str>` returns the active thread’s worktree path when present, otherwise the project root for the active thread or draft.
 - Reading: `tabs()`, `active_index()`, `active_tab()`, `active_location(cx)`, `active_thread_id(cx)` (`None` for a draft), `can_go_back()`, `can_go_forward()` (the active tab's history), `can_close(id, cx)`.
 - `open_thread(thread_id, new_tab, window, cx)`: activates the tab already showing the thread; otherwise shows it in the active tab, or in a new tab at the end with `new_tab` (or when there are no tabs).
 - `new_thread(project_id, window, cx)`: shows a draft (`ThreadView::draft`, harness from `settings.default_harness`, `worktree` from `settings.default_worktree`) in the active tab if it's a draft, or else in any draft tab, or else in a new tab; then focuses its composer. Nothing is created on the host until the draft's first message (see [Drafts](#drafts)).

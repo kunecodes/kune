@@ -174,6 +174,7 @@ checksum = "2cb931c189b85683d69a5cfad41d4d418671e1ac413dd209f3f2fc31e3cfd902"
 name = "app_shell"
 version = "0.1.0"
 dependencies = [
+ "assets",
  "command_palette",
  "gpui",
  "keymap",
@@ -181,6 +182,7 @@ dependencies = [
  "settings",
  "settings_ui",
  "sidebar",
+ "tempfile",
  "theme",
  "thread_view",
  "tracing",

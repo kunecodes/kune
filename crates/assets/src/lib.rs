@@ -1,3 +1,5 @@
+mod symbols;
+
 use std::borrow::Cow;
 
 use anyhow::Result;
@@ -7,8 +9,25 @@ use rust_embed::RustEmbed;
 #[derive(RustEmbed)]
 #[folder = "../../assets"]
 #[include = "icons/**/*"]
+#[include = "file-icons/*"]
 #[include = "fonts/*.ttf"]
 pub struct Assets;
+
+pub fn file_icon(name: &str, directory: bool) -> &'static str {
+    let name = name.to_ascii_lowercase();
+    if directory {
+        return symbols::folder(&name);
+    }
+    if name == "agents.md" {
+        return "file-icons/agents.svg";
+    }
+    symbols::filename(&name)
+        .or_else(|| {
+            name.match_indices('.')
+                .find_map(|(i, _)| symbols::extension(&name[i + 1..]))
+        })
+        .unwrap_or("file-icons/document.svg")
+}
 
 impl Assets {
     pub fn load_fonts(&self, cx: &App) -> Result<()> {
@@ -40,6 +59,26 @@ mod tests {
     #[test]
     fn icons_are_embedded() {
         assert!(Assets.load("icons/window-close.svg").unwrap().is_some());
+    }
+
+    #[test]
+    fn file_icons() {
+        for (name, dir, expected) in [
+            ("main.RS", false, "rust"),
+            ("app.tsx", false, "react-ts"),
+            ("app.test.ts", false, "ts-test"),
+            ("package.json", false, "node"),
+            ("AGENTS.md", false, "agents"),
+            ("agents.md", false, "agents"),
+            ("my.agents.md", false, "markdown"),
+            ("agents.md", true, "folder"),
+            ("unknown", false, "document"),
+            ("unknown", true, "folder"),
+        ] {
+            let path = file_icon(name, dir);
+            assert_eq!(path, format!("file-icons/{expected}.svg"));
+            assert!(Assets.load(path).unwrap().is_some());
+        }
     }
 
     #[test]

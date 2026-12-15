@@ -134,6 +134,21 @@ impl Workspace {
         self.tabs.get(self.active_index()?)
     }
 
+    pub fn active_root<'a>(&self, cx: &'a App) -> Option<&'a str> {
+        let store = self.host_store.read(cx);
+        let id = match self.active_location(cx)? {
+            Location::Draft(id) => id,
+            Location::Thread(id) => {
+                let thread = store.thread(id)?;
+                if let Some(tree) = &thread.worktree {
+                    return Some(tree.path.as_str());
+                }
+                thread.project_id
+            }
+        };
+        Some(store.project(id)?.root.as_str())
+    }
+
     pub fn active_location(&self, cx: &App) -> Option<Location> {
         Some(self.active_tab()?.location(cx))
     }

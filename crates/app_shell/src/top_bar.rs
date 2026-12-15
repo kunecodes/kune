@@ -6,7 +6,7 @@ use ui::{Button, ButtonVariant, IconName, Side, TooltipExt};
 use workspace::{TabBar, Workspace};
 
 use crate::{
-    CloseTab, GoBack, GoForward, NewThread, ToggleLeftSidebar, ToggleRightSidebar,
+    CloseTab, GoBack, GoForward, NewThread, ToggleFileTree, ToggleLeftSidebar, ToggleRightSidebar,
     ToggleRightSidebarMaximized, tooltip,
 };
 
@@ -14,6 +14,7 @@ pub(crate) fn top_bar(
     left_open: bool,
     right_open: bool,
     right_maximized: bool,
+    tree_open: bool,
     window: &Window,
     cx: &App,
 ) -> TitleBar {
@@ -141,6 +142,31 @@ pub(crate) fn top_bar(
                     )
                     .on_click(|_, window, cx| {
                         window.dispatch_action(ToggleRightSidebar.boxed_clone(), cx)
+                    }),
+                )
+                .child(
+                    button(
+                        "toggle-file-tree",
+                        if tree_open {
+                            IconName::FolderTreeFilled
+                        } else {
+                            IconName::FolderTree
+                        },
+                    )
+                    .with_tooltip(
+                        tooltip(
+                            if tree_open {
+                                "Hide file tree"
+                            } else {
+                                "Show file tree"
+                            },
+                            &ToggleFileTree,
+                            cx,
+                        )
+                        .side(Side::Bottom),
+                    )
+                    .on_click(|_, window, cx| {
+                        window.dispatch_action(ToggleFileTree.boxed_clone(), cx)
                     }),
                 ),
         )

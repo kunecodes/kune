@@ -13,7 +13,7 @@ use workspace::Workspace;
 use crate::{
     ActivateLastTab, ActivateTab1, ActivateTab2, ActivateTab3, ActivateTab4, ActivateTab5,
     ActivateTab6, ActivateTab7, ActivateTab8, AddProject, CONTEXT, Category, CloseTab, GoBack,
-    GoForward, NewThread, NextTab, PreviousTab, ShowThreads, ToggleCommandPalette,
+    GoForward, NewThread, NextTab, PreviousTab, ShowThreads, ToggleCommandPalette, ToggleFileTree,
     ToggleLeftSidebar, ToggleRightSidebar, ToggleRightSidebarMaximized, ToggleSettings, rail::rail,
     top_bar::top_bar, workbench::Workbench,
 };
@@ -224,6 +224,10 @@ impl Render for AppShell {
                 MouseButton::Navigate(NavigationDirection::Forward),
                 cx.listener(|this, _, window, cx| this.go_forward(&GoForward, window, cx)),
             )
+            .on_action(cx.listener(|this, _: &ToggleFileTree, _, cx| {
+                this.workbench
+                    .update(cx, |bench, cx| bench.toggle_file_tree(cx));
+            }))
             .on_action(cx.listener(Self::toggle_left_sidebar))
             .on_action(cx.listener(Self::toggle_right_sidebar))
             .on_action(cx.listener(Self::toggle_right_sidebar_maximized))
@@ -242,6 +246,7 @@ impl Render for AppShell {
                 workbench.left_sidebar_open(),
                 workbench.right_sidebar_open(),
                 workbench.right_sidebar_maximized(),
+                workbench.file_tree_open(),
                 window,
                 cx,
             ))

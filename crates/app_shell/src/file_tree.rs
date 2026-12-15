@@ -1,0 +1,333 @@
+use std::{
+    collections::HashMap,
+    fs, io,
+    path::{Path, PathBuf},
+    rc::Rc,
+};
+
+use gpui::{
+    AppContext, Context, FontWeight, InteractiveElement, IntoElement, ParentElement, Render,
+    SharedString, StatefulInteractiveElement, Styled, Task, UniformListScrollHandle, Window, div,
+    img, prelude::FluentBuilder, px, uniform_list,
+};
+use theme::ActiveTheme;
+use ui::{
+    Button, ButtonSize, ButtonVariant, Color, Icon, IconName, IconSize, Scrollbar, Text, TextSize,
+    Tooltip, TooltipExt,
+};
+use workspace::Workspace;
+
+struct Entry {
+    path: PathBuf,
+    name: SharedString,
+    directory: bool,
+    icon: &'static str,
+}
+
+fn entries(path: &Path) -> io::Result<Vec<Entry>> {
+    let mut entries = Vec::new();
+    for item in fs::read_dir(path)? {
+        let item = item?;
+        if item.file_name() == ".git" {
+            continue;
+        }
+        let directory = item.file_type()?.is_dir();
+        let name = item.file_name().to_string_lossy().into_owned();
+        entries.push(Entry {
+            icon: assets::file_icon(&name, directory),
+            path: item.path(),
+            name: name.into(),
+            directory,
+        });
+    }
+    entries.sort_by_cached_key(|entry| (!entry.directory, entry.name.to_lowercase()));
+    Ok(entries)
+}
+
+enum Directory {
+    Loading { _task: Task<()> },
+    Ready(Vec<Rc<Entry>>),
+    Failed,
+}
+
+enum Row {
+    Item(Rc<Entry>),
+    Hint(&'static str),
+}
+
+pub(crate) struct FileTree {
+    root: Option<PathBuf>,
+    open: HashMap<PathBuf, Directory>,
+    rows: Vec<(usize, Row)>,
+    scroll: UniformListScrollHandle,
+}
+
+impl FileTree {
+    pub(crate) fn new(cx: &mut Context<Self>) -> Self {
+        cx.observe(&Workspace::global(cx), |this, _, cx| this.sync(cx))
+            .detach();
+        let mut tree = Self {
+            root: None,
+            open: HashMap::new(),
+            rows: Vec::new(),
+            scroll: UniformListScrollHandle::new(),
+        };
+        tree.sync(cx);
+        tree
+    }
+
+    fn sync(&mut self, cx: &mut Context<Self>) {
+        let root = Workspace::global(cx)
+            .read(cx)
+            .active_root(cx)
+            .map(Path::new);
+        if root != self.root.as_deref() {
+            self.root = root.map(Path::to_owned);
+            self.reset(cx);
+        }
+    }
+
+    fn reset(&mut self, cx: &mut Context<Self>) {
+        self.open.clear();
+        self.scroll = UniformListScrollHandle::new();
+        if let Some(root) = self.root.clone() {
+            self.load(root, cx);
+        }
+        self.rebuild(cx);
+    }
+
+    fn load(&mut self, path: PathBuf, cx: &mut Context<Self>) {
+        let dir = path.clone();
+        let task = cx.spawn(async move |this, cx| {
+            let read = dir.clone();
+            let result = cx.background_spawn(async move { entries(&read) }).await;
+            this.update(cx, |this, cx| {
+                let state = match result {
+                    Ok(items) => Directory::Ready(items.into_iter().map(Rc::new).collect()),
+                    Err(error) => {
+                        tracing::warn!(?dir, %error, "Cannot read folder");
+                        Directory::Failed
+                    }
+                };
+                this.open.insert(dir, state);
+                this.rebuild(cx);
+            })
+            .ok();
+        });
+        self.open.insert(path, Directory::Loading { _task: task });
+    }
+
+    fn toggle(&mut self, path: &Path, cx: &mut Context<Self>) {
+        if self.open.contains_key(path) {
+            self.open.retain(|dir, _| !dir.starts_with(path));
+        } else {
+            self.load(path.to_owned(), cx);
+        }
+        self.rebuild(cx);
+    }
+
+    fn rebuild(&mut self, cx: &mut Context<Self>) {
+        self.rows.clear();
+        if let Some(root) = &self.root {
+            flatten(root, 0, &self.open, &mut self.rows);
+        }
+        cx.notify();
+    }
+
+    fn row(&self, index: usize, cx: &Context<Self>) -> impl IntoElement + use<> {
+        let (depth, row) = &self.rows[index];
+        let colors = &cx.theme().colors;
+        let line = div()
+            .id(("entry", index))
+            .h(px(26.))
+            .w_full()
+            .rounded(px(5.))
+            .flex()
+            .items_center()
+            .pl(px(4. + *depth as f32 * 15.))
+            .pr(px(6.))
+            .overflow_hidden();
+        let item = match row {
+            Row::Item(item) => item,
+            Row::Hint(label) => {
+                return line
+                    .pl(px(24. + *depth as f32 * 15.))
+                    .child(Text::new(*label).size(TextSize::Small).color(Color::Muted));
+            }
+        };
+        let expanded = self.open.contains_key(&item.path);
+        line.cursor_pointer()
+            .hover(|s| s.bg(colors.hover))
+            .when(item.directory, |line| {
+                let item = item.clone();
+                line.on_click(cx.listener(move |this, _, _, cx| this.toggle(&item.path, cx)))
+            })
+            .child(div().w(px(16.)).flex_none().flex().items_center().when(
+                item.directory,
+                |slot| {
+                    slot.child(
+                        Icon::new(if expanded {
+                            IconName::ChevronDown
+                        } else {
+                            IconName::ChevronRight
+                        })
+                        .icon_size(IconSize::XSmall)
+                        .color(Color::Muted),
+                    )
+                },
+            ))
+            .child(img(item.icon).size(px(18.)).flex_none())
+            .child(
+                div().ml(px(6.)).min_w_0().child(
+                    Text::new(item.name.clone())
+                        .size(TextSize::Small)
+                        .truncate(true),
+                ),
+            )
+    }
+}
+
+fn flatten(
+    path: &Path,
+    depth: usize,
+    open: &HashMap<PathBuf, Directory>,
+    rows: &mut Vec<(usize, Row)>,
+) {
+    let hint = match open.get(path) {
+        None => return,
+        Some(Directory::Loading { .. }) => "Loading…",
+        Some(Directory::Failed) => "Cannot read folder",
+        Some(Directory::Ready(items)) if items.is_empty() => "Empty folder",
+        Some(Directory::Ready(items)) => {
+            for item in items {
+                rows.push((depth, Row::Item(item.clone())));
+                if item.directory {
+                    flatten(&item.path, depth + 1, open, rows);
+                }
+            }
+            return;
+        }
+    };
+    rows.push((depth, Row::Hint(hint)));
+}
+
+impl Render for FileTree {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let name = self
+            .root
+            .as_deref()
+            .map(|root| {
+                root.file_name()
+                    .unwrap_or(root.as_os_str())
+                    .to_string_lossy()
+                    .into_owned()
+            })
+            .unwrap_or_else(|| "Files".into());
+        let border = cx.theme().colors.border;
+        let list = uniform_list(
+            "files",
+            self.rows.len(),
+            cx.processor(|this, range: std::ops::Range<usize>, _, cx| {
+                range.map(|i| this.row(i, cx)).collect()
+            }),
+        )
+        .track_scroll(&self.scroll)
+        .size_full();
+        div()
+            .size_full()
+            .flex()
+            .flex_col()
+            .overflow_hidden()
+            .child(
+                div()
+                    .h(px(40.))
+                    .flex_none()
+                    .flex()
+                    .items_center()
+                    .pl(px(14.))
+                    .pr(px(7.))
+                    .border_b_1()
+                    .border_color(border)
+                    .child(
+                        div().flex_1().min_w_0().child(
+                            Text::new(name)
+                                .weight(FontWeight::SEMIBOLD)
+                                .size(TextSize::Small)
+                                .truncate(true),
+                        ),
+                    )
+                    .when(self.root.is_some(), |header| {
+                        header.child(
+                            Button::new("refresh-files")
+                                .variant(ButtonVariant::Ghost)
+                                .size(ButtonSize::Small)
+                                .icon(IconName::Refresh)
+                                .with_tooltip(Tooltip::new("Refresh file tree"))
+                                .on_click(cx.listener(|this, _, _, cx| this.reset(cx))),
+                        )
+                    }),
+            )
+            .when(self.root.is_none(), |el| {
+                el.child(
+                    div().p(px(14.)).child(
+                        Text::new("No project open")
+                            .size(TextSize::Small)
+                            .color(Color::Muted),
+                    ),
+                )
+            })
+            .child(
+                div()
+                    .relative()
+                    .flex_1()
+                    .min_h_0()
+                    .px(px(5.))
+                    .py(px(6.))
+                    .child(list)
+                    .child(Scrollbar::vertical(&self.scroll.0.borrow().base_handle)),
+            )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn folders_first_and_only_open_branches_are_visible() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path();
+        let src = root.join("src");
+        fs::create_dir(&src).unwrap();
+        fs::create_dir(root.join(".git")).unwrap();
+        for name in ["src/lib.rs", "README.md", "Cargo.toml", ".env"] {
+            fs::write(root.join(name), "").unwrap();
+        }
+        let read =
+            |dir: &Path| Directory::Ready(entries(dir).unwrap().into_iter().map(Rc::new).collect());
+        let mut open = HashMap::from([(root.to_owned(), read(root))]);
+        let mut rows = Vec::new();
+        flatten(root, 0, &open, &mut rows);
+        assert_eq!(rows.len(), 4);
+        open.insert(src.clone(), read(&src));
+        rows.clear();
+        flatten(root, 0, &open, &mut rows);
+        let names = rows
+            .iter()
+            .map(|(depth, row)| match row {
+                Row::Item(item) => (*depth, item.name.as_ref()),
+                Row::Hint(_) => panic!("unexpected hint"),
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(
+            names,
+            [
+                (0, "src"),
+                (1, "lib.rs"),
+                (0, ".env"),
+                (0, "Cargo.toml"),
+                (0, "README.md")
+            ]
+        );
+    }
+}

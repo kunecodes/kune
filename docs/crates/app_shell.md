@@ -4,11 +4,11 @@ The window's layout: the top bar, the rail and the workbench. Named `app_shell` 
 
 ```
 ┌──────────────────────────────────────────────────────────────┐
-│ ●●● [◧] [←] [→]  tabs…                                  [◨] │  top bar (TitleBar, 40px)
-│    ╭──────────────┬───────────────────────┬───────────────╮ │
-│    │ left sidebar │ center (conversation) │ right sidebar │ │
-│    │              │                       │               │ │
-│ ⚙  ╰──────────────┴───────────────────────┴───────────────╯ │
+│ ●●● [◧] [←] [→]  tabs…                              [◨] [▱] │  top bar (TitleBar, 40px)
+│    ╭──────────────┬───────────┬───────────────┬───────────╮ │
+│    │ left sidebar │   center  │ right sidebar │ file tree │ │
+│    │              │           │               │           │ │
+│ ⚙  ╰──────────────┴───────────┴───────────────┴───────────╯ │
 └──────────────────────────────────────────────────────────────┘
  rail └──────────────────── workbench ───────────────────────┘
 ```
@@ -20,12 +20,13 @@ The window's layout: the top bar, the rail and the workbench. Named `app_shell` 
 - `Category` — what the rail switches between; decides what the workbench's left sidebar and center show. Only `Threads` (the [`Sidebar`](sidebar.md) and the [`Workspace`](workspace.md)'s tabs) so far.
   - `Category::ALL` (rail order), `.label()`, `.icon()`, `.action()` (the action that shows it), `.id()` / `Category::from_id` (the saved id; don't rename).
   - Adding one: a variant and its arms in `category.rs`, an entry in `ALL`, a `Show…` action registered in `init` and handled in `AppShell`, and its arm in `Workbench::render`.
-- `Workbench` — entity for the main area: left sidebar, center, right sidebar.
+- `Workbench` — entity for the main area: left sidebar, center, right sidebar, and a separate file tree on the far right.
   - `Workbench::new(sidebar, cx)` restores the category, the sidebars' open state and widths from the device settings.
   - `.category()`, `.set_category(category, cx)`; saves.
   - `.left_sidebar_open()`, `.right_sidebar_open()`, `.toggle_left_sidebar(cx)`, `.toggle_right_sidebar(cx)`; toggles save.
   - `.right_sidebar_maximized()`, `.toggle_right_sidebar_maximized(cx)`: the right sidebar takes the center's place (opening it if closed). Not saved; hiding the right sidebar un-maximizes it.
   - `.left_sidebar_width()`, `.right_sidebar_width()`, `.set_left_sidebar_width(px, cx)`, `.set_right_sidebar_width(px, cx)`; setters clamp and save.
+  - `.file_tree_open()`, `.toggle_file_tree(cx)` control the file tree independently.
   - `.right_sidebar() -> &Entity<RightSidebar>`
 - `RightSidebar` — entity for the right sidebar's tabs (see [Right sidebar](#right-sidebar)). `RightSidebar::new(cx)` restores them from the device settings.
   - Reading: `.tabs() -> &[PanelTab]`, `.active_index()`, `.active_tab()`.
@@ -42,6 +43,7 @@ The window's layout: the top bar, the rail and the workbench. Named `app_shell` 
 | `ToggleSettings` | Settings | Opens or closes the settings | General | `secondary-,` |
 | `ShowThreads` | Threads | Shows your projects and their threads | Workbench | — |
 | `ToggleLeftSidebar` | Left sidebar | Shows or hides the left sidebar | Workbench | `secondary-b` |
+| `ToggleFileTree` | File tree | Shows or hides the project file tree | Workbench | — |
 | `ToggleRightSidebar` | Right sidebar | Shows or hides the right sidebar | Workbench | `secondary-alt-b` |
 | `ToggleRightSidebarMaximized` | Maximize right sidebar | Lets the right sidebar fill the center, or puts it back | Workbench | `secondary-alt-shift-b` |
 | `AddProject` | Add project… | Adds a folder as a project | Projects | `secondary-o` |
@@ -65,17 +67,24 @@ cx.open_window(options, |window, cx| cx.new(|cx| AppShell::new(window, cx)))
 
 ## Layout
 
-- Top bar (`top_bar.rs`): `platform::TitleBar` with the left sidebar toggle and back / forward on the left (disabled while the workspace has nowhere to go; they dispatch `GoBack` / `GoForward`), the workspace's `TabBar` filling the middle with a "New thread" button right after the tabs (dispatches `NewThread`; the space around the tabs is still drag area), and on the right, while the right sidebar is open, a maximize button (`maximize` / `minimize` icon, dispatches `ToggleRightSidebarMaximized`), then the right sidebar toggle. Buttons are ghost, 28px, and `.occlude()` (Windows drag area). Tooltips open below. A sidebar toggle shows its `-filled` icon while that sidebar is open.
+- Top bar (`top_bar.rs`): `platform::TitleBar` with the left sidebar toggle and back / forward on the left (disabled while the workspace has nowhere to go; they dispatch `GoBack` / `GoForward`), the workspace's `TabBar` filling the middle with a "New thread" button right after the tabs (dispatches `NewThread`; the space around the tabs is still drag area), and on the right, while the right sidebar is open, a maximize button (`maximize` / `minimize` icon, dispatches `ToggleRightSidebarMaximized`), then the right sidebar toggle and the file tree toggle with a branching folder icon that fills when open. Buttons are ghost, 28px, and `.occlude()` (Windows drag area). Tooltips open below. A sidebar toggle shows its `-filled` icon while that sidebar is open.
 - Rail (`rail.rs`): `TITLE_BAR_HEIGHT` wide (40px), no border. The top stack has a ghost button per `Category` (in `ALL` order; the shown one `.selected`), dispatching its action; settings is pinned to the bottom and opens the [`SettingsModal`](settings_ui.md), which `AppShell` renders and closes on dismiss. Tooltips open to the right.
-- Workbench (`workbench.rs`): a framed box (1px `border`, 10px radius, `bg`) inset 6px from the window's right and bottom edges; the top bar and rail sit outside it on `surface` with no dividers. Both sidebars are `ui::ResizablePanel`s on the same `bg` as the center, split from it by a border, resized by dragging that border; the center fills the rest. The left sidebar is open by default, the right one closed. The left sidebar holds the [`Sidebar`](sidebar.md); the center renders `Workspace::global` (the active tab, or a muted hint when there are no projects). While the right sidebar is maximized, its content fills the center instead and its resizable panel isn't shown; the left sidebar stays.
+- Workbench (`workbench.rs`): a framed box (1px `border`, 10px radius, `bg`) inset 6px from the window's right and bottom edges; the top bar and rail sit outside it on `surface` with no dividers. All three side panels are `ui::ResizablePanel`s on the same `bg` as the center, split from it by a border, resized by dragging that border; the center fills the rest. The left sidebar is open by default, the right one closed. The left sidebar holds the [`Sidebar`](sidebar.md); the center renders `Workspace::global` (the active tab, or a muted hint when there are no projects). While the right sidebar is maximized, its content fills the center instead and its resizable panel isn't shown; the left sidebar stays.
 
 | Sidebar | Default | Min | Max |
 | --- | --- | --- | --- |
 | Left | 256px | 180px | 480px |
 | Right | 420px | 320px | 960px |
+| File tree | 240px | 160px | 480px |
 
 - The category, open state and widths are saved as `workbench` in `device.json` (see [`settings`](settings.md)) on every toggle and while dragging; the settings crate debounces the write. Missing values fall back to the defaults; out-of-range widths get clamped on load.
 - When the traffic lights aren't shown (Windows, Linux, macOS fullscreen), the top bar's left cluster is inset 6px so the sidebar toggle lines up with the rail's buttons.
+
+## File tree
+
+`file_tree.rs` shows the active tab's local worktree or project root. The panel opens by default and stays to the right of the right sidebar even when that sidebar is maximized. Its width and visibility are saved in device settings.
+
+File and folder rows show a pointer cursor and a rounded highlight inset 5px from both sides on hover. Only folders respond to clicks. Directory reads run in the background, skip `.git`, and sort folders first. The list renders visible rows with [Symbols icons](assets.md). Refresh reloads from the root. Switching roots or hiding the panel discards the old listing.
 
 ## Right sidebar
 
@@ -92,11 +101,11 @@ cx.open_window(options, |window, cx| cx.new(|cx| AppShell::new(window, cx)))
 ## Not yet
 
 - Categories besides Threads.
-- Right sidebar tabs show mocks: no diff, file tree, terminal or browser yet, and of the tab shortcuts only `CloseTab` works there.
-- Nothing stops the two sidebars from squeezing the center to nothing in a narrow window.
+- Right sidebar tabs show mocks: no diff, file viewer, terminal or browser yet, and of the tab shortcuts only `CloseTab` works there.
+- Nothing stops the side panels from squeezing the center to nothing in a narrow window.
 
 ## Dependencies
 
 - `gpui`
 - `tracing`
-- [`command_palette`](command_palette.md), [`keymap`](keymap.md), [`platform`](platform.md), [`settings`](settings.md), [`settings_ui`](settings_ui.md), [`sidebar`](sidebar.md), [`theme`](theme.md), [`thread_view`](thread_view.md), [`ui`](ui.md), [`workspace`](workspace.md)
+- [`assets`](assets.md), [`command_palette`](command_palette.md), [`keymap`](keymap.md), [`platform`](platform.md), [`settings`](settings.md), [`settings_ui`](settings_ui.md), [`sidebar`](sidebar.md), [`theme`](theme.md), [`thread_view`](thread_view.md), [`ui`](ui.md), [`workspace`](workspace.md)
