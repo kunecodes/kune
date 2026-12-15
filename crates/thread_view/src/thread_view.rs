@@ -1516,6 +1516,28 @@ impl ThreadView {
         }
     }
 
+    fn header(&self, cx: &App) -> Option<Div> {
+        let thread = self.host_store.read(cx).thread(self.thread_id()?)?;
+        Some(
+            div()
+                .flex()
+                .flex_none()
+                .items_center()
+                .h(px(40.))
+                .px(px(16.))
+                .gap(px(8.))
+                .child(crate::status::thread_icon(Some(&thread.harness)))
+                .child(
+                    div().flex_1().min_w_0().child(
+                        Text::new(thread.title.clone())
+                            .size(TextSize::Small)
+                            .weight(FontWeight::MEDIUM)
+                            .truncate(true),
+                    ),
+                ),
+        )
+    }
+
     fn timeline(&self, cx: &mut Context<Self>) -> AnyElement {
         let loading = self.store().is_none_or(|store| store.read(cx).is_loading());
         if loading {
@@ -1822,11 +1844,13 @@ impl Render for ThreadView {
         let root = if self.starting(cx) {
             root.child(self.start_screen(window, cx))
         } else {
-            root.child(self.timeline(cx)).child(
-                column(self.composer_card(window, cx))
-                    .flex_none()
-                    .pb(px(16.)),
-            )
+            root.children(self.header(cx))
+                .child(self.timeline(cx))
+                .child(
+                    column(self.composer_card(window, cx))
+                        .flex_none()
+                        .pb(px(16.)),
+                )
         };
         root.child(drop_overlay(cx)).children(self.viewer(cx))
     }

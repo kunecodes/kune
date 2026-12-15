@@ -22,6 +22,16 @@ impl ThreadStatusIcon {
     }
 }
 
+pub(super) fn thread_icon(harness: Option<&HarnessId>) -> Icon {
+    harness
+        .and_then(|harness| harness_icon(harness.as_str()))
+        .unwrap_or_else(|| {
+            Icon::new(IconName::ChatRound)
+                .icon_size(IconSize::Small)
+                .color(Color::Muted)
+        })
+}
+
 impl RenderOnce for ThreadStatusIcon {
     fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
         let size = IconSize::Small;
@@ -38,16 +48,9 @@ impl RenderOnce for ThreadStatusIcon {
                 .mode(DotSpinnerMode::Breathe)
                 .into_any_element(),
             ThreadStatus::Errored => dot(Color::Danger),
-            ThreadStatus::Idle | ThreadStatus::Unknown => self
-                .harness
-                .as_ref()
-                .and_then(|harness| harness_icon(harness.as_str()))
-                .unwrap_or_else(|| {
-                    Icon::new(IconName::ChatRound)
-                        .icon_size(size)
-                        .color(Color::Muted)
-                })
-                .into_any_element(),
+            ThreadStatus::Idle | ThreadStatus::Unknown => {
+                thread_icon(self.harness.as_ref()).into_any_element()
+            }
         };
         div()
             .size(size.px())

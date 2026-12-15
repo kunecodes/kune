@@ -4,6 +4,7 @@ One open thread, or a new thread's draft, as a workspace tab: the timeline above
 
 ```
 ┌───────────────────────────────────────────────┐
+│ ✳ Fix the flaky test                          │  harness and thread title
 │                       ╭─────────────────────╮ │
 │                       │ Fix the flaky test  │ │  user: right-aligned bubble
 │                       ╰─────────────────────╯ │
@@ -44,6 +45,8 @@ One open thread, or a new thread's draft, as a workspace tab: the timeline above
 | `CycleAccess` | Switch access | Switches what the agent may do without asking | Threads | `shift-tab` (in `(ThreadView > TextInput) \|\| AppShell`: in the composer as deep as the input's own `shift-tab`, so it wins; elsewhere in the shell too, where other inputs' and dialogs' `shift-tab` still win) |
 
 ## Timeline
+
+The harness icon and current thread title stay at the top left above the scrolling timeline. Long titles truncate to one line. Harnesses without a mark use the same chat bubble as the sidebar. The start screen has no header.
 
 - A `gpui::list` over a `ListState::new(count, ListAlignment::Bottom, px(1024.))` with `FollowMode::Tail`: GPUI keeps the end in view while items grow, stops following when you scroll up, and starts again when you scroll back down. A `ui::Scrollbar` over the list gives it a draggable bar and eased wheel scrolling.
 - `ThreadStoreEvent`s become list calls: `Reset` → `reset(len)`, `ItemsInserted { range }` → `splice(start..start, len)`, `ItemChanged { index }` → `splice(index..index + 1, 1)`. So a streaming message re-measures one row.
