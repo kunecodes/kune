@@ -901,7 +901,7 @@ fn slim_chip(
         .hover(move |style| style.bg(hover).text_color(text))
         .child(mark)
         .child(props.model.label.clone())
-        .children(effort.map(|effort| div().ml(px(2.)).child(effort_label(effort))))
+        .children(effort.map(effort_label))
         .child(anchor.probe())
 }
 

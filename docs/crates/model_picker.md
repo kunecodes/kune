@@ -17,7 +17,7 @@ A harness's models in a popover card: the composer's model chip (see [thread_vie
 ## Behavior
 
 - The chip: the harness's mark (Claude's, in its orange; a bolt instead while fast mode is on), the model's label in medium `text`, the effort muted, and a chevron; 13px, 28px tall, `hover` on hover.
-- The slim chip: the harness's mark (a bolt while fast mode is on) and the model's label, then the effort 8px on; no chevron. Everything but the mark (in its brand color) `muted`, brightening to `text` with a `hover` background on hover (open: `text` and `hover`); 13px regular, 28px tall.
+- The slim chip shows the harness's mark (a bolt while fast mode is on), model label and effort with 6px between them and no chevron. Everything but the mark (in its brand color) `muted`, brightening to `text` with a `hover` background on hover (open: `text` and `hover`); 13px regular, 28px tall.
 - Clicking the trigger opens a [`Popover`](ui.md#popover) 8px off: a 288px card.
   - Tabs (28px icon buttons) jump to the starred models (a filled star) or the harness's (its mark), with a tooltip; the lit one is the highlighted row's group. Hidden while searching or with only one group.
   - A search field ("Search models…", focused as it opens, and again on any press inside the card) over a rule; it filters by label and ID and resets the highlight to the first row.
