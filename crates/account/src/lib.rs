@@ -15,7 +15,6 @@ use std::{
 
 use futures::{FutureExt as _, channel::oneshot, future::Shared};
 use gpui::{App, AppContext as _, Context, Entity, Global, Image, ImageFormat, Task, actions};
-use keymap::Command;
 use protocol::{DeviceId, PublicKey};
 use ui::{Toast, ToastKind};
 
@@ -91,7 +90,6 @@ pub fn server_url() -> String {
         })
 }
 
-/// Call after `keymap::init`.
 pub fn init(device: DeviceInfo, cx: &mut App) {
     let account =
         cx.new(|cx| Account::new(device, &server_url(), paths::account_file().into(), cx));
@@ -101,20 +99,6 @@ pub fn init(device: DeviceInfo, cx: &mut App) {
         Account::global(cx).update(cx, |this, cx| this.cancel_sign_in(cx))
     });
     cx.on_action(|_: &SignOut, cx| Account::global(cx).update(cx, |this, cx| this.sign_out(cx)));
-    keymap::register(
-        cx,
-        [
-            Command::new("Sign in", SignIn)
-                .description("Signs in to your Kune account in the browser")
-                .group("Account"),
-            Command::new("Cancel sign-in", CancelSignIn)
-                .description("Stops waiting for the browser sign-in")
-                .group("Account"),
-            Command::new("Sign out", SignOut)
-                .description("Signs this device out of your Kune account")
-                .group("Account"),
-        ],
-    );
 }
 
 impl Account {

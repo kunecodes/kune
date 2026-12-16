@@ -19,7 +19,7 @@ The window's layout: the top bar, the rail and the workbench. Named `app_shell` 
   - `.workbench() -> &Entity<Workbench>`
 - `Category` — what the rail switches between; decides what the workbench's left sidebar and center show. Only `Threads` (the [`Sidebar`](sidebar.md) and the [`Workspace`](workspace.md)'s tabs) so far.
   - `Category::ALL` (rail order), `.label()`, `.icon()`, `.action()` (the action that shows it), `.id()` / `Category::from_id` (the saved id; don't rename).
-  - Adding one: a variant and its arms in `category.rs`, an entry in `ALL`, a `Show…` action registered in `init` and handled in `AppShell`, and its arm in `Workbench::render`.
+  - Adding one: a variant and its arms in `category.rs`, an entry in `ALL`, a `Show…` action handled in `AppShell`, and its arm in `Workbench::render`. `ShowThreads` isn't a keymap command (no shortcut, not in the palette or the Keyboard page) while Threads is the only category; register the actions as commands once there's more than one.
 - `Workbench` — entity for the main area: left sidebar, center, right sidebar, and a separate file tree on the far right.
   - `Workbench::new(sidebar, window, cx)` restores the category, the sidebars' open state and widths from the device settings.
   - `.category()`, `.set_category(category, cx)`; saves.
@@ -41,9 +41,8 @@ The window's layout: the top bar, the rail and the workbench. Named `app_shell` 
 | --- | --- | --- | --- | --- |
 | `ToggleCommandPalette` | Command palette | Searches and runs commands (not listed in the palette) | General | `secondary-shift-p` |
 | `ToggleSettings` | Settings | Opens or closes the settings | General | `secondary-,` |
-| `ShowThreads` | Threads | Shows your projects and their threads | Workbench | — |
 | `ToggleLeftSidebar` | Left sidebar | Shows or hides the left sidebar | Workbench | `secondary-b` |
-| `ToggleFileTree` | File tree | Shows or hides the project file tree | Workbench | — |
+| `ToggleFileTree` | File tree | Shows or hides the project file tree | Workbench | `secondary-shift-e` |
 | `ToggleRightSidebar` | Right sidebar | Shows or hides the right sidebar | Workbench | `secondary-alt-b` |
 | `ToggleRightSidebarMaximized` | Maximize right sidebar | Lets the right sidebar fill the center, or puts it back | Workbench | `secondary-alt-shift-b` |
 | `AddProject` | Add project… | Adds a folder as a project | Projects | `secondary-o` |

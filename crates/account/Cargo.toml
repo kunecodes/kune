@@ -8,7 +8,6 @@ base64.workspace = true
 futures.workspace = true
 getrandom.workspace = true
 gpui.workspace = true
-keymap = { path = "../keymap" }
 keyring.workspace = true
 paths = { path = "../paths" }
 protocol = { path = "../protocol" }

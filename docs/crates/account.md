@@ -4,7 +4,7 @@ The Kune account on this device: signing in through the browser, keeping the ses
 
 ## API
 
-- `account::init(DeviceInfo, cx)`: call once after `keymap::init`. Creates the `Account` entity as a global, registers the `SignIn`, `CancelSignIn` and `SignOut` commands (group "Account", in the palette) and handles them app-wide. If `account.json` says a session exists, refreshes it in the background.
+- `account::init(DeviceInfo, cx)`: call once at startup. Creates the `Account` entity as a global and handles the `SignIn`, `CancelSignIn` and `SignOut` actions app-wide. They aren't keymap commands (no shortcut, not in the palette or the Keyboard page); the rail's account menu dispatches them. If `account.json` says a session exists, refreshes it in the background.
 - `DeviceInfo { id, name, public_key, version }`: this device as it registers itself, from [`identity`](identity.md).
 - `Account::global(cx) -> Entity<Account>`: observe it for state changes.
   - `state() -> &AccountState`: `SignedOut`, `SigningIn` (waiting for the browser), `SignedIn(Profile)`.
@@ -41,7 +41,7 @@ OAuth-style authorization code with PKCE (S256) and a loopback redirect:
 
 ## Dependencies
 
-[`keymap`](keymap.md), [`paths`](paths.md), [`protocol`](protocol.md), [`ui`](ui.md) (toasts), `gpui`, `futures`, `ureq` + `rustls` (ring, as in the host), `keyring`, `sha2`, `base64`, `getrandom`, `serde`, `serde_json`, `thiserror`, `tracing`.
+[`paths`](paths.md), [`protocol`](protocol.md), [`ui`](ui.md) (toasts), `gpui`, `futures`, `ureq` + `rustls` (ring, as in the host), `keyring`, `sha2`, `base64`, `getrandom`, `serde`, `serde_json`, `thiserror`, `tracing`.
 
 ## Tests
 

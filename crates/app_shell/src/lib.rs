@@ -101,16 +101,14 @@ pub fn init(cx: &mut App) {
                 .description("Goes forward again after going back")
                 .group("Tabs")
                 .default_keys("secondary-]"),
-            command("Threads", ShowThreads)
-                .description("Shows your projects and their threads")
-                .group("Workbench"),
             command("Left sidebar", ToggleLeftSidebar)
                 .description("Shows or hides the left sidebar")
                 .group("Workbench")
                 .default_keys("secondary-b"),
             command("File tree", ToggleFileTree)
                 .description("Shows or hides the project file tree")
-                .group("Workbench"),
+                .group("Workbench")
+                .default_keys("secondary-shift-e"),
             command("Right sidebar", ToggleRightSidebar)
                 .description("Shows or hides the right sidebar")
                 .group("Workbench")
