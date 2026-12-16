@@ -44,17 +44,14 @@ impl RenderOnce for Avatar {
             .map(|c| c.to_uppercase().collect::<String>())
             .unwrap_or_default()
             .into();
-        div()
-            .flex_none()
-            .size(size)
-            .child(match self.image {
-                Some(image) => img(image)
-                    .size(size)
-                    .rounded_full()
-                    .with_fallback(move || letter(initial.clone(), size, bg, fg))
-                    .into_any_element(),
-                None => letter(initial, size, bg, fg),
-            })
+        div().flex_none().size(size).child(match self.image {
+            Some(image) => img(image)
+                .size(size)
+                .rounded_full()
+                .with_fallback(move || letter(initial.clone(), size, bg, fg))
+                .into_any_element(),
+            None => letter(initial, size, bg, fg),
+        })
     }
 }
 
