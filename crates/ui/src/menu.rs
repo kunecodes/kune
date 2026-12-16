@@ -167,7 +167,6 @@ struct Overlay {
 pub struct Menu {
     entries: Vec<Entry>,
     min_width: Pixels,
-    /// Exact width, set by `DropdownMenu::match_trigger_width`; long labels truncate.
     width: Option<Pixels>,
     max_height: Option<Pixels>,
     /// Highlighted and scrolled into view when the menu opens.
@@ -220,6 +219,12 @@ impl Menu {
     /// Default 160px; the menu grows to fit its widest row.
     pub fn min_width(mut self, width: Pixels) -> Self {
         self.min_width = width;
+        self
+    }
+
+    /// Exact width, ignoring `min_width`; long labels truncate.
+    pub fn width(mut self, width: Pixels) -> Self {
+        self.width = Some(width);
         self
     }
 

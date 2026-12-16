@@ -24,6 +24,7 @@ use ui::{
 use workspace::Workspace;
 
 const WATCH_DEBOUNCE: Duration = Duration::from_millis(100);
+const MENU_WIDTH: f32 = 210.;
 
 // inotify needs a watch per folder, so on Linux only open folders are watched. Elsewhere one
 // recursive watch on the root is cheap and holds no handles on the subfolders.
@@ -927,6 +928,7 @@ fn hidden_files_item(this: &WeakEntity<FileTree>, cx: &App) -> MenuItem {
 fn file_menu(this: WeakEntity<FileTree>, target: Target, cx: &App) -> Menu {
     let action = |f: TargetAction| on_target(&this, &target, f);
     Menu::new()
+        .width(px(MENU_WIDTH))
         .item(
             MenuItem::new("New File")
                 .icon(IconName::DocumentAdd)
@@ -1251,6 +1253,7 @@ fn tree_menu(this: WeakEntity<FileTree>, root: PathBuf, cx: &App) -> Menu {
     };
     let action = |f: TargetAction| on_target(&this, &target, f);
     Menu::new()
+        .width(px(MENU_WIDTH))
         .item(
             MenuItem::new("New File")
                 .icon(IconName::DocumentAdd)
