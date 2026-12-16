@@ -1226,6 +1226,37 @@ fn short_of_full_access_is_the_users_own_sandbox() {
     assert_eq!(update["params"]["sandboxPolicy"], users);
 }
 
+// What sandbox the thread opened in, and the policy its first turn then has.
+fn first_turn_sandbox(config: RunConfig, opened: Value) -> Value {
+    let mut parser = Parser::new(SessionId::generate(), PathBuf::from(CWD), config, None)
+        .with_add_dirs(vec![PathBuf::from("/att"), PathBuf::from("/x")]);
+    parser.handshake();
+    parser.line(r#"{"id":0,"result":{}}"#);
+    parser.line(&line(
+        json!({"id": 1, "result": {"thread": {"id": "t1"}, "sandbox": opened}}),
+    ));
+    let turn = sent(&parser.send(vec![ContentBlock::Text { text: "hi".into() }]));
+    turn[0]["params"]["sandboxPolicy"].clone()
+}
+
+#[test]
+fn extra_folders_are_writable_in_a_workspace_sandbox() {
+    let users = json!({"type": "workspaceWrite", "networkAccess": true, "writableRoots": ["/x"]});
+    assert_eq!(
+        first_turn_sandbox(RunConfig::default(), users),
+        json!({"type": "workspaceWrite", "networkAccess": true, "writableRoots": ["/x", "/att"]})
+    );
+    let read_only = json!({"type": "readOnly"});
+    assert_eq!(
+        first_turn_sandbox(RunConfig::default(), read_only.clone()),
+        read_only
+    );
+    assert_eq!(
+        first_turn_sandbox(full_access(), json!({"type": "dangerFullAccess"})),
+        json!({"type": "dangerFullAccess"})
+    );
+}
+
 #[test]
 fn an_interrupt_stops_the_commands_still_running() {
     let mut parser = ready();

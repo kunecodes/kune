@@ -53,6 +53,8 @@ pub(super) struct Parser {
     last: Option<Tokens>,
     // The sandbox short of full access: the one the thread opened in, unless that was ours.
     sandbox: Value,
+    // Folders outside `cwd` it may write in too, like the attachments.
+    add_dirs: Vec<PathBuf>,
     // Codex's requests waiting on the user.
     approvals: Vec<Pending>,
     // Questions Codex asked; they don't hold up its turn, so they outlast it.
@@ -189,10 +191,16 @@ impl Parser {
             total: None,
             last: None,
             sandbox: workspace_write(),
+            add_dirs: Vec::new(),
             approvals: Vec::new(),
             questions: Vec::new(),
             compacted: None,
         }
+    }
+
+    pub(super) fn with_add_dirs(mut self, add_dirs: Vec<PathBuf>) -> Self {
+        self.add_dirs = add_dirs;
+        self
     }
 
     pub(super) fn handshake(&mut self) -> Actions {
@@ -442,11 +450,26 @@ impl Parser {
         }
     }
 
+    // Codex reads anywhere, so the extra folders only add where it may write.
     fn sandbox_policy(&self) -> Value {
-        match self.full_access() {
-            true => json!({ "type": "dangerFullAccess" }),
-            false => self.sandbox.clone(),
+        if self.full_access() {
+            return json!({ "type": "dangerFullAccess" });
         }
+        let mut sandbox = self.sandbox.clone();
+        if sandbox["type"] == "workspaceWrite" && !self.add_dirs.is_empty() {
+            let mut roots = sandbox["writableRoots"]
+                .as_array()
+                .cloned()
+                .unwrap_or_default();
+            for dir in &self.add_dirs {
+                let dir = json!(dir.to_string_lossy());
+                if !roots.contains(&dir) {
+                    roots.push(dir);
+                }
+            }
+            sandbox["writableRoots"] = json!(roots);
+        }
+        sandbox
     }
 
     // Applies to the running turn as well as the next.

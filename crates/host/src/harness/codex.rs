@@ -215,12 +215,16 @@ impl Harness for Codex {
                 model: None,
             });
         }
+        let add_dirs = (options.add_dirs.into_iter())
+            .filter(|dir| dir.is_dir())
+            .collect();
         let parser = Parser::new(
             options.session_id,
             options.cwd,
             options.config,
             options.resume,
-        );
+        )
+        .with_add_dirs(add_dirs);
         tokio::spawn(Process::new("codex", child, parser, io).run());
         Ok(session)
     }
