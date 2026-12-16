@@ -4,20 +4,22 @@ use std::{
 };
 
 use protocol::{
-    Access, Compaction, ContentBlock, ContextUsage, Item, ItemId, ItemKind, ItemStatus, RunConfig,
-    SessionId, ThreadDelta, ThreadEvent, Timestamp, TurnId, TurnOutcome, Usage,
+    Access, Approval, ApprovalDecision, ApprovalId, Compaction, ContentBlock, ContextUsage, Item,
+    ItemId, ItemKind, ItemStatus, RunConfig, SessionId, ThreadDelta, ThreadEvent, Timestamp,
+    ToolCall, TurnId, TurnOutcome, Usage,
 };
 use serde_json::{Value, json};
 
-use super::{cli::initialize_params, tools, wire};
+use super::{approvals, cli::initialize_params, tools, wire};
 use crate::harness::{
     HarnessInput, HarnessOutput,
     process::{Actions, Protocol},
 };
 
-// Short of full access: the user's own sandbox, asking only to go beyond it, which Kune
-// declines until it asks the user.
-const APPROVAL_POLICY: &str = "on-request";
+// Short of full access, in the user's own sandbox: supervised (and accepting edits) asks for
+// every command Codex doesn't know is safe; auto only for what goes beyond the sandbox.
+const SUPERVISED_POLICY: &str = "untrusted";
+const AUTO_POLICY: &str = "on-request";
 // What fast mode is on models with the `fast` speed tier.
 const FAST_TIER: &str = "fast";
 // Reasoning summaries as the model likes; some providers refuse `detailed`.
@@ -44,6 +46,15 @@ pub(super) struct Parser {
     last: Option<Tokens>,
     // The sandbox short of full access: the one the thread opened in, unless that was ours.
     sandbox: Value,
+    // Codex's requests waiting on the user.
+    approvals: Vec<Pending>,
+}
+
+struct Pending {
+    id: ApprovalId,
+    // The JSON-RPC ID to answer.
+    rpc_id: Value,
+    kind: approvals::Kind,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -149,6 +160,7 @@ impl Parser {
             total: None,
             last: None,
             sandbox: workspace_write(),
+            approvals: Vec::new(),
         }
     }
 
@@ -192,6 +204,14 @@ impl Parser {
             self.finish_turn(TurnOutcome::Interrupted, None, &mut actions);
             return actions;
         }
+        // What the turn waits on is withdrawn, so it can stop.
+        for pending in std::mem::take(&mut self.approvals) {
+            let response = approvals::cancel(&pending.kind);
+            actions
+                .stdin
+                .push(wire::response(&pending.rpc_id, response));
+            actions.event(resolved(pending.id, ApprovalDecision::Deny));
+        }
         self.send_interrupt(&mut actions);
         actions
     }
@@ -208,7 +228,7 @@ impl Parser {
         let method = message.get("method").and_then(Value::as_str);
         let params = message.get("params").unwrap_or(&Value::Null);
         match (message.get("id"), method) {
-            (Some(id), Some(method)) => self.server_request(id, method, &mut actions),
+            (Some(id), Some(method)) => self.server_request(id, method, params, &mut actions),
             (Some(id), None) => self.reply(id, &message, &mut actions),
             (None, Some(method)) => self.notification(method, params, &mut actions),
             (None, None) => {}
@@ -335,22 +355,31 @@ impl Parser {
         self.request(Request::StartTurn, "turn/start", params, actions);
     }
 
+    // No access, or one Codex doesn't offer, is the most careful.
+    fn access(&self) -> Access {
+        match self.config.access {
+            Some(access @ (Access::AcceptEdits | Access::Auto | Access::FullAccess)) => access,
+            _ => Access::Supervised,
+        }
+    }
+
     fn full_access(&self) -> bool {
-        self.config.access == Some(Access::FullAccess)
+        self.access() == Access::FullAccess
     }
 
     // Full access asks nothing but MCP elicitations: `never` would have Codex refuse those
     // itself, and the tools behind them fail.
     fn approval_policy(&self) -> Value {
-        match self.full_access() {
-            true => json!({ "granular": {
+        match self.access() {
+            Access::FullAccess => json!({ "granular": {
                 "mcp_elicitations": true,
                 "rules": false,
                 "sandbox_approval": false,
                 "request_permissions": false,
                 "skill_approval": false,
             }}),
-            false => json!(APPROVAL_POLICY),
+            Access::Auto => json!(AUTO_POLICY),
+            _ => json!(SUPERVISED_POLICY),
         }
     }
 
@@ -412,19 +441,83 @@ impl Parser {
         }
     }
 
-    // Approvals are declined until Kune asks the user; anything else is refused, since a
-    // request left unanswered holds up the turn.
-    fn server_request(&mut self, id: &Value, method: &str, actions: &mut Actions) {
-        let line = match method {
-            "item/commandExecution/requestApproval" | "item/fileChange/requestApproval" => {
-                wire::response(id, json!({ "decision": "decline" }))
-            }
-            _ => {
-                tracing::debug!(method, "refusing a codex request");
-                wire::error_response(id, wire::METHOD_NOT_FOUND, "unsupported by Kune")
-            }
+    // Approvals the access allows are answered here, the rest asked; anything else is refused,
+    // since a request left unanswered holds up the turn.
+    fn server_request(&mut self, id: &Value, method: &str, params: &Value, actions: &mut Actions) {
+        let codex_item = params["itemId"].as_str().unwrap_or_default();
+        let calls = self.calls(codex_item);
+        let Some(request) = approvals::request(method, params, self.access(), &calls, &self.cwd)
+        else {
+            tracing::debug!(method, "refusing a codex request");
+            let line = wire::error_response(id, wire::METHOD_NOT_FOUND, "unsupported by Kune");
+            actions.stdin.push(line);
+            return;
         };
-        actions.stdin.push(line);
+        if request.allowed {
+            let response = approvals::response(&request.kind, ApprovalDecision::Allow);
+            actions.stdin.push(wire::response(id, response));
+            return;
+        }
+        let item_id = (self.turn.as_ref()).and_then(|turn| turn.items.get(codex_item).copied());
+        let approval = Approval {
+            id: ApprovalId::generate(),
+            session_id: self.session_id,
+            item_id,
+            title: request.title,
+            detail: request.detail,
+            requested_at: Timestamp::now(),
+            questions: Vec::new(),
+        };
+        self.approvals.push(Pending {
+            id: approval.id,
+            rpc_id: id.clone(),
+            kind: request.kind,
+        });
+        actions.event(ThreadEvent::ApprovalRequested(approval));
+    }
+
+    // An item's calls still open, its parts in order.
+    fn calls(&self, codex_id: &str) -> Vec<ToolCall> {
+        (0..)
+            .map_while(|index| self.open_item(&part_key(codex_id, index)))
+            .filter_map(|item| match &item.kind {
+                ItemKind::ToolCall(call) => Some(call.clone()),
+                _ => None,
+            })
+            .collect()
+    }
+
+    pub(super) fn resolve(
+        &mut self,
+        approval_id: ApprovalId,
+        decision: ApprovalDecision,
+    ) -> Actions {
+        let mut actions = Actions::default();
+        let Some(pending) = self.take_approval(|pending| pending.id == approval_id) else {
+            return actions;
+        };
+        let response = approvals::response(&pending.kind, decision);
+        actions
+            .stdin
+            .push(wire::response(&pending.rpc_id, response));
+        actions.event(resolved(approval_id, decision));
+        actions
+    }
+
+    fn take_approval(&mut self, matches: impl Fn(&Pending) -> bool) -> Option<Pending> {
+        let index = self.approvals.iter().position(matches)?;
+        Some(self.approvals.remove(index))
+    }
+
+    // Withdrawn by Codex (the turn moved on without it), or every one as the turn ends.
+    fn drop_approvals(&mut self, rpc_id: Option<&Value>, actions: &mut Actions) {
+        let (dropped, kept) = std::mem::take(&mut self.approvals)
+            .into_iter()
+            .partition(|pending| rpc_id.is_none_or(|id| pending.rpc_id == *id));
+        self.approvals = kept;
+        for pending in dropped {
+            actions.event(resolved(pending.id, ApprovalDecision::Deny));
+        }
     }
 
     fn notification(&mut self, method: &str, params: &Value, actions: &mut Actions) {
@@ -464,6 +557,7 @@ impl Parser {
             }
             "thread/tokenUsage/updated" => self.token_usage(&params["tokenUsage"], actions),
             "turn/completed" => self.turn_completed(&params["turn"], actions),
+            "serverRequest/resolved" => self.drop_approvals(Some(&params["requestId"]), actions),
             // Nothing more comes of the turn.
             "thread/closed" => {
                 let message = "Codex closed the session.".to_owned();
@@ -688,6 +782,7 @@ impl Parser {
         let Some(turn) = self.turn.take() else {
             return;
         };
+        self.drop_approvals(None, actions);
         let leftover = match outcome {
             TurnOutcome::Interrupted => ItemStatus::Interrupted,
             _ => ItemStatus::Failed,
@@ -840,12 +935,25 @@ impl Protocol for Parser {
             HarnessInput::UserMessage(content) => self.send(content),
             HarnessInput::Interrupt => self.interrupt(),
             HarnessInput::SetAccess(access) => self.set_access(access),
-            HarnessInput::ResolveApproval { .. } | HarnessInput::Stop => Actions::default(),
+            HarnessInput::ResolveApproval {
+                approval_id,
+                decision,
+                ..
+            } => self.resolve(approval_id, decision),
+            HarnessInput::Stop => Actions::default(),
         }
     }
 
     fn line(&mut self, line: &str) -> Actions {
         Parser::line(self, line)
+    }
+}
+
+fn resolved(approval_id: ApprovalId, decision: ApprovalDecision) -> ThreadEvent {
+    ThreadEvent::ApprovalResolved {
+        approval_id,
+        decision,
+        at: Timestamp::now(),
     }
 }
 

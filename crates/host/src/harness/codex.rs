@@ -1,3 +1,4 @@
+mod approvals;
 mod cli;
 mod models;
 mod parser;
@@ -18,9 +19,12 @@ use super::{
     HarnessSession, StartOptions, cli::Binary, process::Process,
 };
 
-// Until Kune asks the user for Codex's approvals, short of full access is its sandbox, and
-// whatever needs more is declined.
-const ACCESS: [Access; 2] = [Access::Supervised, Access::FullAccess];
+const ACCESS: [Access; 4] = [
+    Access::Supervised,
+    Access::AcceptEdits,
+    Access::Auto,
+    Access::FullAccess,
+];
 
 // OpenAI's Codex CLI, through `codex app-server` (JSON-RPC over stdio).
 pub struct Codex {

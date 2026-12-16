@@ -110,10 +110,22 @@ fn content(input: &Value) -> Vec<ContentBlock> {
         .collect()
 }
 
+// How the recording answered Codex's request `id`, as the user's decision.
+fn recorded_decision(recorded: &[Value], id: &Value) -> Option<ApprovalDecision> {
+    let answer =
+        (recorded.iter()).find(|line| line.get("method").is_none() && line["id"] == *id)?;
+    Some(match answer["result"]["decision"].as_str()? {
+        "accept" => ApprovalDecision::Allow,
+        "acceptForSession" => ApprovalDecision::AllowForSession,
+        _ => ApprovalDecision::Deny,
+    })
+}
+
 // Feeds the recorded stdout through a parser. Before each reply to a request Kune hasn't
 // made, it plays the user's part the recording did (a message, an interrupt); requests that
-// aren't Kune's yet (`/compact`, steering) are left out. Every request Kune makes must be the
-// recording's with that ID: the same method, thread, turn and folder.
+// aren't Kune's yet (`/compact`, steering) are left out. An approval Kune asks for is answered
+// as the recording did. Every request Kune makes must be the recording's with that ID: the
+// same method, thread, turn and folder; every answer the recording gave too, Kune's the same.
 fn replay(fixture: &Fixture) -> Replay {
     let recorded: Vec<Value> = fixture.stdin.lines().map(json).collect();
     let resume = (requests(&recorded))
@@ -149,9 +161,31 @@ fn replay(fixture: &Fixture) -> Replay {
                 _ => {}
             }
         }
+        let from = outputs.len();
         take(parser.line(line), &mut outputs);
+        let asked = outputs[from..].iter().find_map(|output| match output {
+            HarnessOutput::Event(ThreadEvent::ApprovalRequested(approval)) => Some(approval.id),
+            _ => None,
+        });
+        if let Some(approval_id) = asked
+            && let Some(decision) = recorded_decision(&recorded, &value["id"])
+        {
+            take(parser.resolve(approval_id, decision), &mut outputs);
+        }
     }
 
+    let answers = |lines: &[Value]| -> Vec<Value> {
+        (lines.iter())
+            .filter(|line| line.get("method").is_none() && line.get("id").is_some())
+            .cloned()
+            .collect()
+    };
+    let recorded_answers = answers(&recorded);
+    for answer in answers(&written) {
+        if let Some(expected) = recorded_answers.iter().find(|r| r["id"] == answer["id"]) {
+            assert_eq!(answer, *expected);
+        }
+    }
     for request in requests(&written) {
         let expected = (requests(&recorded))
             .find(|r| r["id"] == request["id"])
@@ -235,6 +269,8 @@ fn labels(outputs: &[HarnessOutput]) -> Vec<String> {
                 }
                 // Checked in `context_follows_token_usage`.
                 ThreadEvent::ContextUpdated { .. } => continue,
+                ThreadEvent::ApprovalRequested(_) => "approval".into(),
+                ThreadEvent::ApprovalResolved { decision, .. } => format!("resolved {decision:?}"),
                 other => format!("{other:?}"),
             },
         };
@@ -289,10 +325,10 @@ fn plain_answers() {
         ]
     );
     let start = &replay.written[2]["params"];
-    assert_eq!(start["approvalPolicy"], APPROVAL_POLICY);
+    assert_eq!(start["approvalPolicy"], SUPERVISED_POLICY);
     assert_eq!(start.get("sandbox"), None, "the user's own");
     let turn = &replay.written[3]["params"];
-    assert_eq!(turn["approvalPolicy"], APPROVAL_POLICY);
+    assert_eq!(turn["approvalPolicy"], SUPERVISED_POLICY);
     assert_eq!(turn["sandboxPolicy"]["type"], "workspaceWrite");
     assert_eq!(replay.written[0]["params"]["clientInfo"]["name"], "kune");
 }
@@ -475,7 +511,8 @@ fn an_interrupt_cuts_the_answer_short() {
 }
 
 #[test]
-fn approvals_are_declined_until_kune_asks() {
+fn an_interrupt_withdraws_the_approval_asked() {
+    // The replay interrupts as the reply to `turn/interrupt` comes: after Codex declined.
     let replay = assert_events(
         &INTERRUPT_APPROVAL,
         &[
@@ -486,17 +523,20 @@ fn approvals_are_declined_until_kune_asks() {
             "delta",
             "completed assistant",
             "started tool",
+            "approval",
             "completed tool Failed",
+            "resolved Deny",
             "turn_completed Interrupted",
         ],
     );
-    let declined = (replay.written.iter())
+    let cancelled = (replay.written.iter())
         .find(|line| line.get("result").is_some())
         .unwrap();
     assert_eq!(
-        *declined,
-        json!({ "id": 0, "result": { "decision": "decline" } })
+        *cancelled,
+        json!({ "id": 0, "result": { "decision": "cancel" } })
     );
+    assert!(replay.state.pending_approvals.is_empty());
 }
 
 #[test]
@@ -838,7 +878,7 @@ fn full_access_runs_unsandboxed_until_it_is_switched_off() {
     assert_eq!(update["method"], "thread/settings/update");
     assert_eq!(
         update["params"],
-        json!({"threadId": "t1", "approvalPolicy": "on-request", "sandboxPolicy": {"type": "workspaceWrite"}})
+        json!({"threadId": "t1", "approvalPolicy": "untrusted", "sandboxPolicy": {"type": "workspaceWrite"}})
     );
 }
 
@@ -858,7 +898,12 @@ fn short_of_full_access_is_the_users_own_sandbox() {
     ));
     let turn = &sent(&parser.send(vec![ContentBlock::Text { text: "hi".into() }]))[0]["params"];
     assert_eq!(turn["sandboxPolicy"], users);
-    assert_eq!(turn["approvalPolicy"], "on-request");
+    assert_eq!(turn["approvalPolicy"], "untrusted");
+
+    // Auto asks only for what goes beyond the sandbox.
+    let update = &sent(&parser.input(HarnessInput::SetAccess(Access::Auto)))[0];
+    assert_eq!(update["params"]["approvalPolicy"], "on-request");
+    assert_eq!(update["params"]["sandboxPolicy"], users);
 }
 
 #[test]
@@ -943,6 +988,158 @@ fn a_closed_thread_or_a_failed_turn_says_why() {
         });
         assert_eq!(shown, Some(message), "{method}");
     }
+}
+
+#[test]
+fn approvals_are_asked_and_answered_as_recorded() {
+    let replay = replay(&APPROVAL);
+    let asked: Vec<&Approval> = (replay.events())
+        .filter_map(|event| match event {
+            ThreadEvent::ApprovalRequested(approval) => Some(approval),
+            _ => None,
+        })
+        .collect();
+    let titles: Vec<&str> = asked.iter().map(|a| a.title.as_str()).collect();
+    assert_eq!(
+        titles[..3],
+        [
+            "Run git log --oneline -1",
+            "Run git -c safe.directory=C:/repo log --oneline -1",
+            "Run git branch --show-current",
+        ]
+    );
+    // Each on the call it's about.
+    let calls: HashSet<ItemId> = (replay.state.items.iter())
+        .filter(|item| matches!(item.kind, ItemKind::ToolCall(_)))
+        .map(|item| item.id)
+        .collect();
+    assert!(
+        asked
+            .iter()
+            .all(|a| a.item_id.is_some_and(|id| calls.contains(&id)))
+    );
+    let decisions: Vec<ApprovalDecision> = (replay.events())
+        .filter_map(|event| match event {
+            ThreadEvent::ApprovalResolved { decision, .. } => Some(*decision),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        decisions[..3],
+        [
+            ApprovalDecision::Allow,
+            ApprovalDecision::Deny,
+            ApprovalDecision::AllowForSession
+        ]
+    );
+    assert_eq!(decisions.len(), asked.len());
+    assert!(replay.state.pending_approvals.is_empty());
+}
+
+// A command started in a running turn, and Codex asking about it as request `rpc_id`.
+fn asking(parser: &mut Parser, method: &str, params: Value, rpc_id: i64) -> Actions {
+    let mut params = params;
+    params["threadId"] = json!("t1");
+    params["itemId"] = json!("e1");
+    parser.line(&line(
+        json!({"id": rpc_id, "method": method, "params": params}),
+    ))
+}
+
+fn running(config: RunConfig) -> Parser {
+    let mut parser = Parser::new(SessionId::generate(), PathBuf::from(CWD), config, None);
+    parser.handshake();
+    parser.line(r#"{"id":0,"result":{}}"#);
+    parser.line(r#"{"id":1,"result":{"thread":{"id":"t1"}}}"#);
+    parser.send(vec![ContentBlock::Text { text: "hi".into() }]);
+    parser.line(&line(json!({"id": 2, "result": {"turn": {"id": "u1"}}})));
+    parser.line(&line(json!({"method": "item/started", "params": {"threadId": "t1", "item": {"type": "commandExecution", "id": "e1", "command": "bash -lc 'git push'", "status": "inProgress", "commandActions": []}}})));
+    parser
+}
+
+const COMMAND_APPROVAL: &str = "item/commandExecution/requestApproval";
+
+#[test]
+fn the_access_answers_what_it_allows() {
+    let mut parser = running(full_access());
+    let allowed = asking(
+        &mut parser,
+        COMMAND_APPROVAL,
+        json!({"command": "git push"}),
+        9,
+    );
+    assert!(allowed.outputs.is_empty());
+    assert_eq!(
+        sent(&allowed),
+        [json!({"id": 9, "result": {"decision": "accept"}})]
+    );
+
+    let accepting = RunConfig {
+        access: Some(Access::AcceptEdits),
+        ..RunConfig::default()
+    };
+    let mut parser = running(accepting);
+    let edit = json!({"changes": []});
+    let allowed = asking(&mut parser, "item/fileChange/requestApproval", edit, 9);
+    assert_eq!(sent(&allowed)[0]["result"]["decision"], "accept");
+    let asked = asking(
+        &mut parser,
+        COMMAND_APPROVAL,
+        json!({"command": "git push"}),
+        10,
+    );
+    assert!(asked.stdin.is_empty());
+    assert_eq!(labels(&asked.outputs), ["approval"]);
+}
+
+#[test]
+fn an_answer_goes_back_once() {
+    let mut parser = running(RunConfig::default());
+    let asked = asking(
+        &mut parser,
+        COMMAND_APPROVAL,
+        json!({"command": "git push"}),
+        9,
+    );
+    let Some(HarnessOutput::Event(ThreadEvent::ApprovalRequested(approval))) =
+        asked.outputs.first()
+    else {
+        panic!("not asked: {:?}", asked.outputs);
+    };
+    assert_eq!(approval.title, "Run git push");
+    let answered = parser.resolve(approval.id, ApprovalDecision::AllowForSession);
+    assert_eq!(
+        sent(&answered),
+        [json!({"id": 9, "result": {"decision": "acceptForSession"}})]
+    );
+    assert_eq!(labels(&answered.outputs), ["resolved AllowForSession"]);
+    assert!(
+        parser
+            .resolve(approval.id, ApprovalDecision::Deny)
+            .stdin
+            .is_empty()
+    );
+}
+
+#[test]
+fn codex_or_the_turns_end_withdraws_what_was_asked() {
+    let mut parser = running(RunConfig::default());
+    asking(&mut parser, COMMAND_APPROVAL, json!({"command": "a"}), 9);
+    asking(&mut parser, COMMAND_APPROVAL, json!({"command": "b"}), 10);
+    let withdrawn = parser.line(&line(
+        json!({"method": "serverRequest/resolved", "params": {"threadId": "t1", "requestId": 9}}),
+    ));
+    assert_eq!(labels(&withdrawn.outputs), ["resolved Deny"]);
+    assert!(withdrawn.stdin.is_empty());
+    let ended = parser.line(&line(json!({"method": "turn/completed", "params": {"threadId": "t1", "turn": {"id": "u1", "status": "completed"}}})));
+    assert_eq!(
+        labels(&ended.outputs),
+        [
+            "resolved Deny",
+            "completed tool Failed",
+            "turn_completed Completed"
+        ]
+    );
 }
 
 #[test]
