@@ -1,11 +1,5 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512">
   <title>Kune</title>
-  <path d="M256 0C410 0 450 0 481 31C512 62 512 102 512 256C512 410 512 450 481 481C450 512 410 512 256 512C102 512 62 512 31 481C0 450 0 410 0 256C0 102 0 62 31 31C62 0 102 0 256 0Z" fill="#131313"/>
-  <g transform="translate(-8 0)" stroke-linecap="round">
-    <line x1="218" y1="264" x2="358" y2="380" stroke="#f1eee6" stroke-width="72"/>
-    <line x1="218" y1="248" x2="358" y2="132" stroke="#131313" stroke-width="108"/>
-    <line x1="218" y1="248" x2="358" y2="132" stroke="#f1eee6" stroke-width="72"/>
-    <line x1="172" y1="136" x2="172" y2="376" stroke="#131313" stroke-width="108"/>
-    <line x1="172" y1="136" x2="172" y2="376" stroke="#f1eee6" stroke-width="72"/>
-  </g>
+  <rect width="512" height="512" rx="112" fill="#131313"/>
+  <path d="M58 144H118V268A54 54 0 0 0 226 268V244A114 114 0 0 1 454 244V368H394V244A54 54 0 0 0 286 244V268A114 114 0 0 1 58 268Z" fill="#f1eee6"/>
 </svg>
