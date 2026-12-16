@@ -19,7 +19,7 @@ use protocol::{Access, HarnessId, HarnessInfo, HarnessStatus, HostPath, Skill};
 use self::{cli::Probe, models::Catalog, parser::Parser};
 use super::{
     GenerateOptions, Generation, Harness, HarnessCheck, HarnessError, HarnessFuture, HarnessOutput,
-    HarnessSession, StartOptions, cli::Binary, process::Process,
+    HarnessSession, SignIn, StartOptions, cli::Binary, process::Process,
 };
 
 const ACCESS: [Access; 4] = [
@@ -34,6 +34,7 @@ pub struct Codex {
     binary: Binary,
     // From `model/list` (it depends on the account), at `load` and each `check`.
     catalog: Arc<RwLock<Catalog>>,
+    releases_url: Option<String>,
 }
 
 impl Codex {
@@ -45,7 +46,14 @@ impl Codex {
         Self {
             binary: Binary::new("codex", path),
             catalog: Arc::default(),
+            releases_url: Some(cli::RELEASES_URL.to_owned()),
         }
+    }
+
+    // `latest_version` answers `None` instead of asking npm.
+    pub fn without_update_check(mut self) -> Self {
+        self.releases_url = None;
+        self
     }
 
     fn catalog(&self) -> Catalog {
@@ -155,6 +163,28 @@ impl Harness for Codex {
                 },
             }
         })
+    }
+
+    fn latest_version(&self) -> HarnessFuture<Result<Option<String>, HarnessError>> {
+        match self.releases_url.clone() {
+            Some(url) => Box::pin(cli::latest_version(url)),
+            None => Box::pin(std::future::ready(Ok(None))),
+        }
+    }
+
+    fn sign_in(&self) -> HarnessFuture<Result<SignIn, HarnessError>> {
+        let binary = self.binary.found();
+        Box::pin(async move { cli::sign_in(binary.ok_or_else(Self::not_installed)?).await })
+    }
+
+    fn sign_out(&self) -> HarnessFuture<Result<(), HarnessError>> {
+        let binary = self.binary.found();
+        Box::pin(async move { cli::sign_out(binary.ok_or_else(Self::not_installed)?).await })
+    }
+
+    fn update(&self) -> HarnessFuture<Result<(), HarnessError>> {
+        let binary = self.binary.found();
+        Box::pin(async move { cli::update(binary.ok_or_else(Self::not_installed)?).await })
     }
 
     fn set_path(&self, path: Option<PathBuf>) {

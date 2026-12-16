@@ -1,6 +1,6 @@
 use std::{
     collections::VecDeque,
-    path::Path,
+    path::{Path, PathBuf},
     process::Stdio,
     sync::{Arc, Mutex},
     time::Duration,
@@ -14,9 +14,16 @@ use tokio::{
 };
 
 use super::{models::Catalog, skills, wire};
-use crate::harness::cli::{last_lines, parse_version};
+use crate::harness::{
+    HarnessError, SignIn,
+    cli::{self, Printed, http_get, last_lines, parse_version, sign_in_page, signed_in},
+};
 
 const PROBE_TIMEOUT: Duration = Duration::from_secs(15);
+const UPDATE_TIMEOUT: Duration = Duration::from_secs(10 * 60);
+const RELEASES_TIMEOUT: Duration = Duration::from_secs(10);
+// The latest release, as npm has it; Homebrew's cask can lag behind.
+pub(super) const RELEASES_URL: &str = "https://registry.npmjs.org/@openai/codex/latest";
 // A guard against a cursor that never ends.
 const MAX_MODEL_PAGES: usize = 10;
 // What's kept of stderr: the app-server logs at INFO whatever `RUST_LOG` says.
@@ -56,6 +63,63 @@ pub(super) async fn version(binary: &Path) -> Option<String> {
         .ok()?
         .ok()?;
     parse_version(&String::from_utf8_lossy(&output.stdout))
+}
+
+async fn run(binary: &Path, args: &[&str], timeout: Duration) -> Result<(), HarnessError> {
+    let mut command = command(binary);
+    command.args(args);
+    let output = match tokio::time::timeout(timeout, command.output()).await {
+        Ok(Ok(output)) => output,
+        Ok(Err(error)) => return Err(failed(format!("Couldn't run Codex: {error}"))),
+        Err(_) => return Err(failed("Codex didn't answer in time.")),
+    };
+    match output.status.success() {
+        true => Ok(()),
+        false => Err(failed(cli::complaint("Codex", &output))),
+    }
+}
+
+fn failed(message: impl Into<String>) -> HarnessError {
+    HarnessError::Failed(message.into())
+}
+
+pub(super) async fn sign_out(binary: PathBuf) -> Result<(), HarnessError> {
+    run(&binary, &["logout"], PROBE_TIMEOUT).await
+}
+
+// Through npm, Homebrew or the standalone installer, whichever installed it.
+pub(super) async fn update(binary: PathBuf) -> Result<(), HarnessError> {
+    run(&binary, &["update"], UPDATE_TIMEOUT).await
+}
+
+pub(super) async fn latest_version(url: String) -> Result<Option<String>, HarnessError> {
+    let fetch = move || {
+        let body = http_get(&url, RELEASES_TIMEOUT)?;
+        let json: Value = serde_json::from_str(&body).map_err(|error| failed(error.to_string()))?;
+        Ok(json["version"].as_str().and_then(parse_version))
+    };
+    tokio::task::spawn_blocking(fetch)
+        .await
+        .map_err(|_| failed("The host is stopping."))?
+}
+
+// `codex login` opens the browser on a page that hands the login back to its own localhost
+// listener, printing the page's URL for when the browser didn't open.
+pub(super) async fn sign_in(binary: PathBuf) -> Result<SignIn, HarnessError> {
+    let mut child = command(&binary)
+        .arg("login")
+        .spawn()
+        .map_err(|error| failed(format!("Couldn't run Codex: {error}")))?;
+    let printed = Printed::collect(&mut child);
+    let url = sign_in_page(&mut child, &printed, "Codex").await?;
+    Ok(SignIn {
+        done: Box::pin({
+            let url = url.clone();
+            async move { signed_in(child, printed, &url).await }
+        }),
+        url: Some(url),
+        code: None,
+    })
 }
 
 pub(super) async fn account(probe: &mut Probe) -> Result<HarnessAccount, String> {
@@ -377,8 +441,10 @@ mod tests {
     }
 
     #[tokio::test]
-    #[ignore = "runs this machine's codex"]
+    #[ignore = "asks npm and runs this machine's codex"]
     async fn the_real_cli_answers() {
+        let latest = latest_version(RELEASES_URL.into()).await.unwrap();
+        assert!(latest.is_some_and(|v| v.contains('.')));
         let binary = which::which("codex").expect("codex on PATH");
         assert!(version(&binary).await.is_some());
         let mut probe = Probe::start(&binary).await.unwrap();

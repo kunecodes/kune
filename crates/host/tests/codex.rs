@@ -1,6 +1,7 @@
 // The Codex adapter's process handling. This binary is its own fake `codex`: run as
 // `codex app-server`, it plays the part described by files in its working directory (see
-// `fake_app_server`); otherwise it runs the tests below.
+// `fake_app_server`); `login` and `logout` succeed, `update` fails; otherwise it runs the
+// tests below.
 
 mod common;
 
@@ -37,6 +38,9 @@ const TESTS: &[(&str, Test)] = &[
     ("reports_its_version_and_account", || {
         Box::pin(reports_its_version_and_account())
     }),
+    ("signs_in_and_out_and_updates", || {
+        Box::pin(signs_in_and_out_and_updates())
+    }),
     ("generates_text_on_a_thread_of_its_own", || {
         Box::pin(generates_text_on_a_thread_of_its_own())
     }),
@@ -70,9 +74,27 @@ fn main() -> ExitCode {
             ExitCode::SUCCESS
         }
         Some("app-server") => fake_app_server(),
+        Some("login") => {
+            println!("Starting local login server on http://localhost:1455.");
+            println!("If your browser did not open, navigate to this URL to authenticate:\n");
+            println!("{SIGN_IN_URL}\n");
+            std::thread::sleep(Duration::from_millis(200));
+            println!("Successfully logged in");
+            ExitCode::SUCCESS
+        }
+        Some("logout") => {
+            println!("Successfully logged out");
+            ExitCode::SUCCESS
+        }
+        Some("update") => {
+            eprintln!("Could not detect the Codex installation method.");
+            ExitCode::FAILURE
+        }
         _ => run_tests(&args, TESTS, IGNORED),
     }
 }
+
+const SIGN_IN_URL: &str = "https://auth.openai.com/oauth/authorize?client_id=x&state=y";
 
 // Acts on `behavior`, logging what it reads to `stdin`:
 // - `replay`: prints `recording.jsonl`, holding each reply back until it has read the request
@@ -325,6 +347,27 @@ async fn reports_its_version_and_account() {
     assert_eq!(info.default_model.as_deref(), Some("big"));
     let exe = std::env::current_exe().unwrap();
     assert!(same_dir(info.status.path.unwrap().as_path(), exe.as_path()));
+}
+
+async fn signs_in_and_out_and_updates() {
+    let codex = fake().without_update_check();
+    assert_eq!(codex.latest_version().await.unwrap(), None);
+
+    let sign_in = codex.sign_in().await.unwrap();
+    assert_eq!(sign_in.url.as_deref(), Some(SIGN_IN_URL));
+    assert!(sign_in.code.is_none());
+    sign_in.done.await.unwrap();
+    codex.sign_out().await.unwrap();
+    let Err(HarnessError::Failed(error)) = codex.update().await else {
+        panic!("the fake's update fails");
+    };
+    assert_eq!(error, "Could not detect the Codex installation method.");
+
+    let missing = Codex::new(Some(Path::new("/nonexistent/codex")));
+    assert!(matches!(
+        missing.sign_in().await,
+        Err(HarnessError::NotInstalled(_))
+    ));
 }
 
 async fn generates_text_on_a_thread_of_its_own() {

@@ -1,8 +1,19 @@
 use std::{
     path::{Path, PathBuf},
-    process::Stdio,
-    sync::{Arc, RwLock, RwLockReadGuard, RwLockWriteGuard},
+    process::{Output, Stdio},
+    sync::{Arc, Mutex, MutexGuard, RwLock, RwLockReadGuard, RwLockWriteGuard},
+    time::Duration,
 };
+
+use tokio::{
+    io::{AsyncRead, AsyncReadExt},
+    process::Child,
+};
+
+use super::HarnessError;
+
+const SIGN_IN_START_TIMEOUT: Duration = Duration::from_secs(30);
+const SIGN_IN_TIMEOUT: Duration = Duration::from_secs(10 * 60);
 
 // Without this, a GUI app spawning a console program flashes a window.
 #[cfg(windows)]
@@ -127,6 +138,19 @@ pub(super) fn last_lines(text: &str) -> String {
     lines[lines.len().saturating_sub(4)..].join(" ")
 }
 
+// The last lines a command printed, else its exit status.
+pub(super) fn complaint(name: &str, output: &Output) -> String {
+    let stderr = last_lines(&String::from_utf8_lossy(&output.stderr));
+    if !stderr.is_empty() {
+        return stderr;
+    }
+    let stdout = last_lines(&String::from_utf8_lossy(&output.stdout));
+    if !stdout.is_empty() {
+        return stdout;
+    }
+    format!("{name} exited with {}.", output.status)
+}
+
 pub(super) fn strip_ansi(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
     let mut chars = text.chars().peekable();
@@ -156,9 +180,146 @@ pub(super) fn strip_ansi(text: &str) -> String {
     out
 }
 
+// Blocking. ring is deprecated for its lack of post-quantum key exchange, which a public
+// version number doesn't need; aws-lc-rs needs CMake and NASM to build on Windows.
+#[allow(deprecated)]
+pub(super) fn http_get(url: &str, timeout: Duration) -> Result<String, HarnessError> {
+    let failed = |error: ureq::Error| HarnessError::Failed(error.to_string());
+    let provider = Arc::new(rustls::crypto::ring::default_provider());
+    let tls = ureq::tls::TlsConfig::builder()
+        .provider(ureq::tls::TlsProvider::Rustls)
+        .unversioned_rustls_crypto_provider(provider)
+        .build();
+    let agent: ureq::Agent = ureq::Agent::config_builder()
+        .timeout_global(Some(timeout))
+        .tls_config(tls)
+        .build()
+        .into();
+    let mut response = agent.get(url).call().map_err(failed)?;
+    response.body_mut().read_to_string().map_err(failed)
+}
+
+// What a CLI prints to stdout and stderr, as one text.
+#[derive(Clone, Default)]
+pub(super) struct Printed(Arc<Mutex<String>>);
+
+impl Printed {
+    pub(super) fn collect(child: &mut Child) -> Self {
+        let printed = Self::default();
+        if let Some(stdout) = child.stdout.take() {
+            tokio::spawn(printed.clone().read(stdout));
+        }
+        if let Some(stderr) = child.stderr.take() {
+            tokio::spawn(printed.clone().read(stderr));
+        }
+        printed
+    }
+
+    async fn read(self, mut reader: impl AsyncRead + Unpin) {
+        let mut buf = [0u8; 4096];
+        while let Ok(n) = reader.read(&mut buf).await {
+            if n == 0 {
+                break;
+            }
+            self.text().push_str(&String::from_utf8_lossy(&buf[..n]));
+        }
+    }
+
+    pub(super) fn text(&self) -> MutexGuard<'_, String> {
+        self.0.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    // The last lines printed after the last `marker`, or all of them without it.
+    fn last_lines_after(&self, marker: &str) -> String {
+        let text = self.text();
+        let after = (text.rsplit_once(marker)).map_or(text.as_str(), |(_, rest)| rest);
+        last_lines(after)
+    }
+}
+
+// The URL a sign-in command prints for when the browser didn't open.
+pub(super) async fn sign_in_page(
+    child: &mut Child,
+    printed: &Printed,
+    name: &str,
+) -> Result<String, HarnessError> {
+    let failed = HarnessError::Failed;
+    let deadline = tokio::time::Instant::now() + SIGN_IN_START_TIMEOUT;
+    loop {
+        if let Some(url) = sign_in_url(&printed.text()) {
+            return Ok(url);
+        }
+        if let Ok(Some(_)) = child.try_wait() {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+            let message = last_lines(&printed.text());
+            return Err(failed(if message.is_empty() {
+                format!("{name} stopped before showing a sign-in page.")
+            } else {
+                message
+            }));
+        }
+        if tokio::time::Instant::now() >= deadline {
+            return Err(failed(format!("{name} didn't show a sign-in page.")));
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+}
+
+// Waits for the sign-in command to exit. Failing, the error is what it printed after
+// `marker`, so not the page's URL or a prompt.
+pub(super) async fn signed_in(
+    mut child: Child,
+    printed: Printed,
+    marker: &str,
+) -> Result<(), HarnessError> {
+    let failed = HarnessError::Failed;
+    let status = match tokio::time::timeout(SIGN_IN_TIMEOUT, child.wait()).await {
+        Ok(Ok(status)) => status,
+        Ok(Err(error)) => return Err(failed(error.to_string())),
+        Err(_) => return Err(failed("The sign-in timed out.".into())),
+    };
+    // Lets the readers take in the last of what it printed.
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    if status.success() {
+        return Ok(());
+    }
+    let message = printed.last_lines_after(marker);
+    Err(failed(if message.is_empty() {
+        "The sign-in failed. Try again.".into()
+    } else {
+        message
+    }))
+}
+
+// Only a URL followed by whitespace, so one still arriving isn't taken half-written.
+fn sign_in_url(output: &str) -> Option<String> {
+    let text = strip_ansi(output);
+    let start = text.find("https://")?;
+    let rest = &text[start..];
+    let end = rest.find(char::is_whitespace)?;
+    Some(rest[..end].to_owned())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn finds_the_whole_sign_in_url() {
+        let printed = "If the browser didn't open, visit: \u{1b}[1mhttps://claude.com/oauth?x=1";
+        assert_eq!(sign_in_url(printed), None);
+        let printed = format!("{printed}\u{1b}[0m\nPaste code here if prompted > ");
+        assert_eq!(
+            sign_in_url(&printed).as_deref(),
+            Some("https://claude.com/oauth?x=1")
+        );
+        let codex = "Starting local login server on http://localhost:1455.\nIf your browser did \
+            not open, navigate to this URL to authenticate:\n\nhttps://auth.openai.com/oauth?a=b\n";
+        assert_eq!(
+            sign_in_url(codex).as_deref(),
+            Some("https://auth.openai.com/oauth?a=b")
+        );
+    }
 
     #[test]
     fn reads_versions() {

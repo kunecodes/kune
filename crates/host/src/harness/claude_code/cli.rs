@@ -1,26 +1,24 @@
 use std::{
     path::{Path, PathBuf},
     process::{Output, Stdio},
-    sync::{Arc, Mutex, MutexGuard},
+    sync::Arc,
     time::Duration,
 };
 
 use protocol::HarnessAccount;
 use serde_json::Value;
 use tokio::{
-    io::{AsyncRead, AsyncReadExt, AsyncWriteExt},
+    io::AsyncWriteExt,
     process::{ChildStdin, Command},
 };
 
 use crate::harness::{
     CodeSubmitter, HarnessError, HarnessFuture, SignIn,
-    cli::{last_lines, parse_version, strip_ansi},
+    cli::{self, Printed, http_get, parse_version, sign_in_page, signed_in},
 };
 
 const PROBE_TIMEOUT: Duration = Duration::from_secs(15);
 const UPDATE_TIMEOUT: Duration = Duration::from_secs(10 * 60);
-const SIGN_IN_START_TIMEOUT: Duration = Duration::from_secs(30);
-const SIGN_IN_TIMEOUT: Duration = Duration::from_secs(10 * 60);
 const RELEASES_TIMEOUT: Duration = Duration::from_secs(10);
 pub(super) const RELEASES_URL: &str = "https://downloads.claude.ai/claude-code-releases";
 const CODE_PROMPT: &str = "Paste code here if prompted";
@@ -52,17 +50,8 @@ fn failed(message: impl Into<String>) -> HarnessError {
     HarnessError::Failed(message.into())
 }
 
-// The last lines it printed, else its exit status.
 fn complaint(output: &Output) -> String {
-    let stderr = last_lines(&String::from_utf8_lossy(&output.stderr));
-    if !stderr.is_empty() {
-        return stderr;
-    }
-    let stdout = last_lines(&String::from_utf8_lossy(&output.stdout));
-    if !stdout.is_empty() {
-        return stdout;
-    }
-    format!("Claude Code exited with {}.", output.status)
+    cli::complaint("Claude Code", output)
 }
 
 pub(super) async fn version(binary: &Path) -> Option<String> {
@@ -111,35 +100,13 @@ pub(super) async fn update(binary: PathBuf) -> Result<(), HarnessError> {
 }
 
 pub(super) async fn latest_version(base: String) -> Result<Option<String>, HarnessError> {
-    tokio::task::spawn_blocking(move || fetch_latest(&base))
+    let fetch = move || {
+        let body = http_get(&format!("{base}/{}", release_channel()), RELEASES_TIMEOUT)?;
+        Ok(parse_version(&body))
+    };
+    tokio::task::spawn_blocking(fetch)
         .await
         .map_err(|_| failed("The host is stopping."))?
-}
-
-// ring is deprecated for its lack of post-quantum key exchange, which a public version
-// number doesn't need; aws-lc-rs needs CMake and NASM to build on Windows.
-#[allow(deprecated)]
-fn fetch_latest(base: &str) -> Result<Option<String>, HarnessError> {
-    let provider = Arc::new(rustls::crypto::ring::default_provider());
-    let tls = ureq::tls::TlsConfig::builder()
-        .provider(ureq::tls::TlsProvider::Rustls)
-        .unversioned_rustls_crypto_provider(provider)
-        .build();
-    let agent: ureq::Agent = ureq::Agent::config_builder()
-        .timeout_global(Some(RELEASES_TIMEOUT))
-        .tls_config(tls)
-        .build()
-        .into();
-    let url = format!("{base}/{}", release_channel());
-    let mut response = agent
-        .get(&url)
-        .call()
-        .map_err(|error| failed(error.to_string()))?;
-    let body = response
-        .body_mut()
-        .read_to_string()
-        .map_err(|error| failed(error.to_string()))?;
-    Ok(parse_version(&body))
 }
 
 pub(super) fn config_dir() -> Option<PathBuf> {
@@ -169,82 +136,39 @@ pub(super) async fn sign_in(binary: PathBuf) -> Result<SignIn, HarnessError> {
     let mut child = command
         .spawn()
         .map_err(|error| failed(format!("Couldn't run Claude Code: {error}")))?;
-    let (Some(stdin), Some(stdout), Some(stderr)) =
-        (child.stdin.take(), child.stdout.take(), child.stderr.take())
-    else {
+    let Some(stdin) = child.stdin.take() else {
         return Err(failed("Couldn't talk to Claude Code."));
     };
-    let output = Arc::new(Mutex::new(String::new()));
-    tokio::spawn(collect(stdout, output.clone()));
-    tokio::spawn(collect(stderr, output.clone()));
-
-    let deadline = tokio::time::Instant::now() + SIGN_IN_START_TIMEOUT;
-    let url = loop {
-        if let Some(url) = sign_in_url(&lock(&output)) {
-            break url;
-        }
-        if let Ok(Some(_)) = child.try_wait() {
-            tokio::time::sleep(Duration::from_millis(50)).await;
-            let message = last_lines(&lock(&output));
-            return Err(failed(if message.is_empty() {
-                "Claude Code stopped before showing a sign-in page.".into()
-            } else {
-                message
-            }));
-        }
-        if tokio::time::Instant::now() >= deadline {
-            return Err(failed("Claude Code didn't show a sign-in page."));
-        }
-        tokio::time::sleep(Duration::from_millis(100)).await;
-    };
+    let printed = Printed::collect(&mut child);
+    let url = sign_in_page(&mut child, &printed, "Claude Code").await?;
 
     let stdin = Arc::new(tokio::sync::Mutex::new(stdin));
     let code: CodeSubmitter = {
-        let output = output.clone();
+        let printed = printed.clone();
         Arc::new(
             move |code: String| -> HarnessFuture<Result<(), HarnessError>> {
-                Box::pin(submit(stdin.clone(), output.clone(), code))
+                Box::pin(submit(stdin.clone(), printed.clone(), code))
             },
         )
     };
-    let done = Box::pin(async move {
-        let status = match tokio::time::timeout(SIGN_IN_TIMEOUT, child.wait()).await {
-            Ok(Ok(status)) => status,
-            Ok(Err(error)) => return Err(failed(error.to_string())),
-            Err(_) => return Err(failed("The sign-in timed out.")),
-        };
-        // Lets the readers take in the last of what it printed.
-        tokio::time::sleep(Duration::from_millis(50)).await;
-        if status.success() {
-            return Ok(());
-        }
-        let output = lock(&output).clone();
-        let after = (output.rsplit_once(CODE_PROMPT)).map_or(output.as_str(), |(_, rest)| rest);
-        let message = last_lines(after);
-        Err(failed(if message.is_empty() {
-            "The sign-in failed. Try again.".into()
-        } else {
-            message
-        }))
-    });
     Ok(SignIn {
         url: Some(url),
         code: Some(code),
-        done,
+        done: Box::pin(signed_in(child, printed, CODE_PROMPT)),
     })
 }
 
 // The page's code is `code#state`. The CLI answers a bad one at once and keeps waiting.
 async fn submit(
     stdin: Arc<tokio::sync::Mutex<ChildStdin>>,
-    output: Arc<Mutex<String>>,
+    printed: Printed,
     code: String,
 ) -> Result<(), HarnessError> {
     let code = code.trim();
     if (code.split_once('#')).is_none_or(|(code, state)| code.is_empty() || state.is_empty()) {
         return Err(HarnessError::InvalidCode(INVALID_CODE.into()));
     }
-    let seen = lock(&output).len();
+    let seen = printed.text().len();
     let mut stdin = stdin.lock().await;
     stdin
         .write_all(format!("{code}\n").as_bytes())
@@ -253,33 +177,10 @@ async fn submit(
     let _ = stdin.flush().await;
     drop(stdin);
     tokio::time::sleep(Duration::from_millis(300)).await;
-    if (lock(&output).get(seen..)).is_some_and(|new| new.contains("Invalid code")) {
+    if (printed.text().get(seen..)).is_some_and(|new| new.contains("Invalid code")) {
         return Err(HarnessError::InvalidCode(INVALID_CODE.into()));
     }
     Ok(())
-}
-
-async fn collect(mut reader: impl AsyncRead + Unpin, output: Arc<Mutex<String>>) {
-    let mut buf = [0u8; 4096];
-    while let Ok(n) = reader.read(&mut buf).await {
-        if n == 0 {
-            break;
-        }
-        lock(&output).push_str(&String::from_utf8_lossy(&buf[..n]));
-    }
-}
-
-fn lock(output: &Mutex<String>) -> MutexGuard<'_, String> {
-    output.lock().unwrap_or_else(|e| e.into_inner())
-}
-
-// Only a URL followed by whitespace, so one still arriving isn't taken half-written.
-fn sign_in_url(output: &str) -> Option<String> {
-    let text = strip_ansi(output);
-    let start = text.find("https://")?;
-    let rest = &text[start..];
-    let end = rest.find(char::is_whitespace)?;
-    Some(rest[..end].to_owned())
 }
 
 fn parse_account(text: &str) -> Option<HarnessAccount> {
@@ -393,17 +294,6 @@ mod tests {
         assert!(!parse_account(r#"{"loggedIn": false}"#).unwrap().signed_in);
         assert!(parse_account("not json").is_none());
         assert!(parse_account(r#"{"email": "a@b.c"}"#).is_none());
-    }
-
-    #[test]
-    fn finds_the_whole_sign_in_url() {
-        let printed = "If the browser didn't open, visit: \u{1b}[1mhttps://claude.com/oauth?x=1";
-        assert_eq!(sign_in_url(printed), None);
-        let printed = format!("{printed}\u{1b}[0m\n{CODE_PROMPT} > ");
-        assert_eq!(
-            sign_in_url(&printed).as_deref(),
-            Some("https://claude.com/oauth?x=1")
-        );
     }
 
     #[tokio::test]
