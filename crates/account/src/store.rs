@@ -14,8 +14,18 @@ fn keychain_service() -> &'static str {
     }
 }
 
+// The keychain is shared by every copy of the app, but each data folder is its own device
+// with its own session, so a custom one gets its own entry.
+fn keychain_user() -> String {
+    if paths::is_custom_home() {
+        format!("{KEYCHAIN_USER}:{}", paths::home_dir().display())
+    } else {
+        KEYCHAIN_USER.to_owned()
+    }
+}
+
 fn entry() -> Result<keyring::Entry, AccountError> {
-    keyring::Entry::new(keychain_service(), KEYCHAIN_USER)
+    keyring::Entry::new(keychain_service(), &keychain_user())
         .map_err(|error| AccountError::Keychain(error.to_string()))
 }
 

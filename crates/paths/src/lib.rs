@@ -18,16 +18,24 @@ pub fn ensure_dirs() -> io::Result<()> {
     Ok(())
 }
 
+fn custom_home() -> Option<PathBuf> {
+    std::env::var_os("KUNE_HOME")
+        .filter(|dir| !dir.is_empty())
+        .map(PathBuf::from)
+}
+
+// Set with `KUNE_HOME`, e.g. for a second copy of the app on the same machine.
+pub fn is_custom_home() -> bool {
+    custom_home().is_some()
+}
+
 pub fn home_dir() -> &'static Path {
     static DIR: LazyLock<PathBuf> = LazyLock::new(|| {
-        std::env::var_os("KUNE_HOME")
-            .filter(|dir| !dir.is_empty())
-            .map(PathBuf::from)
-            .unwrap_or_else(|| {
-                std::env::home_dir()
-                    .expect("no home directory")
-                    .join(dir_name())
-            })
+        custom_home().unwrap_or_else(|| {
+            std::env::home_dir()
+                .expect("no home directory")
+                .join(dir_name())
+        })
     });
     &DIR
 }
