@@ -49,7 +49,7 @@ fn model(entry: &Value) -> Option<ModelInfo> {
     let speeds = entry["additionalSpeedTiers"].as_array();
     Some(ModelInfo {
         id: id.to_owned(),
-        label: text("displayName").unwrap_or_else(|| id.to_owned()),
+        label: short_label(&text("displayName").unwrap_or_else(|| id.to_owned())),
         description: text("description"),
         default_effort: entry["defaultReasoningEffort"]
             .as_str()
@@ -57,6 +57,31 @@ fn model(entry: &Value) -> Option<ModelInfo> {
         efforts,
         fast_mode: (speeds.into_iter().flatten()).any(|speed| speed == "fast"),
     })
+}
+
+// "GPT-6.3-Astra" or "gpt-6-luna" → "6.3 Astra", "6 Luna": the picker already shows OpenAI's mark.
+fn short_label(name: &str) -> String {
+    let rest = match name.get(..4) {
+        Some(prefix)
+            if prefix.eq_ignore_ascii_case("gpt-") || prefix.eq_ignore_ascii_case("gpt ") =>
+        {
+            &name[4..]
+        }
+        _ => return name.to_owned(),
+    };
+    let words: Vec<String> = (rest.split(['-', ' ']))
+        .filter(|word| !word.is_empty())
+        .map(|word| {
+            let mut chars = word.chars();
+            chars.next().map_or_else(String::new, |first| {
+                first.to_uppercase().chain(chars).collect()
+            })
+        })
+        .collect();
+    if words.is_empty() {
+        return name.to_owned();
+    }
+    words.join(" ")
 }
 
 fn effort_from(value: &str) -> Option<Effort> {
@@ -127,7 +152,7 @@ mod tests {
             [
                 ModelInfo {
                     id: "gpt-6.3-astra".into(),
-                    label: "GPT-6.3-Astra".into(),
+                    label: "6.3 Astra".into(),
                     description: Some("Our most capable and intuitive model.".into()),
                     efforts: vec![
                         Effort::Low,
@@ -141,7 +166,7 @@ mod tests {
                 },
                 ModelInfo {
                     id: "gpt-6-luna".into(),
-                    label: "gpt-6-luna".into(),
+                    label: "6 Luna".into(),
                     description: None,
                     efforts: vec![Effort::Low, Effort::Max],
                     fast_mode: false,
@@ -150,5 +175,13 @@ mod tests {
             ]
         );
         assert_eq!(Catalog::parse(&[json!({})]), Catalog::default());
+    }
+
+    #[test]
+    fn shortens_gpt_labels() {
+        assert_eq!(short_label("GPT-6.1 Terra"), "6.1 Terra");
+        assert_eq!(short_label("GPT-6-Sol"), "6 Sol");
+        assert_eq!(short_label("GPT-"), "GPT-");
+        assert_eq!(short_label("o4-mini"), "o4-mini");
     }
 }
