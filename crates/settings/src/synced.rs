@@ -1,6 +1,6 @@
 use std::collections::BTreeMap;
 
-use gpui::Global;
+use gpui::{Global, Pixels, px};
 use serde::{Deserialize, Serialize};
 
 use crate::VERSION;
@@ -28,6 +28,28 @@ pub struct SyncedSettings {
     // whatever asks.
     pub text_generation_model: Option<ModelRef>,
     pub time_format: TimeFormat,
+    pub chat_width: ChatWidth,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ChatWidth {
+    Narrow,
+    #[default]
+    Medium,
+    Wide,
+    Full,
+}
+
+impl ChatWidth {
+    pub fn max_width(self) -> Option<Pixels> {
+        match self {
+            ChatWidth::Narrow => Some(px(640.)),
+            ChatWidth::Medium => Some(px(760.)),
+            ChatWidth::Wide => Some(px(960.)),
+            ChatWidth::Full => None,
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -57,6 +79,7 @@ impl Default for SyncedSettings {
             default_access: None,
             text_generation_model: None,
             time_format: TimeFormat::default(),
+            chat_width: ChatWidth::default(),
         }
     }
 }

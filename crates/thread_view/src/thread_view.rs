@@ -20,7 +20,7 @@ use protocol::{
     HarnessId, HarnessInfo, HostPath, Item, ItemId, ItemKind, ItemStatus, ProjectId, RunConfig,
     Skill, ThreadId,
 };
-use settings::Settings;
+use settings::{ChatWidth, Settings, SyncedSettings};
 use theme::ActiveTheme;
 use ui::{
     Button, ButtonSize, ButtonVariant, Color, Icon, IconName, IconSize, InputSize, Lightbox,
@@ -44,7 +44,6 @@ use crate::{
     title::{clean_generated, conversation_title_prompt, title_from_message, title_prompt},
 };
 
-const COLUMN_WIDTH: Pixels = px(760.);
 const SIDE_PADDING: Pixels = px(20.);
 // How long a running turn sits with nothing live before its status says "Thinking": the gap
 // between one call ending and the next starting would otherwise blink it in and out.
@@ -231,6 +230,7 @@ pub struct ThreadView {
     // Created from this view's draft: nothing to load, so the start screen stays until the
     // first item arrives instead of flashing a spinner.
     fresh: bool,
+    chat_width: ChatWidth,
     focus_handle: FocusHandle,
     _subscriptions: Vec<Subscription>,
 }
@@ -332,6 +332,15 @@ impl ThreadView {
             ),
             cx.observe(&host_store, |_, _, cx| cx.notify()),
             cx.observe(&status, |_, _, cx| cx.notify()),
+            // The list keeps rows' heights; a new column width rewraps them.
+            cx.observe_global::<SyncedSettings>(|this, cx| {
+                let width = cx.settings().chat_width;
+                if this.chat_width != width {
+                    this.chat_width = width;
+                    this.list.remeasure();
+                    cx.notify();
+                }
+            }),
             cx.subscribe_in(
                 &composer,
                 window,
@@ -398,6 +407,7 @@ impl ThreadView {
             thumbnails: Thumbnails::default(),
             viewer: None,
             fresh: false,
+            chat_width: cx.settings().chat_width,
             focus_handle: cx.focus_handle(),
             _subscriptions,
         }
@@ -1679,7 +1689,7 @@ impl ThreadView {
         };
         let before = ix.checked_sub(1).and_then(|prev| self.blocks.get(prev));
         let after = self.blocks.get(ix + 1);
-        let row = column(content)
+        let row = column(content, cx)
             .pt(before.map_or(px(20.), |before| between(before, block)))
             .pb(after.map_or(px(20.), |after| between(block, after)));
         // On the padded row, so moving between an answer's rows never leaves it.
@@ -1791,6 +1801,7 @@ impl ThreadView {
                         ),
                     )
                     .child(self.composer_card(window, cx)),
+                cx,
             ))
             .into_any_element()
     }
@@ -2039,7 +2050,7 @@ impl Render for ThreadView {
             root.children(self.header(cx))
                 .child(self.timeline(cx))
                 .child(
-                    column(self.composer_card(window, cx))
+                    column(self.composer_card(window, cx), cx)
                         .flex_none()
                         .pb(px(16.)),
                 )
@@ -2093,13 +2104,19 @@ fn drop_overlay(cx: &App) -> impl IntoElement {
         )
 }
 
-fn column(content: impl IntoElement) -> Div {
+fn column(content: impl IntoElement, cx: &App) -> Div {
+    let max_width = cx.settings().chat_width.max_width();
     div()
         .w_full()
         .flex()
         .justify_center()
         .px(SIDE_PADDING)
-        .child(div().w_full().max_w(COLUMN_WIDTH).child(content))
+        .child(
+            div()
+                .w_full()
+                .when_some(max_width, |this, width| this.max_w(width))
+                .child(content),
+        )
 }
 
 fn centered(content: impl IntoElement) -> AnyElement {

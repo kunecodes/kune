@@ -44,6 +44,7 @@ Keys are snake_case. `#[serde(default)]` on each struct fills every missing key 
 | `default_access` | the access new threads start with, as the protocol spells it (`"full_access"`); set to the last level picked (see [`thread_view`](thread_view.md#access)). `null` leaves it to the harness | `null` |
 | `text_generation_model` | `ModelRef { harness, model }` (harness ID, model ID): the model short text (titles, commit messages) is written with, picked in [settings_ui](settings_ui.md). `null` leaves it to the feature | `null` |
 | `time_format` | `TimeFormat`: `"24h"` ("14:32") or `"12h"` ("2:32 PM"), how clock times read (a message's time in [`thread_view`](thread_view.md)) | `"24h"` |
+| `chat_width` | `ChatWidth`: `"narrow"` (640px), `"medium"` (760px), `"wide"` (960px) or `"full"` (no max), the max width of a thread's column (see [`thread_view`](thread_view.md)); `ChatWidth::max_width()` gives it | `"medium"` |
 
 `DeviceSettings`. Things that differ between machines:
 

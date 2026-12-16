@@ -10,7 +10,7 @@ use gpui::{
 };
 use model_picker::{ModelPicker, TriggerState, harness_mark};
 use protocol::{HarnessId, RunConfig};
-use settings::{ModelRef, Settings, SyncedSettings, TimeFormat};
+use settings::{ChatWidth, ModelRef, Settings, SyncedSettings, TimeFormat};
 use theme::{ActiveTheme, Theme};
 
 use crate::OpenThreadHandler;
@@ -95,6 +95,11 @@ impl Category {
                     "Time format",
                     &["clock", "12-hour", "24-hour", "am", "pm", "timestamp"],
                     time_format_row,
+                ),
+                Item::new(
+                    "Chat width",
+                    &["column", "wide", "narrow", "full", "layout", "thread", "messages"],
+                    chat_width_row,
                 ),
             ],
             Category::Keyboard => keymap::commands(cx).iter().map(shortcut_item).collect(),
@@ -377,6 +382,33 @@ fn time_format_row(cx: &App) -> AnyElement {
                 .on_change(|format: &TimeFormat, _, cx| {
                     let format = *format;
                     cx.update_settings(|settings| settings.time_format = format);
+                }),
+        ),
+    )
+}
+
+fn chat_width_row(cx: &App) -> AnyElement {
+    let options = vec![
+        SelectOption::new(ChatWidth::Narrow, "Narrow"),
+        SelectOption::new(ChatWidth::Medium, "Medium"),
+        SelectOption::new(ChatWidth::Wide, "Wide"),
+        SelectOption::new(ChatWidth::Full, "Full width"),
+    ];
+    let current = cx.settings().chat_width;
+    let modified = current != ChatWidth::default();
+
+    setting_row(
+        "Chat width",
+        "How wide a thread's messages and composer get",
+        modified,
+        |cx| cx.update_settings(|settings| settings.chat_width = ChatWidth::default()),
+        div().w(px(180.)).child(
+            Select::new("settings-chat-width", options)
+                .value(Some(current))
+                .full_width(true)
+                .on_change(|width: &ChatWidth, _, cx| {
+                    let width = *width;
+                    cx.update_settings(|settings| settings.chat_width = width);
                 }),
         ),
     )

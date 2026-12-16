@@ -1,6 +1,6 @@
 # thread_view
 
-One open thread, or a new thread's draft, as a workspace tab: the timeline above, the composer below, both in a centered reading column (760px max, 20px side padding). With no items yet (a draft, or an empty thread), the composer sits in the middle instead (see [Start screen](#start-screen)).
+One open thread, or a new thread's draft, as a workspace tab: the timeline above, the composer below, both in a centered reading column (20px side padding; its max width is `settings.chat_width`: 640 / 760 / 960px or none, and changing it remeasures the timeline's rows). With no items yet (a draft, or an empty thread), the composer sits in the middle instead (see [Start screen](#start-screen)).
 
 ```
 ┌───────────────────────────────────────────────┐
