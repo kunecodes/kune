@@ -17,6 +17,7 @@ hex = "0.4.3"
 ignore = "0.4"
 image = { version = "0.25.10", default-features = false, features = ["png", "bmp", "tiff"] }
 interprocess = "2.4.11"
+jiff = "0.2.46"
 keyring = "4.2.0"
 pulldown-cmark = { version = "0.13.6", default-features = false }
 rand_core = "0.10"

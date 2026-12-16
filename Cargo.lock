@@ -5984,6 +5984,7 @@ dependencies = [
  "host",
  "identity",
  "image",
+ "jiff",
  "keymap",
  "markdown",
  "model_picker",

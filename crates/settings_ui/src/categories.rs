@@ -10,7 +10,7 @@ use gpui::{
 };
 use model_picker::{ModelPicker, TriggerState, harness_mark};
 use protocol::{HarnessId, RunConfig};
-use settings::{ModelRef, Settings, SyncedSettings};
+use settings::{ModelRef, Settings, SyncedSettings, TimeFormat};
 use theme::{ActiveTheme, Theme};
 
 use crate::OpenThreadHandler;
@@ -89,11 +89,14 @@ impl Category {
 
     pub fn items(self, open_thread: Option<&OpenThreadHandler>, cx: &App) -> Vec<Item> {
         match self {
-            Category::Appearance => vec![Item::new(
-                "Theme",
-                &["color", "colour", "dark", "light"],
-                theme_row,
-            )],
+            Category::Appearance => vec![
+                Item::new("Theme", &["color", "colour", "dark", "light"], theme_row),
+                Item::new(
+                    "Time format",
+                    &["clock", "12-hour", "24-hour", "am", "pm", "timestamp"],
+                    time_format_row,
+                ),
+            ],
             Category::Keyboard => keymap::commands(cx).iter().map(shortcut_item).collect(),
             Category::Providers => crate::providers::items(cx),
             Category::Chats => vec![Item::new(
@@ -349,6 +352,31 @@ fn theme_row(cx: &App) -> AnyElement {
                 .on_change(|stem: &SharedString, _, cx| {
                     let stem = stem.to_string();
                     cx.update_settings(|settings| settings.theme = stem);
+                }),
+        ),
+    )
+}
+
+fn time_format_row(cx: &App) -> AnyElement {
+    let options = vec![
+        SelectOption::new(TimeFormat::TwentyFourHour, "24-hour (14:32)"),
+        SelectOption::new(TimeFormat::TwelveHour, "12-hour (2:32 PM)"),
+    ];
+    let current = cx.settings().time_format;
+    let modified = current != TimeFormat::default();
+
+    setting_row(
+        "Time format",
+        "How times read, like a message's",
+        modified,
+        |cx| cx.update_settings(|settings| settings.time_format = TimeFormat::default()),
+        div().w(px(180.)).child(
+            Select::new("settings-time-format", options)
+                .value(Some(current))
+                .full_width(true)
+                .on_change(|format: &TimeFormat, _, cx| {
+                    let format = *format;
+                    cx.update_settings(|settings| settings.time_format = format);
                 }),
         ),
     )

@@ -51,6 +51,7 @@ A `bare` `ui::Modal`, `XLarge` (880px) by 560px, split in two. Sized like the ap
 | Group | Category | Setting | Control | Writes |
 | --- | --- | --- | --- | --- |
 | Interface | Appearance | Theme | `Select` of `theme::builtin_names()`, labeled by each theme's `name` | `settings.theme` |
+| Interface | Appearance | Time format | `Select`: "24-hour (14:32)" or "12-hour (2:32 PM)" | `settings.time_format` |
 | Interface | Keyboard | One per [`keymap`](keymap.md) command, under its group | `ui::ShortcutInput` | `settings.keybindings` via `keymap::set_keys` |
 | Agents | Providers | Per harness: a header, Account, Version, and its binary | see [Providers](#providers) | `settings.device.harness_paths` |
 | Agents | Chats | Text generation | `ModelPicker` (model only), see [Chats](#chats) | `settings.text_generation_model` |

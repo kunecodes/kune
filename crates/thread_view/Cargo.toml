@@ -6,6 +6,7 @@ edition.workspace = true
 [dependencies]
 gpui.workspace = true
 image.workspace = true
+jiff.workspace = true
 serde_json.workspace = true
 tracing.workspace = true
 assets = { path = "../assets" }

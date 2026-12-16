@@ -15,6 +15,7 @@ use protocol::{
     Attachment, Compaction, ContentBlock, Item, ItemId, ItemKind, ItemStatus, Timestamp, ToolCall,
     ToolKind, TurnId,
 };
+use settings::{Settings, TimeFormat};
 use theme::ActiveTheme;
 use ui::{
     Button, ButtonSize, ButtonVariant, Color, DotSpinner, DotSpinnerMode, Icon, IconName, IconSize,
@@ -56,17 +57,25 @@ pub(crate) struct Timeline<'a> {
     pub heights: &'a Heights,
     pub now: Instant,
     pub status: Option<&'a TurnStatus>,
-    pub copied: Option<Copied>,
-    pub hovered_message: Option<ItemId>,
+    pub copied: Option<MessageKey>,
+    pub hovered: Option<MessageKey>,
     pub selection: &'a TextSelection,
     pub thumbnails: &'a Thumbnails,
     pub viewing: bool,
 }
 
+// A message with its own actions (time, copy): a user message, or a finished turn's answer.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub(crate) enum Copied {
+pub(crate) enum MessageKey {
     Answer(TurnId),
     Message(ItemId),
+}
+
+impl Timeline<'_> {
+    // Actions show while their message is hovered, and stay while they say "Copied".
+    fn actions_shown(&self, key: MessageKey) -> bool {
+        self.copied == Some(key) || self.hovered == Some(key)
+    }
 }
 
 // The row under a running turn.
@@ -155,13 +164,7 @@ pub(crate) fn render_block(
             )
         }
         Block::Footer { turn, answer } => {
-            let text = answer_text(&timeline.items[answer.clone()]);
-            footer(
-                *turn,
-                text,
-                timeline.copied == Some(Copied::Answer(*turn)),
-                cx,
-            )
+            footer(*turn, &timeline.items[answer.clone()], timeline, cx)
         }
         Block::Interrupted(at) => timeline_marker(
             LabeledDivider::new(format!("interrupted-{at}"), "Interrupted")
@@ -211,28 +214,91 @@ fn answer_text(items: &[Item]) -> String {
     texts.collect::<Vec<_>>().join("\n\n")
 }
 
-// Actions on a finished turn's answer; one for now.
-fn footer(turn: TurnId, answer: String, copied: bool, cx: &Context<ThreadView>) -> AnyElement {
+// A finished turn's answer's actions, under it.
+fn footer(
+    turn: TurnId,
+    answer: &[Item],
+    timeline: &Timeline,
+    cx: &Context<ThreadView>,
+) -> AnyElement {
+    let key = MessageKey::Answer(turn);
+    let last = answer.last().expect("an answer has messages");
+    let at = last.completed_at.unwrap_or(last.created_at);
     let copy = copy_button(
         format!("copy-answer-{turn}"),
-        copied,
-        Copied::Answer(turn),
-        answer,
+        timeline.copied == Some(key),
+        key,
+        answer_text(answer),
         cx,
     );
-    div()
+    let actions = div()
         .ml(px(-5.))
         .flex()
         .items_center()
         .gap(px(2.))
         .child(copy)
+        .child(message_time(at, cx));
+    fade_in(
+        format!("answer-{turn}-actions"),
+        timeline.actions_shown(key),
+        actions,
+    )
+}
+
+fn message_time(at: Timestamp, cx: &App) -> impl IntoElement {
+    div()
+        .flex_none()
+        .text_size(NOTE)
+        .text_color(faint(cx))
+        .child(clock(
+            at,
+            Timestamp::now(),
+            &jiff::tz::TimeZone::system(),
+            cx.settings().time_format,
+        ))
+}
+
+// Fades in and out on a critically damped spring, the `ui` toggles' (about 150ms).
+fn fade_in(id: String, shown: bool, content: impl IntoElement) -> AnyElement {
+    let spring =
+        SpringAnimation::new(SpringConfig::new(900., 60., 1.)).to(if shown { 1. } else { 0. });
+    div()
+        .flex_none()
+        .child(content)
+        .with_spring(id, spring, |this, shown: f32| {
+            this.opacity(shown.clamp(0., 1.))
+        })
         .into_any_element()
+}
+
+// A message's time: "14:32" today, "Dec 14, 14:32" this year, "Dec 14 2025, 14:32" before.
+fn clock(at: Timestamp, now: Timestamp, tz: &jiff::tz::TimeZone, format: TimeFormat) -> String {
+    let zoned = |at: Timestamp| {
+        jiff::Timestamp::from_millisecond(at.0)
+            .ok()
+            .map(|at| at.to_zoned(tz.clone()))
+    };
+    let (Some(at), Some(now)) = (zoned(at), zoned(now)) else {
+        return String::new();
+    };
+    let time = match format {
+        TimeFormat::TwentyFourHour => "%H:%M",
+        TimeFormat::TwelveHour => "%-I:%M %p",
+    };
+    let date = if at.date() == now.date() {
+        ""
+    } else if at.year() == now.year() {
+        "%b %-d, "
+    } else {
+        "%b %-d %Y, "
+    };
+    at.strftime(&format!("{date}{time}")).to_string()
 }
 
 fn copy_button(
     id: String,
     copied: bool,
-    key: Copied,
+    key: MessageKey,
     text: String,
     cx: &Context<ThreadView>,
 ) -> AnyElement {
@@ -1218,7 +1284,9 @@ fn message_pills(content: &[ContentBlock]) -> (String, Vec<ui::Pill>) {
 
 // A user message taller than this many lines shows that many until "Show more".
 const MESSAGE_LINES: f32 = 6.;
-const MESSAGE_LINE: Pixels = px(21.);
+const MESSAGE_LINE: Pixels = px(22.);
+// User and assistant messages, a step above the rest of the timeline.
+const MESSAGE_TEXT: Pixels = px(14.);
 
 // The text is laid out whole and measured each frame; until it's measured it's cut to the
 // collapsed height anyway, so a long message never draws whole for a frame.
@@ -1341,29 +1409,30 @@ fn user_message(
         )
     });
 
-    let copied = timeline.copied == Some(Copied::Message(id));
+    let key = MessageKey::Message(id);
     let copy = copy_button(
         format!("copy-message-{id}"),
-        copied,
-        Copied::Message(id),
+        timeline.copied == Some(key),
+        key,
         text,
         cx,
     );
-    let shown = copied || timeline.hovered_message == Some(id);
-    let spring =
-        SpringAnimation::new(SpringConfig::new(900., 60., 1.)).to(if shown { 1. } else { 0. });
+    let actions = div()
+        .flex()
+        .items_center()
+        .gap(px(2.))
+        .child(message_time(item.created_at, cx))
+        .child(copy);
     let bubble_row = div()
-        .id(ElementId::Name(format!("user-{id}").into()))
         .w_full()
         .flex()
         .justify_end()
         .items_end()
         .gap(px(4.))
-        .on_hover(cx.listener(move |this, over: &bool, _, cx| this.hover_message(id, *over, cx)))
-        .child(div().flex_none().child(copy).with_spring(
-            format!("user-{id}-copy-fade"),
-            spring,
-            |this, shown: f32| this.opacity(shown.clamp(0., 1.)),
+        .child(fade_in(
+            format!("user-{id}-actions"),
+            timeline.actions_shown(key),
+            actions,
         ))
         .child(
             div()
@@ -1372,7 +1441,7 @@ fn user_message(
                 .py(px(8.))
                 .rounded(px(12.))
                 .bg(raised)
-                .text_size(TextSize::default().px())
+                .text_size(MESSAGE_TEXT)
                 .line_height(MESSAGE_LINE)
                 .text_color(colors.text)
                 .child(frame.child(body).children(fade))
@@ -1403,7 +1472,9 @@ fn assistant_message(
             render_markdown_in(
                 markdown,
                 format!("markdown-{}", item.id),
-                MarkdownStyle::default(),
+                MarkdownStyle {
+                    text_size: MESSAGE_TEXT,
+                },
                 selection,
                 cx,
             )
@@ -1448,6 +1519,20 @@ fn error_banner(message: &str, cx: &App) -> AnyElement {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn clock_adds_the_date_only_when_it_is_not_today() {
+        let at = |s: &str| Timestamp(s.parse::<jiff::Timestamp>().unwrap().as_millisecond());
+        let now = at("2026-12-16T18:00:00Z");
+        let clock = |s: &str, format| clock(at(s), now, &jiff::tz::TimeZone::UTC, format);
+        let (h24, h12) = (TimeFormat::TwentyFourHour, TimeFormat::TwelveHour);
+        assert_eq!(clock("2026-12-16T09:05:00Z", h24), "09:05");
+        assert_eq!(clock("2026-12-16T09:05:00Z", h12), "9:05 AM");
+        assert_eq!(clock("2026-12-16T00:30:00Z", h12), "12:30 AM");
+        assert_eq!(clock("2026-12-04T23:59:00Z", h24), "Dec 4, 23:59");
+        assert_eq!(clock("2026-12-04T23:59:00Z", h12), "Dec 4, 11:59 PM");
+        assert_eq!(clock("2025-03-01T14:32:00Z", h24), "Mar 1 2025, 14:32");
+    }
 
     #[test]
     fn old_file_mentions_keep_their_copy_text_and_skip_email_addresses() {

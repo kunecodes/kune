@@ -27,6 +27,16 @@ pub struct SyncedSettings {
     // The model short text (titles, commit messages) is written with. `None` leaves it to
     // whatever asks.
     pub text_generation_model: Option<ModelRef>,
+    pub time_format: TimeFormat,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum TimeFormat {
+    #[default]
+    #[serde(rename = "24h")]
+    TwentyFourHour,
+    #[serde(rename = "12h")]
+    TwelveHour,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -46,6 +56,7 @@ impl Default for SyncedSettings {
             starred_models: Vec::new(),
             default_access: None,
             text_generation_model: None,
+            time_format: TimeFormat::default(),
         }
     }
 }

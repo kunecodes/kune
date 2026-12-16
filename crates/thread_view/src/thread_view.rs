@@ -7,18 +7,18 @@ use std::{
 
 use client::{Client, ClientError, ConnectionStatus, HostStore, ThreadStore, ThreadStoreEvent};
 use gpui::{
-    AnyElement, App, AppContext, ClipboardEntry, ClipboardItem, Context, Div, Entity, EventEmitter,
-    ExternalPaths, FocusHandle, Focusable, FollowMode, FontWeight, Image, InteractiveElement,
-    IntoElement, ListAlignment, ListState, MouseButton, ParentElement, PathPromptOptions, Pixels,
-    Render, SharedString, Styled, Subscription, Task, Window, div, list, prelude::FluentBuilder,
-    px,
+    AnyElement, App, AppContext, ClipboardEntry, ClipboardItem, Context, Div, ElementId, Entity,
+    EventEmitter, ExternalPaths, FocusHandle, Focusable, FollowMode, FontWeight, Image,
+    InteractiveElement, IntoElement, ListAlignment, ListState, MouseButton, ParentElement,
+    PathPromptOptions, Pixels, Render, SharedString, StatefulInteractiveElement, Styled,
+    Subscription, Task, Window, div, list, prelude::FluentBuilder, px,
 };
 use markdown::Markdown;
 use model_picker::ModelPicker;
 use protocol::{
     Access, ApprovalDecision, ApprovalId, AttachmentKind, ContentBlock, DEFAULT_THREAD_TITLE,
-    HarnessId, HarnessInfo, HostPath, ItemId, ItemKind, ItemStatus, ProjectId, RunConfig, Skill,
-    ThreadId,
+    HarnessId, HarnessInfo, HostPath, Item, ItemId, ItemKind, ItemStatus, ProjectId, RunConfig,
+    Skill, ThreadId,
 };
 use settings::Settings;
 use theme::ActiveTheme;
@@ -40,7 +40,7 @@ use crate::{
     mention_menu::{FilePicked, MentionMenu},
     motion::{self, Heights, Measured, Motion},
     questions::QuestionForm,
-    timeline::{self, Copied, Timeline, TurnStatus},
+    timeline::{self, MessageKey, Timeline, TurnStatus},
     title::{clean_generated, title_from_message, title_prompt},
 };
 
@@ -207,9 +207,10 @@ pub struct ThreadView {
     // Re-renders each second while a turn runs, for its elapsed time.
     ticker: Option<Task<()>>,
     // What was just copied, while its button shows a check.
-    copied: Option<Copied>,
-    // The user message whose row the mouse is over; its copy button fades in.
-    hovered_message: Option<ItemId>,
+    copied: Option<MessageKey>,
+    // The row the mouse is over and its message, whose actions fade in. An answer spans its
+    // messages' rows and its footer's, so leaving one row only clears what that row set.
+    hovered: Option<(Block, MessageKey)>,
     // Parsed when a row renders, so deltas between frames cost one parse.
     markdown: HashMap<ItemId, Markdown>,
     // Over the whole timeline, a row per block.
@@ -395,7 +396,7 @@ impl ThreadView {
             idle: None,
             ticker: None,
             copied: None,
-            hovered_message: None,
+            hovered: None,
             markdown: HashMap::new(),
             selection,
             answering: HashSet::new(),
@@ -641,19 +642,46 @@ impl ThreadView {
         }
     }
 
-    pub(crate) fn hover_message(&mut self, id: ItemId, over: bool, cx: &mut Context<Self>) {
+    fn hover_row(&mut self, block: Block, key: MessageKey, over: bool, cx: &mut Context<Self>) {
         let hovered = match over {
-            true => Some(id),
-            false if self.hovered_message == Some(id) => None,
+            true => Some((block, key)),
+            false if self.hovered.as_ref().is_some_and(|(b, _)| *b == block) => None,
             false => return,
         };
-        if self.hovered_message != hovered {
-            self.hovered_message = hovered;
+        if self.hovered != hovered {
+            self.hovered = hovered;
             cx.notify();
         }
     }
 
-    pub(crate) fn copy(&mut self, copied: Copied, text: String, cx: &mut Context<Self>) {
+    // The message whose actions a row's hover shows: a user message's own, or for an answer's
+    // messages and its footer, the answer's.
+    fn message_key(&self, ix: usize, items: &[Item]) -> Option<MessageKey> {
+        match self.blocks.get(ix)? {
+            Block::Footer { turn, .. } => Some(MessageKey::Answer(*turn)),
+            Block::Item(item_ix) => {
+                let item = items.get(*item_ix)?;
+                match item.kind {
+                    ItemKind::UserMessage { .. } => Some(MessageKey::Message(item.id)),
+                    ItemKind::AssistantMessage { .. } => {
+                        match self.blocks[ix + 1..]
+                            .iter()
+                            .find(|b| !matches!(b, Block::Item(_)))
+                        {
+                            Some(Block::Footer { turn, answer }) if answer.contains(item_ix) => {
+                                Some(MessageKey::Answer(*turn))
+                            }
+                            _ => None,
+                        }
+                    }
+                    _ => None,
+                }
+            }
+            _ => None,
+        }
+    }
+
+    pub(crate) fn copy(&mut self, copied: MessageKey, text: String, cx: &mut Context<Self>) {
         cx.write_to_clipboard(ClipboardItem::new_string(text));
         self.copied = Some(copied);
         cx.notify();
@@ -1626,7 +1654,7 @@ impl ThreadView {
             now,
             status: self.turn_status.as_ref(),
             copied: self.copied,
-            hovered_message: self.hovered_message,
+            hovered: self.hovered.as_ref().map(|(_, key)| *key),
             selection: &self.selection,
             thumbnails: &self.thumbnails,
             viewing: self.viewer.as_ref().is_some_and(|viewer| viewer.open),
@@ -1644,6 +1672,22 @@ impl ThreadView {
         let row = column(content)
             .pt(before.map_or(px(20.), |before| between(before, block)))
             .pb(after.map_or(px(20.), |after| between(block, after)));
+        // On the padded row, so moving between an answer's rows never leaves it.
+        let row = match self.message_key(ix, items) {
+            Some(key) => {
+                let id = match block {
+                    Block::Footer { turn, .. } => format!("footer-{turn}"),
+                    _ => format!("row-{}", items[block.items().start].id),
+                };
+                let block = block.clone();
+                row.id(ElementId::Name(id.into()))
+                    .on_hover(cx.listener(move |this, over: &bool, _, cx| {
+                        this.hover_row(block.clone(), key, *over, cx)
+                    }))
+                    .into_any_element()
+            }
+            None => row.into_any_element(),
+        };
         match self.worked_motion(ix) {
             Some(motion) => {
                 let key = Measured::Row(items[block.items().start].id);
