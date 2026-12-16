@@ -41,7 +41,7 @@ use crate::{
     motion::{self, Heights, Measured, Motion},
     questions::QuestionForm,
     timeline::{self, MessageKey, Timeline, TurnStatus},
-    title::{clean_generated, title_from_message, title_prompt},
+    title::{clean_generated, conversation_title_prompt, title_from_message, title_prompt},
 };
 
 const COLUMN_WIDTH: Pixels = px(760.);
@@ -2141,6 +2141,47 @@ fn auto_title(thread_id: ThreadId, title: AutoTitle, cx: &mut App) {
         });
     })
     .detach();
+}
+
+/// Titles the thread anew from its conversation with the text generation model, replacing
+/// whatever title it has. Failures are logged; the task ends either way.
+pub fn generate_title(thread_id: ThreadId, cx: &mut App) -> Task<()> {
+    let client = Client::global(cx);
+    let loaded = client.load_thread(thread_id, cx);
+    cx.spawn(async move |cx| {
+        let store = match loaded.await {
+            Ok(store) => store,
+            Err(err) => {
+                tracing::warn!(%thread_id, "couldn't load the thread to title it: {err}");
+                return;
+            }
+        };
+        let generated = cx.update(|cx| {
+            let prompt = conversation_title_prompt(store.read(cx).items())?;
+            let (harness, model) = text_generation_model(cx)?;
+            Some(client.generate_text(harness, model, prompt, cx))
+        });
+        drop(store);
+        let Some(generated) = generated else {
+            tracing::warn!(%thread_id, "nothing to title the thread with");
+            return;
+        };
+        let title = match generated.await {
+            Ok(text) => clean_generated(&text),
+            Err(err) => {
+                tracing::warn!(%thread_id, "couldn't generate the thread's title: {err}");
+                return;
+            }
+        };
+        let Some(title) = title else {
+            tracing::warn!(%thread_id, "the generated title was empty");
+            return;
+        };
+        let renamed = cx.update(|cx| client.rename_thread(thread_id, title, cx));
+        if let Err(err) = renamed.await {
+            tracing::warn!(%thread_id, "couldn't title the thread: {err}");
+        }
+    })
 }
 
 // The setting's harness and model while the host has that harness, else the default

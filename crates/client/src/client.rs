@@ -130,6 +130,41 @@ impl Client {
         store
     }
 
+    /// `open_thread`, resolved once its snapshot is in. Fails right away while there's no
+    /// connection, and with `Timeout` if no snapshot comes.
+    pub fn load_thread(
+        &self,
+        thread_id: ThreadId,
+        cx: &mut App,
+    ) -> Task<Result<Entity<ThreadStore>, ClientError>> {
+        if !self.inner.state.borrow().connected {
+            return Task::ready(Err(ClientError::Disconnected));
+        }
+        let store = self.open_thread(thread_id, cx);
+        if !store.read(cx).is_loading() {
+            return Task::ready(Ok(store));
+        }
+        let (loaded_tx, loaded_rx) = oneshot::channel();
+        let mut loaded_tx = Some(loaded_tx);
+        let observing = cx.observe(&store, move |store, cx| {
+            if !store.read(cx).is_loading()
+                && let Some(tx) = loaded_tx.take()
+            {
+                tx.send(()).ok();
+            }
+        });
+        let timeout = cx.background_executor().timer(REQUEST_TIMEOUT);
+        cx.spawn(async move |_| {
+            let loaded = future::select(loaded_rx, timeout).await;
+            drop(observing);
+            match loaded {
+                Either::Left((Ok(()), _)) => Ok(store),
+                Either::Left((Err(oneshot::Canceled), _)) => Err(ClientError::Disconnected),
+                Either::Right(_) => Err(ClientError::Timeout),
+            }
+        })
+    }
+
     fn release_thread(&self, thread_id: ThreadId, cx: &App) {
         let mut state = self.inner.state.borrow_mut();
         let released = state

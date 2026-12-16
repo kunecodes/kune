@@ -48,7 +48,9 @@ The left sidebar: every project from the `HostStore` as a collapsible group of i
 Right-click (`ui::ContextMenu`):
 
 - Project: "New thread", then "Remove project…" (destructive), which asks first in a `Small` `Modal`: its threads are deleted along with their worktrees, and the project folder isn't touched. Remove calls `Client::remove_project`.
-- Thread: "Open in new tab", then "Rename" and "Archive" (`Client::archive_thread`).
+- Thread: "Open in new tab"; "Rename", "Generate new title" and "Copy session ID"; "Archive" (`Client::archive_thread`).
+- "Generate new title" calls `thread_view::generate_title`; the title shimmers (`ui::Shimmer`) until it's done, and asking again meanwhile does nothing.
+- "Copy session ID" loads the thread (`Client::load_thread`) and copies its latest session's harness session ID (what `claude --resume` or Codex's resume takes). Nothing is copied if no session has one yet.
 - Rename swaps the title for an `XSmall` `TextInput` with the title selected. Enter or clicking away saves (`Client::rename_thread`, skipped if empty or unchanged), escape cancels; either way focus comes back to the sidebar.
 - Failures are only logged for now.
 

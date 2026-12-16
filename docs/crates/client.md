@@ -29,6 +29,7 @@ It depends on `protocol` and GPUI, not on `host`: a remote client won't embed a 
 - `client.status()` is an `Entity<ConnectionStatus>` that notifies on every change: `Connecting`, `Connected { host_id, host_name }`, `Reconnecting { attempt }`, `Disconnected { error }`.
 - `client.host_store()`: the `Entity<HostStore>` (see [HostStore](#hoststore)).
 - `client.open_thread(thread_id, cx) -> Entity<ThreadStore>` (see [ThreadStore](#threadstore)).
+- `client.load_thread(thread_id, cx) -> Task<Result<Entity<ThreadStore>, ClientError>>`: `open_thread`, resolved once the snapshot is in (right away if the store is already loaded). `Disconnected` at once while not connected, `Timeout` after 30s without a snapshot. For one-off reads of a thread that isn't open (the sidebar's menu); drop the store when done so the stream unsubscribes.
 
 ### Connecting
 

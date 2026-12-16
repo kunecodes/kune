@@ -6,18 +6,19 @@ use std::{
 
 use client::{Client, ConnectionStatus, HostStore, HostStoreEvent};
 use gpui::{
-    Action, AnyElement, App, AppContext, ClickEvent, Context, ElementId, Entity, FocusHandle,
-    Focusable, FontWeight, InteractiveElement, IntoElement, MouseButton, ParentElement, Render,
-    ScrollHandle, SharedString, StatefulInteractiveElement, Styled, StyledImage, Subscription,
-    Task, Transformation, WeakEntity, Window, div, img, prelude::FluentBuilder, px, radians,
+    Action, AnyElement, App, AppContext, ClickEvent, ClipboardItem, Context, ElementId, Entity,
+    FocusHandle, Focusable, FontWeight, InteractiveElement, IntoElement, MouseButton,
+    ParentElement, Render, ScrollHandle, SharedString, StatefulInteractiveElement, Styled,
+    StyledImage, Subscription, Task, Transformation, WeakEntity, Window, div, img,
+    prelude::FluentBuilder, px, radians,
 };
 use protocol::{Project, ProjectId, Thread, ThreadId, ThreadStatus, Timestamp};
 use theme::{ActiveTheme, ThemeColors};
 use thread_view::ThreadStatusIcon;
 use ui::{
     Button, ButtonSize, ButtonVariant, Color, ContextMenu, HoverCardExt, Icon, IconName, IconSize,
-    InputSize, Menu, MenuItem, Modal, ModalWidth, Scrollbar, Side, Text, TextInput, TextInputEvent,
-    TextSize, Tooltip, TooltipExt, keys_text, relative_time,
+    InputSize, Menu, MenuItem, Modal, ModalWidth, Scrollbar, Shimmer, Side, Text, TextInput,
+    TextInputEvent, TextSize, Tooltip, TooltipExt, keys_text, relative_time,
 };
 use workspace::{Location, Workspace, WorkspaceEvent};
 
@@ -139,6 +140,7 @@ pub struct Sidebar {
     remove_open: bool,
     icons: HashMap<ProjectId, ProjectIcon>,
     icon_tasks: HashMap<ProjectId, Task<()>>,
+    titling: HashMap<ThreadId, Task<()>>,
     _tick: Task<()>,
     _subscriptions: [Subscription; 4],
 }
@@ -197,6 +199,7 @@ impl Sidebar {
             remove_open: false,
             icons: HashMap::new(),
             icon_tasks: HashMap::new(),
+            titling: HashMap::new(),
             _tick,
             _subscriptions,
         };
@@ -472,6 +475,23 @@ impl Sidebar {
         cx.notify();
     }
 
+    fn generate_title(&mut self, thread_id: ThreadId, cx: &mut Context<Self>) {
+        if self.titling.contains_key(&thread_id) {
+            return;
+        }
+        let generated = thread_view::generate_title(thread_id, cx);
+        let task = cx.spawn(async move |this, cx| {
+            generated.await;
+            this.update(cx, |this, cx| {
+                this.titling.remove(&thread_id);
+                cx.notify();
+            })
+            .ok();
+        });
+        self.titling.insert(thread_id, task);
+        cx.notify();
+    }
+
     fn rename_has_focus(&self, window: &Window, cx: &App) -> bool {
         self.renaming
             .as_ref()
@@ -657,18 +677,25 @@ impl Sidebar {
                             cx.notify();
                         }
                     }))
-                    .child(
-                        div().flex_1().min_w_0().child(
-                            Text::new(thread.title.clone())
-                                .size(TextSize::Small)
-                                .color(if selected {
-                                    Color::Default
-                                } else {
-                                    Color::Muted
-                                })
-                                .truncate(true),
-                        ),
-                    )
+                    .child(div().flex_1().min_w_0().overflow_hidden().map(|title| {
+                        if self.titling.contains_key(&thread_id) {
+                            title.child(
+                                Shimmer::new(row_id("titling", thread_id), thread.title.clone())
+                                    .size(TextSize::Small),
+                            )
+                        } else {
+                            title.child(
+                                Text::new(thread.title.clone())
+                                    .size(TextSize::Small)
+                                    .color(if selected {
+                                        Color::Default
+                                    } else {
+                                        Color::Muted
+                                    })
+                                    .truncate(true),
+                            )
+                        }
+                    }))
                     .child(
                         Text::new(relative_time(thread.updated_at.0, now.0))
                             .size(TextSize::XSmall)
@@ -680,6 +707,7 @@ impl Sidebar {
             .child(row)
             .menu(move |_, _| {
                 let rename = this.clone();
+                let generate = this.clone();
                 Menu::new()
                     .item(
                         MenuItem::new("Open in new tab")
@@ -696,6 +724,21 @@ impl Sidebar {
                                 .ok();
                         },
                     ))
+                    .item(
+                        MenuItem::new("Generate new title")
+                            .icon(IconName::MagicStick)
+                            .on_click(move |_, cx| {
+                                generate
+                                    .update(cx, |this, cx| this.generate_title(thread_id, cx))
+                                    .ok();
+                            }),
+                    )
+                    .item(
+                        MenuItem::new("Copy session ID")
+                            .icon(IconName::Copy)
+                            .on_click(move |_, cx| copy_session_id(thread_id, cx)),
+                    )
+                    .separator()
                     .item(
                         MenuItem::new("Archive")
                             .icon(IconName::Archive)
@@ -1023,6 +1066,29 @@ fn chevron(expanded: bool) -> Icon {
     } else {
         icon
     }
+}
+
+// The harness's own ID for the latest session, what its CLI takes to resume it.
+fn copy_session_id(thread_id: ThreadId, cx: &mut App) {
+    let loaded = Client::global(cx).load_thread(thread_id, cx);
+    cx.spawn(async move |cx| {
+        let store = match loaded.await {
+            Ok(store) => store,
+            Err(err) => {
+                tracing::warn!(%thread_id, "couldn't load the thread's sessions: {err}");
+                return;
+            }
+        };
+        cx.update(|cx| {
+            let session_id = (store.read(cx).sessions().iter().rev())
+                .find_map(|session| session.harness_session_id.clone());
+            match session_id {
+                Some(id) => cx.write_to_clipboard(ClipboardItem::new_string(id)),
+                None => tracing::info!(%thread_id, "the thread has no session yet"),
+            }
+        });
+    })
+    .detach();
 }
 
 fn archive(thread_id: ThreadId, cx: &mut App) {
