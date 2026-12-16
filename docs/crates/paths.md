@@ -18,6 +18,7 @@ Every other location lives under `home_dir()`, and each is computed once:
 | `settings_file()` | `settings.json` | Synced settings scope |
 | `device_settings_file()` | `device.json` | Device-only settings scope |
 | `account_file()` | `account.json` | Who's signed in to the Kune account ([`account`](account.md)) |
+| `trust_file()` | `trust.json` | Devices this one paired with through the relay ([`relay`](relay.md)) |
 | `identity_dir()` | `identity/` | Device ID and keys (`0700` on Unix) |
 | `logs_dir()` | `logs/` | Log files |
 | `data_dir()` | `data/` | SQLite databases |

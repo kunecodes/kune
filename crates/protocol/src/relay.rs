@@ -7,7 +7,10 @@ pub const NOISE_MAX_MESSAGE: usize = 65_535;
 pub const NOISE_MAX_PLAINTEXT: usize = NOISE_MAX_MESSAGE - 16;
 
 pub const RELAY_VERSION: u8 = 1;
-pub const HEADER_LEN: usize = 2 + 16 + 16;
+pub const HEADER_LEN: usize = 2 + 16 + 16 + 4;
+// Channel IDs are 31 bits; the top bit of the wire field says which side sent the frame.
+pub const MAX_CHANNEL: u32 = 0x7fff_ffff;
+const HOST_BIT: u32 = 0x8000_0000;
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 #[repr(u8)]
@@ -36,12 +39,23 @@ impl TryFrom<u8> for FrameKind {
     }
 }
 
+// Which end of a channel sent a frame: the client that opened it or the host it reached.
+// Two devices can each be the other's host at once, so the channel ID alone isn't enough.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+pub enum Sender {
+    Client,
+    Host,
+}
+
 /// The relay must check that `from` is the device that logged in on this connection.
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub struct RelayFrame {
     pub kind: FrameKind,
     pub to: DeviceId,
     pub from: DeviceId,
+    // Picked by the client when it opens the channel; at most `MAX_CHANNEL`.
+    pub channel: u32,
+    pub sender: Sender,
     pub payload: Vec<u8>,
 }
 
@@ -65,6 +79,11 @@ impl RelayFrame {
         bytes.push(self.kind as u8);
         bytes.extend_from_slice(self.to.as_uuid().as_bytes());
         bytes.extend_from_slice(self.from.as_uuid().as_bytes());
+        let sender = match self.sender {
+            Sender::Client => 0,
+            Sender::Host => HOST_BIT,
+        };
+        bytes.extend_from_slice(&((self.channel & MAX_CHANNEL) | sender).to_be_bytes());
         bytes.extend_from_slice(&self.payload);
         Ok(bytes)
     }
@@ -79,14 +98,22 @@ impl RelayFrame {
         }
         let kind = FrameKind::try_from(*kind)?;
         check_payload(payload.len())?;
-        let (to, from) = ids.split_at(16);
+        let (to, rest) = ids.split_at(16);
+        let (from, channel) = rest.split_at(16);
         let device = |bytes: &[u8]| {
             DeviceId::from_uuid(Uuid::from_bytes(bytes.try_into().expect("16-byte id")))
         };
+        let channel = u32::from_be_bytes(channel.try_into().expect("4-byte channel"));
         Ok(Self {
             kind,
             to: device(to),
             from: device(from),
+            channel: channel & MAX_CHANNEL,
+            sender: if channel & HOST_BIT == 0 {
+                Sender::Client
+            } else {
+                Sender::Host
+            },
             payload: payload.to_vec(),
         })
     }
@@ -129,15 +156,28 @@ mod tests {
             kind: FrameKind::Final,
             to: id(1),
             from: id(2),
+            channel: 7,
+            sender: Sender::Host,
             payload: vec![0xaa, 0xbb],
         };
         let bytes = frame.encode().unwrap();
         let mut expected = vec![1, 3];
         expected.extend_from_slice(&1u128.to_be_bytes());
         expected.extend_from_slice(&2u128.to_be_bytes());
+        expected.extend_from_slice(&[0x80, 0, 0, 7]);
         expected.extend_from_slice(&[0xaa, 0xbb]);
         assert_eq!(bytes, expected);
         assert_eq!(RelayFrame::decode(&bytes).unwrap(), frame);
+
+        let client = RelayFrame {
+            sender: Sender::Client,
+            channel: MAX_CHANNEL,
+            ..frame
+        };
+        assert_eq!(
+            RelayFrame::decode(&client.encode().unwrap()).unwrap(),
+            client
+        );
     }
 
     #[test]
@@ -150,6 +190,8 @@ mod tests {
             kind: FrameKind::Close,
             to: id(1),
             from: id(2),
+            channel: 1,
+            sender: Sender::Client,
             payload: Vec::new(),
         }
         .encode()
@@ -166,6 +208,8 @@ mod tests {
             kind: FrameKind::Chunk,
             to: id(1),
             from: id(2),
+            channel: 1,
+            sender: Sender::Client,
             payload: vec![0; NOISE_MAX_MESSAGE + 1],
         };
         assert!(matches!(

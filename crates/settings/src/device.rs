@@ -21,6 +21,9 @@ pub struct DeviceSettings {
     pub tabs: TabsState,
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub harness_paths: BTreeMap<String, PathBuf>,
+    // The account's other devices may connect to this one's host through the relay.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub remote_access: bool,
 }
 
 impl DeviceSettings {
@@ -37,6 +40,7 @@ impl Default for DeviceSettings {
             workbench: WorkbenchState::default(),
             tabs: TabsState::default(),
             harness_paths: BTreeMap::new(),
+            remote_access: false,
         }
     }
 }

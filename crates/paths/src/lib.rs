@@ -47,6 +47,11 @@ pub fn account_file() -> &'static Path {
     &PATH
 }
 
+pub fn trust_file() -> &'static Path {
+    static PATH: LazyLock<PathBuf> = LazyLock::new(|| home_dir().join("trust.json"));
+    &PATH
+}
+
 pub fn identity_dir() -> &'static Path {
     static PATH: LazyLock<PathBuf> = LazyLock::new(|| home_dir().join("identity"));
     &PATH

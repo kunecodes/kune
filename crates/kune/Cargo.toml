@@ -23,6 +23,7 @@ logging = { path = "../logging" }
 paths = { path = "../paths" }
 platform = { path = "../platform" }
 protocol = { path = "../protocol" }
+remote = { path = "../remote" }
 settings = { path = "../settings" }
 sidebar = { path = "../sidebar" }
 theme = { path = "../theme" }

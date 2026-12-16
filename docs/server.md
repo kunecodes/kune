@@ -1,6 +1,6 @@
 # server
 
-Backend for kune.codes: accounts, desktop sign-in and the account's devices so far. Bun + Hono, in `server/`, Postgres through `Bun.sql`. Entry point: `server/src/index.ts`.
+Backend for kune.codes: accounts, desktop sign-in, the account's devices, and the relay between them. Bun + Hono, in `server/`, Postgres through `Bun.sql`. Entry point: `server/src/index.ts`.
 
 ## Commands
 
@@ -36,7 +36,8 @@ Environment, from `server/.env` locally (gitignored):
 | Path | |
 | --- | --- |
 | `src/index.ts` | Loads config, migrates, serves |
-| `src/app.ts` | `createApp(sql, config, mailer)`: the routes (tests use it directly) |
+| `src/app.ts` | `createApp(sql, config, mailer, relay?)`: the routes (tests use it directly); `serve(app, relay)`: Bun's `fetch` and `websocket`, sending `/relay` to the relay |
+| `src/relay.ts` | `Relay`: the WebSocket relay and presence |
 | `src/db.ts` | `connect`, `migrate` |
 | `src/auth/web.ts` | Browser pages: desktop sign-in, GitHub, email links |
 | `src/auth/api.ts` | `/api/auth/*` JSON, `requireAuth` middleware |
@@ -76,11 +77,30 @@ Errors are `{ error, error_description }`: `invalid_request` (400), `invalid_gra
   - Both return `{ access_token, expires_in, refresh_token, user: { id, email, name, avatar_url }, device: { id, name } }`. Access tokens last 1 hour, refresh tokens 60 days from their last use.
 - `POST /api/auth/logout` (Bearer): ends the session. 204.
 - `GET /api/me` (Bearer) → `{ user, device }`.
-- `GET /api/devices` (Bearer) → `{ devices: [{ id, name, platform, version, created_at, last_seen_at, current }] }`: the devices with a live session (not revoked, signed in, refresh token unexpired), this one first, then by `last_seen_at`. Times are Unix milliseconds; `last_seen_at` moves on sign-in and refresh.
+- `GET /api/devices` (Bearer) → `{ devices: [{ id, name, public_key, platform, version, created_at, last_seen_at, current, online, accepting }] }` (`online` and `accepting` from the relay): the devices with a live session (not revoked, signed in, refresh token unexpired), this one first, then by `last_seen_at`. Times are Unix milliseconds; `last_seen_at` moves on sign-in and refresh.
 - `PATCH /api/devices/:id` (Bearer) `{ name }` → the device. 1 to 100 characters, trimmed.
-- `DELETE /api/devices/:id` (Bearer): signs the device out: revokes it and ends its sessions, so its next refresh fails. 204. Works on this device too.
+- `DELETE /api/devices/:id` (Bearer): signs the device out: revokes it, ends its sessions (its next refresh fails) and closes its relay connection. 204. Works on this device too. `POST /api/auth/logout` also closes the device's relay connection.
 - Both answer 404 for a device that isn't the account's or is already revoked.
 
+### Relay
+
+`GET /relay` with `Authorization: Bearer <access token>` upgrades to a WebSocket for that device. It's handled before Hono, in `serve`, since Bun wants nothing returned from an upgraded request. One process holds every connection, so an account's devices only reach each other when they're connected to the same server.
+
+- **Binary messages** are `RelayFrame`s ([protocol](crates/protocol.md#relay-format)), at most the 38-byte header plus 64 KiB. The relay checks the version and that `from` is the connection's device, then forwards the bytes unchanged to `to` if it's one of the same account's connected devices. Otherwise it answers `{ type: "undeliverable", device_id, channel }` (the raw channel field). Frames with a forged `from` are dropped. The payload is end-to-end encrypted ([relay](crates/relay.md)); the server never sees it.
+- **Text messages** are JSON.
+  - On connect the relay sends `{ type: "ready", device_id, peers: [{ device_id, accepting }] }`.
+  - The device sends `{ type: "status", accepting }`; presence changes go to the account's other connected devices as `{ type: "presence", device_id, online, accepting }`.
+- **Close codes**: a device connecting again closes its older connection with 4000; signing out (`DELETE /api/devices/:id`, logout) closes it with 4001.
+- Bun pings idle connections and drops them after 120 s.
+
 ## Tests
+
+`test/support.ts` rebuilds the schema once per run and holds the shared app and sign-in helpers. `test/relay.test.ts` serves the app on a free port and checks:
+
+- the relay needs a valid token;
+- frames are forwarded between an account's devices and presence is reported, including through `/api/devices`;
+- a forged `from` is dropped and an offline device is reported undeliverable;
+- other accounts' devices are unreachable;
+- signing out and connecting again close the connection with their codes.
 
 `test/auth.test.ts` runs the app against `TEST_DATABASE_URL`: the email flow through code, tokens, `/api/me`, refresh and logout; code reuse; a wrong PKCE verifier; refresh-token reuse ending the session; the same device ID in two accounts; a renamed device keeping its name on the next sign-in; the email rate limit; loopback redirect validation. Devices: the list (signed-out devices left out, this one first), renaming and its limits, signing another device out (its tokens stop working), and other accounts' devices answering 404.

@@ -1,6 +1,6 @@
 use std::{sync::Arc, time::Duration};
 
-use protocol::Timestamp;
+use protocol::{PublicKey, Timestamp};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use serde_json::json;
 
@@ -27,11 +27,16 @@ pub struct DeviceRef {
 pub struct Device {
     pub id: String,
     pub name: String,
+    pub public_key: PublicKey,
     pub platform: String,
     pub version: String,
     pub created_at: Timestamp,
     pub last_seen_at: Timestamp,
     pub current: bool,
+    #[serde(default)]
+    pub online: bool,
+    #[serde(default)]
+    pub accepting: bool,
 }
 
 #[derive(Deserialize)]
