@@ -8,7 +8,7 @@ import { AuthError, completeRequest, upsertUser } from "./accounts.ts";
 import { checkEmailPage, confirmEmailPage, errorPage, signInPage } from "./pages.ts";
 
 const REQUEST_TTL_MINUTES = 15;
-const EMAIL_TOKEN_TTL_MINUTES = 15;
+const EMAIL_WINDOW_MINUTES = 15;
 const EMAILS_PER_WINDOW = 3;
 const GITHUB_STATE_COOKIE = "kune_github_state";
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -103,23 +103,32 @@ export function webAuth(sql: Db, config: Config, mailer: Mailer) {
         const body = await c.req.parseBody();
         const id = String(body.request ?? "");
         const email = String(body.email ?? "").trim().toLowerCase();
-        if (!(await pendingRequest(sql, id))) return fail(c, "This sign-in has expired.");
-        if (!EMAIL.test(email) || email.length > 254) return fail(c, "That doesn't look like an email address.");
+        const request = await pendingRequest(sql, id);
+        if (!request) return fail(c, "This sign-in has expired.");
+        const emailError = (message: string, status: 400 | 429 | 502) =>
+            c.html(signInPage(id, config.github !== null, email, message), status);
+        if (!EMAIL.test(email) || email.length > 254) return emailError("Enter a valid email address.", 400);
         const [{ count }] = await sql`
             select count(*)::int as count from email_tokens
-            where email = ${email} and created_at > ${minutesFromNow(-EMAIL_TOKEN_TTL_MINUTES)}`;
-        if (count >= EMAILS_PER_WINDOW) return fail(c, "Too many sign-in emails. Wait a few minutes.", 429);
+            where email = ${email} and created_at > ${minutesFromNow(-EMAIL_WINDOW_MINUTES)}`;
+        if (count >= EMAILS_PER_WINDOW) return emailError("Too many sign-in emails. Wait a few minutes.", 429);
         const token = randomToken();
-        await sql`
-            insert into email_tokens (token_hash, email, request_id, expires_at)
-            values (${hashToken(token)}, ${email}, ${id}, ${minutesFromNow(EMAIL_TOKEN_TTL_MINUTES)})`;
+        await sql.begin(async (tx) => {
+            await tx`select id from auth_requests where id = ${id} for update`;
+            await tx`
+                update email_tokens set expires_at = now()
+                where request_id = ${id} and email <> ${email} and expires_at > now()`;
+            await tx`
+                insert into email_tokens (token_hash, email, request_id, expires_at)
+                values (${hashToken(token)}, ${email}, ${id}, ${request.expires_at})`;
+        });
         try {
-            await mailer.sendSignInLink(email, `${config.publicUrl}/auth/email/verify?token=${token}`);
+            await mailer.sendSignInLink(email, `${config.publicUrl}/auth/email/verify?token=${token}`, request.expires_at);
         } catch (error) {
             console.error("[auth] sending sign-in email failed:", error);
-            return fail(c, "Couldn't send the email. Try again.", 502);
+            return emailError("Couldn't send the email. Try again.", 502);
         }
-        return c.html(checkEmailPage(email, EMAIL_TOKEN_TTL_MINUTES));
+        return c.html(checkEmailPage(id, email, request.expires_at, body.resend === "1"));
     });
 
     // Opening the link only shows a button: mail scanners follow links, and that mustn't sign anyone in.
@@ -174,10 +183,11 @@ export function isLoopbackRedirect(value: string): boolean {
     );
 }
 
-async function pendingRequest(sql: Db, id: string): Promise<boolean> {
-    if (!UUID.test(id)) return false;
-    const rows = await sql`select 1 from auth_requests where id = ${id} and completed_at is null and expires_at > now()`;
-    return rows.length > 0;
+async function pendingRequest(sql: Db, id: string): Promise<{ expires_at: Date } | undefined> {
+    if (!UUID.test(id)) return;
+    const [request] = await sql`
+        select expires_at from auth_requests where id = ${id} and completed_at is null and expires_at > now()`;
+    return request;
 }
 
 interface GitHubProfile {

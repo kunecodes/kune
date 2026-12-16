@@ -23,7 +23,7 @@ OAuth-style authorization code with PKCE (S256) and a loopback redirect:
 
 1. Binds `127.0.0.1:0`, makes a verifier, challenge and state, and opens `{server}/auth/desktop?code_challenge=…&code_challenge_method=S256&redirect_uri=http://127.0.0.1:{port}/callback&state=…` in the browser.
 2. The user signs in on the server's page (GitHub or an email link). The server redirects the browser to the loopback `/callback?code=…&state=…`.
-3. A dedicated thread waits for that request (10 minutes at most, polled so it can be cancelled), checks `state`, answers with a "you can close this tab" page, and ignores anything else (favicon, wrong state).
+3. A dedicated thread waits up to 15 minutes for the callback, polling so it can be cancelled. It checks `state`, ignores unrelated requests (favicon, wrong state), and serves a self-contained "Return to Kune" page in the browser's light or dark theme. The desktop app reports the final result after the exchange.
 4. Posts the code, verifier, redirect URI and device to `/api/auth/token`, which registers the device and returns an access token (1 hour), a refresh token and the user.
 
 ## Storage

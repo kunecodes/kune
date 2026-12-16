@@ -29,7 +29,7 @@ use pkce::Pkce;
 
 actions!(account, [SignIn, SignOut, CancelSignIn]);
 
-const SIGN_IN_TIMEOUT: Duration = Duration::from_secs(10 * 60);
+const SIGN_IN_TIMEOUT: Duration = Duration::from_secs(15 * 60);
 const EXPIRY_MARGIN: Duration = Duration::from_secs(60);
 
 #[derive(Debug, Clone)]

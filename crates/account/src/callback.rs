@@ -8,9 +8,12 @@ use std::{
 
 use crate::AccountError;
 
-const DONE_PAGE: &str = "<!doctype html><meta charset=\"utf-8\"><title>Kune</title>\
-<body style=\"font:15px system-ui,sans-serif;background:#0f0f10;color:#e8e8ea;display:grid;place-items:center;height:100vh;margin:0\">\
-<p>You're signed in. You can close this tab and go back to Kune.</p>";
+fn done_page() -> String {
+    include_str!("callback.html").replace(
+        "<!-- logo -->",
+        include_str!("../../../assets/logo/logo.svg"),
+    )
+}
 
 pub(crate) struct Callback {
     listener: TcpListener,
@@ -86,7 +89,7 @@ fn handle(mut stream: TcpStream, expected_state: &str) -> Option<Result<String, 
         _ => Err(AccountError::Callback("the callback had no code".into())),
     };
     match &result {
-        Ok(_) => respond(&mut stream, "200 OK", DONE_PAGE),
+        Ok(_) => respond(&mut stream, "200 OK", &done_page()),
         Err(error) => respond(&mut stream, "400 Bad Request", &error.to_string()),
     }
     Some(result)
@@ -179,7 +182,10 @@ mod tests {
         let waiting = wait_in_background(callback, "s1");
         assert!(get(port, "/favicon.ico").starts_with("HTTP/1.1 404"));
         assert!(get(port, "/callback?code=abc&state=wrong").starts_with("HTTP/1.1 400"));
-        assert!(get(port, "/callback?code=a%2Db_c&state=s1").starts_with("HTTP/1.1 200"));
+        let response = get(port, "/callback?code=a%2Db_c&state=s1");
+        assert!(response.starts_with("HTTP/1.1 200"));
+        assert!(response.contains("<h1>Return to Kune</h1>"));
+        assert!(response.contains("<svg"));
         assert_eq!(waiting.join().unwrap().unwrap(), "a-b_c");
     }
 

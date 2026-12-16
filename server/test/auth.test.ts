@@ -3,13 +3,13 @@ import { createApp } from "../src/app.ts";
 import { isLoopbackRedirect } from "../src/auth/web.ts";
 import { loadConfig } from "../src/config.ts";
 import { connect, migrate } from "../src/db.ts";
-import type { Mailer } from "../src/email.ts";
+import { signInEmail, type Mailer } from "../src/email.ts";
 import { pkceChallenge, randomToken } from "../src/tokens.ts";
 
 const databaseUrl = Bun.env.TEST_DATABASE_URL;
 const sql = connect(databaseUrl ?? "postgres://invalid");
-const sent: { to: string; link: string }[] = [];
-const mailer: Mailer = { sendSignInLink: async (to, link) => void sent.push({ to, link }) };
+const sent: { to: string; link: string; expiresAt: Date }[] = [];
+const mailer: Mailer = { sendSignInLink: async (to, link, expiresAt) => void sent.push({ to, link, expiresAt }) };
 const config = loadConfig({ DATABASE_URL: databaseUrl ?? "x", PUBLIC_URL: "http://kune.test" });
 const app = createApp(sql, config, mailer);
 const REDIRECT = "http://127.0.0.1:53111/callback";
@@ -36,7 +36,7 @@ function form(fields: Record<string, string>) {
     return { method: "POST", body: new URLSearchParams(fields) };
 }
 
-async function signInByEmail(email: string) {
+async function startSignIn() {
     const verifier = randomToken();
     const state = randomToken(8);
     const start = await app.request(
@@ -50,7 +50,11 @@ async function signInByEmail(email: string) {
     expect(start.status).toBe(302);
     const requestId = new URL(start.headers.get("location")!, "http://x").searchParams.get("request")!;
     expect((await app.request(`/auth/sign-in?request=${requestId}`)).status).toBe(200);
+    return { requestId, verifier, state };
+}
 
+async function signInByEmail(email: string) {
+    const { requestId, verifier, state } = await startSignIn();
     expect((await app.request("/auth/email", form({ request: requestId, email }))).status).toBe(200);
     const token = new URL(sent.at(-1)!.link).searchParams.get("token")!;
     expect((await app.request(`/auth/email/verify?token=${token}`)).status).toBe(200);
@@ -71,6 +75,59 @@ async function exchange(body: Record<string, unknown>) {
 }
 
 describe("desktop sign-in", () => {
+    test("invalid email stays on the form and can be corrected", async () => {
+        const { requestId } = await startSignIn();
+        const before = sent.length;
+        const response = await app.request("/auth/email", form({ request: requestId, email: "ada@example" }));
+        expect(response.status).toBe(400);
+        const page = await response.text();
+        expect(page).toContain('value="ada@example"');
+        expect(page).toContain('aria-invalid="true"');
+        expect(page).toContain("Enter a valid email address.");
+        expect(page).toContain(requestId);
+        expect(sent.length).toBe(before);
+    });
+
+    test("changing email retires links sent to the previous address", async () => {
+        const { requestId } = await startSignIn();
+        const send = async (email: string) => {
+            const result = await app.request("/auth/email", form({ request: requestId, email }));
+            expect(result.status).toBe(200);
+            return new URL(sent.at(-1)!.link).searchParams.get("token")!;
+        };
+        const old = await send("previous@example.com");
+        const current = await send("current@example.com");
+        expect((await app.request(`/auth/email/verify?token=${old}`)).status).toBe(400);
+        expect((await app.request("/auth/email/verify", form({ token: old }))).status).toBe(400);
+        expect((await app.request(`/auth/email/verify?token=${current}`)).status).toBe(200);
+    });
+
+    test("resend keeps the desktop deadline and offers a change of address", async () => {
+        const { requestId } = await startSignIn();
+        const [{ expires_at }] = await sql`
+            update auth_requests set expires_at = date_trunc('second', now()) + interval '4 minutes'
+            where id = ${requestId} returning expires_at`;
+        const fields = { request: requestId, email: "resend@example.com" };
+        const page = await (await app.request("/auth/email", form(fields))).text();
+        expect(page).toContain("Resend link");
+        expect(page).toContain(`href="/auth/sign-in?request=${requestId}"`);
+        expect(page).toContain(expires_at.toISOString());
+        const first = sent.at(-1)!;
+        const resend = await app.request("/auth/email", form({ ...fields, resend: "1" }));
+        expect(await resend.text()).toContain("We sent another link");
+        const second = sent.at(-1)!;
+        expect(first.link).not.toBe(second.link);
+        expect(second.expiresAt).toEqual(expires_at);
+        const email = signInEmail(second.link, second.expiresAt);
+        expect(email.html).toContain(`href="${second.link}"`);
+        expect(email.text).toContain(second.link);
+        expect(email.html).toContain(expires_at.toUTCString());
+        expect(email.text).toContain(expires_at.toUTCString());
+        const links = await sql`select expires_at from email_tokens where request_id = ${requestId}`;
+        expect(links).toHaveLength(2);
+        for (const link of links) expect(link.expires_at).toEqual(expires_at);
+    });
+
     test("email link → code → tokens → me → refresh → logout", async () => {
         const { code, verifier, token } = await signInByEmail("Ada@Example.com");
         expect((await app.request("/auth/email/verify", form({ token }))).status).toBe(400);

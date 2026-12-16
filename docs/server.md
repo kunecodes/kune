@@ -62,7 +62,7 @@ Migrations in `migrations/` run in name order, once each, recorded in `schema_mi
 1. `GET /auth/desktop?code_challenge&code_challenge_method=S256&redirect_uri&state`: the app opens this. `redirect_uri` must be `http://127.0.0.1|localhost|[::1]:<port>/callback`. Stores the request (15 min) and redirects to `/auth/sign-in?request=…`.
 2. `GET /auth/sign-in`: "Continue with GitHub" and an email form.
 3. GitHub: `GET /auth/github?request` → GitHub (state also in an httpOnly cookie) → `GET /auth/github/callback`. Uses the account's primary verified email.
-4. Email: `POST /auth/email` sends a link (15 min, one use; at most 3 per address per 15 min). `GET /auth/email/verify?token` only shows a "Sign in" button, since mail scanners follow links; `POST /auth/email/verify` signs in.
+4. Email: `POST /auth/email` sends a one-use link in HTML and plain text. The check-email page lets users resend or change the address. Resends count toward the limit of 3 per address per 15 minutes. All links expire with the original desktop request. Submitting a different address retires the previous address's links for that request. Validation and delivery errors appear on the form. `GET /auth/email/verify?token` only shows a "Sign in" button, since mail scanners follow links. `POST /auth/email/verify` signs in.
 5. Either way, the browser is redirected to `redirect_uri?code=…&state=…` (code valid 5 min, once).
 
 ### API

@@ -51,37 +51,80 @@ function page(title: string, body: Body, footer?: Body) {
                     </div>
                     ${footer ? html`<footer>${footer}</footer>` : ""}
                 </main>
+                <script>
+                    const time = document.querySelector("time");
+                    if (time) {
+                        time.textContent = new Date(time.dateTime).toLocaleTimeString([], {
+                            hour: "numeric", minute: "2-digit", second: "2-digit"
+                        });
+                    }
+                    const email = document.querySelector("#email");
+                    const error = document.querySelector("#email-error");
+                    email?.addEventListener("invalid", (event) => {
+                        event.preventDefault();
+                        email.setAttribute("aria-invalid", "true");
+                        error.textContent = "Enter a valid email address.";
+                        email.focus();
+                    });
+                    email?.addEventListener("input", () => {
+                        email.removeAttribute("aria-invalid");
+                        error.textContent = "";
+                    });
+                    const form = document.querySelector("form");
+                    if (form) {
+                        const button = form.querySelector("button");
+                        const label = button.textContent;
+                        form.addEventListener("submit", (event) => {
+                            if (button.disabled) return event.preventDefault();
+                            button.disabled = true;
+                            button.textContent = form.dataset.pending;
+                        });
+                        window.addEventListener("pageshow", () => {
+                            button.disabled = false;
+                            button.textContent = label;
+                        });
+                    }
+                </script>
             </body>
         </html>`;
 }
 
-export function signInPage(requestId: string, githubEnabled: boolean) {
+export function signInPage(requestId: string, githubEnabled: boolean, email = "", error = "") {
     return page(
         "Sign in to Kune",
         html`${githubEnabled
                 ? html`<a class="button primary" href="/auth/github?request=${requestId}">${github} Continue with GitHub</a>
                       <div class="divider">or</div>`
                 : ""}
-            <form method="post" action="/auth/email">
+            <form method="post" action="/auth/email" data-pending="Sending…">
                 <input type="hidden" name="request" value="${requestId}" />
                 <label for="email">Email address</label>
                 <div class="field">
                     ${letter}
                     <input id="email" type="email" name="email" placeholder="you@example.com"
-                        autocomplete="email" maxlength="254" required />
+                        value="${email}" autocomplete="email" maxlength="254" required pattern=".+@.+[.].+"
+                        aria-describedby="email-error" aria-invalid="${error ? "true" : "false"}" />
                 </div>
+                <p id="email-error" role="alert">${error}</p>
                 <button class="button ${githubEnabled ? "" : "primary"}" type="submit">Send sign-in link</button>
             </form>`,
         html`${monitor} You’ll return to the desktop app after signing in`,
     );
 }
 
-export function checkEmailPage(email: string, expiresInMinutes: number) {
+export function checkEmailPage(requestId: string, email: string, expiresAt: Date, resent: boolean) {
     return page(
         "Check your email",
-        html`<p>We sent a sign-in link to <strong>${email}</strong>.</p>
-            <p>Open the link on this computer to finish signing in to Kune.</p>`,
-        html`${letter} The link expires in ${expiresInMinutes} minutes.`,
+        html`<p>${resent ? "We sent another link to" : "We sent a sign-in link to"} <strong>${email}</strong>.</p>
+            <p>Open the link on this computer to finish signing in to Kune.</p>
+            <form method="post" action="/auth/email" data-pending="Sending…">
+                <input type="hidden" name="request" value="${requestId}" />
+                <input type="hidden" name="email" value="${email}" />
+                <input type="hidden" name="resend" value="1" />
+                <button class="button" type="submit">Resend link</button>
+            </form>
+            <a class="change-email" href="/auth/sign-in?request=${requestId}">Change email</a>`,
+        html`${letter} <span>Link expires at <time datetime="${expiresAt.toISOString()}">${expiresAt.toUTCString()}</time></span>`,
     );
 }
 
@@ -89,7 +132,7 @@ export function confirmEmailPage(token: string, email: string) {
     return page(
         "Sign in to Kune",
         html`<p>Continue as <strong>${email}</strong>.</p>
-            <form method="post" action="/auth/email/verify">
+            <form method="post" action="/auth/email/verify" data-pending="Signing in…">
                 <input type="hidden" name="token" value="${token}" />
                 <button class="button primary" type="submit">Sign in</button>
             </form>`,
