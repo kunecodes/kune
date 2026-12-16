@@ -41,7 +41,7 @@ Environment, from `server/.env` locally (gitignored):
 | `src/auth/web.ts` | Browser pages: desktop sign-in, GitHub, email links |
 | `src/auth/api.ts` | `/api/auth/*` JSON, `requireAuth` middleware |
 | `src/auth/accounts.ts` | Users, codes, sessions, tokens |
-| `src/auth/pages.ts` | HTML |
+| `src/auth/pages.ts`, `src/auth/pages.css` | Browser sign-in pages use the system color preference and Kune's light and dark themes. Keep the repo's `assets/` directory alongside `server/` for the themes, logo, icons and Geist fonts. |
 | `migrations/` | `NNNN_name.sql`, append-only |
 
 ## Database

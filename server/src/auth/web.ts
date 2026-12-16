@@ -16,6 +16,13 @@ const EMAIL = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 
 export function webAuth(sql: Db, config: Config, mailer: Mailer) {
     const app = new Hono();
+    for (const font of ["Geist-Regular.ttf", "Geist-Medium.ttf", "Geist-SemiBold.ttf"]) {
+        const file = Bun.file(new URL(`../../../assets/fonts/${font}`, import.meta.url));
+        app.get(`/${font}`, () => new Response(file, {
+            headers: { "Content-Type": "font/ttf", "Cache-Control": "public, max-age=86400" },
+        }));
+    }
+
     const fail = (c: Context, message: string, status: 400 | 403 | 429 | 502 = 400) =>
         c.html(errorPage(message), status);
 
@@ -112,7 +119,7 @@ export function webAuth(sql: Db, config: Config, mailer: Mailer) {
             console.error("[auth] sending sign-in email failed:", error);
             return fail(c, "Couldn't send the email. Try again.", 502);
         }
-        return c.html(checkEmailPage(email));
+        return c.html(checkEmailPage(email, EMAIL_TOKEN_TTL_MINUTES));
     });
 
     // Opening the link only shows a button: mail scanners follow links, and that mustn't sign anyone in.

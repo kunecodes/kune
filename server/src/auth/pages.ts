@@ -1,77 +1,97 @@
+import { readFileSync } from "node:fs";
+import dark from "../../../assets/themes/dark.json";
+import light from "../../../assets/themes/light.json";
 import { html, raw } from "hono/html";
 import type { HtmlEscapedString } from "hono/utils/html";
 
 type Body = HtmlEscapedString | Promise<HtmlEscapedString>;
 
-const STYLE = `
-* { box-sizing: border-box; }
-body { margin: 0; min-height: 100vh; display: grid; place-items: center; background: #0f0f10; color: #e8e8ea;
-  font: 15px/1.5 system-ui, -apple-system, "Segoe UI", sans-serif; }
-main { width: 100%; max-width: 360px; padding: 32px 24px; }
-h1 { font-size: 20px; font-weight: 600; margin: 0 0 6px; }
-p { color: #9a9aa2; margin: 0 0 24px; }
-a.button, button { display: block; width: 100%; padding: 10px 14px; border-radius: 8px; border: 1px solid #2c2c31;
-  background: #1b1b1e; color: inherit; font: inherit; text-align: center; text-decoration: none; cursor: pointer; }
-a.button:hover, button:hover { background: #242428; }
-button.primary { background: #e8e8ea; color: #0f0f10; border-color: #e8e8ea; }
-button.primary:hover { background: #fff; }
-input { width: 100%; padding: 10px 12px; border-radius: 8px; border: 1px solid #2c2c31; background: #141416;
-  color: inherit; font: inherit; margin-bottom: 10px; }
-.divider { display: flex; align-items: center; gap: 12px; color: #6b6b73; font-size: 13px; margin: 20px 0; }
-.divider::before, .divider::after { content: ""; flex: 1; height: 1px; background: #2c2c31; }
-.error { color: #f0857d; }
-`;
+function asset(path: string) {
+    return readFileSync(new URL(path, import.meta.url), "utf8");
+}
 
-function page(title: string, body: Body) {
+function icon(path: string) {
+    return html`<span aria-hidden="true">${raw(asset(path))}</span>`;
+}
+
+const logo = `data:image/svg+xml,${encodeURIComponent(asset("../../../assets/logo/logo.svg"))}`;
+const github = icon("./github.svg");
+const letter = icon("../../../assets/icons/letter.svg");
+const monitor = icon("../../../assets/icons/monitor.svg");
+const warning = icon("../../../assets/icons/danger.svg");
+
+function palette(colors: typeof dark.colors) {
+    return Object.entries(colors).map(([name, value]) => `--${name}: ${value};`).join("\n");
+}
+
+const style = raw(`
+    :root { color-scheme: dark; ${palette(dark.colors)} }
+    @media (prefers-color-scheme: light) {
+        :root { color-scheme: light; ${palette(light.colors)} }
+    }
+    ${asset("./pages.css")}
+`);
+
+function page(title: string, body: Body, footer?: Body) {
     return html`<!doctype html>
         <html lang="en">
             <head>
                 <meta charset="utf-8" />
                 <meta name="viewport" content="width=device-width, initial-scale=1" />
-                <title>${title} · Kune</title>
-                <style>
-                    ${raw(STYLE)}
-                </style>
+                <title>${title.includes("Kune") ? title : `${title} · Kune`}</title>
+                <link rel="icon" href="${logo}" />
+                <style>${style}</style>
             </head>
             <body>
-                <main>${body}</main>
+                <main>
+                    <div class="panel">
+                        <img src="${logo}" width="44" height="44" alt="" />
+                        <h1>${title}</h1>
+                        ${body}
+                    </div>
+                    ${footer ? html`<footer>${footer}</footer>` : ""}
+                </main>
             </body>
         </html>`;
 }
 
 export function signInPage(requestId: string, githubEnabled: boolean) {
     return page(
-        "Sign in",
-        html`<h1>Sign in to Kune</h1>
-            <p>Sync your settings and reach your other devices.</p>
-            ${githubEnabled
-                ? html`<a class="button" href="/auth/github?request=${requestId}">Continue with GitHub</a>
+        "Sign in to Kune",
+        html`${githubEnabled
+                ? html`<a class="button primary" href="/auth/github?request=${requestId}">${github} Continue with GitHub</a>
                       <div class="divider">or</div>`
                 : ""}
             <form method="post" action="/auth/email">
                 <input type="hidden" name="request" value="${requestId}" />
-                <input type="email" name="email" placeholder="you@example.com" required autofocus />
-                <button class="primary" type="submit">Email me a sign-in link</button>
+                <label for="email">Email address</label>
+                <div class="field">
+                    ${letter}
+                    <input id="email" type="email" name="email" placeholder="you@example.com"
+                        autocomplete="email" maxlength="254" required />
+                </div>
+                <button class="button ${githubEnabled ? "" : "primary"}" type="submit">Send sign-in link</button>
             </form>`,
+        html`${monitor} You’ll return to the desktop app after signing in`,
     );
 }
 
-export function checkEmailPage(email: string) {
+export function checkEmailPage(email: string, expiresInMinutes: number) {
     return page(
         "Check your email",
-        html`<h1>Check your email</h1>
-            <p>We sent a sign-in link to <strong>${email}</strong>. Open it on this computer to finish signing in.</p>`,
+        html`<p>We sent a sign-in link to <strong>${email}</strong>.</p>
+            <p>Open the link on this computer to finish signing in to Kune.</p>`,
+        html`${letter} The link expires in ${expiresInMinutes} minutes.`,
     );
 }
 
 export function confirmEmailPage(token: string, email: string) {
     return page(
-        "Sign in",
-        html`<h1>Sign in to Kune</h1>
-            <p>Continue as <strong>${email}</strong>.</p>
+        "Sign in to Kune",
+        html`<p>Continue as <strong>${email}</strong>.</p>
             <form method="post" action="/auth/email/verify">
                 <input type="hidden" name="token" value="${token}" />
-                <button class="primary" type="submit">Sign in</button>
+                <button class="button primary" type="submit">Sign in</button>
             </form>`,
     );
 }
@@ -79,8 +99,7 @@ export function confirmEmailPage(token: string, email: string) {
 export function errorPage(message: string) {
     return page(
         "Sign-in failed",
-        html`<h1>Sign-in failed</h1>
-            <p class="error">${message}</p>
+        html`<p class="error">${warning} ${message}</p>
             <p>Go back to Kune and try again.</p>`,
     );
 }
