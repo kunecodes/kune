@@ -90,8 +90,13 @@ impl Harness for ClaudeCode {
         }
     }
 
-    fn skills(&self, root: &Path) -> Vec<Skill> {
-        skills::find(cli::config_dir().as_deref(), root)
+    // Reads files, so off the runtime.
+    fn skills(&self, root: PathBuf) -> HarnessFuture<Result<Vec<Skill>, HarnessError>> {
+        Box::pin(async move {
+            let find = move || skills::find(cli::config_dir().as_deref(), &root);
+            (tokio::task::spawn_blocking(find).await)
+                .map_err(|error| HarnessError::Failed(format!("Couldn't list skills: {error}")))
+        })
     }
 
     fn check(&self) -> HarnessFuture<HarnessCheck> {

@@ -5,14 +5,14 @@ use std::{
     time::Duration,
 };
 
-use protocol::HarnessAccount;
+use protocol::{HarnessAccount, Skill};
 use serde_json::{Value, json};
 use tokio::{
     io::{AsyncBufReadExt, AsyncRead, AsyncReadExt, AsyncWriteExt, BufReader, Lines},
     process::{Child, ChildStdin, ChildStdout, Command},
 };
 
-use super::{models::Catalog, wire};
+use super::{models::Catalog, skills, wire};
 use crate::harness::cli::{last_lines, parse_version};
 
 const PROBE_TIMEOUT: Duration = Duration::from_secs(15);
@@ -79,6 +79,13 @@ pub(super) async fn models(probe: &mut Probe) -> Result<Catalog, String> {
         }
     }
     Ok(Catalog::parse(&pages))
+}
+
+pub(super) async fn skills(probe: &mut Probe, root: &Path) -> Result<Vec<Skill>, String> {
+    let params = json!({ "cwds": [root.to_string_lossy()] });
+    let result = (probe.request("skills/list", params).await)
+        .map_err(|error| format!("Couldn't list Codex's skills: {error}"))?;
+    Ok(skills::parse(&result))
 }
 
 // An app-server of its own for a few requests, killed when dropped. Each step has

@@ -15,8 +15,8 @@ use std::{
 use common::{fake_cli::*, *};
 use host::{Codex, Harness, HarnessInput, HarnessOutput, HarnessSession, StartOptions};
 use protocol::{
-    EndReason, HarnessAccount, HarnessId, HostEvent, ItemKind, RunConfig, ThreadEvent, ThreadId,
-    ThreadState,
+    EndReason, HarnessAccount, HarnessId, HostEvent, ItemKind, RunConfig, Skill, SkillScope,
+    ThreadEvent, ThreadId, ThreadState,
 };
 use serde_json::{Value, json};
 
@@ -33,6 +33,9 @@ const TESTS: &[(&str, Test)] = &[
     }),
     ("reports_its_version_and_account", || {
         Box::pin(reports_its_version_and_account())
+    }),
+    ("lists_the_skills_codex_finds_for_the_folder", || {
+        Box::pin(lists_the_skills_codex_finds_for_the_folder())
     }),
     ("the_host_lists_codex_models_once_started", || {
         Box::pin(the_host_lists_codex_models_once_started())
@@ -127,6 +130,15 @@ fn fake_app_server() -> ExitCode {
                     }
                     Some("account/read") => json!({ "id": id, "result": ACCOUNT.clone() }),
                     Some("model/list") => json!({ "id": id, "result": MODELS.clone() }),
+                    Some("skills/list") => {
+                        let cwd = &request["params"]["cwds"][0];
+                        let skills = json!([
+                            { "name": "deploy", "description": format!("Ships {}", cwd.as_str().unwrap()), "scope": "repo", "enabled": true },
+                            { "name": "pdf:pdf", "description": "PDFs", "scope": "user", "enabled": true },
+                            { "name": "off", "description": "Off", "scope": "user", "enabled": false },
+                        ]);
+                        json!({ "id": id, "result": { "data": [{ "cwd": cwd, "skills": skills, "errors": [] }] } })
+                    }
                     _ => json!({ "id": id, "error": { "code": -32601, "message": "no" } }),
                 };
                 writeln!(stdout, "{reply}").unwrap();
@@ -281,6 +293,30 @@ async fn reports_its_version_and_account() {
     assert_eq!(info.default_model.as_deref(), Some("big"));
     let exe = std::env::current_exe().unwrap();
     assert!(same_dir(info.status.path.unwrap().as_path(), exe.as_path()));
+}
+
+async fn lists_the_skills_codex_finds_for_the_folder() {
+    let root = tempfile::tempdir().unwrap();
+    let skills = fake().skills(root.path().to_owned()).await.unwrap();
+    let ships = format!("Ships {}", root.path().display());
+    assert_eq!(
+        skills,
+        [
+            Skill {
+                name: "deploy".into(),
+                description: Some(ships),
+                scope: SkillScope::Project,
+            },
+            Skill {
+                name: "pdf:pdf".into(),
+                description: Some("PDFs".into()),
+                scope: SkillScope::User,
+            },
+        ]
+    );
+    assert!(fake().info().skills);
+    let missing = Codex::new(Some(Path::new("/nonexistent/codex")));
+    assert!(missing.skills(root.path().to_owned()).await.is_err());
 }
 
 // No check needed: the host loads them when it starts, and says so with `HarnessUpdated`.

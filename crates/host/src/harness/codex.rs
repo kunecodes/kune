@@ -2,6 +2,7 @@ mod approvals;
 mod cli;
 mod models;
 mod parser;
+mod skills;
 mod tools;
 mod wire;
 
@@ -11,7 +12,7 @@ use std::{
     sync::{Arc, RwLock},
 };
 
-use protocol::{Access, HarnessId, HarnessInfo, HarnessStatus, HostPath};
+use protocol::{Access, HarnessId, HarnessInfo, HarnessStatus, HostPath, Skill};
 
 use self::{cli::Probe, models::Catalog, parser::Parser};
 use super::{
@@ -94,8 +95,19 @@ impl Harness for Codex {
                 path: binary.as_deref().map(HostPath::from),
                 ..HarnessStatus::default()
             },
-            skills: false,
+            skills: true,
         }
+    }
+
+    // As Codex finds them for the folder (its own, the user's, plugins', the repo's), from an
+    // app-server of their own.
+    fn skills(&self, root: PathBuf) -> HarnessFuture<Result<Vec<Skill>, HarnessError>> {
+        let binary = self.binary.found();
+        Box::pin(async move {
+            let binary = binary.ok_or_else(Self::not_installed)?;
+            let mut probe = Probe::start(&binary).await.map_err(HarnessError::Failed)?;
+            (cli::skills(&mut probe, &root).await).map_err(HarnessError::Failed)
+        })
     }
 
     fn load(&self) -> HarnessFuture<bool> {

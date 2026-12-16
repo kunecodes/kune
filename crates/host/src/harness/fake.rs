@@ -116,8 +116,8 @@ impl Harness for FakeHarness {
         }
     }
 
-    fn skills(&self, _root: &std::path::Path) -> Vec<Skill> {
-        self.skills.clone()
+    fn skills(&self, _root: std::path::PathBuf) -> HarnessFuture<Result<Vec<Skill>, HarnessError>> {
+        Box::pin(std::future::ready(Ok(self.skills.clone())))
     }
 
     // Reports the model it was started with, as Claude Code does.

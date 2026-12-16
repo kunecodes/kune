@@ -272,7 +272,7 @@ async fn list_skills(
     if !harness.info().skills {
         return Ok(Reply::Skills { skills: Vec::new() });
     }
-    let skills = blocking(move || harness.skills(root.as_path())).await?;
+    let skills = harness.skills(root.as_path().to_owned()).await?;
     Ok(Reply::Skills { skills })
 }
 

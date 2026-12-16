@@ -4,13 +4,7 @@ mod codex;
 mod fake;
 mod process;
 
-use std::{
-    future::Future,
-    io,
-    path::{Path, PathBuf},
-    pin::Pin,
-    sync::Arc,
-};
+use std::{future::Future, io, path::PathBuf, pin::Pin, sync::Arc};
 
 use protocol::{
     Access, ApprovalDecision, ApprovalId, ContentBlock, EndReason, HarnessAccount, HarnessInfo,
@@ -64,9 +58,9 @@ pub trait Harness: Send + Sync + 'static {
     /// Running sessions keep the binary they started with.
     fn set_path(&self, _path: Option<PathBuf>) {}
 
-    // Reads files, so call it off the runtime. Only for a harness whose info has `skills`.
-    fn skills(&self, _root: &Path) -> Vec<Skill> {
-        Vec::new()
+    // Only for a harness whose info has `skills`.
+    fn skills(&self, _root: PathBuf) -> HarnessFuture<Result<Vec<Skill>, HarnessError>> {
+        Box::pin(std::future::ready(Ok(Vec::new())))
     }
 }
 
