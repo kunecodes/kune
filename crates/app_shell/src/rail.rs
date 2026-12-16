@@ -80,7 +80,7 @@ fn avatar_trigger(profile: &Profile, account: &Entity<Account>, cx: &App) -> Any
         .hover(|style| style.bg(colors.hover))
         .active(|style| style.bg(colors.border))
         .child(
-            Avatar::new(display_name(profile))
+            Avatar::new(SharedString::from(profile.display_name().to_owned()))
                 .image(account.read(cx).avatar())
                 .size(px(20.)),
         )
@@ -140,7 +140,7 @@ fn action_item(label: &'static str, icon: IconName, action: impl Action) -> Menu
 }
 
 fn profile_card(profile: &Profile, avatar: Option<std::sync::Arc<gpui::Image>>) -> AnyElement {
-    let name = display_name(profile);
+    let name = SharedString::from(profile.display_name().to_owned());
     div()
         .flex()
         .items_center()
@@ -187,13 +187,4 @@ fn error_row(error: SharedString) -> AnyElement {
         .pb(px(6.))
         .child(Text::new(error).size(TextSize::XSmall).color(Color::Danger))
         .into_any_element()
-}
-
-fn display_name(profile: &Profile) -> SharedString {
-    profile
-        .user
-        .name
-        .clone()
-        .unwrap_or_else(|| profile.user.email.clone())
-        .into()
 }

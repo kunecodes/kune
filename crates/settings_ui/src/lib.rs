@@ -1,3 +1,4 @@
+mod account;
 mod categories;
 mod providers;
 mod view;

@@ -32,6 +32,7 @@ pub(crate) struct SettingsView {
     pub(crate) on_dismiss: Option<DismissHandler>,
     _search_changed: Subscription,
     _host_changed: Subscription,
+    _account_changed: Subscription,
 }
 
 impl SettingsView {
@@ -51,6 +52,7 @@ impl SettingsView {
         });
         let host_store = client::Client::global(cx).host_store();
         let _host_changed = cx.observe(&host_store, |_, _, cx| cx.notify());
+        let _account_changed = cx.observe(&account::Account::global(cx), |_, _, cx| cx.notify());
         Self {
             search,
             category: Category::Appearance,
@@ -60,6 +62,7 @@ impl SettingsView {
             on_dismiss: None,
             _search_changed,
             _host_changed,
+            _account_changed,
         }
     }
 

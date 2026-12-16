@@ -212,6 +212,14 @@ describe("desktop sign-in", () => {
         expect((await app.request("/auth/email", form({ request: requestId, email: "spam@example.com" }))).status).toBe(429);
     });
 
+    test("a known device keeps its name when it signs in again", async () => {
+        const first = await signIn("renamed@example.com", device({ id: "01930000-0000-7000-8000-0000000000a1" }));
+        const renamed = await api(first.access_token, "PATCH", `/api/devices/${first.device.id}`, { name: "Desk" });
+        expect(renamed.status).toBe(200);
+        const again = await signIn("renamed@example.com", device({ id: first.device.id, name: "Hostname" }));
+        expect(again.device.name).toBe("Desk");
+    });
+
     test("only loopback callbacks are accepted", () => {
         expect(isLoopbackRedirect("http://127.0.0.1:5000/callback")).toBe(true);
         expect(isLoopbackRedirect("http://localhost:5000/callback")).toBe(true);
@@ -220,5 +228,79 @@ describe("desktop sign-in", () => {
         expect(isLoopbackRedirect("http://127.0.0.1/callback")).toBe(false);
         expect(isLoopbackRedirect("http://127.0.0.1:5000/other")).toBe(false);
         expect(isLoopbackRedirect("http://127.0.0.1.evil.com:5000/callback")).toBe(false);
+    });
+});
+
+async function signIn(email: string, info = device()) {
+    const { code, verifier } = await signInByEmail(email);
+    const response = await exchange({
+        grant_type: "authorization_code",
+        code,
+        code_verifier: verifier,
+        redirect_uri: REDIRECT,
+        device: info,
+    });
+    expect(response.status).toBe(200);
+    return (await response.json()) as any;
+}
+
+function api(token: string, method: string, path: string, body?: unknown) {
+    return app.request(path, {
+        method,
+        headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" },
+        body: body === undefined ? undefined : JSON.stringify(body),
+    });
+}
+
+describe("devices", () => {
+    const LAPTOP = "01930000-0000-7000-8000-0000000000b1";
+    const DESKTOP = "01930000-0000-7000-8000-0000000000b2";
+    const OLD = "01930000-0000-7000-8000-0000000000b3";
+
+    test("lists the signed-in devices, this one first", async () => {
+        const old = await signIn("devices@example.com", device({ id: OLD, name: "Old" }));
+        await api(old.access_token, "POST", "/api/auth/logout");
+        await signIn("devices@example.com", device({ id: DESKTOP, name: "Desktop", platform: "linux" }));
+        const laptop = await signIn("devices@example.com", device({ id: LAPTOP, name: "Laptop", platform: "macos" }));
+
+        const response = await api(laptop.access_token, "GET", "/api/devices");
+        expect(response.status).toBe(200);
+        const { devices } = (await response.json()) as any;
+        expect(devices.map((d: any) => [d.name, d.current])).toEqual([["Laptop", true], ["Desktop", false]]);
+        expect(devices[0].platform).toBe("macos");
+        expect(typeof devices[0].last_seen_at).toBe("number");
+    });
+
+    test("renames a device and checks the name", async () => {
+        const laptop = await signIn("devices-rename@example.com", device({ id: LAPTOP }));
+        const rename = (name: unknown) => api(laptop.access_token, "PATCH", `/api/devices/${LAPTOP}`, { name });
+        const renamed = await rename("  Work laptop ");
+        expect(renamed.status).toBe(200);
+        expect(((await renamed.json()) as any).name).toBe("Work laptop");
+        expect((await rename("   ")).status).toBe(400);
+        expect((await rename("x".repeat(101))).status).toBe(400);
+        const me = await api(laptop.access_token, "GET", "/api/me");
+        expect(((await me.json()) as any).device.name).toBe("Work laptop");
+    });
+
+    test("signing out another device ends its sessions", async () => {
+        const desktop = await signIn("devices-revoke@example.com", device({ id: DESKTOP }));
+        const laptop = await signIn("devices-revoke@example.com", device({ id: LAPTOP }));
+        expect((await api(laptop.access_token, "DELETE", `/api/devices/${DESKTOP}`)).status).toBe(204);
+        expect((await api(desktop.access_token, "GET", "/api/me")).status).toBe(401);
+        expect((await exchange({ grant_type: "refresh_token", refresh_token: desktop.refresh_token })).status).toBe(401);
+        const { devices } = (await (await api(laptop.access_token, "GET", "/api/devices")).json()) as any;
+        expect(devices.map((d: any) => d.id)).toEqual([LAPTOP]);
+        expect((await api(laptop.access_token, "DELETE", `/api/devices/${DESKTOP}`)).status).toBe(404);
+    });
+
+    test("another account's devices are out of reach", async () => {
+        const mine = await signIn("devices-mine@example.com", device({ id: LAPTOP }));
+        const theirs = await signIn("devices-theirs@example.com", device({ id: DESKTOP }));
+        expect((await api(mine.access_token, "PATCH", `/api/devices/${DESKTOP}`, { name: "Mine" })).status).toBe(404);
+        expect((await api(mine.access_token, "DELETE", `/api/devices/${DESKTOP}`)).status).toBe(404);
+        expect((await api(theirs.access_token, "GET", "/api/me")).status).toBe(200);
+        expect((await api(mine.access_token, "DELETE", "/api/devices/not-a-uuid")).status).toBe(404);
+        expect((await api("nope", "GET", "/api/devices")).status).toBe(401);
     });
 });

@@ -1,6 +1,6 @@
 # server
 
-Backend for kune.codes: accounts and desktop sign-in so far. Bun + Hono, in `server/`, Postgres through `Bun.sql`. Entry point: `server/src/index.ts`.
+Backend for kune.codes: accounts, desktop sign-in and the account's devices so far. Bun + Hono, in `server/`, Postgres through `Bun.sql`. Entry point: `server/src/index.ts`.
 
 ## Commands
 
@@ -41,6 +41,7 @@ Environment, from `server/.env` locally (gitignored):
 | `src/auth/web.ts` | Browser pages: desktop sign-in, GitHub, email links |
 | `src/auth/api.ts` | `/api/auth/*` JSON, `requireAuth` middleware |
 | `src/auth/accounts.ts` | Users, codes, sessions, tokens |
+| `src/devices.ts` | `/api/devices`: list, rename, sign out |
 | `src/auth/pages.ts`, `src/auth/pages.css` | Browser sign-in pages use the system color preference and Kune's light and dark themes. Keep the repo's `assets/` directory alongside `server/` for the themes, logo, icons and Geist fonts. |
 | `migrations/` | `NNNN_name.sql`, append-only |
 
@@ -49,7 +50,7 @@ Environment, from `server/.env` locally (gitignored):
 Migrations in `migrations/` run in name order, once each, recorded in `schema_migrations`, all in one transaction under an advisory lock. Never edit a migration that has shipped; add a new one.
 
 - `users` (email unique, lowercased), `identities` (`provider` + `subject` → user; `github` by GitHub user ID, `email` by address). A sign-in with a verified email matching an existing user links to that user.
-- `devices`: keyed by `(user_id, id)`. Device IDs aren't secret, so a device is only unique within its account.
+- `devices`: keyed by `(user_id, id)`. Device IDs aren't secret, so a device is only unique within its account. The name is the account's: set by the first sign-in, then only by a rename. `revoked_at` is set when another device signs it out.
 - `sessions`: one per signed-in device; tokens stored as SHA-256 hashes.
 - `auth_requests`, `auth_codes`, `email_tokens`: short-lived sign-in state.
 
@@ -67,15 +68,19 @@ Migrations in `migrations/` run in name order, once each, recorded in `schema_mi
 
 ### API
 
-Errors are `{ error, error_description }`: `invalid_request` (400), `invalid_grant` / `invalid_token` (401).
+Errors are `{ error, error_description }`: `invalid_request` (400), `invalid_grant` / `invalid_token` (401), `not_found` (404).
 
 - `POST /api/auth/token`
-  - `{ grant_type: "authorization_code", code, code_verifier, redirect_uri, device: { id, name, public_key, platform, version } }`: checks PKCE, registers or updates the device, ends its earlier sessions, starts a new one.
+  - `{ grant_type: "authorization_code", code, code_verifier, redirect_uri, device: { id, name, public_key, platform, version } }`: checks PKCE, registers or updates the device (a known one keeps its name and is no longer revoked), ends its earlier sessions, starts a new one.
   - `{ grant_type: "refresh_token", refresh_token }`: rotates both tokens. Presenting an already-rotated refresh token ends the session.
   - Both return `{ access_token, expires_in, refresh_token, user: { id, email, name, avatar_url }, device: { id, name } }`. Access tokens last 1 hour, refresh tokens 60 days from their last use.
 - `POST /api/auth/logout` (Bearer): ends the session. 204.
 - `GET /api/me` (Bearer) → `{ user, device }`.
+- `GET /api/devices` (Bearer) → `{ devices: [{ id, name, platform, version, created_at, last_seen_at, current }] }`: the devices with a live session (not revoked, signed in, refresh token unexpired), this one first, then by `last_seen_at`. Times are Unix milliseconds; `last_seen_at` moves on sign-in and refresh.
+- `PATCH /api/devices/:id` (Bearer) `{ name }` → the device. 1 to 100 characters, trimmed.
+- `DELETE /api/devices/:id` (Bearer): signs the device out: revokes it and ends its sessions, so its next refresh fails. 204. Works on this device too.
+- Both answer 404 for a device that isn't the account's or is already revoked.
 
 ## Tests
 
-`test/auth.test.ts` runs the app against `TEST_DATABASE_URL`: the email flow through code, tokens, `/api/me`, refresh and logout; code reuse; a wrong PKCE verifier; refresh-token reuse ending the session; the same device ID in two accounts; the email rate limit; loopback redirect validation.
+`test/auth.test.ts` runs the app against `TEST_DATABASE_URL`: the email flow through code, tokens, `/api/me`, refresh and logout; code reuse; a wrong PKCE verifier; refresh-token reuse ending the session; the same device ID in two accounts; a renamed device keeping its name on the next sign-in; the email rate limit; loopback redirect validation. Devices: the list (signed-out devices left out, this one first), renaming and its limits, signing another device out (its tokens stop working), and other accounts' devices answering 404.

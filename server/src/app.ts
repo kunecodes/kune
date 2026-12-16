@@ -3,6 +3,7 @@ import { authApi, requireAuth } from "./auth/api.ts";
 import { webAuth } from "./auth/web.ts";
 import type { Config } from "./config.ts";
 import type { Db } from "./db.ts";
+import { devicesApi } from "./devices.ts";
 import type { Mailer } from "./email.ts";
 
 export function createApp(sql: Db, config: Config, mailer: Mailer) {
@@ -15,6 +16,7 @@ export function createApp(sql: Db, config: Config, mailer: Mailer) {
         const { user, device } = c.get("auth");
         return c.json({ user, device });
     });
+    app.route("/api/devices", devicesApi(sql));
 
     app.onError((error, c) => {
         console.error(`[server] ${c.req.method} ${c.req.path}:`, error);

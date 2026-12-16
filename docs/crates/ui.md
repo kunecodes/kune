@@ -397,7 +397,7 @@ A dialog centred over the dimmed window. Render it with `.open(bool)` from your 
 - It stays 32px narrower and 64px shorter than the window; past that the content scrolls with a `Scrollbar`, keeping header and footer in view.
 - It can sit anywhere in the tree: it's drawn with `deferred` over the whole window, title bar included, with a 50% black overlay that blocks the mouse and wheel. Popovers and menus inside it draw above it.
 - Focus: opening focuses the panel (focus an input inside on a later frame). Tab and shift-tab cycle through the tab stops inside it and wrap; anything that pulls focus out is undone. Once it closes (or is gone), focus goes back to what had it before, unless something else has taken it since.
-- Needs `ui::init(cx)` for escape and tab.
+- Needs `ui::init(cx)` for escape and tab. Escape dispatches `DismissModal`; an input inside that uses escape itself can stop it from closing the modal with `.on_action(|_: &DismissModal, _, _| {})` on a wrapper.
 
 ```rust
 .child(
