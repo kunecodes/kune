@@ -82,12 +82,13 @@ The Kune [account](account.md) (`account.rs`), first in the sidebar with the `us
   - On: "On · Your other devices can ask to connect", "On · In use by <names>" (connected clients), "On · Connecting…", or "On · Offline, retrying (<error>)" (`warning`).
 
   The view observes [`Remote`](remote.md).
-- Devices (signed in only, under a "Devices" heading): `Account::devices`, fetched when the list is first shown and whenever the signed-in user changes. A spinner and "Loading devices…" until it's back; a failure shows its message (`danger`) and "Try again". Each row: a 36px `monitor` tile (`surface`, border, 8px corners), the name over "This device" (for this one), the platform, `v<version>`, and for others "Online" or "Active <n> <unit>s ago" from `last_seen_at`. A device that may use this computer adds "Can use this computer". An online device gets a 10px `success` dot (2px `bg` ring) on its tile's corner. Presence comes live from `Remote::presence`, else from the list. A spinner shows while connecting to it. A ghost `menu-dots` button opens:
-  - Connect (`plug`; other devices that are online and accepting).
+- Devices (signed in only, under a "Devices" heading): `Account::devices`, fetched when the list is first shown and whenever the signed-in user changes. A spinner and "Loading devices…" until it's back; a failure shows its message (`danger`) and "Try again". Each row: a 36px `monitor` tile (`surface`, border, 8px corners), the name over "This device" (for this one), the platform, `v<version>`, and for others "Online" or "Active <n> <unit>s ago" from `last_seen_at`. A paired host (its projects in the sidebar) adds "In your sidebar"; a device that may use this computer adds "Can use this computer". An online device gets a 10px `success` dot (2px `bg` ring) on its tile's corner. Presence comes live from `Remote::presence`, else from the list. A spinner shows while connecting to it. A ghost `menu-dots` button opens:
+  - Connect (`plug`; other devices that are online and accepting, and not paired yet).
+  - Stop using (`plug`, "Its projects leave the sidebar"; paired hosts): `Remote::forget_host`.
   - Remove access (`lock`, "It can no longer use this computer"; devices that may use this one).
   - Rename.
   - Sign out (destructive).
-  - Connect runs `Remote::connect`. If the host asks its user, a persistent toast says "Allow this device on <name>" with the code to compare. Then "Connected to <host>" ("The two devices are paired.") or "Couldn't connect to <name>" with the reason.
+  - Connect runs `Remote::connect`. If the host asks its user, a persistent toast says "Allow this device on <name>" with the code to compare. Then "Connected to <host>" ("Its projects are in the sidebar now.") or "Couldn't connect to <name>" with the reason.
   - Rename swaps the name for a `Small` input (100 characters max) with the name selected. Enter or leaving it saves; escape cancels without closing the dialog. The new name shows at once and goes back, with an error toast, if the server refuses it.
   - Sign out on this device is the account's `SignOut`. On another, the row goes at once and a "Signed out <name>" toast follows; on failure an error toast and the list reloads.
   - The list lives in keyed state (`DevicesView`), so leaving the category drops it and coming back fetches again.

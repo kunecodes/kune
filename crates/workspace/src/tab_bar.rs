@@ -86,13 +86,13 @@ impl RenderOnce for TabBar {
         let colors = cx.theme().colors.clone();
         let entity = Workspace::global(cx);
         let workspace = entity.read(cx);
-        let store = workspace.host_store().read(cx);
         let len = workspace.tabs().len();
         let infos: Vec<TabInfo> = workspace
             .tabs()
             .iter()
             .enumerate()
             .map(|(ix, tab)| {
+                let store = tab.view().read(cx).client().host_store().read(cx);
                 let (title, tooltip, status) = match tab.location(cx) {
                     Location::Thread(id) => match store.thread(id) {
                         Some(thread) => {

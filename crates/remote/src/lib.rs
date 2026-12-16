@@ -5,6 +5,7 @@ use std::{
 };
 
 use account::{Account, AccountError};
+use client::Hosts;
 use futures::{FutureExt as _, channel::oneshot};
 use gpui::{App, AppContext as _, Context, Entity, Global, Subscription, Task};
 use identity::Identity;
@@ -18,6 +19,10 @@ use tokio::{runtime::Runtime, sync::mpsc, task::AbortHandle};
 use ui::{Toast, ToastId, ToastKind};
 
 pub use relay::{Connection, Serve};
+
+use crate::transport::RelayTransport;
+
+mod transport;
 
 const MIN_BACKOFF: Duration = Duration::from_secs(1);
 const MAX_BACKOFF: Duration = Duration::from_secs(60);
@@ -55,7 +60,8 @@ struct GlobalRemote(Entity<Remote>);
 
 impl Global for GlobalRemote {}
 
-// Call after `account::init`. `serve` hands out connections to this device's own host.
+// Call after `account::init` and `client::init`. `serve` hands out connections to this device's
+// own host.
 pub fn init(
     identity: Identity,
     serve: Serve,
@@ -155,6 +161,11 @@ impl Remote {
         &self.trust
     }
 
+    // Paired with as a host: its projects show in the sidebar.
+    pub fn is_host(&self, device_id: DeviceId) -> bool {
+        self.trust.host(device_id).is_some()
+    }
+
     pub fn is_client(&self, device_id: DeviceId) -> bool {
         self.trust
             .clients
@@ -164,6 +175,15 @@ impl Remote {
 
     pub fn connected_clients(&self) -> &[(DeviceId, String)] {
         &self.clients
+    }
+
+    // Stops using another device's host; using it again takes pairing again.
+    pub fn forget_host(&mut self, device_id: DeviceId, cx: &mut Context<Self>) {
+        if let Err(error) = self.node.remove_host(device_id) {
+            Toast::new(ToastKind::Error, "Couldn't forget the device")
+                .description(error.to_string())
+                .show(cx);
+        }
     }
 
     pub fn remove_client(&mut self, device_id: DeviceId, cx: &mut Context<Self>) {
@@ -237,6 +257,7 @@ impl Remote {
             return;
         }
         self.user = user;
+        self.sync_hosts(cx);
         self.stop();
         if self.user.is_some() {
             self.status = RelayStatus::Connecting;
@@ -361,9 +382,43 @@ impl Remote {
                     self.clients.remove(index);
                 }
             }
-            NodeEvent::TrustChanged => self.trust = self.node.trust(),
+            NodeEvent::TrustChanged => {
+                self.trust = self.node.trust();
+                self.sync_hosts(cx);
+            }
         }
         cx.notify();
+    }
+
+    // Keeps a client for each paired host while signed in; each connects whenever its device
+    // is reachable.
+    fn sync_hosts(&self, cx: &mut Context<Self>) {
+        let Some(runtime) = &self.runtime else {
+            return;
+        };
+        let paired = match self.user {
+            Some(_) => self.trust.hosts.clone(),
+            None => Vec::new(),
+        };
+        let runtime = runtime.handle().clone();
+        let node = self.node.clone();
+        Hosts::global(cx).update(cx, |hosts, cx| {
+            let gone: Vec<DeviceId> = hosts
+                .remote_ids()
+                .filter(|id| !paired.iter().any(|host| host.device_id == *id))
+                .collect();
+            for id in gone {
+                hosts.remove(id, cx);
+            }
+            for host in paired {
+                let transport = RelayTransport {
+                    node: node.clone(),
+                    runtime: runtime.clone(),
+                    host_id: host.device_id,
+                };
+                hosts.add(host.device_id, host.name, transport, cx);
+            }
+        });
     }
 
     fn ask(&mut self, request: PairingRequest, cx: &mut Context<Self>) {

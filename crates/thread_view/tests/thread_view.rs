@@ -49,7 +49,7 @@ async fn setup(harness: FakeHarness, cx: &mut TestAppContext) -> Setup {
         ui::init(cx);
         client::init(InProcessTransport(host.clone()), info, cx);
     });
-    let status = cx.update(|cx| Client::global(cx).status());
+    let status = cx.update(|cx| Client::local(cx).status());
     cx.condition(&status, |status, _| {
         matches!(status, ConnectionStatus::Connected { .. })
     })
@@ -57,7 +57,7 @@ async fn setup(harness: FakeHarness, cx: &mut TestAppContext) -> Setup {
     let root = dir.path().join("project");
     std::fs::create_dir_all(&root).unwrap();
     let project = cx
-        .update(|cx| Client::global(cx).create_project(root.as_path().into(), None, cx))
+        .update(|cx| Client::local(cx).create_project(root.as_path().into(), None, cx))
         .await
         .unwrap();
     Setup {
@@ -76,7 +76,7 @@ async fn sending_a_message_streams_the_reply_and_titles_the_thread(cx: &mut Test
     let setup = setup(FakeHarness::with_reply("On it"), cx).await;
     let thread = cx
         .update(|cx| {
-            Client::global(cx).create_thread(
+            Client::local(cx).create_thread(
                 setup.project.id,
                 FakeHarness::id(),
                 None,
@@ -87,7 +87,7 @@ async fn sending_a_message_streams_the_reply_and_titles_the_thread(cx: &mut Test
         })
         .await
         .unwrap();
-    let host_store = cx.update(|cx| Client::global(cx).host_store());
+    let host_store = cx.update(|cx| Client::local(cx).host_store());
     cx.condition(&host_store, |store, _| store.thread(thread.id).is_some())
         .await;
 
@@ -451,7 +451,7 @@ async fn a_dismissed_skill_menu_leaves_a_dollar_sign(cx: &mut TestAppContext) {
 async fn a_drafts_first_message_creates_the_thread(cx: &mut TestAppContext) {
     let setup = setup(FakeHarness::with_reply("Sure"), cx).await;
     let project_id = setup.project.id;
-    let host_store = cx.update(|cx| Client::global(cx).host_store());
+    let host_store = cx.update(|cx| Client::local(cx).host_store());
 
     let (view, cx) = cx.add_window_view(|window, cx| {
         ThreadView::draft(project_id, FakeHarness::id(), false, window, cx)
@@ -515,7 +515,7 @@ async fn the_text_generation_model_titles_a_new_thread(cx: &mut TestAppContext) 
     let project_id = setup.project.id;
     let host_store = cx.update(|cx| {
         cx.update_settings(|settings| settings.default_harness = FakeHarness::id().to_string());
-        Client::global(cx).host_store()
+        Client::local(cx).host_store()
     });
     cx.condition(&host_store, |store, _| {
         store.harness(&FakeHarness::id()).is_some()
@@ -546,7 +546,7 @@ async fn approvals_are_answered_from_the_view(cx: &mut TestAppContext) {
     let setup = setup(FakeHarness::new().asking(), cx).await;
     let thread = cx
         .update(|cx| {
-            Client::global(cx).create_thread(
+            Client::local(cx).create_thread(
                 setup.project.id,
                 FakeHarness::id(),
                 None,
@@ -557,7 +557,7 @@ async fn approvals_are_answered_from_the_view(cx: &mut TestAppContext) {
         })
         .await
         .unwrap();
-    let host_store = cx.update(|cx| Client::global(cx).host_store());
+    let host_store = cx.update(|cx| Client::local(cx).host_store());
     cx.condition(&host_store, |store, _| store.thread(thread.id).is_some())
         .await;
     let (view, cx) = cx.add_window_view(|window, cx| ThreadView::new(thread.id, window, cx));
@@ -606,7 +606,7 @@ async fn approvals_are_answered_from_the_view(cx: &mut TestAppContext) {
 async fn cycling_access_carries_into_the_thread_and_its_session(cx: &mut TestAppContext) {
     let setup = setup(FakeHarness::new().asking(), cx).await;
     let project_id = setup.project.id;
-    let host_store = cx.update(|cx| Client::global(cx).host_store());
+    let host_store = cx.update(|cx| Client::local(cx).host_store());
     cx.condition(&host_store, |store, _| {
         store.harness(&FakeHarness::id()).is_some()
     })
@@ -709,7 +709,7 @@ async fn sent_images_open_in_the_viewer_and_page_with_the_arrow_keys(cx: &mut Te
 async fn a_pasted_image_is_uploaded_and_sent_with_the_message(cx: &mut TestAppContext) {
     let setup = setup(FakeHarness::with_reply("A red square"), cx).await;
     let project_id = setup.project.id;
-    let host_store = cx.update(|cx| Client::global(cx).host_store());
+    let host_store = cx.update(|cx| Client::local(cx).host_store());
     let (view, cx) = cx.add_window_view(|window, cx| {
         ThreadView::draft(project_id, FakeHarness::id(), false, window, cx)
     });

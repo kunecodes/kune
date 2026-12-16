@@ -41,7 +41,7 @@ pub fn add_project(cx: &mut App) {
             return;
         };
         let created =
-            cx.update(|cx| Client::global(cx).create_project(path.as_path().into(), None, cx));
+            cx.update(|cx| Client::local(cx).create_project(path.as_path().into(), None, cx));
         if let Err(err) = created.await {
             tracing::warn!(path = %path.display(), "couldn't add project: {err}");
         }

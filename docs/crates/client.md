@@ -11,7 +11,8 @@ It depends on `protocol` and GPUI, not on `host`: a remote client won't embed a 
 | Module | Contents |
 | --- | --- |
 | `transport` | The client's end of a connection |
-| `client` | `Client`, `init`, `ClientInfo`, `ConnectionStatus`: the handshake, reconnecting, request/reply matching, subscriptions and routing stream messages to the stores |
+| `client` | `Client`, `ClientInfo`, `ConnectionStatus`: one host's connection: the handshake, reconnecting, request/reply matching, subscriptions and routing stream messages to the stores |
+| `hosts` | `Hosts`, `init`: every host the app talks to, a `Client` each |
 | `host_store` | `HostStore`, `HostStoreEvent`, `ProjectThreads`: the host stream's state, for the sidebar |
 | `thread_store` | `ThreadStore`, `ThreadStoreEvent`: one open thread's stream state |
 | `error` | `TransportError`, `ClientError` |
@@ -22,10 +23,21 @@ It depends on `protocol` and GPUI, not on `host`: a remote client won't embed a 
 - `Transport: 'static` with `connect(&self) -> BoxFuture<'static, Result<Connection, TransportError>>`. Transports that need framing, encoding or Noise encryption (a local socket, WebSocket, the relay) do it all inside `connect` and hand back the same pair of channels, so nothing past the transport changes.
 - `TransportError::Io` for when the host can't be reached.
 
+## Hosts
+
+The app talks to several hosts: this device's own, and the hosts of other devices it paired with over the relay (see [remote](remote.md#other-devices-hosts)). Each has its own `Client`, with its own connection, `HostStore` and open threads. IDs are UUIDv7s, unique across hosts, so a project or thread ID alone finds its host.
+
+- `client::init(transport, ClientInfo { device_id, name, version }, cx)`: call once at startup with the transport to this device's own host, whose ID is `device_id`. Sets the `Hosts` global (an `Entity<Hosts>`) with the local `Client`, whose connection loop runs with `cx.spawn`, so everything runs on the main thread.
+- `Hosts::global(cx)`; it notifies when a host is added or removed.
+- `local()` (always first), `is_local(&client)`, `clients()` (local first, then remote hosts in the order they were added), `get(host_id)`, `name(host_id)` (a remote host's device name; `None` for the local one), `remote_ids()`.
+- `thread(id, cx)` / `project(id, cx)`: looked up in every host's store.
+- `add(host_id, name, transport, cx)`: starts a `Client` for another device's host with the same `ClientInfo`; renames it if it's already there. `remove(host_id, cx)` stops it for good: its connection loop is dropped, pending requests fail with `Disconnected` and its status becomes `Disconnected`. Views still holding it keep its last state.
+
 ## Client
 
-- `client::init(transport, ClientInfo { device_id, name, version }, cx)`: call once at startup. Sets the `Client` global and starts its connection loop with `cx.spawn`, so everything runs on the main thread.
-- `Client::global(cx) -> Client`: a cheap handle (an `Rc`), so `Client::global(cx).open_thread(id, cx)` works with `&mut App`.
+- `Client::local(cx) -> Client`: this device's own host. A cheap handle (an `Rc`), so `Client::local(cx).open_thread(id, cx)` works with `&mut App`.
+- `Client::for_thread(thread_id, cx)` / `Client::for_project(project_id, cx)`: the client of the host whose store has it, or the local one when no store does (yet).
+- `client.host_id()`; `client.same(&other)` (the same host's client).
 - `client.status()` is an `Entity<ConnectionStatus>` that notifies on every change: `Connecting`, `Connected { host_id, host_name }`, `Reconnecting { attempt }`, `Disconnected { error }`.
 - `client.host_store()`: the `Entity<HostStore>` (see [HostStore](#hoststore)).
 - `client.open_thread(thread_id, cx) -> Entity<ThreadStore>` (see [ThreadStore](#threadstore)).
@@ -43,7 +55,7 @@ It depends on `protocol` and GPUI, not on `host`: a remote client won't embed a 
 - Typed helpers convert the `Reply`, failing with `UnexpectedReply` when it's the wrong variant: `create_project(root, name) -> Project`, `remove_project(project_id)`, `create_thread(project_id, harness, title, worktree, config) -> Thread`, `set_thread_config(thread_id, config) -> Thread`, `rename_thread(thread_id, title) -> Thread`, `archive_thread(thread_id, archived) -> Thread`, `send_message(thread_id, content)`, `interrupt(thread_id)`, `stop_thread(thread_id)`, `resolve_approval(thread_id, approval_id, decision, answers)` (`answers` empty unless the approval has questions), `list_harnesses() -> Vec<HarnessInfo>`, `generate_text(harness, model, prompt) -> String`, `list_skills(harness, project_id) -> Vec<Skill>` (empty from a host that predates 0.14), `refresh_harnesses(harness)` (`None`: all), `sign_in(harness)`, `submit_sign_in_code(harness, code)`, `cancel_sign_in(harness)`, `sign_out(harness)`, `update_harness(harness)` (their results arrive in the `HostStore` as `HarnessUpdated`), `project_icon(project_id) -> Option<Arc<gpui::Image>>` (decoded from base64; `None` when there's no icon, its media type isn't one GPUI draws, it won't decode, or the host predates 0.6 and answers `Unsupported`). `upload_attachment(name, bytes) -> Attachment` (base64-encoded on the background executor, then `UploadAttachment`) and `attachment_image(path) -> Option<Arc<gpui::Image>>` (`GetAttachment`, decoded on the background executor; `None` when its media type isn't one GPUI draws). The ones without a value return `()`. All take `cx: &App` last.
 
 ```rust
-let task = Client::global(cx).create_thread(project_id, HarnessId::CLAUDE_CODE, None, false, RunConfig::default(), cx);
+let task = Client::for_project(project_id, cx).create_thread(project_id, HarnessId::CLAUDE_CODE, None, false, RunConfig::default(), cx);
 ```
 
 ### Errors
@@ -52,7 +64,7 @@ let task = Client::global(cx).create_thread(project_id, HarnessId::CLAUDE_CODE, 
 
 ## HostStore
 
-`Entity<HostStore>`, owned by the `Client`: the host's `HostState` (projects and threads), what the sidebar shows. Views `cx.observe` it to re-render, or `cx.subscribe` to its events.
+`Entity<HostStore>`, one per `Client`: the host's `HostState` (projects and threads), what the sidebar shows. Views `cx.observe` it to re-render, or `cx.subscribe` to its events.
 
 - `is_loaded()`: whether the first snapshot has arrived, to tell "no projects" from "not loaded yet".
 - `projects() -> &[Project]` in the host's order (creation order); `project(id)`.
@@ -119,6 +131,7 @@ Unit tests drive the `Client` with a `FakeTransport` that hands out channel pair
   - the host stream feeding the `HostStore`: subscribing on welcome, keeping the old state across a reconnect until the new snapshot replaces it
   - `open_thread` sharing one store and sending `Unsubscribe` only when the last handle goes
   - a thread stream feeding its store: a thread opened before connecting subscribes on welcome; snapshot, event and delta; a gap
+  - a second host added to `Hosts`: `for_project` finding it by its store (the local client for an unknown ID), and once removed, its requests failing with `Disconnected` and no redial
 - `host_store.rs`: the read methods' sorting; events applying and emitting, including a removed project's threads; a later snapshot replacing everything.
 - `thread_store.rs`:
   - loading

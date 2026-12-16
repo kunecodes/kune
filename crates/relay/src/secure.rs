@@ -22,8 +22,16 @@ pub(crate) struct ClientHello {
     pub version: String,
     // The client has this host's key pinned from an earlier pairing.
     pub paired: bool,
+    // False when reconnecting on its own: no one's there to compare codes, so the host shouldn't
+    // ask its user.
+    #[serde(default = "yes")]
+    pub may_pair: bool,
     #[serde(with = "hex::serde")]
     pub commit: [u8; 32],
+}
+
+fn yes() -> bool {
+    true
 }
 
 #[derive(Serialize, Deserialize)]

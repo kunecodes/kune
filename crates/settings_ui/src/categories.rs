@@ -358,7 +358,7 @@ const TEXT_MODEL_DESCRIPTION: &str = "Writes titles, commit messages and other s
 // The saved harness while the host still offers it, else the default one.
 fn text_model_row(cx: &App) -> AnyElement {
     let saved = cx.settings().text_generation_model.clone();
-    let host = Client::global(cx).host_store().read(cx);
+    let host = Client::local(cx).host_store().read(cx);
     let harness = (saved.as_ref())
         .and_then(|saved| host.harness(&HarnessId::new(saved.harness.clone())))
         .or_else(|| host.harness(&HarnessId::new(cx.settings().default_harness.clone())))

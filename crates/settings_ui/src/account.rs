@@ -144,10 +144,9 @@ fn remote_access_row(cx: &App) -> AnyElement {
             "On · Your other devices can ask to connect".into(),
             Color::Muted,
         ),
-        (true, RelayStatus::Offline { error }) => (
-            format!("On · Offline, retrying ({error})"),
-            Color::Warning,
-        ),
+        (true, RelayStatus::Offline { error }) => {
+            (format!("On · Offline, retrying ({error})"), Color::Warning)
+        }
         (true, _) => ("On · Connecting…".into(), Color::Muted),
     };
     row_with_reset(
@@ -387,7 +386,7 @@ impl DevicesView {
                 }
                 match result {
                     Ok(host) => Toast::new(ToastKind::Success, format!("Connected to {host}"))
-                        .description("The two devices are paired.")
+                        .description("Its projects are in the sidebar now.")
                         .show(cx),
                     Err(error) => {
                         Toast::new(ToastKind::Error, format!("Couldn't connect to {name}"))
@@ -420,6 +419,9 @@ impl DevicesView {
             } else {
                 last_seen(device.last_seen_at, now)
             });
+        }
+        if status.host {
+            details.push("In your sidebar".to_owned());
         }
         if status.client {
             details.push("Can use this computer".to_owned());
@@ -500,7 +502,7 @@ impl DevicesView {
         let current = device.current;
         let this = cx.entity().downgrade();
         let device = device.clone();
-        let can_connect = !current && status.online && status.accepting;
+        let can_connect = !current && !status.host && status.online && status.accepting;
         let connecting = self.connecting.contains(&id);
         DropdownMenu::new(ElementId::Name(format!("settings-device-{id}").into()))
             .trigger(
@@ -514,6 +516,7 @@ impl DevicesView {
             .align(Align::End)
             .menu(move |_, _| {
                 let (rename, sign_out, connect) = (this.clone(), this.clone(), this.clone());
+                let device_id = status.device_id;
                 let (rename_id, sign_out_id) = (id.clone(), id.clone());
                 let mut menu = Menu::new();
                 if can_connect {
@@ -531,8 +534,20 @@ impl DevicesView {
                         )
                         .separator();
                 }
+                if status.host {
+                    menu = menu.item(
+                        MenuItem::new("Stop using")
+                            .icon(IconName::Plug)
+                            .description("Its projects leave the sidebar")
+                            .on_click(move |_, cx| {
+                                if let Some(device_id) = device_id {
+                                    Remote::global(cx)
+                                        .update(cx, |remote, cx| remote.forget_host(device_id, cx));
+                                }
+                            }),
+                    );
+                }
                 if status.client {
-                    let device_id = status.device_id;
                     menu = menu.item(
                         MenuItem::new("Remove access")
                             .icon(IconName::Lock)
@@ -639,6 +654,8 @@ struct DeviceStatus {
     device_id: Option<DeviceId>,
     online: bool,
     accepting: bool,
+    // Paired with as a host.
+    host: bool,
     // May use this computer's host.
     client: bool,
 }
@@ -652,6 +669,7 @@ impl DeviceStatus {
             device_id,
             online: presence.map_or(device.online, |presence| presence.online),
             accepting: presence.map_or(device.accepting, |presence| presence.accepting),
+            host: device_id.is_some_and(|id| remote.is_host(id)),
             client: device_id.is_some_and(|id| remote.is_client(id)),
         }
     }

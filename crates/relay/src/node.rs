@@ -96,6 +96,8 @@ struct Inner {
     events: mpsc::UnboundedSender<NodeEvent>,
     // Bumped when trust or `accepting` changes, so live clients check they're still allowed.
     access: watch::Sender<u64>,
+    // Bumped when the link or a peer's presence changes.
+    presence: watch::Sender<u64>,
 }
 
 #[derive(Default)]
@@ -147,6 +149,7 @@ impl Node {
                 }),
                 events,
                 access: watch::Sender::new(0),
+                presence: watch::Sender::new(0),
             }),
         };
         Ok((node, receiver))
@@ -177,6 +180,24 @@ impl Node {
 
     pub fn peers(&self) -> Vec<Presence> {
         self.inner.state().peers.values().copied().collect()
+    }
+
+    // Waits until this device is on the relay and `device_id` is online and letting clients in.
+    pub async fn wait_until_reachable(&self, device_id: DeviceId) {
+        let mut changes = self.inner.presence.subscribe();
+        loop {
+            let reachable = {
+                let state = self.inner.state();
+                state.link.is_some()
+                    && state
+                        .peers
+                        .get(&device_id)
+                        .is_some_and(|peer| peer.online && peer.accepting)
+            };
+            if reachable || changes.changed().await.is_err() {
+                return;
+            }
+        }
     }
 
     // What hosts show for this device from now on.
@@ -223,13 +244,51 @@ impl Node {
         Ok(())
     }
 
+    // Stops trusting a host; reconnecting to it takes pairing again.
+    pub fn remove_host(&self, device_id: DeviceId) -> Result<(), RelayError> {
+        self.inner
+            .update_trust(|trust| trust.remove_host(device_id))?;
+        Ok(())
+    }
+
+    // Connects to a host paired before, without asking it to pair again. A host that no longer
+    // lets this device in is forgotten.
+    pub async fn reconnect(&self, device_id: DeviceId) -> Result<Connection, DialError> {
+        let pinned = self.inner.state().trust.host(device_id).cloned();
+        let Some(host) = pinned else {
+            return Err(DialError::NotPaired);
+        };
+        let target = DialTarget {
+            device_id,
+            name: host.name,
+            public_key: host.public_key,
+        };
+        let result = self.open(target, None).await;
+        if result
+            .as_ref()
+            .is_err_and(|error| *error == DialError::Denied)
+        {
+            self.remove_host(device_id)?;
+        }
+        result
+    }
+
     pub async fn dial(
         &self,
         target: DialTarget,
         on_pending: impl FnOnce(PairingCode) + Send + 'static,
     ) -> Result<Connection, DialError> {
+        self.open(target, Some(Box::new(on_pending))).await
+    }
+
+    async fn open(
+        &self,
+        target: DialTarget,
+        on_pending: Option<Box<dyn FnOnce(PairingCode) + Send>>,
+    ) -> Result<Connection, DialError> {
         let inner = &self.inner;
         let me = inner.config.identity.id();
+        let may_pair = on_pending.is_some();
         let pinned = inner.state().trust.host(target.device_id).cloned();
         if let Some(pinned) = &pinned
             && pinned.public_key != target.public_key
@@ -261,6 +320,7 @@ impl Node {
             name: inner.state().name.clone(),
             version: inner.config.version.clone(),
             paired: pinned.is_some(),
+            may_pair,
             commit: secure::commit(&client_nonce),
         };
         out.send(FrameKind::Handshake, handshake.write(&json(&hello))?)
@@ -284,9 +344,10 @@ impl Node {
         .await?;
         let code = PairingCode::derive(&hash, &client_nonce, &host_hello.nonce);
 
-        let mut on_pending = Some(on_pending);
+        let mut on_pending = on_pending;
+        let mut asked = false;
         loop {
-            let wait = if on_pending.is_some() {
+            let wait = if !asked {
                 HANDSHAKE_TIMEOUT
             } else {
                 PAIRING_TIMEOUT + HANDSHAKE_TIMEOUT
@@ -298,9 +359,11 @@ impl Node {
             let status: HostStatus = parse(&message)?;
             match status.status {
                 Status::Pending => {
-                    if let Some(on_pending) = on_pending.take() {
-                        on_pending(code.clone());
-                    }
+                    let Some(on_pending) = on_pending.take() else {
+                        return Err(RelayError::Protocol("the host asked to pair".into()).into());
+                    };
+                    asked = true;
+                    on_pending(code.clone());
                 }
                 Status::Accepted => break,
                 Status::Denied => return Err(DialError::Denied),
@@ -350,6 +413,7 @@ impl Node {
                 Inbound::Ready { peers } => {
                     inner.state().peers =
                         peers.iter().map(|peer| (peer.device_id, *peer)).collect();
+                    inner.presence.send_modify(|generation| *generation += 1);
                     inner.emit(NodeEvent::Connected { peers });
                 }
                 Inbound::Presence(presence) => {
@@ -360,6 +424,7 @@ impl Node {
                         state.peers.remove(&presence.device_id);
                     }
                     drop(state);
+                    inner.presence.send_modify(|generation| *generation += 1);
                     inner.emit(NodeEvent::Presence(presence));
                 }
                 Inbound::Undeliverable { device_id, channel } => {
@@ -505,6 +570,7 @@ impl Drop for LinkGuard {
         state.peers.clear();
         state.pairings.clear();
         drop(state);
+        self.0.presence.send_modify(|generation| *generation += 1);
         self.0.emit(NodeEvent::Disconnected);
     }
 }
@@ -648,6 +714,10 @@ async fn serve_client(
     // A client without this host pinned can't tell it's really talking to this host, so it
     // pairs again even if this host already lets it in.
     if !(trusted && hello.paired) {
+        if !hello.may_pair {
+            out.seal(&mut cipher, &status(Status::Denied)).await?;
+            return Ok(());
+        }
         out.seal(&mut cipher, &status(Status::Pending)).await?;
         if !pair(inner, key.peer, &hello.name, code, inbox).await? {
             out.seal(&mut cipher, &status(Status::Denied)).await?;

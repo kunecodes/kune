@@ -5,7 +5,7 @@ use std::{
     time::Duration,
 };
 
-use client::{Client, ConnectionStatus, HostStore, HostStoreEvent};
+use client::{Client, ConnectionStatus, HostStoreEvent, Hosts};
 use gpui::{
     Action, AnyElement, App, AppContext, ClickEvent, Context, ElementId, Entity, FocusHandle,
     Focusable, FontWeight, Image, InteractiveElement, IntoElement, MouseButton, ParentElement,
@@ -13,7 +13,7 @@ use gpui::{
     Subscription, Task, Transformation, WeakEntity, Window, div, img, prelude::FluentBuilder, px,
     radians,
 };
-use protocol::{Project, ProjectId, Thread, ThreadId, ThreadStatus, Timestamp};
+use protocol::{DeviceId, Project, ProjectId, Thread, ThreadId, ThreadStatus, Timestamp};
 use theme::{ActiveTheme, ThemeColors};
 use thread_view::ThreadStatusIcon;
 use ui::{
@@ -37,6 +37,8 @@ const TICK: Duration = Duration::from_secs(30);
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 enum Row {
+    // Another device's host, above its projects; this device's own projects come first, without one.
+    Host(DeviceId),
     Project(ProjectId),
     Thread(ThreadId),
     More(ProjectId),
@@ -129,7 +131,7 @@ struct Rename {
 }
 
 pub struct Sidebar {
-    host_store: Entity<HostStore>,
+    hosts: Entity<Hosts>,
     status: Entity<ConnectionStatus>,
     focus_handle: FocusHandle,
     scroll: ScrollHandle,
@@ -145,29 +147,20 @@ pub struct Sidebar {
     icons: HashMap<ProjectId, Arc<Image>>,
     icon_tasks: HashMap<ProjectId, Task<()>>,
     _tick: Task<()>,
-    _subscriptions: [Subscription; 4],
+    host_subscriptions: HashMap<DeviceId, [Subscription; 3]>,
+    _subscriptions: [Subscription; 3],
 }
 
 impl Sidebar {
     /// Call after [`Workspace::init`].
     pub fn new(nav: Vec<NavItem>, cx: &mut Context<Self>) -> Self {
         let workspace = Workspace::global(cx);
-        let client = Client::global(cx);
-        let host_store = client.host_store();
-        let status = client.status();
+        let hosts = Hosts::global(cx);
+        let status = hosts.read(cx).local().status();
         let _subscriptions = [
-            cx.observe(&host_store, |_, _, cx| cx.notify()),
-            cx.subscribe(&host_store, |this, _, event, cx| match event {
-                HostStoreEvent::Snapshot => this.load_icons(cx),
-                HostStoreEvent::ProjectAdded(id) | HostStoreEvent::ProjectUpdated(id) => {
-                    this.load_icon(*id, cx)
-                }
-                HostStoreEvent::ProjectRemoved(id) => {
-                    this.expanded_threads.remove(id);
-                    this.icons.remove(id);
-                    this.icon_tasks.remove(id);
-                }
-                _ => {}
+            cx.observe(&hosts, |this, _, cx| {
+                this.sync_hosts(cx);
+                cx.notify();
             }),
             cx.observe(&status, |_, _, cx| cx.notify()),
             cx.subscribe(&workspace, |this, workspace, event, cx| match event {
@@ -189,7 +182,7 @@ impl Sidebar {
         });
         let selected = active_row(&workspace, cx);
         let mut this = Self {
-            host_store,
+            hosts,
             status,
             focus_handle: cx.focus_handle(),
             scroll: ScrollHandle::new(),
@@ -204,32 +197,65 @@ impl Sidebar {
             icons: HashMap::new(),
             icon_tasks: HashMap::new(),
             _tick,
+            host_subscriptions: HashMap::new(),
             _subscriptions,
         };
-        if this.host_store.read(cx).is_loaded() {
-            this.load_icons(cx);
-        }
+        this.sync_hosts(cx);
         this
     }
 
+    // Follows each host's store and connection as hosts come and go.
+    fn sync_hosts(&mut self, cx: &mut Context<Self>) {
+        let clients: Vec<Client> = self.hosts.read(cx).clients().cloned().collect();
+        (self.host_subscriptions).retain(|id, _| clients.iter().any(|c| c.host_id() == *id));
+        for client in clients {
+            if self.host_subscriptions.contains_key(&client.host_id()) {
+                continue;
+            }
+            let store = client.host_store();
+            let subscriptions = [
+                cx.observe(&store, |_, _, cx| cx.notify()),
+                cx.subscribe(&store, {
+                    let client = client.clone();
+                    move |this, _, event, cx| match event {
+                        HostStoreEvent::Snapshot => this.load_icons(&client, cx),
+                        HostStoreEvent::ProjectAdded(id) | HostStoreEvent::ProjectUpdated(id) => {
+                            this.load_icon(&client, *id, cx)
+                        }
+                        HostStoreEvent::ProjectRemoved(id) => {
+                            this.expanded_threads.remove(id);
+                            this.icons.remove(id);
+                            this.icon_tasks.remove(id);
+                        }
+                        _ => {}
+                    }
+                }),
+                cx.observe(&client.status(), |_, _, cx| cx.notify()),
+            ];
+            self.host_subscriptions
+                .insert(client.host_id(), subscriptions);
+            if store.read(cx).is_loaded() {
+                self.load_icons(&client, cx);
+            }
+        }
+        let hosts = self.hosts.read(cx);
+        let known = |id: &ProjectId| hosts.project(*id, cx).is_some();
+        self.icons.retain(|id, _| known(id));
+        self.icon_tasks.retain(|id, _| known(id));
+    }
+
     // A snapshot comes with every (re)connect, so icons added since are picked up then.
-    fn load_icons(&mut self, cx: &mut Context<Self>) {
-        let ids: Vec<ProjectId> = self
-            .host_store
-            .read(cx)
-            .projects()
-            .iter()
+    fn load_icons(&mut self, client: &Client, cx: &mut Context<Self>) {
+        let ids: Vec<ProjectId> = (client.host_store().read(cx).projects().iter())
             .map(|project| project.id)
             .collect();
-        self.icons.retain(|id, _| ids.contains(id));
-        self.icon_tasks.retain(|id, _| ids.contains(id));
         for id in ids {
-            self.load_icon(id, cx);
+            self.load_icon(client, id, cx);
         }
     }
 
-    fn load_icon(&mut self, project_id: ProjectId, cx: &mut Context<Self>) {
-        let icon = Client::global(cx).project_icon(project_id, cx);
+    fn load_icon(&mut self, client: &Client, project_id: ProjectId, cx: &mut Context<Self>) {
+        let icon = client.project_icon(project_id, cx);
         let task = cx.spawn(async move |this, cx| {
             let icon = icon.await;
             this.update(cx, |this, cx| {
@@ -254,20 +280,39 @@ impl Sidebar {
     /// Where a new thread goes: the selected row's project (the selection follows the active
     /// tab), or else the first project.
     pub fn selected_project(&self, cx: &App) -> Option<ProjectId> {
-        let store = self.host_store.read(cx);
+        let hosts = self.hosts.read(cx);
         let selected = match self.selected? {
             Row::Project(id) | Row::More(id) | Row::Archived(id) => Some(id),
-            Row::Thread(id) => store.thread(id).map(|thread| thread.project_id),
+            Row::Thread(id) => hosts.thread(id, cx).map(|thread| thread.project_id),
+            Row::Host(_) => None,
         };
         selected
-            .filter(|id| store.project(*id).is_some())
-            .or_else(|| store.projects().first().map(|project| project.id))
+            .filter(|id| hosts.project(*id, cx).is_some())
+            .or_else(|| {
+                let local = hosts.local().host_store().read(cx);
+                local.projects().first().map(|project| project.id)
+            })
+    }
+
+    fn thread<'a>(&self, thread_id: ThreadId, cx: &'a App) -> Option<&'a Thread> {
+        self.hosts.read(cx).thread(thread_id, cx)
     }
 
     fn rows(&self, cx: &App) -> Rows {
-        let store = self.host_store.read(cx);
+        let hosts = self.hosts.read(cx);
         let active = active_row(&Workspace::global(cx), cx);
         let mut rows = Rows::default();
+        for client in hosts.clients() {
+            if !hosts.is_local(client) {
+                rows.items.push(Row::Host(client.host_id()));
+            }
+            self.host_rows(client, active, &mut rows, cx);
+        }
+        rows
+    }
+
+    fn host_rows(&self, client: &Client, active: Option<Row>, rows: &mut Rows, cx: &App) {
+        let store = client.host_store().read(cx);
         for project in store.projects() {
             rows.items.push(Row::Project(project.id));
             if self.collapsed.contains(&project.id) {
@@ -292,7 +337,6 @@ impl Sidebar {
                     .extend(threads.archived.iter().map(|thread| Row::Thread(thread.id)));
             }
         }
-        rows
     }
 
     fn select(&mut self, row: Row, cx: &mut Context<Self>) {
@@ -313,7 +357,9 @@ impl Sidebar {
         if self.renaming.is_some() {
             return;
         }
-        let rows = self.rows(cx).items;
+        let rows: Vec<Row> = (self.rows(cx).items.into_iter())
+            .filter(|row| !matches!(row, Row::Host(_)))
+            .collect();
         if rows.is_empty() {
             return;
         }
@@ -345,7 +391,7 @@ impl Sidebar {
                 self.set_expanded(id, !expanded, cx);
             }
             Some(Row::Archived(id)) => self.toggle_archived(id, cx),
-            None => {}
+            Some(Row::Host(_)) | None => {}
         }
     }
 
@@ -362,7 +408,7 @@ impl Sidebar {
             }
             Some(Row::More(id) | Row::Archived(id)) => self.select(Row::Project(id), cx),
             Some(Row::Thread(id)) => {
-                let Some(thread) = self.host_store.read(cx).thread(id) else {
+                let Some(thread) = self.thread(id, cx) else {
                     return;
                 };
                 let parent = if thread.archived {
@@ -372,7 +418,7 @@ impl Sidebar {
                 };
                 self.select(parent, cx);
             }
-            None => {}
+            Some(Row::Host(_)) | None => {}
         }
     }
 
@@ -432,9 +478,7 @@ impl Sidebar {
 
     fn start_rename(&mut self, thread_id: ThreadId, window: &mut Window, cx: &mut Context<Self>) {
         let Some(title) = self
-            .host_store
-            .read(cx)
-            .thread(thread_id)
+            .thread(thread_id, cx)
             .map(|thread| thread.title.clone())
         else {
             return;
@@ -485,12 +529,10 @@ impl Sidebar {
         };
         let title = rename.input.read(cx).value().trim().to_owned();
         let current = self
-            .host_store
-            .read(cx)
-            .thread(thread_id)
+            .thread(thread_id, cx)
             .map(|thread| thread.title.clone());
         if commit && !title.is_empty() && current.as_ref() != Some(&title) {
-            let renamed = Client::global(cx).rename_thread(thread_id, title, cx);
+            let renamed = Client::for_thread(thread_id, cx).rename_thread(thread_id, title, cx);
             cx.spawn(async move |_, _| {
                 if let Err(err) = renamed.await {
                     tracing::warn!(%thread_id, "couldn't rename the thread: {err}");
@@ -511,7 +553,7 @@ impl Sidebar {
     }
 
     fn open_remove_dialog(&mut self, project_id: ProjectId, cx: &mut Context<Self>) {
-        self.removing = self.host_store.read(cx).project(project_id).cloned();
+        self.removing = self.hosts.read(cx).project(project_id, cx).cloned();
         self.remove_open = self.removing.is_some();
         cx.notify();
     }
@@ -528,7 +570,7 @@ impl Sidebar {
             return;
         };
         let project_id = project.id;
-        let removed = Client::global(cx).remove_project(project_id, cx);
+        let removed = Client::for_project(project_id, cx).remove_project(project_id, cx);
         cx.spawn(async move |_, _| {
             if let Err(err) = removed.await {
                 tracing::warn!(%project_id, "couldn't remove the project: {err}");
@@ -817,18 +859,20 @@ impl Sidebar {
             counts,
             ..
         } = self.rows(cx);
-        let store = self.host_store.read(cx);
+        let hosts = self.hosts.read(cx);
         let threads: HashMap<ThreadId, Thread> = rows
             .iter()
             .filter_map(|row| match row {
-                Row::Thread(id) => store.thread(*id).map(|thread| (*id, thread.clone())),
+                Row::Thread(id) => hosts.thread(*id, cx).map(|thread| (*id, thread.clone())),
                 _ => None,
             })
             .collect();
-        let projects: HashMap<ProjectId, Project> = store
-            .projects()
+        let projects: HashMap<ProjectId, Project> = rows
             .iter()
-            .map(|project| (project.id, project.clone()))
+            .filter_map(|row| match row {
+                Row::Project(id) => hosts.project(*id, cx).map(|project| (*id, project.clone())),
+                _ => None,
+            })
             .collect();
         let now = Timestamp::now();
 
@@ -837,6 +881,7 @@ impl Sidebar {
             .filter_map(|row| {
                 let selected = self.selected == Some(*row);
                 Some(match row {
+                    Row::Host(id) => self.host_row(*id, cx),
                     Row::Project(id) => self.project_row(projects.get(id)?, selected, colors, cx),
                     Row::Thread(id) => self.thread_row(threads.get(id)?, selected, now, colors, cx),
                     Row::More(id) => self.more_link(*id, counts[row], selected, colors, cx),
@@ -863,6 +908,62 @@ impl Sidebar {
                     .children(elements),
             )
             .child(Scrollbar::vertical(&self.scroll))
+            .into_any_element()
+    }
+
+    fn host_row(&self, host_id: DeviceId, cx: &App) -> AnyElement {
+        let hosts = self.hosts.read(cx);
+        let name = hosts.name(host_id).unwrap_or("Another device").to_owned();
+        let connected = (hosts.get(host_id)).is_some_and(|client| {
+            matches!(client.status().read(cx), ConnectionStatus::Connected { .. })
+        });
+        let projects =
+            (hosts.get(host_id)).map_or(0, |client| client.host_store().read(cx).projects().len());
+        let (dot, note) = match (connected, projects) {
+            (false, _) => (Color::Muted, Some("Offline")),
+            (true, 0) => (Color::Success, Some("No projects")),
+            (true, _) => (Color::Success, None),
+        };
+        div()
+            .id(row_id("host", host_id))
+            .h(ROW_HEIGHT)
+            .mt(px(8.))
+            .flex_none()
+            .flex()
+            .items_center()
+            .gap(px(6.))
+            .pl(PROJECT_INDENT)
+            .pr(px(8.))
+            .child(
+                div()
+                    .flex_none()
+                    .size(px(16.))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .child(
+                        Icon::new(IconName::Monitor)
+                            .icon_size(IconSize::Small)
+                            .color(Color::Muted),
+                    ),
+            )
+            .child(
+                div().flex_1().min_w_0().child(
+                    Text::new(name)
+                        .size(TextSize::XSmall)
+                        .weight(FontWeight::MEDIUM)
+                        .color(Color::Muted)
+                        .truncate(true),
+                ),
+            )
+            .children(note.map(|note| Text::new(note).size(TextSize::XSmall).color(Color::Muted)))
+            .child(
+                div()
+                    .flex_none()
+                    .size(px(6.))
+                    .rounded_full()
+                    .bg(dot.hsla(cx)),
+            )
             .into_any_element()
     }
 
@@ -1018,9 +1119,11 @@ impl Focusable for Sidebar {
 impl Render for Sidebar {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let colors = cx.theme().colors.clone();
-        let store = self.host_store.read(cx);
-        let loaded = store.is_loaded();
-        let body = if loaded && !store.projects().is_empty() {
+        let hosts = self.hosts.read(cx);
+        let loaded = hosts.local().host_store().read(cx).is_loaded();
+        let anything = hosts.remote_ids().next().is_some()
+            || !hosts.local().host_store().read(cx).projects().is_empty();
+        let body = if loaded && anything {
             self.list(&colors, cx)
         } else {
             self.empty_state(loaded)
@@ -1095,7 +1198,7 @@ fn chevron(expanded: bool) -> Icon {
 }
 
 fn archive(thread_id: ThreadId, archived: bool, cx: &mut App) {
-    let task = Client::global(cx).archive_thread(thread_id, archived, cx);
+    let task = Client::for_thread(thread_id, cx).archive_thread(thread_id, archived, cx);
     cx.spawn(async move |_| {
         if let Err(err) = task.await {
             tracing::warn!(%thread_id, "couldn't archive the thread: {err}");

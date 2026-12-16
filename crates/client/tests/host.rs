@@ -37,7 +37,7 @@ async fn setup(harness: FakeHarness, cx: &mut TestAppContext) -> Setup {
     let host = Arc::new(Host::start(config).unwrap());
     cx.update(|cx| client::init(InProcessTransport(host.clone()), info, cx));
 
-    let status = cx.update(|cx| Client::global(cx).status());
+    let status = cx.update(|cx| Client::local(cx).status());
     cx.condition(&status, |status, _| {
         matches!(status, ConnectionStatus::Connected { .. })
     })
@@ -46,7 +46,7 @@ async fn setup(harness: FakeHarness, cx: &mut TestAppContext) -> Setup {
     let root = dir.path().join("project");
     std::fs::create_dir_all(&root).unwrap();
     let project = cx
-        .update(|cx| Client::global(cx).create_project(root.as_path().into(), None, cx))
+        .update(|cx| Client::local(cx).create_project(root.as_path().into(), None, cx))
         .await
         .unwrap();
     Setup {
@@ -58,7 +58,7 @@ async fn setup(harness: FakeHarness, cx: &mut TestAppContext) -> Setup {
 
 async fn send(thread_id: protocol::ThreadId, text: &str, cx: &mut TestAppContext) {
     let content = vec![ContentBlock::Text { text: text.into() }];
-    cx.update(|cx| Client::global(cx).send_message(thread_id, content, cx))
+    cx.update(|cx| Client::local(cx).send_message(thread_id, content, cx))
         .await
         .unwrap();
 }
@@ -81,7 +81,7 @@ async fn a_message_reaches_the_thread_store(cx: &mut TestAppContext) {
     let setup = setup(FakeHarness::with_reply("Hello there"), cx).await;
     let thread = cx
         .update(|cx| {
-            Client::global(cx).create_thread(
+            Client::local(cx).create_thread(
                 setup.project.id,
                 FakeHarness::id(),
                 None,
@@ -92,11 +92,11 @@ async fn a_message_reaches_the_thread_store(cx: &mut TestAppContext) {
         })
         .await
         .unwrap();
-    let host_store = cx.update(|cx| Client::global(cx).host_store());
+    let host_store = cx.update(|cx| Client::local(cx).host_store());
     cx.condition(&host_store, |store, _| store.thread(thread.id).is_some())
         .await;
 
-    let store = cx.update(|cx| Client::global(cx).open_thread(thread.id, cx));
+    let store = cx.update(|cx| Client::local(cx).open_thread(thread.id, cx));
     cx.condition(&store, |store, _| !store.is_loading()).await;
 
     send(thread.id, "hi", cx).await;
@@ -124,7 +124,7 @@ async fn a_message_reaches_the_thread_store(cx: &mut TestAppContext) {
         assert_eq!(store.sessions().len(), 1);
     });
 
-    let other = cx.update(|cx| Client::global(cx).open_thread(thread.id, cx));
+    let other = cx.update(|cx| Client::local(cx).open_thread(thread.id, cx));
     assert_eq!(other, store, "views of one thread share its store");
     setup.host.shutdown().await;
 }
@@ -134,7 +134,7 @@ async fn interrupting_and_stopping_a_thread(cx: &mut TestAppContext) {
     let setup = setup(FakeHarness::with_reply("Working").holding(), cx).await;
     let thread = cx
         .update(|cx| {
-            Client::global(cx).create_thread(
+            Client::local(cx).create_thread(
                 setup.project.id,
                 FakeHarness::id(),
                 None,
@@ -145,7 +145,7 @@ async fn interrupting_and_stopping_a_thread(cx: &mut TestAppContext) {
         })
         .await
         .unwrap();
-    let store = cx.update(|cx| Client::global(cx).open_thread(thread.id, cx));
+    let store = cx.update(|cx| Client::local(cx).open_thread(thread.id, cx));
     cx.condition(&store, |store, _| !store.is_loading()).await;
 
     send(thread.id, "hi", cx).await;
@@ -159,7 +159,7 @@ async fn interrupting_and_stopping_a_thread(cx: &mut TestAppContext) {
             })
     })
     .await;
-    let host_store = cx.update(|cx| Client::global(cx).host_store());
+    let host_store = cx.update(|cx| Client::local(cx).host_store());
     cx.condition(&host_store, |store, _| {
         store
             .thread(thread.id)
@@ -167,7 +167,7 @@ async fn interrupting_and_stopping_a_thread(cx: &mut TestAppContext) {
     })
     .await;
 
-    cx.update(|cx| Client::global(cx).interrupt(thread.id, cx))
+    cx.update(|cx| Client::local(cx).interrupt(thread.id, cx))
         .await
         .unwrap();
     cx.condition(&store, |store, _| store.active_turn().is_none())
@@ -177,7 +177,7 @@ async fn interrupting_and_stopping_a_thread(cx: &mut TestAppContext) {
     });
     idle(&host_store, thread.id, cx).await;
 
-    cx.update(|cx| Client::global(cx).stop_thread(thread.id, cx))
+    cx.update(|cx| Client::local(cx).stop_thread(thread.id, cx))
         .await
         .unwrap();
     cx.condition(&store, |store, _| {

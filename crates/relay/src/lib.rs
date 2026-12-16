@@ -68,6 +68,8 @@ pub enum DialError {
     Offline,
     #[error("the device's key changed since you paired with it")]
     KeyChanged,
+    #[error("this device isn't paired with it")]
+    NotPaired,
     #[error("the device turned down the connection")]
     Denied,
     #[error("the device doesn't let other devices connect")]
