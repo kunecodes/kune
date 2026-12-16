@@ -34,7 +34,7 @@ OAuth-style authorization code with PKCE (S256) and a loopback redirect:
 
 ## Storage
 
-- The refresh token is in the OS keychain (`keyring`): service `codes.kune` (`codes.kune.dev` in debug), user `refresh-token`. The access token stays in memory.
+- The refresh token is in the OS keychain (`keyring`): service `codes.kune` (`codes.kune.dev` in debug), user `refresh-token`, or `refresh-token:<home dir>` with `KUNE_HOME` set, so a second copy of the app (its own device and session) doesn't overwrite the first's token. The access token stays in memory.
 - `paths::account_file()` (`account.json`) holds the `Profile`, so the app shows who's signed in before the server answers. It's also the marker for "signed in": without it, launch doesn't touch the keychain. A profile for a different server is ignored.
 
 ## Behavior
