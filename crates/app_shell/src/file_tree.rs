@@ -1,21 +1,59 @@
 use std::{
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     fs, io,
     path::{Path, PathBuf},
     rc::Rc,
+    time::Duration,
 };
 
+use futures::{StreamExt, channel::mpsc};
 use gpui::{
     AppContext, Context, Entity, Focusable, FontWeight, InteractiveElement, IntoElement,
     ParentElement, Render, SharedString, StatefulInteractiveElement, Styled, Task,
     UniformListScrollHandle, Window, div, img, prelude::FluentBuilder, px, uniform_list,
 };
+use notify::{EventKind, RecommendedWatcher, RecursiveMode, Watcher, event::ModifyKind};
 use theme::ActiveTheme;
 use ui::{
     Button, ButtonSize, ButtonVariant, Color, Icon, IconName, IconSize, InputSize, Scrollbar, Text,
     TextInput, TextInputEvent, TextSize, Tooltip, TooltipExt,
 };
 use workspace::Workspace;
+
+const WATCH_DEBOUNCE: Duration = Duration::from_millis(100);
+
+// inotify needs a watch per folder, so on Linux only open folders are watched. Elsewhere one
+// recursive watch on the root is cheap and holds no handles on the subfolders.
+const WATCH_OPEN_FOLDERS: bool = cfg!(target_os = "linux");
+
+#[derive(Default)]
+struct Changes {
+    paths: HashSet<PathBuf>,
+    rescan: bool,
+}
+
+impl Changes {
+    fn add(&mut self, event: notify::Result<notify::Event>) {
+        let event = match event {
+            Ok(event) => event,
+            Err(error) => {
+                tracing::debug!(%error, "File watcher error");
+                self.rescan = true;
+                return;
+            }
+        };
+        if event.need_rescan() {
+            self.rescan = true;
+        }
+        if matches!(
+            event.kind,
+            EventKind::Access(_) | EventKind::Modify(ModifyKind::Data(_) | ModifyKind::Metadata(_))
+        ) {
+            return;
+        }
+        self.paths.extend(event.paths);
+    }
+}
 
 struct Entry {
     path: PathBuf,
@@ -64,6 +102,8 @@ pub(crate) struct FileTree {
     search_task: Option<Task<()>>,
     matches: Option<file_search::Matches>,
     results_scroll: UniformListScrollHandle,
+    watcher: Option<RecommendedWatcher>,
+    _watch_task: Option<Task<()>>,
 }
 
 impl FileTree {
@@ -99,6 +139,8 @@ impl FileTree {
             search_task: None,
             matches: None,
             results_scroll: UniformListScrollHandle::new(),
+            watcher: None,
+            _watch_task: None,
         };
         tree.sync(cx);
         tree
@@ -118,11 +160,115 @@ impl FileTree {
     fn reset(&mut self, cx: &mut Context<Self>) {
         self.open.clear();
         self.scroll = UniformListScrollHandle::new();
+        self.watcher = None;
+        self._watch_task = None;
         if let Some(root) = self.root.clone() {
+            self.start_watcher(cx);
             self.load(root, cx);
         }
         self.search(cx);
         self.rebuild(cx);
+    }
+
+    fn start_watcher(&mut self, cx: &mut Context<Self>) {
+        let (tx, mut rx) = mpsc::unbounded();
+        let watcher = notify::recommended_watcher(move |event| {
+            tx.unbounded_send(event).ok();
+        });
+        match watcher {
+            Ok(watcher) => self.watcher = Some(watcher),
+            Err(error) => {
+                tracing::warn!(%error, "Cannot watch files");
+                return;
+            }
+        }
+        self._watch_task = Some(cx.spawn(async move |this, cx| {
+            while let Some(event) = rx.next().await {
+                let mut changes = Changes::default();
+                changes.add(event);
+                cx.background_executor().timer(WATCH_DEBOUNCE).await;
+                while let Ok(event) = rx.try_recv() {
+                    changes.add(event);
+                }
+                let Ok(dirs) = this.update(cx, |this, _| this.changed_dirs(&changes)) else {
+                    return;
+                };
+                if dirs.is_empty() {
+                    continue;
+                }
+                let read = cx
+                    .background_spawn(async move {
+                        dirs.into_iter()
+                            .map(|dir| {
+                                let result = entries(&dir);
+                                (dir, result)
+                            })
+                            .collect::<Vec<_>>()
+                    })
+                    .await;
+                if this.update(cx, |this, cx| this.refresh(read, cx)).is_err() {
+                    return;
+                }
+            }
+        }));
+    }
+
+    fn changed_dirs(&self, changes: &Changes) -> Vec<PathBuf> {
+        if changes.rescan {
+            return self.open.keys().cloned().collect();
+        }
+        let mut dirs = HashSet::new();
+        for path in &changes.paths {
+            for dir in [Some(path.as_path()), path.parent()].into_iter().flatten() {
+                if self.open.contains_key(dir) {
+                    dirs.insert(dir.to_owned());
+                }
+            }
+        }
+        dirs.into_iter().collect()
+    }
+
+    fn refresh(&mut self, read: Vec<(PathBuf, io::Result<Vec<Entry>>)>, cx: &mut Context<Self>) {
+        for (dir, result) in read {
+            if !self.open.contains_key(&dir) {
+                continue;
+            }
+            let state = directory(&dir, result);
+            self.open.insert(dir.clone(), state);
+            for stale in stale_children(&dir, &self.open) {
+                self.close(&stale);
+            }
+        }
+        self.rebuild(cx);
+    }
+
+    fn watch(&mut self, path: &Path) {
+        if !WATCH_OPEN_FOLDERS && Some(path) != self.root.as_deref() {
+            return;
+        }
+        let mode = if WATCH_OPEN_FOLDERS {
+            RecursiveMode::NonRecursive
+        } else {
+            RecursiveMode::Recursive
+        };
+        if let Some(watcher) = &mut self.watcher
+            && let Err(error) = watcher.watch(path, mode)
+        {
+            tracing::warn!(?path, %error, "Cannot watch folder");
+        }
+    }
+
+    fn close(&mut self, path: &Path) {
+        let watcher = &mut self.watcher;
+        self.open.retain(|dir, _| {
+            if !dir.starts_with(path) {
+                return true;
+            }
+            if WATCH_OPEN_FOLDERS && let Some(watcher) = watcher.as_mut() {
+                watcher.unwatch(dir).ok();
+            }
+            false
+        });
     }
 
     pub(super) fn search_focused(&self, window: &Window, cx: &gpui::App) -> bool {
@@ -153,18 +299,13 @@ impl FileTree {
     }
 
     fn load(&mut self, path: PathBuf, cx: &mut Context<Self>) {
+        self.watch(&path);
         let dir = path.clone();
         let task = cx.spawn(async move |this, cx| {
             let read = dir.clone();
             let result = cx.background_spawn(async move { entries(&read) }).await;
             this.update(cx, |this, cx| {
-                let state = match result {
-                    Ok(items) => Directory::Ready(items.into_iter().map(Rc::new).collect()),
-                    Err(error) => {
-                        tracing::warn!(?dir, %error, "Cannot read folder");
-                        Directory::Failed
-                    }
-                };
+                let state = directory(&dir, result);
                 this.open.insert(dir, state);
                 this.rebuild(cx);
             })
@@ -175,7 +316,7 @@ impl FileTree {
 
     fn toggle(&mut self, path: &Path, cx: &mut Context<Self>) {
         if self.open.contains_key(path) {
-            self.open.retain(|dir, _| !dir.starts_with(path));
+            self.close(path);
         } else {
             self.load(path.to_owned(), cx);
         }
@@ -287,6 +428,31 @@ impl FileTree {
                     ),
             )
     }
+}
+
+fn directory(dir: &Path, result: io::Result<Vec<Entry>>) -> Directory {
+    match result {
+        Ok(items) => Directory::Ready(items.into_iter().map(Rc::new).collect()),
+        Err(error) => {
+            tracing::warn!(?dir, %error, "Cannot read folder");
+            Directory::Failed
+        }
+    }
+}
+
+fn stale_children(dir: &Path, open: &HashMap<PathBuf, Directory>) -> Vec<PathBuf> {
+    let Some(Directory::Ready(items)) = open.get(dir) else {
+        return Vec::new();
+    };
+    open.keys()
+        .filter(|path| {
+            path.parent() == Some(dir)
+                && !items
+                    .iter()
+                    .any(|item| item.directory && item.path == **path)
+        })
+        .cloned()
+        .collect()
 }
 
 fn flatten(
@@ -479,5 +645,25 @@ mod tests {
                 (0, "README.md")
             ]
         );
+    }
+
+    #[test]
+    fn removed_folders_are_stale() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path();
+        for dir in ["kept", "gone", "gone/inner"] {
+            fs::create_dir(root.join(dir)).unwrap();
+        }
+        let read =
+            |dir: &Path| Directory::Ready(entries(dir).unwrap().into_iter().map(Rc::new).collect());
+        let mut open = HashMap::from([
+            (root.to_owned(), read(root)),
+            (root.join("kept"), read(&root.join("kept"))),
+            (root.join("gone"), read(&root.join("gone"))),
+        ]);
+        assert!(stale_children(root, &open).is_empty());
+        fs::remove_dir_all(root.join("gone")).unwrap();
+        open.insert(root.to_owned(), read(root));
+        assert_eq!(stale_children(root, &open), [root.join("gone")]);
     }
 }

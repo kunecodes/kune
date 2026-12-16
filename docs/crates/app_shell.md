@@ -93,6 +93,8 @@ cx.open_window(options, |window, cx| cx.new(|cx| AppShell::new(window, cx)))
 
 File and folder rows show a pointer cursor and a rounded highlight inset 5px from both sides on hover. Only folders respond to clicks. Directory reads run in the background, skip `.git`, and sort folders first. The list renders visible rows with [Symbols icons](assets.md). Refresh reloads from the root. Switching roots or hiding the panel discards the old listing.
 
+A `notify` watcher keeps the tree current: events are batched for 100 ms, then each open folder that changed (or holds a changed entry) is re-read in the background and swapped in without a loading state. Open folders that disappear are closed. Access and content/metadata-only events are ignored; watcher errors and rescan flags re-read every open folder. On Linux (inotify) each open folder gets its own non-recursive watch, dropped when it closes; elsewhere one recursive watch covers the root. Search results don't follow changes; Refresh reruns them.
+
 A medium search field with a standard border and transparent background sits below the project header. Search checks filenames and relative paths across the active root, including collapsed folders and dotfiles. It skips `.git`, respects ignore files, and never reads file contents for matches. Each space-separated term must occur somewhere in the path. Matching ignores case and accepts both slash styles.
 
 The background search starts after 140 ms without edits. It shows up to 500 files, ranking exact filenames first. Each result shows its parent folder and has a full relative path tooltip. Clearing the field restores the tree and its scroll position. Escape clears the query. Refresh reruns the query, as does switching roots.
@@ -119,5 +121,5 @@ The background search starts after 140 ms without edits. It shows up to 500 file
 
 - `gpui`
 - [`file_search`](file_search.md)
-- `tracing`
+- `futures`, `notify`, `tracing`
 - [`assets`](assets.md), [`command_palette`](command_palette.md), [`keymap`](keymap.md), [`platform`](platform.md), [`settings`](settings.md), [`settings_ui`](settings_ui.md), [`sidebar`](sidebar.md), [`theme`](theme.md), [`thread_view`](thread_view.md), [`ui`](ui.md), [`workspace`](workspace.md)

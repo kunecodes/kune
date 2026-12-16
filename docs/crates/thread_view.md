@@ -113,7 +113,7 @@ The harness icon and current thread title stay at the top left above the scrolli
 
 ## Attachments
 
-`attachments.rs`, after zeron's: files go to the host first, and the message carries them by host path.
+`attachments.rs`: files go to the host first, and the message carries them by host path.
 
 - Three ways in, each attaching every file:
   - The paperclip: `cx.prompt_for_paths`, files only, several at once.

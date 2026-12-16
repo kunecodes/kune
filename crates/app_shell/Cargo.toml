@@ -8,6 +8,8 @@ account = { path = "../account" }
 assets = { path = "../assets" }
 gpui.workspace = true
 file_search = { path = "../file_search" }
+futures.workspace = true
+notify.workspace = true
 tracing.workspace = true
 command_palette = { path = "../command_palette" }
 keymap = { path = "../keymap" }
