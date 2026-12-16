@@ -4,9 +4,9 @@ use std::{
 };
 
 use protocol::{
-    Access, Approval, ApprovalDecision, ApprovalId, Compaction, ContentBlock, ContextUsage, Item,
-    ItemId, ItemKind, ItemStatus, RunConfig, SessionId, ThreadDelta, ThreadEvent, Timestamp,
-    ToolCall, TurnId, TurnOutcome, Usage,
+    Access, Approval, ApprovalDecision, ApprovalId, Compaction, CompactionTrigger, ContentBlock,
+    ContextUsage, Item, ItemId, ItemKind, ItemStatus, RunConfig, SessionId, ThreadDelta,
+    ThreadEvent, Timestamp, ToolCall, TurnId, TurnOutcome, Usage,
 };
 use serde_json::{Value, json};
 
@@ -36,8 +36,8 @@ pub(super) struct Parser {
     thread_id: Option<String>,
     reported_thread: Option<String>,
     model: Option<String>,
-    // A message sent before the thread was ready: its input, for `turn/start` once it is.
-    queued: Option<Vec<Value>>,
+    // A message sent before the thread was ready, for once it is.
+    queued: Option<Queued>,
     turn: Option<Turn>,
     context: ContextUsage,
     reported: Option<ContextUsage>,
@@ -48,6 +48,13 @@ pub(super) struct Parser {
     sandbox: Value,
     // Codex's requests waiting on the user.
     approvals: Vec<Pending>,
+    // The last compaction, until a usage update measures the context it left.
+    compacted: Option<Item>,
+}
+
+enum Queued {
+    Turn(Vec<Value>),
+    Compact,
 }
 
 struct Pending {
@@ -63,6 +70,7 @@ enum Request {
     StartThread,
     ResumeThread,
     StartTurn,
+    Compact,
     Other,
 }
 
@@ -71,6 +79,8 @@ struct Turn {
     codex_id: Option<String>,
     interrupted: bool,
     interrupt_sent: bool,
+    // Started by `/compact`, so its compaction is the user's.
+    compact: bool,
     // The thread's token counts when the turn started.
     baseline: Option<Tokens>,
     // Codex's item IDs, for the items that got one of ours.
@@ -161,6 +171,7 @@ impl Parser {
             last: None,
             sandbox: workspace_write(),
             approvals: Vec::new(),
+            compacted: None,
         }
     }
 
@@ -177,8 +188,13 @@ impl Parser {
 
     pub(super) fn send(&mut self, content: Vec<ContentBlock>) -> Actions {
         let mut actions = Actions::default();
-        let input = wire::user_input(&content);
-        let turn_id = self.turn(&mut actions).id;
+        let queued = match is_compact(&content) {
+            true => Queued::Compact,
+            false => Queued::Turn(wire::user_input(&content)),
+        };
+        let turn = self.turn(&mut actions);
+        turn.compact = matches!(queued, Queued::Compact);
+        let turn_id = turn.id;
         let item = self.item(
             turn_id,
             ItemStatus::Completed,
@@ -186,10 +202,20 @@ impl Parser {
         );
         actions.event(ThreadEvent::ItemCompleted(item));
         match self.thread_id {
-            Some(_) => self.start_turn(input, &mut actions),
-            None => self.queued = Some(input),
+            Some(_) => self.run(queued, &mut actions),
+            None => self.queued = Some(queued),
         }
         actions
+    }
+
+    fn run(&mut self, queued: Queued, actions: &mut Actions) {
+        match queued {
+            Queued::Turn(input) => self.start_turn(input, actions),
+            Queued::Compact => {
+                let params = json!({ "threadId": self.thread_id });
+                self.request(Request::Compact, "thread/compact/start", params, actions);
+            }
+        }
     }
 
     // Asks Codex to stop the running turn, as soon as it has said which turn that is. A turn
@@ -272,7 +298,7 @@ impl Parser {
             (Request::StartThread | Request::ResumeThread, None) => {
                 self.thread_ready(result, actions);
             }
-            (Request::StartTurn, Some(error)) => {
+            (Request::StartTurn | Request::Compact, Some(error)) => {
                 self.finish_turn(TurnOutcome::Failed, Some(error), actions);
             }
             (Request::StartTurn, None) => {
@@ -285,7 +311,7 @@ impl Parser {
                 self.send_interrupt(actions);
             }
             (Request::Other, Some(error)) => tracing::debug!(%error, "codex refused a request"),
-            (Request::Other, None) => {}
+            (Request::Compact | Request::Other, None) => {}
         }
     }
 
@@ -330,8 +356,8 @@ impl Parser {
                 model,
             });
         }
-        if let Some(input) = self.queued.take() {
-            self.start_turn(input, actions);
+        if let Some(queued) = self.queued.take() {
+            self.run(queued, actions);
         }
     }
 
@@ -593,7 +619,7 @@ impl Parser {
             Some("agentMessage") => ItemKind::AssistantMessage {
                 text: item["text"].as_str().unwrap_or_default().to_owned(),
             },
-            Some("contextCompaction") => ItemKind::Compaction(Compaction::default()),
+            Some("contextCompaction") => ItemKind::Compaction(self.compaction(actions)),
             _ => return,
         };
         self.open(codex_id, kind, actions);
@@ -622,7 +648,7 @@ impl Parser {
             Some("agentMessage") => ItemKind::AssistantMessage {
                 text: item["text"].as_str().unwrap_or_default().to_owned(),
             },
-            Some("contextCompaction") => ItemKind::Compaction(Compaction::default()),
+            Some("contextCompaction") => return self.compacted(codex_id, actions),
             Some("reasoning") => {
                 let text = match joined(&item["summary"]) {
                     summary if !summary.is_empty() => summary,
@@ -669,6 +695,47 @@ impl Parser {
             };
             let kind = item.kind.clone();
             self.complete(&key, ItemStatus::Completed, kind, actions);
+        }
+    }
+
+    fn compaction(&mut self, actions: &mut Actions) -> Compaction {
+        let trigger = match self.turn(actions).compact {
+            true => CompactionTrigger::Manual,
+            false => CompactionTrigger::Auto,
+        };
+        let used = self.context.used_tokens;
+        Compaction {
+            trigger: Some(trigger),
+            tokens_before: (used > 0).then_some(used),
+            tokens_after: None,
+        }
+    }
+
+    // Codex measures the context a compaction left in a usage update before it ends; failing
+    // that, the next one does.
+    fn compacted(&mut self, codex_id: &str, actions: &mut Actions) {
+        let compaction = match self.open_item(codex_id).map(|item| &item.kind) {
+            Some(ItemKind::Compaction(compaction)) => compaction.clone(),
+            _ => self.compaction(actions),
+        };
+        let measured = compaction.tokens_after.is_some();
+        let kind = ItemKind::Compaction(compaction);
+        let item = self.complete(codex_id, ItemStatus::Completed, kind, actions);
+        self.compacted = (!measured).then_some(item);
+    }
+
+    fn measure_compactions(&mut self, actions: &mut Actions) {
+        let used = Some(self.context.used_tokens);
+        for item in (self.turn.iter_mut()).flat_map(|turn| &mut turn.open) {
+            if let ItemKind::Compaction(compaction) = &mut item.kind {
+                compaction.tokens_after = used;
+            }
+        }
+        if let Some(mut item) = self.compacted.take() {
+            if let ItemKind::Compaction(compaction) = &mut item.kind {
+                compaction.tokens_after = used;
+            }
+            actions.event(ThreadEvent::ItemCompleted(item));
         }
     }
 
@@ -748,6 +815,7 @@ impl Parser {
         self.last = Tokens::from_json(&usage["last"]).or(self.last);
         if let Some(used) = usage["last"]["totalTokens"].as_u64() {
             self.context.used_tokens = used;
+            self.measure_compactions(actions);
         }
         if let Some(window) = usage["modelContextWindow"].as_u64() {
             self.context.window_tokens = Some(window);
@@ -835,6 +903,7 @@ impl Parser {
                 codex_id: None,
                 interrupted: false,
                 interrupt_sent: false,
+                compact: false,
                 baseline: self.total,
                 items: HashMap::new(),
                 open: Vec::new(),
@@ -903,7 +972,7 @@ impl Parser {
         status: ItemStatus,
         kind: ItemKind,
         actions: &mut Actions,
-    ) {
+    ) -> Item {
         let turn_id = self.turn(actions).id;
         let turn = self.turn.as_mut().expect("started above");
         let open = (turn.items.get(codex_id))
@@ -917,7 +986,8 @@ impl Parser {
             },
             None => self.item(turn_id, status, kind),
         };
-        actions.event(ThreadEvent::ItemCompleted(item));
+        actions.event(ThreadEvent::ItemCompleted(item.clone()));
+        item
     }
 
     fn item(&self, turn_id: TurnId, status: ItemStatus, kind: ItemKind) -> Item {
@@ -968,6 +1038,16 @@ fn error_message(error: &Value) -> Option<String> {
         None => message.to_owned(),
     };
     (!full.is_empty()).then_some(full)
+}
+
+// Codex compacts without instructions, so anything after `/compact` goes unsaid.
+fn is_compact(content: &[ContentBlock]) -> bool {
+    let Some(ContentBlock::Text { text }) = content.first() else {
+        return false;
+    };
+    let text = text.trim_start();
+    text.strip_prefix("/compact")
+        .is_some_and(|rest| rest.is_empty() || rest.starts_with(char::is_whitespace))
 }
 
 fn workspace_write() -> Value {

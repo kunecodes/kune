@@ -122,8 +122,8 @@ fn recorded_decision(recorded: &[Value], id: &Value) -> Option<ApprovalDecision>
 }
 
 // Feeds the recorded stdout through a parser. Before each reply to a request Kune hasn't
-// made, it plays the user's part the recording did (a message, an interrupt); requests that
-// aren't Kune's yet (`/compact`, steering) are left out. An approval Kune asks for is answered
+// made, it plays the user's part the recording did (a message, `/compact`, an interrupt);
+// requests that aren't Kune's yet (steering) are left out. An approval Kune asks for is answered
 // as the recording did. Every request Kune makes must be the recording's with that ID: the
 // same method, thread, turn and folder; every answer the recording gave too, Kune's the same.
 fn replay(fixture: &Fixture) -> Replay {
@@ -155,6 +155,12 @@ fn replay(fixture: &Fixture) -> Replay {
             match request["method"].as_str().unwrap() {
                 "turn/start" => {
                     let content = content(&request["params"]["input"]);
+                    take(parser.send(content), &mut outputs);
+                }
+                "thread/compact/start" => {
+                    let content = vec![ContentBlock::Text {
+                        text: "/compact".into(),
+                    }];
                     take(parser.send(content), &mut outputs);
                 }
                 "turn/interrupt" => take(parser.interrupt(), &mut outputs),
@@ -571,13 +577,14 @@ fn an_image_goes_as_a_local_image() {
 }
 
 #[test]
-fn a_compaction_is_a_turn_of_its_own() {
+fn compact_is_a_turn_of_its_own_with_the_context_before_and_after() {
     let expected = with(
         &["session_info id model"],
         &[
             ANSWER,
             &[
                 "turn_started",
+                "completed user",
                 "started compaction",
                 "completed compaction",
                 "turn_completed Completed",
@@ -585,7 +592,66 @@ fn a_compaction_is_a_turn_of_its_own() {
         ],
     );
     let expected: Vec<&str> = expected.iter().map(String::as_str).collect();
-    assert_events(&COMPACT, &expected);
+    let replay = assert_events(&COMPACT, &expected);
+    let compaction = (replay.state.items.iter())
+        .find_map(|item| match &item.kind {
+            ItemKind::Compaction(compaction) => Some(compaction.clone()),
+            _ => None,
+        })
+        .unwrap();
+    assert_eq!(
+        compaction,
+        Compaction {
+            trigger: Some(CompactionTrigger::Manual),
+            tokens_before: Some(14005),
+            tokens_after: Some(17044),
+        }
+    );
+    assert_eq!(replay.state.context.unwrap().used_tokens, 17044);
+}
+
+#[test]
+fn only_a_leading_compact_compacts() {
+    let text = |text: &str| vec![ContentBlock::Text { text: text.into() }];
+    assert!(is_compact(&text("/compact")));
+    assert!(is_compact(&text(" /compact keep the plan")));
+    assert!(!is_compact(&text("/compacting")));
+    assert!(!is_compact(&text("see /compact")));
+    assert!(!is_compact(&[]));
+}
+
+#[test]
+fn a_compaction_codex_starts_is_auto_and_measured_by_the_next_usage() {
+    let mut parser = ready();
+    let usage = |total: u64| {
+        line(
+            json!({ "method": "thread/tokenUsage/updated", "params": { "threadId": "t1",
+            "tokenUsage": { "last": { "totalTokens": total }, "modelContextWindow": 1000 } } }),
+        )
+    };
+    let item = json!({ "type": "contextCompaction", "id": "c1" });
+    let mut outputs = parser.line(&usage(900)).outputs;
+    for method in ["item/started", "item/completed"] {
+        let notification =
+            json!({ "method": method, "params": { "threadId": "t1", "item": item } });
+        outputs.extend(parser.line(&line(notification)).outputs);
+    }
+    outputs.extend(parser.line(&usage(120)).outputs);
+    let compactions: Vec<Compaction> = (outputs.iter())
+        .filter_map(|output| match output {
+            HarnessOutput::Event(ThreadEvent::ItemCompleted(item)) => match &item.kind {
+                ItemKind::Compaction(compaction) => Some(compaction.clone()),
+                _ => None,
+            },
+            _ => None,
+        })
+        .collect();
+    let auto = |tokens_after| Compaction {
+        trigger: Some(CompactionTrigger::Auto),
+        tokens_before: Some(900),
+        tokens_after,
+    };
+    assert_eq!(compactions, [auto(None), auto(Some(120))]);
 }
 
 #[test]

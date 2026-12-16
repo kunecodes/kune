@@ -24,14 +24,16 @@ pub(crate) struct SlashCommand {
     pub needs_conversation: bool,
 }
 
+const COMPACT: SlashCommand = SlashCommand {
+    name: "compact",
+    description: "Summarize the conversation to free up context",
+    icon: IconName::Layers,
+    title: "Compact conversation",
+    needs_conversation: true,
+};
+
 const CLAUDE_CODE: &[SlashCommand] = &[
-    SlashCommand {
-        name: "compact",
-        description: "Summarize the conversation to free up context",
-        icon: IconName::Layers,
-        title: "Compact conversation",
-        needs_conversation: true,
-    },
+    COMPACT,
     SlashCommand {
         name: "init",
         description: "Write a CLAUDE.md guide for this project",
@@ -62,13 +64,15 @@ const CLAUDE_CODE: &[SlashCommand] = &[
     },
 ];
 
+const CODEX: &[SlashCommand] = &[COMPACT];
+
 pub(crate) const SKILL_ICON: IconName = IconName::LightbulbBolt;
 
 pub(crate) fn commands(harness: &HarnessId, conversation: bool) -> Vec<SlashCommand> {
-    let all: &[SlashCommand] = if *harness == HarnessId::CLAUDE_CODE {
-        CLAUDE_CODE
-    } else {
-        &[]
+    let all: &[SlashCommand] = match harness {
+        id if *id == HarnessId::CLAUDE_CODE => CLAUDE_CODE,
+        id if *id == HarnessId::CODEX => CODEX,
+        _ => &[],
     };
     (all.iter())
         .filter(|command| conversation || !command.needs_conversation)
@@ -79,7 +83,7 @@ pub(crate) fn commands(harness: &HarnessId, conversation: bool) -> Vec<SlashComm
 // A message starting with a command's `/name` runs it, so it shows as the command's pill.
 pub(crate) fn leading(text: &str) -> Option<(Range<usize>, SlashCommand)> {
     let name = text.strip_prefix('/')?.split(char::is_whitespace).next()?;
-    let command = CLAUDE_CODE.iter().find(|command| command.name == name)?;
+    let command = (CLAUDE_CODE.iter().chain(CODEX)).find(|command| command.name == name)?;
     Some((0..1 + name.len(), *command))
 }
 
@@ -493,16 +497,19 @@ mod tests {
     }
 
     #[test]
-    fn claude_code_offers_compact_once_there_is_a_conversation_and_the_rest_always() {
-        let names = |conversation| -> Vec<_> {
-            (commands(&HarnessId::CLAUDE_CODE, conversation).iter())
+    fn compact_is_offered_once_there_is_a_conversation_and_the_rest_always() {
+        let names = |harness, conversation| -> Vec<_> {
+            (commands(&harness, conversation).iter())
                 .map(|command| command.name)
                 .collect()
         };
         let reviews = ["code-review", "simplify", "security-review"];
-        assert_eq!(names(true), [&["compact", "init"][..], &reviews].concat());
-        assert_eq!(names(false), [&["init"][..], &reviews].concat());
-        assert!(commands(&HarnessId::CODEX, true).is_empty());
+        let claude = |conversation| names(HarnessId::CLAUDE_CODE, conversation);
+        assert_eq!(claude(true), [&["compact", "init"][..], &reviews].concat());
+        assert_eq!(claude(false), [&["init"][..], &reviews].concat());
+        assert_eq!(names(HarnessId::CODEX, true), ["compact"]);
+        assert!(names(HarnessId::CODEX, false).is_empty());
+        assert!(names(HarnessId::RAW_PTY, true).is_empty());
     }
 
     #[test]
