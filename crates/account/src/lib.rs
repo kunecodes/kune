@@ -334,6 +334,16 @@ impl Account {
         .shared()
     }
 
+    // For a token the server turned down: the next `access_token` refreshes first, and signs out
+    // if the session is gone.
+    pub fn expire_access_token(&mut self, token: &str) {
+        if let Some(session) = &mut self.session
+            && session.access == token
+        {
+            session.expires_at = Instant::now();
+        }
+    }
+
     pub fn devices(&mut self, cx: &mut Context<Self>) -> Task<Result<Vec<Device>, AccountError>> {
         self.authorized(cx, |api, token| api.devices(token))
     }
@@ -384,11 +394,7 @@ impl Account {
             }
             let token = this
                 .update(cx, |this, cx| {
-                    if let Some(session) = &mut this.session
-                        && session.access == token
-                    {
-                        session.expires_at = Instant::now();
-                    }
+                    this.expire_access_token(&token);
                     this.access_token(cx)
                 })
                 .map_err(|_| AccountError::SignedOut)?

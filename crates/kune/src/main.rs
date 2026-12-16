@@ -40,7 +40,7 @@ fn main() {
             }
             instance.serve(cx);
             settings::init(cx);
-            if let Err(err) = local_host::init(identity, cx) {
+            if let Err(err) = local_host::init(identity.clone(), cx) {
                 tracing::error!("{err:#}");
                 cx.quit();
                 return;
@@ -51,6 +51,10 @@ fn main() {
             sidebar::init(cx);
             keymap::init(cx);
             account::init(device, cx);
+            let serve = local_host::serve(cx);
+            if let Err(err) = remote::init(identity, serve, env!("CARGO_PKG_VERSION").into(), cx) {
+                tracing::error!("remote access is off: {err}");
+            }
             app_shell::init(cx);
             thread_view::init(cx);
             let (window_bounds, display_id) =

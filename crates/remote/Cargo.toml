@@ -1,0 +1,17 @@
+[package]
+name = "remote"
+version = "0.1.0"
+edition.workspace = true
+
+[dependencies]
+account = { path = "../account" }
+futures.workspace = true
+gpui.workspace = true
+identity = { path = "../identity" }
+paths = { path = "../paths" }
+protocol = { path = "../protocol" }
+relay = { path = "../relay" }
+settings = { path = "../settings" }
+tokio = { workspace = true, features = ["rt-multi-thread", "sync", "time"] }
+tracing.workspace = true
+ui = { path = "../ui" }

@@ -34,6 +34,7 @@ pub enum IdentityError {
 }
 
 /// Losing or replacing it un-pairs the device.
+#[derive(Clone)]
 pub struct Identity {
     id: DeviceId,
     name: String,

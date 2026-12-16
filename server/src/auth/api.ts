@@ -1,6 +1,7 @@
 import { Hono } from "hono";
 import { defineMiddleware } from "hono/handler";
 import type { Db } from "../db.ts";
+import type { Relay } from "../relay.ts";
 import { AuthError, authenticate, type Authenticated, type DeviceInfo, exchangeCode, refresh, revokeSession } from "./accounts.ts";
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -18,7 +19,7 @@ export function requireAuth(sql: Db) {
     });
 }
 
-export function authApi(sql: Db) {
+export function authApi(sql: Db, relay: Relay) {
     const app = new Hono<AuthEnv>();
 
     app.post("/token", async (c) => {
@@ -52,7 +53,9 @@ export function authApi(sql: Db) {
     });
 
     app.post("/logout", requireAuth(sql), async (c) => {
-        await revokeSession(sql, c.get("auth").sessionId);
+        const { sessionId, user, device } = c.get("auth");
+        await revokeSession(sql, sessionId);
+        relay.disconnect(user.id, device.id);
         return c.body(null, 204);
     });
 

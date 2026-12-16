@@ -25,6 +25,15 @@ impl Transport for InProcessTransport {
     }
 }
 
+// Each device let in through the relay gets its own connection to this host.
+pub fn serve(cx: &App) -> remote::Serve {
+    let host = cx.global::<LocalHost>().0.clone();
+    Arc::new(move || {
+        let host::Connection { tx, rx } = host.connect();
+        remote::Connection { tx, rx }
+    })
+}
+
 /// Call after `settings::init`.
 pub fn init(identity: Identity, cx: &mut App) -> anyhow::Result<()> {
     let info = ClientInfo {

@@ -19,6 +19,9 @@ pub struct DeviceSettings {
     /// The `claude` binary. `None` looks it up on `PATH`.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub claude_path: Option<PathBuf>,
+    // The account's other devices may connect to this one's host through the relay.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub remote_access: bool,
 }
 
 impl Default for DeviceSettings {
@@ -29,6 +32,7 @@ impl Default for DeviceSettings {
             workbench: WorkbenchState::default(),
             tabs: TabsState::default(),
             claude_path: None,
+            remote_access: false,
         }
     }
 }

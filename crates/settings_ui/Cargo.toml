@@ -11,6 +11,8 @@ keymap = { path = "../keymap" }
 model_picker = { path = "../model_picker" }
 paths = { path = "../paths" }
 protocol = { path = "../protocol" }
+relay = { path = "../relay" }
+remote = { path = "../remote" }
 settings = { path = "../settings" }
 theme = { path = "../theme" }
 tracing.workspace = true

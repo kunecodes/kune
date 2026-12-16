@@ -1,4 +1,4 @@
-use std::rc::Rc;
+use std::{cell::Cell, collections::HashSet, rc::Rc};
 
 use account::{Account, AccountState, CancelSignIn, Device, SignIn, SignOut};
 use gpui::{
@@ -6,12 +6,15 @@ use gpui::{
     InteractiveElement, IntoElement, ParentElement, Render, RenderOnce, SharedString, Styled,
     Subscription, Task, Window, div, prelude::FluentBuilder, px,
 };
-use protocol::Timestamp;
+use protocol::{DeviceId, Timestamp};
+use relay::DialTarget;
+use remote::{RelayStatus, Remote};
+use settings::Settings as _;
 use theme::ActiveTheme;
 use ui::{
     Align, Avatar, Button, ButtonSize, ButtonVariant, Color, DismissModal, Divider, DropdownMenu,
-    Icon, IconName, IconSize, InputSize, Menu, MenuItem, Side, Spinner, Text, TextInput,
-    TextInputEvent, TextSize, Toast, ToastKind, Tooltip, TooltipExt,
+    Icon, IconName, IconSize, InputSize, Menu, MenuItem, Side, Spinner, Switch, Text, TextInput,
+    TextInputEvent, TextSize, Toast, ToastId, ToastKind, Tooltip, TooltipExt,
 };
 
 use crate::categories::{Item, row_with_reset};
@@ -31,6 +34,22 @@ pub(crate) fn items(cx: &App) -> Vec<Item> {
         row: Rc::new(profile_row),
     }];
     if Account::global(cx).read(cx).profile().is_some() {
+        items.push(Item {
+            label: "Remote access".into(),
+            keywords: [
+                "remote",
+                "relay",
+                "connect",
+                "pair",
+                "access",
+                "other devices",
+            ]
+            .into_iter()
+            .map(SharedString::from)
+            .collect(),
+            section: None,
+            row: Rc::new(remote_access_row),
+        });
         items.push(Item {
             label: "Devices".into(),
             keywords: [
@@ -106,6 +125,43 @@ fn profile_row(cx: &App) -> AnyElement {
     }
 }
 
+fn remote_access_row(cx: &App) -> AnyElement {
+    let on = cx.device_settings().remote_access;
+    let remote = Remote::global(cx).read(cx);
+    let clients: Vec<_> = (remote.connected_clients().iter())
+        .map(|(_, name)| name.as_str())
+        .collect();
+    let description = match (on, remote.status()) {
+        (false, _) => (
+            "Let your other devices run agents on this computer".into(),
+            Color::Muted,
+        ),
+        (true, RelayStatus::Online) if !clients.is_empty() => (
+            format!("On · In use by {}", clients.join(", ")),
+            Color::Muted,
+        ),
+        (true, RelayStatus::Online) => (
+            "On · Your other devices can ask to connect".into(),
+            Color::Muted,
+        ),
+        (true, RelayStatus::Offline { error }) => (
+            format!("On · Offline, retrying ({error})"),
+            Color::Warning,
+        ),
+        (true, _) => ("On · Connecting…".into(), Color::Muted),
+    };
+    row_with_reset(
+        "Remote access".into(),
+        (description.0.into(), description.1),
+        None,
+        Switch::new("settings-remote-access")
+            .checked(on)
+            .on_change(|on, _, cx| {
+                cx.update_device_settings(|settings| settings.remote_access = on)
+            }),
+    )
+}
+
 fn action_button(id: &'static str, label: &'static str, action: impl Action) -> Button {
     Button::new(id)
         .label(label)
@@ -127,7 +183,9 @@ struct DevicesView {
     error: Option<SharedString>,
     loading: Option<Task<()>>,
     renaming: Option<Rename>,
+    connecting: HashSet<String>,
     _account: Subscription,
+    _remote: Subscription,
 }
 
 struct Rename {
@@ -148,13 +206,16 @@ impl DevicesView {
                 this.load(cx);
             }
         });
+        let _remote = cx.observe(&Remote::global(cx), |_, _, cx| cx.notify());
         let mut this = Self {
             user: user_id(&account, cx),
             devices: None,
             error: None,
             loading: None,
             renaming: None,
+            connecting: HashSet::new(),
             _account,
+            _remote,
         };
         this.load(cx);
         this
@@ -287,11 +348,66 @@ impl DevicesView {
         .detach();
     }
 
+    fn connect(&mut self, device: &Device, cx: &mut Context<Self>) {
+        let Ok(device_id) = device.id.parse::<DeviceId>() else {
+            return;
+        };
+        let target = DialTarget {
+            device_id,
+            name: device.name.clone(),
+            public_key: device.public_key,
+        };
+        let name = device.name.clone();
+        let asking: Rc<Cell<Option<ToastId>>> = Rc::default();
+        let connected = Remote::global(cx).update(cx, |remote, cx| {
+            let (asking, name) = (asking.clone(), name.clone());
+            remote.connect(
+                target,
+                move |code, cx| {
+                    let toast = Toast::new(ToastKind::Info, format!("Allow this device on {name}"))
+                        .description(format!(
+                            "Check that {name} shows {code}, then allow it there."
+                        ))
+                        .persistent()
+                        .show(cx);
+                    asking.set(Some(toast));
+                },
+                cx,
+            )
+        });
+        self.connecting.insert(device.id.clone());
+        cx.notify();
+        let id = device.id.clone();
+        cx.spawn(async move |this, cx| {
+            let result = connected.await;
+            this.update(cx, |this, cx| {
+                this.connecting.remove(&id);
+                if let Some(toast) = asking.take() {
+                    toast.dismiss(cx);
+                }
+                match result {
+                    Ok(host) => Toast::new(ToastKind::Success, format!("Connected to {host}"))
+                        .description("The two devices are paired.")
+                        .show(cx),
+                    Err(error) => {
+                        Toast::new(ToastKind::Error, format!("Couldn't connect to {name}"))
+                            .description(error.to_string())
+                            .show(cx)
+                    }
+                };
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+    }
+
     fn device_row(&self, device: &Device, now: Timestamp, cx: &mut Context<Self>) -> AnyElement {
         let colors = cx.theme().colors.clone();
         let renaming = (self.renaming.as_ref())
             .filter(|rename| rename.id == device.id)
             .map(|rename| rename.input.clone());
+        let status = DeviceStatus::of(device, cx);
         let mut details = Vec::new();
         if device.current {
             details.push("This device".to_owned());
@@ -299,8 +415,17 @@ impl DevicesView {
         details.push(platform_label(&device.platform));
         details.push(format!("v{}", device.version));
         if !device.current {
-            details.push(last_seen(device.last_seen_at, now));
+            details.push(if status.online {
+                "Online".to_owned()
+            } else {
+                last_seen(device.last_seen_at, now)
+            });
         }
+        if status.client {
+            details.push("Can use this computer".to_owned());
+        }
+        let online = status.online && !device.current;
+        let connecting = self.connecting.contains(&device.id);
 
         div()
             .flex()
@@ -318,7 +443,21 @@ impl DevicesView {
                     .bg(colors.surface)
                     .border_1()
                     .border_color(colors.border)
-                    .child(Icon::new(IconName::Monitor).color(Color::Muted)),
+                    .relative()
+                    .child(Icon::new(IconName::Monitor).color(Color::Muted))
+                    .when(online, |this| {
+                        this.child(
+                            div()
+                                .absolute()
+                                .right(px(-3.))
+                                .bottom(px(-3.))
+                                .size(px(10.))
+                                .rounded_full()
+                                .bg(colors.success)
+                                .border_2()
+                                .border_color(colors.bg),
+                        )
+                    }),
             )
             .child(
                 div()
@@ -344,14 +483,25 @@ impl DevicesView {
                             .truncate(true),
                     ),
             )
-            .child(self.device_menu(device, cx))
+            .when(connecting, |this| {
+                this.child(Spinner::new().size(IconSize::Small).color(Color::Muted))
+            })
+            .child(self.device_menu(device, status, cx))
             .into_any_element()
     }
 
-    fn device_menu(&self, device: &Device, cx: &mut Context<Self>) -> impl IntoElement {
+    fn device_menu(
+        &self,
+        device: &Device,
+        status: DeviceStatus,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
         let id = device.id.clone();
         let current = device.current;
         let this = cx.entity().downgrade();
+        let device = device.clone();
+        let can_connect = !current && status.online && status.accepting;
+        let connecting = self.connecting.contains(&id);
         DropdownMenu::new(ElementId::Name(format!("settings-device-{id}").into()))
             .trigger(
                 Button::new(ElementId::Name(format!("settings-device-menu-{id}").into()))
@@ -363,35 +513,65 @@ impl DevicesView {
             .side(Side::Bottom)
             .align(Align::End)
             .menu(move |_, _| {
-                let (rename, sign_out) = (this.clone(), this.clone());
+                let (rename, sign_out, connect) = (this.clone(), this.clone(), this.clone());
                 let (rename_id, sign_out_id) = (id.clone(), id.clone());
-                Menu::new()
-                    .item(MenuItem::new("Rename").icon(IconName::Pen).on_click(
-                        move |window, cx| {
-                            rename
-                                .update(cx, |this, cx| {
-                                    this.start_rename(rename_id.clone(), window, cx)
-                                })
-                                .ok();
-                        },
-                    ))
-                    .separator()
-                    .item(
-                        MenuItem::new("Sign out")
-                            .icon(IconName::Logout)
-                            .destructive(true)
-                            .on_click(move |window, cx| {
-                                if current {
-                                    window.dispatch_action(SignOut.boxed_clone(), cx);
-                                } else {
-                                    sign_out
-                                        .update(cx, |this, cx| {
-                                            this.sign_out_device(sign_out_id.clone(), cx)
-                                        })
+                let mut menu = Menu::new();
+                if can_connect {
+                    let device = device.clone();
+                    menu = menu
+                        .item(
+                            MenuItem::new("Connect")
+                                .icon(IconName::Plug)
+                                .disabled(connecting)
+                                .on_click(move |_, cx| {
+                                    connect
+                                        .update(cx, |this, cx| this.connect(&device, cx))
                                         .ok();
+                                }),
+                        )
+                        .separator();
+                }
+                if status.client {
+                    let device_id = status.device_id;
+                    menu = menu.item(
+                        MenuItem::new("Remove access")
+                            .icon(IconName::Lock)
+                            .description("It can no longer use this computer")
+                            .on_click(move |_, cx| {
+                                if let Some(device_id) = device_id {
+                                    Remote::global(cx).update(cx, |remote, cx| {
+                                        remote.remove_client(device_id, cx)
+                                    });
                                 }
                             }),
-                    )
+                    );
+                }
+                menu.item(MenuItem::new("Rename").icon(IconName::Pen).on_click(
+                    move |window, cx| {
+                        rename
+                            .update(cx, |this, cx| {
+                                this.start_rename(rename_id.clone(), window, cx)
+                            })
+                            .ok();
+                    },
+                ))
+                .separator()
+                .item(
+                    MenuItem::new("Sign out")
+                        .icon(IconName::Logout)
+                        .destructive(true)
+                        .on_click(move |window, cx| {
+                            if current {
+                                window.dispatch_action(SignOut.boxed_clone(), cx);
+                            } else {
+                                sign_out
+                                    .update(cx, |this, cx| {
+                                        this.sign_out_device(sign_out_id.clone(), cx)
+                                    })
+                                    .ok();
+                            }
+                        }),
+                )
             })
     }
 }
@@ -450,6 +630,31 @@ fn status_row(content: impl IntoElement, action: Option<Button>) -> AnyElement {
         .child(div().flex_1().min_w_0().child(content))
         .children(action)
         .into_any_element()
+}
+
+// What the relay says about a device, falling back on the server's list while this device
+// isn't on the relay.
+#[derive(Clone, Copy)]
+struct DeviceStatus {
+    device_id: Option<DeviceId>,
+    online: bool,
+    accepting: bool,
+    // May use this computer's host.
+    client: bool,
+}
+
+impl DeviceStatus {
+    fn of(device: &Device, cx: &App) -> Self {
+        let device_id = device.id.parse::<DeviceId>().ok();
+        let remote = Remote::global(cx).read(cx);
+        let presence = device_id.and_then(|id| remote.presence(id));
+        Self {
+            device_id,
+            online: presence.map_or(device.online, |presence| presence.online),
+            accepting: presence.map_or(device.accepting, |presence| presence.accepting),
+            client: device_id.is_some_and(|id| remote.is_client(id)),
+        }
+    }
 }
 
 fn user_id(account: &Entity<Account>, cx: &App) -> Option<String> {

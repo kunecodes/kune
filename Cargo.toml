@@ -30,6 +30,7 @@ syntect = { version = "5.3.0", default-features = false, features = ["parsing", 
 tempfile = "3.27.0"
 thiserror = "2.0.21"
 tokio = "1.54.1"
+tokio-tungstenite = { version = "0.30.0", default-features = false, features = ["connect", "rustls-tls-webpki-roots"] }
 tracing = "0.1.44"
 tracing-appender = "0.2.5"
 tracing-subscriber = { version = "0.3.23", features = ["env-filter", "tracing-log"] }
@@ -37,6 +38,7 @@ two-face = { version = "0.5.3", default-features = false, features = ["syntect-f
 unicode-segmentation = "1.14.0"
 rustls = { version = "0.23.48", default-features = false, features = ["ring", "std", "tls12"] }
 ureq = { version = "3.6.0", default-features = false, features = ["rustls-no-provider", "rustls-webpki-roots"] }
+webpki-roots = "1.0.12"
 uuid = { version = "1.29.3", features = ["v7", "serde"] }
 which = "8.0.7"
 x25519-dalek = { version = "3.0.0", features = ["static_secrets"] }

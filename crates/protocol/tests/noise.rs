@@ -1,6 +1,6 @@
 use protocol::{
     ClientMessage, Command, ContentBlock, DeviceId, PublicKey, RequestId, ThreadId, decode, encode,
-    relay::{FrameKind, NOISE_MAX_MESSAGE, NOISE_PATTERN, RelayFrame, split_message},
+    relay::{FrameKind, NOISE_MAX_MESSAGE, NOISE_PATTERN, RelayFrame, Sender, split_message},
 };
 use snow::{Builder, TransportState};
 use uuid::Uuid;
@@ -44,6 +44,8 @@ fn send(
                 kind,
                 to: to.id,
                 from: from.id,
+                channel: 1,
+                sender: Sender::Client,
                 payload,
             })
         })
@@ -92,6 +94,8 @@ fn ik_handshake_then_framed_messages() {
         kind: FrameKind::Handshake,
         to: host.id,
         from: client.id,
+        channel: 1,
+        sender: Sender::Client,
         payload: buf[..len].to_vec(),
     });
     assert_eq!((frame.to, frame.from), (host.id, client.id));
@@ -107,6 +111,8 @@ fn ik_handshake_then_framed_messages() {
         kind: FrameKind::Handshake,
         to: client.id,
         from: host.id,
+        channel: 1,
+        sender: Sender::Host,
         payload: buf[..len].to_vec(),
     });
     initiator.read_message(&frame.payload, &mut buf).unwrap();

@@ -9,7 +9,7 @@ The desktop app binary. Entry point: `crates/kune/src/main.rs`.
 - Then runs the single-instance check (`src/single_instance.rs`), see below.
 - Then calls `identity::Identity::load_or_create()` and logs the device ID. It panics if the identity is corrupt or incomplete, rather than generating a new one. Its ID, name and public key, with the app version, become the `account::DeviceInfo`.
 - Boots the GPUI application via `gpui_platform::application()` with `assets::Assets` as the asset source.
-- Inside GPUI, first calls `Primary::serve(cx)`, then each crate's `init(cx)` before opening windows, `settings::init` first (`theme::init` reads it), then `local_host::init` (see below; if the host can't start, the error is logged and the app quits), then `theme::init`, `ui::init`, `command_palette::init`, `sidebar::init`, `keymap::init`, then `account::init`, `app_shell::init` and `thread_view::init` (they register their shortcuts).
+- Inside GPUI, first calls `Primary::serve(cx)`, then each crate's `init(cx)` before opening windows, `settings::init` first (`theme::init` reads it), then `local_host::init` (see below; if the host can't start, the error is logged and the app quits), then `theme::init`, `ui::init`, `command_palette::init`, `sidebar::init`, `keymap::init`, then `account::init`, `remote::init` (with a copy of the identity and `local_host::serve`; a failure is logged and remote access stays off), `app_shell::init` and `thread_view::init` (they register their shortcuts).
 - Opens the main window (min 800×500) with `platform::window_options()` at its last position from `platform::restore_window_bounds` (first launch: 1200×800, centered), and activates the app. The root view calls `platform::persist_window_state`.
 - Quits when the last window closes (`QuitMode::LastWindowClosed`).
 
@@ -28,6 +28,7 @@ Only one app process runs per Kune home directory. Debug and release builds use 
 
 `src/local_host.rs` is the glue between [`host`](host.md) and [`client`](client.md), the only place that knows both.
 
+- `local_host::serve(cx) -> remote::Serve`: hands each device let in through the relay its own `host.connect()`.
 - `local_host::init(identity, cx)`: builds a `HostConfig` from the identity and `paths::host_db_file()`, with `ClaudeCode` (using the device setting `claude_path`; later changes, from the settings' Providers page, go to `Host::set_harness_path` through an `observe_global::<DeviceSettings>`) and, in debug builds, the `FakeHarness` (harness `fake`), starts the `Host`, keeps it as `Arc<Host>` in the `LocalHost` global, and calls `client::init` with an `InProcessTransport` and `ClientInfo { device_id, name: "kune", version: CARGO_PKG_VERSION }`.
 - `InProcessTransport(Arc<Host>)`: `connect()` calls `host.connect()` and moves its `tx`/`rx` into a `client::Connection`.
 - Quitting: GPUI only waits 200 ms for `on_app_quit` futures, and `Host::shutdown` can take seconds while sessions stop. So the quit handler blocks instead, running `shutdown` on a thread and waiting at most 3 s. Past that the app quits anyway; nothing is lost, since the next start ends any open sessions as `Stopped`.

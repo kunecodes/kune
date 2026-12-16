@@ -1,78 +1,8 @@
-import { afterAll, beforeAll, describe, expect, test } from "bun:test";
-import { createApp } from "../src/app.ts";
+import { describe, expect, test } from "bun:test";
 import { isLoopbackRedirect } from "../src/auth/web.ts";
-import { loadConfig } from "../src/config.ts";
-import { connect, migrate } from "../src/db.ts";
-import { signInEmail, type Mailer } from "../src/email.ts";
+import { signInEmail } from "../src/email.ts";
 import { pkceChallenge, randomToken } from "../src/tokens.ts";
-
-const databaseUrl = Bun.env.TEST_DATABASE_URL;
-const sql = connect(databaseUrl ?? "postgres://invalid");
-const sent: { to: string; link: string; expiresAt: Date }[] = [];
-const mailer: Mailer = { sendSignInLink: async (to, link, expiresAt) => void sent.push({ to, link, expiresAt }) };
-const config = loadConfig({ DATABASE_URL: databaseUrl ?? "x", PUBLIC_URL: "http://kune.test" });
-const app = createApp(sql, config, mailer);
-const REDIRECT = "http://127.0.0.1:53111/callback";
-
-const device = (overrides: Record<string, string> = {}) => ({
-    id: "01930000-0000-7000-8000-000000000001",
-    name: "Test laptop",
-    public_key: "ab".repeat(32),
-    platform: "windows",
-    version: "0.1.0",
-    ...overrides,
-});
-
-beforeAll(async () => {
-    if (!databaseUrl) throw new Error("TEST_DATABASE_URL is not set");
-    await sql`drop schema public cascade`;
-    await sql`create schema public`;
-    await migrate(sql);
-});
-
-afterAll(() => sql.close());
-
-function form(fields: Record<string, string>) {
-    return { method: "POST", body: new URLSearchParams(fields) };
-}
-
-async function startSignIn() {
-    const verifier = randomToken();
-    const state = randomToken(8);
-    const start = await app.request(
-        `/auth/desktop?${new URLSearchParams({
-            code_challenge: pkceChallenge(verifier),
-            code_challenge_method: "S256",
-            redirect_uri: REDIRECT,
-            state,
-        })}`,
-    );
-    expect(start.status).toBe(302);
-    const requestId = new URL(start.headers.get("location")!, "http://x").searchParams.get("request")!;
-    expect((await app.request(`/auth/sign-in?request=${requestId}`)).status).toBe(200);
-    return { requestId, verifier, state };
-}
-
-async function signInByEmail(email: string) {
-    const { requestId, verifier, state } = await startSignIn();
-    expect((await app.request("/auth/email", form({ request: requestId, email }))).status).toBe(200);
-    const token = new URL(sent.at(-1)!.link).searchParams.get("token")!;
-    expect((await app.request(`/auth/email/verify?token=${token}`)).status).toBe(200);
-    const verified = await app.request("/auth/email/verify", form({ token }));
-    expect(verified.status).toBe(302);
-    const callback = new URL(verified.headers.get("location")!);
-    expect(`${callback.origin}${callback.pathname}`).toBe(REDIRECT);
-    expect(callback.searchParams.get("state")).toBe(state);
-    return { code: callback.searchParams.get("code")!, verifier, token };
-}
-
-async function exchange(body: Record<string, unknown>) {
-    return app.request("/api/auth/token", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(body),
-    });
-}
+import { api, app, device, exchange, form, REDIRECT, sent, signIn, signInByEmail, sql, startSignIn } from "./support.ts";
 
 describe("desktop sign-in", () => {
     test("invalid email stays on the form and can be corrected", async () => {
@@ -230,27 +160,6 @@ describe("desktop sign-in", () => {
         expect(isLoopbackRedirect("http://127.0.0.1.evil.com:5000/callback")).toBe(false);
     });
 });
-
-async function signIn(email: string, info = device()) {
-    const { code, verifier } = await signInByEmail(email);
-    const response = await exchange({
-        grant_type: "authorization_code",
-        code,
-        code_verifier: verifier,
-        redirect_uri: REDIRECT,
-        device: info,
-    });
-    expect(response.status).toBe(200);
-    return (await response.json()) as any;
-}
-
-function api(token: string, method: string, path: string, body?: unknown) {
-    return app.request(path, {
-        method,
-        headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" },
-        body: body === undefined ? undefined : JSON.stringify(body),
-    });
-}
 
 describe("devices", () => {
     const LAPTOP = "01930000-0000-7000-8000-0000000000b1";

@@ -33,6 +33,7 @@ pub(crate) struct SettingsView {
     _search_changed: Subscription,
     _host_changed: Subscription,
     _account_changed: Subscription,
+    _remote_changed: Subscription,
 }
 
 impl SettingsView {
@@ -53,6 +54,7 @@ impl SettingsView {
         let host_store = client::Client::global(cx).host_store();
         let _host_changed = cx.observe(&host_store, |_, _, cx| cx.notify());
         let _account_changed = cx.observe(&account::Account::global(cx), |_, _, cx| cx.notify());
+        let _remote_changed = cx.observe(&remote::Remote::global(cx), |_, _, cx| cx.notify());
         Self {
             search,
             category: Category::Appearance,
@@ -63,6 +65,7 @@ impl SettingsView {
             _search_changed,
             _host_changed,
             _account_changed,
+            _remote_changed,
         }
     }
 

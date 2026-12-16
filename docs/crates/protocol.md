@@ -126,13 +126,14 @@ The common types are re-exported at the crate root.
 
 ## Relay format
 
-Fixed now, built in the relay step. The relay (`server/`) only reads the binary header; the payload is Noise ciphertext.
+The relay (`server/src/relay.ts`) only reads the binary header; the payload is Noise ciphertext. The [`relay`](relay.md) crate builds on it.
 
 ```text
-version: u8 | kind: u8 | to: [u8; 16] | from: [u8; 16] | payload…
+version: u8 | kind: u8 | to: [u8; 16] | from: [u8; 16] | channel: u32 (big-endian) | payload…
 ```
 
-- `RELAY_VERSION = 1`, `HEADER_LEN = 34`. `to` and `from` are the `DeviceId` UUID bytes.
+- `RELAY_VERSION = 1`, `HEADER_LEN = 38`. `to` and `from` are the `DeviceId` UUID bytes.
+- `channel`: the low 31 bits are the channel ID the client picked (`MAX_CHANNEL`); the top bit is set when the host sent the frame. `RelayFrame { kind, to, from, channel, sender: Sender::{Client, Host}, payload }`. Two devices can each be the other's host at once, so the ID alone doesn't say which channel a frame is on.
 - `FrameKind`: `Handshake = 1`, `Chunk = 2`, `Final = 3`, `Close = 4`.
 - `RelayFrame::encode()`/`decode()`, failing with `RelayError` (`TooShort`, `UnsupportedVersion`, `UnknownKind`, `PayloadTooLarge` above `NOISE_MAX_MESSAGE`).
 - `NOISE_PATTERN = "Noise_IK_25519_ChaChaPoly_BLAKE2s"`, using the static keys from [`identity`](identity.md). `NOISE_MAX_MESSAGE = 65535`, `NOISE_MAX_PLAINTEXT = 65519`.
