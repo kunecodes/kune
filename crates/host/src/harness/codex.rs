@@ -10,13 +10,17 @@ use std::{
     sync::{Arc, RwLock},
 };
 
-use protocol::{HarnessId, HarnessInfo, HarnessStatus, HostPath};
+use protocol::{Access, HarnessId, HarnessInfo, HarnessStatus, HostPath};
 
 use self::{cli::Probe, models::Catalog, parser::Parser};
 use super::{
     GenerateOptions, Generation, Harness, HarnessCheck, HarnessError, HarnessFuture, HarnessOutput,
     HarnessSession, StartOptions, cli::Binary, process::Process,
 };
+
+// Until Kune asks the user for Codex's approvals, short of full access is its sandbox, and
+// whatever needs more is declined.
+const ACCESS: [Access; 2] = [Access::Supervised, Access::FullAccess];
 
 // OpenAI's Codex CLI, through `codex app-server` (JSON-RPC over stdio).
 pub struct Codex {
@@ -81,7 +85,7 @@ impl Harness for Codex {
             version: self.binary.version(),
             models: catalog.models,
             default_model: catalog.default,
-            access: Vec::new(),
+            access: ACCESS.to_vec(),
             status: HarnessStatus {
                 path: binary.as_deref().map(HostPath::from),
                 ..HarnessStatus::default()

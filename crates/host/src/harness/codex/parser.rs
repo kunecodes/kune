@@ -1,7 +1,10 @@
-use std::{collections::HashMap, path::PathBuf};
+use std::{
+    collections::{HashMap, HashSet},
+    path::PathBuf,
+};
 
 use protocol::{
-    Compaction, ContentBlock, ContextUsage, Item, ItemId, ItemKind, ItemStatus, RunConfig,
+    Access, Compaction, ContentBlock, ContextUsage, Item, ItemId, ItemKind, ItemStatus, RunConfig,
     SessionId, ThreadDelta, ThreadEvent, Timestamp, TurnId, TurnOutcome, Usage,
 };
 use serde_json::{Value, json};
@@ -12,10 +15,9 @@ use crate::harness::{
     process::{Actions, Protocol},
 };
 
-// Until Kune has access levels for Codex: sandboxed to the workspace, asking only to go beyond
-// it, which Kune declines.
+// Short of full access: the user's own sandbox, asking only to go beyond it, which Kune
+// declines until it asks the user.
 const APPROVAL_POLICY: &str = "on-request";
-const SANDBOX: &str = "workspace-write";
 // What fast mode is on models with the `fast` speed tier.
 const FAST_TIER: &str = "fast";
 // Reasoning summaries as the model likes; some providers refuse `detailed`.
@@ -40,6 +42,8 @@ pub(super) struct Parser {
     // The thread's token counts as of the last usage update: all of it, and its last call.
     total: Option<Tokens>,
     last: Option<Tokens>,
+    // The sandbox short of full access: the one the thread opened in, unless that was ours.
+    sandbox: Value,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -66,6 +70,12 @@ struct Turn {
     reasoning: HashMap<String, ReasoningSource>,
     // From an `error` Codex won't retry, for when the turn fails.
     error: Option<String>,
+    // Commands still running, by item: their process, stopped with the turn.
+    processes: HashMap<String, String>,
+    // The turn's final answers; a retry after a dropped stream sends one again under a new
+    // ID, which is held back until it's known to be different.
+    finals: Vec<String>,
+    held: HashSet<String>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -138,6 +148,7 @@ impl Parser {
             reported: None,
             total: None,
             last: None,
+            sandbox: workspace_write(),
         }
     }
 
@@ -261,10 +272,12 @@ impl Parser {
     fn open_thread(&mut self, actions: &mut Actions) {
         let mut params = json!({
             "cwd": self.cwd.to_string_lossy(),
-            "approvalPolicy": APPROVAL_POLICY,
-            "sandbox": SANDBOX,
+            "approvalPolicy": self.approval_policy(),
             "serviceTier": self.service_tier(),
         });
+        if self.full_access() {
+            params["sandbox"] = json!("danger-full-access");
+        }
         if let Some(model) = &self.config.model {
             params["model"] = json!(model);
         }
@@ -284,6 +297,10 @@ impl Parser {
             return;
         };
         self.thread_id = Some(thread_id.clone());
+        let opened = &result["sandbox"];
+        if opened.is_object() && opened["type"] != "dangerFullAccess" {
+            self.sandbox = opened.clone();
+        }
         let harness_session_id = changed(&mut self.reported_thread, Some(thread_id));
         let model = result["model"].as_str().map(str::to_owned);
         let model = changed(&mut self.model, model);
@@ -298,13 +315,16 @@ impl Parser {
         }
     }
 
-    // Codex keeps a turn's settings for the turns after it, so each one carries them all.
+    // Codex keeps a turn's settings for the turns after it, so each one carries them all (and
+    // full access never outlasts a switch away from it).
     fn start_turn(&mut self, input: Vec<Value>, actions: &mut Actions) {
         let mut params = json!({
             "threadId": self.thread_id,
             "input": input,
             "summary": SUMMARY,
             "serviceTier": self.service_tier(),
+            "approvalPolicy": self.approval_policy(),
+            "sandboxPolicy": self.sandbox_policy(),
         });
         if let Some(model) = &self.config.model {
             params["model"] = json!(model);
@@ -313,6 +333,52 @@ impl Parser {
             params["effort"] = json!(effort);
         }
         self.request(Request::StartTurn, "turn/start", params, actions);
+    }
+
+    fn full_access(&self) -> bool {
+        self.config.access == Some(Access::FullAccess)
+    }
+
+    // Full access asks nothing but MCP elicitations: `never` would have Codex refuse those
+    // itself, and the tools behind them fail.
+    fn approval_policy(&self) -> Value {
+        match self.full_access() {
+            true => json!({ "granular": {
+                "mcp_elicitations": true,
+                "rules": false,
+                "sandbox_approval": false,
+                "request_permissions": false,
+                "skill_approval": false,
+            }}),
+            false => json!(APPROVAL_POLICY),
+        }
+    }
+
+    fn sandbox_policy(&self) -> Value {
+        match self.full_access() {
+            true => json!({ "type": "dangerFullAccess" }),
+            false => self.sandbox.clone(),
+        }
+    }
+
+    // Applies to the running turn as well as the next.
+    fn set_access(&mut self, access: Access) -> Actions {
+        let mut actions = Actions::default();
+        self.config.access = Some(access);
+        if let Some(thread_id) = self.thread_id.clone() {
+            let params = json!({
+                "threadId": thread_id,
+                "approvalPolicy": self.approval_policy(),
+                "sandboxPolicy": self.sandbox_policy(),
+            });
+            self.request(
+                Request::Other,
+                "thread/settings/update",
+                params,
+                &mut actions,
+            );
+        }
+        actions
     }
 
     // `null` clears what an earlier turn set.
@@ -334,8 +400,16 @@ impl Parser {
             return;
         }
         turn.interrupt_sent = true;
+        let thread_id = thread_id.clone();
         let params = json!({ "threadId": thread_id, "turnId": codex_id });
+        // Interrupting the turn leaves the commands it started running.
+        let processes: Vec<String> = turn.processes.values().cloned().collect();
         self.request(Request::Other, "turn/interrupt", params, actions);
+        for process_id in processes {
+            let params = json!({ "threadId": thread_id, "processId": process_id });
+            let method = "thread/backgroundTerminals/terminate";
+            self.request(Request::Other, method, params, actions);
+        }
     }
 
     // Approvals are declined until Kune asks the user; anything else is refused, since a
@@ -382,13 +456,19 @@ impl Parser {
             "item/reasoning/summaryPartAdded" => self.summary_part(params, actions),
             "error" => {
                 let retrying = params["willRetry"].as_bool().unwrap_or(false);
-                let message = params["error"]["message"].as_str();
-                if let (false, Some(message), Some(turn)) = (retrying, message, &mut self.turn) {
-                    turn.error = Some(message.to_owned());
+                if let (false, Some(message), Some(turn)) =
+                    (retrying, error_message(&params["error"]), &mut self.turn)
+                {
+                    turn.error = Some(message);
                 }
             }
             "thread/tokenUsage/updated" => self.token_usage(&params["tokenUsage"], actions),
             "turn/completed" => self.turn_completed(&params["turn"], actions),
+            // Nothing more comes of the turn.
+            "thread/closed" => {
+                let message = "Codex closed the session.".to_owned();
+                self.finish_turn(TurnOutcome::Failed, Some(message), actions);
+            }
             _ => {}
         }
     }
@@ -398,11 +478,22 @@ impl Parser {
             return;
         };
         if let Some(calls) = tools::calls(item) {
+            if let Some(process_id) = item["processId"].as_str().filter(|p| !p.is_empty()) {
+                let turn = self.turn(actions);
+                (turn.processes).insert(codex_id.to_owned(), process_id.to_owned());
+            }
             for call in calls {
                 let key = part_key(codex_id, call.index);
                 self.open(&key, ItemKind::ToolCall(call.call), actions);
             }
             return;
+        }
+        if item["phase"] == "final_answer" {
+            let turn = self.turn(actions);
+            if !turn.finals.is_empty() {
+                turn.held.insert(codex_id.to_owned());
+                return;
+            }
         }
         let kind = match item["type"].as_str() {
             Some("agentMessage") => ItemKind::AssistantMessage {
@@ -419,8 +510,18 @@ impl Parser {
             return;
         };
         if let Some(calls) = tools::calls(item) {
+            self.turn(actions).processes.remove(codex_id);
             self.tools_completed(codex_id, calls, actions);
             return;
+        }
+        if item["phase"] == "final_answer" {
+            let text = item["text"].as_str().unwrap_or_default().trim();
+            let turn = self.turn(actions);
+            turn.held.remove(codex_id);
+            if turn.finals.iter().any(|done| done.trim() == text) {
+                return;
+            }
+            turn.finals.push(text.to_owned());
         }
         let kind = match item["type"].as_str() {
             // Its final text, which a retried stream may have changed.
@@ -577,9 +678,7 @@ impl Parser {
             Some("interrupted") => TurnOutcome::Interrupted,
             _ => TurnOutcome::Failed,
         };
-        let error = (codex_turn["error"]["message"].as_str())
-            .map(str::to_owned)
-            .or_else(|| turn.error.clone());
+        let error = error_message(&codex_turn["error"]).or_else(|| turn.error.clone());
         self.finish_turn(outcome, error, actions);
     }
 
@@ -646,6 +745,9 @@ impl Parser {
                 open: Vec::new(),
                 reasoning: HashMap::new(),
                 error: None,
+                processes: HashMap::new(),
+                finals: Vec::new(),
+                held: HashSet::new(),
             });
         }
         self.turn.as_mut().expect("set above")
@@ -737,10 +839,7 @@ impl Protocol for Parser {
         match input {
             HarnessInput::UserMessage(content) => self.send(content),
             HarnessInput::Interrupt => self.interrupt(),
-            HarnessInput::SetAccess(access) => {
-                self.config.access = Some(access);
-                Actions::default()
-            }
+            HarnessInput::SetAccess(access) => self.set_access(access),
             HarnessInput::ResolveApproval { .. } | HarnessInput::Stop => Actions::default(),
         }
     }
@@ -748,6 +847,23 @@ impl Protocol for Parser {
     fn line(&mut self, line: &str) -> Actions {
         Parser::line(self, line)
     }
+}
+
+// An error's message, with its details when they add anything.
+fn error_message(error: &Value) -> Option<String> {
+    let message = error["message"].as_str()?.trim();
+    let details = (error["additionalDetails"].as_str())
+        .map(str::trim)
+        .filter(|details| !details.is_empty() && !message.contains(details));
+    let full = match details {
+        Some(details) => format!("{message}\n{details}"),
+        None => message.to_owned(),
+    };
+    (!full.is_empty()).then_some(full)
+}
+
+fn workspace_write() -> Value {
+    json!({ "type": "workspaceWrite" })
 }
 
 // Our key for part `index` of a Codex item: its ID for the first.

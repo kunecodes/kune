@@ -290,7 +290,10 @@ fn plain_answers() {
     );
     let start = &replay.written[2]["params"];
     assert_eq!(start["approvalPolicy"], APPROVAL_POLICY);
-    assert_eq!(start["sandbox"], SANDBOX);
+    assert_eq!(start.get("sandbox"), None, "the user's own");
+    let turn = &replay.written[3]["params"];
+    assert_eq!(turn["approvalPolicy"], APPROVAL_POLICY);
+    assert_eq!(turn["sandboxPolicy"]["type"], "workspaceWrite");
     assert_eq!(replay.written[0]["params"]["clientInfo"]["name"], "kune");
 }
 
@@ -793,6 +796,153 @@ fn a_failed_start_ends_the_session() {
         failed.crash.as_deref(),
         Some("Codex couldn't start a thread: not signed in")
     );
+}
+
+fn sent(actions: &Actions) -> Vec<Value> {
+    actions.stdin.iter().map(|line| json(line)).collect()
+}
+
+fn full_access() -> RunConfig {
+    RunConfig {
+        access: Some(Access::FullAccess),
+        ..RunConfig::default()
+    }
+}
+
+#[test]
+fn full_access_runs_unsandboxed_until_it_is_switched_off() {
+    let mut parser = Parser::new(
+        SessionId::generate(),
+        PathBuf::from(CWD),
+        full_access(),
+        None,
+    );
+    parser.handshake();
+    let start = &sent(&parser.line(r#"{"id":0,"result":{}}"#))[1]["params"];
+    assert_eq!(start["sandbox"], "danger-full-access");
+    assert_eq!(
+        start["approvalPolicy"]["granular"]["mcp_elicitations"],
+        true
+    );
+    assert_eq!(
+        start["approvalPolicy"]["granular"]["sandbox_approval"],
+        false
+    );
+    let opened = json!({"id": 1, "result": {"thread": {"id": "t1"}, "sandbox": {"type": "dangerFullAccess"}}});
+    parser.line(&line(opened));
+    let turn = &sent(&parser.send(vec![ContentBlock::Text { text: "hi".into() }]))[0]["params"];
+    assert_eq!(turn["sandboxPolicy"], json!({"type": "dangerFullAccess"}));
+
+    // Its own sandbox wasn't the user's: switching off falls back to workspace writes.
+    let update = &sent(&parser.input(HarnessInput::SetAccess(Access::Supervised)))[0];
+    assert_eq!(update["method"], "thread/settings/update");
+    assert_eq!(
+        update["params"],
+        json!({"threadId": "t1", "approvalPolicy": "on-request", "sandboxPolicy": {"type": "workspaceWrite"}})
+    );
+}
+
+#[test]
+fn short_of_full_access_is_the_users_own_sandbox() {
+    let mut parser = Parser::new(
+        SessionId::generate(),
+        PathBuf::from(CWD),
+        RunConfig::default(),
+        None,
+    );
+    parser.handshake();
+    parser.line(r#"{"id":0,"result":{}}"#);
+    let users = json!({"type": "workspaceWrite", "networkAccess": true, "writableRoots": ["/x"]});
+    parser.line(&line(
+        json!({"id": 1, "result": {"thread": {"id": "t1"}, "sandbox": users}}),
+    ));
+    let turn = &sent(&parser.send(vec![ContentBlock::Text { text: "hi".into() }]))[0]["params"];
+    assert_eq!(turn["sandboxPolicy"], users);
+    assert_eq!(turn["approvalPolicy"], "on-request");
+}
+
+#[test]
+fn an_interrupt_stops_the_commands_still_running() {
+    let mut parser = ready();
+    parser.send(vec![ContentBlock::Text { text: "hi".into() }]);
+    parser.line(&line(json!({"id": 2, "result": {"turn": {"id": "u1"}}})));
+    let command = |id: &str, process: &str| json!({"method": "item/started", "params": {"threadId": "t1", "item": {"type": "commandExecution", "id": id, "command": "sleep 100", "processId": process, "status": "inProgress", "commandActions": []}}});
+    parser.line(&line(command("e1", "p1")));
+    parser.line(&line(command("e2", "p2")));
+    parser.line(&line(json!({"method": "item/completed", "params": {"threadId": "t1", "item": {"type": "commandExecution", "id": "e1", "command": "sleep 100", "status": "completed", "commandActions": []}}})));
+    let interrupted = sent(&parser.interrupt());
+    let methods: Vec<&Value> = interrupted.iter().map(|line| &line["method"]).collect();
+    assert_eq!(
+        methods,
+        ["turn/interrupt", "thread/backgroundTerminals/terminate"]
+    );
+    assert_eq!(
+        interrupted[1]["params"],
+        json!({"threadId": "t1", "processId": "p2"})
+    );
+}
+
+#[test]
+fn a_retried_final_answer_shows_once() {
+    let mut parser = ready();
+    let mut outputs = parser
+        .send(vec![ContentBlock::Text { text: "hi".into() }])
+        .outputs;
+    let item = |method: &str, id: &str, text: &str| json!({"method": method, "params": {"threadId": "t1", "item": {"type": "agentMessage", "id": id, "text": text, "phase": "final_answer"}}});
+    let delta = |id: &str, text: &str| json!({"method": "item/agentMessage/delta", "params": {"threadId": "t1", "itemId": id, "delta": text}});
+    let lines = [
+        item("item/started", "a", ""),
+        delta("a", "Done."),
+        item("item/completed", "a", "Done."),
+        // The stream dropped and Codex retried: the same answer again.
+        item("item/started", "b", ""),
+        delta("b", "Done."),
+        item("item/completed", "b", "Done."),
+        // A different one is shown, whole.
+        item("item/started", "c", ""),
+        delta("c", "More"),
+        item("item/completed", "c", "More."),
+    ];
+    for value in lines {
+        outputs.extend(parser.line(&line(value)).outputs);
+    }
+    let replay = apply(outputs, Vec::new());
+    assert!(replay.deltas_applied);
+    assert_eq!(replay.texts(), ["Done.", "More."]);
+}
+
+#[test]
+fn a_closed_thread_or_a_failed_turn_says_why() {
+    for (method, params, message) in [
+        (
+            "thread/closed",
+            json!({"threadId": "t1"}),
+            "Codex closed the session.",
+        ),
+        (
+            "turn/completed",
+            json!({"threadId": "t1", "turn": {"id": "u1", "status": "failed", "error": null}}),
+            "Gave up\nstream closed",
+        ),
+    ] {
+        let mut parser = ready();
+        parser.send(vec![ContentBlock::Text { text: "hi".into() }]);
+        let error = json!({"method": "error", "params": {"threadId": "t1", "willRetry": false, "error": {"message": "Gave up", "additionalDetails": "stream closed"}}});
+        parser.line(&line(error));
+        let ended = parser.line(&line(json!({"method": method, "params": params})));
+        assert_eq!(
+            labels(&ended.outputs),
+            ["completed error", "turn_completed Failed"]
+        );
+        let shown = ended.outputs.iter().find_map(|output| match output {
+            HarnessOutput::Event(ThreadEvent::ItemCompleted(Item {
+                kind: ItemKind::Error { message },
+                ..
+            })) => Some(message.as_str()),
+            _ => None,
+        });
+        assert_eq!(shown, Some(message), "{method}");
+    }
 }
 
 #[test]
