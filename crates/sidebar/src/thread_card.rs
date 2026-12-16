@@ -1,15 +1,13 @@
-use std::sync::Arc;
-
 use client::Client;
 use gpui::{
-    AnyElement, App, FontWeight, Image, IntoElement, ParentElement, Styled, StyledImage, div, img,
-    px,
+    AnyElement, App, FontWeight, ImageSource, IntoElement, ParentElement, Styled, StyledImage, div,
+    img, px,
 };
 use protocol::{HarnessInfo, Thread, ThreadId, ThreadStatus, Timestamp};
 use thread_view::ThreadStatusIcon;
 use ui::{Color, Divider, HoverCard, Icon, IconName, IconSize, Text, TextSize, relative_time_long};
 
-pub(crate) fn thread_card(thread_id: ThreadId, project_icon: Option<Arc<Image>>) -> HoverCard {
+pub(crate) fn thread_card(thread_id: ThreadId, project_icon: Option<ImageSource>) -> HoverCard {
     HoverCard::new(move |_, cx| content(thread_id, project_icon.clone(), cx))
 }
 
@@ -20,7 +18,7 @@ struct Details {
     rows: Vec<(AnyElement, String)>,
 }
 
-fn details(thread_id: ThreadId, project_icon: Option<Arc<Image>>, cx: &App) -> Option<Details> {
+fn details(thread_id: ThreadId, project_icon: Option<ImageSource>, cx: &App) -> Option<Details> {
     let store = Client::global(cx).host_store().read(cx);
     let thread = store.thread(thread_id)?;
     let harness = store.harness(&thread.harness);
@@ -88,7 +86,7 @@ fn muted_icon(name: IconName) -> Icon {
         .color(Color::Muted)
 }
 
-fn project_mark(image: Option<Arc<Image>>) -> AnyElement {
+fn project_mark(image: Option<ImageSource>) -> AnyElement {
     match image {
         Some(image) => img(image)
             .size(px(14.))
@@ -99,7 +97,7 @@ fn project_mark(image: Option<Arc<Image>>) -> AnyElement {
     }
 }
 
-fn content(thread_id: ThreadId, project_icon: Option<Arc<Image>>, cx: &mut App) -> AnyElement {
+fn content(thread_id: ThreadId, project_icon: Option<ImageSource>, cx: &mut App) -> AnyElement {
     let Some(details) = details(thread_id, project_icon, cx) else {
         return div().into_any_element();
     };

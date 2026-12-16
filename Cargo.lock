@@ -5506,6 +5506,7 @@ version = "0.1.0"
 dependencies = [
  "client",
  "gpui",
+ "image",
  "keymap",
  "model_picker",
  "protocol",

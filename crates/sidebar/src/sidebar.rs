@@ -1,17 +1,15 @@
 use std::{
     collections::{HashMap, HashSet},
     f32::consts::FRAC_PI_2,
-    sync::Arc,
     time::Duration,
 };
 
 use client::{Client, ConnectionStatus, HostStore, HostStoreEvent};
 use gpui::{
     Action, AnyElement, App, AppContext, ClickEvent, Context, ElementId, Entity, FocusHandle,
-    Focusable, FontWeight, Image, InteractiveElement, IntoElement, MouseButton, ParentElement,
-    Render, ScrollHandle, SharedString, StatefulInteractiveElement, Styled, StyledImage,
-    Subscription, Task, Transformation, WeakEntity, Window, div, img, prelude::FluentBuilder, px,
-    radians,
+    Focusable, FontWeight, InteractiveElement, IntoElement, MouseButton, ParentElement, Render,
+    ScrollHandle, SharedString, StatefulInteractiveElement, Styled, StyledImage, Subscription,
+    Task, Transformation, WeakEntity, Window, div, img, prelude::FluentBuilder, px, radians,
 };
 use protocol::{Project, ProjectId, Thread, ThreadId, ThreadStatus, Timestamp};
 use theme::{ActiveTheme, ThemeColors};
@@ -23,7 +21,10 @@ use ui::{
 };
 use workspace::{Location, Workspace, WorkspaceEvent};
 
-use crate::{CONTEXT, Collapse, Confirm, Expand, SelectNext, SelectPrev, thread_card::thread_card};
+use crate::{
+    CONTEXT, Collapse, Confirm, Expand, SelectNext, SelectPrev, project_icon::ProjectIcon,
+    thread_card::thread_card,
+};
 
 const RECENT_THREADS: usize = 5;
 const ROW_HEIGHT: gpui::Pixels = px(28.);
@@ -136,7 +137,7 @@ pub struct Sidebar {
     /// The project the remove dialog asks about; kept after it closes so it can animate out.
     removing: Option<Project>,
     remove_open: bool,
-    icons: HashMap<ProjectId, Arc<Image>>,
+    icons: HashMap<ProjectId, ProjectIcon>,
     icon_tasks: HashMap<ProjectId, Task<()>>,
     _tick: Task<()>,
     _subscriptions: [Subscription; 4],
@@ -228,7 +229,7 @@ impl Sidebar {
             this.update(cx, |this, cx| {
                 match icon {
                     Ok(Some(icon)) => {
-                        this.icons.insert(project_id, icon);
+                        this.icons.insert(project_id, ProjectIcon::new(icon));
                     }
                     Ok(None) => {
                         this.icons.remove(&project_id);
@@ -584,7 +585,7 @@ impl Sidebar {
         group: SharedString,
     ) -> impl IntoElement {
         let icon = match self.icons.get(&project_id) {
-            Some(image) => img(image.clone())
+            Some(icon) => img(icon.image())
                 .size(PROJECT_ICON_SIZE)
                 .rounded(px(3.))
                 .with_fallback(|| folder_icon().into_any_element())
@@ -634,7 +635,7 @@ impl Sidebar {
 
         let row = row_base(row_id("thread", thread_id), selected, colors)
             .when(renaming.is_none(), |row| {
-                let icon = self.icons.get(&thread.project_id).cloned();
+                let icon = self.icons.get(&thread.project_id).map(ProjectIcon::image);
                 row.with_hover_card(thread_card(thread_id, icon))
             })
             .pl(THREAD_INDENT)
@@ -943,7 +944,10 @@ impl Focusable for Sidebar {
 }
 
 impl Render for Sidebar {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        for icon in self.icons.values_mut() {
+            icon.prepare(PROJECT_ICON_SIZE, window, cx);
+        }
         let colors = cx.theme().colors.clone();
         let store = self.host_store.read(cx);
         let loaded = store.is_loaded();

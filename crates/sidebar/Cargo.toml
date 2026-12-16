@@ -5,6 +5,7 @@ edition.workspace = true
 
 [dependencies]
 gpui.workspace = true
+image.workspace = true
 tracing.workspace = true
 client = { path = "../client" }
 keymap = { path = "../keymap" }
