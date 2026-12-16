@@ -1284,9 +1284,15 @@ fn message_pills(content: &[ContentBlock]) -> (String, Vec<ui::Pill>) {
 
 // A user message taller than this many lines shows that many until "Show more".
 const MESSAGE_LINES: f32 = 6.;
-const MESSAGE_LINE: Pixels = px(22.);
-// User and assistant messages, a step above the rest of the timeline.
-const MESSAGE_TEXT: Pixels = px(14.);
+
+// User and assistant messages: `settings.chat_font_size`, a step above the rest by default.
+fn message_font_size(cx: &App) -> Pixels {
+    cx.settings().chat_font_size()
+}
+
+fn message_line_height(cx: &App) -> Pixels {
+    (message_font_size(cx) * (22. / 14.)).round()
+}
 
 // The text is laid out whole and measured each frame; until it's measured it's cut to the
 // collapsed height anyway, so a long message never draws whole for a frame.
@@ -1324,7 +1330,8 @@ fn user_message(
     }
     let fold = Fold::Item(id);
     let key = Measured::Message(id);
-    let collapsed = MESSAGE_LINE * MESSAGE_LINES;
+    let line = message_line_height(cx);
+    let collapsed = line * MESSAGE_LINES;
     let is_long = move |height: Pixels| height > collapsed + px(1.);
     let natural = timeline.heights.borrow().get(&key).copied();
     let long = natural.filter(|height| is_long(*height));
@@ -1369,7 +1376,7 @@ fn user_message(
             .bottom_0()
             .left_0()
             .w_full()
-            .h(MESSAGE_LINE * 1.5)
+            .h(line * 1.5)
             .opacity(1. - openness)
             .bg(linear_gradient(
                 180.,
@@ -1441,8 +1448,8 @@ fn user_message(
                 .py(px(8.))
                 .rounded(px(12.))
                 .bg(raised)
-                .text_size(MESSAGE_TEXT)
-                .line_height(MESSAGE_LINE)
+                .text_size(message_font_size(cx))
+                .line_height(line)
                 .text_color(colors.text)
                 .child(frame.child(body).children(fade))
                 .children(toggle),
@@ -1473,7 +1480,7 @@ fn assistant_message(
                 markdown,
                 format!("markdown-{}", item.id),
                 MarkdownStyle {
-                    text_size: MESSAGE_TEXT,
+                    text_size: message_font_size(cx),
                 },
                 selection,
                 cx,

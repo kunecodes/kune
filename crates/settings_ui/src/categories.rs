@@ -105,6 +105,12 @@ impl Category {
                 )
                 .section("Chat"),
                 Item::new(
+                    "Chat font size",
+                    &["text", "size", "zoom", "bigger", "smaller", "messages", "px"],
+                    chat_font_size_row,
+                )
+                .section("Chat"),
+                Item::new(
                     "Show project icons",
                     &["sidebar", "favicon", "logo", "image", "folder"],
                     project_icons_row,
@@ -423,6 +429,39 @@ fn chat_width_row(cx: &App) -> AnyElement {
                 .on_change(|width: &ChatWidth, _, cx| {
                     let width = *width;
                     cx.update_settings(|settings| settings.chat_width = width);
+                }),
+        ),
+    )
+}
+
+const CHAT_FONT_SIZES: [f32; 8] = [12., 13., 14., 15., 16., 17., 18., 20.];
+
+fn chat_font_size_row(cx: &App) -> AnyElement {
+    let current = cx.settings().chat_font_size;
+    let default = SyncedSettings::default().chat_font_size;
+    let mut sizes = CHAT_FONT_SIZES.to_vec();
+    // A size set in the file that isn't on the list still shows.
+    if !sizes.contains(&current) {
+        sizes.push(current);
+        sizes.sort_by(f32::total_cmp);
+    }
+    let options = sizes
+        .into_iter()
+        .map(|size| SelectOption::new(size, format!("{size}px")))
+        .collect();
+
+    setting_row(
+        "Chat font size",
+        "The size of messages in a thread",
+        current != default,
+        move |cx| cx.update_settings(|settings| settings.chat_font_size = default),
+        div().w(px(180.)).child(
+            Select::new("settings-chat-font-size", options)
+                .value(Some(current))
+                .full_width(true)
+                .on_change(|size: &f32, _, cx| {
+                    let size = *size;
+                    cx.update_settings(|settings| settings.chat_font_size = size);
                 }),
         ),
     )

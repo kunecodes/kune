@@ -230,9 +230,25 @@ pub struct ThreadView {
     // Created from this view's draft: nothing to load, so the start screen stays until the
     // first item arrives instead of flashing a spinner.
     fresh: bool,
-    chat_width: ChatWidth,
+    chat_layout: ChatLayout,
     focus_handle: FocusHandle,
     _subscriptions: Vec<Subscription>,
+}
+
+#[derive(Clone, Copy, PartialEq)]
+struct ChatLayout {
+    width: ChatWidth,
+    font_size: Pixels,
+}
+
+impl ChatLayout {
+    fn read(cx: &App) -> Self {
+        let settings = cx.settings();
+        Self {
+            width: settings.chat_width,
+            font_size: settings.chat_font_size(),
+        }
+    }
 }
 
 impl EventEmitter<ThreadViewEvent> for ThreadView {}
@@ -332,11 +348,11 @@ impl ThreadView {
             ),
             cx.observe(&host_store, |_, _, cx| cx.notify()),
             cx.observe(&status, |_, _, cx| cx.notify()),
-            // The list keeps rows' heights; a new column width rewraps them.
+            // The list keeps rows' heights; a new column width or font size rewraps them.
             cx.observe_global::<SyncedSettings>(|this, cx| {
-                let width = cx.settings().chat_width;
-                if this.chat_width != width {
-                    this.chat_width = width;
+                let layout = ChatLayout::read(cx);
+                if this.chat_layout != layout {
+                    this.chat_layout = layout;
                     this.list.remeasure();
                     cx.notify();
                 }
@@ -407,7 +423,7 @@ impl ThreadView {
             thumbnails: Thumbnails::default(),
             viewer: None,
             fresh: false,
-            chat_width: cx.settings().chat_width,
+            chat_layout: ChatLayout::read(cx),
             focus_handle: cx.focus_handle(),
             _subscriptions,
         }

@@ -29,7 +29,18 @@ pub struct SyncedSettings {
     pub text_generation_model: Option<ModelRef>,
     pub time_format: TimeFormat,
     pub chat_width: ChatWidth,
+    // Of user and assistant messages, in px; read it through `chat_font_size()`.
+    pub chat_font_size: f32,
     pub show_project_icons: bool,
+}
+
+impl SyncedSettings {
+    pub const CHAT_FONT_SIZES: std::ops::RangeInclusive<f32> = 10.0..=24.0;
+
+    pub fn chat_font_size(&self) -> Pixels {
+        let (min, max) = Self::CHAT_FONT_SIZES.into_inner();
+        px(self.chat_font_size.clamp(min, max))
+    }
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -81,6 +92,7 @@ impl Default for SyncedSettings {
             text_generation_model: None,
             time_format: TimeFormat::default(),
             chat_width: ChatWidth::default(),
+            chat_font_size: 14.,
             show_project_icons: true,
         }
     }
