@@ -4,7 +4,7 @@ use anyhow::Context as _;
 use client::{ClientInfo, Connection, Transport, TransportError};
 use futures::{FutureExt, future::BoxFuture};
 use gpui::{App, Global};
-use host::{ClaudeCode, FakeHarness, Host, HostConfig};
+use host::{ClaudeCode, Codex, FakeHarness, Host, HostConfig};
 use identity::Identity;
 use protocol::HarnessId;
 use settings::{DeviceSettings, Settings as _};
@@ -33,9 +33,11 @@ pub fn init(identity: Identity, cx: &mut App) -> anyhow::Result<()> {
         version: env!("CARGO_PKG_VERSION").into(),
     };
     let device = cx.device_settings();
-    let mut config = HostConfig::new(identity, paths::host_db_file()).harness(ClaudeCode::new(
-        device.harness_path(HarnessId::CLAUDE_CODE.as_str()),
-    ));
+    let mut config = HostConfig::new(identity, paths::host_db_file())
+        .harness(ClaudeCode::new(
+            device.harness_path(HarnessId::CLAUDE_CODE.as_str()),
+        ))
+        .harness(Codex::new(device.harness_path(HarnessId::CODEX.as_str())));
     if cfg!(debug_assertions) {
         config = config.harness(FakeHarness::new());
     }

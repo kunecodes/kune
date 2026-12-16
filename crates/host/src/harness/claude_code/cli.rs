@@ -12,7 +12,10 @@ use tokio::{
     process::{ChildStdin, Command},
 };
 
-use crate::harness::{CodeSubmitter, HarnessError, HarnessFuture, SignIn};
+use crate::harness::{
+    CodeSubmitter, HarnessError, HarnessFuture, SignIn,
+    cli::{last_lines, parse_version, strip_ansi},
+};
 
 const PROBE_TIMEOUT: Duration = Duration::from_secs(15);
 const UPDATE_TIMEOUT: Duration = Duration::from_secs(10 * 60);
@@ -22,10 +25,6 @@ const RELEASES_TIMEOUT: Duration = Duration::from_secs(10);
 pub(super) const RELEASES_URL: &str = "https://downloads.claude.ai/claude-code-releases";
 const CODE_PROMPT: &str = "Paste code here if prompted";
 const INVALID_CODE: &str = "That isn't the whole code. Copy all of it from the page and try again.";
-
-pub(super) fn find(path: Option<&Path>) -> Option<PathBuf> {
-    which::which(path.unwrap_or(Path::new("claude"))).ok()
-}
 
 fn command(binary: &Path) -> Command {
     let mut command = Command::new(binary);
@@ -283,13 +282,6 @@ fn sign_in_url(output: &str) -> Option<String> {
     Some(rest[..end].to_owned())
 }
 
-pub(super) fn parse_version(text: &str) -> Option<String> {
-    (text.split_whitespace())
-        .map(|word| word.trim_start_matches('v'))
-        .find(|word| word.starts_with(|c: char| c.is_ascii_digit()) && word.contains('.'))
-        .map(str::to_owned)
-}
-
 fn parse_account(text: &str) -> Option<HarnessAccount> {
     let json: Value = serde_json::from_str(text.get(text.find('{')?..)?.trim()).ok()?;
     let field = |key: &str| {
@@ -358,44 +350,6 @@ fn capitalize(text: &str) -> String {
     }
 }
 
-fn last_lines(text: &str) -> String {
-    let text = strip_ansi(text);
-    let lines: Vec<&str> = (text.lines())
-        .map(str::trim)
-        .filter(|line| !line.is_empty())
-        .collect();
-    lines[lines.len().saturating_sub(4)..].join(" ")
-}
-
-fn strip_ansi(text: &str) -> String {
-    let mut out = String::with_capacity(text.len());
-    let mut chars = text.chars().peekable();
-    while let Some(c) = chars.next() {
-        if c != '\u{1b}' {
-            out.push(c);
-            continue;
-        }
-        match chars.next() {
-            Some('[') => {
-                for c in chars.by_ref() {
-                    if ('@'..='~').contains(&c) {
-                        break;
-                    }
-                }
-            }
-            Some(']') => {
-                while let Some(c) = chars.next() {
-                    if c == '\u{7}' || (c == '\u{1b}' && chars.next_if_eq(&'\\').is_some()) {
-                        break;
-                    }
-                }
-            }
-            _ => {}
-        }
-    }
-    out
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -442,17 +396,6 @@ mod tests {
     }
 
     #[test]
-    fn reads_versions() {
-        assert_eq!(
-            parse_version("2.1.347 (Claude Code)").as_deref(),
-            Some("2.1.347")
-        );
-        assert_eq!(parse_version("2.1.347\n").as_deref(), Some("2.1.347"));
-        assert_eq!(parse_version("claude v1.0.3").as_deref(), Some("1.0.3"));
-        assert_eq!(parse_version("<html>"), None);
-    }
-
-    #[test]
     fn finds_the_whole_sign_in_url() {
         let printed = "If the browser didn't open, visit: \u{1b}[1mhttps://claude.com/oauth?x=1";
         assert_eq!(sign_in_url(printed), None);
@@ -468,15 +411,8 @@ mod tests {
     async fn the_real_cli_and_releases_answer() {
         let latest = latest_version(RELEASES_URL.into()).await.unwrap();
         assert!(latest.is_some_and(|v| v.contains('.')));
-        let binary = find(None).expect("claude on PATH");
+        let binary = which::which("claude").expect("claude on PATH");
         assert!(version(&binary).await.is_some());
         account(&binary).await.unwrap();
-    }
-
-    #[test]
-    fn keeps_the_last_lines() {
-        let text = "\u{1b}[31mone\u{1b}[0m\n\ntwo\nthree\nfour\n  five  \n";
-        assert_eq!(last_lines(text), "two three four five");
-        assert_eq!(strip_ansi("\u{1b}]0;title\u{7}ok"), "ok");
     }
 }

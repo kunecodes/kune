@@ -1,4 +1,6 @@
 mod claude_code;
+mod cli;
+mod codex;
 mod fake;
 
 use std::{
@@ -15,7 +17,7 @@ use protocol::{
 };
 use tokio::sync::mpsc;
 
-pub use self::{claude_code::ClaudeCode, fake::FakeHarness};
+pub use self::{claude_code::ClaudeCode, codex::Codex, fake::FakeHarness};
 
 const INPUT_BUFFER: usize = 16;
 const OUTPUT_BUFFER: usize = 256;

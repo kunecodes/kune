@@ -9,16 +9,17 @@ mod wire;
 use std::{
     path::{Path, PathBuf},
     process::Stdio,
-    sync::{Arc, RwLock},
 };
 
 use protocol::{HarnessId, HarnessInfo, HarnessStatus, HostPath, Skill};
 use tokio::process::Command;
 
 use self::{parser::Parser, process::Process};
+#[cfg(windows)]
+use super::cli::CREATE_NO_WINDOW;
 use super::{
     GenerateOptions, Generation, Harness, HarnessCheck, HarnessError, HarnessFuture, HarnessOutput,
-    HarnessSession, SignIn, StartOptions,
+    HarnessSession, SignIn, StartOptions, cli::Binary,
 };
 
 // `--permission-prompt-tool stdio` is undocumented but needed: without it `--permission-prompts
@@ -40,9 +41,7 @@ const ARGS: &[&str] = &[
 ];
 
 pub struct ClaudeCode {
-    path: Arc<RwLock<Option<PathBuf>>>,
-    binary: Arc<RwLock<Option<PathBuf>>>,
-    version: Arc<RwLock<Option<String>>>,
+    binary: Binary,
     releases_url: Option<String>,
 }
 
@@ -52,27 +51,8 @@ impl ClaudeCode {
     // `path` overrides the `PATH` lookup. The version is read in the background, so it's
     // missing from `info()` until `claude --version` has answered.
     pub fn new(path: Option<&Path>) -> Self {
-        let binary = cli::find(path);
-        let version = Arc::new(RwLock::new(None));
-        if let Some(binary) = binary.clone() {
-            let version = version.clone();
-            let spawned = std::thread::Builder::new()
-                .name("kune-claude-version".into())
-                .spawn(move || {
-                    let found = read_version(&binary);
-                    let mut version = write(&version);
-                    if version.is_none() {
-                        *version = found;
-                    }
-                });
-            if let Err(error) = spawned {
-                tracing::warn!(%error, "couldn't read the claude version");
-            }
-        }
         Self {
-            path: Arc::new(RwLock::new(path.map(Path::to_owned))),
-            binary: Arc::new(RwLock::new(binary)),
-            version,
+            binary: Binary::new("claude", path),
             releases_url: Some(cli::RELEASES_URL.to_owned()),
         }
     }
@@ -84,7 +64,7 @@ impl ClaudeCode {
     }
 
     fn binary(&self) -> Option<PathBuf> {
-        read(&self.binary).clone()
+        self.binary.found()
     }
 
     fn not_installed() -> HarnessError {
@@ -99,7 +79,7 @@ impl Harness for ClaudeCode {
             id: HarnessId::CLAUDE_CODE,
             name: Self::NAME.to_owned(),
             available: binary.is_some(),
-            version: read(&self.version).clone(),
+            version: self.binary.version(),
             models: models::catalog(),
             default_model: Some(models::DEFAULT_MODEL.to_owned()),
             access: models::ACCESS.to_vec(),
@@ -116,32 +96,19 @@ impl Harness for ClaudeCode {
     }
 
     fn check(&self) -> HarnessFuture<HarnessCheck> {
-        let (path, binary, version) =
-            (self.path.clone(), self.binary.clone(), self.version.clone());
+        let binary = self.binary.clone();
         Box::pin(async move {
-            // Again if `set_path` changed it meanwhile.
-            let (requested, found) = loop {
-                let requested = read(&path).clone();
-                let lookup = requested.clone();
-                let found = tokio::task::spawn_blocking(move || cli::find(lookup.as_deref()))
-                    .await
-                    .ok()
-                    .flatten();
-                if *read(&path) == requested {
-                    break (requested, found);
+            let found = match binary.locate().await {
+                Ok(found) => found,
+                Err(error) => {
+                    return HarnessCheck {
+                        account: None,
+                        error,
+                    };
                 }
             };
-            *write(&binary) = found.clone();
-            let Some(found) = found else {
-                *write(&version) = None;
-                let error = requested.map(|path| format!("{} wasn't found.", path.display()));
-                return HarnessCheck {
-                    account: None,
-                    error,
-                };
-            };
-            let (found_version, account) = tokio::join!(cli::version(&found), cli::account(&found));
-            *write(&version) = found_version;
+            let (version, account) = tokio::join!(cli::version(&found), cli::account(&found));
+            binary.set_version(version);
             match account {
                 Ok(account) => HarnessCheck {
                     account: Some(account),
@@ -178,10 +145,7 @@ impl Harness for ClaudeCode {
     }
 
     fn set_path(&self, path: Option<PathBuf>) {
-        let found = cli::find(path.as_deref());
-        *write(&self.path) = path;
-        *write(&self.binary) = found;
-        *write(&self.version) = None;
+        self.binary.set_path(path);
     }
 
     // A new session gets the Kune session ID as its `--session-id`; a resumed one keeps its
@@ -232,30 +196,6 @@ impl Harness for ClaudeCode {
             generate::run(&binary, options).await
         })
     }
-}
-
-fn read<T>(lock: &RwLock<T>) -> std::sync::RwLockReadGuard<'_, T> {
-    lock.read().unwrap_or_else(|e| e.into_inner())
-}
-
-fn write<T>(lock: &RwLock<T>) -> std::sync::RwLockWriteGuard<'_, T> {
-    lock.write().unwrap_or_else(|e| e.into_inner())
-}
-
-// Without this, a GUI app spawning a console program flashes a window.
-#[cfg(windows)]
-const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-
-fn read_version(binary: &Path) -> Option<String> {
-    let mut command = std::process::Command::new(binary);
-    command
-        .arg("--version")
-        .stdin(Stdio::null())
-        .stderr(Stdio::null());
-    #[cfg(windows)]
-    std::os::windows::process::CommandExt::creation_flags(&mut command, CREATE_NO_WINDOW);
-    let output = command.output().ok()?;
-    cli::parse_version(&String::from_utf8_lossy(&output.stdout))
 }
 
 #[cfg(test)]
