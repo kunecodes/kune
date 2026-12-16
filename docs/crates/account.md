@@ -14,8 +14,13 @@ The Kune account on this device: signing in through the browser, keeping the ses
   - `server()`: the server's base URL.
   - `sign_in(cx)`, `cancel_sign_in(cx)`, `sign_out(cx)`.
   - `access_token(cx) -> Task<Result<String, AccountError>>`: a valid access token, refreshed first if it expires within a minute. Concurrent callers share one refresh.
+  - `devices(cx) -> Task<Result<Vec<Device>, _>>`: the account's signed-in devices, `Device { id, name, platform, version, created_at, last_seen_at, current }` (times as `protocol::Timestamp`).
+  - `rename_device(id, name, cx) -> Task<Result<Device, _>>`: renaming this device also updates the profile and `account.json`.
+  - `remove_device(id, cx) -> Task<Result<(), _>>`: signs that device out of the account.
+  - These run the request off the main thread. A 401 (this device's session was ended elsewhere) drops the access token and tries once more after a refresh, which signs out if the session is gone.
+- `Profile::display_name()`: the user's name, else the email.
 - `server_url()`: `KUNE_SERVER_URL`, else `http://localhost:8787` in debug builds and `https://kune.codes` in release.
-- `AccountError`: `Network`, `Rejected` (the server said no: `invalid_grant` and the like), `Protocol`, `Keychain`, `Callback`, `TimedOut`, `Cancelled`, `SignedOut`. `is_rejected()`.
+- `AccountError`: `Network`, `Rejected` (the server said no: `invalid_grant` and the like), `Unauthorized` (an access token the server refused), `Protocol`, `Keychain`, `Callback`, `TimedOut`, `Cancelled`, `SignedOut`. `is_rejected()`.
 
 ## Sign-in
 

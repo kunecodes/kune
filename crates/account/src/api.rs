@@ -1,6 +1,7 @@
 use std::{sync::Arc, time::Duration};
 
-use serde::{Deserialize, Serialize};
+use protocol::Timestamp;
+use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use serde_json::json;
 
 use crate::{AccountError, DeviceInfo};
@@ -20,6 +21,22 @@ pub struct User {
 pub struct DeviceRef {
     pub id: String,
     pub name: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+pub struct Device {
+    pub id: String,
+    pub name: String,
+    pub platform: String,
+    pub version: String,
+    pub created_at: Timestamp,
+    pub last_seen_at: Timestamp,
+    pub current: bool,
+}
+
+#[derive(Deserialize)]
+struct DeviceList {
+    devices: Vec<Device>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -97,12 +114,37 @@ impl Api {
                 "version": device.version,
             },
         });
-        self.post("/api/auth/token", &body, None).and_then(parse)
+        self.post("/api/auth/token", &body, None)
+            .and_then(|text| parse(&text))
     }
 
     pub fn refresh(&self, refresh_token: &str) -> Result<TokenResponse, AccountError> {
         let body = json!({ "grant_type": "refresh_token", "refresh_token": refresh_token });
-        self.post("/api/auth/token", &body, None).and_then(parse)
+        self.post("/api/auth/token", &body, None)
+            .and_then(|text| parse(&text))
+    }
+
+    pub fn devices(&self, access_token: &str) -> Result<Vec<Device>, AccountError> {
+        let text = self.send(Method::Get, "/api/devices", None, Some(access_token))?;
+        parse::<DeviceList>(&text).map(|list| list.devices)
+    }
+
+    pub fn rename_device(
+        &self,
+        access_token: &str,
+        id: &str,
+        name: &str,
+    ) -> Result<Device, AccountError> {
+        let path = format!("/api/devices/{}", encode_component(id));
+        let body = json!({ "name": name });
+        let text = self.send(Method::Patch, &path, Some(&body), Some(access_token))?;
+        parse(&text)
+    }
+
+    pub fn remove_device(&self, access_token: &str, id: &str) -> Result<(), AccountError> {
+        let path = format!("/api/devices/{}", encode_component(id));
+        self.send(Method::Delete, &path, None, Some(access_token))
+            .map(drop)
     }
 
     pub fn fetch_image(&self, url: &str) -> Result<(String, Vec<u8>), AccountError> {
@@ -144,20 +186,34 @@ impl Api {
         body: &serde_json::Value,
         bearer: Option<&str>,
     ) -> Result<String, AccountError> {
+        self.send(Method::Post, path, Some(body), bearer)
+    }
+
+    fn send(
+        &self,
+        method: Method,
+        path: &str,
+        body: Option<&serde_json::Value>,
+        bearer: Option<&str>,
+    ) -> Result<String, AccountError> {
         let network = |reason: String| AccountError::Network {
             server: self.base.to_string(),
             reason,
         };
-        let mut request = self
-            .agent
-            .post(format!("{}{path}", self.base))
-            .content_type("application/json");
-        if let Some(token) = bearer {
-            request = request.header("Authorization", format!("Bearer {token}"));
-        }
-        let mut response = request
-            .send(body.to_string())
-            .map_err(|error| network(error.to_string()))?;
+        let url = format!("{}{path}", self.base);
+        let authorization = bearer.map(|token| format!("Bearer {token}"));
+        let body = body.map(|body| body.to_string()).unwrap_or_default();
+        let result = match method {
+            Method::Get => authorize(self.agent.get(&url), &authorization).call(),
+            Method::Delete => authorize(self.agent.delete(&url), &authorization).call(),
+            Method::Post => authorize(self.agent.post(&url), &authorization)
+                .content_type("application/json")
+                .send(body),
+            Method::Patch => authorize(self.agent.patch(&url), &authorization)
+                .content_type("application/json")
+                .send(body),
+        };
+        let mut response = result.map_err(|error| network(error.to_string()))?;
         let status = response.status().as_u16();
         let text = response
             .body_mut()
@@ -165,6 +221,7 @@ impl Api {
             .map_err(|error| network(error.to_string()))?;
         match status {
             200..=299 => Ok(text),
+            401 if bearer.is_some() => Err(AccountError::Unauthorized),
             400..=499 => Err(match serde_json::from_str::<ErrorBody>(&text) {
                 Ok(body) => AccountError::Rejected(body.error_description.unwrap_or(body.error)),
                 Err(_) => AccountError::Rejected(format!("HTTP {status}")),
@@ -174,8 +231,25 @@ impl Api {
     }
 }
 
-fn parse(text: String) -> Result<TokenResponse, AccountError> {
-    serde_json::from_str(&text).map_err(|error| AccountError::Protocol(error.to_string()))
+enum Method {
+    Get,
+    Post,
+    Patch,
+    Delete,
+}
+
+fn authorize<B>(
+    request: ureq::RequestBuilder<B>,
+    authorization: &Option<String>,
+) -> ureq::RequestBuilder<B> {
+    match authorization {
+        Some(value) => request.header("Authorization", value),
+        None => request,
+    }
+}
+
+fn parse<T: DeserializeOwned>(text: &str) -> Result<T, AccountError> {
+    serde_json::from_str(text).map_err(|error| AccountError::Protocol(error.to_string()))
 }
 
 fn encode_component(value: &str) -> String {

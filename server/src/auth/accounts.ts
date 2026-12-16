@@ -106,17 +106,18 @@ export async function exchangeCode(
     }
     const device = params.device;
     return sql.begin(async (tx) => {
-        await tx`
+        // A known device keeps its name: it may have been renamed from another device.
+        const [registered] = await tx`
             insert into devices (user_id, id, name, public_key, platform, version)
             values (${code.user_id}, ${device.id}, ${device.name}, ${device.public_key}, ${device.platform},
                     ${device.version})
             on conflict (user_id, id) do update set
-                name = excluded.name,
                 public_key = excluded.public_key,
                 platform = excluded.platform,
                 version = excluded.version,
                 last_seen_at = now(),
-                revoked_at = null`;
+                revoked_at = null
+            returning name`;
         await tx`
             update sessions set revoked_at = now()
             where user_id = ${code.user_id} and device_id = ${device.id} and revoked_at is null`;
@@ -133,7 +134,7 @@ export async function exchangeCode(
             expires_in: ACCESS_TTL_MINUTES * 60,
             refresh_token: refresh,
             user: user as User,
-            device: { id: device.id, name: device.name },
+            device: { id: device.id, name: registered.name },
         };
     });
 }

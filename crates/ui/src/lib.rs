@@ -46,7 +46,7 @@ pub use icon::{Icon, IconName, IconSize};
 pub use kbd::{Kbd, KbdSize, KbdVariant, keys_text};
 pub use lightbox::{Lightbox, LightboxImage};
 pub use menu::{ContextMenu, DropdownMenu, Menu, MenuItem};
-pub use modal::{Modal, ModalWidth};
+pub use modal::{Dismiss as DismissModal, Modal, ModalWidth};
 pub use placement::{Align, Anchor, Placement, Side};
 pub use popover::Popover;
 pub use progress_ring::ProgressRing;

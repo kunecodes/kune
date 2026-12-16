@@ -6,8 +6,10 @@ The settings dialog. A separate crate because `settings` sits below `theme` and 
 ┌────────────────┬─────────────────────────────────────────────┐
 │ [⌕ Search   ×] │  Appearance                               × │
 │                │                                             │
-│ Interface      │  Theme                       [ Dark    ⇅ ]  │
-│ ◐ Appearance   │  Colors for the whole app                   │
+│ General        │  Theme                       [ Dark    ⇅ ]  │
+│ ☺ Account      │  Colors for the whole app                   │
+│ Interface      │                                             │
+│ ◐ Appearance   │                                             │
 │ ⌨ Keyboard     │                                             │
 │ Agents         │                                             │
 │ ⏚ Providers    │                                             │
@@ -50,6 +52,7 @@ A `bare` `ui::Modal`, `XLarge` (880px) by 560px, split in two. Sized like the ap
 
 | Group | Category | Setting | Control | Writes |
 | --- | --- | --- | --- | --- |
+| General | Account | Kune account; Devices while signed in | see [Account](#account) | — |
 | Interface | Appearance | Theme | `Select` of `theme::builtin_names()`, labeled by each theme's `name` | `settings.theme` |
 | Interface | Appearance | Time format | `Select`: "24-hour (14:32)" or "12-hour (2:32 PM)" | `settings.time_format` |
 | Interface | Appearance | Chat width | `Select`: "Narrow", "Medium", "Wide", "Full width" | `settings.chat_width` |
@@ -70,6 +73,28 @@ A `bare` `ui::Modal`, `XLarge` (880px) by 560px, split in two. Sized like the ap
 Appearance is split into sections: General (Theme, Time format), Chat (Chat width, Chat font size) and Sidebar (Show project icons). Chats: General (Text generation, Generate thread titles), Composer (Send messages with) and Timeline (Expand tool calls, Show reasoning, Show elapsed time).
 
 Everything lives in `categories.rs`. To add a setting, add an `Item` to its category in `Category::items(cx)`: `Item::new(label, keywords, row)` (`.section(name)` puts it under a subheading), where `row` builds the whole row, usually with the `row(label, description, control)` helper, or `setting_row(label, description, modified, reset, control)` for a setting with a default (it adds the reset dot). A boolean setting is `switch_row(label, description, get, set, cx)`. Items can also be built at runtime (`label`, `keywords`, `section`, `row: Rc<dyn Fn>`); consecutive items with the same `section` get one subheading. A new category is a `Category` variant (label, icon, items) listed in a `Group` in `GROUPS`.
+
+### Account
+
+The Kune [account](account.md) (`account.rs`), first in the sidebar with the `user` icon. The view observes `Account`, so it follows sign-in and sign-out.
+
+```
+ (A) Ada Lovelace                                   [ Sign out ]
+     ada@example.com
+ Devices
+ [▭] Desk PC                                                 ⋯
+     This device · Windows · v0.1.0
+ ────────────────────────────────────────────────────────────────
+ [▭] MacBook                                                 ⋯
+     macOS · v0.1.0 · Active 3 hours ago
+```
+
+- Kune account: signed in, the avatar (36px), name and email, and "Sign out". Signed out, "Not signed in" (or the last error, in `danger`) and an accent "Sign in"; while signing in, "Finish signing in in your browser" and a ghost "Cancel". The buttons dispatch the account's actions.
+- Devices (signed in only, under a "Devices" heading): `Account::devices`, fetched when the list is first shown and whenever the signed-in user changes. A spinner and "Loading devices…" until it's back; a failure shows its message (`danger`) and "Try again". Each row: a 36px `monitor` tile (`surface`, border, 8px corners), the name over "This device" (for this one), the platform, `v<version>`, and for others "Active <n> <unit>s ago" from `last_seen_at`. A ghost `menu-dots` button opens Rename and Sign out (destructive).
+  - Rename swaps the name for a `Small` input (100 characters max) with the name selected. Enter or leaving it saves; escape cancels without closing the dialog. The new name shows at once and goes back, with an error toast, if the server refuses it.
+  - Sign out on this device is the account's `SignOut`. On another, the row goes at once and a "Signed out <name>" toast follows; on failure an error toast and the list reloads.
+  - The list lives in keyed state (`DevicesView`), so leaving the category drops it and coming back fetches again.
+- Search finds the account by "sign in", "log in", "login", "sign out", "email", "github", "profile"; the devices by "device", "computer", "machine", "rename", "sign out", "remove", "revoke".
 
 ### Keyboard
 
@@ -117,4 +142,4 @@ In the Agents group, after Chats, with the archive icon. The sidebar lists only 
 ## Dependencies
 
 - `gpui`
-- [`client`](client.md), [`keymap`](keymap.md), [`model_picker`](model_picker.md), [`paths`](paths.md), [`protocol`](protocol.md), [`settings`](settings.md), [`theme`](theme.md), [`ui`](ui.md), `tracing`
+- [`account`](account.md), [`client`](client.md), [`keymap`](keymap.md), [`model_picker`](model_picker.md), [`paths`](paths.md), [`protocol`](protocol.md), [`settings`](settings.md), [`theme`](theme.md), [`ui`](ui.md), `tracing`

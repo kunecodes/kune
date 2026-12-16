@@ -47,6 +47,12 @@ pub struct Profile {
     pub device: DeviceRef,
 }
 
+impl Profile {
+    pub fn display_name(&self) -> &str {
+        self.user.name.as_deref().unwrap_or(&self.user.email)
+    }
+}
+
 pub(crate) fn load_profile(path: &Path) -> Option<Profile> {
     let text = fs::read_to_string(path).ok()?;
     match serde_json::from_str(&text) {

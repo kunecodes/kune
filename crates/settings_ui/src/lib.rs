@@ -1,3 +1,4 @@
+mod account;
 mod archived;
 mod categories;
 mod providers;

@@ -28,6 +28,11 @@ pub(crate) struct Group {
 
 const GROUPS: &[Group] = &[
     Group {
+        label: "General",
+        categories: &[Category::Account],
+        dev_only: false,
+    },
+    Group {
         label: "Interface",
         categories: &[Category::Appearance, Category::Keyboard],
         dev_only: false,
@@ -52,6 +57,7 @@ pub(crate) fn groups() -> impl Iterator<Item = &'static Group> {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Category {
+    Account,
     Appearance,
     Keyboard,
     Providers,
@@ -67,6 +73,7 @@ impl Category {
 
     pub fn label(self) -> &'static str {
         match self {
+            Category::Account => "Account",
             Category::Appearance => "Appearance",
             Category::Keyboard => "Keyboard",
             Category::Providers => "Providers",
@@ -78,6 +85,7 @@ impl Category {
 
     pub fn icon(self) -> IconName {
         match self {
+            Category::Account => IconName::User,
             Category::Appearance => IconName::Palette,
             Category::Keyboard => IconName::Keyboard,
             Category::Providers => IconName::Plug,
@@ -89,6 +97,7 @@ impl Category {
 
     pub fn items(self, open_thread: Option<&OpenThreadHandler>, cx: &App) -> Vec<Item> {
         match self {
+            Category::Account => crate::account::items(cx),
             Category::Appearance => vec![
                 Item::new("Theme", &["color", "colour", "dark", "light"], theme_row)
                     .section("General"),

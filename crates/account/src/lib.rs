@@ -18,7 +18,7 @@ use gpui::{App, AppContext as _, Context, Entity, Global, Image, ImageFormat, Ta
 use protocol::{DeviceId, PublicKey};
 use ui::{Toast, ToastKind};
 
-pub use api::{DeviceRef, User};
+pub use api::{Device, DeviceRef, User};
 pub use error::AccountError;
 pub use store::Profile;
 
@@ -316,6 +316,88 @@ impl Account {
             .unwrap_or(Err(AccountError::SignedOut))
         })
         .shared()
+    }
+
+    pub fn devices(&mut self, cx: &mut Context<Self>) -> Task<Result<Vec<Device>, AccountError>> {
+        self.authorized(cx, |api, token| api.devices(token))
+    }
+
+    pub fn rename_device(
+        &mut self,
+        id: String,
+        name: String,
+        cx: &mut Context<Self>,
+    ) -> Task<Result<Device, AccountError>> {
+        let renamed = self.authorized(cx, move |api, token| api.rename_device(token, &id, &name));
+        cx.spawn(async move |this, cx| {
+            let device = renamed.await?;
+            this.update(cx, |this, cx| this.device_renamed(&device, cx))
+                .ok();
+            Ok(device)
+        })
+    }
+
+    pub fn remove_device(
+        &mut self,
+        id: String,
+        cx: &mut Context<Self>,
+    ) -> Task<Result<(), AccountError>> {
+        self.authorized(cx, move |api, token| api.remove_device(token, &id))
+    }
+
+    // Runs `request` off the main thread with an access token. A token the server ended early
+    // (this device was signed out elsewhere) is expired and the request tried once more, so a
+    // dead session ends in a refresh that signs out.
+    fn authorized<T: Send + 'static>(
+        &mut self,
+        cx: &mut Context<Self>,
+        request: impl Fn(&Api, &str) -> Result<T, AccountError> + Send + Sync + 'static,
+    ) -> Task<Result<T, AccountError>> {
+        let api = self.api.clone();
+        let request = Arc::new(request);
+        let token = self.access_token(cx);
+        cx.spawn(async move |this, cx| {
+            let token = token.await?;
+            let first = {
+                let (api, request, token) = (api.clone(), request.clone(), token.clone());
+                cx.background_spawn(async move { request(&api, &token) })
+                    .await
+            };
+            if !matches!(first, Err(AccountError::Unauthorized)) {
+                return first;
+            }
+            let token = this
+                .update(cx, |this, cx| {
+                    if let Some(session) = &mut this.session
+                        && session.access == token
+                    {
+                        session.expires_at = Instant::now();
+                    }
+                    this.access_token(cx)
+                })
+                .map_err(|_| AccountError::SignedOut)?
+                .await?;
+            cx.background_spawn(async move { request(&api, &token) })
+                .await
+        })
+    }
+
+    fn device_renamed(&mut self, device: &Device, cx: &mut Context<Self>) {
+        let AccountState::SignedIn(profile) = &mut self.state else {
+            return;
+        };
+        if profile.device.id != device.id || profile.device.name == device.name {
+            return;
+        }
+        profile.device.name = device.name.clone();
+        let (path, saved) = (self.profile_path.clone(), profile.clone());
+        cx.background_spawn(async move {
+            if let Err(error) = store::save_profile(&path, &saved) {
+                tracing::error!(%error, ?path, "couldn't save the account file");
+            }
+        })
+        .detach();
+        cx.notify();
     }
 
     fn signed_in(&mut self, tokens: TokenResponse, cx: &mut Context<Self>) {

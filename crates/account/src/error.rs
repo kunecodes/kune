@@ -18,6 +18,8 @@ pub enum AccountError {
     Cancelled,
     #[error("Not signed in")]
     SignedOut,
+    #[error("The session has ended; sign in again")]
+    Unauthorized,
 }
 
 impl AccountError {
