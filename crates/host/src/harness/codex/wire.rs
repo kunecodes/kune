@@ -32,8 +32,8 @@ pub(super) fn effort(effort: Effort) -> Option<&'static str> {
     })
 }
 
-// The message as `turn/start` input: one text item as typed (file refs as their path, skills
-// as `$name`), then images. Every attachment is also listed by path after the text, so Codex
+// The message as `turn/start` input: one text item as typed (file refs as `@path`, skills as
+// `$name`), then images. Every attachment is also listed by path after the text, so Codex
 // can open or reuse it; attached images are sent as local images too.
 pub(super) fn user_input(content: &[ContentBlock]) -> Vec<Value> {
     let mut text = String::new();
@@ -54,7 +54,7 @@ pub(super) fn user_input(content: &[ContentBlock]) -> Vec<Value> {
                 let url = format!("data:{media_type};base64,{data}");
                 images.push(json!({ "type": "image", "url": url }));
             }
-            ContentBlock::FileRef { path } => text.push_str(&path.to_string()),
+            ContentBlock::FileRef { path } => text.push_str(&format!("@{path}")),
             ContentBlock::Skill { name } => text.push_str(&format!("${name}")),
             ContentBlock::Attachment(attachment) => {
                 if attachment.kind == AttachmentKind::Image {
@@ -118,7 +118,7 @@ mod tests {
             [
                 json!({
                     "type": "text",
-                    "text": "$review this, see src/main.rs\n\nAttached files:\n- /tmp/attachments/shot.png (image, shown above)\n- /tmp/attachments/notes.txt",
+                    "text": "$review this, see @src/main.rs\n\nAttached files:\n- /tmp/attachments/shot.png (image, shown above)\n- /tmp/attachments/notes.txt",
                     "text_elements": [],
                 }),
                 json!({ "type": "localImage", "path": "/tmp/attachments/shot.png" }),

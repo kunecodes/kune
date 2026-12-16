@@ -1208,7 +1208,7 @@ fn error_message(error: &Value) -> Option<String> {
 }
 
 // What a message asks of Codex: a turn with its input, or one of Kune's commands, read from
-// the text Codex would get (file refs as paths, the attachments listed).
+// the text Codex would get (file refs as `@path`, the attachments listed).
 fn queued(content: &[ContentBlock]) -> Queued {
     let mut input = wire::user_input(content);
     let command = (input.first())
