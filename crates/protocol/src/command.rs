@@ -47,6 +47,11 @@ pub enum Command {
         thread_id: ThreadId,
         archived: bool,
     },
+    // Added in 0.16.
+    PinThread {
+        thread_id: ThreadId,
+        pinned: bool,
+    },
     SendMessage {
         thread_id: ThreadId,
         content: Vec<ContentBlock>,

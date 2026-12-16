@@ -201,6 +201,15 @@ impl Client {
         .await
     }
 
+    pub async fn pin_thread(
+        &mut self,
+        thread_id: ThreadId,
+        pinned: bool,
+    ) -> Result<Thread, ProtocolError> {
+        self.thread_request(Command::PinThread { thread_id, pinned })
+            .await
+    }
+
     pub async fn ok(&mut self, command: Command) -> Result<(), ProtocolError> {
         self.request(command).await.map(|reply| match reply {
             Reply::Ok => (),

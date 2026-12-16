@@ -57,7 +57,7 @@ let task = Client::global(cx).create_thread(project_id, HarnessId::CLAUDE_CODE, 
 
 - `is_loaded()`: whether the first snapshot has arrived, to tell "no projects" from "not loaded yet".
 - `projects() -> &[Project]` in the host's order (creation order); `project(id)`.
-- `threads(project_id) -> ProjectThreads { active, archived }`: `Vec<&Thread>`s, most recently updated first (`updated_at`, then `created_at`, then ID, all descending).
+- `threads(project_id) -> ProjectThreads { active, archived }`: `Vec<&Thread>`s, pinned first (most recently pinned on top), then most recently updated first (`pinned_at`, then `updated_at`, then `created_at`, then ID, all descending).
 - `thread(id)`.
 - `harness(&id) -> Option<&HarnessInfo>`: a harness, its models and its CLI's status; `harnesses()` all of them, sorted by ID.
 

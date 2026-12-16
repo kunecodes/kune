@@ -282,6 +282,15 @@ impl Client {
         self.request_as(command, cx, thread)
     }
 
+    pub fn pin_thread(
+        &self,
+        thread_id: ThreadId,
+        pinned: bool,
+        cx: &App,
+    ) -> Task<Result<Thread, ClientError>> {
+        self.request_as(Command::PinThread { thread_id, pinned }, cx, thread)
+    }
+
     pub fn send_message(
         &self,
         thread_id: ThreadId,

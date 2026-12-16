@@ -51,6 +51,16 @@ pub(crate) async fn handle(core: &Shared, command: Command) -> Result<Reply, Hos
             }
             Ok(reply)
         }
+        Command::PinThread { thread_id, pinned } => {
+            update_thread(core, thread_id, false, move |t| {
+                if t.pinned_at.is_some() == pinned {
+                    return false;
+                }
+                t.pinned_at = pinned.then(Timestamp::now);
+                true
+            })
+            .await
+        }
         Command::SendMessage { thread_id, content } => {
             if content.is_empty() {
                 return Err(HostError::InvalidRequest("the message is empty".into()));
@@ -303,6 +313,7 @@ async fn create_thread(
             worktree: None,
             status: ThreadStatus::Idle,
             archived: false,
+            pinned_at: None,
             config,
             created_at: now,
             updated_at: now,

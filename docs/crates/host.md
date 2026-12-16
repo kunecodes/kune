@@ -4,7 +4,7 @@ The host owns projects, threads and their harness sessions, and serves [`protoco
 
 Clients only ever talk to it in protocol messages, over a `Connection`. There is no separate Rust API for the UI: the in-process app and a remote client speak the same protocol.
 
-Stripped back to a skeleton on 2026-12-13 and being rebuilt one feature at a time. Working so far: startup, shutdown, in-process connections, the handshake, pings, the SQLite store, projects (`CreateProject`, `RemoveProject`, `GetProjectIcon`), attachments (`UploadAttachment`, `GetAttachment`), thread records (`CreateThread`, `RenameThread`, `ArchiveThread`; no worktrees), the host stream, running threads (`SendMessage`, `Interrupt`, `StopThread`, `ResolveApproval`, `ListHarnesses`, thread streams) on the `Harness` session interface, and the providers (each harness's CLI: where it is, its version and the latest, who's signed in, signing in and out, updating), with three harnesses: `ClaudeCode`, `Codex` (its CLI only so far: no sessions yet) and the `FakeHarness`.
+Stripped back to a skeleton on 2026-12-13 and being rebuilt one feature at a time. Working so far: startup, shutdown, in-process connections, the handshake, pings, the SQLite store, projects (`CreateProject`, `RemoveProject`, `GetProjectIcon`), attachments (`UploadAttachment`, `GetAttachment`), thread records (`CreateThread`, `RenameThread`, `ArchiveThread`, `PinThread`; no worktrees), the host stream, running threads (`SendMessage`, `Interrupt`, `StopThread`, `ResolveApproval`, `ListHarnesses`, thread streams) on the `Harness` session interface, and the providers (each harness's CLI: where it is, its version and the latest, who's signed in, signing in and out, updating), with three harnesses: `ClaudeCode`, `Codex` (its CLI only so far: no sessions yet) and the `FakeHarness`.
 
 ## API
 
@@ -61,6 +61,7 @@ Each thread has one owner (`thread.rs`): a task that holds the thread's `ThreadS
 - `GetAttachment { path }`: `Reply::AttachmentData` with the file's media type and base64 bytes. Only for files inside `attachments_dir` (both canonicalized), so a client can't read anything else off the host this way; anything else, or a missing file, is `NotFound`.
 - `CreateThread { project_id, harness, title, worktree, config }`: `NotFound` if the project doesn't exist; `worktree: true` is `Unsupported` for now. The harness isn't checked here (`SendMessage` checks it). The thread gets the trimmed `title` or `DEFAULT_THREAD_TITLE`, `Idle`, not archived, no worktree, the `config` as given, and `created_at = updated_at = now`. Then it's stored, `ThreadCreated`, and `Reply::Thread`.
 - `RenameThread { thread_id, title }`: an empty title (after trimming) is `InvalidRequest`. `ArchiveThread { thread_id, archived }` sets the flag. For both, an unknown thread is `NotFound`. A real change bumps `updated_at`, is stored, sends `ThreadUpdated`, and replies `Reply::Thread`. A no-op (same title, already in that state) replies with the thread unchanged and sends nothing. Archiving also stops the thread's session, if its owner was started, before replying (the reply's thread is from before the stop); failing to stop is only logged.
+- `PinThread { thread_id, pinned }`: sets `pinned_at` to now, or clears it. Like the two above (`NotFound`, stored, `ThreadUpdated`, no-op if already in that state; pinning again keeps the first `pinned_at`), except it doesn't bump `updated_at`.
 - `SetThreadConfig { thread_id, config }`: stores the config as given (fitted only when a session starts) and sends `ThreadUpdated`, like a rename but without bumping `updated_at`, so the thread keeps its place in the sidebar. A new access level reaches the running session at once, mid-turn too (`ThreadCommand::SyncAccess` to a started owner: the fitted access as `SetAccess`, if it differs from the session's; failing is only logged). The rest waits for the next message (see [Threads](#threads)).
 - `SendMessage { thread_id, content }` (empty `content` is `InvalidRequest`), `Interrupt`, `ResolveApproval`: go to the thread's owner (see [Threads](#threads)) and reply `Reply::Ok` once it has passed the input on, not when the turn ends. `StopThread` replies `Reply::Ok` once the session has ended.
 - `ListHarnesses`: `Reply::Harnesses` with each registered harness's `info()`, sorted by ID.
@@ -225,7 +226,7 @@ The task ends when the client drops its `tx` or the host stops.
 - `GetProjectIcon`: none, then a favicon added since; `NotFound` for an unknown project
 - `CreateThread`: the defaults, trimmed and blank titles, reaching every subscriber; refusing an unknown project and `worktree: true`
 - a new thread's stream starting with an empty snapshot, and an unknown thread's getting nothing
-- `RenameThread` / `ArchiveThread`: the update event, no-ops sending nothing, an empty title, unknown threads
+- `RenameThread` / `ArchiveThread` / `PinThread`: the update event, no-ops sending nothing, an empty title, unknown threads
 - removing a project removing its threads, also after a restart
 - `Unsubscribe` stopping events
 - projects and threads surviving a restart

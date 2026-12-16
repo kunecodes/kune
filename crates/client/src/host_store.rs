@@ -27,7 +27,7 @@ pub enum HostStoreEvent {
 
 impl EventEmitter<HostStoreEvent> for HostStore {}
 
-/// Most recently updated first.
+/// Pinned first, most recently pinned on top; then most recently updated first.
 #[derive(Default, Debug)]
 pub struct ProjectThreads<'a> {
     pub active: Vec<&'a Thread>,
@@ -55,7 +55,7 @@ impl HostStore {
             .iter()
             .filter(|t| t.project_id == project_id)
             .collect();
-        threads.sort_by_key(|t| Reverse((t.updated_at, t.created_at, t.id.as_uuid())));
+        threads.sort_by_key(|t| Reverse((t.pinned_at, t.updated_at, t.created_at, t.id.as_uuid())));
         let (archived, active) = threads.into_iter().partition(|t| t.archived);
         ProjectThreads { active, archived }
     }
@@ -136,6 +136,7 @@ mod tests {
             worktree: None,
             status: ThreadStatus::Idle,
             archived,
+            pinned_at: None,
             config: Default::default(),
             created_at: Timestamp(0),
             updated_at: Timestamp(updated_at),
@@ -174,6 +175,32 @@ mod tests {
             assert_eq!(threads.archived, vec![&archived]);
             assert_eq!(store.project(a.id), Some(&a));
             assert_eq!(store.thread(old.id), Some(&old));
+        });
+    }
+
+    #[gpui::test]
+    fn pinned_threads_come_first(cx: &mut TestAppContext) {
+        let (store, _) = store(cx);
+        let a = project("a");
+        let newest = thread(a.id, 9, false);
+        let pinned_first = Thread {
+            pinned_at: Some(Timestamp(1)),
+            ..thread(a.id, 1, false)
+        };
+        let pinned_later = Thread {
+            pinned_at: Some(Timestamp(2)),
+            ..thread(a.id, 2, false)
+        };
+        let state = HostState {
+            projects: vec![a.clone()],
+            threads: vec![newest.clone(), pinned_first.clone(), pinned_later.clone()],
+            harnesses: vec![],
+        };
+        store.update(cx, |store, cx| store.apply_snapshot(state, cx));
+
+        store.read_with(cx, |store, _| {
+            let active = store.threads(a.id).active;
+            assert_eq!(active, vec![&pinned_later, &pinned_first, &newest]);
         });
     }
 

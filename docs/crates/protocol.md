@@ -25,7 +25,7 @@ The common types are re-exported at the crate root.
 - `PublicKey`: raw 32-byte X25519 key. `from_bytes`, `as_bytes`; `Display`, `FromStr` and serde use lowercase hex.
 - `Seq(u64)`: position in a stream. The first event is `Seq(1)`; `Seq::ZERO` means none yet. `next()`.
 - `Timestamp(i64)`: unix millis. `now()`.
-- `ProtocolVersion { major, minor }`, `CURRENT = 0.15`. `is_compatible` only compares majors; `check` returns the `VersionMismatch` error the host puts in `Rejected`.
+- `ProtocolVersion { major, minor }`, `CURRENT = 0.16`. `is_compatible` only compares majors; `check` returns the `VersionMismatch` error the host puts in `Rejected`.
 
 ## Model
 
@@ -40,7 +40,7 @@ The common types are re-exported at the crate root.
 - `Effort`: `Low`, `Medium`, `High`, `XHigh`, `Max` (`"low"` … `"xhigh"`, `"max"`, as the CLIs spell them; `as_str()`).
 - `RunConfig { model, effort, fast_mode, access }` (`#[serde(default)]`): what a thread's sessions run on; unset fields leave it to the harness. `.needs_restart(&other)`: whether a session started with one has to restart to run the other (model, effort or fast mode differ); an access change applies to a live session.
 - `ProjectIcon { media_type, data }`: an image file from a project's folder (favicon, logo, app icon); `data` is base64.
-- `Project`, `Thread` (+ `Worktree`, `ThreadStatus`, and its `config: RunConfig`), `Session` (+ `EndReason`). `Session::harness_session_id` is the harness's own ID, e.g. Claude's `--resume` ID.
+- `Project`, `Thread` (+ `Worktree`, `ThreadStatus`, its `config: RunConfig`, and `pinned_at: Option<Timestamp>`: when it was pinned to the top of its project, left out when `None`), `Session` (+ `EndReason`). `Session::harness_session_id` is the harness's own ID, e.g. Claude's `--resume` ID.
 - `Item { id, session_id, turn_id, status, created_at, completed_at, kind }`: one timeline entry. `completed_at` is set by the host when the item completes (`None` while in progress, for items an ended session cut short, and for items stored before 0.3); it's left out of the JSON when `None`. `Item::new(session_id, turn_id, status, kind)` makes one with a fresh ID, created now. `ItemKind`: `UserMessage { content }`, `AssistantMessage { text }`, `Reasoning { text }`, `ToolCall(ToolCall)`, `Error { message }`, `Compaction(Compaction)`.
 - `Compaction { trigger, tokens_before, tokens_after }` (`#[serde(default)]`): the harness summarizing the conversation to free its context. In progress while it runs, completed with `trigger` (`CompactionTrigger`: `Auto`, `Manual`) the context before, and the harness's own count after if it has one; completed again (same ID) with `tokens_after` once the next model call measures it.
 - `ToolCall { name, title, tool: ToolKind, input, output }`. `ToolKind` is the UI category; unknown kinds decode to `Other`.
@@ -78,7 +78,7 @@ The common types are re-exported at the crate root.
 
 ### Commands
 
-`CreateProject`, `RemoveProject`, `GetProjectIcon { project_id }`, `CreateThread { project_id, harness, title, worktree, config }`, `SetThreadConfig { thread_id, config }`, `RenameThread`, `ArchiveThread`, `SendMessage`, `Interrupt`, `StopThread`, `ResolveApproval`, `ListHarnesses`, `UploadAttachment { name, data }` (base64), `GetAttachment { path }`, `GenerateText { harness, model, prompt }` (a one-off answer outside any thread; `model: None` is the harness default), `ListSkills { harness, project_id }` (the harness's skills for the project), and for the providers: `RefreshHarnesses { harness }` (`None`: all), `SignIn { harness }`, `SubmitSignInCode { harness, code }`, `CancelSignIn { harness }`, `SignOut { harness }`, `UpdateHarness { harness }`, whose results come as `HarnessUpdated`. `Reply`: `Ok`, `Project { project }`, `Thread { thread }`, `Harnesses { harnesses }`, `ProjectIcon { icon: Option<ProjectIcon> }`, `Attachment { attachment }`, `AttachmentData { media_type, data }` (base64), `Text { text }`, `Skills { skills }`. Errors are `ProtocolError { code, message }` (a `thiserror` error) with `ErrorCode`: `NotFound`, `InvalidRequest`, `InvalidState`, `Unsupported`, `VersionMismatch`, `Internal`. The host answers `Command::Unknown` with `Unsupported`.
+`CreateProject`, `RemoveProject`, `GetProjectIcon { project_id }`, `CreateThread { project_id, harness, title, worktree, config }`, `SetThreadConfig { thread_id, config }`, `RenameThread`, `ArchiveThread`, `PinThread { thread_id, pinned }`, `SendMessage`, `Interrupt`, `StopThread`, `ResolveApproval`, `ListHarnesses`, `UploadAttachment { name, data }` (base64), `GetAttachment { path }`, `GenerateText { harness, model, prompt }` (a one-off answer outside any thread; `model: None` is the harness default), `ListSkills { harness, project_id }` (the harness's skills for the project), and for the providers: `RefreshHarnesses { harness }` (`None`: all), `SignIn { harness }`, `SubmitSignInCode { harness, code }`, `CancelSignIn { harness }`, `SignOut { harness }`, `UpdateHarness { harness }`, whose results come as `HarnessUpdated`. `Reply`: `Ok`, `Project { project }`, `Thread { thread }`, `Harnesses { harnesses }`, `ProjectIcon { icon: Option<ProjectIcon> }`, `Attachment { attachment }`, `AttachmentData { media_type, data }` (base64), `Text { text }`, `Skills { skills }`. Errors are `ProtocolError { code, message }` (a `thiserror` error) with `ErrorCode`: `NotFound`, `InvalidRequest`, `InvalidState`, `Unsupported`, `VersionMismatch`, `Internal`. The host answers `Command::Unknown` with `Unsupported`.
 
 ### Version history
 
@@ -86,6 +86,7 @@ The common types are re-exported at the crate root.
 - **0.5**: `RunConfig.access` and `HarnessInfo.access` (`#[serde(default)]`), `Access`.
 - **0.6**: `Command::GetProjectIcon`, `Reply::ProjectIcon`, `ProjectIcon`. An older host answers `Unsupported`.
 - **0.7**: `ContentBlock::Attachment`, `Attachment`, `AttachmentKind`, `Command::UploadAttachment` / `GetAttachment`, `Reply::Attachment` / `AttachmentData`. An older host answers `Unsupported`; an older client reads an attachment block as `Unknown`.
+- **0.16**: `Thread.pinned_at` (`#[serde(default)]`, left out when `None`), `Command::PinThread`. An older host answers `Unsupported`; an older client ignores the field.
 - **0.15**: `ModelInfo.default_effort` (`#[serde(default)]`, left out when `None`). An older peer ignores it and falls back to High, else Medium.
 - **0.14**: `HarnessInfo.skills` (`#[serde(default)]`), `ContentBlock::Skill`, `Skill`, `SkillScope`, `Command::ListSkills`, `Reply::Skills`. An older host answers `Unsupported` and drops a skill block (`Unknown`); an older client reads one as `Unknown`.
 - **0.13** adds `ThreadState.interrupted_turns`. Older snapshots default to an empty set.

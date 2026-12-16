@@ -378,6 +378,29 @@ async fn archive_thread() {
 }
 
 #[tokio::test]
+async fn pin_thread() {
+    let (_dir, host) = start();
+    let mut client = Client::connect(&host).await;
+    let (_root, project) = project_in_plain_dir(&mut client).await;
+    let thread = client.create_thread(project.id, None).await.unwrap();
+    client.subscribe().await;
+
+    let pinned = client.pin_thread(thread.id, true).await.unwrap();
+    assert!(pinned.pinned_at.is_some());
+    assert_eq!(pinned.updated_at, thread.updated_at);
+    assert_eq!(
+        client.event().await,
+        HostEvent::ThreadUpdated(pinned.clone())
+    );
+    assert_eq!(client.pin_thread(thread.id, true).await, Ok(pinned));
+
+    let unpinned = client.pin_thread(thread.id, false).await.unwrap();
+    assert_eq!(unpinned.pinned_at, None);
+    assert_eq!(client.event().await, HostEvent::ThreadUpdated(unpinned));
+    host.shutdown().await;
+}
+
+#[tokio::test]
 async fn removing_a_project_removes_its_threads() {
     let dir = tempfile::tempdir().unwrap();
     let host = start_in(dir.path());

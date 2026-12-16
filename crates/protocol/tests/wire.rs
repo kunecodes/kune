@@ -35,6 +35,7 @@ fn thread() -> Thread {
         }),
         status: ThreadStatus::AwaitingApproval,
         archived: false,
+        pinned_at: None,
         config: RunConfig {
             model: Some("claude-opus-5-5".into()),
             effort: Some(Effort::XHigh),
@@ -66,7 +67,7 @@ fn golden_client_messages() {
         },
         json!({
             "type": "hello",
-            "version": { "major": 0, "minor": 15 },
+            "version": { "major": 0, "minor": 16 },
             "device_id": ID_1,
             "client_name": "MacBook",
             "client_version": "0.1.0",
@@ -200,7 +201,7 @@ fn golden_host_messages() {
         },
         json!({
             "type": "welcome",
-            "version": { "major": 0, "minor": 15 },
+            "version": { "major": 0, "minor": 16 },
             "host_id": ID_2,
             "host_name": "Studio",
             "host_version": "0.1.0",
@@ -555,6 +556,10 @@ fn every_message_round_trips() {
         request(Command::ArchiveThread {
             thread_id: THREAD,
             archived: true,
+        }),
+        request(Command::PinThread {
+            thread_id: THREAD,
+            pinned: true,
         }),
         request(Command::Interrupt { thread_id: THREAD }),
         request(Command::StopThread { thread_id: THREAD }),

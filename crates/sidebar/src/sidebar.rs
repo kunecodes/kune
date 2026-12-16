@@ -57,9 +57,11 @@ impl Rows {
         active: Option<Row>,
         selected: Option<Row>,
     ) {
+        let pinned = threads.partition_point(|thread| thread.pinned_at.is_some());
+        let (pinned, threads) = threads.split_at(pinned);
         let (recent, older) = threads.split_at(threads.len().min(RECENT_THREADS));
         self.items
-            .extend(recent.iter().map(|thread| Row::Thread(thread.id)));
+            .extend((pinned.iter().chain(recent)).map(|thread| Row::Thread(thread.id)));
         let mut more = 0;
         for thread in older {
             let row = Row::Thread(thread.id);
@@ -646,6 +648,7 @@ impl Sidebar {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let thread_id = thread.id;
+        let pinned = thread.pinned_at.is_some();
         let renaming = self
             .renaming
             .as_ref()
@@ -696,11 +699,16 @@ impl Sidebar {
                             )
                         }
                     }))
-                    .child(
-                        Text::new(relative_time(thread.updated_at.0, now.0))
+                    .child(match pinned {
+                        true => Icon::new(IconName::Pin)
+                            .icon_size(IconSize::XSmall)
+                            .color(Color::Muted)
+                            .into_any_element(),
+                        false => Text::new(relative_time(thread.updated_at.0, now.0))
                             .size(TextSize::XSmall)
-                            .color(Color::Muted),
-                    ),
+                            .color(Color::Muted)
+                            .into_any_element(),
+                    }),
             });
 
         ContextMenu::new(row_id("thread-menu", thread_id))
@@ -733,12 +741,18 @@ impl Sidebar {
                                     .ok();
                             }),
                     )
+                    .separator()
                     .item(
                         MenuItem::new("Copy session ID")
                             .icon(IconName::Copy)
                             .on_click(move |_, cx| copy_session_id(thread_id, cx)),
                     )
                     .separator()
+                    .item(
+                        MenuItem::new(if pinned { "Unpin" } else { "Pin" })
+                            .icon(IconName::Pin)
+                            .on_click(move |_, cx| pin(thread_id, !pinned, cx)),
+                    )
                     .item(
                         MenuItem::new("Archive")
                             .icon(IconName::Archive)
@@ -1091,6 +1105,16 @@ fn copy_session_id(thread_id: ThreadId, cx: &mut App) {
     .detach();
 }
 
+fn pin(thread_id: ThreadId, pinned: bool, cx: &mut App) {
+    let task = Client::global(cx).pin_thread(thread_id, pinned, cx);
+    cx.spawn(async move |_| {
+        if let Err(err) = task.await {
+            tracing::warn!(%thread_id, "couldn't pin or unpin the thread: {err}");
+        }
+    })
+    .detach();
+}
+
 fn archive(thread_id: ThreadId, cx: &mut App) {
     let task = Client::global(cx).archive_thread(thread_id, true, cx);
     cx.spawn(async move |_| {
@@ -1115,6 +1139,7 @@ mod tests {
                 worktree: None,
                 status: ThreadStatus::Idle,
                 archived: false,
+                pinned_at: None,
                 config: Default::default(),
                 created_at: Timestamp(1),
                 updated_at: Timestamp(1),
@@ -1172,5 +1197,23 @@ mod tests {
             assert_eq!(rows.items, expected);
             assert_eq!(rows.counts[&Row::More(project)], 1);
         }
+    }
+
+    #[test]
+    fn pinned_threads_dont_take_recent_slots() {
+        let project = ProjectId::generate();
+        let mut threads = threads(project, RECENT_THREADS + 3);
+        threads[0].pinned_at = Some(Timestamp(2));
+        threads[1].pinned_at = Some(Timestamp(1));
+        let refs: Vec<_> = threads.iter().collect();
+        let mut rows = Rows::default();
+        rows.active_threads(project, &refs, false, None, None);
+        let mut expected: Vec<_> = refs[..RECENT_THREADS + 2]
+            .iter()
+            .map(|t| Row::Thread(t.id))
+            .collect();
+        expected.push(Row::More(project));
+        assert_eq!(rows.items, expected);
+        assert_eq!(rows.counts[&Row::More(project)], 1);
     }
 }
