@@ -5628,6 +5628,7 @@ dependencies = [
  "keymap",
  "model_picker",
  "protocol",
+ "settings",
  "theme",
  "thread_view",
  "tracing",

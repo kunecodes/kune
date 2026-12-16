@@ -11,6 +11,7 @@ client = { path = "../client" }
 keymap = { path = "../keymap" }
 model_picker = { path = "../model_picker" }
 protocol = { path = "../protocol" }
+settings = { path = "../settings" }
 theme = { path = "../theme" }
 thread_view = { path = "../thread_view" }
 ui = { path = "../ui" }

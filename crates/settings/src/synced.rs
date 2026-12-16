@@ -29,6 +29,7 @@ pub struct SyncedSettings {
     pub text_generation_model: Option<ModelRef>,
     pub time_format: TimeFormat,
     pub chat_width: ChatWidth,
+    pub show_project_icons: bool,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -80,6 +81,7 @@ impl Default for SyncedSettings {
             text_generation_model: None,
             time_format: TimeFormat::default(),
             chat_width: ChatWidth::default(),
+            show_project_icons: true,
         }
     }
 }

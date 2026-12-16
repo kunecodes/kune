@@ -16,7 +16,7 @@ use theme::{ActiveTheme, Theme};
 use crate::OpenThreadHandler;
 use ui::{
     Align, Button, Color, Icon, IconName, IconSize, Select, SelectOption, ShortcutInput, Side,
-    Text, TextSize, Tooltip, TooltipExt,
+    Switch, Text, TextSize, Tooltip, TooltipExt,
 };
 
 pub(crate) struct Group {
@@ -104,6 +104,12 @@ impl Category {
                     chat_width_row,
                 )
                 .section("Chat"),
+                Item::new(
+                    "Show project icons",
+                    &["sidebar", "favicon", "logo", "image", "folder"],
+                    project_icons_row,
+                )
+                .section("Sidebar"),
             ],
             Category::Keyboard => keymap::commands(cx).iter().map(shortcut_item).collect(),
             Category::Providers => crate::providers::items(cx),
@@ -419,6 +425,23 @@ fn chat_width_row(cx: &App) -> AnyElement {
                     cx.update_settings(|settings| settings.chat_width = width);
                 }),
         ),
+    )
+}
+
+fn project_icons_row(cx: &App) -> AnyElement {
+    let shown = cx.settings().show_project_icons;
+    let default = SyncedSettings::default().show_project_icons;
+
+    setting_row(
+        "Show project icons",
+        "The icon found in each project's folder, in the sidebar",
+        shown != default,
+        move |cx| cx.update_settings(|settings| settings.show_project_icons = default),
+        Switch::new("settings-project-icons")
+            .checked(shown)
+            .on_change(|shown, _, cx| {
+                cx.update_settings(|settings| settings.show_project_icons = shown)
+            }),
     )
 }
 

@@ -7,12 +7,13 @@ use std::{
 use client::{Client, ConnectionStatus, HostStore, HostStoreEvent};
 use gpui::{
     Action, AnyElement, App, AppContext, ClickEvent, ClipboardItem, Context, ElementId, Entity,
-    FocusHandle, Focusable, FontWeight, InteractiveElement, IntoElement, MouseButton,
+    FocusHandle, Focusable, FontWeight, ImageSource, InteractiveElement, IntoElement, MouseButton,
     ParentElement, Render, ScrollHandle, SharedString, StatefulInteractiveElement, Styled,
     StyledImage, Subscription, Task, Transformation, WeakEntity, Window, div, img,
     prelude::FluentBuilder, px, radians,
 };
 use protocol::{Project, ProjectId, Thread, ThreadId, ThreadStatus, Timestamp};
+use settings::Settings;
 use theme::{ActiveTheme, ThemeColors};
 use thread_view::ThreadStatusIcon;
 use ui::{
@@ -547,7 +548,7 @@ impl Sidebar {
                 this.reset_selection(cx);
                 this.toggle_project(project_id, cx);
             }))
-            .child(self.project_icon(project_id, expanded, group.clone()))
+            .child(self.project_icon(project_id, expanded, group.clone(), cx))
             .child(
                 div().flex_1().min_w_0().child(
                     Text::new(project.name.clone())
@@ -605,9 +606,10 @@ impl Sidebar {
         project_id: ProjectId,
         expanded: bool,
         group: SharedString,
+        cx: &App,
     ) -> impl IntoElement {
-        let icon = match self.icons.get(&project_id) {
-            Some(icon) => img(icon.image())
+        let icon = match self.found_icon(project_id, cx) {
+            Some(icon) => img(icon)
                 .size(PROJECT_ICON_SIZE)
                 .rounded(px(3.))
                 .with_fallback(|| folder_icon().into_any_element())
@@ -639,6 +641,13 @@ impl Sidebar {
             )
     }
 
+    fn found_icon(&self, project_id: ProjectId, cx: &App) -> Option<ImageSource> {
+        if !cx.settings().show_project_icons {
+            return None;
+        }
+        self.icons.get(&project_id).map(ProjectIcon::image)
+    }
+
     fn thread_row(
         &self,
         thread: &Thread,
@@ -658,7 +667,7 @@ impl Sidebar {
 
         let row = row_base(row_id("thread", thread_id), selected, colors)
             .when(renaming.is_none(), |row| {
-                let icon = self.icons.get(&thread.project_id).map(ProjectIcon::image);
+                let icon = self.found_icon(thread.project_id, cx);
                 row.with_hover_card(thread_card(thread_id, icon))
             })
             .pl(THREAD_INDENT)
