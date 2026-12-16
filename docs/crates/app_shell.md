@@ -95,7 +95,7 @@ File and folder rows show a pointer cursor and a rounded highlight inset 5px fro
 
 A `notify` watcher keeps the tree current: events are batched for 100 ms, then each open folder that changed (or holds a changed entry) is re-read in the background and swapped in without a loading state. Open folders that disappear are closed. Access and content/metadata-only events are ignored; watcher errors and rescan flags re-read every open folder. On Linux (inotify) each open folder gets its own non-recursive watch, dropped when it closes; elsewhere one recursive watch covers the root. Search results don't follow changes; Refresh reruns them.
 
-Both context menus include Show Hidden Files, checked when the eye toggle is on; they have a fixed width so the check doesn't resize them. Hidden files and folders use muted names in the tree and search results.
+Both context menus include Show Hidden Files and Refresh, the former checked when the eye toggle is on; they have a fixed width so the check doesn't resize them. Hidden files and folders use muted names in the tree and search results.
 
 Context menus (right click):
 

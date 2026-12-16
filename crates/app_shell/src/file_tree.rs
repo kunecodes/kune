@@ -975,6 +975,11 @@ fn file_menu(this: WeakEntity<FileTree>, target: Target, cx: &App) -> Menu {
         )
         .separator()
         .item(hidden_files_item(&this, cx))
+        .item(
+            MenuItem::new("Refresh")
+                .icon(IconName::Refresh)
+                .on_click(action(|this, _, _, cx| this.reset(cx))),
+        )
         .separator()
         .item(MenuItem::new("Rename").icon(IconName::Pen).on_click(action(
             |this, target, window, cx| this.start_rename(target.path.clone(), window, cx),
