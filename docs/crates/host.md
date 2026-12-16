@@ -10,7 +10,7 @@ Stripped back to a skeleton on 2026-12-13 and being rebuilt one feature at a tim
 
 ```rust
 let config = HostConfig::new(identity, paths::host_db_file())
-    .harness(ClaudeCode::new(claude_path.as_deref()));
+    .harness(ClaudeCode::new(device.harness_path("claude_code")));
 let host = Host::start(config)?;
 let conn: Connection = host.connect();
 host.shutdown().await;
@@ -115,7 +115,7 @@ The reply is `FakeHarness::DEFAULT_REPLY` ("Done.") or the text given to `with_r
 
 `ClaudeCode` (id `claude_code`, name `ClaudeCode::NAME` = "Claude Code") runs one long-lived `claude -p` per session, speaking `stream-json` on stdin and stdout.
 
-- `ClaudeCode::new(path: Option<&Path>)`: resolves `path` (or `claude` on `PATH`) with `which`; `info().available` is whether that worked, and `info().status.path` the binary. The version is read from `claude --version` (its first word that starts with a digit and has a dot) on a background thread, so `info().version` is `None` until it answers. The app passes the device setting `claude_path` at startup and `Host::set_harness_path` when it changes. `.without_update_check()` makes `latest_version` answer `None` (tests).
+- `ClaudeCode::new(path: Option<&Path>)`: resolves `path` (or `claude` on `PATH`) with `which`; `info().available` is whether that worked, and `info().status.path` the binary. The version is read from `claude --version` (its first word that starts with a digit and has a dot) on a background thread, so `info().version` is `None` until it answers. The app passes its entry in the device setting `harness_paths` at startup and `Host::set_harness_path` when it changes. `.without_update_check()` makes `latest_version` answer `None` (tests).
 - The CLI (`claude_code/cli.rs`). Every command runs without `CLAUDECODE` in its environment (set when Kune itself runs inside Claude Code), with `kill_on_drop` and `CREATE_NO_WINDOW`. A failure's message is the last 4 non-blank lines it printed (stderr, else stdout; ANSI codes stripped), else its exit status.
   - `check`: looks for the binary again (again if `set_path` changed it meanwhile); none means no account, and for a set path, the error "… wasn't found.". Then `claude --version` and `claude auth status --json` together (15 s each). The status JSON (from its first `{`; signed out it may exit non-zero but still print it) becomes the `HarnessAccount`: `loggedIn`, `email`, `subscriptionType` with `planTier` as the plan ("max" + "max_5x" is "Max 5×", else capitalized), `orgName` unless it's "<email>'s Organization", and the method: `apiProvider` other than `firstParty` (`bedrock` "Amazon Bedrock", `vertex` "Google Vertex AI", `foundry` "Microsoft Foundry"), else `authMethod` (`claude.ai` "Claude account", `console` "Anthropic Console", `api_key` "API key"). Unreadable is an error.
   - `latest_version`: `GET https://downloads.claude.ai/claude-code-releases/<channel>` (plain text; 10 s, `ureq` with rustls on `ring`), where the channel is `autoUpdatesChannel` in Claude's `settings.json` (`$CLAUDE_CONFIG_DIR` or `~/.claude`): `stable`, else `latest`. The channel `claude update` follows, so "update available" agrees with it.

@@ -307,7 +307,7 @@ mod tests {
                 }],
                 active: Some(0),
             },
-            claude_path: Some("/opt/bin/claude".into()),
+            harness_paths: [("claude_code".into(), "/opt/bin/claude".into())].into(),
             ..DeviceSettings::default()
         };
         file::save(&path, &settings).unwrap();

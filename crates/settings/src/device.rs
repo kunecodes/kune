@@ -1,4 +1,7 @@
-use std::path::PathBuf;
+use std::{
+    collections::BTreeMap,
+    path::{Path, PathBuf},
+};
 
 use gpui::{Bounds, Global, Pixels, point, px, size};
 use serde::{Deserialize, Serialize};
@@ -16,9 +19,14 @@ pub struct DeviceSettings {
     pub workbench: WorkbenchState,
     #[serde(skip_serializing_if = "TabsState::is_empty")]
     pub tabs: TabsState,
-    /// The `claude` binary. `None` looks it up on `PATH`.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub claude_path: Option<PathBuf>,
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub harness_paths: BTreeMap<String, PathBuf>,
+}
+
+impl DeviceSettings {
+    pub fn harness_path(&self, harness: &str) -> Option<&Path> {
+        self.harness_paths.get(harness).map(PathBuf::as_path)
+    }
 }
 
 impl Default for DeviceSettings {
@@ -28,7 +36,7 @@ impl Default for DeviceSettings {
             window: None,
             workbench: WorkbenchState::default(),
             tabs: TabsState::default(),
-            claude_path: None,
+            harness_paths: BTreeMap::new(),
         }
     }
 }

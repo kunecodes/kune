@@ -51,7 +51,7 @@ macOS app bundle: `bun scripts/bundle.ts` (`--dev` for the debug build).
 
 ## Icons
 
-Icons are [Solar](https://icon-sets.iconify.design/solar/) SVGs in `assets/icons/`. Add only the ones you use: `bun scripts/icon.ts [--flip] <icon>[=<file-name>] ...` (e.g. `home-2-linear`); `--flip` mirrors horizontally (`sidebar-left` is a flipped `sidebar-minimalistic-linear`). `spinner.svg` is our own (Solar has no loading arc), `claude.svg` is Anthropic's mark, and `sidebar-{left,right}-filled.svg` are `sidebar-minimalistic-linear` with the panel filled in (from its `bold-duotone`).
+Icons are [Solar](https://icon-sets.iconify.design/solar/) SVGs in `assets/icons/`. Add only the ones you use: `bun scripts/icon.ts [--flip] <icon>[=<file-name>] ...` (e.g. `home-2-linear`); `--flip` mirrors horizontally (`sidebar-left` is a flipped `sidebar-minimalistic-linear`). `spinner.svg` is our own (Solar has no loading arc), `claude.svg` is Anthropic's mark, `openai.svg` is OpenAI's (Simple Icons, `simple-icons:openai`), and `sidebar-{left,right}-filled.svg` are `sidebar-minimalistic-linear` with the panel filled in (from its `bold-duotone`).
 
 ## Code style
 

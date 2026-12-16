@@ -1,4 +1,4 @@
-use std::{sync::Arc, sync::mpsc, thread, time::Duration};
+use std::{collections::BTreeSet, sync::Arc, sync::mpsc, thread, time::Duration};
 
 use anyhow::Context as _;
 use client::{ClientInfo, Connection, Transport, TransportError};
@@ -32,22 +32,29 @@ pub fn init(identity: Identity, cx: &mut App) -> anyhow::Result<()> {
         name: "kune".into(),
         version: env!("CARGO_PKG_VERSION").into(),
     };
-    let claude_path = cx.device_settings().claude_path.clone();
-    let mut config = HostConfig::new(identity, paths::host_db_file())
-        .harness(ClaudeCode::new(claude_path.as_deref()));
+    let device = cx.device_settings();
+    let mut config = HostConfig::new(identity, paths::host_db_file()).harness(ClaudeCode::new(
+        device.harness_path(HarnessId::CLAUDE_CODE.as_str()),
+    ));
     if cfg!(debug_assertions) {
         config = config.harness(FakeHarness::new());
     }
+    let mut applied = device.harness_paths.clone();
     let host = Arc::new(Host::start(config).context("failed to start the host")?);
     cx.set_global(LocalHost(host.clone()));
-    let mut applied = claude_path;
     cx.observe_global::<DeviceSettings>(move |cx| {
-        let path = cx.device_settings().claude_path.clone();
-        if path != applied {
-            applied = path.clone();
-            let host = &cx.global::<LocalHost>().0;
-            host.set_harness_path(HarnessId::CLAUDE_CODE, path);
+        let paths = &cx.device_settings().harness_paths;
+        if *paths == applied {
+            return;
         }
+        let host = &cx.global::<LocalHost>().0;
+        let ids: BTreeSet<&String> = applied.keys().chain(paths.keys()).collect();
+        for id in ids {
+            if applied.get(id) != paths.get(id) {
+                host.set_harness_path(HarnessId::new(id.clone()), paths.get(id).cloned());
+            }
+        }
+        applied = paths.clone();
     })
     .detach();
     client::init(InProcessTransport(host), info, cx);

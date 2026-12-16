@@ -1,4 +1,4 @@
-use std::rc::Rc;
+use std::{path::Path, rc::Rc};
 
 use client::{Client, ClientError};
 use gpui::{
@@ -161,9 +161,10 @@ fn harness_items(harness: &HarnessInfo, first: bool) -> Vec<Item> {
         &id,
         version_row,
     ));
-    if id == HarnessId::CLAUDE_CODE {
+    // Only harnesses that run a CLI: found somewhere, or missing. The `FakeHarness` is neither.
+    if harness.status.path.is_some() || !harness.available {
         items.push(item_for(
-            BINARY_LABEL,
+            binary_label(harness),
             &["path", "location", "executable", "install"],
             &id,
             binary_row,
@@ -434,14 +435,19 @@ fn version_row(id: &HarnessId, cx: &App) -> AnyElement {
     row_with_reset("Version".into(), (description, Color::Muted), None, control)
 }
 
-const BINARY_LABEL: &str = "Claude Code binary";
+fn binary_label(info: &HarnessInfo) -> SharedString {
+    format!("{} binary", info.name).into()
+}
 
 // A device setting: the host on this device runs it.
 fn binary_row(id: &HarnessId, cx: &App) -> AnyElement {
     let Some(info) = harness(id, cx) else {
         return div().into_any_element();
     };
-    let custom = cx.device_settings().claude_path.clone();
+    let custom = cx
+        .device_settings()
+        .harness_path(id.as_str())
+        .map(Path::to_path_buf);
     let description = match (&info.status.path, &custom) {
         (Some(path), _) => (display_path(path.as_path()), Color::Muted),
         (None, Some(custom)) => (
@@ -450,22 +456,28 @@ fn binary_row(id: &HarnessId, cx: &App) -> AnyElement {
         ),
         (None, None) => ("Not found on PATH".into(), Color::Warning),
     };
+    let key = id.as_str().to_owned();
     let reset = ResetDot {
-        id: "claude-binary".into(),
+        id: format!("{id}-binary").into(),
         modified: custom.is_some(),
-        on_reset: Rc::new(|cx| cx.update_device_settings(|settings| settings.claude_path = None)),
+        on_reset: Rc::new(move |cx| {
+            cx.update_device_settings(|settings| {
+                settings.harness_paths.remove(&key);
+            })
+        }),
     };
+    let id = id.clone();
     row_with_reset(
-        BINARY_LABEL.into(),
+        binary_label(&info),
         description,
         Some(reset.into_any_element()),
-        Button::new("settings-claude-binary")
+        Button::new(SharedString::from(format!("settings-{id}-binary")))
             .label("Choose…")
-            .on_click(|_, _, cx| choose_binary(cx)),
+            .on_click(move |_, _, cx| choose_binary(id.clone(), cx)),
     )
 }
 
-fn choose_binary(cx: &mut App) {
+fn choose_binary(id: HarnessId, cx: &mut App) {
     let paths = cx.prompt_for_paths(PathPromptOptions {
         files: true,
         directories: false,
@@ -482,7 +494,11 @@ fn choose_binary(cx: &mut App) {
             _ => None,
         };
         if let Some(path) = path {
-            cx.update(|cx| cx.update_device_settings(|settings| settings.claude_path = Some(path)));
+            cx.update(|cx| {
+                cx.update_device_settings(|settings| {
+                    settings.harness_paths.insert(id.as_str().to_owned(), path);
+                })
+            });
         }
     })
     .detach();
