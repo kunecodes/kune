@@ -8,16 +8,17 @@ use std::{
 
 use futures::{StreamExt, channel::mpsc};
 use gpui::{
-    App, AppContext, ClipboardItem, Context, Entity, Focusable, FontWeight, InteractiveElement,
-    IntoElement, ParentElement, Render, SharedString, StatefulInteractiveElement, Styled,
-    Subscription, Task, UniformListScrollHandle, WeakEntity, Window, div, img,
-    prelude::FluentBuilder, px, uniform_list,
+    AnyElement, App, AppContext, ClipboardItem, Context, Div, Entity, Focusable, FontWeight,
+    InteractiveElement, IntoElement, ParentElement, Render, ScrollStrategy, SharedString, Stateful,
+    StatefulInteractiveElement, Styled, Subscription, Task, UniformListScrollHandle, WeakEntity,
+    Window, div, img, prelude::FluentBuilder, px, uniform_list,
 };
 use notify::{EventKind, RecommendedWatcher, RecursiveMode, Watcher, event::ModifyKind};
 use theme::ActiveTheme;
 use ui::{
     Button, ButtonSize, ButtonVariant, Color, ContextMenu, Icon, IconName, IconSize, InputSize,
-    Menu, MenuItem, Scrollbar, Text, TextInput, TextInputEvent, TextSize, Tooltip, TooltipExt,
+    Menu, MenuItem, Modal, ModalWidth, Scrollbar, Text, TextInput, TextInputEvent, TextSize,
+    Tooltip, TooltipExt,
 };
 use workspace::Workspace;
 
@@ -108,6 +109,32 @@ struct Draft {
     _events: Subscription,
 }
 
+struct Rename {
+    path: PathBuf,
+    input: Entity<TextInput>,
+    _events: Subscription,
+}
+
+#[derive(Clone)]
+struct Target {
+    path: PathBuf,
+    directory: bool,
+}
+
+const REVEAL_LABEL: &str = if cfg!(target_os = "macos") {
+    "Reveal in Finder"
+} else if cfg!(windows) {
+    "Reveal in File Explorer"
+} else {
+    "Reveal in File Manager"
+};
+
+const TRASH_NAME: &str = if cfg!(windows) {
+    "Recycle Bin"
+} else {
+    "Trash"
+};
+
 fn valid_name(name: &str) -> bool {
     !name.is_empty()
         && Path::new(name)
@@ -131,12 +158,31 @@ fn create(kind: NewKind, path: &Path) -> io::Result<()> {
     }
 }
 
+fn rename_entry(from: &Path, name: &str) -> io::Result<()> {
+    let to = from.with_file_name(name);
+    // A case-only rename finds the old name on case-insensitive file systems.
+    let same = from
+        .file_name()
+        .is_some_and(|old| old.to_string_lossy().eq_ignore_ascii_case(name));
+    if !same && fs::symlink_metadata(&to).is_ok() {
+        return Err(io::Error::new(
+            io::ErrorKind::AlreadyExists,
+            format!("{} already exists", to.display()),
+        ));
+    }
+    fs::rename(from, to)
+}
+
 pub(crate) struct FileTree {
     root: Option<PathBuf>,
     open: HashMap<PathBuf, Directory>,
     rows: Vec<(usize, Row)>,
     draft: Option<Draft>,
-    creating: Option<Task<()>>,
+    renaming: Option<Rename>,
+    focus_pending: bool,
+    deleting: Option<Target>,
+    delete_open: bool,
+    menu_path: Option<PathBuf>,
     scroll: UniformListScrollHandle,
     input: Entity<TextInput>,
     search_task: Option<Task<()>>,
@@ -175,7 +221,11 @@ impl FileTree {
             open: HashMap::new(),
             rows: Vec::new(),
             draft: None,
-            creating: None,
+            renaming: None,
+            focus_pending: false,
+            deleting: None,
+            delete_open: false,
+            menu_path: None,
             scroll: UniformListScrollHandle::new(),
             input,
             search_task: None,
@@ -201,6 +251,7 @@ impl FileTree {
 
     fn reset(&mut self, cx: &mut Context<Self>) {
         self.draft = None;
+        self.renaming = None;
         self.open.clear();
         self.scroll = UniformListScrollHandle::new();
         self.watcher = None;
@@ -395,13 +446,8 @@ impl FileTree {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if !self.input.read(cx).value().is_empty() {
-            self.input.update(cx, |input, cx| input.set_text("", cx));
-            self.search(cx);
-        }
-        if !self.open.contains_key(&parent) {
-            self.load(parent.clone(), cx);
-        }
+        self.cancel_edits(window, cx);
+        self.show_in_tree(&parent, cx);
         let input = cx.new(|cx| {
             TextInput::new(window, cx)
                 .placeholder(match kind {
@@ -422,7 +468,7 @@ impl FileTree {
                 _ => {}
             },
         );
-        window.focus(&input.focus_handle(cx), cx);
+        self.focus_pending = true;
         self.draft = Some(Draft {
             kind,
             parent,
@@ -430,6 +476,50 @@ impl FileTree {
             _events,
         });
         self.rebuild(cx);
+    }
+
+    fn cancel_edits(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.finish_new(false, window, cx);
+        self.finish_rename(false, window, cx);
+    }
+
+    // Clears the search and opens every folder down to `dir`, so its rows can show.
+    fn show_in_tree(&mut self, dir: &Path, cx: &mut Context<Self>) {
+        if !self.input.read(cx).value().is_empty() {
+            self.input.update(cx, |input, cx| input.set_text("", cx));
+            self.search(cx);
+        }
+        let Some(root) = self.root.clone() else {
+            return;
+        };
+        let Ok(relative) = dir.strip_prefix(&root) else {
+            return;
+        };
+        let mut path = root;
+        for part in relative.components() {
+            path.push(part);
+            if !self.open.contains_key(&path) {
+                self.load(path.clone(), cx);
+            }
+        }
+    }
+
+    fn editing_row(&self) -> Option<(usize, Entity<TextInput>)> {
+        let (index, input) = if let Some(draft) = &self.draft {
+            let index = self
+                .rows
+                .iter()
+                .position(|(_, row)| matches!(row, Row::Draft));
+            (index?, &draft.input)
+        } else {
+            let rename = self.renaming.as_ref()?;
+            let index = self
+                .rows
+                .iter()
+                .position(|(_, row)| matches!(row, Row::Item(item) if item.path == rename.path));
+            (index?, &rename.input)
+        };
+        Some((index, input.clone()))
     }
 
     fn finish_new(&mut self, commit: bool, window: &mut Window, cx: &mut Context<Self>) {
@@ -449,23 +539,139 @@ impl FileTree {
             tracing::warn!(name, "Invalid file name");
             return;
         }
-        let (kind, parent) = (draft.kind, draft.parent);
-        self.creating = Some(cx.spawn(async move |this, cx| {
+        let (kind, path) = (draft.kind, draft.parent.join(&name));
+        self.run(draft.parent, cx, move || create(kind, &path));
+    }
+
+    fn start_rename(&mut self, path: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
+        self.cancel_edits(window, cx);
+        let Some(parent) = path.parent() else {
+            return;
+        };
+        self.show_in_tree(parent, cx);
+        let name = path
+            .file_name()
+            .map(|name| name.to_string_lossy().into_owned())
+            .unwrap_or_default();
+        let input = cx.new(|cx| {
+            TextInput::new(window, cx)
+                .text(name)
+                .size(InputSize::XSmall)
+                .filled(false)
+        });
+        input.update(cx, |input, cx| input.select_all_text(cx));
+        let _events = cx.subscribe_in(
+            &input,
+            window,
+            |this, _, event: &TextInputEvent, window, cx| match event {
+                TextInputEvent::Submitted | TextInputEvent::Blurred => {
+                    this.finish_rename(true, window, cx)
+                }
+                TextInputEvent::Cancelled => this.finish_rename(false, window, cx),
+                _ => {}
+            },
+        );
+        self.focus_pending = true;
+        self.renaming = Some(Rename {
+            path,
+            input,
+            _events,
+        });
+        self.rebuild(cx);
+    }
+
+    fn finish_rename(&mut self, commit: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(rename) = self.renaming.take() else {
+            return;
+        };
+        if rename.input.focus_handle(cx).contains_focused(window, cx) {
+            window.blur(cx);
+        }
+        self.rebuild(cx);
+        let name = rename.input.read(cx).value().trim().to_owned();
+        let from = rename.path;
+        if !commit || name.is_empty() || from.file_name() == Some(name.as_ref()) {
+            return;
+        }
+        if !valid_name(&name) || Path::new(&name).components().count() != 1 {
+            tracing::warn!(name, "Invalid file name");
+            return;
+        }
+        let Some(parent) = from.parent().map(Path::to_owned) else {
+            return;
+        };
+        self.run(parent, cx, move || rename_entry(&from, &name));
+    }
+
+    // Runs a file operation in the background, then re-reads `dir` without waiting for the
+    // watcher.
+    fn run(
+        &mut self,
+        dir: PathBuf,
+        cx: &mut Context<Self>,
+        op: impl FnOnce() -> io::Result<()> + Send + 'static,
+    ) {
+        cx.spawn(async move |this, cx| {
             let read = cx
                 .background_spawn(async move {
-                    if let Err(error) = create(kind, &parent.join(&name)) {
-                        tracing::warn!(?parent, name, %error, "Cannot create");
+                    if let Err(error) = op() {
+                        tracing::warn!(?dir, %error, "File operation failed");
                     }
-                    let result = entries(&parent);
-                    vec![(parent, result)]
+                    let result = entries(&dir);
+                    vec![(dir, result)]
                 })
                 .await;
-            this.update(cx, |this, cx| {
-                this.creating = None;
-                this.refresh(read, cx);
-            })
-            .ok();
-        }));
+            this.update(cx, |this, cx| this.refresh(read, cx)).ok();
+        })
+        .detach();
+    }
+
+    fn open_delete_dialog(&mut self, target: Target, cx: &mut Context<Self>) {
+        self.deleting = Some(target);
+        self.delete_open = true;
+        cx.notify();
+    }
+
+    fn close_delete_dialog(&mut self, cx: &mut Context<Self>) {
+        self.delete_open = false;
+        cx.notify();
+    }
+
+    fn delete(&mut self, cx: &mut Context<Self>) {
+        self.close_delete_dialog(cx);
+        let Some(target) = self.deleting.clone() else {
+            return;
+        };
+        let Some(parent) = target.path.parent().map(Path::to_owned) else {
+            return;
+        };
+        self.run(parent, cx, move || {
+            trash::delete(&target.path).map_err(io::Error::other)
+        });
+    }
+
+    fn relative(&self, path: &Path) -> Option<PathBuf> {
+        let root = self.root.as_deref()?;
+        Some(path.strip_prefix(root).ok()?.to_owned())
+    }
+
+    fn add_to_chat(&self, target: &Target, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(relative) = self.relative(&target.path) else {
+            return;
+        };
+        let mention = relative
+            .to_string_lossy()
+            .replace(std::path::MAIN_SEPARATOR, "/");
+        let Some(view) = Workspace::global(cx)
+            .read(cx)
+            .active_tab()
+            .map(|tab| tab.view().clone())
+        else {
+            return;
+        };
+        view.update(cx, |view, cx| {
+            view.mention_path(&mention, target.directory, window, cx)
+        });
     }
 
     fn copy_path(&self, path: &Path, cx: &mut Context<Self>) {
@@ -474,7 +680,7 @@ impl FileTree {
         ));
     }
 
-    fn row(&self, index: usize, cx: &Context<Self>) -> impl IntoElement + use<> {
+    fn row(&self, index: usize, cx: &Context<Self>) -> AnyElement {
         let (depth, row) = &self.rows[index];
         let colors = &cx.theme().colors;
         let line = div()
@@ -492,11 +698,12 @@ impl FileTree {
             Row::Hint(label) => {
                 return line
                     .pl(px(24. + *depth as f32 * 15.))
-                    .child(Text::new(*label).size(TextSize::Small).color(Color::Muted));
+                    .child(Text::new(*label).size(TextSize::Small).color(Color::Muted))
+                    .into_any_element();
             }
             Row::Draft => {
                 let Some(draft) = &self.draft else {
-                    return line;
+                    return line.into_any_element();
                 };
                 let icon = match draft.kind {
                     NewKind::File => assets::file_icon("", false),
@@ -511,13 +718,21 @@ impl FileTree {
                             .flex_1()
                             .min_w_0()
                             .child(draft.input.clone()),
-                    );
+                    )
+                    .into_any_element();
             }
         };
         let expanded = self.open.contains_key(&item.path);
-        line.cursor_pointer()
-            .hover(|s| s.bg(colors.hover))
-            .when(item.directory, |line| {
+        let renaming = self
+            .renaming
+            .as_ref()
+            .filter(|rename| rename.path == item.path)
+            .map(|rename| rename.input.clone());
+        let line = line
+            .when(renaming.is_none(), |line| {
+                line.cursor_pointer().hover(|s| s.bg(colors.hover))
+            })
+            .when(item.directory && renaming.is_none(), |line| {
                 let item = item.clone();
                 line.on_click(cx.listener(move |this, _, _, cx| this.toggle(&item.path, cx)))
             })
@@ -536,21 +751,30 @@ impl FileTree {
                 },
             ))
             .child(img(item.icon).size(px(18.)).flex_none())
-            .child(
-                div().ml(px(6.)).min_w_0().child(
-                    Text::new(item.name.clone())
-                        .size(TextSize::Small)
-                        .truncate(true),
+            .map(|line| match renaming {
+                Some(input) => line.child(div().ml(px(6.)).flex_1().min_w_0().child(input)),
+                None => line.child(
+                    div().ml(px(6.)).min_w_0().child(
+                        Text::new(item.name.clone())
+                            .size(TextSize::Small)
+                            .truncate(true),
+                    ),
                 ),
-            )
+            });
+        let target = Target {
+            path: item.path.clone(),
+            directory: item.directory,
+        };
+        let menu_open = self.menu_path.as_ref() == Some(&target.path);
+        entry_menu(target, line, menu_open, cx)
     }
 
-    fn result(&self, index: usize, cx: &Context<Self>) -> impl IntoElement + use<> {
+    fn result(&self, index: usize, cx: &Context<Self>) -> AnyElement {
         let path = &self.matches.as_ref().unwrap().paths[index];
         let name = path.file_name().unwrap().to_string_lossy();
         let parent = path.parent().unwrap().to_string_lossy();
         let hover = cx.theme().colors.hover;
-        div()
+        let line = div()
             .id(("match", index))
             .h(px(42.))
             .w_full()
@@ -588,8 +812,140 @@ impl FileTree {
                         .color(Color::Muted)
                         .truncate(true),
                     ),
-            )
+            );
+        let Some(root) = &self.root else {
+            return line.into_any_element();
+        };
+        let target = Target {
+            path: root.join(path),
+            directory: false,
+        };
+        let menu_open = self.menu_path.as_ref() == Some(&target.path);
+        entry_menu(target, line, menu_open, cx)
     }
+}
+
+fn entry_menu(
+    target: Target,
+    line: Stateful<Div>,
+    menu_open: bool,
+    cx: &Context<FileTree>,
+) -> AnyElement {
+    let this = cx.entity().downgrade();
+    let path = target.path.clone();
+    let line = line.when(menu_open, |line| line.bg(cx.theme().colors.hover));
+    let opened = this.clone();
+    ContextMenu::new(SharedString::from(format!(
+        "file-menu:{}",
+        target.path.display()
+    )))
+    .w_full()
+    .child(line)
+    .on_open_change(move |open, _, cx| {
+        opened
+            .update(cx, |this, cx| {
+                if open {
+                    this.menu_path = Some(path.clone());
+                } else if this.menu_path.as_ref() == Some(&path) {
+                    this.menu_path = None;
+                } else {
+                    return;
+                }
+                cx.notify();
+            })
+            .ok();
+    })
+    .menu(move |_, _| file_menu(this.clone(), target.clone()))
+    .into_any_element()
+}
+
+type TargetAction = fn(&mut FileTree, &Target, &mut Window, &mut Context<FileTree>);
+
+fn new_in_target(
+    kind: NewKind,
+    this: &mut FileTree,
+    target: &Target,
+    window: &mut Window,
+    cx: &mut Context<FileTree>,
+) {
+    let dir = match target.directory {
+        true => target.path.clone(),
+        false => target.path.parent().unwrap_or(&target.path).to_owned(),
+    };
+    this.start_new(kind, dir, window, cx)
+}
+
+fn on_target(
+    this: &WeakEntity<FileTree>,
+    target: &Target,
+    f: TargetAction,
+) -> impl Fn(&mut Window, &mut App) + 'static {
+    let (this, target) = (this.clone(), target.clone());
+    move |window, cx| {
+        this.update(cx, |this, cx| f(this, &target, window, cx))
+            .ok();
+    }
+}
+
+fn file_menu(this: WeakEntity<FileTree>, target: Target) -> Menu {
+    let action = |f: TargetAction| on_target(&this, &target, f);
+    Menu::new()
+        .item(
+            MenuItem::new("New File")
+                .icon(IconName::DocumentAdd)
+                .on_click(action(|this, target, window, cx| {
+                    new_in_target(NewKind::File, this, target, window, cx)
+                })),
+        )
+        .item(
+            MenuItem::new("New Folder")
+                .icon(IconName::AddFolder)
+                .on_click(action(|this, target, window, cx| {
+                    new_in_target(NewKind::Folder, this, target, window, cx)
+                })),
+        )
+        .separator()
+        .item(
+            MenuItem::new(REVEAL_LABEL)
+                .icon(IconName::Folder)
+                .on_click(action(|_, target, _, cx| cx.reveal_path(&target.path))),
+        )
+        .item(
+            MenuItem::new("Add to Chat")
+                .icon(IconName::ChatRound)
+                .on_click(action(|this, target, window, cx| {
+                    this.add_to_chat(target, window, cx)
+                })),
+        )
+        .separator()
+        .item(
+            MenuItem::new("Copy Path")
+                .icon(IconName::Copy)
+                .on_click(action(|this, target, _, cx| {
+                    this.copy_path(&target.path, cx)
+                })),
+        )
+        .item(
+            MenuItem::new("Copy Relative Path")
+                .icon(IconName::Copy)
+                .on_click(action(|this, target, _, cx| {
+                    if let Some(relative) = this.relative(&target.path) {
+                        this.copy_path(&relative, cx);
+                    }
+                })),
+        )
+        .separator()
+        .item(MenuItem::new("Rename").icon(IconName::Pen).on_click(action(
+            |this, target, window, cx| this.start_rename(target.path.clone(), window, cx),
+        )))
+        .item(
+            MenuItem::new("Delete…")
+                .icon(IconName::Trash)
+                .destructive(true)
+                .on_click(action(|this, target, _, cx| {
+                    this.open_delete_dialog(target.clone(), cx)
+                })),
+        )
 }
 
 fn directory(dir: &Path, result: io::Result<Vec<Entry>>) -> Directory {
@@ -642,7 +998,15 @@ fn flatten(
 }
 
 impl Render for FileTree {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        // The field's row may only exist once its folder has loaded.
+        if self.focus_pending
+            && let Some((index, input)) = self.editing_row()
+        {
+            self.focus_pending = false;
+            self.scroll.scroll_to_item(index, ScrollStrategy::Nearest);
+            window.focus(&input.focus_handle(cx), cx);
+        }
         let name = self
             .root
             .as_deref()
@@ -768,51 +1132,91 @@ impl Render for FileTree {
                         menu.menu(move |_, _| tree_menu(this.clone(), root.clone()))
                     }),
             )
+            .child(self.delete_dialog(cx))
     }
 }
 
-fn tree_menu(this: WeakEntity<FileTree>, dir: PathBuf) -> Menu {
-    let new = |kind: NewKind| {
-        let (this, dir) = (this.clone(), dir.clone());
-        move |window: &mut Window, cx: &mut App| {
-            this.update(cx, |this, cx| this.start_new(kind, dir.clone(), window, cx))
-                .ok();
-        }
+impl FileTree {
+    fn delete_dialog(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let (name, directory) = self
+            .deleting
+            .as_ref()
+            .map(|target| {
+                let name = target
+                    .path
+                    .file_name()
+                    .map(|name| name.to_string_lossy().into_owned())
+                    .unwrap_or_default();
+                (name, target.directory)
+            })
+            .unwrap_or_default();
+        let this = cx.entity().downgrade();
+        Modal::new("file-tree-delete")
+            .open(self.delete_open)
+            .width(ModalWidth::Small)
+            .title(format!("Delete “{name}”?"))
+            .description(if directory {
+                format!("The folder and everything in it will be moved to the {TRASH_NAME}.")
+            } else {
+                format!("The file will be moved to the {TRASH_NAME}.")
+            })
+            .footer(
+                div()
+                    .flex()
+                    .gap(px(8.))
+                    .child(
+                        Button::new("file-tree-delete-cancel")
+                            .label("Cancel")
+                            .on_click(cx.listener(|this, _, _, cx| this.close_delete_dialog(cx))),
+                    )
+                    .child(
+                        Button::new("file-tree-delete-confirm")
+                            .label("Delete")
+                            .variant(ButtonVariant::Destructive)
+                            .on_click(cx.listener(|this, _, _, cx| this.delete(cx))),
+                    ),
+            )
+            .on_dismiss(move |_, cx| {
+                this.update(cx, |this, cx| this.close_delete_dialog(cx))
+                    .ok();
+            })
+    }
+}
+
+fn tree_menu(this: WeakEntity<FileTree>, root: PathBuf) -> Menu {
+    let target = Target {
+        path: root,
+        directory: true,
     };
-    let copy = {
-        let (this, dir) = (this.clone(), dir.clone());
-        move |_: &mut Window, cx: &mut App| {
-            this.update(cx, |this, cx| this.copy_path(&dir, cx)).ok();
-        }
-    };
-    let refresh = {
-        let this = this.clone();
-        move |_: &mut Window, cx: &mut App| {
-            this.update(cx, |this, cx| this.reset(cx)).ok();
-        }
-    };
+    let action = |f: TargetAction| on_target(&this, &target, f);
     Menu::new()
-        .item(
-            MenuItem::new("New Folder")
-                .icon(IconName::AddFolder)
-                .on_click(new(NewKind::Folder)),
-        )
         .item(
             MenuItem::new("New File")
                 .icon(IconName::DocumentAdd)
-                .on_click(new(NewKind::File)),
+                .on_click(action(|this, target, window, cx| {
+                    new_in_target(NewKind::File, this, target, window, cx)
+                })),
+        )
+        .item(
+            MenuItem::new("New Folder")
+                .icon(IconName::AddFolder)
+                .on_click(action(|this, target, window, cx| {
+                    new_in_target(NewKind::Folder, this, target, window, cx)
+                })),
         )
         .separator()
         .item(
             MenuItem::new("Copy Path")
                 .icon(IconName::Copy)
-                .on_click(copy),
+                .on_click(action(|this, target, _, cx| {
+                    this.copy_path(&target.path, cx)
+                })),
         )
         .separator()
         .item(
             MenuItem::new("Refresh")
                 .icon(IconName::Refresh)
-                .on_click(refresh),
+                .on_click(action(|this, _, _, cx| this.reset(cx))),
         )
 }
 
@@ -866,6 +1270,21 @@ mod tests {
         assert!(!valid_name("../outside"));
         assert!(!valid_name("/etc/passwd"));
         assert!(!valid_name("./here"));
+    }
+
+    #[test]
+    fn renames_without_overwriting() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path();
+        fs::write(root.join("a.rs"), "a").unwrap();
+        fs::write(root.join("b.rs"), "b").unwrap();
+        assert!(rename_entry(&root.join("a.rs"), "b.rs").is_err());
+        assert_eq!(fs::read_to_string(root.join("b.rs")).unwrap(), "b");
+        rename_entry(&root.join("a.rs"), "c.rs").unwrap();
+        assert_eq!(fs::read_to_string(root.join("c.rs")).unwrap(), "a");
+        rename_entry(&root.join("c.rs"), "C.rs").unwrap();
+        let names = entries(root).unwrap();
+        assert!(names.iter().any(|entry| entry.name == "C.rs"));
     }
 
     #[test]

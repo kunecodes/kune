@@ -11,6 +11,7 @@ file_search = { path = "../file_search" }
 futures.workspace = true
 notify.workspace = true
 tracing.workspace = true
+trash.workspace = true
 command_palette = { path = "../command_palette" }
 keymap = { path = "../keymap" }
 platform = { path = "../platform" }

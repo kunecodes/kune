@@ -304,17 +304,7 @@ impl ThreadView {
                 &mention_menu,
                 window,
                 |this, _, file: &FilePicked, window, cx| {
-                    this.composer.update(cx, |input, cx| {
-                        let name = file.0.rsplit('/').next().unwrap();
-                        input.insert_pill(
-                            &format!("@{}", file.0),
-                            name,
-                            assets::file_icon(name, false),
-                            window,
-                            cx,
-                        );
-                    });
-                    this.focus_composer(window, cx);
+                    this.mention_path(&file.0, false, window, cx)
                 },
             ),
             cx.subscribe_in(
@@ -454,6 +444,26 @@ impl ThreadView {
 
     pub fn focus_composer(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         window.focus(&self.composer.focus_handle(cx), cx);
+    }
+
+    pub fn mention_path(
+        &mut self,
+        path: &str,
+        directory: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.composer.update(cx, |input, cx| {
+            let name = path.rsplit('/').next().unwrap_or(path);
+            input.insert_pill(
+                &format!("@{path}"),
+                name,
+                assets::file_icon(name, directory),
+                window,
+                cx,
+            );
+        });
+        self.focus_composer(window, cx);
     }
 
     // The store notifies after its events, so they only note what changed and the observer

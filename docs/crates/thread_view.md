@@ -36,6 +36,7 @@ One open thread, or a new thread's draft, as a workspace tab: the timeline above
 - `.target() -> ThreadTarget` (`Draft(ProjectId)` or `Thread(ThreadId)`), `.thread_id() -> Option<ThreadId>`, `.store() -> Option<&Entity<ThreadStore>>`; `None` while a draft.
 - Emits `ThreadViewEvent::Created { project_id, thread_id }` when a draft becomes its thread.
 - `.focus_composer(window, cx)`: focuses the composer.
+- `.mention_path(path, directory, window, cx)`: inserts a file (or folder) pill for `path` (relative, `/`-separated) at the caret, as the mention menu does, and focuses the composer. A sent folder mention shows a file icon in the timeline, which only has the path.
 - Implements `Focusable`; its root has the `ThreadView` key context, and the composer is inside it.
 - `ThreadStatusIcon::new(ThreadStatus)`: the status at icon size (14px), shared by the tabs and the sidebar: the turn status row's `DotSpinner` while running (wave) or awaiting approval (breathe), a red dot after an error, and when idle the harness's mark (`ui::harness_icon`) if `.harness(HarnessId)` was given and has one, else a muted chat bubble.
 

@@ -58,6 +58,7 @@ pub(crate) fn bind_keys(cx: &mut App) {
 
 type Handler = Rc<dyn Fn(&mut Window, &mut App)>;
 type MenuBuilder = Rc<dyn Fn(&mut Window, &mut App) -> Menu>;
+type OpenChange = Rc<dyn Fn(bool, &mut Window, &mut App)>;
 
 #[derive(Clone)]
 pub struct MenuItem {
@@ -1066,6 +1067,7 @@ pub struct ContextMenu {
     id: ElementId,
     base: Stateful<Div>,
     menu: Option<MenuBuilder>,
+    on_open_change: Option<OpenChange>,
 }
 
 impl ContextMenu {
@@ -1075,7 +1077,16 @@ impl ContextMenu {
             base: div().id(id.clone()),
             id,
             menu: None,
+            on_open_change: None,
         }
+    }
+
+    pub fn on_open_change(
+        mut self,
+        handler: impl Fn(bool, &mut Window, &mut App) + 'static,
+    ) -> Self {
+        self.on_open_change = Some(Rc::new(handler));
+        self
     }
 
     /// Builds the menu; called only while it shows (open or closing).
@@ -1106,8 +1117,14 @@ impl InteractiveElement for ContextMenu {
 impl RenderOnce for ContextMenu {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let state = window.use_keyed_state(self.id.clone(), cx, |_, cx| OverlayState::new(cx));
+        let (open, was_open) = (state.read(cx).open, state.read(cx).was_open);
         let overlay = sync(&state, window, cx);
         let position = state.read(cx).position;
+        if open != was_open
+            && let Some(handler) = self.on_open_change
+        {
+            window.defer(cx, move |window, cx| handler(open, window, cx));
+        }
 
         self.base
             .on_mouse_down(MouseButton::Right, {

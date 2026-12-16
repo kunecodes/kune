@@ -95,7 +95,20 @@ File and folder rows show a pointer cursor and a rounded highlight inset 5px fro
 
 A `notify` watcher keeps the tree current: events are batched for 100 ms, then each open folder that changed (or holds a changed entry) is re-read in the background and swapped in without a loading state. Open folders that disappear are closed. Access and content/metadata-only events are ignored; watcher errors and rescan flags re-read every open folder. On Linux (inotify) each open folder gets its own non-recursive watch, dropped when it closes; elsewhere one recursive watch covers the root. Search results don't follow changes; Refresh reruns them.
 
-Right-clicking anywhere in the list (rows, results or empty space) opens a context menu for the root: New Folder, New File, Copy Path (the absolute path), Refresh (same as the header button). New Folder / New File clear any search and put an inline name field (bordered, transparent background) at the top of the root's listing; Enter or blur creates it (missing parent folders included, so `a/b.rs` works), Escape cancels. Empty names do nothing; names that aren't plain relative paths (`..`, absolute, `.`) are rejected with a log warning. Creation runs in the background and re-reads the folder right away instead of waiting for the watcher; an existing file is never overwritten.
+Context menus (right click):
+
+- Empty space in the list: the root's menu: New File, New Folder, Copy Path (absolute), Refresh (same as the header button).
+- A file or folder row, or a search result (a file), keeps the hover background while its menu is open: New File, New Folder (inside a folder, next to a file), Reveal in File Explorer / Finder / File Manager (`cx.reveal_path`), Add to Chat, Copy Path, Copy Relative Path (to the root, native separators), Rename, Delete….
+
+New File / New Folder clear any search, open the folders down to the target, and put an inline name field (bordered, transparent background) at the top of that folder's listing; it's focused once its row exists (after the folder loads) and scrolled into view. Enter or blur creates it (missing parent folders included, so `a/b.rs` works), Escape cancels. Empty names do nothing; names that aren't plain relative paths (`..`, absolute, `.`) are rejected with a log warning. An existing file is never overwritten.
+
+Rename swaps the row's name for the same kind of field, all selected; Enter or blur renames, Escape cancels. One path component only; an existing name is refused (a case-only rename is allowed). A renamed open folder closes. Starting one edit cancels the other.
+
+Delete asks first in a small modal ("Delete “name”?", Cancel / Delete) and then moves the entry to the Trash / Recycle Bin (`trash` crate), never deleting outright.
+
+Add to Chat inserts the path as a mention pill (`ThreadView::mention_path`, `/`-separated, relative to the root) into the active tab's composer and focuses it.
+
+File operations run in the background, log failures, and re-read the parent folder right away instead of waiting for the watcher.
 
 A medium search field with a standard border and transparent background sits below the project header. Search checks filenames and relative paths across the active root, including collapsed folders and dotfiles. It skips `.git`, respects ignore files, and never reads file contents for matches. Each space-separated term must occur somewhere in the path. Matching ignores case and accepts both slash styles.
 
