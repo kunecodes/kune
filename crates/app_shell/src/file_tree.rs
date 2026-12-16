@@ -1,22 +1,23 @@
 use std::{
     collections::{HashMap, HashSet},
     fs, io,
-    path::{Path, PathBuf},
+    path::{Component, Path, PathBuf},
     rc::Rc,
     time::Duration,
 };
 
 use futures::{StreamExt, channel::mpsc};
 use gpui::{
-    AppContext, Context, Entity, Focusable, FontWeight, InteractiveElement, IntoElement,
-    ParentElement, Render, SharedString, StatefulInteractiveElement, Styled, Task,
-    UniformListScrollHandle, Window, div, img, prelude::FluentBuilder, px, uniform_list,
+    App, AppContext, ClipboardItem, Context, Entity, Focusable, FontWeight, InteractiveElement,
+    IntoElement, ParentElement, Render, SharedString, StatefulInteractiveElement, Styled,
+    Subscription, Task, UniformListScrollHandle, WeakEntity, Window, div, img,
+    prelude::FluentBuilder, px, uniform_list,
 };
 use notify::{EventKind, RecommendedWatcher, RecursiveMode, Watcher, event::ModifyKind};
 use theme::ActiveTheme;
 use ui::{
-    Button, ButtonSize, ButtonVariant, Color, Icon, IconName, IconSize, InputSize, Scrollbar, Text,
-    TextInput, TextInputEvent, TextSize, Tooltip, TooltipExt,
+    Button, ButtonSize, ButtonVariant, Color, ContextMenu, Icon, IconName, IconSize, InputSize,
+    Menu, MenuItem, Scrollbar, Text, TextInput, TextInputEvent, TextSize, Tooltip, TooltipExt,
 };
 use workspace::Workspace;
 
@@ -91,12 +92,51 @@ enum Directory {
 enum Row {
     Item(Rc<Entry>),
     Hint(&'static str),
+    Draft,
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum NewKind {
+    File,
+    Folder,
+}
+
+struct Draft {
+    kind: NewKind,
+    parent: PathBuf,
+    input: Entity<TextInput>,
+    _events: Subscription,
+}
+
+fn valid_name(name: &str) -> bool {
+    !name.is_empty()
+        && Path::new(name)
+            .components()
+            .all(|part| matches!(part, Component::Normal(_)))
+}
+
+fn create(kind: NewKind, path: &Path) -> io::Result<()> {
+    match kind {
+        NewKind::Folder => fs::create_dir_all(path),
+        NewKind::File => {
+            if let Some(parent) = path.parent() {
+                fs::create_dir_all(parent)?;
+            }
+            fs::OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .open(path)
+                .map(drop)
+        }
+    }
 }
 
 pub(crate) struct FileTree {
     root: Option<PathBuf>,
     open: HashMap<PathBuf, Directory>,
     rows: Vec<(usize, Row)>,
+    draft: Option<Draft>,
+    creating: Option<Task<()>>,
     scroll: UniformListScrollHandle,
     input: Entity<TextInput>,
     search_task: Option<Task<()>>,
@@ -134,6 +174,8 @@ impl FileTree {
             root: None,
             open: HashMap::new(),
             rows: Vec::new(),
+            draft: None,
+            creating: None,
             scroll: UniformListScrollHandle::new(),
             input,
             search_task: None,
@@ -158,6 +200,7 @@ impl FileTree {
     }
 
     fn reset(&mut self, cx: &mut Context<Self>) {
+        self.draft = None;
         self.open.clear();
         self.scroll = UniformListScrollHandle::new();
         self.watcher = None;
@@ -327,8 +370,108 @@ impl FileTree {
         self.rows.clear();
         if let Some(root) = &self.root {
             flatten(root, 0, &self.open, &mut self.rows);
+            if let Some(draft) = &self.draft {
+                let at =
+                    if draft.parent == *root {
+                        Some((0, 0))
+                    } else {
+                        self.rows.iter().position(|(_, row)| {
+                        matches!(row, Row::Item(item) if item.path == draft.parent)
+                    })
+                    .map(|index| (index + 1, self.rows[index].0 + 1))
+                    };
+                if let Some((index, depth)) = at {
+                    self.rows.insert(index, (depth, Row::Draft));
+                }
+            }
         }
         cx.notify();
+    }
+
+    fn start_new(
+        &mut self,
+        kind: NewKind,
+        parent: PathBuf,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.input.read(cx).value().is_empty() {
+            self.input.update(cx, |input, cx| input.set_text("", cx));
+            self.search(cx);
+        }
+        if !self.open.contains_key(&parent) {
+            self.load(parent.clone(), cx);
+        }
+        let input = cx.new(|cx| {
+            TextInput::new(window, cx)
+                .placeholder(match kind {
+                    NewKind::File => "File name",
+                    NewKind::Folder => "Folder name",
+                })
+                .size(InputSize::XSmall)
+                .filled(false)
+        });
+        let _events = cx.subscribe_in(
+            &input,
+            window,
+            |this, _, event: &TextInputEvent, window, cx| match event {
+                TextInputEvent::Submitted | TextInputEvent::Blurred => {
+                    this.finish_new(true, window, cx)
+                }
+                TextInputEvent::Cancelled => this.finish_new(false, window, cx),
+                _ => {}
+            },
+        );
+        window.focus(&input.focus_handle(cx), cx);
+        self.draft = Some(Draft {
+            kind,
+            parent,
+            input,
+            _events,
+        });
+        self.rebuild(cx);
+    }
+
+    fn finish_new(&mut self, commit: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(draft) = self.draft.take() else {
+            return;
+        };
+        let focused = draft.input.focus_handle(cx).contains_focused(window, cx);
+        let name = draft.input.read(cx).value().trim().to_owned();
+        if focused {
+            window.blur(cx);
+        }
+        self.rebuild(cx);
+        if !commit || name.is_empty() {
+            return;
+        }
+        if !valid_name(&name) {
+            tracing::warn!(name, "Invalid file name");
+            return;
+        }
+        let (kind, parent) = (draft.kind, draft.parent);
+        self.creating = Some(cx.spawn(async move |this, cx| {
+            let read = cx
+                .background_spawn(async move {
+                    if let Err(error) = create(kind, &parent.join(&name)) {
+                        tracing::warn!(?parent, name, %error, "Cannot create");
+                    }
+                    let result = entries(&parent);
+                    vec![(parent, result)]
+                })
+                .await;
+            this.update(cx, |this, cx| {
+                this.creating = None;
+                this.refresh(read, cx);
+            })
+            .ok();
+        }));
+    }
+
+    fn copy_path(&self, path: &Path, cx: &mut Context<Self>) {
+        cx.write_to_clipboard(ClipboardItem::new_string(
+            path.to_string_lossy().into_owned(),
+        ));
     }
 
     fn row(&self, index: usize, cx: &Context<Self>) -> impl IntoElement + use<> {
@@ -350,6 +493,25 @@ impl FileTree {
                 return line
                     .pl(px(24. + *depth as f32 * 15.))
                     .child(Text::new(*label).size(TextSize::Small).color(Color::Muted));
+            }
+            Row::Draft => {
+                let Some(draft) = &self.draft else {
+                    return line;
+                };
+                let icon = match draft.kind {
+                    NewKind::File => assets::file_icon("", false),
+                    NewKind::Folder => assets::file_icon("", true),
+                };
+                return line
+                    .child(div().w(px(16.)).flex_none())
+                    .child(img(icon).size(px(18.)).flex_none())
+                    .child(
+                        div()
+                            .ml(px(6.))
+                            .flex_1()
+                            .min_w_0()
+                            .child(draft.input.clone()),
+                    );
             }
         };
         let expanded = self.open.contains_key(&item.path);
@@ -593,16 +755,65 @@ impl Render for FileTree {
                 )
             })
             .child(
-                div()
+                ContextMenu::new("file-tree-menu")
                     .relative()
                     .flex_1()
                     .min_h_0()
                     .px(px(5.))
                     .py(px(6.))
                     .child(list)
-                    .child(Scrollbar::vertical(&scroll.0.borrow().base_handle)),
+                    .child(Scrollbar::vertical(&scroll.0.borrow().base_handle))
+                    .when_some(self.root.clone(), |menu, root| {
+                        let this = cx.entity().downgrade();
+                        menu.menu(move |_, _| tree_menu(this.clone(), root.clone()))
+                    }),
             )
     }
+}
+
+fn tree_menu(this: WeakEntity<FileTree>, dir: PathBuf) -> Menu {
+    let new = |kind: NewKind| {
+        let (this, dir) = (this.clone(), dir.clone());
+        move |window: &mut Window, cx: &mut App| {
+            this.update(cx, |this, cx| this.start_new(kind, dir.clone(), window, cx))
+                .ok();
+        }
+    };
+    let copy = {
+        let (this, dir) = (this.clone(), dir.clone());
+        move |_: &mut Window, cx: &mut App| {
+            this.update(cx, |this, cx| this.copy_path(&dir, cx)).ok();
+        }
+    };
+    let refresh = {
+        let this = this.clone();
+        move |_: &mut Window, cx: &mut App| {
+            this.update(cx, |this, cx| this.reset(cx)).ok();
+        }
+    };
+    Menu::new()
+        .item(
+            MenuItem::new("New Folder")
+                .icon(IconName::AddFolder)
+                .on_click(new(NewKind::Folder)),
+        )
+        .item(
+            MenuItem::new("New File")
+                .icon(IconName::DocumentAdd)
+                .on_click(new(NewKind::File)),
+        )
+        .separator()
+        .item(
+            MenuItem::new("Copy Path")
+                .icon(IconName::Copy)
+                .on_click(copy),
+        )
+        .separator()
+        .item(
+            MenuItem::new("Refresh")
+                .icon(IconName::Refresh)
+                .on_click(refresh),
+        )
 }
 
 #[cfg(test)]
@@ -632,7 +843,7 @@ mod tests {
             .iter()
             .map(|(depth, row)| match row {
                 Row::Item(item) => (*depth, item.name.as_ref()),
-                Row::Hint(_) => panic!("unexpected hint"),
+                Row::Hint(_) | Row::Draft => panic!("unexpected row"),
             })
             .collect::<Vec<_>>();
         assert_eq!(
@@ -645,6 +856,16 @@ mod tests {
                 (0, "README.md")
             ]
         );
+    }
+
+    #[test]
+    fn new_names_stay_inside_the_folder() {
+        assert!(valid_name("main.rs"));
+        assert!(valid_name("src/lib.rs"));
+        assert!(!valid_name(""));
+        assert!(!valid_name("../outside"));
+        assert!(!valid_name("/etc/passwd"));
+        assert!(!valid_name("./here"));
     }
 
     #[test]
