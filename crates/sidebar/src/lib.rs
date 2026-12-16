@@ -1,5 +1,6 @@
 mod relative_time;
 mod sidebar;
+mod thread_card;
 
 use client::Client;
 use gpui::{App, KeyBinding, PathPromptOptions, actions};

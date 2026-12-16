@@ -13,6 +13,7 @@ A harness's models in a popover card: the composer's model chip (see [thread_vie
   - `.placement(side, align)`: where the card opens (default `Top`, `End`).
   - `.trigger(|state: &TriggerState, cx| -> AnyElement)`: replaces the chip. `TriggerState` has the `harness`, the shown `model`, the fitted `config` and whether it's `open`. The picker adds the click and an anchor for outside clicks.
 - `harness_mark(&HarnessId) -> Icon`: the harness's brand mark (`ui::harness_icon`), or a chat bubble.
+- `effort_label(Effort) -> &'static str`: "Low", "Medium", "High", "Extra high", "Max".
 
 ## Behavior
 

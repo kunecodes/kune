@@ -5507,6 +5507,7 @@ dependencies = [
  "client",
  "gpui",
  "keymap",
+ "model_picker",
  "protocol",
  "theme",
  "thread_view",

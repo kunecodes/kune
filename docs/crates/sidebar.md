@@ -33,6 +33,7 @@ The left sidebar: every project from the `HostStore` as a collapsible group of i
 - Each project is a row with its icon, its name, and a "New thread" button that shows on hover or while it's selected. The icon is the image `Client::project_icon` finds in the project folder (14px, 3px corners), or else a muted folder icon (also when the image won't decode); while the row is hovered, a chevron takes its place. Icons load for every project when a snapshot arrives (each connect, so a newly added favicon shows up after a restart), and when a project is added or updated; a failed load keeps the old icon. Clicking the row collapses or expands it. Below the active threads, an "Archived" row with a count expands to show archived threads. It starts closed.
 - Each project shows its five most recently updated active threads. Older threads stay above the toggle if open in the active tab, running or awaiting approval. The compact list also keeps the sidebar selection visible. A muted link aligned with the titles shows the number of hidden threads, such as "Show 3 more". It brightens on hover without an underline. Clicking it restores the full list in date order, with "Show less" at the end. Expanding with the keyboard selects the first newly revealed thread.
 - Each thread row has a `ThreadStatusIcon` with the thread's harness (so an idle thread shows its harness's mark), the title (muted unless selected) and how long ago it was updated ("now", "5m", "3h", "2d", "1w", "4mo", "2y"). Clicking shows it in the active tab (or activates the tab already showing it); ctrl-click (cmd on macOS) or middle-click opens it in a new tab. Focus stays in the sidebar.
+- Resting the pointer on a thread row for 700ms opens a `ui::HoverCard` to its right (`thread_card.rs`): the title (wrapped) over a muted `XSmall` line with its status when not idle ("Working", "Waiting for you", "Errored", or "Archived") and "Updated 5 minutes ago"; then icon-led rows: the project's icon (or a folder) and name, a branch icon and the worktree's branch (only with a worktree), and the harness's mark with the model (label · effort · Fast, as `HarnessInfo::fit` resolves the thread's config; the harness's name if there's no model). It reads the `HostStore` every frame it shows, so it stays current. Not while the row is being renamed.
 - Rows are 28px with 6px corners. The selected one has the `hover` background; others get it at 60% on hover. Threads are indented 24px, archived threads 40px.
 - Relative times re-render every 30 seconds.
 - Collapsed projects, expanded thread lists and open archive groups aren't saved yet.
@@ -67,9 +68,9 @@ The selection follows the active tab; a new thread's draft selects its project. 
 
 ## Tests
 
-`relative_time` and the compact and expanded thread lists have unit tests. The rest is covered by running the app.
+`relative_time` (short and long) and the compact and expanded thread lists have unit tests. The rest is covered by running the app.
 
 ## Dependencies
 
 - `gpui`, `tracing`
-- [`client`](client.md), [`keymap`](keymap.md), [`protocol`](protocol.md), [`theme`](theme.md), [`thread_view`](thread_view.md), [`ui`](ui.md), [`workspace`](workspace.md)
+- [`client`](client.md), [`keymap`](keymap.md), [`model_picker`](model_picker.md) (`effort_label`, `harness_mark`), [`protocol`](protocol.md), [`theme`](theme.md), [`thread_view`](thread_view.md), [`ui`](ui.md), [`workspace`](workspace.md)

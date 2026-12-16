@@ -301,6 +301,20 @@ Button::new("new-agent")
     .with_tooltip(Tooltip::new("New agent").meta("Starts Claude Code in this folder"))
 ```
 
+### HoverCard
+
+A richer, wider tooltip: a card of details shown after resting on an element for a while (a thread in the sidebar).
+
+- `HoverCard::new(|window, cx| element)` — builder: `.side(Side)` (default `Right`), `.align(Align)` (default `Start`), `.offset(px)` (default 8px), `.width(px)` (default 280px; fixed, so text can wrap), `.delay(Duration)` (default 700ms).
+- `.with_hover_card(HoverCard)` from `HoverCardExt` — attaches it to any `div().id(...)`. Built on GPUI's tooltip (with `tooltip_show_delay`), so an element takes either a tooltip or a hover card, not both. It hides when the pointer leaves the element, on a mouse down and on scroll; the pointer can't move into it, so keep it to information, not controls.
+- Warm-up: while a card shows, and for 400ms after it closes, any hover card (they share the state) opens at once and without the entrance animation, so sweeping down a list flips straight from card to card. A press on an element with a card (which closes it) cools them until one opens after its full delay again. GPUI takes the delay from the last paint, so a closing card repaints the windows when the 400ms are up.
+- The content closure runs on every frame the card shows, so it reads live state (a status changing under the pointer).
+- Panel: `raised`, `border`, 8px corners, large shadow, no padding (the content sets its own). Placed with [Placement](#placement) at the element's bounds (flips and shifts to stay in the window) and fades and slides in like a tooltip.
+
+```rust
+row.with_hover_card(HoverCard::new(move |_, cx| thread_details(thread_id, cx)))
+```
+
 ### Popover
 
 A panel that opens beside its trigger on click; the base for menus, pickers and the like.

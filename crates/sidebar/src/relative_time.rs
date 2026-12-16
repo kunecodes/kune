@@ -22,6 +22,22 @@ pub(crate) fn relative_time(then: Timestamp, now: Timestamp) -> String {
     format!("{}{suffix}", ago / unit)
 }
 
+pub(crate) fn relative_time_long(then: Timestamp, now: Timestamp) -> String {
+    let ago = now.0.saturating_sub(then.0);
+    let (unit, name) = match ago {
+        ..MINUTE => return "just now".to_owned(),
+        MINUTE..HOUR => (MINUTE, "minute"),
+        HOUR..DAY => (HOUR, "hour"),
+        DAY..WEEK => (DAY, "day"),
+        WEEK..MONTH => (WEEK, "week"),
+        MONTH..YEAR => (MONTH, "month"),
+        YEAR.. => (YEAR, "year"),
+    };
+    let count = ago / unit;
+    let plural = if count == 1 { "" } else { "s" };
+    format!("{count} {name}{plural} ago")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -45,5 +61,16 @@ mod tests {
         assert_eq!(ago(MONTH), "1mo");
         assert_eq!(ago(YEAR - 1), "12mo");
         assert_eq!(ago(3 * YEAR), "3y");
+    }
+
+    #[test]
+    fn spells_out_the_unit() {
+        let now = Timestamp(1_000_000_000_000);
+        let long = |millis: i64| relative_time_long(Timestamp(now.0 - millis), now);
+        assert_eq!(long(59_999), "just now");
+        assert_eq!(long(MINUTE), "1 minute ago");
+        assert_eq!(long(5 * MINUTE), "5 minutes ago");
+        assert_eq!(long(DAY), "1 day ago");
+        assert_eq!(long(2 * YEAR), "2 years ago");
     }
 }

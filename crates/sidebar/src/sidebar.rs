@@ -17,14 +17,15 @@ use protocol::{Project, ProjectId, Thread, ThreadId, ThreadStatus, Timestamp};
 use theme::{ActiveTheme, ThemeColors};
 use thread_view::ThreadStatusIcon;
 use ui::{
-    Button, ButtonSize, ButtonVariant, Color, ContextMenu, Icon, IconName, IconSize, InputSize,
-    Menu, MenuItem, Modal, ModalWidth, Scrollbar, Side, Text, TextInput, TextInputEvent, TextSize,
-    Tooltip, TooltipExt, keys_text,
+    Button, ButtonSize, ButtonVariant, Color, ContextMenu, HoverCardExt, Icon, IconName, IconSize,
+    InputSize, Menu, MenuItem, Modal, ModalWidth, Scrollbar, Side, Text, TextInput, TextInputEvent,
+    TextSize, Tooltip, TooltipExt, keys_text,
 };
 use workspace::{Location, Workspace, WorkspaceEvent};
 
 use crate::{
     CONTEXT, Collapse, Confirm, Expand, SelectNext, SelectPrev, relative_time::relative_time,
+    thread_card::thread_card,
 };
 
 const RECENT_THREADS: usize = 5;
@@ -672,6 +673,10 @@ impl Sidebar {
         let this = cx.entity().downgrade();
 
         let row = row_base(row_id("thread", thread_id), selected, colors)
+            .when(renaming.is_none(), |row| {
+                let icon = self.icons.get(&thread.project_id).cloned();
+                row.with_hover_card(thread_card(thread_id, icon))
+            })
             .pl(indent)
             .pr(px(8.))
             .child(ThreadStatusIcon::new(thread.status).harness(thread.harness.clone()))

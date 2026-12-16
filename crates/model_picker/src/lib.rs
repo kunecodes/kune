@@ -910,7 +910,7 @@ pub fn harness_mark(id: &HarnessId) -> Icon {
         .unwrap_or_else(|| Icon::new(IconName::ChatRound).icon_size(IconSize::Small))
 }
 
-fn effort_label(effort: Effort) -> &'static str {
+pub fn effort_label(effort: Effort) -> &'static str {
     match effort {
         Effort::Low => "Low",
         Effort::Medium => "Medium",
