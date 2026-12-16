@@ -1,4 +1,3 @@
-mod relative_time;
 mod sidebar;
 mod thread_card;
 

@@ -1,5 +1,3 @@
-use protocol::Timestamp;
-
 const MINUTE: i64 = 60_000;
 const HOUR: i64 = 60 * MINUTE;
 const DAY: i64 = 24 * HOUR;
@@ -7,9 +5,9 @@ const WEEK: i64 = 7 * DAY;
 const MONTH: i64 = 30 * DAY;
 const YEAR: i64 = 365 * DAY;
 
-/// Future times (clock skew between devices) count as now.
-pub(crate) fn relative_time(then: Timestamp, now: Timestamp) -> String {
-    let ago = now.0.saturating_sub(then.0);
+// Unix millis. Future times (clock skew between devices) count as now.
+pub fn relative_time(then: i64, now: i64) -> String {
+    let ago = now.saturating_sub(then);
     let (unit, suffix) = match ago {
         ..MINUTE => return "now".to_owned(),
         MINUTE..HOUR => (MINUTE, "m"),
@@ -22,8 +20,8 @@ pub(crate) fn relative_time(then: Timestamp, now: Timestamp) -> String {
     format!("{}{suffix}", ago / unit)
 }
 
-pub(crate) fn relative_time_long(then: Timestamp, now: Timestamp) -> String {
-    let ago = now.0.saturating_sub(then.0);
+pub fn relative_time_long(then: i64, now: i64) -> String {
+    let ago = now.saturating_sub(then);
     let (unit, name) = match ago {
         ..MINUTE => return "just now".to_owned(),
         MINUTE..HOUR => (MINUTE, "minute"),
@@ -42,9 +40,10 @@ pub(crate) fn relative_time_long(then: Timestamp, now: Timestamp) -> String {
 mod tests {
     use super::*;
 
+    const NOW: i64 = 1_000_000_000_000;
+
     fn ago(millis: i64) -> String {
-        let now = Timestamp(1_000_000_000_000);
-        relative_time(Timestamp(now.0 - millis), now)
+        relative_time(NOW - millis, NOW)
     }
 
     #[test]
@@ -65,8 +64,7 @@ mod tests {
 
     #[test]
     fn spells_out_the_unit() {
-        let now = Timestamp(1_000_000_000_000);
-        let long = |millis: i64| relative_time_long(Timestamp(now.0 - millis), now);
+        let long = |millis: i64| relative_time_long(NOW - millis, NOW);
         assert_eq!(long(59_999), "just now");
         assert_eq!(long(MINUTE), "1 minute ago");
         assert_eq!(long(5 * MINUTE), "5 minutes ago");

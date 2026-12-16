@@ -11,7 +11,7 @@ use ui::{
 };
 
 use crate::{
-    DismissHandler,
+    DismissHandler, OpenThreadHandler,
     categories::{Category, Item, groups},
     providers,
 };
@@ -30,6 +30,7 @@ pub(crate) struct SettingsView {
     scroll: ScrollHandle,
     open: bool,
     pub(crate) on_dismiss: Option<DismissHandler>,
+    pub(crate) on_open_thread: Option<OpenThreadHandler>,
     _search_changed: Subscription,
     _host_changed: Subscription,
 }
@@ -58,6 +59,7 @@ impl SettingsView {
             scroll: ScrollHandle::new(),
             open: false,
             on_dismiss: None,
+            on_open_thread: None,
             _search_changed,
             _host_changed,
         }
@@ -198,7 +200,10 @@ impl Render for SettingsView {
 
         let (title, body): (SharedString, AnyElement) = if searching {
             let hits: Vec<_> = Category::all()
-                .map(|category| (category, category.search(&query, cx)))
+                .map(|category| {
+                    let items = category.search(&query, self.on_open_thread.as_ref(), cx);
+                    (category, items)
+                })
                 .filter(|(_, items)| !items.is_empty())
                 .collect();
             let body = if hits.is_empty() {
@@ -229,7 +234,7 @@ impl Render for SettingsView {
                 .flatten();
             let items = match &tab {
                 Some(tab) => providers::tab_items(tab, cx),
-                None => self.category.items(cx),
+                None => self.category.items(self.on_open_thread.as_ref(), cx),
             };
             (
                 self.category.label().into(),

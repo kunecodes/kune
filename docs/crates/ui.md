@@ -48,6 +48,11 @@ Spinner::new().size(IconSize::Small).color(Color::Muted)
 ProgressRing::new(0.42).color(Color::Warning)
 ```
 
+### relative_time
+
+- `relative_time(then, now)` — Unix millis to a short age: "now", "5m", "3h", "2d", "1w", "4mo", "2y". Future times (clock skew) count as now.
+- `relative_time_long(then, now)` — the same spelled out: "just now", "1 minute ago", "5 days ago". Both have unit tests.
+
 ### DotSpinner
 
 - `DotSpinner::new(id)` — a 3×3 grid of dots fading in a slow pattern; nothing moves, only opacity changes. `.size(Pixels)` (default 10px; 15% gaps), `.color(Color)` (default `Muted`), `.mode(DotSpinnerMode)`:

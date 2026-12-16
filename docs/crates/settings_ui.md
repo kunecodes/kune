@@ -12,6 +12,7 @@ The settings dialog. A separate crate because `settings` sits below `theme` and 
 │ Agents         │                                             │
 │ ⏚ Providers    │                                             │
 │ ◌ Chats        │                                             │
+│ ▤ Archived     │                                             │
 │ Developer      │                                             │
 │ ▢ Files        │                                             │
 └────────────────┴─────────────────────────────────────────────┘
@@ -19,7 +20,7 @@ The settings dialog. A separate crate because `settings` sits below `theme` and 
 
 ## API
 
-- `SettingsModal::new(id)` — builder: `.open(bool)` (default `true`), `.on_dismiss(|window, cx| ...)`. Controlled like `ui::Modal`: render it with `open` from your state and set that to `false` in `on_dismiss`, which the ×, an overlay click and escape call. It can sit anywhere in the tree.
+- `SettingsModal::new(id)` — builder: `.open(bool)` (default `true`), `.on_dismiss(|window, cx| ...)`, `.on_open_thread(|thread_id, window, cx| ...)` (an archived thread's "Open": close the dialog and show the thread; without it there's no Open button). Controlled like `ui::Modal`: render it with `open` from your state and set that to `false` in `on_dismiss`, which the ×, an overlay click and escape call. It can sit anywhere in the tree.
 
 ```rust
 .child(
@@ -53,6 +54,7 @@ A `bare` `ui::Modal`, `XLarge` (880px) by 560px, split in two. Sized like the ap
 | Interface | Keyboard | One per [`keymap`](keymap.md) command, under its group | `ui::ShortcutInput` | `settings.keybindings` via `keymap::set_keys` |
 | Agents | Providers | Per harness: a header, Account, Version, and for Claude Code its binary | see [Providers](#providers) | `settings.device.claude_path` |
 | Agents | Chats | Text generation | `ModelPicker` (model only), see [Chats](#chats) | `settings.text_generation_model` |
+| Agents | Archived | One per archived thread, under its project | "Unarchive" button, see [Archived](#archived) | `Client::archive_thread` |
 | Developer | Files | Settings file | Open: `settings::ensure_settings_file` then `open_with_system` | — |
 | Developer | Files | Data folder | Open: `open_with_system(paths::home_dir())` | — |
 
@@ -96,6 +98,10 @@ Each harness has its own tab, in a strip pinned under the page header (wrapping,
 ### Chats
 
 In the Agents group, with a chat bubble. Text generation (the model Kune writes short text with, outside threads) is a [`ModelPicker`](model_picker.md) with `model_only` (no effort or fast mode) opening below, right-aligned, with its own trigger drawn like the theme's `Select` (180px, the harness's mark, the model's label, `chevrons-up-down`). Its harness is the saved one while the host offers it, else `settings.default_harness`; with nothing saved it shows the harness's default model and no reset dot. While no harness with models is known, the trigger is dimmed and says "No models available". The view re-renders when the [`HostStore`](client.md) changes, so the harnesses arriving fill it in.
+
+### Archived
+
+In the Agents group, after Chats, with the archive icon. The sidebar lists only active threads; archived ones are here (`archived.rs`), built from the [`HostStore`](client.md) so they come and go as threads are archived. Each project with archived threads is a section (its name), and each thread a row: its title over "<harness> · Updated 3 days ago" (`ui::relative_time_long`), with a ghost "Open" button (calls `on_open_thread`, the thread stays archived) and an "Unarchive" button that sends it back to the sidebar (a failure is only logged). The handler reaches the rows through `Category::items` / `search`. Search finds a thread by its title, its project's name, and "archive", "unarchive", "restore", "thread". With none: one row, "No archived threads".
 
 ## Dependencies
 

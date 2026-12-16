@@ -7,9 +7,7 @@ use gpui::{
 };
 use protocol::{HarnessInfo, Thread, ThreadId, ThreadStatus, Timestamp};
 use thread_view::ThreadStatusIcon;
-use ui::{Color, Divider, HoverCard, Icon, IconName, IconSize, Text, TextSize};
-
-use crate::relative_time::relative_time_long;
+use ui::{Color, Divider, HoverCard, Icon, IconName, IconSize, Text, TextSize, relative_time_long};
 
 pub(crate) fn thread_card(thread_id: ThreadId, project_icon: Option<Arc<Image>>) -> HoverCard {
     HoverCard::new(move |_, cx| content(thread_id, project_icon.clone(), cx))
@@ -32,9 +30,6 @@ fn details(thread_id: ThreadId, project_icon: Option<Arc<Image>>, cx: &App) -> O
         ThreadStatus::Running => Some((status_icon, "Working", Color::Default)),
         ThreadStatus::AwaitingApproval => Some((status_icon, "Waiting for you", Color::Warning)),
         ThreadStatus::Errored => Some((status_icon, "Errored", Color::Danger)),
-        ThreadStatus::Idle | ThreadStatus::Unknown if thread.archived => {
-            Some((status_icon, "Archived", Color::Muted))
-        }
         ThreadStatus::Idle | ThreadStatus::Unknown => None,
     };
 
@@ -60,7 +55,7 @@ fn details(thread_id: ThreadId, project_icon: Option<Arc<Image>>, cx: &App) -> O
         status,
         updated: format!(
             "Updated {}",
-            relative_time_long(thread.updated_at, Timestamp::now())
+            relative_time_long(thread.updated_at.0, Timestamp::now().0)
         ),
         rows,
     })

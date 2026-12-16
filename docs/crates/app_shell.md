@@ -75,7 +75,7 @@ cx.open_window(options, |window, cx| cx.new(|cx| AppShell::new(window, cx)))
   - Signed in: a profile card (32px avatar, name or email, email), Settings (with its shortcut), Sign out.
   - Signing in: a spinner with "Finish signing in in your browser", Cancel sign-in, Settings.
   - Signed out: Sign in, the last sign-in error in red if any, Settings.
-  - Settings opens the [`SettingsModal`](settings_ui.md), which `AppShell` renders and closes on dismiss; the account items dispatch `account`'s actions and keep the menu open, so it switches in place (Sign in → waiting → profile).
+  - Settings opens the [`SettingsModal`](settings_ui.md), which `AppShell` renders and closes on dismiss, and on an archived thread's Open (then it shows the thread in the active tab and focuses it); the account items dispatch `account`'s actions and keep the menu open, so it switches in place (Sign in → waiting → profile).
 - Workbench (`workbench.rs`): a framed box (1px `border`, 10px radius, `bg`) inset 6px from the window's right and bottom edges; the top bar and rail sit outside it on `surface` with no dividers. All three side panels are `ui::ResizablePanel`s on the same `bg` as the center, split from it by a border, resized by dragging that border; the center fills the rest. The left sidebar is open by default, the right one closed. The left sidebar holds the [`Sidebar`](sidebar.md); the center renders `Workspace::global` (the active tab, or a muted hint when there are no projects). While the right sidebar is maximized, its content fills the center instead and its resizable panel isn't shown; the left sidebar stays.
 
 | Sidebar | Default | Min | Max |

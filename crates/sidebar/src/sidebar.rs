@@ -19,21 +19,17 @@ use thread_view::ThreadStatusIcon;
 use ui::{
     Button, ButtonSize, ButtonVariant, Color, ContextMenu, HoverCardExt, Icon, IconName, IconSize,
     InputSize, Menu, MenuItem, Modal, ModalWidth, Scrollbar, Side, Text, TextInput, TextInputEvent,
-    TextSize, Tooltip, TooltipExt, keys_text,
+    TextSize, Tooltip, TooltipExt, keys_text, relative_time,
 };
 use workspace::{Location, Workspace, WorkspaceEvent};
 
-use crate::{
-    CONTEXT, Collapse, Confirm, Expand, SelectNext, SelectPrev, relative_time::relative_time,
-    thread_card::thread_card,
-};
+use crate::{CONTEXT, Collapse, Confirm, Expand, SelectNext, SelectPrev, thread_card::thread_card};
 
 const RECENT_THREADS: usize = 5;
 const ROW_HEIGHT: gpui::Pixels = px(28.);
 const PROJECT_ICON_SIZE: gpui::Pixels = px(14.);
 const PROJECT_INDENT: gpui::Pixels = px(8.);
 const THREAD_INDENT: gpui::Pixels = px(24.);
-const ARCHIVED_THREAD_INDENT: gpui::Pixels = px(40.);
 const TICK: Duration = Duration::from_secs(30);
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
@@ -41,8 +37,6 @@ enum Row {
     Project(ProjectId),
     Thread(ThreadId),
     More(ProjectId),
-    /// The collapsible group of a project's archived threads.
-    Archived(ProjectId),
 }
 
 #[derive(Default)]
@@ -137,7 +131,6 @@ pub struct Sidebar {
     nav: Vec<NavItem>,
     collapsed: HashSet<ProjectId>,
     expanded_threads: HashSet<ProjectId>,
-    archived_open: HashSet<ProjectId>,
     selected: Option<Row>,
     renaming: Option<Rename>,
     /// The project the remove dialog asks about; kept after it closes so it can animate out.
@@ -197,7 +190,6 @@ impl Sidebar {
             nav,
             collapsed: HashSet::new(),
             expanded_threads: HashSet::new(),
-            archived_open: HashSet::new(),
             selected,
             renaming: None,
             removing: None,
@@ -257,7 +249,7 @@ impl Sidebar {
     pub fn selected_project(&self, cx: &App) -> Option<ProjectId> {
         let store = self.host_store.read(cx);
         let selected = match self.selected? {
-            Row::Project(id) | Row::More(id) | Row::Archived(id) => Some(id),
+            Row::Project(id) | Row::More(id) => Some(id),
             Row::Thread(id) => store.thread(id).map(|thread| thread.project_id),
         };
         selected
@@ -274,24 +266,13 @@ impl Sidebar {
             if self.collapsed.contains(&project.id) {
                 continue;
             }
-            let threads = store.threads(project.id);
             rows.active_threads(
                 project.id,
-                &threads.active,
+                &store.threads(project.id).active,
                 self.expanded_threads.contains(&project.id),
                 active,
                 self.selected,
             );
-            if threads.archived.is_empty() {
-                continue;
-            }
-            rows.items.push(Row::Archived(project.id));
-            rows.counts
-                .insert(Row::Archived(project.id), threads.archived.len());
-            if self.archived_open.contains(&project.id) {
-                rows.items
-                    .extend(threads.archived.iter().map(|thread| Row::Thread(thread.id)));
-            }
         }
         rows
     }
@@ -345,7 +326,6 @@ impl Sidebar {
                 let expanded = self.expanded_threads.contains(&id);
                 self.set_expanded(id, !expanded, cx);
             }
-            Some(Row::Archived(id)) => self.toggle_archived(id, cx),
             None => {}
         }
     }
@@ -357,21 +337,15 @@ impl Sidebar {
                     cx.notify();
                 }
             }
-            Some(Row::Archived(id)) if self.archived_open.remove(&id) => cx.notify(),
             Some(Row::More(id)) if self.expanded_threads.contains(&id) => {
                 self.set_expanded(id, false, cx)
             }
-            Some(Row::More(id) | Row::Archived(id)) => self.select(Row::Project(id), cx),
+            Some(Row::More(id)) => self.select(Row::Project(id), cx),
             Some(Row::Thread(id)) => {
                 let Some(thread) = self.host_store.read(cx).thread(id) else {
                     return;
                 };
-                let parent = if thread.archived {
-                    Row::Archived(thread.project_id)
-                } else {
-                    Row::Project(thread.project_id)
-                };
-                self.select(parent, cx);
+                self.select(Row::Project(thread.project_id), cx);
             }
             None => {}
         }
@@ -383,7 +357,6 @@ impl Sidebar {
             Some(Row::More(id)) if !self.expanded_threads.contains(&id) => {
                 self.set_expanded(id, true, cx)
             }
-            Some(Row::Archived(id)) if self.archived_open.insert(id) => cx.notify(),
             _ => {}
         }
     }
@@ -412,13 +385,6 @@ impl Sidebar {
                 self.select(link, cx);
                 return;
             }
-        }
-        cx.notify();
-    }
-
-    fn toggle_archived(&mut self, id: ProjectId, cx: &mut Context<Self>) {
-        if !self.archived_open.remove(&id) {
-            self.archived_open.insert(id);
         }
         cx.notify();
     }
@@ -659,12 +625,6 @@ impl Sidebar {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let thread_id = thread.id;
-        let archived = thread.archived;
-        let indent = if archived {
-            ARCHIVED_THREAD_INDENT
-        } else {
-            THREAD_INDENT
-        };
         let renaming = self
             .renaming
             .as_ref()
@@ -677,7 +637,7 @@ impl Sidebar {
                 let icon = self.icons.get(&thread.project_id).cloned();
                 row.with_hover_card(thread_card(thread_id, icon))
             })
-            .pl(indent)
+            .pl(THREAD_INDENT)
             .pr(px(8.))
             .child(ThreadStatusIcon::new(thread.status).harness(thread.harness.clone()))
             .map(|row| match renaming {
@@ -709,7 +669,7 @@ impl Sidebar {
                         ),
                     )
                     .child(
-                        Text::new(relative_time(thread.updated_at, now))
+                        Text::new(relative_time(thread.updated_at.0, now.0))
                             .size(TextSize::XSmall)
                             .color(Color::Muted),
                     ),
@@ -736,13 +696,9 @@ impl Sidebar {
                         },
                     ))
                     .item(
-                        MenuItem::new(if archived { "Unarchive" } else { "Archive" })
-                            .icon(if archived {
-                                IconName::Unarchive
-                            } else {
-                                IconName::Archive
-                            })
-                            .on_click(move |_, cx| archive(thread_id, !archived, cx)),
+                        MenuItem::new("Archive")
+                            .icon(IconName::Archive)
+                            .on_click(move |_, cx| archive(thread_id, cx)),
                     )
             })
             .into_any_element()
@@ -783,39 +739,6 @@ impl Sidebar {
             .into_any_element()
     }
 
-    fn archived_row(
-        &self,
-        project_id: ProjectId,
-        count: usize,
-        selected: bool,
-        colors: &ThemeColors,
-        cx: &mut Context<Self>,
-    ) -> AnyElement {
-        let open = self.archived_open.contains(&project_id);
-        row_base(row_id("archived", project_id), selected, colors)
-            .pl(THREAD_INDENT)
-            .pr(px(8.))
-            .on_click(cx.listener(move |this, _, _, cx| {
-                this.reset_selection(cx);
-                this.toggle_archived(project_id, cx);
-            }))
-            .child(chevron(open))
-            .child(
-                div().flex_1().min_w_0().child(
-                    Text::new("Archived")
-                        .size(TextSize::Small)
-                        .color(Color::Muted)
-                        .truncate(true),
-                ),
-            )
-            .child(
-                Text::new(count.to_string())
-                    .size(TextSize::XSmall)
-                    .color(Color::Muted),
-            )
-            .into_any_element()
-    }
-
     fn list(&self, colors: &ThemeColors, cx: &mut Context<Self>) -> AnyElement {
         let Rows {
             items: rows,
@@ -845,7 +768,6 @@ impl Sidebar {
                     Row::Project(id) => self.project_row(projects.get(id)?, selected, colors, cx),
                     Row::Thread(id) => self.thread_row(threads.get(id)?, selected, now, colors, cx),
                     Row::More(id) => self.more_link(*id, counts[row], selected, colors, cx),
-                    Row::Archived(id) => self.archived_row(*id, counts[row], selected, colors, cx),
                 })
             })
             .collect();
@@ -1099,8 +1021,8 @@ fn chevron(expanded: bool) -> Icon {
     }
 }
 
-fn archive(thread_id: ThreadId, archived: bool, cx: &mut App) {
-    let task = Client::global(cx).archive_thread(thread_id, archived, cx);
+fn archive(thread_id: ThreadId, cx: &mut App) {
+    let task = Client::global(cx).archive_thread(thread_id, true, cx);
     cx.spawn(async move |_| {
         if let Err(err) = task.await {
             tracing::warn!(%thread_id, "couldn't archive the thread: {err}");

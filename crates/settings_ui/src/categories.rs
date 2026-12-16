@@ -12,6 +12,8 @@ use model_picker::{ModelPicker, TriggerState, harness_mark};
 use protocol::{HarnessId, RunConfig};
 use settings::{ModelRef, Settings, SyncedSettings};
 use theme::{ActiveTheme, Theme};
+
+use crate::OpenThreadHandler;
 use ui::{
     Align, Button, Color, Icon, IconName, IconSize, Select, SelectOption, ShortcutInput, Side,
     Text, TextSize, Tooltip, TooltipExt,
@@ -32,7 +34,7 @@ const GROUPS: &[Group] = &[
     },
     Group {
         label: "Agents",
-        categories: &[Category::Providers, Category::Chats],
+        categories: &[Category::Providers, Category::Chats, Category::Archived],
         dev_only: false,
     },
     Group {
@@ -54,6 +56,7 @@ pub(crate) enum Category {
     Keyboard,
     Providers,
     Chats,
+    Archived,
     Files,
 }
 
@@ -68,6 +71,7 @@ impl Category {
             Category::Keyboard => "Keyboard",
             Category::Providers => "Providers",
             Category::Chats => "Chats",
+            Category::Archived => "Archived",
             Category::Files => "Files",
         }
     }
@@ -78,11 +82,12 @@ impl Category {
             Category::Keyboard => IconName::Keyboard,
             Category::Providers => IconName::Plug,
             Category::Chats => IconName::ChatRound,
+            Category::Archived => IconName::Archive,
             Category::Files => IconName::Folder,
         }
     }
 
-    pub fn items(self, cx: &App) -> Vec<Item> {
+    pub fn items(self, open_thread: Option<&OpenThreadHandler>, cx: &App) -> Vec<Item> {
         match self {
             Category::Appearance => vec![Item::new(
                 "Theme",
@@ -96,6 +101,7 @@ impl Category {
                 &["model", "title", "commit", "summary"],
                 text_model_row,
             )],
+            Category::Archived => crate::archived::items(open_thread, cx),
             Category::Files => vec![
                 Item::new(
                     "Settings file",
@@ -113,8 +119,13 @@ impl Category {
 
     /// The items `query` (lowercase) finds: all of them when it matches the category's name,
     /// otherwise the ones it matches.
-    pub fn search(self, query: &str, cx: &App) -> Vec<Item> {
-        let items = self.items(cx).into_iter();
+    pub fn search(
+        self,
+        query: &str,
+        open_thread: Option<&OpenThreadHandler>,
+        cx: &App,
+    ) -> Vec<Item> {
+        let items = self.items(open_thread, cx).into_iter();
         if contains(self.label(), query) {
             return items.collect();
         }
