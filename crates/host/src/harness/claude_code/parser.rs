@@ -13,6 +13,7 @@ use super::wire::{
 use crate::harness::{
     HarnessInput, HarnessOutput,
     process::{Actions, Protocol},
+    questions::answer_map,
 };
 
 const DENIED: &str = "The user denied this.";
@@ -732,22 +733,6 @@ fn session_permissions(suggestions: Vec<Value>) -> Vec<Value> {
             s
         })
         .collect()
-}
-
-// Keyed by question, as Claude takes them; several picks are joined as Claude joins them.
-// Unanswered questions are left out.
-fn answer_map(questions: &[Question], answers: Vec<Vec<String>>) -> Value {
-    let map: serde_json::Map<String, Value> = (questions.iter())
-        .zip(answers)
-        .filter_map(|(question, picked)| {
-            let picked: Vec<String> = (picked.into_iter())
-                .map(|answer| answer.trim().to_owned())
-                .filter(|answer| !answer.is_empty())
-                .collect();
-            (!picked.is_empty()).then(|| (question.question.clone(), json!(picked.join(", "))))
-        })
-        .collect();
-    Value::Object(map)
 }
 
 pub(super) fn tool_kind(name: &str) -> ToolKind {

@@ -124,9 +124,10 @@ fn recorded_decision(recorded: &[Value], id: &Value) -> Option<ApprovalDecision>
 
 // Feeds the recorded stdout through a parser. Before each reply to a request Kune hasn't
 // made, it plays the user's part the recording did (a message, `/compact`, an interrupt);
-// requests that aren't Kune's yet (steering) are left out. An approval Kune asks for is answered
-// as the recording did. Every request Kune makes must be the recording's with that ID: the
-// same method, thread, turn and folder; every answer the recording gave too, Kune's the same.
+// requests that aren't Kune's are left out. An approval Kune asks for is answered as the
+// recording did; a question with the text the recording steered into the turn. Every request
+// Kune makes must be the recording's with that ID: the same method, thread, turn and folder;
+// every answer the recording gave too, Kune's the same.
 fn replay(fixture: &Fixture) -> Replay {
     let recorded: Vec<Value> = fixture.stdin.lines().map(json).collect();
     let resume = (requests(&recorded))
@@ -177,13 +178,29 @@ fn replay(fixture: &Fixture) -> Replay {
         let from = outputs.len();
         take(parser.line(line), &mut outputs);
         let asked = outputs[from..].iter().find_map(|output| match output {
-            HarnessOutput::Event(ThreadEvent::ApprovalRequested(approval)) => Some(approval.id),
+            HarnessOutput::Event(ThreadEvent::ApprovalRequested(approval)) => Some(approval),
             _ => None,
         });
-        if let Some(approval_id) = asked
-            && let Some(decision) = recorded_decision(&recorded, &value["id"])
-        {
-            take(parser.resolve(approval_id, decision), &mut outputs);
+        match asked {
+            Some(approval) if !approval.questions.is_empty() => {
+                let steered = (requests(&recorded))
+                    .find(|r| r["method"] == "turn/steer")
+                    .and_then(|r| r["params"]["input"][0]["text"].as_str())
+                    .expect("the recording answers the question");
+                let answers = vec![vec![steered.to_owned()]];
+                let id = approval.id;
+                take(
+                    parser.resolve(id, ApprovalDecision::Allow, answers),
+                    &mut outputs,
+                );
+            }
+            Some(approval) => {
+                if let Some(decision) = recorded_decision(&recorded, &value["id"]) {
+                    let id = approval.id;
+                    take(parser.resolve(id, decision, Vec::new()), &mut outputs);
+                }
+            }
+            None => {}
         }
     }
 
@@ -204,7 +221,7 @@ fn replay(fixture: &Fixture) -> Replay {
             .find(|r| r["id"] == request["id"])
             .unwrap_or_else(|| panic!("not in the recording: {request}"));
         assert_eq!(request["method"], expected["method"], "{request}");
-        for key in ["threadId", "turnId", "cwd"] {
+        for key in ["threadId", "turnId", "expectedTurnId", "cwd"] {
             assert_eq!(request["params"][key], expected["params"][key], "{request}");
         }
         if let Some(text) = expected["params"]["input"][0]["text"].as_str() {
@@ -737,11 +754,166 @@ fn a_compaction_codex_starts_is_auto_and_measured_by_the_next_usage() {
 }
 
 #[test]
-fn an_asked_question_is_an_answer_for_now() {
-    let replay = replay(&QUESTION);
+fn a_question_is_asked_on_the_card_and_answered_into_the_turn() {
+    let replay = assert_events(
+        &QUESTION,
+        &[
+            "session_info id model",
+            "turn_started",
+            "completed user",
+            "completed tool",
+            "approval",
+            "completed tool",
+            "resolved Allow",
+            "started assistant",
+            "delta",
+            "completed assistant",
+            "turn_completed Completed",
+        ],
+    );
+    assert_eq!(replay.texts(), ["Blue."]);
+    let approval = replay.events().find_map(|event| match event {
+        ThreadEvent::ApprovalRequested(approval) => Some(approval),
+        _ => None,
+    });
+    let question = &approval.unwrap().questions[0];
+    assert_eq!(question.question, "Which color do you prefer?");
+    let labels: Vec<&str> = question.options.iter().map(|o| o.label.as_str()).collect();
+    assert_eq!(labels, ["Red", "Blue"]);
+    let call = (replay.state.items.iter()).find_map(|item| match &item.kind {
+        ItemKind::ToolCall(call) => Some(call),
+        _ => None,
+    });
+    let call = call.unwrap();
+    assert_eq!(call.tool, ToolKind::Question);
+    assert_eq!(call.title, "Which color do you prefer?");
     assert_eq!(
-        replay.texts(),
-        ["Which color do you prefer?\n- Red\n- Blue", "Blue."]
+        call.input["answers"],
+        json!({ "Which color do you prefer?": "Blue" })
+    );
+    let steer = (replay.written.iter()).find(|line| line["method"] == "turn/steer");
+    assert_eq!(steer.unwrap()["params"]["input"][0]["text"], "Blue");
+}
+
+// Two questions on a running turn `u1`, the second answered in the user's own words.
+fn ask_questions(parser: &mut Parser) -> ApprovalId {
+    let item = json!({
+        "type": "agentMessage",
+        "id": "q1",
+        "text": "Which color?\n- Red\n- Blue\n\nProject name?",
+        "phase": "final_answer",
+        "delivery": "async",
+        "questions": [
+            { "title": "Which color?", "options": ["Red", "Blue"] },
+            { "title": "Project name?", "options": null },
+        ],
+    });
+    let started = parser.line(&line(
+        json!({"method": "item/started", "params": {"threadId": "t1", "item": item}}),
+    ));
+    assert!(started.outputs.is_empty());
+    let completed = parser.line(&line(
+        json!({"method": "item/completed", "params": {"threadId": "t1", "item": item}}),
+    ));
+    assert_eq!(labels(&completed.outputs), ["completed tool", "approval"]);
+    let Some(HarnessOutput::Event(ThreadEvent::ApprovalRequested(approval))) =
+        completed.outputs.last()
+    else {
+        panic!("not asked");
+    };
+    approval.id
+}
+
+fn end_turn(parser: &mut Parser) -> Actions {
+    parser.line(&line(json!({"method": "turn/completed", "params": {"threadId": "t1", "turn": {"id": "u1", "status": "completed"}}})))
+}
+
+fn answers(color: &str, name: &str) -> Vec<Vec<String>> {
+    vec![vec![color.to_owned()], vec![name.to_owned()]]
+}
+
+#[test]
+fn a_question_outlasts_its_turn_and_its_answers_start_the_next() {
+    let mut parser = running(RunConfig::default());
+    let id = ask_questions(&mut parser);
+    let ended = end_turn(&mut parser);
+    assert!(
+        !labels(&ended.outputs)
+            .iter()
+            .any(|l| l.starts_with("resolved"))
+    );
+
+    let answered = parser.resolve(id, ApprovalDecision::Allow, answers("Blue", " Kune "));
+    assert_eq!(
+        labels(&answered.outputs),
+        ["completed tool", "turn_started", "resolved Allow"]
+    );
+    let Some(HarnessOutput::Event(ThreadEvent::ItemCompleted(item))) = answered.outputs.first()
+    else {
+        panic!("no answers on the call");
+    };
+    let ItemKind::ToolCall(call) = &item.kind else {
+        panic!("not a call");
+    };
+    assert_eq!(
+        call.input["answers"],
+        json!({ "Which color?": "Blue", "Project name?": "Kune" })
+    );
+    let start = &sent(&answered)[0];
+    assert_eq!(start["method"], "turn/start");
+    assert_eq!(
+        start["params"]["input"][0]["text"],
+        "Which color?\nBlue\n\nProject name?\nKune"
+    );
+}
+
+#[test]
+fn skipping_tells_only_a_running_turn() {
+    let mut parser = running(RunConfig::default());
+    let id = ask_questions(&mut parser);
+    let skipped = parser.resolve(id, ApprovalDecision::Deny, Vec::new());
+    assert_eq!(labels(&skipped.outputs), ["resolved Deny"]);
+    let steer = &sent(&skipped)[0];
+    assert_eq!(steer["method"], "turn/steer");
+    assert_eq!(steer["params"]["expectedTurnId"], "u1");
+    assert_eq!(steer["params"]["input"][0]["text"], SKIPPED);
+
+    let mut parser = running(RunConfig::default());
+    let id = ask_questions(&mut parser);
+    end_turn(&mut parser);
+    let skipped = parser.resolve(id, ApprovalDecision::Allow, answers(" ", ""));
+    assert_eq!(labels(&skipped.outputs), ["resolved Allow"]);
+    assert!(skipped.stdin.is_empty());
+}
+
+#[test]
+fn answers_the_turn_missed_start_one() {
+    let mut parser = running(RunConfig::default());
+    let id = ask_questions(&mut parser);
+    let answered = parser.resolve(id, ApprovalDecision::Allow, answers("Red", ""));
+    let steer = &sent(&answered)[0];
+    assert_eq!(steer["method"], "turn/steer");
+    end_turn(&mut parser);
+    let refused = parser.line(&line(
+        json!({"id": steer["id"], "error": {"code": -32600, "message": "no active turn"}}),
+    ));
+    assert_eq!(labels(&refused.outputs), ["turn_started"]);
+    let start = &sent(&refused)[0];
+    assert_eq!(start["method"], "turn/start");
+    assert_eq!(start["params"]["input"][0]["text"], "Which color?\nRed");
+}
+
+#[test]
+fn a_message_instead_of_answers_drops_the_questions() {
+    let mut parser = running(RunConfig::default());
+    ask_questions(&mut parser);
+    end_turn(&mut parser);
+    let sent = parser.send(vec![ContentBlock::Text {
+        text: "never mind".into(),
+    }]);
+    assert_eq!(
+        labels(&sent.outputs),
+        ["resolved Deny", "turn_started", "completed user"]
     );
 }
 
@@ -1255,7 +1427,7 @@ fn an_answer_goes_back_once() {
         panic!("not asked: {:?}", asked.outputs);
     };
     assert_eq!(approval.title, "Run git push");
-    let answered = parser.resolve(approval.id, ApprovalDecision::AllowForSession);
+    let answered = parser.resolve(approval.id, ApprovalDecision::AllowForSession, Vec::new());
     assert_eq!(
         sent(&answered),
         [json!({"id": 9, "result": {"decision": "acceptForSession"}})]
@@ -1263,7 +1435,7 @@ fn an_answer_goes_back_once() {
     assert_eq!(labels(&answered.outputs), ["resolved AllowForSession"]);
     assert!(
         parser
-            .resolve(approval.id, ApprovalDecision::Deny)
+            .resolve(approval.id, ApprovalDecision::Deny, Vec::new())
             .stdin
             .is_empty()
     );

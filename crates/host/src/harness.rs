@@ -3,6 +3,7 @@ mod cli;
 mod codex;
 mod fake;
 mod process;
+mod questions;
 
 use std::{future::Future, io, path::PathBuf, pin::Pin, sync::Arc};
 

@@ -5,7 +5,7 @@ use std::{
 
 use protocol::{
     Access, Approval, ApprovalDecision, ApprovalId, Compaction, CompactionTrigger, ContentBlock,
-    ContextUsage, Item, ItemId, ItemKind, ItemStatus, RunConfig, SessionId, ThreadDelta,
+    ContextUsage, Item, ItemId, ItemKind, ItemStatus, Question, RunConfig, SessionId, ThreadDelta,
     ThreadEvent, Timestamp, ToolCall, TurnId, TurnOutcome, Usage,
 };
 use serde_json::{Value, json};
@@ -14,11 +14,12 @@ use super::{
     approvals,
     cli::initialize_params,
     commands::{self, Command},
-    tools, wire,
+    questions, tools, wire,
 };
 use crate::harness::{
     HarnessInput, HarnessOutput,
     process::{Actions, Protocol},
+    questions::answer_map,
 };
 
 // Short of full access, in the user's own sandbox: supervised (and accepting edits) asks for
@@ -29,6 +30,7 @@ const AUTO_POLICY: &str = "on-request";
 const FAST_TIER: &str = "fast";
 // Reasoning summaries as the model likes; some providers refuse `detailed`.
 const SUMMARY: &str = "auto";
+const SKIPPED: &str = "The user skipped these questions.";
 
 pub(super) struct Parser {
     session_id: SessionId,
@@ -53,6 +55,8 @@ pub(super) struct Parser {
     sandbox: Value,
     // Codex's requests waiting on the user.
     approvals: Vec<Pending>,
+    // Questions Codex asked; they don't hold up its turn, so they outlast it.
+    questions: Vec<Asked>,
     // The last compaction, until a usage update measures the context it left.
     compacted: Option<Item>,
 }
@@ -70,13 +74,22 @@ struct Pending {
     kind: approvals::Kind,
 }
 
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+struct Asked {
+    id: ApprovalId,
+    // Their call, which gets the answers.
+    item: Item,
+    questions: Vec<Question>,
+}
+
+#[derive(Clone, PartialEq, Debug)]
 enum Request {
     Initialize,
     StartThread,
     ResumeThread,
     StartTurn,
     Compact,
+    // An answer for the running turn, with its input for a turn of its own if that has ended.
+    Steer(Vec<Value>),
     Other,
 }
 
@@ -177,6 +190,7 @@ impl Parser {
             last: None,
             sandbox: workspace_write(),
             approvals: Vec::new(),
+            questions: Vec::new(),
             compacted: None,
         }
     }
@@ -194,6 +208,10 @@ impl Parser {
 
     pub(super) fn send(&mut self, content: Vec<ContentBlock>) -> Actions {
         let mut actions = Actions::default();
+        // A message instead of answers says what the user wants.
+        for asked in std::mem::take(&mut self.questions) {
+            actions.event(resolved(asked.id, ApprovalDecision::Deny));
+        }
         let queued = queued(&content);
         let turn = self.turn(&mut actions);
         turn.compact = matches!(queued, Queued::Compact);
@@ -318,8 +336,15 @@ impl Parser {
                 }
                 self.send_interrupt(actions);
             }
-            (Request::Other, Some(error)) => tracing::debug!(%error, "codex refused a request"),
-            (Request::Compact | Request::Other, None) => {}
+            // The turn ended before the answer reached it.
+            (Request::Steer(input), Some(_)) if self.turn.is_none() => {
+                self.turn(actions);
+                self.start_turn(input, actions);
+            }
+            (Request::Steer(_) | Request::Other, Some(error)) => {
+                tracing::debug!(%error, "codex refused a request");
+            }
+            (Request::Compact | Request::Steer(_) | Request::Other, None) => {}
         }
     }
 
@@ -525,8 +550,15 @@ impl Parser {
         &mut self,
         approval_id: ApprovalId,
         decision: ApprovalDecision,
+        answers: Vec<Vec<String>>,
     ) -> Actions {
         let mut actions = Actions::default();
+        if let Some(index) = self.questions.iter().position(|q| q.id == approval_id) {
+            let asked = self.questions.remove(index);
+            self.answer(asked, decision, answers, &mut actions);
+            actions.event(resolved(approval_id, decision));
+            return actions;
+        }
         let Some(pending) = self.take_approval(|pending| pending.id == approval_id) else {
             return actions;
         };
@@ -536,6 +568,78 @@ impl Parser {
             .push(wire::response(&pending.rpc_id, response));
         actions.event(resolved(approval_id, decision));
         actions
+    }
+
+    // Codex's message as a question call, its questions asked on the card.
+    fn ask(&mut self, codex_id: &str, asked: Vec<Question>, actions: &mut Actions) {
+        let kind = ItemKind::ToolCall(questions::call(&asked));
+        let item = self.complete(codex_id, ItemStatus::Completed, kind, actions);
+        let approval = Approval {
+            id: ApprovalId::generate(),
+            session_id: self.session_id,
+            item_id: Some(item.id),
+            title: (asked.first())
+                .map(|question| question.question.clone())
+                .unwrap_or_default(),
+            detail: None,
+            requested_at: Timestamp::now(),
+            questions: asked.clone(),
+        };
+        self.questions.push(Asked {
+            id: approval.id,
+            item,
+            questions: asked,
+        });
+        actions.event(ThreadEvent::ApprovalRequested(approval));
+    }
+
+    // The answers go on the question call, and to Codex: into the running turn, else as a
+    // turn of their own. Skipped, the running turn hears so; a finished one is left be.
+    fn answer(
+        &mut self,
+        asked: Asked,
+        decision: ApprovalDecision,
+        answers: Vec<Vec<String>>,
+        actions: &mut Actions,
+    ) {
+        let answers = match decision {
+            ApprovalDecision::Allow | ApprovalDecision::AllowForSession => {
+                answer_map(&asked.questions, answers)
+            }
+            ApprovalDecision::Deny | ApprovalDecision::Unknown => json!({}),
+        };
+        let reply = questions::reply(&asked.questions, &answers);
+        if reply.is_some() {
+            let mut item = asked.item;
+            if let ItemKind::ToolCall(call) = &mut item.kind {
+                call.input["answers"] = answers;
+            }
+            actions.event(ThreadEvent::ItemCompleted(item));
+        }
+        let text = match (reply, &self.turn) {
+            (Some(text), _) => text,
+            (None, Some(_)) => SKIPPED.to_owned(),
+            (None, None) => return,
+        };
+        let input = wire::user_input(&[ContentBlock::Text { text }]);
+        let Some(thread_id) = self.thread_id.clone() else {
+            return;
+        };
+        match self.turn.as_ref().map(|turn| turn.codex_id.clone()) {
+            None => {
+                self.turn(actions);
+                self.start_turn(input, actions);
+            }
+            Some(Some(turn_id)) => {
+                let params = json!({
+                    "threadId": thread_id,
+                    "expectedTurnId": turn_id,
+                    "input": input,
+                });
+                self.request(Request::Steer(input), "turn/steer", params, actions);
+            }
+            Some(None) => tracing::debug!("no codex turn yet to take the answers"),
+        }
     }
 
     fn take_approval(&mut self, matches: impl Fn(&Pending) -> bool) -> Option<Pending> {
@@ -616,6 +720,11 @@ impl Parser {
             }
             return;
         }
+        // Its text only lists the questions, which become a call once it's complete.
+        if !questions::asked(item).is_empty() {
+            self.turn(actions).held.insert(codex_id.to_owned());
+            return;
+        }
         if item["phase"] == "final_answer" {
             let turn = self.turn(actions);
             if !turn.finals.is_empty() {
@@ -645,6 +754,12 @@ impl Parser {
             self.turn(actions).processes.remove(codex_id);
             self.tools_completed(codex_id, calls, actions);
             return;
+        }
+        // Not a final answer, though Codex marks it one.
+        let asked = questions::asked(item);
+        if !asked.is_empty() {
+            self.turn(actions).held.remove(codex_id);
+            return self.ask(codex_id, asked, actions);
         }
         if item["phase"] == "final_answer" {
             let text = item["text"].as_str().unwrap_or_default().trim();
@@ -1037,8 +1152,8 @@ impl Protocol for Parser {
             HarnessInput::ResolveApproval {
                 approval_id,
                 decision,
-                ..
-            } => self.resolve(approval_id, decision),
+                answers,
+            } => self.resolve(approval_id, decision, answers),
             HarnessInput::Stop => Actions::default(),
         }
     }

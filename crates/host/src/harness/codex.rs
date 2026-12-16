@@ -4,6 +4,7 @@ mod commands;
 mod generate;
 mod models;
 mod parser;
+mod questions;
 mod skills;
 mod tools;
 mod wire;
