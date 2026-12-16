@@ -9,13 +9,38 @@ use gpui::{AppContext, AsyncApp};
 
 const LIMIT: usize = 500;
 
+pub fn is_hidden(
+    name: &std::ffi::OsStr,
+    _metadata: impl FnOnce() -> Option<std::fs::Metadata>,
+) -> bool {
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        const FILE_ATTRIBUTE_HIDDEN: u32 = 0x2;
+        if _metadata().is_some_and(|md| md.file_attributes() & FILE_ATTRIBUTE_HIDDEN != 0) {
+            return true;
+        }
+    }
+    name.as_encoded_bytes().starts_with(b".")
+}
+
 pub struct Matches {
     pub paths: Vec<PathBuf>,
+    pub hidden: Vec<bool>,
     pub truncated: bool,
     pub incomplete: bool,
 }
 
 pub async fn search(root: PathBuf, query: String, cx: &mut AsyncApp) -> Matches {
+    search_with_hidden(root, query, true, cx).await
+}
+
+pub async fn search_with_hidden(
+    root: PathBuf,
+    query: String,
+    show_hidden: bool,
+    cx: &mut AsyncApp,
+) -> Matches {
     if !query.is_empty() {
         cx.background_executor()
             .timer(Duration::from_millis(140))
@@ -24,11 +49,13 @@ pub async fn search(root: PathBuf, query: String, cx: &mut AsyncApp) -> Matches 
     // Dropping the foreground task also stops a walk already running on a worker.
     let active = Arc::new(());
     let token = Arc::downgrade(&active);
-    cx.background_spawn(async move { find(&root, &query, || token.strong_count() == 0) })
-        .await
+    cx.background_spawn(
+        async move { find(&root, &query, show_hidden, || token.strong_count() == 0) },
+    )
+    .await
 }
 
-fn find(root: &Path, query: &str, cancelled: impl Fn() -> bool) -> Matches {
+fn find(root: &Path, query: &str, show_hidden: bool, cancelled: impl Fn() -> bool) -> Matches {
     let query = query.to_lowercase().replace('\\', "/");
     let words: Vec<_> = query.split_whitespace().collect();
     let mut best = BinaryHeap::new();
@@ -38,7 +65,11 @@ fn find(root: &Path, query: &str, cancelled: impl Fn() -> bool) -> Matches {
         .hidden(false)
         .require_git(false)
         .git_global(false)
-        .filter_entry(|entry| entry.depth() == 0 || entry.file_name() != ".git")
+        .filter_entry(move |entry| {
+            entry.depth() == 0
+                || (entry.file_name() != ".git"
+                    && (show_hidden || !is_hidden(entry.file_name(), || entry.metadata().ok())))
+        })
         .build();
     for entry in walker {
         if cancelled() {
@@ -68,18 +99,21 @@ fn find(root: &Path, query: &str, cancelled: impl Fn() -> bool) -> Matches {
         } else {
             3
         };
-        best.push((rank, entry.depth(), key, path.to_owned()));
+        let hidden = show_hidden && is_hidden(entry.file_name(), || entry.metadata().ok());
+        best.push((rank, entry.depth(), key, path.to_owned(), hidden));
         if best.len() > LIMIT {
             best.pop();
             truncated = true;
         }
     }
+    let (paths, hidden) = best
+        .into_sorted_vec()
+        .into_iter()
+        .map(|(_, _, _, path, hidden)| (path, hidden))
+        .unzip();
     Matches {
-        paths: best
-            .into_sorted_vec()
-            .into_iter()
-            .map(|(_, _, _, path)| path)
-            .collect(),
+        paths,
+        hidden,
         truncated,
         incomplete,
     }
@@ -98,10 +132,27 @@ mod tests {
             fs::write(root.join(format!("index.{i}")), "").unwrap();
         }
         fs::write(root.join("index"), "").unwrap();
-        let matches = find(root, "index", || false);
+        let matches = find(root, "index", true, || false);
         assert!(matches.truncated);
         assert_eq!(matches.paths.len(), LIMIT);
         assert_eq!(matches.paths[0], Path::new("index"));
+    }
+
+    #[test]
+    fn hidden_files_and_subtrees_are_optional() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path();
+        fs::create_dir(root.join(".config")).unwrap();
+        for path in [".env", ".config/settings", "visible"] {
+            fs::write(root.join(path), "").unwrap();
+        }
+        assert_eq!(
+            find(root, "", false, || false).paths,
+            [Path::new("visible")]
+        );
+        let matches = find(root, "", true, || false);
+        assert_eq!(matches.paths.len(), 3);
+        assert_eq!(matches.hidden, [true, false, false]);
     }
 
     #[test]
@@ -115,7 +166,7 @@ mod tests {
         fs::write(root.join(".gitignore"), "/target\n").unwrap();
         fs::write(root.join(".env"), "").unwrap();
         fs::write(root.join("lib.rs-dir/main.rs"), "").unwrap();
-        let paths = |query| find(root, query, || false).paths;
+        let paths = |query| find(root, query, true, || false).paths;
         assert_eq!(paths("SRC\\lib"), [Path::new("src/lib.rs")]);
         assert_eq!(paths("src RS"), [Path::new("src/lib.rs")]);
         assert_eq!(paths(".env"), [Path::new(".env")]);
@@ -128,6 +179,6 @@ mod tests {
             ]
         );
         assert!(paths("absent").is_empty());
-        assert!(find(root, "lib", || true).paths.is_empty());
+        assert!(find(root, "lib", true, || true).paths.is_empty());
     }
 }

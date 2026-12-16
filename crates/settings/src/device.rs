@@ -62,6 +62,8 @@ pub struct WorkbenchState {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub file_tree_width: Option<f32>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub file_tree_show_hidden: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub right_tabs: Option<Vec<String>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub right_active_tab: Option<usize>,

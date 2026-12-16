@@ -14,6 +14,7 @@ use gpui::{
     Window, div, img, prelude::FluentBuilder, px, uniform_list,
 };
 use notify::{EventKind, RecommendedWatcher, RecursiveMode, Watcher, event::ModifyKind};
+use settings::Settings;
 use theme::ActiveTheme;
 use ui::{
     Button, ButtonSize, ButtonVariant, Color, ContextMenu, Icon, IconName, IconSize, InputSize,
@@ -58,6 +59,7 @@ impl Changes {
 }
 
 struct Entry {
+    hidden: bool,
     path: PathBuf,
     name: SharedString,
     directory: bool,
@@ -73,7 +75,9 @@ fn entries(path: &Path) -> io::Result<Vec<Entry>> {
         }
         let directory = item.file_type()?.is_dir();
         let name = item.file_name().to_string_lossy().into_owned();
+        let hidden = file_search::is_hidden(&item.file_name(), || item.metadata().ok());
         entries.push(Entry {
+            hidden,
             icon: assets::file_icon(&name, directory),
             path: item.path(),
             name: name.into(),
@@ -174,6 +178,7 @@ fn rename_entry(from: &Path, name: &str) -> io::Result<()> {
 }
 
 pub(crate) struct FileTree {
+    show_hidden: bool,
     root: Option<PathBuf>,
     open: HashMap<PathBuf, Directory>,
     rows: Vec<(usize, Row)>,
@@ -217,6 +222,11 @@ impl FileTree {
         cx.observe(&Workspace::global(cx), |this, _, cx| this.sync(cx))
             .detach();
         let mut tree = Self {
+            show_hidden: cx
+                .device_settings()
+                .workbench
+                .file_tree_show_hidden
+                .unwrap_or(false),
             root: None,
             open: HashMap::new(),
             rows: Vec::new(),
@@ -369,6 +379,15 @@ impl FileTree {
         self.input.focus_handle(cx).is_focused(window)
     }
 
+    fn toggle_hidden(&mut self, cx: &mut Context<Self>) {
+        self.show_hidden = !self.show_hidden;
+        cx.update_device_settings(|settings| {
+            settings.workbench.file_tree_show_hidden = Some(self.show_hidden);
+        });
+        self.rebuild(cx);
+        self.search(cx);
+    }
+
     fn search(&mut self, cx: &mut Context<Self>) {
         self.search_task = None;
         self.matches = None;
@@ -381,8 +400,9 @@ impl FileTree {
             return;
         }
         self.results_scroll = UniformListScrollHandle::new();
+        let show_hidden = self.show_hidden;
         self.search_task = Some(cx.spawn(async move |this, cx| {
-            let matches = file_search::search(root, query, cx).await;
+            let matches = file_search::search_with_hidden(root, query, show_hidden, cx).await;
             this.update(cx, |this, cx| {
                 this.search_task = None;
                 this.matches = Some(matches);
@@ -420,7 +440,7 @@ impl FileTree {
     fn rebuild(&mut self, cx: &mut Context<Self>) {
         self.rows.clear();
         if let Some(root) = &self.root {
-            flatten(root, 0, &self.open, &mut self.rows);
+            flatten(root, 0, self.show_hidden, &self.open, &mut self.rows);
             if let Some(draft) = &self.draft {
                 let at =
                     if draft.parent == *root {
@@ -756,6 +776,7 @@ impl FileTree {
                 None => line.child(
                     div().ml(px(6.)).min_w_0().child(
                         Text::new(item.name.clone())
+                            .color(entry_color(item.hidden))
                             .size(TextSize::Small)
                             .truncate(true),
                     ),
@@ -770,7 +791,8 @@ impl FileTree {
     }
 
     fn result(&self, index: usize, cx: &Context<Self>) -> AnyElement {
-        let path = &self.matches.as_ref().unwrap().paths[index];
+        let matches = self.matches.as_ref().unwrap();
+        let path = &matches.paths[index];
         let name = path.file_name().unwrap().to_string_lossy();
         let parent = path.parent().unwrap().to_string_lossy();
         let hover = cx.theme().colors.hover;
@@ -799,6 +821,7 @@ impl FileTree {
                     .flex_col()
                     .child(
                         Text::new(name.into_owned())
+                            .color(entry_color(matches.hidden[index]))
                             .size(TextSize::Small)
                             .truncate(true),
                     )
@@ -823,6 +846,10 @@ impl FileTree {
         let menu_open = self.menu_path.as_ref() == Some(&target.path);
         entry_menu(target, line, menu_open, cx)
     }
+}
+
+fn entry_color(hidden: bool) -> Color {
+    if hidden { Color::Muted } else { Color::Default }
 }
 
 fn entry_menu(
@@ -855,7 +882,7 @@ fn entry_menu(
             })
             .ok();
     })
-    .menu(move |_, _| file_menu(this.clone(), target.clone()))
+    .menu(move |_, cx| file_menu(this.clone(), target.clone(), cx))
     .into_any_element()
 }
 
@@ -887,7 +914,17 @@ fn on_target(
     }
 }
 
-fn file_menu(this: WeakEntity<FileTree>, target: Target) -> Menu {
+fn hidden_files_item(this: &WeakEntity<FileTree>, cx: &App) -> MenuItem {
+    let this = this.clone();
+    MenuItem::new("Show Hidden Files")
+        .icon(IconName::Eye)
+        .checked(this.upgrade().is_some_and(|tree| tree.read(cx).show_hidden))
+        .on_click(move |_, cx| {
+            this.update(cx, FileTree::toggle_hidden).ok();
+        })
+}
+
+fn file_menu(this: WeakEntity<FileTree>, target: Target, cx: &App) -> Menu {
     let action = |f: TargetAction| on_target(&this, &target, f);
     Menu::new()
         .item(
@@ -935,6 +972,8 @@ fn file_menu(this: WeakEntity<FileTree>, target: Target) -> Menu {
                 })),
         )
         .separator()
+        .item(hidden_files_item(&this, cx))
+        .separator()
         .item(MenuItem::new("Rename").icon(IconName::Pen).on_click(action(
             |this, target, window, cx| this.start_rename(target.path.clone(), window, cx),
         )))
@@ -976,6 +1015,7 @@ fn stale_children(dir: &Path, open: &HashMap<PathBuf, Directory>) -> Vec<PathBuf
 fn flatten(
     path: &Path,
     depth: usize,
+    show_hidden: bool,
     open: &HashMap<PathBuf, Directory>,
     rows: &mut Vec<(usize, Row)>,
 ) {
@@ -983,15 +1023,18 @@ fn flatten(
         None => return,
         Some(Directory::Loading { .. }) => "Loading…",
         Some(Directory::Failed) => "Cannot read folder",
-        Some(Directory::Ready(items)) if items.is_empty() => "Empty folder",
         Some(Directory::Ready(items)) => {
-            for item in items {
+            let start = rows.len();
+            for item in items.iter().filter(|item| show_hidden || !item.hidden) {
                 rows.push((depth, Row::Item(item.clone())));
                 if item.directory {
-                    flatten(&item.path, depth + 1, open, rows);
+                    flatten(&item.path, depth + 1, show_hidden, open, rows);
                 }
             }
-            return;
+            if rows.len() > start {
+                return;
+            }
+            "Empty folder"
         }
     };
     rows.push((depth, Row::Hint(hint)));
@@ -1070,14 +1113,32 @@ impl Render for FileTree {
                         ),
                     )
                     .when(self.root.is_some(), |header| {
-                        header.child(
-                            Button::new("refresh-files")
-                                .variant(ButtonVariant::Ghost)
-                                .size(ButtonSize::Small)
-                                .icon(IconName::Refresh)
-                                .with_tooltip(Tooltip::new("Refresh file tree"))
-                                .on_click(cx.listener(|this, _, _, cx| this.reset(cx))),
-                        )
+                        header
+                            .child(
+                                Button::new("toggle-hidden-files")
+                                    .variant(ButtonVariant::Ghost)
+                                    .size(ButtonSize::Small)
+                                    .icon(if self.show_hidden {
+                                        IconName::Eye
+                                    } else {
+                                        IconName::EyeClosed
+                                    })
+                                    .selected(self.show_hidden)
+                                    .with_tooltip(Tooltip::new(if self.show_hidden {
+                                        "Hide hidden files"
+                                    } else {
+                                        "Show hidden files"
+                                    }))
+                                    .on_click(cx.listener(|this, _, _, cx| this.toggle_hidden(cx))),
+                            )
+                            .child(
+                                Button::new("refresh-files")
+                                    .variant(ButtonVariant::Ghost)
+                                    .size(ButtonSize::Small)
+                                    .icon(IconName::Refresh)
+                                    .with_tooltip(Tooltip::new("Refresh file tree"))
+                                    .on_click(cx.listener(|this, _, _, cx| this.reset(cx))),
+                            )
                     }),
             )
             .when(self.root.is_some(), |el| {
@@ -1129,7 +1190,7 @@ impl Render for FileTree {
                     .child(Scrollbar::vertical(&scroll.0.borrow().base_handle))
                     .when_some(self.root.clone(), |menu, root| {
                         let this = cx.entity().downgrade();
-                        menu.menu(move |_, _| tree_menu(this.clone(), root.clone()))
+                        menu.menu(move |_, cx| tree_menu(this.clone(), root.clone(), cx))
                     }),
             )
             .child(self.delete_dialog(cx))
@@ -1183,7 +1244,7 @@ impl FileTree {
     }
 }
 
-fn tree_menu(this: WeakEntity<FileTree>, root: PathBuf) -> Menu {
+fn tree_menu(this: WeakEntity<FileTree>, root: PathBuf, cx: &App) -> Menu {
     let target = Target {
         path: root,
         directory: true,
@@ -1213,6 +1274,7 @@ fn tree_menu(this: WeakEntity<FileTree>, root: PathBuf) -> Menu {
                 })),
         )
         .separator()
+        .item(hidden_files_item(&this, cx))
         .item(
             MenuItem::new("Refresh")
                 .icon(IconName::Refresh)
@@ -1238,11 +1300,11 @@ mod tests {
             |dir: &Path| Directory::Ready(entries(dir).unwrap().into_iter().map(Rc::new).collect());
         let mut open = HashMap::from([(root.to_owned(), read(root))]);
         let mut rows = Vec::new();
-        flatten(root, 0, &open, &mut rows);
+        flatten(root, 0, true, &open, &mut rows);
         assert_eq!(rows.len(), 4);
         open.insert(src.clone(), read(&src));
         rows.clear();
-        flatten(root, 0, &open, &mut rows);
+        flatten(root, 0, true, &open, &mut rows);
         let names = rows
             .iter()
             .map(|(depth, row)| match row {
@@ -1260,6 +1322,26 @@ mod tests {
                 (0, "README.md")
             ]
         );
+    }
+
+    #[test]
+    fn hiding_dotfiles_skips_open_hidden_folders() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path();
+        let config = root.join(".config");
+        fs::create_dir(&config).unwrap();
+        fs::write(config.join("settings"), "").unwrap();
+        fs::write(root.join(".env"), "").unwrap();
+        let open = HashMap::from([
+            (root.to_owned(), directory(root, entries(root))),
+            (config.clone(), directory(&config, entries(&config))),
+        ]);
+        let mut rows = Vec::new();
+        flatten(root, 0, false, &open, &mut rows);
+        assert!(matches!(rows.as_slice(), [(0, Row::Hint("Empty folder"))]));
+        rows.clear();
+        flatten(root, 0, true, &open, &mut rows);
+        assert_eq!(rows.len(), 3);
     }
 
     #[test]
