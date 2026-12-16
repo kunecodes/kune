@@ -1,5 +1,6 @@
 mod approvals;
 mod cli;
+mod commands;
 mod models;
 mod parser;
 mod skills;

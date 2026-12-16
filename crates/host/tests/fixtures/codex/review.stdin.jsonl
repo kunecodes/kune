@@ -1,0 +1,5 @@
+{"id":0,"method":"initialize","params":{"clientInfo":{"name":"kune","title":"Kune","version":"0.0.0"},"capabilities":{"experimentalApi":true,"requestAttestation":false}}}
+{"method":"initialized"}
+{"id":1,"method":"thread/start","params":{"cwd":"C:\\repo","approvalPolicy":"never","sandbox":"read-only","model":"gpt-6-luna"}}
+{"id":2,"method":"turn/start","params":{"threadId":"01a28036-1c25-71f0-aea9-2f16b6134a0e","input":[{"type":"text","text":"Reply with exactly: ok","text_elements":[]}],"effort":"low"}}
+{"id":3,"method":"review/start","params":{"threadId":"01a28036-1c25-71f0-aea9-2f16b6134a0e","target":{"type":"uncommittedChanges"}}}

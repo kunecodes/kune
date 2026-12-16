@@ -40,6 +40,7 @@ const ERROR: Fixture = fixture!("error");
 const IMAGE: Fixture = fixture!("image");
 const COMPACT: Fixture = fixture!("compact");
 const QUESTION: Fixture = fixture!("question");
+const REVIEW: Fixture = fixture!("review");
 
 // The recordings ran here.
 const CWD: &str = "C:\\repo";
@@ -160,6 +161,12 @@ fn replay(fixture: &Fixture) -> Replay {
                 "thread/compact/start" => {
                     let content = vec![ContentBlock::Text {
                         text: "/compact".into(),
+                    }];
+                    take(parser.send(content), &mut outputs);
+                }
+                "review/start" => {
+                    let content = vec![ContentBlock::Text {
+                        text: "/review".into(),
                     }];
                     take(parser.send(content), &mut outputs);
                 }
@@ -611,13 +618,88 @@ fn compact_is_a_turn_of_its_own_with_the_context_before_and_after() {
 }
 
 #[test]
-fn only_a_leading_compact_compacts() {
+fn a_review_is_a_turn_answered_with_the_review() {
+    let replay = replay(&REVIEW);
+    let review = &replay.texts()[1];
+    assert_eq!(replay.texts().len(), 2);
+    assert!(review.contains("[P1] Divide the sum by the number of values"));
+    // The reviewer's own message, started empty and never ended, leaves nothing.
+    assert!(!(replay.state.items.iter()).any(|item| matches!(
+        &item.kind,
+        ItemKind::AssistantMessage { text } if text.is_empty()
+    )));
+    let user: Vec<&Vec<ContentBlock>> = (replay.state.items.iter())
+        .filter_map(|item| match &item.kind {
+            ItemKind::UserMessage { content } => Some(content),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(user.len(), 2);
+    assert!((replay.state.items.iter()).any(|item| matches!(item.kind, ItemKind::ToolCall(_))));
+    let review_start = (replay.written.iter())
+        .find(|line| line["method"] == "review/start")
+        .unwrap();
+    assert_eq!(
+        review_start["params"]["target"],
+        json!({ "type": "uncommittedChanges" })
+    );
+    assert_eq!(replay.usages().len(), 2);
+}
+
+#[test]
+fn review_and_init_are_sent_as_codex_runs_them() {
     let text = |text: &str| vec![ContentBlock::Text { text: text.into() }];
-    assert!(is_compact(&text("/compact")));
-    assert!(is_compact(&text(" /compact keep the plan")));
-    assert!(!is_compact(&text("/compacting")));
-    assert!(!is_compact(&text("see /compact")));
-    assert!(!is_compact(&[]));
+    let mut parser = ready();
+    let written = parser.send(text("/review the auth code")).stdin;
+    let review = json(&written[0]);
+    assert_eq!(review["method"], "review/start");
+    assert_eq!(
+        review["params"]["target"],
+        json!({ "type": "custom", "instructions": "the auth code" })
+    );
+
+    let mut parser = ready();
+    let actions = parser.send(text("/init"));
+    let start = json(&actions.stdin[0]);
+    assert_eq!(start["method"], "turn/start");
+    let sent = start["params"]["input"][0]["text"].as_str().unwrap();
+    assert!(sent.starts_with("Create an AGENTS.md file"), "{sent}");
+    assert!(actions.outputs.iter().any(|output| matches!(
+        output,
+        HarnessOutput::Event(ThreadEvent::ItemCompleted(Item { kind: ItemKind::UserMessage { content }, .. }))
+            if *content == text("/init")
+    )));
+}
+
+#[test]
+fn a_message_opens_with_its_first_text() {
+    let mut parser = ready();
+    let notify = |method: &str, params: Value| line(json!({ "method": method, "params": params }));
+    let item = |text: &str| json!({ "type": "agentMessage", "id": "m1", "text": text });
+    let mut outputs = parser
+        .line(&notify(
+            "item/started",
+            json!({ "threadId": "t1", "item": item("") }),
+        ))
+        .outputs;
+    assert!(outputs.is_empty());
+    let delta = json!({ "threadId": "t1", "itemId": "m1", "delta": "hi" });
+    outputs.extend(
+        parser
+            .line(&notify("item/agentMessage/delta", delta))
+            .outputs,
+    );
+    let done = json!({ "threadId": "t1", "item": item("hi") });
+    outputs.extend(parser.line(&notify("item/completed", done)).outputs);
+    assert_eq!(
+        labels(&outputs),
+        [
+            "turn_started",
+            "started assistant",
+            "delta",
+            "completed assistant"
+        ]
+    );
 }
 
 #[test]

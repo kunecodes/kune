@@ -307,6 +307,23 @@ const scenarios: Scenario[] = [
     },
   },
   {
+    name: "review",
+    async run({ s, cwd }) {
+      const thread = await startThread(s, cwd, { sandbox: "read-only" });
+      await turn(s, thread, [text("Reply with exactly: ok")]);
+      const file = join(cwd, "math.js");
+      writeFileSync(file, "export function average(xs) {\n  return xs.reduce((a, b) => a + b, 0) / (xs.length - 1);\n}\n");
+      try {
+        const done = s.method("turn/completed");
+        const reply = await s.request("review/start", { threadId: thread, target: { type: "uncommittedChanges" } });
+        if (!reply.error) await done;
+        await sleep(1000);
+      } finally {
+        rmSync(file, { force: true });
+      }
+    },
+  },
+  {
     name: "question",
     async run({ s, cwd }) {
       s.onServerRequest = (msg) => {

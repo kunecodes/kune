@@ -151,9 +151,9 @@ impl Outgoing {
         })
     }
 
-    fn auto_title(&self) -> Option<AutoTitle> {
+    fn auto_title(&self, harness: &HarnessId) -> Option<AutoTitle> {
         let text = self.draft.value().trim();
-        if let Some((range, command)) = command_menu::leading(text)
+        if let Some((range, command)) = command_menu::leading_for(harness, text)
             && text[range.end..].trim().is_empty()
             && self.attachments.is_empty()
         {
@@ -737,19 +737,16 @@ impl ThreadView {
             .items()
             .iter()
             .any(|item| matches!(item.kind, ItemKind::UserMessage { .. }));
-        let untitled = self
-            .host_store
-            .read(cx)
-            .thread(opened.thread_id)
-            .is_some_and(|thread| thread.title == DEFAULT_THREAD_TITLE);
+        let thread = self.host_store.read(cx).thread(opened.thread_id)?;
+        let untitled = thread.title == DEFAULT_THREAD_TITLE;
         (first_message && untitled)
-            .then(|| outgoing.auto_title())
+            .then(|| outgoing.auto_title(&thread.harness))
             .flatten()
     }
 
     fn start_thread(&mut self, draft: Draft, outgoing: Outgoing, cx: &mut Context<Self>) {
         let project_id = draft.project_id;
-        let title = outgoing.auto_title();
+        let title = outgoing.auto_title(&draft.harness);
         let created = Client::global(cx).create_thread(
             project_id,
             draft.harness,

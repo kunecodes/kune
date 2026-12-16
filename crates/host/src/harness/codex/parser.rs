@@ -10,7 +10,12 @@ use protocol::{
 };
 use serde_json::{Value, json};
 
-use super::{approvals, cli::initialize_params, tools, wire};
+use super::{
+    approvals,
+    cli::initialize_params,
+    commands::{self, Command},
+    tools, wire,
+};
 use crate::harness::{
     HarnessInput, HarnessOutput,
     process::{Actions, Protocol},
@@ -55,6 +60,7 @@ pub(super) struct Parser {
 enum Queued {
     Turn(Vec<Value>),
     Compact,
+    Review(Value),
 }
 
 struct Pending {
@@ -188,10 +194,7 @@ impl Parser {
 
     pub(super) fn send(&mut self, content: Vec<ContentBlock>) -> Actions {
         let mut actions = Actions::default();
-        let queued = match is_compact(&content) {
-            true => Queued::Compact,
-            false => Queued::Turn(wire::user_input(&content)),
-        };
+        let queued = queued(&content);
         let turn = self.turn(&mut actions);
         turn.compact = matches!(queued, Queued::Compact);
         let turn_id = turn.id;
@@ -214,6 +217,11 @@ impl Parser {
             Queued::Compact => {
                 let params = json!({ "threadId": self.thread_id });
                 self.request(Request::Compact, "thread/compact/start", params, actions);
+            }
+            // Its reply names the turn, as `turn/start`'s does.
+            Queued::Review(target) => {
+                let params = json!({ "threadId": self.thread_id, "target": target });
+                self.request(Request::StartTurn, "review/start", params, actions);
             }
         }
     }
@@ -616,8 +624,12 @@ impl Parser {
             }
         }
         let kind = match item["type"].as_str() {
-            Some("agentMessage") => ItemKind::AssistantMessage {
-                text: item["text"].as_str().unwrap_or_default().to_owned(),
+            // Opened with its first text: a review's own answer never gets any, and never ends.
+            Some("agentMessage") => match item["text"].as_str().unwrap_or_default() {
+                "" => return,
+                text => ItemKind::AssistantMessage {
+                    text: text.to_owned(),
+                },
             },
             Some("contextCompaction") => ItemKind::Compaction(self.compaction(actions)),
             _ => return,
@@ -645,9 +657,15 @@ impl Parser {
         }
         let kind = match item["type"].as_str() {
             // Its final text, which a retried stream may have changed.
-            Some("agentMessage") => ItemKind::AssistantMessage {
-                text: item["text"].as_str().unwrap_or_default().to_owned(),
-            },
+            Some("agentMessage") => {
+                let text = item["text"].as_str().unwrap_or_default();
+                if text.is_empty() && self.open_item(codex_id).is_none() {
+                    return;
+                }
+                ItemKind::AssistantMessage {
+                    text: text.to_owned(),
+                }
+            }
             Some("contextCompaction") => return self.compacted(codex_id, actions),
             Some("reasoning") => {
                 let text = match joined(&item["summary"]) {
@@ -765,6 +783,17 @@ impl Parser {
         else {
             return;
         };
+        if text.is_empty() {
+            return;
+        }
+        let turn = self.turn(actions);
+        // Not one held back, or done.
+        if !turn.items.contains_key(codex_id) && !turn.held.contains(codex_id) {
+            let kind = ItemKind::AssistantMessage {
+                text: String::new(),
+            };
+            self.open(codex_id, kind, actions);
+        }
         self.append(codex_id, text, actions);
     }
 
@@ -1040,14 +1069,22 @@ fn error_message(error: &Value) -> Option<String> {
     (!full.is_empty()).then_some(full)
 }
 
-// Codex compacts without instructions, so anything after `/compact` goes unsaid.
-fn is_compact(content: &[ContentBlock]) -> bool {
-    let Some(ContentBlock::Text { text }) = content.first() else {
-        return false;
-    };
-    let text = text.trim_start();
-    text.strip_prefix("/compact")
-        .is_some_and(|rest| rest.is_empty() || rest.starts_with(char::is_whitespace))
+// What a message asks of Codex: a turn with its input, or one of Kune's commands, read from
+// the text Codex would get (file refs as paths, the attachments listed).
+fn queued(content: &[ContentBlock]) -> Queued {
+    let mut input = wire::user_input(content);
+    let command = (input.first())
+        .and_then(|first| first["text"].as_str())
+        .and_then(commands::parse);
+    match command {
+        Some(Command::Compact) => Queued::Compact,
+        Some(Command::Review(target)) => Queued::Review(target),
+        Some(Command::Init(prompt)) => {
+            input[0]["text"] = json!(prompt);
+            Queued::Turn(input)
+        }
+        None => Queued::Turn(input),
+    }
 }
 
 fn workspace_write() -> Value {
