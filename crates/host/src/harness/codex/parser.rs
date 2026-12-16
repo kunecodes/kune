@@ -16,6 +16,10 @@ use crate::harness::{
 // it, which Kune declines.
 const APPROVAL_POLICY: &str = "on-request";
 const SANDBOX: &str = "workspace-write";
+// What fast mode is on models with the `fast` speed tier.
+const FAST_TIER: &str = "fast";
+// Reasoning summaries as the model likes; some providers refuse `detailed`.
+const SUMMARY: &str = "auto";
 
 pub(super) struct Parser {
     session_id: SessionId,
@@ -259,6 +263,7 @@ impl Parser {
             "cwd": self.cwd.to_string_lossy(),
             "approvalPolicy": APPROVAL_POLICY,
             "sandbox": SANDBOX,
+            "serviceTier": self.service_tier(),
         });
         if let Some(model) = &self.config.model {
             params["model"] = json!(model);
@@ -293,8 +298,14 @@ impl Parser {
         }
     }
 
+    // Codex keeps a turn's settings for the turns after it, so each one carries them all.
     fn start_turn(&mut self, input: Vec<Value>, actions: &mut Actions) {
-        let mut params = json!({ "threadId": self.thread_id, "input": input });
+        let mut params = json!({
+            "threadId": self.thread_id,
+            "input": input,
+            "summary": SUMMARY,
+            "serviceTier": self.service_tier(),
+        });
         if let Some(model) = &self.config.model {
             params["model"] = json!(model);
         }
@@ -302,6 +313,14 @@ impl Parser {
             params["effort"] = json!(effort);
         }
         self.request(Request::StartTurn, "turn/start", params, actions);
+    }
+
+    // `null` clears what an earlier turn set.
+    fn service_tier(&self) -> Value {
+        match self.config.fast_mode {
+            true => json!(FAST_TIER),
+            false => Value::Null,
+        }
     }
 
     fn send_interrupt(&mut self, actions: &mut Actions) {

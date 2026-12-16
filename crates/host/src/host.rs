@@ -124,6 +124,7 @@ fn take<T>(slot: &Mutex<Option<T>>) -> Option<T> {
 /// Shutting the runtime down drops every connection task, which closes the clients' `rx`.
 fn run(runtime: Runtime, stop: oneshot::Receiver<()>, core: Shared) {
     tracing::info!("host started");
+    runtime.spawn(providers::load(core.clone()));
     runtime.block_on(async {
         let _ = stop.await;
     });

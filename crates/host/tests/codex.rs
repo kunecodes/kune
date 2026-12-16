@@ -15,7 +15,8 @@ use std::{
 use common::{fake_cli::*, *};
 use host::{Codex, Harness, HarnessInput, HarnessOutput, HarnessSession, StartOptions};
 use protocol::{
-    EndReason, HarnessAccount, HarnessId, ItemKind, RunConfig, ThreadEvent, ThreadId, ThreadState,
+    EndReason, HarnessAccount, HarnessId, HostEvent, ItemKind, RunConfig, ThreadEvent, ThreadId,
+    ThreadState,
 };
 use serde_json::{Value, json};
 
@@ -32,6 +33,9 @@ const TESTS: &[(&str, Test)] = &[
     }),
     ("reports_its_version_and_account", || {
         Box::pin(reports_its_version_and_account())
+    }),
+    ("the_host_lists_codex_models_once_started", || {
+        Box::pin(the_host_lists_codex_models_once_started())
     }),
     ("exits_completed_or_crashed", || {
         Box::pin(exits_completed_or_crashed())
@@ -122,6 +126,7 @@ fn fake_app_server() -> ExitCode {
                         json!({ "id": id, "result": { "userAgent": "kune/9.9.9" } })
                     }
                     Some("account/read") => json!({ "id": id, "result": ACCOUNT.clone() }),
+                    Some("model/list") => json!({ "id": id, "result": MODELS.clone() }),
                     _ => json!({ "id": id, "error": { "code": -32601, "message": "no" } }),
                 };
                 writeln!(stdout, "{reply}").unwrap();
@@ -136,6 +141,20 @@ static ACCOUNT: std::sync::LazyLock<Value> = std::sync::LazyLock::new(|| {
     json!({
         "account": { "type": "chatgpt", "email": "fake@example.com", "planType": "plus" },
         "requiresOpenaiAuth": true,
+    })
+});
+
+static MODELS: std::sync::LazyLock<Value> = std::sync::LazyLock::new(|| {
+    let efforts = json!([{ "reasoningEffort": "low" }, { "reasoningEffort": "high" }]);
+    json!({
+        "data": [
+            {
+                "model": "big", "displayName": "Big", "supportedReasoningEfforts": efforts,
+                "defaultReasoningEffort": "low", "additionalSpeedTiers": ["fast"], "isDefault": true,
+            },
+            { "model": "small", "displayName": "Small", "isDefault": false },
+        ],
+        "nextCursor": null,
     })
 });
 
@@ -257,8 +276,31 @@ async fn reports_its_version_and_account() {
     let info = codex.info();
     assert!(info.available);
     assert_eq!(info.version.as_deref(), Some("9.9.9"));
+    let models: Vec<&str> = info.models.iter().map(|m| m.id.as_str()).collect();
+    assert_eq!(models, ["big", "small"]);
+    assert_eq!(info.default_model.as_deref(), Some("big"));
     let exe = std::env::current_exe().unwrap();
     assert!(same_dir(info.status.path.unwrap().as_path(), exe.as_path()));
+}
+
+// No check needed: the host loads them when it starts, and says so with `HarnessUpdated`.
+async fn the_host_lists_codex_models_once_started() {
+    let (_dir, host) = start_with(|config| config.harness(fake()));
+    let mut client = Client::connect(&host).await;
+    let mut harnesses = client.subscribe().await.harnesses;
+    while harnesses[0].models.is_empty() {
+        let HostEvent::HarnessUpdated(info) = client.event().await else {
+            continue;
+        };
+        harnesses = vec![info];
+    }
+    let codex = &harnesses[0];
+    assert_eq!(codex.default_model.as_deref(), Some("big"));
+    let config = codex.fit(&RunConfig::default());
+    assert_eq!(config.model.as_deref(), Some("big"));
+    assert_eq!(config.effort, Some(protocol::Effort::Low));
+    assert!(codex.models[0].fast_mode && !codex.models[1].fast_mode);
+    host.shutdown().await;
 }
 
 async fn exits_completed_or_crashed() {
@@ -357,6 +399,7 @@ async fn the_real_cli_answers_and_stops() {
         config: RunConfig {
             model: Some("gpt-6-luna".into()),
             effort: Some(protocol::Effort::Low),
+            fast_mode: true,
             ..RunConfig::default()
         },
         ..options(dir.path())

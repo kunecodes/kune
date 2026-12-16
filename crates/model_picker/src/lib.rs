@@ -43,6 +43,7 @@ pub fn init(cx: &mut App) {
 }
 
 type OnChange = Rc<dyn Fn(&RunConfig, &mut Window, &mut App)>;
+type OnSwitch = Rc<dyn Fn(&HarnessId, &RunConfig, &mut Window, &mut App)>;
 type TriggerFn = Box<dyn FnOnce(&TriggerState, &App) -> AnyElement>;
 
 pub struct TriggerState<'a> {
@@ -55,12 +56,14 @@ pub struct TriggerState<'a> {
 
 // A model chip and its card: the harness's models (starred first) with a search above and the
 // picked model's fast mode and effort below, each opening its choices in a card beside it.
-// Picking a model keeps the card open so its effort can be set next.
+// Picking a model keeps the card open so its effort can be set next. With `switchable`, other
+// harnesses' models are listed too, and picking one switches harness.
 #[derive(IntoElement)]
 pub struct ModelPicker {
     id: ElementId,
     harness: HarnessInfo,
     config: RunConfig,
+    harnesses: Vec<HarnessInfo>,
     radius: Pixels,
     model_only: bool,
     slim: bool,
@@ -68,6 +71,7 @@ pub struct ModelPicker {
     align: Align,
     trigger: Option<TriggerFn>,
     on_change: Option<OnChange>,
+    on_switch: Option<OnSwitch>,
 }
 
 impl ModelPicker {
@@ -77,6 +81,7 @@ impl ModelPicker {
             id: id.into(),
             harness,
             config,
+            harnesses: Vec::new(),
             radius: px(6.),
             model_only: false,
             slim: false,
@@ -84,7 +89,21 @@ impl ModelPicker {
             align: Align::End,
             trigger: None,
             on_change: None,
+            on_switch: None,
         }
+    }
+
+    // Every harness to pick from, in the order they're listed (the current one among them).
+    // `on_switch` gets another harness and its fitted config, keeping the effort, fast mode
+    // and access where it takes them.
+    pub fn switchable(
+        mut self,
+        harnesses: Vec<HarnessInfo>,
+        on_switch: impl Fn(&HarnessId, &RunConfig, &mut Window, &mut App) + 'static,
+    ) -> Self {
+        self.harnesses = harnesses;
+        self.on_switch = Some(Rc::new(on_switch));
+        self
     }
 
     pub fn radius(mut self, radius: Pixels) -> Self {
@@ -133,12 +152,21 @@ impl RenderOnce for ModelPicker {
         };
         let key = ElementId::NamedChild(Arc::new(self.id.clone()), "model-picker".into());
         let state = window.use_keyed_state(key, cx, State::new);
+        let mut harnesses: Vec<HarnessInfo> = (self.harnesses.into_iter())
+            .filter(|harness| !harness.models.is_empty())
+            .collect();
+        match harnesses.iter().position(|h| h.id == self.harness.id) {
+            Some(ix) => harnesses[ix] = self.harness.clone(),
+            None => harnesses.insert(0, self.harness.clone()),
+        }
         let props = Rc::new(Props {
             harness: self.harness,
+            harnesses,
             config: self.config,
             model,
             model_only: self.model_only,
             on_change: self.on_change,
+            on_switch: self.on_switch,
         });
         let (open, anchor) = state.update(cx, |state, _| {
             state.props = Some(props.clone());
@@ -182,15 +210,20 @@ impl RenderOnce for ModelPicker {
 
 struct Props {
     harness: HarnessInfo,
+    // Those with models, the current one among them.
+    harnesses: Vec<HarnessInfo>,
     // Fitted to the harness.
     config: RunConfig,
     model: ModelInfo,
     model_only: bool,
     on_change: Option<OnChange>,
+    on_switch: Option<OnSwitch>,
 }
 
 #[derive(Clone)]
 struct Row {
+    // Its index in `Props::harnesses`.
+    harness: usize,
     model: ModelInfo,
     starred: bool,
 }
@@ -198,7 +231,7 @@ struct Row {
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Group {
     Starred,
-    Harness,
+    Harness(usize),
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -243,7 +276,7 @@ impl State {
             }
             TextInputEvent::Submitted => {
                 if let Some(row) = this.shown(cx).get(this.active).cloned() {
-                    this.pick(&row.model, window, cx);
+                    this.pick(&row, window, cx);
                 }
             }
             _ => {}
@@ -284,24 +317,29 @@ impl State {
         cx.notify();
     }
 
-    // Starred models first, then the rest, in the harness's order.
+    // Starred models first, then each harness's, in its order.
     fn rows(&self, cx: &App) -> (Vec<Row>, Vec<(Group, usize)>) {
         let Some(props) = &self.props else {
             return Default::default();
         };
         let starred = &cx.settings().starred_models;
-        let (first, rest): (Vec<Row>, Vec<Row>) = (props.harness.models.iter())
-            .map(|model| Row {
-                model: model.clone(),
-                starred: starred.contains(&model.id),
+        let (first, rest): (Vec<Row>, Vec<Row>) = (props.harnesses.iter().enumerate())
+            .flat_map(|(harness, info)| {
+                info.models.iter().map(move |model| Row {
+                    harness,
+                    model: model.clone(),
+                    starred: starred.contains(&model.id),
+                })
             })
             .partition(|row| row.starred);
         let mut groups = Vec::new();
         if !first.is_empty() {
             groups.push((Group::Starred, 0));
         }
-        if !rest.is_empty() {
-            groups.push((Group::Harness, first.len()));
+        for (ix, row) in rest.iter().enumerate() {
+            if ix == 0 || rest[ix - 1].harness != row.harness {
+                groups.push((Group::Harness(row.harness), first.len() + ix));
+            }
         }
         (first.into_iter().chain(rest).collect(), groups)
     }
@@ -310,15 +348,20 @@ impl State {
         self.search.read(cx).value().trim().to_lowercase()
     }
 
+    // The search matches the label, the ID and the harness's name.
     fn shown(&self, cx: &App) -> Vec<Row> {
         let query = self.query(cx);
         let (rows, _) = self.rows(cx);
+        let Some(props) = &self.props else {
+            return rows;
+        };
         if query.is_empty() {
             return rows;
         }
         rows.into_iter()
             .filter(|row| {
-                format!("{} {}", row.model.label, row.model.id)
+                let harness = &props.harnesses[row.harness].name;
+                format!("{} {} {harness}", row.model.label, row.model.id)
                     .to_lowercase()
                     .contains(&query)
             })
@@ -327,7 +370,9 @@ impl State {
 
     fn selected(&self, rows: &[Row]) -> Option<usize> {
         let props = self.props.as_ref()?;
-        rows.iter().position(|row| row.model.id == props.model.id)
+        rows.iter().position(|row| {
+            props.harnesses[row.harness].id == props.harness.id && row.model.id == props.model.id
+        })
     }
 
     fn change(&self, config: RunConfig, window: &mut Window, cx: &mut App) {
@@ -343,22 +388,28 @@ impl State {
     }
 
     // Keeps the effort and fast mode where the new model takes them.
-    fn pick(&mut self, model: &ModelInfo, window: &mut Window, cx: &mut Context<Self>) {
+    fn pick(&mut self, row: &Row, window: &mut Window, cx: &mut Context<Self>) {
         let Some(props) = self.props.clone() else {
             return;
         };
         if props.model_only {
             self.set_open(false, cx);
         }
-        if model.id == props.model.id {
+        let harness = &props.harnesses[row.harness];
+        let switching = harness.id != props.harness.id;
+        if !switching && row.model.id == props.model.id {
             return;
         }
         self.side = None;
         let config = RunConfig {
-            model: Some(model.id.clone()),
+            model: Some(row.model.id.clone()),
             ..props.config.clone()
         };
-        self.change(config, window, cx);
+        match (switching, &props.on_switch) {
+            (true, Some(on_switch)) => on_switch(&harness.id, &harness.fit(&config), window, cx),
+            (true, None) => {}
+            (false, _) => self.change(config, window, cx),
+        }
         cx.notify();
     }
 
@@ -447,16 +498,16 @@ impl State {
                                 .into_any_element(),
                             "Starred".into(),
                         ),
-                        Group::Harness => (
-                            harness_mark(&props.harness.id).into_any_element(),
-                            props.harness.name.clone().into(),
+                        Group::Harness(ix) => (
+                            harness_mark(&props.harnesses[ix].id).into_any_element(),
+                            props.harnesses[ix].name.clone().into(),
                         ),
                     };
                     let hover = colors.hover;
                     div()
                         .id(match group {
-                            Group::Starred => "model-tab-starred",
-                            Group::Harness => "model-tab-harness",
+                            Group::Starred => ElementId::Name("model-tab-starred".into()),
+                            Group::Harness(ix) => ("model-tab-harness", ix).into(),
                         })
                         .size(ROW)
                         .flex()
@@ -594,6 +645,7 @@ impl State {
         let active = ix == self.active;
         let model = row.model.clone();
         let id = model.id.clone();
+        let picked = row.clone();
         let star_color = if row.starred {
             colors.text
         } else {
@@ -619,7 +671,7 @@ impl State {
                 (false, true) => this.bg(colors.hover.opacity(0.5)),
                 _ => this,
             })
-            .child(harness_mark(&props.harness.id))
+            .child(harness_mark(&props.harnesses[row.harness].id))
             .child(
                 div()
                     .flex_1()
@@ -673,7 +725,7 @@ impl State {
                     })),
             )
             .on_mouse_move(cx.listener(move |this, _, _, cx| this.hover(ix, cx)))
-            .on_click(cx.listener(move |this, _, window, cx| this.pick(&model, window, cx)))
+            .on_click(cx.listener(move |this, _, window, cx| this.pick(&picked, window, cx)))
             .into_any_element()
     }
 

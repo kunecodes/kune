@@ -9,13 +9,15 @@ use protocol::HarnessAccount;
 use serde_json::{Value, json};
 use tokio::{
     io::{AsyncBufReadExt, AsyncRead, AsyncReadExt, AsyncWriteExt, BufReader, Lines},
-    process::{ChildStdin, ChildStdout, Command},
+    process::{Child, ChildStdin, ChildStdout, Command},
 };
 
-use super::wire;
+use super::{models::Catalog, wire};
 use crate::harness::cli::{last_lines, parse_version};
 
 const PROBE_TIMEOUT: Duration = Duration::from_secs(15);
+// A guard against a cursor that never ends.
+const MAX_MODEL_PAGES: usize = 10;
 // What's kept of stderr: the app-server logs at INFO whatever `RUST_LOG` says.
 const STDERR_TAIL: usize = 8 * 1024;
 
@@ -55,51 +57,98 @@ pub(super) async fn version(binary: &Path) -> Option<String> {
     parse_version(&String::from_utf8_lossy(&output.stdout))
 }
 
-pub(super) async fn account(binary: &Path) -> Result<HarnessAccount, String> {
-    let result = request(binary, "account/read", json!({ "refreshToken": false }))
-        .await
+pub(super) async fn account(probe: &mut Probe) -> Result<HarnessAccount, String> {
+    let result = (probe
+        .request("account/read", json!({ "refreshToken": false }))
+        .await)
         .map_err(|error| format!("Couldn't check who's signed in: {error}"))?;
     parse_account(&result).ok_or_else(|| "Couldn't read who's signed in.".into())
 }
 
-// One request on an app-server of its own: the handshake, the request, then it's killed.
-pub(super) async fn request(binary: &Path, method: &str, params: Value) -> Result<Value, String> {
-    let mut command = command(binary);
-    command.arg("app-server").stdin(Stdio::piped());
-    let mut child = command
-        .spawn()
-        .map_err(|error| format!("Couldn't run Codex: {error}"))?;
-    let (Some(mut stdin), Some(stdout), Some(stderr)) =
-        (child.stdin.take(), child.stdout.take(), child.stderr.take())
-    else {
-        return Err("Couldn't talk to Codex.".into());
-    };
-    let stderr_tail = Arc::new(Mutex::new(String::new()));
-    tokio::spawn(keep_tail(stderr, stderr_tail.clone()));
-    let mut lines = BufReader::new(stdout).lines();
-    let exchange = async {
-        let initialize = wire::request(0, "initialize", initialize_params());
-        send(&mut stdin, &initialize).await?;
-        reply(&mut lines, &mut stdin, 0).await?;
-        send(&mut stdin, &wire::notification("initialized")).await?;
-        send(&mut stdin, &wire::request(1, method, params)).await?;
-        reply(&mut lines, &mut stdin, 1).await
-    };
-    let result = match tokio::time::timeout(PROBE_TIMEOUT, exchange).await {
-        Ok(result) => result,
-        Err(_) => Err("Codex didn't answer in time.".into()),
-    };
-    let _ = child.start_kill();
-    result.map_err(|error| match error {
-        Failure::Rpc(message) => message,
-        Failure::Closed => {
-            let tail = last_lines(&stderr_tail.lock().unwrap_or_else(|e| e.into_inner()));
-            match tail.is_empty() {
-                true => "Codex stopped before answering.".into(),
-                false => tail,
+// Every page of `model/list`, hidden models left out.
+pub(super) async fn models(probe: &mut Probe) -> Result<Catalog, String> {
+    let mut pages = Vec::new();
+    let mut cursor = Value::Null;
+    for _ in 0..MAX_MODEL_PAGES {
+        let params = json!({ "cursor": cursor, "includeHidden": false });
+        let page = probe.request("model/list", params).await?;
+        cursor = page["nextCursor"].clone();
+        pages.push(page);
+        if !cursor.is_string() {
+            break;
+        }
+    }
+    Ok(Catalog::parse(&pages))
+}
+
+// An app-server of its own for a few requests, killed when dropped. Each step has
+// `PROBE_TIMEOUT`.
+pub(super) struct Probe {
+    child: Child,
+    stdin: ChildStdin,
+    lines: Lines<BufReader<ChildStdout>>,
+    stderr: Arc<Mutex<String>>,
+    next_id: i64,
+}
+
+impl Probe {
+    pub(super) async fn start(binary: &Path) -> Result<Self, String> {
+        let mut command = command(binary);
+        command.arg("app-server").stdin(Stdio::piped());
+        let mut child = command
+            .spawn()
+            .map_err(|error| format!("Couldn't run Codex: {error}"))?;
+        let (Some(stdin), Some(stdout), Some(stderr)) =
+            (child.stdin.take(), child.stdout.take(), child.stderr.take())
+        else {
+            return Err("Couldn't talk to Codex.".into());
+        };
+        let tail = Arc::new(Mutex::new(String::new()));
+        tokio::spawn(keep_tail(stderr, tail.clone()));
+        let mut probe = Self {
+            child,
+            stdin,
+            lines: BufReader::new(stdout).lines(),
+            stderr: tail,
+            next_id: 0,
+        };
+        probe.request("initialize", initialize_params()).await?;
+        let initialized = send(&mut probe.stdin, &wire::notification("initialized")).await;
+        initialized.map_err(|error| probe.failure(error))?;
+        Ok(probe)
+    }
+
+    pub(super) async fn request(&mut self, method: &str, params: Value) -> Result<Value, String> {
+        let id = self.next_id;
+        self.next_id += 1;
+        let exchange = async {
+            send(&mut self.stdin, &wire::request(id, method, params)).await?;
+            reply(&mut self.lines, &mut self.stdin, id).await
+        };
+        match tokio::time::timeout(PROBE_TIMEOUT, exchange).await {
+            Ok(result) => result.map_err(|error| self.failure(error)),
+            Err(_) => Err("Codex didn't answer in time.".into()),
+        }
+    }
+
+    fn failure(&self, error: Failure) -> String {
+        match error {
+            Failure::Rpc(message) => message,
+            Failure::Closed => {
+                let tail = last_lines(&self.stderr.lock().unwrap_or_else(|e| e.into_inner()));
+                match tail.is_empty() {
+                    true => "Codex stopped before answering.".into(),
+                    false => tail,
+                }
             }
         }
-    })
+    }
+}
+
+impl Drop for Probe {
+    fn drop(&mut self) {
+        let _ = self.child.start_kill();
+    }
 }
 
 enum Failure {
@@ -291,6 +340,10 @@ mod tests {
     async fn the_real_cli_answers() {
         let binary = which::which("codex").expect("codex on PATH");
         assert!(version(&binary).await.is_some());
-        account(&binary).await.unwrap();
+        let mut probe = Probe::start(&binary).await.unwrap();
+        account(&mut probe).await.unwrap();
+        let catalog = models(&mut probe).await.unwrap();
+        assert!(!catalog.models.is_empty());
+        assert!(catalog.default.is_some());
     }
 }

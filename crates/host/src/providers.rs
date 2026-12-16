@@ -33,6 +33,20 @@ pub(crate) async fn refresh(core: &Shared, harness: Option<HarnessId>) -> Result
     Ok(Reply::Ok)
 }
 
+pub(crate) async fn load(core: Shared) {
+    let Ok(harnesses) = core.with(|core| core.harnesses()).await else {
+        return;
+    };
+    for (id, harness) in harnesses {
+        let core = core.clone();
+        tokio::spawn(async move {
+            if harness.load().await {
+                let _ = core.with(move |core| core.update_status(&id, |_| {})).await;
+            }
+        });
+    }
+}
+
 // Skipped while the harness is busy: whatever it's doing checks again when it's done.
 pub(crate) async fn refresh_one(core: Shared, id: HarnessId) {
     let harness = core

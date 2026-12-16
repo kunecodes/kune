@@ -97,7 +97,7 @@ Each harness has its own tab, in a strip pinned under the page header (wrapping,
 
 ### Chats
 
-In the Agents group, with a chat bubble. Text generation (the model Kune writes short text with, outside threads) is a [`ModelPicker`](model_picker.md) with `model_only` (no effort or fast mode) opening below, right-aligned, with its own trigger drawn like the theme's `Select` (180px, the harness's mark, the model's label, `chevrons-up-down`). Its harness is the saved one while the host offers it, else `settings.default_harness`; with nothing saved it shows the harness's default model and no reset dot. While no harness with models is known, the trigger is dimmed and says "No models available". The view re-renders when the [`HostStore`](client.md) changes, so the harnesses arriving fill it in.
+In the Agents group, with a chat bubble. Text generation (the model Kune writes short text with, outside threads) is a [`ModelPicker`](model_picker.md) with `model_only` (no effort or fast mode) opening below, right-aligned, with its own trigger drawn like the theme's `Select` (180px, the harness's mark, the model's label, `chevrons-up-down`). Its harness is the saved one while the host offers it, else `settings.default_harness`; with nothing saved it shows the harness's default model and no reset dot. It's `switchable` over every installed harness, so any harness's model can be picked; the pick is saved with its harness (`ModelRef`). While no harness with models is known, the trigger is dimmed and says "No models available". The view re-renders when the [`HostStore`](client.md) changes, so the harnesses arriving fill it in.
 
 ### Archived
 

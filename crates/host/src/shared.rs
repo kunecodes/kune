@@ -151,6 +151,12 @@ impl Core {
         self.harnesses.get(id).cloned()
     }
 
+    pub fn harnesses(&self) -> Vec<(HarnessId, Arc<dyn Harness>)> {
+        (self.harnesses.iter())
+            .map(|(id, harness)| (id.clone(), harness.clone()))
+            .collect()
+    }
+
     pub fn started_owner(&self, thread_id: ThreadId) -> Option<ThreadHandle> {
         self.owners.get(&thread_id).cloned()
     }

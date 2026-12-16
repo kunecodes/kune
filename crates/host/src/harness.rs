@@ -33,6 +33,12 @@ pub trait Harness: Send + Sync + 'static {
 
     fn generate(&self, options: GenerateOptions) -> Generation;
 
+    // Once when the host starts, for what `info` needs from the CLI itself (Codex's models).
+    // `true` when `info` changed.
+    fn load(&self) -> HarnessFuture<bool> {
+        Box::pin(std::future::ready(false))
+    }
+
     /// Also looks for the CLI again, since it may have been installed or moved since.
     fn check(&self) -> HarnessFuture<HarnessCheck> {
         Box::pin(std::future::ready(HarnessCheck::default()))

@@ -66,7 +66,7 @@ fn golden_client_messages() {
         },
         json!({
             "type": "hello",
-            "version": { "major": 0, "minor": 14 },
+            "version": { "major": 0, "minor": 15 },
             "device_id": ID_1,
             "client_name": "MacBook",
             "client_version": "0.1.0",
@@ -200,7 +200,7 @@ fn golden_host_messages() {
         },
         json!({
             "type": "welcome",
-            "version": { "major": 0, "minor": 14 },
+            "version": { "major": 0, "minor": 15 },
             "host_id": ID_2,
             "host_name": "Studio",
             "host_version": "0.1.0",
@@ -622,6 +622,7 @@ fn every_message_round_trips() {
             description: Some("For code".into()),
             efforts: vec![Effort::Low, Effort::High],
             fast_mode: false,
+            default_effort: Some(Effort::Low),
         }],
         default_model: Some("gpt-5-codex".into()),
         access: vec![Access::Supervised, Access::FullAccess],

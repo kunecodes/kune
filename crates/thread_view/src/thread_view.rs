@@ -717,7 +717,10 @@ impl ThreadView {
 
         match &self.mode {
             Mode::Draft(draft) => {
-                let draft = draft.clone();
+                let draft = Draft {
+                    harness: Self::draft_harness(draft, self.host_store.read(cx)),
+                    ..draft.clone()
+                };
                 self.start_thread(draft, outgoing, cx);
             }
             Mode::Thread(opened) => {
@@ -1363,11 +1366,13 @@ impl ThreadView {
     fn slash_commands(&self, cx: &App) -> Vec<command_menu::SlashCommand> {
         let host = self.host_store.read(cx);
         let harness = match &self.mode {
-            Mode::Draft(draft) => Some(&draft.harness),
-            Mode::Thread(opened) => host.thread(opened.thread_id).map(|thread| &thread.harness),
+            Mode::Draft(draft) => Some(Self::draft_harness(draft, host)),
+            Mode::Thread(opened) => {
+                (host.thread(opened.thread_id)).map(|thread| thread.harness.clone())
+            }
         };
         harness.map_or_else(Vec::new, |harness| {
-            command_menu::commands(harness, !self.blocks.is_empty())
+            command_menu::commands(&harness, !self.blocks.is_empty())
         })
     }
 
@@ -1375,7 +1380,7 @@ impl ThreadView {
     fn list_skills(&self, cx: &App) -> Option<Task<Result<Vec<Skill>, ClientError>>> {
         let host = self.host_store.read(cx);
         let (harness, project_id) = match &self.mode {
-            Mode::Draft(draft) => (draft.harness.clone(), draft.project_id),
+            Mode::Draft(draft) => (Self::draft_harness(draft, host), draft.project_id),
             Mode::Thread(opened) => {
                 let thread = host.thread(opened.thread_id)?;
                 (thread.harness.clone(), thread.project_id)
@@ -1391,13 +1396,13 @@ impl ThreadView {
     fn harness_config(&self, cx: &App) -> Option<(HarnessInfo, RunConfig)> {
         let host = self.host_store.read(cx);
         let (harness, config) = match &self.mode {
-            Mode::Draft(draft) => (&draft.harness, &draft.config),
+            Mode::Draft(draft) => (Self::draft_harness(draft, host), &draft.config),
             Mode::Thread(opened) => {
                 let thread = host.thread(opened.thread_id)?;
-                (&thread.harness, &thread.config)
+                (thread.harness.clone(), &thread.config)
             }
         };
-        Some((host.harness(harness)?.clone(), config.clone()))
+        Some((host.harness(&harness)?.clone(), config.clone()))
     }
 
     fn access_trigger(
@@ -1454,7 +1459,49 @@ impl ThreadView {
             .on_change(
                 cx.listener(|this, config: &RunConfig, _, cx| this.set_config(config.clone(), cx)),
             );
-        Some(picker)
+        if !matches!(self.mode, Mode::Draft(_)) {
+            return Some(picker);
+        }
+        // A thread keeps its harness; a draft can still switch.
+        let harnesses = (self.host_store.read(cx).harnesses().iter())
+            .filter(|harness| harness.available)
+            .cloned()
+            .collect();
+        let on_switch = cx.listener(|this, (harness, config): &(HarnessId, RunConfig), _, cx| {
+            this.switch_harness(harness.clone(), config.clone(), cx);
+        });
+        Some(
+            picker.switchable(harnesses, move |harness, config, window, cx| {
+                on_switch(&(harness.clone(), config.clone()), window, cx)
+            }),
+        )
+    }
+
+    // The draft's harness while the host has it installed, else Claude Code, else any that is;
+    // so a default harness that went missing doesn't leave the draft without a picker.
+    fn draft_harness(draft: &Draft, host: &HostStore) -> HarnessId {
+        let installed = |id: &HarnessId| host.harness(id).is_some_and(|harness| harness.available);
+        if installed(&draft.harness) {
+            return draft.harness.clone();
+        }
+        if installed(&HarnessId::CLAUDE_CODE) {
+            return HarnessId::CLAUDE_CODE;
+        }
+        (host.harnesses().iter())
+            .find(|harness| harness.available)
+            .map_or_else(|| draft.harness.clone(), |harness| harness.id.clone())
+    }
+
+    // Makes it the default harness for new threads too.
+    fn switch_harness(&mut self, harness: HarnessId, config: RunConfig, cx: &mut Context<Self>) {
+        let Mode::Draft(draft) = &mut self.mode else {
+            return;
+        };
+        let id = harness.to_string();
+        cx.update_settings(|settings| settings.default_harness = id);
+        draft.harness = harness;
+        draft.config = config;
+        cx.notify();
     }
 
     fn set_config(&mut self, config: RunConfig, cx: &mut Context<Self>) {

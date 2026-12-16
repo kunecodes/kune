@@ -513,7 +513,30 @@ fn a_message_waits_for_the_thread() {
     assert_eq!(turn["params"]["threadId"], "t1");
     assert_eq!(turn["params"]["model"], "gpt-6-luna");
     assert_eq!(turn["params"]["effort"], "low");
+    assert_eq!(turn["params"]["summary"], "auto");
+    assert_eq!(turn["params"]["serviceTier"], Value::Null);
     assert_eq!(turn["params"]["input"][0]["text"], "hi");
+}
+
+#[test]
+fn fast_mode_is_the_fast_tier() {
+    let mut parser = Parser::new(
+        SessionId::generate(),
+        PathBuf::from(CWD),
+        RunConfig {
+            fast_mode: true,
+            ..RunConfig::default()
+        },
+        Some("t1".into()),
+    );
+    parser.handshake();
+    let resume = parser.line(r#"{"id":0,"result":{}}"#);
+    assert_eq!(json(&resume.stdin[1])["params"]["serviceTier"], "fast");
+    parser.line(r#"{"id":1,"result":{"thread":{"id":"t1"}}}"#);
+    let sent = parser.send(vec![ContentBlock::Text { text: "hi".into() }]);
+    let turn = json(&sent.stdin[0]);
+    assert_eq!(turn["params"]["serviceTier"], "fast");
+    assert_eq!(turn["params"].get("effort"), None);
 }
 
 #[test]

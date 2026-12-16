@@ -1,15 +1,17 @@
 mod cli;
+mod models;
 mod parser;
 mod wire;
 
 use std::{
     path::{Path, PathBuf},
     process::Stdio,
+    sync::{Arc, RwLock},
 };
 
 use protocol::{HarnessId, HarnessInfo, HarnessStatus, HostPath};
 
-use self::parser::Parser;
+use self::{cli::Probe, models::Catalog, parser::Parser};
 use super::{
     GenerateOptions, Generation, Harness, HarnessCheck, HarnessError, HarnessFuture, HarnessOutput,
     HarnessSession, StartOptions, cli::Binary, process::Process,
@@ -18,17 +20,41 @@ use super::{
 // OpenAI's Codex CLI, through `codex app-server` (JSON-RPC over stdio).
 pub struct Codex {
     binary: Binary,
+    // From `model/list` (it depends on the account), at `load` and each `check`.
+    catalog: Arc<RwLock<Catalog>>,
 }
 
 impl Codex {
     pub const NAME: &str = "Codex";
 
     // `path` overrides the `PATH` lookup. The version is read in the background, so it's
-    // missing from `info()` until `codex --version` has answered.
+    // missing from `info()` until `codex --version` has answered; the models until `load`.
     pub fn new(path: Option<&Path>) -> Self {
         Self {
             binary: Binary::new("codex", path),
+            catalog: Arc::default(),
         }
+    }
+
+    fn catalog(&self) -> Catalog {
+        (self.catalog.read())
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
+    }
+
+    // Keeps the last models when Codex couldn't list them. `true` if they changed.
+    async fn refresh_models(probe: &mut Probe, catalog: &RwLock<Catalog>) -> bool {
+        let listed = match cli::models(probe).await {
+            Ok(listed) => listed,
+            Err(error) => {
+                tracing::debug!(%error, "couldn't list codex's models");
+                return false;
+            }
+        };
+        let mut catalog = catalog.write().unwrap_or_else(|e| e.into_inner());
+        let changed = *catalog != listed;
+        *catalog = listed;
+        changed
     }
 
     fn not_installed() -> HarnessError {
@@ -46,13 +72,14 @@ impl Codex {
 impl Harness for Codex {
     fn info(&self) -> HarnessInfo {
         let binary = self.binary.found();
+        let catalog = self.catalog();
         HarnessInfo {
             id: HarnessId::CODEX,
             name: Self::NAME.to_owned(),
             available: binary.is_some(),
             version: self.binary.version(),
-            models: Vec::new(),
-            default_model: None,
+            models: catalog.models,
+            default_model: catalog.default,
             access: Vec::new(),
             status: HarnessStatus {
                 path: binary.as_deref().map(HostPath::from),
@@ -62,8 +89,27 @@ impl Harness for Codex {
         }
     }
 
+    fn load(&self) -> HarnessFuture<bool> {
+        let binary = self.binary.found();
+        let catalog = self.catalog.clone();
+        Box::pin(async move {
+            let Some(binary) = binary else {
+                return false;
+            };
+            match Probe::start(&binary).await {
+                Ok(mut probe) => Self::refresh_models(&mut probe, &catalog).await,
+                Err(error) => {
+                    tracing::debug!(%error, "couldn't start codex to list its models");
+                    false
+                }
+            }
+        })
+    }
+
+    // The account and the models from one app-server.
     fn check(&self) -> HarnessFuture<HarnessCheck> {
         let binary = self.binary.clone();
+        let catalog = self.catalog.clone();
         Box::pin(async move {
             let found = match binary.locate().await {
                 Ok(found) => found,
@@ -74,7 +120,13 @@ impl Harness for Codex {
                     };
                 }
             };
-            let (version, account) = tokio::join!(cli::version(&found), cli::account(&found));
+            let probe = async {
+                let mut probe = Probe::start(&found).await?;
+                let account = cli::account(&mut probe).await;
+                Self::refresh_models(&mut probe, &catalog).await;
+                account
+            };
+            let (version, account) = tokio::join!(cli::version(&found), probe);
             binary.set_version(version);
             match account {
                 Ok(account) => HarnessCheck {

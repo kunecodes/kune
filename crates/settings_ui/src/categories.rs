@@ -385,6 +385,10 @@ fn text_model_row(cx: &App) -> AnyElement {
         ..RunConfig::default()
     };
     let harness_id = harness.id.clone();
+    let harnesses = (host.harnesses().iter())
+        .filter(|harness| harness.available)
+        .cloned()
+        .collect();
     setting_row(
         TEXT_MODEL_LABEL,
         TEXT_MODEL_DESCRIPTION,
@@ -394,16 +398,21 @@ fn text_model_row(cx: &App) -> AnyElement {
             .model_only(true)
             .placement(Side::Bottom, Align::End)
             .trigger(|state, cx| model_trigger(Some(state), state.open, false, cx))
-            .on_change(move |config, _, cx| {
-                let Some(model) = config.model.clone() else {
-                    return;
-                };
-                let harness = harness_id.to_string();
-                cx.update_settings(|settings| {
-                    settings.text_generation_model = Some(ModelRef { harness, model })
-                });
+            .on_change(move |config, _, cx| save_text_model(&harness_id, config, cx))
+            .switchable(harnesses, |harness, config, _, cx| {
+                save_text_model(harness, config, cx)
             }),
     )
+}
+
+fn save_text_model(harness: &HarnessId, config: &RunConfig, cx: &mut App) {
+    let Some(model) = config.model.clone() else {
+        return;
+    };
+    let harness = harness.to_string();
+    cx.update_settings(|settings| {
+        settings.text_generation_model = Some(ModelRef { harness, model })
+    });
 }
 
 // Drawn like the theme's `Select`, with the harness's mark.

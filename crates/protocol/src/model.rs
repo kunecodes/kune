@@ -251,13 +251,20 @@ pub struct ModelInfo {
     pub efforts: Vec<Effort>,
     #[serde(default)]
     pub fast_mode: bool,
+    // Added in 0.15. The harness's own default, when it has one per model.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub default_effort: Option<Effort>,
 }
 
 impl ModelInfo {
     pub fn default_effort(&self) -> Option<Effort> {
-        [Effort::High, Effort::Medium]
-            .into_iter()
-            .find(|effort| self.efforts.contains(effort))
+        (self.default_effort)
+            .filter(|effort| self.efforts.contains(effort))
+            .or_else(|| {
+                [Effort::High, Effort::Medium]
+                    .into_iter()
+                    .find(|effort| self.efforts.contains(effort))
+            })
             .or(self.efforts.first().copied())
     }
 }
@@ -736,6 +743,7 @@ mod tests {
             description: None,
             efforts: efforts.to_vec(),
             fast_mode,
+            default_effort: None,
         };
         let info = HarnessInfo {
             id: HarnessId::CLAUDE_CODE,
@@ -783,6 +791,17 @@ mod tests {
             fit(Some("small"), Some(Effort::High), false),
             config("small", None, false)
         );
+
+        let own_default = |default_effort| HarnessInfo {
+            models: vec![ModelInfo {
+                default_effort,
+                ..model("big", &[Effort::Low, Effort::High], false)
+            }],
+            ..info.clone()
+        };
+        let effort = |info: HarnessInfo| info.fit(&RunConfig::default()).effort;
+        assert_eq!(effort(own_default(Some(Effort::Low))), Some(Effort::Low));
+        assert_eq!(effort(own_default(Some(Effort::Max))), Some(Effort::High));
 
         let bare = HarnessInfo {
             models: vec![],

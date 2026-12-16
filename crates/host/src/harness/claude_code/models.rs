@@ -18,6 +18,7 @@ fn model(id: &str, label: &str, description: &str, efforts: &[Effort]) -> ModelI
         description: Some(description.into()),
         efforts: efforts.to_vec(),
         fast_mode: false,
+        default_effort: None,
     }
 }
 

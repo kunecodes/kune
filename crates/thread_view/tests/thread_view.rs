@@ -6,8 +6,8 @@ use gpui::{ClipboardItem, Image, ImageFormat, TestAppContext};
 use host::{FakeHarness, Host, HostConfig};
 use identity::Identity;
 use protocol::{
-    Access, AttachmentKind, ContentBlock, DEFAULT_THREAD_TITLE, ItemKind, ItemStatus, Project,
-    Skill, SkillScope,
+    Access, AttachmentKind, ContentBlock, DEFAULT_THREAD_TITLE, HarnessId, ItemKind, ItemStatus,
+    Project, Skill, SkillScope,
 };
 use settings::{DeviceSettings, Settings, SyncedSettings};
 use tempfile::TempDir;
@@ -538,6 +538,31 @@ async fn the_text_generation_model_titles_a_new_thread(cx: &mut TestAppContext) 
         store.thread(thread.id).unwrap().title == "Dark theme support"
     })
     .await;
+    setup.host.shutdown().await;
+}
+
+#[gpui::test]
+async fn a_draft_on_a_missing_harness_uses_an_installed_one(cx: &mut TestAppContext) {
+    let setup = setup(FakeHarness::with_reply("Sure"), cx).await;
+    let project_id = setup.project.id;
+    let host_store = cx.update(|cx| Client::global(cx).host_store());
+    cx.condition(&host_store, |store, _| {
+        store.harness(&FakeHarness::id()).is_some()
+    })
+    .await;
+
+    let missing = HarnessId::new("gone");
+    let (view, cx) =
+        cx.add_window_view(|window, cx| ThreadView::draft(project_id, missing, false, window, cx));
+    view.update_in(cx, |view, window, cx| view.focus_composer(window, cx));
+    cx.simulate_input("Hello");
+    cx.simulate_keystrokes("enter");
+    cx.condition(&host_store, |store, _| {
+        store.threads(project_id).active.len() == 1
+    })
+    .await;
+    let thread = host_store.read_with(cx, |store, _| store.threads(project_id).active[0].clone());
+    assert_eq!(thread.harness, FakeHarness::id());
     setup.host.shutdown().await;
 }
 
