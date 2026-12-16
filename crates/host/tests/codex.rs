@@ -13,7 +13,10 @@ use std::{
 };
 
 use common::{fake_cli::*, *};
-use host::{Codex, Harness, HarnessInput, HarnessOutput, HarnessSession, StartOptions};
+use host::{
+    Codex, GenerateOptions, Harness, HarnessError, HarnessInput, HarnessOutput, HarnessSession,
+    StartOptions,
+};
 use protocol::{
     EndReason, HarnessAccount, HarnessId, HostEvent, ItemKind, RunConfig, Skill, SkillScope,
     ThreadEvent, ThreadId, ThreadState,
@@ -33,6 +36,9 @@ const TESTS: &[(&str, Test)] = &[
     }),
     ("reports_its_version_and_account", || {
         Box::pin(reports_its_version_and_account())
+    }),
+    ("generates_text_on_a_thread_of_its_own", || {
+        Box::pin(generates_text_on_a_thread_of_its_own())
     }),
     ("lists_the_skills_codex_finds_for_the_folder", || {
         Box::pin(lists_the_skills_codex_finds_for_the_folder())
@@ -130,6 +136,32 @@ fn fake_app_server() -> ExitCode {
                     }
                     Some("account/read") => json!({ "id": id, "result": ACCOUNT.clone() }),
                     Some("model/list") => json!({ "id": id, "result": MODELS.clone() }),
+                    // Generating text: only on a thread started as Kune does for it.
+                    Some("thread/start") => {
+                        let params = &request["params"];
+                        let as_generation = params["ephemeral"] == true
+                            && params["sandbox"] == "read-only"
+                            && params["approvalPolicy"] == "never"
+                            && params["baseInstructions"].is_string();
+                        let thread = if as_generation { "generation" } else { "other" };
+                        json!({ "id": id, "result": { "thread": { "id": thread } } })
+                    }
+                    Some("turn/start") if request["params"]["threadId"] == "generation" => {
+                        let prompt = request["params"]["input"][0]["text"].as_str().unwrap();
+                        let effort = request["params"]["effort"].as_str().unwrap_or("none");
+                        let reply = json!({ "id": id, "result": { "turn": { "id": "turn" } } });
+                        let text = format!("A title for {prompt} at {effort}");
+                        let lines = [
+                            reply,
+                            json!({ "method": "item/completed", "params": { "threadId": "generation", "item": { "type": "agentMessage", "id": "m", "text": text } } }),
+                            json!({ "method": "turn/completed", "params": { "threadId": "generation", "turn": { "id": "turn", "status": "completed", "error": null } } }),
+                        ];
+                        for line in lines {
+                            writeln!(stdout, "{line}").unwrap();
+                        }
+                        stdout.flush().unwrap();
+                        continue;
+                    }
                     Some("skills/list") => {
                         let cwd = &request["params"]["cwds"][0];
                         let skills = json!([
@@ -293,6 +325,23 @@ async fn reports_its_version_and_account() {
     assert_eq!(info.default_model.as_deref(), Some("big"));
     let exe = std::env::current_exe().unwrap();
     assert!(same_dir(info.status.path.unwrap().as_path(), exe.as_path()));
+}
+
+async fn generates_text_on_a_thread_of_its_own() {
+    let options = GenerateOptions {
+        prompt: "hello".into(),
+        config: RunConfig {
+            effort: Some(protocol::Effort::Low),
+            ..RunConfig::default()
+        },
+    };
+    let text = fake().generate(options.clone()).await.unwrap();
+    assert_eq!(text, "A title for hello at low");
+    let missing = Codex::new(Some(Path::new("/nonexistent/codex")));
+    assert!(matches!(
+        missing.generate(options).await,
+        Err(HarnessError::NotInstalled(_))
+    ));
 }
 
 async fn lists_the_skills_codex_finds_for_the_folder() {

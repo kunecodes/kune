@@ -1,4 +1,5 @@
 use std::{
+    collections::VecDeque,
     path::Path,
     process::Stdio,
     sync::{Arc, Mutex},
@@ -96,6 +97,8 @@ pub(super) struct Probe {
     lines: Lines<BufReader<ChildStdout>>,
     stderr: Arc<Mutex<String>>,
     next_id: i64,
+    // Notifications read while waiting for a reply, for `notification`.
+    notifications: VecDeque<Value>,
 }
 
 impl Probe {
@@ -118,6 +121,7 @@ impl Probe {
             lines: BufReader::new(stdout).lines(),
             stderr: tail,
             next_id: 0,
+            notifications: VecDeque::new(),
         };
         probe.request("initialize", initialize_params()).await?;
         let initialized = send(&mut probe.stdin, &wire::notification("initialized")).await;
@@ -130,11 +134,31 @@ impl Probe {
         self.next_id += 1;
         let exchange = async {
             send(&mut self.stdin, &wire::request(id, method, params)).await?;
-            reply(&mut self.lines, &mut self.stdin, id).await
+            loop {
+                match next(&mut self.lines, &mut self.stdin).await? {
+                    Incoming::Reply(reply_id, result) if reply_id == id => return result,
+                    Incoming::Reply(..) => {}
+                    Incoming::Notification(message) => self.notifications.push_back(message),
+                }
+            }
         };
         match tokio::time::timeout(PROBE_TIMEOUT, exchange).await {
             Ok(result) => result.map_err(|error| self.failure(error)),
             Err(_) => Err("Codex didn't answer in time.".into()),
+        }
+    }
+
+    // The next notification, however long it takes: the caller bounds the wait.
+    pub(super) async fn notification(&mut self) -> Result<Value, String> {
+        if let Some(message) = self.notifications.pop_front() {
+            return Ok(message);
+        }
+        loop {
+            match next(&mut self.lines, &mut self.stdin).await {
+                Ok(Incoming::Notification(message)) => return Ok(message),
+                Ok(Incoming::Reply(..)) => {}
+                Err(error) => return Err(self.failure(error)),
+            }
         }
     }
 
@@ -178,17 +202,24 @@ async fn send(stdin: &mut ChildStdin, message: &str) -> Result<(), Failure> {
     stdin.flush().await.map_err(|_| Failure::Closed)
 }
 
-// Skips notifications and refuses server requests until the reply to `id`.
-async fn reply(
+enum Incoming {
+    Reply(i64, Result<Value, Failure>),
+    Notification(Value),
+}
+
+// The next reply or notification; server requests are refused on the way.
+async fn next(
     lines: &mut Lines<BufReader<ChildStdout>>,
     stdin: &mut ChildStdin,
-    id: i64,
-) -> Result<Value, Failure> {
+) -> Result<Incoming, Failure> {
     while let Ok(Some(line)) = lines.next_line().await {
         let Ok(message) = serde_json::from_str::<Value>(&line) else {
             continue;
         };
         let Some(message_id) = message.get("id") else {
+            if message.get("method").is_some() {
+                return Ok(Incoming::Notification(message));
+            }
             continue;
         };
         if message.get("method").is_some() {
@@ -200,16 +231,19 @@ async fn reply(
             send(stdin, &refusal).await?;
             continue;
         }
-        if message_id.as_i64() != Some(id) {
+        let Some(id) = message_id.as_i64() else {
             continue;
-        }
-        if let Some(error) = message.get("error") {
-            let text = error.get("message").and_then(Value::as_str);
-            return Err(Failure::Rpc(
-                text.unwrap_or("Codex refused the request.").into(),
-            ));
-        }
-        return Ok(message.get("result").cloned().unwrap_or(Value::Null));
+        };
+        let result = match message.get("error") {
+            Some(error) => {
+                let text = error.get("message").and_then(Value::as_str);
+                Err(Failure::Rpc(
+                    text.unwrap_or("Codex refused the request.").into(),
+                ))
+            }
+            None => Ok(message.get("result").cloned().unwrap_or(Value::Null)),
+        };
+        return Ok(Incoming::Reply(id, result));
     }
     Err(Failure::Closed)
 }

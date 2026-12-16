@@ -1,6 +1,7 @@
 mod approvals;
 mod cli;
 mod commands;
+mod generate;
 mod models;
 mod parser;
 mod skills;
@@ -70,13 +71,6 @@ impl Codex {
 
     fn not_installed() -> HarnessError {
         HarnessError::NotInstalled(Self::NAME.to_owned())
-    }
-
-    fn unsupported(what: &'static str) -> HarnessError {
-        HarnessError::Unsupported {
-            name: Self::NAME.to_owned(),
-            what,
-        }
     }
 }
 
@@ -200,12 +194,12 @@ impl Harness for Codex {
         Ok(session)
     }
 
-    fn generate(&self, _options: GenerateOptions) -> Generation {
-        let error = match self.binary.found() {
-            Some(_) => Self::unsupported("write text yet"),
-            None => Self::not_installed(),
-        };
-        Box::pin(std::future::ready(Err(error)))
+    fn generate(&self, options: GenerateOptions) -> Generation {
+        let binary = self.binary.found();
+        Box::pin(async move {
+            let binary = binary.ok_or_else(Self::not_installed)?;
+            generate::run(&binary, options).await
+        })
     }
 }
 
