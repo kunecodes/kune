@@ -60,7 +60,9 @@ A `bare` `ui::Modal`, `XLarge` (880px) by 560px, split in two. Sized like the ap
 | Developer | Files | Settings file | Open: `settings::ensure_settings_file` then `open_with_system` | — |
 | Developer | Files | Data folder | Open: `open_with_system(paths::home_dir())` | — |
 
-Everything lives in `categories.rs`. To add a setting, add an `Item` to its category in `Category::items(cx)`: `Item::new(label, keywords, row)`, where `row` builds the whole row, usually with the `row(label, description, control)` helper, or `setting_row(label, description, modified, reset, control)` for a setting with a default (it adds the reset dot). Items can also be built at runtime (`label`, `keywords`, `section`, `row: Rc<dyn Fn>`); consecutive items with the same `section` get one subheading. A new category is a `Category` variant (label, icon, items) listed in a `Group` in `GROUPS`.
+Appearance is split into sections: General (Theme, Time format) and Chat (Chat width).
+
+Everything lives in `categories.rs`. To add a setting, add an `Item` to its category in `Category::items(cx)`: `Item::new(label, keywords, row)` (`.section(name)` puts it under a subheading), where `row` builds the whole row, usually with the `row(label, description, control)` helper, or `setting_row(label, description, modified, reset, control)` for a setting with a default (it adds the reset dot). Items can also be built at runtime (`label`, `keywords`, `section`, `row: Rc<dyn Fn>`); consecutive items with the same `section` get one subheading. A new category is a `Category` variant (label, icon, items) listed in a `Group` in `GROUPS`.
 
 ### Keyboard
 

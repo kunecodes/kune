@@ -90,17 +90,20 @@ impl Category {
     pub fn items(self, open_thread: Option<&OpenThreadHandler>, cx: &App) -> Vec<Item> {
         match self {
             Category::Appearance => vec![
-                Item::new("Theme", &["color", "colour", "dark", "light"], theme_row),
+                Item::new("Theme", &["color", "colour", "dark", "light"], theme_row)
+                    .section("General"),
                 Item::new(
                     "Time format",
                     &["clock", "12-hour", "24-hour", "am", "pm", "timestamp"],
                     time_format_row,
-                ),
+                )
+                .section("General"),
                 Item::new(
                     "Chat width",
                     &["column", "wide", "narrow", "full", "layout", "thread", "messages"],
                     chat_width_row,
-                ),
+                )
+                .section("Chat"),
             ],
             Category::Keyboard => keymap::commands(cx).iter().map(shortcut_item).collect(),
             Category::Providers => crate::providers::items(cx),
@@ -158,6 +161,11 @@ impl Item {
             section: None,
             row: Rc::new(row),
         }
+    }
+
+    fn section(mut self, section: &'static str) -> Self {
+        self.section = Some(section.into());
+        self
     }
 
     fn matches(&self, query: &str) -> bool {
