@@ -2,6 +2,7 @@ mod claude_code;
 mod cli;
 mod codex;
 mod fake;
+mod process;
 
 use std::{
     future::Future,

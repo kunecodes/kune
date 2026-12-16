@@ -22,7 +22,11 @@ which.workspace = true
 tempfile.workspace = true
 tokio = { workspace = true, features = ["time"] }
 
-# Its own binary doubles as a fake `claude`, so it runs its tests itself.
+# Their own binaries double as a fake `claude` and `codex`, so they run their tests themselves.
 [[test]]
 name = "claude_code"
+harness = false
+
+[[test]]
+name = "codex"
 harness = false

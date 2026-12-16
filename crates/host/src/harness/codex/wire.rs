@@ -1,0 +1,137 @@
+use protocol::{AttachmentKind, ContentBlock, Effort};
+use serde_json::{Value, json};
+
+// JSON-RPC's "method not found", for server requests Kune doesn't handle.
+pub(super) const METHOD_NOT_FOUND: i64 = -32601;
+
+// The app-server's JSON-RPC leaves out the `"jsonrpc": "2.0"` field.
+pub(super) fn request(id: i64, method: &str, params: Value) -> String {
+    json!({ "id": id, "method": method, "params": params }).to_string()
+}
+
+pub(super) fn notification(method: &str) -> String {
+    json!({ "method": method }).to_string()
+}
+
+pub(super) fn response(id: &Value, result: Value) -> String {
+    json!({ "id": id, "result": result }).to_string()
+}
+
+pub(super) fn error_response(id: &Value, code: i64, message: &str) -> String {
+    json!({ "id": id, "error": { "code": code, "message": message } }).to_string()
+}
+
+pub(super) fn effort(effort: Effort) -> Option<&'static str> {
+    Some(match effort {
+        Effort::Low => "low",
+        Effort::Medium => "medium",
+        Effort::High => "high",
+        Effort::XHigh => "xhigh",
+        Effort::Max => "max",
+        Effort::Unknown => return None,
+    })
+}
+
+// The message as `turn/start` input: one text item as typed (file refs as their path, skills
+// as `$name`), then images. Every attachment is also listed by path after the text, so Codex
+// can open or reuse it; attached images are sent as local images too.
+pub(super) fn user_input(content: &[ContentBlock]) -> Vec<Value> {
+    let mut text = String::new();
+    let mut separate = false;
+    let mut images = Vec::new();
+    let mut listed = Vec::new();
+    for block in content {
+        match block {
+            ContentBlock::Text { text: part } => {
+                if separate {
+                    text.push('\n');
+                }
+                text.push_str(part);
+                separate = true;
+                continue;
+            }
+            ContentBlock::Image { media_type, data } => {
+                let url = format!("data:{media_type};base64,{data}");
+                images.push(json!({ "type": "image", "url": url }));
+            }
+            ContentBlock::FileRef { path } => text.push_str(&path.to_string()),
+            ContentBlock::Skill { name } => text.push_str(&format!("${name}")),
+            ContentBlock::Attachment(attachment) => {
+                if attachment.kind == AttachmentKind::Image {
+                    let path = attachment.path.to_string();
+                    images.push(json!({ "type": "localImage", "path": path }));
+                    listed.push(format!("- {} (image, shown above)", attachment.path));
+                } else {
+                    listed.push(format!("- {}", attachment.path));
+                }
+            }
+            ContentBlock::Unknown => {}
+        }
+        separate = false;
+    }
+    if !listed.is_empty() {
+        if !text.is_empty() {
+            text.push_str("\n\n");
+        }
+        text.push_str(&format!("Attached files:\n{}", listed.join("\n")));
+    }
+    let mut input = Vec::new();
+    if !text.is_empty() {
+        input.push(json!({ "type": "text", "text": text, "text_elements": [] }));
+    }
+    input.extend(images);
+    input
+}
+
+#[cfg(test)]
+mod tests {
+    use protocol::{Attachment, HostPath};
+
+    use super::*;
+
+    #[test]
+    fn a_message_becomes_text_then_images() {
+        let attachment = |kind, name: &str| {
+            ContentBlock::Attachment(Attachment {
+                kind,
+                name: name.into(),
+                path: HostPath::from(format!("/tmp/attachments/{name}")),
+                media_type: "image/png".into(),
+                size: 4,
+            })
+        };
+        let content = [
+            ContentBlock::Skill {
+                name: "review".into(),
+            },
+            ContentBlock::Text {
+                text: " this, see ".into(),
+            },
+            ContentBlock::FileRef {
+                path: HostPath::from("src/main.rs".to_owned()),
+            },
+            attachment(AttachmentKind::Image, "shot.png"),
+            attachment(AttachmentKind::File, "notes.txt"),
+        ];
+        assert_eq!(
+            user_input(&content),
+            [
+                json!({
+                    "type": "text",
+                    "text": "$review this, see src/main.rs\n\nAttached files:\n- /tmp/attachments/shot.png (image, shown above)\n- /tmp/attachments/notes.txt",
+                    "text_elements": [],
+                }),
+                json!({ "type": "localImage", "path": "/tmp/attachments/shot.png" }),
+            ]
+        );
+    }
+
+    #[test]
+    fn texts_are_separate_lines() {
+        let content = [
+            ContentBlock::Text { text: "a".into() },
+            ContentBlock::Text { text: "b".into() },
+        ];
+        assert_eq!(user_input(&content)[0]["text"], "a\nb");
+    }
+}

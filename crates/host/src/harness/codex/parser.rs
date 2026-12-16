@@ -1,0 +1,680 @@
+use std::{collections::HashMap, path::PathBuf};
+
+use protocol::{
+    Compaction, ContentBlock, ContextUsage, Item, ItemId, ItemKind, ItemStatus, RunConfig,
+    SessionId, ThreadDelta, ThreadEvent, Timestamp, TurnId, TurnOutcome, Usage,
+};
+use serde_json::{Value, json};
+
+use super::{cli::initialize_params, wire};
+use crate::harness::{
+    HarnessInput, HarnessOutput,
+    process::{Actions, Protocol},
+};
+
+// Until Kune has access levels for Codex: sandboxed to the workspace, asking only to go beyond
+// it, which Kune declines.
+const APPROVAL_POLICY: &str = "on-request";
+const SANDBOX: &str = "workspace-write";
+
+pub(super) struct Parser {
+    session_id: SessionId,
+    cwd: PathBuf,
+    config: RunConfig,
+    // The thread to resume, until Codex has it (or couldn't, and started a new one).
+    resume: Option<String>,
+    next_id: i64,
+    requests: HashMap<i64, Request>,
+    thread_id: Option<String>,
+    reported_thread: Option<String>,
+    model: Option<String>,
+    // A message sent before the thread was ready: its input, for `turn/start` once it is.
+    queued: Option<Vec<Value>>,
+    turn: Option<Turn>,
+    context: ContextUsage,
+    reported: Option<ContextUsage>,
+    // The thread's token counts as of the last usage update: all of it, and its last call.
+    total: Option<Tokens>,
+    last: Option<Tokens>,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Request {
+    Initialize,
+    StartThread,
+    ResumeThread,
+    StartTurn,
+    Other,
+}
+
+struct Turn {
+    id: TurnId,
+    codex_id: Option<String>,
+    interrupted: bool,
+    interrupt_sent: bool,
+    // The thread's token counts when the turn started.
+    baseline: Option<Tokens>,
+    // Codex's item IDs, for the items that got one of ours.
+    items: HashMap<String, ItemId>,
+    // Started items not yet completed, with the text streamed so far.
+    open: Vec<Item>,
+    // Which deltas a reasoning item shows: its summary, or else its raw text.
+    reasoning: HashMap<String, ReasoningSource>,
+    // From an `error` Codex won't retry, for when the turn fails.
+    error: Option<String>,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum ReasoningSource {
+    Summary,
+    Text,
+}
+
+#[derive(Clone, Copy, Default, PartialEq, Eq, Debug)]
+struct Tokens {
+    input: u64,
+    cached: u64,
+    cache_write: u64,
+    output: u64,
+}
+
+impl Tokens {
+    fn from_json(value: &Value) -> Option<Self> {
+        let count = |key: &str| value.get(key).and_then(Value::as_u64).unwrap_or(0);
+        value.is_object().then(|| Self {
+            input: count("inputTokens"),
+            cached: count("cachedInputTokens"),
+            cache_write: count("cacheWriteInputTokens"),
+            output: count("outputTokens"),
+        })
+    }
+
+    fn since(self, earlier: Self) -> Option<Self> {
+        Some(Self {
+            input: self.input.checked_sub(earlier.input)?,
+            cached: self.cached.checked_sub(earlier.cached)?,
+            cache_write: self.cache_write.checked_sub(earlier.cache_write)?,
+            output: self.output.checked_sub(earlier.output)?,
+        })
+    }
+
+    // OpenAI counts cached input as input too.
+    fn usage(self) -> Usage {
+        Usage {
+            input_tokens: self.input.saturating_sub(self.cached),
+            output_tokens: self.output,
+            cache_read_tokens: self.cached,
+            cache_write_tokens: self.cache_write,
+            cost_usd: None,
+        }
+    }
+}
+
+impl Parser {
+    // `resume` is the Codex thread to continue, already reported.
+    pub(super) fn new(
+        session_id: SessionId,
+        cwd: PathBuf,
+        config: RunConfig,
+        resume: Option<String>,
+    ) -> Self {
+        Self {
+            session_id,
+            cwd,
+            config,
+            reported_thread: resume.clone(),
+            resume,
+            next_id: 0,
+            requests: HashMap::new(),
+            thread_id: None,
+            model: None,
+            queued: None,
+            turn: None,
+            context: ContextUsage::default(),
+            reported: None,
+            total: None,
+            last: None,
+        }
+    }
+
+    pub(super) fn handshake(&mut self) -> Actions {
+        let mut actions = Actions::default();
+        self.request(
+            Request::Initialize,
+            "initialize",
+            initialize_params(),
+            &mut actions,
+        );
+        actions
+    }
+
+    pub(super) fn send(&mut self, content: Vec<ContentBlock>) -> Actions {
+        let mut actions = Actions::default();
+        let input = wire::user_input(&content);
+        let turn_id = self.turn(&mut actions).id;
+        let item = self.item(
+            turn_id,
+            ItemStatus::Completed,
+            ItemKind::UserMessage { content },
+        );
+        actions.event(ThreadEvent::ItemCompleted(item));
+        match self.thread_id {
+            Some(_) => self.start_turn(input, &mut actions),
+            None => self.queued = Some(input),
+        }
+        actions
+    }
+
+    // Asks Codex to stop the running turn, as soon as it has said which turn that is. A turn
+    // that hasn't reached Codex yet ends here.
+    pub(super) fn interrupt(&mut self) -> Actions {
+        let mut actions = Actions::default();
+        let Some(turn) = &mut self.turn else {
+            return actions;
+        };
+        turn.interrupted = true;
+        if self.queued.take().is_some() {
+            self.finish_turn(TurnOutcome::Interrupted, None, &mut actions);
+            return actions;
+        }
+        self.send_interrupt(&mut actions);
+        actions
+    }
+
+    pub(super) fn line(&mut self, line: &str) -> Actions {
+        let mut actions = Actions::default();
+        let message = match serde_json::from_str::<Value>(line) {
+            Ok(message) => message,
+            Err(error) => {
+                tracing::debug!(%error, line, "skipping unreadable codex output");
+                return actions;
+            }
+        };
+        let method = message.get("method").and_then(Value::as_str);
+        let params = message.get("params").unwrap_or(&Value::Null);
+        match (message.get("id"), method) {
+            (Some(id), Some(method)) => self.server_request(id, method, &mut actions),
+            (Some(id), None) => self.reply(id, &message, &mut actions),
+            (None, Some(method)) => self.notification(method, params, &mut actions),
+            (None, None) => {}
+        }
+        actions
+    }
+
+    fn request(&mut self, kind: Request, method: &str, params: Value, actions: &mut Actions) {
+        let id = self.next_id;
+        self.next_id += 1;
+        self.requests.insert(id, kind);
+        actions.stdin.push(wire::request(id, method, params));
+    }
+
+    fn reply(&mut self, id: &Value, message: &Value, actions: &mut Actions) {
+        let Some(kind) = id.as_i64().and_then(|id| self.requests.remove(&id)) else {
+            return;
+        };
+        let error = message.get("error").map(|error| {
+            (error.get("message").and_then(Value::as_str))
+                .unwrap_or("Codex refused the request.")
+                .to_owned()
+        });
+        let result = message.get("result").unwrap_or(&Value::Null);
+        match (kind, error) {
+            (Request::Initialize, Some(error)) => {
+                actions.crash = Some(format!("Codex didn't start: {error}"));
+            }
+            (Request::Initialize, None) => {
+                actions.stdin.push(wire::notification("initialized"));
+                self.open_thread(actions);
+            }
+            (Request::ResumeThread, Some(error)) => {
+                tracing::warn!(%error, "couldn't resume the codex thread; starting a new one");
+                self.resume = None;
+                self.open_thread(actions);
+            }
+            (Request::StartThread, Some(error)) => {
+                actions.crash = Some(format!("Codex couldn't start a thread: {error}"));
+            }
+            (Request::StartThread | Request::ResumeThread, None) => {
+                self.thread_ready(result, actions);
+            }
+            (Request::StartTurn, Some(error)) => {
+                self.finish_turn(TurnOutcome::Failed, Some(error), actions);
+            }
+            (Request::StartTurn, None) => {
+                let codex_id = result["turn"]["id"].as_str();
+                if let Some(turn) = &mut self.turn
+                    && turn.codex_id.is_none()
+                {
+                    turn.codex_id = codex_id.map(str::to_owned);
+                }
+                self.send_interrupt(actions);
+            }
+            (Request::Other, Some(error)) => tracing::debug!(%error, "codex refused a request"),
+            (Request::Other, None) => {}
+        }
+    }
+
+    fn open_thread(&mut self, actions: &mut Actions) {
+        let mut params = json!({
+            "cwd": self.cwd.to_string_lossy(),
+            "approvalPolicy": APPROVAL_POLICY,
+            "sandbox": SANDBOX,
+        });
+        if let Some(model) = &self.config.model {
+            params["model"] = json!(model);
+        }
+        match self.resume.clone() {
+            Some(thread_id) => {
+                params["threadId"] = json!(thread_id);
+                params["excludeTurns"] = json!(true);
+                self.request(Request::ResumeThread, "thread/resume", params, actions);
+            }
+            None => self.request(Request::StartThread, "thread/start", params, actions),
+        }
+    }
+
+    fn thread_ready(&mut self, result: &Value, actions: &mut Actions) {
+        let Some(thread_id) = result["thread"]["id"].as_str().map(str::to_owned) else {
+            actions.crash = Some("Codex didn't say which thread it started.".into());
+            return;
+        };
+        self.thread_id = Some(thread_id.clone());
+        let harness_session_id = changed(&mut self.reported_thread, Some(thread_id));
+        let model = result["model"].as_str().map(str::to_owned);
+        let model = changed(&mut self.model, model);
+        if harness_session_id.is_some() || model.is_some() {
+            actions.outputs.push(HarnessOutput::SessionInfo {
+                harness_session_id,
+                model,
+            });
+        }
+        if let Some(input) = self.queued.take() {
+            self.start_turn(input, actions);
+        }
+    }
+
+    fn start_turn(&mut self, input: Vec<Value>, actions: &mut Actions) {
+        let mut params = json!({ "threadId": self.thread_id, "input": input });
+        if let Some(model) = &self.config.model {
+            params["model"] = json!(model);
+        }
+        if let Some(effort) = self.config.effort.and_then(wire::effort) {
+            params["effort"] = json!(effort);
+        }
+        self.request(Request::StartTurn, "turn/start", params, actions);
+    }
+
+    fn send_interrupt(&mut self, actions: &mut Actions) {
+        let Some(turn) = &mut self.turn else {
+            return;
+        };
+        let (Some(codex_id), Some(thread_id)) = (&turn.codex_id, &self.thread_id) else {
+            return;
+        };
+        if !turn.interrupted || turn.interrupt_sent {
+            return;
+        }
+        turn.interrupt_sent = true;
+        let params = json!({ "threadId": thread_id, "turnId": codex_id });
+        self.request(Request::Other, "turn/interrupt", params, actions);
+    }
+
+    // Approvals are declined until Kune asks the user; anything else is refused, since a
+    // request left unanswered holds up the turn.
+    fn server_request(&mut self, id: &Value, method: &str, actions: &mut Actions) {
+        let line = match method {
+            "item/commandExecution/requestApproval" | "item/fileChange/requestApproval" => {
+                wire::response(id, json!({ "decision": "decline" }))
+            }
+            _ => {
+                tracing::debug!(method, "refusing a codex request");
+                wire::error_response(id, wire::METHOD_NOT_FOUND, "unsupported by Kune")
+            }
+        };
+        actions.stdin.push(line);
+    }
+
+    fn notification(&mut self, method: &str, params: &Value, actions: &mut Actions) {
+        // Other threads' (subagents'), and anything before this one's.
+        if let Some(thread_id) = params.get("threadId").and_then(Value::as_str)
+            && Some(thread_id) != self.thread_id.as_deref()
+        {
+            return;
+        }
+        match method {
+            "turn/started" => {
+                let codex_id = params["turn"]["id"].as_str().map(str::to_owned);
+                let turn = self.turn(actions);
+                if turn.codex_id.is_none() {
+                    turn.codex_id = codex_id;
+                }
+                self.send_interrupt(actions);
+            }
+            "item/started" => self.item_started(&params["item"], actions),
+            "item/completed" => self.item_completed(&params["item"], actions),
+            "item/agentMessage/delta" => self.text_delta(params, actions),
+            "item/reasoning/summaryTextDelta" => {
+                self.reasoning_delta(params, ReasoningSource::Summary, actions)
+            }
+            "item/reasoning/textDelta" => {
+                self.reasoning_delta(params, ReasoningSource::Text, actions)
+            }
+            "item/reasoning/summaryPartAdded" => self.summary_part(params, actions),
+            "error" => {
+                let retrying = params["willRetry"].as_bool().unwrap_or(false);
+                let message = params["error"]["message"].as_str();
+                if let (false, Some(message), Some(turn)) = (retrying, message, &mut self.turn) {
+                    turn.error = Some(message.to_owned());
+                }
+            }
+            "thread/tokenUsage/updated" => self.token_usage(&params["tokenUsage"], actions),
+            "turn/completed" => self.turn_completed(&params["turn"], actions),
+            _ => {}
+        }
+    }
+
+    fn item_started(&mut self, item: &Value, actions: &mut Actions) {
+        let Some(codex_id) = item["id"].as_str() else {
+            return;
+        };
+        let kind = match item["type"].as_str() {
+            Some("agentMessage") => ItemKind::AssistantMessage {
+                text: item["text"].as_str().unwrap_or_default().to_owned(),
+            },
+            Some("contextCompaction") => ItemKind::Compaction(Compaction::default()),
+            _ => return,
+        };
+        self.open(codex_id, kind, actions);
+    }
+
+    fn item_completed(&mut self, item: &Value, actions: &mut Actions) {
+        let Some(codex_id) = item["id"].as_str() else {
+            return;
+        };
+        let kind = match item["type"].as_str() {
+            // Its final text, which a retried stream may have changed.
+            Some("agentMessage") => ItemKind::AssistantMessage {
+                text: item["text"].as_str().unwrap_or_default().to_owned(),
+            },
+            Some("contextCompaction") => ItemKind::Compaction(Compaction::default()),
+            Some("reasoning") => {
+                let text = match joined(&item["summary"]) {
+                    summary if !summary.is_empty() => summary,
+                    _ => joined(&item["content"]),
+                };
+                let streamed = self.open_text(codex_id);
+                let text = if text.is_empty() {
+                    streamed.unwrap_or_default()
+                } else {
+                    text
+                };
+                if text.is_empty() {
+                    return;
+                }
+                ItemKind::Reasoning { text }
+            }
+            _ => return,
+        };
+        self.complete(codex_id, kind, actions);
+    }
+
+    fn text_delta(&mut self, params: &Value, actions: &mut Actions) {
+        let (Some(codex_id), Some(text)) = (params["itemId"].as_str(), params["delta"].as_str())
+        else {
+            return;
+        };
+        self.append(codex_id, text, actions);
+    }
+
+    // A reasoning item gets its item with its first text, so an empty one leaves none.
+    fn reasoning_delta(&mut self, params: &Value, source: ReasoningSource, actions: &mut Actions) {
+        let (Some(codex_id), Some(text)) = (params["itemId"].as_str(), params["delta"].as_str())
+        else {
+            return;
+        };
+        if text.is_empty() {
+            return;
+        }
+        let shown = self.turn(actions).reasoning.get(codex_id).copied();
+        match shown {
+            Some(shown) if shown != source => return,
+            Some(_) => {}
+            None => {
+                let turn = self.turn(actions);
+                turn.reasoning.insert(codex_id.to_owned(), source);
+                let kind = ItemKind::Reasoning {
+                    text: String::new(),
+                };
+                self.open(codex_id, kind, actions);
+            }
+        }
+        self.append(codex_id, text, actions);
+    }
+
+    // Summary parts are paragraphs.
+    fn summary_part(&mut self, params: &Value, actions: &mut Actions) {
+        let Some(codex_id) = params["itemId"].as_str() else {
+            return;
+        };
+        let summary = (self.turn.as_ref())
+            .and_then(|turn| turn.reasoning.get(codex_id))
+            .is_some_and(|source| *source == ReasoningSource::Summary);
+        if summary
+            && self
+                .open_text(codex_id)
+                .is_some_and(|text| !text.is_empty())
+        {
+            self.append(codex_id, "\n\n", actions);
+        }
+    }
+
+    fn token_usage(&mut self, usage: &Value, actions: &mut Actions) {
+        self.total = Tokens::from_json(&usage["total"]).or(self.total);
+        self.last = Tokens::from_json(&usage["last"]).or(self.last);
+        if let Some(used) = usage["last"]["totalTokens"].as_u64() {
+            self.context.used_tokens = used;
+        }
+        if let Some(window) = usage["modelContextWindow"].as_u64() {
+            self.context.window_tokens = Some(window);
+        }
+        if self.context.used_tokens > 0 {
+            self.report_context(actions);
+        }
+    }
+
+    fn turn_completed(&mut self, codex_turn: &Value, actions: &mut Actions) {
+        let codex_id = codex_turn["id"].as_str();
+        let Some(turn) = &self.turn else {
+            return;
+        };
+        // Another turn's, e.g. one completed twice.
+        if turn.codex_id.is_some() && turn.codex_id.as_deref() != codex_id {
+            return;
+        }
+        let outcome = match codex_turn["status"].as_str() {
+            _ if turn.interrupted => TurnOutcome::Interrupted,
+            Some("completed") => TurnOutcome::Completed,
+            Some("interrupted") => TurnOutcome::Interrupted,
+            _ => TurnOutcome::Failed,
+        };
+        let error = (codex_turn["error"]["message"].as_str())
+            .map(str::to_owned)
+            .or_else(|| turn.error.clone());
+        self.finish_turn(outcome, error, actions);
+    }
+
+    // Ends the turn: its error (unless interrupted), what's still open cut short, then
+    // `TurnCompleted` with the tokens it used.
+    fn finish_turn(&mut self, outcome: TurnOutcome, error: Option<String>, actions: &mut Actions) {
+        let Some(turn) = self.turn.take() else {
+            return;
+        };
+        let leftover = match outcome {
+            TurnOutcome::Interrupted => ItemStatus::Interrupted,
+            _ => ItemStatus::Failed,
+        };
+        for item in turn.open {
+            actions.event(ThreadEvent::ItemCompleted(Item {
+                status: leftover,
+                ..item
+            }));
+        }
+        if let Some(message) = error.filter(|_| outcome == TurnOutcome::Failed) {
+            let kind = ItemKind::Error { message };
+            let item = self.item(turn.id, ItemStatus::Completed, kind);
+            actions.event(ThreadEvent::ItemCompleted(item));
+        }
+        let used = match (self.total, turn.baseline) {
+            (Some(total), Some(baseline)) => total.since(baseline).or(self.last),
+            (total, None) => total,
+            (None, Some(_)) => None,
+        };
+        actions.event(ThreadEvent::TurnCompleted {
+            turn_id: turn.id,
+            outcome,
+            usage: used.map(Tokens::usage).unwrap_or_default(),
+            at: Timestamp::now(),
+        });
+    }
+
+    fn report_context(&mut self, actions: &mut Actions) {
+        if self.reported == Some(self.context) {
+            return;
+        }
+        self.reported = Some(self.context);
+        actions.event(ThreadEvent::ContextUpdated {
+            session_id: self.session_id,
+            context: self.context,
+        });
+    }
+
+    fn turn(&mut self, actions: &mut Actions) -> &mut Turn {
+        if self.turn.is_none() {
+            let id = TurnId::generate();
+            actions.event(ThreadEvent::TurnStarted {
+                turn_id: id,
+                session_id: self.session_id,
+                at: Timestamp::now(),
+            });
+            self.turn = Some(Turn {
+                id,
+                codex_id: None,
+                interrupted: false,
+                interrupt_sent: false,
+                baseline: self.total,
+                items: HashMap::new(),
+                open: Vec::new(),
+                reasoning: HashMap::new(),
+                error: None,
+            });
+        }
+        self.turn.as_mut().expect("set above")
+    }
+
+    fn open(&mut self, codex_id: &str, kind: ItemKind, actions: &mut Actions) {
+        let turn_id = self.turn(actions).id;
+        let item = self.item(turn_id, ItemStatus::InProgress, kind);
+        let turn = self.turn.as_mut().expect("started above");
+        turn.items.insert(codex_id.to_owned(), item.id);
+        turn.open.push(item.clone());
+        actions.event(ThreadEvent::ItemStarted(item));
+    }
+
+    fn append(&mut self, codex_id: &str, text: &str, actions: &mut Actions) {
+        let Some(turn) = &mut self.turn else {
+            return;
+        };
+        let Some(&item_id) = turn.items.get(codex_id) else {
+            return;
+        };
+        let Some(item) = turn.open.iter_mut().find(|item| item.id == item_id) else {
+            return;
+        };
+        if let ItemKind::AssistantMessage { text: so_far } | ItemKind::Reasoning { text: so_far } =
+            &mut item.kind
+        {
+            so_far.push_str(text);
+        }
+        actions
+            .outputs
+            .push(HarnessOutput::Delta(ThreadDelta::Text {
+                item_id,
+                text: text.to_owned(),
+            }));
+    }
+
+    fn open_text(&self, codex_id: &str) -> Option<String> {
+        let turn = self.turn.as_ref()?;
+        let item_id = turn.items.get(codex_id)?;
+        let item = turn.open.iter().find(|item| item.id == *item_id)?;
+        match &item.kind {
+            ItemKind::AssistantMessage { text } | ItemKind::Reasoning { text } => {
+                Some(text.clone())
+            }
+            _ => None,
+        }
+    }
+
+    fn complete(&mut self, codex_id: &str, kind: ItemKind, actions: &mut Actions) {
+        let turn_id = self.turn(actions).id;
+        let turn = self.turn.as_mut().expect("started above");
+        let open = (turn.items.get(codex_id))
+            .and_then(|item_id| turn.open.iter().position(|item| item.id == *item_id))
+            .map(|index| turn.open.remove(index));
+        let item = match open {
+            Some(open) => Item {
+                status: ItemStatus::Completed,
+                kind,
+                ..open
+            },
+            None => self.item(turn_id, ItemStatus::Completed, kind),
+        };
+        actions.event(ThreadEvent::ItemCompleted(item));
+    }
+
+    fn item(&self, turn_id: TurnId, status: ItemStatus, kind: ItemKind) -> Item {
+        Item::new(self.session_id, Some(turn_id), status, kind)
+    }
+}
+
+impl Protocol for Parser {
+    fn start(&mut self) -> Actions {
+        self.handshake()
+    }
+
+    fn input(&mut self, input: HarnessInput) -> Actions {
+        match input {
+            HarnessInput::UserMessage(content) => self.send(content),
+            HarnessInput::Interrupt => self.interrupt(),
+            HarnessInput::SetAccess(access) => {
+                self.config.access = Some(access);
+                Actions::default()
+            }
+            HarnessInput::ResolveApproval { .. } | HarnessInput::Stop => Actions::default(),
+        }
+    }
+
+    fn line(&mut self, line: &str) -> Actions {
+        Parser::line(self, line)
+    }
+}
+
+fn changed(current: &mut Option<String>, new: Option<String>) -> Option<String> {
+    if new.is_none() || *current == new {
+        return None;
+    }
+    current.clone_from(&new);
+    new
+}
+
+// Codex's lists of text parts, as paragraphs.
+fn joined(parts: &Value) -> String {
+    let parts: Vec<&str> = (parts.as_array().into_iter().flatten())
+        .filter_map(Value::as_str)
+        .filter(|part| !part.trim().is_empty())
+        .collect();
+    parts.join("\n\n")
+}
+
+#[cfg(test)]
+mod tests;

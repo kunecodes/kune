@@ -2,7 +2,6 @@ mod cli;
 mod generate;
 mod models;
 mod parser;
-mod process;
 mod skills;
 mod wire;
 
@@ -14,12 +13,12 @@ use std::{
 use protocol::{HarnessId, HarnessInfo, HarnessStatus, HostPath, Skill};
 use tokio::process::Command;
 
-use self::{parser::Parser, process::Process};
+use self::parser::Parser;
 #[cfg(windows)]
 use super::cli::CREATE_NO_WINDOW;
 use super::{
     GenerateOptions, Generation, Harness, HarnessCheck, HarnessError, HarnessFuture, HarnessOutput,
-    HarnessSession, SignIn, StartOptions, cli::Binary,
+    HarnessSession, SignIn, StartOptions, cli::Binary, process::Process,
 };
 
 // `--permission-prompt-tool stdio` is undocumented but needed: without it `--permission-prompts
@@ -185,7 +184,7 @@ impl Harness for ClaudeCode {
             model: None,
         });
         let parser = Parser::new(options.session_id, Some(harness_session_id));
-        tokio::spawn(Process::new(child, parser, io).run());
+        tokio::spawn(Process::new("claude", child, parser, io).run());
         Ok(session)
     }
 

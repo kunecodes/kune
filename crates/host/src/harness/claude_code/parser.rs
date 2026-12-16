@@ -10,23 +10,14 @@ use serde_json::{Value, json};
 use super::wire::{
     self, Block, BlockDelta, ControlRequest, Line, ResultLine, StreamEvent, UserBlock, UserContent,
 };
-use crate::harness::HarnessOutput;
+use crate::harness::{
+    HarnessInput, HarnessOutput,
+    process::{Actions, Protocol},
+};
 
 const DENIED: &str = "The user denied this.";
 const SKIPPED: &str = "The user skipped these questions.";
 const ASK: &str = "AskUserQuestion";
-
-#[derive(Default, Debug)]
-pub(super) struct Actions {
-    pub outputs: Vec<HarnessOutput>,
-    pub stdin: Vec<String>,
-}
-
-impl Actions {
-    fn event(&mut self, event: ThreadEvent) {
-        self.outputs.push(HarnessOutput::Event(event));
-    }
-}
 
 pub(super) struct Parser {
     session_id: SessionId,
@@ -688,6 +679,26 @@ impl Parser {
 
     fn item(&self, turn_id: TurnId, status: ItemStatus, kind: ItemKind) -> Item {
         Item::new(self.session_id, Some(turn_id), status, kind)
+    }
+}
+
+impl Protocol for Parser {
+    fn input(&mut self, input: HarnessInput) -> Actions {
+        match input {
+            HarnessInput::UserMessage(content) => self.send(content),
+            HarnessInput::ResolveApproval {
+                approval_id,
+                decision,
+                answers,
+            } => self.resolve(approval_id, decision, answers),
+            HarnessInput::Interrupt => self.interrupt(),
+            HarnessInput::SetAccess(access) => self.set_access(access),
+            HarnessInput::Stop => Actions::default(),
+        }
+    }
+
+    fn line(&mut self, line: &str) -> Actions {
+        Parser::line(self, line)
     }
 }
 

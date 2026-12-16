@@ -1,5 +1,7 @@
 #![allow(dead_code)]
 
+pub mod fake_cli;
+
 use std::{collections::VecDeque, path::Path, process, time::Duration};
 
 use host::{Connection, Host, HostConfig};

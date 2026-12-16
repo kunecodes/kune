@@ -5,31 +5,24 @@
 mod common;
 
 use std::{
-    future::Future,
     io::{BufRead, Write},
-    panic::{self, AssertUnwindSafe},
     path::Path,
-    pin::Pin,
     process::ExitCode,
     time::{Duration, Instant},
 };
 
-use common::*;
+use common::{fake_cli::*, *};
 use host::{
     ClaudeCode, Harness, HarnessError, HarnessInput, HarnessOutput, HarnessSession, StartOptions,
 };
 use protocol::{
-    Access, ApprovalDecision, Command, ContentBlock, Effort, EndReason, HarnessAccount, HarnessId,
-    HostMessage, ItemKind, ItemStatus, Reply, RunConfig, Seq, SessionId, ThreadEvent, ThreadId,
-    ThreadState,
+    Access, ApprovalDecision, Command, Effort, EndReason, HarnessAccount, HarnessId, HostMessage,
+    ItemKind, ItemStatus, Reply, RunConfig, Seq, ThreadEvent, ThreadId, ThreadState,
 };
-use tokio::sync::mpsc;
 
 // The session ID in the recordings; the fake swaps in the one it was started with.
 const RECORDED_ID: &str = "d9b5850d-dcfa-471e-aca6-32d45f1051ab";
 const VERSION: &str = "9.9.9 (Claude Code)";
-
-type Test = fn() -> Pin<Box<dyn Future<Output = ()>>>;
 
 const TESTS: &[(&str, Test)] = &[
     ("a_session_replays_a_recording_and_stops_on_request", || {
@@ -78,7 +71,7 @@ fn main() -> ExitCode {
     if matches!(args.first().map(String::as_str), Some("auth" | "update")) {
         return fake_cli(&args);
     }
-    run_tests(&args)
+    run_tests(&args, TESTS, IGNORED)
 }
 
 // `auth status` is signed in; `auth login` shows a page, then takes `good#code` and
@@ -120,51 +113,6 @@ const ACCOUNT: &str = r#"{
   "subscriptionType": "max",
   "planTier": "max_20x"
 }"#;
-
-fn run_tests(args: &[String]) -> ExitCode {
-    let filters: Vec<&str> = (args.iter())
-        .filter(|arg| !arg.starts_with('-'))
-        .map(String::as_str)
-        .collect();
-    let tests = if args.iter().any(|arg| arg == "--ignored") {
-        IGNORED
-    } else {
-        TESTS
-    };
-    if args.iter().any(|arg| arg == "--list") {
-        for (name, _) in tests {
-            println!("{name}: test");
-        }
-        return ExitCode::SUCCESS;
-    }
-    let runtime = tokio::runtime::Builder::new_multi_thread()
-        .enable_all()
-        .build()
-        .unwrap();
-    let selected = (tests.iter())
-        .filter(|(name, _)| filters.is_empty() || filters.iter().any(|f| name.contains(f)));
-    let (mut passed, mut failed) = (0, Vec::new());
-    for (name, test) in selected {
-        let result = panic::catch_unwind(AssertUnwindSafe(|| runtime.block_on(test())));
-        if result.is_ok() {
-            println!("test {name} ... ok");
-            passed += 1;
-        } else {
-            println!("test {name} ... FAILED");
-            failed.push(*name);
-        }
-    }
-    let status = if failed.is_empty() { "ok" } else { "FAILED" };
-    println!(
-        "\ntest result: {status}. {passed} passed; {} failed",
-        failed.len()
-    );
-    if failed.is_empty() {
-        ExitCode::SUCCESS
-    } else {
-        ExitCode::FAILURE
-    }
-}
 
 // Logs its arguments to `args`, then acts on `behavior`:
 // - `replay`: for each `turnN.jsonl`, reads a stdin line (logged to `stdin`) and prints the
@@ -223,15 +171,6 @@ fn fake_claude(args: &[String]) -> ExitCode {
     ExitCode::SUCCESS
 }
 
-fn append(path: &Path, line: &str) {
-    let mut file = std::fs::OpenOptions::new()
-        .create(true)
-        .append(true)
-        .open(path)
-        .unwrap();
-    writeln!(file, "{line}").unwrap();
-}
-
 fn fake() -> ClaudeCode {
     ClaudeCode::new(Some(&std::env::current_exe().unwrap()))
 }
@@ -280,10 +219,6 @@ async fn the_cli_reports_its_account_and_signs_in_and_out() {
     ));
 }
 
-fn behave(dir: &Path, behavior: &str) {
-    std::fs::write(dir.join("behavior"), behavior).unwrap();
-}
-
 // Splits a recording into one file per turn, each ending with its `result`.
 fn replaying(dir: &Path, fixture: &str) {
     let path = Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -302,55 +237,6 @@ fn replaying(dir: &Path, fixture: &str) {
         }
     }
     behave(dir, "replay");
-}
-
-fn options(cwd: &Path) -> StartOptions {
-    StartOptions {
-        session_id: SessionId::generate(),
-        thread_id: ThreadId::generate(),
-        cwd: cwd.to_owned(),
-        add_dirs: Vec::new(),
-        resume: None,
-        config: RunConfig::default(),
-    }
-}
-
-fn message(text: &str) -> HarnessInput {
-    HarnessInput::UserMessage(vec![ContentBlock::Text { text: text.into() }])
-}
-
-// Outputs up to and including the first that matches.
-async fn until(
-    output: &mut mpsc::Receiver<HarnessOutput>,
-    done: impl Fn(&HarnessOutput) -> bool,
-) -> Vec<HarnessOutput> {
-    let mut outputs = Vec::new();
-    loop {
-        let output = tokio::time::timeout(TIMEOUT, output.recv())
-            .await
-            .expect("timed out")
-            .expect("output closed");
-        let last = done(&output);
-        outputs.push(output);
-        if last {
-            return outputs;
-        }
-    }
-}
-
-fn turn_completed(output: &HarnessOutput) -> bool {
-    matches!(
-        output,
-        HarnessOutput::Event(ThreadEvent::TurnCompleted { .. })
-    )
-}
-
-fn exited(output: &HarnessOutput) -> bool {
-    matches!(output, HarnessOutput::Exited(_))
-}
-
-fn read(dir: &Path, file: &str) -> String {
-    std::fs::read_to_string(dir.join(file)).unwrap_or_default()
 }
 
 async fn a_session_replays_a_recording_and_stops_on_request() {

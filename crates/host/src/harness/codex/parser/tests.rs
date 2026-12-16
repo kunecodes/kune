@@ -1,0 +1,653 @@
+use protocol::{Attachment, AttachmentKind, HostPath, Seq, ThreadId, ThreadState};
+
+use super::*;
+
+// What `codex app-server` printed, and what was written to its stdin.
+struct Fixture {
+    stdout: &'static str,
+    stdin: &'static str,
+}
+
+macro_rules! fixture {
+    ($name:literal) => {
+        Fixture {
+            stdout: include_str!(concat!(
+                env!("CARGO_MANIFEST_DIR"),
+                "/tests/fixtures/codex/",
+                $name,
+                ".jsonl"
+            )),
+            stdin: include_str!(concat!(
+                env!("CARGO_MANIFEST_DIR"),
+                "/tests/fixtures/codex/",
+                $name,
+                ".stdin.jsonl"
+            )),
+        }
+    };
+}
+
+const PLAIN: Fixture = fixture!("plain");
+const RESUME: Fixture = fixture!("resume");
+const REASONING: Fixture = fixture!("reasoning");
+const TOOL: Fixture = fixture!("tool_call");
+const INTERRUPT: Fixture = fixture!("interrupt");
+const INTERRUPT_APPROVAL: Fixture = fixture!("interrupt_approval");
+const ERROR: Fixture = fixture!("error");
+const IMAGE: Fixture = fixture!("image");
+const COMPACT: Fixture = fixture!("compact");
+const QUESTION: Fixture = fixture!("question");
+
+// The recordings ran here.
+const CWD: &str = "C:\\repo";
+
+struct Replay {
+    outputs: Vec<HarnessOutput>,
+    // Everything Kune wrote.
+    written: Vec<Value>,
+    state: ThreadState,
+    // Every delta landed on an in-progress item.
+    deltas_applied: bool,
+}
+
+impl Replay {
+    fn events(&self) -> impl Iterator<Item = &ThreadEvent> {
+        self.outputs.iter().filter_map(|o| match o {
+            HarnessOutput::Event(event) => Some(event),
+            _ => None,
+        })
+    }
+
+    fn texts(&self) -> Vec<&str> {
+        (self.state.items.iter())
+            .filter_map(|i| match &i.kind {
+                ItemKind::AssistantMessage { text } => Some(text.as_str()),
+                _ => None,
+            })
+            .collect()
+    }
+
+    fn usages(&self) -> Vec<Usage> {
+        self.events()
+            .filter_map(|e| match e {
+                ThreadEvent::TurnCompleted { usage, .. } => Some(*usage),
+                _ => None,
+            })
+            .collect()
+    }
+}
+
+fn json(line: &str) -> Value {
+    serde_json::from_str(line).unwrap()
+}
+
+fn requests(lines: &[Value]) -> impl Iterator<Item = &Value> {
+    (lines.iter()).filter(|line| line.get("id").is_some() && line.get("method").is_some())
+}
+
+// The message a recorded `turn/start` sent, as Kune would have it.
+fn content(input: &Value) -> Vec<ContentBlock> {
+    (input.as_array().unwrap().iter())
+        .filter_map(|part| match part["type"].as_str()? {
+            "text" => Some(ContentBlock::Text {
+                text: part["text"].as_str()?.to_owned(),
+            }),
+            "localImage" => {
+                let path = part["path"].as_str()?;
+                Some(ContentBlock::Attachment(Attachment {
+                    kind: AttachmentKind::Image,
+                    name: path.rsplit(['/', '\\']).next()?.to_owned(),
+                    path: HostPath::from(path),
+                    media_type: "image/png".into(),
+                    size: 0,
+                }))
+            }
+            _ => None,
+        })
+        .collect()
+}
+
+// Feeds the recorded stdout through a parser. Before each reply to a request Kune hasn't
+// made, it plays the user's part the recording did (a message, an interrupt); requests that
+// aren't Kune's yet (`/compact`, steering) are left out. Every request Kune makes must be the
+// recording's with that ID: the same method, thread, turn and folder.
+fn replay(fixture: &Fixture) -> Replay {
+    let recorded: Vec<Value> = fixture.stdin.lines().map(json).collect();
+    let resume = (requests(&recorded))
+        .find(|r| r["method"] == "thread/resume")
+        .map(|r| r["params"]["threadId"].as_str().unwrap().to_owned());
+    let mut parser = Parser::new(
+        SessionId::generate(),
+        PathBuf::from(CWD),
+        RunConfig::default(),
+        resume,
+    );
+    let mut outputs = Vec::new();
+    let mut written: Vec<Value> = Vec::new();
+    let mut take = |actions: Actions, outputs: &mut Vec<HarnessOutput>| {
+        assert_eq!(actions.crash, None);
+        written.extend(actions.stdin.iter().map(|line| json(line)));
+        outputs.extend(actions.outputs);
+    };
+    take(parser.handshake(), &mut outputs);
+    for line in fixture.stdout.lines() {
+        let value = json(line);
+        if value.get("method").is_none()
+            && let Some(id) = value["id"].as_i64()
+            && !parser.requests.contains_key(&id)
+            && let Some(request) = requests(&recorded).find(|r| r["id"] == id)
+        {
+            match request["method"].as_str().unwrap() {
+                "turn/start" => {
+                    let content = content(&request["params"]["input"]);
+                    take(parser.send(content), &mut outputs);
+                }
+                "turn/interrupt" => take(parser.interrupt(), &mut outputs),
+                _ => {}
+            }
+        }
+        take(parser.line(line), &mut outputs);
+    }
+
+    for request in requests(&written) {
+        let expected = (requests(&recorded))
+            .find(|r| r["id"] == request["id"])
+            .unwrap_or_else(|| panic!("not in the recording: {request}"));
+        assert_eq!(request["method"], expected["method"], "{request}");
+        for key in ["threadId", "turnId", "cwd"] {
+            assert_eq!(request["params"][key], expected["params"][key], "{request}");
+        }
+        if let Some(text) = expected["params"]["input"][0]["text"].as_str() {
+            let sent = request["params"]["input"][0]["text"].as_str().unwrap();
+            assert!(sent.starts_with(text), "{sent:?} isn't {text:?}");
+        }
+    }
+    apply(outputs, written)
+}
+
+fn apply(outputs: Vec<HarnessOutput>, written: Vec<Value>) -> Replay {
+    let mut state = ThreadState::new(ThreadId::generate());
+    let mut seq = Seq::ZERO;
+    let mut deltas_applied = true;
+    for output in &outputs {
+        match output {
+            HarnessOutput::Event(event) => {
+                seq = seq.next();
+                state.apply(seq, event).unwrap();
+            }
+            HarnessOutput::Delta(delta) => deltas_applied &= state.apply_delta(delta),
+            _ => {}
+        }
+    }
+    Replay {
+        outputs,
+        written,
+        state,
+        deltas_applied,
+    }
+}
+
+// The outputs as short labels, with each run of deltas folded into one `delta`.
+fn labels(outputs: &[HarnessOutput]) -> Vec<String> {
+    fn kind(item: &Item) -> &'static str {
+        match &item.kind {
+            ItemKind::UserMessage { .. } => "user",
+            ItemKind::AssistantMessage { .. } => "assistant",
+            ItemKind::Reasoning { .. } => "reasoning",
+            ItemKind::ToolCall(_) => "tool",
+            ItemKind::Error { .. } => "error",
+            ItemKind::Compaction(_) => "compaction",
+            ItemKind::Unknown => "unknown",
+        }
+    }
+    let mut labels: Vec<String> = Vec::new();
+    for output in outputs {
+        let label = match output {
+            HarnessOutput::Delta(_) if labels.last().is_some_and(|l| l == "delta") => continue,
+            HarnessOutput::Delta(_) => "delta".into(),
+            HarnessOutput::SessionInfo {
+                harness_session_id,
+                model,
+            } => format!(
+                "session_info{}{}",
+                if harness_session_id.is_some() {
+                    " id"
+                } else {
+                    ""
+                },
+                if model.is_some() { " model" } else { "" }
+            ),
+            HarnessOutput::Exited(reason) => format!("exited {reason:?}"),
+            HarnessOutput::Event(event) => match event {
+                ThreadEvent::TurnStarted { .. } => "turn_started".into(),
+                ThreadEvent::TurnCompleted { outcome, .. } => {
+                    format!("turn_completed {outcome:?}")
+                }
+                ThreadEvent::ItemStarted(item) => format!("started {}", kind(item)),
+                ThreadEvent::ItemCompleted(item) if item.status == ItemStatus::Completed => {
+                    format!("completed {}", kind(item))
+                }
+                ThreadEvent::ItemCompleted(item) => {
+                    format!("completed {} {:?}", kind(item), item.status)
+                }
+                // Checked in `context_follows_token_usage`.
+                ThreadEvent::ContextUpdated { .. } => continue,
+                other => format!("{other:?}"),
+            },
+        };
+        labels.push(label);
+    }
+    labels
+}
+
+fn assert_events(fixture: &Fixture, expected: &[&str]) -> Replay {
+    let replay = replay(fixture);
+    assert_eq!(labels(&replay.outputs), expected);
+    assert!(replay.deltas_applied);
+    replay
+}
+
+const ANSWER: &[&str] = &[
+    "turn_started",
+    "completed user",
+    "started assistant",
+    "delta",
+    "completed assistant",
+    "turn_completed Completed",
+];
+
+fn with(first: &[&str], rest: &[&[&str]]) -> Vec<String> {
+    let mut all: Vec<String> = first.iter().map(|s| s.to_string()).collect();
+    for part in rest {
+        all.extend(part.iter().map(|s| s.to_string()));
+    }
+    all
+}
+
+#[test]
+fn plain_answers() {
+    let expected = with(&["session_info id model"], &[ANSWER, ANSWER]);
+    let expected: Vec<&str> = expected.iter().map(String::as_str).collect();
+    let replay = assert_events(&PLAIN, &expected);
+    assert_eq!(replay.texts(), ["hello", "bye"]);
+    assert_eq!(replay.state.active_turn, None);
+
+    let methods: Vec<&str> = (replay.written.iter())
+        .filter_map(|line| line["method"].as_str())
+        .collect();
+    assert_eq!(
+        methods,
+        [
+            "initialize",
+            "initialized",
+            "thread/start",
+            "turn/start",
+            "turn/start"
+        ]
+    );
+    let start = &replay.written[2]["params"];
+    assert_eq!(start["approvalPolicy"], APPROVAL_POLICY);
+    assert_eq!(start["sandbox"], SANDBOX);
+    assert_eq!(replay.written[0]["params"]["clientInfo"]["name"], "kune");
+}
+
+#[test]
+fn each_turn_counts_its_own_tokens() {
+    let usages = replay(&PLAIN).usages();
+    assert_eq!(
+        usages,
+        [
+            Usage {
+                input_tokens: 14_367,
+                output_tokens: 5,
+                cache_read_tokens: 0,
+                cache_write_tokens: 0,
+                cost_usd: None,
+            },
+            Usage {
+                input_tokens: 14_384 - 14_364,
+                output_tokens: 5,
+                cache_read_tokens: 14_364,
+                cache_write_tokens: 0,
+                cost_usd: None,
+            },
+        ]
+    );
+}
+
+#[test]
+fn a_resumed_thread_keeps_its_id_and_counts_from_where_it_was() {
+    let expected = with(&["session_info model"], &[ANSWER]);
+    let expected: Vec<&str> = expected.iter().map(String::as_str).collect();
+    let replay = assert_events(&RESUME, &expected);
+    assert_eq!(replay.texts(), ["hello"]);
+    let resume = &replay.written[2];
+    assert_eq!(resume["method"], "thread/resume");
+    assert_eq!(resume["params"]["excludeTurns"], true);
+    let usage = replay.usages()[0];
+    assert!(usage.input_tokens + usage.cache_read_tokens < 20_000);
+}
+
+#[test]
+fn context_follows_token_usage() {
+    let replay = replay(&PLAIN);
+    let reported: Vec<(u64, Option<u64>)> = replay
+        .events()
+        .filter_map(|e| match e {
+            ThreadEvent::ContextUpdated { context, .. } => {
+                Some((context.used_tokens, context.window_tokens))
+            }
+            _ => None,
+        })
+        .collect();
+    assert_eq!(reported, [(14_372, Some(258_400)), (14_389, Some(258_400))]);
+}
+
+#[test]
+fn tool_calls_are_left_out_for_now() {
+    let expected = [
+        "session_info id model",
+        "turn_started",
+        "completed user",
+        "started assistant",
+        "delta",
+        "completed assistant",
+        "started assistant",
+        "delta",
+        "completed assistant",
+        "turn_completed Completed",
+    ];
+    let replay = assert_events(&TOOL, &expected);
+    assert_eq!(replay.texts().len(), 2);
+}
+
+#[test]
+fn a_model_without_reasoning_answers_plainly() {
+    let expected = with(&["session_info id model"], &[ANSWER]);
+    let expected: Vec<&str> = expected.iter().map(String::as_str).collect();
+    let replay = assert_events(&REASONING, &expected);
+    assert_eq!(replay.texts(), ["No. 391 = 17 × 23."]);
+}
+
+#[test]
+fn an_interrupt_cuts_the_answer_short() {
+    let replay = assert_events(
+        &INTERRUPT,
+        &[
+            "session_info id model",
+            "turn_started",
+            "completed user",
+            "started assistant",
+            "delta",
+            "completed assistant Interrupted",
+            "turn_completed Interrupted",
+        ],
+    );
+    let interrupt = (replay.written.iter())
+        .find(|line| line["method"] == "turn/interrupt")
+        .unwrap();
+    assert_eq!(interrupt["id"], 3);
+}
+
+#[test]
+fn approvals_are_declined_until_kune_asks() {
+    let replay = assert_events(
+        &INTERRUPT_APPROVAL,
+        &[
+            "session_info id model",
+            "turn_started",
+            "completed user",
+            "started assistant",
+            "delta",
+            "completed assistant",
+            "turn_completed Interrupted",
+        ],
+    );
+    let declined = (replay.written.iter())
+        .find(|line| line.get("result").is_some())
+        .unwrap();
+    assert_eq!(
+        *declined,
+        json!({ "id": 0, "result": { "decision": "decline" } })
+    );
+}
+
+#[test]
+fn a_failed_turn_shows_its_error() {
+    let replay = assert_events(
+        &ERROR,
+        &[
+            "session_info id model",
+            "turn_started",
+            "completed user",
+            "completed error",
+            "turn_completed Failed",
+        ],
+    );
+    assert!(replay.state.items.iter().any(|item| matches!(
+        &item.kind,
+        ItemKind::Error { message } if message.contains("'no-such-model-kune' model is not supported")
+    )));
+}
+
+#[test]
+fn an_image_goes_as_a_local_image() {
+    let replay = replay(&IMAGE);
+    assert_eq!(replay.texts(), ["Red."]);
+    let start = (replay.written.iter())
+        .find(|line| line["method"] == "turn/start")
+        .unwrap();
+    assert_eq!(
+        start["params"]["input"][1],
+        json!({ "type": "localImage", "path": "C:\\repo\\red.png" })
+    );
+}
+
+#[test]
+fn a_compaction_is_a_turn_of_its_own() {
+    let expected = with(
+        &["session_info id model"],
+        &[
+            ANSWER,
+            &[
+                "turn_started",
+                "started compaction",
+                "completed compaction",
+                "turn_completed Completed",
+            ],
+        ],
+    );
+    let expected: Vec<&str> = expected.iter().map(String::as_str).collect();
+    assert_events(&COMPACT, &expected);
+}
+
+#[test]
+fn an_asked_question_is_an_answer_for_now() {
+    let replay = replay(&QUESTION);
+    assert_eq!(
+        replay.texts(),
+        ["Which color do you prefer?\n- Red\n- Blue", "Blue."]
+    );
+}
+
+// Kune's own lines for a thread that's ready: the handshake and `thread/start` answered.
+fn ready() -> Parser {
+    let mut parser = Parser::new(
+        SessionId::generate(),
+        PathBuf::from(CWD),
+        RunConfig::default(),
+        None,
+    );
+    parser.handshake();
+    parser.line(r#"{"id":0,"result":{}}"#);
+    parser.line(r#"{"id":1,"result":{"thread":{"id":"t1"},"model":"m"}}"#);
+    parser
+}
+
+fn line(value: Value) -> String {
+    value.to_string()
+}
+
+#[test]
+fn a_message_waits_for_the_thread() {
+    let mut parser = Parser::new(
+        SessionId::generate(),
+        PathBuf::from(CWD),
+        RunConfig {
+            model: Some("gpt-6-luna".into()),
+            effort: Some(protocol::Effort::Low),
+            ..RunConfig::default()
+        },
+        None,
+    );
+    parser.handshake();
+    let sent = parser.send(vec![ContentBlock::Text { text: "hi".into() }]);
+    assert!(sent.stdin.is_empty());
+    assert_eq!(labels(&sent.outputs), ["turn_started", "completed user"]);
+    let initialized = parser.line(r#"{"id":0,"result":{}}"#);
+    let start = json(&initialized.stdin[1]);
+    assert_eq!(start["params"]["model"], "gpt-6-luna");
+    let ready = parser.line(r#"{"id":1,"result":{"thread":{"id":"t1"},"model":"gpt-6-luna"}}"#);
+    let turn = json(&ready.stdin[0]);
+    assert_eq!(turn["method"], "turn/start");
+    assert_eq!(turn["params"]["threadId"], "t1");
+    assert_eq!(turn["params"]["model"], "gpt-6-luna");
+    assert_eq!(turn["params"]["effort"], "low");
+    assert_eq!(turn["params"]["input"][0]["text"], "hi");
+}
+
+#[test]
+fn interrupting_before_the_thread_is_ready_ends_the_turn_here() {
+    let mut parser = Parser::new(
+        SessionId::generate(),
+        PathBuf::from(CWD),
+        RunConfig::default(),
+        None,
+    );
+    parser.handshake();
+    parser.send(vec![ContentBlock::Text { text: "hi".into() }]);
+    let interrupted = parser.interrupt();
+    assert!(interrupted.stdin.is_empty());
+    assert_eq!(labels(&interrupted.outputs), ["turn_completed Interrupted"]);
+    parser.line(r#"{"id":0,"result":{}}"#);
+    let ready = parser.line(r#"{"id":1,"result":{"thread":{"id":"t1"}}}"#);
+    assert!(ready.stdin.is_empty());
+}
+
+#[test]
+fn an_interrupt_waits_for_codex_to_name_the_turn() {
+    let mut parser = ready();
+    parser.send(vec![ContentBlock::Text { text: "hi".into() }]);
+    assert!(parser.interrupt().stdin.is_empty());
+    let started = parser.line(&line(
+        json!({"id": 2, "result": {"turn": {"id": "turn-1"}}}),
+    ));
+    let interrupt = json(&started.stdin[0]);
+    assert_eq!(interrupt["method"], "turn/interrupt");
+    assert_eq!(
+        interrupt["params"],
+        json!({"threadId": "t1", "turnId": "turn-1"})
+    );
+}
+
+#[test]
+fn reasoning_streams_its_summary() {
+    let mut parser = ready();
+    let mut outputs = parser
+        .send(vec![ContentBlock::Text { text: "hi".into() }])
+        .outputs;
+    let lines = [
+        json!({"id": 2, "result": {"turn": {"id": "u1"}}}),
+        json!({"method": "turn/started", "params": {"threadId": "t1", "turn": {"id": "u1"}}}),
+        json!({"method": "item/started", "params": {"threadId": "t1", "item": {"type": "reasoning", "id": "r1", "summary": [], "content": []}}}),
+        json!({"method": "item/reasoning/summaryTextDelta", "params": {"threadId": "t1", "itemId": "r1", "delta": "First", "summaryIndex": 0}}),
+        json!({"method": "item/reasoning/textDelta", "params": {"threadId": "t1", "itemId": "r1", "delta": "raw", "contentIndex": 0}}),
+        json!({"method": "item/reasoning/summaryPartAdded", "params": {"threadId": "t1", "itemId": "r1", "summaryIndex": 1}}),
+        json!({"method": "item/reasoning/summaryTextDelta", "params": {"threadId": "t1", "itemId": "r1", "delta": "second", "summaryIndex": 1}}),
+        json!({"method": "item/completed", "params": {"threadId": "t1", "item": {"type": "reasoning", "id": "r1", "summary": ["First", "second"], "content": ["raw"]}}}),
+        json!({"method": "item/started", "params": {"threadId": "t1", "item": {"type": "reasoning", "id": "r2", "summary": [], "content": []}}}),
+        json!({"method": "item/completed", "params": {"threadId": "t1", "item": {"type": "reasoning", "id": "r2", "summary": [], "content": []}}}),
+        json!({"method": "item/started", "params": {"threadId": "other", "item": {"type": "agentMessage", "id": "a1", "text": ""}}}),
+        json!({"method": "turn/completed", "params": {"threadId": "t1", "turn": {"id": "u1", "status": "completed"}}}),
+    ];
+    for value in lines {
+        outputs.extend(parser.line(&line(value)).outputs);
+    }
+    let replay = apply(outputs, Vec::new());
+    assert!(replay.deltas_applied);
+    let kinds: Vec<&ItemKind> = replay.state.items.iter().map(|i| &i.kind).collect();
+    assert_eq!(
+        kinds[1..],
+        [&ItemKind::Reasoning {
+            text: "First\n\nsecond".into()
+        }]
+    );
+}
+
+#[test]
+fn a_rejected_turn_fails_and_a_stale_completion_is_ignored() {
+    let mut parser = ready();
+    parser.send(vec![ContentBlock::Text { text: "hi".into() }]);
+    let refused = parser.line(r#"{"id":2,"error":{"code":-32600,"message":"bad input"}}"#);
+    assert_eq!(
+        labels(&refused.outputs),
+        ["completed error", "turn_completed Failed"]
+    );
+
+    parser.send(vec![ContentBlock::Text {
+        text: "again".into(),
+    }]);
+    parser.line(&line(json!({"id": 3, "result": {"turn": {"id": "u2"}}})));
+    let stale = parser.line(&line(json!({"method": "turn/completed", "params": {"threadId": "t1", "turn": {"id": "u1", "status": "completed"}}})));
+    assert!(stale.outputs.is_empty());
+}
+
+#[test]
+fn a_failed_resume_starts_a_new_thread() {
+    let mut parser = Parser::new(
+        SessionId::generate(),
+        PathBuf::from(CWD),
+        RunConfig::default(),
+        Some("gone".into()),
+    );
+    parser.handshake();
+    let resume = parser.line(r#"{"id":0,"result":{}}"#);
+    assert_eq!(json(&resume.stdin[1])["method"], "thread/resume");
+    let started = parser.line(r#"{"id":1,"error":{"code":-32600,"message":"no rollout found"}}"#);
+    assert_eq!(json(&started.stdin[0])["method"], "thread/start");
+    let ready = parser.line(r#"{"id":2,"result":{"thread":{"id":"t2"}}}"#);
+    assert_eq!(
+        ready.outputs,
+        [HarnessOutput::SessionInfo {
+            harness_session_id: Some("t2".into()),
+            model: None,
+        }]
+    );
+}
+
+#[test]
+fn a_failed_start_ends_the_session() {
+    let mut parser = Parser::new(
+        SessionId::generate(),
+        PathBuf::from(CWD),
+        RunConfig::default(),
+        None,
+    );
+    parser.handshake();
+    parser.line(r#"{"id":0,"result":{}}"#);
+    let failed = parser.line(r#"{"id":1,"error":{"code":-32600,"message":"not signed in"}}"#);
+    assert_eq!(
+        failed.crash.as_deref(),
+        Some("Codex couldn't start a thread: not signed in")
+    );
+}
+
+#[test]
+fn other_requests_are_refused() {
+    let mut parser = ready();
+    let refused = parser.line(r#"{"id":7,"method":"item/tool/call","params":{}}"#);
+    assert_eq!(
+        json(&refused.stdin[0]),
+        json!({"id": 7, "error": {"code": -32601, "message": "unsupported by Kune"}})
+    );
+}

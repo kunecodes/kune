@@ -1,0 +1,393 @@
+// The Codex adapter's process handling. This binary is its own fake `codex`: run as
+// `codex app-server`, it plays the part described by files in its working directory (see
+// `fake_app_server`); otherwise it runs the tests below.
+
+mod common;
+
+use std::{
+    collections::HashSet,
+    io::{BufRead, Write},
+    path::Path,
+    process::ExitCode,
+    time::{Duration, Instant},
+};
+
+use common::{fake_cli::*, *};
+use host::{Codex, Harness, HarnessInput, HarnessOutput, HarnessSession, StartOptions};
+use protocol::{
+    EndReason, HarnessAccount, HarnessId, ItemKind, RunConfig, ThreadEvent, ThreadId, ThreadState,
+};
+use serde_json::{Value, json};
+
+// The thread `plain` started and `resume` resumed.
+const RECORDED_THREAD: &str = "01a27f00-3403-7fc2-b7e5-60ed728642f7";
+const RECORDED_MODEL: &str = "gpt-6-sol";
+
+const TESTS: &[(&str, Test)] = &[
+    ("a_session_replays_a_recording_and_stops_on_request", || {
+        Box::pin(a_session_replays_a_recording_and_stops_on_request())
+    }),
+    ("a_resumed_session_resumes_the_codex_thread", || {
+        Box::pin(a_resumed_session_resumes_the_codex_thread())
+    }),
+    ("reports_its_version_and_account", || {
+        Box::pin(reports_its_version_and_account())
+    }),
+    ("exits_completed_or_crashed", || {
+        Box::pin(exits_completed_or_crashed())
+    }),
+    ("stopping_kills_a_session_that_ignores_stdin", || {
+        Box::pin(stopping_kills_a_session_that_ignores_stdin())
+    }),
+    ("a_thread_saves_the_codex_thread_and_resumes_it", || {
+        Box::pin(a_thread_saves_the_codex_thread_and_resumes_it())
+    }),
+];
+
+// Costs a few tokens: `cargo test -p host --test codex -- --ignored`.
+const IGNORED: &[(&str, Test)] = &[("the_real_cli_answers_and_stops", || {
+    Box::pin(the_real_cli_answers_and_stops())
+})];
+
+fn main() -> ExitCode {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    match args.first().map(String::as_str) {
+        Some("--version") => {
+            println!("codex-cli 9.9.9");
+            ExitCode::SUCCESS
+        }
+        Some("app-server") => fake_app_server(),
+        _ => run_tests(&args, TESTS, IGNORED),
+    }
+}
+
+// Acts on `behavior`, logging what it reads to `stdin`:
+// - `replay`: prints `recording.jsonl`, holding each reply back until it has read the request
+//   with that ID; then reads stdin to the end
+// - `exit`: reads a line, then exits
+// - `crash`: reads a line, prints two lines to stderr, exits with 3
+// - `hang`: ignores stdin for 30 s
+// - none: answers `initialize` and `account/read`, refuses anything else; logs nothing (it
+//   runs wherever the test does)
+fn fake_app_server() -> ExitCode {
+    let dir = std::env::current_dir().unwrap();
+    let behavior = std::fs::read_to_string(dir.join("behavior")).ok();
+    let mut lines = std::io::stdin().lock().lines().map_while(Result::ok);
+    let mut stdout = std::io::stdout().lock();
+    let log = |line: &str| append(&dir.join("stdin"), line);
+    match behavior.as_deref().map(str::trim) {
+        Some("replay") => {
+            let recording = std::fs::read_to_string(dir.join("recording.jsonl")).unwrap();
+            let mut requested = HashSet::new();
+            for out in recording.lines() {
+                let message: Value = serde_json::from_str(out).unwrap();
+                if message.get("method").is_none()
+                    && let Some(id) = message["id"].as_i64()
+                {
+                    while !requested.contains(&id) {
+                        let Some(line) = lines.next() else {
+                            return ExitCode::SUCCESS;
+                        };
+                        log(&line);
+                        let request: Value = serde_json::from_str(&line).unwrap();
+                        if let (Some(id), Some(_)) = (request["id"].as_i64(), request.get("method"))
+                        {
+                            requested.insert(id);
+                        }
+                    }
+                }
+                writeln!(stdout, "{out}").unwrap();
+                stdout.flush().unwrap();
+            }
+            lines.for_each(|line| log(&line));
+        }
+        Some("exit") => {
+            let _ = lines.next();
+        }
+        Some("crash") => {
+            let _ = lines.next();
+            eprintln!("first");
+            eprintln!("boom");
+            return ExitCode::from(3);
+        }
+        Some("hang") => std::thread::sleep(Duration::from_secs(30)),
+        _ => {
+            for line in lines {
+                let request: Value = serde_json::from_str(&line).unwrap();
+                let Some(id) = request.get("id") else {
+                    continue;
+                };
+                let reply = match request["method"].as_str() {
+                    Some("initialize") => {
+                        json!({ "id": id, "result": { "userAgent": "kune/9.9.9" } })
+                    }
+                    Some("account/read") => json!({ "id": id, "result": ACCOUNT.clone() }),
+                    _ => json!({ "id": id, "error": { "code": -32601, "message": "no" } }),
+                };
+                writeln!(stdout, "{reply}").unwrap();
+                stdout.flush().unwrap();
+            }
+        }
+    }
+    ExitCode::SUCCESS
+}
+
+static ACCOUNT: std::sync::LazyLock<Value> = std::sync::LazyLock::new(|| {
+    json!({
+        "account": { "type": "chatgpt", "email": "fake@example.com", "planType": "plus" },
+        "requiresOpenaiAuth": true,
+    })
+});
+
+fn fake() -> Codex {
+    Codex::new(Some(&std::env::current_exe().unwrap()))
+}
+
+fn replaying(dir: &Path, fixture: &str) {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/fixtures/codex")
+        .join(format!("{fixture}.jsonl"));
+    std::fs::copy(path, dir.join("recording.jsonl")).unwrap();
+    behave(dir, "replay");
+}
+
+fn methods(written: &[Value]) -> Vec<&str> {
+    written
+        .iter()
+        .filter_map(|l| l["method"].as_str())
+        .collect()
+}
+
+fn answered(outputs: &[HarnessOutput], text: &str) -> bool {
+    outputs.iter().any(|o| {
+        matches!(
+            o,
+            HarnessOutput::Event(ThreadEvent::ItemCompleted(item))
+                if item.kind == ItemKind::AssistantMessage { text: text.into() }
+        )
+    })
+}
+
+async fn a_session_replays_a_recording_and_stops_on_request() {
+    let dir = tempfile::tempdir().unwrap();
+    replaying(dir.path(), "plain");
+    let mut session = fake().start(options(dir.path())).unwrap();
+
+    session.input.send(message("first")).await.unwrap();
+    let outputs = until(&mut session.output, turn_completed).await;
+    assert!(outputs.contains(&HarnessOutput::SessionInfo {
+        harness_session_id: Some(RECORDED_THREAD.into()),
+        model: Some(RECORDED_MODEL.into()),
+    }));
+    assert!(answered(&outputs, "hello"));
+
+    session.input.send(message("second")).await.unwrap();
+    let outputs = until(&mut session.output, turn_completed).await;
+    assert!(answered(&outputs, "bye"));
+    session.input.send(HarnessInput::Stop).await.unwrap();
+    let outputs = until(&mut session.output, exited).await;
+    assert_eq!(
+        outputs.last(),
+        Some(&HarnessOutput::Exited(EndReason::Stopped))
+    );
+
+    let written = read_json(dir.path(), "stdin");
+    assert_eq!(
+        methods(&written),
+        [
+            "initialize",
+            "initialized",
+            "thread/start",
+            "turn/start",
+            "turn/start"
+        ]
+    );
+    assert_eq!(written[3]["params"]["threadId"], RECORDED_THREAD);
+    assert_eq!(written[3]["params"]["input"][0]["text"], "first");
+    assert_eq!(written[4]["params"]["input"][0]["text"], "second");
+}
+
+async fn a_resumed_session_resumes_the_codex_thread() {
+    let dir = tempfile::tempdir().unwrap();
+    replaying(dir.path(), "resume");
+    let options = StartOptions {
+        resume: Some(RECORDED_THREAD.into()),
+        config: RunConfig {
+            model: Some("gpt-6-luna".into()),
+            ..RunConfig::default()
+        },
+        ..options(dir.path())
+    };
+    let HarnessSession { input, mut output } = fake().start(options).unwrap();
+    assert_eq!(
+        output.recv().await.unwrap(),
+        HarnessOutput::SessionInfo {
+            harness_session_id: Some(RECORDED_THREAD.into()),
+            model: None
+        }
+    );
+    input.send(message("again")).await.unwrap();
+    let outputs = until(&mut output, turn_completed).await;
+    assert!(answered(&outputs, "hello"));
+    drop(input);
+    until(&mut output, exited).await;
+
+    let written = read_json(dir.path(), "stdin");
+    let resume = &written[2];
+    assert_eq!(resume["method"], "thread/resume");
+    assert_eq!(resume["params"]["threadId"], RECORDED_THREAD);
+    assert_eq!(resume["params"]["model"], "gpt-6-luna");
+    assert_eq!(resume["params"]["excludeTurns"], true);
+}
+
+async fn reports_its_version_and_account() {
+    let codex = fake();
+    let check = codex.check().await;
+    assert_eq!(check.error, None);
+    assert_eq!(
+        check.account,
+        Some(HarnessAccount {
+            signed_in: true,
+            email: Some("fake@example.com".into()),
+            method: Some("ChatGPT account".into()),
+            plan: Some("Plus".into()),
+            organization: None,
+        })
+    );
+    let info = codex.info();
+    assert!(info.available);
+    assert_eq!(info.version.as_deref(), Some("9.9.9"));
+    let exe = std::env::current_exe().unwrap();
+    assert!(same_dir(info.status.path.unwrap().as_path(), exe.as_path()));
+}
+
+async fn exits_completed_or_crashed() {
+    let dir = tempfile::tempdir().unwrap();
+    behave(dir.path(), "exit");
+    let mut session = fake().start(options(dir.path())).unwrap();
+    let outputs = until(&mut session.output, exited).await;
+    assert_eq!(
+        outputs.last(),
+        Some(&HarnessOutput::Exited(EndReason::Completed))
+    );
+
+    let dir = tempfile::tempdir().unwrap();
+    behave(dir.path(), "crash");
+    let mut session = fake().start(options(dir.path())).unwrap();
+    let outputs = until(&mut session.output, exited).await;
+    assert_eq!(
+        outputs.last(),
+        Some(&HarnessOutput::Exited(EndReason::Crashed {
+            code: Some(3),
+            message: Some("first\nboom".into())
+        }))
+    );
+}
+
+async fn stopping_kills_a_session_that_ignores_stdin() {
+    let dir = tempfile::tempdir().unwrap();
+    behave(dir.path(), "hang");
+    let mut session = fake().start(options(dir.path())).unwrap();
+    let started = Instant::now();
+    session.input.send(HarnessInput::Stop).await.unwrap();
+    let outputs = until(&mut session.output, exited).await;
+    assert_eq!(
+        outputs.last(),
+        Some(&HarnessOutput::Exited(EndReason::Stopped))
+    );
+    assert!(started.elapsed() < Duration::from_secs(4));
+}
+
+async fn run_turn(host: &host::Host, thread_id: ThreadId) -> ThreadState {
+    let mut client = Client::connect(host).await;
+    client.subscribe_thread(thread_id, None).await;
+    let mut state = client.thread_snapshot().await;
+    let items = state.items.len();
+    client.send_message(thread_id, "hi").await.unwrap();
+    client
+        .follow(&mut state, |s| {
+            s.active_turn.is_none() && s.items.len() >= items + 2
+        })
+        .await;
+    state
+}
+
+async fn a_thread_saves_the_codex_thread_and_resumes_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let work = tempfile::tempdir().unwrap();
+    let configure = |config: host::HostConfig| config.harness(fake());
+
+    replaying(work.path(), "plain");
+    let host = start_in_with(dir.path(), configure);
+    let mut client = Client::connect(&host).await;
+    let project = client.create_project(work.path()).await.unwrap();
+    let thread = (client.create_thread_with(project.id, HarnessId::CODEX, None))
+        .await
+        .unwrap();
+    run_turn(&host, thread.id).await;
+    host.shutdown().await;
+
+    replaying(work.path(), "resume");
+    let host = start_in_with(dir.path(), configure);
+    let state = run_turn(&host, thread.id).await;
+    host.shutdown().await;
+
+    let first = &state.sessions[0];
+    assert_eq!(first.harness_session_id.as_deref(), Some(RECORDED_THREAD));
+    assert_eq!(first.model.as_deref(), Some(RECORDED_MODEL));
+    assert_eq!(first.end_reason, Some(EndReason::Stopped));
+    assert_eq!(
+        state.sessions[1].harness_session_id.as_deref(),
+        Some(RECORDED_THREAD)
+    );
+    let written = read_json(work.path(), "stdin");
+    let threads: Vec<&Value> = (written.iter())
+        .filter(|l| l["method"] == "thread/start" || l["method"] == "thread/resume")
+        .collect();
+    assert_eq!(threads.len(), 2);
+    assert_eq!(threads[0]["method"], "thread/start");
+    assert_eq!(threads[1]["method"], "thread/resume");
+    assert_eq!(threads[1]["params"]["threadId"], RECORDED_THREAD);
+}
+
+async fn the_real_cli_answers_and_stops() {
+    let dir = tempfile::tempdir().unwrap();
+    let codex = Codex::new(None);
+    let options = StartOptions {
+        config: RunConfig {
+            model: Some("gpt-6-luna".into()),
+            effort: Some(protocol::Effort::Low),
+            ..RunConfig::default()
+        },
+        ..options(dir.path())
+    };
+    let mut session = codex.start(options).unwrap();
+    session
+        .input
+        .send(message("Reply with exactly the word: hello"))
+        .await
+        .unwrap();
+    let outputs = until(&mut session.output, turn_completed).await;
+    assert!(outputs.iter().any(|o| matches!(
+        o,
+        HarnessOutput::SessionInfo {
+            harness_session_id: Some(_),
+            model: Some(_)
+        }
+    )));
+    assert!(outputs.iter().any(|o| matches!(
+        o,
+        HarnessOutput::Event(ThreadEvent::ItemCompleted(item))
+            if matches!(&item.kind, ItemKind::AssistantMessage { text } if text.to_lowercase().contains("hello"))
+    )));
+    assert!(outputs.iter().any(|o| matches!(
+        o,
+        HarnessOutput::Event(ThreadEvent::TurnCompleted { usage, .. }) if usage.output_tokens > 0
+    )));
+    session.input.send(HarnessInput::Stop).await.unwrap();
+    let outputs = until(&mut session.output, exited).await;
+    assert_eq!(
+        outputs.last(),
+        Some(&HarnessOutput::Exited(EndReason::Stopped))
+    );
+}

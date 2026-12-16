@@ -12,13 +12,12 @@ use tokio::{
     process::{ChildStdin, ChildStdout, Command},
 };
 
+use super::wire;
 use crate::harness::cli::{last_lines, parse_version};
 
 const PROBE_TIMEOUT: Duration = Duration::from_secs(15);
 // What's kept of stderr: the app-server logs at INFO whatever `RUST_LOG` says.
 const STDERR_TAIL: usize = 8 * 1024;
-// JSON-RPC's "method not found", for server requests a probe doesn't handle.
-const METHOD_NOT_FOUND: i64 = -32601;
 
 pub(super) fn command(binary: &Path) -> Command {
     let mut command = Command::new(binary);
@@ -79,12 +78,11 @@ pub(super) async fn request(binary: &Path, method: &str, params: Value) -> Resul
     tokio::spawn(keep_tail(stderr, stderr_tail.clone()));
     let mut lines = BufReader::new(stdout).lines();
     let exchange = async {
-        let initialize = json!({ "id": 0, "method": "initialize", "params": initialize_params() });
+        let initialize = wire::request(0, "initialize", initialize_params());
         send(&mut stdin, &initialize).await?;
         reply(&mut lines, &mut stdin, 0).await?;
-        send(&mut stdin, &json!({ "method": "initialized" })).await?;
-        let request = json!({ "id": 1, "method": method, "params": params });
-        send(&mut stdin, &request).await?;
+        send(&mut stdin, &wire::notification("initialized")).await?;
+        send(&mut stdin, &wire::request(1, method, params)).await?;
         reply(&mut lines, &mut stdin, 1).await
     };
     let result = match tokio::time::timeout(PROBE_TIMEOUT, exchange).await {
@@ -115,7 +113,7 @@ impl From<&str> for Failure {
     }
 }
 
-async fn send(stdin: &mut ChildStdin, message: &Value) -> Result<(), Failure> {
+async fn send(stdin: &mut ChildStdin, message: &str) -> Result<(), Failure> {
     let line = format!("{message}\n");
     stdin
         .write_all(line.as_bytes())
@@ -138,10 +136,11 @@ async fn reply(
             continue;
         };
         if message.get("method").is_some() {
-            let refusal = json!({
-                "id": message_id,
-                "error": { "code": METHOD_NOT_FOUND, "message": "Kune doesn't handle this here" },
-            });
+            let refusal = wire::error_response(
+                message_id,
+                wire::METHOD_NOT_FOUND,
+                "Kune doesn't handle this here",
+            );
             send(stdin, &refusal).await?;
             continue;
         }

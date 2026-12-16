@@ -5,7 +5,7 @@ use std::{
     time::Duration,
 };
 
-use protocol::EndReason;
+use protocol::{EndReason, ThreadEvent};
 use tokio::{
     io::{AsyncBufReadExt, AsyncWriteExt, BufReader, Lines},
     process::{Child, ChildStderr, ChildStdin, ChildStdout},
@@ -13,7 +13,6 @@ use tokio::{
     task::JoinHandle,
 };
 
-use super::parser::{Actions, Parser};
 use crate::harness::{HarnessInput, HarnessOutput, SessionIo};
 
 // How long a stopped session gets to exit after its stdin closes before it is killed.
@@ -21,11 +20,42 @@ const STOP_GRACE: Duration = Duration::from_secs(2);
 const STDERR_FLUSH: Duration = Duration::from_secs(1);
 const STDERR_TAIL_LINES: usize = 20;
 
+// What a protocol wants done: lines for the CLI's stdin, outputs for the host, and `crash`
+// to end the session (the CLI is killed and the session ends as crashed with this message).
+#[derive(Default, Debug)]
+pub(super) struct Actions {
+    pub(super) outputs: Vec<HarnessOutput>,
+    pub(super) stdin: Vec<String>,
+    pub(super) crash: Option<String>,
+}
+
+impl Actions {
+    pub(super) fn event(&mut self, event: ThreadEvent) {
+        self.outputs.push(HarnessOutput::Event(event));
+    }
+}
+
+// A CLI session's side of the conversation, without I/O: inputs and stdout lines in, actions
+// out.
+pub(super) trait Protocol: Send + 'static {
+    // Before any input, e.g. a handshake.
+    fn start(&mut self) -> Actions {
+        Actions::default()
+    }
+
+    // Every input but `Stop`, which the process handles.
+    fn input(&mut self, input: HarnessInput) -> Actions;
+
+    fn line(&mut self, line: &str) -> Actions;
+}
+
 // The host stopped listening.
 struct Gone;
 
-pub(super) struct Process {
-    parser: Parser,
+pub(super) struct Process<P> {
+    // The CLI, for logs and messages.
+    name: &'static str,
+    protocol: P,
     child: Child,
     stdin: Option<ChildStdin>,
     stdout: Lines<BufReader<ChildStdout>>,
@@ -35,60 +65,64 @@ pub(super) struct Process {
     output: mpsc::Sender<HarnessOutput>,
 }
 
-impl Process {
+impl<P: Protocol> Process<P> {
     // `child` must have been spawned with piped stdin, stdout and stderr.
-    pub fn new(mut child: Child, parser: Parser, io: SessionIo) -> Self {
+    pub(super) fn new(name: &'static str, mut child: Child, protocol: P, io: SessionIo) -> Self {
         let stdin = child.stdin.take().expect("stdin is piped");
         let stdout = child.stdout.take().expect("stdout is piped");
         let stderr = child.stderr.take().expect("stderr is piped");
         let tail = StderrTail::default();
         Self {
-            parser,
+            name,
+            protocol,
             child,
             stdin: Some(stdin),
             stdout: BufReader::new(stdout).lines(),
-            stderr: tokio::spawn(read_stderr(stderr, tail.clone())),
+            stderr: tokio::spawn(read_stderr(name, stderr, tail.clone())),
             tail,
             input: io.input,
             output: io.output,
         }
     }
 
-    pub async fn run(mut self) {
-        let reason = loop {
-            let actions = tokio::select! {
-                input = self.input.recv() => match input {
-                    Some(HarnessInput::UserMessage(content)) => self.parser.send(content),
-                    Some(HarnessInput::ResolveApproval { approval_id, decision, answers }) => {
-                        self.parser.resolve(approval_id, decision, answers)
-                    }
-                    Some(HarnessInput::Interrupt) => self.parser.interrupt(),
-                    Some(HarnessInput::SetAccess(access)) => self.parser.set_access(access),
-                    Some(HarnessInput::Stop) | None => break self.stop().await,
-                },
-                line = self.stdout.next_line() => match line {
-                    Ok(Some(line)) => self.parser.line(&line),
-                    Ok(None) | Err(_) => break self.exited().await,
-                },
-            };
-            if self.apply(actions).await.is_err() {
-                return;
-            }
+    pub(super) async fn run(mut self) {
+        let start = self.protocol.start();
+        let reason = match self.apply(start).await {
+            Err(Gone) => return,
+            Ok(Some(message)) => self.crash(message).await,
+            Ok(None) => loop {
+                let actions = tokio::select! {
+                    input = self.input.recv() => match input {
+                        Some(HarnessInput::Stop) | None => break self.stop().await,
+                        Some(input) => self.protocol.input(input),
+                    },
+                    line = self.stdout.next_line() => match line {
+                        Ok(Some(line)) => self.protocol.line(&line),
+                        Ok(None) | Err(_) => break self.exited().await,
+                    },
+                };
+                match self.apply(actions).await {
+                    Err(Gone) => return,
+                    Ok(Some(message)) => break self.crash(message).await,
+                    Ok(None) => {}
+                }
+            },
         };
         let _ = self.output.send(HarnessOutput::Exited(reason)).await;
     }
 
-    async fn apply(&mut self, actions: Actions) -> Result<(), Gone> {
+    // The crash message, if the protocol asked to end the session.
+    async fn apply(&mut self, actions: Actions) -> Result<Option<String>, Gone> {
         for line in actions.stdin {
             self.write(&line).await;
         }
         for output in actions.outputs {
             self.output.send(output).await.map_err(|_| Gone)?;
         }
-        Ok(())
+        Ok(actions.crash)
     }
 
-    // A failed write means Claude is gone; its exit shows up on stdout.
+    // A failed write means the CLI is gone; its exit shows up on stdout.
     async fn write(&mut self, line: &str) {
         let Some(stdin) = &mut self.stdin else {
             return;
@@ -99,18 +133,18 @@ impl Process {
             stdin.flush().await
         };
         if let Err(error) = written.await {
-            tracing::debug!(%error, "failed to write to claude");
+            tracing::debug!(%error, "failed to write to {}", self.name);
             self.stdin = None;
         }
     }
 
-    // Closes stdin and passes on what Claude still prints; kills it if it hasn't exited
+    // Closes stdin and passes on what the CLI still prints; kills it if it hasn't exited
     // within `STOP_GRACE`.
     async fn stop(&mut self) -> EndReason {
         self.stdin = None;
         let drain = async {
             while let Ok(Some(line)) = self.stdout.next_line().await {
-                let actions = self.parser.line(&line);
+                let actions = self.protocol.line(&line);
                 if self.apply(actions).await.is_err() {
                     break;
                 }
@@ -118,10 +152,19 @@ impl Process {
             let _ = self.child.wait().await;
         };
         if tokio::time::timeout(STOP_GRACE, drain).await.is_err() {
-            tracing::debug!("killing claude after the stop grace period");
+            tracing::debug!("killing {} after the stop grace period", self.name);
             let _ = self.child.kill().await;
         }
         EndReason::Stopped
+    }
+
+    async fn crash(&mut self, message: String) -> EndReason {
+        self.stdin = None;
+        let _ = self.child.kill().await;
+        EndReason::Crashed {
+            code: None,
+            message: Some(message),
+        }
     }
 
     async fn exited(&mut self) -> EndReason {
@@ -136,7 +179,7 @@ impl Process {
             },
             Err(error) => EndReason::Crashed {
                 code: None,
-                message: Some(format!("failed to wait for claude: {error}")),
+                message: Some(format!("failed to wait for {}: {error}", self.name)),
             },
         }
     }
@@ -144,7 +187,7 @@ impl Process {
     fn crash_message(&self, status: ExitStatus) -> String {
         self.tail
             .joined()
-            .unwrap_or_else(|| format!("claude exited with {status}"))
+            .unwrap_or_else(|| format!("{} exited with {status}", self.name))
     }
 }
 
@@ -166,10 +209,10 @@ impl StderrTail {
     }
 }
 
-async fn read_stderr(stderr: ChildStderr, tail: StderrTail) {
+async fn read_stderr(name: &'static str, stderr: ChildStderr, tail: StderrTail) {
     let mut lines = BufReader::new(stderr).lines();
     while let Ok(Some(line)) = lines.next_line().await {
-        tracing::debug!(line, "claude stderr");
+        tracing::trace!(line, "{name} stderr");
         tail.push(line);
     }
 }

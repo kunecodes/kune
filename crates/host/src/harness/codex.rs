@@ -1,16 +1,21 @@
 mod cli;
+mod parser;
+mod wire;
 
-use std::path::{Path, PathBuf};
+use std::{
+    path::{Path, PathBuf},
+    process::Stdio,
+};
 
 use protocol::{HarnessId, HarnessInfo, HarnessStatus, HostPath};
 
+use self::parser::Parser;
 use super::{
-    GenerateOptions, Generation, Harness, HarnessCheck, HarnessError, HarnessFuture,
-    HarnessSession, StartOptions, cli::Binary,
+    GenerateOptions, Generation, Harness, HarnessCheck, HarnessError, HarnessFuture, HarnessOutput,
+    HarnessSession, StartOptions, cli::Binary, process::Process,
 };
 
-// OpenAI's Codex CLI, through `codex app-server` (JSON-RPC over stdio). So far only the CLI
-// itself: where it is, its version and who's signed in.
+// OpenAI's Codex CLI, through `codex app-server` (JSON-RPC over stdio).
 pub struct Codex {
     binary: Binary,
 }
@@ -88,11 +93,37 @@ impl Harness for Codex {
         self.binary.set_path(path);
     }
 
-    fn start(&self, _options: StartOptions) -> Result<HarnessSession, HarnessError> {
-        match self.binary.found() {
-            Some(_) => Err(Self::unsupported("run threads yet")),
-            None => Err(Self::not_installed()),
+    // One app-server per session. A resumed thread's ID is reported first; a new one's once
+    // Codex has started it.
+    fn start(&self, options: StartOptions) -> Result<HarnessSession, HarnessError> {
+        let Some(binary) = self.binary.found() else {
+            return Err(Self::not_installed());
+        };
+        let mut command = cli::command(&binary);
+        command
+            .arg("app-server")
+            .current_dir(&options.cwd)
+            .stdin(Stdio::piped());
+        let child = command.spawn().map_err(|source| HarnessError::Spawn {
+            name: Self::NAME.to_owned(),
+            source,
+        })?;
+
+        let (session, io) = HarnessSession::pair();
+        if let Some(thread_id) = &options.resume {
+            let _ = io.output.try_send(HarnessOutput::SessionInfo {
+                harness_session_id: Some(thread_id.clone()),
+                model: None,
+            });
         }
+        let parser = Parser::new(
+            options.session_id,
+            options.cwd,
+            options.config,
+            options.resume,
+        );
+        tokio::spawn(Process::new("codex", child, parser, io).run());
+        Ok(session)
     }
 
     fn generate(&self, _options: GenerateOptions) -> Generation {
