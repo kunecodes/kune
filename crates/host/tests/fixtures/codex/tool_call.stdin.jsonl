@@ -1,0 +1,4 @@
+{"id":0,"method":"initialize","params":{"clientInfo":{"name":"kune","title":"Kune","version":"0.0.0"},"capabilities":{"experimentalApi":true,"requestAttestation":false}}}
+{"method":"initialized"}
+{"id":1,"method":"thread/start","params":{"cwd":"C:\\repo","approvalPolicy":"never","sandbox":"workspace-write"}}
+{"id":2,"method":"turn/start","params":{"threadId":"01a27f00-90ed-7bb0-abb8-568476c5ab49","input":[{"type":"text","text":"Run `git status --short` and `cat does-not-exist.txt` as two separate commands, then create notes.txt containing the line `hi`, then tell me what you did in one sentence.","text_elements":[]}],"effort":"low"}}

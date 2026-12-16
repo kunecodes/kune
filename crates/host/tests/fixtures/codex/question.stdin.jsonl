@@ -1,0 +1,5 @@
+{"id":0,"method":"initialize","params":{"clientInfo":{"name":"kune","title":"Kune","version":"0.0.0"},"capabilities":{"experimentalApi":true,"requestAttestation":false}}}
+{"method":"initialized"}
+{"id":1,"method":"thread/start","params":{"cwd":"C:\\repo","approvalPolicy":"never","sandbox":"workspace-write","model":"gpt-6-luna"}}
+{"id":2,"method":"turn/start","params":{"threadId":"01a27f05-2b8e-7be2-acf5-2acb37e2ea53","input":[{"type":"text","text":"Ask me which color I prefer (red or blue), wait for my answer, then reply with it.","text_elements":[]}],"effort":"low"}}
+{"id":3,"method":"turn/steer","params":{"threadId":"01a27f05-2b8e-7be2-acf5-2acb37e2ea53","expectedTurnId":"01a27f05-2c23-78d1-8306-bd34563fe38f","input":[{"type":"text","text":"Blue","text_elements":[]}]}}

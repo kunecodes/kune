@@ -1,0 +1,15 @@
+{"id":0,"method":"initialize","params":{"clientInfo":{"name":"kune","title":"Kune","version":"0.0.0"},"capabilities":{"experimentalApi":true,"requestAttestation":false}}}
+{"method":"initialized"}
+{"id":1,"method":"thread/start","params":{"cwd":"C:\\repo","approvalPolicy":"untrusted","sandbox":"read-only"}}
+{"id":2,"method":"turn/start","params":{"threadId":"01a27f00-c752-7de3-afaf-6b6e52e7dadb","input":[{"type":"text","text":"Run `git log --oneline -1` and tell me the commit subject.","text_elements":[]}],"effort":"low"}}
+{"id":0,"result":{"decision":"accept"}}
+{"id":1,"result":{"decision":"decline"}}
+{"id":3,"method":"turn/start","params":{"threadId":"01a27f00-c752-7de3-afaf-6b6e52e7dadb","input":[{"type":"text","text":"Run `git branch --show-current`. If you can't, just say so.","text_elements":[]}],"effort":"low"}}
+{"id":2,"result":{"decision":"acceptForSession"}}
+{"id":4,"method":"turn/start","params":{"threadId":"01a27f00-c752-7de3-afaf-6b6e52e7dadb","input":[{"type":"text","text":"Create a file a.txt containing `a`, then run `git status --short`.","text_elements":[]}],"effort":"low"}}
+{"id":3,"result":{"decision":"acceptForSession"}}
+{"id":4,"result":{"decision":"acceptForSession"}}
+{"id":5,"result":{"decision":"acceptForSession"}}
+{"id":5,"method":"turn/start","params":{"threadId":"01a27f00-c752-7de3-afaf-6b6e52e7dadb","input":[{"type":"text","text":"Create a file b.txt containing `b`, then run `git status --short` again.","text_elements":[]}],"effort":"low"}}
+{"id":6,"result":{"decision":"acceptForSession"}}
+{"id":7,"result":{"decision":"acceptForSession"}}

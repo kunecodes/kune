@@ -1,0 +1,5 @@
+{"id":0,"method":"initialize","params":{"clientInfo":{"name":"kune","title":"Kune","version":"0.0.0"},"capabilities":{"experimentalApi":true,"requestAttestation":false}}}
+{"method":"initialized"}
+{"id":1,"method":"thread/start","params":{"cwd":"C:\\repo","approvalPolicy":"never","sandbox":"workspace-write"}}
+{"id":2,"method":"turn/start","params":{"threadId":"01a27f01-956f-7dd1-87c3-311eeac60b32","input":[{"type":"text","text":"Write a 1500 word story about a lighthouse keeper. No tools.","text_elements":[]}],"effort":"low"}}
+{"id":3,"method":"turn/interrupt","params":{"threadId":"01a27f01-956f-7dd1-87c3-311eeac60b32","turnId":"01a27f01-9609-7573-ace3-1ee0939cc8d4"}}

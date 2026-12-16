@@ -1,0 +1,4 @@
+{"id":0,"method":"initialize","params":{"clientInfo":{"name":"kune","title":"Kune","version":"0.0.0"},"capabilities":{"experimentalApi":true,"requestAttestation":false}}}
+{"method":"initialized"}
+{"id":1,"method":"thread/start","params":{"cwd":"C:\\repo","approvalPolicy":"never","sandbox":"workspace-write","model":"gpt-6-luna"}}
+{"id":2,"method":"turn/start","params":{"threadId":"01a27f05-1bba-7ab3-89f5-cb3e0542f09c","input":[{"type":"text","text":"Is 391 prime? Think it through, then answer yes or no.","text_elements":[]}],"effort":"high","summary":"detailed"}}

@@ -1,0 +1,5 @@
+{"id":0,"method":"initialize","params":{"clientInfo":{"name":"kune","title":"Kune","version":"0.0.0"},"capabilities":{"experimentalApi":true,"requestAttestation":false}}}
+{"method":"initialized"}
+{"id":1,"method":"thread/start","params":{"cwd":"C:\\repo","approvalPolicy":"never","sandbox":"workspace-write"}}
+{"id":2,"method":"turn/start","params":{"threadId":"01a27f01-e4ce-75f1-8127-2a2886a89730","input":[{"type":"text","text":"Reply with exactly: ok","text_elements":[]}],"effort":"low"}}
+{"id":3,"method":"thread/compact/start","params":{"threadId":"01a27f01-e4ce-75f1-8127-2a2886a89730"}}
