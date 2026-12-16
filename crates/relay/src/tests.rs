@@ -317,3 +317,74 @@ async fn dialing_without_the_relay_fails() {
     let (result, _) = dial(&client, host.target()).await;
     assert_eq!(result.err(), Some(DialError::NotConnected));
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn reconnecting_never_asks_and_forgets_a_host_that_said_no() {
+    let mut host = Device::new("Host");
+    let client = Device::new("Laptop");
+    connect(&[&host, &client]).await;
+    host.node.set_accepting(true);
+    assert_eq!(
+        client.node.reconnect(host.identity.id()).await.err(),
+        Some(DialError::NotPaired)
+    );
+
+    let dialing = {
+        let node = client.node.clone();
+        let target = host.target();
+        tokio::spawn(async move { node.dial(target, |_| {}).await })
+    };
+    let NodeEvent::PairingRequested(request) = host
+        .next_event(|event| matches!(event, NodeEvent::PairingRequested(_)))
+        .await
+    else {
+        unreachable!()
+    };
+    host.node.respond(request.id, true);
+    dialing.await.unwrap().unwrap();
+
+    let mut connection = client.node.reconnect(host.identity.id()).await.unwrap();
+    ping(&mut connection).await;
+
+    host.node.remove_client(client.identity.id()).unwrap();
+    assert_eq!(
+        client.node.reconnect(host.identity.id()).await.err(),
+        Some(DialError::Denied)
+    );
+    assert!(client.node.trust().hosts.is_empty());
+    while let Ok(event) = host.events.try_recv() {
+        assert!(!matches!(event, NodeEvent::PairingRequested(_)));
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn waits_until_a_host_is_reachable() {
+    let host = Device::new("Host");
+    let client = Device::new("Laptop");
+    let waiting = {
+        let node = client.node.clone();
+        let id = host.identity.id();
+        tokio::spawn(async move { node.wait_until_reachable(id).await })
+    };
+    let (inbound_tx, inbound_rx) = mpsc::channel(16);
+    let (outbound_tx, _outbound_rx) = mpsc::channel(16);
+    let node = client.node.clone();
+    tokio::spawn(async move { node.route(inbound_rx, outbound_tx).await });
+    let presence = |accepting| crate::Presence {
+        device_id: host.identity.id(),
+        online: true,
+        accepting,
+    };
+    let ready = Inbound::Ready {
+        peers: vec![presence(false)],
+    };
+    inbound_tx.send(ready).await.unwrap();
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    assert!(!waiting.is_finished(), "online but not letting anyone in");
+    let accepting = Inbound::Presence(presence(true));
+    inbound_tx.send(accepting).await.unwrap();
+    timeout(Duration::from_secs(5), waiting)
+        .await
+        .expect("reachable once linked")
+        .unwrap();
+}

@@ -5,7 +5,9 @@ use std::{
     time::{Duration, Instant},
 };
 
-use client::{Client, ClientError, ConnectionStatus, HostStore, ThreadStore, ThreadStoreEvent};
+use client::{
+    Client, ClientError, ConnectionStatus, HostStore, Hosts, ThreadStore, ThreadStoreEvent,
+};
 use gpui::{
     AnyElement, App, AppContext, ClipboardEntry, ClipboardItem, Context, Div, ElementId, Entity,
     EventEmitter, ExternalPaths, FocusHandle, Focusable, FollowMode, FontWeight, Image,
@@ -184,6 +186,8 @@ enum Mode {
 
 pub struct ThreadView {
     mode: Mode,
+    // The thread's host, local or another device's.
+    client: Client,
     host_store: Entity<HostStore>,
     status: Entity<ConnectionStatus>,
     list: ListState,
@@ -266,8 +270,9 @@ impl EventEmitter<ThreadViewEvent> for ThreadView {}
 
 impl ThreadView {
     pub fn new(thread_id: ThreadId, window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let opened = Self::open(thread_id, cx);
-        let mut this = Self::build(Mode::Thread(opened), window, cx);
+        let client = Client::for_thread(thread_id, cx);
+        let opened = Self::open(&client, thread_id, cx);
+        let mut this = Self::build(client, Mode::Thread(opened), window, cx);
         this.sync_blocks(cx);
         this
     }
@@ -289,11 +294,11 @@ impl ThreadView {
                 ..RunConfig::default()
             },
         };
-        Self::build(Mode::Draft(draft), window, cx)
+        let client = Client::for_project(project_id, cx);
+        Self::build(client, Mode::Draft(draft), window, cx)
     }
 
-    fn build(mode: Mode, window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let client = Client::global(cx);
+    fn build(client: Client, mode: Mode, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let host_store = client.host_store();
         let status = client.status();
 
@@ -377,6 +382,9 @@ impl ThreadView {
                 window,
                 |this, _, event, window, cx| match event {
                     TextInputEvent::Submitted => this.send(cx),
+                    // Files are searched on this device, so not for another device's host.
+                    TextInputEvent::WordTriggered('@') if !this.is_local(cx) => (this.composer)
+                        .update(cx, |input, cx| input.insert_text("@", window, cx)),
                     TextInputEvent::WordTriggered('@') => {
                         let root = this.root(cx).map(PathBuf::from);
                         this.mention_menu.update(cx, |menu, cx| menu.open(root, cx))
@@ -408,6 +416,7 @@ impl ThreadView {
 
         Self {
             mode,
+            client,
             host_store,
             status,
             list,
@@ -446,8 +455,8 @@ impl ThreadView {
         }
     }
 
-    fn open(thread_id: ThreadId, cx: &mut Context<Self>) -> Opened {
-        let store = Client::global(cx).open_thread(thread_id, cx);
+    fn open(client: &Client, thread_id: ThreadId, cx: &mut Context<Self>) -> Opened {
+        let store = client.open_thread(thread_id, cx);
         let _subscriptions = [
             cx.observe(&store, |this, store, cx| {
                 let pending = store.read(cx).pending_approvals();
@@ -469,6 +478,14 @@ impl ThreadView {
             Mode::Draft(draft) => ThreadTarget::Draft(draft.project_id),
             Mode::Thread(opened) => ThreadTarget::Thread(opened.thread_id),
         }
+    }
+
+    pub fn client(&self) -> &Client {
+        &self.client
+    }
+
+    fn is_local(&self, cx: &App) -> bool {
+        Hosts::global(cx).read(cx).is_local(&self.client)
     }
 
     pub fn thread_id(&self) -> Option<ThreadId> {
@@ -837,7 +854,7 @@ impl ThreadView {
     fn start_thread(&mut self, draft: Draft, outgoing: Outgoing, cx: &mut Context<Self>) {
         let project_id = draft.project_id;
         let title = outgoing.auto_title(&draft.harness);
-        let created = Client::global(cx).create_thread(
+        let created = self.client.create_thread(
             project_id,
             draft.harness,
             None,
@@ -865,7 +882,7 @@ impl ThreadView {
         thread_id: ThreadId,
         cx: &mut Context<Self>,
     ) {
-        let opened = Self::open(thread_id, cx);
+        let opened = Self::open(&self.client, thread_id, cx);
         self.markdown.clear();
         self.mode = Mode::Thread(opened);
         self.reset = true;
@@ -885,14 +902,14 @@ impl ThreadView {
         title: Option<AutoTitle>,
         cx: &mut Context<Self>,
     ) {
-        let sent = Client::global(cx).send_message(thread_id, outgoing.content(), cx);
+        let sent = self.client.send_message(thread_id, outgoing.content(), cx);
         cx.spawn(async move |this, cx| {
             let result = sent.await;
             this.update(cx, |this, cx| match result {
                 Ok(()) => {
                     this.sending = false;
                     if let Some(title) = title {
-                        auto_title(thread_id, title, cx);
+                        auto_title(this.client.clone(), thread_id, title, cx);
                     }
                     cx.notify();
                 }
@@ -1044,7 +1061,7 @@ impl ThreadView {
             return self.attachment_failed(id, error, cx);
         }
         let name = pending.name.to_string();
-        let uploaded = Client::global(cx).upload_attachment(name, bytes, cx);
+        let uploaded = self.client.upload_attachment(name, bytes, cx);
         cx.spawn(async move |this, cx| {
             let result = uploaded.await;
             this.update(cx, |this, cx| match result {
@@ -1108,7 +1125,7 @@ impl ThreadView {
             return;
         }
         self.thumbnails.insert(path.clone(), Thumbnail::Loading);
-        let image = Client::global(cx).attachment_image(path.clone(), cx);
+        let image = self.client.attachment_image(path.clone(), cx);
         cx.spawn(async move |this, cx| {
             let thumbnail = match image.await {
                 Ok(Some(image)) => Thumbnail::Ready(image),
@@ -1249,7 +1266,7 @@ impl ThreadView {
         let Some(thread_id) = self.thread_id() else {
             return;
         };
-        let interrupted = Client::global(cx).interrupt(thread_id, cx);
+        let interrupted = self.client.interrupt(thread_id, cx);
         cx.spawn(async move |_, _| {
             if let Err(err) = interrupted.await {
                 tracing::warn!(%thread_id, "couldn't interrupt the turn: {err}");
@@ -1270,8 +1287,9 @@ impl ThreadView {
             return;
         }
         self.error = None;
-        let resolved =
-            Client::global(cx).resolve_approval(thread_id, approval_id, decision, answers, cx);
+        let resolved = self
+            .client
+            .resolve_approval(thread_id, approval_id, decision, answers, cx);
         cx.spawn(async move |this, cx| {
             let result = resolved.await;
             this.update(cx, |this, cx| {
@@ -1494,7 +1512,7 @@ impl ThreadView {
         if !host.harness(&harness)?.skills {
             return None;
         }
-        Some(Client::global(cx).list_skills(harness, project_id, cx))
+        Some(self.client.list_skills(harness, project_id, cx))
     }
 
     // The harness and the config as picked (unfitted); `None` until the harness is known.
@@ -1618,7 +1636,7 @@ impl ThreadView {
             }
             Mode::Thread(opened) => opened.thread_id,
         };
-        let set = Client::global(cx).set_thread_config(thread_id, config, cx);
+        let set = self.client.set_thread_config(thread_id, config, cx);
         cx.spawn(async move |this, cx| {
             let Err(err) = set.await else {
                 return;
@@ -1644,7 +1662,7 @@ impl ThreadView {
             cx.propagate();
             return;
         };
-        let stopped = Client::global(cx).stop_thread(thread_id, cx);
+        let stopped = self.client.stop_thread(thread_id, cx);
         cx.spawn(async move |_, _| {
             if let Err(err) = stopped.await {
                 tracing::warn!(%thread_id, "couldn't stop the session: {err}");
@@ -2210,10 +2228,9 @@ fn centered(content: impl IntoElement) -> AnyElement {
 }
 
 // Not tied to the view: closing the tab doesn't stop the title from arriving.
-fn auto_title(thread_id: ThreadId, title: AutoTitle, cx: &mut App) {
-    let client = Client::global(cx);
+fn auto_title(client: Client, thread_id: ThreadId, title: AutoTitle, cx: &mut App) {
     let prompt = title.prompt.filter(|_| cx.settings().generate_titles);
-    let generated = (prompt.zip(text_generation_model(cx)))
+    let generated = (prompt.zip(text_generation_model(&client, cx)))
         .map(|(prompt, (harness, model))| client.generate_text(harness, model, prompt, cx));
     cx.spawn(async move |cx| {
         let generated = match generated {
@@ -2228,11 +2245,10 @@ fn auto_title(thread_id: ThreadId, title: AutoTitle, cx: &mut App) {
         };
         let title = generated.unwrap_or(title.fallback);
         cx.update(|cx| {
-            let host_store = Client::global(cx).host_store();
-            let untitled = (host_store.read(cx).thread(thread_id))
+            let untitled = (client.host_store().read(cx).thread(thread_id))
                 .is_some_and(|thread| thread.title == DEFAULT_THREAD_TITLE);
             if untitled {
-                rename(thread_id, title, cx);
+                rename(&client, thread_id, title, cx);
             }
         });
     })
@@ -2242,7 +2258,7 @@ fn auto_title(thread_id: ThreadId, title: AutoTitle, cx: &mut App) {
 /// Titles the thread anew from its conversation with the text generation model, replacing
 /// whatever title it has. Failures are logged; the task ends either way.
 pub fn generate_title(thread_id: ThreadId, cx: &mut App) -> Task<()> {
-    let client = Client::global(cx);
+    let client = Client::for_thread(thread_id, cx);
     let loaded = client.load_thread(thread_id, cx);
     cx.spawn(async move |cx| {
         let store = match loaded.await {
@@ -2254,7 +2270,7 @@ pub fn generate_title(thread_id: ThreadId, cx: &mut App) -> Task<()> {
         };
         let generated = cx.update(|cx| {
             let prompt = conversation_title_prompt(store.read(cx).items())?;
-            let (harness, model) = text_generation_model(cx)?;
+            let (harness, model) = text_generation_model(&client, cx)?;
             Some(client.generate_text(harness, model, prompt, cx))
         });
         drop(store);
@@ -2282,8 +2298,8 @@ pub fn generate_title(thread_id: ThreadId, cx: &mut App) -> Task<()> {
 
 // The setting's harness and model while the host has that harness, else the default
 // harness's default model, as the settings show it.
-fn text_generation_model(cx: &App) -> Option<(HarnessId, Option<String>)> {
-    let host_store = Client::global(cx).host_store();
+fn text_generation_model(client: &Client, cx: &App) -> Option<(HarnessId, Option<String>)> {
+    let host_store = client.host_store();
     let host = host_store.read(cx);
     let available = |id: &str| {
         (host.harness(&HarnessId::new(id.to_owned())))
@@ -2299,8 +2315,8 @@ fn text_generation_model(cx: &App) -> Option<(HarnessId, Option<String>)> {
     Some((available(&settings.default_harness)?, None))
 }
 
-fn rename(thread_id: ThreadId, title: String, cx: &mut App) {
-    let renamed = Client::global(cx).rename_thread(thread_id, title, cx);
+fn rename(client: &Client, thread_id: ThreadId, title: String, cx: &mut App) {
+    let renamed = client.rename_thread(thread_id, title, cx);
     cx.spawn(async move |_| {
         if let Err(err) = renamed.await {
             tracing::warn!(%thread_id, "couldn't title the thread: {err}");

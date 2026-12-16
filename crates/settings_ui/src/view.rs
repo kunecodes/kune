@@ -52,7 +52,7 @@ impl SettingsView {
                 cx.notify();
             }
         });
-        let host_store = client::Client::global(cx).host_store();
+        let host_store = client::Client::local(cx).host_store();
         let _host_changed = cx.observe(&host_store, |_, _, cx| cx.notify());
         let _account_changed = cx.observe(&account::Account::global(cx), |_, _, cx| cx.notify());
         let _remote_changed = cx.observe(&remote::Remote::global(cx), |_, _, cx| cx.notify());

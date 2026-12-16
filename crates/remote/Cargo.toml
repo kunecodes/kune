@@ -5,6 +5,7 @@ edition.workspace = true
 
 [dependencies]
 account = { path = "../account" }
+client = { path = "../client" }
 futures.workspace = true
 gpui.workspace = true
 identity = { path = "../identity" }

@@ -1,6 +1,6 @@
 use std::rc::Rc;
 
-use client::Client;
+use client::{Client, Hosts};
 use gpui::{AnyElement, App, ElementId, IntoElement, ParentElement, Styled, TaskExt, div, px};
 use protocol::{ThreadId, Timestamp};
 use ui::{Button, ButtonVariant, Color, relative_time_long};
@@ -13,9 +13,13 @@ use crate::{
 const KEYWORDS: [&str; 4] = ["archive", "unarchive", "restore", "thread"];
 
 pub(crate) fn items(open: Option<&OpenThreadHandler>, cx: &App) -> Vec<Item> {
-    let host = Client::global(cx).host_store().read(cx);
-    let items: Vec<Item> = (host.projects().iter())
-        .flat_map(|project| {
+    let hosts = Hosts::global(cx).read(cx);
+    let items: Vec<Item> = (hosts.clients())
+        .flat_map(|client| {
+            let host = client.host_store().read(cx);
+            host.projects().iter().map(move |project| (host, project))
+        })
+        .flat_map(|(host, project)| {
             host.threads(project.id)
                 .archived
                 .into_iter()
@@ -58,7 +62,7 @@ pub(crate) fn items(open: Option<&OpenThreadHandler>, cx: &App) -> Vec<Item> {
 }
 
 fn thread_row(thread_id: ThreadId, open: Option<OpenThreadHandler>, cx: &App) -> AnyElement {
-    let host = Client::global(cx).host_store().read(cx);
+    let host = Client::for_thread(thread_id, cx).host_store().read(cx);
     let Some(thread) = host.thread(thread_id) else {
         return div().into_any_element();
     };
@@ -87,7 +91,7 @@ fn thread_row(thread_id: ThreadId, open: Option<OpenThreadHandler>, cx: &App) ->
                 button("unarchive", thread_id)
                     .label("Unarchive")
                     .on_click(move |_, _, cx| {
-                        Client::global(cx)
+                        Client::for_thread(thread_id, cx)
                             .archive_thread(thread_id, false, cx)
                             .detach_and_log_err(cx);
                     }),

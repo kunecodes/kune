@@ -50,6 +50,12 @@ impl Trust {
         self.hosts.push(device);
     }
 
+    pub(crate) fn remove_host(&mut self, device_id: DeviceId) -> bool {
+        let before = self.hosts.len();
+        self.hosts.retain(|known| known.device_id != device_id);
+        self.hosts.len() != before
+    }
+
     pub(crate) fn remove_client(&mut self, device_id: DeviceId) -> bool {
         let before = self.clients.len();
         self.clients.retain(|known| known.device_id != device_id);

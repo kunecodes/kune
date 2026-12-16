@@ -18,13 +18,13 @@ use ui::{
 use crate::categories::{Item, ResetDot, display_path, row_with_reset};
 
 pub(crate) fn refresh(harness: Option<HarnessId>, cx: &App) {
-    Client::global(cx)
+    Client::local(cx)
         .refresh_harnesses(harness, cx)
         .detach_and_log_err(cx);
 }
 
 pub(crate) fn items(cx: &App) -> Vec<Item> {
-    let host = Client::global(cx).host_store().read(cx);
+    let host = Client::local(cx).host_store().read(cx);
     if host.harnesses().is_empty() {
         return vec![item("No providers", &[], |_| {
             let description = "Kune hasn't heard from its host yet";
@@ -43,7 +43,7 @@ pub(crate) fn items(cx: &App) -> Vec<Item> {
 
 // The tab to show: the one picked while the host still has it, else the first.
 pub(crate) fn selected(picked: Option<&HarnessId>, cx: &App) -> Option<HarnessId> {
-    let host = Client::global(cx).host_store().read(cx);
+    let host = Client::local(cx).host_store().read(cx);
     let harnesses = host.harnesses();
     (harnesses.iter())
         .find(|harness| Some(&harness.id) == picked)
@@ -65,7 +65,7 @@ pub(crate) fn tab_bar(
 ) -> AnyElement {
     let colors = cx.theme().colors.clone();
     let on_select = Rc::new(on_select);
-    let host = Client::global(cx).host_store().read(cx);
+    let host = Client::local(cx).host_store().read(cx);
     let tabs = host.harnesses().iter().map(|info| {
         let is_selected = info.id == *selected;
         let color = if is_selected {
@@ -198,11 +198,7 @@ fn item_for(
 }
 
 fn harness(id: &HarnessId, cx: &App) -> Option<HarnessInfo> {
-    Client::global(cx)
-        .host_store()
-        .read(cx)
-        .harness(id)
-        .cloned()
+    Client::local(cx).host_store().read(cx).harness(id).cloned()
 }
 
 fn element_id(what: &str, id: &HarnessId) -> SharedString {
@@ -379,7 +375,7 @@ fn account_button(info: &HarnessInfo) -> AnyElement {
             .label("Cancel")
             .variant(ButtonVariant::Ghost)
             .on_click(move |_, _, cx| {
-                (Client::global(cx).cancel_sign_in(id.clone(), cx)).detach_and_log_err(cx)
+                (Client::local(cx).cancel_sign_in(id.clone(), cx)).detach_and_log_err(cx)
             })
             .into_any_element(),
         _ if signed_in => Button::new(element_id("sign-out", &id))
@@ -387,7 +383,7 @@ fn account_button(info: &HarnessInfo) -> AnyElement {
             .loading(info.status.activity == Some(HarnessActivity::SigningOut))
             .disabled(busy(info))
             .on_click(move |_, _, cx| {
-                (Client::global(cx).sign_out(id.clone(), cx)).detach_and_log_err(cx)
+                (Client::local(cx).sign_out(id.clone(), cx)).detach_and_log_err(cx)
             })
             .into_any_element(),
         _ => Button::new(element_id("sign-in", &id))
@@ -395,7 +391,7 @@ fn account_button(info: &HarnessInfo) -> AnyElement {
             .variant(ButtonVariant::Accent)
             .disabled(!info.available || busy(info))
             .on_click(move |_, _, cx| {
-                (Client::global(cx).sign_in(id.clone(), cx)).detach_and_log_err(cx)
+                (Client::local(cx).sign_in(id.clone(), cx)).detach_and_log_err(cx)
             })
             .into_any_element(),
     }
@@ -426,7 +422,7 @@ fn version_row(id: &HarnessId, cx: &App) -> AnyElement {
                 .loading(updating)
                 .disabled(busy(&info))
                 .on_click(move |_, _, cx| {
-                    (Client::global(cx).update_harness(id.clone(), cx)).detach_and_log_err(cx)
+                    (Client::local(cx).update_harness(id.clone(), cx)).detach_and_log_err(cx)
                 })
                 .into_any_element()
         }
@@ -620,7 +616,7 @@ impl CodeForm {
         self.submitting = true;
         self.error = None;
         cx.notify();
-        let task = Client::global(cx).submit_sign_in_code(self.harness.clone(), code, cx);
+        let task = Client::local(cx).submit_sign_in_code(self.harness.clone(), code, cx);
         cx.spawn(async move |this, cx| {
             let result = task.await;
             this.update(cx, |form, cx| {

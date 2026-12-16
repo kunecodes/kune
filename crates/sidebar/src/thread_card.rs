@@ -19,7 +19,7 @@ struct Details {
 }
 
 fn details(thread_id: ThreadId, project_icon: Option<ImageSource>, cx: &App) -> Option<Details> {
-    let store = Client::global(cx).host_store().read(cx);
+    let store = Client::for_thread(thread_id, cx).host_store().read(cx);
     let thread = store.thread(thread_id)?;
     let harness = store.harness(&thread.harness);
 

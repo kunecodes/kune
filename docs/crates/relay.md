@@ -9,7 +9,9 @@ This device on the relay: one WebSocket to the [server](../server.md)'s `/relay`
 - `node.set_accepting(bool)`: whether other devices may connect. Reported to the relay, so it's in presence. Turning it off turns down waiting pairings and cuts connected clients.
 - `node.set_name(name)`: what hosts show for this device in their pairing prompt.
 - `node.dial(DialTarget { device_id, name, public_key }, on_pending) -> Result<Connection, DialError>`: opens a channel to another device's host. `on_pending(PairingCode)` runs once if the host asks its user first. The `Connection` (`tx: Sender<ClientMessage>`, `rx: Receiver<HostMessage>`) is the same pair the in-process host hands out. Start with `Hello`. Dropping `tx` closes the channel.
-- `node.respond(PairingId, allow)`, `node.remove_client(device_id)` (also cuts it off if connected), `node.trust() -> Trust`, `node.peers() -> Vec<Presence>`, `node.is_connected()`, `node.device_id()`.
+- `node.reconnect(device_id) -> Result<Connection, DialError>`: dials a host pinned in `trust.hosts` (`NotPaired` otherwise) with its pinned key and name, without letting it ask its user. A host that no longer trusts this device answers `Denied`, and it's forgotten (removed from `trust.hosts`).
+- `node.wait_until_reachable(device_id)`: resolves once this device is on the relay and that device is online and accepting.
+- `node.respond(PairingId, allow)`, `node.remove_client(device_id)` (also cuts it off if connected), `node.remove_host(device_id)` (forget a paired host), `node.trust() -> Trust`, `node.peers() -> Vec<Presence>`, `node.is_connected()`, `node.device_id()`.
 - `NodeEvent`:
   - `Connected { peers }`, `Presence(Presence { device_id, online, accepting })`, `Disconnected`.
   - `PairingRequested(PairingRequest { id, device_id, name, code })`: answer with `respond`.
@@ -17,7 +19,7 @@ This device on the relay: one WebSocket to the [server](../server.md)'s `/relay`
   - `ClientConnected { device_id, name }`, `ClientDisconnected { device_id }`, `TrustChanged`.
 - `relay_url(server)`: `http(s)://host` → `ws(s)://host/relay`.
 - `RelayError` (`Connect`, `Unauthorized`, `Closed { code, reason }`, `AlreadyRunning`, `Noise`, `Protocol`, `Trust`, `TimedOut`, `LinkLost`, `ChannelClosed`, `Unreachable`). `is_replaced()` is close code 4000 (the same device connected again). `is_signed_out()` is a 401 or close code 4001.
-- `DialError`: `NotConnected`, `Offline`, `KeyChanged`, `Denied`, `Refused`, `TimedOut`, `Failed(RelayError)`.
+- `DialError`: `NotConnected`, `Offline`, `KeyChanged`, `NotPaired`, `Denied`, `Refused`, `TimedOut`, `Failed(RelayError)`.
 
 ## Link
 
@@ -33,13 +35,14 @@ A channel is `(peer, channel ID, side)`. The client picks a random 31-bit ID, an
 
 Each channel is a Noise IK session (`Noise_IK_25519_ChaChaPoly_BLAKE2s`) between the devices' static keys from [`identity`](identity.md). The client knows the host's key in advance, from the server's device list. The prologue binds both device IDs and the channel ID. Messages larger than a Noise message are split into `Chunk`s and a `Final`, up to `protocol::MAX_FRAME`.
 
-1. Client → host, handshake message 1: `{ name, version, paired, commit }`. `paired` means the client has this host's key pinned. `commit` is `SHA-256("kune-commit-1" ‖ client nonce)`.
+1. Client → host, handshake message 1: `{ name, version, paired, may_pair, commit }`. `paired` means the client has this host's key pinned. `may_pair` (default `true`) is `false` for `reconnect`, when no one is there to compare codes. `commit` is `SHA-256("kune-commit-1" ‖ client nonce)`.
 2. Host → client, handshake message 2: `{ nonce }` (the host's).
 3. Client → host, first transport message: `{ nonce }`. The host checks it against the commitment.
 4. Both compute the pairing code: `SHA-256("kune-pairing-1" ‖ handshake hash ‖ client nonce ‖ host nonce)`, the first 4 bytes mod 1,000,000, shown as `123 456`. The client commits before it sees the host's nonce, so a server that swaps keys can't search for two sessions with the same code.
 5. Host → client: `{ status }` messages:
    - `refused` while not accepting.
    - `accepted` right away for a trusted client key with `paired`.
+   - `denied` right away without `may_pair`.
    - Otherwise `pending`, then `accepted` or `denied` once the host's user answers (`PairingRequested`).
 
    A client without the host pinned always goes through approval, since it can't tell it's really talking to that host.
@@ -65,4 +68,6 @@ A live client is cut off when access is turned off or its trust is removed. Eith
   - removing access cutting a connected client;
   - a changed host key;
   - an offline host failing fast;
-  - dialing without the relay.
+  - dialing without the relay;
+  - `reconnect`: `NotPaired` before pairing, connecting after, and once access is removed, `Denied` without prompting the host, forgetting it;
+  - `wait_until_reachable` waiting through a host that's online but not accepting.

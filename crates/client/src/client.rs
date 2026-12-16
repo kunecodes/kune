@@ -1,11 +1,17 @@
-use std::{cell::RefCell, collections::HashMap, rc::Rc, sync::Arc, time::Duration};
+use std::{
+    cell::RefCell,
+    collections::HashMap,
+    rc::{Rc, Weak},
+    sync::Arc,
+    time::Duration,
+};
 
 use base64::prelude::{BASE64_STANDARD, Engine as _};
 use futures::{
     channel::oneshot,
     future::{self, Either},
 };
-use gpui::{App, AppContext, AsyncApp, Entity, Global, Image, ImageFormat, Task, WeakEntity};
+use gpui::{App, AppContext, AsyncApp, Entity, Image, ImageFormat, Task, WeakEntity};
 use protocol::{
     ApprovalDecision, ApprovalId, Attachment, ClientMessage, Command, ContentBlock, DeviceId,
     ErrorCode, HarnessId, HarnessInfo, HostMessage, HostPath, Project, ProjectIcon, ProjectId,
@@ -14,7 +20,7 @@ use protocol::{
 };
 use tokio::sync::mpsc::{self, error::TrySendError};
 
-use crate::{ClientError, Connection, HostStore, ThreadStore, Transport};
+use crate::{ClientError, Connection, HostStore, Hosts, ThreadStore, Transport};
 
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
 const MIN_BACKOFF: Duration = Duration::from_millis(500);
@@ -42,39 +48,18 @@ pub enum ConnectionStatus {
     },
 }
 
-pub fn init(transport: impl Transport, info: ClientInfo, cx: &mut App) {
-    let inner = Rc::new(Inner {
-        status: cx.new(|_| ConnectionStatus::Connecting),
-        host_store: cx.new(|_| HostStore::default()),
-        state: RefCell::default(),
-    });
-    let run = cx.spawn({
-        let inner = inner.clone();
-        async move |cx| run(Box::new(transport), info, inner, cx).await
-    });
-    cx.set_global(GlobalClient {
-        client: Client { inner },
-        _run: run,
-    });
-}
-
-/// Reconnects on its own, except after a version mismatch.
+// Reconnects on its own, except after a version mismatch or `stop`.
 #[derive(Clone)]
 pub struct Client {
     inner: Rc<Inner>,
 }
 
-struct GlobalClient {
-    client: Client,
-    _run: Task<()>,
-}
-
-impl Global for GlobalClient {}
-
 struct Inner {
+    host_id: DeviceId,
     status: Entity<ConnectionStatus>,
     host_store: Entity<HostStore>,
     state: RefCell<State>,
+    run: RefCell<Option<Task<()>>>,
 }
 
 #[derive(Default)]
@@ -87,8 +72,68 @@ struct State {
 }
 
 impl Client {
-    pub fn global(cx: &App) -> Client {
-        cx.global::<GlobalClient>().client.clone()
+    pub(crate) fn start(
+        host_id: DeviceId,
+        transport: impl Transport,
+        info: ClientInfo,
+        cx: &mut App,
+    ) -> Client {
+        let inner = Rc::new(Inner {
+            host_id,
+            status: cx.new(|_| ConnectionStatus::Connecting),
+            host_store: cx.new(|_| HostStore::default()),
+            state: RefCell::default(),
+            run: RefCell::default(),
+        });
+        let run = cx.spawn({
+            let inner = inner.clone();
+            async move |cx| run(Box::new(transport), info, inner, cx).await
+        });
+        *inner.run.borrow_mut() = Some(run);
+        Client { inner }
+    }
+
+    // This device's own host.
+    pub fn local(cx: &App) -> Client {
+        Hosts::global(cx).read(cx).local().clone()
+    }
+
+    // The client of the host that has the thread, or the local one if no host has it (yet).
+    pub fn for_thread(thread_id: ThreadId, cx: &App) -> Client {
+        let hosts = Hosts::global(cx).read(cx);
+        hosts
+            .clients()
+            .find(|client| client.host_store().read(cx).thread(thread_id).is_some())
+            .unwrap_or(hosts.local())
+            .clone()
+    }
+
+    pub fn for_project(project_id: ProjectId, cx: &App) -> Client {
+        let hosts = Hosts::global(cx).read(cx);
+        hosts
+            .clients()
+            .find(|client| client.host_store().read(cx).project(project_id).is_some())
+            .unwrap_or(hosts.local())
+            .clone()
+    }
+
+    pub fn host_id(&self) -> DeviceId {
+        self.inner.host_id
+    }
+
+    pub fn same(&self, other: &Client) -> bool {
+        Rc::ptr_eq(&self.inner, &other.inner)
+    }
+
+    // Hangs up for good; requests fail with `Disconnected` from here on.
+    pub(crate) fn stop(&self, cx: &mut App) {
+        drop(self.inner.run.borrow_mut().take());
+        self.inner.disconnect();
+        let error = ClientError::Disconnected;
+        self.inner.status.update(cx, |status, cx| {
+            *status = ConnectionStatus::Disconnected { error };
+            cx.notify();
+        });
     }
 
     pub fn status(&self) -> Entity<ConnectionStatus> {
@@ -106,10 +151,11 @@ impl Client {
         if let Some(store) = existing.and_then(|weak| weak.upgrade()) {
             return store;
         }
+        let weak = Rc::downgrade(&self.inner);
         let store = cx.new(|cx| {
-            cx.on_release(|store: &mut ThreadStore, cx| {
-                if let Some(global) = cx.try_global::<GlobalClient>() {
-                    global.client.clone().release_thread(store.thread_id(), cx);
+            cx.on_release(move |store: &mut ThreadStore, cx| {
+                if let Some(inner) = Weak::upgrade(&weak) {
+                    Client { inner }.release_thread(store.thread_id(), cx);
                 }
             })
             .detach();
@@ -821,7 +867,7 @@ mod tests {
             name: "test".into(),
             version: "0.0.0".into(),
         };
-        cx.update(|cx| init(transport.clone(), info, cx));
+        cx.update(|cx| crate::init(transport.clone(), info, cx));
         cx.run_until_parked();
         (transport, host)
     }
@@ -833,7 +879,7 @@ mod tests {
     }
 
     fn status(cx: &mut TestAppContext) -> ConnectionStatus {
-        cx.update(|cx| Client::global(cx).status().read(cx).clone())
+        cx.update(|cx| Client::local(cx).status().read(cx).clone())
     }
 
     #[gpui::test]
@@ -898,8 +944,8 @@ mod tests {
         let (_transport, mut host) = start(cx);
         connect(&mut host, cx);
 
-        let harnesses = cx.update(|cx| Client::global(cx).list_harnesses(cx));
-        let removed = cx.update(|cx| Client::global(cx).remove_project(ProjectId::generate(), cx));
+        let harnesses = cx.update(|cx| Client::local(cx).list_harnesses(cx));
+        let removed = cx.update(|cx| Client::local(cx).remove_project(ProjectId::generate(), cx));
         cx.run_until_parked();
         let first = host.request_id();
         let second = host.request_id();
@@ -916,7 +962,7 @@ mod tests {
         let (_transport, mut host) = start(cx);
         connect(&mut host, cx);
 
-        let harnesses = cx.update(|cx| Client::global(cx).list_harnesses(cx));
+        let harnesses = cx.update(|cx| Client::local(cx).list_harnesses(cx));
         cx.run_until_parked();
         let id = host.request_id();
         host.respond(id, Ok(Reply::Ok));
@@ -928,7 +974,7 @@ mod tests {
         let (_transport, mut host) = start(cx);
         connect(&mut host, cx);
 
-        let request = cx.update(|cx| Client::global(cx).list_harnesses(cx));
+        let request = cx.update(|cx| Client::local(cx).list_harnesses(cx));
         cx.run_until_parked();
         let id = host.request_id();
         cx.executor().advance_clock(REQUEST_TIMEOUT);
@@ -943,7 +989,7 @@ mod tests {
         let (transport, mut host) = start(cx);
         connect(&mut host, cx);
 
-        let request = cx.update(|cx| Client::global(cx).list_harnesses(cx));
+        let request = cx.update(|cx| Client::local(cx).list_harnesses(cx));
         cx.run_until_parked();
         host.request_id();
         let mut next = transport.push();
@@ -952,7 +998,7 @@ mod tests {
         cx.run_until_parked();
         assert_eq!(status(cx), ConnectionStatus::Reconnecting { attempt: 1 });
 
-        let rejected = cx.update(|cx| Client::global(cx).list_harnesses(cx));
+        let rejected = cx.update(|cx| Client::local(cx).list_harnesses(cx));
         assert_eq!(rejected.await, Err(ClientError::Disconnected));
 
         cx.executor().advance_clock(MAX_BACKOFF);
@@ -973,10 +1019,52 @@ mod tests {
 
     fn host_projects(cx: &mut TestAppContext) -> Vec<String> {
         cx.update(|cx| {
-            let store = Client::global(cx).host_store();
+            let store = Client::local(cx).host_store();
             let names = store.read(cx).projects().iter().map(|p| p.name.clone());
             names.collect()
         })
+    }
+
+    #[gpui::test]
+    async fn each_host_has_its_own_client(cx: &mut TestAppContext) {
+        let (_local_transport, mut local) = start(cx);
+        connect(&mut local, cx);
+        let remote_transport = FakeTransport::default();
+        let mut remote = remote_transport.push();
+        let remote_id = DeviceId::generate();
+        cx.update(|cx| {
+            Hosts::global(cx).update(cx, |hosts, cx| {
+                hosts.add(remote_id, "Desktop".into(), remote_transport.clone(), cx)
+            })
+        });
+        cx.run_until_parked();
+        connect(&mut remote, cx);
+
+        let there = project("there");
+        let project_id = there.id;
+        let state = protocol::HostState {
+            projects: vec![there],
+            threads: vec![],
+            harnesses: vec![],
+        };
+        remote.send(HostMessage::HostSnapshot { state });
+        cx.run_until_parked();
+        let resolved = cx.update(|cx| Client::for_project(project_id, cx).host_id());
+        assert_eq!(resolved, remote_id);
+        let unknown = cx.update(|cx| Client::for_project(ProjectId::generate(), cx));
+        assert!(cx.update(|cx| Hosts::global(cx).read(cx).is_local(&unknown)));
+
+        let client = cx.update(|cx| Hosts::global(cx).read(cx).get(remote_id).cloned().unwrap());
+        cx.update(|cx| Hosts::global(cx).update(cx, |hosts, cx| hosts.remove(remote_id, cx)));
+        cx.run_until_parked();
+        assert!(cx.update(|cx| Hosts::global(cx).read(cx).get(remote_id).is_none()));
+        let request = cx.update(|cx| client.list_harnesses(cx));
+        assert_eq!(request.await, Err(ClientError::Disconnected));
+        assert_eq!(
+            remote_transport.attempts(),
+            1,
+            "a removed host isn't redialed"
+        );
     }
 
     #[gpui::test]
@@ -1014,7 +1102,7 @@ mod tests {
     }
 
     fn open(thread_id: ThreadId, cx: &mut TestAppContext) -> Entity<ThreadStore> {
-        cx.update(|cx| Client::global(cx).open_thread(thread_id, cx))
+        cx.update(|cx| Client::local(cx).open_thread(thread_id, cx))
     }
 
     #[gpui::test]
@@ -1130,7 +1218,7 @@ mod tests {
         let mut state = ThreadState::new(thread_id);
         state.seq = Seq(5);
         host.send(HostMessage::ThreadSnapshot { thread_id, state });
-        let pending = cx.update(|cx| Client::global(cx).list_harnesses(cx));
+        let pending = cx.update(|cx| Client::local(cx).list_harnesses(cx));
         cx.run_until_parked();
         host.request_id();
 

@@ -383,13 +383,13 @@ fn quiet_edge(slot: &Slot) -> bool {
 
 fn tab_infos(workspace: &Entity<Workspace>, cx: &App) -> Vec<TabInfo> {
     let workspace = workspace.read(cx);
-    let store = workspace.host_store().read(cx);
     let len = workspace.tabs().len();
     workspace
         .tabs()
         .iter()
         .enumerate()
         .map(|(ix, tab)| {
+            let store = tab.view().read(cx).client().host_store().read(cx);
             let (title, tooltip, status) = match tab.location(cx) {
                 Location::Thread(id) => match store.thread(id) {
                     Some(thread) => {
