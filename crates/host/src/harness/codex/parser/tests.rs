@@ -1,4 +1,6 @@
-use protocol::{Attachment, AttachmentKind, HostPath, Seq, ThreadId, ThreadState};
+use protocol::{
+    Attachment, AttachmentKind, HostPath, Seq, ThreadId, ThreadState, ToolCall, ToolKind,
+};
 
 use super::*;
 
@@ -31,6 +33,7 @@ const PLAIN: Fixture = fixture!("plain");
 const RESUME: Fixture = fixture!("resume");
 const REASONING: Fixture = fixture!("reasoning");
 const TOOL: Fixture = fixture!("tool_call");
+const APPROVAL: Fixture = fixture!("approval");
 const INTERRUPT: Fixture = fixture!("interrupt");
 const INTERRUPT_APPROVAL: Fixture = fixture!("interrupt_approval");
 const ERROR: Fixture = fixture!("error");
@@ -343,22 +346,101 @@ fn context_follows_token_usage() {
     assert_eq!(reported, [(14_372, Some(258_400)), (14_389, Some(258_400))]);
 }
 
+fn tool_calls(replay: &Replay) -> Vec<(&ToolCall, ItemStatus)> {
+    (replay.state.items.iter())
+        .filter_map(|item| match &item.kind {
+            ItemKind::ToolCall(call) => Some((call, item.status)),
+            _ => None,
+        })
+        .collect()
+}
+
 #[test]
-fn tool_calls_are_left_out_for_now() {
-    let expected = [
-        "session_info id model",
-        "turn_started",
-        "completed user",
-        "started assistant",
-        "delta",
-        "completed assistant",
-        "started assistant",
-        "delta",
-        "completed assistant",
-        "turn_completed Completed",
-    ];
-    let replay = assert_events(&TOOL, &expected);
+fn commands_are_tool_calls_with_their_output() {
+    let replay = assert_events(
+        &TOOL,
+        &[
+            "session_info id model",
+            "turn_started",
+            "completed user",
+            "started assistant",
+            "delta",
+            "completed assistant",
+            "started tool",
+            "delta",
+            "completed tool Failed",
+            "started tool",
+            "delta",
+            "completed tool Failed",
+            "started tool",
+            "completed tool",
+            "started assistant",
+            "delta",
+            "completed assistant",
+            "turn_completed Completed",
+        ],
+    );
     assert_eq!(replay.texts().len(), 2);
+    let calls: Vec<(&str, ToolKind, ItemStatus)> = (tool_calls(&replay).into_iter())
+        .map(|(call, status)| (call.title.as_str(), call.tool, status))
+        .collect();
+    assert_eq!(
+        calls,
+        [
+            ("git status --short", ToolKind::Shell, ItemStatus::Failed),
+            (
+                "cat does-not-exist.txt",
+                ToolKind::Shell,
+                ItemStatus::Failed
+            ),
+            (
+                "Set-Content -LiteralPath notes.txt -Value 'hi'",
+                ToolKind::Shell,
+                ItemStatus::Completed
+            ),
+        ]
+    );
+    let (failed, _) = tool_calls(&replay)[1];
+    let output = failed.output.as_deref().unwrap();
+    assert!(
+        output.starts_with("Exit code 1\ncat : Cannot find path"),
+        "{output}"
+    );
+}
+
+#[test]
+fn reads_and_file_changes_are_their_own_calls() {
+    let replay = replay(&APPROVAL);
+    assert!(replay.deltas_applied);
+    let calls: Vec<(&str, ToolKind, ItemStatus)> = (tool_calls(&replay).into_iter())
+        .map(|(call, status)| (call.title.as_str(), call.tool, status))
+        .collect();
+    use ItemStatus::{Completed, Failed};
+    use ToolKind::{Read, Shell, Write};
+    assert_eq!(
+        calls,
+        [
+            ("git log --oneline -1", Shell, Failed),
+            (
+                "git -c safe.directory=C:/repo log --oneline -1",
+                Shell,
+                Failed
+            ),
+            ("git branch --show-current", Shell, Failed),
+            ("C:\\repo\\a.txt", Write, Completed),
+            ("git status --short", Shell, Failed),
+            ("C:\\repo\\a.txt", Read, Completed),
+            ("C:\\repo\\b.txt", Write, Completed),
+            ("C:\\repo\\b.txt", Read, Completed),
+            ("git status --short", Shell, Failed),
+        ]
+    );
+    let (declined, _) = tool_calls(&replay)[1];
+    assert_eq!(declined.output.as_deref(), Some("The user denied this."));
+    let (write, _) = tool_calls(&replay)[3];
+    assert_eq!(write.input["content"], "a\n");
+    let (read, _) = tool_calls(&replay)[5];
+    assert_eq!(read.output.as_deref(), Some("a\r\n"));
 }
 
 #[test]
@@ -400,6 +482,8 @@ fn approvals_are_declined_until_kune_asks() {
             "started assistant",
             "delta",
             "completed assistant",
+            "started tool",
+            "completed tool Failed",
             "turn_completed Interrupted",
         ],
     );
@@ -605,6 +689,52 @@ fn reasoning_streams_its_summary() {
             text: "First\n\nsecond".into()
         }]
     );
+}
+
+#[test]
+fn tool_calls_stream_and_close_every_part() {
+    let mut parser = ready();
+    let mut outputs = parser
+        .send(vec![ContentBlock::Text { text: "hi".into() }])
+        .outputs;
+    let exec = |status: &str| json!({"type": "commandExecution", "id": "e1", "command": "bash -lc 'make'", "commandActions": [], "status": status, "aggregatedOutput": null, "exitCode": null});
+    let change = |path: &str| json!({"path": path, "kind": {"type": "add"}, "diff": "x\n"});
+    let lines = [
+        json!({"id": 2, "result": {"turn": {"id": "u1"}}}),
+        json!({"method": "item/started", "params": {"threadId": "t1", "item": exec("inProgress")}}),
+        json!({"method": "item/commandExecution/outputDelta", "params": {"threadId": "t1", "itemId": "e1", "delta": "built\n"}}),
+        json!({"method": "item/completed", "params": {"threadId": "t1", "item": exec("completed")}}),
+        json!({"method": "item/started", "params": {"threadId": "t1", "item": {"type": "fileChange", "id": "f1", "status": "inProgress", "changes": [change("/w/a"), change("/w/b")]}}}),
+        json!({"method": "item/completed", "params": {"threadId": "t1", "item": {"type": "fileChange", "id": "f1", "status": "completed", "changes": [change("/w/a")]}}}),
+        json!({"method": "turn/completed", "params": {"threadId": "t1", "turn": {"id": "u1", "status": "completed"}}}),
+    ];
+    for value in lines {
+        outputs.extend(parser.line(&line(value)).outputs);
+    }
+    assert_eq!(
+        labels(&outputs),
+        [
+            "turn_started",
+            "completed user",
+            "started tool",
+            "delta",
+            "completed tool",
+            "started tool",
+            "started tool",
+            "completed tool",
+            "completed tool",
+            "turn_completed Completed",
+        ]
+    );
+    let replay = apply(outputs, Vec::new());
+    assert!(replay.deltas_applied);
+    let calls = tool_calls(&replay);
+    assert_eq!(calls[0].0.output.as_deref(), Some("built\n"));
+    let paths: Vec<&Value> = calls[1..]
+        .iter()
+        .map(|(c, _)| &c.input["file_path"])
+        .collect();
+    assert_eq!(paths, ["/w/a", "/w/b"]);
 }
 
 #[test]

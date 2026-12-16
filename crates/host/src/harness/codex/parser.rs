@@ -6,7 +6,7 @@ use protocol::{
 };
 use serde_json::{Value, json};
 
-use super::{cli::initialize_params, wire};
+use super::{cli::initialize_params, tools, wire};
 use crate::harness::{
     HarnessInput, HarnessOutput,
     process::{Actions, Protocol},
@@ -372,6 +372,7 @@ impl Parser {
             "item/started" => self.item_started(&params["item"], actions),
             "item/completed" => self.item_completed(&params["item"], actions),
             "item/agentMessage/delta" => self.text_delta(params, actions),
+            "item/commandExecution/outputDelta" => self.tool_output(params, actions),
             "item/reasoning/summaryTextDelta" => {
                 self.reasoning_delta(params, ReasoningSource::Summary, actions)
             }
@@ -396,6 +397,13 @@ impl Parser {
         let Some(codex_id) = item["id"].as_str() else {
             return;
         };
+        if let Some(calls) = tools::calls(item) {
+            for call in calls {
+                let key = part_key(codex_id, call.index);
+                self.open(&key, ItemKind::ToolCall(call.call), actions);
+            }
+            return;
+        }
         let kind = match item["type"].as_str() {
             Some("agentMessage") => ItemKind::AssistantMessage {
                 text: item["text"].as_str().unwrap_or_default().to_owned(),
@@ -410,6 +418,10 @@ impl Parser {
         let Some(codex_id) = item["id"].as_str() else {
             return;
         };
+        if let Some(calls) = tools::calls(item) {
+            self.tools_completed(codex_id, calls, actions);
+            return;
+        }
         let kind = match item["type"].as_str() {
             // Its final text, which a retried stream may have changed.
             Some("agentMessage") => ItemKind::AssistantMessage {
@@ -434,7 +446,56 @@ impl Parser {
             }
             _ => return,
         };
-        self.complete(codex_id, kind, actions);
+        self.complete(codex_id, ItemStatus::Completed, kind, actions);
+    }
+
+    // A call keeps the output it streamed when the item doesn't repeat it. Parts the
+    // completed item no longer has end as they were.
+    fn tools_completed(&mut self, codex_id: &str, calls: Vec<tools::Call>, actions: &mut Actions) {
+        let count = calls.len();
+        for tools::Call {
+            index,
+            mut call,
+            status,
+        } in calls
+        {
+            let key = part_key(codex_id, index);
+            if call.output.is_none()
+                && let Some(ItemKind::ToolCall(open)) = self.open_item(&key).map(|item| &item.kind)
+            {
+                call.output.clone_from(&open.output);
+            }
+            self.complete(&key, status, ItemKind::ToolCall(call), actions);
+        }
+        for index in count.. {
+            let key = part_key(codex_id, index);
+            let Some(item) = self.open_item(&key) else {
+                break;
+            };
+            let kind = item.kind.clone();
+            self.complete(&key, ItemStatus::Completed, kind, actions);
+        }
+    }
+
+    fn tool_output(&mut self, params: &Value, actions: &mut Actions) {
+        let (Some(codex_id), Some(chunk)) = (params["itemId"].as_str(), params["delta"].as_str())
+        else {
+            return;
+        };
+        let Some(item) = self.open_item_mut(codex_id) else {
+            return;
+        };
+        let ItemKind::ToolCall(call) = &mut item.kind else {
+            return;
+        };
+        call.output.get_or_insert_default().push_str(chunk);
+        let item_id = item.id;
+        actions
+            .outputs
+            .push(HarnessOutput::Delta(ThreadDelta::ToolOutput {
+                item_id,
+                chunk: chunk.to_owned(),
+            }));
     }
 
     fn text_delta(&mut self, params: &Value, actions: &mut Actions) {
@@ -600,20 +661,16 @@ impl Parser {
     }
 
     fn append(&mut self, codex_id: &str, text: &str, actions: &mut Actions) {
-        let Some(turn) = &mut self.turn else {
+        let Some(item) = self.open_item_mut(codex_id) else {
             return;
         };
-        let Some(&item_id) = turn.items.get(codex_id) else {
-            return;
-        };
-        let Some(item) = turn.open.iter_mut().find(|item| item.id == item_id) else {
-            return;
-        };
-        if let ItemKind::AssistantMessage { text: so_far } | ItemKind::Reasoning { text: so_far } =
+        let (ItemKind::AssistantMessage { text: so_far } | ItemKind::Reasoning { text: so_far }) =
             &mut item.kind
-        {
-            so_far.push_str(text);
-        }
+        else {
+            return;
+        };
+        so_far.push_str(text);
+        let item_id = item.id;
         actions
             .outputs
             .push(HarnessOutput::Delta(ThreadDelta::Text {
@@ -622,11 +679,20 @@ impl Parser {
             }));
     }
 
-    fn open_text(&self, codex_id: &str) -> Option<String> {
+    fn open_item(&self, codex_id: &str) -> Option<&Item> {
         let turn = self.turn.as_ref()?;
         let item_id = turn.items.get(codex_id)?;
-        let item = turn.open.iter().find(|item| item.id == *item_id)?;
-        match &item.kind {
+        turn.open.iter().find(|item| item.id == *item_id)
+    }
+
+    fn open_item_mut(&mut self, codex_id: &str) -> Option<&mut Item> {
+        let turn = self.turn.as_mut()?;
+        let item_id = turn.items.get(codex_id)?;
+        turn.open.iter_mut().find(|item| item.id == *item_id)
+    }
+
+    fn open_text(&self, codex_id: &str) -> Option<String> {
+        match &self.open_item(codex_id)?.kind {
             ItemKind::AssistantMessage { text } | ItemKind::Reasoning { text } => {
                 Some(text.clone())
             }
@@ -634,7 +700,13 @@ impl Parser {
         }
     }
 
-    fn complete(&mut self, codex_id: &str, kind: ItemKind, actions: &mut Actions) {
+    fn complete(
+        &mut self,
+        codex_id: &str,
+        status: ItemStatus,
+        kind: ItemKind,
+        actions: &mut Actions,
+    ) {
         let turn_id = self.turn(actions).id;
         let turn = self.turn.as_mut().expect("started above");
         let open = (turn.items.get(codex_id))
@@ -642,11 +714,11 @@ impl Parser {
             .map(|index| turn.open.remove(index));
         let item = match open {
             Some(open) => Item {
-                status: ItemStatus::Completed,
+                status,
                 kind,
                 ..open
             },
-            None => self.item(turn_id, ItemStatus::Completed, kind),
+            None => self.item(turn_id, status, kind),
         };
         actions.event(ThreadEvent::ItemCompleted(item));
     }
@@ -675,6 +747,14 @@ impl Protocol for Parser {
 
     fn line(&mut self, line: &str) -> Actions {
         Parser::line(self, line)
+    }
+}
+
+// Our key for part `index` of a Codex item: its ID for the first.
+fn part_key(codex_id: &str, index: usize) -> String {
+    match index {
+        0 => codex_id.to_owned(),
+        _ => format!("{codex_id}#{index}"),
     }
 }
 

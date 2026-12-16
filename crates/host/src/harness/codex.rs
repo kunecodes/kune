@@ -1,6 +1,7 @@
 mod cli;
 mod models;
 mod parser;
+mod tools;
 mod wire;
 
 use std::{
