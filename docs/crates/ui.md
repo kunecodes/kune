@@ -148,7 +148,7 @@ Checkbox::new("all")
 A text input, single-line by default or multi-line with `.multiline(true)`. It owns its text, selection and focus, so it lives in an entity.
 
 - `cx.new(|cx| TextInput::new(window, cx)...)` — builder: `.placeholder(text)`, `.text(text)` (initial value), `.size(InputSize)` (`XSmall` 20px, `Small` 24px, `Medium` 28px default, `Large` 32px; same text sizes as `Button`), `.padding_x(px)` (overrides the size's side padding), `.bordered(bool)` (default `true`), `.filled(bool)` (raised background, default `true`; independent of the border), `.start_icon(IconName)` (muted), `.clearable(bool)` (an × at the end while there's text; clicking it clears the text as one undo step, emits `Changed` and keeps focus), `.disabled(bool)`, `.invalid(bool)` (danger border), `.masked(bool)`, `.max_length(chars)`.
-- Multi-line: `.multiline(bool)`, `.min_rows(n)` (default 3), `.max_rows(n)` (default 10), `.submit_on_enter(bool)` (default `false`).
+- Multi-line: `.multiline(bool)`, `.min_rows(n)` (default 3), `.max_rows(n)` (default 10), `.submit_on_enter(bool)` (default `false`; `set_submit_on_enter` changes it on a live input).
     - Long lines wrap at the input's width. The input grows with its text (or placeholder) from `min_rows` to `max_rows`, then scrolls: with the wheel, and to keep the caret in view. At either end the wheel goes on to whatever scrolls around the input.
     - The first row lines up with a single-line input of the same size, and the start icon stays beside it.
     - Enter adds a line and mod-enter submits. With `submit_on_enter` (chat-style), enter submits and shift-enter adds a line.

@@ -468,6 +468,10 @@ impl TextInput {
         self
     }
 
+    pub fn set_submit_on_enter(&mut self, submit_on_enter: bool) {
+        self.submit_on_enter = submit_on_enter;
+    }
+
     pub fn word_trigger(mut self, trigger: char) -> Self {
         self.word_triggers.push(trigger);
         self

@@ -20,7 +20,7 @@ use protocol::{
     HarnessId, HarnessInfo, HostPath, Item, ItemId, ItemKind, ItemStatus, ProjectId, RunConfig,
     Skill, ThreadId,
 };
-use settings::{ChatWidth, Settings, SyncedSettings};
+use settings::{ChatWidth, SendKey, Settings, SyncedSettings};
 use theme::ActiveTheme;
 use ui::{
     Button, ButtonSize, ButtonVariant, Color, Icon, IconName, IconSize, InputSize, Lightbox,
@@ -33,7 +33,7 @@ use crate::{
     StopSession,
     access::{self, Flip},
     attachments::{self, Pending, PendingState, Thumbnail, Thumbnails},
-    blocks::{self, Block, Fold},
+    blocks::{self, Block, Fold, Folds},
     command_menu::{self, CommandMenu, Entry, Kind, MenuEvent, SKILL_ICON},
     composer::{self, SendMode, Shape},
     context,
@@ -191,7 +191,7 @@ pub struct ThreadView {
     command_menu: Entity<CommandMenu>,
     shape: Shape,
     access_flip: Flip,
-    expanded: HashSet<Fold>,
+    folds: Folds,
     // The list's rows, derived from the store's items; the list holds one entry per block.
     blocks: Vec<Block>,
     // The first item whose row must re-render at the next sync, and whether the store reset.
@@ -235,10 +235,14 @@ pub struct ThreadView {
     _subscriptions: Vec<Subscription>,
 }
 
+// The settings the timeline's rows are drawn with; a change re-derives and remeasures them.
 #[derive(Clone, Copy, PartialEq)]
 struct ChatLayout {
     width: ChatWidth,
     font_size: Pixels,
+    expand_tool_calls: bool,
+    show_reasoning: bool,
+    show_elapsed_time: bool,
 }
 
 impl ChatLayout {
@@ -247,6 +251,9 @@ impl ChatLayout {
         Self {
             width: settings.chat_width,
             font_size: settings.chat_font_size(),
+            expand_tool_calls: settings.expand_tool_calls,
+            show_reasoning: settings.show_reasoning,
+            show_elapsed_time: settings.show_elapsed_time,
         }
     }
 }
@@ -304,7 +311,7 @@ impl ThreadView {
                 .multiline(true)
                 .min_rows(1)
                 .max_rows(12)
-                .submit_on_enter(true)
+                .submit_on_enter(cx.settings().send_key == SendKey::Enter)
                 .word_trigger('@')
                 .word_trigger('$')
                 .start_trigger('/')
@@ -348,11 +355,15 @@ impl ThreadView {
             ),
             cx.observe(&host_store, |_, _, cx| cx.notify()),
             cx.observe(&status, |_, _, cx| cx.notify()),
-            // The list keeps rows' heights; a new column width or font size rewraps them.
             cx.observe_global::<SyncedSettings>(|this, cx| {
+                let submit_on_enter = cx.settings().send_key == SendKey::Enter;
+                (this.composer).update(cx, |input, _| input.set_submit_on_enter(submit_on_enter));
                 let layout = ChatLayout::read(cx);
                 if this.chat_layout != layout {
                     this.chat_layout = layout;
+                    this.folds.set_tools_open(layout.expand_tool_calls);
+                    this.sync_blocks(cx);
+                    // The list keeps rows' heights.
                     this.list.remeasure();
                     cx.notify();
                 }
@@ -401,7 +412,7 @@ impl ThreadView {
             command_menu,
             shape: Shape::default(),
             access_flip: Flip::default(),
-            expanded: HashSet::new(),
+            folds: Folds::new(cx.settings().expand_tool_calls),
             blocks: Vec::new(),
             dirty: None,
             reset: true,
@@ -516,15 +527,17 @@ impl ThreadView {
 
     fn sync_blocks(&mut self, cx: &mut Context<Self>) {
         let dirty = self.dirty.take();
-        let mut shown = self.expanded.clone();
+        let mut shown: HashSet<Fold> = self.folds.open_turns().collect();
         shown.extend(
             (self.motion.iter()).filter_map(|(fold, motion)| (!motion.opening).then_some(*fold)),
         );
+        let reasoning = cx.settings().show_reasoning;
         let blocks = match self.store() {
             Some(store) => {
                 let store = store.read(cx);
                 let active = store.active_turn().map(|turn| turn.turn_id);
-                blocks::blocks(store.items(), active, store.interrupted_turns(), &shown)
+                let interrupted = store.interrupted_turns();
+                blocks::blocks(store.items(), active, interrupted, &shown, reasoning)
             }
             None => Vec::new(),
         };
@@ -545,10 +558,7 @@ impl ThreadView {
     }
 
     pub(crate) fn toggle(&mut self, fold: Fold, cx: &mut Context<Self>) {
-        let opening = !self.expanded.remove(&fold);
-        if opening {
-            self.expanded.insert(fold);
-        }
+        let opening = self.folds.toggle(fold);
         if !cx.reduce_motion() {
             let now = Instant::now();
             let motion = Motion::toward(opening, self.motion.get(&fold).copied(), now);
@@ -587,7 +597,9 @@ impl ThreadView {
         let index = self.store().and_then(|store| {
             let items = store.read(cx).items();
             match fold {
-                Fold::Item(id) | Fold::Run(id) => items.iter().position(|item| item.id == id),
+                Fold::Item(id) | Fold::Tool(id) | Fold::Run(id) => {
+                    items.iter().position(|item| item.id == id)
+                }
                 Fold::Turn(turn) => items.iter().position(|item| item.turn_id == Some(turn)),
             }
         });
@@ -1631,7 +1643,7 @@ impl ThreadView {
             ItemKind::UserMessage { content } => return Some(timeline::user_text(content)),
             ItemKind::AssistantMessage { text } => text,
             ItemKind::Reasoning { text }
-                if self.expanded.contains(&fold) || self.motion.contains_key(&fold) =>
+                if self.folds.is_open(&fold) || self.motion.contains_key(&fold) =>
             {
                 text
             }
@@ -1661,7 +1673,7 @@ impl ThreadView {
                 match &item.kind {
                     ItemKind::AssistantMessage { text } => Some(text),
                     ItemKind::Reasoning { text }
-                        if self.expanded.contains(&Fold::Item(item.id))
+                        if self.folds.is_open(&Fold::Item(item.id))
                             || self.motion.contains_key(&Fold::Item(item.id)) =>
                     {
                         Some(text)
@@ -1682,7 +1694,8 @@ impl ThreadView {
         let now = Instant::now();
         let timeline = Timeline {
             items,
-            open: &self.expanded,
+            open: &self.folds,
+            elapsed: cx.settings().show_elapsed_time,
             awaiting: &awaiting,
             root: root.as_deref(),
             motion: &self.motion,
@@ -2150,7 +2163,8 @@ fn centered(content: impl IntoElement) -> AnyElement {
 // Not tied to the view: closing the tab doesn't stop the title from arriving.
 fn auto_title(thread_id: ThreadId, title: AutoTitle, cx: &mut App) {
     let client = Client::global(cx);
-    let generated = (title.prompt.zip(text_generation_model(cx)))
+    let prompt = title.prompt.filter(|_| cx.settings().generate_titles);
+    let generated = (prompt.zip(text_generation_model(cx)))
         .map(|(prompt, (harness, model))| client.generate_text(harness, model, prompt, cx));
     cx.spawn(async move |cx| {
         let generated = match generated {

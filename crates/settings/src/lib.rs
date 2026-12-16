@@ -11,7 +11,7 @@ pub use device::{
     DeviceSettings, DisplayState, Rect, SavedTab, TabsState, WindowMode, WindowState,
     WorkbenchState,
 };
-pub use synced::{ChatWidth, ModelRef, SyncedSettings, TimeFormat};
+pub use synced::{ChatWidth, ModelRef, SendKey, SyncedSettings, TimeFormat};
 
 use file::Loaded;
 

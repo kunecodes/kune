@@ -32,6 +32,22 @@ pub struct SyncedSettings {
     // Of user and assistant messages, in px; read it through `chat_font_size()`.
     pub chat_font_size: f32,
     pub show_project_icons: bool,
+    // Off, a new thread is titled from its first message without asking a model.
+    pub generate_titles: bool,
+    pub send_key: SendKey,
+    pub expand_tool_calls: bool,
+    pub show_reasoning: bool,
+    pub show_elapsed_time: bool,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SendKey {
+    // Shift+Enter adds a line.
+    #[default]
+    Enter,
+    // Ctrl+Enter (Cmd+Enter on macOS); Enter adds a line.
+    ModEnter,
 }
 
 impl SyncedSettings {
@@ -94,6 +110,11 @@ impl Default for SyncedSettings {
             chat_width: ChatWidth::default(),
             chat_font_size: 14.,
             show_project_icons: true,
+            generate_titles: true,
+            send_key: SendKey::default(),
+            expand_tool_calls: false,
+            show_reasoning: true,
+            show_elapsed_time: true,
         }
     }
 }

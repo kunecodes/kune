@@ -6,10 +6,58 @@ use protocol::{Item, ItemId, ItemKind, ItemStatus, ToolKind, TurnId};
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub(crate) enum Fold {
     Item(ItemId),
+    Tool(ItemId),
     /// A run, by its first item.
     Run(ItemId),
     /// A finished turn's work behind "Worked for".
     Turn(TurnId),
+}
+
+// Each fold starts closed, or open for tool calls and runs while `expand_tool_calls` is on;
+// a click flips it.
+pub(crate) struct Folds {
+    flipped: HashSet<Fold>,
+    tools_open: bool,
+}
+
+impl Folds {
+    pub fn new(tools_open: bool) -> Self {
+        Self {
+            flipped: HashSet::new(),
+            tools_open,
+        }
+    }
+
+    pub fn is_open(&self, fold: &Fold) -> bool {
+        self.flipped.contains(fold) != self.starts_open(fold)
+    }
+
+    fn starts_open(&self, fold: &Fold) -> bool {
+        self.tools_open && matches!(fold, Fold::Tool(_) | Fold::Run(_))
+    }
+
+    pub fn toggle(&mut self, fold: Fold) -> bool {
+        if !self.flipped.remove(&fold) {
+            self.flipped.insert(fold);
+        }
+        self.is_open(&fold)
+    }
+
+    // Forgets clicks on tool calls and runs, so they all show the new default.
+    pub fn set_tools_open(&mut self, open: bool) -> bool {
+        if self.tools_open == open {
+            return false;
+        }
+        self.tools_open = open;
+        (self.flipped).retain(|fold| !matches!(fold, Fold::Tool(_) | Fold::Run(_)));
+        true
+    }
+
+    pub fn open_turns(&self) -> impl Iterator<Item = Fold> + '_ {
+        (self.flipped.iter())
+            .filter(|fold| matches!(fold, Fold::Turn(_)))
+            .copied()
+    }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -48,13 +96,16 @@ impl Block {
 /// The timeline's rows. Back-to-back calls of a kind fold into one: reads, searches and
 /// fetches once they've all finished, edits and writes always, commands once they've all
 /// finished, so the call that's running is never hidden. A finished turn's work up to its last
-/// answer folds behind "Worked for", which `open` can open.
+/// answer folds behind "Worked for", which `open` can open. Without `reasoning`, thoughts
+/// have no rows.
 pub(crate) fn blocks(
     items: &[Item],
     active: Option<TurnId>,
     interrupted: &HashSet<TurnId>,
     open: &HashSet<Fold>,
+    reasoning: bool,
 ) -> Vec<Block> {
+    let shown = |item: &Item| reasoning || !matches!(item.kind, ItemKind::Reasoning { .. });
     let mut blocks = Vec::new();
     let mut start = 0;
     while start < items.len() {
@@ -64,7 +115,7 @@ pub(crate) fn blocks(
             .unwrap_or(items.len());
         match turn.filter(|turn| Some(*turn) != active) {
             Some(turn) => {
-                finished_turn(items, start..end, turn, open, &mut blocks);
+                finished_turn(items, start..end, turn, open, &shown, &mut blocks);
                 footer(items, start..end, turn, &mut blocks);
                 let last = &items[end - 1];
                 let stopped = last.status == ItemStatus::Interrupted;
@@ -75,7 +126,7 @@ pub(crate) fn blocks(
                     blocks.push(Block::Interrupted(end));
                 }
             }
-            None => runs(items, start..end, &mut blocks),
+            None => runs(items, start..end, &shown, &mut blocks),
         }
         start = end;
     }
@@ -107,6 +158,7 @@ fn finished_turn(
     turn_items: Range<usize>,
     turn: TurnId,
     open: &HashSet<Fold>,
+    shown: &dyn Fn(&Item) -> bool,
     blocks: &mut Vec<Block>,
 ) {
     // A compaction before the work stays out of the fold, with the message that set it off.
@@ -126,48 +178,59 @@ fn finished_turn(
         None => work_start..work_start,
     };
     let worked = items[work.clone()].iter().any(|item| {
-        matches!(
-            item.kind,
-            ItemKind::ToolCall(_) | ItemKind::Reasoning { .. }
-        )
+        shown(item)
+            && matches!(
+                item.kind,
+                ItemKind::ToolCall(_) | ItemKind::Reasoning { .. }
+            )
     });
     if !worked {
-        runs(items, turn_items, blocks);
+        runs(items, turn_items, shown, blocks);
         return;
     }
-    runs(items, turn_items.start..work.start, blocks);
+    runs(items, turn_items.start..work.start, shown, blocks);
     blocks.push(Block::Worked {
         turn,
         items: work.clone(),
     });
     if open.contains(&Fold::Turn(turn)) {
-        runs(items, work.clone(), blocks);
+        runs(items, work.clone(), shown, blocks);
     }
-    runs(items, work.end..turn_items.end, blocks);
+    runs(items, work.end..turn_items.end, shown, blocks);
 }
 
-fn runs(items: &[Item], range: Range<usize>, blocks: &mut Vec<Block>) {
+fn runs(
+    items: &[Item],
+    range: Range<usize>,
+    shown: &dyn Fn(&Item) -> bool,
+    blocks: &mut Vec<Block>,
+) {
     let mut ix = range.start;
     while ix < range.end {
+        if !shown(&items[ix]) {
+            ix += 1;
+            continue;
+        }
         let Some(kind) = run_kind(&items[ix]) else {
             blocks.push(Block::Item(ix));
             ix += 1;
             continue;
         };
-        let end = (ix + 1..range.end)
-            .find(|&next| run_kind(&items[next]) != Some(kind))
-            .unwrap_or(range.end);
-        let finished = items[ix..end]
-            .iter()
-            .all(|item| item.status != ItemStatus::InProgress);
-        let folds = end - ix >= 2 && (kind == RunKind::Edits || finished);
+        // Hidden items in between don't end a run.
+        let calls: Vec<usize> = (ix..range.end)
+            .filter(|&next| shown(&items[next]))
+            .take_while(|&next| run_kind(&items[next]) == Some(kind))
+            .collect();
+        let end = calls.last().map_or(ix + 1, |last| last + 1);
+        let finished = (calls.iter()).all(|&call| items[call].status != ItemStatus::InProgress);
+        let folds = calls.len() >= 2 && (kind == RunKind::Edits || finished);
         if folds {
             blocks.push(Block::Run {
                 kind,
                 items: ix..end,
             });
         } else {
-            blocks.extend((ix..end).map(Block::Item));
+            blocks.extend(calls.into_iter().map(Block::Item));
         }
         ix = end;
     }
@@ -254,7 +317,7 @@ mod tests {
     fn interrupted_turn_shows_one_divider_with_or_without_a_partial_answer() {
         let turn = TurnId::generate();
         let interrupted = HashSet::from([turn]);
-        let rows = |items: &[Item]| blocks(items, None, &interrupted, &HashSet::new());
+        let rows = |items: &[Item]| blocks(items, None, &interrupted, &HashSet::new(), true);
         let mut items = vec![user(turn)];
         assert_eq!(rows(&items), [Block::Item(0), Block::Interrupted(1)]);
         items.push(answer(turn));
@@ -268,7 +331,7 @@ mod tests {
         items[1].status = ItemStatus::Interrupted;
         assert_eq!(rows(&items), expected);
         assert_eq!(
-            blocks(&items, None, &HashSet::new(), &HashSet::new()),
+            blocks(&items, None, &HashSet::new(), &HashSet::new(), true),
             expected
         );
     }
@@ -285,7 +348,7 @@ mod tests {
             tool(turn, Shell, Done),
             tool(turn, Shell, Live),
         ];
-        let blocks = blocks(&items, Some(turn), &HashSet::new(), &HashSet::new());
+        let blocks = blocks(&items, Some(turn), &HashSet::new(), &HashSet::new(), true);
         assert_eq!(
             blocks,
             [
@@ -313,7 +376,7 @@ mod tests {
             tool(turn, Shell, ItemStatus::Failed),
             tool(turn, Read, Done),
         ];
-        let blocks = blocks(&items, Some(turn), &HashSet::new(), &HashSet::new());
+        let blocks = blocks(&items, Some(turn), &HashSet::new(), &HashSet::new(), true);
         assert_eq!(
             blocks,
             [
@@ -341,7 +404,7 @@ mod tests {
             tool(turn, Shell, Done),
             answer(turn),
         ];
-        let closed = blocks(&items, None, &HashSet::new(), &HashSet::new());
+        let closed = blocks(&items, None, &HashSet::new(), &HashSet::new(), true);
         assert_eq!(
             closed,
             [
@@ -353,7 +416,7 @@ mod tests {
         );
         let open = HashSet::from([Fold::Turn(turn)]);
         assert_eq!(
-            blocks(&items, None, &HashSet::new(), &open),
+            blocks(&items, None, &HashSet::new(), &open, true),
             [
                 Block::Item(0),
                 Block::Worked { turn, items: 1..4 },
@@ -377,7 +440,7 @@ mod tests {
             answer(turn),
         ];
         assert_eq!(
-            blocks(&items, None, &HashSet::new(), &HashSet::new()),
+            blocks(&items, None, &HashSet::new(), &HashSet::new(), true),
             [
                 Block::Item(0),
                 Block::Item(1),
@@ -399,7 +462,7 @@ mod tests {
             tool(cut, Shell, ItemStatus::Interrupted),
         ];
         assert_eq!(
-            blocks(&items, None, &HashSet::new(), &HashSet::new()),
+            blocks(&items, None, &HashSet::new(), &HashSet::new(), true),
             [
                 Block::Item(0),
                 Block::Item(1),
@@ -430,5 +493,71 @@ mod tests {
             a(3),
         ];
         assert_eq!(splice(&old, &folded, None), Some((0..4, 3)));
+    }
+
+    fn thought(turn: TurnId) -> Item {
+        let kind = ItemKind::Reasoning { text: "hm".into() };
+        item(Some(turn), Done, kind)
+    }
+
+    #[test]
+    fn hidden_reasoning_has_no_rows_and_doesnt_split_runs() {
+        let turn = TurnId::generate();
+        let items = vec![
+            user(turn),
+            thought(turn),
+            tool(turn, Read, Done),
+            thought(turn),
+            tool(turn, Read, Done),
+        ];
+        let rows = |reasoning| {
+            blocks(
+                &items,
+                Some(turn),
+                &HashSet::new(),
+                &HashSet::new(),
+                reasoning,
+            )
+        };
+        assert_eq!(
+            rows(false),
+            [
+                Block::Item(0),
+                Block::Run {
+                    kind: RunKind::Explored,
+                    items: 2..5
+                },
+                Block::Status(5),
+            ]
+        );
+        assert_eq!(rows(true).len(), 6);
+    }
+
+    #[test]
+    fn a_turn_with_only_hidden_thoughts_doesnt_fold() {
+        let turn = TurnId::generate();
+        let items = vec![user(turn), thought(turn), answer(turn)];
+        assert_eq!(
+            blocks(&items, None, &HashSet::new(), &HashSet::new(), false),
+            [
+                Block::Item(0),
+                Block::Item(2),
+                Block::Footer { turn, answer: 2..3 },
+            ]
+        );
+    }
+
+    #[test]
+    fn tool_folds_start_open_while_expanded_and_clicks_reset_on_change() {
+        let id = ItemId::generate();
+        let mut folds = Folds::new(true);
+        assert!(folds.is_open(&Fold::Tool(id)));
+        assert!(folds.is_open(&Fold::Run(id)));
+        assert!(!folds.is_open(&Fold::Item(id)));
+        assert!(!folds.toggle(Fold::Tool(id)));
+        assert!(folds.set_tools_open(false));
+        assert!(!folds.is_open(&Fold::Tool(id)));
+        assert!(folds.toggle(Fold::Tool(id)));
+        assert!(!folds.set_tools_open(false));
     }
 }

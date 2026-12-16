@@ -46,6 +46,11 @@ Keys are snake_case. `#[serde(default)]` on each struct fills every missing key 
 | `time_format` | `TimeFormat`: `"24h"` ("14:32") or `"12h"` ("2:32 PM"), how clock times read (a message's time in [`thread_view`](thread_view.md)) | `"24h"` |
 | `chat_width` | `ChatWidth`: `"narrow"` (640px), `"medium"` (760px), `"wide"` (960px) or `"full"` (no max), the max width of a thread's column (see [`thread_view`](thread_view.md)); `ChatWidth::max_width()` gives it | `"medium"` |
 | `chat_font_size` | `f32` px: the size of user and assistant messages in [`thread_view`](thread_view.md). Read it with `SyncedSettings::chat_font_size()`, which clamps it to `CHAT_FONT_SIZES` (10–24) | `14` |
+| `generate_titles` | whether a new thread's title is written by the text generation model; off, it's the first message's first line (see [`thread_view`](thread_view.md)) | `true` |
+| `send_key` | `SendKey`: `"enter"` (Enter sends, Shift+Enter adds a line) or `"mod_enter"` (Ctrl+Enter, Cmd+Enter on macOS, sends; Enter adds a line), in the thread composer | `"enter"` |
+| `expand_tool_calls` | whether tool calls and runs of them start open in the timeline | `false` |
+| `show_reasoning` | whether the agent's reasoning has rows in the timeline | `true` |
+| `show_elapsed_time` | whether the timeline says how long a running turn, a finished turn's work and tool calls took | `true` |
 | `show_project_icons` | whether the [`sidebar`](sidebar.md) shows the icon found in each project's folder; off, projects get the folder icon | `true` |
 
 `DeviceSettings`. Things that differ between machines:

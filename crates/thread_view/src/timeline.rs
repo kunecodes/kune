@@ -26,7 +26,7 @@ use ui::{
 use crate::{
     ThreadView,
     attachments::{self, Thumbnails},
-    blocks::{Block, Fold, RunKind},
+    blocks::{Block, Fold, Folds, RunKind},
     context,
     motion::{self, Heights, Measured, Motion},
     tools::{self, Change},
@@ -49,7 +49,9 @@ const FILES_SHOWN: usize = 3;
 /// What the rows read besides their own item: the thread around them.
 pub(crate) struct Timeline<'a> {
     pub items: &'a [Item],
-    pub open: &'a HashSet<Fold>,
+    pub open: &'a Folds,
+    // `settings.show_elapsed_time`: how long a turn, its work and its calls took.
+    pub elapsed: bool,
     pub awaiting: &'a HashSet<ItemId>,
     /// The folder the thread runs in; paths under it show relative to it.
     pub root: Option<&'a str>,
@@ -90,7 +92,7 @@ impl Timeline<'_> {
     pub fn openness(&self, fold: Fold) -> f32 {
         match self.motion.get(&fold) {
             Some(motion) => motion.openness(self.now),
-            None if self.open.contains(&fold) => 1.,
+            None if self.open.is_open(&fold) => 1.,
             None => 0.,
         }
     }
@@ -150,7 +152,9 @@ pub(crate) fn render_block(
         }
         Block::Run { kind, items } => run(*kind, &timeline.items[items.clone()], timeline, cx),
         Block::Worked { turn, items } => {
-            let label = match tools::turn_duration(timeline.items, items.clone()) {
+            let took =
+                (tools::turn_duration(timeline.items, items.clone())).filter(|_| timeline.elapsed);
+            let label = match took {
                 Some(ms) if ms >= 1000 => format!("Worked for {}", tools::duration(ms)),
                 _ => "Worked".to_owned(),
             };
@@ -172,7 +176,7 @@ pub(crate) fn render_block(
                 .icon_size(IconSize::XSmall),
         ),
         Block::Status(_) => match timeline.status {
-            Some(status) => turn_status(status, cx),
+            Some(status) => turn_status(status, timeline.elapsed, cx),
             None => div().into_any_element(),
         },
     }
@@ -315,7 +319,7 @@ fn copy_button(
     keep_press(button).into_any_element()
 }
 
-fn turn_status(status: &TurnStatus, cx: &App) -> AnyElement {
+fn turn_status(status: &TurnStatus, elapsed: bool, cx: &App) -> AnyElement {
     let (mode, label) = match status.waiting {
         true => (DotSpinnerMode::Breathe, "Waiting for you"),
         false => (DotSpinnerMode::Wave, status.label),
@@ -327,7 +331,12 @@ fn turn_status(status: &TurnStatus, cx: &App) -> AnyElement {
             .into_any_element(),
         false => Shimmer::new("turn-status-label", label).into_any_element(),
     };
-    let elapsed = tools::duration(Timestamp::now().0 - status.since.0);
+    let elapsed = elapsed.then(|| {
+        div()
+            .flex_none()
+            .text_color(faint(cx))
+            .child(tools::duration(Timestamp::now().0 - status.since.0))
+    });
     div()
         .h(ROW_HEIGHT)
         .w_full()
@@ -346,7 +355,7 @@ fn turn_status(status: &TurnStatus, cx: &App) -> AnyElement {
                 .child(DotSpinner::new("turn-status-dots").mode(mode)),
         )
         .child(label)
-        .child(div().flex_none().text_color(faint(cx)).child(elapsed))
+        .children(elapsed)
         .into_any_element()
 }
 
@@ -627,7 +636,7 @@ fn tool_call(
     timeline: &Timeline,
     cx: &Context<ThreadView>,
 ) -> AnyElement {
-    let fold = Fold::Item(item.id);
+    let fold = Fold::Tool(item.id);
     let openness = timeline.openness(fold);
     let live = item.status == ItemStatus::InProgress;
     let opens = has_body(item, call);
@@ -690,7 +699,8 @@ fn tool_row(item: &Item, call: &ToolCall, timeline: &Timeline) -> Row {
         ),
         _ => {}
     }
-    if let Some(ms) = item_duration(item).filter(|ms| *ms >= SLOW_MS) {
+    let slow = item_duration(item).filter(|ms| timeline.elapsed && *ms >= SLOW_MS);
+    if let Some(ms) = slow {
         row.notes.push(Note::Faint(tools::duration(ms).into()));
     }
     let question = call.tool == ToolKind::Question;
@@ -779,7 +789,9 @@ fn shell_body(item: &Item, call: &ToolCall, cx: &App) -> AnyElement {
     let failed = item.status == ItemStatus::Failed && !tools::is_denied(call.output.as_deref());
     let command = format!("$ {}", tools::command(call));
     let output = call.output.as_deref().filter(|o| !o.trim().is_empty());
-    let took = item_duration(item).map(|ms| format!("{:.1}s", ms as f64 / 1000.));
+    let took = (item_duration(item))
+        .filter(|_| cx.settings().show_elapsed_time)
+        .map(|ms| format!("{:.1}s", ms as f64 / 1000.));
     let footer = (failed || took.is_some()).then(|| {
         div()
             .h(px(28.))
@@ -1387,7 +1399,7 @@ fn user_message(
 
     let toggle = long.map(|_| {
         let group = SharedString::from(format!("user-{id}-more"));
-        let label = match timeline.open.contains(&fold) {
+        let label = match timeline.open.is_open(&fold) {
             true => "Show less",
             false => "Show more",
         };

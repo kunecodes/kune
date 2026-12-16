@@ -10,7 +10,7 @@ use gpui::{
 };
 use model_picker::{ModelPicker, TriggerState, harness_mark};
 use protocol::{HarnessId, RunConfig};
-use settings::{ChatWidth, ModelRef, Settings, SyncedSettings, TimeFormat};
+use settings::{ChatWidth, ModelRef, SendKey, Settings, SyncedSettings, TimeFormat};
 use theme::{ActiveTheme, Theme};
 
 use crate::OpenThreadHandler;
@@ -100,13 +100,17 @@ impl Category {
                 .section("General"),
                 Item::new(
                     "Chat width",
-                    &["column", "wide", "narrow", "full", "layout", "thread", "messages"],
+                    &[
+                        "column", "wide", "narrow", "full", "layout", "thread", "messages",
+                    ],
                     chat_width_row,
                 )
                 .section("Chat"),
                 Item::new(
                     "Chat font size",
-                    &["text", "size", "zoom", "bigger", "smaller", "messages", "px"],
+                    &[
+                        "text", "size", "zoom", "bigger", "smaller", "messages", "px",
+                    ],
                     chat_font_size_row,
                 )
                 .section("Chat"),
@@ -119,11 +123,46 @@ impl Category {
             ],
             Category::Keyboard => keymap::commands(cx).iter().map(shortcut_item).collect(),
             Category::Providers => crate::providers::items(cx),
-            Category::Chats => vec![Item::new(
-                "Text generation",
-                &["model", "title", "commit", "summary"],
-                text_model_row,
-            )],
+            Category::Chats => vec![
+                Item::new(
+                    "Text generation",
+                    &["model", "title", "commit", "summary"],
+                    text_model_row,
+                )
+                .section("General"),
+                Item::new(
+                    "Generate thread titles",
+                    &["auto", "automatic", "title", "name", "rename"],
+                    generate_titles_row,
+                )
+                .section("General"),
+                Item::new(
+                    "Send messages with",
+                    &[
+                        "enter", "ctrl", "cmd", "submit", "newline", "shortcut", "composer",
+                    ],
+                    send_key_row,
+                )
+                .section("Composer"),
+                Item::new(
+                    "Expand tool calls",
+                    &["open", "collapse", "fold", "output", "commands", "details"],
+                    expand_tool_calls_row,
+                )
+                .section("Timeline"),
+                Item::new(
+                    "Show reasoning",
+                    &["thinking", "thoughts", "hide"],
+                    show_reasoning_row,
+                )
+                .section("Timeline"),
+                Item::new(
+                    "Show elapsed time",
+                    &["duration", "timer", "worked for", "seconds", "hide"],
+                    show_elapsed_time_row,
+                )
+                .section("Timeline"),
+            ],
             Category::Archived => crate::archived::items(open_thread, cx),
             Category::Files => vec![
                 Item::new(
@@ -467,20 +506,108 @@ fn chat_font_size_row(cx: &App) -> AnyElement {
     )
 }
 
-fn project_icons_row(cx: &App) -> AnyElement {
-    let shown = cx.settings().show_project_icons;
-    let default = SyncedSettings::default().show_project_icons;
+fn switch_row(
+    label: &'static str,
+    description: &'static str,
+    get: fn(&SyncedSettings) -> bool,
+    set: fn(&mut SyncedSettings, bool),
+    cx: &App,
+) -> AnyElement {
+    let on = get(cx.settings());
+    let default = get(&SyncedSettings::default());
+    let set = move |on: bool, cx: &mut App| cx.update_settings(|settings| set(settings, on));
 
     setting_row(
+        label,
+        description,
+        on != default,
+        move |cx| set(default, cx),
+        Switch::new(SharedString::from(format!("settings-switch-{label}")))
+            .checked(on)
+            .on_change(move |on, _, cx| set(on, cx)),
+    )
+}
+
+fn project_icons_row(cx: &App) -> AnyElement {
+    switch_row(
         "Show project icons",
         "The icon found in each project's folder, in the sidebar",
-        shown != default,
-        move |cx| cx.update_settings(|settings| settings.show_project_icons = default),
-        Switch::new("settings-project-icons")
-            .checked(shown)
-            .on_change(|shown, _, cx| {
-                cx.update_settings(|settings| settings.show_project_icons = shown)
-            }),
+        |settings| settings.show_project_icons,
+        |settings, on| settings.show_project_icons = on,
+        cx,
+    )
+}
+
+fn generate_titles_row(cx: &App) -> AnyElement {
+    switch_row(
+        "Generate thread titles",
+        "Off, a new thread is named after its first message",
+        |settings| settings.generate_titles,
+        |settings, on| settings.generate_titles = on,
+        cx,
+    )
+}
+
+fn expand_tool_calls_row(cx: &App) -> AnyElement {
+    switch_row(
+        "Expand tool calls",
+        "Show commands' output and calls' details without clicking",
+        |settings| settings.expand_tool_calls,
+        |settings, on| settings.expand_tool_calls = on,
+        cx,
+    )
+}
+
+fn show_reasoning_row(cx: &App) -> AnyElement {
+    switch_row(
+        "Show reasoning",
+        "The agent's thinking, between its tool calls",
+        |settings| settings.show_reasoning,
+        |settings, on| settings.show_reasoning = on,
+        cx,
+    )
+}
+
+fn show_elapsed_time_row(cx: &App) -> AnyElement {
+    switch_row(
+        "Show elapsed time",
+        "How long a turn and its tool calls take",
+        |settings| settings.show_elapsed_time,
+        |settings, on| settings.show_elapsed_time = on,
+        cx,
+    )
+}
+
+fn send_key_row(cx: &App) -> AnyElement {
+    let modifier = if cfg!(target_os = "macos") {
+        "Cmd"
+    } else {
+        "Ctrl"
+    };
+    let options = vec![
+        SelectOption::new(SendKey::Enter, "Enter"),
+        SelectOption::new(SendKey::ModEnter, format!("{modifier}+Enter")),
+    ];
+    let current = cx.settings().send_key;
+    let description = match current {
+        SendKey::Enter => "Shift+Enter adds a new line".to_owned(),
+        SendKey::ModEnter => "Enter adds a new line".to_owned(),
+    };
+
+    setting_row(
+        "Send messages with",
+        description,
+        current != SendKey::default(),
+        |cx| cx.update_settings(|settings| settings.send_key = SendKey::default()),
+        div().w(px(180.)).child(
+            Select::new("settings-send-key", options)
+                .value(Some(current))
+                .full_width(true)
+                .on_change(|key: &SendKey, _, cx| {
+                    let key = *key;
+                    cx.update_settings(|settings| settings.send_key = key);
+                }),
+        ),
     )
 }
 
