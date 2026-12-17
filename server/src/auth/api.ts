@@ -3,7 +3,7 @@ import { defineMiddleware } from "hono/handler";
 import type { Db } from "../db.ts";
 import { AuthError, authenticate, type Authenticated, type DeviceInfo, exchangeCode, refresh, revokeSession } from "./accounts.ts";
 
-const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+export const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 export type AuthEnv = { Variables: { auth: Authenticated } };
 

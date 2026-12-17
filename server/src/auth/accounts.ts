@@ -106,17 +106,23 @@ export async function exchangeCode(
     }
     const device = params.device;
     return sql.begin(async (tx) => {
-        await tx`
+        const [known] = await tx`
+            select public_key from devices where user_id = ${code.user_id} and id = ${device.id} for update`;
+        if (known && known.public_key !== device.public_key) {
+            await revokeKey(tx, code.user_id, device.id, known.public_key, "key_replaced");
+        }
+        const [stored] = await tx`
             insert into devices (user_id, id, name, public_key, platform, version)
             values (${code.user_id}, ${device.id}, ${device.name}, ${device.public_key}, ${device.platform},
                     ${device.version})
             on conflict (user_id, id) do update set
-                name = excluded.name,
+                name = case when devices.renamed_at is null then excluded.name else devices.name end,
                 public_key = excluded.public_key,
                 platform = excluded.platform,
                 version = excluded.version,
                 last_seen_at = now(),
-                revoked_at = null`;
+                revoked_at = null
+            returning name`;
         await tx`
             update sessions set revoked_at = now()
             where user_id = ${code.user_id} and device_id = ${device.id} and revoked_at is null`;
@@ -133,7 +139,7 @@ export async function exchangeCode(
             expires_in: ACCESS_TTL_MINUTES * 60,
             refresh_token: refresh,
             user: user as User,
-            device: { id: device.id, name: device.name },
+            device: { id: device.id, name: stored.name },
         };
     });
 }
@@ -190,6 +196,20 @@ export async function authenticate(sql: Db, accessToken: string): Promise<Authen
         user: { id: row.id, email: row.email, name: row.name, avatar_url: row.avatar_url },
         device: { id: row.device_id, name: row.device_name },
     };
+}
+
+// A key revoked again (it came back and went) gets the new time, so trust given in between ends too.
+export async function revokeKey(
+    sql: Db,
+    userId: string,
+    deviceId: string,
+    publicKey: string,
+    reason: "removed" | "key_replaced",
+): Promise<void> {
+    await sql`
+        insert into device_key_revocations (user_id, device_id, public_key, reason)
+        values (${userId}, ${deviceId}, ${publicKey}, ${reason})
+        on conflict (user_id, device_id, public_key) do update set reason = excluded.reason, revoked_at = now()`;
 }
 
 export async function revokeSession(sql: Db, sessionId: string): Promise<void> {
