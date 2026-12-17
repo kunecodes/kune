@@ -15,7 +15,7 @@ The wire types shared by the host, clients, the relay and any future web client.
 | `message` | `ClientMessage`, `HostMessage`, `Stream` |
 | `state` | `HostState`, `ThreadState` and the shared reducer |
 | `codec` | `encode`, `decode`, `MAX_FRAME` |
-| `relay` | `RelayFrame` binary format and Noise constants |
+| `relay` | Relay frames, Noise constants and prologue, pairing codes, channel gate and relay control messages |
 
 The common types are re-exported at the crate root.
 
@@ -25,7 +25,7 @@ The common types are re-exported at the crate root.
 - `PublicKey`: raw 32-byte X25519 key. `from_bytes`, `as_bytes`; `Display`, `FromStr` and serde use lowercase hex.
 - `Seq(u64)`: position in a stream. The first event is `Seq(1)`; `Seq::ZERO` means none yet. `next()`.
 - `Timestamp(i64)`: unix millis. `now()`.
-- `ProtocolVersion { major, minor }`, `CURRENT = 0.16`. `is_compatible` only compares majors; `check` returns the `VersionMismatch` error the host puts in `Rejected`.
+- `ProtocolVersion { major, minor }`, `CURRENT = 0.17`. `is_compatible` only compares majors; `check` returns the `VersionMismatch` error the host puts in `Rejected`.
 
 ## Model
 
@@ -78,10 +78,13 @@ The common types are re-exported at the crate root.
 
 ### Commands
 
-`CreateProject`, `RemoveProject`, `GetProjectIcon { project_id }`, `CreateThread { project_id, harness, title, worktree, config }`, `SetThreadConfig { thread_id, config }`, `RenameThread`, `ArchiveThread`, `PinThread { thread_id, pinned }`, `SendMessage`, `Interrupt`, `StopThread`, `ResolveApproval`, `ListHarnesses`, `UploadAttachment { name, data }` (base64), `GetAttachment { path }`, `GenerateText { harness, model, prompt }` (a one-off answer outside any thread; `model: None` is the harness default), `ListSkills { harness, project_id }` (the harness's skills for the project), and for the providers: `RefreshHarnesses { harness }` (`None`: all), `SignIn { harness }`, `SubmitSignInCode { harness, code }`, `CancelSignIn { harness }`, `SignOut { harness }`, `UpdateHarness { harness }`, whose results come as `HarnessUpdated`. `Reply`: `Ok`, `Project { project }`, `Thread { thread }`, `Harnesses { harnesses }`, `ProjectIcon { icon: Option<ProjectIcon> }`, `Attachment { attachment }`, `AttachmentData { media_type, data }` (base64), `Text { text }`, `Skills { skills }`. Errors are `ProtocolError { code, message }` (a `thiserror` error) with `ErrorCode`: `NotFound`, `InvalidRequest`, `InvalidState`, `Unsupported`, `VersionMismatch`, `Internal`. The host answers `Command::Unknown` with `Unsupported`.
+`CreateProject`, `RemoveProject`, `GetProjectIcon { project_id }`, `CreateThread { project_id, harness, title, worktree, config, thread_id }`, `SetThreadConfig { thread_id, config }`, `RenameThread`, `ArchiveThread`, `PinThread { thread_id, pinned }`, `SendMessage { thread_id, content, message_id }`, `Interrupt`, `StopThread`, `ResolveApproval`, `ListHarnesses`, `UploadAttachment { name, data }` (base64), `GetAttachment { path }`, `GenerateText { harness, model, prompt }` (a one-off answer outside any thread; `model: None` is the harness default), `ListSkills { harness, project_id }` (the harness's skills for the project), and for the providers: `RefreshHarnesses { harness }` (`None`: all), `SignIn { harness }`, `SubmitSignInCode { harness, code }`, `CancelSignIn { harness }`, `SignOut { harness }`, `UpdateHarness { harness }`, whose results come as `HarnessUpdated`. `Reply`: `Ok`, `Project { project }`, `Thread { thread }`, `Harnesses { harnesses }`, `ProjectIcon { icon: Option<ProjectIcon> }`, `Attachment { attachment }`, `AttachmentData { media_type, data }` (base64), `Text { text }`, `Skills { skills }`. Errors are `ProtocolError { code, message }` (a `thiserror` error) with `ErrorCode`: `NotFound`, `InvalidRequest`, `InvalidState`, `Unsupported`, `VersionMismatch`, `Internal`. The host answers `Command::Unknown` with `Unsupported`.
+
+Client-chosen IDs (`CreateThread.thread_id`, `SendMessage.message_id`, both optional and left out when `None`) let a client retry a request whose outcome it doesn't know (the connection dropped before the reply) without creating a second thread or sending the message twice: the thread gets that ID, the user message item gets that ID, and a host that already has it treats the retry as done. Clients never retry on their own. The host doesn't act on them yet.
 
 ### Version history
 
+- **0.17**: `CreateThread.thread_id`, `SendMessage.message_id` (`#[serde(default)]`, left out when `None`). An older host ignores them.
 - **0.4**: `Thread.config`, `CreateThread.config` and `HostState.harnesses` (all `#[serde(default)]`), `HarnessInfo.models` / `default_model` (`#[serde(default)]`), `Command::SetThreadConfig`.
 - **0.5**: `RunConfig.access` and `HarnessInfo.access` (`#[serde(default)]`), `Access`.
 - **0.6**: `Command::GetProjectIcon`, `Reply::ProjectIcon`, `ProjectIcon`. An older host answers `Unsupported`.
@@ -126,23 +129,58 @@ The common types are re-exported at the crate root.
 
 `encode(&T) -> Result<Vec<u8>, CodecError>` and `decode(&[u8]) -> Result<T, CodecError>`. JSON for now; callers only use these two, so the format can change. Both fail with `CodecError::TooLarge` above `MAX_FRAME` (16 MiB). Framing belongs to each transport.
 
-## Relay format
+## Relay
 
-Fixed now, built in the relay step. The relay (`server/`) only reads the binary header; the payload is Noise ciphertext.
+`relay`: what devices and the relay say to each other. Nothing uses it yet; the design is [docs/design/remote-devices.md](../design/remote-devices.md). Each device keeps one WebSocket to the relay (subprotocol `RELAY_SUBPROTOCOL = "kune-relay.2"`): binary messages are `RelayFrame`s, text messages are JSON `RelayControl`s from the relay.
+
+### Frames
+
+The relay only reads the header; the payload is Noise ciphertext.
 
 ```text
-version: u8 | kind: u8 | to: [u8; 16] | from: [u8; 16] | payload…
+version: u8 = 2 | kind: u8 | flags: u8 | reserved: u8 = 0 | peer: [u8; 16] | channel: u64 BE | payload…
 ```
 
-- `RELAY_VERSION = 1`, `HEADER_LEN = 34`. `to` and `from` are the `DeviceId` UUID bytes.
-- `FrameKind`: `Handshake = 1`, `Chunk = 2`, `Final = 3`, `Close = 4`.
-- `RelayFrame::encode()`/`decode()`, failing with `RelayError` (`TooShort`, `UnsupportedVersion`, `UnknownKind`, `PayloadTooLarge` above `NOISE_MAX_MESSAGE`).
-- `NOISE_PATTERN = "Noise_IK_25519_ChaChaPoly_BLAKE2s"`, using the static keys from [`identity`](identity.md). `NOISE_MAX_MESSAGE = 65535`, `NOISE_MAX_PLAINTEXT = 65519`.
-- A Noise message is at most 64 KiB, so `split_message(&bytes)` splits an encoded message into `Chunk` pieces ending with a `Final`; each piece is encrypted into one frame. The receiver decrypts and concatenates until `Final`.
-- The relay must check that `from` is the device that logged in on that connection.
+- `RELAY_VERSION = 2`, `HEADER_LEN = 28`, `MAX_RELAY_FRAME = HEADER_LEN + NOISE_MAX_MESSAGE`.
+- `RelayFrame { kind, initiator, peer, channel, payload }`. The sender sets `peer` to the destination; the relay replaces it with the authenticated sender before delivering, so a received frame's `peer` is always who sent it and a sender can't claim to be someone else.
+- `initiator` (flags bit 0): whether the sender opened the channel. A channel is `(peer, channel, initiator)` at each end, so A's channel 7 to B and B's channel 7 to A are different, and both directions work at once.
+- `ChannelId(u64)`: random per connection attempt, picked by the initiator. Frames for a channel the receiver doesn't have are dropped (except a `Handshake` opening one), so frames from before a reconnect do nothing. In JSON it's 16 lowercase hex digits, since a u64 doesn't survive JavaScript numbers.
+- `FrameKind`: `Handshake = 1`, `Chunk = 2`, `Final = 3`, `Abort = 4` (an unauthenticated hint to drop the channel; the relay could drop it anyway).
+- `RelayFrame::encode()`/`decode()`, failing with `RelayError`: `TooShort`, `UnsupportedVersion`, `UnknownKind`, `ReservedBits` (any flag but bit 0, or a non-zero reserved byte), `PayloadTooLarge` above `NOISE_MAX_MESSAGE`.
+- A Noise message is at most 64 KiB, so `split_message(&bytes)` splits an encoded message into `Chunk` pieces ending with a `Final`; each piece is encrypted into one frame. The receiver decrypts and concatenates until `Final`. Each piece is its own Noise message with the next nonce, so a reordered, replayed or dropped frame fails to decrypt.
 
-`tests/noise.rs` runs an IK handshake between two `identity`-style keys and sends a small and a 200 KB `ClientMessage` through encrypt → split → frame → unframe → decrypt → decode.
+### Noise
+
+- `NOISE_PATTERN = "Noise_IK_25519_ChaChaPoly_BLAKE2s"`, using the static keys from [`identity`](identity.md). `NOISE_MAX_MESSAGE = 65535`, `NOISE_MAX_PLAINTEXT = 65519`. The controller is the initiator and needs the host's static key.
+- `prologue(account, initiator, responder, channel)`: `"kune-relay/2"`, the account's user ID, both device IDs and the channel. Both sides set it, so a handshake the relay routes to another account, device or channel fails.
+- IK's first message can be replayed, so a host must not admit a channel before the initiator's first transport message decrypts.
+- `PairingCode::from_handshake_hash(hash)`: six digits from `SHA-256("kune-sas/1" ‖ handshake hash)`, shown as `482 913` (`Display`). Both ends of one handshake get the same code; someone in the middle runs two handshakes and the codes differ.
+
+### Gate
+
+The first encrypted messages on a channel, before `ClientMessage`/`HostMessage`:
+
+- `GateRequest` (controller → host): `Open { name, platform, app_version, protocol }`, then `PairingRequest` if the host asks for pairing.
+- `GateReply` (host → controller): `Admitted`, `PairingRequired`, `Paired`, `Denied { reason }`. After `Admitted` or `Paired` the channel carries the normal protocol, starting with `Hello`.
+- `DenyReason`: `Revoked`, `IncomingDisabled`, `IdentityChanged`, `RateLimited`, `Incompatible`, `Declined`, `Expired`.
+
+### Control
+
+`RelayControl` (relay → device, JSON text):
+
+- `Ready { device_id, epoch, devices, revoked_keys }`: always first; nothing is routed to a socket before it, so a host applies `revoked_keys` before anyone can reach it.
+- `Presence { device_id, online, epoch, accepts_remote }`: a new `epoch` means the device has a new socket, so every channel with it is gone.
+- `DeviceUpdated(DirectoryDevice)`, `DeviceRevoked(RevokedKey)`.
+- `Undeliverable { peer, channel, reason }` (`UndeliverableReason`: `Offline`, `UnknownDevice`, `Busy`), `ChannelReset { peer, channel }` (the relay dropped frames under backpressure), `GoingAway { retry_after_ms }`.
+- `DirectoryDevice { id, name, platform, version, public_key, created_at, last_seen_at, accepts_remote, online }`, `RevokedKey { device_id, public_key }`.
+- `close`: the relay's WebSocket close codes: `SIGNED_OUT` 4401, `DEVICE_REMOVED` 4403, `HEARTBEAT_TIMEOUT` 4408, `SUPERSEDED` 4409, `FRAME_REJECTED` 4413, `RATE_LIMITED` 4429, `SERVER_RESTART` 4500.
+
+Every enum here has an `Unknown` variant like the rest of the protocol.
+
+### Tests
+
+`tests/noise.rs` runs IK handshakes between `identity`-style keys through a simulated relay that stamps the sender: a small and a 200 KB `ClientMessage` through encrypt → split → frame → unframe → decrypt → decode; reordered and replayed frames failing; both ends getting the same pairing code, and a swapped directory key giving different ones; a handshake routed to another channel, account or device failing; a replayed first message giving no working session. `tests/wire.rs` pins the gate and control JSON.
 
 ## Dependencies
 
-`serde`, `serde_json`, `uuid` (`v7`, `serde`), `thiserror`, `hex`. Dev: `snow`, `x25519-dalek`.
+`serde`, `serde_json`, `uuid` (`v7`, `serde`), `thiserror`, `hex`, `sha2` (pairing codes). Dev: `snow`, `x25519-dalek`.

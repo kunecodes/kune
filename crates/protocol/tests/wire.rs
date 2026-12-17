@@ -4,7 +4,13 @@
 mod common;
 
 use common::*;
-use protocol::*;
+use protocol::{
+    relay::{
+        ChannelId, DenyReason, DirectoryDevice, GateReply, GateRequest, RelayControl, RevokedKey,
+        UndeliverableReason,
+    },
+    *,
+};
 use serde::{Serialize, de::DeserializeOwned};
 use serde_json::{Value, json};
 
@@ -67,7 +73,7 @@ fn golden_client_messages() {
         },
         json!({
             "type": "hello",
-            "version": { "major": 0, "minor": 16 },
+            "version": { "major": 0, "minor": 17 },
             "device_id": ID_1,
             "client_name": "MacBook",
             "client_version": "0.1.0",
@@ -97,6 +103,7 @@ fn golden_client_messages() {
                         size: 42,
                     }),
                 ],
+                message_id: Some(item_id(1)),
             },
         },
         json!({
@@ -118,6 +125,7 @@ fn golden_client_messages() {
                         "size": 42,
                     },
                 ],
+                "message_id": "00000000-0000-0000-0000-000000000065",
             },
         }),
     );
@@ -201,7 +209,7 @@ fn golden_host_messages() {
         },
         json!({
             "type": "welcome",
-            "version": { "major": 0, "minor": 16 },
+            "version": { "major": 0, "minor": 17 },
             "host_id": ID_2,
             "host_name": "Studio",
             "host_version": "0.1.0",
@@ -445,8 +453,200 @@ fn create_thread_worktree_defaults_to_false() {
             title: None,
             worktree: false,
             config: RunConfig::default(),
+            thread_id: None,
         }
     );
+}
+
+#[test]
+fn client_chosen_ids_are_optional() {
+    golden(
+        Command::CreateThread {
+            project_id: PROJECT,
+            harness: HarnessId::CLAUDE_CODE,
+            title: None,
+            worktree: false,
+            config: RunConfig::default(),
+            thread_id: Some(THREAD),
+        },
+        json!({
+            "type": "create_thread",
+            "project_id": PROJECT,
+            "harness": "claude_code",
+            "title": null,
+            "worktree": false,
+            "config": { "model": null, "effort": null, "fast_mode": false, "access": null },
+            "thread_id": ID_1,
+        }),
+    );
+    // From a client before 0.17, and what a client without an ID sends.
+    golden(
+        Command::SendMessage {
+            thread_id: THREAD,
+            content: vec![],
+            message_id: None,
+        },
+        json!({ "type": "send_message", "thread_id": ID_1, "content": [] }),
+    );
+}
+
+#[test]
+fn golden_gate_messages() {
+    golden(
+        GateRequest::Open {
+            name: "MacBook".into(),
+            platform: "macos".into(),
+            app_version: "0.1.0".into(),
+            protocol: ProtocolVersion {
+                major: 0,
+                minor: 17,
+            },
+        },
+        json!({
+            "type": "open",
+            "name": "MacBook",
+            "platform": "macos",
+            "app_version": "0.1.0",
+            "protocol": { "major": 0, "minor": 17 },
+        }),
+    );
+    golden(
+        GateRequest::PairingRequest,
+        json!({ "type": "pairing_request" }),
+    );
+    golden(GateReply::Admitted, json!({ "type": "admitted" }));
+    golden(
+        GateReply::PairingRequired,
+        json!({ "type": "pairing_required" }),
+    );
+    golden(GateReply::Paired, json!({ "type": "paired" }));
+    golden(
+        GateReply::Denied {
+            reason: DenyReason::IncomingDisabled,
+        },
+        json!({ "type": "denied", "reason": "incoming_disabled" }),
+    );
+    for (reason, text) in [
+        (DenyReason::Revoked, "revoked"),
+        (DenyReason::IdentityChanged, "identity_changed"),
+        (DenyReason::RateLimited, "rate_limited"),
+        (DenyReason::Incompatible, "incompatible"),
+        (DenyReason::Declined, "declined"),
+        (DenyReason::Expired, "expired"),
+    ] {
+        golden(reason, json!(text));
+    }
+
+    let unknown: GateReply = serde_json::from_value(json!({ "type": "queued" })).unwrap();
+    assert_eq!(unknown, GateReply::Unknown);
+    let unknown: GateRequest = serde_json::from_value(json!({ "type": "resume" })).unwrap();
+    assert_eq!(unknown, GateRequest::Unknown);
+    let reason: DenyReason = serde_json::from_value(json!("banned")).unwrap();
+    assert_eq!(reason, DenyReason::Unknown);
+}
+
+#[test]
+fn golden_relay_control() {
+    const KEY: &str = "0101010101010101010101010101010101010101010101010101010101010101";
+    let device = DirectoryDevice {
+        id: DeviceId::from_uuid(uuid(2)),
+        name: "Gaming PC".into(),
+        platform: "windows".into(),
+        version: "0.1.0".into(),
+        public_key: PublicKey::from_bytes([1; 32]),
+        created_at: Timestamp(1),
+        last_seen_at: Timestamp(2),
+        accepts_remote: true,
+        online: false,
+    };
+    let device_json = json!({
+        "id": ID_2,
+        "name": "Gaming PC",
+        "platform": "windows",
+        "version": "0.1.0",
+        "public_key": KEY,
+        "created_at": 1,
+        "last_seen_at": 2,
+        "accepts_remote": true,
+        "online": false,
+    });
+    let revoked = RevokedKey {
+        device_id: DeviceId::from_uuid(uuid(3)),
+        public_key: PublicKey::from_bytes([1; 32]),
+    };
+    let channel = ChannelId::from_u64(0x00ff_0000_0000_0001);
+
+    golden(
+        RelayControl::Ready {
+            device_id: DeviceId::from_uuid(uuid(1)),
+            epoch: 7,
+            devices: vec![device.clone()],
+            revoked_keys: vec![revoked],
+        },
+        json!({
+            "type": "ready",
+            "device_id": ID_1,
+            "epoch": 7,
+            "devices": [device_json.clone()],
+            "revoked_keys": [{ "device_id": ID_3, "public_key": KEY }],
+        }),
+    );
+    golden(
+        RelayControl::Presence {
+            device_id: DeviceId::from_uuid(uuid(2)),
+            online: true,
+            epoch: 8,
+            accepts_remote: false,
+        },
+        json!({
+            "type": "presence",
+            "device_id": ID_2,
+            "online": true,
+            "epoch": 8,
+            "accepts_remote": false,
+        }),
+    );
+    let mut updated = device_json.clone();
+    updated["type"] = json!("device_updated");
+    golden(RelayControl::DeviceUpdated(device), updated);
+    golden(
+        RelayControl::DeviceRevoked(revoked),
+        json!({ "type": "device_revoked", "device_id": ID_3, "public_key": KEY }),
+    );
+    golden(
+        RelayControl::Undeliverable {
+            peer: DeviceId::from_uuid(uuid(2)),
+            channel,
+            reason: UndeliverableReason::UnknownDevice,
+        },
+        json!({
+            "type": "undeliverable",
+            "peer": ID_2,
+            "channel": "00ff000000000001",
+            "reason": "unknown_device",
+        }),
+    );
+    golden(
+        RelayControl::ChannelReset {
+            peer: DeviceId::from_uuid(uuid(2)),
+            channel,
+        },
+        json!({ "type": "channel_reset", "peer": ID_2, "channel": "00ff000000000001" }),
+    );
+    golden(
+        RelayControl::GoingAway {
+            retry_after_ms: 2500,
+        },
+        json!({ "type": "going_away", "retry_after_ms": 2500 }),
+    );
+    golden(UndeliverableReason::Offline, json!("offline"));
+    golden(UndeliverableReason::Busy, json!("busy"));
+
+    let unknown: RelayControl =
+        serde_json::from_value(json!({ "type": "maintenance", "at": 5 })).unwrap();
+    assert_eq!(unknown, RelayControl::Unknown);
+    let reason: UndeliverableReason = serde_json::from_value(json!("muted")).unwrap();
+    assert_eq!(reason, UndeliverableReason::Unknown);
 }
 
 #[test]
@@ -544,6 +744,7 @@ fn every_message_round_trips() {
             title: Some("New".into()),
             worktree: true,
             config: RunConfig::default(),
+            thread_id: Some(THREAD),
         }),
         request(Command::SetThreadConfig {
             thread_id: THREAD,
@@ -603,6 +804,7 @@ fn every_message_round_trips() {
                     text: " to staging".into(),
                 },
             ],
+            message_id: None,
         }),
         ClientMessage::Unsubscribe {
             stream: Stream::Host,

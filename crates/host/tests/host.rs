@@ -310,6 +310,7 @@ async fn create_thread_refusals() {
         title: None,
         worktree: true,
         config: Default::default(),
+        thread_id: None,
     };
     let error = client.thread_request(worktree).await.unwrap_err();
     assert_eq!(error.code, ErrorCode::Unsupported);

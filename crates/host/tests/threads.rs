@@ -422,6 +422,7 @@ async fn refuses_bad_thread_commands() {
     let empty = Command::SendMessage {
         thread_id: thread.id,
         content: Vec::new(),
+        message_id: None,
     };
     assert_eq!(
         client.ok(empty).await.unwrap_err().code,

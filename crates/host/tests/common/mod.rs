@@ -173,6 +173,7 @@ impl Client {
             title: title.map(Into::into),
             worktree: false,
             config: Default::default(),
+            thread_id: None,
         })
         .await
     }
@@ -225,6 +226,7 @@ impl Client {
         self.ok(Command::SendMessage {
             thread_id,
             content: text(message),
+            message_id: None,
         })
         .await
     }

@@ -247,6 +247,7 @@ impl Client {
             title,
             worktree,
             config,
+            thread_id: None,
         };
         self.request_as(command, cx, thread)
     }
@@ -297,7 +298,12 @@ impl Client {
         content: Vec<ContentBlock>,
         cx: &App,
     ) -> Task<Result<(), ClientError>> {
-        self.request_as(Command::SendMessage { thread_id, content }, cx, ok)
+        let command = Command::SendMessage {
+            thread_id,
+            content,
+            message_id: None,
+        };
+        self.request_as(command, cx, ok)
     }
 
     pub fn interrupt(&self, thread_id: ThreadId, cx: &App) -> Task<Result<(), ClientError>> {

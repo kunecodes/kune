@@ -21,6 +21,7 @@ pub(crate) async fn handle(core: &Shared, command: Command) -> Result<Reply, Hos
             title,
             worktree,
             config,
+            thread_id: _,
         } => create_thread(core, project_id, harness, title, worktree, config).await,
         Command::SetThreadConfig { thread_id, config } => {
             // Not a change to what's in the thread, so it keeps its place in the list.
@@ -61,7 +62,11 @@ pub(crate) async fn handle(core: &Shared, command: Command) -> Result<Reply, Hos
             })
             .await
         }
-        Command::SendMessage { thread_id, content } => {
+        Command::SendMessage {
+            thread_id,
+            content,
+            message_id: _,
+        } => {
             if content.is_empty() {
                 return Err(HostError::InvalidRequest("the message is empty".into()));
             }

@@ -1,7 +1,7 @@
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    ids::{ApprovalId, ProjectId, ThreadId},
+    ids::{ApprovalId, ItemId, ProjectId, ThreadId},
     model::{
         ApprovalDecision, Attachment, ContentBlock, HarnessId, HarnessInfo, HostPath, Project,
         ProjectIcon, RunConfig, Skill, Thread,
@@ -33,6 +33,9 @@ pub enum Command {
         /// Added in 0.4.
         #[serde(default)]
         config: RunConfig,
+        // Added in 0.17. Chosen by the client, so a retry can't create a second thread.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        thread_id: Option<ThreadId>,
     },
     /// Takes effect from the next message; a running session restarts for it then.
     SetThreadConfig {
@@ -55,6 +58,9 @@ pub enum Command {
     SendMessage {
         thread_id: ThreadId,
         content: Vec<ContentBlock>,
+        // Added in 0.17. The user message item's ID, so a retry can't send it twice.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        message_id: Option<ItemId>,
     },
     Interrupt {
         thread_id: ThreadId,
