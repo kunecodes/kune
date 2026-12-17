@@ -83,7 +83,7 @@ fn golden_client_messages() {
         },
         json!({
             "type": "hello",
-            "version": { "major": 0, "minor": 18 },
+            "version": { "major": 0, "minor": 19 },
             "device_id": ID_1,
             "client_name": "MacBook",
             "client_version": "0.1.0",
@@ -205,6 +205,36 @@ fn golden_client_messages() {
         },
         json!({ "type": "subscribe", "stream": { "type": "host" }, "since": null }),
     );
+    golden(
+        Command::ListDirectory {
+            root: FileRoot {
+                project_id: PROJECT,
+                thread_id: None,
+            },
+            path: "src".into(),
+        },
+        json!({
+            "type": "list_directory",
+            "root": { "project_id": ID_2 },
+            "path": "src",
+        }),
+    );
+    golden(
+        ClientMessage::Subscribe {
+            stream: Stream::Files {
+                root: FileRoot {
+                    project_id: PROJECT,
+                    thread_id: Some(THREAD),
+                },
+            },
+            since: None,
+        },
+        json!({
+            "type": "subscribe",
+            "stream": { "type": "files", "root": { "project_id": ID_2, "thread_id": ID_1 } },
+            "since": null,
+        }),
+    );
     golden(ClientMessage::Ping, json!({ "type": "ping" }));
 }
 
@@ -219,7 +249,7 @@ fn golden_host_messages() {
         },
         json!({
             "type": "welcome",
-            "version": { "major": 0, "minor": 18 },
+            "version": { "major": 0, "minor": 19 },
             "host_id": ID_2,
             "host_name": "Studio",
             "host_version": "0.1.0",
@@ -433,6 +463,21 @@ fn golden_host_messages() {
             "type": "thread_delta",
             "thread_id": ID_1,
             "delta": { "type": "text", "item_id": ID_4, "text": "Hel" },
+        }),
+    );
+    golden(
+        HostMessage::FilesChanged {
+            root: FileRoot {
+                project_id: PROJECT,
+                thread_id: None,
+            },
+            paths: vec!["src/lib.rs".into()],
+            rescan: false,
+        },
+        json!({
+            "type": "files_changed",
+            "root": { "project_id": ID_2 },
+            "paths": ["src/lib.rs"],
         }),
     );
     golden(HostMessage::Pong, json!({ "type": "pong" }));
@@ -808,6 +853,37 @@ fn every_message_round_trips() {
         request(Command::BrowseFolders {
             path: Some("C:\\code".into()),
         }),
+        request(Command::SearchFiles {
+            root: FileRoot {
+                project_id: PROJECT,
+                thread_id: Some(THREAD),
+            },
+            query: "lib rs".into(),
+            show_hidden: true,
+        }),
+        request(Command::CreateEntry {
+            root: FileRoot {
+                project_id: PROJECT,
+                thread_id: None,
+            },
+            path: "src/new".into(),
+            directory: true,
+        }),
+        request(Command::RenameEntry {
+            root: FileRoot {
+                project_id: PROJECT,
+                thread_id: None,
+            },
+            path: "src/new".into(),
+            name: "old".into(),
+        }),
+        request(Command::TrashEntry {
+            root: FileRoot {
+                project_id: PROJECT,
+                thread_id: None,
+            },
+            path: "src/old".into(),
+        }),
         request(Command::SendMessage {
             thread_id: THREAD,
             content: vec![
@@ -908,6 +984,21 @@ fn every_message_round_trips() {
             folders: vec!["code".into(), "Documents".into()],
             roots: vec!["/".into()],
         }),
+        response(Reply::Entries {
+            entries: vec![DirEntry {
+                name: ".env".into(),
+                directory: false,
+                hidden: true,
+            }],
+        }),
+        response(Reply::FileMatches {
+            matches: vec![FileMatch {
+                path: "src/lib.rs".into(),
+                hidden: false,
+            }],
+            truncated: true,
+            incomplete: false,
+        }),
         response(Reply::Skills {
             skills: vec![
                 Skill {
@@ -937,6 +1028,14 @@ fn every_message_round_trips() {
         },
         HostMessage::HostEvent {
             event: HostEvent::HarnessUpdated(checked),
+        },
+        HostMessage::FilesChanged {
+            root: FileRoot {
+                project_id: PROJECT,
+                thread_id: Some(THREAD),
+            },
+            paths: Vec::new(),
+            rescan: true,
         },
         HostMessage::ThreadSnapshot {
             thread_id: THREAD,

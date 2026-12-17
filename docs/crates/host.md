@@ -70,6 +70,12 @@ Each thread has one owner (`thread.rs`): a task that holds the thread's `ThreadS
 - `ListHarnesses`: `Reply::Harnesses` with each registered harness's `info()`, sorted by ID.
 - `ListSkills { harness, project_id }`: an unregistered harness or unknown project is `NotFound`; a harness without `info().skills` answers none. Otherwise `Harness::skills(root)`, its error as the reply's; `Reply::Skills`.
 - `BrowseFolders { path }`: the folders in `path` (an absolute path, `InvalidRequest` otherwise; the user's home folder without one; `NotFound` when it can't be read), names sorted case-insensitively without hidden (dot) folders, with the path, its parent and the roots (the drives that exist, `A:\` to `Z:\`, on Windows; `/` elsewhere): `Reply::Folders`. On the blocking pool. Allowed for remote callers, which is how another device picks a project's folder here.
+- File commands (`files.rs`), on a `FileRoot`: the project's folder, or the thread's worktree when it has one (an unknown project, or a thread not in it, is `NotFound`). Paths are relative with `/` between names; anything but plain names (`..`, `.`, a root or drive) is `InvalidRequest`. What a path leads to, through symlinks too, must still be inside the root (canonicalized), else `Forbidden`: for a listing the folder itself, for the others the entry's folder (they act on the link, not its target), and for a create the nearest part that exists. All on the blocking pool; I/O errors become `NotFound`, `Forbidden` (permission) or `InvalidState`.
+  - `ListDirectory { root, path }`: `Reply::Entries`, without `.git`, folders first, then by name ignoring case; `hidden` is a dot name or the Windows hidden attribute (`file_search::is_hidden`).
+  - `SearchFiles { root, query, show_hidden }`: `file_search::find` on the root, its paths made relative with `/`: `Reply::FileMatches`. Not cancelled when the client stops waiting.
+  - `CreateEntry { root, path, directory }`: makes the missing folders too; never overwrites a file (`InvalidState`).
+  - `RenameEntry { root, path, name }`: `name` must be one name; an existing one is `InvalidState`, except a case-only rename.
+  - `TrashEntry { root, path }`: moves it to the host's trash (`trash`). The root itself can't be renamed or trashed (`InvalidRequest`).
 - `GenerateText { harness, model, prompt }`: a blank `prompt` is `InvalidRequest`, an unregistered harness `InvalidState`. The model is fitted to the harness (`model: None` is its default) at `Low` effort where the model takes it, then `Harness::generate` answers; `Reply::Text`. A harness that isn't installed is `InvalidState`, a failed answer `Internal`.
 - `RefreshHarnesses`, `SignIn`, `SubmitSignInCode`, `CancelSignIn`, `SignOut`, `UpdateHarness`: see [Providers](#providers).
 - `Unknown`: `Unsupported`.
@@ -190,6 +196,7 @@ Schema: v1 `projects`; v2 `threads` (+ index on `project_id`); v3 `thread_events
 | --- | --- |
 | `config` | `HostConfig` |
 | `host` | `Host`: `start`, `connect`, `connect_as`, `shutdown` |
+| `files` | File commands on a project's folder and the files stream's `Watch` |
 | `policy` | `Caller`, `check`: what each caller may do |
 | `connection` | `Connection`, the handshake, the task serving each client, and thread stream forwarding |
 | `shared` | `Core`, `Shared`: store + `HostState` + event broadcast + harnesses + thread owners behind one lock |
@@ -213,7 +220,8 @@ Schema: v1 `projects`; v2 `threads` (+ index on `project_id`); v3 `thread_events
    - Otherwise (`None`, `n` ahead of the host, an item mid-stream whose deltas weren't stored, or the store failing): a `ThreadSnapshot`.
 
    Then everything live: events and deltas. Falling more than 1024 messages behind gets a fresh snapshot. An unknown thread gets nothing, and a removed thread's stream just ends.
-5. `Ping` gets `Pong`. A second `Hello` and `Unknown` are ignored.
+5. `Subscribe { stream: Files { root } }` starts a `notify` watch on the root for this connection (replacing any earlier one), and `Unsubscribe` or the connection closing drops it. Events are batched for 100 ms, then the changed paths under the root go out as `FilesChanged`; access and content or metadata-only changes are left out, and watcher errors or its rescan flag set `rescan`. On Linux (inotify) the root and each folder this connection lists (`ListDirectory`) get a non-recursive watch, kept until the watch is dropped; elsewhere one recursive watch covers the root and holds no handles on its folders. An unknown root gets no watch.
+6. `Ping` gets `Pong`. A second `Hello` and `Unknown` are ignored.
 
 The task ends when the client drops its `tx` or the host stops.
 
@@ -244,6 +252,9 @@ The task ends when the client drops its `tx` or the host stops.
 - removing a project removing its threads, also after a restart
 - `Unsubscribe` stopping events
 - projects and threads surviving a restart
+- `BrowseFolders`: visible folders sorted, the drives, a missing or relative path
+- the file commands: creating (nested, never over a file), listing (no `.git`, folders first, hidden flagged), renaming (refusing a taken name, allowing a case-only one), searching; refusing `..` paths, a name with a path, the root itself, a missing entry and an unknown project; on Unix, a symlink leading outside (`Forbidden`, nothing created there)
+- a files stream reporting a new file
 - shutdown closing connections
 
 `tests/approvals.rs`, with an asking `FakeHarness`:
@@ -310,4 +321,4 @@ Tests need `git` on `PATH`.
 
 ## Dependencies
 
-[`protocol`](protocol.md), [`identity`](identity.md), `base64`, `rusqlite` (`bundled`), `serde`, `serde_json`, `tokio` (`rt-multi-thread`, `sync`, `macros`, `process`, `io-util`, `time`), `tracing`, `thiserror`, `which` (finding `claude` and `codex`), `ureq` and `rustls` (`ring`, not aws-lc-rs, which needs CMake and NASM to build on Windows; the latest Claude Code and Codex releases). Dev: `tempfile`, `tokio` (`time`).
+[`protocol`](protocol.md), [`identity`](identity.md), [`file_search`](file_search.md), `notify` (watching files), `trash`, `base64`, `rusqlite` (`bundled`), `serde`, `serde_json`, `tokio` (`rt-multi-thread`, `sync`, `macros`, `process`, `io-util`, `time`), `tracing`, `thiserror`, `which` (finding `claude` and `codex`), `ureq` and `rustls` (`ring`, not aws-lc-rs, which needs CMake and NASM to build on Windows; the latest Claude Code and Codex releases). Dev: `tempfile`, `tokio` (`time`).

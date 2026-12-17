@@ -2,8 +2,8 @@ use std::{collections::HashMap, sync::Arc};
 
 use identity::Identity;
 use protocol::{
-    ClientMessage, ErrorCode, HostEvent, HostMessage, ProtocolError, ProtocolVersion, Seq, Stream,
-    ThreadId,
+    ClientMessage, Command, ErrorCode, FileRoot, HostEvent, HostMessage, ProtocolError,
+    ProtocolVersion, Seq, Stream, ThreadId,
 };
 use tokio::{
     sync::{
@@ -13,7 +13,13 @@ use tokio::{
     task::JoinHandle,
 };
 
-use crate::{Caller, HostError, commands, policy, shared::Shared, thread::Subscription};
+use crate::{
+    Caller, HostError, commands,
+    files::{self, Watch},
+    policy,
+    shared::Shared,
+    thread::Subscription,
+};
 
 const CHANNEL_CAPACITY: usize = 256;
 
@@ -83,12 +89,18 @@ pub(crate) async fn serve(peer: Peer, caller: Caller, identity: Arc<Identity>, c
 
     let mut host_events = None;
     let mut threads: HashMap<ThreadId, Forward> = HashMap::new();
+    let mut watches: HashMap<FileRoot, Watch> = HashMap::new();
     loop {
         let reply = tokio::select! {
             message = rx.recv() => {
                 let Some(message) = message else { break };
                 match message {
                     ClientMessage::Request { id, command } => {
+                        if let Command::ListDirectory { root, path } = &command
+                            && let Some(watch) = watches.get_mut(root)
+                        {
+                            watch.listed(path);
+                        }
                         let (tx, core) = (tx.clone(), core.clone());
                         tokio::spawn(async move {
                             let result = match policy::check(caller, &command) {
@@ -124,6 +136,17 @@ pub(crate) async fn serve(peer: Peer, caller: Caller, identity: Arc<Identity>, c
                         threads.remove(&thread_id);
                         None
                     }
+                    ClientMessage::Subscribe { stream: Stream::Files { root }, .. } => {
+                        match watch_files(&core, root, tx.clone()).await {
+                            Ok(watch) => _ = watches.insert(root, watch),
+                            Err(error) => tracing::debug!(?root, %error, "couldn't watch files"),
+                        }
+                        None
+                    }
+                    ClientMessage::Unsubscribe { stream: Stream::Files { root } } => {
+                        watches.remove(&root);
+                        None
+                    }
                     ClientMessage::Subscribe { .. } | ClientMessage::Unsubscribe { .. } => None,
                     ClientMessage::Ping => Some(HostMessage::Pong),
                     ClientMessage::Hello { .. } => {
@@ -155,6 +178,15 @@ pub(crate) async fn serve(peer: Peer, caller: Caller, identity: Arc<Identity>, c
         }
     }
     tracing::info!(?device_id, "client disconnected");
+}
+
+async fn watch_files(
+    core: &Shared,
+    root: FileRoot,
+    tx: mpsc::Sender<HostMessage>,
+) -> Result<Watch, HostError> {
+    let path = files::root(core, root).await?;
+    Watch::start(root, path, tx).map_err(|error| HostError::InvalidState(error.to_string()))
 }
 
 async fn subscribe_host(

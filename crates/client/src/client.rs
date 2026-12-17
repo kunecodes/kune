@@ -8,15 +8,15 @@ use futures::{
 use gpui::{App, AppContext, AsyncApp, Entity, Image, ImageFormat, Task, WeakEntity};
 use protocol::{
     ApprovalDecision, ApprovalId, Attachment, ClientMessage, Command, ContentBlock, DeviceId,
-    ErrorCode, HarnessId, HarnessInfo, HostMessage, HostPath, ItemId, Project, ProjectIcon,
-    ProjectId, ProtocolError, ProtocolVersion, Reply, RequestId, RunConfig, Seq, Skill, Stream,
-    Thread, ThreadId,
+    DirEntry, ErrorCode, FileRoot, HarnessId, HarnessInfo, HostMessage, HostPath, ItemId, Project,
+    ProjectIcon, ProjectId, ProtocolError, ProtocolVersion, Reply, RequestId, RunConfig, Seq,
+    Skill, Stream, Thread, ThreadId,
 };
 use tokio::sync::mpsc::{self, error::TrySendError};
 
 use crate::{
-    ClientError, Connection, HostStore, Hosts, ProjectRef, ThreadRef, ThreadStore, Transport,
-    TransportError,
+    ClientError, Connection, FileMatches, FileWatch, FilesChanged, HostStore, Hosts, ProjectRef,
+    ThreadRef, ThreadStore, Transport, TransportError,
 };
 
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
@@ -107,6 +107,7 @@ struct State {
     /// Set from `Welcome` until the connection closes.
     connected: bool,
     threads: HashMap<ThreadId, WeakEntity<ThreadStore>>,
+    files: HashMap<FileRoot, WeakEntity<FileWatch>>,
 }
 
 impl Client {
@@ -473,7 +474,6 @@ impl Client {
         })
     }
 
-    /// `None` when the project has no icon, or the host is too old to look for one.
     // The folders in `path` on the host, its home without one.
     pub fn browse_folders(
         &self,
@@ -494,6 +494,123 @@ impl Client {
             }),
             _ => None,
         })
+    }
+
+    /// `None` when the project has no icon, or the host is too old to look for one.
+    pub fn list_directory(
+        &self,
+        root: FileRoot,
+        path: String,
+        cx: &App,
+    ) -> Task<Result<Vec<DirEntry>, ClientError>> {
+        self.request_as(
+            Command::ListDirectory { root, path },
+            cx,
+            |reply| match reply {
+                Reply::Entries { entries } => Some(entries),
+                _ => None,
+            },
+        )
+    }
+
+    pub fn search_files(
+        &self,
+        root: FileRoot,
+        query: String,
+        show_hidden: bool,
+        cx: &App,
+    ) -> Task<Result<FileMatches, ClientError>> {
+        let command = Command::SearchFiles {
+            root,
+            query,
+            show_hidden,
+        };
+        self.request_as(command, cx, |reply| match reply {
+            Reply::FileMatches {
+                matches,
+                truncated,
+                incomplete,
+            } => Some(FileMatches {
+                matches,
+                truncated,
+                incomplete,
+            }),
+            _ => None,
+        })
+    }
+
+    pub fn create_entry(
+        &self,
+        root: FileRoot,
+        path: String,
+        directory: bool,
+        cx: &App,
+    ) -> Task<Result<(), ClientError>> {
+        let command = Command::CreateEntry {
+            root,
+            path,
+            directory,
+        };
+        self.request_as(command, cx, ok)
+    }
+
+    pub fn rename_entry(
+        &self,
+        root: FileRoot,
+        path: String,
+        name: String,
+        cx: &App,
+    ) -> Task<Result<(), ClientError>> {
+        self.request_as(Command::RenameEntry { root, path, name }, cx, ok)
+    }
+
+    pub fn trash_entry(
+        &self,
+        root: FileRoot,
+        path: String,
+        cx: &App,
+    ) -> Task<Result<(), ClientError>> {
+        self.request_as(Command::TrashEntry { root, path }, cx, ok)
+    }
+
+    // Changes to the root's files, shared with every other view watching it. The first watch
+    // subscribes to its stream; it unsubscribes once the last handle is dropped.
+    pub fn watch_files(&self, root: FileRoot, cx: &mut App) -> Entity<FileWatch> {
+        let existing = self.inner.state.borrow().files.get(&root).cloned();
+        if let Some(watch) = existing.and_then(|weak| weak.upgrade()) {
+            return watch;
+        }
+        let owner = Rc::downgrade(&self.inner);
+        let watch = cx.new(|cx| {
+            cx.on_release(move |watch: &mut FileWatch, cx| {
+                if let Some(inner) = owner.upgrade() {
+                    Client { inner }.release_files(watch.root(), cx);
+                }
+            })
+            .detach();
+            FileWatch::new(root)
+        });
+        let weak = watch.downgrade();
+        self.inner.state.borrow_mut().files.insert(root, weak);
+        let subscribe = ClientMessage::Subscribe {
+            stream: Stream::Files { root },
+            since: None,
+        };
+        self.inner.send_if_connected(subscribe, cx);
+        watch
+    }
+
+    fn release_files(&self, root: FileRoot, cx: &App) {
+        let mut state = self.inner.state.borrow_mut();
+        let released = (state.files.get(&root)).is_some_and(|weak| weak.upgrade().is_none());
+        if !released {
+            return;
+        }
+        state.files.remove(&root);
+        drop(state);
+        let stream = Stream::Files { root };
+        self.inner
+            .send_if_connected(ClientMessage::Unsubscribe { stream }, cx);
     }
 
     pub fn project_icon(
@@ -619,6 +736,21 @@ impl Inner {
             cx.spawn(async move |_| _ = outbox.send(message).await)
                 .detach();
         }
+    }
+
+    fn file_watch(&self, root: FileRoot) -> Option<Entity<FileWatch>> {
+        let state = self.state.borrow();
+        state.files.get(&root).and_then(|weak| weak.upgrade())
+    }
+
+    fn open_file_watches(&self) -> Vec<Entity<FileWatch>> {
+        let mut state = self.state.borrow_mut();
+        state.files.retain(|_, weak| weak.upgrade().is_some());
+        state
+            .files
+            .values()
+            .filter_map(|weak| weak.upgrade())
+            .collect()
     }
 
     fn thread_store(&self, thread_id: ThreadId) -> Option<Entity<ThreadStore>> {
@@ -768,6 +900,15 @@ async fn session(
                     store.update(cx, |store, cx| store.apply_delta(&delta, cx));
                 }
             }
+            HostMessage::FilesChanged {
+                root,
+                paths,
+                rescan,
+            } => {
+                if let Some(watch) = inner.file_watch(root) {
+                    watch.update(cx, |_, cx| cx.emit(FilesChanged { paths, rescan }));
+                }
+            }
             HostMessage::Pong => {}
             HostMessage::Unknown => tracing::debug!("unknown message from the host"),
         }
@@ -788,6 +929,17 @@ async fn subscribe_all(
         let (thread_id, since) =
             store.update(cx, |store, _| (store.thread_id(), store.subscribe_since()));
         subscribe(tx, Stream::Thread { thread_id }, since).await?;
+    }
+    // Whatever changed while disconnected went unreported.
+    for watch in inner.open_file_watches() {
+        let root = watch.read_with(cx, |watch, _| watch.root());
+        subscribe(tx, Stream::Files { root }, None).await?;
+        watch.update(cx, |_, cx| {
+            cx.emit(FilesChanged {
+                paths: Vec::new(),
+                rescan: true,
+            })
+        });
     }
     Ok(())
 }
@@ -1207,6 +1359,61 @@ mod tests {
         cx.run_until_parked();
         connect(&mut next, cx);
         assert_eq!(next.subscribed_thread(thread_id), Some(Seq(6)));
+    }
+
+    #[gpui::test]
+    fn file_watches_forward_changes_and_rescan_after_a_reconnect(cx: &mut TestAppContext) {
+        let (transport, mut host) = start(cx);
+        connect(&mut host, cx);
+        let root = FileRoot {
+            project_id: ProjectId::generate(),
+            thread_id: None,
+        };
+        let subscribed = ClientMessage::Subscribe {
+            stream: Stream::Files { root },
+            since: None,
+        };
+
+        let watch = cx.update(|cx| Client::local(cx).watch_files(root, cx));
+        let again = cx.update(|cx| Client::local(cx).watch_files(root, cx));
+        assert_eq!(watch.entity_id(), again.entity_id());
+        drop(again);
+        cx.run_until_parked();
+        assert_eq!(host.recv(), subscribed);
+        assert!(host.rx.try_recv().is_err());
+        let seen = Rc::new(RefCell::new(Vec::new()));
+        let _seeing = cx.update(|cx| {
+            let seen = seen.clone();
+            cx.subscribe(&watch, move |_, event: &FilesChanged, _| {
+                seen.borrow_mut().push((event.paths.clone(), event.rescan));
+            })
+        });
+        host.send(HostMessage::FilesChanged {
+            root,
+            paths: vec!["src".into()],
+            rescan: false,
+        });
+        cx.run_until_parked();
+        assert_eq!(*seen.borrow(), [(vec!["src".to_owned()], false)]);
+
+        let mut next = transport.push();
+        drop(host);
+        cx.run_until_parked();
+        cx.executor().advance_clock(MAX_BACKOFF);
+        cx.run_until_parked();
+        connect(&mut next, cx);
+        assert_eq!(next.recv(), subscribed);
+        assert_eq!(seen.borrow().last(), Some(&(Vec::new(), true)));
+
+        drop(watch);
+        cx.update(|_| {});
+        cx.run_until_parked();
+        assert_eq!(
+            next.recv(),
+            ClientMessage::Unsubscribe {
+                stream: Stream::Files { root }
+            }
+        );
     }
 
     #[test]

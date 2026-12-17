@@ -5,7 +5,7 @@ use gpui::{
     App, AppContext, Context, Entity, EntityId, EventEmitter, FocusHandle, Global,
     InteractiveElement, IntoElement, ParentElement, Render, Styled, Subscription, Window, div, px,
 };
-use protocol::{DeviceId, HarnessId};
+use protocol::{DeviceId, FileRoot, HarnessId, HostPath};
 use settings::{SavedTab, Settings, TabsState};
 use thread_view::{ThreadTarget, ThreadView, ThreadViewEvent};
 use ui::{Color, Text, TextSize};
@@ -178,23 +178,11 @@ impl Workspace {
     }
 
     // The active tab's folder on this device; None while it shows another host's thread.
-    pub fn active_root<'a>(&self, cx: &'a App) -> Option<&'a str> {
-        let client = self.active_tab()?.view.read(cx).client();
-        if !client.is_local() {
-            return None;
-        }
-        let store = client.host_store().read(cx);
-        let id = match self.active_location(cx)? {
-            Location::Draft(project) => project.project,
-            Location::Thread(thread) => {
-                let thread = store.thread(thread.thread)?;
-                if let Some(tree) = &thread.worktree {
-                    return Some(tree.path.as_str());
-                }
-                thread.project_id
-            }
-        };
-        Some(store.project(id)?.root.as_str())
+    // The active tab's files: its host's client, the root on that host, and the root's path.
+    pub fn active_files(&self, cx: &App) -> Option<(Client, FileRoot, HostPath)> {
+        let view = self.active_tab()?.view.read(cx);
+        let (root, path) = view.files(cx)?;
+        Some((view.client().clone(), root, path))
     }
 
     pub fn active_location(&self, cx: &App) -> Option<Location> {

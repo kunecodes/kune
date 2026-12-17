@@ -1,19 +1,18 @@
 use std::{
     collections::{HashMap, HashSet},
-    fs, io,
-    path::{Component, Path, PathBuf},
+    path::{Component, Path},
     rc::Rc,
     time::Duration,
 };
 
-use futures::{StreamExt, channel::mpsc};
+use client::{Client, ClientError, FileMatches, FileWatch, FilesChanged};
 use gpui::{
     AnyElement, App, AppContext, ClipboardItem, Context, Div, Entity, Focusable, FontWeight,
     InteractiveElement, IntoElement, ParentElement, Render, ScrollStrategy, SharedString, Stateful,
     StatefulInteractiveElement, Styled, Subscription, Task, UniformListScrollHandle, WeakEntity,
     Window, div, img, prelude::FluentBuilder, px, uniform_list,
 };
-use notify::{EventKind, RecommendedWatcher, RecursiveMode, Watcher, event::ModifyKind};
+use protocol::{DeviceId, DirEntry, FileRoot, HostPath};
 use settings::Settings;
 use theme::ActiveTheme;
 use ui::{
@@ -23,70 +22,30 @@ use ui::{
 };
 use workspace::Workspace;
 
-const WATCH_DEBOUNCE: Duration = Duration::from_millis(100);
 const MENU_WIDTH: f32 = 210.;
 
-// inotify needs a watch per folder, so on Linux only open folders are watched. Elsewhere one
-// recursive watch on the root is cheap and holds no handles on the subfolders.
-const WATCH_OPEN_FOLDERS: bool = cfg!(target_os = "linux");
+// Typing pauses this long before a search goes to the host; an empty one goes at once.
+const SEARCH_DELAY: Duration = Duration::from_millis(140);
 
-#[derive(Default)]
-struct Changes {
-    paths: HashSet<PathBuf>,
-    rescan: bool,
-}
-
-impl Changes {
-    fn add(&mut self, event: notify::Result<notify::Event>) {
-        let event = match event {
-            Ok(event) => event,
-            Err(error) => {
-                tracing::debug!(%error, "File watcher error");
-                self.rescan = true;
-                return;
-            }
-        };
-        if event.need_rescan() {
-            self.rescan = true;
-        }
-        if matches!(
-            event.kind,
-            EventKind::Access(_) | EventKind::Modify(ModifyKind::Data(_) | ModifyKind::Metadata(_))
-        ) {
-            return;
-        }
-        self.paths.extend(event.paths);
-    }
-}
-
+// Paths in the tree are relative to its root, with `/` between names; "" is the root.
 struct Entry {
     hidden: bool,
-    path: PathBuf,
+    path: String,
     name: SharedString,
     directory: bool,
     icon: &'static str,
 }
 
-fn entries(path: &Path) -> io::Result<Vec<Entry>> {
-    let mut entries = Vec::new();
-    for item in fs::read_dir(path)? {
-        let item = item?;
-        if item.file_name() == ".git" {
-            continue;
+impl Entry {
+    fn new(dir: &str, entry: DirEntry) -> Self {
+        Self {
+            hidden: entry.hidden,
+            icon: assets::file_icon(&entry.name, entry.directory),
+            path: join(dir, &entry.name),
+            name: entry.name.into(),
+            directory: entry.directory,
         }
-        let directory = item.file_type()?.is_dir();
-        let name = item.file_name().to_string_lossy().into_owned();
-        let hidden = file_search::is_hidden(&item.file_name(), || item.metadata().ok());
-        entries.push(Entry {
-            hidden,
-            icon: assets::file_icon(&name, directory),
-            path: item.path(),
-            name: name.into(),
-            directory,
-        });
     }
-    entries.sort_by_cached_key(|entry| (!entry.directory, entry.name.to_lowercase()));
-    Ok(entries)
 }
 
 enum Directory {
@@ -109,21 +68,36 @@ enum NewKind {
 
 struct Draft {
     kind: NewKind,
-    parent: PathBuf,
+    parent: String,
     input: Entity<TextInput>,
     _events: Subscription,
 }
 
 struct Rename {
-    path: PathBuf,
+    path: String,
     input: Entity<TextInput>,
     _events: Subscription,
 }
 
 #[derive(Clone)]
 struct Target {
-    path: PathBuf,
+    path: String,
     directory: bool,
+}
+
+// The tree's root on its host, and the watch that reports changes under it.
+struct Files {
+    client: Client,
+    root: FileRoot,
+    path: HostPath,
+    _watch: Entity<FileWatch>,
+    _changes: Subscription,
+}
+
+impl Files {
+    fn key(&self) -> (DeviceId, FileRoot) {
+        (self.client.host_id(), self.root)
+    }
 }
 
 const REVEAL_LABEL: &str = if cfg!(target_os = "macos") {
@@ -147,55 +121,62 @@ fn valid_name(name: &str) -> bool {
             .all(|part| matches!(part, Component::Normal(_)))
 }
 
-fn create(kind: NewKind, path: &Path) -> io::Result<()> {
-    match kind {
-        NewKind::Folder => fs::create_dir_all(path),
-        NewKind::File => {
-            if let Some(parent) = path.parent() {
-                fs::create_dir_all(parent)?;
-            }
-            fs::OpenOptions::new()
-                .write(true)
-                .create_new(true)
-                .open(path)
-                .map(drop)
-        }
+fn join(dir: &str, name: &str) -> String {
+    match dir {
+        "" => name.to_owned(),
+        dir => format!("{dir}/{name}"),
     }
 }
 
-fn rename_entry(from: &Path, name: &str) -> io::Result<()> {
-    let to = from.with_file_name(name);
-    // A case-only rename finds the old name on case-insensitive file systems.
-    let same = from
-        .file_name()
-        .is_some_and(|old| old.to_string_lossy().eq_ignore_ascii_case(name));
-    if !same && fs::symlink_metadata(&to).is_ok() {
-        return Err(io::Error::new(
-            io::ErrorKind::AlreadyExists,
-            format!("{} already exists", to.display()),
-        ));
+fn parent(path: &str) -> Option<&str> {
+    match path {
+        "" => None,
+        path => Some(path.rsplit_once('/').map_or("", |(parent, _)| parent)),
     }
-    fs::rename(from, to)
+}
+
+fn file_name(path: &str) -> &str {
+    path.rsplit_once('/').map_or(path, |(_, name)| name)
+}
+
+fn is_within(path: &str, dir: &str) -> bool {
+    path == dir
+        || dir.is_empty()
+        || path
+            .strip_prefix(dir)
+            .is_some_and(|rest| rest.starts_with('/'))
+}
+
+// `relative` under `root`, in the host's style: a backslash in the root means Windows.
+fn absolute(root: &HostPath, relative: &str) -> String {
+    let root = root.as_str();
+    let separator = if root.contains('\\') { "\\" } else { "/" };
+    match relative {
+        "" => root.to_owned(),
+        relative => format!(
+            "{}{separator}{}",
+            root.trim_end_matches(['/', '\\']),
+            relative.replace('/', separator)
+        ),
+    }
 }
 
 pub(crate) struct FileTree {
     show_hidden: bool,
-    root: Option<PathBuf>,
-    open: HashMap<PathBuf, Directory>,
+    files: Option<Files>,
+    open: HashMap<String, Directory>,
     rows: Vec<(usize, Row)>,
     draft: Option<Draft>,
     renaming: Option<Rename>,
     focus_pending: bool,
     deleting: Option<Target>,
     delete_open: bool,
-    menu_path: Option<PathBuf>,
+    menu_path: Option<String>,
     scroll: UniformListScrollHandle,
     input: Entity<TextInput>,
     search_task: Option<Task<()>>,
-    matches: Option<file_search::Matches>,
+    matches: Option<FileMatches>,
     results_scroll: UniformListScrollHandle,
-    watcher: Option<RecommendedWatcher>,
-    _watch_task: Option<Task<()>>,
 }
 
 impl FileTree {
@@ -228,7 +209,7 @@ impl FileTree {
                 .workbench
                 .file_tree_show_hidden
                 .unwrap_or(false),
-            root: None,
+            files: None,
             open: HashMap::new(),
             rows: Vec::new(),
             draft: None,
@@ -242,22 +223,33 @@ impl FileTree {
             search_task: None,
             matches: None,
             results_scroll: UniformListScrollHandle::new(),
-            watcher: None,
-            _watch_task: None,
         };
         tree.sync(cx);
         tree
     }
 
     fn sync(&mut self, cx: &mut Context<Self>) {
-        let root = Workspace::global(cx)
-            .read(cx)
-            .active_root(cx)
-            .map(Path::new);
-        if root != self.root.as_deref() {
-            self.root = root.map(Path::to_owned);
-            self.reset(cx);
+        let active = Workspace::global(cx).read(cx).active_files(cx);
+        let key = active
+            .as_ref()
+            .map(|(client, root, _)| (client.host_id(), *root));
+        if key == self.files.as_ref().map(Files::key) {
+            return;
         }
+        self.files = active.map(|(client, root, path)| {
+            let watch = client.watch_files(root, cx);
+            let _changes = cx.subscribe(&watch, |this, _, changed: &FilesChanged, cx| {
+                this.changed(changed, cx)
+            });
+            Files {
+                client,
+                root,
+                path,
+                _watch: watch,
+                _changes,
+            }
+        });
+        self.reset(cx);
     }
 
     fn reset(&mut self, cx: &mut Context<Self>) {
@@ -265,115 +257,55 @@ impl FileTree {
         self.renaming = None;
         self.open.clear();
         self.scroll = UniformListScrollHandle::new();
-        self.watcher = None;
-        self._watch_task = None;
-        if let Some(root) = self.root.clone() {
-            self.start_watcher(cx);
-            self.load(root, cx);
+        if self.files.is_some() {
+            self.load(String::new(), cx);
         }
         self.search(cx);
         self.rebuild(cx);
     }
 
-    fn start_watcher(&mut self, cx: &mut Context<Self>) {
-        let (tx, mut rx) = mpsc::unbounded();
-        let watcher = notify::recommended_watcher(move |event| {
-            tx.unbounded_send(event).ok();
-        });
-        match watcher {
-            Ok(watcher) => self.watcher = Some(watcher),
-            Err(error) => {
-                tracing::warn!(%error, "Cannot watch files");
-                return;
-            }
-        }
-        self._watch_task = Some(cx.spawn(async move |this, cx| {
-            while let Some(event) = rx.next().await {
-                let mut changes = Changes::default();
-                changes.add(event);
-                cx.background_executor().timer(WATCH_DEBOUNCE).await;
-                while let Ok(event) = rx.try_recv() {
-                    changes.add(event);
-                }
-                let Ok(dirs) = this.update(cx, |this, _| this.changed_dirs(&changes)) else {
-                    return;
-                };
-                if dirs.is_empty() {
-                    continue;
-                }
-                let read = cx
-                    .background_spawn(async move {
-                        dirs.into_iter()
-                            .map(|dir| {
-                                let result = entries(&dir);
-                                (dir, result)
-                            })
-                            .collect::<Vec<_>>()
-                    })
-                    .await;
-                if this.update(cx, |this, cx| this.refresh(read, cx)).is_err() {
-                    return;
-                }
-            }
-        }));
-    }
-
-    fn changed_dirs(&self, changes: &Changes) -> Vec<PathBuf> {
-        if changes.rescan {
-            return self.open.keys().cloned().collect();
-        }
-        let mut dirs = HashSet::new();
-        for path in &changes.paths {
-            for dir in [Some(path.as_path()), path.parent()].into_iter().flatten() {
-                if self.open.contains_key(dir) {
-                    dirs.insert(dir.to_owned());
-                }
-            }
-        }
-        dirs.into_iter().collect()
-    }
-
-    fn refresh(&mut self, read: Vec<(PathBuf, io::Result<Vec<Entry>>)>, cx: &mut Context<Self>) {
-        for (dir, result) in read {
-            if !self.open.contains_key(&dir) {
-                continue;
-            }
-            let state = directory(&dir, result);
-            self.open.insert(dir.clone(), state);
-            for stale in stale_children(&dir, &self.open) {
-                self.close(&stale);
-            }
-        }
-        self.rebuild(cx);
-    }
-
-    fn watch(&mut self, path: &Path) {
-        if !WATCH_OPEN_FOLDERS && Some(path) != self.root.as_deref() {
-            return;
-        }
-        let mode = if WATCH_OPEN_FOLDERS {
-            RecursiveMode::NonRecursive
+    fn changed(&mut self, changed: &FilesChanged, cx: &mut Context<Self>) {
+        let dirs: HashSet<String> = if changed.rescan {
+            self.open.keys().cloned().collect()
         } else {
-            RecursiveMode::Recursive
+            (changed.paths.iter())
+                .flat_map(|path| [Some(path.as_str()), parent(path)])
+                .flatten()
+                .filter(|dir| self.open.contains_key(*dir))
+                .map(str::to_owned)
+                .collect()
         };
-        if let Some(watcher) = &mut self.watcher
-            && let Err(error) = watcher.watch(path, mode)
-        {
-            tracing::warn!(?path, %error, "Cannot watch folder");
+        for dir in dirs {
+            self.refresh(dir, cx);
         }
     }
 
-    fn close(&mut self, path: &Path) {
-        let watcher = &mut self.watcher;
-        self.open.retain(|dir, _| {
-            if !dir.starts_with(path) {
-                return true;
-            }
-            if WATCH_OPEN_FOLDERS && let Some(watcher) = watcher.as_mut() {
-                watcher.unwatch(dir).ok();
-            }
-            false
-        });
+    // Re-reads an open folder, keeping its rows until the new ones are in.
+    fn refresh(&mut self, dir: String, cx: &mut Context<Self>) {
+        let Some(files) = &self.files else {
+            return;
+        };
+        let listed = (files.client).list_directory(files.root, dir.clone(), cx);
+        cx.spawn(async move |this, cx| {
+            let result = listed.await;
+            this.update(cx, |this, cx| {
+                if !this.open.contains_key(&dir) {
+                    return;
+                }
+                let state = directory(&dir, result);
+                this.open.insert(dir.clone(), state);
+                for stale in stale_children(&dir, &this.open) {
+                    this.close(&stale);
+                }
+                this.rebuild(cx);
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    fn close(&mut self, path: &str) {
+        self.open.retain(|dir, _| !is_within(dir, path));
     }
 
     pub(super) fn search_focused(&self, window: &Window, cx: &gpui::App) -> bool {
@@ -393,7 +325,7 @@ impl FileTree {
         self.search_task = None;
         self.matches = None;
         cx.notify();
-        let Some(root) = self.root.clone() else {
+        let Some(files) = &self.files else {
             return;
         };
         let query = self.input.read(cx).value().trim().to_owned();
@@ -401,9 +333,17 @@ impl FileTree {
             return;
         }
         self.results_scroll = UniformListScrollHandle::new();
-        let show_hidden = self.show_hidden;
+        let (client, root, show_hidden) = (files.client.clone(), files.root, self.show_hidden);
         self.search_task = Some(cx.spawn(async move |this, cx| {
-            let matches = file_search::search_with_hidden(root, query, show_hidden, cx).await;
+            cx.background_executor().timer(SEARCH_DELAY).await;
+            let search = cx.update(|cx| client.search_files(root, query, show_hidden, cx));
+            let matches = search.await.unwrap_or_else(|error| {
+                tracing::debug!(%error, "couldn't search the project's files");
+                FileMatches {
+                    incomplete: true,
+                    ..FileMatches::default()
+                }
+            });
             this.update(cx, |this, cx| {
                 this.search_task = None;
                 this.matches = Some(matches);
@@ -413,13 +353,18 @@ impl FileTree {
         }));
     }
 
-    fn load(&mut self, path: PathBuf, cx: &mut Context<Self>) {
-        self.watch(&path);
+    fn load(&mut self, path: String, cx: &mut Context<Self>) {
+        let Some(files) = &self.files else {
+            return;
+        };
+        let listed = (files.client).list_directory(files.root, path.clone(), cx);
         let dir = path.clone();
         let task = cx.spawn(async move |this, cx| {
-            let read = dir.clone();
-            let result = cx.background_spawn(async move { entries(&read) }).await;
+            let result = listed.await;
             this.update(cx, |this, cx| {
+                if !this.open.contains_key(&dir) {
+                    return;
+                }
                 let state = directory(&dir, result);
                 this.open.insert(dir, state);
                 this.rebuild(cx);
@@ -429,7 +374,7 @@ impl FileTree {
         self.open.insert(path, Directory::Loading { _task: task });
     }
 
-    fn toggle(&mut self, path: &Path, cx: &mut Context<Self>) {
+    fn toggle(&mut self, path: &str, cx: &mut Context<Self>) {
         if self.open.contains_key(path) {
             self.close(path);
         } else {
@@ -440,18 +385,18 @@ impl FileTree {
 
     fn rebuild(&mut self, cx: &mut Context<Self>) {
         self.rows.clear();
-        if let Some(root) = &self.root {
-            flatten(root, 0, self.show_hidden, &self.open, &mut self.rows);
+        if self.files.is_some() {
+            flatten("", 0, self.show_hidden, &self.open, &mut self.rows);
             if let Some(draft) = &self.draft {
-                let at =
-                    if draft.parent == *root {
-                        Some((0, 0))
-                    } else {
-                        self.rows.iter().position(|(_, row)| {
-                        matches!(row, Row::Item(item) if item.path == draft.parent)
-                    })
-                    .map(|index| (index + 1, self.rows[index].0 + 1))
-                    };
+                let at = if draft.parent.is_empty() {
+                    Some((0, 0))
+                } else {
+                    (self.rows.iter())
+                        .position(
+                            |(_, row)| matches!(row, Row::Item(item) if item.path == draft.parent),
+                        )
+                        .map(|index| (index + 1, self.rows[index].0 + 1))
+                };
                 if let Some((index, depth)) = at {
                     self.rows.insert(index, (depth, Row::Draft));
                 }
@@ -463,7 +408,7 @@ impl FileTree {
     fn start_new(
         &mut self,
         kind: NewKind,
-        parent: PathBuf,
+        parent: String,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -505,20 +450,14 @@ impl FileTree {
     }
 
     // Clears the search and opens every folder down to `dir`, so its rows can show.
-    fn show_in_tree(&mut self, dir: &Path, cx: &mut Context<Self>) {
+    fn show_in_tree(&mut self, dir: &str, cx: &mut Context<Self>) {
         if !self.input.read(cx).value().is_empty() {
             self.input.update(cx, |input, cx| input.set_text("", cx));
             self.search(cx);
         }
-        let Some(root) = self.root.clone() else {
-            return;
-        };
-        let Ok(relative) = dir.strip_prefix(&root) else {
-            return;
-        };
-        let mut path = root;
-        for part in relative.components() {
-            path.push(part);
+        let mut path = String::new();
+        for name in dir.split('/').filter(|name| !name.is_empty()) {
+            path = join(&path, name);
             if !self.open.contains_key(&path) {
                 self.load(path.clone(), cx);
             }
@@ -560,20 +499,22 @@ impl FileTree {
             tracing::warn!(name, "Invalid file name");
             return;
         }
-        let (kind, path) = (draft.kind, draft.parent.join(&name));
-        self.run(draft.parent, cx, move || create(kind, &path));
+        let Some(files) = &self.files else {
+            return;
+        };
+        let path = join(&draft.parent, &name);
+        let directory = draft.kind == NewKind::Folder;
+        let created = (files.client).create_entry(files.root, path, directory, cx);
+        self.run(draft.parent, created, cx);
     }
 
-    fn start_rename(&mut self, path: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
+    fn start_rename(&mut self, path: String, window: &mut Window, cx: &mut Context<Self>) {
         self.cancel_edits(window, cx);
-        let Some(parent) = path.parent() else {
+        let Some(parent) = parent(&path) else {
             return;
         };
         self.show_in_tree(parent, cx);
-        let name = path
-            .file_name()
-            .map(|name| name.to_string_lossy().into_owned())
-            .unwrap_or_default();
+        let name = file_name(&path).to_owned();
         let input = cx.new(|cx| {
             TextInput::new(window, cx)
                 .text(name)
@@ -611,38 +552,28 @@ impl FileTree {
         self.rebuild(cx);
         let name = rename.input.read(cx).value().trim().to_owned();
         let from = rename.path;
-        if !commit || name.is_empty() || from.file_name() == Some(name.as_ref()) {
+        if !commit || name.is_empty() || file_name(&from) == name {
             return;
         }
         if !valid_name(&name) || Path::new(&name).components().count() != 1 {
             tracing::warn!(name, "Invalid file name");
             return;
         }
-        let Some(parent) = from.parent().map(Path::to_owned) else {
+        let (Some(parent), Some(files)) = (parent(&from).map(str::to_owned), &self.files) else {
             return;
         };
-        self.run(parent, cx, move || rename_entry(&from, &name));
+        let renamed = (files.client).rename_entry(files.root, from, name, cx);
+        self.run(parent, renamed, cx);
     }
 
-    // Runs a file operation in the background, then re-reads `dir` without waiting for the
+    // Waits for a file operation on the host, then re-reads `dir` without waiting for the
     // watcher.
-    fn run(
-        &mut self,
-        dir: PathBuf,
-        cx: &mut Context<Self>,
-        op: impl FnOnce() -> io::Result<()> + Send + 'static,
-    ) {
+    fn run(&mut self, dir: String, op: Task<Result<(), ClientError>>, cx: &mut Context<Self>) {
         cx.spawn(async move |this, cx| {
-            let read = cx
-                .background_spawn(async move {
-                    if let Err(error) = op() {
-                        tracing::warn!(?dir, %error, "File operation failed");
-                    }
-                    let result = entries(&dir);
-                    vec![(dir, result)]
-                })
-                .await;
-            this.update(cx, |this, cx| this.refresh(read, cx)).ok();
+            if let Err(error) = op.await {
+                tracing::warn!(dir, %error, "File operation failed");
+            }
+            this.update(cx, |this, cx| this.refresh(dir, cx)).ok();
         })
         .detach();
     }
@@ -660,29 +591,27 @@ impl FileTree {
 
     fn delete(&mut self, cx: &mut Context<Self>) {
         self.close_delete_dialog(cx);
-        let Some(target) = self.deleting.clone() else {
+        let (Some(target), Some(files)) = (self.deleting.clone(), &self.files) else {
             return;
         };
-        let Some(parent) = target.path.parent().map(Path::to_owned) else {
+        let Some(parent) = parent(&target.path).map(str::to_owned) else {
             return;
         };
-        self.run(parent, cx, move || {
-            trash::delete(&target.path).map_err(io::Error::other)
-        });
+        let trashed = (files.client).trash_entry(files.root, target.path, cx);
+        self.run(parent, trashed, cx);
     }
 
-    fn relative(&self, path: &Path) -> Option<PathBuf> {
-        let root = self.root.as_deref()?;
-        Some(path.strip_prefix(root).ok()?.to_owned())
+    fn local(&self) -> bool {
+        self.files
+            .as_ref()
+            .is_some_and(|files| files.client.is_local())
+    }
+
+    fn absolute(&self, path: &str) -> Option<String> {
+        Some(absolute(&self.files.as_ref()?.path, path))
     }
 
     fn add_to_chat(&self, target: &Target, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(relative) = self.relative(&target.path) else {
-            return;
-        };
-        let mention = relative
-            .to_string_lossy()
-            .replace(std::path::MAIN_SEPARATOR, "/");
         let Some(view) = Workspace::global(cx)
             .read(cx)
             .active_tab()
@@ -691,14 +620,12 @@ impl FileTree {
             return;
         };
         view.update(cx, |view, cx| {
-            view.mention_path(&mention, target.directory, window, cx)
+            view.mention_path(&target.path, target.directory, window, cx)
         });
     }
 
-    fn copy_path(&self, path: &Path, cx: &mut Context<Self>) {
-        cx.write_to_clipboard(ClipboardItem::new_string(
-            path.to_string_lossy().into_owned(),
-        ));
+    fn copy_path(&self, path: &str, cx: &mut Context<Self>) {
+        cx.write_to_clipboard(ClipboardItem::new_string(path.to_owned()));
     }
 
     fn row(&self, index: usize, cx: &Context<Self>) -> AnyElement {
@@ -793,9 +720,9 @@ impl FileTree {
 
     fn result(&self, index: usize, cx: &Context<Self>) -> AnyElement {
         let matches = self.matches.as_ref().unwrap();
-        let path = &matches.paths[index];
-        let name = path.file_name().unwrap().to_string_lossy();
-        let parent = path.parent().unwrap().to_string_lossy();
+        let found = &matches.matches[index];
+        let name = file_name(&found.path);
+        let parent = parent(&found.path).unwrap_or_default();
         let hover = cx.theme().colors.hover;
         let line = div()
             .id(("match", index))
@@ -808,9 +735,9 @@ impl FileTree {
             .gap(px(7.))
             .cursor_pointer()
             .hover(move |style| style.bg(hover))
-            .with_tooltip(Tooltip::new(path.to_string_lossy().into_owned()))
+            .with_tooltip(Tooltip::new(found.path.clone()))
             .child(
-                img(assets::file_icon(&name, false))
+                img(assets::file_icon(name, false))
                     .size(px(18.))
                     .flex_none(),
             )
@@ -821,27 +748,20 @@ impl FileTree {
                     .flex()
                     .flex_col()
                     .child(
-                        Text::new(name.into_owned())
-                            .color(entry_color(matches.hidden[index]))
+                        Text::new(name.to_owned())
+                            .color(entry_color(found.hidden))
                             .size(TextSize::Small)
                             .truncate(true),
                     )
                     .child(
-                        Text::new(if parent.is_empty() {
-                            ".".to_owned()
-                        } else {
-                            parent.into_owned()
-                        })
-                        .size(TextSize::XSmall)
-                        .color(Color::Muted)
-                        .truncate(true),
+                        Text::new(if parent.is_empty() { "." } else { parent }.to_owned())
+                            .size(TextSize::XSmall)
+                            .color(Color::Muted)
+                            .truncate(true),
                     ),
             );
-        let Some(root) = &self.root else {
-            return line.into_any_element();
-        };
         let target = Target {
-            path: root.join(path),
+            path: found.path.clone(),
             directory: false,
         };
         let menu_open = self.menu_path.as_ref() == Some(&target.path);
@@ -863,28 +783,25 @@ fn entry_menu(
     let path = target.path.clone();
     let line = line.when(menu_open, |line| line.bg(cx.theme().colors.hover));
     let opened = this.clone();
-    ContextMenu::new(SharedString::from(format!(
-        "file-menu:{}",
-        target.path.display()
-    )))
-    .w_full()
-    .child(line)
-    .on_open_change(move |open, _, cx| {
-        opened
-            .update(cx, |this, cx| {
-                if open {
-                    this.menu_path = Some(path.clone());
-                } else if this.menu_path.as_ref() == Some(&path) {
-                    this.menu_path = None;
-                } else {
-                    return;
-                }
-                cx.notify();
-            })
-            .ok();
-    })
-    .menu(move |_, cx| file_menu(this.clone(), target.clone(), cx))
-    .into_any_element()
+    ContextMenu::new(SharedString::from(format!("file-menu:{}", target.path)))
+        .w_full()
+        .child(line)
+        .on_open_change(move |open, _, cx| {
+            opened
+                .update(cx, |this, cx| {
+                    if open {
+                        this.menu_path = Some(path.clone());
+                    } else if this.menu_path.as_ref() == Some(&path) {
+                        this.menu_path = None;
+                    } else {
+                        return;
+                    }
+                    cx.notify();
+                })
+                .ok();
+        })
+        .menu(move |_, cx| file_menu(this.clone(), target.clone(), cx))
+        .into_any_element()
 }
 
 type TargetAction = fn(&mut FileTree, &Target, &mut Window, &mut Context<FileTree>);
@@ -898,7 +815,7 @@ fn new_in_target(
 ) {
     let dir = match target.directory {
         true => target.path.clone(),
-        false => target.path.parent().unwrap_or(&target.path).to_owned(),
+        false => parent(&target.path).unwrap_or_default().to_owned(),
     };
     this.start_new(kind, dir, window, cx)
 }
@@ -925,8 +842,26 @@ fn hidden_files_item(this: &WeakEntity<FileTree>, cx: &App) -> MenuItem {
         })
 }
 
+// Reveal and the full path only mean something on this device.
+fn local(this: &WeakEntity<FileTree>, cx: &App) -> bool {
+    this.upgrade().is_some_and(|tree| tree.read(cx).local())
+}
+
+fn copy_path_item(action: impl Fn(TargetAction) -> MenuItemClick) -> MenuItem {
+    MenuItem::new("Copy Path")
+        .icon(IconName::Copy)
+        .on_click(action(|this, target, _, cx| {
+            if let Some(path) = this.absolute(&target.path) {
+                this.copy_path(&path, cx);
+            }
+        }))
+}
+
+type MenuItemClick = Box<dyn Fn(&mut Window, &mut App) + 'static>;
+
 fn file_menu(this: WeakEntity<FileTree>, target: Target, cx: &App) -> Menu {
-    let action = |f: TargetAction| on_target(&this, &target, f);
+    let action = |f: TargetAction| -> MenuItemClick { Box::new(on_target(&this, &target, f)) };
+    let local = local(&this, cx);
     Menu::new()
         .width(px(MENU_WIDTH))
         .item(
@@ -944,11 +879,17 @@ fn file_menu(this: WeakEntity<FileTree>, target: Target, cx: &App) -> Menu {
                 })),
         )
         .separator()
-        .item(
-            MenuItem::new(REVEAL_LABEL)
-                .icon(IconName::Folder)
-                .on_click(action(|_, target, _, cx| cx.reveal_path(&target.path))),
-        )
+        .when(local, |menu| {
+            menu.item(
+                MenuItem::new(REVEAL_LABEL)
+                    .icon(IconName::Folder)
+                    .on_click(action(|this, target, _, cx| {
+                        if let Some(path) = this.absolute(&target.path) {
+                            cx.reveal_path(Path::new(&path));
+                        }
+                    })),
+            )
+        })
         .item(
             MenuItem::new("Add to Chat")
                 .icon(IconName::ChatRound)
@@ -957,20 +898,12 @@ fn file_menu(this: WeakEntity<FileTree>, target: Target, cx: &App) -> Menu {
                 })),
         )
         .separator()
-        .item(
-            MenuItem::new("Copy Path")
-                .icon(IconName::Copy)
-                .on_click(action(|this, target, _, cx| {
-                    this.copy_path(&target.path, cx)
-                })),
-        )
+        .when(local, |menu| menu.item(copy_path_item(action)))
         .item(
             MenuItem::new("Copy Relative Path")
                 .icon(IconName::Copy)
                 .on_click(action(|this, target, _, cx| {
-                    if let Some(relative) = this.relative(&target.path) {
-                        this.copy_path(&relative, cx);
-                    }
+                    this.copy_path(&target.path, cx)
                 })),
         )
         .separator()
@@ -994,23 +927,27 @@ fn file_menu(this: WeakEntity<FileTree>, target: Target, cx: &App) -> Menu {
         )
 }
 
-fn directory(dir: &Path, result: io::Result<Vec<Entry>>) -> Directory {
+fn directory(dir: &str, result: Result<Vec<DirEntry>, ClientError>) -> Directory {
     match result {
-        Ok(items) => Directory::Ready(items.into_iter().map(Rc::new).collect()),
+        Ok(entries) => Directory::Ready(
+            (entries.into_iter())
+                .map(|entry| Rc::new(Entry::new(dir, entry)))
+                .collect(),
+        ),
         Err(error) => {
-            tracing::warn!(?dir, %error, "Cannot read folder");
+            tracing::warn!(dir, %error, "Cannot read folder");
             Directory::Failed
         }
     }
 }
 
-fn stale_children(dir: &Path, open: &HashMap<PathBuf, Directory>) -> Vec<PathBuf> {
+fn stale_children(dir: &str, open: &HashMap<String, Directory>) -> Vec<String> {
     let Some(Directory::Ready(items)) = open.get(dir) else {
         return Vec::new();
     };
     open.keys()
         .filter(|path| {
-            path.parent() == Some(dir)
+            parent(path) == Some(dir)
                 && !items
                     .iter()
                     .any(|item| item.directory && item.path == **path)
@@ -1020,10 +957,10 @@ fn stale_children(dir: &Path, open: &HashMap<PathBuf, Directory>) -> Vec<PathBuf
 }
 
 fn flatten(
-    path: &Path,
+    path: &str,
     depth: usize,
     show_hidden: bool,
-    open: &HashMap<PathBuf, Directory>,
+    open: &HashMap<String, Directory>,
     rows: &mut Vec<(usize, Row)>,
 ) {
     let hint = match open.get(path) {
@@ -1057,14 +994,19 @@ impl Render for FileTree {
             self.scroll.scroll_to_item(index, ScrollStrategy::Nearest);
             window.focus(&input.focus_handle(cx), cx);
         }
+        let has_root = self.files.is_some();
         let name = self
-            .root
-            .as_deref()
-            .map(|root| {
-                root.file_name()
-                    .unwrap_or(root.as_os_str())
-                    .to_string_lossy()
-                    .into_owned()
+            .files
+            .as_ref()
+            .map(|files| {
+                let path = files.path.as_str();
+                let name = path
+                    .trim_end_matches(['/', '\\'])
+                    .rsplit(['/', '\\'])
+                    .next();
+                name.filter(|name| !name.is_empty())
+                    .unwrap_or(path)
+                    .to_owned()
             })
             .unwrap_or_else(|| "Files".into());
         let border = cx.theme().colors.border;
@@ -1075,7 +1017,7 @@ impl Render for FileTree {
             &self.scroll
         };
         let count = if searching {
-            self.matches.as_ref().map_or(0, |m| m.paths.len())
+            self.matches.as_ref().map_or(0, |m| m.matches.len())
         } else {
             self.rows.len()
         };
@@ -1119,7 +1061,7 @@ impl Render for FileTree {
                                 .truncate(true),
                         ),
                     )
-                    .when(self.root.is_some(), |header| {
+                    .when(has_root, |header| {
                         header
                             .child(
                                 Button::new("toggle-hidden-files")
@@ -1148,7 +1090,7 @@ impl Render for FileTree {
                             )
                     }),
             )
-            .when(self.root.is_some(), |el| {
+            .when(has_root, |el| {
                 el.child(
                     div()
                         .flex_none()
@@ -1160,14 +1102,16 @@ impl Render for FileTree {
             .when(searching, |el| {
                 let label = match &self.matches {
                     None => "Searching…".to_owned(),
-                    Some(m) if m.paths.is_empty() && m.incomplete => {
+                    Some(m) if m.matches.is_empty() && m.incomplete => {
                         "Couldn’t search all folders".into()
                     }
-                    Some(m) if m.paths.is_empty() => "No matching files".into(),
-                    Some(m) if m.truncated => format!("Top {} matches", m.paths.len()),
-                    Some(m) if m.incomplete => format!("{} found · partial results", m.paths.len()),
-                    Some(m) if m.paths.len() == 1 => "1 file".into(),
-                    Some(m) => format!("{} files", m.paths.len()),
+                    Some(m) if m.matches.is_empty() => "No matching files".into(),
+                    Some(m) if m.truncated => format!("Top {} matches", m.matches.len()),
+                    Some(m) if m.incomplete => {
+                        format!("{} found · partial results", m.matches.len())
+                    }
+                    Some(m) if m.matches.len() == 1 => "1 file".into(),
+                    Some(m) => format!("{} files", m.matches.len()),
                 };
                 el.child(
                     div()
@@ -1177,7 +1121,7 @@ impl Render for FileTree {
                         .child(Text::new(label).size(TextSize::XSmall).color(Color::Muted)),
                 )
             })
-            .when(self.root.is_none(), |el| {
+            .when(!has_root, |el| {
                 el.child(
                     div().p(px(14.)).child(
                         Text::new("No project open")
@@ -1195,9 +1139,9 @@ impl Render for FileTree {
                     .py(px(6.))
                     .child(list)
                     .child(Scrollbar::vertical(&scroll.0.borrow().base_handle))
-                    .when_some(self.root.clone(), |menu, root| {
+                    .when(has_root, |menu| {
                         let this = cx.entity().downgrade();
-                        menu.menu(move |_, cx| tree_menu(this.clone(), root.clone(), cx))
+                        menu.menu(move |_, cx| tree_menu(this.clone(), cx))
                     }),
             )
             .child(self.delete_dialog(cx))
@@ -1209,24 +1153,23 @@ impl FileTree {
         let (name, directory) = self
             .deleting
             .as_ref()
-            .map(|target| {
-                let name = target
-                    .path
-                    .file_name()
-                    .map(|name| name.to_string_lossy().into_owned())
-                    .unwrap_or_default();
-                (name, target.directory)
-            })
+            .map(|target| (file_name(&target.path).to_owned(), target.directory))
             .unwrap_or_default();
+        let trash = match &self.files {
+            Some(files) if !files.client.is_local() => {
+                format!("trash on {}", files.client.host().name)
+            }
+            _ => TRASH_NAME.to_owned(),
+        };
         let this = cx.entity().downgrade();
         Modal::new("file-tree-delete")
             .open(self.delete_open)
             .width(ModalWidth::Small)
             .title(format!("Delete “{name}”?"))
             .description(if directory {
-                format!("The folder and everything in it will be moved to the {TRASH_NAME}.")
+                format!("The folder and everything in it will be moved to the {trash}.")
             } else {
-                format!("The file will be moved to the {TRASH_NAME}.")
+                format!("The file will be moved to the {trash}.")
             })
             .footer(
                 div()
@@ -1251,12 +1194,12 @@ impl FileTree {
     }
 }
 
-fn tree_menu(this: WeakEntity<FileTree>, root: PathBuf, cx: &App) -> Menu {
+fn tree_menu(this: WeakEntity<FileTree>, cx: &App) -> Menu {
     let target = Target {
-        path: root,
+        path: String::new(),
         directory: true,
     };
-    let action = |f: TargetAction| on_target(&this, &target, f);
+    let action = |f: TargetAction| -> MenuItemClick { Box::new(on_target(&this, &target, f)) };
     Menu::new()
         .width(px(MENU_WIDTH))
         .item(
@@ -1273,14 +1216,9 @@ fn tree_menu(this: WeakEntity<FileTree>, root: PathBuf, cx: &App) -> Menu {
                     new_in_target(NewKind::Folder, this, target, window, cx)
                 })),
         )
-        .separator()
-        .item(
-            MenuItem::new("Copy Path")
-                .icon(IconName::Copy)
-                .on_click(action(|this, target, _, cx| {
-                    this.copy_path(&target.path, cx)
-                })),
-        )
+        .when(local(&this, cx), |menu| {
+            menu.separator().item(copy_path_item(action))
+        })
         .separator()
         .item(hidden_files_item(&this, cx))
         .item(
@@ -1294,61 +1232,69 @@ fn tree_menu(this: WeakEntity<FileTree>, root: PathBuf, cx: &App) -> Menu {
 mod tests {
     use super::*;
 
-    #[test]
-    fn folders_first_and_only_open_branches_are_visible() {
-        let temp = tempfile::tempdir().unwrap();
-        let root = temp.path();
-        let src = root.join("src");
-        fs::create_dir(&src).unwrap();
-        fs::create_dir(root.join(".git")).unwrap();
-        for name in ["src/lib.rs", "README.md", "Cargo.toml", ".env"] {
-            fs::write(root.join(name), "").unwrap();
-        }
-        let read =
-            |dir: &Path| Directory::Ready(entries(dir).unwrap().into_iter().map(Rc::new).collect());
-        let mut open = HashMap::from([(root.to_owned(), read(root))]);
-        let mut rows = Vec::new();
-        flatten(root, 0, true, &open, &mut rows);
-        assert_eq!(rows.len(), 4);
-        open.insert(src.clone(), read(&src));
-        rows.clear();
-        flatten(root, 0, true, &open, &mut rows);
-        let names = rows
-            .iter()
+    fn ready(dir: &str, entries: &[(&str, bool, bool)]) -> Directory {
+        let entries = entries.iter().map(|&(name, directory, hidden)| DirEntry {
+            name: name.into(),
+            directory,
+            hidden,
+        });
+        Directory::Ready(
+            entries
+                .map(|entry| Rc::new(Entry::new(dir, entry)))
+                .collect(),
+        )
+    }
+
+    fn names(rows: &[(usize, Row)]) -> Vec<(usize, &str)> {
+        rows.iter()
             .map(|(depth, row)| match row {
                 Row::Item(item) => (*depth, item.name.as_ref()),
                 Row::Hint(_) | Row::Draft => panic!("unexpected row"),
             })
-            .collect::<Vec<_>>();
+            .collect()
+    }
+
+    #[test]
+    fn only_open_branches_are_visible() {
+        let root = [
+            ("src", true, false),
+            (".env", false, true),
+            ("Cargo.toml", false, false),
+        ];
+        let mut open = HashMap::from([(String::new(), ready("", &root))]);
+        let mut rows = Vec::new();
+        flatten("", 0, true, &open, &mut rows);
+        assert_eq!(rows.len(), 3);
+        open.insert("src".into(), ready("src", &[("lib.rs", false, false)]));
+        rows.clear();
+        flatten("", 0, true, &open, &mut rows);
         assert_eq!(
-            names,
-            [
-                (0, "src"),
-                (1, "lib.rs"),
-                (0, ".env"),
-                (0, "Cargo.toml"),
-                (0, "README.md")
-            ]
+            names(&rows),
+            [(0, "src"), (1, "lib.rs"), (0, ".env"), (0, "Cargo.toml")]
         );
+        let Row::Item(lib) = &rows[1].1 else {
+            panic!("expected an entry");
+        };
+        assert_eq!(lib.path, "src/lib.rs");
     }
 
     #[test]
     fn hiding_dotfiles_skips_open_hidden_folders() {
-        let temp = tempfile::tempdir().unwrap();
-        let root = temp.path();
-        let config = root.join(".config");
-        fs::create_dir(&config).unwrap();
-        fs::write(config.join("settings"), "").unwrap();
-        fs::write(root.join(".env"), "").unwrap();
         let open = HashMap::from([
-            (root.to_owned(), directory(root, entries(root))),
-            (config.clone(), directory(&config, entries(&config))),
+            (
+                String::new(),
+                ready("", &[(".config", true, true), (".env", false, true)]),
+            ),
+            (
+                ".config".into(),
+                ready(".config", &[("settings", false, false)]),
+            ),
         ]);
         let mut rows = Vec::new();
-        flatten(root, 0, false, &open, &mut rows);
+        flatten("", 0, false, &open, &mut rows);
         assert!(matches!(rows.as_slice(), [(0, Row::Hint("Empty folder"))]));
         rows.clear();
-        flatten(root, 0, true, &open, &mut rows);
+        flatten("", 0, true, &open, &mut rows);
         assert_eq!(rows.len(), 3);
     }
 
@@ -1363,37 +1309,40 @@ mod tests {
     }
 
     #[test]
-    fn renames_without_overwriting() {
-        let temp = tempfile::tempdir().unwrap();
-        let root = temp.path();
-        fs::write(root.join("a.rs"), "a").unwrap();
-        fs::write(root.join("b.rs"), "b").unwrap();
-        assert!(rename_entry(&root.join("a.rs"), "b.rs").is_err());
-        assert_eq!(fs::read_to_string(root.join("b.rs")).unwrap(), "b");
-        rename_entry(&root.join("a.rs"), "c.rs").unwrap();
-        assert_eq!(fs::read_to_string(root.join("c.rs")).unwrap(), "a");
-        rename_entry(&root.join("c.rs"), "C.rs").unwrap();
-        let names = entries(root).unwrap();
-        assert!(names.iter().any(|entry| entry.name == "C.rs"));
+    fn removed_folders_are_stale() {
+        let mut open = HashMap::from([
+            (
+                String::new(),
+                ready("", &[("kept", true, false), ("gone", true, false)]),
+            ),
+            ("kept".into(), ready("kept", &[])),
+            ("gone".into(), ready("gone", &[("inner", true, false)])),
+            ("gone/inner".into(), ready("gone/inner", &[])),
+        ]);
+        assert!(stale_children("", &open).is_empty());
+        open.insert(String::new(), ready("", &[("kept", true, false)]));
+        assert_eq!(stale_children("", &open), ["gone"]);
     }
 
     #[test]
-    fn removed_folders_are_stale() {
-        let temp = tempfile::tempdir().unwrap();
-        let root = temp.path();
-        for dir in ["kept", "gone", "gone/inner"] {
-            fs::create_dir(root.join(dir)).unwrap();
-        }
-        let read =
-            |dir: &Path| Directory::Ready(entries(dir).unwrap().into_iter().map(Rc::new).collect());
-        let mut open = HashMap::from([
-            (root.to_owned(), read(root)),
-            (root.join("kept"), read(&root.join("kept"))),
-            (root.join("gone"), read(&root.join("gone"))),
-        ]);
-        assert!(stale_children(root, &open).is_empty());
-        fs::remove_dir_all(root.join("gone")).unwrap();
-        open.insert(root.to_owned(), read(root));
-        assert_eq!(stale_children(root, &open), [root.join("gone")]);
+    fn relative_paths() {
+        assert_eq!(join("", "src"), "src");
+        assert_eq!(join("src", "lib.rs"), "src/lib.rs");
+        assert_eq!(parent("src/lib.rs"), Some("src"));
+        assert_eq!(parent("src"), Some(""));
+        assert_eq!(parent(""), None);
+        assert_eq!(file_name("src/lib.rs"), "lib.rs");
+        assert!(is_within("src/lib.rs", "src"));
+        assert!(!is_within("srcs/lib.rs", "src"));
+        assert!(is_within("anything", ""));
+        assert_eq!(
+            absolute(&HostPath::from(r"C:\code\kune"), "src/lib.rs"),
+            r"C:\code\kune\src\lib.rs"
+        );
+        assert_eq!(
+            absolute(&HostPath::from("/home/me/kune/"), "src/lib.rs"),
+            "/home/me/kune/src/lib.rs"
+        );
+        assert_eq!(absolute(&HostPath::from("/home/me"), ""), "/home/me");
     }
 }

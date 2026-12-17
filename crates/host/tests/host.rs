@@ -5,9 +5,9 @@ use std::path::Path;
 use common::*;
 use identity::Identity;
 use protocol::{
-    ClientMessage, Command, DEFAULT_THREAD_TITLE, ErrorCode, HarnessId, HostEvent, HostMessage,
-    HostPath, HostState, ProjectIcon, ProjectId, ProtocolVersion, Reply, Stream, ThreadId,
-    ThreadState, ThreadStatus,
+    ClientMessage, Command, DEFAULT_THREAD_TITLE, DirEntry, ErrorCode, FileMatch, FileRoot,
+    HarnessId, HostEvent, HostMessage, HostPath, HostState, ProjectIcon, ProjectId,
+    ProtocolVersion, Reply, Stream, ThreadId, ThreadState, ThreadStatus,
 };
 
 #[tokio::test]
@@ -501,6 +501,197 @@ async fn browsing_folders_lists_visible_ones_sorted() {
     assert_eq!(relative.code, ErrorCode::InvalidRequest);
     let home = client.request(Command::BrowseFolders { path: None }).await;
     assert!(matches!(home, Ok(Reply::Folders { .. })), "{home:?}");
+    host.shutdown().await;
+}
+
+#[tokio::test]
+async fn file_commands_work_inside_the_project_only() {
+    let (_dir, host) = start();
+    let mut client = Client::connect(&host).await;
+    let folder = tempfile::tempdir().unwrap();
+    let project = client.create_project(folder.path()).await.unwrap();
+    let root = FileRoot {
+        project_id: project.id,
+        thread_id: None,
+    };
+    let create = |path: &str, directory| Command::CreateEntry {
+        root,
+        path: path.into(),
+        directory,
+    };
+    let list = |path: &str| Command::ListDirectory {
+        root,
+        path: path.into(),
+    };
+    let rename = |path: &str, name: &str| Command::RenameEntry {
+        root,
+        path: path.into(),
+        name: name.into(),
+    };
+    let entry = |name: &str, directory, hidden| DirEntry {
+        name: name.into(),
+        directory,
+        hidden,
+    };
+
+    client.ok(create("src/lib.rs", false)).await.unwrap();
+    client.ok(create("src/other.rs", false)).await.unwrap();
+    client.ok(create(".env", false)).await.unwrap();
+    client.ok(create("docs", true)).await.unwrap();
+    std::fs::create_dir(folder.path().join(".git")).unwrap();
+    let exists = client.ok(create("src/lib.rs", false)).await.unwrap_err();
+    assert_eq!(exists.code, ErrorCode::InvalidState);
+    assert_eq!(
+        client.request(list("")).await,
+        Ok(Reply::Entries {
+            entries: vec![
+                entry("docs", true, false),
+                entry("src", true, false),
+                entry(".env", false, true),
+            ]
+        })
+    );
+
+    client.ok(rename("src/lib.rs", "main.rs")).await.unwrap();
+    let taken = client
+        .ok(rename("src/main.rs", "other.rs"))
+        .await
+        .unwrap_err();
+    assert_eq!(taken.code, ErrorCode::InvalidState);
+    client.ok(rename("src/other.rs", "Other.rs")).await.unwrap();
+    assert_eq!(
+        client.request(list("src")).await,
+        Ok(Reply::Entries {
+            entries: vec![
+                entry("main.rs", false, false),
+                entry("Other.rs", false, false),
+            ]
+        })
+    );
+    assert_eq!(
+        client
+            .request(Command::SearchFiles {
+                root,
+                query: "MAIN".into(),
+                show_hidden: false,
+            })
+            .await,
+        Ok(Reply::FileMatches {
+            matches: vec![FileMatch {
+                path: "src/main.rs".into(),
+                hidden: false,
+            }],
+            truncated: false,
+            incomplete: false,
+        })
+    );
+
+    for command in [
+        list(".."),
+        list("src/../.."),
+        create("../outside", false),
+        rename("src/main.rs", "../main.rs"),
+        rename("", "renamed"),
+        Command::TrashEntry {
+            root,
+            path: String::new(),
+        },
+    ] {
+        let error = client.request(command.clone()).await.unwrap_err();
+        assert_eq!(error.code, ErrorCode::InvalidRequest, "{command:?}");
+    }
+    let missing = client
+        .ok(Command::TrashEntry {
+            root,
+            path: "missing".into(),
+        })
+        .await
+        .unwrap_err();
+    assert_eq!(missing.code, ErrorCode::NotFound);
+    let elsewhere = FileRoot {
+        project_id: ProjectId::generate(),
+        thread_id: None,
+    };
+    let unknown = client
+        .request(Command::ListDirectory {
+            root: elsewhere,
+            path: String::new(),
+        })
+        .await
+        .unwrap_err();
+    assert_eq!(unknown.code, ErrorCode::NotFound);
+    host.shutdown().await;
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn file_commands_refuse_links_that_lead_outside() {
+    let (_dir, host) = start();
+    let mut client = Client::connect(&host).await;
+    let folder = tempfile::tempdir().unwrap();
+    let outside = tempfile::tempdir().unwrap();
+    std::os::unix::fs::symlink(outside.path(), folder.path().join("out")).unwrap();
+    let project = client.create_project(folder.path()).await.unwrap();
+    let root = FileRoot {
+        project_id: project.id,
+        thread_id: None,
+    };
+    let listed = client
+        .request(Command::ListDirectory {
+            root,
+            path: "out".into(),
+        })
+        .await
+        .unwrap_err();
+    assert_eq!(listed.code, ErrorCode::Forbidden);
+    let created = client
+        .ok(Command::CreateEntry {
+            root,
+            path: "out/file".into(),
+            directory: false,
+        })
+        .await
+        .unwrap_err();
+    assert_eq!(created.code, ErrorCode::Forbidden);
+    assert!(!outside.path().join("file").exists());
+    host.shutdown().await;
+}
+
+#[tokio::test]
+async fn watching_files_reports_changes() {
+    let (_dir, host) = start();
+    let mut client = Client::connect(&host).await;
+    let folder = tempfile::tempdir().unwrap();
+    let project = client.create_project(folder.path()).await.unwrap();
+    let root = FileRoot {
+        project_id: project.id,
+        thread_id: None,
+    };
+    client
+        .send(ClientMessage::Subscribe {
+            stream: Stream::Files { root },
+            since: None,
+        })
+        .await;
+    // Handled after the subscription, so the watch is on by the time it answers.
+    client
+        .request(Command::ListDirectory {
+            root,
+            path: String::new(),
+        })
+        .await
+        .unwrap();
+    std::fs::write(folder.path().join("new.txt"), "").unwrap();
+    loop {
+        if let HostMessage::FilesChanged {
+            root: got, paths, ..
+        } = client.next().await
+            && got == root
+            && paths.iter().any(|path| path == "new.txt")
+        {
+            break;
+        }
+    }
     host.shutdown().await;
 }
 

@@ -3,6 +3,7 @@ mod commands;
 mod config;
 mod connection;
 mod error;
+mod files;
 mod git;
 mod harness;
 mod host;

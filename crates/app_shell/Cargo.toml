@@ -7,15 +7,13 @@ edition.workspace = true
 account = { path = "../account" }
 assets = { path = "../assets" }
 gpui.workspace = true
-file_search = { path = "../file_search" }
-futures.workspace = true
-notify.workspace = true
 tracing.workspace = true
-trash.workspace = true
+client = { path = "../client" }
 command_palette = { path = "../command_palette" }
 devices = { path = "../devices" }
 keymap = { path = "../keymap" }
 platform = { path = "../platform" }
+protocol = { path = "../protocol" }
 settings = { path = "../settings" }
 settings_ui = { path = "../settings_ui" }
 sidebar = { path = "../sidebar" }
@@ -23,6 +21,3 @@ theme = { path = "../theme" }
 thread_view = { path = "../thread_view" }
 ui = { path = "../ui" }
 workspace = { path = "../workspace" }
-
-[dev-dependencies]
-tempfile.workspace = true

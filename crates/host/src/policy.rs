@@ -47,6 +47,11 @@ pub(crate) fn check(caller: Caller, command: &Command) -> Result<(), HostError> 
         | Command::UpdateHarness { .. }
         | Command::ListSkills { .. }
         | Command::BrowseFolders { .. }
+        | Command::ListDirectory { .. }
+        | Command::SearchFiles { .. }
+        | Command::CreateEntry { .. }
+        | Command::RenameEntry { .. }
+        | Command::TrashEntry { .. }
         | Command::Unknown => Ok(()),
     }
 }
@@ -54,8 +59,8 @@ pub(crate) fn check(caller: Caller, command: &Command) -> Result<(), HostError> 
 #[cfg(test)]
 mod tests {
     use protocol::{
-        ApprovalDecision, ApprovalId, ErrorCode, HarnessId, HostPath, ItemId, ProjectId, RunConfig,
-        ThreadId,
+        ApprovalDecision, ApprovalId, ErrorCode, FileRoot, HarnessId, HostPath, ItemId, ProjectId,
+        RunConfig, ThreadId,
     };
 
     use super::*;
@@ -68,6 +73,10 @@ mod tests {
 
     fn every_command() -> Vec<Command> {
         let harness = HarnessId::CLAUDE_CODE;
+        let root = FileRoot {
+            project_id: ProjectId::generate(),
+            thread_id: None,
+        };
         let project_id = ProjectId::generate();
         let thread_id = ThreadId::generate();
         vec![
@@ -149,6 +158,29 @@ mod tests {
                 project_id,
             },
             Command::BrowseFolders { path: None },
+            Command::ListDirectory {
+                root,
+                path: String::new(),
+            },
+            Command::SearchFiles {
+                root,
+                query: "lib".into(),
+                show_hidden: false,
+            },
+            Command::CreateEntry {
+                root,
+                path: "new.rs".into(),
+                directory: false,
+            },
+            Command::RenameEntry {
+                root,
+                path: "new.rs".into(),
+                name: "old.rs".into(),
+            },
+            Command::TrashEntry {
+                root,
+                path: "old.rs".into(),
+            },
             Command::Unknown,
         ]
     }

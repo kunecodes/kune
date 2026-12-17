@@ -1,15 +1,19 @@
-use std::path::{Path, PathBuf};
+use std::time::Duration;
 
+use client::{Client, FileMatches};
 use gpui::{
     App, AppContext, Context, Div, Entity, EventEmitter, Focusable, InteractiveElement,
     IntoElement, KeyBinding, MouseButton, ParentElement, Render, ScrollStrategy,
     StatefulInteractiveElement, Styled, Task, UniformListScrollHandle, Window, actions, div, img,
     prelude::FluentBuilder, px, uniform_list,
 };
+use protocol::{FileMatch, FileRoot};
 use theme::ActiveTheme;
 use ui::{Color, Popover, Scrollbar, Side, Text, TextInput, TextInputEvent, TextSize};
 
 const TABS: [&str; 2] = ["All", "Files"];
+// Typing pauses this long before a search goes to the host; an empty one goes at once.
+const SEARCH_DELAY: Duration = Duration::from_millis(140);
 
 actions!(
     mention_menu,
@@ -38,9 +42,9 @@ pub(crate) struct MentionMenu {
     pending_enter: bool,
     open: bool,
     focus_search: bool,
-    root: Option<PathBuf>,
+    files: Option<(Client, FileRoot)>,
     task: Option<Task<()>>,
-    matches: Option<file_search::Matches>,
+    matches: Option<FileMatches>,
     scroll: UniformListScrollHandle,
 }
 
@@ -65,7 +69,7 @@ impl MentionMenu {
         .detach();
         Self {
             search,
-            root: None,
+            files: None,
             task: None,
             matches: None,
             scroll: UniformListScrollHandle::new(),
@@ -78,8 +82,8 @@ impl MentionMenu {
         }
     }
 
-    pub(crate) fn open(&mut self, root: Option<PathBuf>, cx: &mut Context<Self>) {
-        self.root = root;
+    pub(crate) fn open(&mut self, files: Option<(Client, FileRoot)>, cx: &mut Context<Self>) {
+        self.files = files;
         self.matches = None;
         self.search.update(cx, |input, cx| input.set_text("", cx));
         self.active = 0;
@@ -91,10 +95,20 @@ impl MentionMenu {
     fn refresh(&mut self, cx: &mut Context<Self>) {
         self.pending_steps = 0;
         self.pending_enter = false;
-        self.task = self.root.clone().map(|root| {
+        self.task = self.files.clone().map(|(client, root)| {
             let query = self.search.read(cx).value().trim().to_owned();
             cx.spawn(async move |this, cx| {
-                let matches = file_search::search(root, query, cx).await;
+                if !query.is_empty() {
+                    cx.background_executor().timer(SEARCH_DELAY).await;
+                }
+                let search = cx.update(|cx| client.search_files(root, query, true, cx));
+                let matches = search.await.unwrap_or_else(|error| {
+                    tracing::debug!(%error, "couldn't search the project's files");
+                    FileMatches {
+                        incomplete: true,
+                        ..FileMatches::default()
+                    }
+                });
                 this.update(cx, |this, cx| {
                     this.scroll = UniformListScrollHandle::new();
                     this.selected = 0;
@@ -119,7 +133,7 @@ impl MentionMenu {
             self.pending_steps += direction;
             return;
         }
-        let count = self.matches.as_ref().map_or(0, |m| m.paths.len());
+        let count = self.matches.as_ref().map_or(0, |m| m.matches.len());
         if count == 0 {
             return;
         }
@@ -137,13 +151,11 @@ impl MentionMenu {
         let Some(path) = self
             .matches
             .as_ref()
-            .and_then(|m| m.paths.get(self.selected))
+            .and_then(|m| m.matches.get(self.selected))
         else {
             return;
         };
-        let path = path
-            .to_string_lossy()
-            .replace(std::path::MAIN_SEPARATOR, "/");
+        let path = path.path.clone();
         self.close(cx);
         cx.emit(FilePicked(path));
     }
@@ -166,13 +178,13 @@ impl MentionMenu {
                 .child(Text::new(text).size(TextSize::Small).color(Color::Muted))
         };
         let Some(matches) = &self.matches else {
-            return area.child(hint(if self.root.is_some() {
+            return area.child(hint(if self.files.is_some() {
                 "Searching…"
             } else {
                 "Project unavailable"
             }));
         };
-        let count = matches.paths.len();
+        let count = matches.matches.len();
         if count == 0 && !matches.incomplete {
             return area.child(hint("No matching files"));
         }
@@ -189,7 +201,7 @@ impl MentionMenu {
                     };
                     let selection = this.task.is_none().then_some(this.selected);
                     range
-                        .map(|i| file_row(i, &matches.paths[i], selection, cx))
+                        .map(|i| file_row(i, &matches.matches[i], selection, cx))
                         .collect()
                 }),
             )
@@ -216,8 +228,8 @@ impl MentionMenu {
         }
         let hover = cx.theme().colors.hover;
         let count = match &self.matches {
-            Some(m) if m.truncated => format!("{}+", m.paths.len()),
-            Some(m) => m.paths.len().to_string(),
+            Some(m) if m.truncated => format!("{}+", m.matches.len()),
+            Some(m) => m.matches.len().to_string(),
             None => "0".into(),
         };
         let tabs = TABS.into_iter().enumerate().map(|(index, label)| {
@@ -309,12 +321,11 @@ impl Render for MentionMenu {
 
 fn file_row(
     index: usize,
-    path: &Path,
+    file: &FileMatch,
     selection: Option<usize>,
     cx: &Context<MentionMenu>,
 ) -> impl IntoElement + use<> {
-    let name = path.file_name().unwrap().to_string_lossy();
-    let parent = path.parent().unwrap().to_string_lossy();
+    let (parent, name) = file.path.rsplit_once('/').unwrap_or(("", &file.path));
     let hover = cx.theme().colors.hover;
     div()
         .id(("mention-file", index))
@@ -343,13 +354,13 @@ fn file_row(
             }
         })
         .child(
-            img(assets::file_icon(&name, false))
+            img(assets::file_icon(name, false))
                 .size(px(16.))
                 .flex_none(),
         )
         .child(
             div().min_w_0().max_w_full().child(
-                Text::new(name.into_owned())
+                Text::new(name.to_owned())
                     .size(TextSize::Small)
                     .truncate(true),
             ),
@@ -358,7 +369,7 @@ fn file_row(
         .when(!parent.is_empty(), |row| {
             row.child(
                 div().min_w_0().max_w(px(210.)).child(
-                    Text::new(parent.into_owned())
+                    Text::new(parent.to_owned())
                         .size(TextSize::XSmall)
                         .color(Color::Muted)
                         .truncate(true),
@@ -369,7 +380,75 @@ fn file_row(
 
 #[cfg(test)]
 mod tests {
+    use std::{path::Path, sync::Arc};
+
+    use client::{ClientInfo, ConnectionStatus, HostInfo, Transport, TransportError};
+    use futures::{FutureExt, future::BoxFuture};
+    use gpui::{Entity, TestAppContext};
+    use host::{Host, HostConfig};
+    use identity::Identity;
+    use tempfile::TempDir;
+
     use super::*;
+
+    struct InProcess(Arc<Host>);
+
+    impl Transport for InProcess {
+        fn connect(&self) -> BoxFuture<'static, Result<client::Connection, TransportError>> {
+            let host::Connection { tx, rx } = self.0.connect();
+            futures::future::ready(Ok(client::Connection { tx, rx })).boxed()
+        }
+    }
+
+    // This device's host, with a project in each folder.
+    async fn host_with(
+        folders: &[&Path],
+        cx: &mut TestAppContext,
+    ) -> (TempDir, Vec<(Client, FileRoot)>) {
+        // The host answers from its own threads.
+        cx.executor().allow_parking();
+        let dir = tempfile::tempdir().unwrap();
+        let identity = Identity::load_or_create_in(dir.path()).unwrap();
+        let info = ClientInfo {
+            device_id: identity.id(),
+            name: "test".into(),
+            version: "0.0.0".into(),
+        };
+        let host_info = HostInfo {
+            id: identity.id(),
+            name: "test host".into(),
+            local: true,
+        };
+        let config = HostConfig::new(identity, dir.path().join("host.db"));
+        let host = Arc::new(Host::start(config).unwrap());
+        cx.update(|cx| client::init(host_info, InProcess(host), info, cx));
+        let status = cx.update(|cx| Client::local(cx).status());
+        cx.condition(&status, |status, _| {
+            matches!(status, ConnectionStatus::Connected { .. })
+        })
+        .await;
+        let mut roots = Vec::new();
+        for folder in folders {
+            let client = cx.update(|cx| Client::local(cx));
+            let created = cx.update(|cx| client.create_project((*folder).into(), None, cx));
+            let project = created.await.unwrap();
+            let root = FileRoot {
+                project_id: project.id,
+                thread_id: None,
+            };
+            roots.push((client, root));
+        }
+        (dir, roots)
+    }
+
+    async fn searched(menu: &Entity<MentionMenu>, cx: &mut TestAppContext) {
+        cx.condition(menu, |menu, _| menu.task.is_none()).await;
+    }
+
+    fn paths(menu: &MentionMenu, _: &App) -> Vec<String> {
+        let matches = &menu.matches.as_ref().unwrap().matches;
+        matches.iter().map(|file| file.path.clone()).collect()
+    }
 
     fn setup(cx: &mut gpui::TestAppContext) {
         cx.update(|cx| {
@@ -397,15 +476,16 @@ mod tests {
     }
 
     #[gpui::test]
-    fn arrows_wrap_scroll_and_ignore_empty_results(cx: &mut gpui::TestAppContext) {
+    async fn arrows_wrap_scroll_and_ignore_empty_results(cx: &mut TestAppContext) {
         setup(cx);
         let project = tempfile::tempdir().unwrap();
         for i in 0..20 {
             std::fs::write(project.path().join(format!("{i}.rs")), "").unwrap();
         }
+        let (_host, roots) = host_with(&[project.path()], cx).await;
         let (menu, cx) = cx.add_window_view(MentionMenu::new);
-        menu.update(cx, |menu, cx| menu.open(Some(project.path().into()), cx));
-        cx.run_until_parked();
+        menu.update(cx, |menu, cx| menu.open(Some(roots[0].clone()), cx));
+        searched(&menu, cx).await;
         cx.simulate_keystrokes("up");
         menu.read_with(cx, |menu, _| {
             assert_eq!(menu.selected, 19);
@@ -418,18 +498,17 @@ mod tests {
         });
         cx.simulate_input("absent");
         cx.simulate_keystrokes("down enter");
-        cx.executor()
-            .advance_clock(std::time::Duration::from_millis(150));
-        cx.run_until_parked();
+        cx.executor().advance_clock(SEARCH_DELAY);
+        searched(&menu, cx).await;
         cx.simulate_keystrokes("up enter");
         menu.read_with(cx, |menu, _| {
-            assert!(menu.matches.as_ref().unwrap().paths.is_empty());
+            assert!(menu.matches.as_ref().unwrap().matches.is_empty());
             assert!(menu.open);
         });
     }
 
     #[gpui::test]
-    fn searches_only_the_open_project(cx: &mut gpui::TestAppContext) {
+    async fn searches_only_the_open_project(cx: &mut TestAppContext) {
         setup(cx);
         let project = tempfile::tempdir().unwrap();
         let other = tempfile::tempdir().unwrap();
@@ -438,27 +517,24 @@ mod tests {
             std::fs::write(project.path().join(path), "").unwrap();
         }
         std::fs::write(other.path().join("other.rs"), "").unwrap();
+        let (_host, roots) = host_with(&[project.path(), other.path()], cx).await;
         let (menu, cx) = cx.add_window_view(MentionMenu::new);
-        let paths = |menu: &MentionMenu, _: &App| menu.matches.as_ref().unwrap().paths.clone();
-        menu.update(cx, |menu, cx| menu.open(Some(project.path().into()), cx));
-        cx.run_until_parked();
+        menu.update(cx, |menu, cx| menu.open(Some(roots[0].clone()), cx));
+        searched(&menu, cx).await;
         assert_eq!(menu.read_with(cx, paths).len(), 2);
         cx.simulate_input("s");
         cx.simulate_input("rc");
-        cx.executor()
-            .advance_clock(std::time::Duration::from_millis(150));
-        cx.run_until_parked();
-        assert_eq!(menu.read_with(cx, paths), [Path::new("src/main.rs")]);
+        cx.executor().advance_clock(SEARCH_DELAY);
+        searched(&menu, cx).await;
+        assert_eq!(menu.read_with(cx, paths), ["src/main.rs"]);
         cx.simulate_keystrokes("backspace backspace backspace");
-        cx.run_until_parked();
+        searched(&menu, cx).await;
         assert_eq!(menu.read_with(cx, paths).len(), 2);
         cx.simulate_input("notes");
         cx.simulate_keystrokes("escape");
-        menu.update(cx, |menu, cx| menu.open(Some(other.path().into()), cx));
-        cx.executor()
-            .advance_clock(std::time::Duration::from_millis(150));
-        cx.run_until_parked();
-        assert_eq!(menu.read_with(cx, paths), [Path::new("other.rs")]);
+        menu.update(cx, |menu, cx| menu.open(Some(roots[1].clone()), cx));
+        searched(&menu, cx).await;
+        assert_eq!(menu.read_with(cx, paths), ["other.rs"]);
     }
 
     #[gpui::test]

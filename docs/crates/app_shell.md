@@ -91,32 +91,33 @@ cx.open_window(options, |window, cx| cx.new(|cx| AppShell::new(window, cx)))
 
 ## File tree
 
-`file_tree.rs` shows the active tab's local worktree or project root. The panel opens by default and stays to the right of the right sidebar even when that sidebar is maximized. The eye button beside Refresh toggles hidden files and folders in both the tree and its search results without collapsing expanded folders. Dot-prefixed names and entries with the Windows hidden attribute are hidden by default. The panel width, visibility and hidden-file preference are saved in device settings.
+`file_tree.rs` shows the active tab's worktree or project root (`Workspace::active_files`), on whichever host the tab is: every read and change goes through that host's `Client` (the file commands on a `FileRoot`, with paths relative to it), for this device's projects too. The panel opens by default and stays to the right of the right sidebar even when that sidebar is maximized. The eye button beside Refresh toggles hidden files and folders in both the tree and its search results without collapsing expanded folders. Dot-prefixed names and entries with the Windows hidden attribute are hidden by default. The panel width, visibility and hidden-file preference are saved in device settings.
 
-File and folder rows show a pointer cursor and a rounded highlight inset 5px from both sides on hover. Only folders respond to clicks. Directory reads run in the background, skip `.git`, and sort folders first. The list renders visible rows with [Symbols icons](assets.md). Refresh reloads from the root. Switching roots or hiding the panel discards the old listing.
+File and folder rows show a pointer cursor and a rounded highlight inset 5px from both sides on hover. Only folders respond to clicks. Each folder is listed by the host (`list_directory`: no `.git`, folders first); one it can't list (offline, or a link leading outside the project) shows "Cannot read folder". The list renders visible rows with [Symbols icons](assets.md). Refresh reloads from the root. Switching roots or hiding the panel discards the old listing.
 
-A `notify` watcher keeps the tree current: events are batched for 100 ms, then each open folder that changed (or holds a changed entry) is re-read in the background and swapped in without a loading state. Open folders that disappear are closed. Access and content/metadata-only events are ignored; watcher errors and rescan flags re-read every open folder. On Linux (inotify) each open folder gets its own non-recursive watch, dropped when it closes; elsewhere one recursive watch covers the root. Search results don't follow changes; Refresh reruns them.
+The host watches the root (`Client::watch_files`, see [host](host.md#connections)) and reports changed paths; each open folder that changed (or holds a changed entry) is re-read and swapped in without a loading state. Open folders that disappear are closed. A `rescan` (the host's watcher lost track, or the client reconnected) re-reads every open folder. Search results don't follow changes; Refresh reruns them.
 
 Both context menus include Show Hidden Files and Refresh, the former checked when the eye toggle is on; they have a fixed width so the check doesn't resize them. Hidden files and folders use muted names in the tree and search results.
 
 Context menus (right click):
 
 - Empty space in the list: the root's menu: New File, New Folder, Copy Path (absolute), Refresh (same as the header button).
-- A file or folder row, or a search result (a file), keeps the hover background while its menu is open: New File, New Folder (inside a folder, next to a file), Reveal in File Explorer / Finder / File Manager (`cx.reveal_path`), Add to Chat, Copy Path, Copy Relative Path (to the root, native separators), Rename, Delete….
+- A file or folder row, or a search result (a file), keeps the hover background while its menu is open: New File, New Folder (inside a folder, next to a file), Reveal in File Explorer / Finder / File Manager (`cx.reveal_path`), Add to Chat, Copy Path, Copy Relative Path (to the root, `/` between names), Rename, Delete….
+- Reveal and Copy Path only show for this device's projects: another host's path means nothing here.
 
 New File / New Folder clear any search, open the folders down to the target, and put an inline name field (bordered, transparent background) at the top of that folder's listing; it's focused once its row exists (after the folder loads) and scrolled into view. Enter or blur creates it (missing parent folders included, so `a/b.rs` works), Escape cancels. Empty names do nothing; names that aren't plain relative paths (`..`, absolute, `.`) are rejected with a log warning. An existing file is never overwritten.
 
 Rename swaps the row's name for the same kind of field, all selected; Enter or blur renames, Escape cancels. One path component only; an existing name is refused (a case-only rename is allowed). A renamed open folder closes. Starting one edit cancels the other.
 
-Delete asks first in a small modal ("Delete “name”?", Cancel / Delete) and then moves the entry to the Trash / Recycle Bin (`trash` crate), never deleting outright.
+Delete asks first in a small modal ("Delete “name”?", Cancel / Delete) and then has the host move the entry to its trash, never deleting outright; for another device the dialog says "the trash on Gaming PC".
 
 Add to Chat inserts the path as a mention pill (`ThreadView::mention_path`, `/`-separated, relative to the root) into the active tab's composer and focuses it.
 
-File operations run in the background, log failures, and re-read the parent folder right away instead of waiting for the watcher.
+File operations go to the host (`create_entry`, `rename_entry`, `trash_entry`, which refuse anything outside the root), log failures, and re-read the parent folder right away instead of waiting for the watcher.
 
 A medium search field with a standard border and transparent background sits below the project header. Search checks filenames and relative paths across the active root, including collapsed folders. It skips `.git`, respects ignore files, and never reads file contents for matches. Each space-separated term must occur somewhere in the path. Matching ignores case and accepts both slash styles.
 
-The background search starts after 140 ms without edits. It shows up to 500 files, ranking exact filenames first. Each result shows its parent folder and has a full relative path tooltip. Clearing the field restores the tree and its scroll position. Escape clears the query. Refresh reruns the query, as does switching roots.
+The host's `SearchFiles` ([`file_search`](file_search.md)) runs after 140 ms without edits; a failed search shows "Couldn’t search all folders". It shows up to 500 files, ranking exact filenames first. Each result shows its parent folder and has a full relative path tooltip. Clearing the field restores the tree and its scroll position. Escape clears the query. Refresh reruns the query, as does switching roots.
 
 ## Right sidebar
 
@@ -139,6 +140,6 @@ The background search starts after 140 ms without edits. It shows up to 500 file
 ## Dependencies
 
 - `gpui`
-- [`file_search`](file_search.md)
-- `futures`, `notify`, `tracing`
+- [`client`](client.md), [`protocol`](protocol.md)
+- `tracing`
 - [`assets`](assets.md), [`command_palette`](command_palette.md), [`devices`](devices.md), [`keymap`](keymap.md), [`platform`](platform.md), [`settings`](settings.md), [`settings_ui`](settings_ui.md), [`sidebar`](sidebar.md), [`theme`](theme.md), [`thread_view`](thread_view.md), [`ui`](ui.md), [`workspace`](workspace.md)

@@ -5,6 +5,7 @@ use crate::{
     error::ProtocolError,
     event::{HostEvent, ThreadDelta, ThreadEvent},
     ids::{DeviceId, RequestId, Seq, ThreadId},
+    model::FileRoot,
     state::{HostState, ThreadState},
     version::ProtocolVersion,
 };
@@ -76,6 +77,14 @@ pub enum HostMessage {
         thread_id: ThreadId,
         delta: ThreadDelta,
     },
+    // Added in 0.19. Entries that changed under a watched root, relative to it. `rescan`: the
+    // host lost track, so anything shown may be stale.
+    FilesChanged {
+        root: FileRoot,
+        paths: Vec<String>,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        rescan: bool,
+    },
     Pong,
     #[serde(other)]
     Unknown,
@@ -87,6 +96,10 @@ pub enum Stream {
     Host,
     Thread {
         thread_id: ThreadId,
+    },
+    // Added in 0.19. `FilesChanged` while a root's files change; nothing comes first.
+    Files {
+        root: FileRoot,
     },
     #[serde(other)]
     Unknown,

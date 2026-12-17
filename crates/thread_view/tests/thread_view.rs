@@ -12,7 +12,7 @@ use client::{
     Client, ClientInfo, Connection, ConnectionStatus, HostInfo, Transport, TransportError,
 };
 use futures::{FutureExt, future::BoxFuture};
-use gpui::{ClipboardItem, Image, ImageFormat, TestAppContext};
+use gpui::{ClipboardItem, Image, ImageFormat, TestAppContext, VisualTestContext};
 use host::{FakeHarness, Host, HostConfig};
 use identity::Identity;
 use protocol::{
@@ -151,6 +151,14 @@ async fn setup_with(harness: FakeHarness, cut: Option<Cut>, cx: &mut TestAppCont
     }
 }
 
+// The mention menu's files come from the host, which answers from its own threads.
+fn settle(cx: &mut VisualTestContext) {
+    for _ in 0..10 {
+        std::thread::sleep(Duration::from_millis(10));
+        cx.run_until_parked();
+    }
+}
+
 fn assistant(text: &str) -> ItemKind {
     ItemKind::AssistantMessage { text: text.into() }
 }
@@ -239,7 +247,7 @@ async fn clicking_a_file_inserts_that_row_and_refocuses_the_draft(cx: &mut TestA
     view.update_in(cx, |view, window, cx| view.focus_composer(window, cx));
     cx.simulate_input("Review ");
     cx.simulate_input("@");
-    cx.run_until_parked();
+    settle(cx);
     let row = cx.debug_bounds("mention-file-1").unwrap();
     cx.simulate_click(row.center(), Default::default());
     let pill = cx.debug_bounds("input-pill-7").unwrap();
@@ -309,6 +317,7 @@ async fn file_pills_move_wrap_and_undo_as_one_unit(cx: &mut TestAppContext) {
     view.update_in(cx, |view, window, cx| view.focus_composer(window, cx));
     cx.simulate_input("@");
     cx.simulate_keystrokes("enter");
+    settle(cx);
     let first = cx.debug_bounds("input-pill-0").unwrap();
     assert!(first.size.width <= gpui::px(220.));
     cx.simulate_keystrokes("left left");
@@ -326,6 +335,7 @@ async fn file_pills_move_wrap_and_undo_as_one_unit(cx: &mut TestAppContext) {
     for _ in 0..5 {
         cx.simulate_input("@");
         cx.simulate_keystrokes("enter");
+        settle(cx);
     }
     let last = cx.debug_bounds("input-pill-229").unwrap();
     assert!(last.top() > cx.debug_bounds("input-pill-4").unwrap().top());
@@ -358,6 +368,7 @@ async fn arrows_and_enter_insert_a_mention_at_the_caret(cx: &mut TestAppContext)
     cx.simulate_keystrokes("left left left");
     cx.simulate_input("@");
     cx.simulate_keystrokes("up down down enter");
+    settle(cx);
     assert!(view.read_with(cx, |view, _| view.thread_id().is_none()));
     cx.simulate_keystrokes(if cfg!(target_os = "macos") {
         "cmd-z"
@@ -369,9 +380,10 @@ async fn arrows_and_enter_insert_a_mention_at_the_caret(cx: &mut TestAppContext)
     cx.simulate_keystrokes("enter");
     cx.executor()
         .advance_clock(std::time::Duration::from_millis(150));
-    cx.run_until_parked();
+    settle(cx);
     cx.simulate_input("@");
     cx.simulate_keystrokes("up down down enter");
+    settle(cx);
     cx.simulate_keystrokes("enter");
     cx.condition(&view, |view, cx| {
         view.store()

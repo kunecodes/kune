@@ -5,7 +5,9 @@ edition.workspace = true
 
 [dependencies]
 base64.workspace = true
+file_search = { path = "../file_search" }
 identity = { path = "../identity" }
+notify.workspace = true
 protocol = { path = "../protocol" }
 rusqlite.workspace = true
 rustls.workspace = true
@@ -14,6 +16,7 @@ serde_json.workspace = true
 thiserror.workspace = true
 tokio = { workspace = true, features = ["rt-multi-thread", "sync", "macros", "process", "io-util", "time"] }
 tracing.workspace = true
+trash.workspace = true
 ureq.workspace = true
 uuid.workspace = true
 which.workspace = true

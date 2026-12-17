@@ -20,8 +20,8 @@ use markdown::Markdown;
 use model_picker::ModelPicker;
 use protocol::{
     Access, Approval, ApprovalDecision, ApprovalId, AttachmentKind, ContentBlock,
-    DEFAULT_THREAD_TITLE, HarnessId, HarnessInfo, HostPath, Item, ItemId, ItemKind, ItemStatus,
-    ProjectId, RunConfig, Skill, ThreadId,
+    DEFAULT_THREAD_TITLE, FileRoot, HarnessId, HarnessInfo, HostPath, Item, ItemId, ItemKind,
+    ItemStatus, ProjectId, RunConfig, Skill, ThreadId,
 };
 use settings::{ChatWidth, SendKey, Settings, SyncedSettings};
 use theme::ActiveTheme;
@@ -402,11 +402,9 @@ impl ThreadView {
                 |this, _, event, window, cx| match event {
                     TextInputEvent::Submitted => this.send(cx),
                     TextInputEvent::WordTriggered('@') => {
-                        // File search reads this device's disk; a remote host's files wait
-                        // for the host to list them.
-                        let root =
-                            (this.root(cx).filter(|_| this.client.is_local())).map(PathBuf::from);
-                        this.mention_menu.update(cx, |menu, cx| menu.open(root, cx))
+                        let files = (this.files(cx)).map(|(root, _)| (this.client.clone(), root));
+                        this.mention_menu
+                            .update(cx, |menu, cx| menu.open(files, cx))
                     }
                     TextInputEvent::WordTriggered('/') => {
                         let commands = this.slash_commands(cx);
@@ -681,20 +679,34 @@ impl ThreadView {
             .copied()
     }
 
-    // The folder the thread runs in, for showing paths relative to it.
-    fn root(&self, cx: &App) -> Option<String> {
+    // The folder the thread runs in, on its host: its worktree, or its project's folder. Only
+    // a worktree gets the thread in its root, so a project's threads share one otherwise.
+    pub fn files(&self, cx: &App) -> Option<(FileRoot, HostPath)> {
         let host = self.host_store.read(cx);
         let project_id = match &self.mode {
             Mode::Draft(draft) => draft.project_id,
             Mode::Thread(opened) => {
                 let thread = host.thread(opened.thread_id)?;
                 if let Some(tree) = &thread.worktree {
-                    return Some(tree.path.to_string());
+                    let root = FileRoot {
+                        project_id: thread.project_id,
+                        thread_id: Some(thread.id),
+                    };
+                    return Some((root, tree.path.clone()));
                 }
                 thread.project_id
             }
         };
-        Some(host.project(project_id)?.root.to_string())
+        let root = FileRoot {
+            project_id,
+            thread_id: None,
+        };
+        Some((root, host.project(project_id)?.root.clone()))
+    }
+
+    // For showing paths relative to it.
+    fn root(&self, cx: &App) -> Option<String> {
+        self.files(cx).map(|(_, path)| path.to_string())
     }
 
     fn update_turn_status(&mut self, now: Instant, cx: &mut Context<Self>) {

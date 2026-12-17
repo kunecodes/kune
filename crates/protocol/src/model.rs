@@ -44,6 +44,32 @@ impl From<&str> for HostPath {
     }
 }
 
+// Added in 0.19. Where the file commands work: a project's folder, or with `thread_id` that
+// thread's worktree (the project's folder when it has none). Paths in them are relative to it,
+// with `/` between names; "" is the root itself.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, Serialize, Deserialize)]
+pub struct FileRoot {
+    pub project_id: ProjectId,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub thread_id: Option<ThreadId>,
+}
+
+// Added in 0.19.
+#[derive(Clone, PartialEq, Eq, Debug, Serialize, Deserialize)]
+pub struct DirEntry {
+    pub name: String,
+    pub directory: bool,
+    // A dot name, or the Windows hidden attribute.
+    pub hidden: bool,
+}
+
+// Added in 0.19.
+#[derive(Clone, PartialEq, Eq, Debug, Serialize, Deserialize)]
+pub struct FileMatch {
+    pub path: String,
+    pub hidden: bool,
+}
+
 pub const DEFAULT_THREAD_TITLE: &str = "New thread";
 
 /// A string, not an enum, so a newer host can offer harnesses an older client doesn't know.

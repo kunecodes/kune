@@ -3,8 +3,8 @@ use serde::{Deserialize, Serialize};
 use crate::{
     ids::{ApprovalId, ItemId, ProjectId, ThreadId},
     model::{
-        ApprovalDecision, Attachment, ContentBlock, HarnessId, HarnessInfo, HostPath, Project,
-        ProjectIcon, RunConfig, Skill, Thread,
+        ApprovalDecision, Attachment, ContentBlock, DirEntry, FileMatch, FileRoot, HarnessId,
+        HarnessInfo, HostPath, Project, ProjectIcon, RunConfig, Skill, Thread,
     },
 };
 
@@ -134,6 +134,35 @@ pub enum Command {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         path: Option<HostPath>,
     },
+    // Added in 0.19, like the file commands after it. A folder's entries, `.git` left out,
+    // folders first, then by name ignoring case.
+    ListDirectory {
+        root: FileRoot,
+        path: String,
+    },
+    // Files whose relative path has every word of `query`, best first, up to 500.
+    SearchFiles {
+        root: FileRoot,
+        query: String,
+        show_hidden: bool,
+    },
+    // `path` may name folders that don't exist yet; they're made too. Never overwrites.
+    CreateEntry {
+        root: FileRoot,
+        path: String,
+        directory: bool,
+    },
+    // Renames in place; `name` is a name, not a path. Never overwrites.
+    RenameEntry {
+        root: FileRoot,
+        path: String,
+        name: String,
+    },
+    // Moves it to the host's trash.
+    TrashEntry {
+        root: FileRoot,
+        path: String,
+    },
     /// A command from a newer client. The host answers `ErrorCode::Unsupported`.
     #[serde(other)]
     Unknown,
@@ -178,6 +207,16 @@ pub enum Reply {
         // Where the file system starts: its drives on Windows, `/` elsewhere.
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         roots: Vec<HostPath>,
+    },
+    Entries {
+        entries: Vec<DirEntry>,
+    },
+    FileMatches {
+        matches: Vec<FileMatch>,
+        // There were more than these.
+        truncated: bool,
+        // Some folders couldn't be read.
+        incomplete: bool,
     },
     #[serde(other)]
     Unknown,

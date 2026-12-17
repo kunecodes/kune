@@ -1,0 +1,329 @@
+use std::{
+    collections::HashSet,
+    fs, io,
+    path::{Component, Path, PathBuf},
+    time::Duration,
+};
+
+use notify::{EventKind, RecommendedWatcher, RecursiveMode, Watcher, event::ModifyKind};
+use protocol::{DirEntry, FileMatch, FileRoot, HostMessage, Reply};
+use tokio::{sync::mpsc, task::JoinHandle};
+
+use crate::{HostError, shared::Shared};
+
+const WATCH_DEBOUNCE: Duration = Duration::from_millis(100);
+
+// inotify needs a watch per folder, so on Linux only listed folders are watched. Elsewhere one
+// recursive watch on the root is cheap and holds no handles on the subfolders.
+const WATCH_LISTED_FOLDERS: bool = cfg!(target_os = "linux");
+
+pub(crate) async fn root(core: &Shared, root: FileRoot) -> Result<PathBuf, HostError> {
+    let FileRoot {
+        project_id,
+        thread_id,
+    } = root;
+    core.with(move |core| {
+        let project = (core.state.projects.iter())
+            .find(|p| p.id == project_id)
+            .ok_or_else(|| HostError::NotFound(format!("no project {project_id}")))?;
+        let Some(thread_id) = thread_id else {
+            return Ok(project.root.as_path().to_owned());
+        };
+        let thread = (core.state.threads.iter())
+            .find(|t| t.id == thread_id && t.project_id == project_id)
+            .ok_or_else(|| {
+                HostError::NotFound(format!("no thread {thread_id} in project {project_id}"))
+            })?;
+        let root = thread
+            .worktree
+            .as_ref()
+            .map_or(&project.root, |tree| &tree.path);
+        Ok(root.as_path().to_owned())
+    })
+    .await?
+}
+
+pub(crate) fn list(root: &Path, path: &str) -> Result<Reply, HostError> {
+    let dir = join(root, path)?;
+    inside(root, &dir)?;
+    let read = |error| io_error(&dir, error);
+    let mut entries = Vec::new();
+    for item in fs::read_dir(&dir).map_err(read)? {
+        let item = item.map_err(read)?;
+        if item.file_name() == ".git" {
+            continue;
+        }
+        entries.push(DirEntry {
+            name: item.file_name().to_string_lossy().into_owned(),
+            directory: item.file_type().map_err(read)?.is_dir(),
+            hidden: file_search::is_hidden(&item.file_name(), || item.metadata().ok()),
+        });
+    }
+    entries.sort_by_cached_key(|entry| (!entry.directory, entry.name.to_lowercase()));
+    Ok(Reply::Entries { entries })
+}
+
+pub(crate) fn search(root: &Path, query: &str, show_hidden: bool) -> Reply {
+    let found = file_search::find(root, query, show_hidden, || false);
+    let matches = (found.paths.iter().zip(found.hidden))
+        .map(|(path, hidden)| FileMatch {
+            path: relative(path),
+            hidden,
+        })
+        .collect();
+    Reply::FileMatches {
+        matches,
+        truncated: found.truncated,
+        incomplete: found.incomplete,
+    }
+}
+
+pub(crate) fn create(root: &Path, path: &str, directory: bool) -> Result<Reply, HostError> {
+    let target = entry(root, path)?;
+    let existing = (target.ancestors())
+        .find(|dir| fs::symlink_metadata(dir).is_ok())
+        .unwrap_or(root);
+    inside(root, existing)?;
+    let made = match directory {
+        true => fs::create_dir_all(&target),
+        false => target
+            .parent()
+            .map_or(Ok(()), fs::create_dir_all)
+            .and_then(|()| {
+                fs::OpenOptions::new()
+                    .write(true)
+                    .create_new(true)
+                    .open(&target)
+                    .map(drop)
+            }),
+    };
+    made.map_err(|error| io_error(&target, error))?;
+    Ok(Reply::Ok)
+}
+
+pub(crate) fn rename(root: &Path, path: &str, name: &str) -> Result<Reply, HostError> {
+    let from = entry(root, path)?;
+    if !is_name(name) {
+        return Err(HostError::InvalidRequest(format!("{name} is not a name")));
+    }
+    let to = from.with_file_name(name);
+    // A case-only rename finds the old name on case-insensitive file systems.
+    let same =
+        (from.file_name()).is_some_and(|old| old.to_string_lossy().eq_ignore_ascii_case(name));
+    if !same && fs::symlink_metadata(&to).is_ok() {
+        return Err(HostError::InvalidState(format!("{name} already exists")));
+    }
+    fs::rename(&from, &to).map_err(|error| io_error(&from, error))?;
+    Ok(Reply::Ok)
+}
+
+pub(crate) fn trash(root: &Path, path: &str) -> Result<Reply, HostError> {
+    let target = entry(root, path)?;
+    fs::symlink_metadata(&target).map_err(|error| io_error(&target, error))?;
+    ::trash::delete(&target).map_err(|error| {
+        HostError::InvalidState(format!("couldn't trash {}: {error}", target.display()))
+    })?;
+    Ok(Reply::Ok)
+}
+
+// An entry inside the root, not the root itself; its folder must really be inside it.
+fn entry(root: &Path, path: &str) -> Result<PathBuf, HostError> {
+    let target = join(root, path)?;
+    let parent = (target.parent())
+        .filter(|_| target != root)
+        .ok_or_else(|| {
+            HostError::InvalidRequest("the project's own folder can't be changed here".into())
+        })?;
+    if fs::symlink_metadata(parent).is_ok() {
+        inside(root, parent)?;
+    }
+    Ok(target)
+}
+
+// Only names between the slashes: no `..`, roots or drive prefixes.
+fn join(root: &Path, path: &str) -> Result<PathBuf, HostError> {
+    let mut joined = root.to_owned();
+    for name in path.split('/').filter(|name| !name.is_empty()) {
+        if !is_name(name) {
+            return Err(HostError::InvalidRequest(format!(
+                "{path} is not a path inside the project"
+            )));
+        }
+        joined.push(name);
+    }
+    Ok(joined)
+}
+
+fn is_name(name: &str) -> bool {
+    let mut parts = Path::new(name).components();
+    matches!(
+        (parts.next(), parts.next()),
+        (Some(Component::Normal(_)), None)
+    )
+}
+
+// Symlinks may point anywhere; where they lead must still be inside the root.
+fn inside(root: &Path, path: &Path) -> Result<(), HostError> {
+    let real = |path: &Path| path.canonicalize().map_err(|error| io_error(path, error));
+    if real(path)?.starts_with(real(root)?) {
+        Ok(())
+    } else {
+        Err(HostError::Forbidden(format!(
+            "{} leads outside the project",
+            path.display()
+        )))
+    }
+}
+
+fn relative(path: &Path) -> String {
+    let names: Vec<_> = (path.components())
+        .map(|part| part.as_os_str().to_string_lossy())
+        .collect();
+    names.join("/")
+}
+
+fn io_error(path: &Path, error: io::Error) -> HostError {
+    let message = format!("{}: {error}", path.display());
+    match error.kind() {
+        io::ErrorKind::NotFound => HostError::NotFound(message),
+        io::ErrorKind::PermissionDenied => HostError::Forbidden(message),
+        _ => HostError::InvalidState(message),
+    }
+}
+
+// A connection's watch on one root, sending `FilesChanged` until dropped.
+pub(crate) struct Watch {
+    root: PathBuf,
+    watcher: RecommendedWatcher,
+    forward: JoinHandle<()>,
+}
+
+impl Drop for Watch {
+    fn drop(&mut self) {
+        self.forward.abort();
+    }
+}
+
+impl Watch {
+    pub(crate) fn start(
+        file_root: FileRoot,
+        root: PathBuf,
+        tx: mpsc::Sender<HostMessage>,
+    ) -> Result<Watch, notify::Error> {
+        let (events_tx, mut events) = mpsc::unbounded_channel();
+        let mut watcher = notify::recommended_watcher(move |event| {
+            let _ = events_tx.send(event);
+        })?;
+        let mode = match WATCH_LISTED_FOLDERS {
+            true => RecursiveMode::NonRecursive,
+            false => RecursiveMode::Recursive,
+        };
+        watcher.watch(&root, mode)?;
+        // Some watchers report the real path, which differs when the root goes through a link.
+        let bases: Vec<PathBuf> = [Some(root.clone()), root.canonicalize().ok()]
+            .into_iter()
+            .flatten()
+            .collect();
+        let forward = tokio::spawn(async move {
+            while let Some(event) = events.recv().await {
+                let mut changes = Changes::default();
+                changes.add(event);
+                tokio::time::sleep(WATCH_DEBOUNCE).await;
+                while let Ok(event) = events.try_recv() {
+                    changes.add(event);
+                }
+                let paths: Vec<String> = (changes.paths.iter())
+                    .filter_map(|path| bases.iter().find_map(|base| path.strip_prefix(base).ok()))
+                    .map(relative)
+                    .collect::<HashSet<_>>()
+                    .into_iter()
+                    .collect();
+                if paths.is_empty() && !changes.rescan {
+                    continue;
+                }
+                let message = HostMessage::FilesChanged {
+                    root: file_root,
+                    paths,
+                    rescan: changes.rescan,
+                };
+                if tx.send(message).await.is_err() {
+                    return;
+                }
+            }
+        });
+        Ok(Watch {
+            root,
+            watcher,
+            forward,
+        })
+    }
+
+    pub(crate) fn listed(&mut self, path: &str) {
+        if !WATCH_LISTED_FOLDERS {
+            return;
+        }
+        if let Ok(dir) = join(&self.root, path)
+            && dir != self.root
+            && let Err(error) = self.watcher.watch(&dir, RecursiveMode::NonRecursive)
+        {
+            tracing::debug!(?dir, %error, "couldn't watch a folder");
+        }
+    }
+}
+
+#[derive(Default)]
+struct Changes {
+    paths: HashSet<PathBuf>,
+    rescan: bool,
+}
+
+impl Changes {
+    fn add(&mut self, event: notify::Result<notify::Event>) {
+        let event = match event {
+            Ok(event) => event,
+            Err(error) => {
+                tracing::debug!(%error, "file watcher error");
+                self.rescan = true;
+                return;
+            }
+        };
+        if event.need_rescan() {
+            self.rescan = true;
+        }
+        if matches!(
+            event.kind,
+            EventKind::Access(_) | EventKind::Modify(ModifyKind::Data(_) | ModifyKind::Metadata(_))
+        ) {
+            return;
+        }
+        self.paths.extend(event.paths);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn paths_stay_inside_the_root() {
+        let root = Path::new("/project");
+        assert_eq!(join(root, "").unwrap(), root);
+        assert_eq!(
+            join(root, "src/lib.rs").unwrap(),
+            root.join("src").join("lib.rs")
+        );
+        for path in ["..", "src/../../etc", "./src", "/etc/../.."] {
+            assert!(join(root, path).is_err(), "{path}");
+        }
+        assert_eq!(join(root, "C:").is_err(), cfg!(windows));
+        assert!(!is_name("a/b"));
+        assert!(!is_name(".."));
+        assert!(is_name(".env"));
+    }
+
+    #[test]
+    fn relative_paths_use_slashes() {
+        assert_eq!(relative(&Path::new("src").join("lib.rs")), "src/lib.rs");
+        assert_eq!(relative(Path::new("")), "");
+    }
+}

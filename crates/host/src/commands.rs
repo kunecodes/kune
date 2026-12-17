@@ -6,8 +6,8 @@ use protocol::{
 };
 
 use crate::{
-    HostError, attachments, git, harness::GenerateOptions, project_icon, providers, shared::Shared,
-    thread::ThreadCommand,
+    HostError, attachments, files, git, harness::GenerateOptions, project_icon, providers,
+    shared::Shared, thread::ThreadCommand,
 };
 
 pub(crate) async fn handle(core: &Shared, command: Command) -> Result<Reply, HostError> {
@@ -134,6 +134,34 @@ pub(crate) async fn handle(core: &Shared, command: Command) -> Result<Reply, Hos
             project_id,
         } => list_skills(core, harness, project_id).await,
         Command::BrowseFolders { path } => blocking(move || browse_folders(path)).await?,
+        Command::ListDirectory { root, path } => {
+            let root = files::root(core, root).await?;
+            blocking(move || files::list(&root, &path)).await?
+        }
+        Command::SearchFiles {
+            root,
+            query,
+            show_hidden,
+        } => {
+            let root = files::root(core, root).await?;
+            blocking(move || files::search(&root, &query, show_hidden)).await
+        }
+        Command::CreateEntry {
+            root,
+            path,
+            directory,
+        } => {
+            let root = files::root(core, root).await?;
+            blocking(move || files::create(&root, &path, directory)).await?
+        }
+        Command::RenameEntry { root, path, name } => {
+            let root = files::root(core, root).await?;
+            blocking(move || files::rename(&root, &path, &name)).await?
+        }
+        Command::TrashEntry { root, path } => {
+            let root = files::root(core, root).await?;
+            blocking(move || files::trash(&root, &path)).await?
+        }
         Command::Unknown => Err(HostError::Unsupported("unknown command".into())),
     }
 }

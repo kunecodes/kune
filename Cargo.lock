@@ -197,22 +197,19 @@ version = "0.1.0"
 dependencies = [
  "account",
  "assets",
+ "client",
  "command_palette",
  "devices",
- "file_search",
- "futures",
  "gpui",
  "keymap",
- "notify",
  "platform",
+ "protocol",
  "settings",
  "settings_ui",
  "sidebar",
- "tempfile",
  "theme",
  "thread_view",
  "tracing",
- "trash",
  "ui",
  "workspace",
 ]
@@ -1728,7 +1725,6 @@ checksum = "64cd1e32ddd350061ae6edb1b082d7c54915b5c672c389143b9a63403a109f24"
 name = "file_search"
 version = "0.1.0"
 dependencies = [
- "gpui",
  "ignore",
  "tempfile",
 ]
@@ -2712,7 +2708,9 @@ name = "host"
 version = "0.1.0"
 dependencies = [
  "base64",
+ "file_search",
  "identity",
+ "notify",
  "protocol",
  "rusqlite",
  "rustls",
@@ -2722,6 +2720,7 @@ dependencies = [
  "thiserror 2.0.21",
  "tokio",
  "tracing",
+ "trash",
  "ureq",
  "uuid",
  "which",
@@ -6163,7 +6162,6 @@ version = "0.1.0"
 dependencies = [
  "assets",
  "client",
- "file_search",
  "futures",
  "gpui",
  "host",
