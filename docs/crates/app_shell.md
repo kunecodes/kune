@@ -36,6 +36,7 @@ The window's layout: the top bar, the rail and the workbench. Named `app_shell` 
 - `PanelKind` — what a right sidebar tab shows: `Changes`, `Files`, `Terminal`, `Browser`. `ALL` (menu order), `.label()`, `.icon()`, `.one_tab_only()` (`Changes`, `Files`), `.id()` / `PanelKind::from_id` (the saved id; don't rename).
 - `app_shell::init(cx)` — registers the actions as [`keymap`](keymap.md) commands, in the `AppShell` key context. Call after `keymap::init`.
 - Actions: the top bar's toggles and the rail's account menu dispatch them, and their tooltips show the current shortcut. `AppShell` also renders the [`CommandPalette`](command_palette.md), before the `SettingsModal` so that running Settings from the palette hands focus back in the right order.
+- The device approval dialog (`approval.rs`), rendered after the settings so it's drawn over them: while [`Devices`](devices.md) has a pairing request, a small `Modal` for the oldest. "Gaming PC wants to control this device", then the platform, that it's on your account, and that it can run agents here that read and change files; the code in 28px semibold Geist Mono, "Make sure Gaming PC shows the same code" under it; Deny and Approve (accent; not focused first). No × and no closing on an overlay click; escape denies. It closes when answered or when the device stops waiting (2 minutes). `AppShell` observes `Devices` for it.
 
 | Action | Label | Description | Group | Default |
 | --- | --- | --- | --- | --- |
@@ -138,4 +139,4 @@ The background search starts after 140 ms without edits. It shows up to 500 file
 - `gpui`
 - [`file_search`](file_search.md)
 - `futures`, `notify`, `tracing`
-- [`assets`](assets.md), [`command_palette`](command_palette.md), [`keymap`](keymap.md), [`platform`](platform.md), [`settings`](settings.md), [`settings_ui`](settings_ui.md), [`sidebar`](sidebar.md), [`theme`](theme.md), [`thread_view`](thread_view.md), [`ui`](ui.md), [`workspace`](workspace.md)
+- [`assets`](assets.md), [`command_palette`](command_palette.md), [`devices`](devices.md), [`keymap`](keymap.md), [`platform`](platform.md), [`settings`](settings.md), [`settings_ui`](settings_ui.md), [`sidebar`](sidebar.md), [`theme`](theme.md), [`thread_view`](thread_view.md), [`ui`](ui.md), [`workspace`](workspace.md)

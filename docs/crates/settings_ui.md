@@ -13,6 +13,8 @@ The settings dialog. A separate crate because `settings` sits below `theme` and 
 │ ⏚ Providers    │                                             │
 │ ◌ Chats        │                                             │
 │ ▤ Archived     │                                             │
+│ Account        │                                             │
+│ ▭ Devices      │                                             │
 │ Developer      │                                             │
 │ ▢ Files        │                                             │
 └────────────────┴─────────────────────────────────────────────┘
@@ -64,6 +66,7 @@ A `bare` `ui::Modal`, `XLarge` (880px) by 560px, split in two. Sized like the ap
 | Agents | Chats | Show reasoning | `Switch` | `settings.show_reasoning` |
 | Agents | Chats | Show elapsed time | `Switch` | `settings.show_elapsed_time` |
 | Agents | Archived | One per archived thread, under its project | "Unarchive" button, see [Archived](#archived) | `Client::archive_thread` |
+| Account | Devices | This device, your devices, the devices that can control this one | see [Devices](#devices) | [`devices`](devices.md) |
 | Developer | Files | Settings file | Open: `settings::ensure_settings_file` then `open_with_system` | — |
 | Developer | Files | Data folder | Open: `open_with_system(paths::home_dir())` | — |
 
@@ -114,7 +117,27 @@ In the Agents group, with a chat bubble. Text generation (the model Kune writes 
 
 In the Agents group, after Chats, with the archive icon. The sidebar lists only active threads; archived ones are here (`archived.rs`), built from every host's [`HostStore`](client.md) so they come and go as threads are archived. Each project with archived threads is a section (its name, then " · {host}" for another host's), and each thread a row: its title over "<harness> · Updated 3 days ago" (`ui::relative_time_long`), with a ghost "Open" button (calls `on_open_thread`, the thread stays archived) and an "Unarchive" button that sends it back to the sidebar (a failure is only logged). The handler reaches the rows through `Category::items` / `search`. Search finds a thread by its title, its project's name, and "archive", "unarchive", "restore", "thread". With none: one row, "No archived threads".
 
+### Devices
+
+The Account group's only category, with the devices icon (`devices.rs`). Built from the [`Devices`](devices.md) global, which the view observes; without it (its `init` failed) one row says devices aren't available. Three sections:
+
+- **This device**
+  - Name: while signed in, an input (180px) with the account's name for it; Enter saves it through `Devices::rename` and the relay brings the new name back. The input is keyed by the name, so it resets when the name changes. Signed out, the name as muted text. The description is the platform and "How your other devices see this one".
+  - Allow other devices to connect: a `Switch` for `set_accept_incoming` (off by default).
+  - Status, from the link: "Sign in to use your other devices", "Connecting…", "Can't reach Kune · Retrying…" (`warning`), "Connected to Kune" (`success`), "Your session ended · Sign in again" (`warning`), "This device was removed from your account · Sign in again" (`danger`), "Update Kune to use your devices" (`warning`).
+- **Your devices**: the account's others, as the relay says. While signed in with none: "No other devices". Each row has a dot (filled `success` online, hollow offline), the name, a description and a button, then a ghost `⋯` (`menu-dots`) menu: Rename, and Remove from account (destructive). The description and button depend on the state:
+  - Pairing: "Asking Gaming PC…", then "Approve on Gaming PC · 482 913" (`info`), with a ghost Cancel.
+  - Pairing failed: what the refusal or dial error means, naming the device, like "Gaming PC declined" or "Nobody answered on Gaming PC" (`danger`), with Try again.
+  - Paired: "Paired · Online" or "Paired · Last seen 5 minutes ago", with Disconnect (`forget`). If the account's key for it isn't the pinned one: "Gaming PC's identity changed. Disconnect and connect again" (`warning`).
+  - Otherwise: the platform and "Online", "Last seen …" or "Remote access off", with Connect (`pair`), enabled only while the link is ready and the device is online and accepts connections.
+  - Rename turns the row into an input (focused; Enter or Save saves, Cancel cancels; escape cancels too, and goes on to close the dialog). Remove asks in the row first: "Remove Gaming PC from your account?", "It's signed out, and every device stops trusting it", Cancel / Remove (destructive). One row at a time, in element state.
+- **Can control this device**: the trusted controllers, each with the platform and "Last connected 2 hours ago" (or "Approved …") and Revoke. With none: "No devices yet".
+
+Search finds the rows by "devices", the names, and words like "remote", "pair", "connect", "revoke", "rename".
+
+Approving a device that asks to pair is [`app_shell`](app_shell.md)'s dialog, shown wherever the user is.
+
 ## Dependencies
 
 - `gpui`
-- [`client`](client.md), [`keymap`](keymap.md), [`model_picker`](model_picker.md), [`paths`](paths.md), [`protocol`](protocol.md), [`settings`](settings.md), [`theme`](theme.md), [`ui`](ui.md), `tracing`
+- [`client`](client.md), [`devices`](devices.md), [`keymap`](keymap.md), [`model_picker`](model_picker.md), [`paths`](paths.md), [`protocol`](protocol.md), [`remote`](remote.md), [`settings`](settings.md), [`theme`](theme.md), [`ui`](ui.md), `tracing`

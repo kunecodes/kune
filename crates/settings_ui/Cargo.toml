@@ -6,10 +6,12 @@ edition.workspace = true
 [dependencies]
 gpui.workspace = true
 client = { path = "../client" }
+devices = { path = "../devices" }
 keymap = { path = "../keymap" }
 model_picker = { path = "../model_picker" }
 paths = { path = "../paths" }
 protocol = { path = "../protocol" }
+remote = { path = "../remote" }
 settings = { path = "../settings" }
 theme = { path = "../theme" }
 tracing.workspace = true

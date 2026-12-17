@@ -13,6 +13,7 @@ notify.workspace = true
 tracing.workspace = true
 trash.workspace = true
 command_palette = { path = "../command_palette" }
+devices = { path = "../devices" }
 keymap = { path = "../keymap" }
 platform = { path = "../platform" }
 settings = { path = "../settings" }

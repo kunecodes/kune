@@ -198,6 +198,7 @@ dependencies = [
  "account",
  "assets",
  "command_palette",
+ "devices",
  "file_search",
  "futures",
  "gpui",
@@ -5625,11 +5626,13 @@ name = "settings_ui"
 version = "0.1.0"
 dependencies = [
  "client",
+ "devices",
  "gpui",
  "keymap",
  "model_picker",
  "paths",
  "protocol",
+ "remote",
  "settings",
  "theme",
  "tracing",

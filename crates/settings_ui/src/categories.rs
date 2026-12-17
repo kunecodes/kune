@@ -38,6 +38,11 @@ const GROUPS: &[Group] = &[
         dev_only: false,
     },
     Group {
+        label: "Account",
+        categories: &[Category::Devices],
+        dev_only: false,
+    },
+    Group {
         label: "Developer",
         categories: &[Category::Files],
         dev_only: true,
@@ -57,6 +62,7 @@ pub(crate) enum Category {
     Providers,
     Chats,
     Archived,
+    Devices,
     Files,
 }
 
@@ -72,6 +78,7 @@ impl Category {
             Category::Providers => "Providers",
             Category::Chats => "Chats",
             Category::Archived => "Archived",
+            Category::Devices => "Devices",
             Category::Files => "Files",
         }
     }
@@ -83,6 +90,7 @@ impl Category {
             Category::Providers => IconName::Plug,
             Category::Chats => IconName::ChatRound,
             Category::Archived => IconName::Archive,
+            Category::Devices => IconName::Devices,
             Category::Files => IconName::Folder,
         }
     }
@@ -164,6 +172,7 @@ impl Category {
                 .section("Timeline"),
             ],
             Category::Archived => crate::archived::items(open_thread, cx),
+            Category::Devices => crate::devices::items(cx),
             Category::Files => vec![
                 Item::new(
                     "Settings file",

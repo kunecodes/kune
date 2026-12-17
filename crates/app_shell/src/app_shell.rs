@@ -14,8 +14,8 @@ use crate::{
     ActivateLastTab, ActivateTab1, ActivateTab2, ActivateTab3, ActivateTab4, ActivateTab5,
     ActivateTab6, ActivateTab7, ActivateTab8, AddProject, CONTEXT, Category, CloseTab, GoBack,
     GoForward, NewThread, NextTab, PreviousTab, ShowThreads, ToggleCommandPalette, ToggleFileTree,
-    ToggleLeftSidebar, ToggleRightSidebar, ToggleRightSidebarMaximized, ToggleSettings, rail::rail,
-    top_bar::top_bar, workbench::Workbench,
+    ToggleLeftSidebar, ToggleRightSidebar, ToggleRightSidebarMaximized, ToggleSettings,
+    approval::approval_dialog, rail::rail, top_bar::top_bar, workbench::Workbench,
 };
 
 pub struct AppShell {
@@ -24,7 +24,7 @@ pub struct AppShell {
     workbench: Entity<Workbench>,
     settings_open: bool,
     command_palette_open: bool,
-    _observers: [Subscription; 3],
+    _observers: Vec<Subscription>,
 }
 
 impl AppShell {
@@ -45,20 +45,24 @@ impl AppShell {
             )
         });
         let workbench = cx.new(|cx| Workbench::new(sidebar.clone(), window, cx));
-        let _observers = [
+        let mut observers = vec![
             cx.observe(&workbench, |_, _, cx| cx.notify()),
             // The tabs and back / forward live in the top bar.
             cx.observe(&workspace, |_, _, cx| cx.notify()),
             // Who's signed in shows in the rail.
             cx.observe(&account::Account::global(cx), |_, _, cx| cx.notify()),
         ];
+        // Devices asking to control this one.
+        if let Some(devices) = devices::Devices::try_global(cx) {
+            observers.push(cx.observe(&devices, |_, _, cx| cx.notify()));
+        }
         Self {
             focus_handle,
             sidebar,
             workbench,
             settings_open: false,
             command_palette_open: false,
-            _observers,
+            _observers: observers,
         }
     }
 
@@ -321,6 +325,8 @@ impl Render for AppShell {
                         }
                     }),
             )
+            // After the settings, so it's drawn over them.
+            .children(approval_dialog(cx))
             .child(ui::toast_layer(cx))
             .children(platform::resize_handles(window))
     }

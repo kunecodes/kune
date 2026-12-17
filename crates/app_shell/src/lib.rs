@@ -1,4 +1,5 @@
 mod app_shell;
+mod approval;
 mod category;
 mod file_tree;
 mod rail;

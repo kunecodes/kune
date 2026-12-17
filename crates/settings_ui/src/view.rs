@@ -33,6 +33,7 @@ pub(crate) struct SettingsView {
     pub(crate) on_open_thread: Option<OpenThreadHandler>,
     _search_changed: Subscription,
     _host_changed: Subscription,
+    _devices_changed: Option<Subscription>,
 }
 
 impl SettingsView {
@@ -52,6 +53,8 @@ impl SettingsView {
         });
         let host_store = client::Client::local(cx).host_store();
         let _host_changed = cx.observe(&host_store, |_, _, cx| cx.notify());
+        let _devices_changed = ::devices::Devices::try_global(cx)
+            .map(|devices| cx.observe(&devices, |_, _, cx| cx.notify()));
         Self {
             search,
             category: Category::Appearance,
@@ -62,6 +65,7 @@ impl SettingsView {
             on_open_thread: None,
             _search_changed,
             _host_changed,
+            _devices_changed,
         }
     }
 

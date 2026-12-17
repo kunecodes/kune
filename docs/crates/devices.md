@@ -8,10 +8,12 @@ This device among the account's others: the [relay link](remote.md) while signed
   - `ThisDevice { id, name, private_key }`, from `ThisDevice::new(&Identity)`.
   - `ConnectHost = Arc<dyn Fn(DeviceId) -> remote::Connection + Send + Sync>`: connects a device that was let in to this device's host, as a remote caller. The app passes `host.connect_as(Caller::Remote { device_id })`.
   - Loads `Trust` from `paths::remote_file()`. A corrupt file is moved aside to `remote.json.corrupt` and the device starts over: nobody trusted, incoming connections off. Other errors are returned and the global isn't set.
-- `Devices::global(cx) -> Entity<Devices>`: observe it for changes.
+- `Devices::global(cx) -> Entity<Devices>`: observe it for changes. `Devices::try_global(cx)` is `None` when `init` failed; the UI uses it.
+- `platform_name(platform)`: how people write an OS's name (`macos` → macOS), for the platform the directory reports.
 
 Reading:
 - `id()`: this device.
+- `name()`: this device's name as the account knows it, else the identity's.
 - `status() -> Option<LinkStatus>` and `link_state() -> Option<&LinkState>`: `None` while signed out.
 - `others()`: the account's other devices, as the relay last said (`DirectoryDevice`: name, platform, version, key, `online`, `accepts_remote`).
 - `trust() -> &TrustState`: whether incoming connections are on, the trusted controllers, the paired hosts.
@@ -19,7 +21,7 @@ Reading:
 - `pairing(device) -> Option<Pairing>`: this device asking `device` to pair: `Waiting { code }` (the code once the handshake is done, for both screens), or `Failed(DialError)`.
 
 Actions (all `&mut self, …, cx`):
-- `set_accept_incoming(bool)`: saves it first; off also closes every incoming channel. The account's `accepts_remote` follows as a hint (a failure is logged).
+- `set_accept_incoming(bool)`: saves it first; off also closes every incoming channel.
 - `approve(device)` / `deny(device)`: answers its pairing request.
 - `revoke(device)`: drops a controller's trust, durably, and closes its channels. It must pair again.
 - `pair(device)`: dials with the directory's key and asks to pair. When the other device approves, its key is pinned (`KnownHost`) and its host added to `Hosts`.
@@ -30,6 +32,7 @@ Actions (all `&mut self, …, cx`):
 ## Behavior
 
 - **The link** runs while the account is signed in with a user ID that's a UUID. The relay is the account's server with `http` → `ws`, `https` → `wss`, and `/relay/v1`. Signing out stops it and drops pending requests and pairings; signing in as someone else starts a new one. Signing in again after the relay refused the token (`SignedOut`) calls `reconnect_now`.
+- **The account's `accepts_remote`** follows `accept_incoming` as a hint: whenever the link is ready and the directory says otherwise, it's sent once (`update_device`; a failure is logged and not retried until the setting changes or the link restarts).
 - **Tokens:** the link asks for one from its own thread; a GPUI task answers with `Account::access_token`, `None` if that fails.
 - **The gate** is a `TrustGate` over the same `Trust`, connecting admitted devices with `ConnectHost`.
 - **Pairing requests** each wait in their own task: one per device (a newer request replaces an older one, which expires), and one that expires, or whose device gave up, leaves `requests()` on its own.
@@ -41,4 +44,4 @@ Actions (all `&mut self, …, cx`):
 
 ## Tests
 
-Unit test for the relay URL. The trust and pairing rules underneath are tested in [`remote`](remote.md)'s `tests/trust.rs`.
+Unit tests for the relay URL and platform names. The trust and pairing rules underneath are tested in [`remote`](remote.md)'s `tests/trust.rs`.

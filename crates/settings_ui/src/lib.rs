@@ -1,5 +1,6 @@
 mod archived;
 mod categories;
+mod devices;
 mod providers;
 mod view;
 

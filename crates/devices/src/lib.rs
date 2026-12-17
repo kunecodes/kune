@@ -75,6 +75,8 @@ pub struct Devices {
     pairing: HashMap<DeviceId, Pairing>,
     pairing_tasks: HashMap<DeviceId, Vec<Task<()>>>,
     added: HashMap<DeviceId, PublicKey>,
+    // The `accepts_remote` last sent to the account, so a failure isn't retried in a loop.
+    hint_sent: Option<bool>,
     _subscriptions: Vec<Subscription>,
     _trust_task: Task<()>,
 }
@@ -118,6 +120,12 @@ impl Devices {
         cx.global::<GlobalDevices>().0.clone()
     }
 
+    // `None` when `init` failed.
+    pub fn try_global(cx: &App) -> Option<Entity<Self>> {
+        cx.try_global::<GlobalDevices>()
+            .map(|global| global.0.clone())
+    }
+
     fn new(
         me: ThisDevice,
         trust: Arc<Trust>,
@@ -132,6 +140,7 @@ impl Devices {
                 let updated = this.update(cx, |this, cx| {
                     this.trust_state = state;
                     this.sync_hosts(cx);
+                    this.sync_accepts_remote(cx);
                     cx.notify();
                 });
                 if updated.is_err() {
@@ -151,6 +160,7 @@ impl Devices {
             pairing: HashMap::new(),
             pairing_tasks: HashMap::new(),
             added: HashMap::new(),
+            hint_sent: None,
             _subscriptions: vec![cx.observe(&account, |this, _, cx| this.sync_account(cx))],
             _trust_task: trust_task,
         };
@@ -161,6 +171,13 @@ impl Devices {
 
     pub fn id(&self) -> DeviceId {
         self.me.id
+    }
+
+    // As the account knows it, once the relay said.
+    pub fn name(&self) -> &str {
+        self.link_state()
+            .and_then(|state| state.device(self.me.id))
+            .map_or(&self.me.name, |device| &device.name)
     }
 
     // `None` while signed out.
@@ -196,8 +213,9 @@ impl Devices {
     }
 
     // Lets the account's devices ask to control this one (pairing first). Off closes every
-    // incoming channel. The account directory's `accepts_remote` follows, as a hint.
-    pub fn set_accept_incoming(&mut self, accept: bool, cx: &mut Context<Self>) {
+    // incoming channel. The account directory's `accepts_remote` follows, as a hint, once the
+    // relay is connected.
+    pub fn set_accept_incoming(&mut self, accept: bool, _cx: &mut Context<Self>) {
         if let Err(error) = self.trust.set_accept_incoming(accept) {
             tracing::error!(%error, "couldn't save whether this device accepts connections");
             return;
@@ -205,8 +223,26 @@ impl Devices {
         if !accept && let Some(running) = &self.link {
             running.link.close_incoming(None);
         }
+    }
+
+    fn sync_accepts_remote(&mut self, cx: &mut Context<Self>) {
+        let want = self.trust_state.accept_incoming;
+        let Some(running) = &self.link else {
+            return;
+        };
+        let Some(me) = running.state.device(self.me.id) else {
+            return;
+        };
+        if running.state.status != LinkStatus::Ready
+            || me.accepts_remote == want
+            || self.hint_sent == Some(want)
+        {
+            return;
+        }
+        self.hint_sent = Some(want);
+        let id = self.me.id;
         let update = Account::global(cx).update(cx, |account, cx| {
-            account.update_device(self.me.id, None, Some(accept), cx)
+            account.update_device(id, None, Some(want), cx)
         });
         log_failure(
             update,
@@ -393,6 +429,7 @@ impl Devices {
 
     fn start_link(&mut self, account: Uuid, server: &str, cx: &mut Context<Self>) {
         self.stop_link(cx);
+        self.hint_sent = None;
         let connect = self.connect.clone();
         let (gate, mut requests) =
             TrustGate::new(self.trust.clone(), move |peer| connect(peer.device.id));
@@ -430,6 +467,7 @@ impl Devices {
                 let updated = this.update(cx, |this, cx| {
                     if let Some(running) = &mut this.link {
                         running.state = next;
+                        this.sync_accepts_remote(cx);
                         cx.notify();
                     }
                 });
@@ -504,6 +542,16 @@ impl Devices {
     }
 }
 
+// How people write an OS's name, from `std::env::consts::OS`.
+pub fn platform_name(platform: &str) -> &str {
+    match platform {
+        "macos" => "macOS",
+        "windows" => "Windows",
+        "linux" => "Linux",
+        other => other,
+    }
+}
+
 fn relay_url(server: &str) -> String {
     let server = server.trim_end_matches('/');
     let socket = match server.split_once("://") {
@@ -547,6 +595,12 @@ impl remote::TokenSource for AccountTokens {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn platforms_read_as_people_write_them() {
+        assert_eq!(platform_name("macos"), "macOS");
+        assert_eq!(platform_name("freebsd"), "freebsd");
+    }
 
     #[test]
     fn the_relay_is_on_the_account_server() {
