@@ -4,7 +4,7 @@ use anyhow::Context as _;
 use client::{ClientInfo, Connection, HostInfo, Hosts, Transport, TransportError};
 use futures::{FutureExt, future::BoxFuture};
 use gpui::{App, Global};
-use host::{ClaudeCode, Codex, FakeHarness, Host, HostConfig};
+use host::{Caller, ClaudeCode, Codex, FakeHarness, Host, HostConfig};
 use identity::Identity;
 use protocol::HarnessId;
 use settings::{DeviceSettings, Settings as _};
@@ -75,6 +75,15 @@ pub fn init(identity: Identity, cx: &mut App) -> anyhow::Result<()> {
     })
     .detach();
     Ok(())
+}
+
+// Connects devices this one let in to the local host, as remote callers.
+pub fn remote_callers(cx: &App) -> devices::ConnectHost {
+    let host = cx.global::<LocalHost>().0.clone();
+    Arc::new(move |device_id| {
+        let host::Connection { tx, rx } = host.connect_as(Caller::Remote { device_id });
+        remote::Connection { tx, rx }
+    })
 }
 
 fn harnesses(mut config: HostConfig, cx: &App) -> HostConfig {

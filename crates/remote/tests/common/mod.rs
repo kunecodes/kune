@@ -124,6 +124,22 @@ pub fn start(
     token: String,
     gate: Option<Arc<Gate>>,
 ) -> Started {
+    start_with(
+        url,
+        account,
+        device,
+        token,
+        gate.map(|gate| gate as Arc<dyn Gatekeeper>),
+    )
+}
+
+pub fn start_with(
+    url: &str,
+    account: Uuid,
+    device: &Device,
+    token: String,
+    gatekeeper: Option<Arc<dyn Gatekeeper>>,
+) -> Started {
     let tokens = Arc::new(Tokens(Mutex::new(Some(token))));
     let link = Link::start(LinkConfig {
         url: url.into(),
@@ -134,7 +150,7 @@ pub fn start(
         platform: "windows".into(),
         app_version: "0.1.0".into(),
         tokens: tokens.clone(),
-        gatekeeper: gate.map(|gate| gate as Arc<dyn Gatekeeper>),
+        gatekeeper,
     })
     .unwrap();
     Started { link, tokens }

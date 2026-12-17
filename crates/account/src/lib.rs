@@ -276,6 +276,46 @@ impl Account {
         cx.spawn(async move |_, _| refreshing.await)
     }
 
+    // In the account's device directory. `accepts_remote` only for this device.
+    pub fn update_device(
+        &mut self,
+        id: DeviceId,
+        name: Option<String>,
+        accepts_remote: Option<bool>,
+        cx: &mut Context<Self>,
+    ) -> Task<Result<(), AccountError>> {
+        let mut body = serde_json::Map::new();
+        if let Some(name) = name {
+            body.insert("name".into(), name.into());
+        }
+        if let Some(accepts_remote) = accepts_remote {
+            body.insert("accepts_remote".into(), accepts_remote.into());
+        }
+        let body = serde_json::Value::Object(body);
+        let api = self.api.clone();
+        let token = self.access_token(cx);
+        cx.spawn(async move |_, cx| {
+            let token = token.await?;
+            cx.background_spawn(async move { api.update_device(&token, id, &body) })
+                .await
+        })
+    }
+
+    // Removes another device from the account: its sessions end and hosts drop its trust.
+    pub fn remove_device(
+        &mut self,
+        id: DeviceId,
+        cx: &mut Context<Self>,
+    ) -> Task<Result<(), AccountError>> {
+        let api = self.api.clone();
+        let token = self.access_token(cx);
+        cx.spawn(async move |_, cx| {
+            let token = token.await?;
+            cx.background_spawn(async move { api.remove_device(&token, id) })
+                .await
+        })
+    }
+
     fn refresh(&mut self, cx: &mut Context<Self>) -> Shared<Task<Result<String, AccountError>>> {
         let api = self.api.clone();
         let current = self.session.as_ref().map(|session| session.refresh.clone());

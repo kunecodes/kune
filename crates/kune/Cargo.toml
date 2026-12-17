@@ -16,6 +16,7 @@ app_shell = { path = "../app_shell" }
 assets = { path = "../assets" }
 client = { path = "../client" }
 command_palette = { path = "../command_palette" }
+devices = { path = "../devices" }
 host = { path = "../host" }
 identity = { path = "../identity" }
 keymap = { path = "../keymap" }
@@ -23,6 +24,7 @@ logging = { path = "../logging" }
 paths = { path = "../paths" }
 platform = { path = "../platform" }
 protocol = { path = "../protocol" }
+remote = { path = "../remote" }
 settings = { path = "../settings" }
 sidebar = { path = "../sidebar" }
 theme = { path = "../theme" }

@@ -14,6 +14,8 @@ The Kune account on this device: signing in through the browser, keeping the ses
   - `server()`: the server's base URL.
   - `sign_in(cx)`, `cancel_sign_in(cx)`, `sign_out(cx)`.
   - `access_token(cx) -> Task<Result<String, AccountError>>`: a valid access token, refreshed first if it expires within a minute. Concurrent callers share one refresh.
+  - `update_device(id, name, accepts_remote, cx) -> Task<Result<(), AccountError>>`: renames one of the account's devices, or sets whether it accepts remote connections (`PATCH /api/devices/:id`); `None` leaves a field as it is.
+  - `remove_device(id, cx) -> Task<Result<(), AccountError>>`: removes a device from the account (`DELETE /api/devices/:id`): it's signed out and its key revoked.
 - `server_url()`: `KUNE_SERVER_URL`, else `http://localhost:8787` in debug builds and `https://kune.codes` in release.
 - `AccountError`: `Network`, `Rejected` (the server said no: `invalid_grant` and the like), `Protocol`, `Keychain`, `Callback`, `TimedOut`, `Cancelled`, `SignedOut`. `is_rejected()`.
 

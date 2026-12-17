@@ -20,4 +20,7 @@ webpki-roots.workspace = true
 x25519-dalek.workspace = true
 
 [dev-dependencies]
+host = { path = "../host" }
+identity = { path = "../identity" }
+tempfile.workspace = true
 tokio = { workspace = true, features = ["rt-multi-thread", "macros", "process", "io-util"] }

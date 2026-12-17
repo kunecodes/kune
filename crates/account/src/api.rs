@@ -3,6 +3,8 @@ use std::{sync::Arc, time::Duration};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 
+use protocol::DeviceId;
+
 use crate::{AccountError, DeviceInfo};
 
 const TIMEOUT: Duration = Duration::from_secs(20);
@@ -138,16 +140,35 @@ impl Api {
             .map(drop)
     }
 
+    // `{ name?, accepts_remote? }`; `accepts_remote` only for this device.
+    pub fn update_device(
+        &self,
+        access_token: &str,
+        id: DeviceId,
+        body: &serde_json::Value,
+    ) -> Result<(), AccountError> {
+        let request = self
+            .agent
+            .patch(format!("{}/api/devices/{id}", self.base))
+            .content_type("application/json")
+            .header("Authorization", format!("Bearer {access_token}"));
+        self.read(request.send(body.to_string())).map(drop)
+    }
+
+    pub fn remove_device(&self, access_token: &str, id: DeviceId) -> Result<(), AccountError> {
+        let request = self
+            .agent
+            .delete(format!("{}/api/devices/{id}", self.base))
+            .header("Authorization", format!("Bearer {access_token}"));
+        self.read(request.call()).map(drop)
+    }
+
     fn post(
         &self,
         path: &str,
         body: &serde_json::Value,
         bearer: Option<&str>,
     ) -> Result<String, AccountError> {
-        let network = |reason: String| AccountError::Network {
-            server: self.base.to_string(),
-            reason,
-        };
         let mut request = self
             .agent
             .post(format!("{}{path}", self.base))
@@ -155,9 +176,18 @@ impl Api {
         if let Some(token) = bearer {
             request = request.header("Authorization", format!("Bearer {token}"));
         }
-        let mut response = request
-            .send(body.to_string())
-            .map_err(|error| network(error.to_string()))?;
+        self.read(request.send(body.to_string()))
+    }
+
+    fn read(
+        &self,
+        response: Result<ureq::http::Response<ureq::Body>, ureq::Error>,
+    ) -> Result<String, AccountError> {
+        let network = |reason: String| AccountError::Network {
+            server: self.base.to_string(),
+            reason,
+        };
+        let mut response = response.map_err(|error| network(error.to_string()))?;
         let status = response.status().as_u16();
         let text = response
             .body_mut()

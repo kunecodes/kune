@@ -107,6 +107,9 @@ impl FakeRelay {
             accepts_remote: true,
             online: false,
         });
+        if let Some(device) = state.directory(account).into_iter().find(|d| d.id == id) {
+            state.broadcast(account, None, &RelayControl::DeviceUpdated(device));
+        }
         token
     }
 

@@ -19,6 +19,7 @@ Every other location lives under `home_dir()`, and each is computed once:
 | `device_settings_file()` | `device.json` | Device-only settings scope |
 | `account_file()` | `account.json` | Who's signed in to the Kune account ([`account`](account.md)) |
 | `identity_dir()` | `identity/` | Device ID and keys (`0700` on Unix) |
+| `remote_file()` | `identity/remote.json` | Who may control this device and which devices it controls ([`remote`](remote.md)) |
 | `logs_dir()` | `logs/` | Log files |
 | `data_dir()` | `data/` | SQLite databases |
 | `host_db_file()` | `data/host.db` | The host's SQLite database ([`host`](host.md)) |

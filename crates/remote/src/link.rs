@@ -191,13 +191,24 @@ impl Link {
         peer: DeviceId,
         host_key: PublicKey,
         pairing: Option<oneshot::Sender<PairingCode>>,
-    ) -> impl Future<Output = Result<Connection, DialError>> + Send + 'static {
+    ) -> impl Future<Output = Result<Connection, DialError>> + Send + use<> {
         let (tx, rx) = oneshot::channel();
         let shared = self.shared.clone();
         self.runtime.spawn(async move {
             let _ = tx.send(dial(shared, peer, host_key, pairing).await);
         });
         async move { rx.await.unwrap_or(Err(DialError::RelayUnavailable)) }
+    }
+
+    // Closes channels other devices opened to this one: `peer`'s after revoking it, or
+    // everyone's (`None`) when incoming connections are turned off.
+    pub fn close_incoming(&self, peer: Option<DeviceId>) {
+        self.shared.mux().close(peer, false);
+    }
+
+    // Closes the channels this device opened to `peer`: after forgetting it.
+    pub fn close_outgoing(&self, peer: DeviceId) {
+        self.shared.mux().close(Some(peer), true);
     }
 
     // Reconnects now: after signing in again, or when the network is back.

@@ -30,6 +30,7 @@ fn main() {
         public_key: identity.public_key(),
         version: env!("CARGO_PKG_VERSION").into(),
     };
+    let this_device = devices::ThisDevice::new(&identity);
 
     application()
         .with_assets(Assets)
@@ -51,6 +52,9 @@ fn main() {
             sidebar::init(cx);
             keymap::init(cx);
             account::init(device, cx);
+            if let Err(err) = devices::init(this_device, local_host::remote_callers(cx), cx) {
+                tracing::error!("couldn't load remote access trust: {err:#}");
+            }
             app_shell::init(cx);
             thread_view::init(cx);
             let (window_bounds, display_id) =

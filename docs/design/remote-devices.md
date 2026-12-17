@@ -390,6 +390,8 @@ settings:            { accept_incoming: bool }   // defaults to false
 
 These are keyed by `(device_id, public_key)`, so a key change is a different identity and never matches.
 
+**As built (milestone 7):** no tombstones and no `generation`. Revoking removes the controller's entry, durably, so it must pair again; pairing is the only way back in either way. An account revocation counts when its `revoked_at` is at or after the controller's `approved_at` (the gate then drops the entry), and approving sets `approved_at` to after any revocation of that key, even with the host's clock behind the server's. Remote harness sign-in is refused (`Forbidden`) rather than flagged.
+
 ### Flow
 
 1. Both devices are signed in to the same account. On the host, **Settings → Devices → "Allow other devices to connect"** turns on. This sets `accept_incoming` locally and `accepts_remote` on the server, which is a discovery hint only.

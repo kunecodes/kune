@@ -1,0 +1,18 @@
+[package]
+name = "devices"
+version = "0.1.0"
+edition.workspace = true
+
+[dependencies]
+account = { path = "../account" }
+client = { path = "../client" }
+futures.workspace = true
+gpui.workspace = true
+identity = { path = "../identity" }
+paths = { path = "../paths" }
+protocol = { path = "../protocol" }
+remote = { path = "../remote" }
+tracing.workspace = true
+uuid.workspace = true
+tokio = { workspace = true, features = ["sync"] }
+x25519-dalek.workspace = true

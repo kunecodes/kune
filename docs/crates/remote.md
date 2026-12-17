@@ -2,9 +2,9 @@
 
 This device's connection to the relay (`server/src/relay`), and the end-to-end encrypted channels over it to the account's other devices. No GPUI, so a headless host can use it too.
 
-As a controller it dials another device's host and hands back the same pair of channels an in-process connection has. As a host it accepts channels from the account's devices, asks a `Gatekeeper` whether to let each one in, and connects the admitted ones to the host. Trust (who's paired, revocations, pairing approval) is the gatekeeper's: this crate does the transport, the handshake and the identity checks.
+As a controller it dials another device's host and hands back the same pair of channels an in-process connection has. As a host it accepts channels from the account's devices, asks a `Gatekeeper` whether to let each one in, and connects the admitted ones to the host. Who may connect is the gatekeeper's call. `TrustGate` is the one the app uses, backed by `Trust` (`remote.json`): who this device lets in, and the hosts it has paired with.
 
-The adapter to `client::Transport`, and the gatekeeper that wraps `host::Host::connect_as`, live in the app's glue, since `client` is a GPUI crate and this one isn't.
+The adapter to `client::Transport` and the GPUI side (pairing requests, the account) live in [`devices`](devices.md), since `client` is a GPUI crate and this one isn't.
 
 ## Modules
 
@@ -14,7 +14,8 @@ The adapter to `client::Transport`, and the gatekeeper that wraps `host::Host::c
 | `channel` | One Noise channel: the IK handshake, the gate, then messages both ways, split into relay frames and reassembled |
 | `mux` | Which channel a frame belongs to; the caps on incoming channels |
 | `socket` | Opening the WebSocket: headers, rustls on `ring` with the webpki roots, and what an HTTP refusal means |
-| `gate` | `Gatekeeper`, `Peer`, `Admission` |
+| `gate` | `Gatekeeper`, `Peer`, `Admission`; `TrustGate` and its `PairingRequest`s |
+| `trust` | `Trust`, `TrustState`, `TrustedController`, `KnownHost`, `TrustError`: `remote.json` |
 | `error` | `DialError` |
 
 ## Link
@@ -34,6 +35,8 @@ The adapter to `client::Transport`, and the gatekeeper that wraps `host::Host::c
   - `revoked`: the account's revoked keys, with `revoked_at`.
   - `device(id)` looks one up.
 - `link.reconnect_now()`: reconnects at once. Use it after signing in again or when the network is back; it also ends a `SignedOut`, `Removed` or `Incompatible` stop.
+- `link.close_incoming(peer)`: closes the channels other devices opened to this one: `Some(device)`'s after revoking it, every one's (`None`) when incoming connections are turned off.
+- `link.close_outgoing(peer)`: closes the channels this device opened to `peer`, after forgetting it.
 
 ### The socket
 
@@ -104,9 +107,36 @@ Other dial failures: a handshake reply that doesn't decrypt is `IdentityChanged`
 - `code`: the pairing code;
 - `app_version` and `protocol`: from its `Open`.
 
+## Trust
+
+`Trust::load(path)` reads `remote.json` (`paths::remote_file()`); a missing file is the default, an unreadable one is `TrustError::Corrupt`. Every change is written atomically (a `.tmp` file, then a rename) before it takes effect, and only if something changed. `state()` gives a copy, `subscribe()` a `watch::Receiver<TrustState>`.
+
+`TrustState`:
+- `accept_incoming`: off until the user turns it on.
+- `controllers`: `TrustedController { device_id, public_key, name, platform, approved_at, last_connected_at }`, the devices that may control this one. `controller(id, key)` matches both.
+- `hosts`: `KnownHost { device_id, public_key, name, platform, paired_at }`, the devices this one controls, with the key pinned when pairing. `host(id)`.
+
+Changes: `set_accept_incoming(bool)`, `trust(controller)` (replaces that device's entry), `revoke(device)`, `connected(device)` (stamps `last_connected_at`), `pin(host)`, `forget(device)`. Trust is directional: `controllers` and `hosts` are separate, and neither implies the other.
+
+## TrustGate
+
+`TrustGate::new(trust, connect) -> (TrustGate, UnboundedReceiver<PairingRequest>)`; `connect(&Peer)` gives the host's end for an admitted peer. `with_approval_timeout` changes the 2 minutes a request waits.
+
+`open` decides, in order:
+1. `accept_incoming` off: `Denied(incoming_disabled)`.
+2. A controller with this exact key, but the account revoked the key at or after `approved_at`: its entry is removed and it must pair again (`PairingRequired`).
+3. A controller with this exact key: `Admitted`, and `last_connected_at` is stamped.
+4. Declined in the last 5 minutes: `Denied(rate_limited)`.
+5. Otherwise `PairingRequired`. A new key is a new device.
+
+`pair` sends a `PairingRequest { device, code }` and waits for the user:
+- `approve()`: the controller is trusted, with `approved_at` after any account revocation of its key, even with this clock behind the server's.
+- `deny()`: `Denied(declined)`, and the device waits 5 minutes before asking again.
+- Dropped, or no answer in time: `Denied(expired)`. `request.expired()` resolves when the device stopped waiting, so a stale request can leave the screen.
+
 ## Tests
 
-- **Unit tests** (`mux.rs`): only an initiator's handshake opens a channel, and the opening frame is handed over separately; each direction of a channel ID is its own channel; `Abort` and closing a peer drop channels; the caps, with a closed channel making room.
+- **Unit tests:** `mux.rs`: only an initiator's handshake opens a channel, and the opening frame is handed over separately; each direction of a channel ID is its own channel; `Abort` and closing a peer drop channels; the caps, with a closed channel making room; closing one direction of a peer's channels leaves the other. `trust.rs`: starting empty with incoming off, approvals and revocations surviving a restart, a new key not matching, a corrupt file being an error (not an empty store), and changes announced to subscribers.
 - **`tests/link.rs`** runs against `tests/common/fake_relay.rs`, an in-process relay with the server's routing and control messages. It runs the shared scenarios in `tests/common/scenarios.rs`:
   - the directory and presence;
   - messages both ways, larger than a frame, and closing one end closing the other;
@@ -122,4 +152,5 @@ Other dial failures: a handshake reply that doesn't decrypt is `IdentityChanged`
   - a session ended (`4401`, then 401) stopping at `SignedOut`, and a fresh token with `reconnect_now` bringing it back;
   - no token;
   - a revoked key closing its channels and showing in the state.
+- **`tests/trust.rs`** puts `TrustGate` on the fake relay: pairing once then reconnecting without a prompt; incoming off letting nobody in; a declined device blocked; an unanswered request expiring; revoking closing the channels, durably; the account's revocation ending trust while pairing again still works; and a paired device driving a real `host::Host` (FakeHarness) as a remote caller, with harness sign-in `Forbidden`.
 - **`tests/real_relay.rs`** runs the same scenarios against the real relay (`server/test/relay-fixture.ts`, spawned with `bun`), so the fake can't drift from it. It needs `bun` and the server's `TEST_DATABASE_URL`, and runs only with `KUNE_RELAY_TEST=1`.

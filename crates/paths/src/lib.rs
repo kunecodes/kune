@@ -52,6 +52,11 @@ pub fn identity_dir() -> &'static Path {
     &PATH
 }
 
+pub fn remote_file() -> &'static Path {
+    static PATH: LazyLock<PathBuf> = LazyLock::new(|| identity_dir().join("remote.json"));
+    &PATH
+}
+
 pub fn logs_dir() -> &'static Path {
     static PATH: LazyLock<PathBuf> = LazyLock::new(|| home_dir().join("logs"));
     &PATH
