@@ -1,0 +1,369 @@
+use client::{Client, ClientError, Folders};
+use gpui::{
+    AppContext, Context, DismissEvent, ElementId, Entity, EventEmitter, InteractiveElement,
+    IntoElement, ParentElement, Render, ScrollHandle, SharedString, StatefulInteractiveElement,
+    Styled, Subscription, Task, Window, div, prelude::FluentBuilder, px,
+};
+use protocol::HostPath;
+use theme::ActiveTheme;
+use ui::{
+    Button, ButtonVariant, Color, Icon, IconName, IconSize, InputSize, Scrollbar, Spinner, Text,
+    TextInput, TextInputEvent, TextSize, Tooltip, TooltipExt,
+};
+
+const LIST_HEIGHT: gpui::Pixels = px(280.);
+
+// Picks a folder on another device's host, through `BrowseFolders`, and adds it as a project
+// there. The system's folder picker only sees this machine.
+pub(crate) struct FolderBrowser {
+    client: Client,
+    folders: Option<Folders>,
+    // Up from a drive on Windows: its drives, picked here like folders.
+    at_drives: bool,
+    loading: bool,
+    adding: bool,
+    error: Option<SharedString>,
+    path: Entity<TextInput>,
+    scroll: ScrollHandle,
+    _request: Option<Task<()>>,
+    _path_submitted: Subscription,
+}
+
+impl EventEmitter<DismissEvent> for FolderBrowser {}
+
+impl FolderBrowser {
+    pub(crate) fn new(client: Client, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let path = cx.new(|cx| {
+            TextInput::new(window, cx)
+                .placeholder("Folder on the host")
+                .size(InputSize::Small)
+        });
+        let _path_submitted = cx.subscribe(&path, |this, input, event: &TextInputEvent, cx| {
+            if matches!(event, TextInputEvent::Submitted) {
+                let path = input.read(cx).value().trim().to_owned();
+                if !path.is_empty() {
+                    this.open(Some(HostPath::from(path)), cx);
+                }
+            }
+        });
+        let mut this = Self {
+            client,
+            folders: None,
+            at_drives: false,
+            loading: false,
+            adding: false,
+            error: None,
+            path,
+            scroll: ScrollHandle::new(),
+            _request: None,
+            _path_submitted,
+        };
+        this.open(None, cx);
+        this
+    }
+
+    fn open(&mut self, path: Option<HostPath>, cx: &mut Context<Self>) {
+        self.loading = true;
+        self.error = None;
+        let request = self.client.browse_folders(path, cx);
+        self._request = Some(cx.spawn(async move |this, cx| {
+            let result = request.await;
+            this.update(cx, |this, cx| {
+                this.loading = false;
+                match result {
+                    Ok(folders) => {
+                        let shown = folders.path.to_string();
+                        this.path.update(cx, |input, cx| input.set_text(shown, cx));
+                        this.folders = Some(folders);
+                        this.at_drives = false;
+                        this.scroll.set_offset(Default::default());
+                    }
+                    Err(error) => this.error = Some(message(error)),
+                }
+                cx.notify();
+            })
+            .ok();
+        }));
+        cx.notify();
+    }
+
+    fn show_drives(&mut self, cx: &mut Context<Self>) {
+        self.at_drives = true;
+        self.error = None;
+        self.path.update(cx, |input, cx| input.set_text("", cx));
+        self.scroll.set_offset(Default::default());
+        cx.notify();
+    }
+
+    fn up(&self) -> Option<Up> {
+        let folders = self.folders.as_ref().filter(|_| !self.at_drives)?;
+        match &folders.parent {
+            Some(parent) => Some(Up::Folder(parent.clone())),
+            None if folders.roots.len() > 1 => Some(Up::Drives),
+            None => None,
+        }
+    }
+
+    fn add(&mut self, cx: &mut Context<Self>) {
+        let Some(folders) = self.folders.as_ref().filter(|_| !self.at_drives) else {
+            return;
+        };
+        self.adding = true;
+        self.error = None;
+        let created = self.client.create_project(folders.path.clone(), None, cx);
+        self._request = Some(cx.spawn(async move |this, cx| {
+            let result = created.await;
+            this.update(cx, |this, cx| {
+                this.adding = false;
+                match result {
+                    Ok(_) => cx.emit(DismissEvent),
+                    Err(error) => this.error = Some(message(error)),
+                }
+                cx.notify();
+            })
+            .ok();
+        }));
+        cx.notify();
+    }
+
+    fn list(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let colors = cx.theme().colors.clone();
+        let body = match &self.folders {
+            _ if self.loading => centered(Spinner::new().size(IconSize::Small).color(Color::Muted))
+                .into_any_element(),
+            Some(folders) if entries(folders, self.at_drives).is_empty() => centered(
+                Text::new("No folders here")
+                    .size(TextSize::Small)
+                    .color(Color::Muted),
+            )
+            .into_any_element(),
+            Some(folders) => {
+                div()
+                    .id("folder-browser-list")
+                    .size_full()
+                    .overflow_y_scroll()
+                    .track_scroll(&self.scroll)
+                    .p(px(4.))
+                    .flex()
+                    .flex_col()
+                    .children(
+                        entries(folders, self.at_drives)
+                            .into_iter()
+                            .enumerate()
+                            .map(|(ix, (name, path))| {
+                                let hover = colors.hover;
+                                div()
+                                    .id(ElementId::NamedInteger(
+                                        "folder-browser-row".into(),
+                                        ix as u64,
+                                    ))
+                                    .h(px(28.))
+                                    .flex_none()
+                                    .flex()
+                                    .items_center()
+                                    .gap(px(8.))
+                                    .px(px(8.))
+                                    .rounded(px(6.))
+                                    .cursor_pointer()
+                                    .hover(move |style| style.bg(hover))
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        this.open(Some(path.clone()), cx)
+                                    }))
+                                    .child(
+                                        Icon::new(IconName::Folder)
+                                            .icon_size(IconSize::Small)
+                                            .color(Color::Muted),
+                                    )
+                                    .child(div().flex_1().min_w_0().child(
+                                        Text::new(name).size(TextSize::Small).truncate(true),
+                                    ))
+                            }),
+                    )
+                    .into_any_element()
+            }
+            None => div().into_any_element(),
+        };
+        div()
+            .relative()
+            .h(LIST_HEIGHT)
+            .rounded(px(8.))
+            .border_1()
+            .border_color(colors.border)
+            .bg(colors.surface)
+            .child(body)
+            .child(Scrollbar::vertical(&self.scroll))
+    }
+}
+
+impl Render for FolderBrowser {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let up = self.up();
+        let can_add = self.folders.is_some() && !self.at_drives && !self.loading;
+        let name = self
+            .folders
+            .as_ref()
+            .filter(|_| !self.at_drives)
+            .and_then(|folders| last_segment(&folders.path))
+            .map(|name| format!("Add “{name}”"))
+            .unwrap_or_else(|| "Add".to_owned());
+        div()
+            .flex()
+            .flex_col()
+            .gap(px(10.))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(6.))
+                    .child(
+                        Button::new("folder-browser-up")
+                            .icon(IconName::ArrowUp)
+                            .variant(ButtonVariant::Ghost)
+                            .disabled(up.is_none() || self.loading)
+                            .with_tooltip(Tooltip::new("Up a folder"))
+                            .on_click(cx.listener(move |this, _, _, cx| match up.clone() {
+                                Some(Up::Folder(parent)) => this.open(Some(parent), cx),
+                                Some(Up::Drives) => this.show_drives(cx),
+                                None => {}
+                            })),
+                    )
+                    .child(div().flex_1().min_w_0().child(self.path.clone())),
+            )
+            .child(self.list(cx))
+            .when_some(self.error.clone(), |this, error| {
+                this.child(Text::new(error).size(TextSize::Small).color(Color::Danger))
+            })
+            .child(
+                div()
+                    .flex()
+                    .justify_end()
+                    .gap(px(8.))
+                    .child(
+                        Button::new("folder-browser-cancel")
+                            .label("Cancel")
+                            .on_click(cx.listener(|_, _, _, cx| cx.emit(DismissEvent))),
+                    )
+                    .child(
+                        Button::new("folder-browser-add")
+                            .label(name)
+                            .variant(ButtonVariant::Accent)
+                            .loading(self.adding)
+                            .disabled(!can_add)
+                            .on_click(cx.listener(|this, _, _, cx| this.add(cx))),
+                    ),
+            )
+    }
+}
+
+#[derive(Clone)]
+enum Up {
+    Folder(HostPath),
+    Drives,
+}
+
+// What the list shows: the folder's folders, or the drives (`C:` for `C:\`).
+fn entries(folders: &Folders, at_drives: bool) -> Vec<(SharedString, HostPath)> {
+    match at_drives {
+        true => folders
+            .roots
+            .iter()
+            .map(|root| {
+                (
+                    root.as_str().trim_end_matches('\\').to_owned().into(),
+                    root.clone(),
+                )
+            })
+            .collect(),
+        false => folders
+            .folders
+            .iter()
+            .map(|name| (name.clone().into(), child(&folders.path, name)))
+            .collect(),
+    }
+}
+
+fn centered(child: impl IntoElement) -> gpui::Div {
+    div()
+        .size_full()
+        .flex()
+        .items_center()
+        .justify_center()
+        .child(child)
+}
+
+fn message(error: ClientError) -> SharedString {
+    match error {
+        ClientError::Command(error) => error.message.into(),
+        error => error.to_string().into(),
+    }
+}
+
+// The host's paths are in its own style: a backslash in one means Windows.
+fn child(path: &HostPath, name: &str) -> HostPath {
+    let path = path.as_str();
+    let separator = if path.contains('\\') { '\\' } else { '/' };
+    match path.ends_with(['/', '\\']) {
+        true => HostPath::from(format!("{path}{name}")),
+        false => HostPath::from(format!("{path}{separator}{name}")),
+    }
+}
+
+fn last_segment(path: &HostPath) -> Option<&str> {
+    path.as_str()
+        .trim_end_matches(['/', '\\'])
+        .rsplit(['/', '\\'])
+        .next()
+        .filter(|name| !name.is_empty() && !name.ends_with(':'))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn paths_join_in_the_hosts_style() {
+        assert_eq!(
+            child(&"/home/me".to_owned().into(), "code").as_str(),
+            "/home/me/code"
+        );
+        assert_eq!(child(&"/".to_owned().into(), "home").as_str(), "/home");
+        assert_eq!(
+            child(&r"C:\Users".to_owned().into(), "me").as_str(),
+            r"C:\Users\me"
+        );
+        assert_eq!(
+            child(&r"C:\".to_owned().into(), "Users").as_str(),
+            r"C:\Users"
+        );
+    }
+
+    #[test]
+    fn up_from_a_drive_lists_the_drives() {
+        let folders = Folders {
+            path: r"C:\".to_owned().into(),
+            parent: None,
+            folders: vec!["Users".into()],
+            roots: vec![r"C:\".to_owned().into(), r"D:\".to_owned().into()],
+        };
+        let drives: Vec<_> = entries(&folders, true)
+            .into_iter()
+            .map(|(name, path)| (name.to_string(), path.as_str().to_owned()))
+            .collect();
+        assert_eq!(
+            drives,
+            [("C:".into(), r"C:\".into()), ("D:".into(), r"D:\".into())]
+        );
+        assert_eq!(entries(&folders, false)[0].1.as_str(), r"C:\Users");
+    }
+
+    #[test]
+    fn the_button_names_the_folder() {
+        assert_eq!(
+            last_segment(&"/home/me/code".to_owned().into()),
+            Some("code")
+        );
+        assert_eq!(last_segment(&r"C:\Users\me\".to_owned().into()), Some("me"));
+        assert_eq!(last_segment(&"/".to_owned().into()), None);
+        assert_eq!(last_segment(&r"C:\".to_owned().into()), None);
+    }
+}

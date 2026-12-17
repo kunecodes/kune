@@ -75,6 +75,17 @@ impl AppShell {
         cx.notify();
     }
 
+    fn show_device_settings(
+        &mut self,
+        _: &settings_ui::ShowDeviceSettings,
+        _: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        settings_ui::show_devices(cx);
+        self.settings_open = true;
+        cx.notify();
+    }
+
     fn toggle_command_palette(
         &mut self,
         _: &ToggleCommandPalette,
@@ -247,6 +258,7 @@ impl Render for AppShell {
             .on_action(cx.listener(Self::toggle_right_sidebar))
             .on_action(cx.listener(Self::toggle_right_sidebar_maximized))
             .on_action(cx.listener(Self::toggle_settings))
+            .on_action(cx.listener(Self::show_device_settings))
             .on_action(cx.listener(Self::toggle_command_palette))
             .relative()
             .size_full()

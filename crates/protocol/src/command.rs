@@ -128,6 +128,12 @@ pub enum Command {
         harness: HarnessId,
         project_id: ProjectId,
     },
+    // Added in 0.18. The folders in `path` on the host (its home without one), for picking a
+    // project's folder from another device. Hidden ones are left out.
+    BrowseFolders {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        path: Option<HostPath>,
+    },
     /// A command from a newer client. The host answers `ErrorCode::Unsupported`.
     #[serde(other)]
     Unknown,
@@ -162,6 +168,16 @@ pub enum Reply {
     },
     Skills {
         skills: Vec<Skill>,
+    },
+    Folders {
+        path: HostPath,
+        // `None` at the top of the file system.
+        parent: Option<HostPath>,
+        // Names, sorted case-insensitively.
+        folders: Vec<String>,
+        // Where the file system starts: its drives on Windows, `/` elsewhere.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        roots: Vec<HostPath>,
     },
     #[serde(other)]
     Unknown,

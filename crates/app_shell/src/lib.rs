@@ -61,6 +61,9 @@ pub fn init(cx: &mut App) {
                 .description("Opens or closes the settings")
                 .group("General")
                 .default_keys("secondary-,"),
+            command("Device settings", settings_ui::ShowDeviceSettings)
+                .description("Your devices, and which ones can control this one")
+                .group("General"),
             command("Add project…", AddProject)
                 .description("Adds a folder as a project")
                 .group("Projects")

@@ -133,6 +133,7 @@ pub(crate) async fn handle(core: &Shared, command: Command) -> Result<Reply, Hos
             harness,
             project_id,
         } => list_skills(core, harness, project_id).await,
+        Command::BrowseFolders { path } => blocking(move || browse_folders(path)).await?,
         Command::Unknown => Err(HostError::Unsupported("unknown command".into())),
     }
 }
@@ -223,6 +224,48 @@ async fn create_project(
         Ok(Reply::Project { project })
     })
     .await?
+}
+
+fn browse_folders(path: Option<HostPath>) -> Result<Reply, HostError> {
+    let dir: PathBuf = match path {
+        Some(path) if !path.as_path().is_absolute() => {
+            return Err(HostError::InvalidRequest(format!(
+                "{path} is not an absolute path"
+            )));
+        }
+        Some(path) => path.as_path().components().collect(),
+        None => std::env::home_dir()
+            .ok_or_else(|| HostError::NotFound("the host has no home folder".into()))?,
+    };
+    let entries = std::fs::read_dir(&dir)
+        .map_err(|error| HostError::NotFound(format!("can't open {}: {error}", dir.display())))?;
+    let mut folders: Vec<String> = entries
+        .filter_map(Result::ok)
+        .filter(|entry| entry.path().is_dir())
+        .map(|entry| entry.file_name().to_string_lossy().into_owned())
+        .filter(|name| !name.starts_with('.'))
+        .collect();
+    folders.sort_by_key(|name| name.to_lowercase());
+    Ok(Reply::Folders {
+        path: HostPath::from(dir.as_path()),
+        parent: dir.parent().map(HostPath::from),
+        folders,
+        roots: roots(),
+    })
+}
+
+#[cfg(windows)]
+fn roots() -> Vec<HostPath> {
+    (b'A'..=b'Z')
+        .map(|letter| format!("{}:\\", letter as char))
+        .filter(|root| Path::new(root).exists())
+        .map(HostPath::from)
+        .collect()
+}
+
+#[cfg(not(windows))]
+fn roots() -> Vec<HostPath> {
+    vec![HostPath::from("/".to_owned())]
 }
 
 async fn project_root(path: &Path) -> Result<PathBuf, HostError> {

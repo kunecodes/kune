@@ -1,3 +1,4 @@
+mod folder_browser;
 mod project_icon;
 mod sidebar;
 mod thread_card;

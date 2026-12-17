@@ -78,6 +78,23 @@ pub(crate) fn items(cx: &App) -> Vec<Item> {
         section: Some(YOUR_DEVICES.into()),
         row: Rc::new(move |_| DeviceRow { id }.into_any_element()),
     }));
+    // Paired, but gone from the account: only Disconnect is left to do. Only once the relay
+    // said who's in the account.
+    if devices.status() == Some(LinkStatus::Ready) {
+        let gone = (devices.trust().hosts.iter())
+            .filter(|host| {
+                devices
+                    .link_state()
+                    .is_some_and(|state| state.device(host.device_id).is_none())
+            })
+            .map(|host| (host.device_id, host.name.clone()));
+        items.extend(gone.collect::<Vec<_>>().into_iter().map(|(id, name)| Item {
+            label: name.into(),
+            keywords: keywords(&["device", "removed", "disconnect", "remote"]),
+            section: Some(YOUR_DEVICES.into()),
+            row: Rc::new(move |cx| removed_host_row(id, cx)),
+        }));
+    }
 
     let controllers = &devices.trust().controllers;
     if controllers.is_empty() {
@@ -591,6 +608,30 @@ fn remove_confirm(
                         done.update(cx, |edit, cx| edit.cancel(cx));
                     }),
             ),
+    )
+}
+
+fn removed_host_row(id: DeviceId, cx: &App) -> AnyElement {
+    let Some(devices) = Devices::try_global(cx) else {
+        return div().into_any_element();
+    };
+    let Some(host) = devices.read(cx).trust().host(id).cloned() else {
+        return div().into_any_element();
+    };
+    row_with_reset(
+        host.name.into(),
+        (
+            format!(
+                "{} · Removed from your account",
+                platform_name(&host.platform)
+            )
+            .into(),
+            Color::Warning,
+        ),
+        None,
+        Button::new(element_id("forget-removed", id))
+            .label("Disconnect")
+            .on_click(move |_, _, cx| devices.update(cx, |devices, cx| devices.forget(id, cx))),
     )
 }
 

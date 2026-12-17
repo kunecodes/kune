@@ -512,6 +512,7 @@ impl Devices {
             .iter()
             .map(|host| (host.device_id, host.clone()))
             .collect();
+        let trust_hosts = self.trust_state.hosts.clone();
         let slot = self.slot.clone();
         let added = &mut self.added;
         Hosts::global(cx).update(cx, |hosts, cx| {
@@ -522,7 +523,8 @@ impl Devices {
                 }
                 keep
             });
-            for host in pinned.values() {
+            // In the order they were paired.
+            for host in &trust_hosts {
                 if added.contains_key(&host.device_id) {
                     continue;
                 }

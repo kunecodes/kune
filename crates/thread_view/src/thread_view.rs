@@ -799,13 +799,16 @@ impl ThreadView {
             .is_some_and(|store| store.read(cx).active_turn().is_some())
     }
 
-    // Every attachment must be uploaded first; one that failed has to go before sending.
+    // Every attachment must be uploaded first; one that failed has to go before sending. While
+    // the host is away the draft stays, but nothing goes.
     pub fn can_send(&self, cx: &App) -> bool {
+        let connected = matches!(self.status.read(cx), ConnectionStatus::Connected { .. });
         let attachments_ready = (self.attachments.iter())
             .all(|pending| matches!(pending.state, PendingState::Ready(_)));
         let something =
             !self.attachments.is_empty() || !self.composer.read(cx).value().trim().is_empty();
-        !self.sending
+        connected
+            && !self.sending
             && self.unconfirmed.is_none()
             && !self.turn_running(cx)
             && attachments_ready
@@ -1943,7 +1946,26 @@ impl ThreadView {
                             .weight(FontWeight::MEDIUM)
                             .truncate(true),
                     ),
-                ),
+                )
+                .when(!self.client.is_local(), |this| {
+                    this.child(
+                        div()
+                            .flex_none()
+                            .flex()
+                            .items_center()
+                            .gap(px(4.))
+                            .child(
+                                Icon::new(IconName::Devices)
+                                    .icon_size(IconSize::XSmall)
+                                    .color(Color::Muted),
+                            )
+                            .child(
+                                Text::new(self.client.host().name.clone())
+                                    .size(TextSize::XSmall)
+                                    .color(Color::Muted),
+                            ),
+                    )
+                }),
         )
     }
 

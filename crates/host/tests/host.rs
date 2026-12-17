@@ -6,8 +6,8 @@ use common::*;
 use identity::Identity;
 use protocol::{
     ClientMessage, Command, DEFAULT_THREAD_TITLE, ErrorCode, HarnessId, HostEvent, HostMessage,
-    HostState, ProjectIcon, ProjectId, ProtocolVersion, Reply, Stream, ThreadId, ThreadState,
-    ThreadStatus,
+    HostPath, HostState, ProjectIcon, ProjectId, ProtocolVersion, Reply, Stream, ThreadId,
+    ThreadState, ThreadStatus,
 };
 
 #[tokio::test]
@@ -456,6 +456,51 @@ async fn project_icons() {
         .await
         .unwrap_err();
     assert_eq!(error.code, ErrorCode::NotFound);
+    host.shutdown().await;
+}
+
+#[tokio::test]
+async fn browsing_folders_lists_visible_ones_sorted() {
+    let (_dir, host) = start();
+    let mut client = Client::connect(&host).await;
+    let root = tempfile::tempdir().unwrap();
+    for name in ["beta", "Alpha", ".hidden"] {
+        std::fs::create_dir(root.path().join(name)).unwrap();
+    }
+    std::fs::write(root.path().join("file.txt"), "").unwrap();
+    let browse = |path: &Path| Command::BrowseFolders {
+        path: Some(HostPath::from(path)),
+    };
+
+    assert_eq!(
+        client.request(browse(root.path())).await,
+        Ok(Reply::Folders {
+            path: HostPath::from(root.path()),
+            parent: root.path().parent().map(HostPath::from),
+            folders: vec!["Alpha".into(), "beta".into()],
+            roots: if cfg!(windows) {
+                (b'A'..=b'Z')
+                    .map(|letter| format!("{}:\\", letter as char))
+                    .filter(|root| Path::new(root).exists())
+                    .map(HostPath::from)
+                    .collect()
+            } else {
+                vec![HostPath::from("/".to_owned())]
+            },
+        })
+    );
+    let missing = client
+        .request(browse(&root.path().join("missing")))
+        .await
+        .unwrap_err();
+    assert_eq!(missing.code, ErrorCode::NotFound);
+    let relative = client
+        .request(browse(Path::new("relative")))
+        .await
+        .unwrap_err();
+    assert_eq!(relative.code, ErrorCode::InvalidRequest);
+    let home = client.request(Command::BrowseFolders { path: None }).await;
+    assert!(matches!(home, Ok(Reply::Folders { .. })), "{home:?}");
     host.shutdown().await;
 }
 

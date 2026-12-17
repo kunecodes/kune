@@ -65,6 +65,16 @@ fn project() -> Project {
 #[test]
 fn golden_client_messages() {
     golden(
+        Command::BrowseFolders {
+            path: Some("/home/me".into()),
+        },
+        json!({ "type": "browse_folders", "path": "/home/me" }),
+    );
+    golden(
+        Command::BrowseFolders { path: None },
+        json!({ "type": "browse_folders" }),
+    );
+    golden(
         ClientMessage::Hello {
             version: ProtocolVersion::CURRENT,
             device_id: DeviceId::from_uuid(uuid(1)),
@@ -73,7 +83,7 @@ fn golden_client_messages() {
         },
         json!({
             "type": "hello",
-            "version": { "major": 0, "minor": 17 },
+            "version": { "major": 0, "minor": 18 },
             "device_id": ID_1,
             "client_name": "MacBook",
             "client_version": "0.1.0",
@@ -209,7 +219,7 @@ fn golden_host_messages() {
         },
         json!({
             "type": "welcome",
-            "version": { "major": 0, "minor": 17 },
+            "version": { "major": 0, "minor": 18 },
             "host_id": ID_2,
             "host_name": "Studio",
             "host_version": "0.1.0",
@@ -795,6 +805,9 @@ fn every_message_round_trips() {
             harness: HarnessId::CLAUDE_CODE,
             project_id: PROJECT,
         }),
+        request(Command::BrowseFolders {
+            path: Some("C:\\code".into()),
+        }),
         request(Command::SendMessage {
             thread_id: THREAD,
             content: vec![
@@ -888,6 +901,12 @@ fn every_message_round_trips() {
         }),
         response(Reply::Text {
             text: "Fix the build".into(),
+        }),
+        response(Reply::Folders {
+            path: "/home/me".into(),
+            parent: Some("/home".into()),
+            folders: vec!["code".into(), "Documents".into()],
+            roots: vec!["/".into()],
         }),
         response(Reply::Skills {
             skills: vec![

@@ -23,6 +23,7 @@ The settings dialog. A separate crate because `settings` sits below `theme` and 
 ## API
 
 - `SettingsModal::new(id)` — builder: `.open(bool)` (default `true`), `.on_dismiss(|window, cx| ...)`, `.on_open_thread(|thread: ThreadRef, window, cx| ...)` (an archived thread's "Open": close the dialog and show the thread; without it there's no Open button). Controlled like `ui::Modal`: render it with `open` from your state and set that to `false` in `on_dismiss`, which the ×, an overlay click and escape call. It can sit anywhere in the tree.
+- `ShowDeviceSettings`: an action (not handled here) for opening the dialog on Devices; `show_devices(cx)` makes the dialog show Devices, at once if it's open or else when it next opens. `app_shell` handles the action with it.
 
 ```rust
 .child(
@@ -130,6 +131,7 @@ The Account group's only category, with the devices icon (`devices.rs`). Built f
   - Pairing failed: what the refusal or dial error means, naming the device, like "Gaming PC declined" or "Nobody answered on Gaming PC" (`danger`), with Try again.
   - Paired: "Paired · Online" or "Paired · Last seen 5 minutes ago", with Disconnect (`forget`). If the account's key for it isn't the pinned one: "Gaming PC's identity changed. Disconnect and connect again" (`warning`).
   - Otherwise: the platform and "Online", "Last seen …" or "Remote access off", with Connect (`pair`), enabled only while the link is ready and the device is online and accepts connections.
+  - A paired device the account no longer has (once the relay is ready) still gets a row: "Removed from your account" (`warning`) with Disconnect, its only way out.
   - Rename turns the row into an input (focused; Enter or Save saves, Cancel cancels; escape cancels too, and goes on to close the dialog). Remove asks in the row first: "Remove Gaming PC from your account?", "It's signed out, and every device stops trusting it", Cancel / Remove (destructive). One row at a time, in element state.
 - **Can control this device**: the trusted controllers, each with the platform and "Last connected 2 hours ago" (or "Approved …") and Revoke. With none: "No devices yet".
 

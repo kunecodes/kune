@@ -30,6 +30,16 @@ pub struct ClientInfo {
     pub version: String,
 }
 
+// A folder on the host and the folders in it, from `browse_folders`.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub struct Folders {
+    pub path: HostPath,
+    pub parent: Option<HostPath>,
+    pub folders: Vec<String>,
+    // The host's drives on Windows, `/` elsewhere; empty from an older host.
+    pub roots: Vec<HostPath>,
+}
+
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub enum ConnectionStatus {
     Connecting,
@@ -464,6 +474,28 @@ impl Client {
     }
 
     /// `None` when the project has no icon, or the host is too old to look for one.
+    // The folders in `path` on the host, its home without one.
+    pub fn browse_folders(
+        &self,
+        path: Option<HostPath>,
+        cx: &App,
+    ) -> Task<Result<Folders, ClientError>> {
+        self.request_as(Command::BrowseFolders { path }, cx, |reply| match reply {
+            Reply::Folders {
+                path,
+                parent,
+                folders,
+                roots,
+            } => Some(Folders {
+                path,
+                parent,
+                folders,
+                roots,
+            }),
+            _ => None,
+        })
+    }
+
     pub fn project_icon(
         &self,
         project_id: ProjectId,

@@ -8,10 +8,12 @@ gpui.workspace = true
 image.workspace = true
 tracing.workspace = true
 client = { path = "../client" }
+devices = { path = "../devices" }
 keymap = { path = "../keymap" }
 model_picker = { path = "../model_picker" }
 protocol = { path = "../protocol" }
 settings = { path = "../settings" }
+settings_ui = { path = "../settings_ui" }
 theme = { path = "../theme" }
 thread_view = { path = "../thread_view" }
 ui = { path = "../ui" }

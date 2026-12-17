@@ -36,7 +36,7 @@ Actions (all `&mut self, …, cx`):
 - **Tokens:** the link asks for one from its own thread; a GPUI task answers with `Account::access_token`, `None` if that fails.
 - **The gate** is a `TrustGate` over the same `Trust`, connecting admitted devices with `ConnectHost`.
 - **Pairing requests** each wait in their own task: one per device (a newer request replaces an older one, which expires), and one that expires, or whose device gave up, leaves `requests()` on its own.
-- **Paired hosts** each get a client in `Hosts` (`HostInfo { id, name, local: false }`) with a `RelayTransport`: a channel over the current link to the pinned key. With no link, connecting fails (`not signed in`) and the client retries as with any host. A host whose pin changes or goes is replaced or removed. Only hosts this crate added are touched.
+- **Paired hosts** each get a client in `Hosts`, in the order they were paired, (`HostInfo { id, name, local: false }`) with a `RelayTransport`: a channel over the current link to the pinned key. With no link, connecting fails (`not signed in`) and the client retries as with any host. A host whose pin changes or goes is replaced or removed. Only hosts this crate added are touched.
 
 ## Dependencies
 

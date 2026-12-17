@@ -6,26 +6,26 @@ use std::{
 
 use client::{Client, ConnectionStatus, HostStoreEvent, Hosts, ProjectRef, ThreadRef};
 use gpui::{
-    Action, AnyElement, App, AppContext, ClickEvent, ClipboardItem, Context, ElementId, Entity,
-    FocusHandle, Focusable, FontWeight, ImageSource, InteractiveElement, IntoElement, MouseButton,
-    ParentElement, Render, ScrollHandle, SharedString, StatefulInteractiveElement, Styled,
-    StyledImage, Subscription, Task, Transformation, WeakEntity, Window, div, img,
-    prelude::FluentBuilder, px, radians,
+    Action, AnyElement, App, AppContext, ClickEvent, ClipboardItem, Context, DismissEvent,
+    ElementId, Entity, FocusHandle, Focusable, FontWeight, ImageSource, InteractiveElement,
+    IntoElement, MouseButton, ParentElement, Render, ScrollHandle, SharedString,
+    StatefulInteractiveElement, Styled, StyledImage, Subscription, Task, Transformation,
+    WeakEntity, Window, div, img, prelude::FluentBuilder, px, radians,
 };
 use protocol::{DeviceId, Project, Thread, ThreadStatus, Timestamp};
 use settings::Settings;
 use theme::{ActiveTheme, ThemeColors};
 use thread_view::ThreadStatusIcon;
 use ui::{
-    Button, ButtonSize, ButtonVariant, Color, ContextMenu, HoverCardExt, Icon, IconName, IconSize,
-    InputSize, Menu, MenuItem, Modal, ModalWidth, Scrollbar, Shimmer, Side, Text, TextInput,
-    TextInputEvent, TextSize, Tooltip, TooltipExt, keys_text, relative_time,
+    Align, Button, ButtonSize, ButtonVariant, Color, ContextMenu, DropdownMenu, HoverCardExt, Icon,
+    IconName, IconSize, InputSize, Menu, MenuItem, Modal, ModalWidth, Scrollbar, Shimmer, Side,
+    Text, TextInput, TextInputEvent, TextSize, Tooltip, TooltipExt, keys_text, relative_time,
 };
 use workspace::{Location, Workspace, WorkspaceEvent};
 
 use crate::{
-    CONTEXT, Collapse, Confirm, Expand, SelectNext, SelectPrev, project_icon::ProjectIcon,
-    thread_card::thread_card,
+    CONTEXT, Collapse, Confirm, Expand, SelectNext, SelectPrev, folder_browser::FolderBrowser,
+    project_icon::ProjectIcon, thread_card::thread_card,
 };
 
 const RECENT_THREADS: usize = 5;
@@ -142,7 +142,8 @@ pub struct Sidebar {
     focus_handle: FocusHandle,
     scroll: ScrollHandle,
     nav: Vec<NavItem>,
-    collapsed_hosts: HashSet<DeviceId>,
+    // Hosts the user opened or closed; the rest are open while online.
+    host_open: HashMap<DeviceId, bool>,
     collapsed: HashSet<ProjectRef>,
     expanded_threads: HashSet<ProjectRef>,
     selected: Option<Row>,
@@ -150,6 +151,7 @@ pub struct Sidebar {
     /// The project the remove dialog asks about; kept after it closes so it can animate out.
     removing: Option<(DeviceId, Project)>,
     remove_open: bool,
+    browser: Option<(DeviceId, Entity<FolderBrowser>, Subscription)>,
     icons: HashMap<ProjectRef, ProjectIcon>,
     icon_tasks: HashMap<ProjectRef, Task<()>>,
     titling: HashMap<ThreadRef, Task<()>>,
@@ -186,13 +188,14 @@ impl Sidebar {
             focus_handle: cx.focus_handle(),
             scroll: ScrollHandle::new(),
             nav,
-            collapsed_hosts: HashSet::new(),
+            host_open: HashMap::new(),
             collapsed: HashSet::new(),
             expanded_threads: HashSet::new(),
             selected,
             renaming: None,
             removing: None,
             remove_open: false,
+            browser: None,
             icons: HashMap::new(),
             icon_tasks: HashMap::new(),
             titling: HashMap::new(),
@@ -208,7 +211,10 @@ impl Sidebar {
         let clients = clients(cx);
         let known = |host: &DeviceId| clients.iter().any(|client| client.host_id() == *host);
         self.host_subscriptions.retain(|host, _| known(host));
-        self.collapsed_hosts.retain(known);
+        self.host_open.retain(|host, _| known(host));
+        if self.browser.as_ref().is_some_and(|(host, ..)| !known(host)) {
+            self.browser = None;
+        }
         self.collapsed.retain(|project| known(&project.host));
         self.expanded_threads.retain(|project| known(&project.host));
         self.icons.retain(|project, _| known(&project.host));
@@ -336,7 +342,7 @@ impl Sidebar {
             let host = client.host_id();
             if grouped {
                 rows.items.push(Row::Host(host));
-                if self.collapsed_hosts.contains(&host) {
+                if self.host_collapsed(host, cx) {
                     continue;
                 }
             }
@@ -416,8 +422,8 @@ impl Sidebar {
     fn collapse(&mut self, _: &Collapse, _: &mut Window, cx: &mut Context<Self>) {
         match self.selected {
             Some(Row::Host(id)) => {
-                if self.collapsed_hosts.insert(id) {
-                    cx.notify();
+                if !self.host_collapsed(id, cx) {
+                    self.set_host_open(id, false, cx);
                 }
             }
             Some(Row::Project(id)) => {
@@ -443,7 +449,7 @@ impl Sidebar {
 
     fn expand(&mut self, _: &Expand, _: &mut Window, cx: &mut Context<Self>) {
         match self.selected {
-            Some(Row::Host(id)) if self.collapsed_hosts.remove(&id) => cx.notify(),
+            Some(Row::Host(id)) if self.host_collapsed(id, cx) => self.set_host_open(id, true, cx),
             Some(Row::Project(id)) if self.collapsed.remove(&id) => cx.notify(),
             Some(Row::More(id)) if !self.expanded_threads.contains(&id) => {
                 self.set_expanded(id, true, cx)
@@ -460,9 +466,51 @@ impl Sidebar {
     }
 
     fn toggle_host(&mut self, id: DeviceId, cx: &mut Context<Self>) {
-        if !self.collapsed_hosts.remove(&id) {
-            self.collapsed_hosts.insert(id);
+        let collapsed = self.host_collapsed(id, cx);
+        self.set_host_open(id, collapsed, cx);
+    }
+
+    fn host_collapsed(&self, host: DeviceId, cx: &App) -> bool {
+        match self.host_open.get(&host) {
+            Some(open) => !open,
+            None => Client::for_host(host, cx).is_some_and(|client| !online(&client, cx)),
         }
+    }
+
+    fn set_host_open(&mut self, host: DeviceId, open: bool, cx: &mut Context<Self>) {
+        self.host_open.insert(host, open);
+        cx.notify();
+    }
+
+    // The selected project if it's on `host`, else the host's first.
+    fn new_thread_on(&mut self, host: DeviceId, window: &mut Window, cx: &mut Context<Self>) {
+        let project = (self.selected_project(cx))
+            .filter(|project| project.host == host)
+            .or_else(|| {
+                let client = Client::for_host(host, cx)?;
+                let first = client.host_store().read(cx).projects().first()?.id;
+                Some(client.project_ref(first))
+            });
+        if let Some(project) = project {
+            self.new_thread(project, window, cx);
+        }
+    }
+
+    fn add_project_on(&mut self, host: DeviceId, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(client) = Client::for_host(host, cx) else {
+            return;
+        };
+        if client.is_local() {
+            crate::add_project(cx);
+            return;
+        }
+        let browser = cx.new(|cx| FolderBrowser::new(client, window, cx));
+        let closed = cx.subscribe(&browser, |this, _, _: &DismissEvent, cx| {
+            this.browser = None;
+            cx.notify();
+        });
+        self.host_open.insert(host, true);
+        self.browser = Some((host, browser, closed));
         cx.notify();
     }
 
@@ -489,7 +537,7 @@ impl Sidebar {
 
     fn new_thread(&mut self, project: ProjectRef, window: &mut Window, cx: &mut Context<Self>) {
         self.collapsed.remove(&project);
-        self.collapsed_hosts.remove(&project.host);
+        self.host_open.insert(project.host, true);
         Workspace::global(cx).update(cx, |workspace, cx| {
             workspace.new_thread(project, window, cx)
         });
@@ -623,6 +671,7 @@ impl Sidebar {
         project_ref: ProjectRef,
         project: &Project,
         selected: bool,
+        online: bool,
         colors: &ThemeColors,
         cx: &mut Context<Self>,
     ) -> AnyElement {
@@ -656,6 +705,7 @@ impl Sidebar {
                     .when(!selected, |this| {
                         this.invisible().group_hover(group, |style| style.visible())
                     })
+                    .disabled(!online)
                     .with_tooltip(Tooltip::new("New thread").side(Side::Bottom))
                     .on_click(cx.listener(move |this, _, window, cx| {
                         cx.stop_propagation();
@@ -669,18 +719,22 @@ impl Sidebar {
                 let new_thread = this.clone();
                 let remove = this.clone();
                 Menu::new()
-                    .item(MenuItem::new("New thread").icon(IconName::Plus).on_click(
-                        move |window, cx| {
-                            new_thread
-                                .update(cx, |this, cx| this.new_thread(project_id, window, cx))
-                                .ok();
-                        },
-                    ))
+                    .item(
+                        MenuItem::new("New thread")
+                            .icon(IconName::Plus)
+                            .disabled(!online)
+                            .on_click(move |window, cx| {
+                                new_thread
+                                    .update(cx, |this, cx| this.new_thread(project_id, window, cx))
+                                    .ok();
+                            }),
+                    )
                     .separator()
                     .item(
                         MenuItem::new("Remove project…")
                             .icon(IconName::Trash)
                             .destructive(true)
+                            .disabled(!online)
                             .on_click(move |_, cx| {
                                 remove
                                     .update(cx, |this, cx| this.open_remove_dialog(project_id, cx))
@@ -744,7 +798,7 @@ impl Sidebar {
         thread_ref: ThreadRef,
         thread: &Thread,
         selected: bool,
-        now: Timestamp,
+        online: bool,
         colors: &ThemeColors,
         cx: &mut Context<Self>,
     ) -> AnyElement {
@@ -809,7 +863,7 @@ impl Sidebar {
                             .icon_size(IconSize::XSmall)
                             .color(Color::Muted)
                             .into_any_element(),
-                        false => Text::new(relative_time(thread.updated_at.0, now.0))
+                        false => Text::new(relative_time(thread.updated_at.0, Timestamp::now().0))
                             .size(TextSize::XSmall)
                             .color(Color::Muted)
                             .into_any_element(),
@@ -830,16 +884,20 @@ impl Sidebar {
                             }),
                     )
                     .separator()
-                    .item(MenuItem::new("Rename").icon(IconName::Pen).on_click(
-                        move |window, cx| {
-                            rename
-                                .update(cx, |this, cx| this.start_rename(thread_id, window, cx))
-                                .ok();
-                        },
-                    ))
+                    .item(
+                        MenuItem::new("Rename")
+                            .icon(IconName::Pen)
+                            .disabled(!online)
+                            .on_click(move |window, cx| {
+                                rename
+                                    .update(cx, |this, cx| this.start_rename(thread_id, window, cx))
+                                    .ok();
+                            }),
+                    )
                     .item(
                         MenuItem::new("Generate new title")
                             .icon(IconName::MagicStick)
+                            .disabled(!online)
                             .on_click(move |_, cx| {
                                 generate
                                     .update(cx, |this, cx| this.generate_title(thread_id, cx))
@@ -856,11 +914,13 @@ impl Sidebar {
                     .item(
                         MenuItem::new(if pinned { "Unpin" } else { "Pin" })
                             .icon(IconName::Pin)
+                            .disabled(!online)
                             .on_click(move |_, cx| pin(thread_id, !pinned, cx)),
                     )
                     .item(
                         MenuItem::new("Archive")
                             .icon(IconName::Archive)
+                            .disabled(!online)
                             .on_click(move |_, cx| archive(thread_id, cx)),
                     )
             })
@@ -922,21 +982,35 @@ impl Sidebar {
                 _ => None,
             })
             .collect();
-        let now = Timestamp::now();
+        let offline: HashSet<DeviceId> = (clients(cx).iter())
+            .filter(|client| !online(client, cx))
+            .map(Client::host_id)
+            .collect();
 
         let elements: Vec<AnyElement> = rows
             .iter()
             .filter_map(|row| {
                 let selected = self.selected == Some(*row);
-                Some(match row {
+                let host = match row {
+                    Row::Host(_) => None,
+                    Row::Project(id) | Row::More(id) => Some(id.host),
+                    Row::Thread(id) => Some(id.host),
+                };
+                let online = host.is_none_or(|host| !offline.contains(&host));
+                let element = match row {
                     Row::Host(id) => self.host_row(*id, selected, colors, cx)?,
                     Row::Project(id) => {
-                        self.project_row(*id, projects.get(id)?, selected, colors, cx)
+                        self.project_row(*id, projects.get(id)?, selected, online, colors, cx)
                     }
                     Row::Thread(id) => {
-                        self.thread_row(*id, threads.get(id)?, selected, now, colors, cx)
+                        self.thread_row(*id, threads.get(id)?, selected, online, colors, cx)
                     }
                     Row::More(id) => self.more_link(*id, counts[row], selected, colors, cx),
+                };
+                // An offline host's rows stay readable, muted.
+                Some(match online {
+                    true => element,
+                    false => div().opacity(0.5).child(element).into_any_element(),
                 })
             })
             .collect();
@@ -1028,7 +1102,8 @@ impl Sidebar {
             .into_any_element()
     }
 
-    // A group header for a host's projects, with its connection as a dot.
+    // A group header for a host's projects: this device's, then the others', with each one's
+    // connection as a dot and a menu for the host.
     fn host_row(
         &self,
         host: DeviceId,
@@ -1037,13 +1112,26 @@ impl Sidebar {
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
         let client = Client::for_host(host, cx)?;
-        let expanded = !self.collapsed_hosts.contains(&host);
+        let expanded = !self.host_collapsed(host, cx);
         let (dot, label) = connection_label(client.status().read(cx))
             .unwrap_or((Color::Success, "Connected".to_owned()));
-        let name = client.host().name.clone();
+        let local = client.is_local();
+        let name: SharedString = match local {
+            true => "This device".into(),
+            false => client.host().name.clone().into(),
+        };
+        let online = online(&client, cx);
+        let has_project = !client.host_store().read(cx).projects().is_empty();
+        let group = SharedString::from(format!("host-{host}"));
+        let this = cx.entity().downgrade();
+        let menu = move |_: &mut Window, _: &mut App| {
+            host_menu(this.clone(), host, local, online, has_project)
+        };
+
         let row = row_base(row_id("host", host), selected, colors)
+            .group(group.clone())
             .pl(PROJECT_INDENT)
-            .pr(px(8.))
+            .pr(px(4.))
             .on_click(cx.listener(move |this, _, _, cx| {
                 this.reset_selection(cx);
                 this.toggle_host(host, cx);
@@ -1068,6 +1156,26 @@ impl Sidebar {
             )
             .child(
                 div()
+                    .flex_none()
+                    .when(!selected, |this| {
+                        this.invisible().group_hover(group, |style| style.visible())
+                    })
+                    // The row would toggle under the menu's click.
+                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                    .child(
+                        DropdownMenu::new(row_id("host-menu-button", host))
+                            .align(Align::End)
+                            .trigger(
+                                Button::new(row_id("host-menu-trigger", host))
+                                    .icon(IconName::MenuDots)
+                                    .size(ButtonSize::XSmall)
+                                    .variant(ButtonVariant::Ghost),
+                            )
+                            .menu(menu.clone()),
+                    ),
+            )
+            .child(
+                div()
                     .id(row_id("host-status", host))
                     .flex_none()
                     .size(px(16.))
@@ -1077,7 +1185,12 @@ impl Sidebar {
                     .child(div().size(px(7.)).rounded_full().bg(dot.hsla(cx)))
                     .with_tooltip(Tooltip::new(label).side(Side::Bottom)),
             );
-        Some(row.into_any_element())
+        Some(
+            ContextMenu::new(row_id("host-menu", host))
+                .child(row)
+                .menu(menu)
+                .into_any_element(),
+        )
     }
 
     /// Only shown while this device's own host isn't connected; other hosts show theirs on
@@ -1107,6 +1220,26 @@ impl Sidebar {
                         .color(Color::Muted)
                         .truncate(true),
                 ),
+        )
+    }
+
+    fn folder_browser(&self, cx: &mut Context<Self>) -> Option<impl IntoElement + use<>> {
+        let (host, browser, _) = self.browser.as_ref()?;
+        let name = Client::for_host(*host, cx)?.host().name.clone();
+        let this = cx.entity().downgrade();
+        Some(
+            Modal::new("sidebar-folder-browser")
+                .width(ModalWidth::Medium)
+                .title(format!("Add a project on {name}"))
+                .description("Pick a folder on that device.")
+                .content(browser.clone())
+                .on_dismiss(move |_, cx| {
+                    this.update(cx, |this, cx| {
+                        this.browser = None;
+                        cx.notify();
+                    })
+                    .ok();
+                }),
         )
     }
 
@@ -1197,6 +1330,7 @@ impl Render for Sidebar {
             .child(body)
             .children(self.connection_status(cx))
             .child(self.remove_dialog(cx))
+            .children(self.folder_browser(cx))
     }
 }
 
@@ -1234,6 +1368,64 @@ fn connection_label(status: &ConnectionStatus) -> Option<(Color, String)> {
         }
         ConnectionStatus::Disconnected { error } => (Color::Danger, error.to_string()),
     })
+}
+
+// Another device's host can go offline; this device's own is always there to reconnect to.
+fn online(client: &Client, cx: &App) -> bool {
+    client.is_local() || matches!(client.status().read(cx), ConnectionStatus::Connected { .. })
+}
+
+fn host_menu(
+    this: WeakEntity<Sidebar>,
+    host: DeviceId,
+    local: bool,
+    online: bool,
+    has_project: bool,
+) -> Menu {
+    let new_thread = this.clone();
+    let add_project = this;
+    let menu = Menu::new()
+        .item(
+            MenuItem::new("New thread")
+                .icon(IconName::Plus)
+                .disabled(!online || !has_project)
+                .on_click(move |window, cx| {
+                    new_thread
+                        .update(cx, |this, cx| this.new_thread_on(host, window, cx))
+                        .ok();
+                }),
+        )
+        .item(
+            MenuItem::new("Add project…")
+                .icon(IconName::AddFolder)
+                .disabled(!online)
+                .on_click(move |window, cx| {
+                    add_project
+                        .update(cx, |this, cx| this.add_project_on(host, window, cx))
+                        .ok();
+                }),
+        )
+        .separator()
+        .item(
+            MenuItem::new("Device settings")
+                .icon(IconName::Devices)
+                .on_click(|window, cx| {
+                    window.dispatch_action(Box::new(settings_ui::ShowDeviceSettings), cx)
+                }),
+        );
+    if local {
+        return menu;
+    }
+    menu.item(
+        MenuItem::new("Disconnect")
+            .icon(IconName::Logout)
+            .destructive(true)
+            .on_click(move |_, cx| {
+                if let Some(devices) = devices::Devices::try_global(cx) {
+                    devices.update(cx, |devices, cx| devices.forget(host, cx));
+                }
+            }),
+    )
 }
 
 fn folder_icon() -> Icon {

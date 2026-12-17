@@ -54,6 +54,8 @@ struct TabInfo {
     title: SharedString,
     tooltip: SharedString,
     status: Option<(ThreadStatus, HarnessId)>,
+    // On another device's host.
+    remote: bool,
     active: bool,
     closable: bool,
     has_right: bool,
@@ -66,13 +68,14 @@ struct DraggedTab {
     ix: usize,
     title: SharedString,
     status: Option<(ThreadStatus, HarnessId)>,
+    remote: bool,
     width: Pixels,
 }
 
 impl Render for DraggedTab {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let colors = &cx.theme().colors;
-        tab_body(self.title.clone(), self.status.clone(), true)
+        tab_body(self.title.clone(), self.status.clone(), true, self.remote)
             .font_family(ui::SANS)
             .h(px(TAB_HEIGHT))
             .w(self.width)
@@ -297,11 +300,16 @@ impl RenderOnce for TabBar {
                     &colors,
                 )),
                 SlotKind::Ghost(info) => Some(
-                    tab_body(info.title.clone(), info.status.clone(), info.active)
-                        .size_full()
-                        .min_w(px(TAB_MIN_WIDTH))
-                        .when(info.active, |this| this.bg(colors.hover))
-                        .into_any_element(),
+                    tab_body(
+                        info.title.clone(),
+                        info.status.clone(),
+                        info.active,
+                        info.remote,
+                    )
+                    .size_full()
+                    .min_w(px(TAB_MIN_WIDTH))
+                    .when(info.active, |this| this.bg(colors.hover))
+                    .into_any_element(),
                 ),
                 SlotKind::Placeholder => None,
             };
@@ -417,7 +425,7 @@ fn tab_infos(workspace: &Entity<Workspace>, cx: &App) -> Vec<TabInfo> {
             };
             let tooltip = match client.is_local() {
                 true => tooltip,
-                false => format!("{tooltip} · {}", client.host().name).into(),
+                false => format!("{tooltip} · on {}", client.host().name).into(),
             };
             TabInfo {
                 id: tab.id(),
@@ -425,6 +433,7 @@ fn tab_infos(workspace: &Entity<Workspace>, cx: &App) -> Vec<TabInfo> {
                 title,
                 tooltip,
                 status,
+                remote: !client.is_local(),
                 active: workspace.active_index() == Some(ix),
                 closable: workspace.can_close(tab.id(), cx),
                 has_right: ix + 1 < len,
@@ -484,7 +493,12 @@ fn tab_icon(status: Option<(ThreadStatus, HarnessId)>) -> AnyElement {
     }
 }
 
-fn tab_body(title: SharedString, status: Option<(ThreadStatus, HarnessId)>, active: bool) -> Div {
+fn tab_body(
+    title: SharedString,
+    status: Option<(ThreadStatus, HarnessId)>,
+    active: bool,
+    remote: bool,
+) -> Div {
     div()
         .flex()
         .items_center()
@@ -501,6 +515,13 @@ fn tab_body(title: SharedString, status: Option<(ThreadStatus, HarnessId)>, acti
                     .truncate(true),
             ),
         )
+        .when(remote, |this| {
+            this.child(
+                Icon::new(IconName::Devices)
+                    .icon_size(IconSize::XSmall)
+                    .color(Color::Muted),
+            )
+        })
 }
 
 fn tab_element(
@@ -517,6 +538,7 @@ fn tab_element(
         title,
         tooltip,
         status,
+        remote,
         active,
         closable,
         has_right,
@@ -529,11 +551,12 @@ fn tab_element(
         ix,
         title: title.clone(),
         status: status.clone(),
+        remote,
         width,
     };
     let hover = colors.hover;
 
-    let tab = tab_body(title, status, active)
+    let tab = tab_body(title, status, active, remote)
         .id(("tab", key))
         .group(group.clone())
         // Keeps the title bar from treating the tab as part of the window drag area.

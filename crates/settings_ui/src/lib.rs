@@ -7,10 +7,24 @@ mod view;
 use std::{rc::Rc, sync::Arc};
 
 use client::ThreadRef;
-use gpui::{App, ElementId, IntoElement, RenderOnce, Window, px};
+use gpui::{App, ElementId, Global, IntoElement, RenderOnce, Window, actions, px};
 use ui::{Modal, ModalWidth};
 
+use categories::Category;
 use view::SettingsView;
+
+actions!(settings_ui, [ShowDeviceSettings]);
+
+// The category to show next, asked for from outside the dialog.
+struct Requested(Category);
+
+impl Global for Requested {}
+
+// Makes the dialog show Devices, now if it's open or else when it next opens. Whoever renders
+// it opens it, e.g. on `ShowDeviceSettings`.
+pub fn show_devices(cx: &mut App) {
+    cx.set_global(Requested(Category::Devices));
+}
 
 type DismissHandler = Rc<dyn Fn(&mut Window, &mut App)>;
 type OpenThreadHandler = Rc<dyn Fn(ThreadRef, &mut Window, &mut App)>;
@@ -66,6 +80,10 @@ impl RenderOnce for SettingsModal {
             view.on_dismiss = on_dismiss;
             view.on_open_thread = on_open_thread;
             view.set_open(self.open, window, cx);
+            if self.open && cx.has_global::<Requested>() {
+                let Requested(category) = cx.remove_global::<Requested>();
+                view.select(category, cx);
+            }
         });
 
         let modal = Modal::new(self.id)

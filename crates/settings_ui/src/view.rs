@@ -83,7 +83,7 @@ impl SettingsView {
         self.open = open;
     }
 
-    fn select(&mut self, category: Category, cx: &mut Context<Self>) {
+    pub(crate) fn select(&mut self, category: Category, cx: &mut Context<Self>) {
         if category == Category::Providers && self.category != category {
             providers::refresh(None, cx);
         }

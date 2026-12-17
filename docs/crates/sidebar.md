@@ -38,6 +38,15 @@ The left sidebar: every project from each host's `HostStore` as a collapsible gr
 - Relative times re-render every 30 seconds.
 - Collapsed projects and expanded thread lists aren't saved yet.
 
+## Hosts
+
+With more than one host (another device paired through [`devices`](devices.md), or the debug second host), each host's projects sit under its header: this device's first ("This device"), then the other devices in the order they were paired.
+
+- The header: a chevron, the name (`XSmall` medium muted), a `⋯` (`menu-dots`) button that shows on hover or while selected, and a dot for its connection (green connected, amber connecting or reconnecting, red disconnected; the status in its tooltip). Clicking it collapses or expands the host.
+- Its menu (the `⋯` button, or a right-click on the header): New thread (in the selected project if it's on this host, else the host's first; disabled with no project or offline), Add project… (this device: the system folder picker; another device: the folder browser), Device settings (dispatches `settings_ui::ShowDeviceSettings`), and for another device, Disconnect (destructive; `Devices::forget`, which removes its client and so its header).
+- An offline host (another device's whose client isn't connected) starts collapsed; once the user opens or closes a host, that choice holds until the host goes. Its rows are shown at 50% opacity and stay readable (opening its threads works on what's loaded), but what needs the host is disabled: the project's new thread button and menu items, and a thread's Rename, Generate new title, Pin and Archive.
+- The folder browser (`folder_browser.rs`) is a `Modal` ("Add a project on Gaming PC", "Pick a folder on that device."): an Up button (from a drive on a host with several, Windows, it lists the drives, picked like folders; Add is off there) and the path (an input; Enter goes there), then a 280px list of the folder's folders from `Client::browse_folders` (starting at the host's home; click one to go in), a spinner while loading, "No folders here", or the host's error in `danger`; Cancel, and Add "name" (accent) which adds the shown folder with `Client::create_project` and closes once it's there. Paths are joined in the host's style (a backslash means Windows).
+
 ## Empty states
 
 - Before the first snapshot: "Loading…".
@@ -75,4 +84,4 @@ The compact and expanded thread lists have unit tests. The rest is covered by ru
 ## Dependencies
 
 - `gpui`, `tracing`
-- [`client`](client.md), [`keymap`](keymap.md), [`model_picker`](model_picker.md) (`effort_label`, `harness_mark`), [`protocol`](protocol.md), [`settings`](settings.md), [`theme`](theme.md), [`thread_view`](thread_view.md), [`ui`](ui.md), [`workspace`](workspace.md)
+- [`client`](client.md), [`devices`](devices.md), [`keymap`](keymap.md), [`model_picker`](model_picker.md) (`effort_label`, `harness_mark`), [`protocol`](protocol.md), [`settings`](settings.md), [`settings_ui`](settings_ui.md) (`ShowDeviceSettings`), [`theme`](theme.md), [`thread_view`](thread_view.md), [`ui`](ui.md), [`workspace`](workspace.md)

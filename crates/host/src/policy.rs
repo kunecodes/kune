@@ -46,6 +46,7 @@ pub(crate) fn check(caller: Caller, command: &Command) -> Result<(), HostError> 
         | Command::SignOut { .. }
         | Command::UpdateHarness { .. }
         | Command::ListSkills { .. }
+        | Command::BrowseFolders { .. }
         | Command::Unknown => Ok(()),
     }
 }
@@ -147,6 +148,7 @@ mod tests {
                 harness,
                 project_id,
             },
+            Command::BrowseFolders { path: None },
             Command::Unknown,
         ]
     }
