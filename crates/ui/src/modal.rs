@@ -292,6 +292,10 @@ impl RenderOnce for Modal {
         let top = self.top;
         let has_header = !bare && (self.title.is_some() || self.description.is_some());
         let show_close = !bare && self.show_close;
+        let (bare_content, content) = match bare {
+            true => (self.content.take(), None),
+            false => (None, self.content.take()),
+        };
 
         let panel = div()
             .id("modal-panel")
@@ -349,10 +353,10 @@ impl RenderOnce for Modal {
                         ),
                 )
             })
-            .when_some(self.content.take().filter(|_| bare), |this, content| {
+            .when_some(bare_content, |this, content| {
                 this.child(div().flex_1().min_h(px(0.)).flex().child(content))
             })
-            .when_some(self.content, |this, content| {
+            .when_some(content, |this, content| {
                 this.child(
                     div()
                         .id("modal-content")
