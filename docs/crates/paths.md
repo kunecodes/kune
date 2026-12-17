@@ -27,6 +27,8 @@ Every other location lives under `home_dir()`, and each is computed once:
 | `lock_file()` | `app.lock` | Single-instance lock for the app (the daemon will use its own `host.lock`) |
 | `socket_path()` | `app.sock` | Single-instance IPC socket (on Windows, the named pipe name is derived from it) |
 
+- `paths::keychain_service() -> String` — the OS keychain service for this install's secrets (the account's refresh token, the device's private key): `codes.kune` (`codes.kune.dev` in debug); with `KUNE_HOME` set, followed by `:` and `home_dir()`, so two installs on one machine keep separate secrets.
+
 - `paths::ensure_dirs() -> io::Result<()>` — creates `home_dir()`, `identity_dir()`, `logs_dir()`, `data_dir()` and `worktrees_dir()` if missing, and sets `identity_dir()` to `0700` on Unix on every call. Idempotent. Files are not created. `kune` calls it once at startup, before booting GPUI, and panics on error.
 
 ## Conventions

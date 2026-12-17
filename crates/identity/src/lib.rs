@@ -15,6 +15,7 @@ pub use protocol::{DeviceId, PublicKey};
 
 const DEVICE_FILE: &str = "device.json";
 const KEY_FILE: &str = "device.key";
+const KEYCHAIN_USER: &str = "device-key";
 const FALLBACK_NAME: &str = "Unknown device";
 
 #[derive(Debug, thiserror::Error)]
@@ -29,6 +30,10 @@ pub enum IdentityError {
     Corrupt { path: PathBuf, reason: String },
     #[error("device identity is incomplete: {} is missing", path.display())]
     Incomplete { path: PathBuf },
+    #[error("device identity is incomplete: its private key is missing from the OS keychain")]
+    KeyMissing,
+    #[error("couldn't use the OS keychain: {0}")]
+    Keychain(String),
     #[error("failed to generate a private key")]
     Rng(#[source] getrandom::Error),
 }
@@ -49,10 +54,10 @@ struct DeviceFile {
 }
 
 impl Identity {
-    /// Loads the identity from `paths::identity_dir()`, generating one on first run. Fails
-    /// instead of regenerating if the files exist but are corrupt or only one of them exists.
+    /// Loads the identity from `paths::identity_dir()` and the OS keychain, generating one on
+    /// first run. Fails instead of regenerating if any part of it is missing or corrupt.
     pub fn load_or_create() -> Result<Self, IdentityError> {
-        Self::load_or_create_in(paths::identity_dir())
+        Self::open(paths::identity_dir(), Some(&Keychain))
     }
 
     pub fn id(&self) -> DeviceId {
@@ -72,38 +77,45 @@ impl Identity {
         &self.private_key
     }
 
-    /// `load_or_create` in `dir` instead of `paths::identity_dir()`. `dir` must exist.
+    /// `load_or_create` in `dir` instead of `paths::identity_dir()`, with the key kept in
+    /// `device.key` rather than the OS keychain. `dir` must exist.
     pub fn load_or_create_in(dir: &Path) -> Result<Self, IdentityError> {
-        let device_path = dir.join(DEVICE_FILE);
-        let key_path = dir.join(KEY_FILE);
-        match (exists(&device_path)?, exists(&key_path)?) {
-            (true, true) => Self::load(&device_path, &key_path),
-            (false, false) => Self::create(&device_path, &key_path),
-            (true, false) => Err(IdentityError::Incomplete { path: key_path }),
-            (false, true) => Err(IdentityError::Incomplete { path: device_path }),
-        }
+        Self::open(dir, None)
     }
 
-    fn load(device_path: &Path, key_path: &Path) -> Result<Self, IdentityError> {
-        let device = fs::read(device_path).map_err(|source| io_error(device_path, source))?;
-        let device: DeviceFile =
-            serde_json::from_slice(&device).map_err(|error| corrupt(device_path, error))?;
-
-        let key = Zeroizing::new(fs::read(key_path).map_err(|source| io_error(key_path, source))?);
-        let key = <[u8; 32]>::try_from(key.as_slice()).map_err(|_| {
-            corrupt(
-                key_path,
-                format_args!("expected 32 bytes, found {}", key.len()),
-            )
-        })?;
-        let private_key = StaticSecret::from(key);
-
-        if public_key_of(&private_key) != device.public_key {
-            return Err(corrupt(
-                key_path,
-                format_args!("private key does not match the public key in {DEVICE_FILE}"),
-            ));
+    fn open(dir: &Path, vault: Option<&dyn Vault>) -> Result<Self, IdentityError> {
+        let device_path = dir.join(DEVICE_FILE);
+        let key_path = dir.join(KEY_FILE);
+        let key_file = exists(&key_path)?;
+        if !exists(&device_path)? {
+            if key_file {
+                return Err(IdentityError::Incomplete { path: device_path });
+            }
+            return Self::create(&device_path, &key_path, vault);
         }
+
+        let device = fs::read(&device_path).map_err(|source| io_error(&device_path, source))?;
+        let device: DeviceFile =
+            serde_json::from_slice(&device).map_err(|error| corrupt(&device_path, error))?;
+        let private_key = if key_file {
+            let key =
+                Zeroizing::new(fs::read(&key_path).map_err(|source| io_error(&key_path, source))?);
+            let key =
+                secret(&key, device.public_key).map_err(|reason| corrupt(&key_path, reason))?;
+            if let Some(vault) = vault {
+                move_to(vault, &key, &key_path);
+            }
+            key
+        } else {
+            let vault = vault.ok_or(IdentityError::Incomplete { path: key_path })?;
+            let key = vault
+                .get()
+                .map_err(IdentityError::Keychain)?
+                .ok_or(IdentityError::KeyMissing)?;
+            secret(&key, device.public_key).map_err(|reason| {
+                IdentityError::Keychain(format!("its device key is corrupt: {reason}"))
+            })?
+        };
 
         Ok(Self {
             id: device.id,
@@ -113,7 +125,11 @@ impl Identity {
         })
     }
 
-    fn create(device_path: &Path, key_path: &Path) -> Result<Self, IdentityError> {
+    fn create(
+        device_path: &Path,
+        key_path: &Path,
+        vault: Option<&dyn Vault>,
+    ) -> Result<Self, IdentityError> {
         let mut key = Zeroizing::new([0; 32]);
         SysRng
             .try_fill_bytes(key.as_mut())
@@ -134,7 +150,16 @@ impl Identity {
         let device = serde_json::to_vec_pretty(&device).expect("device file serializes");
 
         // The key goes first so that `device.json` existing means the identity is complete.
-        write_atomic(key_path, key.as_ref(), true)?;
+        let stored = vault.is_some_and(|vault| match store(vault, &identity.private_key) {
+            Ok(()) => true,
+            Err(error) => {
+                tracing::warn!(%error, "couldn't keep the device key in the OS keychain; using {KEY_FILE}");
+                false
+            }
+        });
+        if !stored {
+            write_atomic(key_path, key.as_ref(), true)?;
+        }
         write_atomic(device_path, &device, false)?;
         Ok(identity)
     }
@@ -148,6 +173,72 @@ impl fmt::Debug for Identity {
             .field("public_key", &self.public_key)
             .finish_non_exhaustive()
     }
+}
+
+// Where the private key lives instead of `device.key`.
+trait Vault {
+    fn get(&self) -> Result<Option<Zeroizing<Vec<u8>>>, String>;
+    fn set(&self, key: &[u8]) -> Result<(), String>;
+}
+
+struct Keychain;
+
+impl Keychain {
+    fn entry() -> Result<keyring::Entry, String> {
+        keyring::Entry::new(&paths::keychain_service(), KEYCHAIN_USER)
+            .map_err(|error| error.to_string())
+    }
+}
+
+impl Vault for Keychain {
+    fn get(&self) -> Result<Option<Zeroizing<Vec<u8>>>, String> {
+        match Self::entry()?.get_secret() {
+            Ok(key) => Ok(Some(Zeroizing::new(key))),
+            Err(keyring::Error::NoEntry) => Ok(None),
+            Err(error) => Err(error.to_string()),
+        }
+    }
+
+    fn set(&self, key: &[u8]) -> Result<(), String> {
+        Self::entry()?
+            .set_secret(key)
+            .map_err(|error| error.to_string())
+    }
+}
+
+// Only a key the vault reads back counts as stored.
+fn store(vault: &dyn Vault, key: &StaticSecret) -> Result<(), String> {
+    vault.set(key.as_bytes())?;
+    match vault.get()? {
+        Some(stored) if stored.as_slice() == key.as_bytes() => Ok(()),
+        _ => Err("the stored key reads back differently".into()),
+    }
+}
+
+// A key file from before the keychain, or from when it failed. Kept if it still fails.
+fn move_to(vault: &dyn Vault, key: &StaticSecret, key_path: &Path) {
+    match store(vault, key) {
+        Ok(()) => {
+            if let Err(error) = fs::remove_file(key_path) {
+                tracing::warn!(%error, "moved the device key to the OS keychain but couldn't delete {KEY_FILE}");
+            }
+        }
+        Err(error) => {
+            tracing::warn!(%error, "couldn't move the device key to the OS keychain; keeping {KEY_FILE}");
+        }
+    }
+}
+
+fn secret(bytes: &[u8], public_key: PublicKey) -> Result<StaticSecret, String> {
+    let key = <[u8; 32]>::try_from(bytes)
+        .map_err(|_| format!("expected 32 bytes, found {}", bytes.len()))?;
+    let key = StaticSecret::from(key);
+    if public_key_of(&key) != public_key {
+        return Err(format!(
+            "private key does not match the public key in {DEVICE_FILE}"
+        ));
+    }
+    Ok(key)
 }
 
 fn public_key_of(secret: &StaticSecret) -> PublicKey {
@@ -217,6 +308,37 @@ fn corrupt(path: &Path, reason: impl fmt::Display) -> IdentityError {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::sync::Mutex;
+
+    #[derive(Default)]
+    struct Memory {
+        key: Mutex<Option<Vec<u8>>>,
+        broken: bool,
+    }
+
+    impl Vault for Memory {
+        fn get(&self) -> Result<Option<Zeroizing<Vec<u8>>>, String> {
+            if self.broken {
+                return Err("no keychain here".into());
+            }
+            Ok(self.key.lock().unwrap().clone().map(Zeroizing::new))
+        }
+
+        fn set(&self, key: &[u8]) -> Result<(), String> {
+            if self.broken {
+                return Err("no keychain here".into());
+            }
+            *self.key.lock().unwrap() = Some(key.to_vec());
+            Ok(())
+        }
+    }
+
+    fn broken() -> Memory {
+        Memory {
+            broken: true,
+            ..Memory::default()
+        }
+    }
 
     fn create(dir: &Path) -> Identity {
         Identity::load_or_create_in(dir).unwrap()
@@ -318,5 +440,62 @@ mod tests {
             assert!(matches!(error, IdentityError::Incomplete { path } if path.ends_with(file)));
             assert!(!dir.path().join(file).exists());
         }
+    }
+
+    #[test]
+    fn a_new_key_goes_to_the_keychain_only() {
+        let dir = tempfile::tempdir().unwrap();
+        let vault = Memory::default();
+        let created = Identity::open(dir.path(), Some(&vault)).unwrap();
+        assert!(!dir.path().join(KEY_FILE).exists());
+        assert_eq!(
+            vault.key.lock().unwrap().as_deref(),
+            Some(created.private_key().as_bytes().as_slice())
+        );
+
+        let loaded = Identity::open(dir.path(), Some(&vault)).unwrap();
+        assert_eq!(created.id(), loaded.id());
+        assert_eq!(
+            created.private_key().as_bytes(),
+            loaded.private_key().as_bytes()
+        );
+    }
+
+    #[test]
+    fn a_key_file_moves_to_the_keychain() {
+        let dir = tempfile::tempdir().unwrap();
+        let created = create(dir.path());
+        let vault = Memory::default();
+        let loaded = Identity::open(dir.path(), Some(&vault)).unwrap();
+        assert_eq!(created.public_key(), loaded.public_key());
+        assert!(!dir.path().join(KEY_FILE).exists());
+        let reloaded = Identity::open(dir.path(), Some(&vault)).unwrap();
+        assert_eq!(created.public_key(), reloaded.public_key());
+    }
+
+    #[test]
+    fn without_a_keychain_the_key_stays_in_its_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let created = Identity::open(dir.path(), Some(&broken())).unwrap();
+        assert!(dir.path().join(KEY_FILE).exists());
+        let loaded = Identity::open(dir.path(), Some(&broken())).unwrap();
+        assert_eq!(created.public_key(), loaded.public_key());
+        assert!(dir.path().join(KEY_FILE).exists());
+    }
+
+    #[test]
+    fn a_key_missing_from_the_keychain_fails_instead_of_regenerating() {
+        let dir = tempfile::tempdir().unwrap();
+        let vault = Memory::default();
+        Identity::open(dir.path(), Some(&vault)).unwrap();
+
+        let error = Identity::open(dir.path(), Some(&broken())).unwrap_err();
+        assert!(matches!(error, IdentityError::Keychain(_)));
+        let error = Identity::open(dir.path(), Some(&Memory::default())).unwrap_err();
+        assert!(matches!(error, IdentityError::KeyMissing));
+        *vault.key.lock().unwrap() = Some(vec![7; 32]);
+        let error = Identity::open(dir.path(), Some(&vault)).unwrap_err();
+        assert!(matches!(error, IdentityError::Keychain(_)));
+        assert!(!dir.path().join(KEY_FILE).exists());
     }
 }

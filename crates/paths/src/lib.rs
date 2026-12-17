@@ -32,6 +32,19 @@ pub fn home_dir() -> &'static Path {
     &DIR
 }
 
+// The OS keychain's service for this install's secrets. A `KUNE_HOME` is its own install, so two
+// of them on one machine don't share them.
+pub fn keychain_service() -> String {
+    let service = match cfg!(debug_assertions) {
+        true => "codes.kune.dev",
+        false => "codes.kune",
+    };
+    match std::env::var_os("KUNE_HOME").filter(|home| !home.is_empty()) {
+        Some(_) => format!("{service}:{}", home_dir().display()),
+        None => service.to_owned(),
+    }
+}
+
 pub fn settings_file() -> &'static Path {
     static PATH: LazyLock<PathBuf> = LazyLock::new(|| home_dir().join("settings.json"));
     &PATH

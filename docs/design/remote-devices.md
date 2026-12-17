@@ -99,7 +99,7 @@ Clones at `E:\tmp\kune-refs\{zeron,t3code,synara}` (main, 2026-12-17). Each proj
 
 | Piece | Where | Status for remote |
 | --- | --- | --- |
-| `DeviceId`, name, static X25519 keypair | `identity` | ✅ Key is on disk at 0600; keychain still to do |
+| `DeviceId`, name, static X25519 keypair | `identity` | ✅ Private key in the OS keychain, `device.key` (0600) as the fallback |
 | Account sign-in, per-device sessions, `access_token()` with shared refresh | `account`, `server/src/auth` | ✅ |
 | `devices` table keyed `(user_id, id)` with platform, version, last_seen, revoked_at | `server/migrations/0001` | ✅ Base exists. ⚠️ `exchangeCode` silently overwrites `public_key` and clears `revoked_at` |
 | Host ↔ client only in protocol messages over `Connection` (mpsc pairs) | `host`, `client` | ✅ A remote transport only has to produce the same pair |

@@ -1,7 +1,7 @@
 use std::{
     io,
     sync::{Arc, Mutex},
-    time::{Duration, Instant},
+    time::{Duration, Instant, SystemTime},
 };
 
 use futures::{SinkExt, StreamExt, future::BoxFuture};
@@ -15,7 +15,7 @@ use protocol::{
 use tokio::{
     runtime,
     sync::{mpsc, oneshot, watch},
-    time::{sleep, timeout},
+    time::{MissedTickBehavior, sleep, timeout},
 };
 use tokio_tungstenite::tungstenite::{Bytes, Message};
 use uuid::Uuid;
@@ -38,6 +38,9 @@ const BACKOFF_CAP: Duration = Duration::from_secs(30);
 const STABLE: Duration = Duration::from_secs(60);
 const SUPERSEDED_BACKOFF: Duration = Duration::from_secs(60);
 const RESTART_RETRY: Duration = Duration::from_secs(5);
+const WAKE_CHECK: Duration = Duration::from_secs(5);
+// A check this much later than due means the machine slept, and the socket likely died with it.
+const WAKE_GAP: Duration = Duration::from_secs(10);
 
 pub struct Connection {
     pub tx: mpsc::Sender<ClientMessage>,
@@ -406,6 +409,10 @@ async fn session(
     let mut last_heard = Instant::now();
     let mut ping = tokio::time::interval(PING_INTERVAL);
     ping.tick().await;
+    let mut wake = tokio::time::interval(WAKE_CHECK);
+    wake.set_missed_tick_behavior(MissedTickBehavior::Delay);
+    wake.tick().await;
+    let mut clocks = Clocks::now();
     loop {
         tokio::select! {
             message = stream.next() => {
@@ -447,6 +454,14 @@ async fn session(
                     return end;
                 }
             }
+            _ = wake.tick() => {
+                if clocks.slept() {
+                    tracing::info!("woke from sleep, reconnecting to the relay");
+                    end.reason = EndReason::ReconnectNow;
+                    let _ = sink.close().await;
+                    return end;
+                }
+            }
             message = control.recv() => {
                 end.reason = match message {
                     Some(Control::ReconnectNow) => EndReason::ReconnectNow,
@@ -457,6 +472,34 @@ async fn session(
             }
         }
     }
+}
+
+// Monotonic time stops during sleep on macOS and Linux but not on Windows, so either clock
+// running well past the check counts.
+struct Clocks {
+    wall: SystemTime,
+    monotonic: Instant,
+}
+
+impl Clocks {
+    fn now() -> Self {
+        Self {
+            wall: SystemTime::now(),
+            monotonic: Instant::now(),
+        }
+    }
+
+    fn slept(&mut self) -> bool {
+        let now = Self::now();
+        let wall = now.wall.duration_since(self.wall).unwrap_or_default();
+        let monotonic = now.monotonic - self.monotonic;
+        *self = now;
+        slept(wall, monotonic)
+    }
+}
+
+fn slept(wall: Duration, monotonic: Duration) -> bool {
+    wall.max(monotonic) > WAKE_CHECK + WAKE_GAP
 }
 
 fn route(shared: &Arc<Shared>, frame: RelayFrame) {
@@ -567,5 +610,20 @@ fn handle_control(shared: &Arc<Shared>, message: RelayControl, end: &mut End) {
             end.retry_after = Some(Duration::from_millis(retry_after_ms));
         }
         RelayControl::Unknown => {}
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_late_check_on_either_clock_is_a_wake() {
+        let on_time = WAKE_CHECK + Duration::from_millis(50);
+        let hours = Duration::from_secs(3 * 60 * 60);
+        assert!(!slept(on_time, on_time));
+        assert!(slept(hours, on_time));
+        assert!(slept(hours, hours));
+        assert!(!slept(Duration::ZERO, on_time));
     }
 }

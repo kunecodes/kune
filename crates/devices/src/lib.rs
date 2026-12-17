@@ -400,6 +400,8 @@ impl Devices {
                 if let Err(error) = pinned {
                     tracing::error!(%error, "couldn't save a paired device");
                 }
+                // Paired again with the same key: its client is still waiting after the refusal.
+                self.reconnect([device.id], cx);
             }
             Err(error) => {
                 self.pairing.insert(device.id, Pairing::Failed(error));
@@ -466,7 +468,9 @@ impl Devices {
                 let next = state.borrow_and_update().clone();
                 let updated = this.update(cx, |this, cx| {
                     if let Some(running) = &mut this.link {
+                        let woken = reachable_again(&running.state, &next);
                         running.state = next;
+                        this.reconnect(woken, cx);
                         this.sync_accepts_remote(cx);
                         cx.notify();
                     }
@@ -502,6 +506,18 @@ impl Devices {
         self.pairing.clear();
         self.pairing_tasks.clear();
         cx.notify();
+    }
+
+    fn reconnect(&self, hosts: impl IntoIterator<Item = DeviceId>, cx: &App) {
+        let all = Hosts::global(cx).read(cx);
+        for host in hosts
+            .into_iter()
+            .filter(|host| self.added.contains_key(host))
+        {
+            if let Some(client) = all.get(host) {
+                client.reconnect_now();
+            }
+        }
     }
 
     // A client per paired host, over the relay. Forgotten hosts' clients go.
@@ -542,6 +558,21 @@ impl Devices {
             }
         });
     }
+}
+
+// The devices that may be reachable now: all of them once the relay is ready (again, or on a
+// new socket), and each one that came online or started accepting connections.
+fn reachable_again(before: &LinkState, after: &LinkState) -> Vec<DeviceId> {
+    if after.status != LinkStatus::Ready {
+        return Vec::new();
+    }
+    let reachable = |device: &DirectoryDevice| device.online && device.accepts_remote;
+    let fresh = before.status != LinkStatus::Ready || before.epoch != after.epoch;
+    (after.devices.iter())
+        .filter(|device| reachable(device))
+        .filter(|device| fresh || !before.device(device.id).is_some_and(reachable))
+        .map(|device| device.id)
+        .collect()
 }
 
 // How people write an OS's name, from `std::env::consts::OS`.
@@ -602,6 +633,49 @@ mod tests {
     fn platforms_read_as_people_write_them() {
         assert_eq!(platform_name("macos"), "macOS");
         assert_eq!(platform_name("freebsd"), "freebsd");
+    }
+
+    #[test]
+    fn hosts_are_tried_again_when_they_may_be_reachable() {
+        let device = |online, accepts_remote| DirectoryDevice {
+            id: DeviceId::generate(),
+            name: "Gaming PC".into(),
+            platform: "windows".into(),
+            version: "0.1.0".into(),
+            public_key: PublicKey::from_bytes([1; 32]),
+            created_at: Timestamp::now(),
+            last_seen_at: Timestamp::now(),
+            accepts_remote,
+            online,
+        };
+        let state = |status, epoch, devices: &[DirectoryDevice]| LinkState {
+            status,
+            epoch,
+            devices: devices.to_vec(),
+            revoked: Vec::new(),
+        };
+        let (up, down, closed) = (device(true, true), device(false, true), device(true, false));
+        let all = [up.clone(), down.clone(), closed.clone()];
+        let ready = state(LinkStatus::Ready, 1, &all);
+
+        let connecting = state(LinkStatus::Connecting { attempt: 1 }, 0, &[]);
+        assert_eq!(reachable_again(&connecting, &ready), [up.id]);
+        assert_eq!(reachable_again(&ready, &connecting), []);
+        assert_eq!(reachable_again(&ready, &ready), []);
+        assert_eq!(
+            reachable_again(&ready, &state(LinkStatus::Ready, 2, &all)),
+            [up.id]
+        );
+        let back = DirectoryDevice {
+            online: true,
+            ..down.clone()
+        };
+        let opened = DirectoryDevice {
+            accepts_remote: true,
+            ..closed.clone()
+        };
+        let later = state(LinkStatus::Ready, 1, &[up.clone(), back, opened]);
+        assert_eq!(reachable_again(&ready, &later), [down.id, closed.id]);
     }
 
     #[test]

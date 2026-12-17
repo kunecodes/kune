@@ -6,20 +6,8 @@ use crate::{AccountError, DeviceRef, User};
 
 const KEYCHAIN_USER: &str = "refresh-token";
 
-// A `KUNE_HOME` is its own install, so two of them on one machine don't share a session.
-fn keychain_service() -> String {
-    let service = match cfg!(debug_assertions) {
-        true => "codes.kune.dev",
-        false => "codes.kune",
-    };
-    match std::env::var_os("KUNE_HOME").filter(|home| !home.is_empty()) {
-        Some(_) => format!("{service}:{}", paths::home_dir().display()),
-        None => service.to_owned(),
-    }
-}
-
 fn entry() -> Result<keyring::Entry, AccountError> {
-    keyring::Entry::new(&keychain_service(), KEYCHAIN_USER)
+    keyring::Entry::new(&paths::keychain_service(), KEYCHAIN_USER)
         .map_err(|error| AccountError::Keychain(error.to_string()))
 }
 

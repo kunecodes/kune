@@ -7,7 +7,7 @@ mod thread_store;
 mod transport;
 
 pub use client::{Client, ClientInfo, ConnectionStatus, Folders, HostInfo};
-pub use error::{ClientError, TransportError};
+pub use error::{ClientError, Refusal, TransportError};
 pub use files::{FileMatches, FileWatch, FilesChanged};
 pub use host_store::{HostStore, HostStoreEvent, ProjectThreads};
 pub use hosts::{Hosts, ProjectRef, ThreadRef, init};

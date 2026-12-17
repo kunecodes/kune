@@ -1,7 +1,8 @@
-use std::{cell::RefCell, collections::HashMap, rc::Rc, sync::Arc, time::Duration};
+use std::{cell::RefCell, collections::HashMap, pin::pin, rc::Rc, sync::Arc, time::Duration};
 
 use base64::prelude::{BASE64_STANDARD, Engine as _};
 use futures::{
+    StreamExt,
     channel::oneshot,
     future::{self, Either},
 };
@@ -16,12 +17,13 @@ use tokio::sync::mpsc::{self, error::TrySendError};
 
 use crate::{
     ClientError, Connection, FileMatches, FileWatch, FilesChanged, HostStore, Hosts, ProjectRef,
-    ThreadRef, ThreadStore, Transport, TransportError,
+    Refusal, ThreadRef, ThreadStore, Transport, TransportError,
 };
 
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
 const MIN_BACKOFF: Duration = Duration::from_millis(500);
 const MAX_BACKOFF: Duration = Duration::from_secs(10);
+const PONG_TIMEOUT: Duration = Duration::from_secs(10);
 
 #[derive(Clone, Debug)]
 pub struct ClientInfo {
@@ -77,6 +79,7 @@ struct Inner {
     status: Entity<ConnectionStatus>,
     host_store: Entity<HostStore>,
     state: RefCell<State>,
+    wake: futures::channel::mpsc::UnboundedSender<()>,
 }
 
 impl Client {
@@ -86,15 +89,17 @@ impl Client {
         info: ClientInfo,
         cx: &mut App,
     ) -> (Client, Task<()>) {
+        let (wake, woken) = futures::channel::mpsc::unbounded();
         let inner = Rc::new(Inner {
             host,
             status: cx.new(|_| ConnectionStatus::Connecting),
             host_store: cx.new(|_| HostStore::default()),
             state: RefCell::default(),
+            wake,
         });
         let run = cx.spawn({
             let inner = inner.clone();
-            async move |cx| run(Box::new(transport), info, inner, cx).await
+            async move |cx| run(Box::new(transport), info, inner, woken, cx).await
         });
         (Client { inner }, run)
     }
@@ -148,6 +153,12 @@ impl Client {
 
     pub fn is_connected(&self) -> bool {
         self.inner.state.borrow().connected
+    }
+
+    // Retries at once while waiting to: something changed that may let it connect now (the
+    // relay is back, the host came online). Ends the wait after a refusal too.
+    pub fn reconnect_now(&self) {
+        self.inner.wake.unbounded_send(()).ok();
     }
 
     pub fn status(&self) -> Entity<ConnectionStatus> {
@@ -782,42 +793,70 @@ impl Inner {
 }
 
 enum Ended {
-    Closed { welcomed: bool },
+    Closed {
+        welcomed: bool,
+        reason: Option<String>,
+    },
     Rejected(ProtocolError),
+    Refused(Refusal),
 }
 
-async fn run(transport: Box<dyn Transport>, info: ClientInfo, inner: Rc<Inner>, cx: &mut AsyncApp) {
+async fn run(
+    transport: Box<dyn Transport>,
+    info: ClientInfo,
+    inner: Rc<Inner>,
+    mut woken: futures::channel::mpsc::UnboundedReceiver<()>,
+    cx: &mut AsyncApp,
+) {
     let mut attempt = 0;
     loop {
-        let mut reason = None;
         let ended = match transport.connect().await {
-            Ok(connection) => session(connection, &info, &inner, cx).await,
-            Err(error) => {
+            Ok(connection) => {
+                let keepalive = transport.keepalive();
+                session(connection, keepalive, &info, &inner, cx).await
+            }
+            Err(TransportError::Refused(refusal)) => Ended::Refused(refusal),
+            Err(TransportError::Io(error)) => {
                 tracing::warn!(%error, "couldn't connect to the host");
-                let TransportError::Io(source) = &error;
-                reason = Some(source.to_string());
-                Ended::Closed { welcomed: false }
+                Ended::Closed {
+                    welcomed: false,
+                    reason: Some(error.to_string()),
+                }
             }
         };
         attempt = match ended {
-            Ended::Closed { welcomed: true } => 1,
-            _ => attempt + 1,
+            Ended::Closed { welcomed: true, .. } => 1,
+            Ended::Closed { .. } => attempt + 1,
+            Ended::Rejected(_) | Ended::Refused(_) => 0,
         };
-        match ended {
+        // `None` waits for `reconnect_now` alone.
+        let wait = match ended {
             Ended::Rejected(error) => {
                 tracing::warn!(%error, "host rejected the connection");
                 let fatal = error.code == ErrorCode::VersionMismatch;
                 let error = ClientError::Rejected(error);
                 inner.set_status(ConnectionStatus::Disconnected { error }, cx);
-                if fatal {
-                    return;
-                }
+                (!fatal).then(|| backoff(1))
             }
-            Ended::Closed { .. } => {
+            Ended::Refused(refusal) => {
+                tracing::info!(%refusal, "the host can't be reached until something changes");
+                let error = ClientError::Refused(refusal);
+                inner.set_status(ConnectionStatus::Disconnected { error }, cx);
+                None
+            }
+            Ended::Closed { reason, .. } => {
                 inner.set_status(ConnectionStatus::Reconnecting { attempt, reason }, cx);
+                Some(backoff(attempt))
             }
+        };
+        match wait {
+            Some(delay) => {
+                let timer = cx.background_executor().timer(delay);
+                future::select(timer, woken.next()).await;
+            }
+            None => _ = woken.next().await,
         }
-        cx.background_executor().timer(backoff(attempt)).await;
+        while woken.try_recv().is_ok() {}
     }
 }
 
@@ -829,6 +868,7 @@ fn backoff(attempt: u32) -> Duration {
 
 async fn session(
     connection: Connection,
+    keepalive: Option<Duration>,
     info: &ClientInfo,
     inner: &Inner,
     cx: &mut AsyncApp,
@@ -841,14 +881,47 @@ async fn session(
         client_version: info.version.clone(),
     };
     if tx.send(hello).await.is_err() {
-        return Ended::Closed { welcomed: false };
+        return Ended::Closed {
+            welcomed: false,
+            reason: None,
+        };
     }
     inner.state.borrow_mut().outbox = Some(tx.clone());
 
     let mut welcomed = false;
+    let mut pinged = false;
+    let closed = |welcomed| Ended::Closed {
+        welcomed,
+        reason: None,
+    };
     let ended = loop {
-        let Some(message) = rx.recv().await else {
-            break Ended::Closed { welcomed };
+        let message = match keepalive {
+            None => rx.recv().await,
+            Some(quiet) => {
+                let wait = if pinged { PONG_TIMEOUT } else { quiet };
+                let timer = cx.background_executor().timer(wait);
+                match future::select(pin!(rx.recv()), timer).await {
+                    Either::Left((message, _)) => message,
+                    // A relay can stay up with the host behind it asleep or gone.
+                    Either::Right(_) if pinged => {
+                        break Ended::Closed {
+                            welcomed,
+                            reason: Some("the host stopped answering".into()),
+                        };
+                    }
+                    Either::Right(_) => {
+                        pinged = true;
+                        if tx.send(ClientMessage::Ping).await.is_err() {
+                            break closed(welcomed);
+                        }
+                        continue;
+                    }
+                }
+            }
+        };
+        pinged = false;
+        let Some(message) = message else {
+            break closed(welcomed);
         };
         match message {
             HostMessage::Welcome {
@@ -859,7 +932,7 @@ async fn session(
                 inner.state.borrow_mut().connected = true;
                 inner.set_status(ConnectionStatus::Connected { host_id, host_name }, cx);
                 if subscribe_all(inner, &tx, cx).await.is_err() {
-                    break Ended::Closed { welcomed };
+                    break closed(welcomed);
                 }
             }
             HostMessage::Rejected { error } => break Ended::Rejected(error),
@@ -892,7 +965,7 @@ async fn session(
                         .await
                         .is_err()
                 {
-                    break Ended::Closed { welcomed };
+                    break closed(welcomed);
                 }
             }
             HostMessage::ThreadDelta { thread_id, delta } => {
@@ -970,6 +1043,8 @@ mod tests {
     struct FakeTransport {
         connections: Arc<Mutex<VecDeque<Connection>>>,
         attempts: Arc<Mutex<u32>>,
+        refusal: Arc<Mutex<Option<Refusal>>>,
+        keepalive: Option<Duration>,
     }
 
     impl FakeTransport {
@@ -994,9 +1069,16 @@ mod tests {
     impl Transport for FakeTransport {
         fn connect(&self) -> BoxFuture<'static, Result<Connection, TransportError>> {
             *self.attempts.lock().unwrap() += 1;
+            if let Some(refusal) = *self.refusal.lock().unwrap() {
+                return async move { Err(TransportError::Refused(refusal)) }.boxed();
+            }
             let next = self.connections.lock().unwrap().pop_front();
             async move { next.ok_or_else(|| io::Error::from(io::ErrorKind::ConnectionRefused).into()) }
                 .boxed()
+        }
+
+        fn keepalive(&self) -> Option<Duration> {
+            self.keepalive
         }
     }
 
@@ -1057,7 +1139,10 @@ mod tests {
     }
 
     fn start(cx: &mut TestAppContext) -> (FakeTransport, FakeHost) {
-        let transport = FakeTransport::default();
+        start_with(FakeTransport::default(), cx)
+    }
+
+    fn start_with(transport: FakeTransport, cx: &mut TestAppContext) -> (FakeTransport, FakeHost) {
         let host = transport.push();
         let info = ClientInfo {
             device_id: DeviceId::generate(),
@@ -1414,6 +1499,84 @@ mod tests {
                 stream: Stream::Files { root }
             }
         );
+    }
+
+    #[gpui::test]
+    fn a_quiet_host_gets_pinged_and_one_that_never_answers_is_dropped(cx: &mut TestAppContext) {
+        let keepalive = Duration::from_secs(15);
+        let transport = FakeTransport {
+            keepalive: Some(keepalive),
+            ..FakeTransport::default()
+        };
+        let (transport, mut host) = start_with(transport, cx);
+        connect(&mut host, cx);
+
+        cx.executor().advance_clock(keepalive);
+        cx.run_until_parked();
+        assert_eq!(host.recv(), ClientMessage::Ping);
+        host.send(HostMessage::Pong);
+        cx.run_until_parked();
+        // The answer starts the quiet time over.
+        cx.executor().advance_clock(PONG_TIMEOUT);
+        cx.run_until_parked();
+        assert!(matches!(status(cx), ConnectionStatus::Connected { .. }));
+        assert!(host.rx.try_recv().is_err());
+
+        cx.executor().advance_clock(keepalive - PONG_TIMEOUT);
+        cx.run_until_parked();
+        assert_eq!(host.recv(), ClientMessage::Ping);
+        cx.executor().advance_clock(PONG_TIMEOUT);
+        cx.run_until_parked();
+        assert_eq!(
+            status(cx),
+            ConnectionStatus::Reconnecting {
+                attempt: 1,
+                reason: Some("the host stopped answering".into()),
+            }
+        );
+        assert_eq!(transport.attempts(), 1);
+    }
+
+    #[gpui::test]
+    fn a_refusal_waits_for_reconnect_now(cx: &mut TestAppContext) {
+        let transport = FakeTransport::default();
+        *transport.refusal.lock().unwrap() = Some(Refusal::Revoked);
+        let (transport, mut host) = start_with(transport, cx);
+        assert_eq!(
+            status(cx),
+            ConnectionStatus::Disconnected {
+                error: ClientError::Refused(Refusal::Revoked),
+            }
+        );
+        cx.executor().advance_clock(MAX_BACKOFF * 10);
+        cx.run_until_parked();
+        assert_eq!(transport.attempts(), 1);
+
+        *transport.refusal.lock().unwrap() = None;
+        cx.update(|cx| Client::local(cx).reconnect_now());
+        cx.run_until_parked();
+        assert_eq!(transport.attempts(), 2);
+        connect(&mut host, cx);
+        assert!(matches!(status(cx), ConnectionStatus::Connected { .. }));
+    }
+
+    #[gpui::test]
+    fn reconnect_now_cuts_the_wait_short(cx: &mut TestAppContext) {
+        let (transport, host) = start(cx);
+        drop(host);
+        cx.run_until_parked();
+        cx.executor().advance_clock(MAX_BACKOFF);
+        cx.run_until_parked();
+        let attempts = transport.attempts();
+        assert!(matches!(status(cx), ConnectionStatus::Reconnecting { .. }));
+
+        let mut host = transport.push();
+        cx.update(|cx| Client::local(cx).reconnect_now());
+        cx.update(|cx| Client::local(cx).reconnect_now());
+        cx.run_until_parked();
+        assert_eq!(transport.attempts(), attempts + 1);
+        connect(&mut host, cx);
+        assert!(matches!(status(cx), ConnectionStatus::Connected { .. }));
     }
 
     #[test]

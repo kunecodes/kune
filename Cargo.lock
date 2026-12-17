@@ -2898,6 +2898,7 @@ version = "0.1.0"
 dependencies = [
  "gethostname",
  "getrandom 0.4.4",
+ "keyring",
  "paths",
  "protocol",
  "rand_core 0.10.1",
@@ -2905,6 +2906,7 @@ dependencies = [
  "serde_json",
  "tempfile",
  "thiserror 2.0.21",
+ "tracing",
  "x25519-dalek",
  "zeroize",
 ]

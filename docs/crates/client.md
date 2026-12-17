@@ -22,7 +22,8 @@ It depends on `protocol` and GPUI, not on `host`: a remote client won't embed a 
 
 - `Connection { tx: mpsc::Sender<ClientMessage>, rx: mpsc::Receiver<HostMessage> }`: the same shape as `host::Connection`, so the in-process transport (`InProcessTransport` in the `kune` binary, which is the only crate that knows both; see [kune](kune.md#local-host)) just moves the fields across.
 - `Transport: 'static` with `connect(&self) -> BoxFuture<'static, Result<Connection, TransportError>>`. Transports that need framing, encoding or Noise encryption (a local socket, WebSocket, the relay) do it all inside `connect` and hand back the same pair of channels, so nothing past the transport changes.
-- `TransportError::Io` for when the host can't be reached.
+- `TransportError::Io` for when the host can't be reached (retried), `TransportError::Refused(Refusal)` for when trying again can't help until something changes: `SignedOut`, `PairingRequired`, `Revoked`, `IdentityChanged`, `IncomingDisabled`, `Incompatible`. Each `Refusal` displays as the end of "Couldn't reach it: …" (e.g. "it needs to be paired again").
+- `keepalive(&self) -> Option<Duration>` (default `None`): how long a connection may stay quiet before the client pings the host. Over the relay a dead connection can go unnoticed; in-process it can't.
 
 ## Client
 
@@ -43,7 +44,9 @@ A `Client` talks to one host. There's one per host in [Hosts](#hosts), this devi
 
 1. `transport.connect()`, then `Hello` with `ProtocolVersion::CURRENT` and the `ClientInfo`. Requests can be sent from here on; the host handles them after the handshake.
 2. `Welcome` sets `Connected` and subscribes to the host stream (`since: None`) and to every open thread with `since: Some(store.seq)`, or `None` for a thread store that hasn't had its first snapshot (`Some(Seq::ZERO)` would get a full replay, which an unloaded store ignores). `Rejected` sets `Disconnected { error: Rejected(..) }`.
-3. When the connection closes or can't be made, pending requests fail with `Disconnected`, the status goes to `Reconnecting { attempt, reason }`, and it calls `transport.connect()` again after a backoff (0.5 s doubling up to 10 s; the first attempt after a working connection waits 0.5 s). After the next `Welcome` every subscription is renewed (step 2): the host stream starts over with a fresh snapshot, and threads go by the host's replay rules (a `since` it can't replay from gets a snapshot). No keepalive yet: an in-process connection has no network to time out. A rejection retries the same way, except `VersionMismatch`, which stays `Disconnected` for good.
+3. When the connection closes or can't be made, pending requests fail with `Disconnected`, the status goes to `Reconnecting { attempt, reason }`, and it calls `transport.connect()` again after a backoff (0.5 s doubling up to 10 s; the first attempt after a working connection waits 0.5 s). After the next `Welcome` every subscription is renewed (step 2): the host stream starts over with a fresh snapshot, and threads go by the host's replay rules (a `since` it can't replay from gets a snapshot). A rejection sets `Disconnected { Rejected(..) }` and retries after 0.5 s, except `VersionMismatch`. A refusal from the transport sets `Disconnected { Refused(..) }`. Those two wait for `reconnect_now` instead of retrying.
+   - `client.reconnect_now()`: cuts a backoff short, or tries again after a refusal or `VersionMismatch`, now. A no-op while connected. The [devices](devices.md) crate calls it when a host may be reachable again (the relay ready again, the host back online, paired again).
+   - Keepalive: with `transport.keepalive()` `Some(quiet)`, a connection that's heard nothing for `quiet` sends a `Ping`; nothing back within 10 s ends it with the reason "the host stopped answering", and it reconnects. Any message counts as an answer.
 4. The read loop handles `Welcome`, `Rejected`, `Response` and `Pong`, hands `HostSnapshot`/`HostEvent` to the `HostStore`, and `ThreadSnapshot`/`ThreadEvent`/`ThreadDelta` to that thread's store if it's open (dropped otherwise).
 
 ### Requests
@@ -57,7 +60,7 @@ let task = client.create_thread(project_id, HarnessId::CLAUDE_CODE, None, false,
 
 ### Errors
 
-`ClientError` (`Clone`, so it can sit in `ConnectionStatus`): `Disconnected` (no connection, or it dropped before the reply), `Rejected(ProtocolError)` (the handshake), `Command(ProtocolError)` (the host refused the command), `UnexpectedReply`, `Timeout`.
+`ClientError` (`Clone`, so it can sit in `ConnectionStatus`): `Disconnected` (no connection, or it dropped before the reply), `Rejected(ProtocolError)` (the handshake), `Refused(Refusal)` (the transport, see [Transport](#transport)), `Command(ProtocolError)` (the host refused the command), `UnexpectedReply`, `Timeout`.
 
 ## Hosts
 
@@ -134,6 +137,7 @@ Unit tests drive the `Client` with a `FakeTransport` that hands out channel pair
   - the handshake; a version mismatch never retrying; any other rejection retrying
   - out-of-order replies; a reply of the wrong variant; timeouts
   - a dropped connection failing pending requests; backoff doubling to its cap; a failed connect retrying on schedule
+  - a quiet host getting pinged, and one that never answers dropped; a refusal waiting for `reconnect_now`; `reconnect_now` cutting a backoff short
   - after a reconnect, the host stream resubscribing and every open thread resubscribing from its `seq`
   - the host stream feeding the `HostStore`: subscribing on welcome, keeping the old state across a reconnect until the new snapshot replaces it
   - `open_thread` sharing one store and sending `Unsubscribe` only when the last handle goes

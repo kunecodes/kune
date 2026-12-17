@@ -49,6 +49,7 @@ The adapter to `client::Transport` and the GPUI side (pairing requests, the acco
    - `undeliverable` and `channel_reset`: close that channel.
    - `going_away`: sets the delay before reconnecting.
 4. It pings every 20 s. If nothing is heard for 45 s (or there's no `ready` within 10 s), the socket counts as lost.
+   - Every 5 s it also compares the wall clock and the monotonic clock with the last check. Either one more than 10 s late means the machine slept (monotonic time stops during sleep on macOS and Linux, not on Windows), and the socket likely died with it, so it reconnects at once, as with `reconnect_now`.
 5. Frames queued while disconnected are dropped on reconnect; their channels are gone.
 
 ### Reconnecting
@@ -136,7 +137,7 @@ Changes: `set_accept_incoming(bool)`, `trust(controller)` (replaces that device'
 
 ## Tests
 
-- **Unit tests:** `mux.rs`: only an initiator's handshake opens a channel, and the opening frame is handed over separately; each direction of a channel ID is its own channel; `Abort` and closing a peer drop channels; the caps, with a closed channel making room; closing one direction of a peer's channels leaves the other. `trust.rs`: starting empty with incoming off, approvals and revocations surviving a restart, a new key not matching, a corrupt file being an error (not an empty store), and changes announced to subscribers.
+- **Unit tests:** `mux.rs`: only an initiator's handshake opens a channel, and the opening frame is handed over separately; each direction of a channel ID is its own channel; `Abort` and closing a peer drop channels; the caps, with a closed channel making room; closing one direction of a peer's channels leaves the other. `trust.rs`: starting empty with incoming off, approvals and revocations surviving a restart, a new key not matching, a corrupt file being an error (not an empty store), and changes announced to subscribers. `link.rs`: which clock gaps count as a wake.
 - **`tests/link.rs`** runs against `tests/common/fake_relay.rs`, an in-process relay with the server's routing and control messages. It runs the shared scenarios in `tests/common/scenarios.rs`:
   - the directory and presence;
   - messages both ways, larger than a frame, and closing one end closing the other;
@@ -153,4 +154,5 @@ Changes: `set_accept_incoming(bool)`, `trust(controller)` (replaces that device'
   - no token;
   - a revoked key closing its channels and showing in the state.
 - **`tests/trust.rs`** puts `TrustGate` on the fake relay: pairing once then reconnecting without a prompt; incoming off letting nobody in; a declined device blocked; an unanswered request expiring; revoking closing the channels, durably; the account's revocation ending trust while pairing again still works; and a paired device driving a real `host::Host` (FakeHarness) as a remote caller, with harness sign-in `Forbidden`.
+- **`tests/e2e.rs`** is the whole path on the fake relay, with a `TrustGate` in front of a real `host::Host` (a holding `FakeHarness`): a laptop pairs with the PC, creates a project and a thread there and sends a message; the connection drops mid-turn; it dials again, resubscribes from its `seq`, interrupts, and its state then equals a fresh snapshot; once the PC revokes it, its connection closes and dialing needs pairing again.
 - **`tests/real_relay.rs`** runs the same scenarios against the real relay (`server/test/relay-fixture.ts`, spawned with `bun`), so the fake can't drift from it. It needs `bun` and the server's `TEST_DATABASE_URL`, and runs only with `KUNE_RELAY_TEST=1`.

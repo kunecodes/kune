@@ -36,7 +36,9 @@ Actions (all `&mut self, …, cx`):
 - **Tokens:** the link asks for one from its own thread; a GPUI task answers with `Account::access_token`, `None` if that fails.
 - **The gate** is a `TrustGate` over the same `Trust`, connecting admitted devices with `ConnectHost`.
 - **Pairing requests** each wait in their own task: one per device (a newer request replaces an older one, which expires), and one that expires, or whose device gave up, leaves `requests()` on its own.
-- **Paired hosts** each get a client in `Hosts`, in the order they were paired, (`HostInfo { id, name, local: false }`) with a `RelayTransport`: a channel over the current link to the pinned key. With no link, connecting fails (`not signed in`) and the client retries as with any host. A host whose pin changes or goes is replaced or removed. Only hosts this crate added are touched.
+- **Paired hosts** each get a client in `Hosts`, in the order they were paired, (`HostInfo { id, name, local: false }`) with a `RelayTransport`: a channel over the current link to the pinned key. A host whose pin changes or goes is replaced or removed. Only hosts this crate added are touched.
+- **Connecting to a host** (`RelayTransport`): with no link, or the link `SignedOut`, it's refused as `SignedOut`. Dial errors map to the client's `Refusal` where retrying can't help: `PairingRequired` and denials for an identity change, a declined or expired pairing or a rate limit → `PairingRequired`; `IdentityChanged`, `Denied(Revoked)`, `Denied(IncomingDisabled)` and `Denied(Incompatible)` to their own. The rest (relay unavailable, host offline, timeouts, a closed channel) are I/O errors the client retries with its backoff. Its keepalive is 15 s, so a dead channel is noticed within 25 s.
+- **Waking clients:** a refused client waits for `reconnect_now`, and one backing off may wait up to 10 s, so each link state change calls it on the added hosts that may be reachable now: every online host accepting connections when the link becomes ready or reconnects its socket (a new epoch, e.g. after the machine slept), and each host that came online or started accepting connections. Pairing again with a host calls it on that host's client.
 
 ## Dependencies
 
@@ -44,4 +46,4 @@ Actions (all `&mut self, …, cx`):
 
 ## Tests
 
-Unit tests for the relay URL and platform names. The trust and pairing rules underneath are tested in [`remote`](remote.md)'s `tests/trust.rs`.
+Unit tests for the relay URL, platform names, which dial errors are refusals, and which hosts a link state change wakes. The trust and pairing rules underneath are tested in [`remote`](remote.md)'s `tests/trust.rs`.
