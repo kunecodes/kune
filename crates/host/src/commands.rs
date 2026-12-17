@@ -21,8 +21,13 @@ pub(crate) async fn handle(core: &Shared, command: Command) -> Result<Reply, Hos
             title,
             worktree,
             config,
-            thread_id: _,
-        } => create_thread(core, project_id, harness, title, worktree, config).await,
+            thread_id,
+        } => {
+            create_thread(
+                core, thread_id, project_id, harness, title, worktree, config,
+            )
+            .await
+        }
         Command::SetThreadConfig { thread_id, config } => {
             // Not a change to what's in the thread, so it keeps its place in the list.
             let reply = update_thread(core, thread_id, false, move |t| {
@@ -65,13 +70,17 @@ pub(crate) async fn handle(core: &Shared, command: Command) -> Result<Reply, Hos
         Command::SendMessage {
             thread_id,
             content,
-            message_id: _,
+            message_id,
         } => {
             if content.is_empty() {
                 return Err(HostError::InvalidRequest("the message is empty".into()));
             }
             check_attachments(core, &content).await?;
-            thread_command(core, thread_id, ThreadCommand::SendMessage(content)).await
+            let command = ThreadCommand::SendMessage {
+                message_id,
+                content,
+            };
+            thread_command(core, thread_id, command).await
         }
         Command::UploadAttachment { name, data } => {
             let dir = core.with(|core| core.attachments_dir.clone()).await?;
@@ -291,8 +300,11 @@ async fn list_skills(
     Ok(Reply::Skills { skills })
 }
 
+// A `thread_id` the host already has was created by an earlier try whose reply got lost: it
+// answers with that thread, as long as it's in the same project.
 async fn create_thread(
     core: &Shared,
+    thread_id: Option<ThreadId>,
     project_id: ProjectId,
     harness: HarnessId,
     title: Option<String>,
@@ -306,12 +318,24 @@ async fn create_thread(
     }
     let title = trimmed(title).unwrap_or_else(|| DEFAULT_THREAD_TITLE.to_owned());
     core.with(move |core| {
+        if let Some(id) = thread_id
+            && let Some(existing) = core.state.threads.iter().find(|t| t.id == id)
+        {
+            if existing.project_id != project_id {
+                return Err(HostError::InvalidState(format!(
+                    "thread {id} is in another project"
+                )));
+            }
+            return Ok(Reply::Thread {
+                thread: existing.clone(),
+            });
+        }
         if !core.state.projects.iter().any(|p| p.id == project_id) {
             return Err(HostError::NotFound(format!("no project {project_id}")));
         }
         let now = Timestamp::now();
         let thread = Thread {
-            id: ThreadId::generate(),
+            id: thread_id.unwrap_or_else(ThreadId::generate),
             project_id,
             title,
             harness,

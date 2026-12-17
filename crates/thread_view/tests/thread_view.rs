@@ -1,4 +1,12 @@
-use std::{cell::RefCell, rc::Rc, sync::Arc};
+use std::{
+    cell::RefCell,
+    rc::Rc,
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicBool, Ordering},
+    },
+    time::Duration,
+};
 
 use client::{
     Client, ClientInfo, Connection, ConnectionStatus, HostInfo, Transport, TransportError,
@@ -8,8 +16,8 @@ use gpui::{ClipboardItem, Image, ImageFormat, TestAppContext};
 use host::{FakeHarness, Host, HostConfig};
 use identity::Identity;
 use protocol::{
-    Access, AttachmentKind, ContentBlock, DEFAULT_THREAD_TITLE, HarnessId, ItemKind, ItemStatus,
-    Project, Skill, SkillScope,
+    Access, AttachmentKind, ClientMessage, Command, ContentBlock, DEFAULT_THREAD_TITLE, HarnessId,
+    HostMessage, ItemKind, ItemStatus, Project, Skill, SkillScope,
 };
 use settings::{DeviceSettings, Settings, SyncedSettings};
 use tempfile::TempDir;
@@ -18,13 +26,74 @@ use thread_view::{
     AllowApprovalForSession, CycleAccess, DenyApproval, ThreadView, ThreadViewEvent,
 };
 
-struct InProcessTransport(Arc<Host>);
+struct InProcessTransport {
+    host: Arc<Host>,
+    // Set, connections go through `lossy`.
+    cut: Option<Cut>,
+}
 
 impl Transport for InProcessTransport {
     fn connect(&self) -> BoxFuture<'static, Result<Connection, TransportError>> {
-        let host::Connection { tx, rx } = self.0.connect();
-        futures::future::ready(Ok(Connection { tx, rx })).boxed()
+        let connection = match &self.cut {
+            Some(cut) => lossy(&self.host, cut.clone()),
+            None => {
+                let host::Connection { tx, rx } = self.host.connect();
+                Connection { tx, rx }
+            }
+        };
+        futures::future::ready(Ok(connection)).boxed()
     }
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum Loss {
+    // The next `SendMessage` never reaches the host.
+    Request,
+    // It does, but its reply never comes back.
+    Reply,
+}
+
+type Cut = Arc<Mutex<Option<Loss>>>;
+
+// The host's connection, passed through two threads that drop it at the next `SendMessage`
+// while a `Loss` is set.
+fn lossy(host: &Host, cut: Cut) -> Connection {
+    let host::Connection {
+        tx: host_tx,
+        rx: mut host_rx,
+    } = host.connect();
+    let (tx, mut from_client) = tokio::sync::mpsc::channel::<ClientMessage>(256);
+    let (to_client, rx) = tokio::sync::mpsc::channel::<HostMessage>(256);
+    let closed = Arc::new(AtomicBool::new(false));
+    let closing = closed.clone();
+    std::thread::spawn(move || {
+        while let Some(message) = from_client.blocking_recv() {
+            let loss = match &message {
+                ClientMessage::Request {
+                    command: Command::SendMessage { .. },
+                    ..
+                } => cut.lock().unwrap().take(),
+                _ => None,
+            };
+            if loss.is_some() {
+                closing.store(true, Ordering::SeqCst);
+            }
+            if loss != Some(Loss::Request) && host_tx.blocking_send(message).is_err() {
+                break;
+            }
+            if loss.is_some() {
+                break;
+            }
+        }
+    });
+    std::thread::spawn(move || {
+        while let Some(message) = host_rx.blocking_recv() {
+            if closed.load(Ordering::SeqCst) || to_client.blocking_send(message).is_err() {
+                break;
+            }
+        }
+    });
+    Connection { tx, rx }
 }
 
 struct Setup {
@@ -34,6 +103,10 @@ struct Setup {
 }
 
 async fn setup(harness: FakeHarness, cx: &mut TestAppContext) -> Setup {
+    setup_with(harness, None, cx).await
+}
+
+async fn setup_with(harness: FakeHarness, cut: Option<Cut>, cx: &mut TestAppContext) -> Setup {
     // The host answers from its own threads.
     cx.executor().allow_parking();
     let dir = tempfile::tempdir().unwrap();
@@ -54,7 +127,11 @@ async fn setup(harness: FakeHarness, cx: &mut TestAppContext) -> Setup {
         settings::init_in_memory(SyncedSettings::default(), DeviceSettings::default(), cx);
         cx.set_global(Theme::dark());
         ui::init(cx);
-        client::init(host_info, InProcessTransport(host.clone()), info, cx);
+        let transport = InProcessTransport {
+            host: host.clone(),
+            cut,
+        };
+        client::init(host_info, transport, info, cx);
     });
     let status = cx.update(|cx| Client::local(cx).status());
     cx.condition(&status, |status, _| {
@@ -887,5 +964,108 @@ async fn a_pasted_image_is_uploaded_and_sent_with_the_message(cx: &mut TestAppCo
         !view.read_with(cx, |view, cx| view.can_send(cx)),
         "the composer is empty again"
     );
+    setup.host.shutdown().await;
+}
+
+async fn lossy_thread(
+    loss: Loss,
+    cx: &mut TestAppContext,
+) -> (
+    Setup,
+    gpui::Entity<ThreadView>,
+    gpui::Entity<client::ThreadStore>,
+    &mut gpui::VisualTestContext,
+) {
+    let cut: Cut = Arc::default();
+    let setup = setup_with(FakeHarness::with_reply("Done"), Some(cut.clone()), cx).await;
+    let thread = cx
+        .update(|cx| {
+            Client::local(cx).create_thread(
+                setup.project.id,
+                FakeHarness::id(),
+                None,
+                false,
+                Default::default(),
+                cx,
+            )
+        })
+        .await
+        .unwrap();
+    let (view, cx) =
+        cx.add_window_view(|window, cx| ThreadView::new(Client::local(cx), thread.id, window, cx));
+    let store = view.read_with(cx, |view, _| view.store().unwrap().clone());
+    cx.condition(&store, |store, _| !store.is_loading()).await;
+    *cut.lock().unwrap() = Some(loss);
+    view.update_in(cx, |view, window, cx| view.focus_composer(window, cx));
+    cx.simulate_input("Ship it");
+    cx.simulate_keystrokes("enter");
+    let status = cx.update(|_, cx| Client::local(cx).status());
+    cx.condition(&status, |status, _| {
+        !matches!(status, ConnectionStatus::Connected { .. })
+    })
+    .await;
+    cx.run_until_parked();
+    (setup, view, store, cx)
+}
+
+fn user_messages(
+    store: &gpui::Entity<client::ThreadStore>,
+    cx: &mut gpui::VisualTestContext,
+) -> usize {
+    store.read_with(cx, |store, _| {
+        (store.items().iter())
+            .filter(|item| matches!(item.kind, ItemKind::UserMessage { .. }))
+            .count()
+    })
+}
+
+async fn reconnect(cx: &mut gpui::VisualTestContext) {
+    let status = cx.update(|_, cx| Client::local(cx).status());
+    cx.executor().advance_clock(Duration::from_secs(1));
+    cx.condition(&status, |status, _| {
+        matches!(status, ConnectionStatus::Connected { .. })
+    })
+    .await;
+    cx.run_until_parked();
+}
+
+#[gpui::test]
+async fn a_message_whose_reply_was_lost_shows_as_sent_once_the_thread_has_it(
+    cx: &mut TestAppContext,
+) {
+    let (setup, view, store, cx) = lossy_thread(Loss::Reply, cx).await;
+    assert!(
+        cx.debug_bounds("unconfirmed-retry").is_some(),
+        "the outcome isn't known yet"
+    );
+
+    reconnect(cx).await;
+    cx.condition(&store, |store, _| {
+        store.items().len() == 2 && store.active_turn().is_none()
+    })
+    .await;
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("unconfirmed-retry").is_none());
+    assert_eq!(user_messages(&store, cx), 1);
+    cx.simulate_input("Thanks");
+    assert!(view.read_with(cx, |view, cx| view.can_send(cx)));
+    setup.host.shutdown().await;
+}
+
+#[gpui::test]
+async fn a_message_that_never_arrived_is_sent_once_on_retry(cx: &mut TestAppContext) {
+    let (setup, _view, store, cx) = lossy_thread(Loss::Request, cx).await;
+    reconnect(cx).await;
+    assert_eq!(user_messages(&store, cx), 0);
+
+    let retry = cx.debug_bounds("unconfirmed-retry").unwrap();
+    cx.simulate_click(retry.center(), Default::default());
+    cx.condition(&store, |store, _| {
+        store.items().len() == 2 && store.active_turn().is_none()
+    })
+    .await;
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("unconfirmed-retry").is_none());
+    assert_eq!(user_messages(&store, cx), 1);
     setup.host.shutdown().await;
 }

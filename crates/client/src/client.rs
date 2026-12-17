@@ -8,9 +8,9 @@ use futures::{
 use gpui::{App, AppContext, AsyncApp, Entity, Image, ImageFormat, Task, WeakEntity};
 use protocol::{
     ApprovalDecision, ApprovalId, Attachment, ClientMessage, Command, ContentBlock, DeviceId,
-    ErrorCode, HarnessId, HarnessInfo, HostMessage, HostPath, Project, ProjectIcon, ProjectId,
-    ProtocolError, ProtocolVersion, Reply, RequestId, RunConfig, Seq, Skill, Stream, Thread,
-    ThreadId,
+    ErrorCode, HarnessId, HarnessInfo, HostMessage, HostPath, ItemId, Project, ProjectIcon,
+    ProjectId, ProtocolError, ProtocolVersion, Reply, RequestId, RunConfig, Seq, Skill, Stream,
+    Thread, ThreadId,
 };
 use tokio::sync::mpsc::{self, error::TrySendError};
 
@@ -282,7 +282,7 @@ impl Client {
         &self,
         project_id: ProjectId,
         harness: HarnessId,
-        title: Option<String>,
+        thread_id: Option<ThreadId>,
         worktree: bool,
         config: RunConfig,
         cx: &App,
@@ -290,10 +290,10 @@ impl Client {
         let command = Command::CreateThread {
             project_id,
             harness,
-            title,
+            title: None,
             worktree,
             config,
-            thread_id: None,
+            thread_id,
         };
         self.request_as(command, cx, thread)
     }
@@ -342,12 +342,13 @@ impl Client {
         &self,
         thread_id: ThreadId,
         content: Vec<ContentBlock>,
+        message_id: Option<ItemId>,
         cx: &App,
     ) -> Task<Result<(), ClientError>> {
         let command = Command::SendMessage {
             thread_id,
             content,
-            message_id: None,
+            message_id,
         };
         self.request_as(command, cx, ok)
     }

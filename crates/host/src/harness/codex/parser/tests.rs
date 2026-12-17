@@ -157,19 +157,19 @@ fn replay(fixture: &Fixture) -> Replay {
             match request["method"].as_str().unwrap() {
                 "turn/start" => {
                     let content = content(&request["params"]["input"]);
-                    take(parser.send(content), &mut outputs);
+                    take(parser.send(ItemId::generate(), content), &mut outputs);
                 }
                 "thread/compact/start" => {
                     let content = vec![ContentBlock::Text {
                         text: "/compact".into(),
                     }];
-                    take(parser.send(content), &mut outputs);
+                    take(parser.send(ItemId::generate(), content), &mut outputs);
                 }
                 "review/start" => {
                     let content = vec![ContentBlock::Text {
                         text: "/review".into(),
                     }];
-                    take(parser.send(content), &mut outputs);
+                    take(parser.send(ItemId::generate(), content), &mut outputs);
                 }
                 "turn/interrupt" => take(parser.interrupt(), &mut outputs),
                 _ => {}
@@ -667,7 +667,9 @@ fn a_review_is_a_turn_answered_with_the_review() {
 fn review_and_init_are_sent_as_codex_runs_them() {
     let text = |text: &str| vec![ContentBlock::Text { text: text.into() }];
     let mut parser = ready();
-    let written = parser.send(text("/review the auth code")).stdin;
+    let written = parser
+        .send(ItemId::generate(), text("/review the auth code"))
+        .stdin;
     let review = json(&written[0]);
     assert_eq!(review["method"], "review/start");
     assert_eq!(
@@ -676,7 +678,7 @@ fn review_and_init_are_sent_as_codex_runs_them() {
     );
 
     let mut parser = ready();
-    let actions = parser.send(text("/init"));
+    let actions = parser.send(ItemId::generate(), text("/init"));
     let start = json(&actions.stdin[0]);
     assert_eq!(start["method"], "turn/start");
     let sent = start["params"]["input"][0]["text"].as_str().unwrap();
@@ -908,9 +910,12 @@ fn a_message_instead_of_answers_drops_the_questions() {
     let mut parser = running(RunConfig::default());
     ask_questions(&mut parser);
     end_turn(&mut parser);
-    let sent = parser.send(vec![ContentBlock::Text {
-        text: "never mind".into(),
-    }]);
+    let sent = parser.send(
+        ItemId::generate(),
+        vec![ContentBlock::Text {
+            text: "never mind".into(),
+        }],
+    );
     assert_eq!(
         labels(&sent.outputs),
         ["resolved Deny", "turn_started", "completed user"]
@@ -948,7 +953,10 @@ fn a_message_waits_for_the_thread() {
         None,
     );
     parser.handshake();
-    let sent = parser.send(vec![ContentBlock::Text { text: "hi".into() }]);
+    let sent = parser.send(
+        ItemId::generate(),
+        vec![ContentBlock::Text { text: "hi".into() }],
+    );
     assert!(sent.stdin.is_empty());
     assert_eq!(labels(&sent.outputs), ["turn_started", "completed user"]);
     let initialized = parser.line(r#"{"id":0,"result":{}}"#);
@@ -980,7 +988,10 @@ fn fast_mode_is_the_fast_tier() {
     let resume = parser.line(r#"{"id":0,"result":{}}"#);
     assert_eq!(json(&resume.stdin[1])["params"]["serviceTier"], "fast");
     parser.line(r#"{"id":1,"result":{"thread":{"id":"t1"}}}"#);
-    let sent = parser.send(vec![ContentBlock::Text { text: "hi".into() }]);
+    let sent = parser.send(
+        ItemId::generate(),
+        vec![ContentBlock::Text { text: "hi".into() }],
+    );
     let turn = json(&sent.stdin[0]);
     assert_eq!(turn["params"]["serviceTier"], "fast");
     assert_eq!(turn["params"].get("effort"), None);
@@ -995,7 +1006,10 @@ fn interrupting_before_the_thread_is_ready_ends_the_turn_here() {
         None,
     );
     parser.handshake();
-    parser.send(vec![ContentBlock::Text { text: "hi".into() }]);
+    parser.send(
+        ItemId::generate(),
+        vec![ContentBlock::Text { text: "hi".into() }],
+    );
     let interrupted = parser.interrupt();
     assert!(interrupted.stdin.is_empty());
     assert_eq!(labels(&interrupted.outputs), ["turn_completed Interrupted"]);
@@ -1007,7 +1021,10 @@ fn interrupting_before_the_thread_is_ready_ends_the_turn_here() {
 #[test]
 fn an_interrupt_waits_for_codex_to_name_the_turn() {
     let mut parser = ready();
-    parser.send(vec![ContentBlock::Text { text: "hi".into() }]);
+    parser.send(
+        ItemId::generate(),
+        vec![ContentBlock::Text { text: "hi".into() }],
+    );
     assert!(parser.interrupt().stdin.is_empty());
     let started = parser.line(&line(
         json!({"id": 2, "result": {"turn": {"id": "turn-1"}}}),
@@ -1024,7 +1041,10 @@ fn an_interrupt_waits_for_codex_to_name_the_turn() {
 fn reasoning_streams_its_summary() {
     let mut parser = ready();
     let mut outputs = parser
-        .send(vec![ContentBlock::Text { text: "hi".into() }])
+        .send(
+            ItemId::generate(),
+            vec![ContentBlock::Text { text: "hi".into() }],
+        )
         .outputs;
     let lines = [
         json!({"id": 2, "result": {"turn": {"id": "u1"}}}),
@@ -1058,7 +1078,10 @@ fn reasoning_streams_its_summary() {
 fn tool_calls_stream_and_close_every_part() {
     let mut parser = ready();
     let mut outputs = parser
-        .send(vec![ContentBlock::Text { text: "hi".into() }])
+        .send(
+            ItemId::generate(),
+            vec![ContentBlock::Text { text: "hi".into() }],
+        )
         .outputs;
     let exec = |status: &str| json!({"type": "commandExecution", "id": "e1", "command": "bash -lc 'make'", "commandActions": [], "status": status, "aggregatedOutput": null, "exitCode": null});
     let change = |path: &str| json!({"path": path, "kind": {"type": "add"}, "diff": "x\n"});
@@ -1103,16 +1126,22 @@ fn tool_calls_stream_and_close_every_part() {
 #[test]
 fn a_rejected_turn_fails_and_a_stale_completion_is_ignored() {
     let mut parser = ready();
-    parser.send(vec![ContentBlock::Text { text: "hi".into() }]);
+    parser.send(
+        ItemId::generate(),
+        vec![ContentBlock::Text { text: "hi".into() }],
+    );
     let refused = parser.line(r#"{"id":2,"error":{"code":-32600,"message":"bad input"}}"#);
     assert_eq!(
         labels(&refused.outputs),
         ["completed error", "turn_completed Failed"]
     );
 
-    parser.send(vec![ContentBlock::Text {
-        text: "again".into(),
-    }]);
+    parser.send(
+        ItemId::generate(),
+        vec![ContentBlock::Text {
+            text: "again".into(),
+        }],
+    );
     parser.line(&line(json!({"id": 3, "result": {"turn": {"id": "u2"}}})));
     let stale = parser.line(&line(json!({"method": "turn/completed", "params": {"threadId": "t1", "turn": {"id": "u1", "status": "completed"}}})));
     assert!(stale.outputs.is_empty());
@@ -1190,7 +1219,10 @@ fn full_access_runs_unsandboxed_until_it_is_switched_off() {
     );
     let opened = json!({"id": 1, "result": {"thread": {"id": "t1"}, "sandbox": {"type": "dangerFullAccess"}}});
     parser.line(&line(opened));
-    let turn = &sent(&parser.send(vec![ContentBlock::Text { text: "hi".into() }]))[0]["params"];
+    let turn = &sent(&parser.send(
+        ItemId::generate(),
+        vec![ContentBlock::Text { text: "hi".into() }],
+    ))[0]["params"];
     assert_eq!(turn["sandboxPolicy"], json!({"type": "dangerFullAccess"}));
 
     // Its own sandbox wasn't the user's: switching off falls back to workspace writes.
@@ -1216,7 +1248,10 @@ fn short_of_full_access_is_the_users_own_sandbox() {
     parser.line(&line(
         json!({"id": 1, "result": {"thread": {"id": "t1"}, "sandbox": users}}),
     ));
-    let turn = &sent(&parser.send(vec![ContentBlock::Text { text: "hi".into() }]))[0]["params"];
+    let turn = &sent(&parser.send(
+        ItemId::generate(),
+        vec![ContentBlock::Text { text: "hi".into() }],
+    ))[0]["params"];
     assert_eq!(turn["sandboxPolicy"], users);
     assert_eq!(turn["approvalPolicy"], "untrusted");
 
@@ -1235,7 +1270,10 @@ fn first_turn_sandbox(config: RunConfig, opened: Value) -> Value {
     parser.line(&line(
         json!({"id": 1, "result": {"thread": {"id": "t1"}, "sandbox": opened}}),
     ));
-    let turn = sent(&parser.send(vec![ContentBlock::Text { text: "hi".into() }]));
+    let turn = sent(&parser.send(
+        ItemId::generate(),
+        vec![ContentBlock::Text { text: "hi".into() }],
+    ));
     turn[0]["params"]["sandboxPolicy"].clone()
 }
 
@@ -1260,7 +1298,10 @@ fn extra_folders_are_writable_in_a_workspace_sandbox() {
 #[test]
 fn an_interrupt_stops_the_commands_still_running() {
     let mut parser = ready();
-    parser.send(vec![ContentBlock::Text { text: "hi".into() }]);
+    parser.send(
+        ItemId::generate(),
+        vec![ContentBlock::Text { text: "hi".into() }],
+    );
     parser.line(&line(json!({"id": 2, "result": {"turn": {"id": "u1"}}})));
     let command = |id: &str, process: &str| json!({"method": "item/started", "params": {"threadId": "t1", "item": {"type": "commandExecution", "id": id, "command": "sleep 100", "processId": process, "status": "inProgress", "commandActions": []}}});
     parser.line(&line(command("e1", "p1")));
@@ -1282,7 +1323,10 @@ fn an_interrupt_stops_the_commands_still_running() {
 fn a_retried_final_answer_shows_once() {
     let mut parser = ready();
     let mut outputs = parser
-        .send(vec![ContentBlock::Text { text: "hi".into() }])
+        .send(
+            ItemId::generate(),
+            vec![ContentBlock::Text { text: "hi".into() }],
+        )
         .outputs;
     let item = |method: &str, id: &str, text: &str| json!({"method": method, "params": {"threadId": "t1", "item": {"type": "agentMessage", "id": id, "text": text, "phase": "final_answer"}}});
     let delta = |id: &str, text: &str| json!({"method": "item/agentMessage/delta", "params": {"threadId": "t1", "itemId": id, "delta": text}});
@@ -1322,7 +1366,10 @@ fn a_closed_thread_or_a_failed_turn_says_why() {
         ),
     ] {
         let mut parser = ready();
-        parser.send(vec![ContentBlock::Text { text: "hi".into() }]);
+        parser.send(
+            ItemId::generate(),
+            vec![ContentBlock::Text { text: "hi".into() }],
+        );
         let error = json!({"method": "error", "params": {"threadId": "t1", "willRetry": false, "error": {"message": "Gave up", "additionalDetails": "stream closed"}}});
         parser.line(&line(error));
         let ended = parser.line(&line(json!({"method": method, "params": params})));
@@ -1402,7 +1449,10 @@ fn running(config: RunConfig) -> Parser {
     parser.handshake();
     parser.line(r#"{"id":0,"result":{}}"#);
     parser.line(r#"{"id":1,"result":{"thread":{"id":"t1"}}}"#);
-    parser.send(vec![ContentBlock::Text { text: "hi".into() }]);
+    parser.send(
+        ItemId::generate(),
+        vec![ContentBlock::Text { text: "hi".into() }],
+    );
     parser.line(&line(json!({"id": 2, "result": {"turn": {"id": "u1"}}})));
     parser.line(&line(json!({"method": "item/started", "params": {"threadId": "t1", "item": {"type": "commandExecution", "id": "e1", "command": "bash -lc 'git push'", "status": "inProgress", "commandActions": []}}})));
     parser

@@ -27,3 +27,4 @@ host = { path = "../host" }
 identity = { path = "../identity" }
 settings = { path = "../settings", features = ["test-support"] }
 tempfile.workspace = true
+tokio = { workspace = true, features = ["sync"] }

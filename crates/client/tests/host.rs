@@ -65,7 +65,7 @@ async fn setup(harness: FakeHarness, cx: &mut TestAppContext) -> Setup {
 
 async fn send(thread_id: protocol::ThreadId, text: &str, cx: &mut TestAppContext) {
     let content = vec![ContentBlock::Text { text: text.into() }];
-    cx.update(|cx| Client::local(cx).send_message(thread_id, content, cx))
+    cx.update(|cx| Client::local(cx).send_message(thread_id, content, None, cx))
         .await
         .unwrap();
 }

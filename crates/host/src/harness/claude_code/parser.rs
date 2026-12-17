@@ -83,15 +83,18 @@ impl Parser {
         }
     }
 
-    pub fn send(&mut self, content: Vec<ContentBlock>) -> Actions {
+    pub fn send(&mut self, id: ItemId, content: Vec<ContentBlock>) -> Actions {
         let mut actions = Actions::default();
         actions.stdin.push(wire::user_message(&content));
         let turn_id = self.turn(&mut actions).id;
-        let item = self.item(
-            turn_id,
-            ItemStatus::Completed,
-            ItemKind::UserMessage { content },
-        );
+        let item = Item {
+            id,
+            ..self.item(
+                turn_id,
+                ItemStatus::Completed,
+                ItemKind::UserMessage { content },
+            )
+        };
         actions.event(ThreadEvent::ItemCompleted(item));
         actions
     }
@@ -686,7 +689,7 @@ impl Parser {
 impl Protocol for Parser {
     fn input(&mut self, input: HarnessInput) -> Actions {
         match input {
-            HarnessInput::UserMessage(content) => self.send(content),
+            HarnessInput::UserMessage { id, content } => self.send(id, content),
             HarnessInput::ResolveApproval {
                 approval_id,
                 decision,

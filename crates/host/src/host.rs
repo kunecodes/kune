@@ -8,7 +8,7 @@ use tokio::{
 };
 
 use crate::{
-    HostConfig, HostError, Store,
+    Caller, HostConfig, HostError, Store,
     connection::{self, Connection},
     providers,
     shared::{Core, Shared},
@@ -62,11 +62,18 @@ impl Host {
         })
     }
 
-    /// The client must send `Hello` first. After `shutdown` the connection closes immediately.
+    // This device's own app: `connect_as(Caller::Local)`.
     pub fn connect(&self) -> Connection {
+        self.connect_as(Caller::Local)
+    }
+
+    // The client must send `Hello` first. What it may do follows `caller`, whatever its
+    // `Hello` says. After `shutdown` the connection closes immediately.
+    pub fn connect_as(&self, caller: Caller) -> Connection {
         let (connection, peer) = Connection::pair();
         self.runtime.spawn(connection::serve(
             peer,
+            caller,
             self.identity.clone(),
             self.core.clone(),
         ));

@@ -214,7 +214,7 @@ impl Parser {
         actions
     }
 
-    pub(super) fn send(&mut self, content: Vec<ContentBlock>) -> Actions {
+    pub(super) fn send(&mut self, id: ItemId, content: Vec<ContentBlock>) -> Actions {
         let mut actions = Actions::default();
         // A message instead of answers says what the user wants.
         for asked in std::mem::take(&mut self.questions) {
@@ -224,11 +224,14 @@ impl Parser {
         let turn = self.turn(&mut actions);
         turn.compact = matches!(queued, Queued::Compact);
         let turn_id = turn.id;
-        let item = self.item(
-            turn_id,
-            ItemStatus::Completed,
-            ItemKind::UserMessage { content },
-        );
+        let item = Item {
+            id,
+            ..self.item(
+                turn_id,
+                ItemStatus::Completed,
+                ItemKind::UserMessage { content },
+            )
+        };
         actions.event(ThreadEvent::ItemCompleted(item));
         match self.thread_id {
             Some(_) => self.run(queued, &mut actions),
@@ -1169,7 +1172,7 @@ impl Protocol for Parser {
 
     fn input(&mut self, input: HarnessInput) -> Actions {
         match input {
-            HarnessInput::UserMessage(content) => self.send(content),
+            HarnessInput::UserMessage { id, content } => self.send(id, content),
             HarnessInput::Interrupt => self.interrupt(),
             HarnessInput::SetAccess(access) => self.set_access(access),
             HarnessInput::ResolveApproval {

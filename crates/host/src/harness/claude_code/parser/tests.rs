@@ -171,7 +171,7 @@ fn replay(fixture: &Fixture, resume: Option<&str>) -> Replay {
         if value["subtype"] == "init" && parser.turn.is_none() {
             let message = take("user", None).expect("a recorded user message");
             let content = serde_json::from_value(message["message"]["content"].clone()).unwrap();
-            let sent = parser.send(content);
+            let sent = parser.send(ItemId::generate(), content);
             outputs.extend(sent.outputs);
             written.push((sent.stdin, message));
         }
@@ -550,7 +550,7 @@ fn interrupts_end_the_turn_as_interrupted() {
 #[test]
 fn interrupt_survives_a_final_assistant_line_and_success_result() {
     let mut parser = Parser::new(SessionId::generate(), None);
-    let mut outputs = parser.send(text_content("hi")).outputs;
+    let mut outputs = parser.send(ItemId::generate(), text_content("hi")).outputs;
     parser.interrupt();
     for line in [
         r#"{"type":"assistant","message":{"id":"m1","content":[{"type":"text","text":"partial"}]}}"#,
@@ -569,7 +569,7 @@ fn interrupt_survives_a_final_assistant_line_and_success_result() {
 #[test]
 fn thinking_gets_an_item_only_with_text_and_cut_off_items_are_interrupted() {
     let mut parser = Parser::new(SessionId::generate(), None);
-    let mut outputs = parser.send(text_content("hi")).outputs;
+    let mut outputs = parser.send(ItemId::generate(), text_content("hi")).outputs;
     let stream = |event: Value| json!({ "type": "stream_event", "event": event }).to_string();
     let block = |index: usize, block: Value| {
         stream(json!({ "type": "content_block_start", "index": index, "content_block": block }))
@@ -697,7 +697,7 @@ const COMPACTING: &str = r#"{"type":"system","subtype":"status","status":"compac
 const DONE: &str = r#"{"type":"result","subtype":"success","is_error":false,"usage":{}}"#;
 
 fn feed(parser: &mut Parser, lines: &[&str]) -> Vec<HarnessOutput> {
-    let mut outputs = parser.send(text_content("go")).outputs;
+    let mut outputs = parser.send(ItemId::generate(), text_content("go")).outputs;
     for line in lines {
         outputs.extend(parser.line(line).outputs);
     }
@@ -839,7 +839,7 @@ fn questions_come_as_an_approval_and_answers_go_back_in_the_input() {
 #[test]
 fn answers_are_kept_on_the_question_call() {
     let mut parser = Parser::new(SessionId::generate(), None);
-    parser.send(text_content("ask me"));
+    parser.send(ItemId::generate(), text_content("ask me"));
     parser.line(
         r#"{"type":"assistant","message":{"id":"m1","content":[{"type":"tool_use","id":"t1","name":"AskUserQuestion","input":{"questions":[{"question":"Which?","options":[{"label":"A"},{"label":"B"}]}]}}]}}"#,
     );

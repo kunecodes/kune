@@ -1,7 +1,7 @@
 use std::{collections::HashSet, path::PathBuf, sync::Arc, time::Duration};
 
 use protocol::{
-    Access, ApprovalDecision, ApprovalId, ContentBlock, EndReason, HarnessId, HostMessage,
+    Access, ApprovalDecision, ApprovalId, ContentBlock, EndReason, HarnessId, HostMessage, ItemId,
     ItemStatus, RunConfig, Seq, Session, SessionId, ThreadEvent, ThreadId, ThreadState,
     ThreadStatus, Timestamp, TurnOutcome,
 };
@@ -20,7 +20,10 @@ const LIVE_CAPACITY: usize = 1024;
 
 #[derive(Debug)]
 pub(crate) enum ThreadCommand {
-    SendMessage(Vec<ContentBlock>),
+    SendMessage {
+        message_id: Option<ItemId>,
+        content: Vec<ContentBlock>,
+    },
     Interrupt,
     ResolveApproval {
         approval_id: ApprovalId,
@@ -90,6 +93,7 @@ impl ThreadHandle {
             live: broadcast::channel(LIVE_CAPACITY).0,
             session: None,
             turn_requested: false,
+            sent: None,
             answered: HashSet::new(),
             stop_grace: spec.stop_grace,
             stopping: None,
@@ -148,6 +152,9 @@ struct Owner {
     // A message went to the harness and its turn hasn't started yet; a second one would
     // queue up behind it.
     turn_requested: bool,
+    // The last message passed on to the harness, so a retry of it while its item is still
+    // on the way isn't sent twice.
+    sent: Option<ItemId>,
     // Approvals passed on to the harness that it hasn't resolved yet; answering one twice
     // would reach the harness twice.
     answered: HashSet<ApprovalId>,
@@ -274,7 +281,17 @@ impl Owner {
         }
         let turn_running = self.state.active_turn.is_some() || self.turn_requested;
         let input = match command {
-            ThreadCommand::SendMessage(content) => {
+            ThreadCommand::SendMessage {
+                message_id,
+                content,
+            } => {
+                // A message the thread already has, or that's on its way to the harness, was
+                // sent by an earlier try whose reply got lost.
+                if let Some(id) = message_id
+                    && (self.sent == Some(id) || (self.state.items.iter()).any(|i| i.id == id))
+                {
+                    return Ok(());
+                }
                 if turn_running {
                     return Err(HostError::InvalidState("a turn is already running".into()));
                 }
@@ -288,7 +305,10 @@ impl Owner {
                     Some(_) => self.set_access(config.access)?,
                     None => self.start_session(config).await?,
                 }
-                HarnessInput::UserMessage(content)
+                HarnessInput::UserMessage {
+                    id: message_id.unwrap_or_else(ItemId::generate),
+                    content,
+                }
             }
             ThreadCommand::SyncAccess => {
                 if self.session.is_some() {
@@ -327,12 +347,16 @@ impl Owner {
             HarnessInput::ResolveApproval { approval_id, .. } => Some(*approval_id),
             _ => None,
         };
-        let message = matches!(input, HarnessInput::UserMessage(_));
+        let message = match &input {
+            HarnessInput::UserMessage { id, .. } => Some(*id),
+            _ => None,
+        };
         self.send_input(input)?;
         if let Some(approval_id) = answering {
             self.answered.insert(approval_id);
         }
-        if message {
+        if let Some(id) = message {
+            self.sent = Some(id);
             self.turn_requested = true;
             self.sync_status().await;
         }

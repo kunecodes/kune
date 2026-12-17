@@ -6,6 +6,7 @@ mod error;
 mod git;
 mod harness;
 mod host;
+mod policy;
 mod project_icon;
 mod providers;
 mod shared;
@@ -21,4 +22,5 @@ pub use harness::{
     SessionIo, SignIn, StartOptions,
 };
 pub use host::Host;
+pub use policy::Caller;
 pub use store::{Store, StoreError};

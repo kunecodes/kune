@@ -9,7 +9,7 @@ use std::{future::Future, io, path::PathBuf, pin::Pin, sync::Arc};
 
 use protocol::{
     Access, ApprovalDecision, ApprovalId, ContentBlock, EndReason, HarnessAccount, HarnessInfo,
-    RunConfig, SessionId, Skill, ThreadDelta, ThreadEvent, ThreadId,
+    ItemId, RunConfig, SessionId, Skill, ThreadDelta, ThreadEvent, ThreadId,
 };
 use tokio::sync::mpsc;
 
@@ -141,7 +141,11 @@ impl HarnessSession {
 
 #[derive(Clone, PartialEq, Debug)]
 pub enum HarnessInput {
-    UserMessage(Vec<ContentBlock>),
+    // The message's item takes `id`, which the client may have chosen (see `SendMessage`).
+    UserMessage {
+        id: ItemId,
+        content: Vec<ContentBlock>,
+    },
     ResolveApproval {
         approval_id: ApprovalId,
         decision: ApprovalDecision,

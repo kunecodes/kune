@@ -5,8 +5,9 @@ use std::sync::{
 
 use protocol::{
     Access, Approval, ApprovalDecision, ApprovalId, ContentBlock, ContextUsage, EndReason,
-    HarnessAccount, HarnessId, HarnessInfo, HarnessStatus, Item, ItemKind, ItemStatus, SessionId,
-    Skill, ThreadDelta, ThreadEvent, Timestamp, ToolCall, ToolKind, TurnId, TurnOutcome, Usage,
+    HarnessAccount, HarnessId, HarnessInfo, HarnessStatus, Item, ItemId, ItemKind, ItemStatus,
+    SessionId, Skill, ThreadDelta, ThreadEvent, Timestamp, ToolCall, ToolKind, TurnId, TurnOutcome,
+    Usage,
 };
 use serde_json::json;
 use tokio::sync::{mpsc, oneshot};
@@ -248,7 +249,7 @@ impl Script {
     async fn run(mut self) {
         let end = loop {
             let result = match self.input.recv().await {
-                Some(HarnessInput::UserMessage(content)) => self.turn(content).await,
+                Some(HarnessInput::UserMessage { id, content }) => self.turn(id, content).await,
                 Some(HarnessInput::SetAccess(access)) => {
                     self.access = Some(access);
                     Ok(())
@@ -266,7 +267,7 @@ impl Script {
         }
     }
 
-    async fn turn(&mut self, content: Vec<ContentBlock>) -> Result<(), End> {
+    async fn turn(&mut self, id: ItemId, content: Vec<ContentBlock>) -> Result<(), End> {
         let turn_id = TurnId::generate();
         self.event(ThreadEvent::TurnStarted {
             turn_id,
@@ -274,11 +275,14 @@ impl Script {
             at: Timestamp::now(),
         })
         .await?;
-        let message = self.item(
-            turn_id,
-            ItemStatus::Completed,
-            ItemKind::UserMessage { content },
-        );
+        let message = Item {
+            id,
+            ..self.item(
+                turn_id,
+                ItemStatus::Completed,
+                ItemKind::UserMessage { content },
+            )
+        };
         self.event(ThreadEvent::ItemCompleted(message)).await?;
 
         if self.ask
@@ -485,7 +489,10 @@ mod tests {
 
         session
             .input
-            .send(HarnessInput::UserMessage(text("hi")))
+            .send(HarnessInput::UserMessage {
+                id: ItemId::generate(),
+                content: text("hi"),
+            })
             .await
             .unwrap();
         play_turn(&mut session, &mut state).await;
@@ -513,7 +520,10 @@ mod tests {
 
         session
             .input
-            .send(HarnessInput::UserMessage(text("again")))
+            .send(HarnessInput::UserMessage {
+                id: ItemId::generate(),
+                content: text("again"),
+            })
             .await
             .unwrap();
         play_turn(&mut session, &mut state).await;
@@ -535,7 +545,10 @@ mod tests {
         let mut state = ThreadState::new(options.thread_id);
         session
             .input
-            .send(HarnessInput::UserMessage(text("hi")))
+            .send(HarnessInput::UserMessage {
+                id: ItemId::generate(),
+                content: text("hi"),
+            })
             .await
             .unwrap();
         while state.items.len() < 2
@@ -559,7 +572,10 @@ mod tests {
 
         session
             .input
-            .send(HarnessInput::UserMessage(text("again")))
+            .send(HarnessInput::UserMessage {
+                id: ItemId::generate(),
+                content: text("again"),
+            })
             .await
             .unwrap();
         session.input.send(HarnessInput::Stop).await.unwrap();

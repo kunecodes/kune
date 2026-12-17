@@ -14,6 +14,8 @@ pub enum HostError {
     InvalidState(String),
     #[error("{0}")]
     NotFound(String),
+    #[error("{0}")]
+    Forbidden(String),
     #[error(transparent)]
     Store(#[from] StoreError),
     #[error(transparent)]
@@ -35,6 +37,7 @@ impl HostError {
             Self::InvalidRequest(_) => ErrorCode::InvalidRequest,
             Self::InvalidState(_) => ErrorCode::InvalidState,
             Self::NotFound(_) => ErrorCode::NotFound,
+            Self::Forbidden(_) => ErrorCode::Forbidden,
             Self::Harness(HarnessError::NotInstalled(_)) => ErrorCode::InvalidState,
             Self::Harness(HarnessError::Unsupported { .. }) => ErrorCode::Unsupported,
             Self::Harness(HarnessError::InvalidCode(_)) => ErrorCode::InvalidRequest,

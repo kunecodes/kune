@@ -101,6 +101,16 @@ enum ViewerImage {
     },
 }
 
+// One message on its way, with the IDs every try of it reuses.
+struct Attempt {
+    thread_id: ThreadId,
+    message_id: ItemId,
+    // Set while the thread may not exist yet: the draft it's created from.
+    draft: Option<Draft>,
+    outgoing: Outgoing,
+    title: Option<AutoTitle>,
+}
+
 // What a send takes out of the composer, and puts back if it fails.
 struct Outgoing {
     draft: ui::InputSnapshot,
@@ -227,6 +237,8 @@ pub struct ThreadView {
     // The shown approval, kept to draw its card while it leaves.
     last_approval: Option<Approval>,
     sending: bool,
+    // Sent without a reply, so it may or may not be on the host.
+    unconfirmed: Option<Attempt>,
     error: Option<SharedString>,
     // In the composer, to go with the next message.
     attachments: Vec<Pending>,
@@ -366,7 +378,10 @@ impl ThreadView {
                     this.focus_composer(window, cx);
                 },
             ),
-            cx.observe(&host_store, |_, _, cx| cx.notify()),
+            cx.observe(&host_store, |this, _, cx| {
+                this.confirm_sent(cx);
+                cx.notify()
+            }),
             cx.observe(&status, |_, _, cx| cx.notify()),
             cx.observe_global::<SyncedSettings>(|this, cx| {
                 let submit_on_enter = cx.settings().send_key == SendKey::Enter;
@@ -447,6 +462,7 @@ impl ThreadView {
             questions: None,
             last_approval: None,
             sending: false,
+            unconfirmed: None,
             error: None,
             attachments: Vec::new(),
             next_attachment: 0,
@@ -466,6 +482,7 @@ impl ThreadView {
                 let pending = store.read(cx).pending_approvals();
                 (this.answering).retain(|id| pending.iter().any(|a| a.id == *id));
                 this.sync_blocks(cx);
+                this.confirm_sent(cx);
                 cx.notify();
             }),
             cx.subscribe(&store, Self::on_store_event),
@@ -788,7 +805,11 @@ impl ThreadView {
             .all(|pending| matches!(pending.state, PendingState::Ready(_)));
         let something =
             !self.attachments.is_empty() || !self.composer.read(cx).value().trim().is_empty();
-        !self.sending && !self.turn_running(cx) && attachments_ready && something
+        !self.sending
+            && self.unconfirmed.is_none()
+            && !self.turn_running(cx)
+            && attachments_ready
+            && something
     }
 
     // Typing goes on during a turn, but sending waits for it to end: the host refuses
@@ -801,10 +822,6 @@ impl ThreadView {
             draft: self.composer.read(cx).snapshot(),
             attachments: std::mem::take(&mut self.attachments),
         };
-        let title = match &self.mode {
-            Mode::Draft(_) => None,
-            Mode::Thread(opened) => self.auto_title(opened, &outgoing, cx),
-        };
         // The timeline shows the sent images from what the composer already has.
         for pending in &outgoing.attachments {
             if let (PendingState::Ready(attachment), Some(preview)) =
@@ -814,27 +831,34 @@ impl ThreadView {
                     .insert(attachment.path.clone(), Thumbnail::Ready(preview.clone()));
             }
         }
-
-        self.composer
-            .update(cx, |composer, cx| composer.set_text("", cx));
-        self.sending = true;
-        self.error = None;
-        self.list.set_follow_mode(FollowMode::Tail);
-        cx.notify();
-
-        match &self.mode {
+        let attempt = match &self.mode {
             Mode::Draft(draft) => {
                 let draft = Draft {
                     harness: Self::draft_harness(draft, self.host_store.read(cx)),
                     ..draft.clone()
                 };
-                self.start_thread(draft, outgoing, cx);
+                Attempt {
+                    thread_id: ThreadId::generate(),
+                    message_id: ItemId::generate(),
+                    title: outgoing.auto_title(&draft.harness),
+                    draft: Some(draft),
+                    outgoing,
+                }
             }
-            Mode::Thread(opened) => {
-                let thread_id = opened.thread_id;
-                self.send_to(thread_id, outgoing, title, cx);
-            }
-        }
+            Mode::Thread(opened) => Attempt {
+                thread_id: opened.thread_id,
+                message_id: ItemId::generate(),
+                title: self.auto_title(opened, &outgoing, cx),
+                draft: None,
+                outgoing,
+            },
+        };
+
+        self.composer
+            .update(cx, |composer, cx| composer.set_text("", cx));
+        self.error = None;
+        self.list.set_follow_mode(FollowMode::Tail);
+        self.try_send(attempt, cx);
     }
 
     fn auto_title(&self, opened: &Opened, outgoing: &Outgoing, cx: &App) -> Option<AutoTitle> {
@@ -851,25 +875,46 @@ impl ThreadView {
             .flatten()
     }
 
-    fn start_thread(&mut self, draft: Draft, outgoing: Outgoing, cx: &mut Context<Self>) {
-        let project_id = draft.project_id;
-        let title = outgoing.auto_title(&draft.harness);
-        let created = self.client.create_thread(
-            project_id,
-            draft.harness,
-            None,
-            draft.worktree,
-            draft.config,
-            cx,
-        );
+    // Creates the draft's thread first if it may not exist yet. Every try sends the same IDs,
+    // so the host can tell a retry from a new message.
+    fn try_send(&mut self, mut attempt: Attempt, cx: &mut Context<Self>) {
+        self.sending = true;
+        cx.notify();
+        if let Some(draft) = &attempt.draft {
+            let created = self.client.create_thread(
+                draft.project_id,
+                draft.harness.clone(),
+                Some(attempt.thread_id),
+                draft.worktree,
+                draft.config.clone(),
+                cx,
+            );
+            cx.spawn(async move |this, cx| {
+                let result = created.await;
+                this.update(cx, |this, cx| match result {
+                    Ok(thread) => {
+                        if let Some(draft) = attempt.draft.take()
+                            && matches!(this.mode, Mode::Draft(_))
+                        {
+                            this.become_thread(draft.project_id, thread.id, cx);
+                        }
+                        this.try_send(attempt, cx);
+                    }
+                    Err(err) => this.failed(err, attempt, cx),
+                })
+                .ok();
+            })
+            .detach();
+            return;
+        }
+        let content = attempt.outgoing.content();
+        let sent =
+            (self.client).send_message(attempt.thread_id, content, Some(attempt.message_id), cx);
         cx.spawn(async move |this, cx| {
-            let result = created.await;
+            let result = sent.await;
             this.update(cx, |this, cx| match result {
-                Ok(thread) => {
-                    this.become_thread(project_id, thread.id, cx);
-                    this.send_to(thread.id, outgoing, title, cx);
-                }
-                Err(err) => this.failed(err, outgoing, cx),
+                Ok(()) => this.sent(attempt, cx),
+                Err(err) => this.failed(err, attempt, cx),
             })
             .ok();
         })
@@ -895,36 +940,34 @@ impl ThreadView {
         cx.notify();
     }
 
-    fn send_to(
-        &mut self,
-        thread_id: ThreadId,
-        outgoing: Outgoing,
-        title: Option<AutoTitle>,
-        cx: &mut Context<Self>,
-    ) {
-        let sent = self.client.send_message(thread_id, outgoing.content(), cx);
-        cx.spawn(async move |this, cx| {
-            let result = sent.await;
-            this.update(cx, |this, cx| match result {
-                Ok(()) => {
-                    this.sending = false;
-                    if let Some(title) = title {
-                        auto_title(this.client.clone(), thread_id, title, cx);
-                    }
-                    cx.notify();
-                }
-                Err(err) => this.failed(err, outgoing, cx),
-            })
-            .ok();
-        })
-        .detach();
+    fn sent(&mut self, attempt: Attempt, cx: &mut Context<Self>) {
+        self.sending = false;
+        if let Some(title) = attempt.title {
+            auto_title(self.client.clone(), attempt.thread_id, title, cx);
+        }
+        cx.notify();
     }
 
-    fn failed(&mut self, err: ClientError, outgoing: Outgoing, cx: &mut Context<Self>) {
-        tracing::warn!(target = ?self.target(), "couldn't send the message: {err}");
+    // Without a reply (the connection dropped, or it timed out) the message may or may not
+    // have reached the host. It's kept, never resent on its own: it shows as sent once the
+    // thread has it, and until then can be retried with the same IDs or taken back.
+    fn failed(&mut self, err: ClientError, attempt: Attempt, cx: &mut Context<Self>) {
         self.sending = false;
+        if matches!(err, ClientError::Disconnected | ClientError::Timeout) {
+            tracing::info!(target = ?self.target(), "the message may not have been sent: {err}");
+            self.unconfirmed = Some(attempt);
+            self.confirm_sent(cx);
+            cx.notify();
+            return;
+        }
+        tracing::warn!(target = ?self.target(), "couldn't send the message: {err}");
         self.error = Some(err.to_string().into());
-        // Unless something new was typed or attached meanwhile.
+        self.restore(attempt.outgoing, cx);
+    }
+
+    // Puts a message that didn't go back in the composer, unless something new was typed or
+    // attached meanwhile.
+    fn restore(&mut self, outgoing: Outgoing, cx: &mut Context<Self>) {
         self.composer.update(cx, |composer, cx| {
             if composer.value().is_empty() {
                 composer.set_snapshot(outgoing.draft, cx);
@@ -934,6 +977,84 @@ impl ThreadView {
             self.attachments = outgoing.attachments;
         }
         cx.notify();
+    }
+
+    // Watches for an unconfirmed message turning up on the host: first the draft's thread,
+    // then the message in it.
+    fn confirm_sent(&mut self, cx: &mut Context<Self>) {
+        let Some(attempt) = &mut self.unconfirmed else {
+            return;
+        };
+        if let Some(draft) = &attempt.draft
+            && self.host_store.read(cx).thread(attempt.thread_id).is_some()
+        {
+            let (project_id, thread_id) = (draft.project_id, attempt.thread_id);
+            attempt.draft = None;
+            if matches!(self.mode, Mode::Draft(_)) {
+                self.become_thread(project_id, thread_id, cx);
+            }
+        }
+        let arrived = match (&self.mode, &self.unconfirmed) {
+            (Mode::Thread(opened), Some(attempt)) => {
+                attempt.draft.is_none()
+                    && opened.thread_id == attempt.thread_id
+                    && (opened.store.read(cx).items().iter()).any(|i| i.id == attempt.message_id)
+            }
+            _ => false,
+        };
+        if arrived && let Some(attempt) = self.unconfirmed.take() {
+            self.sent(attempt, cx);
+        }
+    }
+
+    fn retry(&mut self, cx: &mut Context<Self>) {
+        if let Some(attempt) = self.unconfirmed.take() {
+            self.try_send(attempt, cx);
+        }
+    }
+
+    fn take_back(&mut self, cx: &mut Context<Self>) {
+        if let Some(attempt) = self.unconfirmed.take() {
+            self.restore(attempt.outgoing, cx);
+        }
+    }
+
+    fn unconfirmed_notice(&self, cx: &mut Context<Self>) -> Option<impl IntoElement + use<>> {
+        self.unconfirmed.as_ref()?;
+        let connected = self.client.is_connected();
+        let text = match connected {
+            true => "Your message may not have been sent.",
+            false => "Your message may not have been sent. Checking once reconnected…",
+        };
+        Some(
+            div()
+                .flex()
+                .items_center()
+                .gap(px(8.))
+                .px(px(4.))
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .child(Text::new(text).size(TextSize::Small).color(Color::Warning)),
+                )
+                .child(
+                    Button::new("unconfirmed-take-back")
+                        .label("Edit")
+                        .size(ButtonSize::Small)
+                        .variant(ButtonVariant::Ghost)
+                        .on_click(cx.listener(|this, _, _, cx| this.take_back(cx))),
+                )
+                .child(
+                    div().debug_selector(|| "unconfirmed-retry".into()).child(
+                        Button::new("unconfirmed-retry")
+                            .label("Retry")
+                            .size(ButtonSize::Small)
+                            .disabled(!connected)
+                            .on_click(cx.listener(|this, _, _, cx| this.retry(cx))),
+                    ),
+                ),
+        )
     }
 
     fn pick_files(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -1975,6 +2096,7 @@ impl ThreadView {
                     .px(px(4.))
                     .child(Text::new(error).size(TextSize::Small).color(Color::Danger))
             }))
+            .children(self.unconfirmed_notice(cx))
     }
 
     fn composer_footer(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Div {

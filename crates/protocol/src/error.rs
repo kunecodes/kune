@@ -24,6 +24,8 @@ pub enum ErrorCode {
     InvalidState,
     Unsupported,
     VersionMismatch,
+    // Added in 0.17: the caller may not do this, like a remote device signing a harness in.
+    Forbidden,
     Internal,
     #[serde(other)]
     Unknown,

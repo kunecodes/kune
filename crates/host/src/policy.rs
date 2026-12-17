@@ -1,0 +1,180 @@
+use protocol::{Command, DeviceId};
+
+use crate::HostError;
+
+// Who's on the other end of a connection. Set by whoever makes it (`Host::connect_as`), never
+// taken from the client's `Hello`.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Caller {
+    // This device's own app.
+    Local,
+    // Another of the account's devices, as the relay channel authenticated it.
+    Remote { device_id: DeviceId },
+}
+
+// A paired device is the owner, remotely: it may do what the local app does, except what
+// only works sitting at this machine. Every command is listed, so a new one has to be decided.
+pub(crate) fn check(caller: Caller, command: &Command) -> Result<(), HostError> {
+    if caller == Caller::Local {
+        return Ok(());
+    }
+    match command {
+        // Sign-in finishes in a browser on this machine (the OAuth redirect comes back to its
+        // loopback), which someone at another device can't see.
+        Command::SignIn { .. }
+        | Command::SubmitSignInCode { .. }
+        | Command::CancelSignIn { .. } => Err(HostError::Forbidden(
+            "sign in on the host's own machine".into(),
+        )),
+        Command::CreateProject { .. }
+        | Command::RemoveProject { .. }
+        | Command::GetProjectIcon { .. }
+        | Command::CreateThread { .. }
+        | Command::SetThreadConfig { .. }
+        | Command::RenameThread { .. }
+        | Command::ArchiveThread { .. }
+        | Command::PinThread { .. }
+        | Command::SendMessage { .. }
+        | Command::Interrupt { .. }
+        | Command::StopThread { .. }
+        | Command::ResolveApproval { .. }
+        | Command::ListHarnesses
+        | Command::UploadAttachment { .. }
+        | Command::GetAttachment { .. }
+        | Command::GenerateText { .. }
+        | Command::RefreshHarnesses { .. }
+        | Command::SignOut { .. }
+        | Command::UpdateHarness { .. }
+        | Command::ListSkills { .. }
+        | Command::Unknown => Ok(()),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use protocol::{
+        ApprovalDecision, ApprovalId, ErrorCode, HarnessId, HostPath, ItemId, ProjectId, RunConfig,
+        ThreadId,
+    };
+
+    use super::*;
+
+    fn remote() -> Caller {
+        Caller::Remote {
+            device_id: DeviceId::generate(),
+        }
+    }
+
+    fn every_command() -> Vec<Command> {
+        let harness = HarnessId::CLAUDE_CODE;
+        let project_id = ProjectId::generate();
+        let thread_id = ThreadId::generate();
+        vec![
+            Command::CreateProject {
+                root: HostPath::from("/tmp/p"),
+                name: None,
+            },
+            Command::RemoveProject { project_id },
+            Command::GetProjectIcon { project_id },
+            Command::CreateThread {
+                project_id,
+                harness: harness.clone(),
+                title: None,
+                worktree: false,
+                config: RunConfig::default(),
+                thread_id: None,
+            },
+            Command::SetThreadConfig {
+                thread_id,
+                config: RunConfig::default(),
+            },
+            Command::RenameThread {
+                thread_id,
+                title: "t".into(),
+            },
+            Command::ArchiveThread {
+                thread_id,
+                archived: true,
+            },
+            Command::PinThread {
+                thread_id,
+                pinned: true,
+            },
+            Command::SendMessage {
+                thread_id,
+                content: Vec::new(),
+                message_id: Some(ItemId::generate()),
+            },
+            Command::Interrupt { thread_id },
+            Command::StopThread { thread_id },
+            Command::ResolveApproval {
+                thread_id,
+                approval_id: ApprovalId::generate(),
+                decision: ApprovalDecision::Allow,
+                answers: Vec::new(),
+            },
+            Command::ListHarnesses,
+            Command::UploadAttachment {
+                name: "a.txt".into(),
+                data: String::new(),
+            },
+            Command::GetAttachment {
+                path: HostPath::from("/tmp/a.txt"),
+            },
+            Command::GenerateText {
+                harness: harness.clone(),
+                model: None,
+                prompt: "p".into(),
+            },
+            Command::RefreshHarnesses { harness: None },
+            Command::SignIn {
+                harness: harness.clone(),
+            },
+            Command::SubmitSignInCode {
+                harness: harness.clone(),
+                code: "c".into(),
+            },
+            Command::CancelSignIn {
+                harness: harness.clone(),
+            },
+            Command::SignOut {
+                harness: harness.clone(),
+            },
+            Command::UpdateHarness {
+                harness: harness.clone(),
+            },
+            Command::ListSkills {
+                harness,
+                project_id,
+            },
+            Command::Unknown,
+        ]
+    }
+
+    #[test]
+    fn this_device_may_do_everything() {
+        for command in every_command() {
+            assert!(check(Caller::Local, &command).is_ok(), "{command:?}");
+        }
+    }
+
+    #[test]
+    fn a_remote_device_may_do_everything_but_sign_in() {
+        for command in every_command() {
+            let result = check(remote(), &command);
+            let signing_in = matches!(
+                command,
+                Command::SignIn { .. }
+                    | Command::SubmitSignInCode { .. }
+                    | Command::CancelSignIn { .. }
+            );
+            match result {
+                Ok(()) => assert!(!signing_in, "{command:?} should be denied"),
+                Err(error) => {
+                    assert!(signing_in, "{command:?} should be allowed");
+                    assert_eq!(error.code(), ErrorCode::Forbidden);
+                }
+            }
+        }
+    }
+}

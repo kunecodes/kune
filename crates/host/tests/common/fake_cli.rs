@@ -10,7 +10,7 @@ use std::{
 };
 
 use host::{HarnessInput, HarnessOutput, StartOptions};
-use protocol::{ContentBlock, RunConfig, SessionId, ThreadEvent, ThreadId};
+use protocol::{ContentBlock, ItemId, RunConfig, SessionId, ThreadEvent, ThreadId};
 use serde_json::Value;
 use tokio::sync::mpsc;
 
@@ -91,7 +91,10 @@ pub fn options(cwd: &Path) -> StartOptions {
 }
 
 pub fn message(text: &str) -> HarnessInput {
-    HarnessInput::UserMessage(vec![ContentBlock::Text { text: text.into() }])
+    HarnessInput::UserMessage {
+        id: ItemId::generate(),
+        content: vec![ContentBlock::Text { text: text.into() }],
+    }
 }
 
 // Outputs up to and including the first that matches.

@@ -4,7 +4,7 @@ pub mod fake_cli;
 
 use std::{collections::VecDeque, path::Path, process, time::Duration};
 
-use host::{Connection, Host, HostConfig};
+use host::{Caller, Connection, Host, HostConfig};
 use identity::Identity;
 use protocol::{
     ClientMessage, Command, ContentBlock, DeviceId, HarnessId, HostEvent, HostMessage, HostState,
@@ -69,7 +69,22 @@ pub struct Client {
 
 impl Client {
     pub async fn connect(host: &Host) -> Self {
-        let mut client = Self::raw(host);
+        Self::connect_as(host, Caller::Local).await
+    }
+
+    pub fn raw(host: &Host) -> Self {
+        Self::raw_as(host, Caller::Local)
+    }
+
+    pub fn raw_as(host: &Host, caller: Caller) -> Self {
+        Self {
+            conn: host.connect_as(caller),
+            inbox: VecDeque::new(),
+        }
+    }
+
+    pub async fn connect_as(host: &Host, caller: Caller) -> Self {
+        let mut client = Self::raw_as(host, caller);
         client.send(hello(ProtocolVersion::CURRENT)).await;
         let welcome = client.next().await;
         assert!(
@@ -77,13 +92,6 @@ impl Client {
             "{welcome:?}"
         );
         client
-    }
-
-    pub fn raw(host: &Host) -> Self {
-        Self {
-            conn: host.connect(),
-            inbox: VecDeque::new(),
-        }
     }
 
     pub async fn send(&self, message: ClientMessage) {

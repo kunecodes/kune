@@ -13,7 +13,7 @@ use tokio::{
     task::JoinHandle,
 };
 
-use crate::{HostError, commands, shared::Shared, thread::Subscription};
+use crate::{Caller, HostError, commands, policy, shared::Shared, thread::Subscription};
 
 const CHANNEL_CAPACITY: usize = 256;
 
@@ -43,7 +43,7 @@ impl Connection {
     }
 }
 
-pub(crate) async fn serve(peer: Peer, identity: Arc<Identity>, core: Shared) {
+pub(crate) async fn serve(peer: Peer, caller: Caller, identity: Arc<Identity>, core: Shared) {
     let Peer { mut rx, tx } = peer;
     let Some(hello) = rx.recv().await else {
         return;
@@ -72,7 +72,14 @@ pub(crate) async fn serve(peer: Peer, identity: Arc<Identity>, core: Shared) {
     if tx.send(welcome).await.is_err() {
         return;
     }
-    tracing::info!(?device_id, client_name, client_version, "client connected");
+    // `device_id` is what the client says it is; only `caller` decides what it may do.
+    tracing::info!(
+        ?caller,
+        ?device_id,
+        client_name,
+        client_version,
+        "client connected"
+    );
 
     let mut host_events = None;
     let mut threads: HashMap<ThreadId, Forward> = HashMap::new();
@@ -84,7 +91,11 @@ pub(crate) async fn serve(peer: Peer, identity: Arc<Identity>, core: Shared) {
                     ClientMessage::Request { id, command } => {
                         let (tx, core) = (tx.clone(), core.clone());
                         tokio::spawn(async move {
-                            let result = commands::handle(&core, command).await.map_err(|error| {
+                            let result = match policy::check(caller, &command) {
+                                Ok(()) => commands::handle(&core, command).await,
+                                Err(error) => Err(error),
+                            };
+                            let result = result.map_err(|error| {
                                 if error.code() == ErrorCode::Internal {
                                     tracing::error!(error = %error_chain(&error), "request failed");
                                 }

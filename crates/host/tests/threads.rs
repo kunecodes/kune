@@ -541,3 +541,77 @@ async fn removing_the_project_stops_its_threads() {
     assert_eq!(error.code, ErrorCode::NotFound);
     host.shutdown().await;
 }
+
+#[tokio::test]
+async fn creating_a_thread_twice_with_its_id_gives_back_the_first() {
+    let (_dir, host) = fake("Hi");
+    let mut client = Client::connect(&host).await;
+    let (_root, project) = project_in_plain_dir(&mut client).await;
+    let (_other_root, other) = project_in_plain_dir(&mut client).await;
+    let thread_id = ThreadId::generate();
+    let create = |project_id: ProjectId, title: &str| Command::CreateThread {
+        project_id,
+        harness: FakeHarness::id(),
+        title: Some(title.into()),
+        worktree: false,
+        config: RunConfig::default(),
+        thread_id: Some(thread_id),
+    };
+
+    let first = client
+        .thread_request(create(project.id, "First"))
+        .await
+        .unwrap();
+    assert_eq!(first.id, thread_id);
+    let again = client
+        .thread_request(create(project.id, "Again"))
+        .await
+        .unwrap();
+    assert_eq!(again, first, "the retry changes nothing");
+    let state = client.subscribe().await;
+    assert_eq!(state.threads.len(), 1);
+
+    let error = client
+        .thread_request(create(other.id, "Elsewhere"))
+        .await
+        .unwrap_err();
+    assert_eq!(error.code, ErrorCode::InvalidState);
+    host.shutdown().await;
+}
+
+#[tokio::test]
+async fn sending_a_message_twice_with_its_id_sends_it_once() {
+    let (_dir, host) = fake("Done");
+    let mut client = Client::connect(&host).await;
+    let (_root, thread) = fake_thread(&mut client).await;
+    client.subscribe_thread(thread.id, None).await;
+    let mut state = client.thread_snapshot().await;
+    let message_id = protocol::ItemId::generate();
+    let send = || Command::SendMessage {
+        thread_id: thread.id,
+        content: text("hi"),
+        message_id: Some(message_id),
+    };
+
+    client.ok(send()).await.unwrap();
+    // Before its turn has even started: the first try is still on its way to the harness.
+    client.ok(send()).await.unwrap();
+    client.follow(&mut state, turn_done).await;
+    assert_eq!(state.items[0].id, message_id);
+
+    // After the turn, from the event log.
+    client.ok(send()).await.unwrap();
+    let messages = (state.items.iter())
+        .filter(|item| matches!(item.kind, ItemKind::UserMessage { .. }))
+        .count();
+    assert_eq!(messages, 1);
+    client.send_message(thread.id, "next").await.unwrap();
+    client
+        .follow(&mut state, |s| s.items.len() == 4 && turn_done(s))
+        .await;
+    let messages = (state.items.iter())
+        .filter(|item| matches!(item.kind, ItemKind::UserMessage { .. }))
+        .count();
+    assert_eq!(messages, 2, "only the new message started a turn");
+    host.shutdown().await;
+}
