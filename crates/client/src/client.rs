@@ -16,6 +16,7 @@ use tokio::sync::mpsc::{self, error::TrySendError};
 
 use crate::{
     ClientError, Connection, HostStore, Hosts, ProjectRef, ThreadRef, ThreadStore, Transport,
+    TransportError,
 };
 
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
@@ -38,6 +39,8 @@ pub enum ConnectionStatus {
     },
     Reconnecting {
         attempt: u32,
+        // Why the last try failed, when it couldn't connect at all; `None` after a session ended.
+        reason: Option<String>,
     },
     Disconnected {
         error: ClientError,
@@ -622,10 +625,13 @@ enum Ended {
 async fn run(transport: Box<dyn Transport>, info: ClientInfo, inner: Rc<Inner>, cx: &mut AsyncApp) {
     let mut attempt = 0;
     loop {
+        let mut reason = None;
         let ended = match transport.connect().await {
             Ok(connection) => session(connection, &info, &inner, cx).await,
             Err(error) => {
                 tracing::warn!(%error, "couldn't connect to the host");
+                let TransportError::Io(source) = &error;
+                reason = Some(source.to_string());
                 Ended::Closed { welcomed: false }
             }
         };
@@ -644,7 +650,7 @@ async fn run(transport: Box<dyn Transport>, info: ClientInfo, inner: Rc<Inner>, 
                 }
             }
             Ended::Closed { .. } => {
-                inner.set_status(ConnectionStatus::Reconnecting { attempt }, cx);
+                inner.set_status(ConnectionStatus::Reconnecting { attempt, reason }, cx);
             }
         }
         cx.background_executor().timer(backoff(attempt)).await;
@@ -1008,7 +1014,13 @@ mod tests {
         drop(host);
         assert_eq!(request.await, Err(ClientError::Disconnected));
         cx.run_until_parked();
-        assert_eq!(status(cx), ConnectionStatus::Reconnecting { attempt: 1 });
+        assert_eq!(
+            status(cx),
+            ConnectionStatus::Reconnecting {
+                attempt: 1,
+                reason: None
+            }
+        );
 
         let rejected = cx.update(|cx| Client::local(cx).list_harnesses(cx));
         assert_eq!(rejected.await, Err(ClientError::Disconnected));
@@ -1195,12 +1207,24 @@ mod tests {
         drop(host);
         assert_eq!(pending.await, Err(ClientError::Disconnected));
         cx.run_until_parked();
-        assert_eq!(status(cx), ConnectionStatus::Reconnecting { attempt: 1 });
+        assert_eq!(
+            status(cx),
+            ConnectionStatus::Reconnecting {
+                attempt: 1,
+                reason: None
+            }
+        );
 
         cx.executor().advance_clock(backoff(1));
         cx.run_until_parked();
         assert_eq!(transport.attempts(), 2);
-        assert_eq!(status(cx), ConnectionStatus::Reconnecting { attempt: 2 });
+        assert_eq!(
+            status(cx),
+            ConnectionStatus::Reconnecting {
+                attempt: 2,
+                reason: Some(io::Error::from(io::ErrorKind::ConnectionRefused).to_string()),
+            }
+        );
 
         let mut next = transport.push();
         cx.executor()

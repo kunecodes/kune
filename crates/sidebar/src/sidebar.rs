@@ -1229,7 +1229,7 @@ fn connection_label(status: &ConnectionStatus) -> Option<(Color, String)> {
     Some(match status {
         ConnectionStatus::Connected { .. } => return None,
         ConnectionStatus::Connecting => (Color::Warning, "Connecting…".to_owned()),
-        ConnectionStatus::Reconnecting { attempt } => {
+        ConnectionStatus::Reconnecting { attempt, .. } => {
             (Color::Warning, format!("Reconnecting (attempt {attempt})…"))
         }
         ConnectionStatus::Disconnected { error } => (Color::Danger, error.to_string()),

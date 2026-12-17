@@ -2029,15 +2029,29 @@ impl ThreadView {
     }
 
     fn connection_banner(&self, cx: &App) -> Option<AnyElement> {
+        let host = match self.client.is_local() {
+            true => "this device's host".to_owned(),
+            false => self.client.host().name.clone(),
+        };
         let (color, label) = match self.status.read(cx) {
             ConnectionStatus::Connected { .. } => return None,
-            ConnectionStatus::Connecting => (Color::Warning, "Connecting to the host…".to_owned()),
-            ConnectionStatus::Reconnecting { attempt } => (
+            ConnectionStatus::Connecting => (Color::Warning, format!("Connecting to {host}…")),
+            ConnectionStatus::Reconnecting {
+                attempt,
+                reason: Some(reason),
+            } => (
                 Color::Warning,
-                format!("Connection lost. Reconnecting (attempt {attempt})…"),
+                format!("Can't reach {host}: {reason}. Retrying (attempt {attempt})…"),
+            ),
+            ConnectionStatus::Reconnecting {
+                attempt,
+                reason: None,
+            } => (
+                Color::Warning,
+                format!("Lost the connection to {host}. Reconnecting (attempt {attempt})…"),
             ),
             ConnectionStatus::Disconnected { error } => {
-                (Color::Danger, format!("Disconnected: {error}"))
+                (Color::Danger, format!("Disconnected from {host}: {error}"))
             }
         };
         let hsla = color.hsla(cx);

@@ -15,12 +15,25 @@ pub enum DialError {
     IdentityChanged,
     #[error("the device needs to be paired again")]
     PairingRequired,
-    #[error("the device refused: {0:?}")]
+    #[error("{}", refusal(*.0))]
     Denied(DenyReason),
     #[error("the device didn't answer in time")]
     Timeout,
     #[error("the connection closed")]
     Closed,
+}
+
+fn refusal(reason: DenyReason) -> &'static str {
+    match reason {
+        DenyReason::Revoked => "the device doesn't trust this one anymore",
+        DenyReason::IncomingDisabled => "the device doesn't allow connections",
+        DenyReason::IdentityChanged => "the device doesn't recognize this one's key",
+        DenyReason::RateLimited => "the device declined recently",
+        DenyReason::Incompatible => "the device runs an incompatible version of Kune",
+        DenyReason::Declined => "the device declined",
+        DenyReason::Expired => "nobody answered on the device",
+        DenyReason::Unknown => "the device refused",
+    }
 }
 
 #[derive(Debug, Error)]

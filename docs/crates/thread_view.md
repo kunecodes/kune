@@ -19,7 +19,7 @@ One open thread, or a new thread's draft, as a workspace tab: the timeline above
 │ ⚠ API error: overloaded                       │  error: red banner
 │ ⠿ Working 12s                                 │  while the turn runs
 │                      [↓]                      │  jump to bottom
-│ ● Connection lost. Reconnecting…              │  only while not connected
+│ ● Lost the connection to Gaming PC. Recon…    │  only while not connected
 │ ╭───────────────────────────────────────────╮ │
 │ │ Message                                   │ │
 │ │                                     [↑]  │ │  send, or stop during a turn
@@ -186,7 +186,7 @@ The [`model_picker`](model_picker.md) crate's `ModelPicker` with its slim chip, 
 ## States
 
 - Loading: a spinner while `is_loading()` (above the composer).
-- Disconnected: a banner above the composer from `ConnectionStatus`: amber while connecting or reconnecting (with the attempt), red with the error when disconnected.
+- Disconnected: a banner above the composer from `ConnectionStatus`: naming the host ("this device's host" for the local one, else its name): amber "Connecting to Gaming PC…", "Lost the connection to Gaming PC. Reconnecting (attempt 2)…", or when it couldn't connect at all, "Can't reach Gaming PC: the device doesn't allow connections. Retrying (attempt 5)…"; red "Disconnected from Gaming PC: …".
 
 ## Tests
 
