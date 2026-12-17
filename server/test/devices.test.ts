@@ -1,58 +1,10 @@
-import { afterAll, beforeAll, describe, expect, test } from "bun:test";
-import { createApp } from "../src/app.ts";
-import { completeRequest, upsertUser } from "../src/auth/accounts.ts";
-import { loadConfig } from "../src/config.ts";
-import { connect, migrate } from "../src/db.ts";
-import type { Mailer } from "../src/email.ts";
-import { pkceChallenge, randomToken } from "../src/tokens.ts";
+import { describe, expect, test } from "bun:test";
+import { testApp } from "./support.ts";
 
-const databaseUrl = Bun.env.TEST_DATABASE_URL;
-const sql = connect(databaseUrl ?? "postgres://invalid");
-const mailer: Mailer = { sendSignInLink: async () => {} };
-const config = loadConfig({ DATABASE_URL: databaseUrl ?? "x", PUBLIC_URL: "http://kune.test" });
-const app = createApp(sql, config, mailer);
-const REDIRECT = "http://127.0.0.1:53111/callback";
+const { sql, app, signIn } = testApp();
 
 const LAPTOP = "01930000-0000-7000-8000-00000000000a";
 const DESKTOP = "01930000-0000-7000-8000-00000000000b";
-
-beforeAll(async () => {
-    if (!databaseUrl) throw new Error("TEST_DATABASE_URL is not set");
-    await sql`drop schema public cascade`;
-    await sql`create schema public`;
-    await migrate(sql);
-});
-
-afterAll(() => sql.close());
-
-async function signIn(email: string, id: string, overrides: Record<string, string> = {}) {
-    const user = await upsertUser(sql, { provider: "email", subject: email, email });
-    const verifier = randomToken();
-    const start = await app.request(
-        `/auth/desktop?${new URLSearchParams({
-            code_challenge: pkceChallenge(verifier),
-            code_challenge_method: "S256",
-            redirect_uri: REDIRECT,
-            state: "s",
-        })}`,
-    );
-    const requestId = new URL(start.headers.get("location")!, "http://x").searchParams.get("request")!;
-    const code = new URL(await completeRequest(sql, requestId, user.id)).searchParams.get("code")!;
-    const response = await app.request("/api/auth/token", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-            grant_type: "authorization_code",
-            code,
-            code_verifier: verifier,
-            redirect_uri: REDIRECT,
-            device: { id, name: "Device", public_key: "ab".repeat(32), platform: "windows", version: "0.1.0", ...overrides },
-        }),
-    });
-    expect(response.status).toBe(200);
-    const tokens = (await response.json()) as any;
-    return { userId: user.id, token: tokens.access_token as string, deviceName: tokens.device.name as string };
-}
 
 function api(token: string, path = "", init: RequestInit = {}) {
     return app.request(`/api/devices${path}`, {

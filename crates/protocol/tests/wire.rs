@@ -573,6 +573,7 @@ fn golden_relay_control() {
     let revoked = RevokedKey {
         device_id: DeviceId::from_uuid(uuid(3)),
         public_key: PublicKey::from_bytes([1; 32]),
+        revoked_at: Timestamp(3),
     };
     let channel = ChannelId::from_u64(0x00ff_0000_0000_0001);
 
@@ -588,7 +589,7 @@ fn golden_relay_control() {
             "device_id": ID_1,
             "epoch": 7,
             "devices": [device_json.clone()],
-            "revoked_keys": [{ "device_id": ID_3, "public_key": KEY }],
+            "revoked_keys": [{ "device_id": ID_3, "public_key": KEY, "revoked_at": 3 }],
         }),
     );
     golden(
@@ -611,7 +612,7 @@ fn golden_relay_control() {
     golden(RelayControl::DeviceUpdated(device), updated);
     golden(
         RelayControl::DeviceRevoked(revoked),
-        json!({ "type": "device_revoked", "device_id": ID_3, "public_key": KEY }),
+        json!({ "type": "device_revoked", "device_id": ID_3, "public_key": KEY, "revoked_at": 3 }),
     );
     golden(
         RelayControl::Undeliverable {

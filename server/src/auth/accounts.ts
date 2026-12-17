@@ -28,6 +28,12 @@ export interface TokenResponse {
     device: { id: string; name: string };
 }
 
+export interface RevokedKey {
+    device_id: string;
+    public_key: string;
+    revoked_at: number;
+}
+
 export interface Authenticated {
     sessionId: string;
     user: User;
@@ -95,7 +101,7 @@ export async function completeRequest(sql: Db, requestId: string, userId: string
 export async function exchangeCode(
     sql: Db,
     params: { code: string; codeVerifier: string; redirectUri: string; device: DeviceInfo },
-): Promise<TokenResponse> {
+): Promise<{ tokens: TokenResponse; replaced: RevokedKey | null }> {
     const [code] = await sql`
         update auth_codes set used_at = now()
         where code_hash = ${hashToken(params.code)} and used_at is null and expires_at > now()
@@ -108,8 +114,9 @@ export async function exchangeCode(
     return sql.begin(async (tx) => {
         const [known] = await tx`
             select public_key from devices where user_id = ${code.user_id} and id = ${device.id} for update`;
+        let replaced: RevokedKey | null = null;
         if (known && known.public_key !== device.public_key) {
-            await revokeKey(tx, code.user_id, device.id, known.public_key, "key_replaced");
+            replaced = await revokeKey(tx, code.user_id, device.id, known.public_key, "key_replaced");
         }
         const [stored] = await tx`
             insert into devices (user_id, id, name, public_key, platform, version)
@@ -134,13 +141,14 @@ export async function exchangeCode(
             values (${Bun.randomUUIDv7()}, ${code.user_id}, ${device.id}, ${hashToken(access)},
                     ${minutesFromNow(ACCESS_TTL_MINUTES)}, ${hashToken(refresh)}, ${daysFromNow(REFRESH_TTL_DAYS)})`;
         const [user] = await tx`select id, email, name, avatar_url from users where id = ${code.user_id}`;
-        return {
+        const tokens = {
             access_token: access,
             expires_in: ACCESS_TTL_MINUTES * 60,
             refresh_token: refresh,
             user: user as User,
             device: { id: device.id, name: stored.name },
         };
+        return { tokens, replaced };
     });
 }
 
@@ -205,11 +213,13 @@ export async function revokeKey(
     deviceId: string,
     publicKey: string,
     reason: "removed" | "key_replaced",
-): Promise<void> {
-    await sql`
+): Promise<RevokedKey> {
+    const [row] = await sql`
         insert into device_key_revocations (user_id, device_id, public_key, reason)
         values (${userId}, ${deviceId}, ${publicKey}, ${reason})
-        on conflict (user_id, device_id, public_key) do update set reason = excluded.reason, revoked_at = now()`;
+        on conflict (user_id, device_id, public_key) do update set reason = excluded.reason, revoked_at = now()
+        returning revoked_at`;
+    return { device_id: deviceId, public_key: publicKey, revoked_at: row.revoked_at.getTime() };
 }
 
 export async function revokeSession(sql: Db, sessionId: string): Promise<void> {

@@ -2,8 +2,9 @@ import { Hono } from "hono";
 import { revokeKey } from "../auth/accounts.ts";
 import { type AuthEnv, requireAuth, UUID } from "../auth/api.ts";
 import type { Db } from "../db.ts";
+import type { Relay } from "../relay/relay.ts";
 
-export interface Device {
+export interface DeviceRow {
     id: string;
     name: string;
     platform: string;
@@ -12,22 +13,31 @@ export interface Device {
     created_at: Date;
     last_seen_at: Date;
     accepts_remote: boolean;
-    current: boolean;
 }
 
 const MAX_NAME = 100;
 
-export function devicesApi(sql: Db) {
+export async function activeDevices(sql: Db, userId: string): Promise<DeviceRow[]> {
+    return sql`
+        select id, name, platform, version, public_key, created_at, last_seen_at, accepts_remote
+        from devices where user_id = ${userId} and revoked_at is null
+        order by created_at`;
+}
+
+export function devicesApi(sql: Db, relay: Relay) {
     const app = new Hono<AuthEnv>();
     app.use(requireAuth(sql));
 
+    const view = (userId: string, row: DeviceRow, current: string) => ({
+        ...row,
+        online: relay.isOnline(userId, row.id),
+        current: row.id === current,
+    });
+
     app.get("/", async (c) => {
         const { user, device } = c.get("auth");
-        const rows = await sql`
-            select id, name, platform, version, public_key, created_at, last_seen_at, accepts_remote
-            from devices where user_id = ${user.id} and revoked_at is null
-            order by created_at`;
-        return c.json({ devices: rows.map((row: Omit<Device, "current">) => ({ ...row, current: row.id === device.id })) });
+        const rows = await activeDevices(sql, user.id);
+        return c.json({ devices: rows.map((row) => view(user.id, row, device.id)) });
     });
 
     app.patch("/:id", async (c) => {
@@ -59,7 +69,8 @@ export function devicesApi(sql: Db) {
             where user_id = ${user.id} and id = ${id} and revoked_at is null
             returning id, name, platform, version, public_key, created_at, last_seen_at, accepts_remote`;
         if (!row) return c.json({ error: "not_found", error_description: "No such device." }, 404);
-        return c.json({ ...row, current: row.id === device.id });
+        relay.deviceChanged(user.id, row);
+        return c.json(view(user.id, row, device.id));
     });
 
     app.delete("/:id", async (c) => {
@@ -69,19 +80,19 @@ export function devicesApi(sql: Db) {
         if (id === device.id) {
             return c.json({ error: "invalid_request", error_description: "Sign out to remove this device." }, 400);
         }
-        const removed = await sql.begin(async (tx) => {
+        const revoked = await sql.begin(async (tx) => {
             const [row] = await tx`
                 update devices set revoked_at = now()
                 where user_id = ${user.id} and id = ${id} and revoked_at is null
                 returning public_key`;
-            if (!row) return false;
+            if (!row) return null;
             await tx`
                 update sessions set revoked_at = now()
                 where user_id = ${user.id} and device_id = ${id} and revoked_at is null`;
-            await revokeKey(tx, user.id, id, row.public_key, "removed");
-            return true;
+            return revokeKey(tx, user.id, id, row.public_key, "removed");
         });
-        if (!removed) return c.json({ error: "not_found", error_description: "No such device." }, 404);
+        if (!revoked) return c.json({ error: "not_found", error_description: "No such device." }, 404);
+        relay.deviceRemoved(user.id, revoked);
         return c.body(null, 204);
     });
 

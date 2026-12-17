@@ -47,7 +47,7 @@ macOS app bundle: `bun scripts/bundle.ts` (`--dev` for the debug build).
 
 ## Server
 
-`server/` is a separate Bun + Hono app on Postgres: accounts, desktop sign-in (GitHub, email links) and the device directory (`/api/devices`, key revocations) so far. [docs/server.md](docs/server.md)
+`server/` is a separate Bun + Hono app on Postgres: accounts, desktop sign-in (GitHub, email links) the device directory (`/api/devices`, key revocations) and the relay (`/relay/v1`: routes end-to-end encrypted frames between an account's devices, presence, limits) so far. [docs/server.md](docs/server.md)
 
 ## Icons
 

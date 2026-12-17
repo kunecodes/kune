@@ -317,7 +317,7 @@ then:  ClientMessage / HostMessage, exactly as over the in-process connection
 
 **Relay → device**
 
-- `ready { device_id, epoch, devices: [DirectoryEntry], revoked_keys: [{device_id, public_key}] }`. Sent first. No data frame is routed to this socket before `ready`.
+- `ready { device_id, epoch, devices: [DirectoryEntry], revoked_keys: [{device_id, public_key, revoked_at}] }`. Sent first. No data frame is routed to this socket before `ready`.
 - `presence { device_id, online, epoch, accepts_remote }`. `epoch` increases with each new socket for that device. A peer whose epoch changed has lost every channel with you.
 - `device_updated { entry }`, `device_revoked { device_id, public_key }`.
 - `undeliverable { peer, channel, reason: "offline" | "unknown_device" | "busy" }`.
@@ -397,7 +397,7 @@ These are keyed by `(device_id, public_key)`, so a key change is a different ide
 3. The controller opens a channel with IK, using the host's key: the *pinned* key if paired, otherwise the directory key. It sends `Gate::Open`.
 4. The host's gate checks, in order:
    1. `accept_incoming`; if off, `Denied(incoming_disabled)`.
-   2. Is the key in tombstones or the relay's `revoked_keys`? If so, `Denied(revoked)`.
+   2. Is the key in tombstones, or in the relay's `revoked_keys` with a `revoked_at` after the controller was approved? If so, `Denied(revoked)`. (A removed device that signs in again keeps its key, which stays in `revoked_keys`; pairing it again must still work.)
    3. Does the peer's directory key match the Noise static key? If not, `Denied(identity_changed)`.
    4. Is `(device_id, key)` in `trusted_controllers`? If so, `Admitted`.
    5. Otherwise `PairingRequired`.

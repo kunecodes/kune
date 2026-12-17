@@ -1,6 +1,7 @@
 import { Hono } from "hono";
 import { defineMiddleware } from "hono/handler";
 import type { Db } from "../db.ts";
+import type { Relay } from "../relay/relay.ts";
 import { AuthError, authenticate, type Authenticated, type DeviceInfo, exchangeCode, refresh, revokeSession } from "./accounts.ts";
 
 export const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -18,7 +19,7 @@ export function requireAuth(sql: Db) {
     });
 }
 
-export function authApi(sql: Db) {
+export function authApi(sql: Db, relay: Relay) {
     const app = new Hono<AuthEnv>();
 
     app.post("/token", async (c) => {
@@ -36,7 +37,9 @@ export function authApi(sql: Db) {
                     if (!device || typeof code !== "string" || typeof code_verifier !== "string" || typeof redirect_uri !== "string") {
                         throw new AuthError("invalid_request", "Missing code, code_verifier, redirect_uri or device.");
                     }
-                    return c.json(await exchangeCode(sql, { code, codeVerifier: code_verifier, redirectUri: redirect_uri, device }));
+                    const { tokens, replaced } = await exchangeCode(sql, { code, codeVerifier: code_verifier, redirectUri: redirect_uri, device });
+                    await relay.signedIn(tokens.user.id, device.id, replaced);
+                    return c.json(tokens);
                 }
                 case "refresh_token": {
                     if (typeof body.refresh_token !== "string") throw new AuthError("invalid_request", "Missing refresh_token.");
@@ -53,6 +56,7 @@ export function authApi(sql: Db) {
 
     app.post("/logout", requireAuth(sql), async (c) => {
         await revokeSession(sql, c.get("auth").sessionId);
+        relay.sessionEnded(c.get("auth").sessionId);
         return c.body(null, 204);
     });
 

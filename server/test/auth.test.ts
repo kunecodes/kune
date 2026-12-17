@@ -5,13 +5,15 @@ import { loadConfig } from "../src/config.ts";
 import { connect, migrate } from "../src/db.ts";
 import { signInEmail, type Mailer } from "../src/email.ts";
 import { pkceChallenge, randomToken } from "../src/tokens.ts";
+import { createRelay } from "../src/relay/relay.ts";
 
 const databaseUrl = Bun.env.TEST_DATABASE_URL;
 const sql = connect(databaseUrl ?? "postgres://invalid");
 const sent: { to: string; link: string; expiresAt: Date }[] = [];
 const mailer: Mailer = { sendSignInLink: async (to, link, expiresAt) => void sent.push({ to, link, expiresAt }) };
 const config = loadConfig({ DATABASE_URL: databaseUrl ?? "x", PUBLIC_URL: "http://kune.test" });
-const app = createApp(sql, config, mailer);
+const relay = createRelay(sql);
+const app = createApp(sql, config, mailer, relay);
 const REDIRECT = "http://127.0.0.1:53111/callback";
 
 const device = (overrides: Record<string, string> = {}) => ({
@@ -30,7 +32,10 @@ beforeAll(async () => {
     await migrate(sql);
 });
 
-afterAll(() => sql.close());
+afterAll(() => {
+    relay.close();
+    return sql.close();
+});
 
 function form(fields: Record<string, string>) {
     return { method: "POST", body: new URLSearchParams(fields) };

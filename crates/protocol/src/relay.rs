@@ -313,6 +313,8 @@ pub struct DirectoryDevice {
 pub struct RevokedKey {
     pub device_id: DeviceId,
     pub public_key: PublicKey,
+    // Trust given to this key after this time (a re-pairing) still stands.
+    pub revoked_at: Timestamp,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, Serialize, Deserialize)]

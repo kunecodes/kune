@@ -172,7 +172,7 @@ The first encrypted messages on a channel, before `ClientMessage`/`HostMessage`:
 - `Presence { device_id, online, epoch, accepts_remote }`: a new `epoch` means the device has a new socket, so every channel with it is gone.
 - `DeviceUpdated(DirectoryDevice)`, `DeviceRevoked(RevokedKey)`.
 - `Undeliverable { peer, channel, reason }` (`UndeliverableReason`: `Offline`, `UnknownDevice`, `Busy`), `ChannelReset { peer, channel }` (the relay dropped frames under backpressure), `GoingAway { retry_after_ms }`.
-- `DirectoryDevice { id, name, platform, version, public_key, created_at, last_seen_at, accepts_remote, online }`, `RevokedKey { device_id, public_key }`.
+- `DirectoryDevice { id, name, platform, version, public_key, created_at, last_seen_at, accepts_remote, online }`, `RevokedKey { device_id, public_key, revoked_at }` (trust a host gave the key after `revoked_at`, a re-pairing, still stands).
 - `close`: the relay's WebSocket close codes: `SIGNED_OUT` 4401, `DEVICE_REMOVED` 4403, `HEARTBEAT_TIMEOUT` 4408, `SUPERSEDED` 4409, `FRAME_REJECTED` 4413, `RATE_LIMITED` 4429, `SERVER_RESTART` 4500.
 
 Every enum here has an `Unknown` variant like the rest of the protocol.
