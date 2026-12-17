@@ -453,7 +453,7 @@ RelayLink (one per device, its own tokio thread)
 Channel = Noise TransportState + reassembly + two mpsc pairs (ClientMessage / HostMessage)
 ```
 
-- **`RelayTransport { link, peer }` implements `client::Transport`.** `connect()`:
+- **`RelayTransport { link, peer }` implements `client::Transport`** (in the app's glue: `client` is a GPUI crate, `remote` isn't; `remote` offers `Link::dial`). `connect()`:
   1. Waits for the link to be `ready` (with a timeout).
   2. Fails fast with `TransportError::Offline` if presence says the peer is offline.
   3. Opens a fresh channel, does the handshake and the gate.

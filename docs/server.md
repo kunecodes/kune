@@ -132,7 +132,7 @@ One socket per signed-in device, carrying end-to-end encrypted traffic between t
 
 `test/auth.test.ts` runs the app against `TEST_DATABASE_URL`: the email flow through code, tokens, `/api/me`, refresh and logout; code reuse; a wrong PKCE verifier; refresh-token reuse ending the session; the same device ID in two accounts; the email rate limit; loopback redirect validation.
 
-`test/support.ts` (`testApp`) sets the others up the same way, and signs devices in through `completeRequest`, not email.
+`test/support.ts` (`testApp`) sets the others up the same way. `test/sign-in.ts` (`signInDevice`) signs devices in through `completeRequest`, not email. `test/relay-fixture.ts` is not a test: it runs the real relay for `crates/remote/tests/real_relay.rs` (see [remote](crates/remote.md#tests)).
 
 `test/relay.test.ts`, with a real `Bun.serve` and WebSocket clients, and small limits:
 - what the upgrade needs;
