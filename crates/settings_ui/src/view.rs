@@ -50,7 +50,7 @@ impl SettingsView {
                 cx.notify();
             }
         });
-        let host_store = client::Client::global(cx).host_store();
+        let host_store = client::Client::local(cx).host_store();
         let _host_changed = cx.observe(&host_store, |_, _, cx| cx.notify());
         Self {
             search,

@@ -93,11 +93,17 @@ impl TabsState {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum SavedTab {
+    // `host_id` is None for this device's own host, and in tabs saved before there were
+    // other hosts.
     Thread {
         thread_id: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        host_id: Option<String>,
     },
     Draft {
         project_id: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        host_id: Option<String>,
     },
     /// A tab kind from a newer version; skipped when restoring.
     #[serde(other)]

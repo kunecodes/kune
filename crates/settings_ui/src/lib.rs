@@ -5,14 +5,14 @@ mod view;
 
 use std::{rc::Rc, sync::Arc};
 
+use client::ThreadRef;
 use gpui::{App, ElementId, IntoElement, RenderOnce, Window, px};
-use protocol::ThreadId;
 use ui::{Modal, ModalWidth};
 
 use view::SettingsView;
 
 type DismissHandler = Rc<dyn Fn(&mut Window, &mut App)>;
-type OpenThreadHandler = Rc<dyn Fn(ThreadId, &mut Window, &mut App)>;
+type OpenThreadHandler = Rc<dyn Fn(ThreadRef, &mut Window, &mut App)>;
 
 #[derive(IntoElement)]
 pub struct SettingsModal {
@@ -34,7 +34,7 @@ impl SettingsModal {
 
     pub fn on_open_thread(
         mut self,
-        handler: impl Fn(ThreadId, &mut Window, &mut App) + 'static,
+        handler: impl Fn(ThreadRef, &mut Window, &mut App) + 'static,
     ) -> Self {
         self.on_open_thread = Some(Rc::new(handler));
         self

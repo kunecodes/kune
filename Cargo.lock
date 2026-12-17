@@ -7574,9 +7574,13 @@ name = "workspace"
 version = "0.1.0"
 dependencies = [
  "client",
+ "futures",
  "gpui",
+ "host",
+ "identity",
  "protocol",
  "settings",
+ "tempfile",
  "theme",
  "thread_view",
  "tracing",

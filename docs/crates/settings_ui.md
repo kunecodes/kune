@@ -20,7 +20,7 @@ The settings dialog. A separate crate because `settings` sits below `theme` and 
 
 ## API
 
-- `SettingsModal::new(id)` — builder: `.open(bool)` (default `true`), `.on_dismiss(|window, cx| ...)`, `.on_open_thread(|thread_id, window, cx| ...)` (an archived thread's "Open": close the dialog and show the thread; without it there's no Open button). Controlled like `ui::Modal`: render it with `open` from your state and set that to `false` in `on_dismiss`, which the ×, an overlay click and escape call. It can sit anywhere in the tree.
+- `SettingsModal::new(id)` — builder: `.open(bool)` (default `true`), `.on_dismiss(|window, cx| ...)`, `.on_open_thread(|thread: ThreadRef, window, cx| ...)` (an archived thread's "Open": close the dialog and show the thread; without it there's no Open button). Controlled like `ui::Modal`: render it with `open` from your state and set that to `false` in `on_dismiss`, which the ×, an overlay click and escape call. It can sit anywhere in the tree.
 
 ```rust
 .child(
@@ -112,7 +112,7 @@ In the Agents group, with a chat bubble. Text generation (the model Kune writes 
 
 ### Archived
 
-In the Agents group, after Chats, with the archive icon. The sidebar lists only active threads; archived ones are here (`archived.rs`), built from the [`HostStore`](client.md) so they come and go as threads are archived. Each project with archived threads is a section (its name), and each thread a row: its title over "<harness> · Updated 3 days ago" (`ui::relative_time_long`), with a ghost "Open" button (calls `on_open_thread`, the thread stays archived) and an "Unarchive" button that sends it back to the sidebar (a failure is only logged). The handler reaches the rows through `Category::items` / `search`. Search finds a thread by its title, its project's name, and "archive", "unarchive", "restore", "thread". With none: one row, "No archived threads".
+In the Agents group, after Chats, with the archive icon. The sidebar lists only active threads; archived ones are here (`archived.rs`), built from every host's [`HostStore`](client.md) so they come and go as threads are archived. Each project with archived threads is a section (its name, then " · {host}" for another host's), and each thread a row: its title over "<harness> · Updated 3 days ago" (`ui::relative_time_long`), with a ghost "Open" button (calls `on_open_thread`, the thread stays archived) and an "Unarchive" button that sends it back to the sidebar (a failure is only logged). The handler reaches the rows through `Category::items` / `search`. Search finds a thread by its title, its project's name, and "archive", "unarchive", "restore", "thread". With none: one row, "No archived threads".
 
 ## Dependencies
 

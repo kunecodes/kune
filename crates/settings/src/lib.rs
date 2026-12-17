@@ -275,7 +275,8 @@ mod tests {
             [
                 SavedTab::Unknown,
                 SavedTab::Thread {
-                    thread_id: "x".into()
+                    thread_id: "x".into(),
+                    host_id: None,
                 }
             ]
         );
@@ -302,9 +303,16 @@ mod tests {
                 ..WorkbenchState::default()
             },
             tabs: TabsState {
-                open: vec![SavedTab::Thread {
-                    thread_id: "0193b2c4-0000-7000-8000-000000000001".into(),
-                }],
+                open: vec![
+                    SavedTab::Thread {
+                        thread_id: "0193b2c4-0000-7000-8000-000000000001".into(),
+                        host_id: None,
+                    },
+                    SavedTab::Draft {
+                        project_id: "0193b2c4-0000-7000-8000-000000000002".into(),
+                        host_id: Some("0193b2c4-0000-7000-8000-000000000003".into()),
+                    },
+                ],
                 active: Some(0),
             },
             harness_paths: [("claude_code".into(), "/opt/bin/claude".into())].into(),

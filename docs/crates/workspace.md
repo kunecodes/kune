@@ -4,23 +4,23 @@ The open tabs, browser style: each tab shows one location (a thread or a new thr
 
 ## API
 
-- `Workspace::init(window, cx) -> Entity<Workspace>`: creates the workspace and sets it as a GPUI global. `AppShell::new` calls it once, while building the main window's root view. Restores the saved tabs once the `HostStore` has its first snapshot (see [Saving](#saving)).
+- `Workspace::init(window, cx) -> Entity<Workspace>`: creates the workspace and sets it as a GPUI global. `AppShell::new` calls it once, while building the main window's root view. Restores the saved tabs once this device's `HostStore` has its first snapshot (see [Saving](#saving)).
 - `Workspace::global(cx) -> Entity<Workspace>`: the global, for any view that opens threads or reads tabs (`Sidebar`, `Workbench`, the top bar). Panics before `init`.
-- `Location`: `Thread(ThreadId)` or `Draft(ProjectId)`, what a tab shows.
+- `Location`: `Thread(ThreadRef)` or `Draft(ProjectRef)`, what a tab shows, on which host (`.host()`). A tab's `ThreadView` holds that host's `Client`.
 - `Tab`: `.id() -> TabId` (stable for the tab's life, for element IDs and drag and drop), `.view() -> &Entity<ThreadView>`, `.location(cx)`.
-- `active_root(cx) -> Option<&str>` returns the active thread’s worktree path when present, otherwise the project root for the active thread or draft.
-- Reading: `tabs()`, `active_index()`, `active_tab()`, `active_location(cx)`, `active_thread_id(cx)` (`None` for a draft), `can_go_back()`, `can_go_forward()` (the active tab's history), `can_close(id, cx)`.
-- `open_thread(thread_id, new_tab, window, cx)`: activates the tab already showing the thread; otherwise shows it in the active tab, or in a new tab at the end with `new_tab` (or when there are no tabs).
-- `new_thread(project_id, window, cx)`: shows a draft (`ThreadView::draft`, harness from `settings.default_harness`, `worktree` from `settings.default_worktree`) in the active tab if it's a draft, or else in any draft tab, or else in a new tab; then focuses its composer. Nothing is created on the host until the draft's first message (see [Drafts](#drafts)).
+- `active_root(cx) -> Option<&str>` returns the active thread’s worktree path when present, otherwise the project root for the active thread or draft. `None` while the active tab is another host's: the path is on that machine.
+- Reading: `tabs()`, `active_index()`, `active_tab()`, `active_location(cx)`, `active_thread(cx) -> Option<ThreadRef>` (`None` for a draft), `can_go_back()`, `can_go_forward()` (the active tab's history), `can_close(id, cx)`.
+- `open_thread(thread: ThreadRef, new_tab, window, cx)`: does nothing for a host `Hosts` doesn't have; otherwise activates the tab already showing the thread; otherwise shows it in the active tab, or in a new tab at the end with `new_tab` (or when there are no tabs).
+- `new_thread(project: ProjectRef, window, cx)`: shows a draft on that host (`ThreadView::draft`, harness from `settings.default_harness`, `worktree` from `settings.default_worktree`) in the active tab if it's a draft, or else in any draft tab, or else in a new tab; then focuses its composer. Nothing is created on the host until the draft's first message (see [Drafts](#drafts)).
 - `activate(ix, window, cx)`, `activate_at(ix)` (the last tab when there are fewer), `activate_last`, `next_tab`, `previous_tab` (both wrap), `go_back`, `go_forward`, `move_tab(id, to, cx)`.
 - Closing: `close_tab(id)`, `close_active_tab`, `close_other_tabs(id)`, `close_tabs_to_right(id)`.
 - `focus_active(window, cx)`: focuses the active tab (a thread's composer).
-- Emits `WorkspaceEvent::ActiveTabChanged` when the active tab or what it shows changes; notifies on every change, and on every `HostStore` change (tab titles and status).
+- Emits `WorkspaceEvent::ActiveTabChanged` when the active tab or what it shows changes; notifies on every change, and on every host's `HostStore` change (tab titles and status).
 - `TabBar::new()`: the global workspace's tabs, for the title bar's `tabs` slot. `.close_keybinding(keys)` shows the shortcut in the tab menu; `.end_slot(element)` goes right after the tabs (the shell's "New thread" button).
 
 ```rust
 Workspace::global(cx).update(cx, |workspace, cx| {
-    workspace.open_thread(thread_id, false, window, cx);
+    workspace.open_thread(client.thread_ref(thread_id), false, window, cx);
     workspace.focus_active(window, cx);
 });
 ```
@@ -31,7 +31,8 @@ Workspace::global(cx).update(cx, |workspace, cx| {
 - Opening appends the tab at the end.
 - There's always a tab while a project exists: closing the last one opens a draft for its project (or the first project), and the last tab can't close while it's a draft, since that's already the empty state. With no projects there are no tabs and the center shows a hint.
 - Closing the active tab activates the tab that slides into its place, or the one before it at the end.
-- When the host removes a thread (`ThreadRemoved`, which removing a project sends for each of its threads, or a `Snapshot` without it), the tabs showing it close. Archiving keeps them open. A draft closes when its project goes.
+- When a host removes a thread (`ThreadRemoved`, which removing a project sends for each of its threads, or a `Snapshot` without it), the tabs showing it close. Archiving keeps them open. A draft closes when its project goes. Only that host's tabs are checked; another host's snapshot says nothing about them, and a host that hasn't sent its first snapshot keeps its tabs.
+- When a host leaves `Hosts`, its tabs close.
 
 ## Drafts
 
@@ -53,22 +54,29 @@ Workspace::global(cx).update(cx, |workspace, cx| {
 
 ## Saving
 
-- The open tabs (threads and drafts) and the active index are saved as `tabs` in `device.json` (see [settings](settings.md)) on every change.
-- At launch they come back once the `HostStore` has loaded. Threads and projects that no longer exist, IDs that don't parse, duplicates and tab kinds from a newer version are skipped, and the active index is mapped over them (the first tab if the active one is gone). Tabs opened in the meantime stay, after the restored ones, and keep the active tab.
+- The open tabs (threads and drafts, with their host's ID unless it's this device's own) and the active index are saved as `tabs` in `device.json` (see [settings](settings.md)) on every change.
+- At launch they come back once this device's `HostStore` has loaded. Threads and projects that no longer exist, tabs of hosts `Hosts` doesn't have, IDs that don't parse, duplicates and tab kinds from a newer version are skipped, and the active index is mapped over them (the first tab if the active one is gone). Tabs opened in the meantime stay, after the restored ones, and keep the active tab.
 - Nothing is saved until then, so a slow or failed start doesn't wipe the saved tabs.
 
 ## Tab bar
 
-- Each tab is 28px tall, 176px wide shrinking to 96px before the strip scrolls sideways, 5px apart, with 6px corners and no border: a `ThreadStatusIcon` with the thread's harness, so an idle thread shows its mark (a `PenNewSquare` icon for a draft), the title (muted unless active, truncated) and an 18px close button (`border` on hover), hidden when the tab can't close. The active tab is filled with `hover`; others get a lighter `hover` on hover and show the close button only then. A 1px `border` divider sits between tabs, hidden on either side of the active one. The tooltip shows the full title, or "New thread in {project}" for a draft.
+- Each tab is 28px tall, 176px wide shrinking to 96px before the strip scrolls sideways, 5px apart, with 6px corners and no border: a `ThreadStatusIcon` with the thread's harness, so an idle thread shows its mark (a `PenNewSquare` icon for a draft), the title (muted unless active, truncated) and an 18px close button (`border` on hover), hidden when the tab can't close. The active tab is filled with `hover`; others get a lighter `hover` on hover and show the close button only then. A 1px `border` divider sits between tabs, hidden on either side of the active one. The tooltip shows the full title, or "New thread in {project}" for a draft, followed by " · {host}" for another host's tab.
 - Click activates and focuses; middle-click or the close button closes. Tabs `.occlude()`, so they aren't part of the window drag area, but the strip around them is.
 - Drag a tab to move it: a copy as wide as the tab follows the mouse, and its place in the strip stays empty and moves to where it would drop, before the first other tab whose middle is right of the mouse; the other tabs slide aside (`ui::Glide`). Dropping anywhere in the tab bar (strip, end slot or the space after) moves it there. Outside the tab bar the place goes back to where the tab was, and a drop there does nothing.
 - Motion: a new tab grows in (width, its gap and opacity) over 180ms, a closed one shrinks away over 140ms where it was (ease-out quint); a tab closed while growing shrinks from where it got to. Each takes exactly one gap with it (its own, or the next tab's when it's first), so the rest end exactly where they stay. A slow frame advances them by at most 33ms, so they slow down instead of skipping. The first tabs drawn (restored at launch) just appear. All of it is static with reduce motion on. The state behind it (what was drawn last frame, closing tabs, the drag) is kept with `window.use_keyed_state("tab-bar")`.
 - Right-click: "Close tab" (with its shortcut), "Close other tabs", "Close tabs to the right".
-- A thread the `HostStore` doesn't know yet (just created) shows as "New thread".
+- A thread its `HostStore` doesn't know yet (just created) shows as "New thread".
 
 ## Tests
 
-None right now. `tests/workspace.rs` ran against a real `Host` with threads and was removed when the host was stripped; it comes back once the host has threads again.
+`tests/hosts.rs`, `#[gpui::test]`s against two real `Host`s (this device's and another, each with a `FakeHarness` and a project) over in-process transports:
+
+- a draft on the other host sending its first message while another tab opens: the thread is created there and nowhere else, its tab turns into it, and the saved tabs carry the other host's ID only
+- removing the other host's project closing only its tabs
+- removing the other host from `Hosts` closing its tabs
+- restoring saved tabs: the other host's come back, an unknown host's are dropped, the active index maps over them
+
+Dev-dependencies: `futures`, `gpui` (`test-support`), [`host`](host.md), [`identity`](identity.md), [`settings`](settings.md) (`test-support`), `tempfile`.
 
 ## Not yet
 

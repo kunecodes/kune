@@ -1,6 +1,6 @@
 # sidebar
 
-The left sidebar: every project from the `HostStore` as a collapsible group of its threads. Opening a thread goes through the [`Workspace`](workspace.md); everything else through the `Client`.
+The left sidebar: every project from each host's `HostStore` as a collapsible group of its threads, under a header per host once there's more than one. Opening a thread goes through the [`Workspace`](workspace.md); everything else through the `Client` of the row's host.
 
 ```
 ┌──────────────────────────────┐
@@ -23,8 +23,8 @@ The left sidebar: every project from the `HostStore` as a collapsible group of i
 - `sidebar::init(cx)`: binds the list's keys in the `Sidebar` context. Call once at startup, after `ui::init`.
 - `Sidebar::new(nav, cx)`: an entity; `AppShell` creates it after `Workspace::init` (it reads `Workspace::global`) and the `Workbench` renders it. `nav` is the buttons at the top.
 - `NavItem::new(label, icon, action)`: a nav button. Clicking dispatches the action from the sidebar; the shortcut shown is `keymap::keys_for(action)`, so it follows rebinds. `AppShell` passes "New thread" (`NewThread`), "Search" (`ToggleCommandPalette`) and "Add project" (`AddProject`); the actions live in `app_shell`, which depends on this crate.
-- `.selected_project(cx) -> Option<ProjectId>`: where a new thread goes. The selected row's project (the selection follows the active tab), or else the first project.
-- `sidebar::add_project(cx)`: opens the system folder picker (one directory) and calls `Client::create_project`. A failure is only logged for now; the project shows up through the `HostStore`. `AppShell`'s `AddProject` action calls it.
+- `.selected_project(cx) -> Option<ProjectRef>`: where a new thread goes. The selected row's project (the selection follows the active tab), or else the first project, this device's first.
+- `sidebar::add_project(cx)`: opens the system folder picker (one directory) and calls `Client::create_project` on this device's host. A failure is only logged for now; the project shows up through the `HostStore`. `AppShell`'s `AddProject` action calls it.
 
 ## Rows
 
@@ -41,8 +41,8 @@ The left sidebar: every project from the `HostStore` as a collapsible group of i
 ## Empty states
 
 - Before the first snapshot: "Loading…".
-- No projects: "No projects yet" (the nav's "Add project" is right above).
-- While not connected, a footer shows a dot (amber connecting or reconnecting, red disconnected) and the status or error.
+- No projects: "No projects yet" (the nav's "Add project" is right above). With more than one host the list shows instead, with the hosts' headers.
+- While this device's own host isn't connected, a footer shows a dot (amber connecting or reconnecting, red disconnected) and the status or error.
 
 ## Menus
 
@@ -62,9 +62,9 @@ The sidebar takes focus on a left mouse down anywhere in it (except in the renam
 | Key | Does |
 | --- | --- |
 | up / down | Moves the selection through the visible rows (stops at the ends) and scrolls it into view |
-| enter | Opens a thread and focuses its composer; collapses or expands a project or older threads |
-| left | Collapses a project or older threads; on a thread, selects its parent row |
-| right | Expands a project or older threads |
+| enter | Opens a thread and focuses its composer; collapses or expands a host, a project or older threads |
+| left | Collapses a host, a project or older threads; on a thread, selects its parent row; on a collapsed project, its host's header |
+| right | Expands a host, a project or older threads |
 
 The selection follows the active tab; a new thread's draft selects its project. Clicking a project or "Show more" toggles it and puts the selection back on the active tab's row, so only keys select those rows. Keys do nothing while renaming.
 

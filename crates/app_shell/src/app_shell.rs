@@ -86,11 +86,11 @@ impl AppShell {
     }
 
     fn new_thread(&mut self, _: &NewThread, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(project_id) = self.sidebar.read(cx).selected_project(cx) else {
+        let Some(project) = self.sidebar.read(cx).selected_project(cx) else {
             return;
         };
         Workspace::global(cx).update(cx, |workspace, cx| {
-            workspace.new_thread(project_id, window, cx)
+            workspace.new_thread(project, window, cx)
         });
     }
 

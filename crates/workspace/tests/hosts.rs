@@ -1,0 +1,313 @@
+use std::{path::Path, sync::Arc};
+
+use client::{
+    Client, ClientInfo, Connection, ConnectionStatus, HostInfo, Hosts, ProjectRef, ThreadRef,
+    Transport, TransportError,
+};
+use futures::{FutureExt, future::BoxFuture};
+use gpui::{Entity, IntoElement, Render, TestAppContext, VisualTestContext, Window};
+use host::{FakeHarness, Host, HostConfig};
+use identity::Identity;
+use protocol::{DeviceId, ProjectId};
+use settings::{DeviceSettings, SavedTab, Settings, SyncedSettings, TabsState};
+use tempfile::TempDir;
+use theme::Theme;
+use workspace::{Location, Workspace};
+
+struct InProcessTransport(Arc<Host>);
+
+impl Transport for InProcessTransport {
+    fn connect(&self) -> BoxFuture<'static, Result<Connection, TransportError>> {
+        let host::Connection { tx, rx } = self.0.connect();
+        futures::future::ready(Ok(Connection { tx, rx })).boxed()
+    }
+}
+
+struct Root(Entity<Workspace>);
+
+impl Render for Root {
+    fn render(&mut self, _: &mut Window, _: &mut gpui::Context<Self>) -> impl IntoElement {
+        self.0.clone()
+    }
+}
+
+// This device's host and another, each with a project.
+struct Setup {
+    _dir: TempDir,
+    hosts: [Arc<Host>; 2],
+    local: ProjectRef,
+    other: ProjectRef,
+}
+
+impl Setup {
+    async fn shutdown(self) {
+        for host in self.hosts {
+            host.shutdown().await;
+        }
+    }
+}
+
+fn start_host(dir: &Path) -> (DeviceId, Arc<Host>) {
+    std::fs::create_dir_all(dir).unwrap();
+    let identity = Identity::load_or_create_in(dir).unwrap();
+    let id = identity.id();
+    let config =
+        HostConfig::new(identity, dir.join("host.db")).harness(FakeHarness::with_reply("Done"));
+    (id, Arc::new(Host::start(config).unwrap()))
+}
+
+async fn setup(tabs: TabsState, cx: &mut TestAppContext) -> Setup {
+    cx.executor().allow_parking();
+    let dir = tempfile::tempdir().unwrap();
+    let (local_id, local) = start_host(&dir.path().join("local"));
+    let (other_id, other) = start_host(&dir.path().join("other"));
+    let info = ClientInfo {
+        device_id: local_id,
+        name: "test".into(),
+        version: "0.0.0".into(),
+    };
+    cx.update(|cx| {
+        let device = DeviceSettings {
+            tabs,
+            ..DeviceSettings::default()
+        };
+        let synced = SyncedSettings {
+            default_harness: FakeHarness::id().to_string(),
+            ..SyncedSettings::default()
+        };
+        settings::init_in_memory(synced, device, cx);
+        cx.set_global(Theme::dark());
+        ui::init(cx);
+        let host = HostInfo {
+            id: local_id,
+            name: "This device".into(),
+            local: true,
+        };
+        client::init(host, InProcessTransport(local.clone()), info, cx);
+        let host = HostInfo {
+            id: other_id,
+            name: "Other".into(),
+            local: false,
+        };
+        Hosts::global(cx).update(cx, |hosts, cx| {
+            hosts.add(host, InProcessTransport(other.clone()), cx);
+        });
+    });
+
+    let mut projects = Vec::new();
+    for (host, name) in [(local_id, "local"), (other_id, "other")] {
+        let client = cx.update(|cx| Client::for_host(host, cx).unwrap());
+        let status = client.status();
+        cx.condition(&status, |status, _| {
+            matches!(status, ConnectionStatus::Connected { .. })
+        })
+        .await;
+        let root = dir.path().join(format!("{name}-project"));
+        std::fs::create_dir_all(&root).unwrap();
+        let project = cx
+            .update(|cx| client.create_project(root.as_path().into(), None, cx))
+            .await
+            .unwrap();
+        let store = client.host_store();
+        cx.condition(&store, |store, _| store.project(project.id).is_some())
+            .await;
+        projects.push(client.project_ref(project.id));
+    }
+    Setup {
+        _dir: dir,
+        hosts: [local, other],
+        local: projects[0],
+        other: projects[1],
+    }
+}
+
+fn open_workspace(cx: &mut TestAppContext) -> (Entity<Workspace>, &mut VisualTestContext) {
+    let (root, cx) = cx.add_window_view(|window, cx| Root(Workspace::init(window, cx)));
+    let workspace = root.read_with(cx, |root, _| root.0.clone());
+    cx.run_until_parked();
+    (workspace, cx)
+}
+
+async fn create_thread(project: ProjectRef, cx: &mut VisualTestContext) -> ThreadRef {
+    let client = cx.update(|_, cx| Client::for_host(project.host, cx).unwrap());
+    let thread = cx
+        .update(|_, cx| {
+            client.create_thread(
+                project.project,
+                FakeHarness::id(),
+                None,
+                false,
+                Default::default(),
+                cx,
+            )
+        })
+        .await
+        .unwrap();
+    let store = client.host_store();
+    cx.condition(&store, |store, _| store.thread(thread.id).is_some())
+        .await;
+    client.thread_ref(thread.id)
+}
+
+fn tab_hosts(workspace: &Entity<Workspace>, cx: &mut VisualTestContext) -> Vec<DeviceId> {
+    workspace.read_with(cx, |workspace, cx| {
+        (workspace.tabs().iter())
+            .map(|tab| tab.view().read(cx).client().host_id())
+            .collect()
+    })
+}
+
+fn locations(workspace: &Entity<Workspace>, cx: &mut VisualTestContext) -> Vec<Location> {
+    workspace.read_with(cx, |workspace, cx| {
+        (workspace.tabs().iter())
+            .map(|tab| tab.location(cx))
+            .collect()
+    })
+}
+
+#[gpui::test]
+async fn a_tab_talks_to_its_own_host(cx: &mut TestAppContext) {
+    let setup = setup(TabsState::default(), cx).await;
+    let (workspace, cx) = open_workspace(cx);
+    assert_eq!(locations(&workspace, cx), [Location::Draft(setup.local)]);
+
+    let local_thread = create_thread(setup.local, cx).await;
+    workspace.update_in(cx, |workspace, window, cx| {
+        workspace.new_thread(setup.other, window, cx);
+        workspace.focus_active(window, cx);
+    });
+    assert_eq!(tab_hosts(&workspace, cx), [setup.other.host]);
+
+    // Sent from the other host's draft, then the tab loses focus before the reply.
+    cx.simulate_input("Hello other host");
+    cx.simulate_keystrokes("enter");
+    workspace.update_in(cx, |workspace, window, cx| {
+        workspace.open_thread(local_thread, true, window, cx)
+    });
+
+    let other = cx.update(|_, cx| Client::for_host(setup.other.host, cx).unwrap());
+    let other_store = other.host_store();
+    cx.condition(&other_store, |store, _| {
+        store.threads(setup.other.project).active.len() == 1
+    })
+    .await;
+    let local = cx.update(|_, cx| Client::local(cx));
+    local.host_store().read_with(cx, |store, _| {
+        let threads = store.threads(setup.local.project).active;
+        assert_eq!(threads.len(), 1, "nothing went to this device's host");
+        assert_eq!(threads[0].id, local_thread.thread);
+    });
+    let created = other_store.read_with(cx, |store, _| {
+        other.thread_ref(store.threads(setup.other.project).active[0].id)
+    });
+    cx.run_until_parked();
+    assert_eq!(
+        locations(&workspace, cx),
+        [Location::Thread(created), Location::Thread(local_thread)]
+    );
+    assert_eq!(
+        tab_hosts(&workspace, cx),
+        [setup.other.host, setup.local.host]
+    );
+
+    let saved = cx.update(|_, cx| cx.device_settings().tabs.open.clone());
+    assert_eq!(
+        saved,
+        [
+            SavedTab::Thread {
+                thread_id: created.thread.to_string(),
+                host_id: Some(setup.other.host.to_string()),
+            },
+            SavedTab::Thread {
+                thread_id: local_thread.thread.to_string(),
+                host_id: None,
+            },
+        ]
+    );
+    setup.shutdown().await;
+}
+
+#[gpui::test]
+async fn a_host_closes_only_its_own_tabs(cx: &mut TestAppContext) {
+    let setup = setup(TabsState::default(), cx).await;
+    let (workspace, cx) = open_workspace(cx);
+    let local_thread = create_thread(setup.local, cx).await;
+    let other_thread = create_thread(setup.other, cx).await;
+    workspace.update_in(cx, |workspace, window, cx| {
+        workspace.open_thread(other_thread, true, window, cx);
+        workspace.open_thread(local_thread, true, window, cx);
+    });
+    assert_eq!(
+        locations(&workspace, cx),
+        [
+            Location::Draft(setup.local),
+            Location::Thread(other_thread),
+            Location::Thread(local_thread),
+        ]
+    );
+
+    let other = cx.update(|_, cx| Client::for_host(setup.other.host, cx).unwrap());
+    cx.update(|_, cx| other.remove_project(setup.other.project, cx))
+        .await
+        .unwrap();
+    cx.run_until_parked();
+    assert_eq!(
+        locations(&workspace, cx),
+        [Location::Draft(setup.local), Location::Thread(local_thread)]
+    );
+    setup.shutdown().await;
+}
+
+#[gpui::test]
+async fn removing_a_host_closes_its_tabs(cx: &mut TestAppContext) {
+    let setup = setup(TabsState::default(), cx).await;
+    let (workspace, cx) = open_workspace(cx);
+    let other_thread = create_thread(setup.other, cx).await;
+    workspace.update_in(cx, |workspace, window, cx| {
+        workspace.open_thread(other_thread, true, window, cx)
+    });
+    assert_eq!(
+        tab_hosts(&workspace, cx),
+        [setup.local.host, setup.other.host]
+    );
+
+    cx.update(|_, cx| {
+        Hosts::global(cx).update(cx, |hosts, cx| hosts.remove(setup.other.host, cx));
+    });
+    cx.run_until_parked();
+    assert_eq!(locations(&workspace, cx), [Location::Draft(setup.local)]);
+    setup.shutdown().await;
+}
+
+#[gpui::test]
+async fn restoring_keeps_known_hosts_tabs(cx: &mut TestAppContext) {
+    // The hosts' IDs aren't known before they start, so the saved tabs go in afterwards.
+    let setup = setup(TabsState::default(), cx).await;
+    let unknown = DeviceId::generate();
+    let tabs = TabsState {
+        open: vec![
+            SavedTab::Draft {
+                project_id: setup.other.project.to_string(),
+                host_id: Some(setup.other.host.to_string()),
+            },
+            SavedTab::Draft {
+                project_id: ProjectId::generate().to_string(),
+                host_id: Some(unknown.to_string()),
+            },
+            SavedTab::Draft {
+                project_id: setup.local.project.to_string(),
+                host_id: None,
+            },
+        ],
+        active: Some(0),
+    };
+    cx.update(|cx| cx.update_device_settings(|settings| settings.tabs = tabs));
+    let (workspace, cx) = open_workspace(cx);
+    assert_eq!(
+        locations(&workspace, cx),
+        [Location::Draft(setup.other), Location::Draft(setup.local)]
+    );
+    let active = workspace.read_with(cx, |workspace, _| workspace.active_index());
+    assert_eq!(active, Some(0));
+    setup.shutdown().await;
+}

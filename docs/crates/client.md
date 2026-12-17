@@ -11,7 +11,8 @@ It depends on `protocol` and GPUI, not on `host`: a remote client won't embed a 
 | Module | Contents |
 | --- | --- |
 | `transport` | The client's end of a connection |
-| `client` | `Client`, `init`, `ClientInfo`, `ConnectionStatus`: the handshake, reconnecting, request/reply matching, subscriptions and routing stream messages to the stores |
+| `client` | `Client`, `HostInfo`, `ClientInfo`, `ConnectionStatus`: one host's connection: the handshake, reconnecting, request/reply matching, subscriptions and routing stream messages to the stores |
+| `hosts` | `Hosts`, `init`, `ThreadRef`, `ProjectRef`: every host this app has a `Client` for, and IDs that say which host they belong to |
 | `host_store` | `HostStore`, `HostStoreEvent`, `ProjectThreads`: the host stream's state, for the sidebar |
 | `thread_store` | `ThreadStore`, `ThreadStoreEvent`: one open thread's stream state |
 | `error` | `TransportError`, `ClientError` |
@@ -24,8 +25,13 @@ It depends on `protocol` and GPUI, not on `host`: a remote client won't embed a 
 
 ## Client
 
-- `client::init(transport, ClientInfo { device_id, name, version }, cx)`: call once at startup. Sets the `Client` global and starts its connection loop with `cx.spawn`, so everything runs on the main thread.
-- `Client::global(cx) -> Client`: a cheap handle (an `Rc`), so `Client::global(cx).open_thread(id, cx)` works with `&mut App`.
+A `Client` talks to one host. There's one per host in [Hosts](#hosts), this device's own first.
+
+- `client::init(HostInfo { id, name, local: true }, transport, ClientInfo { device_id, name, version }, cx) -> Client`: call once at startup with this device's own host. Sets the `Hosts` global with its client and starts that client's connection loop with `cx.spawn`, so everything runs on the main thread.
+- `Client::local(cx) -> Client`: this device's own host's client. A cheap handle (an `Rc`), so `Client::local(cx).create_project(root, None, cx)` works with `&mut App`. For what is always local: adding projects, the providers settings, the text generation model's harness list.
+- `Client::for_host(host_id, cx) -> Option<Client>`: the client for that host, `None` if `Hosts` doesn't have it (removed, or never added).
+- `client.host() -> &HostInfo` (`id`, `name`, `local`), `host_id()`, `is_local()`; `thread_ref(thread_id)` and `project_ref(project_id)` put the host's ID on an ID.
+- Anything that acts on a thread or project holds the `Client` it came from (a `ThreadView` keeps its own) or looks it up by the ref's host, never "the active host": a reply or event for one host can't reach another's view.
 - `client.status()` is an `Entity<ConnectionStatus>` that notifies on every change: `Connecting`, `Connected { host_id, host_name }`, `Reconnecting { attempt }`, `Disconnected { error }`.
 - `client.host_store()`: the `Entity<HostStore>` (see [HostStore](#hoststore)).
 - `client.open_thread(thread_id, cx) -> Entity<ThreadStore>` (see [ThreadStore](#threadstore)).
@@ -44,12 +50,22 @@ It depends on `protocol` and GPUI, not on `host`: a remote client won't embed a 
 - Typed helpers convert the `Reply`, failing with `UnexpectedReply` when it's the wrong variant: `create_project(root, name) -> Project`, `remove_project(project_id)`, `create_thread(project_id, harness, title, worktree, config) -> Thread`, `set_thread_config(thread_id, config) -> Thread`, `rename_thread(thread_id, title) -> Thread`, `archive_thread(thread_id, archived) -> Thread`, `send_message(thread_id, content)`, `interrupt(thread_id)`, `stop_thread(thread_id)`, `resolve_approval(thread_id, approval_id, decision, answers)` (`answers` empty unless the approval has questions), `list_harnesses() -> Vec<HarnessInfo>`, `generate_text(harness, model, prompt) -> String`, `list_skills(harness, project_id) -> Vec<Skill>` (empty from a host that predates 0.14), `refresh_harnesses(harness)` (`None`: all), `sign_in(harness)`, `submit_sign_in_code(harness, code)`, `cancel_sign_in(harness)`, `sign_out(harness)`, `update_harness(harness)` (their results arrive in the `HostStore` as `HarnessUpdated`), `project_icon(project_id) -> Option<Arc<gpui::Image>>` (decoded from base64; `None` when there's no icon, its media type isn't one GPUI draws, it won't decode, or the host predates 0.6 and answers `Unsupported`). `upload_attachment(name, bytes) -> Attachment` (base64-encoded on the background executor, then `UploadAttachment`) and `attachment_image(path) -> Option<Arc<gpui::Image>>` (`GetAttachment`, decoded on the background executor; `None` when its media type isn't one GPUI draws). The ones without a value return `()`. All take `cx: &App` last.
 
 ```rust
-let task = Client::global(cx).create_thread(project_id, HarnessId::CLAUDE_CODE, None, false, RunConfig::default(), cx);
+let task = client.create_thread(project_id, HarnessId::CLAUDE_CODE, None, false, RunConfig::default(), cx);
 ```
 
 ### Errors
 
 `ClientError` (`Clone`, so it can sit in `ConnectionStatus`): `Disconnected` (no connection, or it dropped before the reply), `Rejected(ProtocolError)` (the handshake), `Command(ProtocolError)` (the host refused the command), `UnexpectedReply`, `Timeout`.
+
+## Hosts
+
+`Entity<Hosts>`, a GPUI global set by `client::init`: a `Client` per host, this device's own first, then the others in the order they were added. Notifies when one is added or removed; views that show every host (the sidebar, the workspace, archived threads) observe it and follow each host's `HostStore` themselves.
+
+- `Hosts::global(cx) -> Entity<Hosts>`.
+- `local() -> &Client`, `get(host_id) -> Option<&Client>`, `clients()` in order.
+- `add(HostInfo, transport, cx) -> Client`: starts a client for another host (replacing one it already has). The relay transport will add remote hosts here; for now only the debug second host does (see [kune](kune.md#local-host)).
+- `remove(host_id, cx)`: drops that host's client: its connection loop stops, and stores and views still holding it see no more updates. This device's own host can't be removed.
+- `ThreadRef { host, thread }` and `ProjectRef { host, project }`: `Copy`, `Hash`, `Ord`, shown as `host/id`. Everything that names a thread or project across hosts (tabs, sidebar rows, saved tabs) uses them, since IDs from two hosts are separate namespaces.
 
 ## HostStore
 
@@ -132,3 +148,5 @@ Integration tests (`tests/host.rs`) run the `Client` against a real `Host` with 
 
 - a message reaching the `ThreadStore` (the user message and the streamed reply, completed, one session), the thread going back to `Idle`, and a second `open_thread` sharing the store
 - with a holding `FakeHarness`: the thread `Running` mid-turn, `interrupt` ending the turn with the message `Interrupted`, and `stop_thread` ending the session as `Stopped`
+
+Two hosts at once are tested in [workspace](workspace.md#tests).

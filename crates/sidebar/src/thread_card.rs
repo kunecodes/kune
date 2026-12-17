@@ -1,14 +1,14 @@
-use client::Client;
+use client::{Client, ThreadRef};
 use gpui::{
     AnyElement, App, FontWeight, ImageSource, IntoElement, ParentElement, Styled, StyledImage, div,
     img, px,
 };
-use protocol::{HarnessInfo, Thread, ThreadId, ThreadStatus, Timestamp};
+use protocol::{HarnessInfo, Thread, ThreadStatus, Timestamp};
 use thread_view::ThreadStatusIcon;
 use ui::{Color, Divider, HoverCard, Icon, IconName, IconSize, Text, TextSize, relative_time_long};
 
-pub(crate) fn thread_card(thread_id: ThreadId, project_icon: Option<ImageSource>) -> HoverCard {
-    HoverCard::new(move |_, cx| content(thread_id, project_icon.clone(), cx))
+pub(crate) fn thread_card(thread: ThreadRef, project_icon: Option<ImageSource>) -> HoverCard {
+    HoverCard::new(move |_, cx| content(thread, project_icon.clone(), cx))
 }
 
 struct Details {
@@ -18,9 +18,10 @@ struct Details {
     rows: Vec<(AnyElement, String)>,
 }
 
-fn details(thread_id: ThreadId, project_icon: Option<ImageSource>, cx: &App) -> Option<Details> {
-    let store = Client::global(cx).host_store().read(cx);
-    let thread = store.thread(thread_id)?;
+fn details(thread: ThreadRef, project_icon: Option<ImageSource>, cx: &App) -> Option<Details> {
+    let client = Client::for_host(thread.host, cx)?;
+    let store = client.host_store().read(cx);
+    let thread = store.thread(thread.thread)?;
     let harness = store.harness(&thread.harness);
 
     let status_icon = ThreadStatusIcon::new(thread.status).harness(thread.harness.clone());
@@ -97,8 +98,8 @@ fn project_mark(image: Option<ImageSource>) -> AnyElement {
     }
 }
 
-fn content(thread_id: ThreadId, project_icon: Option<ImageSource>, cx: &mut App) -> AnyElement {
-    let Some(details) = details(thread_id, project_icon, cx) else {
+fn content(thread: ThreadRef, project_icon: Option<ImageSource>, cx: &mut App) -> AnyElement {
+    let Some(details) = details(thread, project_icon, cx) else {
         return div().into_any_element();
     };
 

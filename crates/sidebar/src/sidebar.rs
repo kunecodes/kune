@@ -4,7 +4,7 @@ use std::{
     time::Duration,
 };
 
-use client::{Client, ConnectionStatus, HostStore, HostStoreEvent};
+use client::{Client, ConnectionStatus, HostStoreEvent, Hosts, ProjectRef, ThreadRef};
 use gpui::{
     Action, AnyElement, App, AppContext, ClickEvent, ClipboardItem, Context, ElementId, Entity,
     FocusHandle, Focusable, FontWeight, ImageSource, InteractiveElement, IntoElement, MouseButton,
@@ -12,7 +12,7 @@ use gpui::{
     StyledImage, Subscription, Task, Transformation, WeakEntity, Window, div, img,
     prelude::FluentBuilder, px, radians,
 };
-use protocol::{Project, ProjectId, Thread, ThreadId, ThreadStatus, Timestamp};
+use protocol::{DeviceId, Project, Thread, ThreadStatus, Timestamp};
 use settings::Settings;
 use theme::{ActiveTheme, ThemeColors};
 use thread_view::ThreadStatusIcon;
@@ -37,35 +37,41 @@ const TICK: Duration = Duration::from_secs(30);
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 enum Row {
-    Project(ProjectId),
-    Thread(ThreadId),
-    More(ProjectId),
+    // Only while there's more than one host.
+    Host(DeviceId),
+    Project(ProjectRef),
+    Thread(ThreadRef),
+    More(ProjectRef),
 }
 
 #[derive(Default)]
 struct Rows {
     items: Vec<Row>,
     counts: HashMap<Row, usize>,
-    first_hidden: Option<ThreadId>,
+    first_hidden: Option<ThreadRef>,
 }
 
 impl Rows {
     fn active_threads(
         &mut self,
-        project: ProjectId,
+        project: ProjectRef,
         threads: &[&Thread],
         expanded: bool,
         active: Option<Row>,
         selected: Option<Row>,
     ) {
+        let thread_ref = |thread: &Thread| ThreadRef {
+            host: project.host,
+            thread: thread.id,
+        };
         let pinned = threads.partition_point(|thread| thread.pinned_at.is_some());
         let (pinned, threads) = threads.split_at(pinned);
         let (recent, older) = threads.split_at(threads.len().min(RECENT_THREADS));
         self.items
-            .extend((pinned.iter().chain(recent)).map(|thread| Row::Thread(thread.id)));
+            .extend((pinned.iter().chain(recent)).map(|thread| Row::Thread(thread_ref(thread))));
         let mut more = 0;
         for thread in older {
-            let row = Row::Thread(thread.id);
+            let row = Row::Thread(thread_ref(thread));
             let keep = Some(row) == active
                 || (!expanded && Some(row) == selected)
                 || matches!(
@@ -74,7 +80,7 @@ impl Rows {
                 );
             if !keep {
                 if more == 0 && selected == Some(Row::More(project)) {
-                    self.first_hidden = Some(thread.id);
+                    self.first_hidden = Some(thread_ref(thread));
                 }
                 more += 1;
             }
@@ -92,18 +98,22 @@ impl Rows {
 // A draft selects its project.
 fn active_row(workspace: &Entity<Workspace>, cx: &App) -> Option<Row> {
     match workspace.read(cx).active_location(cx)? {
-        Location::Thread(id) => Some(Row::Thread(id)),
-        Location::Draft(id) => Some(Row::Project(id)),
+        Location::Thread(thread) => Some(Row::Thread(thread)),
+        Location::Draft(project) => Some(Row::Project(project)),
     }
 }
 
-fn open_thread(thread_id: ThreadId, new_tab: bool, focus: bool, window: &mut Window, cx: &mut App) {
+fn open_thread(thread: ThreadRef, new_tab: bool, focus: bool, window: &mut Window, cx: &mut App) {
     Workspace::global(cx).update(cx, |workspace, cx| {
-        workspace.open_thread(thread_id, new_tab, window, cx);
+        workspace.open_thread(thread, new_tab, window, cx);
         if focus {
             workspace.focus_active(window, cx);
         }
     });
+}
+
+fn clients(cx: &App) -> Vec<Client> {
+    Hosts::global(cx).read(cx).clients().cloned().collect()
 }
 
 pub struct NavItem {
@@ -123,53 +133,37 @@ impl NavItem {
 }
 
 struct Rename {
-    thread_id: ThreadId,
+    thread: ThreadRef,
     input: Entity<TextInput>,
     _events: Subscription,
 }
 
 pub struct Sidebar {
-    host_store: Entity<HostStore>,
-    status: Entity<ConnectionStatus>,
     focus_handle: FocusHandle,
     scroll: ScrollHandle,
     nav: Vec<NavItem>,
-    collapsed: HashSet<ProjectId>,
-    expanded_threads: HashSet<ProjectId>,
+    collapsed_hosts: HashSet<DeviceId>,
+    collapsed: HashSet<ProjectRef>,
+    expanded_threads: HashSet<ProjectRef>,
     selected: Option<Row>,
     renaming: Option<Rename>,
     /// The project the remove dialog asks about; kept after it closes so it can animate out.
-    removing: Option<Project>,
+    removing: Option<(DeviceId, Project)>,
     remove_open: bool,
-    icons: HashMap<ProjectId, ProjectIcon>,
-    icon_tasks: HashMap<ProjectId, Task<()>>,
-    titling: HashMap<ThreadId, Task<()>>,
+    icons: HashMap<ProjectRef, ProjectIcon>,
+    icon_tasks: HashMap<ProjectRef, Task<()>>,
+    titling: HashMap<ThreadRef, Task<()>>,
+    host_subscriptions: HashMap<DeviceId, [Subscription; 3]>,
     _tick: Task<()>,
-    _subscriptions: [Subscription; 4],
+    _subscriptions: [Subscription; 2],
 }
 
 impl Sidebar {
     /// Call after [`Workspace::init`].
     pub fn new(nav: Vec<NavItem>, cx: &mut Context<Self>) -> Self {
         let workspace = Workspace::global(cx);
-        let client = Client::global(cx);
-        let host_store = client.host_store();
-        let status = client.status();
         let _subscriptions = [
-            cx.observe(&host_store, |_, _, cx| cx.notify()),
-            cx.subscribe(&host_store, |this, _, event, cx| match event {
-                HostStoreEvent::Snapshot => this.load_icons(cx),
-                HostStoreEvent::ProjectAdded(id) | HostStoreEvent::ProjectUpdated(id) => {
-                    this.load_icon(*id, cx)
-                }
-                HostStoreEvent::ProjectRemoved(id) => {
-                    this.expanded_threads.remove(id);
-                    this.icons.remove(id);
-                    this.icon_tasks.remove(id);
-                }
-                _ => {}
-            }),
-            cx.observe(&status, |_, _, cx| cx.notify()),
+            cx.observe(&Hosts::global(cx), |this, _, cx| this.sync_hosts(cx)),
             cx.subscribe(&workspace, |this, workspace, event, cx| match event {
                 WorkspaceEvent::ActiveTabChanged => {
                     if let Some(row) = active_row(&workspace, cx) {
@@ -189,11 +183,10 @@ impl Sidebar {
         });
         let selected = active_row(&workspace, cx);
         let mut this = Self {
-            host_store,
-            status,
             focus_handle: cx.focus_handle(),
             scroll: ScrollHandle::new(),
             nav,
+            collapsed_hosts: HashSet::new(),
             collapsed: HashSet::new(),
             expanded_threads: HashSet::new(),
             selected,
@@ -203,83 +196,165 @@ impl Sidebar {
             icons: HashMap::new(),
             icon_tasks: HashMap::new(),
             titling: HashMap::new(),
+            host_subscriptions: HashMap::new(),
             _tick,
             _subscriptions,
         };
-        if this.host_store.read(cx).is_loaded() {
-            this.load_icons(cx);
-        }
+        this.sync_hosts(cx);
         this
     }
 
+    fn sync_hosts(&mut self, cx: &mut Context<Self>) {
+        let clients = clients(cx);
+        let known = |host: &DeviceId| clients.iter().any(|client| client.host_id() == *host);
+        self.host_subscriptions.retain(|host, _| known(host));
+        self.collapsed_hosts.retain(known);
+        self.collapsed.retain(|project| known(&project.host));
+        self.expanded_threads.retain(|project| known(&project.host));
+        self.icons.retain(|project, _| known(&project.host));
+        self.icon_tasks.retain(|project, _| known(&project.host));
+        for client in &clients {
+            let host = client.host_id();
+            if self.host_subscriptions.contains_key(&host) {
+                continue;
+            }
+            let store = client.host_store();
+            let subscriptions = [
+                cx.observe(&store, |_, _, cx| cx.notify()),
+                cx.subscribe(&store, move |this, _, event, cx| {
+                    let project = |id| ProjectRef { host, project: id };
+                    match event {
+                        HostStoreEvent::Snapshot => this.load_icons(host, cx),
+                        HostStoreEvent::ProjectAdded(id) | HostStoreEvent::ProjectUpdated(id) => {
+                            this.load_icon(project(*id), cx)
+                        }
+                        HostStoreEvent::ProjectRemoved(id) => {
+                            this.expanded_threads.remove(&project(*id));
+                            this.icons.remove(&project(*id));
+                            this.icon_tasks.remove(&project(*id));
+                        }
+                        _ => {}
+                    }
+                }),
+                cx.observe(&client.status(), |_, _, cx| cx.notify()),
+            ];
+            self.host_subscriptions.insert(host, subscriptions);
+            if store.read(cx).is_loaded() {
+                self.load_icons(host, cx);
+            }
+        }
+        cx.notify();
+    }
+
     // A snapshot comes with every (re)connect, so icons added since are picked up then.
-    fn load_icons(&mut self, cx: &mut Context<Self>) {
-        let ids: Vec<ProjectId> = self
-            .host_store
-            .read(cx)
-            .projects()
-            .iter()
-            .map(|project| project.id)
+    fn load_icons(&mut self, host: DeviceId, cx: &mut Context<Self>) {
+        let Some(client) = Client::for_host(host, cx) else {
+            return;
+        };
+        let projects: Vec<ProjectRef> = (client.host_store().read(cx).projects().iter())
+            .map(|project| client.project_ref(project.id))
             .collect();
-        self.icons.retain(|id, _| ids.contains(id));
-        self.icon_tasks.retain(|id, _| ids.contains(id));
-        for id in ids {
-            self.load_icon(id, cx);
+        let keep = |project: &ProjectRef| project.host != host || projects.contains(project);
+        self.icons.retain(|project, _| keep(project));
+        self.icon_tasks.retain(|project, _| keep(project));
+        for project in projects {
+            self.load_icon(project, cx);
         }
     }
 
-    fn load_icon(&mut self, project_id: ProjectId, cx: &mut Context<Self>) {
-        let icon = Client::global(cx).project_icon(project_id, cx);
+    fn load_icon(&mut self, project: ProjectRef, cx: &mut Context<Self>) {
+        let Some(client) = Client::for_host(project.host, cx) else {
+            return;
+        };
+        let icon = client.project_icon(project.project, cx);
         let task = cx.spawn(async move |this, cx| {
             let icon = icon.await;
             this.update(cx, |this, cx| {
                 match icon {
                     Ok(Some(icon)) => {
-                        this.icons.insert(project_id, ProjectIcon::new(icon));
+                        this.icons.insert(project, ProjectIcon::new(icon));
                     }
                     Ok(None) => {
-                        this.icons.remove(&project_id);
+                        this.icons.remove(&project);
                     }
                     Err(error) => {
-                        tracing::debug!(%project_id, %error, "couldn't load the project icon");
+                        tracing::debug!(%project, %error, "couldn't load the project icon");
                     }
                 }
                 cx.notify();
             })
             .ok();
         });
-        self.icon_tasks.insert(project_id, task);
+        self.icon_tasks.insert(project, task);
+    }
+
+    fn thread(&self, thread: ThreadRef, cx: &App) -> Option<Thread> {
+        let client = Client::for_host(thread.host, cx)?;
+        client.host_store().read(cx).thread(thread.thread).cloned()
+    }
+
+    fn project(&self, project: ProjectRef, cx: &App) -> Option<Project> {
+        let client = Client::for_host(project.host, cx)?;
+        client
+            .host_store()
+            .read(cx)
+            .project(project.project)
+            .cloned()
+    }
+
+    fn project_of(&self, thread: ThreadRef, cx: &App) -> Option<ProjectRef> {
+        Some(ProjectRef {
+            host: thread.host,
+            project: self.thread(thread, cx)?.project_id,
+        })
     }
 
     /// Where a new thread goes: the selected row's project (the selection follows the active
-    /// tab), or else the first project.
-    pub fn selected_project(&self, cx: &App) -> Option<ProjectId> {
-        let store = self.host_store.read(cx);
+    /// tab), or else the first project, this device's first.
+    pub fn selected_project(&self, cx: &App) -> Option<ProjectRef> {
         let selected = match self.selected? {
-            Row::Project(id) | Row::More(id) => Some(id),
-            Row::Thread(id) => store.thread(id).map(|thread| thread.project_id),
+            Row::Project(project) | Row::More(project) => Some(project),
+            Row::Thread(thread) => self.project_of(thread, cx),
+            Row::Host(_) => None,
         };
         selected
-            .filter(|id| store.project(*id).is_some())
-            .or_else(|| store.projects().first().map(|project| project.id))
+            .filter(|project| self.project(*project, cx).is_some())
+            .or_else(|| {
+                clients(cx).iter().find_map(|client| {
+                    let first = client.host_store().read(cx).projects().first()?.id;
+                    Some(client.project_ref(first))
+                })
+            })
     }
 
     fn rows(&self, cx: &App) -> Rows {
-        let store = self.host_store.read(cx);
         let active = active_row(&Workspace::global(cx), cx);
+        let clients = clients(cx);
+        let grouped = clients.len() > 1;
         let mut rows = Rows::default();
-        for project in store.projects() {
-            rows.items.push(Row::Project(project.id));
-            if self.collapsed.contains(&project.id) {
-                continue;
+        for client in &clients {
+            let host = client.host_id();
+            if grouped {
+                rows.items.push(Row::Host(host));
+                if self.collapsed_hosts.contains(&host) {
+                    continue;
+                }
             }
-            rows.active_threads(
-                project.id,
-                &store.threads(project.id).active,
-                self.expanded_threads.contains(&project.id),
-                active,
-                self.selected,
-            );
+            let store = client.host_store().read(cx);
+            for project in store.projects() {
+                let project_ref = client.project_ref(project.id);
+                rows.items.push(Row::Project(project_ref));
+                if self.collapsed.contains(&project_ref) {
+                    continue;
+                }
+                rows.active_threads(
+                    project_ref,
+                    &store.threads(project.id).active,
+                    self.expanded_threads.contains(&project_ref),
+                    active,
+                    self.selected,
+                );
+            }
         }
         rows
     }
@@ -329,6 +404,7 @@ impl Sidebar {
         match self.selected {
             Some(Row::Thread(id)) => open_thread(id, false, true, window, cx),
             Some(Row::Project(id)) => self.toggle_project(id, cx),
+            Some(Row::Host(id)) => self.toggle_host(id, cx),
             Some(Row::More(id)) => {
                 let expanded = self.expanded_threads.contains(&id);
                 self.set_expanded(id, !expanded, cx);
@@ -339,9 +415,16 @@ impl Sidebar {
 
     fn collapse(&mut self, _: &Collapse, _: &mut Window, cx: &mut Context<Self>) {
         match self.selected {
+            Some(Row::Host(id)) => {
+                if self.collapsed_hosts.insert(id) {
+                    cx.notify();
+                }
+            }
             Some(Row::Project(id)) => {
                 if self.collapsed.insert(id) {
                     cx.notify();
+                } else if self.rows(cx).items.contains(&Row::Host(id.host)) {
+                    self.select(Row::Host(id.host), cx);
                 }
             }
             Some(Row::More(id)) if self.expanded_threads.contains(&id) => {
@@ -349,10 +432,10 @@ impl Sidebar {
             }
             Some(Row::More(id)) => self.select(Row::Project(id), cx),
             Some(Row::Thread(id)) => {
-                let Some(thread) = self.host_store.read(cx).thread(id) else {
+                let Some(project) = self.project_of(id, cx) else {
                     return;
                 };
-                self.select(Row::Project(thread.project_id), cx);
+                self.select(Row::Project(project), cx);
             }
             None => {}
         }
@@ -360,6 +443,7 @@ impl Sidebar {
 
     fn expand(&mut self, _: &Expand, _: &mut Window, cx: &mut Context<Self>) {
         match self.selected {
+            Some(Row::Host(id)) if self.collapsed_hosts.remove(&id) => cx.notify(),
             Some(Row::Project(id)) if self.collapsed.remove(&id) => cx.notify(),
             Some(Row::More(id)) if !self.expanded_threads.contains(&id) => {
                 self.set_expanded(id, true, cx)
@@ -368,14 +452,21 @@ impl Sidebar {
         }
     }
 
-    fn toggle_project(&mut self, id: ProjectId, cx: &mut Context<Self>) {
+    fn toggle_project(&mut self, id: ProjectRef, cx: &mut Context<Self>) {
         if !self.collapsed.remove(&id) {
             self.collapsed.insert(id);
         }
         cx.notify();
     }
 
-    fn set_expanded(&mut self, id: ProjectId, expanded: bool, cx: &mut Context<Self>) {
+    fn toggle_host(&mut self, id: DeviceId, cx: &mut Context<Self>) {
+        if !self.collapsed_hosts.remove(&id) {
+            self.collapsed_hosts.insert(id);
+        }
+        cx.notify();
+    }
+
+    fn set_expanded(&mut self, id: ProjectRef, expanded: bool, cx: &mut Context<Self>) {
         let link = Row::More(id);
         if expanded {
             let first = (self.selected == Some(link))
@@ -396,21 +487,17 @@ impl Sidebar {
         cx.notify();
     }
 
-    fn new_thread(&mut self, project_id: ProjectId, window: &mut Window, cx: &mut Context<Self>) {
-        self.collapsed.remove(&project_id);
+    fn new_thread(&mut self, project: ProjectRef, window: &mut Window, cx: &mut Context<Self>) {
+        self.collapsed.remove(&project);
+        self.collapsed_hosts.remove(&project.host);
         Workspace::global(cx).update(cx, |workspace, cx| {
-            workspace.new_thread(project_id, window, cx)
+            workspace.new_thread(project, window, cx)
         });
         cx.notify();
     }
 
-    fn start_rename(&mut self, thread_id: ThreadId, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(title) = self
-            .host_store
-            .read(cx)
-            .thread(thread_id)
-            .map(|thread| thread.title.clone())
-        else {
+    fn start_rename(&mut self, thread: ThreadRef, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(title) = self.thread(thread, cx).map(|thread| thread.title) else {
             return;
         };
         let input = cx.new(|cx| {
@@ -424,16 +511,16 @@ impl Sidebar {
             window,
             move |this, _, event: &TextInputEvent, window, cx| match event {
                 TextInputEvent::Submitted | TextInputEvent::Blurred => {
-                    this.finish_rename(thread_id, true, window, cx)
+                    this.finish_rename(thread, true, window, cx)
                 }
-                TextInputEvent::Cancelled => this.finish_rename(thread_id, false, window, cx),
+                TextInputEvent::Cancelled => this.finish_rename(thread, false, window, cx),
                 _ => {}
             },
         );
         window.focus(&input.focus_handle(cx), cx);
-        self.selected = Some(Row::Thread(thread_id));
+        self.selected = Some(Row::Thread(thread));
         self.renaming = Some(Rename {
-            thread_id,
+            thread,
             input,
             _events,
         });
@@ -442,7 +529,7 @@ impl Sidebar {
 
     fn finish_rename(
         &mut self,
-        thread_id: ThreadId,
+        thread: ThreadRef,
         commit: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -450,7 +537,7 @@ impl Sidebar {
         if self
             .renaming
             .as_ref()
-            .is_none_or(|rename| rename.thread_id != thread_id)
+            .is_none_or(|rename| rename.thread != thread)
         {
             return;
         }
@@ -458,16 +545,16 @@ impl Sidebar {
             return;
         };
         let title = rename.input.read(cx).value().trim().to_owned();
-        let current = self
-            .host_store
-            .read(cx)
-            .thread(thread_id)
-            .map(|thread| thread.title.clone());
-        if commit && !title.is_empty() && current.as_ref() != Some(&title) {
-            let renamed = Client::global(cx).rename_thread(thread_id, title, cx);
+        let current = self.thread(thread, cx).map(|thread| thread.title);
+        if commit
+            && !title.is_empty()
+            && current.as_ref() != Some(&title)
+            && let Some(client) = Client::for_host(thread.host, cx)
+        {
+            let renamed = client.rename_thread(thread.thread, title, cx);
             cx.spawn(async move |_, _| {
                 if let Err(err) = renamed.await {
-                    tracing::warn!(%thread_id, "couldn't rename the thread: {err}");
+                    tracing::warn!(%thread, "couldn't rename the thread: {err}");
                 }
             })
             .detach();
@@ -478,20 +565,20 @@ impl Sidebar {
         cx.notify();
     }
 
-    fn generate_title(&mut self, thread_id: ThreadId, cx: &mut Context<Self>) {
-        if self.titling.contains_key(&thread_id) {
+    fn generate_title(&mut self, thread: ThreadRef, cx: &mut Context<Self>) {
+        if self.titling.contains_key(&thread) {
             return;
         }
-        let generated = thread_view::generate_title(thread_id, cx);
+        let generated = thread_view::generate_title(thread, cx);
         let task = cx.spawn(async move |this, cx| {
             generated.await;
             this.update(cx, |this, cx| {
-                this.titling.remove(&thread_id);
+                this.titling.remove(&thread);
                 cx.notify();
             })
             .ok();
         });
-        self.titling.insert(thread_id, task);
+        self.titling.insert(thread, task);
         cx.notify();
     }
 
@@ -501,8 +588,8 @@ impl Sidebar {
             .is_some_and(|rename| rename.input.focus_handle(cx).contains_focused(window, cx))
     }
 
-    fn open_remove_dialog(&mut self, project_id: ProjectId, cx: &mut Context<Self>) {
-        self.removing = self.host_store.read(cx).project(project_id).cloned();
+    fn open_remove_dialog(&mut self, project: ProjectRef, cx: &mut Context<Self>) {
+        self.removing = (self.project(project, cx)).map(|found| (project.host, found));
         self.remove_open = self.removing.is_some();
         cx.notify();
     }
@@ -515,11 +602,14 @@ impl Sidebar {
     fn remove_project(&mut self, cx: &mut Context<Self>) {
         self.remove_open = false;
         cx.notify();
-        let Some(project) = self.removing.as_ref() else {
+        let Some((host, project)) = self.removing.as_ref() else {
             return;
         };
         let project_id = project.id;
-        let removed = Client::global(cx).remove_project(project_id, cx);
+        let Some(client) = Client::for_host(*host, cx) else {
+            return;
+        };
+        let removed = client.remove_project(project_id, cx);
         cx.spawn(async move |_, _| {
             if let Err(err) = removed.await {
                 tracing::warn!(%project_id, "couldn't remove the project: {err}");
@@ -530,12 +620,13 @@ impl Sidebar {
 
     fn project_row(
         &self,
+        project_ref: ProjectRef,
         project: &Project,
         selected: bool,
         colors: &ThemeColors,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let project_id = project.id;
+        let project_id = project_ref;
         let expanded = !self.collapsed.contains(&project_id);
         let group = SharedString::from(format!("project-{project_id}"));
         let this = cx.entity().downgrade();
@@ -603,7 +694,7 @@ impl Sidebar {
     // The project's icon, or a folder; the chevron takes its place while the row is hovered.
     fn project_icon(
         &self,
-        project_id: ProjectId,
+        project_id: ProjectRef,
         expanded: bool,
         group: SharedString,
         cx: &App,
@@ -641,7 +732,7 @@ impl Sidebar {
             )
     }
 
-    fn found_icon(&self, project_id: ProjectId, cx: &App) -> Option<ImageSource> {
+    fn found_icon(&self, project_id: ProjectRef, cx: &App) -> Option<ImageSource> {
         if !cx.settings().show_project_icons {
             return None;
         }
@@ -650,24 +741,29 @@ impl Sidebar {
 
     fn thread_row(
         &self,
+        thread_ref: ThreadRef,
         thread: &Thread,
         selected: bool,
         now: Timestamp,
         colors: &ThemeColors,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let thread_id = thread.id;
+        let thread_id = thread_ref;
         let pinned = thread.pinned_at.is_some();
         let renaming = self
             .renaming
             .as_ref()
-            .filter(|rename| rename.thread_id == thread_id)
+            .filter(|rename| rename.thread == thread_id)
             .map(|rename| rename.input.clone());
         let this = cx.entity().downgrade();
 
         let row = row_base(row_id("thread", thread_id), selected, colors)
             .when(renaming.is_none(), |row| {
-                let icon = self.found_icon(thread.project_id, cx);
+                let project = ProjectRef {
+                    host: thread_ref.host,
+                    project: thread.project_id,
+                };
+                let icon = self.found_icon(project, cx);
                 row.with_hover_card(thread_card(thread_id, icon))
             })
             .pl(THREAD_INDENT)
@@ -773,7 +869,7 @@ impl Sidebar {
 
     fn more_link(
         &self,
-        id: ProjectId,
+        id: ProjectRef,
         count: usize,
         selected: bool,
         colors: &ThemeColors,
@@ -812,18 +908,19 @@ impl Sidebar {
             counts,
             ..
         } = self.rows(cx);
-        let store = self.host_store.read(cx);
-        let threads: HashMap<ThreadId, Thread> = rows
+        let threads: HashMap<ThreadRef, Thread> = rows
             .iter()
             .filter_map(|row| match row {
-                Row::Thread(id) => store.thread(*id).map(|thread| (*id, thread.clone())),
+                Row::Thread(id) => self.thread(*id, cx).map(|thread| (*id, thread)),
                 _ => None,
             })
             .collect();
-        let projects: HashMap<ProjectId, Project> = store
-            .projects()
+        let projects: HashMap<ProjectRef, Project> = rows
             .iter()
-            .map(|project| (project.id, project.clone()))
+            .filter_map(|row| match row {
+                Row::Project(id) => self.project(*id, cx).map(|project| (*id, project)),
+                _ => None,
+            })
             .collect();
         let now = Timestamp::now();
 
@@ -832,8 +929,13 @@ impl Sidebar {
             .filter_map(|row| {
                 let selected = self.selected == Some(*row);
                 Some(match row {
-                    Row::Project(id) => self.project_row(projects.get(id)?, selected, colors, cx),
-                    Row::Thread(id) => self.thread_row(threads.get(id)?, selected, now, colors, cx),
+                    Row::Host(id) => self.host_row(*id, selected, colors, cx)?,
+                    Row::Project(id) => {
+                        self.project_row(*id, projects.get(id)?, selected, colors, cx)
+                    }
+                    Row::Thread(id) => {
+                        self.thread_row(*id, threads.get(id)?, selected, now, colors, cx)
+                    }
                     Row::More(id) => self.more_link(*id, counts[row], selected, colors, cx),
                 })
             })
@@ -926,16 +1028,62 @@ impl Sidebar {
             .into_any_element()
     }
 
-    /// Only shown while not connected.
+    // A group header for a host's projects, with its connection as a dot.
+    fn host_row(
+        &self,
+        host: DeviceId,
+        selected: bool,
+        colors: &ThemeColors,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
+        let client = Client::for_host(host, cx)?;
+        let expanded = !self.collapsed_hosts.contains(&host);
+        let (dot, label) = connection_label(client.status().read(cx))
+            .unwrap_or((Color::Success, "Connected".to_owned()));
+        let name = client.host().name.clone();
+        let row = row_base(row_id("host", host), selected, colors)
+            .pl(PROJECT_INDENT)
+            .pr(px(8.))
+            .on_click(cx.listener(move |this, _, _, cx| {
+                this.reset_selection(cx);
+                this.toggle_host(host, cx);
+            }))
+            .child(
+                div()
+                    .flex_none()
+                    .size(px(16.))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .child(chevron(expanded)),
+            )
+            .child(
+                div().flex_1().min_w_0().child(
+                    Text::new(name)
+                        .size(TextSize::XSmall)
+                        .weight(FontWeight::MEDIUM)
+                        .color(Color::Muted)
+                        .truncate(true),
+                ),
+            )
+            .child(
+                div()
+                    .id(row_id("host-status", host))
+                    .flex_none()
+                    .size(px(16.))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .child(div().size(px(7.)).rounded_full().bg(dot.hsla(cx)))
+                    .with_tooltip(Tooltip::new(label).side(Side::Bottom)),
+            );
+        Some(row.into_any_element())
+    }
+
+    /// Only shown while this device's own host isn't connected; other hosts show theirs on
+    /// their headers.
     fn connection_status(&self, cx: &App) -> Option<impl IntoElement> {
-        let (dot, label) = match self.status.read(cx) {
-            ConnectionStatus::Connected { .. } => return None,
-            ConnectionStatus::Connecting => (Color::Warning, "Connecting…".to_owned()),
-            ConnectionStatus::Reconnecting { attempt } => {
-                (Color::Warning, format!("Reconnecting (attempt {attempt})…"))
-            }
-            ConnectionStatus::Disconnected { error } => (Color::Danger, error.to_string()),
-        };
+        let (dot, label) = connection_label(Client::local(cx).status().read(cx))?;
         Some(
             div()
                 .flex_none()
@@ -966,7 +1114,7 @@ impl Sidebar {
         let name = self
             .removing
             .as_ref()
-            .map(|project| project.name.clone())
+            .map(|(_, project)| project.name.clone())
             .unwrap_or_default();
         let cancel = cx.listener(|this, _, _, cx| this.close_remove_dialog(cx));
         let remove = cx.listener(|this, _, _, cx| this.remove_project(cx));
@@ -1015,9 +1163,11 @@ impl Render for Sidebar {
             icon.prepare(PROJECT_ICON_SIZE, window, cx);
         }
         let colors = cx.theme().colors.clone();
-        let store = self.host_store.read(cx);
+        let local = Client::local(cx);
+        let store = local.host_store().read(cx);
         let loaded = store.is_loaded();
-        let body = if loaded && !store.projects().is_empty() {
+        let grouped = Hosts::global(cx).read(cx).clients().count() > 1;
+        let body = if grouped || (loaded && !store.projects().is_empty()) {
             self.list(&colors, cx)
         } else {
             self.empty_state(loaded)
@@ -1074,6 +1224,18 @@ fn row_base(id: ElementId, selected: bool, colors: &ThemeColors) -> gpui::Statef
         })
 }
 
+// None while connected.
+fn connection_label(status: &ConnectionStatus) -> Option<(Color, String)> {
+    Some(match status {
+        ConnectionStatus::Connected { .. } => return None,
+        ConnectionStatus::Connecting => (Color::Warning, "Connecting…".to_owned()),
+        ConnectionStatus::Reconnecting { attempt } => {
+            (Color::Warning, format!("Reconnecting (attempt {attempt})…"))
+        }
+        ConnectionStatus::Disconnected { error } => (Color::Danger, error.to_string()),
+    })
+}
+
 fn folder_icon() -> Icon {
     Icon::new(IconName::Folder)
         .icon_size(IconSize::Small)
@@ -1092,8 +1254,11 @@ fn chevron(expanded: bool) -> Icon {
 }
 
 // The harness's own ID for the latest session, what its CLI takes to resume it.
-fn copy_session_id(thread_id: ThreadId, cx: &mut App) {
-    let loaded = Client::global(cx).load_thread(thread_id, cx);
+fn copy_session_id(thread_id: ThreadRef, cx: &mut App) {
+    let Some(client) = Client::for_host(thread_id.host, cx) else {
+        return;
+    };
+    let loaded = client.load_thread(thread_id.thread, cx);
     cx.spawn(async move |cx| {
         let store = match loaded.await {
             Ok(store) => store,
@@ -1114,8 +1279,11 @@ fn copy_session_id(thread_id: ThreadId, cx: &mut App) {
     .detach();
 }
 
-fn pin(thread_id: ThreadId, pinned: bool, cx: &mut App) {
-    let task = Client::global(cx).pin_thread(thread_id, pinned, cx);
+fn pin(thread_id: ThreadRef, pinned: bool, cx: &mut App) {
+    let Some(client) = Client::for_host(thread_id.host, cx) else {
+        return;
+    };
+    let task = client.pin_thread(thread_id.thread, pinned, cx);
     cx.spawn(async move |_| {
         if let Err(err) = task.await {
             tracing::warn!(%thread_id, "couldn't pin or unpin the thread: {err}");
@@ -1124,8 +1292,11 @@ fn pin(thread_id: ThreadId, pinned: bool, cx: &mut App) {
     .detach();
 }
 
-fn archive(thread_id: ThreadId, cx: &mut App) {
-    let task = Client::global(cx).archive_thread(thread_id, true, cx);
+fn archive(thread_id: ThreadRef, cx: &mut App) {
+    let Some(client) = Client::for_host(thread_id.host, cx) else {
+        return;
+    };
+    let task = client.archive_thread(thread_id.thread, true, cx);
     cx.spawn(async move |_| {
         if let Err(err) = task.await {
             tracing::warn!(%thread_id, "couldn't archive the thread: {err}");
@@ -1138,11 +1309,27 @@ fn archive(thread_id: ThreadId, cx: &mut App) {
 mod tests {
     use super::*;
 
-    fn threads(project_id: ProjectId, count: usize) -> Vec<Thread> {
+    use protocol::{ProjectId, ThreadId};
+
+    fn project() -> ProjectRef {
+        ProjectRef {
+            host: DeviceId::generate(),
+            project: ProjectId::generate(),
+        }
+    }
+
+    fn row(project: ProjectRef, thread: &Thread) -> Row {
+        Row::Thread(ThreadRef {
+            host: project.host,
+            thread: thread.id,
+        })
+    }
+
+    fn threads(project: ProjectRef, count: usize) -> Vec<Thread> {
         (0..count)
             .map(|_| Thread {
                 id: ThreadId::generate(),
-                project_id,
+                project_id: project.project,
                 title: String::new(),
                 harness: protocol::HarnessId::CLAUDE_CODE,
                 worktree: None,
@@ -1158,20 +1345,26 @@ mod tests {
 
     #[test]
     fn only_long_projects_get_a_toggle() {
-        let project = ProjectId::generate();
+        let project = project();
         let threads = threads(project, RECENT_THREADS + 2);
         let refs: Vec<_> = threads.iter().collect();
         let mut rows = Rows::default();
         rows.active_threads(project, &refs[..RECENT_THREADS], false, None, None);
         let mut expected: Vec<_> = refs[..RECENT_THREADS]
             .iter()
-            .map(|t| Row::Thread(t.id))
+            .map(|t| row(project, t))
             .collect();
         assert_eq!(rows.items, expected);
 
         let mut rows = Rows::default();
         rows.active_threads(project, &refs, false, None, Some(Row::More(project)));
-        assert_eq!(rows.first_hidden, Some(refs[RECENT_THREADS].id));
+        assert_eq!(
+            rows.first_hidden,
+            Some(ThreadRef {
+                host: project.host,
+                thread: refs[RECENT_THREADS].id
+            })
+        );
         assert_eq!(rows.counts[&Row::More(project)], 2);
         expected.push(Row::More(project));
         assert_eq!(rows.items, expected);
@@ -1179,27 +1372,27 @@ mod tests {
         let mut rows = Rows::default();
         rows.active_threads(project, &refs, true, None, None);
         expected.pop();
-        expected.extend(refs[RECENT_THREADS..].iter().map(|t| Row::Thread(t.id)));
+        expected.extend(refs[RECENT_THREADS..].iter().map(|t| row(project, t)));
         expected.push(Row::More(project));
         assert_eq!(rows.items, expected);
     }
 
     #[test]
     fn keeps_open_and_busy_threads_visible_and_restores_date_order() {
-        let project = ProjectId::generate();
+        let project = project();
         let mut threads = threads(project, RECENT_THREADS + 4);
         let older = &mut threads[RECENT_THREADS..];
         older[1].status = ThreadStatus::Running;
         older[2].status = ThreadStatus::AwaitingApproval;
-        let active = Row::Thread(older[3].id);
-        let hidden = Row::Thread(older[0].id);
+        let active = row(project, &older[3]);
+        let hidden = row(project, &older[0]);
         let refs: Vec<_> = threads.iter().collect();
         for expanded in [false, true] {
             let mut rows = Rows::default();
             rows.active_threads(project, &refs, expanded, Some(active), None);
             let mut expected: Vec<_> = refs
                 .iter()
-                .map(|t| Row::Thread(t.id))
+                .map(|t| row(project, t))
                 .filter(|row| expanded || *row != hidden)
                 .collect();
             expected.push(Row::More(project));
@@ -1210,7 +1403,7 @@ mod tests {
 
     #[test]
     fn pinned_threads_dont_take_recent_slots() {
-        let project = ProjectId::generate();
+        let project = project();
         let mut threads = threads(project, RECENT_THREADS + 3);
         threads[0].pinned_at = Some(Timestamp(2));
         threads[1].pinned_at = Some(Timestamp(1));
@@ -1219,7 +1412,7 @@ mod tests {
         rows.active_threads(project, &refs, false, None, None);
         let mut expected: Vec<_> = refs[..RECENT_THREADS + 2]
             .iter()
-            .map(|t| Row::Thread(t.id))
+            .map(|t| row(project, t))
             .collect();
         expected.push(Row::More(project));
         assert_eq!(rows.items, expected);

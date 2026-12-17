@@ -1,7 +1,7 @@
 use std::{collections::BTreeSet, sync::Arc, sync::mpsc, thread, time::Duration};
 
 use anyhow::Context as _;
-use client::{ClientInfo, Connection, Transport, TransportError};
+use client::{ClientInfo, Connection, HostInfo, Hosts, Transport, TransportError};
 use futures::{FutureExt, future::BoxFuture};
 use gpui::{App, Global};
 use host::{ClaudeCode, Codex, FakeHarness, Host, HostConfig};
@@ -32,15 +32,13 @@ pub fn init(identity: Identity, cx: &mut App) -> anyhow::Result<()> {
         name: "kune".into(),
         version: env!("CARGO_PKG_VERSION").into(),
     };
+    let host_info = HostInfo {
+        id: identity.id(),
+        name: identity.name().to_string(),
+        local: true,
+    };
     let device = cx.device_settings();
-    let mut config = HostConfig::new(identity, paths::host_db_file())
-        .harness(ClaudeCode::new(
-            device.harness_path(HarnessId::CLAUDE_CODE.as_str()),
-        ))
-        .harness(Codex::new(device.harness_path(HarnessId::CODEX.as_str())));
-    if cfg!(debug_assertions) {
-        config = config.harness(FakeHarness::new());
-    }
+    let config = harnesses(HostConfig::new(identity, paths::host_db_file()), cx);
     let mut applied = device.harness_paths.clone();
     let host = Arc::new(Host::start(config).context("failed to start the host")?);
     cx.set_global(LocalHost(host.clone()));
@@ -59,13 +57,56 @@ pub fn init(identity: Identity, cx: &mut App) -> anyhow::Result<()> {
         applied = paths.clone();
     })
     .detach();
-    client::init(InProcessTransport(host), info, cx);
-    cx.on_app_quit(|cx| {
-        shutdown(cx.global::<LocalHost>().0.clone());
+    client::init(host_info, InProcessTransport(host), info, cx);
+    let second = if cfg!(debug_assertions) && std::env::var_os("KUNE_DEBUG_SECOND_HOST").is_some() {
+        start_second_host(cx)
+            .inspect_err(|err| tracing::error!("couldn't start the second host: {err:#}"))
+            .ok()
+    } else {
+        None
+    };
+    cx.on_app_quit(move |cx| {
+        let mut hosts = vec![cx.global::<LocalHost>().0.clone()];
+        hosts.extend(second.clone());
+        for host in hosts {
+            shutdown(host);
+        }
         async {}
     })
     .detach();
     Ok(())
+}
+
+fn harnesses(mut config: HostConfig, cx: &App) -> HostConfig {
+    let device = cx.device_settings();
+    config = config
+        .harness(ClaudeCode::new(
+            device.harness_path(HarnessId::CLAUDE_CODE.as_str()),
+        ))
+        .harness(Codex::new(device.harness_path(HarnessId::CODEX.as_str())));
+    if cfg!(debug_assertions) {
+        config = config.harness(FakeHarness::new());
+    }
+    config
+}
+
+// A second in-process host with its own identity and database, to work on
+// multi-host UI without a relay. Debug builds only, behind KUNE_DEBUG_SECOND_HOST.
+fn start_second_host(cx: &mut App) -> anyhow::Result<Arc<Host>> {
+    let dir = paths::home_dir().join("debug-second-host");
+    std::fs::create_dir_all(&dir).context("failed to create the second host's folder")?;
+    let identity = Identity::load_or_create_in(&dir).context("failed to load its identity")?;
+    let host_info = HostInfo {
+        id: identity.id(),
+        name: "Second host".into(),
+        local: false,
+    };
+    let config = harnesses(HostConfig::new(identity, dir.join("host.db")), cx);
+    let host = Arc::new(Host::start(config).context("failed to start it")?);
+    Hosts::global(cx).update(cx, |hosts, cx| {
+        hosts.add(host_info, InProcessTransport(host.clone()), cx);
+    });
+    Ok(host)
 }
 
 fn shutdown(host: Arc<Host>) {

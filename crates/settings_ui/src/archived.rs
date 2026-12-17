@@ -1,8 +1,8 @@
 use std::rc::Rc;
 
-use client::Client;
+use client::{Client, Hosts, ThreadRef};
 use gpui::{AnyElement, App, ElementId, IntoElement, ParentElement, Styled, TaskExt, div, px};
-use protocol::{ThreadId, Timestamp};
+use protocol::Timestamp;
 use ui::{Button, ButtonVariant, Color, relative_time_long};
 
 use crate::{
@@ -12,30 +12,32 @@ use crate::{
 
 const KEYWORDS: [&str; 4] = ["archive", "unarchive", "restore", "thread"];
 
+// Every host's archived threads, by project; another host's projects say which host.
 pub(crate) fn items(open: Option<&OpenThreadHandler>, cx: &App) -> Vec<Item> {
-    let host = Client::global(cx).host_store().read(cx);
-    let items: Vec<Item> = (host.projects().iter())
-        .flat_map(|project| {
-            host.threads(project.id)
-                .archived
-                .into_iter()
-                .map(|thread| {
-                    let thread_id = thread.id;
-                    let open = open.cloned();
-                    Item {
-                        label: thread.title.clone().into(),
-                        keywords: KEYWORDS
-                            .iter()
-                            .map(|&word| word.into())
-                            .chain([project.name.clone().into()])
-                            .collect(),
-                        section: Some(project.name.clone().into()),
-                        row: Rc::new(move |cx| thread_row(thread_id, open.clone(), cx)),
-                    }
-                })
-                .collect::<Vec<_>>()
-        })
-        .collect();
+    let mut items: Vec<Item> = Vec::new();
+    for client in Hosts::global(cx).read(cx).clients() {
+        let host = client.host_store().read(cx);
+        for project in host.projects() {
+            let section = match client.is_local() {
+                true => project.name.clone(),
+                false => format!("{} · {}", project.name, client.host().name),
+            };
+            items.extend(host.threads(project.id).archived.into_iter().map(|found| {
+                let thread = client.thread_ref(found.id);
+                let open = open.cloned();
+                Item {
+                    label: found.title.clone().into(),
+                    keywords: KEYWORDS
+                        .iter()
+                        .map(|&word| word.into())
+                        .chain([project.name.clone().into()])
+                        .collect(),
+                    section: Some(section.clone().into()),
+                    row: Rc::new(move |cx| thread_row(thread, open.clone(), cx)),
+                }
+            }));
+        }
+    }
     if !items.is_empty() {
         return items;
     }
@@ -57,9 +59,12 @@ pub(crate) fn items(open: Option<&OpenThreadHandler>, cx: &App) -> Vec<Item> {
     }]
 }
 
-fn thread_row(thread_id: ThreadId, open: Option<OpenThreadHandler>, cx: &App) -> AnyElement {
-    let host = Client::global(cx).host_store().read(cx);
-    let Some(thread) = host.thread(thread_id) else {
+fn thread_row(thread_id: ThreadRef, open: Option<OpenThreadHandler>, cx: &App) -> AnyElement {
+    let Some(client) = Client::for_host(thread_id.host, cx) else {
+        return div().into_any_element();
+    };
+    let host = client.host_store().read(cx);
+    let Some(thread) = host.thread(thread_id.thread) else {
         return div().into_any_element();
     };
     let harness = host.harness(&thread.harness).map_or_else(
@@ -87,15 +92,16 @@ fn thread_row(thread_id: ThreadId, open: Option<OpenThreadHandler>, cx: &App) ->
                 button("unarchive", thread_id)
                     .label("Unarchive")
                     .on_click(move |_, _, cx| {
-                        Client::global(cx)
-                            .archive_thread(thread_id, false, cx)
-                            .detach_and_log_err(cx);
+                        if let Some(client) = Client::for_host(thread_id.host, cx) {
+                            (client.archive_thread(thread_id.thread, false, cx))
+                                .detach_and_log_err(cx);
+                        }
                     }),
             ),
     )
 }
 
-fn button(kind: &str, thread_id: ThreadId) -> Button {
+fn button(kind: &str, thread_id: ThreadRef) -> Button {
     Button::new(ElementId::Name(
         format!("settings-{kind}-{thread_id}").into(),
     ))

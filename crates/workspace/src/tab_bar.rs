@@ -383,15 +383,16 @@ fn quiet_edge(slot: &Slot) -> bool {
 
 fn tab_infos(workspace: &Entity<Workspace>, cx: &App) -> Vec<TabInfo> {
     let workspace = workspace.read(cx);
-    let store = workspace.host_store().read(cx);
     let len = workspace.tabs().len();
     workspace
         .tabs()
         .iter()
         .enumerate()
         .map(|(ix, tab)| {
+            let client = tab.view().read(cx).client();
+            let store = client.host_store().read(cx);
             let (title, tooltip, status) = match tab.location(cx) {
-                Location::Thread(id) => match store.thread(id) {
+                Location::Thread(thread) => match store.thread(thread.thread) {
                     Some(thread) => {
                         let title = SharedString::from(thread.title.clone());
                         (
@@ -406,13 +407,17 @@ fn tab_infos(workspace: &Entity<Workspace>, cx: &App) -> Vec<TabInfo> {
                         None,
                     ),
                 },
-                Location::Draft(project_id) => {
-                    let tooltip = match store.project(project_id) {
+                Location::Draft(project) => {
+                    let tooltip = match store.project(project.project) {
                         Some(project) => format!("New thread in {}", project.name).into(),
                         None => DEFAULT_THREAD_TITLE.into(),
                     };
                     (DEFAULT_THREAD_TITLE.into(), tooltip, None)
                 }
+            };
+            let tooltip = match client.is_local() {
+                true => tooltip,
+                false => format!("{tooltip} · {}", client.host().name).into(),
             };
             TabInfo {
                 id: tab.id(),
