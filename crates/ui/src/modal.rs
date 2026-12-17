@@ -42,7 +42,7 @@ impl ModalWidth {
             ModalWidth::Small => px(360.),
             ModalWidth::Medium => px(480.),
             ModalWidth::Large => px(640.),
-            ModalWidth::XLarge => px(880.),
+            ModalWidth::XLarge => px(960.),
         }
     }
 }

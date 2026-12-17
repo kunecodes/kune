@@ -15,7 +15,7 @@ use ui::{
     TextInput, TextInputEvent, TextSize, Tooltip, TooltipExt,
 };
 
-use crate::categories::{Item, ResetDot, display_path, row_with_reset};
+use crate::categories::{Item, ResetDot, display_path, empty_state, row_with_reset};
 
 pub(crate) fn refresh(harness: Option<HarnessId>, cx: &App) {
     Client::local(cx)
@@ -26,13 +26,12 @@ pub(crate) fn refresh(harness: Option<HarnessId>, cx: &App) {
 pub(crate) fn items(cx: &App) -> Vec<Item> {
     let host = Client::local(cx).host_store().read(cx);
     if host.harnesses().is_empty() {
-        return vec![item("No providers", &[], |_| {
-            let description = "Kune hasn't heard from its host yet";
-            row_with_reset(
-                "No providers".into(),
-                (description.into(), Color::Muted),
-                None,
-                div(),
+        return vec![Item::build("No providers", Vec::new(), |cx| {
+            empty_state(
+                IconName::Plug,
+                "No providers",
+                "Kune hasn't heard from its host yet",
+                cx,
             )
         })];
     }
@@ -97,12 +96,12 @@ pub(crate) fn tab_bar(
         let on_select = on_select.clone();
         div()
             .id(element_id("tab", &info.id))
-            .h(px(28.))
+            .h(px(30.))
             .flex_none()
-            .px(px(10.))
+            .px(px(12.))
             .flex()
             .items_center()
-            .gap(px(6.))
+            .gap(px(8.))
             .rounded(px(6.))
             .cursor_pointer()
             .map(|tab| {
@@ -115,7 +114,7 @@ pub(crate) fn tab_bar(
             .child(harness_mark(&info.id))
             .child(
                 Text::new(info.name.clone())
-                    .size(TextSize::Small)
+                    .weight(FontWeight::MEDIUM)
                     .color(color),
             )
             .children(marker)
@@ -124,23 +123,31 @@ pub(crate) fn tab_bar(
     });
     div()
         .flex()
-        .flex_wrap()
-        .gap(px(2.))
-        .pb(px(8.))
-        .border_b_1()
-        .border_color(colors.border)
-        .children(tabs)
+        .child(
+            div()
+                .flex()
+                .flex_wrap()
+                .gap(px(2.))
+                .p(px(3.))
+                .rounded(px(9.))
+                .bg(colors.surface)
+                .border_1()
+                .border_color(colors.border)
+                .children(tabs),
+        )
         .into_any_element()
 }
 
 fn harness_items(harness: &HarnessInfo, first: bool) -> Vec<Item> {
     let id = harness.id.clone();
-    let mut items = vec![item_for(
+    let mut header = item_for(
         harness.name.clone(),
         &["provider", "agent", "cli", "status"],
         &id,
         move |id, cx| header_row(id, first, cx),
-    )];
+    );
+    header.standalone = true;
+    let mut items = vec![header];
     items.push(item_for(
         "Account",
         &[
@@ -173,15 +180,6 @@ fn harness_items(harness: &HarnessInfo, first: bool) -> Vec<Item> {
     items
 }
 
-fn item(label: &'static str, keywords: &[&'static str], row: fn(&App) -> AnyElement) -> Item {
-    Item {
-        label: label.into(),
-        keywords: keywords.iter().map(|&word| word.into()).collect(),
-        section: None,
-        row: Rc::new(row),
-    }
-}
-
 fn item_for(
     label: impl Into<SharedString>,
     keywords: &[&'static str],
@@ -189,12 +187,8 @@ fn item_for(
     row: impl Fn(&HarnessId, &App) -> AnyElement + 'static,
 ) -> Item {
     let id = id.clone();
-    Item {
-        label: label.into(),
-        keywords: keywords.iter().map(|&word| word.into()).collect(),
-        section: None,
-        row: Rc::new(move |cx| row(&id, cx)),
-    }
+    let keywords = keywords.iter().map(|&word| word.into()).collect();
+    Item::build(label, keywords, move |cx| row(&id, cx))
 }
 
 fn harness(id: &HarnessId, cx: &App) -> Option<HarnessInfo> {
@@ -221,15 +215,14 @@ fn header_row(id: &HarnessId, first: bool, cx: &App) -> AnyElement {
     div()
         .flex()
         .flex_col()
-        .gap(px(4.))
-        .pb(px(6.))
-        .pt(if first { px(6.) } else { px(16.) })
+        .gap(px(6.))
+        .when(!first, |this| this.pt(px(12.)))
         .child(
             div()
                 .flex()
                 .items_center()
-                .gap(px(8.))
-                .child(harness_mark(&info.id).icon_size(IconSize::Medium))
+                .gap(px(10.))
+                .child(harness_mark(&info.id).icon_size(IconSize::Large))
                 .child(
                     Text::new(info.name.clone())
                         .size(TextSize::Large)
@@ -511,13 +504,13 @@ impl RenderOnce for SignInPanel {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let colors = cx.theme().colors.clone();
         let panel = div()
-            .mb(px(10.))
-            .p(px(12.))
+            .mb(px(14.))
+            .p(px(14.))
             .flex()
             .flex_col()
             .gap(px(10.))
             .rounded(px(8.))
-            .bg(colors.surface)
+            .bg(colors.bg)
             .border_1()
             .border_color(colors.border);
         let Some(url) = self.url else {

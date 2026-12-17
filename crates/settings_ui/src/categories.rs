@@ -4,8 +4,8 @@ use keymap::Command;
 
 use client::Client;
 use gpui::{
-    AnimationExt, AnyElement, App, Div, InteractiveElement, IntoElement, ParentElement, RenderOnce,
-    SharedString, SpringAnimation, SpringConfig, StatefulInteractiveElement, Styled,
+    AnimationExt, AnyElement, App, Div, FontWeight, InteractiveElement, IntoElement, ParentElement,
+    RenderOnce, SharedString, SpringAnimation, SpringConfig, StatefulInteractiveElement, Styled,
     Transformation, Window, div, prelude::FluentBuilder, px, radians, size,
 };
 use model_picker::{ModelPicker, TriggerState, harness_mark};
@@ -92,6 +92,18 @@ impl Category {
             Category::Archived => IconName::Archive,
             Category::Devices => IconName::Devices,
             Category::Files => IconName::Folder,
+        }
+    }
+
+    pub fn description(self) -> &'static str {
+        match self {
+            Category::Appearance => "Theme, text and layout",
+            Category::Keyboard => "Shortcuts for every command",
+            Category::Providers => "The coding agents Kune runs, their accounts and versions",
+            Category::Chats => "How threads read and behave",
+            Category::Archived => "Threads you've archived from the sidebar",
+            Category::Devices => "Use your other computers from this one, or this one from them",
+            Category::Files => "Where Kune keeps its settings and data",
         }
     }
 
@@ -210,17 +222,37 @@ pub(crate) struct Item {
     pub keywords: Vec<SharedString>,
     /// Subheading it's listed under; consecutive items with the same one share it.
     pub section: Option<SharedString>,
+    /// Drawn on its own instead of in a card, as the heading of the card after it.
+    pub standalone: bool,
     pub row: Rc<dyn Fn(&App) -> AnyElement>,
 }
 
 impl Item {
     fn new(label: &'static str, keywords: &[&'static str], row: fn(&App) -> AnyElement) -> Self {
+        Self::build(
+            label,
+            keywords.iter().map(|&word| word.into()).collect(),
+            row,
+        )
+    }
+
+    pub fn build(
+        label: impl Into<SharedString>,
+        keywords: Vec<SharedString>,
+        row: impl Fn(&App) -> AnyElement + 'static,
+    ) -> Self {
         Self {
             label: label.into(),
-            keywords: keywords.iter().map(|&word| word.into()).collect(),
+            keywords,
             section: None,
+            standalone: false,
             row: Rc::new(row),
         }
+    }
+
+    pub fn in_section(mut self, section: Option<impl Into<SharedString>>) -> Self {
+        self.section = section.map(Into::into);
+        self
     }
 
     fn section(mut self, section: &'static str) -> Self {
@@ -367,37 +399,84 @@ pub(crate) fn row_with_reset(
     reset: Option<AnyElement>,
     control: impl IntoElement,
 ) -> AnyElement {
+    let label = div()
+        .flex()
+        .items_center()
+        .gap(px(4.))
+        .child(Text::new(label).weight(FontWeight::MEDIUM))
+        .when_some(reset, |this, reset| this.child(reset));
+    setting_layout(label, (description, description_color), control)
+}
+
+// A card row: label over its description on the left, the control on the right.
+pub(crate) fn setting_layout(
+    label: impl IntoElement,
+    (description, description_color): (SharedString, Color),
+    control: impl IntoElement,
+) -> AnyElement {
     div()
+        .min_h(ROW_MIN_HEIGHT)
         .flex()
         .items_center()
         .justify_between()
-        .gap(px(16.))
-        .py(px(10.))
+        .gap(px(24.))
+        .py(px(12.))
         .child(
             div()
                 .flex_1()
                 .min_w_0()
                 .flex()
                 .flex_col()
-                .gap(px(1.))
-                .child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap(px(4.))
-                        .child(Text::new(label))
-                        .when_some(reset, |this, reset| this.child(reset)),
-                )
-                .child(
-                    Text::new(description)
-                        .size(TextSize::Small)
-                        .color(description_color)
-                        .truncate(true),
-                ),
+                .gap(px(3.))
+                .child(label)
+                .when(!description.is_empty(), |this| {
+                    this.child(
+                        Text::new(description)
+                            .size(TextSize::Small)
+                            .color(description_color),
+                    )
+                }),
         )
         .child(div().flex_none().child(control))
         .into_any_element()
 }
+
+// A card's only row when there's nothing to list.
+pub(crate) fn empty_state(
+    icon: IconName,
+    title: impl Into<SharedString>,
+    description: impl Into<SharedString>,
+    cx: &App,
+) -> AnyElement {
+    let colors = cx.theme().colors.clone();
+    div()
+        .py(px(28.))
+        .flex()
+        .flex_col()
+        .items_center()
+        .gap(px(4.))
+        .child(
+            div()
+                .mb(px(8.))
+                .size(px(36.))
+                .flex()
+                .items_center()
+                .justify_center()
+                .rounded_full()
+                .bg(colors.hover)
+                .child(Icon::new(icon).color(Color::Muted)),
+        )
+        .child(Text::new(title).weight(FontWeight::MEDIUM))
+        .child(
+            Text::new(description)
+                .size(TextSize::Small)
+                .color(Color::Muted),
+        )
+        .into_any_element()
+}
+
+pub(crate) const ROW_MIN_HEIGHT: gpui::Pixels = px(60.);
+pub(crate) const CONTROL_WIDTH: gpui::Pixels = px(200.);
 
 fn theme_row(cx: &App) -> AnyElement {
     let options = theme::builtin_names()
@@ -418,7 +497,7 @@ fn theme_row(cx: &App) -> AnyElement {
             let default = default.clone();
             cx.update_settings(|settings| settings.theme = default);
         },
-        div().w(px(180.)).child(
+        div().w(CONTROL_WIDTH).child(
             Select::new("settings-theme", options)
                 .value(Some(current))
                 .full_width(true)
@@ -443,7 +522,7 @@ fn time_format_row(cx: &App) -> AnyElement {
         "How times read, like a message's",
         modified,
         |cx| cx.update_settings(|settings| settings.time_format = TimeFormat::default()),
-        div().w(px(180.)).child(
+        div().w(CONTROL_WIDTH).child(
             Select::new("settings-time-format", options)
                 .value(Some(current))
                 .full_width(true)
@@ -470,7 +549,7 @@ fn chat_width_row(cx: &App) -> AnyElement {
         "How wide a thread's messages and composer get",
         modified,
         |cx| cx.update_settings(|settings| settings.chat_width = ChatWidth::default()),
-        div().w(px(180.)).child(
+        div().w(CONTROL_WIDTH).child(
             Select::new("settings-chat-width", options)
                 .value(Some(current))
                 .full_width(true)
@@ -503,7 +582,7 @@ fn chat_font_size_row(cx: &App) -> AnyElement {
         "The size of messages in a thread",
         current != default,
         move |cx| cx.update_settings(|settings| settings.chat_font_size = default),
-        div().w(px(180.)).child(
+        div().w(CONTROL_WIDTH).child(
             Select::new("settings-chat-font-size", options)
                 .value(Some(current))
                 .full_width(true)
@@ -608,7 +687,7 @@ fn send_key_row(cx: &App) -> AnyElement {
         description,
         current != SendKey::default(),
         |cx| cx.update_settings(|settings| settings.send_key = SendKey::default()),
-        div().w(px(180.)).child(
+        div().w(CONTROL_WIDTH).child(
             Select::new("settings-send-key", options)
                 .value(Some(current))
                 .full_width(true)
@@ -687,7 +766,7 @@ fn model_trigger(state: Option<&TriggerState>, open: bool, disabled: bool, cx: &
     let border = if open { colors.muted } else { colors.border };
     let hover_border = colors.muted.opacity(0.6);
     div()
-        .w(px(180.))
+        .w(CONTROL_WIDTH)
         .h(px(28.))
         .flex()
         .items_center()
@@ -732,12 +811,10 @@ fn shortcut_item(command: &Command) -> Item {
         .chain(command.group_label().cloned())
         .chain(command.default_shortcut().cloned())
         .collect();
-    Item {
-        label: command.label().clone(),
-        keywords,
-        section: command.group_label().cloned(),
-        row: Rc::new(move |cx| shortcut_row(name, cx)),
-    }
+    Item::build(command.label().clone(), keywords, move |cx| {
+        shortcut_row(name, cx)
+    })
+    .in_section(command.group_label().cloned())
 }
 
 fn shortcut_row(name: &'static str, cx: &App) -> AnyElement {

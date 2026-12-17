@@ -1,13 +1,11 @@
-use std::rc::Rc;
-
 use client::{Client, Hosts, ThreadRef};
 use gpui::{AnyElement, App, ElementId, IntoElement, ParentElement, Styled, TaskExt, div, px};
 use protocol::Timestamp;
-use ui::{Button, ButtonVariant, Color, relative_time_long};
+use ui::{Button, ButtonVariant, Color, IconName, relative_time_long};
 
 use crate::{
     OpenThreadHandler,
-    categories::{Item, row_with_reset},
+    categories::{Item, empty_state, row_with_reset},
 };
 
 const KEYWORDS: [&str; 4] = ["archive", "unarchive", "restore", "thread"];
@@ -25,38 +23,28 @@ pub(crate) fn items(open: Option<&OpenThreadHandler>, cx: &App) -> Vec<Item> {
             items.extend(host.threads(project.id).archived.into_iter().map(|found| {
                 let thread = client.thread_ref(found.id);
                 let open = open.cloned();
-                Item {
-                    label: found.title.clone().into(),
-                    keywords: KEYWORDS
-                        .iter()
-                        .map(|&word| word.into())
-                        .chain([project.name.clone().into()])
-                        .collect(),
-                    section: Some(section.clone().into()),
-                    row: Rc::new(move |cx| thread_row(thread, open.clone(), cx)),
-                }
+                let keywords = (KEYWORDS.iter().map(|&word| word.into()))
+                    .chain([project.name.clone().into()])
+                    .collect();
+                Item::build(found.title.clone(), keywords, move |cx| {
+                    thread_row(thread, open.clone(), cx)
+                })
+                .in_section(Some(section.clone()))
             }));
         }
     }
     if !items.is_empty() {
         return items;
     }
-    vec![Item {
-        label: "No archived threads".into(),
-        keywords: KEYWORDS.iter().map(|&word| word.into()).collect(),
-        section: None,
-        row: Rc::new(|_| {
-            row_with_reset(
-                "No archived threads".into(),
-                (
-                    "Threads you archive from the sidebar show up here".into(),
-                    Color::Muted,
-                ),
-                None,
-                div(),
-            )
-        }),
-    }]
+    let keywords = KEYWORDS.iter().map(|&word| word.into()).collect();
+    vec![Item::build("No archived threads", keywords, |cx| {
+        empty_state(
+            IconName::Archive,
+            "No archived threads",
+            "Threads you archive from the sidebar show up here",
+            cx,
+        )
+    })]
 }
 
 fn thread_row(thread_id: ThreadRef, open: Option<OpenThreadHandler>, cx: &App) -> AnyElement {

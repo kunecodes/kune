@@ -36,14 +36,13 @@ The window's layout: the top bar, the rail and the workbench. Named `app_shell` 
 - `PanelKind` — what a right sidebar tab shows: `Changes`, `Files`, `Terminal`, `Browser`. `ALL` (menu order), `.label()`, `.icon()`, `.one_tab_only()` (`Changes`, `Files`), `.id()` / `PanelKind::from_id` (the saved id; don't rename).
 - `app_shell::init(cx)` — registers the actions as [`keymap`](keymap.md) commands, in the `AppShell` key context. Call after `keymap::init`.
 - Actions: the top bar's toggles and the rail's account menu dispatch them, and their tooltips show the current shortcut. `AppShell` also renders the [`CommandPalette`](command_palette.md), before the `SettingsModal` so that running Settings from the palette hands focus back in the right order.
-- `settings_ui::ShowDeviceSettings` (the sidebar's host menu, the palette) calls `settings_ui::show_devices` and opens the settings, which show Devices.
+- `settings_ui::ShowDeviceSettings` (the sidebar's host menu; not a registered command, so no shortcut or palette entry) calls `settings_ui::show_devices` and opens the settings, which show Devices.
 - The device approval dialog (`approval.rs`), rendered after the settings so it's drawn over them: while [`Devices`](devices.md) has a pairing request, a small `Modal` for the oldest. "Gaming PC wants to control this device", then the platform, that it's on your account, and that it can run agents here that read and change files; the code in 28px semibold Geist Mono, "Make sure Gaming PC shows the same code" under it; Deny and Approve (accent; not focused first). No × and no closing on an overlay click; escape denies. It closes when answered or when the device stops waiting (2 minutes). `AppShell` observes `Devices` for it.
 
 | Action | Label | Description | Group | Default |
 | --- | --- | --- | --- | --- |
 | `ToggleCommandPalette` | Command palette | Searches and runs commands (not listed in the palette) | General | `secondary-shift-p` |
 | `ToggleSettings` | Settings | Opens or closes the settings | General | `secondary-,` |
-| `settings_ui::ShowDeviceSettings` | Device settings | Your devices, and which ones can control this one | General | none |
 | `ToggleLeftSidebar` | Left sidebar | Shows or hides the left sidebar | Workbench | `secondary-b` |
 | `ToggleFileTree` | File tree | Shows or hides the project file tree | Workbench | `secondary-shift-e` |
 | `ToggleRightSidebar` | Right sidebar | Shows or hides the right sidebar | Workbench | `secondary-alt-b` |

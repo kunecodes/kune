@@ -3,21 +3,22 @@
 The settings dialog. A separate crate because `settings` sits below `theme` and `ui`, so it can't render anything itself.
 
 ```
-┌────────────────┬─────────────────────────────────────────────┐
-│ [⌕ Search   ×] │  Appearance                               × │
-│                │                                             │
-│ Interface      │  Theme                       [ Dark    ⇅ ]  │
-│ ◐ Appearance   │  Colors for the whole app                   │
-│ ⌨ Keyboard     │                                             │
-│ Agents         │                                             │
-│ ⏚ Providers    │                                             │
-│ ◌ Chats        │                                             │
-│ ▤ Archived     │                                             │
-│ Account        │                                             │
-│ ▭ Devices      │                                             │
-│ Developer      │                                             │
-│ ▢ Files        │                                             │
-└────────────────┴─────────────────────────────────────────────┘
+┌──────────────────┬──────────────────────────────────────────────┐
+│ [⌕ Search     ×] │  Appearance                                × │
+│                  │  Theme, text and layout                      │
+│                  │                                              │
+│ Interface        │  General                                     │
+│ ◐ Appearance     │  ╭────────────────────────────────────────╮  │
+│ ⌨ Keyboard       │  │ Theme                    [ Dark    ⇅ ] │  │
+│ Agents           │  │ Colors for the whole app               │  │
+│ ⏚ Providers      │  ├────────────────────────────────────────┤  │
+│ ◌ Chats          │  │ Time format              [ 24-hour ⇅ ] │  │
+│ ▤ Archived       │  │ How times read, like a message's       │  │
+│ Account          │  ╰────────────────────────────────────────╯  │
+│ ▭ Devices        │                                              │
+│ Developer        │  Chat                                        │
+│ ▢ Files          │  ╭────────────────────────────────────────╮  │
+└──────────────────┴──────────────────────────────────────────────┘
 ```
 
 ## API
@@ -35,18 +36,21 @@ The settings dialog. A separate crate because `settings` sits below `theme` and 
 
 ## Layout
 
-A `bare` `ui::Modal`, `XLarge` (880px) by 560px, split in two. Sized like the app's own sidebar rather than a page:
+A `bare` `ui::Modal`, `XLarge` (960px) by 640px (both clamped to the window), split in two:
 
-- Sidebar (200px, `surface`, border on the right, scrolls): a `Small` clearable search input, then the categories under group headings (`XSmall` medium muted, like the app sidebar's "Projects"). Category rows are 28px with 1px between them: `Small` icon and `Small` label, both muted until selected; the selected row gets the `hover` background, others 60% of it on hover.
-- Content (`bg`): a 48px borderless header with the title (`Large` semibold, 28px in) and a small ghost ×, then the settings as flat rows split by dividers, with 28px side padding. A run of items sharing a `section` starts with that heading (`Small` semibold muted, 20px above unless first) instead of a divider. Rows: 10px vertical padding, label (13px) over a muted `Small` description on the left, control on the right (default-size selects and buttons). Scrolls with a `Scrollbar`.
+- Sidebar (232px, `surface`, border on the right, scrolls): a `Medium` clearable search input, then the categories under group headings (`XSmall` semibold muted). Category rows are 32px: a `Medium` icon (muted until selected) and the label in `text`; the selected row gets the `hover` background, others 60% of it on hover.
+- Content (`bg`, 32px side padding): a header with the category's name (`XLarge` semibold) over its one-line `description()` (muted), a ghost × pinned in the top right corner, then the settings in cards. Scrolls with a `Scrollbar`; the header stays.
+- Cards: a run of items sharing a `section` is one card (`surface`, border, 10px corners, rows 16px in, dividers between them) under that section's heading (`Small` semibold muted), 28px between cards. Items with no section make a card with no heading. A `standalone` item (a provider's header) is drawn bare as the heading of the card after it.
+- Rows (`setting_layout`): at least 60px, 12px vertical padding; the label (medium weight) over a `Small` description that wraps, on the left; the control on the right. Selects, the model picker trigger and inputs are `CONTROL_WIDTH` (200px).
+- Empty lists (`empty_state`: no providers, archived threads, devices) are one centered row in the card: the icon in a 36px `hover` circle, a title and a muted description.
 - A setting that differs from its `SyncedSettings::default()` value shows a 6px `text` dot 4px after its label. Hovering it swaps the dot for the `reset` icon ("Reset to default" tooltip); clicking writes the default back. Both moves run on a spring (the same feel as `ui`'s toggles): the dot grows in or shrinks away, and the icon fades in while scaling up from 60% and turning back from 45°. The slot stays mounted while unmodified so a reset can animate out. A newly shown dialog starts settled.
 - The state (`SettingsView`: search input, selected category, scroll) lives in element state under the modal's id, so it survives closing. Each time it opens the search is cleared and focused; the category stays.
 
 ## Search
 
 - Case-insensitive substring match against the category name, each setting's label and its keywords.
-- While searching, the header says "Search results", no category is highlighted, and the content lists the matches from every category under its name (`Small` semibold muted), 20px between categories. A category whose name matches shows all its settings.
-- No matches: a muted search icon and "No settings match" (`Small`).
+- While searching, the header says "Search" over "N results for “query”", no category is highlighted, and the content lists the matches from every category under its icon and name (`Large` semibold), in that category's cards, 36px between categories. A category whose name matches shows all its settings.
+- No matches: a muted search icon, "No settings match" and a hint.
 - Clicking a category clears the search and shows that category.
 
 ## Categories
@@ -73,7 +77,7 @@ A `bare` `ui::Modal`, `XLarge` (880px) by 560px, split in two. Sized like the ap
 
 Appearance is split into sections: General (Theme, Time format), Chat (Chat width, Chat font size) and Sidebar (Show project icons). Chats: General (Text generation, Generate thread titles), Composer (Send messages with) and Timeline (Expand tool calls, Show reasoning, Show elapsed time).
 
-Everything lives in `categories.rs`. To add a setting, add an `Item` to its category in `Category::items(cx)`: `Item::new(label, keywords, row)` (`.section(name)` puts it under a subheading), where `row` builds the whole row, usually with the `row(label, description, control)` helper, or `setting_row(label, description, modified, reset, control)` for a setting with a default (it adds the reset dot). A boolean setting is `switch_row(label, description, get, set, cx)`. Items can also be built at runtime (`label`, `keywords`, `section`, `row: Rc<dyn Fn>`); consecutive items with the same `section` get one subheading. A new category is a `Category` variant (label, icon, items) listed in a `Group` in `GROUPS`.
+Everything lives in `categories.rs`. To add a setting, add an `Item` to its category in `Category::items(cx)`: `Item::new(label, keywords, row)` (`.section(name)` puts it in that section's card), where `row` builds the whole row, usually with the `row(label, description, control)` helper, or `setting_row(label, description, modified, reset, control)` for a setting with a default (it adds the reset dot). A boolean setting is `switch_row(label, description, get, set, cx)`. Items built at runtime use `Item::build(label, keywords, row)` and `.in_section(Option<_>)`; consecutive items with the same `section` share one card. A new category is a `Category` variant (label, description, icon, items) listed in a `Group` in `GROUPS`.
 
 ### Keyboard
 
@@ -85,7 +89,7 @@ Groups with `dev_only: true` (Developer) show in debug builds only, in the sideb
 
 In the Agents group, before Chats, with a plug. The coding agents the host offers (`HostStore::harnesses()`, built in `providers.rs`), from their `HarnessInfo` and its `status`, so the page re-renders as `HarnessUpdated`s arrive. Selecting the category, or opening the dialog on it, sends `RefreshHarnesses` for all of them. Before the host's first snapshot there's one row: "No providers".
 
-Each harness has its own tab, in a strip pinned under the page header (wrapping, bottom border): 28px tall, the harness's mark, its name (`Small`, muted unless selected), and a 6px dot in the status pill's color (none for muted ones; a spinner while checking or busy); the selected tab has the `hover` background, the tooltip says the status and version. The pick lives in `SettingsView.provider` (`providers::selected` falls back to the first harness when it's gone) and resets the scroll. The page shows that harness's block only; search still lists every harness's rows.
+Each harness has its own tab, in a segmented strip pinned under the page header (`surface`, border, 9px corners, 3px in, wrapping): 30px tall, the harness's mark, its name (medium weight, muted unless selected), and a 6px dot in the status pill's color (none for muted ones; a spinner while checking or busy); the selected tab has the `hover` background, the tooltip says the status and version. The pick lives in `SettingsView.provider` (`providers::selected` falls back to the first harness when it's gone) and resets the scroll. The page shows that harness's block only; search still lists every harness's rows.
 
 ```
  [✳ Claude Code ●] [◆ Fake ●]
@@ -102,9 +106,9 @@ Each harness has its own tab, in a strip pinned under the page header (wrapping,
  ~/.local/bin/claude.exe
 ```
 
-- Header: the harness's mark (`Medium`), its name (`Large` semibold), a status pill, and a small ghost refresh button ("Check again", loading while checking, disabled while busy) that refreshes that harness. 6px above the first, 16px above the others. The pill (a 6px dot and `XSmall` text on the color at 12%): "Signing in…", "Signing out…", "Updating…" (info); "Not installed" (muted); none until checked; "Not signed in", "Needs attention" (an error; warning); "Update available" (info); else "Ready" (success). The status's `error` shows under it in `danger`, with a `danger` icon.
+- Header (a `standalone` item, heading its card): the harness's mark (`Large`), its name (`Large` semibold), a status pill, and a small ghost refresh button ("Check again", loading while checking, disabled while busy) that refreshes that harness. 12px more above all but the first. The pill (a 6px dot and `XSmall` text on the color at 12%): "Signing in…", "Signing out…", "Updating…" (info); "Not installed" (muted); none until checked; "Not signed in", "Needs attention" (an error; warning); "Update available" (info); else "Ready" (success). The status's `error` shows under it in `danger`, with a `danger` icon.
 - Account: "Install <name> to sign in" while not installed; signed in, the email, plan and organization joined with " · " (or "Signed in with <method>", or "Signed in"); "Not signed in" (`warning`); "Checking…" before the first check; else "Couldn't tell who's signed in". The control: "Sign in" (accent; disabled while not installed or busy), "Sign out" (loading while signing out; disabled while busy), or while signing in, a ghost "Cancel".
-- While signing in, a panel under the Account row (`surface`, border, 8px corners, 12px padding): a spinner and "Opening the sign-in page…" until the page is known, then "Finish signing in in your browser." (and, for a page that shows a code, "If it didn't open, open the page and paste the code it shows here."), an outline "Open page" button (`open-new-tab`) that opens the URL, and for a code, a `Small` "Paste the code" input and an accent "Submit" (enter submits too; loading while sent). A refused code's message shows under it in `danger`. The input and message live in keyed state, gone with the panel.
+- While signing in, a panel under the Account row (`bg`, border, 8px corners, 14px padding): a spinner and "Opening the sign-in page…" until the page is known, then "Finish signing in in your browser." (and, for a page that shows a code, "If it didn't open, open the page and paste the code it shows here."), an outline "Open page" button (`open-new-tab`) that opens the URL, and for a code, a `Small` "Paste the code" input and an accent "Submit" (enter submits too; loading while sent). A refused code's message shows under it in `danger`. The input and message live in keyed state, gone with the panel.
 - Version: "Not installed", "Updating to <latest>…", "Checking…", "<version> · <latest> is out", "<version> · Up to date" (once the latest is known), or just the version. An "Update" button while an update is available or running (loading while it runs).
 - "<name> binary" (a device setting, since the app's own host runs it; only for a harness that runs a CLI, i.e. has a path or isn't available, so not the `FakeHarness`): the path the host found (with `~`), "<path> wasn't found" or "Not found on PATH" (`warning`). "Choose…" opens a file picker and saves the pick to `harness_paths` under the harness's ID; the reset dot shows while one is set and removes it. The app hands the change to the host (see [kune](kune.md)).
 - Search finds the header by the harness's name and "provider", "agent", "cli", "status"; Account by "sign in", "log in", "login", "sign out", "email", "plan", "subscription"; Version by "update", "upgrade", "latest", "release"; the binary by "path", "location", "executable", "install".

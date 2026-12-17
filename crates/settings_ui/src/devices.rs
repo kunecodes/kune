@@ -1,9 +1,8 @@
-use std::rc::Rc;
-
 use ::devices::{Devices, Pairing, platform_name};
 use gpui::{
-    AnyElement, App, AppContext, Context, ElementId, Entity, Focusable, IntoElement, ParentElement,
-    RenderOnce, SharedString, Styled, Subscription, Window, div, prelude::FluentBuilder, px,
+    AnyElement, App, AppContext, Context, ElementId, Entity, Focusable, FontWeight, IntoElement,
+    ParentElement, RenderOnce, SharedString, Styled, Subscription, Window, div,
+    prelude::FluentBuilder, px,
 };
 use protocol::{
     DeviceId, Timestamp,
@@ -13,10 +12,10 @@ use remote::{DialError, LinkStatus, TrustedController};
 use theme::ActiveTheme;
 use ui::{
     Align, Button, ButtonSize, ButtonVariant, Color, DropdownMenu, IconName, InputSize, Menu,
-    MenuItem, Switch, Text, TextInput, TextInputEvent, TextSize, relative_time_long,
+    MenuItem, Switch, Text, TextInput, TextInputEvent, relative_time_long,
 };
 
-use crate::categories::{Item, row_with_reset};
+use crate::categories::{CONTROL_WIDTH, Item, empty_state, row_with_reset, setting_layout};
 
 const THIS_DEVICE: &str = "This device";
 const YOUR_DEVICES: &str = "Your devices";
@@ -24,15 +23,12 @@ const CONTROLLERS: &str = "Can control this device";
 
 pub(crate) fn items(cx: &App) -> Vec<Item> {
     let Some(devices) = Devices::try_global(cx) else {
-        return vec![item("Devices", None, &[], |_| {
-            row_with_reset(
-                "Devices aren't available".into(),
-                (
-                    "Kune couldn't read which devices this one trusts; the log says why".into(),
-                    Color::Warning,
-                ),
-                None,
-                div(),
+        return vec![item("Devices", None, &[], |cx| {
+            empty_state(
+                IconName::ShieldWarning,
+                "Devices aren't available",
+                "Kune couldn't read which devices this one trusts; the log says why",
+                cx,
             )
         })];
     };
@@ -60,23 +56,19 @@ pub(crate) fn items(cx: &App) -> Vec<Item> {
         .map(|device| (device.id, device.name.clone()))
         .collect();
     if devices.link_state().is_some() && others.is_empty() {
-        items.push(item("No other devices", Some(YOUR_DEVICES), &[], |_| {
-            row_with_reset(
-                "No other devices".into(),
-                (
-                    "Sign in to Kune on another computer to see it here".into(),
-                    Color::Muted,
-                ),
-                None,
-                div(),
+        items.push(item("No other devices", Some(YOUR_DEVICES), &[], |cx| {
+            empty_state(
+                IconName::Devices,
+                "No other devices",
+                "Sign in to Kune on another computer to see it here",
+                cx,
             )
         }));
     }
-    items.extend(others.into_iter().map(|(id, name)| Item {
-        label: name.into(),
-        keywords: keywords(&["device", "connect", "pair", "remote", "computer"]),
-        section: Some(YOUR_DEVICES.into()),
-        row: Rc::new(move |_| DeviceRow { id }.into_any_element()),
+    items.extend(others.into_iter().map(|(id, name)| {
+        let words = keywords(&["device", "connect", "pair", "remote", "computer"]);
+        Item::build(name, words, move |_| DeviceRow { id }.into_any_element())
+            .in_section(Some(YOUR_DEVICES))
     }));
     // Paired, but gone from the account: only Disconnect is left to do. Only once the relay
     // said who's in the account.
@@ -88,36 +80,31 @@ pub(crate) fn items(cx: &App) -> Vec<Item> {
                     .is_some_and(|state| state.device(host.device_id).is_none())
             })
             .map(|host| (host.device_id, host.name.clone()));
-        items.extend(gone.collect::<Vec<_>>().into_iter().map(|(id, name)| Item {
-            label: name.into(),
-            keywords: keywords(&["device", "removed", "disconnect", "remote"]),
-            section: Some(YOUR_DEVICES.into()),
-            row: Rc::new(move |cx| removed_host_row(id, cx)),
+        items.extend(gone.collect::<Vec<_>>().into_iter().map(|(id, name)| {
+            let words = keywords(&["device", "removed", "disconnect", "remote"]);
+            Item::build(name, words, move |cx| removed_host_row(id, cx))
+                .in_section(Some(YOUR_DEVICES))
         }));
     }
 
     let controllers = &devices.trust().controllers;
     if controllers.is_empty() {
-        items.push(item("No devices yet", Some(CONTROLLERS), &[], |_| {
-            row_with_reset(
-                "No devices yet".into(),
-                (
-                    "Devices you approve can control this one and show up here".into(),
-                    Color::Muted,
-                ),
-                None,
-                div(),
+        items.push(item("No devices yet", Some(CONTROLLERS), &[], |cx| {
+            empty_state(
+                IconName::ShieldCheck,
+                "No devices yet",
+                "Devices you approve can control this one and show up here",
+                cx,
             )
         }));
     }
     items.extend(controllers.iter().map(|controller| {
         let id = controller.device_id;
-        Item {
-            label: controller.name.clone().into(),
-            keywords: keywords(&["revoke", "trusted", "remote", "control", "access"]),
-            section: Some(CONTROLLERS.into()),
-            row: Rc::new(move |cx| controller_row(id, cx)),
-        }
+        let words = keywords(&["revoke", "trusted", "remote", "control", "access"]);
+        Item::build(controller.name.clone(), words, move |cx| {
+            controller_row(id, cx)
+        })
+        .in_section(Some(CONTROLLERS))
     }));
     items
 }
@@ -128,15 +115,11 @@ fn item(
     words: &[&'static str],
     row: fn(&App) -> AnyElement,
 ) -> Item {
-    Item {
-        label: label.into(),
-        keywords: keywords(words)
-            .into_iter()
-            .chain(["devices".into()])
-            .collect(),
-        section: section.map(SharedString::from),
-        row: Rc::new(row),
-    }
+    let words = keywords(words)
+        .into_iter()
+        .chain(["devices".into()])
+        .collect();
+    Item::build(label, words, row).in_section(section)
 }
 
 fn keywords(words: &[&'static str]) -> Vec<SharedString> {
@@ -225,7 +208,7 @@ impl RenderOnce for NameRow {
             "Name".into(),
             (description.into(), Color::Muted),
             None,
-            div().w(px(180.)).child(input),
+            div().w(CONTROL_WIDTH).child(input),
         )
     }
 }
@@ -354,7 +337,7 @@ impl RenderOnce for DeviceRow {
                     .flex()
                     .items_center()
                     .gap(px(8.))
-                    .child(div().w(px(180.)).child(input))
+                    .child(div().w(CONTROL_WIDTH).child(input))
                     .child(
                         Button::new(element_id("rename-cancel", id))
                             .label("Cancel")
@@ -399,36 +382,12 @@ fn device_row(
             true => dot.bg(Color::Success.hsla(cx)),
             false => dot.border_1().border_color(colors.muted),
         });
-    div()
-        .flex()
-        .items_center()
-        .justify_between()
-        .gap(px(16.))
-        .py(px(10.))
-        .child(
-            div()
-                .flex_1()
-                .min_w_0()
-                .flex()
-                .flex_col()
-                .gap(px(1.))
-                .child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap(px(7.))
-                        .child(dot)
-                        .child(Text::new(device.name.clone()).truncate(true)),
-                )
-                .child(
-                    Text::new(description)
-                        .size(TextSize::Small)
-                        .color(color)
-                        .truncate(true),
-                ),
-        )
-        .child(div().flex_none().child(control))
-        .into_any_element()
+    let label = div().flex().items_center().gap(px(8.)).child(dot).child(
+        Text::new(device.name.clone())
+            .weight(FontWeight::MEDIUM)
+            .truncate(true),
+    );
+    setting_layout(label, (description, color), control)
 }
 
 // The row's description and its button: pairing, paired, or neither.
