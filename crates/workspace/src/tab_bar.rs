@@ -1,7 +1,4 @@
-use std::{
-    collections::HashMap,
-    time::{Duration, Instant},
-};
+use std::{collections::HashMap, time::Duration};
 
 use gpui::{
     AnyElement, App, AppContext, Bounds, Context, Div, Entity, Hsla, InteractiveElement,
@@ -12,8 +9,8 @@ use protocol::{DEFAULT_THREAD_TITLE, HarnessId, ThreadStatus};
 use theme::{ActiveTheme, ThemeColors};
 use thread_view::ThreadStatusIcon;
 use ui::{
-    Color, ContextMenu, Glide, Icon, IconName, IconSize, Menu, MenuItem, Side, Text, TextSize,
-    Tooltip, TooltipExt,
+    Color, ContextMenu, FrameClock, Glide, Icon, IconName, IconSize, Menu, MenuItem, Side, Text,
+    TextSize, Tooltip, TooltipExt,
 };
 
 use crate::{Location, TabId, Workspace};
@@ -21,13 +18,10 @@ use crate::{Location, TabId, Workspace};
 const TAB_HEIGHT: f32 = 28.;
 const TAB_WIDTH: f32 = 176.;
 const TAB_MIN_WIDTH: f32 = 96.;
-/// The space between two tabs, with the divider in its middle.
+// The space between two tabs, with the divider in its middle.
 const GAP: f32 = 5.;
 const ENTER: Duration = Duration::from_millis(180);
 const EXIT: Duration = Duration::from_millis(140);
-/// A slow frame (a thread view's first render) advances the animations by at most this, so
-/// they slow down instead of skipping to the end.
-const MAX_STEP: Duration = Duration::from_millis(1000 / 30);
 
 #[derive(IntoElement, Default)]
 pub struct TabBar {
@@ -91,22 +85,22 @@ impl Render for DraggedTab {
 #[derive(Clone, Copy)]
 struct Drag {
     id: TabId,
-    /// Where it would drop, among the tabs without it; `None` while outside the tab bar.
+    // Where it would drop, among the tabs without it; `None` while outside the tab bar.
     target: Option<usize>,
 }
 
 struct Ghost {
     tab: TabInfo,
-    /// The tab it shows after; `None` for the start.
+    // The tab it shows after; `None` for the start.
     after: Option<TabId>,
     since: Duration,
-    /// How much showed when it closed, for a tab closed while still growing in.
+    // How much showed when it closed, for a tab closed while still growing in.
     from: f32,
 }
 
 enum SlotKind {
     Tab(TabInfo),
-    /// The dragged tab's place, left empty while it follows the mouse.
+    // The dragged tab's place, left empty while it follows the mouse.
     Placeholder,
     Ghost(TabInfo),
 }
@@ -117,32 +111,21 @@ struct Slot {
     shown: f32,
 }
 
-/// Kept across frames to animate tabs growing in, shrinking away and sliding aside.
 #[derive(Default)]
 struct TabBarState {
     tabs: Vec<TabInfo>,
-    /// What was drawn last frame, closing tabs included.
+    // What was drawn last frame, closing tabs included.
     order: Vec<TabId>,
     entering: HashMap<TabId, Duration>,
     ghosts: Vec<Ghost>,
     drag: Option<Drag>,
-    /// The open tabs' layout bounds last frame, in drawn order.
     bounds: Vec<(TabId, Bounds<Pixels>)>,
-    clock: Duration,
-    last_frame: Option<Instant>,
+    clock: FrameClock,
 }
 
 impl TabBarState {
-    fn tick(&mut self, now: Instant) -> Duration {
-        if let Some(last) = self.last_frame {
-            self.clock += now.duration_since(last).min(MAX_STEP);
-        }
-        self.last_frame = Some(now);
-        self.clock
-    }
-
-    /// Takes in the workspace's tabs and returns what to draw, and whether the tabs moved
-    /// past each other since last frame.
+    // Takes in the workspace's tabs and returns what to draw, and whether the tabs moved
+    // past each other since last frame.
     fn sync(&mut self, tabs: Vec<TabInfo>, now: Duration, animate: bool) -> (Vec<Slot>, bool) {
         let is_open = |id: &TabId| tabs.iter().any(|tab| tab.id == *id);
         if !animate {
@@ -167,7 +150,10 @@ impl TabBarState {
                     .rev()
                     .find(|id| is_open(id) || self.ghosts.iter().any(|g| g.tab.id == **id))
                     .copied();
-                let from = self.entering.remove(id).map_or(1., |since| enter(now, since));
+                let from = self
+                    .entering
+                    .remove(id)
+                    .map_or(1., |since| enter(now, since));
                 self.ghosts.push(Ghost {
                     tab: tab.clone(),
                     after,
@@ -197,7 +183,10 @@ impl TabBarState {
             .iter()
             .map(|tab| Slot {
                 id: tab.id,
-                shown: self.entering.get(&tab.id).map_or(1., |since| enter(now, *since)),
+                shown: self
+                    .entering
+                    .get(&tab.id)
+                    .map_or(1., |since| enter(now, *since)),
                 kind: SlotKind::Tab(tab.clone()),
             })
             .collect();
@@ -242,7 +231,7 @@ impl TabBarState {
         !self.entering.is_empty() || !self.ghosts.is_empty()
     }
 
-    /// The dragged tab goes before the first tab whose middle is right of the mouse.
+    // The dragged tab goes before the first tab whose middle is right of the mouse.
     fn retarget(&mut self, id: TabId, position: Point<Pixels>, inside: bool) {
         let Some(drag) = self.drag.as_mut().filter(|drag| drag.id == id) else {
             return;
@@ -280,7 +269,7 @@ impl RenderOnce for TabBar {
             if !dragging {
                 state.drag = None;
             }
-            let now = state.tick(Instant::now());
+            let now = state.clock.tick();
             state.sync(infos, now, animate)
         });
         if state.read(cx).animating() {
@@ -384,7 +373,7 @@ impl RenderOnce for TabBar {
     }
 }
 
-/// No divider next to the active tab or the dragged tab's empty place.
+// No divider next to the active tab or the dragged tab's empty place.
 fn quiet_edge(slot: &Slot) -> bool {
     match &slot.kind {
         SlotKind::Tab(info) | SlotKind::Ghost(info) => info.active,
@@ -440,8 +429,8 @@ fn tab_infos(workspace: &Entity<Workspace>, cx: &App) -> Vec<TabInfo> {
         .collect()
 }
 
-/// A tab's place in the strip: its width and the gap before it scale with `shown`, so tabs
-/// grow in and shrink away, and the divider sits in the gap.
+// A tab's place in the strip: its width and the gap before it scale with `shown`, so tabs
+// grow in and shrink away, and the divider sits in the gap.
 fn slot_element(
     shown: f32,
     gap: f32,

@@ -1,9 +1,11 @@
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use gpui::{
     AnyElement, App, Bounds, Element, ElementId, GlobalElementId, InspectorElementId, IntoElement,
     LayoutId, Pixels, Point, Window, ease_out_quint, point,
 };
+
+use crate::FrameClock;
 
 const DURATION: Duration = Duration::from_millis(180);
 
@@ -35,36 +37,20 @@ impl Glide {
     }
 }
 
-/// A slow frame advances the slide by at most this, so it slows down instead of skipping.
-const MAX_STEP: Duration = Duration::from_millis(1000 / 30);
-
 #[derive(Default)]
 struct GlideState {
     origin: Option<Point<Pixels>>,
     from: Point<Pixels>,
-    elapsed: Option<Duration>,
-    last_frame: Option<Instant>,
+    clock: FrameClock,
+    since: Option<Duration>,
 }
 
 impl GlideState {
-    fn advance(&mut self, now: Instant, duration: Duration) {
-        let step = self
-            .last_frame
-            .map_or(Duration::ZERO, |last| now.duration_since(last).min(MAX_STEP));
-        self.last_frame = Some(now);
-        if let Some(elapsed) = &mut self.elapsed {
-            *elapsed += step;
-            if *elapsed >= duration {
-                self.elapsed = None;
-            }
-        }
-    }
-
     fn offset(&self, duration: Duration) -> Point<Pixels> {
-        let Some(elapsed) = self.elapsed else {
+        let Some(since) = self.since else {
             return Point::default();
         };
-        let t = elapsed.as_secs_f32() / duration.as_secs_f32();
+        let t = (self.clock.now() - since).as_secs_f32() / duration.as_secs_f32();
         if t.is_nan() || t >= 1. {
             return Point::default();
         }
@@ -104,32 +90,32 @@ impl Element for Glide {
         window: &mut Window,
         cx: &mut App,
     ) {
-        let now = Instant::now();
         // Scrolling moves the bounds too; only a change in layout should glide.
         let origin = bounds.origin - window.element_offset();
         let animate = self.animate && !cx.reduce_motion();
         let duration = self.duration;
-        let offset = window.with_element_state(
-            global_id.unwrap(),
-            |state: Option<GlideState>, window| {
+        let offset =
+            window.with_element_state(global_id.unwrap(), |state: Option<GlideState>, window| {
                 let mut state = state.unwrap_or_default();
-                state.advance(now, duration);
+                let now = state.clock.tick();
+                if state.since.is_some_and(|since| now - since >= duration) {
+                    state.since = None;
+                }
                 let drawn = state.offset(duration);
                 if let Some(last) = state.origin
                     && last != origin
                     && animate
                 {
                     state.from = last + drawn - origin;
-                    state.elapsed = Some(Duration::ZERO);
+                    state.since = Some(now);
                 }
                 state.origin = Some(origin);
                 let offset = state.offset(duration);
-                if state.elapsed.is_some() {
+                if state.since.is_some() {
                     window.request_animation_frame();
                 }
                 (offset, state)
-            },
-        );
+            });
         window.with_element_offset(offset, |window| self.child.prepaint(window, cx));
     }
 

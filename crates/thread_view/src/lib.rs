@@ -1,4 +1,5 @@
 mod access;
+mod arrival;
 mod attachments;
 mod blocks;
 mod command_menu;

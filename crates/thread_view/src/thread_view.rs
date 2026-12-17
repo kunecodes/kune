@@ -16,9 +16,9 @@ use gpui::{
 use markdown::Markdown;
 use model_picker::ModelPicker;
 use protocol::{
-    Access, ApprovalDecision, ApprovalId, AttachmentKind, ContentBlock, DEFAULT_THREAD_TITLE,
-    HarnessId, HarnessInfo, HostPath, Item, ItemId, ItemKind, ItemStatus, ProjectId, RunConfig,
-    Skill, ThreadId,
+    Access, Approval, ApprovalDecision, ApprovalId, AttachmentKind, ContentBlock,
+    DEFAULT_THREAD_TITLE, HarnessId, HarnessInfo, HostPath, Item, ItemId, ItemKind, ItemStatus,
+    ProjectId, RunConfig, Skill, ThreadId,
 };
 use settings::{ChatWidth, SendKey, Settings, SyncedSettings};
 use theme::ActiveTheme;
@@ -32,6 +32,7 @@ use crate::{
     AllowApproval, AllowApprovalForSession, CONTEXT, CycleAccess, DenyApproval, Interrupt,
     StopSession,
     access::{self, Flip},
+    arrival::{self, Arrivals, CardMotion},
     attachments::{self, Pending, PendingState, Thumbnail, Thumbnails},
     blocks::{self, Block, Fold, Folds},
     command_menu::{self, CommandMenu, Entry, Kind, MenuEvent, SKILL_ICON},
@@ -199,6 +200,7 @@ pub struct ThreadView {
     reset: bool,
     // Folds opening or closing; a closing one still shows until its motion ends.
     motion: HashMap<Fold, Motion>,
+    arrivals: Arrivals,
     heights: Heights,
     turn_status: Option<TurnStatus>,
     // The tail (item count, last item and its status) a running turn went idle at, and when.
@@ -218,6 +220,8 @@ pub struct ThreadView {
     answering: HashSet<ApprovalId>,
     // For the shown approval, when it asks questions.
     questions: Option<QuestionForm>,
+    // The shown approval, kept to draw its card while it leaves.
+    last_approval: Option<Approval>,
     sending: bool,
     error: Option<SharedString>,
     // In the composer, to go with the next message.
@@ -417,6 +421,7 @@ impl ThreadView {
             dirty: None,
             reset: true,
             motion: HashMap::new(),
+            arrivals: Arrivals::default(),
             heights: Heights::default(),
             turn_status: None,
             idle: None,
@@ -427,6 +432,7 @@ impl ThreadView {
             selection,
             answering: HashSet::new(),
             questions: None,
+            last_approval: None,
             sending: false,
             error: None,
             attachments: Vec::new(),
@@ -507,16 +513,24 @@ impl ThreadView {
     // syncs the list once.
     fn on_store_event(
         &mut self,
-        _: Entity<ThreadStore>,
+        store: Entity<ThreadStore>,
         event: &ThreadStoreEvent,
-        _: &mut Context<Self>,
+        cx: &mut Context<Self>,
     ) {
         match event {
             ThreadStoreEvent::Reset => {
                 self.markdown.clear();
+                self.arrivals.clear();
                 self.reset = true;
             }
-            ThreadStoreEvent::ItemsInserted { range } => self.mark_dirty(range.start),
+            ThreadStoreEvent::ItemsInserted { range } => {
+                self.mark_dirty(range.start);
+                if !cx.reduce_motion()
+                    && let Some(items) = store.read(cx).items().get(range.clone())
+                {
+                    self.arrivals.inserted(items);
+                }
+            }
             ThreadStoreEvent::ItemChanged { index } => self.mark_dirty(*index),
         }
     }
@@ -1370,18 +1384,36 @@ impl ThreadView {
         self.answer_shown(ApprovalDecision::Deny, cx);
     }
 
-    fn approval_card(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Option<ShelfItem> {
+    // While `leaving`, the card that was shown stays (answered, so its buttons are off) until
+    // its motion ends.
+    fn approval_card(
+        &mut self,
+        leaving: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Option<ShelfItem> {
         let Some(thread_id) = self.thread_id() else {
             self.questions = None;
+            self.last_approval = None;
             return None;
         };
         let approvals = self.store()?.read(cx).pending_approvals();
-        let Some(approval) = approvals.first().cloned() else {
-            self.questions = None;
-            return None;
-        };
         let count = approvals.len();
-        let busy = self.answering.contains(&approval.id);
+        let (approval, busy) = match approvals.first().cloned() {
+            Some(approval) => {
+                let busy = self.answering.contains(&approval.id);
+                self.last_approval = Some(approval.clone());
+                (approval, busy)
+            }
+            None => match self.last_approval.clone().filter(|_| leaving) {
+                Some(approval) => (approval, true),
+                None => {
+                    self.questions = None;
+                    self.last_approval = None;
+                    return None;
+                }
+            },
+        };
         if !approval.questions.is_empty() {
             if self.questions.as_ref().map(|form| form.approval_id) != Some(approval.id) {
                 self.questions = Some(QuestionForm::new(&approval, window, cx));
@@ -1718,6 +1750,14 @@ impl ThreadView {
         };
         let before = ix.checked_sub(1).and_then(|prev| self.blocks.get(prev));
         let after = self.blocks.get(ix + 1);
+        let arrived = match block {
+            Block::Item(_) | Block::Run { .. } => self.arrivals.item(items[block.items().start].id),
+            _ => None,
+        };
+        let content = match arrived {
+            Some(_) => arrival::rise(div().child(content), arrived).into_any_element(),
+            None => content,
+        };
         let row = column(content, cx)
             .pt(before.map_or(px(20.), |before| between(before, block)))
             .pb(after.map_or(px(20.), |after| between(block, after)));
@@ -1885,6 +1925,15 @@ impl ThreadView {
     }
 
     fn composer_card(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Div {
+        let store = self.store().map(|store| store.read(cx));
+        let pending = store
+            .filter(|_| self.thread_id().is_some())
+            .and_then(|store| Some(store.pending_approvals().first()?.id));
+        let loaded = store.is_some_and(|store| !store.is_loading());
+        let motion = self.arrivals.card(pending, loaded, !cx.reduce_motion());
+        let leaving = matches!(motion, CardMotion::Leaving(_));
+        let card = self.approval_card(leaving, window, cx);
+        let shelf = Shelf::new().tuck(composer::SHELF_TUCK).children(card);
         div()
             .flex()
             .flex_col()
@@ -1895,9 +1944,8 @@ impl ThreadView {
                     .flex()
                     .flex_col()
                     .child(
-                        Shelf::new()
-                            .tuck(composer::SHELF_TUCK)
-                            .children(self.approval_card(window, cx)),
+                        self.arrivals
+                            .card_frame(shelf, motion, composer::SHELF_TUCK),
                     )
                     .child(self.mention_menu.clone())
                     .child(self.command_menu.clone())
@@ -2054,7 +2102,8 @@ impl Render for ThreadView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let now = Instant::now();
         self.update_turn_status(now, cx);
-        if self.motion.values().any(|motion| !motion.done(now)) {
+        let arriving = self.arrivals.tick();
+        if arriving || self.motion.values().any(|motion| !motion.done(now)) {
             window.request_animation_frame();
         }
         let root = div()
