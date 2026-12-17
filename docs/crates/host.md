@@ -54,11 +54,12 @@ Each thread has one owner (`thread.rs`): a task that holds the thread's `ThreadS
 
 ## Commands
 
-- `CreateProject { root, name }`: `root` must be an absolute path to a directory, or the error is `InvalidRequest`. Projects don't have to be git repos. If `root` is inside a git work tree, the project gets the repo root from `git rev-parse --show-toplevel`. Otherwise (no repo, git not installed, or git failing) the project gets `root` itself. The root always has native separators (git prints `C:/…` on Windows). The name is the trimmed `name`, or the root's folder name if that's empty or missing. A root that's already a project is `InvalidState`. On success: stored, `ProjectAdded`, and `Reply::Project`.
+- `CreateProject { root, name }`: `root` must be an absolute path to a directory, or the error is `InvalidRequest`. Projects don't have to be git repos. If `root` is inside a git work tree, the project gets the repo root from `git rev-parse --show-toplevel`. Otherwise (no repo, git not installed, or git failing) the project gets `root` itself. The root always has native separators (git prints `C:/…` on Windows). The name is the trimmed `name`, or the root's folder name if that's empty or missing. A root that's already a project is `InvalidState`. `repo` is `git::repo_identity(root)`: `commit:<hash>` from `git rev-list --first-parent --max-parents=0 HEAD` (the same in every clone), else for a repo with no commits `remote:<host/owner/repo>` from `origin` (`https`, `ssh` and `git@host:` URLs alike, lowercase host, no `.git`), else `None`. At startup the host works it out again for every project and sends `ProjectUpdated` for those that changed (a folder that became a repo, or got its first commit). On success: stored, `ProjectAdded`, and `Reply::Project`.
 - `RemoveProject { project_id }`: `NotFound` if it doesn't exist. Otherwise it's deleted, then `ProjectRemoved`, then `Reply::Ok`. The project's threads and their events go too (`ON DELETE CASCADE`), and so do their owners, stopping any session. Clients drop the threads on `ProjectRemoved` through the shared reducer, so there are no separate `ThreadRemoved` events.
 - `GetProjectIcon { project_id }`: `NotFound` for an unknown project. Otherwise `Reply::ProjectIcon` with the best icon file in the project folder, or `None`. Read fresh each time, nothing cached (`project_icon.rs`, on `spawn_blocking`). It looks in the root and common folders (`public`, `static`, `app`, `src/app`, `assets`, `assets/logo`, `images`, `src-tauri/icons`, `.github`, `docs/public`, …, plus `public`, `static`, `app`, `src/app` and `assets` of each package under `apps/` and `packages/`, up to 32 each) for files named `favicon`, `icon`, `app-icon`, `logo`, `logomark` or `apple-touch-icon`, also with a `-` / `_` / `.` / `@` suffix (`favicon-32x32.png`, `logo.dev.svg`), in svg, png, ico, webp or jpg, non-empty and at most 512 KiB. The best is picked by name (in that order, exact before suffixed), then format (in that order), then folder (in that order).
 - `UploadAttachment { name, data }` (`attachments.rs`, on `spawn_blocking`): decodes the base64 and writes it to `<attachments_dir>/<uuid v7>/<name>`, a folder per upload so the file keeps its name (the agent sees it). The name is cut to its last path part, with characters Windows refuses replaced by `_`, trimmed of spaces and dots, at most 120 characters (keeping the extension), `attachment` if nothing's left. Over `MAX_ATTACHMENT` (10 MiB), or not base64, is `InvalidRequest`. The media type is sniffed from the bytes for PNG, JPEG, GIF and WebP, else guessed from the extension (a name claiming one of those four without its bytes is `application/octet-stream`), and `AttachmentKind::of` it is the kind. Replies `Reply::Attachment`. Nothing is cleaned up yet.
 - `GetAttachment { path }`: `Reply::AttachmentData` with the file's media type and base64 bytes. Only for files inside `attachments_dir` (both canonicalized), so a client can't read anything else off the host this way; anything else, or a missing file, is `NotFound`.
+- `SearchFiles { root, query, include_hidden }` and `ListDirectory { root, path }` (`files.rs`, on `spawn_blocking`): a project's files for clients on other devices, which can't read its folder themselves. `root` is a `FileRoot`: a project's root, or a thread's worktree (its project's root without one); unknown is `NotFound`. `SearchFiles` is `file_search::find` (see [file_search](file_search.md)), its paths relative and `/`-separated, as `Reply::Files`. `ListDirectory` lists the folder at the relative `path` (`file_search::list`: folders first, no `.git`) as `Reply::Directory`; any part of `path` that isn't a plain name (`..`, `.`, a drive or root on Windows) is `InvalidRequest`, a folder that can't be read `NotFound`.
 - `CreateThread { project_id, harness, title, worktree, config }`: `NotFound` if the project doesn't exist; `worktree: true` is `Unsupported` for now. The harness isn't checked here (`SendMessage` checks it). The thread gets the trimmed `title` or `DEFAULT_THREAD_TITLE`, `Idle`, not archived, no worktree, the `config` as given, and `created_at = updated_at = now`. Then it's stored, `ThreadCreated`, and `Reply::Thread`.
 - `RenameThread { thread_id, title }`: an empty title (after trimming) is `InvalidRequest`. `ArchiveThread { thread_id, archived }` sets the flag. For both, an unknown thread is `NotFound`. A real change bumps `updated_at`, is stored, sends `ThreadUpdated`, and replies `Reply::Thread`. A no-op (same title, already in that state) replies with the thread unchanged and sends nothing. Archiving also stops the thread's session, if its owner was started, before replying (the reply's thread is from before the stop); failing to stop is only logged.
 - `PinThread { thread_id, pinned }`: sets `pinned_at` to now, or clears it. Like the two above (`NotFound`, stored, `ThreadUpdated`, no-op if already in that state; pinning again keeps the first `pinned_at`), except it doesn't bump `updated_at`.
@@ -190,7 +191,9 @@ Schema: v1 `projects`; v2 `threads` (+ index on `project_id`); v3 `thread_events
 | `shared` | `Core`, `Shared`: store + `HostState` + event broadcast + harnesses + thread owners behind one lock |
 | `thread` | the thread owner, `ThreadHandle`, `ThreadCommand`, `Subscription` |
 | `commands` | `handle(command)` |
-| `git` | `run`, `toplevel` |
+| `requests` | `Requests`: each device's recent requests, so a resent one runs once |
+| `files` | `SearchFiles` / `ListDirectory`: `resolve` a `FileRoot`, `under` (a relative path kept inside it) |
+| `git` | `run`, `toplevel`, `repo_identity` |
 | `providers` | `RefreshHarnesses`, sign-in and out, updates: the harness statuses and the sign-in in progress |
 | `project_icon` | `find`: a project's icon file |
 | `attachments` | `store`, `read`, `exists`: uploaded attachments on disk; `file_name`, `media_type` |
@@ -201,7 +204,7 @@ Schema: v1 `projects`; v2 `threads` (+ index on `project_id`); v3 `thread_events
 ## Connections
 
 1. The first message must be `Hello`. Anything else gets `Rejected` (`InvalidRequest`) and the connection closes; an incompatible major version gets `Rejected` (`VersionMismatch`, from `ProtocolVersion::check`). Otherwise the host answers `Welcome` with `ProtocolVersion::CURRENT`, the identity's ID and name, and the crate version.
-2. Each `Request` runs in its own task, so a slow one (git) doesn't hold up the connection. Its `Response` and the events it causes can arrive in either order.
+2. Each `Request` runs in its own task, so a slow one (git) doesn't hold up the connection. Its `Response` and the events it causes can arrive in either order. The task outlives the connection, and the host remembers each device's requests (`requests.rs`, by `Hello`'s `device_id` and the `RequestId`, for 5 minutes, at most 4096 finished ones): a client resends what's pending after a reconnect (see [client](client.md#connecting)), and a request seen before isn't run again; it waits for the first run and answers with its outcome.
 3. `Subscribe { stream: Host }` sends a `HostSnapshot`, then forwards every `HostEvent`. Subscribing again sends a new snapshot and replaces the old subscription. If the connection falls more than 256 events behind, it sends a fresh snapshot instead of the missed events. `Unsubscribe { stream: Host }` stops the events.
 4. `Subscribe { stream: Thread, since }` starts a forwarding task for the thread, replacing any earlier one; `Unsubscribe` aborts it, and so does the connection closing. The task asks the owner to subscribe. The owner, between two events, makes a live receiver and the start of the stream:
    - `since: Some(n)` with `n` at or below the thread's seq, and no item still streaming: the stored events after `n`, as `ThreadEvent`s.
@@ -231,6 +234,8 @@ The task ends when the client drops its `tx` or the host stops.
 - `Unsubscribe` stopping events
 - projects and threads surviving a restart
 - shutdown closing connections
+- `SearchFiles` / `ListDirectory` on a project: matches and listings, a path climbing out refused
+- a request sent again on a new connection from the same device running once, both getting its reply
 
 `tests/approvals.rs`, with an asking `FakeHarness`:
 
@@ -271,7 +276,9 @@ The task ends when the client drops its `tx` or the host stops.
 Unit tests:
 
 - `store`: migrating once and reopening, rejecting a newer schema, a failed migration rolling back to the last good version, project upsert / order / lookup / delete, thread upsert / lookup, a thread needing its project, project delete cascading to threads, thread events in order / after a seq / refusing a duplicate seq / needing their thread / going with it, `thread_state` replaying and refusing a gap, the `json_valid` check, unreadable rows coming back as `Json` errors, `checkpoint` truncating the WAL.
-- `git`: `toplevel` from a subdirectory (native separators), failing outside a repo.
+- `requests`: a repeat (at once or later) getting the first run's answer without running again; another device's same ID running.
+- `files`: relative paths staying under the root.
+- `git`: remotes normalizing to host and path (and local paths not); clones sharing the root commit, a repo with no commits going by its remote, a folder outside git none; `toplevel` from a subdirectory (native separators), failing outside a repo.
 - `project_icon`: name ranking, nothing found (other icons don't count), name before format before folder, monorepo packages, skipping empty and oversized files.
 - `attachments`: storing under the original name in a folder of its own, reading back only what's inside the folder (not `..`, not the folder itself), refusing bad base64 and oversized uploads, safe names, media types trusting the bytes for images.
 - `harness::claude_code::wire`: attachments as an image block first and a list of paths after the text; an unreadable image only listed.
@@ -292,4 +299,4 @@ Tests need `git` on `PATH`.
 
 ## Dependencies
 
-[`protocol`](protocol.md), [`identity`](identity.md), `base64`, `rusqlite` (`bundled`), `serde`, `serde_json`, `tokio` (`rt-multi-thread`, `sync`, `macros`, `process`, `io-util`, `time`), `tracing`, `thiserror`, `which` (finding `claude` and `codex`), `ureq` and `rustls` (`ring`, not aws-lc-rs, which needs CMake and NASM to build on Windows; the latest Claude Code and Codex releases). Dev: `tempfile`, `tokio` (`time`).
+[`protocol`](protocol.md), [`identity`](identity.md), [`file_search`](file_search.md) (no default features: no GPUI), `base64`, `rusqlite` (`bundled`), `serde`, `serde_json`, `tokio` (`rt-multi-thread`, `sync`, `macros`, `process`, `io-util`, `time`), `tracing`, `thiserror`, `which` (finding `claude` and `codex`), `ureq` and `rustls` (`ring`, not aws-lc-rs, which needs CMake and NASM to build on Windows; the latest Claude Code and Codex releases). Dev: `tempfile`, `tokio` (`time`).

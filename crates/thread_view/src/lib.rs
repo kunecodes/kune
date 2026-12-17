@@ -5,6 +5,7 @@ mod blocks;
 mod command_menu;
 mod composer;
 mod context;
+mod device;
 mod mention_menu;
 mod motion;
 mod questions;

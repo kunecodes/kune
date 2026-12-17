@@ -14,9 +14,9 @@ use futures::{
 use gpui::{App, AppContext, AsyncApp, Entity, Image, ImageFormat, Task, WeakEntity};
 use protocol::{
     ApprovalDecision, ApprovalId, Attachment, ClientMessage, Command, ContentBlock, DeviceId,
-    ErrorCode, HarnessId, HarnessInfo, HostMessage, HostPath, Project, ProjectIcon, ProjectId,
-    ProtocolError, ProtocolVersion, Reply, RequestId, RunConfig, Seq, Skill, Stream, Thread,
-    ThreadId,
+    DirEntry, ErrorCode, FileMatches, FileRoot, HarnessId, HarnessInfo, HostMessage, HostPath,
+    Project, ProjectIcon, ProjectId, ProtocolError, ProtocolVersion, Reply, RequestId, RunConfig,
+    Seq, Skill, Stream, Thread, ThreadId,
 };
 use tokio::sync::mpsc::{self, error::TrySendError};
 
@@ -65,10 +65,17 @@ struct Inner {
 #[derive(Default)]
 struct State {
     outbox: Option<mpsc::Sender<ClientMessage>>,
-    pending: HashMap<RequestId, oneshot::Sender<Result<Reply, ClientError>>>,
+    pending: HashMap<RequestId, Pending>,
     /// Set from `Welcome` until the connection closes.
     connected: bool,
     threads: HashMap<ThreadId, WeakEntity<ThreadStore>>,
+}
+
+// Kept across a reconnect and sent again with the same ID: the host answers a repeat from
+// what it remembers instead of running the command twice.
+struct Pending {
+    command: Command,
+    reply: oneshot::Sender<Result<Reply, ClientError>>,
 }
 
 impl Client {
@@ -129,6 +136,7 @@ impl Client {
     pub(crate) fn stop(&self, cx: &mut App) {
         drop(self.inner.run.borrow_mut().take());
         self.inner.disconnect();
+        self.inner.fail_pending();
         let error = ClientError::Disconnected;
         self.inner.status.update(cx, |status, cx| {
             *status = ConnectionStatus::Disconnected { error };
@@ -228,25 +236,24 @@ impl Client {
     }
 
     /// Sends `command` and resolves with the `Response` carrying the same `RequestId`. Fails
-    /// right away while there's no connection, and with `Timeout` if no reply comes.
+    /// right away while there's no connection, and with `Timeout` if no reply comes. A request
+    /// on its way when the connection drops goes again after the next `Welcome`.
     pub fn request(&self, command: Command, cx: &App) -> Task<Result<Reply, ClientError>> {
         let Some(outbox) = self.inner.state.borrow().outbox.clone() else {
             return Task::ready(Err(ClientError::Disconnected));
         };
         let id = RequestId::generate();
         let (reply_tx, reply_rx) = oneshot::channel();
-        self.inner.state.borrow_mut().pending.insert(id, reply_tx);
+        let pending = Pending {
+            command: command.clone(),
+            reply: reply_tx,
+        };
+        self.inner.state.borrow_mut().pending.insert(id, pending);
         let timeout = cx.background_executor().timer(REQUEST_TIMEOUT);
         let inner = self.inner.clone();
         cx.spawn(async move |_| {
-            if outbox
-                .send(ClientMessage::Request { id, command })
-                .await
-                .is_err()
-            {
-                inner.state.borrow_mut().pending.remove(&id);
-                return Err(ClientError::Disconnected);
-            }
+            // A connection that closed in the meantime is fine: the next `Welcome` sends it.
+            _ = outbox.send(ClientMessage::Request { id, command }).await;
             match future::select(reply_rx, timeout).await {
                 Either::Left((Ok(result), _)) => result,
                 Either::Left((Err(oneshot::Canceled), _)) => Err(ClientError::Disconnected),
@@ -430,6 +437,40 @@ impl Client {
     }
 
     // Empty from a host too old to list them.
+    pub fn search_files(
+        &self,
+        root: FileRoot,
+        query: String,
+        include_hidden: bool,
+        cx: &App,
+    ) -> Task<Result<FileMatches, ClientError>> {
+        let command = Command::SearchFiles {
+            root,
+            query,
+            include_hidden,
+        };
+        self.request_as(command, cx, |reply| match reply {
+            Reply::Files { files } => Some(files),
+            _ => None,
+        })
+    }
+
+    pub fn list_directory(
+        &self,
+        root: FileRoot,
+        path: String,
+        cx: &App,
+    ) -> Task<Result<Vec<DirEntry>, ClientError>> {
+        self.request_as(
+            Command::ListDirectory { root, path },
+            cx,
+            |reply| match reply {
+                Reply::Directory { entries } => Some(entries),
+                _ => None,
+            },
+        )
+    }
+
     pub fn list_skills(
         &self,
         harness: HarnessId,
@@ -558,7 +599,7 @@ impl Inner {
 
     fn resolve(&self, id: RequestId, result: Result<Reply, ProtocolError>) {
         match self.state.borrow_mut().pending.remove(&id) {
-            Some(reply) => _ = reply.send(result.map_err(ClientError::Command)),
+            Some(pending) => _ = pending.reply.send(result.map_err(ClientError::Command)),
             None => tracing::debug!(?id, "response to an unknown or timed-out request"),
         }
     }
@@ -598,12 +639,25 @@ impl Inner {
             .collect()
     }
 
-    /// Dropping the pending senders fails their requests with `Disconnected`.
     fn disconnect(&self) {
         let mut state = self.state.borrow_mut();
         state.outbox = None;
         state.connected = false;
-        state.pending.clear();
+    }
+
+    /// Dropping the pending senders fails their requests with `Disconnected`.
+    fn fail_pending(&self) {
+        self.state.borrow_mut().pending.clear();
+    }
+
+    fn pending_requests(&self) -> Vec<ClientMessage> {
+        let state = self.state.borrow();
+        (state.pending.iter())
+            .map(|(id, pending)| ClientMessage::Request {
+                id: *id,
+                command: pending.command.clone(),
+            })
+            .collect()
     }
 }
 
@@ -633,6 +687,7 @@ async fn run(transport: Box<dyn Transport>, info: ClientInfo, inner: Rc<Inner>, 
                 let error = ClientError::Rejected(error);
                 inner.set_status(ConnectionStatus::Disconnected { error }, cx);
                 if fatal {
+                    inner.fail_pending();
                     return;
                 }
             }
@@ -682,6 +737,16 @@ async fn session(
                 inner.state.borrow_mut().connected = true;
                 inner.set_status(ConnectionStatus::Connected { host_id, host_name }, cx);
                 if subscribe_all(inner, &tx, cx).await.is_err() {
+                    break Ended::Closed { welcomed };
+                }
+                let mut resent = Ok(());
+                for request in inner.pending_requests() {
+                    resent = tx.send(request).await;
+                    if resent.is_err() {
+                        break;
+                    }
+                }
+                if resent.is_err() {
                     break Ended::Closed { welcomed };
                 }
             }
@@ -985,16 +1050,15 @@ mod tests {
     }
 
     #[gpui::test]
-    async fn disconnect_fails_pending_and_reconnects(cx: &mut TestAppContext) {
+    async fn disconnect_resends_pending_and_reconnects(cx: &mut TestAppContext) {
         let (transport, mut host) = start(cx);
         connect(&mut host, cx);
 
         let request = cx.update(|cx| Client::local(cx).list_harnesses(cx));
         cx.run_until_parked();
-        host.request_id();
+        let id = host.request_id();
         let mut next = transport.push();
         drop(host);
-        assert_eq!(request.await, Err(ClientError::Disconnected));
         cx.run_until_parked();
         assert_eq!(status(cx), ConnectionStatus::Reconnecting { attempt: 1 });
 
@@ -1006,6 +1070,10 @@ mod tests {
         connect(&mut next, cx);
         assert!(matches!(status(cx), ConnectionStatus::Connected { .. }));
         assert_eq!(transport.attempts(), 2);
+
+        assert_eq!(next.request_id(), id, "sent again under the same ID");
+        next.respond(id, Ok(Reply::Harnesses { harnesses: vec![] }));
+        assert_eq!(request.await, Ok(vec![]));
     }
 
     fn project(name: &str) -> Project {
@@ -1014,6 +1082,7 @@ mod tests {
             name: name.into(),
             root: format!("/repos/{name}").into(),
             created_at: protocol::Timestamp(0),
+            repo: None,
         }
     }
 
@@ -1220,10 +1289,9 @@ mod tests {
         host.send(HostMessage::ThreadSnapshot { thread_id, state });
         let pending = cx.update(|cx| Client::local(cx).list_harnesses(cx));
         cx.run_until_parked();
-        host.request_id();
+        let id = host.request_id();
 
         drop(host);
-        assert_eq!(pending.await, Err(ClientError::Disconnected));
         cx.run_until_parked();
         assert_eq!(status(cx), ConnectionStatus::Reconnecting { attempt: 1 });
 
@@ -1243,8 +1311,10 @@ mod tests {
 
         connect(&mut next, cx);
         assert_eq!(next.subscribed_thread(thread_id), Some(Seq(5)));
+        assert_eq!(next.request_id(), id);
         assert!(next.rx.try_recv().is_err());
         assert!(matches!(status(cx), ConnectionStatus::Connected { .. }));
         assert!(!store.read_with(cx, |store, _| store.is_loading()));
+        drop(pending);
     }
 }

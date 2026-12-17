@@ -20,10 +20,11 @@ pub use ids::{
 pub use message::{ClientMessage, HostMessage, Stream};
 pub use model::{
     Access, Approval, ApprovalDecision, Attachment, AttachmentKind, Compaction, CompactionTrigger,
-    ContentBlock, ContextUsage, DEFAULT_THREAD_TITLE, Effort, EndReason, HarnessAccount,
-    HarnessActivity, HarnessId, HarnessInfo, HarnessStatus, HostPath, Item, ItemKind, ItemStatus,
-    MAX_ATTACHMENT, ModelInfo, Project, ProjectIcon, Question, QuestionOption, RunConfig, Session,
-    Skill, SkillScope, Thread, ThreadStatus, ToolCall, ToolKind, TurnOutcome, Usage, Worktree,
+    ContentBlock, ContextUsage, DEFAULT_THREAD_TITLE, DirEntry, Effort, EndReason, FileMatches,
+    FileRoot, HarnessAccount, HarnessActivity, HarnessId, HarnessInfo, HarnessStatus, HostPath,
+    Item, ItemKind, ItemStatus, MAX_ATTACHMENT, ModelInfo, Project, ProjectIcon, Question,
+    QuestionOption, RunConfig, Session, Skill, SkillScope, Thread, ThreadStatus, ToolCall,
+    ToolKind, TurnOutcome, Usage, Worktree,
 };
 pub use state::{ActiveTurn, Gap, HostState, ThreadState};
 pub use version::ProtocolVersion;

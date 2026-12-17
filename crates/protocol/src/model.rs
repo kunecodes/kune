@@ -318,6 +318,10 @@ pub struct Project {
     pub name: String,
     pub root: HostPath,
     pub created_at: Timestamp,
+    // Added in 0.18. The same repository on every device (`commit:<root commit>`, else
+    // `remote:<host/owner/repo>`), so clients show its copies as one project. `None` outside git.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub repo: Option<String>,
 }
 
 /// An image file found in a project's folder: its favicon, logo or app icon.
@@ -422,6 +426,33 @@ pub struct Skill {
     pub description: Option<String>,
     #[serde(default)]
     pub scope: SkillScope,
+}
+
+// Added in 0.17. The folder a file command looks in: a project's, or a thread's (its worktree
+// when it has one).
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum FileRoot {
+    Project { project_id: ProjectId },
+    Thread { thread_id: ThreadId },
+}
+
+// Paths are relative to the root, `/`-separated. `hidden` has one flag per path.
+#[derive(Clone, Default, PartialEq, Eq, Debug, Serialize, Deserialize)]
+pub struct FileMatches {
+    pub paths: Vec<String>,
+    pub hidden: Vec<bool>,
+    /// More files matched than were sent.
+    pub truncated: bool,
+    /// Part of the folder couldn't be read.
+    pub incomplete: bool,
+}
+
+#[derive(Clone, PartialEq, Eq, Debug, Serialize, Deserialize)]
+pub struct DirEntry {
+    pub name: String,
+    pub directory: bool,
+    pub hidden: bool,
 }
 
 #[derive(Clone, Copy, Default, PartialEq, Eq, Hash, Debug, Serialize, Deserialize)]

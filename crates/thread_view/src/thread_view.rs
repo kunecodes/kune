@@ -1,6 +1,7 @@
 use std::{
     collections::{HashMap, HashSet},
     path::PathBuf,
+    rc::Rc,
     sync::Arc,
     time::{Duration, Instant},
 };
@@ -19,8 +20,8 @@ use markdown::Markdown;
 use model_picker::ModelPicker;
 use protocol::{
     Access, Approval, ApprovalDecision, ApprovalId, AttachmentKind, ContentBlock,
-    DEFAULT_THREAD_TITLE, HarnessId, HarnessInfo, HostPath, Item, ItemId, ItemKind, ItemStatus,
-    ProjectId, RunConfig, Skill, ThreadId,
+    DEFAULT_THREAD_TITLE, FileRoot, HarnessId, HarnessInfo, HostPath, Item, ItemId, ItemKind,
+    ItemStatus, ProjectId, RunConfig, Skill, ThreadId,
 };
 use settings::{ChatWidth, SendKey, Settings, SyncedSettings};
 use theme::ActiveTheme;
@@ -39,8 +40,8 @@ use crate::{
     blocks::{self, Block, Fold, Folds},
     command_menu::{self, CommandMenu, Entry, Kind, MenuEvent, SKILL_ICON},
     composer::{self, SendMode, Shape},
-    context,
-    mention_menu::{FilePicked, MentionMenu},
+    context, device,
+    mention_menu::{FilePicked, FileSource, MentionMenu},
     motion::{self, Heights, Measured, Motion},
     questions::QuestionForm,
     timeline::{self, MessageKey, Timeline, TurnStatus},
@@ -65,6 +66,8 @@ pub enum ThreadViewEvent {
         project_id: ProjectId,
         thread_id: ThreadId,
     },
+    // The draft moved to another device's copy of its project.
+    Moved,
 }
 
 #[derive(Clone)]
@@ -240,6 +243,8 @@ pub struct ThreadView {
     fresh: bool,
     chat_layout: ChatLayout,
     focus_handle: FocusHandle,
+    // The host's store and connection; a draft moving to another device follows the new ones.
+    host_subscriptions: [Subscription; 2],
     _subscriptions: Vec<Subscription>,
 }
 
@@ -362,8 +367,6 @@ impl ThreadView {
                     this.focus_composer(window, cx);
                 },
             ),
-            cx.observe(&host_store, |_, _, cx| cx.notify()),
-            cx.observe(&status, |_, _, cx| cx.notify()),
             cx.observe_global::<SyncedSettings>(|this, cx| {
                 let submit_on_enter = cx.settings().send_key == SendKey::Enter;
                 (this.composer).update(cx, |input, _| input.set_submit_on_enter(submit_on_enter));
@@ -382,12 +385,10 @@ impl ThreadView {
                 window,
                 |this, _, event, window, cx| match event {
                     TextInputEvent::Submitted => this.send(cx),
-                    // Files are searched on this device, so not for another device's host.
-                    TextInputEvent::WordTriggered('@') if !this.is_local(cx) => (this.composer)
-                        .update(cx, |input, cx| input.insert_text("@", window, cx)),
                     TextInputEvent::WordTriggered('@') => {
-                        let root = this.root(cx).map(PathBuf::from);
-                        this.mention_menu.update(cx, |menu, cx| menu.open(root, cx))
+                        let source = this.file_source(cx);
+                        this.mention_menu
+                            .update(cx, |menu, cx| menu.open(source, cx))
                     }
                     TextInputEvent::WordTriggered('/') => {
                         let commands = this.slash_commands(cx);
@@ -413,6 +414,7 @@ impl ThreadView {
                 },
             ),
         ];
+        let host_subscriptions = Self::follow_host(&host_store, &status, cx);
 
         Self {
             mode,
@@ -451,8 +453,63 @@ impl ThreadView {
             fresh: false,
             chat_layout: ChatLayout::read(cx),
             focus_handle: cx.focus_handle(),
+            host_subscriptions,
             _subscriptions,
         }
+    }
+
+    fn follow_host(
+        host_store: &Entity<HostStore>,
+        status: &Entity<ConnectionStatus>,
+        cx: &mut Context<Self>,
+    ) -> [Subscription; 2] {
+        [
+            cx.observe(host_store, |_, _, cx| cx.notify()),
+            cx.observe(status, |_, _, cx| cx.notify()),
+        ]
+    }
+
+    // Moves a draft to the same project's copy on another device. What's typed stays; attached
+    // files were uploaded to the old host, so they go.
+    fn move_draft(&mut self, project_id: ProjectId, cx: &mut Context<Self>) {
+        let Mode::Draft(draft) = &mut self.mode else {
+            return;
+        };
+        if draft.project_id == project_id {
+            return;
+        }
+        let client = Client::for_project(project_id, cx);
+        draft.project_id = project_id;
+        self.host_store = client.host_store();
+        self.status = client.status();
+        self.client = client;
+        self.host_subscriptions = Self::follow_host(&self.host_store, &self.status, cx);
+        self.attachments.clear();
+        self.error = None;
+        cx.emit(ThreadViewEvent::Moved);
+        cx.notify();
+    }
+
+    fn device_chip(&self, radius: Pixels, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let hosts = Hosts::global(cx);
+        let hosts = hosts.read(cx);
+        hosts.remote_ids().next()?;
+        let project_id = match &self.mode {
+            Mode::Draft(draft) => Some(draft.project_id),
+            Mode::Thread(opened) => (self.host_store.read(cx).thread(opened.thread_id))
+                .map(|thread| thread.project_id),
+        };
+        let group = project_id.and_then(|id| hosts.group_of(id, cx));
+        let places = device::places(hosts, group.as_ref(), cx);
+        let on_pick = matches!(self.mode, Mode::Draft(_)).then(|| {
+            let view = cx.entity().downgrade();
+            Rc::new(move |project_id, _: &mut Window, cx: &mut App| {
+                view.update(cx, |this, cx| this.move_draft(project_id, cx))
+                    .ok();
+            }) as device::OnPick
+        });
+        let current = self.client.host_id();
+        Some(device::chip(places, current, radius, on_pick, cx))
     }
 
     fn open(client: &Client, thread_id: ThreadId, cx: &mut Context<Self>) -> Opened {
@@ -678,6 +735,20 @@ impl ThreadView {
             }
         };
         Some(host.project(project_id)?.root.to_string())
+    }
+
+    fn file_source(&self, cx: &App) -> Option<FileSource> {
+        if self.is_local(cx) {
+            return self.root(cx).map(|root| FileSource::Local(root.into()));
+        }
+        let root = match self.target() {
+            ThreadTarget::Draft(project_id) => FileRoot::Project { project_id },
+            ThreadTarget::Thread(thread_id) => FileRoot::Thread { thread_id },
+        };
+        Some(FileSource::Host {
+            client: self.client.clone(),
+            root,
+        })
     }
 
     fn update_turn_status(&mut self, now: Instant, cx: &mut Context<Self>) {
@@ -1983,13 +2054,15 @@ impl ThreadView {
             .map(context::meter);
         let picker = self.model_picker(px(8.), cx);
         let access = self.access_trigger(px(8.), window, cx);
+        let device = self.device_chip(px(8.), cx);
         div()
             .flex()
             .items_center()
-            .justify_end()
             .gap(px(2.))
             .pt(px(4.))
             .px(px(4.))
+            .children(device)
+            .child(div().flex_1())
             .children(picker)
             .children(access)
             .children(context)

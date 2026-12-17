@@ -5,9 +5,9 @@ use std::path::Path;
 use common::*;
 use identity::Identity;
 use protocol::{
-    ClientMessage, Command, DEFAULT_THREAD_TITLE, ErrorCode, HarnessId, HostEvent, HostMessage,
-    HostState, ProjectIcon, ProjectId, ProtocolVersion, Reply, Stream, ThreadId, ThreadState,
-    ThreadStatus,
+    ClientMessage, Command, DEFAULT_THREAD_TITLE, DeviceId, ErrorCode, FileRoot, HarnessId,
+    HostEvent, HostMessage, HostState, ProjectIcon, ProjectId, ProtocolVersion, Reply, RequestId,
+    Stream, ThreadId, ThreadState, ThreadStatus,
 };
 
 #[tokio::test]
@@ -465,4 +465,118 @@ async fn shutdown_closes_connections() {
     host.shutdown().await;
     assert!(client.recv().await.is_none());
     assert!(Client::raw(&host).recv().await.is_none());
+}
+
+#[tokio::test]
+async fn searches_and_lists_a_projects_files() {
+    let (_dir, host) = start();
+    let mut client = Client::connect(&host).await;
+    let (root, project) = project_in_plain_dir(&mut client).await;
+    std::fs::create_dir(root.path().join("src")).unwrap();
+    std::fs::write(root.path().join("src/main.rs"), "").unwrap();
+    std::fs::write(root.path().join(".env"), "").unwrap();
+    std::fs::write(root.path().join("README.md"), "").unwrap();
+    let files = FileRoot::Project {
+        project_id: project.id,
+    };
+
+    let search = |query: &str, include_hidden| Command::SearchFiles {
+        root: files,
+        query: query.into(),
+        include_hidden,
+    };
+    match client.request(search("main", false)).await.unwrap() {
+        Reply::Files { files } => assert_eq!(files.paths, ["src/main.rs"]),
+        other => panic!("expected files, got {other:?}"),
+    }
+    match client.request(search("", true)).await.unwrap() {
+        Reply::Files { files } => assert_eq!(files.paths.len(), 3),
+        other => panic!("expected files, got {other:?}"),
+    }
+
+    let list = |path: &str| Command::ListDirectory {
+        root: files,
+        path: path.into(),
+    };
+    match client.request(list("")).await.unwrap() {
+        Reply::Directory { entries } => {
+            let names: Vec<_> = entries
+                .iter()
+                .map(|e| (e.name.as_str(), e.directory))
+                .collect();
+            assert_eq!(
+                names,
+                [("src", true), (".env", false), ("README.md", false)]
+            );
+            assert!(entries[1].hidden);
+        }
+        other => panic!("expected a directory, got {other:?}"),
+    }
+    match client.request(list("src")).await.unwrap() {
+        Reply::Directory { entries } => assert_eq!(entries[0].name, "main.rs"),
+        other => panic!("expected a directory, got {other:?}"),
+    }
+    let error = client.request(list("../..")).await.unwrap_err();
+    assert_eq!(error.code, ErrorCode::InvalidRequest);
+    let error = client.request(list("missing")).await.unwrap_err();
+    assert_eq!(error.code, ErrorCode::NotFound);
+    let missing = FileRoot::Project {
+        project_id: ProjectId::generate(),
+    };
+    let error = (client.request(Command::ListDirectory {
+        root: missing,
+        path: String::new(),
+    }))
+    .await
+    .unwrap_err();
+    assert_eq!(error.code, ErrorCode::NotFound);
+    host.shutdown().await;
+}
+
+#[tokio::test]
+async fn a_request_sent_again_runs_once() {
+    let (_dir, host) = start();
+    let mut client = Client::connect(&host).await;
+    let (_root, project) = project_in_plain_dir(&mut client).await;
+    let id = RequestId::generate();
+    let command = Command::CreateThread {
+        project_id: project.id,
+        harness: HarnessId::new("fake"),
+        title: Some("Once".into()),
+        worktree: false,
+        config: Default::default(),
+    };
+    let device_id = DeviceId::generate();
+    let mut replies = Vec::new();
+    // The second copy goes on a new connection from the same device, as after a reconnect.
+    for _ in 0..2 {
+        let mut client = Client::raw(&host);
+        client
+            .send(ClientMessage::Hello {
+                version: ProtocolVersion::CURRENT,
+                device_id,
+                client_name: "test".into(),
+                client_version: "0.0.0".into(),
+            })
+            .await;
+        assert!(matches!(client.next().await, HostMessage::Welcome { .. }));
+        client
+            .send(ClientMessage::Request {
+                id,
+                command: command.clone(),
+            })
+            .await;
+        loop {
+            if let HostMessage::Response { id: got, result } = client.next().await
+                && got == id
+            {
+                replies.push(result);
+                break;
+            }
+        }
+    }
+    assert_eq!(replies[0], replies[1]);
+    let state = client.subscribe().await;
+    assert_eq!(state.threads.len(), 1);
+    host.shutdown().await;
 }

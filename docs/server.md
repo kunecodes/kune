@@ -88,9 +88,11 @@ Errors are `{ error, error_description }`: `invalid_request` (400), `invalid_gra
 
 - **Binary messages** are `RelayFrame`s ([protocol](crates/protocol.md#relay-format)), at most the 38-byte header plus 64 KiB. The relay checks the version and that `from` is the connection's device, then forwards the bytes unchanged to `to` if it's one of the same account's connected devices. Otherwise it answers `{ type: "undeliverable", device_id, channel }` (the raw channel field). Frames with a forged `from` are dropped. The payload is end-to-end encrypted ([relay](crates/relay.md)); the server never sees it.
 - **Text messages** are JSON.
-  - On connect the relay sends `{ type: "ready", device_id, peers: [{ device_id, accepting }] }`.
-  - The device sends `{ type: "status", accepting }`; presence changes go to the account's other connected devices as `{ type: "presence", device_id, online, accepting }`.
-- **Close codes**: a device connecting again closes its older connection with 4000; signing out (`DELETE /api/devices/:id`, logout) closes it with 4001.
+  - On connect the relay sends `{ type: "ready", device_id, peers: [{ device_id, accepting, connection }] }`.
+  - The device sends `{ type: "status", accepting }`; presence changes go to the account's other connected devices as `{ type: "presence", device_id, online, accepting, connection }`.
+  - `connection` is a number that's new for every WebSocket a device opens. A peer whose `connection` changed came back without its channels, so the others end theirs with it.
+- **Never a lost frame**: a channel's Noise session can't go on past a missing frame. Bun drops sends once a socket has 16 MiB waiting (`backpressureLimit`); the relay closes that socket instead (`closeOnBackpressureLimit`, and code 4002 if a send still comes back dropped). Its peers see it go offline and end their channels with it.
+- **Close codes**: a device connecting again closes its older connection with 4000; signing out (`DELETE /api/devices/:id`, logout) closes it with 4001; falling 16 MiB behind closes it with 4002.
 - Bun pings idle connections and drops them after 120 s.
 
 ## Tests
@@ -98,7 +100,8 @@ Errors are `{ error, error_description }`: `invalid_request` (400), `invalid_gra
 `test/support.ts` rebuilds the schema once per run and holds the shared app and sign-in helpers. `test/relay.test.ts` serves the app on a free port and checks:
 
 - the relay needs a valid token;
-- frames are forwarded between an account's devices and presence is reported, including through `/api/devices`;
+- frames are forwarded between an account's devices and presence is reported, including through `/api/devices`, with a new `connection` when a device connects again;
+- a device whose frames Bun drops is closed with 4002 (with stand-in sockets whose `sendBinary` returns 0);
 - a forged `from` is dropped and an offline device is reported undeliverable;
 - other accounts' devices are unreachable;
 - signing out and connecting again close the connection with their codes.

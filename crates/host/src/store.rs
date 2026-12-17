@@ -206,6 +206,7 @@ mod tests {
             name: name.into(),
             root: format!("/src/{name}").into(),
             created_at: Timestamp(1),
+            repo: None,
         }
     }
 

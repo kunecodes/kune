@@ -1,6 +1,6 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { serve } from "../src/app.ts";
-import { HEADER_LEN, uuidBytes } from "../src/relay.ts";
+import { CLOSE_BEHIND, HEADER_LEN, Relay, uuidBytes } from "../src/relay.ts";
 import { api, app, device, relay, signIn } from "./support.ts";
 
 let server: ReturnType<typeof Bun.serve>;
@@ -95,8 +95,10 @@ describe("relay", () => {
         expect((await pa.control("ready")).peers).toEqual([]);
 
         const pb = await Peer.open(b.access_token);
-        expect((await pb.control("ready")).peers).toEqual([{ device_id: A, accepting: false }]);
-        await pa.control("presence", (m) => m.device_id === B && m.online);
+        const [peerA] = (await pb.control("ready")).peers;
+        expect(peerA).toEqual({ device_id: A, accepting: false, connection: expect.any(Number) });
+        const online = await pa.control("presence", (m) => m.device_id === B && m.online);
+        expect(online.connection).toBeGreaterThan(peerA.connection);
 
         pb.socket.send(JSON.stringify({ type: "status", accepting: true }));
         await pa.control("presence", (m) => m.device_id === B && m.accepting);
@@ -115,9 +117,40 @@ describe("relay", () => {
         expect(await pa.control("undeliverable")).toEqual({ type: "undeliverable", device_id: C, channel: 42 });
         expect(pb.frames).toHaveLength(1);
 
-        pb.socket.close();
+        // B connecting again shows up as a new connection, so A drops B's old channels.
+        const again = await Peer.open(b.access_token);
+        await pa.control("presence", (m) => m.device_id === B && m.online && m.connection > online.connection);
+        again.socket.close();
         await pa.control("presence", (m) => m.device_id === B && !m.online);
         pa.socket.close();
+    });
+
+    test("a device whose frames Bun drops is cut off", () => {
+        // Bun drops a send past the backpressure limit (`sendBinary` returns 0); real sockets
+        // can't be made to fill up reliably, so these stand in for them.
+        const local = new Relay(null as any);
+        const fake = (deviceId: string, sendBinary: () => number) => {
+            const socket = {
+                data: { userId: "u", deviceId, deviceBytes: uuidBytes(deviceId), accepting: true, connection: 1 },
+                sent: [] as string[],
+                closed: null as number | null,
+                sendText(text: string) {
+                    this.sent.push(text);
+                },
+                sendBinary,
+                close(code: number) {
+                    this.closed = code;
+                },
+            };
+            return socket;
+        };
+        const a = fake(A, () => 1);
+        const b = fake(B, () => 0);
+        local.websocket.open!(a as any);
+        local.websocket.open!(b as any);
+        local.websocket.message!(a as any, Buffer.from(frame(B, A, 1, [1])));
+        expect(b.closed).toBe(CLOSE_BEHIND);
+        expect(a.closed).toBeNull();
     });
 
     test("other accounts' devices are unreachable", async () => {

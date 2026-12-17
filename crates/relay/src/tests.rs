@@ -7,7 +7,7 @@ use tokio::{sync::mpsc, time::timeout};
 
 use crate::{
     Connection, DialError, DialTarget, Node, NodeConfig, NodeEvent, PairingCode,
-    link::{Inbound, Outbound},
+    link::{Inbound, Outbound, Peer},
 };
 
 struct Device {
@@ -78,7 +78,7 @@ fn echo_host() -> Connection {
 
 // Stands in for the server: forwards frames between the devices it knows and reports the rest
 // as undeliverable, like `server/src/relay.ts`.
-async fn connect(devices: &[&Device]) {
+async fn connect(devices: &[&Device]) -> Vec<(DeviceId, mpsc::Sender<Inbound>)> {
     let mut inboxes = Vec::new();
     let (all_tx, mut all_rx) = mpsc::channel::<(DeviceId, Outbound)>(1024);
     for device in devices {
@@ -97,6 +97,7 @@ async fn connect(devices: &[&Device]) {
         });
         inboxes.push((id, inbound_tx));
     }
+    let senders = inboxes.clone();
     tokio::spawn(async move {
         while let Some((from, message)) = all_rx.recv().await {
             let Outbound::Frame(bytes) = message else {
@@ -124,6 +125,35 @@ async fn connect(devices: &[&Device]) {
             tokio::task::yield_now().await;
         }
     }
+    senders
+}
+
+fn peer(device_id: DeviceId, online: bool, accepting: bool, connection: u64) -> Peer {
+    Peer {
+        presence: crate::Presence {
+            device_id,
+            online,
+            accepting,
+        },
+        connection,
+    }
+}
+
+async fn pair(host: &mut Device, client: &Device) {
+    host.node.set_accepting(true);
+    let dialing = {
+        let node = client.node.clone();
+        let target = host.target();
+        tokio::spawn(async move { node.dial(target, |_| {}).await })
+    };
+    let NodeEvent::PairingRequested(request) = host
+        .next_event(|event| matches!(event, NodeEvent::PairingRequested(_)))
+        .await
+    else {
+        unreachable!()
+    };
+    host.node.respond(request.id, true);
+    dialing.await.unwrap().unwrap();
 }
 
 async fn ping(connection: &mut Connection) {
@@ -370,21 +400,53 @@ async fn waits_until_a_host_is_reachable() {
     let (outbound_tx, _outbound_rx) = mpsc::channel(16);
     let node = client.node.clone();
     tokio::spawn(async move { node.route(inbound_rx, outbound_tx).await });
-    let presence = |accepting| crate::Presence {
-        device_id: host.identity.id(),
-        online: true,
-        accepting,
-    };
     let ready = Inbound::Ready {
-        peers: vec![presence(false)],
+        peers: vec![peer(host.identity.id(), true, false, 1)],
     };
     inbound_tx.send(ready).await.unwrap();
     tokio::time::sleep(Duration::from_millis(50)).await;
     assert!(!waiting.is_finished(), "online but not letting anyone in");
-    let accepting = Inbound::Presence(presence(true));
+    let accepting = Inbound::Presence(peer(host.identity.id(), true, true, 1));
     inbound_tx.send(accepting).await.unwrap();
     timeout(Duration::from_secs(5), waiting)
         .await
         .expect("reachable once linked")
         .unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_host_back_on_the_relay_ends_its_old_channels() {
+    let mut host = Device::new("Host");
+    let client = Device::new("Laptop");
+    let inboxes = connect(&[&host, &client]).await;
+    pair(&mut host, &client).await;
+    let (_, client_inbox) = inboxes
+        .iter()
+        .find(|(id, _)| *id == client.identity.id())
+        .unwrap();
+    let host_id = host.identity.id();
+    let presence = |connection| Inbound::Presence(peer(host_id, true, true, connection));
+    client_inbox.send(presence(1)).await.unwrap();
+
+    let mut connection = client.node.reconnect(host_id).await.unwrap();
+    ping(&mut connection).await;
+    client_inbox.send(presence(1)).await.unwrap();
+    ping(&mut connection).await;
+
+    client_inbox.send(presence(2)).await.unwrap();
+    let ended = timeout(Duration::from_secs(5), connection.rx.recv())
+        .await
+        .expect("ended in time");
+    assert_eq!(ended, None);
+    let mut connection = client.node.reconnect(host_id).await.unwrap();
+    ping(&mut connection).await;
+
+    client_inbox
+        .send(Inbound::Presence(peer(host_id, false, false, 0)))
+        .await
+        .unwrap();
+    let ended = timeout(Duration::from_secs(5), connection.rx.recv())
+        .await
+        .expect("ended in time");
+    assert_eq!(ended, None);
 }

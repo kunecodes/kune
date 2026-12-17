@@ -3,8 +3,8 @@ use serde::{Deserialize, Serialize};
 use crate::{
     ids::{ApprovalId, ProjectId, ThreadId},
     model::{
-        ApprovalDecision, Attachment, ContentBlock, HarnessId, HarnessInfo, HostPath, Project,
-        ProjectIcon, RunConfig, Skill, Thread,
+        ApprovalDecision, Attachment, ContentBlock, DirEntry, FileMatches, FileRoot, HarnessId,
+        HarnessInfo, HostPath, Project, ProjectIcon, RunConfig, Skill, Thread,
     },
 };
 
@@ -122,6 +122,20 @@ pub enum Command {
         harness: HarnessId,
         project_id: ProjectId,
     },
+    /// Added in 0.17. The root's files whose relative path has every word of `query` (any
+    /// case), best first: exact filenames, then filename prefixes, then other matches. An
+    /// empty query lists files. Skips `.git` and ignored files.
+    SearchFiles {
+        root: FileRoot,
+        query: String,
+        include_hidden: bool,
+    },
+    /// Added in 0.17. One folder under the root, folders first. `path` is relative and
+    /// `/`-separated; empty for the root itself.
+    ListDirectory {
+        root: FileRoot,
+        path: String,
+    },
     /// A command from a newer client. The host answers `ErrorCode::Unsupported`.
     #[serde(other)]
     Unknown,
@@ -156,6 +170,12 @@ pub enum Reply {
     },
     Skills {
         skills: Vec<Skill>,
+    },
+    Files {
+        files: FileMatches,
+    },
+    Directory {
+        entries: Vec<DirEntry>,
     },
     #[serde(other)]
     Unknown,

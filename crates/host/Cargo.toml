@@ -5,6 +5,7 @@ edition.workspace = true
 
 [dependencies]
 base64.workspace = true
+file_search = { path = "../file_search", default-features = false }
 identity = { path = "../identity" }
 protocol = { path = "../protocol" }
 rusqlite.workspace = true

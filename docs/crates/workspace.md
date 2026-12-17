@@ -8,7 +8,7 @@ The open tabs, browser style: each tab shows one location (a thread or a new thr
 - `Workspace::global(cx) -> Entity<Workspace>`: the global, for any view that opens threads or reads tabs (`Sidebar`, `Workbench`, the top bar). Panics before `init`.
 - `Location`: `Thread(ThreadId)` or `Draft(ProjectId)`, what a tab shows.
 - `Tab`: `.id() -> TabId` (stable for the tab's life, for element IDs and drag and drop), `.view() -> &Entity<ThreadView>`, `.location(cx)`.
-- `active_root(cx) -> Option<&str>` returns the active thread’s worktree path when present, otherwise the project root for the active thread or draft. `None` for another device's host, since the folder is read from this device's disk.
+- `active_files(cx) -> Option<ActiveFiles>`: the active thread's worktree path when present, otherwise the project root for the active thread or draft, as `ActiveFiles { root, host }`. `host` is `None` for this device's host (read the disk) and `Some((client, FileRoot))` for another device's (ask it); `.same(&other)` compares root and host.
 - Reading: `tabs()`, `active_index()`, `active_tab()`, `active_location(cx)`, `active_thread_id(cx)` (`None` for a draft), `can_go_back()`, `can_go_forward()` (the active tab's history), `can_close(id, cx)`.
 - `open_thread(thread_id, new_tab, window, cx)`: activates the tab already showing the thread; otherwise shows it in the active tab, or in a new tab at the end with `new_tab` (or when there are no tabs).
 - `new_thread(project_id, window, cx)`: shows a draft (`ThreadView::draft`, harness from `settings.default_harness`, `worktree` from `settings.default_worktree`) in the active tab if it's a draft, or else in any draft tab, or else in a new tab; then focuses its composer. Nothing is created on the host until the draft's first message (see [Drafts](#drafts)).
@@ -37,7 +37,7 @@ Workspace::global(cx).update(cx, |workspace, cx| {
 ## Drafts
 
 - A draft is a `ThreadView` with no thread yet: the composer in the middle of the tab, titled "New thread" in the tab bar.
-- Its first message creates the thread, and the same view turns into it (see [thread_view](thread_view.md#drafts)). The view emits `ThreadViewEvent::Created`; the workspace saves and emits `ActiveTabChanged` if it's the active tab, so the sidebar selects the new thread.
+- Its first message creates the thread, and the same view turns into it (see [thread_view](thread_view.md#drafts)). The view emits `ThreadViewEvent::Created`; the workspace saves and emits `ActiveTabChanged` if it's the active tab, so the sidebar selects the new thread. A draft moved to another device (`ThreadViewEvent::Moved`) does the same.
 - A tab keeps its draft view while it shows something else, so going back to the draft keeps what you typed.
 
 ## History

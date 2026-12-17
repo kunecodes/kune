@@ -26,11 +26,19 @@ const SILENCE_LIMIT: Duration = Duration::from_secs(75);
 pub(crate) type Socket = WebSocketStream<MaybeTlsStream<TcpStream>>;
 
 pub(crate) enum Inbound {
-    Ready { peers: Vec<Presence> },
-    Presence(Presence),
+    Ready { peers: Vec<Peer> },
+    Presence(Peer),
     // A frame this device sent didn't reach `device_id`; `channel` is the raw header field.
     Undeliverable { device_id: DeviceId, channel: u32 },
     Frame(Vec<u8>),
+}
+
+// `connection` changes each time the device connects to the relay again; whatever channels it
+// had are gone then.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Peer {
+    pub presence: Presence,
+    pub connection: u64,
 }
 
 pub(crate) enum Outbound {
@@ -48,6 +56,8 @@ enum Control {
         device_id: DeviceId,
         online: bool,
         accepting: bool,
+        #[serde(default)]
+        connection: u64,
     },
     Undeliverable {
         device_id: DeviceId,
@@ -61,6 +71,8 @@ enum Control {
 struct PeerStatus {
     device_id: DeviceId,
     accepting: bool,
+    #[serde(default)]
+    connection: u64,
 }
 
 #[derive(Serialize)]
@@ -187,10 +199,13 @@ fn control(text: &str) -> Option<Inbound> {
         Control::Ready { peers } => Inbound::Ready {
             peers: peers
                 .into_iter()
-                .map(|peer| Presence {
-                    device_id: peer.device_id,
-                    online: true,
-                    accepting: peer.accepting,
+                .map(|peer| Peer {
+                    presence: Presence {
+                        device_id: peer.device_id,
+                        online: true,
+                        accepting: peer.accepting,
+                    },
+                    connection: peer.connection,
                 })
                 .collect(),
         },
@@ -198,10 +213,14 @@ fn control(text: &str) -> Option<Inbound> {
             device_id,
             online,
             accepting,
-        } => Inbound::Presence(Presence {
-            device_id,
-            online,
-            accepting,
+            connection,
+        } => Inbound::Presence(Peer {
+            presence: Presence {
+                device_id,
+                online,
+                accepting,
+            },
+            connection,
         }),
         Control::Undeliverable { device_id, channel } => {
             Inbound::Undeliverable { device_id, channel }
@@ -230,7 +249,7 @@ mod tests {
             r#"{{"type":"ready","device_id":"{id}","peers":[{{"device_id":"{id}","accepting":true}}]}}"#
         ));
         assert!(
-            matches!(ready, Some(Inbound::Ready { peers }) if peers.len() == 1 && peers[0].accepting)
+            matches!(ready, Some(Inbound::Ready { peers }) if peers.len() == 1 && peers[0].presence.accepting)
         );
         let undeliverable = control(&format!(
             r#"{{"type":"undeliverable","device_id":"{id}","channel":2147483655}}"#

@@ -11,12 +11,20 @@ const MAX_CONTROL = 1024;
 
 export const CLOSE_REPLACED = 4000;
 export const CLOSE_SIGNED_OUT = 4001;
+export const CLOSE_BEHIND = 4002;
+// Past this much unsent data a device is cut off. Bun would otherwise drop frames, and a
+// channel's Noise session can't survive a missing one.
+const SEND_BUFFER_LIMIT = 16 * 1024 * 1024;
+
+let connections = 0;
 
 export interface RelaySocket {
     userId: string;
     deviceId: string;
     deviceBytes: Uint8Array;
     accepting: boolean;
+    // New for every connection, so peers can tell a device came back without its channels.
+    connection: number;
 }
 
 export interface Presence {
@@ -43,6 +51,7 @@ export class Relay {
             deviceId: auth.device.id,
             deviceBytes: uuidBytes(auth.device.id),
             accepting: false,
+            connection: ++connections,
         };
         if (server.upgrade(request, { data })) return undefined;
         return Response.json({ error: "invalid_request", error_description: "Expected a WebSocket upgrade." }, { status: 400 });
@@ -62,6 +71,8 @@ export class Relay {
         idleTimeout: 120,
         sendPings: true,
         perMessageDeflate: false,
+        backpressureLimit: SEND_BUFFER_LIMIT,
+        closeOnBackpressureLimit: true,
         open: (socket) => {
             const { userId, deviceId } = socket.data;
             let devices = this.users.get(userId);
@@ -75,7 +86,11 @@ export class Relay {
             replaced?.close(CLOSE_REPLACED, "connected again");
             const peers = [...devices.values()]
                 .filter((peer) => peer !== socket)
-                .map((peer) => ({ device_id: peer.data.deviceId, accepting: peer.data.accepting }));
+                .map((peer) => ({
+                    device_id: peer.data.deviceId,
+                    accepting: peer.data.accepting,
+                    connection: peer.data.connection,
+                }));
             send(socket, { type: "ready", device_id: deviceId, peers });
             this.announce(socket, true);
         },
@@ -117,7 +132,8 @@ export class Relay {
             send(socket, { type: "undeliverable", device_id: to, channel });
             return;
         }
-        target.sendBinary(frame);
+        // 0 means Bun dropped it: the target's channels can't go on without it.
+        if (target.sendBinary(frame) === 0) target.close(CLOSE_BEHIND, "fell behind");
     }
 
     private announce(socket: Socket, online: boolean) {
@@ -128,6 +144,7 @@ export class Relay {
             device_id: socket.data.deviceId,
             online,
             accepting: online && socket.data.accepting,
+            connection: socket.data.connection,
         };
         for (const peer of devices.values()) {
             if (peer !== socket) send(peer, presence);

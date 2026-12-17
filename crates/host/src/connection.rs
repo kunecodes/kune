@@ -13,7 +13,7 @@ use tokio::{
     task::JoinHandle,
 };
 
-use crate::{HostError, commands, shared::Shared, thread::Subscription};
+use crate::{HostError, commands, requests::Requests, shared::Shared, thread::Subscription};
 
 const CHANNEL_CAPACITY: usize = 256;
 
@@ -43,7 +43,7 @@ impl Connection {
     }
 }
 
-pub(crate) async fn serve(peer: Peer, identity: Arc<Identity>, core: Shared) {
+pub(crate) async fn serve(peer: Peer, identity: Arc<Identity>, core: Shared, requests: Requests) {
     let Peer { mut rx, tx } = peer;
     let Some(hello) = rx.recv().await else {
         return;
@@ -82,14 +82,17 @@ pub(crate) async fn serve(peer: Peer, identity: Arc<Identity>, core: Shared) {
                 let Some(message) = message else { break };
                 match message {
                     ClientMessage::Request { id, command } => {
-                        let (tx, core) = (tx.clone(), core.clone());
+                        let (tx, core, requests) = (tx.clone(), core.clone(), requests.clone());
                         tokio::spawn(async move {
-                            let result = commands::handle(&core, command).await.map_err(|error| {
-                                if error.code() == ErrorCode::Internal {
-                                    tracing::error!(error = %error_chain(&error), "request failed");
-                                }
-                                ProtocolError::from(error)
-                            });
+                            let handle = || async move {
+                                commands::handle(&core, command).await.map_err(|error| {
+                                    if error.code() == ErrorCode::Internal {
+                                        tracing::error!(error = %error_chain(&error), "request failed");
+                                    }
+                                    ProtocolError::from(error)
+                                })
+                            };
+                            let result = requests.run(device_id, id, handle).await;
                             let _ = tx.send(HostMessage::Response { id, result }).await;
                         });
                         None

@@ -6,6 +6,7 @@ use std::{
     time::Duration,
 };
 
+use client::Client;
 use futures::{StreamExt, channel::mpsc};
 use gpui::{
     AnyElement, App, AppContext, ClipboardItem, Context, Div, Entity, Focusable, FontWeight,
@@ -14,6 +15,7 @@ use gpui::{
     Window, div, img, prelude::FluentBuilder, px, uniform_list,
 };
 use notify::{EventKind, RecommendedWatcher, RecursiveMode, Watcher, event::ModifyKind};
+use protocol::FileRoot;
 use settings::Settings;
 use theme::ActiveTheme;
 use ui::{
@@ -21,10 +23,12 @@ use ui::{
     Menu, MenuItem, Modal, ModalWidth, Scrollbar, Text, TextInput, TextInputEvent, TextSize,
     Tooltip, TooltipExt,
 };
-use workspace::Workspace;
+use workspace::{ActiveFiles, Workspace};
 
 const WATCH_DEBOUNCE: Duration = Duration::from_millis(100);
 const MENU_WIDTH: f32 = 210.;
+// Like `file_search`'s own wait before a local search.
+const REMOTE_SEARCH_DELAY: Duration = Duration::from_millis(140);
 
 // inotify needs a watch per folder, so on Linux only open folders are watched. Elsewhere one
 // recursive watch on the root is cheap and holds no handles on the subfolders.
@@ -67,26 +71,22 @@ struct Entry {
     icon: &'static str,
 }
 
-fn entries(path: &Path) -> io::Result<Vec<Entry>> {
-    let mut entries = Vec::new();
-    for item in fs::read_dir(path)? {
-        let item = item?;
-        if item.file_name() == ".git" {
-            continue;
-        }
-        let directory = item.file_type()?.is_dir();
-        let name = item.file_name().to_string_lossy().into_owned();
-        let hidden = file_search::is_hidden(&item.file_name(), || item.metadata().ok());
-        entries.push(Entry {
+impl Entry {
+    fn new(dir: &Path, name: String, directory: bool, hidden: bool) -> Self {
+        Self {
             hidden,
             icon: assets::file_icon(&name, directory),
-            path: item.path(),
+            path: dir.join(&name),
             name: name.into(),
             directory,
-        });
+        }
     }
-    entries.sort_by_cached_key(|entry| (!entry.directory, entry.name.to_lowercase()));
-    Ok(entries)
+}
+
+fn entries(path: &Path) -> io::Result<Vec<Entry>> {
+    Ok((file_search::list(path)?.into_iter())
+        .map(|listed| Entry::new(path, listed.name, listed.directory, listed.hidden))
+        .collect())
 }
 
 enum Directory {
@@ -181,6 +181,9 @@ fn rename_entry(from: &Path, name: &str) -> io::Result<()> {
 pub(crate) struct FileTree {
     show_hidden: bool,
     root: Option<PathBuf>,
+    // Another device's host: the tree asks it, read-only, instead of this device's disk.
+    host: Option<(Client, FileRoot)>,
+    files: Option<ActiveFiles>,
     open: HashMap<PathBuf, Directory>,
     rows: Vec<(usize, Row)>,
     draft: Option<Draft>,
@@ -229,6 +232,8 @@ impl FileTree {
                 .file_tree_show_hidden
                 .unwrap_or(false),
             root: None,
+            host: None,
+            files: None,
             open: HashMap::new(),
             rows: Vec::new(),
             draft: None,
@@ -250,14 +255,22 @@ impl FileTree {
     }
 
     fn sync(&mut self, cx: &mut Context<Self>) {
-        let root = Workspace::global(cx)
-            .read(cx)
-            .active_root(cx)
-            .map(Path::new);
-        if root != self.root.as_deref() {
-            self.root = root.map(Path::to_owned);
+        let files = Workspace::global(cx).read(cx).active_files(cx);
+        let same = match (&files, &self.files) {
+            (Some(new), Some(old)) => new.same(old),
+            (None, None) => true,
+            _ => false,
+        };
+        if !same {
+            self.root = files.as_ref().map(|files| PathBuf::from(&files.root));
+            self.host = files.as_ref().and_then(|files| files.host.clone());
+            self.files = files;
             self.reset(cx);
         }
+    }
+
+    fn is_local(&self) -> bool {
+        self.host.is_none()
     }
 
     fn reset(&mut self, cx: &mut Context<Self>) {
@@ -268,7 +281,9 @@ impl FileTree {
         self.watcher = None;
         self._watch_task = None;
         if let Some(root) = self.root.clone() {
-            self.start_watcher(cx);
+            if self.is_local() {
+                self.start_watcher(cx);
+            }
             self.load(root, cx);
         }
         self.search(cx);
@@ -402,8 +417,30 @@ impl FileTree {
         }
         self.results_scroll = UniformListScrollHandle::new();
         let show_hidden = self.show_hidden;
+        let host = self.host.clone();
         self.search_task = Some(cx.spawn(async move |this, cx| {
-            let matches = file_search::search_with_hidden(root, query, show_hidden, cx).await;
+            let matches = match host {
+                None => file_search::search_with_hidden(root, query, show_hidden, cx).await,
+                Some((client, root)) => {
+                    cx.background_executor().timer(REMOTE_SEARCH_DELAY).await;
+                    let found = cx.update(|cx| client.search_files(root, query, show_hidden, cx));
+                    match found.await {
+                        Ok(files) => file_search::Matches {
+                            paths: files.paths.into_iter().map(PathBuf::from).collect(),
+                            hidden: files.hidden,
+                            truncated: files.truncated,
+                            incomplete: files.incomplete,
+                        },
+                        Err(error) => {
+                            tracing::warn!(%error, "couldn't search the host's files");
+                            file_search::Matches {
+                                incomplete: true,
+                                ..Default::default()
+                            }
+                        }
+                    }
+                }
+            };
             this.update(cx, |this, cx| {
                 this.search_task = None;
                 this.matches = Some(matches);
@@ -416,9 +453,24 @@ impl FileTree {
     fn load(&mut self, path: PathBuf, cx: &mut Context<Self>) {
         self.watch(&path);
         let dir = path.clone();
+        let listing = self.host.clone().map(|(client, root)| {
+            let relative = self.relative(&path).unwrap_or_default();
+            let relative = relative.to_string_lossy().replace('\\', "/");
+            client.list_directory(root, relative, cx)
+        });
         let task = cx.spawn(async move |this, cx| {
-            let read = dir.clone();
-            let result = cx.background_spawn(async move { entries(&read) }).await;
+            let result = match listing {
+                None => {
+                    let read = dir.clone();
+                    cx.background_spawn(async move { entries(&read) }).await
+                }
+                Some(listing) => match listing.await {
+                    Ok(listed) => Ok((listed.into_iter())
+                        .map(|entry| Entry::new(&dir, entry.name, entry.directory, entry.hidden))
+                        .collect()),
+                    Err(error) => Err(io::Error::other(error.to_string())),
+                },
+            };
             this.update(cx, |this, cx| {
                 let state = directory(&dir, result);
                 this.open.insert(dir, state);
@@ -925,30 +977,44 @@ fn hidden_files_item(this: &WeakEntity<FileTree>, cx: &App) -> MenuItem {
         })
 }
 
+fn is_local(this: &WeakEntity<FileTree>, cx: &App) -> bool {
+    this.upgrade().is_some_and(|tree| tree.read(cx).is_local())
+}
+
+fn new_items(
+    menu: Menu,
+    action: impl Fn(TargetAction) -> Box<dyn Fn(&mut Window, &mut App)>,
+) -> Menu {
+    menu.item(
+        MenuItem::new("New File")
+            .icon(IconName::DocumentAdd)
+            .on_click(action(|this, target, window, cx| {
+                new_in_target(NewKind::File, this, target, window, cx)
+            })),
+    )
+    .item(
+        MenuItem::new("New Folder")
+            .icon(IconName::AddFolder)
+            .on_click(action(|this, target, window, cx| {
+                new_in_target(NewKind::Folder, this, target, window, cx)
+            })),
+    )
+    .separator()
+}
+
 fn file_menu(this: WeakEntity<FileTree>, target: Target, cx: &App) -> Menu {
     let action = |f: TargetAction| on_target(&this, &target, f);
-    Menu::new()
-        .width(px(MENU_WIDTH))
-        .item(
-            MenuItem::new("New File")
-                .icon(IconName::DocumentAdd)
-                .on_click(action(|this, target, window, cx| {
-                    new_in_target(NewKind::File, this, target, window, cx)
-                })),
-        )
-        .item(
-            MenuItem::new("New Folder")
-                .icon(IconName::AddFolder)
-                .on_click(action(|this, target, window, cx| {
-                    new_in_target(NewKind::Folder, this, target, window, cx)
-                })),
-        )
-        .separator()
-        .item(
+    let local = is_local(&this, cx);
+    let mut menu = Menu::new().width(px(MENU_WIDTH));
+    if local {
+        menu = new_items(menu, |f| Box::new(action(f)));
+        menu = menu.item(
             MenuItem::new(REVEAL_LABEL)
                 .icon(IconName::Folder)
                 .on_click(action(|_, target, _, cx| cx.reveal_path(&target.path))),
-        )
+        );
+    }
+    let menu = menu
         .item(
             MenuItem::new("Add to Chat")
                 .icon(IconName::ChatRound)
@@ -979,8 +1045,11 @@ fn file_menu(this: WeakEntity<FileTree>, target: Target, cx: &App) -> Menu {
             MenuItem::new("Refresh")
                 .icon(IconName::Refresh)
                 .on_click(action(|this, _, _, cx| this.reset(cx))),
-        )
-        .separator()
+        );
+    if !local {
+        return menu;
+    }
+    menu.separator()
         .item(MenuItem::new("Rename").icon(IconName::Pen).on_click(action(
             |this, target, window, cx| this.start_rename(target.path.clone(), window, cx),
         )))
@@ -1257,37 +1326,24 @@ fn tree_menu(this: WeakEntity<FileTree>, root: PathBuf, cx: &App) -> Menu {
         directory: true,
     };
     let action = |f: TargetAction| on_target(&this, &target, f);
-    Menu::new()
-        .width(px(MENU_WIDTH))
-        .item(
-            MenuItem::new("New File")
-                .icon(IconName::DocumentAdd)
-                .on_click(action(|this, target, window, cx| {
-                    new_in_target(NewKind::File, this, target, window, cx)
-                })),
-        )
-        .item(
-            MenuItem::new("New Folder")
-                .icon(IconName::AddFolder)
-                .on_click(action(|this, target, window, cx| {
-                    new_in_target(NewKind::Folder, this, target, window, cx)
-                })),
-        )
-        .separator()
-        .item(
-            MenuItem::new("Copy Path")
-                .icon(IconName::Copy)
-                .on_click(action(|this, target, _, cx| {
-                    this.copy_path(&target.path, cx)
-                })),
-        )
-        .separator()
-        .item(hidden_files_item(&this, cx))
-        .item(
-            MenuItem::new("Refresh")
-                .icon(IconName::Refresh)
-                .on_click(action(|this, _, _, cx| this.reset(cx))),
-        )
+    let mut menu = Menu::new().width(px(MENU_WIDTH));
+    if is_local(&this, cx) {
+        menu = new_items(menu, |f| Box::new(action(f)));
+    }
+    menu.item(
+        MenuItem::new("Copy Path")
+            .icon(IconName::Copy)
+            .on_click(action(|this, target, _, cx| {
+                this.copy_path(&target.path, cx)
+            })),
+    )
+    .separator()
+    .item(hidden_files_item(&this, cx))
+    .item(
+        MenuItem::new("Refresh")
+            .icon(IconName::Refresh)
+            .on_click(action(|this, _, _, cx| this.reset(cx))),
+    )
 }
 
 #[cfg(test)]

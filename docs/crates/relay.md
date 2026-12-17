@@ -26,6 +26,7 @@ This device on the relay: one WebSocket to the [server](../server.md)'s `/relay`
 `link.rs`. `tokio-tungstenite` with rustls on the ring provider and the webpki roots, as in [`account`](account.md). `Authorization: Bearer` on the upgrade. Binary messages are `RelayFrame`s ([protocol](protocol.md#relay-format)); text messages are the relay's JSON:
 
 - Receives `ready` (the account's other online devices), `presence` and `undeliverable { device_id, channel }`. `undeliverable` is a frame of ours that didn't arrive: its channel ends and a dial fails with `Offline`.
+- `ready` and `presence` carry each peer's `connection`, new each time it connects to the relay. A peer that goes offline, or comes back with a different `connection`, lost its end of every channel (and any frames on the way to it), so the node ends its channels with that peer too; clients then reconnect and catch up (see [client](client.md#connection-lifecycle)). The relay never drops a frame on a live connection: it closes one that falls behind instead ([server](../server.md#relay)).
 - Sends `status { accepting }`.
 - Pings every 30 seconds, and gives up after 75 seconds without hearing anything.
 
@@ -70,4 +71,5 @@ A live client is cut off when access is turned off or its trust is removed. Eith
   - an offline host failing fast;
   - dialing without the relay;
   - `reconnect`: `NotPaired` before pairing, connecting after, and once access is removed, `Denied` without prompting the host, forgetting it;
-  - `wait_until_reachable` waiting through a host that's online but not accepting.
+  - `wait_until_reachable` waiting through a host that's online but not accepting;
+  - a host back on the relay with a new `connection`, or gone offline, ending the client's channel to it, and a new one working after.

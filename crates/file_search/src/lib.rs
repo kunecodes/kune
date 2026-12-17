@@ -1,10 +1,12 @@
 use std::{
     collections::BinaryHeap,
+    fs, io,
     path::{Path, PathBuf},
-    sync::Arc,
-    time::Duration,
 };
+#[cfg(feature = "gpui")]
+use std::{sync::Arc, time::Duration};
 
+#[cfg(feature = "gpui")]
 use gpui::{AppContext, AsyncApp};
 
 const LIMIT: usize = 500;
@@ -24,6 +26,7 @@ pub fn is_hidden(
     name.as_encoded_bytes().starts_with(b".")
 }
 
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Matches {
     pub paths: Vec<PathBuf>,
     pub hidden: Vec<bool>,
@@ -31,10 +34,39 @@ pub struct Matches {
     pub incomplete: bool,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Listed {
+    pub name: String,
+    pub directory: bool,
+    pub hidden: bool,
+}
+
+// One folder, folders first, then by name ignoring case; without `.git`.
+pub fn list(dir: &Path) -> io::Result<Vec<Listed>> {
+    let mut entries = Vec::new();
+    for item in fs::read_dir(dir)?.flatten() {
+        let Ok(file_type) = item.file_type() else {
+            continue;
+        };
+        if item.file_name() == ".git" {
+            continue;
+        }
+        entries.push(Listed {
+            name: item.file_name().to_string_lossy().into_owned(),
+            directory: file_type.is_dir(),
+            hidden: is_hidden(&item.file_name(), || item.metadata().ok()),
+        });
+    }
+    entries.sort_by_cached_key(|entry| (!entry.directory, entry.name.to_lowercase()));
+    Ok(entries)
+}
+
+#[cfg(feature = "gpui")]
 pub async fn search(root: PathBuf, query: String, cx: &mut AsyncApp) -> Matches {
     search_with_hidden(root, query, true, cx).await
 }
 
+#[cfg(feature = "gpui")]
 pub async fn search_with_hidden(
     root: PathBuf,
     query: String,
@@ -55,7 +87,8 @@ pub async fn search_with_hidden(
     .await
 }
 
-fn find(root: &Path, query: &str, show_hidden: bool, cancelled: impl Fn() -> bool) -> Matches {
+// Blocks while it walks the folder; `cancelled` is checked between entries.
+pub fn find(root: &Path, query: &str, show_hidden: bool, cancelled: impl Fn() -> bool) -> Matches {
     let query = query.to_lowercase().replace('\\', "/");
     let words: Vec<_> = query.split_whitespace().collect();
     let mut best = BinaryHeap::new();

@@ -8,9 +8,10 @@ use tokio::{
 };
 
 use crate::{
-    HostConfig, HostError, Store,
+    HostConfig, HostError, Store, commands,
     connection::{self, Connection},
     providers,
+    requests::Requests,
     shared::{Core, Shared},
 };
 
@@ -20,6 +21,7 @@ const RUNTIME_SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(5);
 pub struct Host {
     identity: Arc<Identity>,
     core: Shared,
+    requests: Requests,
     runtime: runtime::Handle,
     stop: Mutex<Option<oneshot::Sender<()>>>,
     stopped: Mutex<Option<oneshot::Receiver<()>>>,
@@ -56,6 +58,7 @@ impl Host {
         Ok(Self {
             identity: Arc::new(config.identity),
             core,
+            requests: Requests::default(),
             runtime: handle,
             stop: Mutex::new(Some(stop_tx)),
             stopped: Mutex::new(Some(stopped_rx)),
@@ -69,6 +72,7 @@ impl Host {
             peer,
             self.identity.clone(),
             self.core.clone(),
+            self.requests.clone(),
         ));
         connection
     }
@@ -125,6 +129,7 @@ fn take<T>(slot: &Mutex<Option<T>>) -> Option<T> {
 fn run(runtime: Runtime, stop: oneshot::Receiver<()>, core: Shared) {
     tracing::info!("host started");
     runtime.spawn(providers::load(core.clone()));
+    runtime.spawn(commands::identify_projects(core.clone()));
     runtime.block_on(async {
         let _ = stop.await;
     });

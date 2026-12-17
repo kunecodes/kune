@@ -6,8 +6,8 @@ use protocol::{
 };
 
 use crate::{
-    HostError, attachments, git, harness::GenerateOptions, project_icon, providers, shared::Shared,
-    thread::ThreadCommand,
+    HostError, attachments, files, git, harness::GenerateOptions, project_icon, providers,
+    shared::Shared, thread::ThreadCommand,
 };
 
 pub(crate) async fn handle(core: &Shared, command: Command) -> Result<Reply, HostError> {
@@ -119,6 +119,12 @@ pub(crate) async fn handle(core: &Shared, command: Command) -> Result<Reply, Hos
             harness,
             project_id,
         } => list_skills(core, harness, project_id).await,
+        Command::SearchFiles {
+            root,
+            query,
+            include_hidden,
+        } => files::search(core, root, query, include_hidden).await,
+        Command::ListDirectory { root, path } => files::list(core, root, path).await,
         Command::Unknown => Err(HostError::Unsupported("unknown command".into())),
     }
 }
@@ -192,6 +198,7 @@ async fn create_project(
                 .map(|name| name.to_string_lossy().into_owned())
         })
         .unwrap_or_else(|| root.to_string());
+    let repo = git::repo_identity(&root_path).await;
     core.with(move |core| {
         if core.state.projects.iter().any(|p| p.root == root) {
             return Err(HostError::InvalidState(format!(
@@ -203,12 +210,42 @@ async fn create_project(
             name,
             root,
             created_at: Timestamp::now(),
+            repo,
         };
         core.store.put_project(&project)?;
         core.emit(HostEvent::ProjectAdded(project.clone()));
         Ok(Reply::Project { project })
     })
     .await?
+}
+
+// At startup: a folder may have become a repo, or gained its first commit, since it was added.
+pub(crate) async fn identify_projects(core: Shared) {
+    let Ok(projects) = core.with(|core| core.state.projects.clone()).await else {
+        return;
+    };
+    for project in projects {
+        let repo = git::repo_identity(project.root.as_path()).await;
+        if repo == project.repo {
+            continue;
+        }
+        let id = project.id;
+        let updated = core
+            .with(move |core| {
+                let Some(mut project) = core.state.projects.iter().find(|p| p.id == id).cloned()
+                else {
+                    return Ok(());
+                };
+                project.repo = repo;
+                core.store.put_project(&project)?;
+                core.emit(HostEvent::ProjectUpdated(project));
+                Ok::<_, HostError>(())
+            })
+            .await;
+        if let Err(error) | Ok(Err(error)) = updated {
+            tracing::warn!(%error, "couldn't update a project's repository");
+        }
+    }
 }
 
 async fn project_root(path: &Path) -> Result<PathBuf, HostError> {

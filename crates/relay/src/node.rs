@@ -18,7 +18,7 @@ use tokio::{
 
 use crate::{
     Connection, DialError, PairingCode, RelayError,
-    link::{self, Inbound, Outbound},
+    link::{self, Inbound, Outbound, Peer},
     secure::{self, Cipher, ClientHello, ClientReveal, Handshake, HostHello, HostStatus, Status},
     trust::{Trust, TrustFile, TrustedDevice},
 };
@@ -110,6 +110,7 @@ struct State {
     name: String,
     next_pairing: u64,
     peers: HashMap<DeviceId, Presence>,
+    connections: HashMap<DeviceId, u64>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
@@ -411,19 +412,46 @@ impl Node {
         while let Some(message) = inbound.recv().await {
             match message {
                 Inbound::Ready { peers } => {
-                    inner.state().peers =
-                        peers.iter().map(|peer| (peer.device_id, *peer)).collect();
+                    {
+                        let mut state = inner.state();
+                        state.peers = (peers.iter())
+                            .map(|peer| (peer.presence.device_id, peer.presence))
+                            .collect();
+                        state.connections = (peers.iter())
+                            .map(|peer| (peer.presence.device_id, peer.connection))
+                            .collect();
+                    }
                     inner.presence.send_modify(|generation| *generation += 1);
+                    let peers = peers.into_iter().map(|peer| peer.presence).collect();
                     inner.emit(NodeEvent::Connected { peers });
                 }
-                Inbound::Presence(presence) => {
-                    let mut state = inner.state();
-                    if presence.online {
-                        state.peers.insert(presence.device_id, presence);
-                    } else {
-                        state.peers.remove(&presence.device_id);
+                Inbound::Presence(Peer {
+                    presence,
+                    connection,
+                }) => {
+                    let device_id = presence.device_id;
+                    let gone = {
+                        let mut state = inner.state();
+                        let gone = if presence.online {
+                            state.peers.insert(device_id, presence);
+                            let previous = state.connections.insert(device_id, connection);
+                            previous.is_some_and(|previous| previous != connection)
+                        } else {
+                            state.peers.remove(&device_id);
+                            state.connections.remove(&device_id);
+                            true
+                        };
+                        if gone {
+                            peer_channels(&state, device_id)
+                        } else {
+                            Vec::new()
+                        }
+                    };
+                    // Its end of every channel went with its old connection, along with any
+                    // frames still on the way to it.
+                    for inbox in gone {
+                        _ = inbox.send(Input::Undeliverable).await;
                     }
-                    drop(state);
                     inner.presence.send_modify(|generation| *generation += 1);
                     inner.emit(NodeEvent::Presence(presence));
                 }
@@ -568,6 +596,7 @@ impl Drop for LinkGuard {
         state.link = None;
         state.channels.clear();
         state.peers.clear();
+        state.connections.clear();
         state.pairings.clear();
         drop(state);
         self.0.presence.send_modify(|generation| *generation += 1);
@@ -624,6 +653,13 @@ impl Out {
     async fn close(&self) {
         _ = self.send(FrameKind::Close, Vec::new()).await;
     }
+}
+
+fn peer_channels(state: &State, peer: DeviceId) -> Vec<mpsc::Sender<Input>> {
+    (state.channels.iter())
+        .filter(|(key, _)| key.peer == peer)
+        .map(|(_, inbox)| inbox.clone())
+        .collect()
 }
 
 async fn next_frame(inbox: &mut mpsc::Receiver<Input>) -> Result<RelayFrame, RelayError> {

@@ -6,6 +6,7 @@ edition.workspace = true
 [dependencies]
 account = { path = "../account" }
 assets = { path = "../assets" }
+client = { path = "../client" }
 gpui.workspace = true
 file_search = { path = "../file_search" }
 futures.workspace = true
@@ -15,6 +16,7 @@ trash.workspace = true
 command_palette = { path = "../command_palette" }
 keymap = { path = "../keymap" }
 platform = { path = "../platform" }
+protocol = { path = "../protocol" }
 settings = { path = "../settings" }
 settings_ui = { path = "../settings_ui" }
 sidebar = { path = "../sidebar" }

@@ -1,15 +1,22 @@
-use std::path::{Path, PathBuf};
+use std::{
+    path::{Path, PathBuf},
+    time::Duration,
+};
 
+use client::Client;
 use gpui::{
-    App, AppContext, Context, Div, Entity, EventEmitter, Focusable, InteractiveElement,
+    App, AppContext, AsyncApp, Context, Div, Entity, EventEmitter, Focusable, InteractiveElement,
     IntoElement, KeyBinding, MouseButton, ParentElement, Render, ScrollStrategy,
     StatefulInteractiveElement, Styled, Task, UniformListScrollHandle, Window, actions, div, img,
     prelude::FluentBuilder, px, uniform_list,
 };
+use protocol::FileRoot;
 use theme::ActiveTheme;
 use ui::{Color, Popover, Scrollbar, Side, Text, TextInput, TextInputEvent, TextSize};
 
 const TABS: [&str; 2] = ["All", "Files"];
+// Like `file_search`'s own wait before a local search, so typing doesn't send a request per key.
+const REMOTE_SEARCH_DELAY: Duration = Duration::from_millis(140);
 
 actions!(
     mention_menu,
@@ -30,6 +37,43 @@ pub(crate) struct FilePicked(pub String);
 
 impl EventEmitter<FilePicked> for MentionMenu {}
 
+// Where the files are: on this device, or on another device's host, asked over the relay.
+#[derive(Clone)]
+pub(crate) enum FileSource {
+    Local(PathBuf),
+    Host { client: Client, root: FileRoot },
+}
+
+impl FileSource {
+    async fn search(self, query: String, cx: &mut AsyncApp) -> file_search::Matches {
+        let (client, root) = match self {
+            FileSource::Local(root) => return file_search::search(root, query, cx).await,
+            FileSource::Host { client, root } => (client, root),
+        };
+        if !query.is_empty() {
+            cx.background_executor().timer(REMOTE_SEARCH_DELAY).await;
+        }
+        let found = cx
+            .update(|cx| client.search_files(root, query, true, cx))
+            .await;
+        match found {
+            Ok(files) => file_search::Matches {
+                paths: files.paths.into_iter().map(PathBuf::from).collect(),
+                hidden: files.hidden,
+                truncated: files.truncated,
+                incomplete: files.incomplete,
+            },
+            Err(error) => {
+                tracing::warn!(%error, "couldn't search the host's files");
+                file_search::Matches {
+                    incomplete: true,
+                    ..Default::default()
+                }
+            }
+        }
+    }
+}
+
 pub(crate) struct MentionMenu {
     search: Entity<TextInput>,
     active: usize,
@@ -38,7 +82,7 @@ pub(crate) struct MentionMenu {
     pending_enter: bool,
     open: bool,
     focus_search: bool,
-    root: Option<PathBuf>,
+    source: Option<FileSource>,
     task: Option<Task<()>>,
     matches: Option<file_search::Matches>,
     scroll: UniformListScrollHandle,
@@ -65,7 +109,7 @@ impl MentionMenu {
         .detach();
         Self {
             search,
-            root: None,
+            source: None,
             task: None,
             matches: None,
             scroll: UniformListScrollHandle::new(),
@@ -78,8 +122,8 @@ impl MentionMenu {
         }
     }
 
-    pub(crate) fn open(&mut self, root: Option<PathBuf>, cx: &mut Context<Self>) {
-        self.root = root;
+    pub(crate) fn open(&mut self, source: Option<FileSource>, cx: &mut Context<Self>) {
+        self.source = source;
         self.matches = None;
         self.search.update(cx, |input, cx| input.set_text("", cx));
         self.active = 0;
@@ -91,10 +135,10 @@ impl MentionMenu {
     fn refresh(&mut self, cx: &mut Context<Self>) {
         self.pending_steps = 0;
         self.pending_enter = false;
-        self.task = self.root.clone().map(|root| {
+        self.task = self.source.clone().map(|source| {
             let query = self.search.read(cx).value().trim().to_owned();
             cx.spawn(async move |this, cx| {
-                let matches = file_search::search(root, query, cx).await;
+                let matches = source.search(query, cx).await;
                 this.update(cx, |this, cx| {
                     this.scroll = UniformListScrollHandle::new();
                     this.selected = 0;
@@ -166,7 +210,7 @@ impl MentionMenu {
                 .child(Text::new(text).size(TextSize::Small).color(Color::Muted))
         };
         let Some(matches) = &self.matches else {
-            return area.child(hint(if self.root.is_some() {
+            return area.child(hint(if self.source.is_some() {
                 "Searching…"
             } else {
                 "Project unavailable"
@@ -404,7 +448,9 @@ mod tests {
             std::fs::write(project.path().join(format!("{i}.rs")), "").unwrap();
         }
         let (menu, cx) = cx.add_window_view(MentionMenu::new);
-        menu.update(cx, |menu, cx| menu.open(Some(project.path().into()), cx));
+        menu.update(cx, |menu, cx| {
+            menu.open(Some(FileSource::Local(project.path().into())), cx)
+        });
         cx.run_until_parked();
         cx.simulate_keystrokes("up");
         menu.read_with(cx, |menu, _| {
@@ -440,7 +486,9 @@ mod tests {
         std::fs::write(other.path().join("other.rs"), "").unwrap();
         let (menu, cx) = cx.add_window_view(MentionMenu::new);
         let paths = |menu: &MentionMenu, _: &App| menu.matches.as_ref().unwrap().paths.clone();
-        menu.update(cx, |menu, cx| menu.open(Some(project.path().into()), cx));
+        menu.update(cx, |menu, cx| {
+            menu.open(Some(FileSource::Local(project.path().into())), cx)
+        });
         cx.run_until_parked();
         assert_eq!(menu.read_with(cx, paths).len(), 2);
         cx.simulate_input("s");
@@ -454,7 +502,9 @@ mod tests {
         assert_eq!(menu.read_with(cx, paths).len(), 2);
         cx.simulate_input("notes");
         cx.simulate_keystrokes("escape");
-        menu.update(cx, |menu, cx| menu.open(Some(other.path().into()), cx));
+        menu.update(cx, |menu, cx| {
+            menu.open(Some(FileSource::Local(other.path().into())), cx)
+        });
         cx.executor()
             .advance_clock(std::time::Duration::from_millis(150));
         cx.run_until_parked();

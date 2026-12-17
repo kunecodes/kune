@@ -1,11 +1,11 @@
 use std::collections::{HashMap, HashSet};
 
-use client::{HostStore, HostStoreEvent, Hosts};
+use client::{Client, HostStore, HostStoreEvent, Hosts};
 use gpui::{
     App, AppContext, Context, Entity, EntityId, EventEmitter, FocusHandle, Global,
     InteractiveElement, IntoElement, ParentElement, Render, Styled, Subscription, Window, div, px,
 };
-use protocol::{DeviceId, HarnessId, ProjectId, ThreadId};
+use protocol::{DeviceId, FileRoot, HarnessId, ProjectId, ThreadId};
 use settings::{SavedTab, Settings, TabsState};
 use thread_view::{ThreadTarget, ThreadView, ThreadViewEvent};
 use ui::{Color, Text, TextSize};
@@ -21,6 +21,25 @@ pub enum Location {
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub struct TabId(pub(crate) u64);
+
+/// `root` is a path on the host's device. For another device's host, `host` is its client and
+/// the root to ask it about, since the folder isn't on this device's disk.
+#[derive(Clone)]
+pub struct ActiveFiles {
+    pub root: String,
+    pub host: Option<(Client, FileRoot)>,
+}
+
+impl ActiveFiles {
+    pub fn same(&self, other: &ActiveFiles) -> bool {
+        self.root == other.root
+            && match (&self.host, &other.host) {
+                (None, None) => true,
+                (Some((a, a_root)), Some((b, b_root))) => a.same(b) && a_root == b_root,
+                _ => false,
+            }
+    }
+}
 
 pub struct Tab {
     id: TabId,
@@ -160,25 +179,30 @@ impl Workspace {
         self.tabs.get(self.active_index()?)
     }
 
-    // Only for this device's own host: the folder is read from this device's disk.
-    pub fn active_root<'a>(&self, cx: &'a App) -> Option<&'a str> {
+    /// The active tab's folder: its thread's worktree, or else its project's.
+    pub fn active_files(&self, cx: &App) -> Option<ActiveFiles> {
         let tab = self.active_tab()?;
         let client = tab.view.read(cx).client();
-        if !self.hosts.read(cx).is_local(client) {
-            return None;
-        }
         let store = client.host_store().read(cx);
-        let id = match self.active_location(cx)? {
-            Location::Draft(id) => id,
-            Location::Thread(id) => {
-                let thread = store.thread(id)?;
-                if let Some(tree) = &thread.worktree {
-                    return Some(tree.path.as_str());
-                }
-                thread.project_id
+        let (root, file_root) = match self.active_location(cx)? {
+            Location::Draft(project_id) => (
+                store.project(project_id)?.root.to_string(),
+                FileRoot::Project { project_id },
+            ),
+            Location::Thread(thread_id) => {
+                let thread = store.thread(thread_id)?;
+                let root = match &thread.worktree {
+                    Some(tree) => tree.path.to_string(),
+                    None => store.project(thread.project_id)?.root.to_string(),
+                };
+                (root, FileRoot::Thread { thread_id })
             }
         };
-        Some(store.project(id)?.root.as_str())
+        let remote = !self.hosts.read(cx).is_local(client);
+        Some(ActiveFiles {
+            root,
+            host: remote.then(|| (client.clone(), file_root)),
+        })
     }
 
     pub fn active_location(&self, cx: &App) -> Option<Location> {
@@ -445,7 +469,7 @@ impl Workspace {
         event: &ThreadViewEvent,
         cx: &mut Context<Self>,
     ) {
-        let ThreadViewEvent::Created { .. } = event;
+        let (ThreadViewEvent::Created { .. } | ThreadViewEvent::Moved) = event;
         let active = self
             .active_tab()
             .is_some_and(|tab| tab.view.entity_id() == view.entity_id());

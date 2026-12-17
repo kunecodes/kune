@@ -88,7 +88,7 @@ cx.open_window(options, |window, cx| cx.new(|cx| AppShell::new(window, cx)))
 
 ## File tree
 
-`file_tree.rs` shows the active tab's local worktree or project root. The panel opens by default and stays to the right of the right sidebar even when that sidebar is maximized. The eye button beside Refresh toggles hidden files and folders in both the tree and its search results without collapsing expanded folders. Dot-prefixed names and entries with the Windows hidden attribute are hidden by default. The panel width, visibility and hidden-file preference are saved in device settings.
+`file_tree.rs` shows the active tab's worktree or project root (`Workspace::active_files`). For another device's host it reads through that host (`Client::list_directory` / `search_files`) and is read-only: no watcher (Refresh re-reads), and the menus leave out New File, New Folder, Reveal, Rename and Delete. The panel opens by default and stays to the right of the right sidebar even when that sidebar is maximized. The eye button beside Refresh toggles hidden files and folders in both the tree and its search results without collapsing expanded folders. Dot-prefixed names and entries with the Windows hidden attribute are hidden by default. The panel width, visibility and hidden-file preference are saved in device settings.
 
 File and folder rows show a pointer cursor and a rounded highlight inset 5px from both sides on hover. Only folders respond to clicks. Directory reads run in the background, skip `.git`, and sort folders first. The list renders visible rows with [Symbols icons](assets.md). Refresh reloads from the root. Switching roots or hiding the panel discards the old listing.
 

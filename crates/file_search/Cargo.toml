@@ -3,8 +3,13 @@ name = "file_search"
 version = "0.1.0"
 edition.workspace = true
 
+[features]
+default = ["gpui"]
+# The debounced, cancellable search for views; the host uses `find` and `list` without it.
+gpui = ["dep:gpui"]
+
 [dependencies]
-gpui.workspace = true
+gpui = { workspace = true, optional = true }
 ignore.workspace = true
 
 [dev-dependencies]

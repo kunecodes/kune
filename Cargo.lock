@@ -197,6 +197,7 @@ version = "0.1.0"
 dependencies = [
  "account",
  "assets",
+ "client",
  "command_palette",
  "file_search",
  "futures",
@@ -204,6 +205,7 @@ dependencies = [
  "keymap",
  "notify",
  "platform",
+ "protocol",
  "settings",
  "settings_ui",
  "sidebar",
@@ -2696,6 +2698,7 @@ name = "host"
 version = "0.1.0"
 dependencies = [
  "base64",
+ "file_search",
  "identity",
  "protocol",
  "rusqlite",

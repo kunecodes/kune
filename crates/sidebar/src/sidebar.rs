@@ -4,7 +4,7 @@ use std::{
     time::Duration,
 };
 
-use client::{Client, ConnectionStatus, HostStoreEvent, Hosts};
+use client::{Client, ConnectionStatus, HostStoreEvent, Hosts, ProjectGroup};
 use gpui::{
     Action, AnyElement, App, AppContext, ClickEvent, ClipboardItem, Context, ElementId, Entity,
     FocusHandle, Focusable, FontWeight, ImageSource, InteractiveElement, IntoElement, MouseButton,
@@ -35,10 +35,9 @@ const PROJECT_INDENT: gpui::Pixels = px(8.);
 const THREAD_INDENT: gpui::Pixels = px(24.);
 const TICK: Duration = Duration::from_secs(30);
 
+// A project row stands for its group: the same repository on every device (`ProjectGroup::id`).
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 enum Row {
-    // Another device's host, above its projects; this device's own projects come first, without one.
-    Host(DeviceId),
     Project(ProjectId),
     Thread(ThreadId),
     More(ProjectId),
@@ -95,8 +94,20 @@ impl Rows {
 fn active_row(workspace: &Entity<Workspace>, cx: &App) -> Option<Row> {
     match workspace.read(cx).active_location(cx)? {
         Location::Thread(id) => Some(Row::Thread(id)),
-        Location::Draft(id) => Some(Row::Project(id)),
+        Location::Draft(id) => Some(Row::Project(group_id(id, cx))),
     }
+}
+
+fn group_id(project_id: ProjectId, cx: &App) -> ProjectId {
+    let hosts = Hosts::global(cx);
+    let group = hosts.read(cx).group_of(project_id, cx);
+    group.map_or(project_id, |group| group.id)
+}
+
+// The project the remove dialog asks about, and its device when the group has copies elsewhere.
+struct Removing {
+    project: Project,
+    device: Option<String>,
 }
 
 fn open_thread(thread_id: ThreadId, new_tab: bool, focus: bool, window: &mut Window, cx: &mut App) {
@@ -141,7 +152,7 @@ pub struct Sidebar {
     selected: Option<Row>,
     renaming: Option<Rename>,
     /// The project the remove dialog asks about; kept after it closes so it can animate out.
-    removing: Option<Project>,
+    removing: Option<Removing>,
     remove_open: bool,
     icons: HashMap<ProjectId, ProjectIcon>,
     icon_tasks: HashMap<ProjectId, Task<()>>,
@@ -284,7 +295,6 @@ impl Sidebar {
         let selected = match self.selected? {
             Row::Project(id) | Row::More(id) => Some(id),
             Row::Thread(id) => hosts.thread(id, cx).map(|thread| thread.project_id),
-            Row::Host(_) => None,
         };
         selected
             .filter(|id| hosts.project(*id, cx).is_some())
@@ -302,30 +312,20 @@ impl Sidebar {
         let hosts = self.hosts.read(cx);
         let active = active_row(&Workspace::global(cx), cx);
         let mut rows = Rows::default();
-        for client in hosts.clients() {
-            if !hosts.is_local(client) {
-                rows.items.push(Row::Host(client.host_id()));
-            }
-            self.host_rows(client, active, &mut rows, cx);
-        }
-        rows
-    }
-
-    fn host_rows(&self, client: &Client, active: Option<Row>, rows: &mut Rows, cx: &App) {
-        let store = client.host_store().read(cx);
-        for project in store.projects() {
-            rows.items.push(Row::Project(project.id));
-            if self.collapsed.contains(&project.id) {
+        for group in hosts.project_groups(cx) {
+            rows.items.push(Row::Project(group.id));
+            if self.collapsed.contains(&group.id) {
                 continue;
             }
             rows.active_threads(
-                project.id,
-                &store.threads(project.id).active,
-                self.expanded_threads.contains(&project.id),
+                group.id,
+                &hosts.group_threads(&group, cx),
+                self.expanded_threads.contains(&group.id),
                 active,
                 self.selected,
             );
         }
+        rows
     }
 
     fn select(&mut self, row: Row, cx: &mut Context<Self>) {
@@ -346,9 +346,7 @@ impl Sidebar {
         if self.renaming.is_some() {
             return;
         }
-        let rows: Vec<Row> = (self.rows(cx).items.into_iter())
-            .filter(|row| !matches!(row, Row::Host(_)))
-            .collect();
+        let rows = self.rows(cx).items;
         if rows.is_empty() {
             return;
         }
@@ -379,7 +377,7 @@ impl Sidebar {
                 let expanded = self.expanded_threads.contains(&id);
                 self.set_expanded(id, !expanded, cx);
             }
-            Some(Row::Host(_)) | None => {}
+            None => {}
         }
     }
 
@@ -398,9 +396,10 @@ impl Sidebar {
                 let Some(thread) = self.thread(id, cx) else {
                     return;
                 };
-                self.select(Row::Project(thread.project_id), cx);
+                let project_id = thread.project_id;
+                self.select(Row::Project(group_id(project_id, cx)), cx);
             }
-            Some(Row::Host(_)) | None => {}
+            None => {}
         }
     }
 
@@ -544,7 +543,13 @@ impl Sidebar {
     }
 
     fn open_remove_dialog(&mut self, project_id: ProjectId, cx: &mut Context<Self>) {
-        self.removing = self.hosts.read(cx).project(project_id, cx).cloned();
+        let hosts = self.hosts.read(cx);
+        let shared = (hosts.group_of(project_id, cx)).is_some_and(|group| group.copies.len() > 1);
+        let device = (hosts.host_of_project(project_id, cx))
+            .filter(|_| shared)
+            .map(|client| hosts.device_name(client.host_id()).to_owned());
+        self.removing = (hosts.project(project_id, cx).cloned())
+            .map(|project| Removing { project, device });
         self.remove_open = self.removing.is_some();
         cx.notify();
     }
@@ -557,10 +562,10 @@ impl Sidebar {
     fn remove_project(&mut self, cx: &mut Context<Self>) {
         self.remove_open = false;
         cx.notify();
-        let Some(project) = self.removing.as_ref() else {
+        let Some(removing) = self.removing.as_ref() else {
             return;
         };
-        let project_id = project.id;
+        let project_id = removing.project.id;
         let removed = Client::for_project(project_id, cx).remove_project(project_id, cx);
         cx.spawn(async move |_, _| {
             if let Err(err) = removed.await {
@@ -572,12 +577,23 @@ impl Sidebar {
 
     fn project_row(
         &self,
-        project: &Project,
+        project: &ProjectGroup,
         selected: bool,
         colors: &ThemeColors,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let project_id = project.id;
+        let hosts = self.hosts.read(cx);
+        // Each copy is removed on its own device.
+        let removals: Vec<(ProjectId, SharedString)> = match project.copies.as_slice() {
+            [copy] => vec![(copy.project_id, "Remove project…".into())],
+            copies => (copies.iter())
+                .map(|copy| {
+                    let device = hosts.device_name(copy.host_id);
+                    (copy.project_id, format!("Remove from {device}…").into())
+                })
+                .collect(),
+        };
         let expanded = !self.collapsed.contains(&project_id);
         let group = SharedString::from(format!("project-{project_id}"));
         let this = cx.entity().downgrade();
@@ -618,8 +634,7 @@ impl Sidebar {
             .child(row)
             .menu(move |_, _| {
                 let new_thread = this.clone();
-                let remove = this.clone();
-                Menu::new()
+                let menu = Menu::new()
                     .item(MenuItem::new("New thread").icon(IconName::Plus).on_click(
                         move |window, cx| {
                             new_thread
@@ -627,17 +642,20 @@ impl Sidebar {
                                 .ok();
                         },
                     ))
-                    .separator()
-                    .item(
-                        MenuItem::new("Remove project…")
+                    .separator();
+                removals.iter().fold(menu, |menu, (copy, label)| {
+                    let (remove, copy) = (this.clone(), *copy);
+                    menu.item(
+                        MenuItem::new(label.clone())
                             .icon(IconName::Trash)
                             .destructive(true)
                             .on_click(move |_, cx| {
                                 remove
-                                    .update(cx, |this, cx| this.open_remove_dialog(project_id, cx))
+                                    .update(cx, |this, cx| this.open_remove_dialog(copy, cx))
                                     .ok();
                             }),
                     )
+                })
             })
             .into_any_element()
     }
@@ -693,6 +711,7 @@ impl Sidebar {
     fn thread_row(
         &self,
         thread: &Thread,
+        device: Option<SharedString>,
         selected: bool,
         now: Timestamp,
         colors: &ThemeColors,
@@ -749,6 +768,14 @@ impl Sidebar {
                                     .truncate(true),
                             )
                         }
+                    }))
+                    .children(device.map(|device| {
+                        div().flex_none().max_w(px(96.)).child(
+                            Text::new(device)
+                                .size(TextSize::XSmall)
+                                .color(Color::Muted)
+                                .truncate(true),
+                        )
                     }))
                     .child(match pinned {
                         true => Icon::new(IconName::Pin)
@@ -855,19 +882,22 @@ impl Sidebar {
             ..
         } = self.rows(cx);
         let hosts = self.hosts.read(cx);
-        let threads: HashMap<ThreadId, Thread> = rows
+        // Another device's thread names its device.
+        let threads: HashMap<ThreadId, (Thread, Option<SharedString>)> = rows
             .iter()
             .filter_map(|row| match row {
-                Row::Thread(id) => hosts.thread(*id, cx).map(|thread| (*id, thread.clone())),
+                Row::Thread(id) => {
+                    let client = hosts.host_of_thread(*id, cx)?;
+                    let thread = client.host_store().read(cx).thread(*id)?.clone();
+                    let device = (!hosts.is_local(client))
+                        .then(|| hosts.device_name(client.host_id()).to_owned().into());
+                    Some((*id, (thread, device)))
+                }
                 _ => None,
             })
             .collect();
-        let projects: HashMap<ProjectId, Project> = rows
-            .iter()
-            .filter_map(|row| match row {
-                Row::Project(id) => hosts.project(*id, cx).map(|project| (*id, project.clone())),
-                _ => None,
-            })
+        let projects: HashMap<ProjectId, ProjectGroup> = (hosts.project_groups(cx).into_iter())
+            .map(|group| (group.id, group))
             .collect();
         let now = Timestamp::now();
 
@@ -876,9 +906,11 @@ impl Sidebar {
             .filter_map(|row| {
                 let selected = self.selected == Some(*row);
                 Some(match row {
-                    Row::Host(id) => self.host_row(*id, cx),
                     Row::Project(id) => self.project_row(projects.get(id)?, selected, colors, cx),
-                    Row::Thread(id) => self.thread_row(threads.get(id)?, selected, now, colors, cx),
+                    Row::Thread(id) => {
+                        let (thread, device) = threads.get(id)?;
+                        self.thread_row(thread, device.clone(), selected, now, colors, cx)
+                    }
                     Row::More(id) => self.more_link(*id, counts[row], selected, colors, cx),
                 })
             })
@@ -902,62 +934,6 @@ impl Sidebar {
                     .children(elements),
             )
             .child(Scrollbar::vertical(&self.scroll))
-            .into_any_element()
-    }
-
-    fn host_row(&self, host_id: DeviceId, cx: &App) -> AnyElement {
-        let hosts = self.hosts.read(cx);
-        let name = hosts.name(host_id).unwrap_or("Another device").to_owned();
-        let connected = (hosts.get(host_id)).is_some_and(|client| {
-            matches!(client.status().read(cx), ConnectionStatus::Connected { .. })
-        });
-        let projects =
-            (hosts.get(host_id)).map_or(0, |client| client.host_store().read(cx).projects().len());
-        let (dot, note) = match (connected, projects) {
-            (false, _) => (Color::Muted, Some("Offline")),
-            (true, 0) => (Color::Success, Some("No projects")),
-            (true, _) => (Color::Success, None),
-        };
-        div()
-            .id(row_id("host", host_id))
-            .h(ROW_HEIGHT)
-            .mt(px(8.))
-            .flex_none()
-            .flex()
-            .items_center()
-            .gap(px(6.))
-            .pl(PROJECT_INDENT)
-            .pr(px(8.))
-            .child(
-                div()
-                    .flex_none()
-                    .size(px(16.))
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .child(
-                        Icon::new(IconName::Monitor)
-                            .icon_size(IconSize::Small)
-                            .color(Color::Muted),
-                    ),
-            )
-            .child(
-                div().flex_1().min_w_0().child(
-                    Text::new(name)
-                        .size(TextSize::XSmall)
-                        .weight(FontWeight::MEDIUM)
-                        .color(Color::Muted)
-                        .truncate(true),
-                ),
-            )
-            .children(note.map(|note| Text::new(note).size(TextSize::XSmall).color(Color::Muted)))
-            .child(
-                div()
-                    .flex_none()
-                    .size(px(6.))
-                    .rounded_full()
-                    .bg(dot.hsla(cx)),
-            )
             .into_any_element()
     }
 
@@ -1064,11 +1040,14 @@ impl Sidebar {
     }
 
     fn remove_dialog(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let name = self
-            .removing
-            .as_ref()
-            .map(|project| project.name.clone())
-            .unwrap_or_default();
+        let title = match &self.removing {
+            Some(Removing {
+                project,
+                device: Some(device),
+            }) => format!("Remove “{}” from {device}?", project.name),
+            Some(Removing { project, .. }) => format!("Remove “{}”?", project.name),
+            None => String::new(),
+        };
         let cancel = cx.listener(|this, _, _, cx| this.close_remove_dialog(cx));
         let remove = cx.listener(|this, _, _, cx| this.remove_project(cx));
         let this = cx.entity().downgrade();
@@ -1076,11 +1055,14 @@ impl Sidebar {
         Modal::new("sidebar-remove-project")
             .open(self.remove_open)
             .width(ModalWidth::Small)
-            .title(format!("Remove “{name}”?"))
-            .description(
+            .title(title)
+            .description(if self.removing.as_ref().is_some_and(|r| r.device.is_some()) {
+                "Its threads on that device are deleted, along with their worktrees. The \
+                 folder itself isn't touched, and the project stays on your other devices."
+            } else {
                 "Its threads are deleted, along with their worktrees. The project folder \
-                 itself isn't touched.",
-            )
+                 itself isn't touched."
+            })
             .footer(
                 div()
                     .flex()
@@ -1118,8 +1100,8 @@ impl Render for Sidebar {
         let colors = cx.theme().colors.clone();
         let hosts = self.hosts.read(cx);
         let loaded = hosts.local().host_store().read(cx).is_loaded();
-        let anything = hosts.remote_ids().next().is_some()
-            || !hosts.local().host_store().read(cx).projects().is_empty();
+        let anything = (hosts.clients())
+            .any(|client| !client.host_store().read(cx).projects().is_empty());
         let body = if loaded && anything {
             self.list(&colors, cx)
         } else {

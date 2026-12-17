@@ -53,6 +53,7 @@ fn project() -> Project {
         name: "kune".into(),
         root: "C:\\code\\kune".into(),
         created_at: Timestamp(1),
+        repo: None,
     }
 }
 
@@ -67,7 +68,7 @@ fn golden_client_messages() {
         },
         json!({
             "type": "hello",
-            "version": { "major": 0, "minor": 16 },
+            "version": { "major": 0, "minor": 18 },
             "device_id": ID_1,
             "client_name": "MacBook",
             "client_version": "0.1.0",
@@ -151,6 +152,26 @@ fn golden_client_messages() {
     golden(
         ClientMessage::Request {
             id: RequestId::from_uuid(uuid(4)),
+            command: Command::SearchFiles {
+                root: FileRoot::Thread { thread_id: THREAD },
+                query: "main".into(),
+                include_hidden: false,
+            },
+        },
+        json!({
+            "type": "request",
+            "id": ID_4,
+            "command": {
+                "type": "search_files",
+                "root": { "type": "thread", "thread_id": ID_1 },
+                "query": "main",
+                "include_hidden": false,
+            },
+        }),
+    );
+    golden(
+        ClientMessage::Request {
+            id: RequestId::from_uuid(uuid(4)),
             command: Command::ResolveApproval {
                 thread_id: THREAD,
                 approval_id: ApprovalId::from_uuid(uuid(2)),
@@ -201,7 +222,7 @@ fn golden_host_messages() {
         },
         json!({
             "type": "welcome",
-            "version": { "major": 0, "minor": 16 },
+            "version": { "major": 0, "minor": 18 },
             "host_id": ID_2,
             "host_name": "Studio",
             "host_version": "0.1.0",
@@ -604,6 +625,12 @@ fn every_message_round_trips() {
                 },
             ],
         }),
+        request(Command::ListDirectory {
+            root: FileRoot::Project {
+                project_id: PROJECT,
+            },
+            path: "src/bin".into(),
+        }),
         ClientMessage::Unsubscribe {
             stream: Stream::Host,
         },
@@ -697,6 +724,28 @@ fn every_message_round_trips() {
                     name: "pdf".into(),
                     description: None,
                     scope: SkillScope::User,
+                },
+            ],
+        }),
+        response(Reply::Files {
+            files: FileMatches {
+                paths: vec!["src/main.rs".into(), ".env.example".into()],
+                hidden: vec![false, true],
+                truncated: true,
+                incomplete: false,
+            },
+        }),
+        response(Reply::Directory {
+            entries: vec![
+                DirEntry {
+                    name: "src".into(),
+                    directory: true,
+                    hidden: false,
+                },
+                DirEntry {
+                    name: ".gitignore".into(),
+                    directory: false,
+                    hidden: true,
                 },
             ],
         }),
