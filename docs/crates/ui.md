@@ -491,6 +491,7 @@ Shared timings live in `animation.rs` (crate-private). Everything is static when
 - Panels use `animation::Presence` (a value from 0 to 1 kept in element state that asks for frames only while it moves) and `animation::inert` for the way out.
 - `Switch` and `Checkbox` animate toggles with a stiff, critically damped spring (no overshoot): the knob slides and the track and knob colors blend; the checkbox's fill and border blend and its mark fades. A spring keeps its velocity if toggled mid-flight; a newly rendered control starts at rest.
 - `Scrollbar` fades in and out over 150ms instead of popping, and eases mouse wheel scrolling (see [Scrollbar](#scrollbar)).
+- `Glide::new(id, child)`: when layout moves `child` (reordered siblings), it slides from where it was drawn to its new place over 180ms (ease-out quint), keeping the in-flight offset if it moves again mid-way. A slow frame advances it by at most 33ms, so it slows down instead of skipping to the end. `.animate(bool)` (default `true`) gates it per frame: pass `false` for moves that are already smooth (siblings growing or shrinking) or shouldn't animate, like a window resize. The offset shifts the hitbox too. Scrolling never glides (positions are taken without the scroll offset). The `id` keeps its state, so it must stay the same for the same item across renders.
 
 ## Notes
 

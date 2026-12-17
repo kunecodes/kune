@@ -1,17 +1,33 @@
+use std::{
+    collections::HashMap,
+    time::{Duration, Instant},
+};
+
 use gpui::{
-    AnyElement, App, AppContext, Context, Entity, InteractiveElement, IntoElement, ParentElement,
-    Render, RenderOnce, SharedString, StatefulInteractiveElement, Styled, Window, div,
-    prelude::FluentBuilder, px,
+    AnyElement, App, AppContext, Bounds, Context, Div, Entity, Hsla, InteractiveElement,
+    IntoElement, ParentElement, Pixels, Point, Render, RenderOnce, SharedString,
+    StatefulInteractiveElement, Styled, Window, div, ease_out_quint, prelude::FluentBuilder, px,
 };
 use protocol::{DEFAULT_THREAD_TITLE, HarnessId, ThreadStatus};
 use theme::{ActiveTheme, ThemeColors};
 use thread_view::ThreadStatusIcon;
 use ui::{
-    Color, ContextMenu, Icon, IconName, IconSize, Menu, MenuItem, Side, Text, TextSize, Tooltip,
-    TooltipExt,
+    Color, ContextMenu, Glide, Icon, IconName, IconSize, Menu, MenuItem, Side, Text, TextSize,
+    Tooltip, TooltipExt,
 };
 
 use crate::{Location, TabId, Workspace};
+
+const TAB_HEIGHT: f32 = 28.;
+const TAB_WIDTH: f32 = 176.;
+const TAB_MIN_WIDTH: f32 = 96.;
+/// The space between two tabs, with the divider in its middle.
+const GAP: f32 = 5.;
+const ENTER: Duration = Duration::from_millis(180);
+const EXIT: Duration = Duration::from_millis(140);
+/// A slow frame (a thread view's first render) advances the animations by at most this, so
+/// they slow down instead of skipping to the end.
+const MAX_STEP: Duration = Duration::from_millis(1000 / 30);
 
 #[derive(IntoElement, Default)]
 pub struct TabBar {
@@ -37,6 +53,7 @@ impl TabBar {
     }
 }
 
+#[derive(Clone)]
 struct TabInfo {
     id: TabId,
     ix: usize,
@@ -55,99 +72,262 @@ struct DraggedTab {
     ix: usize,
     title: SharedString,
     status: Option<(ThreadStatus, HarnessId)>,
+    width: Pixels,
 }
 
 impl Render for DraggedTab {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let colors = &cx.theme().colors;
-        div()
+        tab_body(self.title.clone(), self.status.clone(), true)
             .font_family(ui::SANS)
-            .h(px(28.))
-            .max_w(px(200.))
-            .flex()
-            .items_center()
-            .gap(px(6.))
-            .px(px(8.))
-            .rounded(px(6.))
+            .h(px(TAB_HEIGHT))
+            .w(self.width)
             .bg(colors.hover)
             .shadow_md()
             .opacity(0.9)
-            .child(tab_icon(self.status.clone()))
-            .child(
-                Text::new(self.title.clone())
-                    .size(TextSize::Small)
-                    .truncate(true),
-            )
     }
 }
 
-impl RenderOnce for TabBar {
-    fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
-        let colors = cx.theme().colors.clone();
-        let entity = Workspace::global(cx);
-        let workspace = entity.read(cx);
-        let store = workspace.host_store().read(cx);
-        let len = workspace.tabs().len();
-        let infos: Vec<TabInfo> = workspace
-            .tabs()
-            .iter()
-            .enumerate()
-            .map(|(ix, tab)| {
-                let (title, tooltip, status) = match tab.location(cx) {
-                    Location::Thread(id) => match store.thread(id) {
-                        Some(thread) => {
-                            let title = SharedString::from(thread.title.clone());
-                            (
-                                title.clone(),
-                                title,
-                                Some((thread.status, thread.harness.clone())),
-                            )
-                        }
-                        None => (
-                            DEFAULT_THREAD_TITLE.into(),
-                            DEFAULT_THREAD_TITLE.into(),
-                            None,
-                        ),
-                    },
-                    Location::Draft(project_id) => {
-                        let tooltip = match store.project(project_id) {
-                            Some(project) => format!("New thread in {}", project.name).into(),
-                            None => DEFAULT_THREAD_TITLE.into(),
-                        };
-                        (DEFAULT_THREAD_TITLE.into(), tooltip, None)
-                    }
-                };
-                TabInfo {
-                    id: tab.id(),
-                    ix,
-                    title,
-                    tooltip,
-                    status,
-                    active: workspace.active_index() == Some(ix),
-                    closable: workspace.can_close(tab.id(), cx),
-                    has_right: ix + 1 < len,
-                    single: len == 1,
+#[derive(Clone, Copy)]
+struct Drag {
+    id: TabId,
+    /// Where it would drop, among the tabs without it; `None` while outside the tab bar.
+    target: Option<usize>,
+}
+
+struct Ghost {
+    tab: TabInfo,
+    /// The tab it shows after; `None` for the start.
+    after: Option<TabId>,
+    since: Duration,
+    /// How much showed when it closed, for a tab closed while still growing in.
+    from: f32,
+}
+
+enum SlotKind {
+    Tab(TabInfo),
+    /// The dragged tab's place, left empty while it follows the mouse.
+    Placeholder,
+    Ghost(TabInfo),
+}
+
+struct Slot {
+    id: TabId,
+    kind: SlotKind,
+    shown: f32,
+}
+
+/// Kept across frames to animate tabs growing in, shrinking away and sliding aside.
+#[derive(Default)]
+struct TabBarState {
+    tabs: Vec<TabInfo>,
+    /// What was drawn last frame, closing tabs included.
+    order: Vec<TabId>,
+    entering: HashMap<TabId, Duration>,
+    ghosts: Vec<Ghost>,
+    drag: Option<Drag>,
+    /// The open tabs' layout bounds last frame, in drawn order.
+    bounds: Vec<(TabId, Bounds<Pixels>)>,
+    clock: Duration,
+    last_frame: Option<Instant>,
+}
+
+impl TabBarState {
+    fn tick(&mut self, now: Instant) -> Duration {
+        if let Some(last) = self.last_frame {
+            self.clock += now.duration_since(last).min(MAX_STEP);
+        }
+        self.last_frame = Some(now);
+        self.clock
+    }
+
+    /// Takes in the workspace's tabs and returns what to draw, and whether the tabs moved
+    /// past each other since last frame.
+    fn sync(&mut self, tabs: Vec<TabInfo>, now: Duration, animate: bool) -> (Vec<Slot>, bool) {
+        let is_open = |id: &TabId| tabs.iter().any(|tab| tab.id == *id);
+        if !animate {
+            self.entering.clear();
+            self.ghosts.clear();
+        } else if !self.tabs.is_empty() {
+            // The first tabs (restored at launch) appear as they are.
+            for tab in &tabs {
+                if !self.tabs.iter().any(|old| old.id == tab.id) {
+                    self.entering.insert(tab.id, now);
                 }
-            })
-            .collect();
-        let active_ix = workspace.active_index();
-        let mut tabs: Vec<AnyElement> = Vec::with_capacity(infos.len() * 2);
-        for info in infos {
-            let ix = info.ix;
-            if ix > 0 {
-                let hidden = active_ix == Some(ix) || active_ix == Some(ix - 1);
-                tabs.push(
-                    div()
-                        .flex_none()
-                        .w(px(1.))
-                        .h(px(14.))
-                        .when(!hidden, |this| this.bg(colors.border))
-                        .into_any_element(),
-                );
             }
-            tabs.push(tab_element(info, &self.close_keybinding, &entity, &colors));
+            for (pos, id) in self.order.iter().enumerate() {
+                if is_open(id) || self.ghosts.iter().any(|ghost| ghost.tab.id == *id) {
+                    continue;
+                }
+                let Some(tab) = self.tabs.iter().find(|tab| tab.id == *id) else {
+                    continue;
+                };
+                let after = self.order[..pos]
+                    .iter()
+                    .rev()
+                    .find(|id| is_open(id) || self.ghosts.iter().any(|g| g.tab.id == **id))
+                    .copied();
+                let from = self.entering.remove(id).map_or(1., |since| enter(now, since));
+                self.ghosts.push(Ghost {
+                    tab: tab.clone(),
+                    after,
+                    since: now,
+                    from,
+                });
+            }
         }
 
+        self.entering
+            .retain(|id, since| is_open(id) && now.saturating_sub(*since) < ENTER);
+        let mut ix = 0;
+        while ix < self.ghosts.len() {
+            if now.saturating_sub(self.ghosts[ix].since) < EXIT {
+                ix += 1;
+                continue;
+            }
+            let gone = self.ghosts.remove(ix);
+            for ghost in &mut self.ghosts {
+                if ghost.after == Some(gone.tab.id) {
+                    ghost.after = gone.after;
+                }
+            }
+        }
+
+        let mut slots: Vec<Slot> = tabs
+            .iter()
+            .map(|tab| Slot {
+                id: tab.id,
+                shown: self.entering.get(&tab.id).map_or(1., |since| enter(now, *since)),
+                kind: SlotKind::Tab(tab.clone()),
+            })
+            .collect();
+        if let Some(drag) = self.drag
+            && let Some(from) = slots.iter().position(|slot| slot.id == drag.id)
+        {
+            let mut slot = slots.remove(from);
+            slot.kind = SlotKind::Placeholder;
+            let to = drag.target.unwrap_or(from).min(slots.len());
+            slots.insert(to, slot);
+        }
+        for ghost in &self.ghosts {
+            let at = match ghost.after {
+                None => 0,
+                Some(after) => slots
+                    .iter()
+                    .position(|slot| slot.id == after)
+                    .map_or(slots.len(), |ix| ix + 1),
+            };
+            let t = now.saturating_sub(ghost.since).as_secs_f32() / EXIT.as_secs_f32();
+            slots.insert(
+                at,
+                Slot {
+                    id: ghost.tab.id,
+                    kind: SlotKind::Ghost(ghost.tab.clone()),
+                    shown: ghost.from * (1. - ease_out_quint()(t.min(1.))),
+                },
+            );
+        }
+
+        let order: Vec<TabId> = slots.iter().map(|slot| slot.id).collect();
+        let common = |a: &[TabId], b: &[TabId]| -> Vec<TabId> {
+            a.iter().filter(|id| b.contains(id)).copied().collect()
+        };
+        let moved = common(&self.order, &order) != common(&order, &self.order);
+        self.order = order;
+        self.tabs = tabs;
+        (slots, moved)
+    }
+
+    fn animating(&self) -> bool {
+        !self.entering.is_empty() || !self.ghosts.is_empty()
+    }
+
+    /// The dragged tab goes before the first tab whose middle is right of the mouse.
+    fn retarget(&mut self, id: TabId, position: Point<Pixels>, inside: bool) {
+        let Some(drag) = self.drag.as_mut().filter(|drag| drag.id == id) else {
+            return;
+        };
+        drag.target = inside.then(|| {
+            self.bounds
+                .iter()
+                .filter(|(tab, bounds)| *tab != id && bounds.center().x < position.x)
+                .count()
+        });
+    }
+
+    fn width(&self, id: TabId) -> Pixels {
+        self.bounds
+            .iter()
+            .find(|(tab, _)| *tab == id)
+            .map_or(px(TAB_WIDTH), |(_, bounds)| bounds.size.width)
+    }
+}
+
+fn enter(now: Duration, since: Duration) -> f32 {
+    let t = now.saturating_sub(since).as_secs_f32() / ENTER.as_secs_f32();
+    ease_out_quint()(t.min(1.))
+}
+
+impl RenderOnce for TabBar {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let colors = cx.theme().colors.clone();
+        let entity = Workspace::global(cx);
+        let infos = tab_infos(&entity, cx);
+        let state = window.use_keyed_state("tab-bar", cx, |_, _| TabBarState::default());
+        let animate = !cx.reduce_motion();
+        let dragging = cx.has_active_drag();
+        let (slots, moved) = state.update(cx, |state, _| {
+            if !dragging {
+                state.drag = None;
+            }
+            let now = state.tick(Instant::now());
+            state.sync(infos, now, animate)
+        });
+        if state.read(cx).animating() {
+            window.request_animation_frame();
+        }
+
+        let mut tabs: Vec<AnyElement> = Vec::with_capacity(slots.len());
+        let mut open: Vec<Option<TabId>> = Vec::with_capacity(slots.len());
+        let mut before = 0f32;
+        for (ix, slot) in slots.iter().enumerate() {
+            let prev = ix.checked_sub(1).map(|ix| &slots[ix]);
+            // A closing or opening tab takes one gap with it: its own, or the next tab's when
+            // nothing before it is shown.
+            let gap = slot.shown.min(before);
+            before = before.max(slot.shown);
+            let divider =
+                prev.is_some_and(|prev| !quiet_edge(prev)) && !quiet_edge(slot) && gap > 0.;
+            let content = match &slot.kind {
+                SlotKind::Tab(info) => Some(tab_element(
+                    info.clone(),
+                    state.read(cx).width(info.id),
+                    &self.close_keybinding,
+                    &entity,
+                    &state,
+                    &colors,
+                )),
+                SlotKind::Ghost(info) => Some(
+                    tab_body(info.title.clone(), info.status.clone(), info.active)
+                        .size_full()
+                        .min_w(px(TAB_MIN_WIDTH))
+                        .when(info.active, |this| this.bg(colors.hover))
+                        .into_any_element(),
+                ),
+                SlotKind::Placeholder => None,
+            };
+            open.push((!matches!(slot.kind, SlotKind::Ghost(_))).then_some(slot.id));
+            tabs.push(
+                Glide::new(
+                    ("tab-slot", slot.id.0),
+                    slot_element(slot.shown, gap, divider, content, colors.border),
+                )
+                .animate(moved)
+                .into_any_element(),
+            );
+        }
+
+        let workspace = entity.downgrade();
         div()
             .flex_1()
             .min_w_0()
@@ -156,19 +336,146 @@ impl RenderOnce for TabBar {
             .items_center()
             .gap(px(2.))
             .pl(px(4.))
+            .on_drag_move::<DraggedTab>({
+                let state = state.clone();
+                move |event, _, cx| {
+                    let id = event.drag(cx).id;
+                    let position = event.event.position;
+                    let inside = event.bounds.contains(&position);
+                    state.update(cx, |state, _| state.retarget(id, position, inside));
+                }
+            })
+            .on_drop::<DraggedTab>({
+                let state = state.clone();
+                move |dragged, _, cx| {
+                    let target = state
+                        .read(cx)
+                        .drag
+                        .filter(|drag| drag.id == dragged.id)
+                        .and_then(|drag| drag.target)
+                        .filter(|to| *to != dragged.ix);
+                    if let Some(to) = target {
+                        workspace
+                            .update(cx, |workspace, cx| workspace.move_tab(dragged.id, to, cx))
+                            .ok();
+                    }
+                }
+            })
             .child(
                 div()
+                    .on_children_prepainted(move |bounds, _, cx| {
+                        state.update(cx, |state, _| {
+                            state.bounds = open
+                                .iter()
+                                .zip(bounds)
+                                .filter_map(|(id, bounds)| id.map(|id| (id, bounds)))
+                                .collect();
+                        });
+                    })
                     .id("tabs")
                     .min_w_0()
                     .h_full()
                     .flex()
                     .items_center()
-                    .gap(px(2.))
                     .overflow_x_scroll()
                     .children(tabs),
             )
             .children(self.end_slot)
     }
+}
+
+/// No divider next to the active tab or the dragged tab's empty place.
+fn quiet_edge(slot: &Slot) -> bool {
+    match &slot.kind {
+        SlotKind::Tab(info) | SlotKind::Ghost(info) => info.active,
+        SlotKind::Placeholder => true,
+    }
+}
+
+fn tab_infos(workspace: &Entity<Workspace>, cx: &App) -> Vec<TabInfo> {
+    let workspace = workspace.read(cx);
+    let store = workspace.host_store().read(cx);
+    let len = workspace.tabs().len();
+    workspace
+        .tabs()
+        .iter()
+        .enumerate()
+        .map(|(ix, tab)| {
+            let (title, tooltip, status) = match tab.location(cx) {
+                Location::Thread(id) => match store.thread(id) {
+                    Some(thread) => {
+                        let title = SharedString::from(thread.title.clone());
+                        (
+                            title.clone(),
+                            title,
+                            Some((thread.status, thread.harness.clone())),
+                        )
+                    }
+                    None => (
+                        DEFAULT_THREAD_TITLE.into(),
+                        DEFAULT_THREAD_TITLE.into(),
+                        None,
+                    ),
+                },
+                Location::Draft(project_id) => {
+                    let tooltip = match store.project(project_id) {
+                        Some(project) => format!("New thread in {}", project.name).into(),
+                        None => DEFAULT_THREAD_TITLE.into(),
+                    };
+                    (DEFAULT_THREAD_TITLE.into(), tooltip, None)
+                }
+            };
+            TabInfo {
+                id: tab.id(),
+                ix,
+                title,
+                tooltip,
+                status,
+                active: workspace.active_index() == Some(ix),
+                closable: workspace.can_close(tab.id(), cx),
+                has_right: ix + 1 < len,
+                single: len == 1,
+            }
+        })
+        .collect()
+}
+
+/// A tab's place in the strip: its width and the gap before it scale with `shown`, so tabs
+/// grow in and shrink away, and the divider sits in the gap.
+fn slot_element(
+    shown: f32,
+    gap: f32,
+    divider: bool,
+    content: Option<AnyElement>,
+    border: Hsla,
+) -> impl IntoElement {
+    let gap = GAP * gap;
+    div()
+        .relative()
+        .flex_shrink(1.)
+        .h(px(TAB_HEIGHT))
+        .w(px(TAB_WIDTH * shown))
+        .min_w(px(TAB_MIN_WIDTH * shown))
+        .ml(px(gap))
+        .when(divider, |this| {
+            this.child(
+                div()
+                    .absolute()
+                    .top(px((TAB_HEIGHT - 14.) / 2.))
+                    .left(px(-(gap + 1.) / 2.))
+                    .w(px(1.))
+                    .h(px(14.))
+                    .bg(border),
+            )
+        })
+        .when_some(content, |this, content| {
+            this.child(
+                div()
+                    .size_full()
+                    .when(shown < 1., |this| this.overflow_hidden().opacity(shown))
+                    .child(content),
+            )
+        })
 }
 
 fn tab_icon(status: Option<(ThreadStatus, HarnessId)>) -> AnyElement {
@@ -183,49 +490,31 @@ fn tab_icon(status: Option<(ThreadStatus, HarnessId)>) -> AnyElement {
     }
 }
 
-fn drop_zone(
-    id: TabId,
-    ix: usize,
-    after: bool,
-    workspace: &Entity<Workspace>,
-    colors: &ThemeColors,
-) -> impl IntoElement {
-    let accent = colors.accent;
-    let target = move |dragged: &DraggedTab| {
-        let to = if after { ix + 1 } else { ix };
-        let to = if dragged.ix < to { to - 1 } else { to };
-        (dragged.id != id && to != dragged.ix).then_some(to)
-    };
-    let workspace = workspace.downgrade();
+fn tab_body(title: SharedString, status: Option<(ThreadStatus, HarnessId)>, active: bool) -> Div {
     div()
-        .id(("tab-drop", id.0 * 2 + after as u64))
-        .absolute()
-        .top_0()
-        .bottom_0()
-        .w_1_2()
-        .map(|this| if after { this.right_0() } else { this.left_0() })
-        .drag_over::<DraggedTab>(move |style, dragged, _, _| {
-            if target(dragged).is_none() {
-                style
-            } else if after {
-                style.border_r_2().border_color(accent)
-            } else {
-                style.border_l_2().border_color(accent)
-            }
-        })
-        .on_drop(move |dragged: &DraggedTab, _, cx| {
-            if let Some(to) = target(dragged) {
-                workspace
-                    .update(cx, |workspace, cx| workspace.move_tab(dragged.id, to, cx))
-                    .ok();
-            }
-        })
+        .flex()
+        .items_center()
+        .gap(px(6.))
+        .pl(px(8.))
+        .pr(px(4.))
+        .rounded(px(6.))
+        .child(tab_icon(status))
+        .child(
+            div().flex_1().min_w_0().child(
+                Text::new(title)
+                    .size(TextSize::Small)
+                    .color(if active { Color::Default } else { Color::Muted })
+                    .truncate(true),
+            ),
+        )
 }
 
 fn tab_element(
     info: TabInfo,
+    width: Pixels,
     close_keybinding: &Option<SharedString>,
     workspace: &Entity<Workspace>,
+    state: &Entity<TabBarState>,
     colors: &ThemeColors,
 ) -> AnyElement {
     let TabInfo {
@@ -246,22 +535,17 @@ fn tab_element(
         ix,
         title: title.clone(),
         status: status.clone(),
+        width,
     };
     let hover = colors.hover;
 
-    let tab = div()
+    let tab = tab_body(title, status, active)
         .id(("tab", key))
         .group(group.clone())
         // Keeps the title bar from treating the tab as part of the window drag area.
         .occlude()
-        .relative()
         .size_full()
-        .flex()
-        .items_center()
-        .gap(px(6.))
-        .pl(px(8.))
-        .pr(px(4.))
-        .rounded(px(6.))
+        .min_w(px(TAB_MIN_WIDTH))
         .cursor_pointer()
         .map(|this| {
             if active {
@@ -294,18 +578,18 @@ fn tab_element(
                 }
             }
         })
-        .on_drag(dragged, |dragged, _, _, cx| cx.new(|_| dragged.clone()))
-        .child(drop_zone(id, ix, false, workspace, colors))
-        .child(drop_zone(id, ix, true, workspace, colors))
-        .child(tab_icon(status))
-        .child(
-            div().flex_1().min_w_0().child(
-                Text::new(title)
-                    .size(TextSize::Small)
-                    .color(if active { Color::Default } else { Color::Muted })
-                    .truncate(true),
-            ),
-        )
+        .on_drag(dragged, {
+            let state = state.clone();
+            move |dragged, _, _, cx| {
+                state.update(cx, |state, _| {
+                    state.drag = Some(Drag {
+                        id: dragged.id,
+                        target: Some(dragged.ix),
+                    });
+                });
+                cx.new(|_| dragged.clone())
+            }
+        })
         .when(closable, |this| {
             let workspace = workspace.downgrade();
             let close_hover = colors.border;
@@ -339,10 +623,7 @@ fn tab_element(
     let workspace = workspace.downgrade();
     let close_keybinding = close_keybinding.clone();
     ContextMenu::new(("tab-menu", key))
-        .h(px(28.))
-        .w(px(176.))
-        .min_w(px(96.))
-        .flex_shrink(1.)
+        .size_full()
         .child(tab)
         .menu(move |_, _| {
             let close = workspace.clone();
