@@ -1,6 +1,6 @@
 use std::sync::{
     Arc, Mutex, MutexGuard,
-    atomic::{AtomicBool, Ordering},
+    atomic::{AtomicBool, AtomicUsize, Ordering},
 };
 
 use protocol::{
@@ -26,6 +26,41 @@ pub struct FakeHarness {
     ignore_stop: bool,
     skills: Vec<Skill>,
     cli: Arc<FakeCli>,
+    sessions: Arc<FakeSessions>,
+}
+
+// How many sessions a `FakeHarness` has started, and how many are still up.
+#[derive(Default)]
+pub struct FakeSessions {
+    started: AtomicUsize,
+    running: AtomicUsize,
+}
+
+// Counts a session until it's dropped, so also when the host's runtime goes.
+struct Running(Arc<FakeSessions>);
+
+impl Running {
+    fn new(sessions: Arc<FakeSessions>) -> Self {
+        sessions.started.fetch_add(1, Ordering::SeqCst);
+        sessions.running.fetch_add(1, Ordering::SeqCst);
+        Self(sessions)
+    }
+}
+
+impl Drop for Running {
+    fn drop(&mut self) {
+        self.0.running.fetch_sub(1, Ordering::SeqCst);
+    }
+}
+
+impl FakeSessions {
+    pub fn started(&self) -> usize {
+        self.started.load(Ordering::SeqCst)
+    }
+
+    pub fn running(&self) -> usize {
+        self.running.load(Ordering::SeqCst)
+    }
 }
 
 impl FakeHarness {
@@ -63,7 +98,12 @@ impl FakeHarness {
                 signed_in: AtomicBool::new(true),
                 version: Mutex::new(Self::VERSION.to_owned()),
             }),
+            sessions: Arc::default(),
         }
+    }
+
+    pub fn sessions(&self) -> Arc<FakeSessions> {
+        self.sessions.clone()
     }
 
     // What `generate` answers, whatever the prompt.
@@ -150,7 +190,11 @@ impl Harness for FakeHarness {
             input: io.input,
             output: io.output,
         };
-        tokio::spawn(script.run());
+        let running = Running::new(self.sessions.clone());
+        tokio::spawn(async move {
+            let _running = running;
+            script.run().await;
+        });
         Ok(session)
     }
 

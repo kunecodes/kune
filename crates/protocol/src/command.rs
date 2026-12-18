@@ -4,7 +4,7 @@ use crate::{
     ids::{ApprovalId, ItemId, ProjectId, ThreadId},
     model::{
         ApprovalDecision, Attachment, ContentBlock, DirEntry, FileMatch, FileRoot, HarnessId,
-        HarnessInfo, HostPath, Project, ProjectIcon, RunConfig, Skill, Thread,
+        HarnessInfo, HostPath, NewSession, Project, ProjectIcon, RunConfig, Skill, Thread,
     },
 };
 
@@ -54,6 +54,14 @@ pub enum Command {
     PinThread {
         thread_id: ThreadId,
         pinned: bool,
+    },
+    // Added in 0.22. A message is being written: the host may start the agent now, so it's up
+    // by the time the message comes. Safe to repeat, and to never follow up on.
+    PrepareSession {
+        thread_id: ThreadId,
+        // For a thread that doesn't exist yet: what its `CreateThread` will say.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        new: Option<NewSession>,
     },
     SendMessage {
         thread_id: ThreadId,

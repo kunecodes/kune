@@ -7,8 +7,8 @@ use std::{
 };
 
 use protocol::{
-    HarnessId, HarnessInfo, HarnessStatus, HostEvent, HostState, RunConfig, ThreadId, ThreadStatus,
-    Timestamp,
+    HarnessId, HarnessInfo, HarnessStatus, HostEvent, HostState, NewSession, RunConfig, ThreadId,
+    ThreadStatus, Timestamp,
 };
 use tokio::sync::broadcast;
 
@@ -17,6 +17,7 @@ use crate::{
     harness::Harness,
     providers::ActiveSignIn,
     thread::{OwnerSpec, ThreadHandle},
+    warm::{self, LaunchSpec},
 };
 
 const EVENT_CAPACITY: usize = 256;
@@ -30,6 +31,7 @@ pub(crate) struct Core {
     pub sign_ins: HashMap<HarnessId, ActiveSignIn>,
     next_sign_in: u64,
     owners: HashMap<ThreadId, ThreadHandle>,
+    pub warm: warm::Pool,
     pub attachments_dir: PathBuf,
     stop_grace: Duration,
     // `None` if it couldn't bind a port; sessions then go without Kune's tools.
@@ -74,6 +76,7 @@ impl Core {
             sign_ins: HashMap::new(),
             next_sign_in: 0,
             owners: HashMap::new(),
+            warm: warm::Pool::default(),
             attachments_dir,
             stop_grace,
             mcp,
@@ -112,6 +115,11 @@ impl Core {
             let threads = &self.state.threads;
             self.owners
                 .retain(|id, _| threads.iter().any(|thread| thread.id == *id));
+        }
+        match &event {
+            HostEvent::ProjectRemoved { project_id } => self.warm.discard_project(*project_id),
+            HostEvent::ThreadRemoved { thread_id } => self.warm.discard(*thread_id),
+            _ => {}
         }
         let _ = self.events.send(event);
     }
@@ -168,6 +176,32 @@ impl Core {
         self.owners.get(&thread_id).cloned()
     }
 
+    // A session for a thread that doesn't exist yet, as `CreateThread` and its first message
+    // would start it.
+    pub fn new_session(
+        &self,
+        thread_id: ThreadId,
+        new: NewSession,
+    ) -> Result<LaunchSpec, HostError> {
+        let project = (self.state.projects.iter())
+            .find(|project| project.id == new.project_id)
+            .ok_or_else(|| HostError::NotFound(format!("no project {}", new.project_id)))?;
+        let harness = self.harness(&new.harness).ok_or_else(|| {
+            HostError::InvalidState(format!("harness {} is not available", new.harness))
+        })?;
+        Ok(LaunchSpec {
+            thread_id,
+            project_id: new.project_id,
+            harness_id: new.harness,
+            config: harness.info().fit(&new.config),
+            harness,
+            cwd: project.root.as_path().to_owned(),
+            attachments_dir: self.attachments_dir.clone(),
+            resume: None,
+            mcp: self.mcp.clone(),
+        })
+    }
+
     // Must be called inside the host runtime.
     pub fn owner(
         &mut self,
@@ -192,6 +226,7 @@ impl Core {
         };
         let spec = OwnerSpec {
             thread_id,
+            project_id: thread.project_id,
             harness_id: thread.harness.clone(),
             harness: self.harnesses.get(&thread.harness).cloned(),
             cwd,

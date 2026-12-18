@@ -1,6 +1,7 @@
 use std::{
     collections::{HashMap, HashSet},
     path::PathBuf,
+    time::Duration,
 };
 
 use protocol::{
@@ -21,6 +22,7 @@ use crate::harness::{
     HarnessInput, HarnessOutput,
     process::{Actions, Protocol},
     questions::answer_map,
+    timing::Mark,
 };
 
 // Short of full access, in the user's own sandbox: supervised (and accepting edits) asks for
@@ -458,6 +460,7 @@ impl Parser {
             actions.crash = Some("Codex didn't say which thread it started.".into());
             return;
         };
+        actions.marks.push(Mark::Ready);
         self.thread_id = Some(thread_id.clone());
         let opened = &result["sandbox"];
         if opened.is_object() && opened["type"] != "dangerFullAccess" {
@@ -784,8 +787,22 @@ impl Parser {
                 self.reasoning_delta(params, ReasoningSource::Text, actions)
             }
             "item/reasoning/summaryPartAdded" => self.summary_part(params, actions),
+            // Reported again later without a duration.
+            "mcpServer/startupStatus/updated" => {
+                if let Some(took) = params["durationMs"].as_u64() {
+                    actions.marks.push(Mark::Server {
+                        name: params["name"].as_str().unwrap_or_default().to_owned(),
+                        took: Duration::from_millis(took),
+                        error: params["error"].as_str().map(str::to_owned),
+                    });
+                }
+            }
             "error" => {
                 let retrying = params["willRetry"].as_bool().unwrap_or(false);
+                if retrying {
+                    let error = error_message(&params["error"]).unwrap_or_default();
+                    actions.marks.push(Mark::Retrying(error));
+                }
                 if let (false, Some(message), Some(turn)) =
                     (retrying, error_message(&params["error"]), &mut self.turn)
                 {
@@ -808,6 +825,9 @@ impl Parser {
         let Some(codex_id) = item["id"].as_str() else {
             return;
         };
+        if item["type"] != "userMessage" {
+            actions.marks.push(Mark::Responding);
+        }
         if let Some(calls) = tools::calls(item) {
             if let Some(process_id) = item["processId"].as_str().filter(|p| !p.is_empty()) {
                 let turn = self.turn(actions);

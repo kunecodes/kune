@@ -236,6 +236,7 @@ impl Harness for Codex {
         let add_dirs = (options.add_dirs.into_iter())
             .filter(|dir| dir.is_dir())
             .collect();
+        let thread_id = options.thread_id;
         let parser = Parser::new(
             options.session_id,
             options.cwd,
@@ -263,7 +264,9 @@ impl Harness for Codex {
                 let _ = tokio::time::timeout(START_TIMEOUT, initialized).await;
                 drop(starting);
             });
-            Process::new("codex", child, parser, io).run().await;
+            Process::new("codex", thread_id, child, parser, io)
+                .run()
+                .await;
         });
         Ok(session)
     }

@@ -5,7 +5,7 @@ use std::{
     time::Duration,
 };
 
-use protocol::{EndReason, ThreadEvent};
+use protocol::{EndReason, ThreadEvent, ThreadId};
 use tokio::{
     io::{AsyncBufReadExt, AsyncWriteExt, BufReader, Lines},
     process::{Child, ChildStderr, ChildStdin, ChildStdout},
@@ -13,6 +13,7 @@ use tokio::{
     task::JoinHandle,
 };
 
+use super::timing::{Mark, Timing};
 use crate::harness::{HarnessInput, HarnessOutput, SessionIo};
 
 // How long a stopped session gets to exit after its stdin closes before it is killed.
@@ -27,6 +28,8 @@ pub(super) struct Actions {
     pub(super) outputs: Vec<HarnessOutput>,
     pub(super) stdin: Vec<String>,
     pub(super) crash: Option<String>,
+    // For the log.
+    pub(super) marks: Vec<Mark>,
 }
 
 impl Actions {
@@ -56,6 +59,7 @@ pub(super) struct Process<P> {
     // The CLI, for logs and messages.
     name: &'static str,
     protocol: P,
+    timing: Timing,
     child: Child,
     stdin: Option<ChildStdin>,
     stdout: Lines<BufReader<ChildStdout>>,
@@ -67,7 +71,13 @@ pub(super) struct Process<P> {
 
 impl<P: Protocol> Process<P> {
     // `child` must have been spawned with piped stdin, stdout and stderr.
-    pub(super) fn new(name: &'static str, mut child: Child, protocol: P, io: SessionIo) -> Self {
+    pub(super) fn new(
+        name: &'static str,
+        thread_id: ThreadId,
+        mut child: Child,
+        protocol: P,
+        io: SessionIo,
+    ) -> Self {
         let stdin = child.stdin.take().expect("stdin is piped");
         let stdout = child.stdout.take().expect("stdout is piped");
         let stderr = child.stderr.take().expect("stderr is piped");
@@ -75,6 +85,7 @@ impl<P: Protocol> Process<P> {
         Self {
             name,
             protocol,
+            timing: Timing::new(name, thread_id),
             child,
             stdin: Some(stdin),
             stdout: BufReader::new(stdout).lines(),
@@ -94,7 +105,12 @@ impl<P: Protocol> Process<P> {
                 let actions = tokio::select! {
                     input = self.input.recv() => match input {
                         Some(HarnessInput::Stop) | None => break self.stop().await,
-                        Some(input) => self.protocol.input(input),
+                        Some(input) => {
+                            if matches!(input, HarnessInput::UserMessage { .. }) {
+                                self.timing.message();
+                            }
+                            self.protocol.input(input)
+                        }
                     },
                     line = self.stdout.next_line() => match line {
                         Ok(Some(line)) => self.protocol.line(&line),
@@ -113,6 +129,7 @@ impl<P: Protocol> Process<P> {
 
     // The crash message, if the protocol asked to end the session.
     async fn apply(&mut self, actions: Actions) -> Result<Option<String>, Gone> {
+        self.timing.note(&actions.marks, &actions.outputs);
         for line in actions.stdin {
             self.write(&line).await;
         }

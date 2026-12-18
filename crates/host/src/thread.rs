@@ -7,8 +7,8 @@ use std::{
 
 use protocol::{
     Access, Approval, ApprovalDecision, ApprovalId, ContentBlock, EndReason, HarnessId,
-    HostMessage, ItemId, ItemKind, ItemStatus, RunConfig, Seq, Session, SessionId, ThreadDelta,
-    ThreadEvent, ThreadId, ThreadState, ThreadStatus, Timestamp, TurnOutcome,
+    HostMessage, ItemId, ItemKind, ItemStatus, ProjectId, RunConfig, Seq, Session, SessionId,
+    ThreadDelta, ThreadEvent, ThreadId, ThreadState, ThreadStatus, Timestamp, TurnOutcome,
 };
 use tokio::{
     sync::{broadcast, mpsc, oneshot},
@@ -17,8 +17,9 @@ use tokio::{
 
 use crate::{
     HostError,
-    harness::{Harness, HarnessInput, HarnessOutput, HarnessSession, StartOptions},
+    harness::{Harness, HarnessInput, HarnessOutput},
     shared::Shared,
+    warm::{self, LaunchSpec},
 };
 
 const LIVE_CAPACITY: usize = 1024;
@@ -40,6 +41,8 @@ pub(crate) enum ThreadCommand {
         decision: ApprovalDecision,
         answers: Vec<Vec<String>>,
     },
+    // A message is being written: have a session waiting for it.
+    Prepare,
     // The thread's access changed: pass it on to the live session, if there is one.
     SyncAccess,
 }
@@ -121,6 +124,7 @@ pub(crate) struct ThreadHandle {
 
 pub(crate) struct OwnerSpec {
     pub thread_id: ThreadId,
+    pub project_id: ProjectId,
     pub harness_id: HarnessId,
     pub harness: Option<Arc<dyn Harness>>,
     pub cwd: PathBuf,
@@ -138,6 +142,7 @@ impl ThreadHandle {
         let thread_id = spec.thread_id;
         let owner = Owner {
             thread_id,
+            project_id: spec.project_id,
             harness_id: spec.harness_id,
             harness: spec.harness,
             cwd: spec.cwd,
@@ -233,6 +238,7 @@ struct Running {
 // through its loop, one thing at a time.
 struct Owner {
     thread_id: ThreadId,
+    project_id: ProjectId,
     harness_id: HarnessId,
     harness: Option<Arc<dyn Harness>>,
     cwd: PathBuf,
@@ -397,7 +403,9 @@ impl Owner {
     async fn command(&mut self, command: ThreadCommand) -> Result<(), HostError> {
         if self.stopping.is_some() {
             return match command {
-                ThreadCommand::Interrupt | ThreadCommand::SyncAccess => Ok(()),
+                ThreadCommand::Interrupt | ThreadCommand::SyncAccess | ThreadCommand::Prepare => {
+                    Ok(())
+                }
                 _ => Err(HostError::InvalidState("the session is stopping".into())),
             };
         }
@@ -430,11 +438,18 @@ impl Owner {
                 {
                     self.end_idle_session().await;
                 }
-                match self.session {
-                    Some(_) => self.set_access(config.access)?,
-                    None => self.start_session(config).await?,
+                let access = config.access;
+                if self.session.is_none() {
+                    self.start_session(config).await?;
                 }
+                self.set_access(access)?;
                 HarnessInput::UserMessage { id, content }
+            }
+            ThreadCommand::Prepare => {
+                if !turn_running {
+                    self.prepare().await?;
+                }
+                return Ok(());
             }
             ThreadCommand::SyncAccess => {
                 if self.session.is_some() {
@@ -639,32 +654,52 @@ impl Owner {
         }
     }
 
-    async fn start_session(&mut self, config: RunConfig) -> Result<(), HostError> {
+    // A session up on an old config goes now rather than at the message, unless something in
+    // it still waits for the user.
+    async fn prepare(&mut self) -> Result<(), HostError> {
+        let config = self.run_config().await?;
+        if let Some(running) = &self.session {
+            if !running.config.needs_restart(&config) || !self.state.pending_approvals.is_empty() {
+                return Ok(());
+            }
+            self.end_idle_session().await;
+        }
+        let spec = self.launch_spec(config)?;
+        warm::prepare(&self.shared, spec, false).await
+    }
+
+    fn launch_spec(&self, config: RunConfig) -> Result<LaunchSpec, HostError> {
         let Some(harness) = self.harness.clone() else {
             return Err(HostError::InvalidState(format!(
                 "harness {} is not available",
                 self.harness_id
             )));
         };
-        let session_id = SessionId::generate();
-        let resume = (self.state.sessions.iter().rev()).find_map(|s| s.harness_session_id.clone());
-        let grant = (self.mcp.as_ref()).map(|server| {
-            server.grant(mcp::Origin {
-                thread_id: self.thread_id,
-                session_id,
-            })
-        });
-        let HarnessSession { input, mut output } = harness.start(StartOptions {
-            session_id,
+        Ok(LaunchSpec {
             thread_id: self.thread_id,
+            project_id: self.project_id,
+            harness_id: self.harness_id.clone(),
+            harness,
             cwd: self.cwd.clone(),
-            add_dirs: vec![self.attachments_dir.clone()],
-            resume,
-            config: config.clone(),
-            mcp: grant.as_ref().map(|grant| grant.endpoint().clone()),
-        })?;
+            attachments_dir: self.attachments_dir.clone(),
+            resume: (self.state.sessions.iter().rev()).find_map(|s| s.harness_session_id.clone()),
+            config,
+            mcp: self.mcp.clone(),
+        })
+    }
+
+    async fn start_session(&mut self, config: RunConfig) -> Result<(), HostError> {
+        let spec = self.launch_spec(config)?;
+        let (launched, early) = warm::take_or_launch(&self.shared, spec).await?;
+        tracing::info!(
+            thread_id = %self.thread_id,
+            harness = %self.harness_id,
+            early_ms = early.then(|| launched.at.elapsed().as_millis() as u64),
+            "session started"
+        );
+        let mut output = launched.output;
         let mut session = Session {
-            id: session_id,
+            id: launched.session_id,
             thread_id: self.thread_id,
             harness: self.harness_id.clone(),
             harness_session_id: None,
@@ -674,30 +709,29 @@ impl Owner {
             end_reason: None,
         };
         // What the harness already knows goes into the first `SessionStarted` rather than a
-        // second one; the first other output waits until the session is recorded.
-        let mut early = None;
-        while let Ok(next) = output.try_recv() {
-            match next {
+        // second one; any other output waits until the session is recorded.
+        let mut said = launched.said;
+        said.extend(std::iter::from_fn(|| output.try_recv().ok()));
+        let mut later = Vec::new();
+        for output in said {
+            match output {
                 HarnessOutput::SessionInfo {
                     harness_session_id,
                     model,
                 } => merge_info(&mut session, harness_session_id, model),
-                other => {
-                    early = Some(other);
-                    break;
-                }
+                other => later.push(other),
             }
         }
         self.emit(ThreadEvent::SessionStarted(session.clone()))
             .await?;
         self.session = Some(Running {
             session,
-            config,
-            input,
+            config: launched.config,
+            input: launched.input,
             output,
-            _mcp: grant,
+            _mcp: launched.grant,
         });
-        if let Some(output) = early {
+        for output in later {
             self.on_output(Some(output)).await;
         }
         Ok(())

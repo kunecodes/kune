@@ -4,6 +4,7 @@ mod codex;
 mod fake;
 mod process;
 mod questions;
+mod timing;
 
 use std::{future::Future, io, path::PathBuf, pin::Pin, sync::Arc};
 
@@ -13,7 +14,11 @@ use protocol::{
 };
 use tokio::sync::mpsc;
 
-pub use self::{claude_code::ClaudeCode, codex::Codex, fake::FakeHarness};
+pub use self::{
+    claude_code::ClaudeCode,
+    codex::Codex,
+    fake::{FakeHarness, FakeSessions},
+};
 
 const INPUT_BUFFER: usize = 16;
 const OUTPUT_BUFFER: usize = 256;

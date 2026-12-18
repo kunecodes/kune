@@ -669,6 +669,43 @@ async fn a_drafts_first_message_creates_the_thread(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+async fn writing_starts_the_agent_the_message_then_goes_to(cx: &mut TestAppContext) {
+    let harness = FakeHarness::with_reply("Sure");
+    let sessions = harness.sessions();
+    let setup = setup(harness, cx).await;
+    let project_id = setup.project.id;
+    let host_store = cx.update(|cx| Client::local(cx).host_store());
+    let (view, cx) = cx.add_window_view(|window, cx| {
+        let client = Client::local(cx);
+        ThreadView::draft(client, project_id, FakeHarness::id(), false, window, cx)
+    });
+    view.update_in(cx, |view, window, cx| view.focus_composer(window, cx));
+    settle(cx);
+    assert_eq!(sessions.started(), 0, "opening a draft starts nothing");
+
+    cx.simulate_input("Add a dark theme");
+    let deadline = std::time::Instant::now() + Duration::from_secs(10);
+    while sessions.started() == 0 && std::time::Instant::now() < deadline {
+        settle(cx);
+    }
+    assert_eq!(sessions.started(), 1);
+    host_store.read_with(cx, |store, _| {
+        assert!(store.threads(project_id).active.is_empty());
+    });
+
+    cx.simulate_keystrokes("enter");
+    cx.condition(&view, |view, _| view.thread_id().is_some())
+        .await;
+    let store = view.read_with(cx, |view, _| view.store().unwrap().clone());
+    cx.condition(&store, |store, _| {
+        store.items().len() == 2 && store.active_turn().is_none()
+    })
+    .await;
+    assert_eq!(sessions.started(), 1, "the message went to the same agent");
+    setup.host.shutdown().await;
+}
+
+#[gpui::test]
 async fn the_text_generation_model_titles_a_new_thread(cx: &mut TestAppContext) {
     let harness = FakeHarness::with_reply("Sure").generating("\"Dark theme support.\"");
     let setup = setup(harness, cx).await;

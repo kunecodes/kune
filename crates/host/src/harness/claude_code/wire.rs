@@ -55,6 +55,13 @@ pub(super) struct System {
     // `compact_boundary` lines.
     #[serde(default)]
     pub compact_metadata: Option<CompactMetadata>,
+    // `api_retry` lines.
+    #[serde(default)]
+    pub attempt: Option<u64>,
+    #[serde(default)]
+    pub error_status: Option<u64>,
+    #[serde(default)]
+    pub error: Option<Value>,
 }
 
 #[derive(Debug, Default, Deserialize)]

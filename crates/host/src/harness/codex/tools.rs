@@ -38,7 +38,37 @@ pub(super) fn calls(item: &Value) -> Option<Vec<Call>> {
                 json!({ "file_path": path }),
             ))
         }
+        "sleep" => {
+            let input = json!({ "duration_ms": item["durationMs"] });
+            one(tool_call("sleep", "", ToolKind::Other, input))
+        }
+        "imageGeneration" => Some(vec![image_generation(item)]),
         _ => None,
+    }
+}
+
+// Never its `result`, the whole picture as base64.
+fn image_generation(item: &Value) -> Call {
+    let prompt = str(item, "revisedPrompt");
+    let input = match prompt {
+        "" => json!({}),
+        prompt => json!({ "prompt": prompt }),
+    };
+    let mut call = tool_call("imageGeneration", prompt, ToolKind::Other, input);
+    let failure = &item["failure"];
+    let status = match failure.is_null() {
+        true => status(item),
+        false => ItemStatus::Failed,
+    };
+    call.output = match failure["type"].as_str() {
+        Some("usageLimitExceeded") => Some("The image generation limit is reached.".to_owned()),
+        Some(other) => Some(other.to_owned()),
+        None => item["savedPath"].as_str().map(str::to_owned),
+    };
+    Call {
+        index: 0,
+        call,
+        status,
     }
 }
 

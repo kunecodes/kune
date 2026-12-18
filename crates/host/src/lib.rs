@@ -14,14 +14,15 @@ mod providers;
 mod shared;
 mod store;
 mod thread;
+mod warm;
 
 pub use config::HostConfig;
 pub use connection::Connection;
 pub use error::HostError;
 pub use harness::{
-    ClaudeCode, CodeSubmitter, Codex, FakeHarness, GenerateOptions, Generation, Harness,
-    HarnessCheck, HarnessError, HarnessFuture, HarnessInput, HarnessOutput, HarnessSession,
-    SessionIo, SignIn, StartOptions,
+    ClaudeCode, CodeSubmitter, Codex, FakeHarness, FakeSessions, GenerateOptions, Generation,
+    Harness, HarnessCheck, HarnessError, HarnessFuture, HarnessInput, HarnessOutput,
+    HarnessSession, SessionIo, SignIn, StartOptions,
 };
 pub use host::Host;
 pub use policy::Caller;

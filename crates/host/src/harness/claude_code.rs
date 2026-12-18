@@ -27,6 +27,7 @@ use super::{
 // `--permission-prompt-tool stdio` is undocumented but needed: without it `--permission-prompts
 // host` denies every prompt instead of sending `can_use_tool` requests. Allowing
 // `bypassPermissions` only lets the session switch to it; the mode comes from the config.
+// `--thinking-display` is undocumented too: newer models send their thinking empty without it.
 const ARGS: &[&str] = &[
     "-p",
     "--input-format",
@@ -41,6 +42,8 @@ const ARGS: &[&str] = &[
     "--permission-prompt-tool",
     "stdio",
     "--allow-dangerously-skip-permissions",
+    "--thinking-display",
+    "summarized",
 ];
 
 pub struct ClaudeCode {
@@ -205,10 +208,13 @@ impl Harness for ClaudeCode {
             harness_session_id: Some(harness_session_id.clone()),
             model: None,
         });
+        let thread_id = options.thread_id;
         let parser = Parser::new(options.session_id, Some(harness_session_id));
         tokio::spawn(async move {
             let _mcp_config = mcp_config;
-            Process::new("claude", child, parser, io).run().await;
+            Process::new("claude", thread_id, child, parser, io)
+                .run()
+                .await;
         });
         Ok(session)
     }

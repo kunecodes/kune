@@ -338,6 +338,15 @@ impl RunConfig {
     }
 }
 
+// Added in 0.22.
+#[derive(Clone, PartialEq, Eq, Debug, Serialize, Deserialize)]
+pub struct NewSession {
+    pub project_id: ProjectId,
+    pub harness: HarnessId,
+    #[serde(default)]
+    pub config: RunConfig,
+}
+
 #[derive(Clone, PartialEq, Eq, Debug, Serialize, Deserialize)]
 pub struct Project {
     pub id: ProjectId,

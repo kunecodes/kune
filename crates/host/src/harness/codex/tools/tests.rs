@@ -206,3 +206,41 @@ fn agents_and_images() {
 
     assert!(calls(&json!({ "type": "agentMessage", "id": "a1", "text": "" })).is_none());
 }
+
+#[test]
+fn sleeps() {
+    let sleep = one(json!({ "type": "sleep", "id": "s1", "durationMs": 10_000 }));
+    assert_eq!(sleep.call.name, "sleep");
+    assert_eq!(sleep.call.tool, ToolKind::Other);
+    assert_eq!(sleep.call.input["duration_ms"], 10_000);
+    assert_eq!(sleep.status, ItemStatus::Completed);
+}
+
+#[test]
+fn generated_images_keep_the_path_and_not_the_picture() {
+    let image = one(json!({
+        "type": "imageGeneration",
+        "id": "g1",
+        "status": "completed",
+        "revisedPrompt": "A red fox",
+        "failure": null,
+        "savedPath": "/w/fox.png",
+        "result": "aGVsbG8=",
+    }));
+    assert_eq!(image.call.name, "imageGeneration");
+    assert_eq!(image.call.title, "A red fox");
+    assert_eq!(image.call.input, json!({ "prompt": "A red fox" }));
+    assert_eq!(image.call.output.as_deref(), Some("/w/fox.png"));
+    assert_eq!(image.status, ItemStatus::Completed);
+
+    let refused = one(json!({
+        "type": "imageGeneration",
+        "id": "g2",
+        "status": "completed",
+        "revisedPrompt": null,
+        "failure": { "type": "usageLimitExceeded", "limitId": "images", "resetsAt": null },
+    }));
+    assert_eq!(refused.status, ItemStatus::Failed);
+    assert_eq!(refused.call.input, json!({}));
+    assert!(refused.call.output.unwrap().contains("limit"));
+}

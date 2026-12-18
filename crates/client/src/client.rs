@@ -9,9 +9,9 @@ use futures::{
 use gpui::{App, AppContext, AsyncApp, Entity, Image, ImageFormat, Task, WeakEntity};
 use protocol::{
     ApprovalDecision, ApprovalId, Attachment, ClientMessage, Command, ContentBlock, DeviceId,
-    DirEntry, ErrorCode, FileRoot, HarnessId, HarnessInfo, HostMessage, HostPath, ItemId, Project,
-    ProjectIcon, ProjectId, ProtocolError, ProtocolVersion, Reply, RequestId, RunConfig, Seq,
-    Skill, Stream, Thread, ThreadId,
+    DirEntry, ErrorCode, FileRoot, HarnessId, HarnessInfo, HostMessage, HostPath, ItemId,
+    NewSession, Project, ProjectIcon, ProjectId, ProtocolError, ProtocolVersion, Reply, RequestId,
+    RunConfig, Seq, Skill, Stream, Thread, ThreadId,
 };
 use tokio::sync::mpsc::{self, error::TrySendError};
 
@@ -362,6 +362,16 @@ impl Client {
         cx: &App,
     ) -> Task<Result<Thread, ClientError>> {
         self.request_as(Command::PinThread { thread_id, pinned }, cx, thread)
+    }
+
+    // `new` is for a thread that doesn't exist yet.
+    pub fn prepare_session(
+        &self,
+        thread_id: ThreadId,
+        new: Option<NewSession>,
+        cx: &App,
+    ) -> Task<Result<(), ClientError>> {
+        self.request_as(Command::PrepareSession { thread_id, new }, cx, ok)
     }
 
     pub fn send_message(

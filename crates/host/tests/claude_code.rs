@@ -279,6 +279,7 @@ async fn a_session_replays_a_recording_and_stops_on_request() {
     assert!(args.contains(
         "--permission-prompts host --permission-prompt-tool stdio --allow-dangerously-skip-permissions"
     ));
+    assert!(args.contains("--thinking-display summarized"));
     assert!((args.trim_end()).ends_with(&format!("--session-id {id} --permission-mode manual")));
     let stdin: Vec<serde_json::Value> = read(dir.path(), "stdin")
         .lines()

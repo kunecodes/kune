@@ -22,7 +22,8 @@ use model_picker::ModelPicker;
 use protocol::{
     Access, Approval, ApprovalDecision, ApprovalId, AttachmentKind, ContentBlock,
     DEFAULT_THREAD_TITLE, ErrorCode, FileRoot, HarnessId, HarnessInfo, HostPath, Item, ItemId,
-    ItemKind, ItemStatus, ProjectId, RunConfig, Skill, ThreadId, ThreadStatus, ToolCall,
+    ItemKind, ItemStatus, NewSession, ProjectId, RunConfig, Skill, ThreadId, ThreadStatus,
+    ToolCall,
 };
 use settings::{ChatWidth, FollowUp, SendKey, Settings, SyncedSettings};
 use theme::ActiveTheme;
@@ -55,6 +56,8 @@ const SIDE_PADDING: Pixels = px(20.);
 // between one call ending and the next starting would otherwise blink it in and out.
 const IDLE: Duration = Duration::from_secs(2);
 const COPIED: Duration = Duration::from_millis(1500);
+// How often writing on keeps the agent started early waiting; the host ends it after 5 minutes.
+const PREPARE_AGAIN: Duration = Duration::from_secs(60);
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub enum ThreadTarget {
@@ -72,10 +75,19 @@ pub enum ThreadViewEvent {
 
 #[derive(Clone)]
 struct Draft {
+    // The thread its next message creates.
+    thread_id: ThreadId,
     project_id: ProjectId,
     harness: HarnessId,
     worktree: bool,
     config: RunConfig,
+}
+
+// What the host was last asked to start early, and when.
+struct Prepared {
+    harness: HarnessId,
+    config: RunConfig,
+    at: Instant,
 }
 
 struct Opened {
@@ -293,6 +305,7 @@ pub struct ThreadView {
     last_approval: Option<Shown>,
     // By ID, so the oldest child's approvals come first.
     children: BTreeMap<ThreadId, Child>,
+    prepared: Option<Prepared>,
     sending: bool,
     // Sent without a reply, so it may or may not be on the host.
     unconfirmed: Option<Attempt>,
@@ -368,6 +381,7 @@ impl ThreadView {
     ) -> Self {
         let access = cx.settings().default_access.as_deref().map(Access::parse);
         let draft = Draft {
+            thread_id: ThreadId::generate(),
             project_id,
             harness,
             worktree,
@@ -493,9 +507,11 @@ impl ThreadView {
                         None => (this.composer)
                             .update(cx, |input, cx| input.insert_text("$", window, cx)),
                     },
-                    TextInputEvent::Changed | TextInputEvent::Focused | TextInputEvent::Blurred => {
+                    TextInputEvent::Changed => {
+                        this.prepare(cx);
                         cx.notify()
                     }
+                    TextInputEvent::Focused | TextInputEvent::Blurred => cx.notify(),
                     _ => {}
                 },
             ),
@@ -533,6 +549,7 @@ impl ThreadView {
             questions: None,
             last_approval: None,
             children: BTreeMap::new(),
+            prepared: None,
             sending: false,
             unconfirmed: None,
             queue: Vec::new(),
@@ -1054,14 +1071,21 @@ impl ThreadView {
                 return;
             }
         };
-        let attempt = match &self.mode {
-            Mode::Draft(draft) => {
+        let title = match &self.mode {
+            Mode::Thread(opened) if !steer => self.auto_title(opened, &outgoing, cx),
+            _ => None,
+        };
+        let attempt = match &mut self.mode {
+            Mode::Draft(current) => {
                 let draft = Draft {
-                    harness: Self::draft_harness(draft, self.host_store.read(cx)),
-                    ..draft.clone()
+                    harness: Self::draft_harness(current, self.host_store.read(cx)),
+                    ..current.clone()
                 };
+                // Without a reply this thread may exist, so a message written anew gets another.
+                current.thread_id = ThreadId::generate();
+                self.prepared = None;
                 Attempt {
-                    thread_id: ThreadId::generate(),
+                    thread_id: draft.thread_id,
                     message_id: ItemId::generate(),
                     title: outgoing.auto_title(&draft.harness),
                     draft: Some(draft),
@@ -1073,9 +1097,7 @@ impl ThreadView {
             Mode::Thread(opened) => Attempt {
                 thread_id: opened.thread_id,
                 message_id: ItemId::generate(),
-                title: (!steer)
-                    .then(|| self.auto_title(opened, &outgoing, cx))
-                    .flatten(),
+                title,
                 draft: None,
                 outgoing,
                 steer,
@@ -1083,6 +1105,62 @@ impl ThreadView {
             },
         };
         self.try_send(attempt, cx);
+    }
+
+    // Has the agent started while the message is still being written: it takes seconds to come
+    // up. Not for a worktree, which only exists once the thread does.
+    fn prepare(&mut self, cx: &mut Context<Self>) {
+        let wanted = self.client.is_connected()
+            && !self.sending
+            && self.unconfirmed.is_none()
+            && self.has_draft(cx)
+            && !self.agent_working(cx);
+        if !wanted {
+            return;
+        }
+        let host = self.host_store.read(cx);
+        let (thread_id, harness, config, project_id) = match &self.mode {
+            Mode::Draft(draft) if draft.worktree => return,
+            Mode::Draft(draft) => (
+                draft.thread_id,
+                Self::draft_harness(draft, host),
+                draft.config.clone(),
+                Some(draft.project_id),
+            ),
+            Mode::Thread(opened) => {
+                let Some(thread) = host.thread(opened.thread_id) else {
+                    return;
+                };
+                let config = thread.config.clone();
+                (thread.id, thread.harness.clone(), config, None)
+            }
+        };
+        let recent = self.prepared.as_ref().is_some_and(|prepared| {
+            prepared.harness == harness
+                && prepared.config == config
+                && prepared.at.elapsed() < PREPARE_AGAIN
+        });
+        if recent {
+            return;
+        }
+        let new = project_id.map(|project_id| NewSession {
+            project_id,
+            harness: harness.clone(),
+            config: config.clone(),
+        });
+        self.prepared = Some(Prepared {
+            harness,
+            config,
+            at: Instant::now(),
+        });
+        let prepared = self.client.prepare_session(thread_id, new, cx);
+        cx.spawn(async move |_, _| {
+            // The message starts the agent itself then.
+            if let Err(err) = prepared.await {
+                tracing::debug!(%thread_id, "couldn't start the agent early: {err}");
+            }
+        })
+        .detach();
     }
 
     fn enqueue(&mut self, index: usize, outgoing: Outgoing, first: bool) {
@@ -2186,6 +2264,7 @@ impl ThreadView {
         cx.update_settings(|settings| settings.default_harness = id);
         draft.harness = harness;
         draft.config = config;
+        self.prepare(cx);
         cx.notify();
     }
 
@@ -2193,6 +2272,7 @@ impl ThreadView {
         let thread_id = match &mut self.mode {
             Mode::Draft(draft) => {
                 draft.config = config;
+                self.prepare(cx);
                 cx.notify();
                 return;
             }
@@ -2200,13 +2280,14 @@ impl ThreadView {
         };
         let set = self.client.set_thread_config(thread_id, config, cx);
         cx.spawn(async move |this, cx| {
-            let Err(err) = set.await else {
-                return;
-            };
-            tracing::warn!(%thread_id, "couldn't change the thread's config: {err}");
-            this.update(cx, |this, cx| {
-                this.error = Some(err.to_string().into());
-                cx.notify();
+            let result = set.await;
+            this.update(cx, |this, cx| match result {
+                Ok(_) => this.prepare(cx),
+                Err(err) => {
+                    tracing::warn!(%thread_id, "couldn't change the thread's config: {err}");
+                    this.error = Some(err.to_string().into());
+                    cx.notify();
+                }
             })
             .ok();
         })

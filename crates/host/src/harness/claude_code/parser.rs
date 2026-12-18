@@ -14,6 +14,7 @@ use crate::harness::{
     HarnessInput, HarnessOutput,
     process::{Actions, Protocol},
     questions::answer_map,
+    timing::Mark,
 };
 
 const DENIED: &str = "The user denied this.";
@@ -271,7 +272,16 @@ impl Parser {
 
     fn system(&mut self, system: wire::System, actions: &mut Actions) {
         match system.subtype.as_str() {
-            "init" => self.init(system, actions),
+            "init" => {
+                actions.marks.push(Mark::Ready);
+                self.init(system, actions)
+            }
+            "api_retry" => actions.marks.push(Mark::Retrying(format!(
+                "attempt {}, status {}: {}",
+                system.attempt.unwrap_or_default(),
+                (system.error_status).map_or_else(|| "none".to_owned(), |s| s.to_string()),
+                system.error.unwrap_or_default(),
+            ))),
             "status" if system.status.as_deref() == Some("compacting") => {
                 self.start_compaction(actions)
             }
@@ -351,6 +361,7 @@ impl Parser {
     fn stream(&mut self, event: StreamEvent, actions: &mut Actions) {
         match event {
             StreamEvent::MessageStart { message } => {
+                actions.marks.push(Mark::Responding);
                 self.turn(actions).message = Some(message.id);
                 let prompt = message.usage.prompt();
                 if prompt > 0 {

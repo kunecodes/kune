@@ -7,7 +7,7 @@ use protocol::{
 
 use crate::{
     HostError, attachments, files, git, harness::GenerateOptions, project_icon, providers,
-    shared::Shared, thread::ThreadCommand,
+    shared::Shared, thread::ThreadCommand, warm,
 };
 
 pub(crate) async fn handle(core: &Shared, command: Command) -> Result<Reply, HostError> {
@@ -74,6 +74,18 @@ pub(crate) async fn handle(core: &Shared, command: Command) -> Result<Reply, Hos
             })
             .await
         }
+        Command::PrepareSession { thread_id, new } => {
+            let exists = core
+                .with(move |core| core.state.threads.iter().any(|t| t.id == thread_id))
+                .await?;
+            match new {
+                Some(new) if !exists => {
+                    warm::prepare_new(core, thread_id, new).await?;
+                    Ok(Reply::Ok)
+                }
+                _ => thread_command(core, thread_id, ThreadCommand::Prepare).await,
+            }
+        }
         Command::SendMessage {
             thread_id,
             content,
@@ -105,6 +117,7 @@ pub(crate) async fn handle(core: &Shared, command: Command) -> Result<Reply, Hos
             thread_command(core, thread_id, ThreadCommand::Interrupt).await
         }
         Command::StopThread { thread_id } => {
+            core.with(move |core| core.warm.discard(thread_id)).await?;
             core.owner(thread_id).await?.stop().await?;
             Ok(Reply::Ok)
         }
@@ -214,7 +227,12 @@ async fn thread_command(
 
 // A thread nobody has touched since the host started has no session to stop.
 async fn stop_started(core: &Shared, thread_id: ThreadId) -> Result<(), HostError> {
-    let owner = core.with(move |core| core.started_owner(thread_id)).await?;
+    let owner = core
+        .with(move |core| {
+            core.warm.discard(thread_id);
+            core.started_owner(thread_id)
+        })
+        .await?;
     match owner {
         Some(owner) => owner.stop().await,
         None => Ok(()),

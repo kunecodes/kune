@@ -84,7 +84,7 @@ fn golden_client_messages() {
         },
         json!({
             "type": "hello",
-            "version": { "major": 0, "minor": 21 },
+            "version": { "major": 0, "minor": 22 },
             "device_id": ID_1,
             "client_name": "MacBook",
             "client_version": "0.1.0",
@@ -252,7 +252,7 @@ fn golden_host_messages() {
         },
         json!({
             "type": "welcome",
-            "version": { "major": 0, "minor": 21 },
+            "version": { "major": 0, "minor": 22 },
             "host_id": ID_2,
             "host_name": "Studio",
             "host_version": "0.1.0",
@@ -559,6 +559,13 @@ fn client_chosen_ids_are_optional() {
             steer: false,
         },
         json!({ "type": "send_message", "thread_id": ID_1, "content": [] }),
+    );
+    golden(
+        Command::PrepareSession {
+            thread_id: THREAD,
+            new: None,
+        },
+        json!({ "type": "prepare_session", "thread_id": ID_1 }),
     );
 }
 
@@ -900,6 +907,14 @@ fn every_message_round_trips() {
                 thread_id: None,
             },
             path: "src/old".into(),
+        }),
+        request(Command::PrepareSession {
+            thread_id: THREAD,
+            new: Some(NewSession {
+                project_id: ProjectId::from_uuid(uuid(2)),
+                harness: HarnessId::CODEX,
+                config: RunConfig::default(),
+            }),
         }),
         request(Command::SendMessage {
             thread_id: THREAD,

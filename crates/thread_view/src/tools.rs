@@ -42,9 +42,9 @@ pub(crate) fn verbs(kind: ToolKind) -> (&'static str, &'static str) {
 // The `mcp` crate's `NAME`: the server the host gives every session.
 const KUNE_TOOLS: &str = "mcp__kune__";
 
-/// How a row reads for one of Kune's own tools.
+/// How a row reads for a call that has its own words instead of its kind's.
 #[derive(Clone, PartialEq, Eq, Debug)]
-pub(crate) struct KuneTool {
+pub(crate) struct Wording {
     pub live: &'static str,
     pub done: &'static str,
     pub target: String,
@@ -52,15 +52,15 @@ pub(crate) struct KuneTool {
 
 /// `None` for anything but Kune's own tools; one without its own wording reads like any MCP
 /// call, by its name.
-pub(crate) fn kune_tool(call: &ToolCall) -> Option<KuneTool> {
+pub(crate) fn kune_tool(call: &ToolCall) -> Option<Wording> {
     let tool = call.name.strip_prefix(KUNE_TOOLS)?;
     Some(match tool {
-        "whoami" => KuneTool {
+        "whoami" => Wording {
             live: "Looking up",
             done: "Looked up",
             target: "this thread".into(),
         },
-        "list_threads" => KuneTool {
+        "list_threads" => Wording {
             live: "Looking at",
             done: "Looked at",
             target: match call.input.get("all").and_then(Value::as_bool) {
@@ -68,12 +68,12 @@ pub(crate) fn kune_tool(call: &ToolCall) -> Option<KuneTool> {
                 _ => "the project's threads".into(),
             },
         },
-        "read_thread" => KuneTool {
+        "read_thread" => Wording {
             live: "Reading",
             done: "Read",
             target: answered_title(call).unwrap_or_else(|| "a thread".into()),
         },
-        "start_thread" => KuneTool {
+        "start_thread" => Wording {
             live: "Starting",
             done: "Started",
             target: answered_title(call).unwrap_or_else(|| {
@@ -84,22 +84,42 @@ pub(crate) fn kune_tool(call: &ToolCall) -> Option<KuneTool> {
                 }
             }),
         },
-        "send_message" => KuneTool {
+        "send_message" => Wording {
             live: "Messaging",
             done: "Messaged",
             target: answered_title(call).unwrap_or_else(|| "a thread".into()),
         },
-        "wait_thread" => KuneTool {
+        "wait_thread" => Wording {
             live: "Waiting for",
             done: "Waited for",
             target: answered_title(call).unwrap_or_else(|| "a thread".into()),
         },
-        other => KuneTool {
+        other => Wording {
             live: "Calling",
             done: "Called",
             target: other.to_owned(),
         },
     })
+}
+
+/// What Codex does itself rather than call a tool for; `None` for anything else.
+pub(crate) fn codex_step(call: &ToolCall) -> Option<Wording> {
+    if call.tool != ToolKind::Other {
+        return None;
+    }
+    match call.name.as_str() {
+        "sleep" => Some(Wording {
+            live: "Sleeping for",
+            done: "Slept for",
+            target: duration(call.input["duration_ms"].as_i64()?),
+        }),
+        "imageGeneration" => Some(Wording {
+            live: "Generating",
+            done: "Generated",
+            target: "an image".into(),
+        }),
+        _ => None,
+    }
 }
 
 /// What `wait_thread` answered; `None` until it has answered readably.
@@ -1059,5 +1079,16 @@ mod tests {
         );
         whoami.output = Some("not json".into());
         assert!(whoami_facts(&whoami).is_none());
+    }
+
+    #[test]
+    fn codex_steps_have_their_own_words() {
+        let sleep = call(ToolKind::Other, "sleep", json!({ "duration_ms": 10_000 }));
+        assert_eq!(codex_step(&sleep).unwrap().target, "10s");
+        let unknown = call(ToolKind::Other, "sleep", json!({}));
+        assert_eq!(codex_step(&unknown), None);
+        let image = call(ToolKind::Other, "imageGeneration", json!({}));
+        assert_eq!(codex_step(&image).unwrap().done, "Generated");
+        assert_eq!(codex_step(&call(ToolKind::Shell, "sleep", json!({}))), None);
     }
 }

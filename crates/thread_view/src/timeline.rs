@@ -681,13 +681,14 @@ fn tool_call(
 fn tool_row(item: &Item, call: &ToolCall, timeline: &Timeline) -> Row {
     let live = item.status == ItemStatus::InProgress;
     let kune = tools::kune_tool(call);
-    let (live_verb, done_verb) = match &kune {
-        Some(kune) => (kune.live, kune.done),
-        None => tools::verbs(call.tool),
-    };
     let icon = match &kune {
         Some(_) => IconName::Kune,
         None => tool_icon(call.tool),
+    };
+    let wording = kune.or_else(|| tools::codex_step(call));
+    let (live_verb, done_verb) = match &wording {
+        Some(wording) => (wording.live, wording.done),
+        None => tools::verbs(call.tool),
     };
     let mut row = Row::new(
         format!("tool-{}", item.id),
@@ -696,8 +697,8 @@ fn tool_row(item: &Item, call: &ToolCall, timeline: &Timeline) -> Row {
     );
     row.live = live;
     let path = tools::path_of(call);
-    row.target = Some(match (kune, call.tool) {
-        (Some(kune), _) => Target::Text(kune.target.into()),
+    row.target = Some(match (wording, call.tool) {
+        (Some(wording), _) => Target::Text(wording.target.into()),
         (None, ToolKind::Read | ToolKind::Edit | ToolKind::Write) => match &path {
             Some(path) => Target::Path(path.clone()),
             None => Target::Text(tools::title(call).into()),
