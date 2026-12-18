@@ -22,6 +22,7 @@ pub struct FakeHarness {
     generated: String,
     hold: bool,
     ask: bool,
+    calls: Vec<ToolCall>,
     ignore_stop: bool,
     skills: Vec<Skill>,
     cli: Arc<FakeCli>,
@@ -55,6 +56,7 @@ impl FakeHarness {
             generated: Self::DEFAULT_GENERATED.into(),
             hold: false,
             ask: false,
+            calls: Vec::new(),
             ignore_stop: false,
             skills: Vec::new(),
             cli: Arc::new(FakeCli {
@@ -80,6 +82,12 @@ impl FakeHarness {
     // allowed for the session or the access is full.
     pub fn asking(mut self) -> Self {
         self.ask = true;
+        self
+    }
+
+    // Turns make these tool calls, completed as they are, before the reply.
+    pub fn calling(mut self, calls: Vec<ToolCall>) -> Self {
+        self.calls = calls;
         self
     }
 
@@ -135,6 +143,7 @@ impl Harness for FakeHarness {
             reply: self.reply.clone(),
             hold: self.hold,
             ask: self.ask,
+            calls: self.calls.clone(),
             access: options.config.access,
             context_used: 0,
             ignore_stop: self.ignore_stop,
@@ -238,6 +247,7 @@ struct Script {
     reply: String,
     hold: bool,
     ask: bool,
+    calls: Vec<ToolCall>,
     access: Option<Access>,
     context_used: u64,
     ignore_stop: bool,
@@ -292,6 +302,14 @@ impl Script {
             && let Answer::Interrupted = self.ask_approval(turn_id).await?
         {
             return self.complete(turn_id, TurnOutcome::Interrupted).await;
+        }
+
+        for call in self.calls.clone() {
+            let tool = self.item(turn_id, ItemStatus::InProgress, ItemKind::ToolCall(call));
+            self.event(ThreadEvent::ItemStarted(tool.clone())).await?;
+            let status = ItemStatus::Completed;
+            self.event(ThreadEvent::ItemCompleted(Item { status, ..tool }))
+                .await?;
         }
 
         let started = self.item(

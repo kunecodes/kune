@@ -17,7 +17,7 @@ use host::{FakeHarness, Host, HostConfig};
 use identity::Identity;
 use protocol::{
     Access, AttachmentKind, ClientMessage, Command, ContentBlock, DEFAULT_THREAD_TITLE, HarnessId,
-    HostMessage, ItemKind, ItemStatus, Project, Skill, SkillScope,
+    HostMessage, ItemKind, ItemStatus, Project, Skill, SkillScope, ToolCall, ToolKind,
 };
 use settings::{DeviceSettings, FollowUp, Settings, SyncedSettings};
 use tempfile::TempDir;
@@ -796,6 +796,85 @@ async fn approvals_are_answered_from_the_view(cx: &mut TestAppContext) {
     setup.host.shutdown().await;
 }
 
+#[cfg(debug_assertions)]
+#[gpui::test]
+async fn edits_and_writes_open_onto_their_diffs(cx: &mut TestAppContext) {
+    let call = |name: &str, tool, input| ToolCall {
+        name: name.into(),
+        title: String::new(),
+        tool,
+        input,
+        output: None,
+    };
+    let content: String = (1..=30).map(|n| format!("line {n}\n")).collect();
+    let calls = vec![
+        call(
+            "Edit",
+            ToolKind::Edit,
+            serde_json::json!({
+                "file_path": "/w/retry.rs",
+                "old_string": "let wait = 5;",
+                "new_string": "let wait = 8;",
+            }),
+        ),
+        call(
+            "Write",
+            ToolKind::Write,
+            serde_json::json!({ "file_path": "/w/lines.txt", "content": content }),
+        ),
+    ];
+    let harness = FakeHarness::with_reply("Working").calling(calls).holding();
+    let (setup, _view, store, thread_id, cx) = running_thread(harness, 4, cx).await;
+    cx.update(|_, cx| cx.set_reduce_motion(true));
+    let ids: Vec<_> = store.read_with(cx, |store, _| {
+        store.items().iter().map(|item| item.id).collect()
+    });
+    let (edit, write) = (ids[1], ids[2]);
+
+    for row in [
+        format!("run-{edit}"),
+        format!("tool-{edit}"),
+        format!("tool-{write}"),
+    ] {
+        let row = cx.debug_bounds(row.leak()).unwrap();
+        cx.simulate_click(row.center(), Default::default());
+        cx.run_until_parked();
+    }
+
+    // Only the long one is cut short.
+    assert!(
+        cx.debug_bounds(format!("diff-{edit}-show-all").leak())
+            .is_none()
+    );
+    let show_all: &str = format!("diff-{write}-show-all").leak();
+    let bar = cx.debug_bounds(show_all).unwrap();
+
+    let copy = |cx: &mut VisualTestContext| {
+        let code = cx.debug_bounds(format!("tool-{write}").leak()).unwrap();
+        let below = gpui::point(code.center().x, code.bottom() + gpui::px(40.));
+        cx.simulate_click(below, Default::default());
+        cx.simulate_keystrokes(match cfg!(target_os = "macos") {
+            true => "cmd-a cmd-c",
+            false => "ctrl-a ctrl-c",
+        });
+        cx.read_from_clipboard().unwrap().text().unwrap()
+    };
+    let cut = copy(cx);
+    assert!(
+        cut.contains("let wait = 5;\nlet wait = 8;\nline 1\nline 2\n"),
+        "{cut}"
+    );
+    assert!(cut.contains("line 24") && !cut.contains("line 25"), "{cut}");
+
+    cx.simulate_click(bar.center(), Default::default());
+    cx.run_until_parked();
+    assert!(cx.debug_bounds(show_all).is_none());
+    assert!(copy(cx).contains("line 29\nline 30"));
+
+    interrupt(thread_id, cx).await;
+    setup.host.shutdown().await;
+}
+
 // A thread on a harness that holds each turn open until it's interrupted, with "First" sent
 // and its turn running.
 async fn busy_thread(
@@ -808,8 +887,25 @@ async fn busy_thread(
     protocol::ThreadId,
     &mut VisualTestContext,
 ) {
-    let setup = setup(FakeHarness::with_reply("Working").holding(), cx).await;
-    cx.update(|cx| cx.update_settings(|settings| settings.follow_up = follow_up));
+    let harness = FakeHarness::with_reply("Working").holding();
+    let busy = running_thread(harness, 2, cx).await;
+    (busy.4).update(|_, cx| cx.update_settings(|settings| settings.follow_up = follow_up));
+    busy
+}
+
+// A thread with "First" sent and its turn running, once it has `items` items.
+async fn running_thread(
+    harness: FakeHarness,
+    items: usize,
+    cx: &mut TestAppContext,
+) -> (
+    Setup,
+    gpui::Entity<ThreadView>,
+    gpui::Entity<client::ThreadStore>,
+    protocol::ThreadId,
+    &mut VisualTestContext,
+) {
+    let setup = setup(harness, cx).await;
     let thread = cx
         .update(|cx| {
             Client::local(cx).create_thread(
@@ -833,8 +929,8 @@ async fn busy_thread(
     view.update_in(cx, |view, window, cx| view.focus_composer(window, cx));
     cx.simulate_input("First");
     cx.simulate_keystrokes("enter");
-    cx.condition(&store, |store, _| {
-        store.items().len() == 2 && store.active_turn().is_some()
+    cx.condition(&store, move |store, _| {
+        store.items().len() == items && store.active_turn().is_some()
     })
     .await;
     (setup, view, store, thread.id, cx)

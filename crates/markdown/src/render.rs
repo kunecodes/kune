@@ -254,7 +254,7 @@ impl Renderer<'_> {
     ) -> AnyElement {
         let copied = text.clone();
         let highlights: Vec<_> = (highlights.iter())
-            .map(|(range, token)| (range.clone(), self.token_style(*token)))
+            .map(|(range, token)| (range.clone(), token_style(*token, &self.syntax)))
             .collect();
         let code = self.selection.text(text, highlights, "\n");
         let header = div()
@@ -312,29 +312,6 @@ impl Renderer<'_> {
             .child(body)
             .child(Scrollbar::horizontal(&scroll).size(ScrollbarSize::Small))
             .into_any_element()
-    }
-
-    fn token_style(&self, token: Token) -> HighlightStyle {
-        let syntax = &self.syntax;
-        let color = match token {
-            Token::Comment => syntax.comment,
-            Token::Keyword => syntax.keyword,
-            Token::String => syntax.string,
-            Token::Number => syntax.number,
-            Token::Constant => syntax.constant,
-            Token::Function => syntax.function,
-            Token::Type => syntax.r#type,
-            Token::Tag => syntax.tag,
-            Token::Attribute => syntax.attribute,
-            Token::Property => syntax.property,
-            Token::Inserted => syntax.inserted,
-            Token::Deleted => syntax.deleted,
-        };
-        HighlightStyle {
-            color: Some(color),
-            font_style: (token == Token::Comment).then_some(FontStyle::Italic),
-            ..HighlightStyle::default()
-        }
     }
 
     fn list(&mut self, start: Option<u64>, items: &[ListItem], depth: usize) -> AnyElement {
@@ -462,6 +439,28 @@ impl Renderer<'_> {
                     .font_weight(FontWeight::SEMIBOLD)
             })
             .children(cells)
+    }
+}
+
+pub fn token_style(token: Token, syntax: &SyntaxColors) -> HighlightStyle {
+    let color = match token {
+        Token::Comment => syntax.comment,
+        Token::Keyword => syntax.keyword,
+        Token::String => syntax.string,
+        Token::Number => syntax.number,
+        Token::Constant => syntax.constant,
+        Token::Function => syntax.function,
+        Token::Type => syntax.r#type,
+        Token::Tag => syntax.tag,
+        Token::Attribute => syntax.attribute,
+        Token::Property => syntax.property,
+        Token::Inserted => syntax.inserted,
+        Token::Deleted => syntax.deleted,
+    };
+    HighlightStyle {
+        color: Some(color),
+        font_style: (token == Token::Comment).then_some(FontStyle::Italic),
+        ..HighlightStyle::default()
     }
 }
 

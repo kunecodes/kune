@@ -1376,6 +1376,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "diff"
+version = "0.1.0"
+dependencies = [
+ "assets",
+ "gpui",
+ "markdown",
+ "similar",
+ "theme",
+ "ui",
+]
+
+[[package]]
 name = "digest"
 version = "0.11.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -5806,6 +5818,15 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "f48ea32978b7ad365bd1ecce83827746d5d50dc006a8c85112b7acc3c716e3e7"
 
 [[package]]
+name = "similar"
+version = "3.3.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "2bfe70f49889649adf3570fc2c89c7c8a858f05539d5b5befe3707c66483f24e"
+dependencies = [
+ "bstr",
+]
+
+[[package]]
 name = "simplecss"
 version = "0.2.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -6235,6 +6256,7 @@ version = "0.1.0"
 dependencies = [
  "assets",
  "client",
+ "diff",
  "futures",
  "gpui",
  "host",

@@ -4,6 +4,7 @@ use std::{
     time::Instant,
 };
 
+use diff::DiffView;
 use gpui::{
     AnimationExt, AnyElement, App, ClipboardItem, Context, ElementId, InteractiveElement,
     IntoElement, ParentElement, Pixels, SharedString, SpringAnimation, SpringConfig,
@@ -30,6 +31,7 @@ use crate::{
     context,
     motion::{self, Heights, Measured, Motion},
     status,
+    thread_view::OpenDiff,
     tools::{self, Change},
 };
 
@@ -41,7 +43,7 @@ const INDENT: Pixels = px(22.);
 const TEXT: Pixels = px(13.);
 const NOTE: Pixels = px(12.);
 // Output past this folds into a "N more lines" line.
-const MAX_LINES: usize = 24;
+pub(crate) const MAX_LINES: usize = 24;
 const PEEK_LINES: usize = 3;
 // Calls quicker than this don't say how long they took.
 const SLOW_MS: i64 = 3000;
@@ -64,6 +66,10 @@ pub(crate) struct Timeline<'a> {
     pub hovered: Option<MessageKey>,
     pub selection: &'a TextSelection,
     pub thumbnails: &'a Thumbnails,
+    /// Of the edits and writes that are open.
+    pub diffs: &'a HashMap<ItemId, OpenDiff>,
+    /// Diffs shown past `MAX_LINES`.
+    pub whole_diffs: &'a HashSet<ItemId>,
     pub viewing: bool,
 }
 
@@ -498,6 +504,10 @@ impl Row {
 
         div()
             .id(ElementId::Name(self.id.clone()))
+            .debug_selector({
+                let id = self.id.clone();
+                move || id.to_string()
+            })
             .group(group)
             .relative()
             .h(ROW_HEIGHT)
@@ -651,7 +661,10 @@ fn tool_call(
     let body = opens
         .then(|| {
             timeline.body(fold, || {
-                let body = tool_body(item, call, cx).unwrap_or_else(|| div().into_any_element());
+                let body = match timeline.diffs.get(&item.id) {
+                    Some(open) => diff_body(item.id, open, timeline, cx),
+                    None => tool_body(item, call, cx).unwrap_or_else(|| div().into_any_element()),
+                };
                 div().pl(INDENT).child(body).into_any_element()
             })
         })
@@ -756,13 +769,13 @@ fn tool_icon(kind: ToolKind) -> IconName {
     }
 }
 
-/// Whether a call's row opens; matches `tool_body` without building it.
+/// Whether a call's row opens; matches `tool_body` and `diff_body` without building them.
 fn has_body(item: &Item, call: &ToolCall) -> bool {
     let output = call.output.as_deref().is_some_and(|o| !o.trim().is_empty());
     match call.tool {
         ToolKind::Shell => true,
         ToolKind::Read | ToolKind::Edit | ToolKind::Write => {
-            output && item.status == ItemStatus::Failed
+            (output && item.status == ItemStatus::Failed) || tools::has_diff(item, call)
         }
         ToolKind::Question if !tools::asked(call).is_empty() => true,
         _ => output || tools::invocation(call).is_some(),
@@ -770,7 +783,7 @@ fn has_body(item: &Item, call: &ToolCall) -> bool {
 }
 
 /// What a row opens onto: a command's output, a call's input and output, or why it failed.
-/// Reads open nothing (the file is the user's), nor do edits yet (diffs come later).
+/// Reads open nothing (the file is the user's); edits and writes open onto `diff_body`.
 fn tool_body(item: &Item, call: &ToolCall, cx: &App) -> Option<AnyElement> {
     let failed = item.status == ItemStatus::Failed;
     let output = call.output.as_deref().filter(|o| !o.trim().is_empty());
@@ -807,6 +820,27 @@ fn tool_body(item: &Item, call: &ToolCall, cx: &App) -> Option<AnyElement> {
             Some(output_box(invocation.as_deref(), output, failed, cx))
         }
     }
+}
+
+fn diff_body(
+    id: ItemId,
+    open: &OpenDiff,
+    timeline: &Timeline,
+    cx: &Context<ThreadView>,
+) -> AnyElement {
+    let mut view = DiffView::new(&open.diff, format!("diff-{id}")).selection(timeline.selection);
+    if !timeline.whole_diffs.contains(&id) {
+        let this = cx.entity().downgrade();
+        view = view.max_lines(MAX_LINES).on_show_all(move |_, cx| {
+            this.update(cx, |this, cx| this.show_whole_diff(id, cx))
+                .ok();
+        });
+    }
+    div()
+        .mt(px(2.))
+        .mb(px(8.))
+        .child(view.render(cx))
+        .into_any_element()
 }
 
 fn shell_body(item: &Item, call: &ToolCall, cx: &App) -> AnyElement {

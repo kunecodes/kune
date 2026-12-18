@@ -11,6 +11,7 @@ serde_json.workspace = true
 tracing.workspace = true
 assets = { path = "../assets" }
 client = { path = "../client" }
+diff = { path = "../diff" }
 keymap = { path = "../keymap" }
 markdown = { path = "../markdown" }
 model_picker = { path = "../model_picker" }

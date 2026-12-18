@@ -1,6 +1,7 @@
 use std::ops::{AddAssign, Range};
 
-use protocol::{HarnessId, Item, ThreadStatus, Timestamp, ToolCall, ToolKind};
+use diff::Diff;
+use protocol::{HarnessId, Item, ItemStatus, ThreadStatus, Timestamp, ToolCall, ToolKind};
 use serde_json::Value;
 
 /// Lines a call added and removed.
@@ -514,71 +515,43 @@ pub(crate) fn read_range(call: &ToolCall) -> Option<String> {
     })
 }
 
-/// Lines an edit or write changed, from what the call asked for.
-pub(crate) fn change(call: &ToolCall) -> Change {
-    let text = |value: &Value, field: &str| {
-        value
-            .get(field)
-            .and_then(Value::as_str)
-            .unwrap_or_default()
-            .to_owned()
-    };
+// What an edit or write replaced, as (old, new) pairs; a write replaces nothing.
+fn edits(call: &ToolCall) -> Vec<(&str, &str)> {
+    fn text<'a>(value: &'a Value, field: &str) -> &'a str {
+        value.get(field).and_then(Value::as_str).unwrap_or_default()
+    }
+    let edit = |value| (text(value, "old_string"), text(value, "new_string"));
     match call.tool {
-        ToolKind::Write => Change {
-            added: text(&call.input, "content").lines().count(),
-            removed: 0,
-        },
+        ToolKind::Write => vec![("", text(&call.input, "content"))],
         ToolKind::Edit => match call.input.get("edits").and_then(Value::as_array) {
-            Some(edits) => edits.iter().fold(Change::default(), |mut total, edit| {
-                total += line_changes(&text(edit, "old_string"), &text(edit, "new_string"));
-                total
-            }),
-            None => line_changes(
-                &text(&call.input, "old_string"),
-                &text(&call.input, "new_string"),
-            ),
+            Some(edits) => edits.iter().map(edit).collect(),
+            None => vec![edit(&call.input)],
         },
-        _ => Change::default(),
+        _ => Vec::new(),
     }
 }
 
-// Past this many line pairs the diff isn't worked out; every line counts as changed.
-const DIFF_LIMIT: usize = 250_000;
+/// Lines an edit or write changed, from what the call asked for.
+pub(crate) fn change(call: &ToolCall) -> Change {
+    let mut total = Change::default();
+    for (old, new) in edits(call) {
+        let (added, removed) = diff::line_changes(old, new);
+        total += Change { added, removed };
+    }
+    total
+}
 
-/// Lines added and removed between two snippets: a line diff (longest common subsequence)
-/// after trimming what they share at both ends.
-pub(crate) fn line_changes(old: &str, new: &str) -> Change {
-    let old: Vec<&str> = old.lines().collect();
-    let new: Vec<&str> = new.lines().collect();
-    let prefix = old.iter().zip(&new).take_while(|(a, b)| a == b).count();
-    let (old, new) = (&old[prefix..], &new[prefix..]);
-    let suffix = (old.iter().rev())
-        .zip(new.iter().rev())
-        .take_while(|(a, b)| a == b)
-        .count();
-    let (old, new) = (&old[..old.len() - suffix], &new[..new.len() - suffix]);
-    if old.len() * new.len() > DIFF_LIMIT {
-        return Change {
-            added: new.len(),
-            removed: old.len(),
-        };
-    }
-    let mut previous = vec![0; new.len() + 1];
-    for a in old {
-        let mut current = vec![0; new.len() + 1];
-        for (j, b) in new.iter().enumerate() {
-            current[j + 1] = if a == b {
-                previous[j] + 1
-            } else {
-                current[j].max(previous[j + 1])
-            };
-        }
-        previous = current;
-    }
-    let common = previous[new.len()];
-    Change {
-        added: new.len() - common,
-        removed: old.len() - common,
+/// Whether a call's row opens onto its `diff`; a failed one says why instead.
+pub(crate) fn has_diff(item: &Item, call: &ToolCall) -> bool {
+    item.status != ItemStatus::Failed
+        && (edits(call).into_iter()).any(|(old, new)| diff::differs(old, new))
+}
+
+pub(crate) fn diff(call: &ToolCall) -> Diff {
+    let path = path_of(call).unwrap_or_default();
+    match call.tool {
+        ToolKind::Write => Diff::created(&path, str_field(call, "content").unwrap_or_default()),
+        _ => Diff::snippets(&path, edits(call)),
     }
 }
 
@@ -767,38 +740,6 @@ mod tests {
         assert_eq!(asked[1].own.as_deref(), Some("my own"));
         assert_eq!(picked(2), [false]);
         assert_eq!(asked[2].own, None);
-    }
-
-    #[test]
-    fn line_changes_count_a_line_diff() {
-        assert_eq!(
-            line_changes("a\nb\nc", "a\nB\nc"),
-            Change {
-                added: 1,
-                removed: 1
-            }
-        );
-        assert_eq!(
-            line_changes("a\nc", "a\nb\nc"),
-            Change {
-                added: 1,
-                removed: 0
-            }
-        );
-        assert_eq!(
-            line_changes("a\nb\nc\nd", "a\nd"),
-            Change {
-                added: 0,
-                removed: 2
-            }
-        );
-        assert_eq!(
-            line_changes("", "x\ny"),
-            Change {
-                added: 2,
-                removed: 0
-            }
-        );
     }
 
     #[test]

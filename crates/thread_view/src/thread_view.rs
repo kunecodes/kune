@@ -9,6 +9,7 @@ use client::{
     Client, ClientError, ConnectionStatus, HostStore, ProjectRef, ThreadRef, ThreadStore,
     ThreadStoreEvent,
 };
+use diff::Diff;
 use gpui::{
     AnyElement, App, AppContext, ClipboardEntry, ClipboardItem, Context, Div, ElementId, Entity,
     EventEmitter, ExternalPaths, FocusHandle, Focusable, FollowMode, FontWeight, Image,
@@ -21,7 +22,7 @@ use model_picker::ModelPicker;
 use protocol::{
     Access, Approval, ApprovalDecision, ApprovalId, AttachmentKind, ContentBlock,
     DEFAULT_THREAD_TITLE, ErrorCode, FileRoot, HarnessId, HarnessInfo, HostPath, Item, ItemId,
-    ItemKind, ItemStatus, ProjectId, RunConfig, Skill, ThreadId, ThreadStatus,
+    ItemKind, ItemStatus, ProjectId, RunConfig, Skill, ThreadId, ThreadStatus, ToolCall,
 };
 use settings::{ChatWidth, FollowUp, SendKey, Settings, SyncedSettings};
 use theme::ActiveTheme;
@@ -46,6 +47,7 @@ use crate::{
     questions::QuestionForm,
     timeline::{self, MessageKey, Timeline, TurnStatus},
     title::{clean_generated, conversation_title_prompt, title_from_message, title_prompt},
+    tools,
 };
 
 const SIDE_PADDING: Pixels = px(20.);
@@ -234,6 +236,11 @@ struct AutoTitle {
     prompt: Option<String>,
 }
 
+pub(crate) struct OpenDiff {
+    pub diff: Diff,
+    _highlighting: Option<Task<()>>,
+}
+
 enum Mode {
     Draft(Draft),
     Thread(Opened),
@@ -273,6 +280,9 @@ pub struct ThreadView {
     hovered: Option<(Block, MessageKey)>,
     // Parsed when a row renders, so deltas between frames cost one parse.
     markdown: HashMap<ItemId, Markdown>,
+    // Of edits and writes, worked out when their row first shows open.
+    diffs: HashMap<ItemId, OpenDiff>,
+    whole_diffs: HashSet<ItemId>,
     // Over the whole timeline, a row per block.
     selection: TextSelection,
     // Answers on their way or given: the buttons stay off until the approval is gone.
@@ -516,6 +526,8 @@ impl ThreadView {
             copied: None,
             hovered: None,
             markdown: HashMap::new(),
+            diffs: HashMap::new(),
+            whole_diffs: HashSet::new(),
             selection,
             answering: HashSet::new(),
             questions: None,
@@ -618,6 +630,7 @@ impl ThreadView {
         match event {
             ThreadStoreEvent::Reset => {
                 self.markdown.clear();
+                self.diffs.clear();
                 self.arrivals.clear();
                 self.reset = true;
             }
@@ -629,7 +642,12 @@ impl ThreadView {
                     self.arrivals.inserted(items);
                 }
             }
-            ThreadStoreEvent::ItemChanged { index } => self.mark_dirty(*index),
+            ThreadStoreEvent::ItemChanged { index } => {
+                if let Some(item) = store.read(cx).items().get(*index) {
+                    self.diffs.remove(&item.id);
+                }
+                self.mark_dirty(*index)
+            }
         }
     }
 
@@ -687,6 +705,69 @@ impl ThreadView {
         self.mark_fold_dirty(fold, cx);
         self.sync_blocks(cx);
         cx.notify();
+    }
+
+    pub(crate) fn show_whole_diff(&mut self, id: ItemId, cx: &mut Context<Self>) {
+        self.whole_diffs.insert(id);
+        self.mark_fold_dirty(Fold::Tool(id), cx);
+        self.sync_blocks(cx);
+        cx.notify();
+    }
+
+    fn shows(&self, fold: Fold) -> bool {
+        self.folds.is_open(&fold) || self.motion.contains_key(&fold)
+    }
+
+    // For the diffs a row shows that aren't there yet.
+    fn make_diffs(&mut self, ix: usize, cx: &mut Context<Self>) {
+        let (Some(store), Some(block)) = (self.store(), self.blocks.get(ix)) else {
+            return;
+        };
+        let missing: Vec<(ItemId, Diff)> = (self.open_diffs(block, store.read(cx).items()))
+            .into_iter()
+            .filter(|(id, _)| !self.diffs.contains_key(id))
+            .map(|(id, call)| (id, tools::diff(call)))
+            .collect();
+        for (id, mut diff) in missing {
+            let highlighting = diff.take_highlighting().map(|highlighting| {
+                let highlights = cx.background_spawn(async move { highlighting.run() });
+                cx.spawn(async move |this, cx| {
+                    let highlights = highlights.await;
+                    this.update(cx, |this, cx| {
+                        if let Some(open) = this.diffs.get_mut(&id) {
+                            open.diff.set_highlights(highlights);
+                            cx.notify();
+                        }
+                    })
+                    .ok();
+                })
+            });
+            let open = OpenDiff {
+                diff,
+                _highlighting: highlighting,
+            };
+            self.diffs.insert(id, open);
+        }
+    }
+
+    // The edits and writes whose diffs show in a block.
+    fn open_diffs<'a>(&self, block: &Block, items: &'a [Item]) -> Vec<(ItemId, &'a ToolCall)> {
+        let items = match block {
+            Block::Item(ix) => items.get(*ix..*ix + 1),
+            Block::Run { items: run, .. } => (items.get(run.clone()))
+                .filter(|items| items.first().is_some_and(|i| self.shows(Fold::Run(i.id)))),
+            _ => None,
+        };
+        (items.unwrap_or_default().iter())
+            .filter_map(|item| match &item.kind {
+                ItemKind::ToolCall(call)
+                    if self.shows(Fold::Tool(item.id)) && tools::has_diff(item, call) =>
+                {
+                    Some((item.id, call))
+                }
+                _ => None,
+            })
+            .collect()
     }
 
     // Ends a fold's motion, unless a newer click started another.
@@ -1193,6 +1274,7 @@ impl ThreadView {
     ) {
         let opened = Self::open(&self.client, thread_id, cx);
         self.markdown.clear();
+        self.diffs.clear();
         self.mode = Mode::Thread(opened);
         self.reset = true;
         self.sync_blocks(cx);
@@ -2164,19 +2246,28 @@ impl ThreadView {
     // A block's text as the selection takes it, for copying across blocks the list hasn't
     // drawn.
     fn row_text(&self, row: usize, cx: &App) -> Option<String> {
-        let Some(Block::Item(ix)) = self.blocks.get(row) else {
+        let block = self.blocks.get(row)?;
+        let items = self.store()?.read(cx).items();
+        let diffs: Vec<String> = (self.open_diffs(block, items).into_iter())
+            .map(|(id, call)| {
+                let max = (!self.whole_diffs.contains(&id)).then_some(timeline::MAX_LINES);
+                match self.diffs.get(&id) {
+                    Some(open) => open.diff.text(max),
+                    None => tools::diff(call).text(max),
+                }
+            })
+            .collect();
+        if !diffs.is_empty() {
+            return Some(diffs.join("\n"));
+        }
+        let Block::Item(ix) = block else {
             return None;
         };
-        let item = self.store()?.read(cx).items().get(*ix)?;
-        let fold = Fold::Item(item.id);
+        let item = items.get(*ix)?;
         let text = match &item.kind {
             ItemKind::UserMessage { content } => return Some(timeline::user_text(content)),
             ItemKind::AssistantMessage { text } => text,
-            ItemKind::Reasoning { text }
-                if self.folds.is_open(&fold) || self.motion.contains_key(&fold) =>
-            {
-                text
-            }
+            ItemKind::Reasoning { text } if self.shows(Fold::Item(item.id)) => text,
             _ => return None,
         };
         Some(match self.markdown.get(&item.id) {
@@ -2188,6 +2279,7 @@ impl ThreadView {
     fn render_row(&mut self, ix: usize, _: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         self.selection.row(ix);
         self.load_thumbnails(ix, cx);
+        self.make_diffs(ix, cx);
         let Some(entity) = self.store().cloned() else {
             return div().into_any_element();
         };
@@ -2236,6 +2328,8 @@ impl ThreadView {
             hovered: self.hovered.as_ref().map(|(_, key)| *key),
             selection: &self.selection,
             thumbnails: &self.thumbnails,
+            diffs: &self.diffs,
+            whole_diffs: &self.whole_diffs,
             viewing: self.viewer.as_ref().is_some_and(|viewer| viewer.open),
         };
         let content = timeline::render_block(block, &timeline, markdown, cx);

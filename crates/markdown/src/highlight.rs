@@ -144,6 +144,13 @@ fn find_syntax(lang: &str) -> Option<&'static SyntaxReference> {
         .filter(|syntax| syntax.name != "Plain Text")
 }
 
+// `lang` is a language's name or file extension; an unknown one has no tokens.
+pub fn highlight_code(lang: &str, text: &str) -> Vec<(Range<usize>, Token)> {
+    CodeHighlighter::new(&lang.to_owned().into())
+        .map(|mut highlighter| highlighter.highlight(text))
+        .unwrap_or_default()
+}
+
 // Highlights one code block as it grows: the state after the last whole line is kept, so
 // each update only reads the new lines (and the unfinished last one, from a copy).
 pub(crate) struct CodeHighlighter {

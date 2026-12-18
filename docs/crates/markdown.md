@@ -11,6 +11,7 @@ Markdown for agent messages, built to render while it streams: parsing with `pul
 - `plain_text(&markdown, cx) -> String` — the text as a selection copies it when all selected, with the offsets the selection gives it (it renders into a scratch `TextSelection`); for copying a message the list hasn't drawn.
 - `MarkdownStyle { text_size }` — base size (default `TextSize::Medium`, 13px); headings scale from it.
 - `parse(&str) -> Vec<Block>` — one-shot parse, no repair and no highlighting.
+- `highlight_code(lang, text) -> Vec<(Range<usize>, Token)>` — one-shot highlighting outside markdown (the [`diff`](diff.md) view); `lang` is a language's name or file extension. `token_style(token, &SyntaxColors) -> HighlightStyle` is how a token is drawn.
 - `warm_up()` — loads the syntax set on a background thread so the first code block doesn't wait for it. `thread_view::init` calls it.
 - Types: `Block` (`Paragraph`, `Heading { level, content }`, `Code { lang, text, highlights }`, `List { start, items }`, `Quote`, `Table { alignments, head, rows }`, `Rule`), `ListItem { checked, blocks }`, `Inline { text, spans, links }`, `Span { range, style }`, `InlineStyle { bold, italic, strikethrough, code, link }`, `Link { range, url }`, `Alignment`, `Token` (a highlighted code token's kind).
 
