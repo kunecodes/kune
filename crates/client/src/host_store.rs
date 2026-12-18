@@ -3,6 +3,7 @@ use std::cmp::Reverse;
 use gpui::{Context, EventEmitter};
 use protocol::{
     HarnessId, HarnessInfo, HostEvent, HostState, Project, ProjectId, Thread, ThreadId,
+    ThreadStatus,
 };
 
 #[derive(Default)]
@@ -62,6 +63,22 @@ impl HostStore {
 
     pub fn thread(&self, id: ThreadId) -> Option<&Thread> {
         self.state.threads.iter().find(|t| t.id == id)
+    }
+
+    pub fn children(&self, id: ThreadId) -> impl Iterator<Item = &Thread> {
+        (self.state.threads.iter()).filter(move |t| t.parent == Some(id))
+    }
+
+    // A running thread whose child waits for the user waits on it, since its approvals show there.
+    pub fn status(&self, thread: &Thread) -> ThreadStatus {
+        let waiting = || {
+            (self.children(thread.id))
+                .any(|child| child.status == ThreadStatus::AwaitingApproval && !child.archived)
+        };
+        match thread.status {
+            ThreadStatus::Running if waiting() => ThreadStatus::AwaitingApproval,
+            status => status,
+        }
     }
 
     pub fn harness(&self, id: &HarnessId) -> Option<&HarnessInfo> {

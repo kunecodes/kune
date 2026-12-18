@@ -24,8 +24,9 @@ fn details(thread: ThreadRef, project_icon: Option<ImageSource>, cx: &App) -> Op
     let thread = store.thread(thread.thread)?;
     let harness = store.harness(&thread.harness);
 
-    let status_icon = ThreadStatusIcon::new(thread.status).harness(thread.harness.clone());
-    let status = match thread.status {
+    let shown = store.status(thread);
+    let status_icon = ThreadStatusIcon::new(shown).harness(thread.harness.clone());
+    let status = match shown {
         ThreadStatus::Running => Some((status_icon, "Working", Color::Default)),
         ThreadStatus::AwaitingApproval => Some((status_icon, "Waiting for you", Color::Warning)),
         ThreadStatus::Errored => Some((status_icon, "Errored", Color::Danger)),

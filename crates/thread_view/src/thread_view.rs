@@ -1,5 +1,5 @@
 use std::{
-    collections::{HashMap, HashSet},
+    collections::{BTreeMap, HashMap, HashSet},
     path::PathBuf,
     sync::Arc,
     time::{Duration, Instant},
@@ -80,6 +80,22 @@ struct Opened {
     thread_id: ThreadId,
     store: Entity<ThreadStore>,
     _subscriptions: [Subscription; 2],
+}
+
+// A thread this one's agent started, open while it waits for the user, so its approvals show on
+// this thread's card too: the user is watching the thread that delegated, not the delegate.
+struct Child {
+    store: Entity<ThreadStore>,
+    _observing: Subscription,
+}
+
+// The approval the card shows: this thread's own first, then its children's.
+#[derive(Clone)]
+struct Shown {
+    thread_id: ThreadId,
+    approval: Approval,
+    // The child it's from, as "Codex · Review the diff".
+    from: Option<SharedString>,
 }
 
 type Tail = (usize, Option<(ItemId, ItemStatus)>);
@@ -264,7 +280,9 @@ pub struct ThreadView {
     // For the shown approval, when it asks questions.
     questions: Option<QuestionForm>,
     // The shown approval, kept to draw its card while it leaves.
-    last_approval: Option<Approval>,
+    last_approval: Option<Shown>,
+    // By ID, so the oldest child's approvals come first.
+    children: BTreeMap<ThreadId, Child>,
     sending: bool,
     // Sent without a reply, so it may or may not be on the host.
     unconfirmed: Option<Attempt>,
@@ -326,6 +344,7 @@ impl ThreadView {
         let opened = Self::open(&client, thread_id, cx);
         let mut this = Self::build(client, Mode::Thread(opened), window, cx);
         this.sync_blocks(cx);
+        this.sync_children(cx);
         this
     }
 
@@ -415,6 +434,7 @@ impl ThreadView {
                 },
             ),
             cx.observe(&host_store, |this, _, cx| {
+                this.sync_children(cx);
                 this.confirm_sent(cx);
                 this.drain_queue(cx);
                 cx.notify()
@@ -500,6 +520,7 @@ impl ThreadView {
             answering: HashSet::new(),
             questions: None,
             last_approval: None,
+            children: BTreeMap::new(),
             sending: false,
             unconfirmed: None,
             queue: Vec::new(),
@@ -521,9 +542,8 @@ impl ThreadView {
     fn open(client: &Client, thread_id: ThreadId, cx: &mut Context<Self>) -> Opened {
         let store = client.open_thread(thread_id, cx);
         let _subscriptions = [
-            cx.observe(&store, |this, store, cx| {
-                let pending = store.read(cx).pending_approvals();
-                (this.answering).retain(|id| pending.iter().any(|a| a.id == *id));
+            cx.observe(&store, |this, _, cx| {
+                this.prune_answering(cx);
                 this.blocks_stale = true;
                 this.confirm_sent(cx);
                 this.drain_queue(cx);
@@ -1692,20 +1712,85 @@ impl ThreadView {
         cx.notify();
     }
 
+    // Keeps a child open while it waits for the user, and only then.
+    fn sync_children(&mut self, cx: &mut Context<Self>) {
+        let Some(thread_id) = self.thread_id() else {
+            self.children.clear();
+            return;
+        };
+        let waiting: Vec<ThreadId> = (self.host_store.read(cx).children(thread_id))
+            .filter(|child| child.status == ThreadStatus::AwaitingApproval && !child.archived)
+            .map(|child| child.id)
+            .collect();
+        self.children.retain(|id, _| waiting.contains(id));
+        for id in waiting {
+            if self.children.contains_key(&id) {
+                continue;
+            }
+            let store = self.client.open_thread(id, cx);
+            let _observing = cx.observe(&store, |this, _, cx| {
+                this.prune_answering(cx);
+                cx.notify();
+            });
+            self.children.insert(id, Child { store, _observing });
+        }
+    }
+
+    // Answers stay marked until their approval is gone, here or in a child.
+    fn prune_answering(&mut self, cx: &App) {
+        let own = self.store().map(|store| store.read(cx).pending_approvals());
+        let children =
+            (self.children.values()).map(|child| child.store.read(cx).pending_approvals());
+        let pending: HashSet<ApprovalId> = (own.into_iter().chain(children))
+            .flat_map(|approvals| approvals.iter().map(|approval| approval.id))
+            .collect();
+        self.answering.retain(|id| pending.contains(id));
+    }
+
+    fn shown_approval(&self, cx: &App) -> Option<Shown> {
+        let thread_id = self.thread_id()?;
+        if let Some(approval) = self.store()?.read(cx).pending_approvals().first() {
+            return Some(Shown {
+                thread_id,
+                approval: approval.clone(),
+                from: None,
+            });
+        }
+        let host = self.host_store.read(cx);
+        self.children.iter().find_map(|(id, child)| {
+            let approval = child.store.read(cx).pending_approvals().first()?.clone();
+            let from = host.thread(*id).map(|thread| {
+                let harness = (host.harness(&thread.harness))
+                    .map_or_else(|| thread.harness.to_string(), |h| h.name.clone());
+                format!("{harness} · {}", thread.title)
+            });
+            Some(Shown {
+                thread_id: *id,
+                approval,
+                from: Some(from.unwrap_or_else(|| "Another thread".into()).into()),
+            })
+        })
+    }
+
+    fn pending_count(&self, cx: &App) -> usize {
+        let own = self
+            .store()
+            .map_or(0, |store| store.read(cx).pending_approvals().len());
+        let children = (self.children.values())
+            .map(|child| child.store.read(cx).pending_approvals().len())
+            .sum::<usize>();
+        own + children
+    }
+
     // The card shows the first pending approval; the actions answer that one. Questions take
     // answers, so only denying (skipping) works on them.
     fn answer_shown(&mut self, decision: ApprovalDecision, cx: &mut Context<Self>) {
-        let shown = self.thread_id().zip(
-            self.store()
-                .and_then(|store| store.read(cx).pending_approvals().first())
-                .filter(|approval| {
-                    approval.questions.is_empty() || decision == ApprovalDecision::Deny
-                })
-                .map(|approval| approval.id),
-        );
+        let shown = self.shown_approval(cx).filter(|shown| {
+            shown.approval.questions.is_empty() || decision == ApprovalDecision::Deny
+        });
         match shown {
-            Some((thread_id, approval_id)) => {
-                self.answer(thread_id, approval_id, decision, Vec::new(), cx)
+            Some(shown) => {
+                self.answer(shown.thread_id, shown.approval.id, decision, Vec::new(), cx)
             }
             None => cx.propagate(),
         }
@@ -1713,11 +1798,10 @@ impl ThreadView {
 
     // The question form, if it's for the approval the card shows.
     fn shown_form(&mut self, cx: &App) -> Option<(ThreadId, &mut QuestionForm)> {
-        let thread_id = self.thread_id()?;
-        let shown = self.store()?.read(cx).pending_approvals().first()?.id;
+        let shown = self.shown_approval(cx)?;
         (self.questions.as_mut())
-            .filter(|form| form.approval_id == shown)
-            .map(|form| (thread_id, form))
+            .filter(|form| form.approval_id == shown.approval.id)
+            .map(|form| (shown.thread_id, form))
     }
 
     pub(crate) fn pick_option(&mut self, option: usize, cx: &mut Context<Self>) {
@@ -1796,21 +1880,20 @@ impl ThreadView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Option<ShelfItem> {
-        let Some(thread_id) = self.thread_id() else {
+        if self.thread_id().is_none() {
             self.questions = None;
             self.last_approval = None;
             return None;
-        };
-        let approvals = self.store()?.read(cx).pending_approvals();
-        let count = approvals.len();
-        let (approval, busy) = match approvals.first().cloned() {
-            Some(approval) => {
-                let busy = self.answering.contains(&approval.id);
-                self.last_approval = Some(approval.clone());
-                (approval, busy)
+        }
+        let count = self.pending_count(cx);
+        let (shown, busy) = match self.shown_approval(cx) {
+            Some(shown) => {
+                let busy = self.answering.contains(&shown.approval.id);
+                self.last_approval = Some(shown.clone());
+                (shown, busy)
             }
             None => match self.last_approval.clone().filter(|_| leaving) {
-                Some(approval) => (approval, true),
+                Some(shown) => (shown, true),
                 None => {
                     self.questions = None;
                     self.last_approval = None;
@@ -1818,6 +1901,11 @@ impl ThreadView {
                 }
             },
         };
+        let Shown {
+            thread_id,
+            approval,
+            from,
+        } = shown;
         if !approval.questions.is_empty() {
             if self.questions.as_ref().map(|form| form.approval_id) != Some(approval.id) {
                 self.questions = Some(QuestionForm::new(&approval, window, cx));
@@ -1846,6 +1934,12 @@ impl ThreadView {
                         .color(Color::Muted),
                 )
             })
+            .children(from.map(|from| {
+                Text::new(format!("From {from}"))
+                    .size(TextSize::Small)
+                    .color(Color::Muted)
+                    .truncate(true)
+            }))
             .children(
                 approval
                     .detail
@@ -2362,11 +2456,8 @@ impl ThreadView {
     }
 
     fn composer_card(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Div {
-        let store = self.store().map(|store| store.read(cx));
-        let pending = store
-            .filter(|_| self.thread_id().is_some())
-            .and_then(|store| Some(store.pending_approvals().first()?.id));
-        let loaded = store.is_some_and(|store| !store.is_loading());
+        let pending = self.shown_approval(cx).map(|shown| shown.approval.id);
+        let loaded = (self.store()).is_some_and(|store| !store.read(cx).is_loading());
         // The card's motion moves the whole shelf, queued messages too, so they hold it still.
         let animate = !cx.reduce_motion() && self.queue.is_empty() && self.steering.is_empty();
         let motion = self.arrivals.card(pending, loaded, animate);

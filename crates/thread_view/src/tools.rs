@@ -70,7 +70,28 @@ pub(crate) fn kune_tool(call: &ToolCall) -> Option<KuneTool> {
         "read_thread" => KuneTool {
             live: "Reading",
             done: "Read",
-            target: read_thread_title(call).unwrap_or_else(|| "a thread".into()),
+            target: answered_title(call).unwrap_or_else(|| "a thread".into()),
+        },
+        "start_thread" => KuneTool {
+            live: "Starting",
+            done: "Started",
+            target: answered_title(call).unwrap_or_else(|| {
+                match harness_id(&call.input["harness"]) {
+                    Some(id) if id == HarnessId::CLAUDE_CODE => "a Claude Code thread".into(),
+                    Some(_) => "a Codex thread".into(),
+                    None => "a thread".into(),
+                }
+            }),
+        },
+        "send_message" => KuneTool {
+            live: "Messaging",
+            done: "Messaged",
+            target: answered_title(call).unwrap_or_else(|| "a thread".into()),
+        },
+        "wait_thread" => KuneTool {
+            live: "Waiting for",
+            done: "Waited for",
+            target: answered_title(call).unwrap_or_else(|| "a thread".into()),
         },
         other => KuneTool {
             live: "Calling",
@@ -80,8 +101,87 @@ pub(crate) fn kune_tool(call: &ToolCall) -> Option<KuneTool> {
     })
 }
 
-// The title from `read_thread`'s answer; none until it has answered.
-fn read_thread_title(call: &ToolCall) -> Option<String> {
+/// What `wait_thread` answered; `None` until it has answered readably.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub(crate) struct Waited {
+    pub harness: Option<HarnessId>,
+    pub status: ThreadStatus,
+    pub answer: Option<String>,
+    pub error: Option<String>,
+}
+
+pub(crate) fn waited(call: &ToolCall) -> Option<Waited> {
+    if call.name.strip_prefix(KUNE_TOOLS) != Some("wait_thread") {
+        return None;
+    }
+    let answer: Value = serde_json::from_str(call.output.as_deref()?.trim()).ok()?;
+    let thread = answer.get("thread")?;
+    let text = |value: &Value| {
+        value
+            .as_str()
+            .filter(|s| !s.trim().is_empty())
+            .map(str::to_owned)
+    };
+    Some(Waited {
+        harness: harness_id(&thread["harness"]),
+        status: thread_status(&thread["status"]),
+        answer: text(&answer["answer"]),
+        error: text(&answer["error"]),
+    })
+}
+
+/// What `start_thread` or `send_message` sent the other thread, and who it went to (known from
+/// the input for a thread being started, else once it has answered).
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub(crate) struct Sent {
+    pub harness: Option<HarnessId>,
+    pub agent: Option<String>,
+    pub text: String,
+}
+
+pub(crate) fn sent(call: &ToolCall) -> Option<Sent> {
+    let field = match call.name.strip_prefix(KUNE_TOOLS)? {
+        "start_thread" => "prompt",
+        "send_message" => "text",
+        _ => return None,
+    };
+    let sent = str_field(call, field)?.trim();
+    if sent.is_empty() {
+        return None;
+    }
+    let answer: Option<Value> =
+        (call.output.as_deref()).and_then(|output| serde_json::from_str(output.trim()).ok());
+    let to = (answer.as_ref())
+        .and_then(|answer| answer.get("thread"))
+        .unwrap_or(&call.input);
+    let text = |value: &Value| value.as_str().filter(|s| !s.is_empty()).map(str::to_owned);
+    let harness = harness_id(&to["harness"]);
+    let name = match &harness {
+        Some(id) if *id == HarnessId::CLAUDE_CODE => Some("Claude Code".to_owned()),
+        Some(id) if *id == HarnessId::CODEX => Some("Codex".to_owned()),
+        _ => text(&to["harness"]),
+    };
+    Some(Sent {
+        agent: match (name, text(&to["model"])) {
+            (Some(name), Some(model)) => Some(format!("{name} · {model}")),
+            (name, model) => name.or(model),
+        },
+        harness,
+        text: sent.to_owned(),
+    })
+}
+
+fn thread_status(status: &Value) -> ThreadStatus {
+    match status.as_str() {
+        Some("running") => ThreadStatus::Running,
+        Some("waiting") => ThreadStatus::AwaitingApproval,
+        Some("errored") => ThreadStatus::Errored,
+        _ => ThreadStatus::Idle,
+    }
+}
+
+// The thread's title in a Kune tool's answer; none until it has answered.
+fn answered_title(call: &ToolCall) -> Option<String> {
     let read: Value = serde_json::from_str(call.output.as_deref()?.trim()).ok()?;
     let title = read["thread"]["title"].as_str()?.trim();
     (!title.is_empty()).then(|| title.to_owned())
@@ -108,12 +208,7 @@ pub(crate) fn listed_threads(call: &ToolCall) -> Option<Vec<ListedThread>> {
     let threads = (answer["threads"].as_array()?.iter())
         .map(|thread| ListedThread {
             title: text(&thread["title"]).unwrap_or_else(|| "Untitled".into()),
-            status: match thread["status"].as_str() {
-                Some("running") => ThreadStatus::Running,
-                Some("waiting") => ThreadStatus::AwaitingApproval,
-                Some("errored") => ThreadStatus::Errored,
-                _ => ThreadStatus::Idle,
-            },
+            status: thread_status(&thread["status"]),
             harness: harness_id(&thread["harness"]),
             model: text(&thread["model"]),
             branch: text(&thread["worktree"]["branch"]),
@@ -126,11 +221,11 @@ pub(crate) fn listed_threads(call: &ToolCall) -> Option<Vec<ListedThread>> {
     Some(threads)
 }
 
-// Kune's tools name the harness for the agent; its mark needs the ID.
+// Kune's tools name the harness for the agent (agents may pass its ID); its mark needs the ID.
 fn harness_id(name: &Value) -> Option<HarnessId> {
-    match name.as_str()? {
-        "Claude Code" => Some(HarnessId::CLAUDE_CODE),
-        "Codex" => Some(HarnessId::CODEX),
+    match name.as_str()?.trim().to_ascii_lowercase().as_str() {
+        "claude code" | "claude_code" => Some(HarnessId::CLAUDE_CODE),
+        "codex" => Some(HarnessId::CODEX),
         _ => None,
     }
 }
@@ -807,6 +902,21 @@ mod tests {
         assert_eq!(kune_tool(&read).unwrap().target, "a thread");
         read.output = Some(json!({ "thread": { "title": "Fix the relay" } }).to_string());
         assert_eq!(kune_tool(&read).unwrap().target, "Fix the relay");
+        let input = json!({ "harness": "codex", "prompt": "Review" });
+        let mut started = call(ToolKind::Other, "mcp__kune__start_thread", input);
+        assert_eq!(kune_tool(&started).unwrap().target, "a Codex thread");
+        started.output = Some(json!({ "thread": { "title": "Review" } }).to_string());
+        let started = kune_tool(&started).unwrap();
+        assert_eq!(
+            (started.done, started.target.as_str()),
+            ("Started", "Review")
+        );
+        let wait = call(
+            ToolKind::Other,
+            "mcp__kune__wait_thread",
+            json!({ "id": "x" }),
+        );
+        assert_eq!(kune_tool(&wait).unwrap().live, "Waiting for");
         let later = kune_tool(&call(ToolKind::Other, "mcp__kune__later", json!({}))).unwrap();
         assert_eq!((later.done, later.target.as_str()), ("Called", "later"));
         assert_eq!(
@@ -916,6 +1026,65 @@ mod tests {
         );
         assert_eq!(read.entries[3].status.as_deref(), Some("in progress"));
         assert_eq!(read.entries[0].status, None);
+    }
+
+    #[test]
+    fn wait_thread_reads_as_its_answer() {
+        let mut wait = call(
+            ToolKind::Other,
+            "mcp__kune__wait_thread",
+            json!({ "id": "x" }),
+        );
+        assert!(waited(&wait).is_none(), "no answer yet");
+        let answer = json!({
+            "thread": { "title": "Review", "harness": "Codex", "status": "errored" },
+            "answer": "Looks good.",
+            "error": "Overloaded",
+        });
+        wait.output = Some(answer.to_string());
+        assert_eq!(
+            waited(&wait),
+            Some(Waited {
+                harness: Some(HarnessId::CODEX),
+                status: ThreadStatus::Errored,
+                answer: Some("Looks good.".into()),
+                error: Some("Overloaded".into()),
+            })
+        );
+        let running = json!({ "thread": { "status": "running" }, "next": "Still working" });
+        wait.output = Some(running.to_string());
+        let running = waited(&wait).unwrap();
+        assert_eq!(
+            (running.status, running.answer),
+            (ThreadStatus::Running, None)
+        );
+    }
+
+    #[test]
+    fn sent_messages_read_as_text() {
+        let input = json!({ "harness": "codex", "title": "Review", "prompt": "Review it.\n" });
+        let mut start = call(ToolKind::Other, "mcp__kune__start_thread", input);
+        let started = |agent: &str| Sent {
+            harness: Some(HarnessId::CODEX),
+            agent: Some(agent.into()),
+            text: "Review it.".into(),
+        };
+        assert_eq!(sent(&start), Some(started("Codex")), "no answer yet");
+        let answer = json!({ "thread": { "harness": "Codex", "model": "gpt-6-luna" } });
+        start.output = Some(answer.to_string());
+        assert_eq!(sent(&start), Some(started("Codex · gpt-6-luna")));
+        start.output = Some("The user declined.".into());
+        assert_eq!(sent(&start), Some(started("Codex")));
+
+        let input = json!({ "thread_id": "x", "text": "Ping" });
+        let mut message = call(ToolKind::Other, "mcp__kune__send_message", input);
+        let unanswered = sent(&message).unwrap();
+        assert_eq!((unanswered.agent, unanswered.text), (None, "Ping".into()));
+        message.output = Some(answer.to_string());
+        assert_eq!(sent(&message).unwrap().harness, Some(HarnessId::CODEX));
+
+        let wait = call(ToolKind::Other, "mcp__kune__wait_thread", json!({}));
+        assert!(sent(&wait).is_none());
     }
 
     #[test]

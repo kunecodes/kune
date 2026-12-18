@@ -406,7 +406,7 @@ fn tab_infos(workspace: &Entity<Workspace>, cx: &App) -> Vec<TabInfo> {
                         (
                             title.clone(),
                             title,
-                            Some((thread.status, thread.harness.clone())),
+                            Some((store.status(thread), thread.harness.clone())),
                         )
                     }
                     None => (

@@ -783,6 +783,12 @@ fn tool_body(item: &Item, call: &ToolCall, cx: &App) -> Option<AnyElement> {
     if let Some(read) = tools::read_thread(call).filter(|_| !failed) {
         return Some(read_thread_body(read, cx));
     }
+    if let Some(waited) = tools::waited(call).filter(|_| !failed) {
+        return Some(waited_body(waited, cx));
+    }
+    if let Some(sent) = tools::sent(call) {
+        return Some(sent_body(sent, output.filter(|_| failed), cx));
+    }
     match call.tool {
         ToolKind::Shell => Some(shell_body(item, call, cx)),
         ToolKind::Read | ToolKind::Edit | ToolKind::Write => {
@@ -1113,6 +1119,96 @@ fn read_thread_body(read: tools::ReadThread, cx: &App) -> AnyElement {
         _ => body.children(earlier).children(rows),
     };
     boxed(cx).child(body).into_any_element()
+}
+
+// The other thread's answer as it came back, its mark beside it; while it still works (or waits
+// for the user), a quiet line saying so.
+fn waited_body(waited: tools::Waited, cx: &App) -> AnyElement {
+    let colors = &cx.theme().colors;
+    let mut icon = ThreadStatusIcon::new(waited.status);
+    if let Some(harness) = waited.harness {
+        icon = icon.harness(harness);
+    }
+    let still = match waited.status {
+        protocol::ThreadStatus::Running => Some("Still working"),
+        protocol::ThreadStatus::AwaitingApproval => Some("Waiting for you"),
+        _ => None,
+    };
+    let text = |text: String, color| {
+        div()
+            .flex_1()
+            .min_w_0()
+            .text_size(TextSize::Medium.px())
+            .line_height(px(20.))
+            .text_color(color)
+            .child(text.trim().to_owned())
+    };
+    let answer = match (still, waited.answer) {
+        (Some(still), _) => text(still.into(), colors.muted),
+        (None, Some(answer)) => text(answer, colors.text),
+        (None, None) => text("No answer".into(), colors.muted),
+    };
+    boxed(cx)
+        .child(
+            div()
+                .px(px(12.))
+                .py(px(8.))
+                .flex()
+                .flex_col()
+                .gap(px(6.))
+                .child(
+                    div()
+                        .flex()
+                        .items_start()
+                        .gap(px(8.))
+                        .child(div().h(px(20.)).flex().items_center().child(icon))
+                        .child(answer),
+                )
+                .children((waited.error).map(|error| text(error, colors.danger).pl(px(22.)))),
+        )
+        .into_any_element()
+}
+
+// Who a thread's message went to, quiet, then the message itself; why it failed, if it did.
+fn sent_body(sent: tools::Sent, error: Option<&str>, cx: &App) -> AnyElement {
+    let colors = &cx.theme().colors;
+    let text = |text: &str, color| {
+        div()
+            .text_size(TextSize::Medium.px())
+            .line_height(px(20.))
+            .text_color(color)
+            .child(text.trim().to_owned())
+    };
+    let to = sent.agent.map(|agent| {
+        div()
+            .flex()
+            .items_center()
+            .gap(px(8.))
+            .h(px(20.))
+            .child(status::thread_icon(sent.harness.as_ref()))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .truncate()
+                    .text_size(NOTE)
+                    .text_color(colors.muted)
+                    .child(agent),
+            )
+    });
+    boxed(cx)
+        .child(
+            div()
+                .px(px(12.))
+                .py(px(8.))
+                .flex()
+                .flex_col()
+                .gap(px(4.))
+                .children(to)
+                .child(text(&sent.text, colors.text))
+                .children(error.map(|error| text(error, colors.danger))),
+        )
+        .into_any_element()
 }
 
 fn boxed(cx: &App) -> gpui::Div {

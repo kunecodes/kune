@@ -804,6 +804,9 @@ impl Sidebar {
     ) -> AnyElement {
         let thread_id = thread_ref;
         let pinned = thread.pinned_at.is_some();
+        let status = (Client::for_host(thread_ref.host, cx)).map_or(thread.status, |client| {
+            client.host_store().read(cx).status(thread)
+        });
         let renaming = self
             .renaming
             .as_ref()
@@ -822,7 +825,7 @@ impl Sidebar {
             })
             .pl(THREAD_INDENT)
             .pr(px(8.))
-            .child(ThreadStatusIcon::new(thread.status).harness(thread.harness.clone()))
+            .child(ThreadStatusIcon::new(status).harness(thread.harness.clone()))
             .map(|row| match renaming {
                 Some(input) => row.child(div().flex_1().min_w_0().child(input)),
                 None => row
