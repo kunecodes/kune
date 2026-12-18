@@ -38,16 +38,40 @@ pub(crate) fn slide_in(
     })
 }
 
+pub(crate) fn ease_out_cubic(t: f32) -> f32 {
+    1. - (1. - t).powi(3)
+}
+
 /// Keep one in element state and [`step`](Self::step) it every frame.
-#[derive(Default)]
 pub(crate) struct Presence {
     open: bool,
     /// Where the current transition started, and when.
     from: f32,
     since: Option<Instant>,
+    enter: Duration,
+    exit: Duration,
+    easing: fn(f32) -> f32,
+}
+
+impl Default for Presence {
+    fn default() -> Self {
+        Self::with_timing(ENTER, EXIT, |t| ease_out_quint()(t))
+    }
 }
 
 impl Presence {
+    /// For motion that moves layout, which needs longer and gentler curves than a fade.
+    pub(crate) fn with_timing(enter: Duration, exit: Duration, easing: fn(f32) -> f32) -> Self {
+        Self {
+            open: false,
+            from: 0.,
+            since: None,
+            enter,
+            exit,
+            easing,
+        }
+    }
+
     /// Moves toward `open` and returns how much shows; draws again until it settles. A change
     /// mid-way continues from where it is.
     pub(crate) fn step(&mut self, open: bool, window: &mut Window, cx: &App) -> f32 {
@@ -78,14 +102,14 @@ impl Presence {
         let Some(since) = self.since else {
             return target;
         };
-        let duration = if self.open { ENTER } else { EXIT };
+        let duration = if self.open { self.enter } else { self.exit };
         let t = now.duration_since(since).as_secs_f32()
             / (duration.as_secs_f32() * (target - self.from).abs());
         // Also catches a zero-length transition (NaN or infinity).
         if t.is_nan() || t >= 1. {
             return target;
         }
-        self.from + (target - self.from) * ease_out_quint()(t)
+        self.from + (target - self.from) * (self.easing)(t)
     }
 }
 

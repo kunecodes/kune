@@ -271,7 +271,7 @@ Kbd::new("secondary-shift-n").size(KbdSize::XSmall)
 
 Mount `ui::toast_layer(cx)` once inside a relative app root after `ui::init(cx)`. Any view can then call `Toast::new(ToastKind::Success, "Changes saved.").show(cx)`.
 
-The bottom-right stack shows the newest toast with up to two card edges behind it. Hovering expands the stack upward and pauses the timers, including for new messages and promise results. Moving off the stack collapses it and resumes the remaining time on each card.
+The bottom-right stack shows the newest toast with up to two card edges behind it. Hovering expands the stack upward and pauses the timers, including for new messages and promise results. Moving off the stack collapses it and resumes the remaining time on each card. Cards grow in and, when dismissed, trimmed or timed out, collapse while they fade (inert meanwhile), so the rest of the stack moves into place at the same time, collapsed or expanded.
 
 The stack keeps up to three timed messages, plus all persistent and pending cards. Scroll to reach older cards when the expanded stack fills 70% of the window height. The status dot uses the theme color for `Info`, `Success`, `Warning` or `Error`.
 

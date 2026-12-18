@@ -5,16 +5,20 @@ use std::{
 };
 
 use gpui::{
-    AnimationExt, App, AppContext, Context, Entity, FontWeight, Global, InteractiveElement,
-    IntoElement, ParentElement, Pixels, Render, ScrollHandle, SharedString,
-    StatefulInteractiveElement, Styled, Task, Window, deferred, div, prelude::FluentBuilder, px,
+    AnimationExt, AnyElement, App, AppContext, Context, Div, Entity, FontWeight, Global,
+    InteractiveElement, IntoElement, ParentElement, Pixels, Render, ScrollHandle, SharedString,
+    Stateful, StatefulInteractiveElement, Styled, Task, Window, deferred, div,
+    prelude::FluentBuilder, px,
 };
 use theme::ActiveTheme;
 
 use crate::{
     Button, ButtonSize, ButtonVariant, Color, IconName, IconSize, Spinner, Text, TextSize,
-    animation,
+    animation::{self, Presence},
 };
+
+// Cards coming and going move the stack, so they take longer than a fade.
+const MOTION: Duration = Duration::from_millis(240);
 
 #[derive(Clone, Copy, Debug)]
 pub enum ToastKind {
@@ -39,7 +43,7 @@ type Callback = Box<dyn FnOnce(&mut Window, &mut App)>;
 
 struct Action {
     label: SharedString,
-    run: Callback,
+    run: Option<Callback>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -84,7 +88,7 @@ impl Toast {
     ) -> Self {
         self.actions.push(Action {
             label: label.into(),
-            run: Box::new(run),
+            run: Some(Box::new(run)),
         });
         self
     }
@@ -116,8 +120,13 @@ impl Toast {
                 let result = future.await;
                 stack
                     .update(cx, |stack, cx| {
+                        let paused = stack.hovered;
                         if let Some(entry) = stack.visible.iter_mut().find(|entry| entry.id == id) {
-                            *entry = Entry::new(id, resolved(result), false, stack.hovered, cx);
+                            entry.toast = resolved(result);
+                            entry.loading = false;
+                            if !paused {
+                                entry.resume(cx);
+                            }
                             stack.trim(id);
                             cx.notify();
                         }
@@ -161,6 +170,7 @@ struct Entry {
     loading: bool,
     timer: Option<(Instant, Task<()>)>,
     height: Rc<Cell<Pixels>>,
+    presence: Presence,
 }
 
 impl Entry {
@@ -177,6 +187,7 @@ impl Entry {
             loading,
             timer: None,
             height: Rc::new(Cell::new(px(42.))),
+            presence: Presence::with_timing(MOTION, MOTION, animation::ease_out_cubic),
         };
         if !paused {
             entry.resume(cx);
@@ -207,7 +218,7 @@ impl Entry {
         });
     }
 
-    fn card(&self, cx: &Context<Stack>) -> impl IntoElement + use<> {
+    fn card(&self, cx: &Context<Stack>) -> Stateful<Div> {
         let id = self.id;
         let toast = &self.toast;
         let colors = &cx.theme().colors;
@@ -253,18 +264,18 @@ impl Entry {
                         })
                         .size(ButtonSize::Small)
                         .on_click(move |_, window, cx| {
-                            let entry =
-                                Toasts::stack(cx).update(cx, |stack, cx| stack.remove(id, cx));
-                            if let Some(action) =
-                                entry.and_then(|entry| entry.toast.actions.into_iter().nth(index))
-                            {
-                                (action.run)(window, cx);
+                            let run = Toasts::stack(cx).update(cx, |stack, cx| {
+                                let entry = stack.remove(id, cx)?;
+                                entry.toast.actions.get_mut(index)?.run.take()
+                            });
+                            if let Some(run) = run {
+                                run(window, cx);
                             }
                         })
                 }),
             ));
         }
-        let card = div()
+        div()
             .id(("toast-card", id.0))
             .debug_selector(|| format!("toast-card-{}", id.0))
             .flex_none()
@@ -296,8 +307,7 @@ impl Entry {
                     .size(ButtonSize::XSmall)
                     .icon(IconName::WindowClose)
                     .on_click(move |_, _, cx| id.dismiss(cx)),
-            );
-        animation::fade_in(card, ("toast", id.0))
+            )
     }
 }
 
@@ -305,6 +315,8 @@ impl Entry {
 struct Stack {
     next_id: usize,
     visible: Vec<Entry>,
+    // Dismissed toasts, still drawn in their place while they fade out.
+    leaving: Vec<Entry>,
     scroll: ScrollHandle,
     hovered: bool,
 }
@@ -332,17 +344,24 @@ impl Stack {
                 .iter()
                 .position(|entry| entry.id != newest && entry.toast.duration.is_some())
         {
-            self.visible.remove(oldest);
+            self.leave(oldest);
         }
     }
 
-    fn remove(&mut self, id: ToastId, cx: &mut Context<Self>) -> Option<Entry> {
+    fn remove(&mut self, id: ToastId, cx: &mut Context<Self>) -> Option<&mut Entry> {
         let index = self.visible.iter().position(|entry| entry.id == id)?;
         if self.visible.len() == 1 {
             self.hovered = false;
         }
         cx.notify();
-        Some(self.visible.remove(index))
+        Some(self.leave(index))
+    }
+
+    fn leave(&mut self, index: usize) -> &mut Entry {
+        let mut entry = self.visible.remove(index);
+        entry.timer = None;
+        self.leaving.push(entry);
+        self.leaving.last_mut().unwrap()
     }
 
     fn hover(&mut self, hovered: &bool, _: &mut Window, cx: &mut Context<Self>) {
@@ -362,26 +381,35 @@ impl Stack {
     }
 }
 
+// `depth` is how much shows in front of the card, so it moves smoothly as cards come and go;
+// `shown` scales the row itself, collapsing a leaving card's place as it fades.
 fn stack_row(
-    card: impl IntoElement,
+    card: AnyElement,
     height: Rc<Cell<Pixels>>,
-    depth: usize,
+    depth: f32,
+    shown: f32,
     open: f32,
-) -> gpui::AnyElement {
-    if depth == 0 {
-        return card.into_any_element();
-    }
-    let edge = if depth <= 2 { px(8.) } else { px(0.) };
-    let expanded = height.get() + px(8.);
+) -> AnyElement {
+    let card_height = height.get();
+    let edge = px(8.);
+    let collapsed = match depth {
+        d if d < 1. => card_height + (edge - card_height) * d,
+        d if d < 2. => edge,
+        d => edge * (3. - d).max(0.),
+    };
+    let expanded = card_height + edge * depth.min(1.);
+    let natural = shown == 1. && (open == 1. || depth == 0.);
     div()
         .flex_none()
         .flex()
         .flex_col()
-        .mx(px(8.) * depth.min(2) as f32 * (1. - open))
-        .when(open < 1., |row| {
-            row.overflow_hidden().h(edge + (expanded - edge) * open)
+        .mx(edge * depth.min(2.) * (1. - open))
+        .map(|row| match natural {
+            true => row.pb(edge * depth.min(1.)),
+            false => row
+                .overflow_hidden()
+                .h((collapsed + (expanded - collapsed) * open) * shown),
         })
-        .when(open == 1., |row| row.pb(px(8.)))
         .on_children_prepainted(move |bounds, _, _| height.set(bounds[0].size.height))
         .child(card)
         .into_any_element()
@@ -389,16 +417,34 @@ fn stack_row(
 
 impl Render for Stack {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        if self.visible.is_empty() {
+        let mut entries: Vec<(&mut Entry, bool)> = self
+            .visible
+            .iter_mut()
+            .map(|entry| (entry, true))
+            .chain(self.leaving.iter_mut().map(|entry| (entry, false)))
+            .collect();
+        entries.sort_by_key(|(entry, _)| entry.id.0);
+        let mut gone = Vec::new();
+        let mut rows = Vec::with_capacity(entries.len());
+        for (entry, open) in entries {
+            let shown = entry.presence.step(open, window, cx);
+            if !open && shown == 0. {
+                gone.push(entry.id);
+                continue;
+            }
+            let card = animation::inert(entry.card(cx).opacity(shown), !open);
+            rows.push((entry.height.clone(), card, shown, 0.));
+        }
+        self.leaving.retain(|entry| !gone.contains(&entry.id));
+        if rows.is_empty() {
             return div().into_any_element();
         }
+        let mut depth = 0.;
+        for row in rows.iter_mut().rev() {
+            row.3 = depth;
+            depth += row.2;
+        }
         let scroll = self.scroll.clone();
-        let count = self.visible.len();
-        let cards = self
-            .visible
-            .iter()
-            .map(|entry| (entry.height.clone(), entry.card(cx)))
-            .collect::<Vec<_>>();
         div()
             .id("toast-stack")
             .debug_selector(|| "toast-stack".to_string())
@@ -420,14 +466,9 @@ impl Render for Stack {
                     if open < 1. {
                         scroll.scroll_to_bottom();
                     }
-                    stack.children(
-                        cards
-                            .into_iter()
-                            .enumerate()
-                            .map(|(index, (height, card))| {
-                                stack_row(card, height, count - index - 1, open)
-                            }),
-                    )
+                    stack.children(rows.into_iter().map(|(height, card, shown, depth)| {
+                        stack_row(card, height, depth, shown, open)
+                    }))
                 },
             )
             .into_any_element()
@@ -453,6 +494,15 @@ mod tests {
         }
     }
 
+    // `Presence` runs on real time, not the test clock.
+    fn finish_presence(cx: &mut gpui::VisualTestContext) {
+        std::thread::sleep(MOTION * 2);
+        for _ in 0..2 {
+            cx.update(|window, _| window.refresh());
+            cx.run_until_parked();
+        }
+    }
+
     #[gpui::test]
     fn hover_expands_and_pauses_the_stack(cx: &mut gpui::TestAppContext) {
         cx.update(|cx| {
@@ -466,6 +516,7 @@ mod tests {
             }
         });
         cx.run_until_parked();
+        finish_presence(cx);
         cx.executor().advance_clock(Duration::from_secs(2));
         let collapsed = cx.debug_bounds("toast-stack").unwrap();
         let front = cx.debug_bounds("toast-card-2").unwrap();
@@ -499,6 +550,31 @@ mod tests {
     }
 
     #[gpui::test]
+    fn dismissed_toasts_collapse_as_they_fade(cx: &mut gpui::TestAppContext) {
+        cx.update(|cx| {
+            cx.set_global(theme::Theme::dark());
+            init(cx);
+        });
+        let (_, cx) = cx.add_window_view(|_, _| Root);
+        let ids = cx.update(|_, cx| {
+            [0, 1].map(|_| Toast::new(ToastKind::Info, "Timed").persistent().show(cx))
+        });
+        cx.run_until_parked();
+        finish_presence(cx);
+        let front = cx.debug_bounds("toast-card-1").unwrap();
+        cx.update(|_, cx| ids[1].dismiss(cx));
+        cx.run_until_parked();
+        cx.read(|cx| assert_eq!(Toasts::stack(cx).read(cx).visible.len(), 1));
+        assert!(cx.debug_bounds("toast-card-1").is_some());
+        finish_presence(cx);
+        assert!(cx.debug_bounds("toast-card-1").is_none());
+        cx.read(|cx| assert!(Toasts::stack(cx).read(cx).leaving.is_empty()));
+        let back = cx.debug_bounds("toast-card-0").unwrap();
+        assert_eq!(back.bottom(), front.bottom());
+        assert_eq!(back.size.width, front.size.width);
+    }
+
+    #[gpui::test]
     fn action_can_show_a_follow_up(cx: &mut gpui::TestAppContext) {
         cx.update(|cx| {
             cx.set_global(theme::Theme::dark());
@@ -515,6 +591,7 @@ mod tests {
                 .show(cx);
         });
         cx.run_until_parked();
+        finish_presence(cx);
         let button = cx.debug_bounds("toast-action-0-1").unwrap();
         cx.simulate_click(button.center(), Default::default());
         cx.read(|cx| {
