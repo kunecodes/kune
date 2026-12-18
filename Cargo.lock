@@ -3632,6 +3632,7 @@ dependencies = [
  "http-body-util",
  "hyper",
  "hyper-util",
+ "jiff 0.2.46",
  "protocol",
  "serde",
  "serde_json",

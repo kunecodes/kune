@@ -59,6 +59,9 @@ enum Msg {
     Stop {
         reply: Reply,
     },
+    State {
+        reply: oneshot::Sender<ThreadState>,
+    },
 }
 
 // The host's way into a thread's owner. `Core` keeps the only lasting one; the owner runs
@@ -126,6 +129,13 @@ impl ThreadHandle {
         let (reply, rx) = oneshot::channel();
         self.send(Msg::Stop { reply })?;
         rx.await.map_err(|_| self.gone())?
+    }
+
+    // Flushed first, so it has the text streamed so far.
+    pub async fn state(&self) -> Result<ThreadState, HostError> {
+        let (reply, rx) = oneshot::channel();
+        self.send(Msg::State { reply })?;
+        rx.await.map_err(|_| self.gone())
     }
 
     fn send(&self, msg: Msg) -> Result<(), HostError> {
@@ -216,6 +226,10 @@ impl Owner {
                     let _ = reply.send(self.command(command).await);
                 }
                 Next::Msg(Some(Msg::Stop { reply })) => self.stop(reply).await,
+                Next::Msg(Some(Msg::State { reply })) => {
+                    self.flush();
+                    let _ = reply.send(self.state.clone());
+                }
                 Next::Msg(None) => break,
                 Next::Output(output) => self.on_output(output).await,
                 Next::Flush => self.flush(),

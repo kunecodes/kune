@@ -10,6 +10,7 @@ hex.workspace = true
 http-body-util.workspace = true
 hyper.workspace = true
 hyper-util.workspace = true
+jiff.workspace = true
 protocol = { path = "../protocol" }
 serde.workspace = true
 serde_json.workspace = true

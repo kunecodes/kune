@@ -4,7 +4,7 @@ mod tools;
 
 use std::{future::Future, pin::Pin};
 
-use protocol::{DeviceId, HostState, SessionId, ThreadId};
+use protocol::{DeviceId, HostState, SessionId, ThreadId, ThreadState};
 
 pub use server::{Endpoint, Grant, Listener, Server, bind};
 
@@ -19,6 +19,10 @@ pub trait Backend: Send + Sync + 'static {
 
     // `None` once the host is stopping.
     fn state(&self) -> McpFuture<Option<HostState>>;
+
+    // The thread's events as they stand, streaming text included. `None` for a thread the host
+    // doesn't have, or once it's stopping.
+    fn thread(&self, thread_id: ThreadId) -> McpFuture<Option<ThreadState>>;
 }
 
 #[derive(Clone, PartialEq, Eq, Debug)]

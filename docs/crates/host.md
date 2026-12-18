@@ -181,7 +181,7 @@ The reply is `FakeHarness::DEFAULT_REPLY` ("Done.") or the text given to `with_r
 
 Kune's own tools for the agents, from the [`mcp`](mcp.md) crate.
 
-- `Host::start` binds it (`mcp::bind`) before loading the core, so `Core` holds the `mcp::Server`, and spawns `Listener::serve` on the runtime with `McpBackend` (`mcp_backend.rs`: the identity as the device, `Core::snapshot()` through `Shared::with` as the state). If it can't bind, that's logged and sessions start without it.
+- `Host::start` binds it (`mcp::bind`) before loading the core, so `Core` holds the `mcp::Server`, and spawns `Listener::serve` on the runtime with `McpBackend` (`mcp_backend.rs`: the identity as the device, `Core::snapshot()` through `Shared::with` as the state, and a thread's `ThreadState` from its owner when one is started (`ThreadHandle::state`, flushed first, so it has the text streamed so far), else replayed from the store without starting one, its open sessions ended as the owner would when it starts). If it can't bind, that's logged and sessions start without it.
 - Each session the owner starts gets a grant for its thread and session; its endpoint goes in `StartOptions::mcp`, and the grant is kept with the running session (`Running`), so the token is revoked when the session ends.
 - `Core::snapshot()` is the `HostState` with the harnesses filled in, as `subscribe` sends it.
 
@@ -311,6 +311,7 @@ The task ends when the client drops its `tx` or the host stops.
 
 Unit tests:
 
+- `mcp_backend`: reading a stored thread without starting its owner (its open session ended, the streaming item `Interrupted`), then from its started owner; an unknown thread `None`.
 - `store`: migrating once and reopening, rejecting a newer schema, a failed migration rolling back to the last good version, project upsert / order / lookup / delete, thread upsert / lookup, a thread needing its project, project delete cascading to threads, thread events in order / after a seq / refusing a duplicate seq / needing their thread / going with it, `thread_state` replaying and refusing a gap, the `json_valid` check, unreadable rows coming back as `Json` errors, `checkpoint` truncating the WAL.
 - `git`: `toplevel` from a subdirectory (native separators), failing outside a repo.
 - `project_icon`: name ranking, nothing found (other icons don't count), name before format before folder, monorepo packages, skipping empty and oversized files.

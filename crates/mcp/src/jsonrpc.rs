@@ -12,7 +12,9 @@ const VERSIONS: [&str; 4] = ["2025-11-25", "2025-06-18", "2025-03-26", "2024-11-
 
 const INSTRUCTIONS: &str = "\
 Kune runs coding agents side by side, each in a thread of a project on one of the person's \
-devices. `whoami` says which thread, project and device you are.";
+devices. `whoami` says which thread, project and device you are; `list_threads` shows the \
+other agents' threads (what they're on, where, and whether they're working) and `read_thread` \
+what's been said and done in one.";
 
 // `None` for a notification or a response, which get no reply.
 pub(crate) async fn handle(backend: &dyn Backend, origin: Origin, message: Value) -> Option<Value> {

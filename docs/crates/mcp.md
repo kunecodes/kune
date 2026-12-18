@@ -19,7 +19,7 @@ drop(grant); // revokes the token
 - `Grant`: `endpoint()`. Dropping it revokes the token; requests with it get `401` from then on.
 - `Endpoint { url, token }`, `authorization()` (`Bearer <token>`). Its `Debug` leaves the token out.
 - `Origin { thread_id, session_id }`: who a grant speaks for, the session an agent runs in.
-- `trait Backend: Send + Sync + 'static`: what the tools ask of the host: `device() -> Device { id, name }` (the host's own), `state() -> McpFuture<Option<HostState>>` (`None` once it's stopping).
+- `trait Backend: Send + Sync + 'static`: what the tools ask of the host: `device() -> Device { id, name }` (the host's own), `state() -> McpFuture<Option<HostState>>` (`None` once it's stopping), `thread(thread_id) -> McpFuture<Option<ThreadState>>` (a thread's events as they stand, streaming text included; `None` for a thread the host doesn't have, or once it's stopping).
 - `NAME` (`"kune"`): what the agents' MCP config calls the server, so its tools are `mcp__kune__<tool>`.
 
 ## HTTP
@@ -40,7 +40,11 @@ One `POST /mcp` per JSON-RPC message, answered with one `application/json` reply
 
 A tool gets `tools/call`'s `arguments` as `Args`: absent or null is `{}`, anything but an object is an `isError` result before the tool runs. `args.required::<T>(name)` and `args.optional::<T>(name)` deserialize one with serde, a null value counting as absent; a missing one (`missing argument: <name>`) or one that doesn't fit (`invalid argument <name>: <serde's error>`) is an `Err(String)`, so `?` in the tool makes it an `isError` result the agent can correct.
 
-- `whoami` (read-only, no arguments): the agent's thread (`id`, `title`, `harness` by name, `model`: the thread's, else the harness's default), `sessionId`, `project` (`id`, `name`, `root`), `worktree` (`path`, `branch`) or null, `cwd` (the worktree, else the project's root), and `device` (`id`, `name`) hosting it. A thread no longer there, or a host stopping, is an error.
+All read-only, so agents see each other without being able to act on one another.
+
+- `whoami` (no arguments): the agent's thread (`id`, `title`, `harness` by name, `model`: the thread's, else the harness's default), `sessionId`, `project` (`id`, `name`, `root`), `worktree` (`path`, `branch`) or null, `cwd` (the worktree, else the project's root), and `device` (`id`, `name`) hosting it. A thread no longer there, or a host stopping, is an error.
+- `list_threads` (`all`: bool, default false): `threads`, the other threads in the agent's project (with `all`, on the whole host), archived ones and its own left out, most recently updated first. Each: `id`, `title`, `harness` by name, `model` (as `whoami`), `status` (`running`, `waiting` for the user's approval or answer, `idle`, `errored`), `worktree` (`path`, `branch`) or null, `updatedAt` (RFC 3339, UTC, to the second), and with `all` the `project`'s name. From `state()` alone.
+- `read_thread` (`id` required, `limit` 1 to 200, default 30): `thread` (as a `list_threads` entry, without `updatedAt`, with `project`), `entries`: the last `limit` of the thread's items, oldest first, and `earlier`, how many come before them. An entry is `user` (`text`: texts on their own lines, file references as `@path`, skills as `[skill: name]`, images as `[image]`, attachments as `[attachment: name]`), `assistant` (`text`), `edit` (`file`: an `Edit` / `Write` tool call's `file_path` or `notebook_path`), `tool` (`kind`: `shell`, `read`, `search`, `fetch`, `task`, `question` or `other`; `name`, `title`: any other tool call), or `error` (`message`); with a `status` when it isn't `completed` (`in_progress`, `failed`, `interrupted`). Texts are cut to 4000 characters, ending with `…`. Reasoning and compactions are left out. An unknown thread, or a `limit` out of range, is an error. From `thread()`.
 
 ## How agents get it
 
@@ -48,10 +52,10 @@ See [host](host.md#mcp): the host binds at start, grants a token per session and
 
 ## Tests
 
-`cargo test -p mcp`: `whoami` over real HTTP against a fake backend (initialize, the `initialized` notification's `202`, the tool list, the call's result, unknown tools and methods, a dropped grant's `401`); `Args` (required, optional, null, missing, invalid) and non-object arguments as an `isError` result; no token, a wrong one, and a browser's `Origin` refused; the versions it speaks; the token kept out of `Debug`.
+`cargo test -p mcp`: `whoami` over real HTTP against a fake backend (initialize, the `initialized` notification's `202`, the tool list, the call's result, unknown tools and methods, a dropped grant's `401`); `list_threads` (its own and archived threads left out, the order, status, worktree, time; `all` adding other projects' with their name); `read_thread` (each kind of entry, reasoning left out, a running tool's status, a long text cut, `limit` and `earlier`, a `limit` of 0, an unknown thread, a missing `id`); `Args` (required, optional, null, missing, invalid) and non-object arguments as an `isError` result; no token, a wrong one, and a browser's `Origin` refused; the versions it speaks; the token kept out of `Debug`.
 
 Checked by hand against the real CLIs (2026-12-18): `claude -p --model haiku --mcp-config <file> --allowedTools=mcp__kune` and `codex exec -m gpt-6-luna -c mcp_servers.kune.…` both called `whoami` and read its answer.
 
 ## Dependencies
 
-[`protocol`](protocol.md), `hyper` (`server`, `http1`), `hyper-util` (`tokio`), `http-body-util`, `bytes`, `tokio` (`net`, `rt`, `time`), `serde`, `serde_json`, `getrandom`, `hex`, `tracing`.
+[`protocol`](protocol.md), `hyper` (`server`, `http1`), `hyper-util` (`tokio`), `http-body-util`, `bytes`, `tokio` (`net`, `rt`, `time`), `serde`, `serde_json`, `getrandom`, `hex`, `jiff` (times as RFC 3339), `tracing`.
