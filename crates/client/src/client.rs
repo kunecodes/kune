@@ -24,6 +24,7 @@ const REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
 const MIN_BACKOFF: Duration = Duration::from_millis(500);
 const MAX_BACKOFF: Duration = Duration::from_secs(10);
 const PONG_TIMEOUT: Duration = Duration::from_secs(10);
+const MAX_BATCH: usize = 256;
 
 #[derive(Clone, Debug)]
 pub struct ClientInfo {
@@ -896,7 +897,7 @@ async fn session(
         welcomed,
         reason: None,
     };
-    let ended = loop {
+    let ended = 'session: loop {
         let message = match keepalive {
             None => rx.recv().await,
             Some(quiet) => {
@@ -925,71 +926,117 @@ async fn session(
         let Some(message) = message else {
             break closed(welcomed);
         };
-        match message {
-            HostMessage::Welcome {
-                host_id, host_name, ..
-            } => {
-                tracing::info!(?host_id, host_name, "connected to the host");
-                welcomed = true;
-                inner.state.borrow_mut().connected = true;
-                inner.set_status(ConnectionStatus::Connected { host_id, host_name }, cx);
-                if subscribe_all(inner, &tx, cx).await.is_err() {
-                    break closed(welcomed);
+        let mut batch = vec![message];
+        while batch.len() < MAX_BATCH {
+            let Ok(message) = rx.try_recv() else {
+                break;
+            };
+            batch.push(message);
+        }
+        let mut run = Vec::new();
+        for message in batch {
+            match message {
+                HostMessage::Welcome {
+                    host_id, host_name, ..
+                } => {
+                    let resubscribe = apply_run(inner, std::mem::take(&mut run), cx);
+                    if !resubscribe_threads(&tx, resubscribe).await {
+                        break 'session closed(welcomed);
+                    }
+                    tracing::info!(?host_id, host_name, "connected to the host");
+                    welcomed = true;
+                    inner.state.borrow_mut().connected = true;
+                    inner.set_status(ConnectionStatus::Connected { host_id, host_name }, cx);
+                    if subscribe_all(inner, &tx, cx).await.is_err() {
+                        break 'session closed(welcomed);
+                    }
                 }
-            }
-            HostMessage::Rejected { error } => break Ended::Rejected(error),
-            HostMessage::Response { id, result } => inner.resolve(id, result),
-            HostMessage::HostSnapshot { state } => {
-                inner
-                    .host_store
-                    .update(cx, |store, cx| store.apply_snapshot(state, cx));
-            }
-            HostMessage::HostEvent { event } => {
-                inner
-                    .host_store
-                    .update(cx, |store, cx| store.apply_event(&event, cx));
-            }
-            HostMessage::ThreadSnapshot { thread_id, state } => {
-                if let Some(store) = inner.thread_store(thread_id) {
-                    store.update(cx, |store, cx| store.apply_snapshot(state, cx));
+                HostMessage::Rejected { error } => {
+                    apply_run(inner, std::mem::take(&mut run), cx);
+                    break 'session Ended::Rejected(error);
                 }
+                message => run.push(message),
             }
-            HostMessage::ThreadEvent {
-                thread_id,
-                seq,
-                event,
-            } => {
-                let resubscribe = inner.thread_store(thread_id).and_then(|store| {
-                    store.update(cx, |store, cx| store.apply_event(seq, &event, cx))
-                });
-                if let Some(since) = resubscribe
-                    && subscribe(&tx, Stream::Thread { thread_id }, Some(since))
-                        .await
-                        .is_err()
-                {
-                    break closed(welcomed);
-                }
-            }
-            HostMessage::ThreadDelta { thread_id, delta } => {
-                if let Some(store) = inner.thread_store(thread_id) {
-                    store.update(cx, |store, cx| store.apply_delta(&delta, cx));
-                }
-            }
-            HostMessage::FilesChanged {
-                root,
-                paths,
-                rescan,
-            } => {
-                if let Some(watch) = inner.file_watch(root) {
-                    watch.update(cx, |_, cx| cx.emit(FilesChanged { paths, rescan }));
-                }
-            }
-            HostMessage::Pong => {}
-            HostMessage::Unknown => tracing::debug!("unknown message from the host"),
+        }
+        let resubscribe = apply_run(inner, run, cx);
+        if !resubscribe_threads(&tx, resubscribe).await {
+            break closed(welcomed);
         }
     };
     inner.disconnect();
     ended
+}
+
+// One update for the whole run, so each entity notifies its observers once per batch.
+fn apply_run(inner: &Inner, run: Vec<HostMessage>, cx: &mut AsyncApp) -> Vec<(ThreadId, Seq)> {
+    cx.update(|cx| {
+        let mut resubscribe = Vec::new();
+        for message in run {
+            match message {
+                HostMessage::Response { id, result } => inner.resolve(id, result),
+                HostMessage::HostSnapshot { state } => {
+                    inner
+                        .host_store
+                        .update(cx, |store, cx| store.apply_snapshot(state, cx));
+                }
+                HostMessage::HostEvent { event } => {
+                    inner
+                        .host_store
+                        .update(cx, |store, cx| store.apply_event(&event, cx));
+                }
+                HostMessage::ThreadSnapshot { thread_id, state } => {
+                    if let Some(store) = inner.thread_store(thread_id) {
+                        store.update(cx, |store, cx| store.apply_snapshot(state, cx));
+                    }
+                }
+                HostMessage::ThreadEvent {
+                    thread_id,
+                    seq,
+                    event,
+                } => {
+                    let since = inner.thread_store(thread_id).and_then(|store| {
+                        store.update(cx, |store, cx| store.apply_event(seq, &event, cx))
+                    });
+                    resubscribe.extend(since.map(|since| (thread_id, since)));
+                }
+                HostMessage::ThreadDelta { thread_id, delta } => {
+                    if let Some(store) = inner.thread_store(thread_id) {
+                        store.update(cx, |store, cx| store.apply_delta(&delta, cx));
+                    }
+                }
+                HostMessage::FilesChanged {
+                    root,
+                    paths,
+                    rescan,
+                } => {
+                    if let Some(watch) = inner.file_watch(root) {
+                        watch.update(cx, |_, cx| cx.emit(FilesChanged { paths, rescan }));
+                    }
+                }
+                HostMessage::Pong => {}
+                HostMessage::Unknown => tracing::debug!("unknown message from the host"),
+                HostMessage::Welcome { .. } | HostMessage::Rejected { .. } => {
+                    unreachable!("the session handles these between runs")
+                }
+            }
+        }
+        resubscribe
+    })
+}
+
+async fn resubscribe_threads(
+    tx: &mpsc::Sender<ClientMessage>,
+    threads: Vec<(ThreadId, Seq)>,
+) -> bool {
+    for (thread_id, since) in threads {
+        if subscribe(tx, Stream::Thread { thread_id }, Some(since))
+            .await
+            .is_err()
+        {
+            return false;
+        }
+    }
+    true
 }
 
 type Closed = mpsc::error::SendError<ClientMessage>;
@@ -1446,6 +1493,88 @@ mod tests {
         cx.run_until_parked();
         connect(&mut next, cx);
         assert_eq!(next.subscribed_thread(thread_id), Some(Seq(6)));
+    }
+
+    fn streaming_thread(
+        cx: &mut TestAppContext,
+    ) -> (FakeHost, ThreadId, Entity<ThreadStore>, protocol::ItemId) {
+        use protocol::{Item, ItemKind, ItemStatus, SessionId, ThreadEvent, ThreadState};
+
+        let (_transport, mut host) = start(cx);
+        let thread_id = ThreadId::generate();
+        let store = open(thread_id, cx);
+        cx.run_until_parked();
+        connect(&mut host, cx);
+        assert_eq!(host.subscribed_thread(thread_id), None);
+        let mut state = ThreadState::new(thread_id);
+        state.seq = Seq(5);
+        host.send(HostMessage::ThreadSnapshot { thread_id, state });
+        let kind = ItemKind::AssistantMessage {
+            text: String::new(),
+        };
+        let item = Item::new(SessionId::generate(), None, ItemStatus::InProgress, kind);
+        host.send(HostMessage::ThreadEvent {
+            thread_id,
+            seq: Seq(6),
+            event: ThreadEvent::ItemStarted(item.clone()),
+        });
+        cx.run_until_parked();
+        (host, thread_id, store, item.id)
+    }
+
+    #[gpui::test]
+    fn a_batch_notifies_once_and_applies_in_order(cx: &mut TestAppContext) {
+        use protocol::{ItemKind, ThreadDelta};
+
+        let (mut host, thread_id, store, item_id) = streaming_thread(cx);
+        let notified = Rc::new(std::cell::Cell::new(0));
+        cx.update(|cx| {
+            let notified = notified.clone();
+            cx.observe(&store, move |_, _| notified.set(notified.get() + 1))
+                .detach();
+        });
+        for text in ["a", "b", "c"] {
+            host.send(HostMessage::ThreadDelta {
+                thread_id,
+                delta: ThreadDelta::Text {
+                    item_id,
+                    text: text.into(),
+                },
+            });
+        }
+        cx.run_until_parked();
+        assert_eq!(notified.get(), 1);
+        store.read_with(cx, |store, _| {
+            let text = ItemKind::AssistantMessage { text: "abc".into() };
+            assert_eq!(store.items()[0].kind, text);
+        });
+    }
+
+    #[gpui::test]
+    fn a_gap_in_a_batch_resubscribes_after_it(cx: &mut TestAppContext) {
+        use protocol::{ItemKind, ThreadDelta, ThreadEvent};
+
+        let (mut host, thread_id, store, item_id) = streaming_thread(cx);
+        let delta = |text: &str| HostMessage::ThreadDelta {
+            thread_id,
+            delta: ThreadDelta::Text {
+                item_id,
+                text: text.into(),
+            },
+        };
+        host.send(delta("a"));
+        host.send(HostMessage::ThreadEvent {
+            thread_id,
+            seq: Seq(8),
+            event: ThreadEvent::Unknown,
+        });
+        host.send(delta("b"));
+        cx.run_until_parked();
+        assert_eq!(host.subscribed_thread(thread_id), Some(Seq(6)));
+        store.read_with(cx, |store, _| {
+            let text = ItemKind::AssistantMessage { text: "ab".into() };
+            assert_eq!(store.items()[0].kind, text);
+        });
     }
 
     #[gpui::test]

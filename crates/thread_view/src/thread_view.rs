@@ -240,6 +240,7 @@ pub struct ThreadView {
     // The first item whose row must re-render at the next sync, and whether the store reset.
     dirty: Option<usize>,
     reset: bool,
+    blocks_stale: bool,
     // Folds opening or closing; a closing one still shows until its motion ends.
     motion: HashMap<Fold, Motion>,
     arrivals: Arrivals,
@@ -485,6 +486,7 @@ impl ThreadView {
             blocks: Vec::new(),
             dirty: None,
             reset: true,
+            blocks_stale: false,
             motion: HashMap::new(),
             arrivals: Arrivals::default(),
             heights: Heights::default(),
@@ -522,7 +524,7 @@ impl ThreadView {
             cx.observe(&store, |this, store, cx| {
                 let pending = store.read(cx).pending_approvals();
                 (this.answering).retain(|id| pending.iter().any(|a| a.id == *id));
-                this.sync_blocks(cx);
+                this.blocks_stale = true;
                 this.confirm_sent(cx);
                 this.drain_queue(cx);
                 cx.notify();
@@ -616,6 +618,7 @@ impl ThreadView {
     }
 
     fn sync_blocks(&mut self, cx: &mut Context<Self>) {
+        self.blocks_stale = false;
         let dirty = self.dirty.take();
         let mut shown: HashSet<Fold> = self.folds.open_turns().collect();
         shown.extend(
@@ -2548,6 +2551,9 @@ impl Focusable for ThreadView {
 
 impl Render for ThreadView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if self.blocks_stale {
+            self.sync_blocks(cx);
+        }
         let now = Instant::now();
         self.update_turn_status(now, cx);
         let arriving = self.arrivals.tick();
