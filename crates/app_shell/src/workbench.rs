@@ -1,6 +1,7 @@
 use gpui::{
     AppContext, Context, Entity, Focusable, InteractiveElement, IntoElement, MouseButton,
-    ParentElement, Pixels, Render, Styled, Window, div, prelude::FluentBuilder, px,
+    ParentElement, Pixels, Render, StyleRefinement, Styled, Window, div, prelude::FluentBuilder,
+    px,
 };
 use settings::Settings;
 use sidebar::Sidebar;
@@ -11,6 +12,12 @@ use workspace::Workspace;
 use crate::{Category, RightSidebar, file_tree::FileTree};
 
 const RADIUS: Pixels = px(10.);
+
+// Cached so a notify in one panel doesn't re-render its siblings. Each sits in a definite-size
+// slot.
+fn fill() -> StyleRefinement {
+    StyleRefinement::default().size_full()
+}
 
 const LEFT_SIDEBAR: SidebarSize = SidebarSize {
     default: px(256.),
@@ -193,13 +200,13 @@ impl Render for Workbench {
         let this = cx.entity().downgrade();
         let (left, center) = match self.category {
             Category::Threads => (
-                self.sidebar.clone().into_any_element(),
-                Workspace::global(cx).into_any_element(),
+                self.sidebar.clone().cached(fill()).into_any_element(),
+                Workspace::global(cx).cached(fill()).into_any_element(),
             ),
         };
         let maximized = self.right_sidebar_maximized();
         let center = if maximized {
-            self.right_sidebar.clone().into_any_element()
+            self.right_sidebar.clone().cached(fill()).into_any_element()
         } else {
             center
         };
@@ -261,7 +268,7 @@ impl Render for Workbench {
                         .h_full()
                         .border_l_1()
                         .border_color(colors.border)
-                        .child(self.right_sidebar.clone()),
+                        .child(self.right_sidebar.clone().cached(fill())),
                 )
             })
             .when_some(self.file_tree.as_ref(), |el, tree| {
@@ -280,7 +287,7 @@ impl Render for Workbench {
                         .h_full()
                         .border_l_1()
                         .border_color(colors.border)
-                        .child(tree.clone()),
+                        .child(tree.clone().cached(fill())),
                 )
             })
     }

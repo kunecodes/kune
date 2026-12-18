@@ -85,6 +85,7 @@ cx.open_window(options, |window, cx| cx.new(|cx| AppShell::new(window, cx)))
 | Right | 420px | 320px | 960px |
 | File tree | 240px | 160px | 480px |
 
+- Caching: `AppShell` mounts `Workbench` cached (`size_full`), and the workbench mounts the sidebar, the center `Workspace`, the right sidebar and the file tree cached the same way, so a notify in one doesn't re-render the others. A cached view re-renders only on its own or a descendant's notify, or on `refresh_windows` (theme and synced settings changes). Device settings aren't read in these views' render paths, so they need no observer. `ThreadView` is not cached: it reads the clock and ticks its arrival motion in render. `FileTree` notifies after syncing with the workspace.
 - The category, open state and widths are saved as `workbench` in `device.json` (see [`settings`](settings.md)) on every toggle and while dragging; the settings crate debounces the write. Missing values fall back to the defaults; out-of-range widths get clamped on load.
 - When the traffic lights aren't shown (Windows, Linux, macOS fullscreen), the top bar's left cluster is inset 6px so the sidebar toggle lines up with the rail's buttons.
 

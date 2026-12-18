@@ -1,7 +1,8 @@
 use command_palette::CommandPalette;
 use gpui::{
     AppContext, Context, Entity, FocusHandle, Focusable, InteractiveElement, IntoElement,
-    MouseButton, NavigationDirection, ParentElement, Render, Styled, Subscription, Window, div, px,
+    MouseButton, NavigationDirection, ParentElement, Render, StyleRefinement, Styled, Subscription,
+    Window, div, px,
 };
 use settings_ui::SettingsModal;
 use sidebar::{NavItem, Sidebar};
@@ -290,7 +291,11 @@ impl Render for AppShell {
                             .h_full()
                             .pr(px(6.))
                             .pb(px(6.))
-                            .child(self.workbench.clone()),
+                            .child(
+                                self.workbench
+                                    .clone()
+                                    .cached(StyleRefinement::default().size_full()),
+                            ),
                     ),
             )
             // Before the settings: a command that opens them runs as the palette closes, and the

@@ -201,8 +201,11 @@ impl FileTree {
             },
         )
         .detach();
-        cx.observe(&Workspace::global(cx), |this, _, cx| this.sync(cx))
-            .detach();
+        cx.observe(&Workspace::global(cx), |this, _, cx| {
+            this.sync(cx);
+            cx.notify();
+        })
+        .detach();
         let mut tree = Self {
             show_hidden: cx
                 .device_settings()
