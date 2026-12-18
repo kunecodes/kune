@@ -139,7 +139,7 @@ Client-chosen IDs (`CreateThread.thread_id`, `SendMessage.message_id`, both opti
 
 ## Relay
 
-`relay`: what devices and the relay say to each other. Nothing uses it yet; the design is [docs/design/remote-devices.md](../design/remote-devices.md). Each device keeps one WebSocket to the relay (subprotocol `RELAY_SUBPROTOCOL = "kune-relay.2"`): binary messages are `RelayFrame`s, text messages are JSON `RelayControl`s from the relay.
+`relay`: what devices and the relay say to each other. Nothing uses it yet. Each device keeps one WebSocket to the relay (subprotocol `RELAY_SUBPROTOCOL = "kune-relay.2"`): binary messages are `RelayFrame`s, text messages are JSON `RelayControl`s from the relay.
 
 ### Frames
 
