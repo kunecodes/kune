@@ -26,7 +26,7 @@ use ui::{
 use crate::{
     ThreadStatusIcon, ThreadView,
     attachments::{self, Thumbnails},
-    blocks::{Block, Fold, Folds, RunKind},
+    blocks::{Block, Fold, Folds, RunKind, is_plumbing},
     context,
     motion::{self, Heights, Measured, Motion},
     status,
@@ -1317,7 +1317,7 @@ fn run(kind: RunKind, items: &[Item], timeline: &Timeline, cx: &Context<ThreadVi
     let calls: Vec<(&Item, &ToolCall)> = items
         .iter()
         .filter_map(|item| match &item.kind {
-            ItemKind::ToolCall(call) => Some((item, call)),
+            ItemKind::ToolCall(call) if !is_plumbing(call) => Some((item, call)),
             _ => None,
         })
         .collect();

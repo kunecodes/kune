@@ -1,6 +1,6 @@
 use std::{collections::HashSet, ops::Range};
 
-use protocol::{Item, ItemId, ItemKind, ItemStatus, ToolKind, TurnId};
+use protocol::{Item, ItemId, ItemKind, ItemStatus, ToolCall, ToolKind, TurnId};
 
 /// What a click opens or closes, kept across re-renders and folds.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
@@ -96,8 +96,8 @@ impl Block {
 /// The timeline's rows. Back-to-back calls of a kind fold into one: reads, searches and
 /// fetches once they've all finished, edits and writes always, commands once they've all
 /// finished, so the call that's running is never hidden. A finished turn's work up to its last
-/// answer folds behind "Worked for", which `open` can open. Without `reasoning`, thoughts
-/// have no rows.
+/// answer folds behind "Worked for", which `open` can open. Plumbing has no rows, nor do
+/// thoughts without `reasoning`.
 pub(crate) fn blocks(
     items: &[Item],
     active: Option<TurnId>,
@@ -105,7 +105,11 @@ pub(crate) fn blocks(
     open: &HashSet<Fold>,
     reasoning: bool,
 ) -> Vec<Block> {
-    let shown = |item: &Item| reasoning || !matches!(item.kind, ItemKind::Reasoning { .. });
+    let shown = |item: &Item| match &item.kind {
+        ItemKind::Reasoning { .. } => reasoning,
+        ItemKind::ToolCall(call) => !is_plumbing(call),
+        _ => true,
+    };
     let mut blocks = Vec::new();
     let mut start = 0;
     while start < items.len() {
@@ -134,6 +138,11 @@ pub(crate) fn blocks(
         blocks.push(Block::Status(items.len()));
     }
     blocks
+}
+
+/// Claude Code loading its own tools' definitions, which says nothing about the work.
+pub(crate) fn is_plumbing(call: &ToolCall) -> bool {
+    call.name == "ToolSearch"
 }
 
 fn footer(items: &[Item], turn_items: Range<usize>, turn: TurnId, blocks: &mut Vec<Block>) {
@@ -286,7 +295,7 @@ pub(crate) fn splice(
 
 #[cfg(test)]
 mod tests {
-    use protocol::{SessionId, ToolCall};
+    use protocol::SessionId;
     use serde_json::Value;
 
     use super::*;
@@ -567,6 +576,51 @@ mod tests {
         let items = vec![user(turn), thought(turn), answer(turn)];
         assert_eq!(
             blocks(&items, None, &HashSet::new(), &HashSet::new(), false),
+            [
+                Block::Item(0),
+                Block::Item(2),
+                Block::Footer { turn, answer: 2..3 },
+            ]
+        );
+    }
+
+    fn tool_search(turn: TurnId, status: ItemStatus) -> Item {
+        let mut item = tool(turn, ToolKind::Other, status);
+        if let ItemKind::ToolCall(call) = &mut item.kind {
+            call.name = "ToolSearch".into();
+        }
+        item
+    }
+
+    #[test]
+    fn tool_searches_have_no_rows_and_dont_split_runs() {
+        let turn = TurnId::generate();
+        let items = vec![
+            user(turn),
+            tool(turn, Read, Done),
+            tool_search(turn, Done),
+            tool(turn, Read, Done),
+            tool_search(turn, Live),
+        ];
+        assert_eq!(
+            blocks(&items, Some(turn), &HashSet::new(), &HashSet::new(), true),
+            [
+                Block::Item(0),
+                Block::Run {
+                    kind: RunKind::Explored,
+                    items: 1..4
+                },
+                Block::Status(5),
+            ]
+        );
+    }
+
+    #[test]
+    fn a_turn_with_only_tool_searches_doesnt_fold() {
+        let turn = TurnId::generate();
+        let items = vec![user(turn), tool_search(turn, Done), answer(turn)];
+        assert_eq!(
+            blocks(&items, None, &HashSet::new(), &HashSet::new(), true),
             [
                 Block::Item(0),
                 Block::Item(2),
