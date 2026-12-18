@@ -2,8 +2,8 @@ use std::{collections::HashSet, path::PathBuf, sync::Arc, time::Duration};
 
 use protocol::{
     Access, ApprovalDecision, ApprovalId, ContentBlock, EndReason, HarnessId, HostMessage, ItemId,
-    ItemStatus, RunConfig, Seq, Session, SessionId, ThreadEvent, ThreadId, ThreadState,
-    ThreadStatus, Timestamp, TurnOutcome,
+    ItemStatus, RunConfig, Seq, Session, SessionId, ThreadDelta, ThreadEvent, ThreadId,
+    ThreadState, ThreadStatus, Timestamp, TurnOutcome,
 };
 use tokio::{
     sync::{broadcast, mpsc, oneshot},
@@ -17,6 +17,9 @@ use crate::{
 };
 
 const LIVE_CAPACITY: usize = 1024;
+// Streamed text is sent in batches: a delta waits up to this long for more of the same item.
+const DELTA_WINDOW: Duration = Duration::from_millis(16);
+const DELTA_CAP: usize = 16 * 1024;
 
 #[derive(Debug)]
 pub(crate) enum ThreadCommand {
@@ -99,6 +102,7 @@ impl ThreadHandle {
             answered: HashSet::new(),
             stop_grace: spec.stop_grace,
             stopping: None,
+            pending: None,
         };
         tokio::spawn(owner.run(rx));
         Self { thread_id, tx }
@@ -165,6 +169,7 @@ struct Owner {
     status: ThreadStatus,
     stop_grace: Duration,
     stopping: Option<Stopping>,
+    pending: Option<Pending>,
 }
 
 // The session was asked to stop and has until `deadline` to exit; then it's dropped.
@@ -173,9 +178,17 @@ struct Stopping {
     waiting: Vec<Reply>,
 }
 
+// Deltas not yet applied to `state` or broadcast. Each one is applied and sent as one merged
+// delta when flushed, so a snapshot never has text a subscriber would get again as a delta.
+struct Pending {
+    delta: ThreadDelta,
+    deadline: Instant,
+}
+
 enum Next {
     Msg(Option<Msg>),
     Output(Option<HarnessOutput>),
+    Flush,
     StopOverdue,
 }
 
@@ -187,6 +200,7 @@ impl Owner {
             let next = tokio::select! {
                 msg = rx.recv() => Next::Msg(msg),
                 output = next_output(&mut self.session) => Next::Output(output),
+                () = flush_deadline(&self.pending) => Next::Flush,
                 () = stop_deadline(&self.stopping) => Next::StopOverdue,
             };
             match next {
@@ -199,12 +213,14 @@ impl Owner {
                 Next::Msg(Some(Msg::Stop { reply })) => self.stop(reply).await,
                 Next::Msg(None) => break,
                 Next::Output(output) => self.on_output(output).await,
+                Next::Flush => self.flush(),
                 Next::StopOverdue => {
                     tracing::warn!(thread_id = %self.thread_id, "the session didn't stop in time; dropping it");
                     self.end_session(EndReason::Stopped).await;
                 }
             }
         }
+        self.flush();
         if let Some(running) = self.session.take() {
             let _ = running.input.try_send(HarnessInput::Stop);
         }
@@ -227,7 +243,10 @@ impl Owner {
         }
     }
 
-    async fn subscribe(&self, since: Option<Seq>) -> Subscription {
+    // Flushed first, so the snapshot has every delta sent so far and the live receiver only the
+    // ones after it.
+    async fn subscribe(&mut self, since: Option<Seq>) -> Subscription {
+        self.flush();
         let live = self.live.subscribe();
         let initial = match since {
             Some(since) if self.can_replay(since) => self.replay(since).await,
@@ -437,6 +456,7 @@ impl Owner {
         while self.session.is_some() {
             tokio::select! {
                 output = next_output(&mut self.session) => self.on_output(output).await,
+                () = flush_deadline(&self.pending) => self.flush(),
                 () = tokio::time::sleep_until(deadline) => {
                     self.end_session(EndReason::Stopped).await;
                 }
@@ -508,14 +528,7 @@ impl Owner {
                 tracing::warn!(thread_id = %self.thread_id, "harness sent a session event; ignored");
             }
             Some(HarnessOutput::Event(event)) => self.emit_logged(event).await,
-            Some(HarnessOutput::Delta(delta)) => {
-                if self.state.apply_delta(&delta) {
-                    let _ = self.live.send(HostMessage::ThreadDelta {
-                        thread_id: self.thread_id,
-                        delta,
-                    });
-                }
-            }
+            Some(HarnessOutput::Delta(delta)) => self.buffer_delta(delta),
             Some(HarnessOutput::SessionInfo {
                 harness_session_id,
                 model,
@@ -562,8 +575,40 @@ impl Owner {
         }
     }
 
+    // Deltas go out before the event that follows them, so an `ItemCompleted` never overtakes
+    // its text.
+    fn buffer_delta(&mut self, delta: ThreadDelta) {
+        let merged = match self.pending.as_mut() {
+            Some(pending) => pending.delta.merge(delta),
+            None => Err(delta),
+        };
+        if let Err(delta) = merged {
+            self.flush();
+            self.pending = Some(Pending {
+                delta,
+                deadline: Instant::now() + DELTA_WINDOW,
+            });
+        }
+        if (self.pending.as_ref()).is_some_and(|pending| pending.delta.text().len() >= DELTA_CAP) {
+            self.flush();
+        }
+    }
+
+    fn flush(&mut self) {
+        let Some(Pending { delta, .. }) = self.pending.take() else {
+            return;
+        };
+        if self.state.apply_delta(&delta) {
+            let _ = self.live.send(HostMessage::ThreadDelta {
+                thread_id: self.thread_id,
+                delta,
+            });
+        }
+    }
+
     // Stored first, so no client sees an event a crash would lose.
     async fn emit(&mut self, mut event: ThreadEvent) -> Result<(), HostError> {
+        self.flush();
         if let ThreadEvent::ItemCompleted(item) = &mut event {
             item.completed_at.get_or_insert_with(Timestamp::now);
         }
@@ -629,6 +674,13 @@ impl Owner {
         if let Ok(Err(error)) = result {
             tracing::error!(%thread_id, %error, "couldn't update the thread's status");
         }
+    }
+}
+
+async fn flush_deadline(pending: &Option<Pending>) {
+    match pending {
+        Some(pending) => tokio::time::sleep_until(pending.deadline).await,
+        None => std::future::pending().await,
     }
 }
 

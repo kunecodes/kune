@@ -654,3 +654,73 @@ async fn sending_a_message_twice_with_its_id_sends_it_once() {
     assert_eq!(messages, 2, "only the new message started a turn");
     host.shutdown().await;
 }
+
+fn assistant_text(state: &ThreadState) -> String {
+    (state.items.iter().rev())
+        .find_map(|item| match &item.kind {
+            ItemKind::AssistantMessage { text } => Some(text.clone()),
+            _ => None,
+        })
+        .unwrap_or_default()
+}
+
+#[tokio::test]
+async fn streamed_text_goes_out_merged_before_the_item_completes() {
+    let reply: String = (0..120).map(|i| format!("word{i} ")).collect();
+    let (_dir, host) = fake(&reply);
+    let mut client = Client::connect(&host).await;
+    let (_root, thread) = fake_thread(&mut client).await;
+    client.subscribe_thread(thread.id, None).await;
+    let mut state = client.thread_snapshot().await;
+
+    client.send_message(thread.id, "hi").await.unwrap();
+    let mut deltas = 0;
+    let mut completed = false;
+    while !turn_done(&state) {
+        match client.next_thread_message().await {
+            HostMessage::ThreadEvent { seq, event, .. } => {
+                if let ThreadEvent::ItemCompleted(item) = &event
+                    && matches!(item.kind, ItemKind::AssistantMessage { .. })
+                {
+                    completed = true;
+                }
+                state.apply(seq, &event).expect("no gaps");
+            }
+            HostMessage::ThreadDelta { delta, .. } => {
+                assert!(!completed, "a delta arrived after its item completed");
+                deltas += 1;
+                assert!(state.apply_delta(&delta));
+            }
+            other => panic!("unexpected {other:?}"),
+        }
+    }
+    assert_eq!(assistant_text(&state), reply);
+    assert!(deltas < 120, "{deltas} deltas for 120 words: none merged");
+}
+
+#[tokio::test]
+async fn a_subscriber_joining_mid_stream_gets_its_text_once() {
+    let reply: String = (0..300).map(|i| format!("word{i} ")).collect();
+    let (_dir, host) = holding(&reply);
+    let mut client = Client::connect(&host).await;
+    let mut joiner = Client::connect(&host).await;
+    let (_root, thread) = fake_thread(&mut client).await;
+    client.subscribe_thread(thread.id, None).await;
+    let mut state = client.thread_snapshot().await;
+
+    client.send_message(thread.id, "hi").await.unwrap();
+    client
+        .follow(&mut state, |s| {
+            s.items
+                .iter()
+                .any(|i| matches!(i.kind, ItemKind::AssistantMessage { .. }))
+        })
+        .await;
+
+    joiner.subscribe_thread(thread.id, None).await;
+    let mut joined = joiner.thread_snapshot().await;
+    joiner
+        .follow(&mut joined, |s| assistant_text(s).len() >= reply.len())
+        .await;
+    assert_eq!(assistant_text(&joined), reply);
+}

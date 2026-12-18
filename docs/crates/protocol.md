@@ -55,7 +55,7 @@ The common types are re-exported at the crate root.
 
 - **Host stream** (`HostEvent`): the sidebar and the providers. `ProjectAdded`/`Updated`/`Removed`, `ThreadCreated`/`Updated`/`Removed`, `HarnessUpdated(HarnessInfo)`. Updates carry the whole `Project`, `Thread` or `HarnessInfo`. No `Seq`: subscribing gets a `HostSnapshot`, then live events.
 - **Thread stream** (`ThreadEvent`), one per thread and persisted with its `Seq`: `SessionStarted`/`Ended`, `TurnStarted`/`Completed`, `ItemStarted`/`Completed`, `ApprovalRequested`/`Resolved`, `ContextUpdated { session_id, context }` (the harness's report of its context window, whenever it changes; any harness can send it). The `Seq` is per thread, not per session, so one thread's history is one ordered log across harness restarts.
-- **Deltas** (`ThreadDelta`): `Text { item_id, text }` and `ToolOutput { item_id, chunk }`. Ephemeral: no `Seq`, never stored. The `ItemCompleted` that follows has the full content.
+- **Deltas** (`ThreadDelta`): `Text { item_id, text }` and `ToolOutput { item_id, chunk }`. Ephemeral: no `Seq`, never stored. The `ItemCompleted` that follows has the full content. Hosts merge consecutive deltas for one item (`ThreadDelta::merge`) before sending them, so a client may get fewer, larger deltas than the harness produced.
 
 ## Messages
 

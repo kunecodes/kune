@@ -75,3 +75,65 @@ pub enum ThreadDelta {
     #[serde(other)]
     Unknown,
 }
+
+impl ThreadDelta {
+    pub fn merge(&mut self, other: ThreadDelta) -> Result<(), ThreadDelta> {
+        match (self, &other) {
+            (
+                ThreadDelta::Text { item_id, text },
+                ThreadDelta::Text {
+                    item_id: other_id,
+                    text: more,
+                },
+            ) if item_id == other_id => text.push_str(more),
+            (
+                ThreadDelta::ToolOutput { item_id, chunk },
+                ThreadDelta::ToolOutput {
+                    item_id: other_id,
+                    chunk: more,
+                },
+            ) if item_id == other_id => chunk.push_str(more),
+            _ => return Err(other),
+        }
+        Ok(())
+    }
+
+    pub fn text(&self) -> &str {
+        match self {
+            ThreadDelta::Text { text, .. } => text,
+            ThreadDelta::ToolOutput { chunk, .. } => chunk,
+            ThreadDelta::Unknown => "",
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn text(item: u128, text: &str) -> ThreadDelta {
+        ThreadDelta::Text {
+            item_id: ItemId::from_uuid(uuid::Uuid::from_u128(item)),
+            text: text.into(),
+        }
+    }
+
+    #[test]
+    fn merges_text_of_the_same_item() {
+        let mut delta = text(1, "Hel");
+        delta.merge(text(1, "lo")).unwrap();
+        assert_eq!(delta, text(1, "Hello"));
+    }
+
+    #[test]
+    fn gives_back_a_delta_for_another_item_or_kind() {
+        let mut delta = text(1, "a");
+        assert_eq!(delta.merge(text(2, "b")), Err(text(2, "b")));
+        let chunk = ThreadDelta::ToolOutput {
+            item_id: ItemId::from_uuid(uuid::Uuid::from_u128(1)),
+            chunk: "c".into(),
+        };
+        assert_eq!(delta.merge(chunk.clone()), Err(chunk));
+        assert_eq!(delta, text(1, "a"));
+    }
+}
