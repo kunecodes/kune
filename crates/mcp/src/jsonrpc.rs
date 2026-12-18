@@ -36,7 +36,10 @@ pub(crate) async fn handle(backend: &dyn Backend, origin: Origin, message: Value
             Some(name) if !tools::has(name) => {
                 error(id, INVALID_PARAMS, &format!("unknown tool: {name}"))
             }
-            Some(name) => ok(id, tools::call(backend, origin, name).await),
+            Some(name) => ok(
+                id,
+                tools::call(backend, origin, name, params.get("arguments")).await,
+            ),
         },
         other => error(id, METHOD_NOT_FOUND, &format!("unknown method: {other}")),
     })

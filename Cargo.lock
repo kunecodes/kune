@@ -3633,6 +3633,7 @@ dependencies = [
  "hyper",
  "hyper-util",
  "protocol",
+ "serde",
  "serde_json",
  "tokio",
  "tracing",

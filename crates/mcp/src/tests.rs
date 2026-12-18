@@ -207,6 +207,42 @@ async fn the_versions_it_speaks() {
     assert_eq!(reply["result"]["protocolVersion"], "2025-11-25");
 }
 
+#[tokio::test]
+async fn arguments_that_arent_an_object_are_a_tool_error() {
+    let (fake, origin) = fake();
+    let call = request(
+        1,
+        "tools/call",
+        json!({ "name": "whoami", "arguments": [1] }),
+    );
+    let reply = jsonrpc::handle(&fake, origin, call).await.unwrap();
+    assert_eq!(reply["result"]["isError"], true);
+    assert_eq!(
+        reply["result"]["content"][0]["text"],
+        "invalid arguments: expected an object"
+    );
+}
+
+#[test]
+fn reading_arguments() {
+    let value = json!({ "path": "src/lib.rs", "limit": 5, "skipped": null });
+    let args = tools::Args::new(Some(&value)).unwrap();
+    assert_eq!(args.required::<String>("path").unwrap(), "src/lib.rs");
+    assert_eq!(args.optional::<u32>("limit").unwrap(), Some(5));
+    assert_eq!(args.optional::<u32>("skipped").unwrap(), None);
+    assert_eq!(args.optional::<u32>("absent").unwrap(), None);
+    assert_eq!(
+        args.required::<u32>("absent").unwrap_err(),
+        "missing argument: absent"
+    );
+    let invalid = args.required::<u32>("path").unwrap_err();
+    assert!(invalid.starts_with("invalid argument path: "), "{invalid}");
+
+    let none = tools::Args::new(None).unwrap();
+    assert_eq!(none.optional::<String>("path").unwrap(), None);
+    assert!(tools::Args::new(Some(&json!("path"))).is_err());
+}
+
 #[test]
 fn endpoints_keep_the_token_out_of_logs() {
     let endpoint = Endpoint {

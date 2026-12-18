@@ -6,92 +6,12 @@ Goal: any signed-in Kune can host and control at the same time. From a MacBook y
 
 ---
 
-## 1. Findings from the reference projects
+## 1. Principles
 
-Clones at `E:\tmp\kune-refs\{zeron,t3code,synara}` (main, 2026-12-17). Each project's docs were checked against its current code.
-
-### Zeron
-
-- **Topology.** Cloudflare Worker plus Durable Objects. Each *target device* gets one DO (`d2/<deviceId>`). The host keeps one "host" socket into its own room. A controller opens a separate "client" socket into each target's room, so there's no single multiplexed socket per device.
-- **Auth.**
-  - A WorkOS JWT is passed in the URL query and checked at upgrade only. Revocation or expiry doesn't close open sockets.
-  - The `host` role isn't bound to the device: any token from the same user can take over any device's room.
-  - Ownership is TOFU per user.
-- **Routing.**
-  - The DO rebuilds `from`/`fromDevice` from socket state, so routing fields written by the client are ignored.
-  - `connId` is chosen by the client and isn't checked for uniqueness.
-  - Control replies use reserved kinds: `host_offline`, `client_gone`, `client_closed`, `host_closed`.
-  - On the host, a virtual connection is created lazily for each `connId`. Each one has its own RPC server, tagged `Caller::Peer{device}`, with local-only methods denied.
-- **Supersession.**
-  - A new host socket closes the old one with `4409` and fences its late messages.
-  - Bug: in the real DO, clients get no notice when the host is superseded. The Rust fake relay does send one, so the tests pass against behaviour production doesn't have.
-- **Wire format.**
-  - `uleb128(len) ‖ JSON header ‖ payload`, with no version field.
-  - Only replies are chunked (512 KiB), and only when the client advertises support. Requests never are.
-- **Liveness.**
-  - Text `"ping"` is auto-answered so the room can hibernate. A host counts as live for 75 s.
-  - A 25 s silence lease also catches stalled writes.
-  - An end-to-end `echo` every 10 s through the host process catches "zombie" paths.
-  - Dialing: readiness RPC, per-target dial lock, cooldown with decay, fast-fail when presence says the target is dark, immediate redial on wake or network change.
-- **No end-to-end encryption.** The edge sees everything, including API keys pushed to devices.
-- **Nudges and the CRDT chat relay.** Nudges are durable "open chat X" acks, about 600 lines with 25 tests. They exist because chats are multi-writer Loro documents and the DOs hibernate. Kune doesn't need either: its hosts are authoritative and have seq-replayable logs.
-- **Docs vs code.** `relay-layer.md` and `relay-mobile.md` describe the *chat* relay, not the device relay. The device relay has no design doc.
-
-### Synara
-
-- **Moved from its own relay to managed Cloudflare tunnels (ADR 0016).** The new mint endpoint now returns `410`. The decision is thinly justified in the ADR; their plan says they didn't want to run a data-plane relay before launch.
-  - What they accepted in return: Cloudflare account limits (1,000 tunnels), DNS and tunnel provisioning in their API, shipping a pinned `cloudflared` plus a guardian process, and an inner TLS 1.3 layer pinned to a per-host P-256 root because Cloudflare terminates the public TLS.
-  - ADRs 0005 ("presence is the relay socket") and 0009 ("relay carries the client control channel") are superseded. Presence is now "try it". Revocation went from push to *polling*: every 10 s while a remote session is open, every 5 min when idle, with a 60 s fail-closed admission lease.
-- **Pairing.**
-  1. The host makes an invite (32-byte secret, 9 min) and publishes the bundle to the API. The bundle includes the secret, so the cloud holds it until redemption.
-  2. The controller redeems an 8-character code with a device-key-signed JWT. Redemption is atomic and single-use, rate-limited per IP, user and code, and every failure returns the same error.
-  3. The user compares the host's 64-hex TLS root fingerprint in a grid and ticks a checkbox.
-  4. Pinned TLS, then a nonce challenge.
-  5. If the controller holds a valid owner grant (API-signed, `cnf.jkt` bound), the host **approves automatically**. Manual approval only happens without a grant. The ADR says the host approves the exact device; the code is weaker than that.
-- **Trust.**
-  - `remote_device_trust` (on the host) and `remote_host_trust` (on the controller) are directional, with the pinned key in the primary key.
-  - A changed key requires an explicit forget and re-pair.
-  - A `generation` counter is bumped on revoke and carried in session credentials.
-  - "Allow connections" (pause) is separate from per-device revoke and from account-level key revocation.
-  - Terminal close codes are separate from retryable ones. An API outage never counts as a revocation, and permanent denial needs 3 confirmations spanning 5 min.
-- **Transport.** No multiplexing: one outer WebSocket plus one TLS handshake per stream, capped at 8 per destination. Limits: 64 KiB chunks, 2 MiB commands, 32 MiB responses, 8 MiB backlog, 30 s no-progress kill.
-- **Multi-host UI.**
-  - One sandboxed **iframe per host**, chosen so they didn't have to thread a host variable through hundreds of reads.
-  - The sidebar merges projects and chats keyed by `[environmentId, id]`, showing a globe icon and a muted host name.
-  - A "Run on" picker on drafts.
-  - Offline hosts are missing from the sidebar entirely (a gap), and there's no app-wide approval prompt.
-- **Policy.** Owner only (org sharing is designed but not enforced). Remote sessions can't use native surfaces (open in editor, dev servers, computer use) or owner-only RPCs.
-
-### T3 Code
-
-- **No data relay.**
-  - The "relay" is a control-plane Worker. Traffic goes over a Cloudflare Tunnel per environment, with TLS per hop and no end-to-end encryption.
-  - `packages/contracts/src/relay.ts` is a REST API, not a frame format.
-  - `RelayClientLedger` tracks orphaned `cloudflared` processes, not client connections.
-- **Connect flow.**
-  1. The client exchanges its token for a DPoP-bound one.
-  2. The relay signs a 2-minute mint JWT (`jti`, nonce, `cnf.jkt`).
-  3. The host checks it, writes replay markers by atomic create, issues a one-time credential bound to the client key, and signs its response.
-  4. The client redeems the credential directly at the host.
-- **Credentials.** Proofs live at most 5 minutes with 60 s skew allowed. A 401 from the relay marks the link revoked but keeps it, because clock skew causes false 401s. "Link complete" is written last.
-- **Pairing codes.** 12 characters with no 0/O/1/I, consumed in one atomic `UPDATE`, optionally bound to a key. In device-approval mode, a verification code derived from the key thumbprint is shown.
-- **Environments.**
-  - Persistent `EnvironmentId`, plus `ScopedThreadRef{environmentId, threadId}` and `ScopedProjectRef`. These are used about 1,000 times; string keys are `env:id`.
-  - One registry entry and one connection supervisor per environment.
-  - The resolver *checks that the host's self-reported ID matches* before using a route.
-  - An involuntary disconnect keeps cached state, and cached state is never shown as live.
-  - Thread routes include the environment.
-- **Recovery.**
-  - One retry owner per environment. It probes the socket before replacing it, and resets backoff only after 30 s connected.
-  - Streams resume with `afterSequence`, falling back to `snapshot-required`.
-  - **Mutations are never replayed on reconnect.** Commands carry a `CommandId`, with host-side receipts and a per-thread outbox.
-
-### What this means for Kune
-
-1. A **data-plane relay with Noise end-to-end** is stronger than all three. None of them encrypts end to end through the operator's infrastructure: Zeron sends plaintext, T3 relies on TLS per hop, and Synara uses inner TLS through Cloudflare. A relay that carries data costs bandwidth, but Kune's traffic is mostly text events, and we avoid running tunnels for every device.
-2. **Take from Zeron:** routing fields set by the relay, supersession with fencing, reserved control kinds, lazy per-connection host sessions with a caller tag, and two layers of liveness. **Avoid:** bearer tokens in the URL, checking auth only at upgrade, an unbound host role, not notifying clients on supersede, and a fake relay that diverges from the real one.
-3. **Take from Synara:** directional trust keyed by the pinned key, generations, separate switches for pause, revoke and account removal, and retryable vs terminal close codes. **Avoid:** automatic approval that trusts the cloud's key binding, hex fingerprint comparison, polling for revocation, and hiding offline hosts.
-4. **Take from T3:** scoped refs everywhere, checking the host's self-reported ID, one supervisor per host, health kept separate from freshness, sequence resume, and no replay of mutations.
+1. A **data-plane relay with Noise end-to-end**: nothing is readable on the operator's infrastructure, not just TLS per hop. A relay that carries data costs bandwidth, but Kune's traffic is mostly text events, and we avoid running tunnels for every device.
+2. **Relay:** routing fields set by the relay, supersession with fencing, reserved control kinds, lazy per-connection host sessions with a caller tag, and two layers of liveness. **Avoid:** bearer tokens in the URL, checking auth only at upgrade, an unbound host role, not notifying clients on supersede, and a fake relay that diverges from the real one.
+3. **Trust:** directional trust keyed by the pinned key, generations, separate switches for pause, revoke and account removal, and retryable vs terminal close codes. **Avoid:** automatic approval that trusts the cloud's key binding, hex fingerprint comparison, polling for revocation, and hiding offline hosts.
+4. **Client:** scoped refs everywhere, checking the host's self-reported ID, one supervisor per host, health kept separate from freshness, sequence resume, and no replay of mutations.
 
 ---
 
@@ -144,7 +64,7 @@ The overall shape is right: one outbound WebSocket per device, an in-memory rela
    - The account directory is for *discovery* only.
    - Trust lives on the host, and is created only by approving a pairing whose short code, derived from the Noise handshake hash, matches on both screens. A compromised server that swaps a key in the directory produces different codes.
    - The server can still *revoke*: removing a device from the account is a deny-list the host applies.
-   - This deliberately departs from Synara's automatic approval.
+   - So there's no automatic approval based on the server's key binding.
 4. **Deliver revocations on the relay socket, with no polling.** Remote traffic can only arrive through the relay. So the relay sends the account's revoked keys in its `ready` message, *before it routes any frame*, and pushes new revocations live. A host that was offline learns about revocations before it can admit anyone. No leases or polling are needed.
 5. **Route the filesystem through the host for local projects too.** Running the file tree, search and mentions through host commands for *every* host avoids two code paths. The in-process round trip is microseconds. Otherwise we'd maintain a local path and a remote path for the same features forever.
 6. **Use client-generated IDs stored in the event log for idempotency, instead of a receipt table.**
@@ -349,7 +269,7 @@ then:  ClientMessage / HostMessage, exactly as over the in-process connection
   - Socket data is `{userId, deviceId, sessionId, epoch, buckets}`.
 - **Registry.** `Map<userId, Map<deviceId, Socket>>`. Routing looks up the sender's *own account* map only, so cross-account routing can't be expressed.
   - Same device ID in two accounts: two separate maps.
-  - A new socket for the same `(user, device)` closes the old one with `4409` first. Late frames from the old socket are fenced with `socket !== registry.current(user, device)`. Peers get `presence` with the new epoch, which tells them every old channel is dead. This avoids Zeron's silent-supersede bug.
+  - A new socket for the same `(user, device)` closes the old one with `4409` first. Late frames from the old socket are fenced with `socket !== registry.current(user, device)`. Peers get `presence` with the new epoch, which tells them every old channel is dead. Superseding is never silent.
 - **Routing.**
   1. Parse the header. Reject a bad version, kind, reserved bits or size by closing with `4413`.
   2. Find the destination in the same account. If missing, send `undeliverable`.
@@ -674,7 +594,7 @@ New commands, all *scoped* and checked on the host. The client sends `HostPath`s
 **Relay conformance** (`remote/tests/real_relay.rs`)
 
 - Runs the same scenarios against the real Bun server when `KUNE_RELAY_TEST_URL` is set, and is skipped otherwise.
-- This stops the fake relay drifting from the real one, the bug Zeron has.
+- This stops the fake relay drifting from the real one.
 
 **Host**
 
@@ -739,7 +659,7 @@ I suggest one change to the order: the multi-host client comes early, using a se
 
 **Decisions** (2026-12-17: the recommendations below were accepted, and Q6 means a per-account byte budget from day one)
 
-- **Q1. Pairing strictness.** Should we only allow approval with SAS comparison (recommended)? Or also offer "Approve without comparing codes", which trusts the account directory the way Synara does, for when you're away from the host? That option is weaker: a compromised server could then pair a device.
+- **Q1. Pairing strictness.** Should we only allow approval with SAS comparison (recommended)? Or also offer "Approve without comparing codes", which trusts the account directory, for when you're away from the host? That option is weaker: a compromised server could then pair a device.
 - **Q2. Harness sign-in on a remote host.** Should we disable it remotely and show "Sign in on Gaming PC" (recommended for v1)? Or try device-code flows where the CLI supports them (Codex)?
 - **Q3. Offline cache.** Should a remote host's last `HostSnapshot` be persisted locally, so the sidebar shows its projects after a restart while it's offline? My recommendation: not in v1; show the host header as offline with no projects.
 - **Q4. Filesystem unification.** OK to route the *local* file tree, search and mentions through host commands as well (recommended), rather than keeping direct filesystem access for local projects?

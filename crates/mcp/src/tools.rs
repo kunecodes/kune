@@ -1,4 +1,5 @@
-use serde_json::{Value, json};
+use serde::de::DeserializeOwned;
+use serde_json::{Map, Value, json};
 
 use crate::{Backend, Origin};
 
@@ -38,22 +39,70 @@ pub(crate) fn has(name: &str) -> bool {
     TOOLS.iter().any(|tool| tool.name == name)
 }
 
-// A failed call is a result with `isError`, which the agent reads; not a JSON-RPC error.
-pub(crate) async fn call(backend: &dyn Backend, origin: Origin, name: &str) -> Value {
-    let result = match name {
-        "whoami" => whoami(backend, origin).await,
-        other => Err(format!("unknown tool: {other}")),
+// A failed call, bad arguments included, is a result with `isError`, which the agent reads and
+// can correct; not a JSON-RPC error.
+pub(crate) async fn call(
+    backend: &dyn Backend,
+    origin: Origin,
+    name: &str,
+    arguments: Option<&Value>,
+) -> Value {
+    let result = match Args::new(arguments) {
+        Ok(_args) => match name {
+            "whoami" => whoami(backend, origin).await,
+            other => Err(format!("unknown tool: {other}")),
+        },
+        Err(message) => Err(message),
     };
     match result {
-        Ok(value) => json!({
-            "content": [{ "type": "text", "text": pretty(&value) }],
-            "structuredContent": value,
-            "isError": false,
-        }),
-        Err(message) => json!({
-            "content": [{ "type": "text", "text": message }],
-            "isError": true,
-        }),
+        Ok(value) => success(value),
+        Err(message) => failure(&message),
+    }
+}
+
+fn success(value: Value) -> Value {
+    json!({
+        "content": [{ "type": "text", "text": pretty(&value) }],
+        "structuredContent": value,
+        "isError": false,
+    })
+}
+
+fn failure(message: &str) -> Value {
+    json!({
+        "content": [{ "type": "text", "text": message }],
+        "isError": true,
+    })
+}
+
+// A call's `arguments`; absent or null is the same as `{}`, and so is a null value.
+pub(crate) struct Args<'a>(Option<&'a Map<String, Value>>);
+
+#[allow(dead_code, reason = "no tool takes arguments yet")]
+impl<'a> Args<'a> {
+    pub(crate) fn new(arguments: Option<&'a Value>) -> Result<Self, String> {
+        match arguments {
+            None | Some(Value::Null) => Ok(Self(None)),
+            Some(Value::Object(map)) => Ok(Self(Some(map))),
+            Some(_) => Err("invalid arguments: expected an object".into()),
+        }
+    }
+
+    pub(crate) fn required<T: DeserializeOwned>(&self, name: &str) -> Result<T, String> {
+        self.optional(name)?
+            .ok_or_else(|| format!("missing argument: {name}"))
+    }
+
+    pub(crate) fn optional<T: DeserializeOwned>(&self, name: &str) -> Result<Option<T>, String> {
+        let Some(value) = (self.0)
+            .and_then(|map| map.get(name))
+            .filter(|value| !value.is_null())
+        else {
+            return Ok(None);
+        };
+        T::deserialize(value)
+            .map(Some)
+            .map_err(|error| format!("invalid argument {name}: {error}"))
     }
 }
 

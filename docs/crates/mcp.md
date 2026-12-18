@@ -2,7 +2,7 @@
 
 Kune's own MCP server, for the agents the [host](host.md) runs: the tools they call to ask Kune things (and, later, to act through it). No GPUI. It knows nothing of the host either: the host hands it a `Backend` to ask, and gives each agent session a `Grant`.
 
-Modeled on zeron's `crates/mcp`: Streamable HTTP on the loopback with a bearer token per session, the protocol hand-rolled (`initialize`, `ping`, `tools/list`, `tools/call`; no SDK), so there's no extra process per session and nothing to install.
+Streamable HTTP on the loopback with a bearer token per session, the protocol hand-rolled (`initialize`, `ping`, `tools/list`, `tools/call`; no SDK), so there's no extra process per session and nothing to install.
 
 ## API
 
@@ -38,6 +38,8 @@ One `POST /mcp` per JSON-RPC message, answered with one `application/json` reply
 
 ## Tools
 
+A tool gets `tools/call`'s `arguments` as `Args`: absent or null is `{}`, anything but an object is an `isError` result before the tool runs. `args.required::<T>(name)` and `args.optional::<T>(name)` deserialize one with serde, a null value counting as absent; a missing one (`missing argument: <name>`) or one that doesn't fit (`invalid argument <name>: <serde's error>`) is an `Err(String)`, so `?` in the tool makes it an `isError` result the agent can correct.
+
 - `whoami` (read-only, no arguments): the agent's thread (`id`, `title`, `harness` by name, `model`: the thread's, else the harness's default), `sessionId`, `project` (`id`, `name`, `root`), `worktree` (`path`, `branch`) or null, `cwd` (the worktree, else the project's root), and `device` (`id`, `name`) hosting it. A thread no longer there, or a host stopping, is an error.
 
 ## How agents get it
@@ -46,10 +48,10 @@ See [host](host.md#mcp): the host binds at start, grants a token per session and
 
 ## Tests
 
-`cargo test -p mcp`: `whoami` over real HTTP against a fake backend (initialize, the `initialized` notification's `202`, the tool list, the call's result, unknown tools and methods, a dropped grant's `401`); no token, a wrong one, and a browser's `Origin` refused; the versions it speaks; the token kept out of `Debug`.
+`cargo test -p mcp`: `whoami` over real HTTP against a fake backend (initialize, the `initialized` notification's `202`, the tool list, the call's result, unknown tools and methods, a dropped grant's `401`); `Args` (required, optional, null, missing, invalid) and non-object arguments as an `isError` result; no token, a wrong one, and a browser's `Origin` refused; the versions it speaks; the token kept out of `Debug`.
 
 Checked by hand against the real CLIs (2026-12-18): `claude -p --model haiku --mcp-config <file> --allowedTools=mcp__kune` and `codex exec -m gpt-6-luna -c mcp_servers.kune.…` both called `whoami` and read its answer.
 
 ## Dependencies
 
-[`protocol`](protocol.md), `hyper` (`server`, `http1`), `hyper-util` (`tokio`), `http-body-util`, `bytes`, `tokio` (`net`, `rt`, `time`), `serde_json`, `getrandom`, `hex`, `tracing`.
+[`protocol`](protocol.md), `hyper` (`server`, `http1`), `hyper-util` (`tokio`), `http-body-util`, `bytes`, `tokio` (`net`, `rt`, `time`), `serde`, `serde_json`, `getrandom`, `hex`, `tracing`.

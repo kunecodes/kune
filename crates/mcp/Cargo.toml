@@ -11,6 +11,7 @@ http-body-util.workspace = true
 hyper.workspace = true
 hyper-util.workspace = true
 protocol = { path = "../protocol" }
+serde.workspace = true
 serde_json.workspace = true
 tokio = { workspace = true, features = ["net", "rt", "time"] }
 tracing.workspace = true
