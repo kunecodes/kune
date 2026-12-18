@@ -38,6 +38,75 @@ pub(crate) fn verbs(kind: ToolKind) -> (&'static str, &'static str) {
     }
 }
 
+// The `mcp` crate's `NAME`: the server the host gives every session.
+const KUNE_TOOLS: &str = "mcp__kune__";
+
+/// How a row reads for one of Kune's own tools.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub(crate) struct KuneTool {
+    pub live: &'static str,
+    pub done: &'static str,
+    pub target: String,
+}
+
+/// `None` for anything but Kune's own tools; one without its own wording reads like any MCP
+/// call, by its name.
+pub(crate) fn kune_tool(call: &ToolCall) -> Option<KuneTool> {
+    let tool = call.name.strip_prefix(KUNE_TOOLS)?;
+    Some(match tool {
+        "whoami" => KuneTool {
+            live: "Looking up",
+            done: "Looked up",
+            target: "this thread".into(),
+        },
+        other => KuneTool {
+            live: "Calling",
+            done: "Called",
+            target: other.to_owned(),
+        },
+    })
+}
+
+pub(crate) struct Fact {
+    pub label: &'static str,
+    pub value: String,
+    pub mono: bool,
+}
+
+/// What `whoami` answered, a row per fact; `None` until it has answered readably.
+pub(crate) fn whoami_facts(call: &ToolCall) -> Option<Vec<Fact>> {
+    if call.name.strip_prefix(KUNE_TOOLS) != Some("whoami") {
+        return None;
+    }
+    let me: Value = serde_json::from_str(call.output.as_deref()?.trim()).ok()?;
+    let text = |value: &Value| value.as_str().filter(|s| !s.is_empty()).map(str::to_owned);
+    let thread = &me["thread"];
+    let agent = match (text(&thread["harness"]), text(&thread["model"])) {
+        (Some(harness), Some(model)) => Some(format!("{harness} · {model}")),
+        (harness, model) => harness.or(model),
+    };
+    let facts = [
+        ("Thread", text(&thread["title"]), false),
+        ("Agent", agent, false),
+        ("Project", text(&me["project"]["name"]), false),
+        ("Folder", text(&me["cwd"]), true),
+        ("Branch", text(&me["worktree"]["branch"]), true),
+        ("Device", text(&me["device"]["name"]), false),
+        ("Thread ID", text(&thread["id"]), true),
+        ("Session", text(&me["sessionId"]), true),
+    ];
+    let facts: Vec<Fact> = (facts.into_iter())
+        .filter_map(|(label, value, mono)| {
+            Some(Fact {
+                label,
+                value: value?,
+                mono,
+            })
+        })
+        .collect();
+    (!facts.is_empty()).then_some(facts)
+}
+
 fn str_field<'a>(call: &'a ToolCall, field: &str) -> Option<&'a str> {
     call.input.get(field).and_then(Value::as_str)
 }
@@ -579,6 +648,17 @@ mod tests {
     #[test]
     fn names_and_previews() {
         assert_eq!(tool_name("mcp__github__get_me"), "github · get_me");
+        let whoami = kune_tool(&call(ToolKind::Other, "mcp__kune__whoami", json!({}))).unwrap();
+        assert_eq!(
+            (whoami.done, whoami.target.as_str()),
+            ("Looked up", "this thread")
+        );
+        let later = kune_tool(&call(ToolKind::Other, "mcp__kune__later", json!({}))).unwrap();
+        assert_eq!((later.done, later.target.as_str()), ("Called", "later"));
+        assert_eq!(
+            kune_tool(&call(ToolKind::Other, "mcp__github__get_me", json!({}))),
+            None
+        );
         assert_eq!(duration(4_200), "4s");
         assert_eq!(duration(65_000), "1m 5s");
         let thought = "**Mapping it**\n\nThe row is inline.\n\n**Then this**";
@@ -591,5 +671,38 @@ mod tests {
             thought_preview("First this. Then that.", false).as_deref(),
             Some("First this.")
         );
+    }
+
+    #[test]
+    fn whoami_reads_as_facts() {
+        let mut whoami = call(ToolKind::Other, "mcp__kune__whoami", json!({}));
+        assert!(whoami_facts(&whoami).is_none(), "no answer yet");
+        let answer = json!({
+            "thread": { "id": "t1", "title": "Fix it", "harness": "Claude Code", "model": "haiku" },
+            "sessionId": "s1",
+            "project": { "id": "p1", "name": "kune", "root": "/src/kune" },
+            "worktree": null,
+            "cwd": "/src/kune",
+            "device": { "id": "d1", "name": "Studio" },
+        });
+        whoami.output = Some(answer.to_string());
+        let found = whoami_facts(&whoami).unwrap();
+        let facts: Vec<(&str, &str)> = (found.iter())
+            .map(|fact| (fact.label, fact.value.as_str()))
+            .collect();
+        assert_eq!(
+            facts,
+            [
+                ("Thread", "Fix it"),
+                ("Agent", "Claude Code · haiku"),
+                ("Project", "kune"),
+                ("Folder", "/src/kune"),
+                ("Device", "Studio"),
+                ("Thread ID", "t1"),
+                ("Session", "s1"),
+            ]
+        );
+        whoami.output = Some("not json".into());
+        assert!(whoami_facts(&whoami).is_none());
     }
 }

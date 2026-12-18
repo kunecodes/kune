@@ -666,20 +666,29 @@ fn tool_call(
 
 fn tool_row(item: &Item, call: &ToolCall, timeline: &Timeline) -> Row {
     let live = item.status == ItemStatus::InProgress;
-    let (live_verb, done_verb) = tools::verbs(call.tool);
+    let kune = tools::kune_tool(call);
+    let (live_verb, done_verb) = match &kune {
+        Some(kune) => (kune.live, kune.done),
+        None => tools::verbs(call.tool),
+    };
+    let icon = match &kune {
+        Some(_) => IconName::Kune,
+        None => tool_icon(call.tool),
+    };
     let mut row = Row::new(
         format!("tool-{}", item.id),
-        tool_icon(call.tool),
+        icon,
         if live { live_verb } else { done_verb },
     );
     row.live = live;
     let path = tools::path_of(call);
-    row.target = Some(match call.tool {
-        ToolKind::Read | ToolKind::Edit | ToolKind::Write => match &path {
+    row.target = Some(match (kune, call.tool) {
+        (Some(kune), _) => Target::Text(kune.target.into()),
+        (None, ToolKind::Read | ToolKind::Edit | ToolKind::Write) => match &path {
             Some(path) => Target::Path(path.clone()),
             None => Target::Text(tools::title(call).into()),
         },
-        _ => Target::Text(tools::title(call).into()),
+        (None, _) => Target::Text(tools::title(call).into()),
     });
     row.copy = tools::copy_text(call);
 
@@ -764,6 +773,9 @@ fn has_body(item: &Item, call: &ToolCall) -> bool {
 fn tool_body(item: &Item, call: &ToolCall, cx: &App) -> Option<AnyElement> {
     let failed = item.status == ItemStatus::Failed;
     let output = call.output.as_deref().filter(|o| !o.trim().is_empty());
+    if let Some(facts) = tools::whoami_facts(call).filter(|_| !failed) {
+        return Some(facts_body(facts, cx));
+    }
     match call.tool {
         ToolKind::Shell => Some(shell_body(item, call, cx)),
         ToolKind::Read | ToolKind::Edit | ToolKind::Write => {
@@ -893,6 +905,50 @@ fn question_body(asked: Vec<tools::Asked>, error: Option<&str>, cx: &App) -> Any
                 .children(questions),
         )
         .children(error.map(|error| code(cx).child(lines(error, false, false, true, cx))))
+        .into_any_element()
+}
+
+// A label column and a value each; IDs and paths in mono, cut at the end when too long.
+fn facts_body(facts: Vec<tools::Fact>, cx: &App) -> AnyElement {
+    let colors = &cx.theme().colors;
+    let rows = facts.into_iter().map(|fact| {
+        let value = match fact.mono {
+            true => div()
+                .font_family(MONOSPACE)
+                .text_size(NOTE)
+                .text_color(colors.muted)
+                .whitespace_nowrap()
+                .truncate()
+                .child(fact.value)
+                .into_any_element(),
+            false => Text::new(fact.value)
+                .size(TextSize::Medium)
+                .truncate(true)
+                .into_any_element(),
+        };
+        div()
+            .flex()
+            .items_center()
+            .gap(px(12.))
+            .min_h(px(22.))
+            .child(
+                div().flex_none().w(px(72.)).child(
+                    Text::new(fact.label)
+                        .size(TextSize::Medium)
+                        .color(Color::Muted),
+                ),
+            )
+            .child(div().flex_1().min_w_0().child(value))
+    });
+    boxed(cx)
+        .child(
+            div()
+                .px(px(12.))
+                .py(px(8.))
+                .flex()
+                .flex_col()
+                .children(rows),
+        )
         .into_any_element()
 }
 
