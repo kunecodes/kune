@@ -273,7 +273,7 @@ Mount `ui::toast_layer(cx)` once inside a relative app root after `ui::init(cx)`
 
 The bottom-right stack shows the newest toast with up to two card edges behind it. Hovering expands the stack upward and pauses the timers, including for new messages and promise results. Moving off the stack collapses it and resumes the remaining time on each card. Cards grow in and, when dismissed, trimmed or timed out, collapse while they fade (inert meanwhile), so the rest of the stack moves into place at the same time, collapsed or expanded.
 
-The stack keeps up to three timed messages, plus all persistent and pending cards. Scroll to reach older cards when the expanded stack fills 70% of the window height. The status dot uses the theme color for `Info`, `Success`, `Warning` or `Error`.
+The stack keeps up to three timed messages, plus all persistent and pending cards. Scroll to reach older cards when the expanded stack fills 70% of the window height. Each kind has a filled status icon in its theme color: `Info` an info circle, `Success` a check circle, `Warning` a triangle, `Error` a danger circle.
 
 - Add detail with `.description(text)` and one or more buttons with `.action(label, |window, cx| ...)`. Clicking an action closes the card before running its callback.
 - Timed cards expire after four seconds by default. Set `.duration(Duration)` or use `.persistent()` to keep a card until dismissed. Each card has a close button. Both `.show(cx)` and `.promise(...)` return a `ToastId` for `id.dismiss(cx)`.

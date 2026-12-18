@@ -13,7 +13,7 @@ use gpui::{
 use theme::ActiveTheme;
 
 use crate::{
-    Button, ButtonSize, ButtonVariant, Color, IconName, IconSize, Spinner, Text, TextSize,
+    Button, ButtonSize, ButtonVariant, Color, Icon, IconName, IconSize, Spinner, Text, TextSize,
     animation::{self, Presence},
 };
 
@@ -29,13 +29,14 @@ pub enum ToastKind {
 }
 
 impl ToastKind {
-    fn color(self) -> Color {
-        match self {
-            Self::Info => Color::Info,
-            Self::Success => Color::Success,
-            Self::Warning => Color::Warning,
-            Self::Error => Color::Danger,
-        }
+    fn icon(self) -> Icon {
+        let (name, color) = match self {
+            Self::Info => (IconName::InfoCircle, Color::Info),
+            Self::Success => (IconName::CheckCircle, Color::Success),
+            Self::Warning => (IconName::DangerTriangle, Color::Warning),
+            Self::Error => (IconName::DangerCircle, Color::Danger),
+        };
+        Icon::new(name).icon_size(IconSize::Medium).color(color)
     }
 }
 
@@ -228,11 +229,7 @@ impl Entry {
                 .color(Color::Info)
                 .into_any_element()
         } else {
-            div()
-                .size(px(8.))
-                .rounded_full()
-                .bg(toast.kind.color().hsla(cx))
-                .into_any_element()
+            toast.kind.icon().into_any_element()
         };
         let mut body = div()
             .flex_1()
@@ -296,7 +293,7 @@ impl Entry {
                     .flex()
                     .items_center()
                     .justify_center()
-                    .w(px(14.))
+                    .w(px(16.))
                     .h(px(20.))
                     .child(status),
             )
