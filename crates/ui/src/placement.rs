@@ -82,6 +82,34 @@ enum Target {
     Parent(Pixels),
 }
 
+const PADDING: Pixels = px(8.);
+
+// Enough for a search field and a few rows; with less, a fitted panel takes the roomier side.
+const MIN_ROOM: Pixels = px(200.);
+
+// Goes by the room alone, so the panel stays put when its contents grow.
+pub(crate) fn fit(
+    target: Bounds<Pixels>,
+    side: Side,
+    offset: Pixels,
+    viewport: Size<Pixels>,
+) -> (Side, Pixels) {
+    let room = |side| {
+        let room = match side {
+            Side::Top => target.top() - offset - PADDING,
+            Side::Bottom => viewport.height - PADDING - target.bottom() - offset,
+            Side::Left | Side::Right => viewport.height - PADDING * 2.,
+        };
+        room.max(Pixels::ZERO)
+    };
+    let (here, there) = (room(side), room(side.opposite()));
+    if here < MIN_ROOM && there > here {
+        (side.opposite(), there)
+    } else {
+        (side, here)
+    }
+}
+
 pub struct Placement {
     child: AnyElement,
     target: Target,
@@ -90,6 +118,7 @@ pub struct Placement {
     offset: Pixels,
     padding: Pixels,
     slide: Pixels,
+    flip: bool,
 }
 
 impl Placement {
@@ -100,8 +129,9 @@ impl Placement {
             side: Side::default(),
             align: Align::default(),
             offset: px(4.),
-            padding: px(8.),
+            padding: PADDING,
             slide: Pixels::ZERO,
+            flip: true,
         }
     }
 
@@ -134,6 +164,11 @@ impl Placement {
     /// it ended up (for entrance animations).
     pub(crate) fn slide(mut self, slide: Pixels) -> Self {
         self.slide = slide;
+        self
+    }
+
+    pub(crate) fn flip(mut self, flip: bool) -> Self {
+        self.flip = flip;
         self
     }
 
@@ -184,7 +219,7 @@ impl Placement {
 
         let mut side = self.side;
         let mut origin = place(side);
-        if !fits(side, origin) && fits(side.opposite(), place(side.opposite())) {
+        if self.flip && !fits(side, origin) && fits(side.opposite(), place(side.opposite())) {
             side = side.opposite();
             origin = place(side);
         }
@@ -323,6 +358,19 @@ mod tests {
         assert_eq!(
             origin(target, Side::Top, Align::Center, 60., 24.),
             point(px(8.), px(36.))
+        );
+    }
+
+    #[test]
+    fn a_fitted_panel_keeps_its_side_until_the_room_runs_out() {
+        let fit = |y| fit(bounds(0., y, 100., 40.), Side::Top, px(8.), VIEWPORT);
+        assert_eq!(fit(300.), (Side::Top, px(284.)));
+        assert_eq!(fit(100.), (Side::Bottom, px(644.)));
+        let short = size(px(1000.), px(200.));
+        let target = bounds(0., 120., 100., 40.);
+        assert_eq!(
+            super::fit(target, Side::Top, px(8.), short),
+            (Side::Top, px(104.))
         );
     }
 

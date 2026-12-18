@@ -168,6 +168,9 @@ impl MentionMenu {
 
     fn results(&self, window: &Window, cx: &Context<Self>) -> Div {
         let area = div()
+            .flex()
+            .flex_col()
+            .min_h_0()
             .border_t_1()
             .border_color(cx.theme().colors.border)
             .pt(px(4.));
@@ -207,14 +210,21 @@ impl MentionMenu {
             )
             .track_scroll(&self.scroll)
             .size_full();
-            let heading = div().flex().items_center().h(px(22.)).px(px(8.)).child(
-                Text::new("Files")
-                    .size(TextSize::XSmall)
-                    .color(Color::Muted),
-            );
+            let heading = div()
+                .flex_none()
+                .flex()
+                .items_center()
+                .h(px(22.))
+                .px(px(8.))
+                .child(
+                    Text::new("Files")
+                        .size(TextSize::XSmall)
+                        .color(Color::Muted),
+                );
             area.child(heading).child(
                 div()
                     .relative()
+                    .min_h_0()
                     .h(px(28. * count.min(10) as f32).min(window.viewport_size().height * 0.45))
                     .child(list)
                     .child(Scrollbar::vertical(&self.scroll.0.borrow().base_handle)),
@@ -267,6 +277,7 @@ impl MentionMenu {
                 )
         });
         div()
+            .debug_selector(|| "mention-menu-panel".into())
             .key_context("MentionMenu")
             .on_action(cx.listener(|this, _: &CloseIfEmpty, _, cx| {
                 if this.search.read(cx).value().is_empty() {
@@ -283,12 +294,14 @@ impl MentionMenu {
             }))
             .flex()
             .flex_col()
+            .min_h_0()
             .w(px(438.))
             .max_w(window.viewport_size().width - px(20.))
             .p(px(4.))
             .gap(px(4.))
             .child(
                 div()
+                    .flex_none()
                     .flex()
                     .items_center()
                     .gap(px(10.))
@@ -297,7 +310,14 @@ impl MentionMenu {
                     .child(Text::new("@").color(Color::Muted))
                     .child(div().flex_1().min_w_0().child(self.search.clone())),
             )
-            .child(div().flex().flex_wrap().gap(px(2.)).children(tabs))
+            .child(
+                div()
+                    .flex_none()
+                    .flex()
+                    .flex_wrap()
+                    .gap(px(2.))
+                    .children(tabs),
+            )
             .child(self.results(window, cx))
     }
 }
@@ -309,6 +329,7 @@ impl Render for MentionMenu {
         Popover::new("mention-menu")
             .side(Side::Top)
             .offset(px(8.))
+            .fit(true)
             .open(self.open)
             .on_open_change(move |open, _, cx| {
                 if !open {
@@ -505,6 +526,40 @@ mod tests {
             assert!(menu.matches.as_ref().unwrap().matches.is_empty());
             assert!(menu.open);
         });
+    }
+
+    struct AboveComposer(Entity<MentionMenu>);
+
+    impl Render for AboveComposer {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            div().pt(px(300.)).child(self.0.clone())
+        }
+    }
+
+    #[gpui::test]
+    async fn results_shrink_to_stay_above_the_composer(cx: &mut TestAppContext) {
+        setup(cx);
+        let project = tempfile::tempdir().unwrap();
+        for i in 0..20 {
+            std::fs::write(project.path().join(format!("{i}.rs")), "").unwrap();
+        }
+        let (_host, roots) = host_with(&[project.path()], cx).await;
+        let (view, cx) = cx
+            .add_window_view(|window, cx| AboveComposer(cx.new(|cx| MentionMenu::new(window, cx))));
+        cx.update(|_, cx| cx.set_reduce_motion(true));
+        cx.simulate_resize(gpui::size(px(900.), px(800.)));
+        let menu = view.read_with(cx, |view, _| view.0.clone());
+        menu.update(cx, |menu, cx| menu.open(Some(roots[0].clone()), cx));
+        searched(&menu, cx).await;
+        cx.run_until_parked();
+        let panel = cx.debug_bounds("mention-menu-panel").unwrap();
+        assert!(panel.top() >= px(8.), "{panel:?}");
+        assert!(panel.bottom() <= px(292.), "{panel:?}");
+
+        cx.simulate_keystrokes("up");
+        cx.run_until_parked();
+        let last = cx.debug_bounds("mention-file-19").unwrap();
+        assert!(last.bottom() <= panel.bottom(), "{last:?} {panel:?}");
     }
 
     #[gpui::test]

@@ -344,6 +344,9 @@ impl CommandMenu {
 
     fn results(&self, window: &Window, cx: &Context<Self>) -> Div {
         let area = div()
+            .flex()
+            .flex_col()
+            .min_h_0()
             .border_t_1()
             .border_color(cx.theme().colors.border)
             .pt(px(4.));
@@ -378,6 +381,7 @@ impl CommandMenu {
         area.child(
             div()
                 .relative()
+                .min_h_0()
                 .h(px(28. * count.min(10) as f32).min(window.viewport_size().height * 0.45))
                 .child(list)
                 .child(Scrollbar::vertical(&self.scroll.0.borrow().base_handle)),
@@ -401,12 +405,14 @@ impl CommandMenu {
             .on_action(cx.listener(|this, _: &PreviousEntry, _, cx| this.step(-1, cx)))
             .flex()
             .flex_col()
+            .min_h_0()
             .w(px(438.))
             .max_w(window.viewport_size().width - px(20.))
             .p(px(4.))
             .gap(px(4.))
             .child(
                 div()
+                    .flex_none()
                     .flex()
                     .items_center()
                     .gap(px(10.))
@@ -426,6 +432,7 @@ impl Render for CommandMenu {
         Popover::new("command-menu")
             .side(Side::Top)
             .offset(px(8.))
+            .fit(true)
             .open(self.open)
             .on_open_change(move |open, _, cx| {
                 if !open {

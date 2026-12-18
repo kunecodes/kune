@@ -10,6 +10,7 @@ use theme::ActiveTheme;
 use crate::{
     Align, Anchor, Placement, Side,
     animation::{Presence, inert, slide},
+    placement,
 };
 
 const CONTEXT: &str = "Popover";
@@ -31,6 +32,7 @@ pub struct Popover {
     side: Side,
     align: Align,
     offset: Pixels,
+    fit: bool,
     open: Option<bool>,
     on_open_change: Option<OpenChange>,
     dismiss_on_outside_click: bool,
@@ -46,6 +48,7 @@ impl Popover {
             side: Side::Bottom,
             align: Align::Start,
             offset: px(4.),
+            fit: false,
             open: None,
             on_open_change: None,
             dismiss_on_outside_click: true,
@@ -85,6 +88,11 @@ impl Popover {
     /// Gap between the trigger and the panel. Default 4px.
     pub fn offset(mut self, offset: Pixels) -> Self {
         self.offset = offset;
+        self
+    }
+
+    pub fn fit(mut self, fit: bool) -> Self {
+        self.fit = fit;
         self
     }
 
@@ -196,6 +204,13 @@ impl RenderOnce for Popover {
             .when_some(
                 target.filter(|_| shown > 0.).zip(self.content),
                 |this, (target, content)| {
+                    let (side, max_height) = if self.fit {
+                        let viewport = window.viewport_size();
+                        let (side, room) = placement::fit(target, self.side, self.offset, viewport);
+                        (side, Some(room))
+                    } else {
+                        (self.side, None)
+                    };
                     let panel = div()
                         .id("popover-panel")
                         .key_context(CONTEXT)
@@ -207,6 +222,9 @@ impl RenderOnce for Popover {
                         .rounded(px(8.))
                         .shadow_lg()
                         .opacity(shown)
+                        .when_some(max_height, |this, height| {
+                            this.flex().flex_col().max_h(height)
+                        })
                         .when(open && self.dismiss_on_escape, |this| {
                             let set_open = set_open.clone();
                             this.on_action(move |_: &Dismiss, window, cx| {
@@ -224,7 +242,8 @@ impl RenderOnce for Popover {
                         })
                         .child(content(window, cx));
                     let placement = Placement::new(target, panel)
-                        .side(self.side)
+                        .side(side)
+                        .flip(!self.fit)
                         .align(self.align)
                         .offset(self.offset);
                     this.child(deferred(inert(slide(placement, shown), !open)).with_priority(1))
