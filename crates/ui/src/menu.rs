@@ -65,6 +65,7 @@ pub struct MenuItem {
     label: SharedString,
     description: Option<SharedString>,
     icon: Option<IconName>,
+    icon_element: Option<RenderElement>,
     keybinding: Option<SharedString>,
     checked: bool,
     disabled: bool,
@@ -80,6 +81,7 @@ impl MenuItem {
             label: label.into(),
             description: None,
             icon: None,
+            icon_element: None,
             keybinding: None,
             checked: false,
             disabled: false,
@@ -93,6 +95,19 @@ impl MenuItem {
     pub fn icon(mut self, icon: IconName) -> Self {
         self.icon = Some(icon);
         self
+    }
+
+    /// Drawn in the icon's place, for one that isn't a plain `IconName`. At most 16px.
+    pub fn icon_element(
+        mut self,
+        render: impl Fn(&mut Window, &mut App) -> AnyElement + 'static,
+    ) -> Self {
+        self.icon_element = Some(Rc::new(render));
+        self
+    }
+
+    fn has_icon(&self) -> bool {
+        self.icon.is_some() || self.icon_element.is_some()
     }
 
     /// A muted second line under the label.
@@ -288,7 +303,7 @@ impl Menu {
         let icons = self
             .entries
             .iter()
-            .any(|entry| matches!(entry, Entry::Item(item) if item.icon.is_some()));
+            .any(|entry| matches!(entry, Entry::Item(item) if item.has_icon()));
         let rows = self.entries.iter().filter_map(|entry| match entry {
             Entry::Item(item) => Some(item),
             _ => None,
@@ -510,7 +525,7 @@ impl Ctx {
         let icons = menu
             .entries
             .iter()
-            .any(|entry| matches!(entry, Entry::Item(item) if item.icon.is_some()));
+            .any(|entry| matches!(entry, Entry::Item(item) if item.has_icon()));
         let rows: Vec<AnyElement> = menu
             .entries
             .iter()
@@ -618,11 +633,15 @@ impl Ctx {
                         .flex()
                         .flex_none()
                         .size(IconSize::Small.px())
-                        .children(item.icon.map(|icon| {
-                            Icon::new(icon)
-                                .icon_size(IconSize::Small)
-                                .text_color(icon_fg)
-                        })),
+                        .children(match &item.icon_element {
+                            Some(render) => Some(render(window, cx)),
+                            None => item.icon.map(|icon| {
+                                Icon::new(icon)
+                                    .icon_size(IconSize::Small)
+                                    .text_color(icon_fg)
+                                    .into_any_element()
+                            }),
+                        }),
                 )
             })
             .child(
@@ -975,10 +994,7 @@ impl DropdownMenu {
     }
 
     /// A trigger drawn knowing whether the menu is open.
-    pub(crate) fn trigger_with(
-        mut self,
-        trigger: impl FnOnce(bool) -> AnyElement + 'static,
-    ) -> Self {
+    pub fn trigger_with(mut self, trigger: impl FnOnce(bool) -> AnyElement + 'static) -> Self {
         self.trigger = Some(Box::new(trigger));
         self
     }

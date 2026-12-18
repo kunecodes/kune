@@ -1,16 +1,17 @@
-use std::{collections::HashMap, time::Duration};
+use std::{collections::HashMap, rc::Rc, time::Duration};
 
 use gpui::{
     AnyElement, App, AppContext, Bounds, Context, Div, Entity, Hsla, InteractiveElement,
-    IntoElement, ParentElement, Pixels, Point, Render, RenderOnce, SharedString,
-    StatefulInteractiveElement, Styled, Window, div, ease_out_quint, prelude::FluentBuilder, px,
+    IntoElement, ParentElement, Pixels, Point, Render, RenderOnce, ScrollHandle, SharedString,
+    StatefulInteractiveElement, Styled, WeakEntity, Window, canvas, div, ease_out_quint, fill,
+    linear_color_stop, linear_gradient, point, prelude::FluentBuilder, px, size,
 };
 use protocol::{DEFAULT_THREAD_TITLE, HarnessId, ThreadStatus};
 use theme::{ActiveTheme, ThemeColors};
 use thread_view::ThreadStatusIcon;
 use ui::{
-    Color, ContextMenu, FrameClock, Glide, Icon, IconName, IconSize, Menu, MenuItem, Side, Text,
-    TextSize, Tooltip, TooltipExt,
+    Align, Button, ButtonVariant, Color, ContextMenu, DropdownMenu, FrameClock, Glide, Icon,
+    IconName, IconSize, Menu, MenuItem, Side, Text, TextSize, Tooltip, TooltipExt,
 };
 
 use crate::{Location, TabId, Workspace};
@@ -20,6 +21,12 @@ const TAB_WIDTH: f32 = 176.;
 const TAB_MIN_WIDTH: f32 = 96.;
 // The space between two tabs, with the divider in its middle.
 const GAP: f32 = 5.;
+// Always left free after the tabs, to drag the window by. The tab list button comes out of it, so
+// showing the button doesn't change how much room the tabs have.
+const DRAG_SPACE: f32 = 80.;
+const LIST_BUTTON_SPACE: f32 = 30.;
+// How far the strip fades out at an edge with more tabs past it.
+const FADE: f32 = 20.;
 const ENTER: Duration = Duration::from_millis(180);
 const EXIT: Duration = Duration::from_millis(140);
 
@@ -122,7 +129,12 @@ struct TabBarState {
     entering: HashMap<TabId, Duration>,
     ghosts: Vec<Ghost>,
     drag: Option<Drag>,
-    bounds: Vec<(TabId, Bounds<Pixels>)>,
+    scroll: ScrollHandle,
+    // The tab in each of the strip's places; `None` for a closing one.
+    places: Vec<Option<TabId>>,
+    overflowing: bool,
+    // The active tab and the strip's width when it was last scrolled into view.
+    revealed: Option<(TabId, Pixels)>,
     clock: FrameClock,
 }
 
@@ -239,20 +251,76 @@ impl TabBarState {
         let Some(drag) = self.drag.as_mut().filter(|drag| drag.id == id) else {
             return;
         };
+        let scrolled = self.scroll.offset().x;
         drag.target = inside.then(|| {
-            self.bounds
+            self.places
                 .iter()
-                .filter(|(tab, bounds)| *tab != id && bounds.center().x < position.x)
+                .enumerate()
+                .filter(|(_, tab)| tab.is_some_and(|tab| tab != id))
+                .filter_map(|(ix, _)| self.scroll.bounds_for_item(ix))
+                .filter(|bounds| bounds.center().x + scrolled < position.x)
                 .count()
         });
     }
 
-    fn width(&self, id: TabId) -> Pixels {
-        self.bounds
-            .iter()
-            .find(|(tab, _)| *tab == id)
-            .map_or(px(TAB_WIDTH), |(_, bounds)| bounds.size.width)
+    // Where the tab is laid out, before scrolling.
+    fn bounds(&self, id: TabId) -> Option<Bounds<Pixels>> {
+        let ix = self.places.iter().position(|tab| *tab == Some(id))?;
+        self.scroll.bounds_for_item(ix)
     }
+
+    fn width(&self, id: TabId) -> Pixels {
+        self.bounds(id)
+            .map_or(px(TAB_WIDTH), |bounds| bounds.size.width)
+    }
+
+    // Takes in the strip's new layout, scrolling the active tab into view when another tab became
+    // active or the strip changed size. Returns whether it has to be drawn again.
+    fn laid_out(&mut self) -> bool {
+        let view = self.scroll.bounds();
+        let max = self.scroll.max_offset().x;
+        let overflowing = max > px(0.);
+        let mut changed = overflowing != self.overflowing;
+        self.overflowing = overflowing;
+
+        let active = self.tabs.iter().find(|tab| tab.active).map(|tab| tab.id);
+        let target = active.map(|id| (id, view.size.width));
+        if target == self.revealed || self.drag.is_some() {
+            return changed;
+        }
+        if let Some(tab) = active.and_then(|id| self.bounds(id)) {
+            let offset = self.scroll.offset();
+            let x = reveal(
+                tab.left() - view.left(),
+                tab.right() - view.left(),
+                view.size.width,
+                offset.x,
+                max,
+            );
+            if x != offset.x {
+                self.scroll.set_offset(point(x, offset.y));
+                changed = true;
+            }
+        }
+        // Opening and closing tabs still move it.
+        if !self.animating() {
+            self.revealed = target;
+        }
+        changed
+    }
+}
+
+// The scroll offset nearest to `offset` that shows a tab clear of the faded edges.
+fn reveal(left: Pixels, right: Pixels, width: Pixels, offset: Pixels, max: Pixels) -> Pixels {
+    let fade = px(FADE);
+    let offset = if left + offset < fade {
+        fade - left
+    } else if right + offset > width - fade {
+        width - fade - right
+    } else {
+        offset
+    };
+    offset.clamp(-max, px(0.))
 }
 
 fn enter(now: Duration, since: Duration) -> f32 {
@@ -280,7 +348,7 @@ impl RenderOnce for TabBar {
         }
 
         let mut tabs: Vec<AnyElement> = Vec::with_capacity(slots.len());
-        let mut open: Vec<Option<TabId>> = Vec::with_capacity(slots.len());
+        let mut places: Vec<Option<TabId>> = Vec::with_capacity(slots.len());
         let mut before = 0f32;
         for (ix, slot) in slots.iter().enumerate() {
             let prev = ix.checked_sub(1).map(|ix| &slots[ix]);
@@ -313,7 +381,7 @@ impl RenderOnce for TabBar {
                 ),
                 SlotKind::Placeholder => None,
             };
-            open.push((!matches!(slot.kind, SlotKind::Ghost(_))).then_some(slot.id));
+            places.push((!matches!(slot.kind, SlotKind::Ghost(_))).then_some(slot.id));
             tabs.push(
                 Glide::new(
                     ("tab-slot", slot.id.0),
@@ -324,8 +392,40 @@ impl RenderOnce for TabBar {
             );
         }
 
+        let (scroll, overflowing) = state.update(cx, |state, _| {
+            state.places = places;
+            (state.scroll.clone(), state.overflowing)
+        });
         let workspace = entity.downgrade();
+        let on_drop = Rc::new({
+            let state = state.clone();
+            move |dragged: &DraggedTab, _: &mut Window, cx: &mut App| {
+                let target = state
+                    .read(cx)
+                    .drag
+                    .filter(|drag| drag.id == dragged.id)
+                    .and_then(|drag| drag.target)
+                    .filter(|to| *to != dragged.ix);
+                if let Some(to) = target {
+                    workspace
+                        .update(cx, |workspace, cx| workspace.move_tab(dragged.id, to, cx))
+                        .ok();
+                }
+            }
+        });
+        let mut space = DRAG_SPACE;
+        if overflowing {
+            space -= LIST_BUTTON_SPACE;
+        }
         div()
+            .on_children_prepainted({
+                let state = state.clone();
+                move |_, window, cx| {
+                    if state.update(cx, |state, _| state.laid_out()) {
+                        window.request_animation_frame();
+                    }
+                }
+            })
             .flex_1()
             .min_w_0()
             .h_full()
@@ -333,6 +433,7 @@ impl RenderOnce for TabBar {
             .items_center()
             .gap(px(2.))
             .pl(px(4.))
+            .pr(px(space))
             .on_drag_move::<DraggedTab>({
                 let state = state.clone();
                 move |event, _, cx| {
@@ -343,42 +444,121 @@ impl RenderOnce for TabBar {
                 }
             })
             .on_drop::<DraggedTab>({
-                let state = state.clone();
-                move |dragged, _, cx| {
-                    let target = state
-                        .read(cx)
-                        .drag
-                        .filter(|drag| drag.id == dragged.id)
-                        .and_then(|drag| drag.target)
-                        .filter(|to| *to != dragged.ix);
-                    if let Some(to) = target {
-                        workspace
-                            .update(cx, |workspace, cx| workspace.move_tab(dragged.id, to, cx))
-                            .ok();
-                    }
-                }
+                let on_drop = on_drop.clone();
+                move |dragged, window, cx| on_drop(dragged, window, cx)
             })
             .child(
                 div()
-                    .on_children_prepainted(move |bounds, _, cx| {
-                        state.update(cx, |state, _| {
-                            state.bounds = open
-                                .iter()
-                                .zip(bounds)
-                                .filter_map(|(id, bounds)| id.map(|id| (id, bounds)))
-                                .collect();
-                        });
-                    })
-                    .id("tabs")
+                    .relative()
                     .min_w_0()
-                    .h_full()
                     .flex()
-                    .items_center()
-                    .overflow_x_scroll()
-                    .children(tabs),
+                    .child(
+                        div()
+                            .id("tabs")
+                            // Keeps the title bar from treating the tabs as part of the window
+                            // drag area. On the strip and not each tab, which would keep the
+                            // wheel from scrolling it.
+                            .occlude()
+                            .on_drop::<DraggedTab>(move |dragged, window, cx| {
+                                on_drop(dragged, window, cx)
+                            })
+                            .track_scroll(&scroll)
+                            .min_w_0()
+                            .h(px(TAB_HEIGHT))
+                            .flex()
+                            .items_center()
+                            .overflow_x_scroll()
+                            .children(tabs),
+                    )
+                    .child(edge_fades(scroll, colors.surface)),
             )
             .children(self.end_slot)
+            .when(overflowing, |this| this.child(tab_list(&entity, &state)))
     }
+}
+
+fn edge_fades(scroll: ScrollHandle, surface: Hsla) -> impl IntoElement {
+    canvas(
+        |_, _, _| {},
+        move |bounds, _, window, _| {
+            let before = -scroll.offset().x;
+            let after = scroll.max_offset().x - before;
+            let fade = size(px(FADE), bounds.size.height);
+            let right = point(bounds.right() - fade.width, bounds.top());
+            for (origin, angle, hidden) in [(bounds.origin, 90., before), (right, 270., after)] {
+                let strength = (hidden / fade.width).clamp(0., 1.);
+                if strength > 0. {
+                    let gradient = linear_gradient(
+                        angle,
+                        linear_color_stop(surface.opacity(strength), 0.),
+                        linear_color_stop(surface.opacity(0.), 1.),
+                    );
+                    window.paint_quad(fill(Bounds::new(origin, fade), gradient));
+                }
+            }
+        },
+    )
+    .absolute()
+    .top_0()
+    .left_0()
+    .size_full()
+}
+
+// Every open tab in a menu, for when they don't all fit.
+fn tab_list(workspace: &Entity<Workspace>, state: &Entity<TabBarState>) -> impl IntoElement {
+    let workspace = workspace.clone();
+    let state = state.clone();
+    let menu = DropdownMenu::new("tab-list")
+        .align(Align::End)
+        .trigger_with(|open| {
+            Button::new("tab-list-trigger")
+                .icon(if open {
+                    IconName::ChevronDown
+                } else {
+                    IconName::ChevronRight
+                })
+                .variant(ButtonVariant::Ghost)
+                .with_tooltip(Tooltip::new("All tabs").side(Side::Bottom))
+                .into_any_element()
+        })
+        .menu(move |_, cx| {
+            tab_infos(&workspace, cx).into_iter().fold(
+                Menu::new().width(px(260.)).max_height(px(400.)),
+                |menu, tab| {
+                    let workspace = workspace.downgrade();
+                    let state = state.clone();
+                    let status = tab.status;
+                    let item = MenuItem::new(tab.title)
+                        .icon_element(move |_, _| tab_icon(status.clone()))
+                        .checked(tab.active);
+                    menu.item(item.on_click(move |window, cx| {
+                        // Scrolls to it even if it's the active tab already.
+                        state.update(cx, |state, cx| {
+                            state.revealed = None;
+                            cx.notify();
+                        });
+                        activate(&workspace, tab.id, window, cx);
+                    }))
+                },
+            )
+        });
+    // Around the menu and not on its trigger, which would keep the click from reaching the menu.
+    div()
+        .flex_none()
+        .occlude()
+        .debug_selector(|| "tab-list".into())
+        .child(menu)
+}
+
+fn activate(workspace: &WeakEntity<Workspace>, id: TabId, window: &mut Window, cx: &mut App) {
+    workspace
+        .update(cx, |workspace, cx| {
+            if let Some(ix) = workspace.tabs().iter().position(|tab| tab.id() == id) {
+                workspace.activate(ix, window, cx);
+                workspace.focus_active(window, cx);
+            }
+        })
+        .ok();
 }
 
 // No divider next to the active tab or the dragged tab's empty place.
@@ -559,8 +739,7 @@ fn tab_element(
     let tab = tab_body(title, status, active, remote)
         .id(("tab", key))
         .group(group.clone())
-        // Keeps the title bar from treating the tab as part of the window drag area.
-        .occlude()
+        .debug_selector(|| format!("tab-{ix}"))
         .size_full()
         .min_w(px(TAB_MIN_WIDTH))
         .cursor_pointer()
@@ -574,16 +753,7 @@ fn tab_element(
         .with_tooltip(Tooltip::new(tooltip).side(Side::Bottom))
         .on_click({
             let workspace = workspace.downgrade();
-            move |_, window, cx| {
-                workspace
-                    .update(cx, |workspace, cx| {
-                        if let Some(ix) = workspace.tabs().iter().position(|t| t.id() == id) {
-                            workspace.activate(ix, window, cx);
-                            workspace.focus_active(window, cx);
-                        }
-                    })
-                    .ok();
-            }
+            move |_, window, cx| activate(&workspace, id, window, cx)
         })
         .on_aux_click({
             let workspace = workspace.downgrade();

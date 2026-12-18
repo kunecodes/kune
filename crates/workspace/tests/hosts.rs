@@ -5,14 +5,18 @@ use client::{
     Transport, TransportError,
 };
 use futures::{FutureExt, future::BoxFuture};
-use gpui::{Entity, IntoElement, Render, TestAppContext, VisualTestContext, Window};
+use gpui::{
+    Bounds, Entity, InteractiveElement, IntoElement, Modifiers, MouseButton, ParentElement, Pixels,
+    Render, ScrollDelta, ScrollEvent, Styled, TestAppContext, VisualTestContext, Window, div,
+    point, px, size,
+};
 use host::{FakeHarness, Host, HostConfig};
 use identity::Identity;
 use protocol::{DeviceId, ProjectId};
 use settings::{DeviceSettings, SavedTab, Settings, SyncedSettings, TabsState};
 use tempfile::TempDir;
 use theme::Theme;
-use workspace::{Location, Workspace};
+use workspace::{Location, TabBar, Workspace};
 
 struct InProcessTransport(Arc<Host>);
 
@@ -309,5 +313,99 @@ async fn restoring_keeps_known_hosts_tabs(cx: &mut TestAppContext) {
     );
     let active = workspace.read_with(cx, |workspace, _| workspace.active_index());
     assert_eq!(active, Some(0));
+    setup.shutdown().await;
+}
+
+struct Bar(Entity<Workspace>);
+
+impl Render for Bar {
+    fn render(&mut self, _: &mut Window, _: &mut gpui::Context<Self>) -> impl IntoElement {
+        div().w_full().h(px(40.)).flex().child(
+            TabBar::new().end_slot(
+                div()
+                    .flex_none()
+                    .size(px(28.))
+                    .debug_selector(|| "end-slot".into()),
+            ),
+        )
+    }
+}
+
+fn draw_frames(cx: &mut VisualTestContext) {
+    for _ in 0..4 {
+        cx.update(|window, cx| window.simulate_next_frame(cx));
+        cx.run_until_parked();
+    }
+}
+
+fn bounds(selector: &'static str, cx: &mut VisualTestContext) -> Bounds<Pixels> {
+    cx.debug_bounds(selector).unwrap()
+}
+
+#[gpui::test]
+async fn tabs_that_dont_fit_stay_reachable(cx: &mut TestAppContext) {
+    const WIDTH: Pixels = px(500.);
+    let setup = setup(TabsState::default(), cx).await;
+    cx.update(|cx| cx.set_reduce_motion(true));
+    let (bar, cx) = cx.add_window_view(|window, cx| {
+        let workspace = Workspace::init(window, cx);
+        cx.observe(&workspace, |_, _, cx| cx.notify()).detach();
+        Bar(workspace)
+    });
+    let workspace = bar.read_with(cx, |bar, _| bar.0.clone());
+    cx.simulate_resize(size(px(2000.), px(300.)));
+    cx.run_until_parked();
+    for _ in 0..7 {
+        let thread = create_thread(setup.local, cx).await;
+        workspace.update_in(cx, |workspace, window, cx| {
+            workspace.open_thread(thread, true, window, cx)
+        });
+    }
+    draw_frames(cx);
+    assert!(bounds("tab-7", cx).right() <= bounds("end-slot", cx).left());
+    assert!(cx.debug_bounds("tab-list").is_none(), "they all fit");
+
+    cx.simulate_resize(size(WIDTH, px(300.)));
+    draw_frames(cx);
+    let end = bounds("end-slot", cx);
+    let list = bounds("tab-list", cx);
+    assert!(bounds("tab-7", cx).right() <= end.left(), "the active tab");
+    assert!(bounds("tab-0", cx).right() < px(0.));
+    assert!(end.right() <= list.left());
+    assert!(WIDTH - list.right() >= px(48.), "space to drag the window");
+
+    let mut order = locations(&workspace, cx);
+    let from = bounds("tab-7", cx).center();
+    let to = bounds("tab-5", cx).center() - point(px(10.), px(0.));
+    cx.simulate_mouse_down(from, MouseButton::Left, Modifiers::default());
+    cx.simulate_mouse_move(
+        from - point(px(10.), px(0.)),
+        MouseButton::Left,
+        Modifiers::default(),
+    );
+    cx.simulate_mouse_move(to, MouseButton::Left, Modifiers::default());
+    cx.simulate_mouse_up(to, MouseButton::Left, Modifiers::default());
+    draw_frames(cx);
+    let dragged = order.remove(7);
+    order.insert(5, dragged);
+    assert_eq!(locations(&workspace, cx), order, "dropped while scrolled");
+
+    let before = bounds("tab-7", cx);
+    cx.simulate_event(ScrollEvent {
+        position: before.center(),
+        delta: ScrollDelta::Pixels(point(px(0.), px(120.))),
+        ..Default::default()
+    });
+    draw_frames(cx);
+    assert_eq!(bounds("tab-7", cx).left(), before.left() + px(120.));
+
+    assert!(bounds("tab-0", cx).right() < px(0.));
+    cx.simulate_click(list.center(), Modifiers::default());
+    draw_frames(cx);
+    cx.simulate_keystrokes("home enter");
+    draw_frames(cx);
+    let active = workspace.read_with(cx, |workspace, _| workspace.active_index());
+    assert_eq!(active, Some(0), "picked from the tab list");
+    assert!(bounds("tab-0", cx).left() >= px(0.));
     setup.shutdown().await;
 }
