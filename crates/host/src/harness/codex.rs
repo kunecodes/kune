@@ -10,12 +10,15 @@ mod tools;
 mod wire;
 
 use std::{
+    collections::HashMap,
     path::{Path, PathBuf},
     process::Stdio,
-    sync::{Arc, RwLock},
+    sync::{Arc, Mutex, MutexGuard, RwLock},
+    time::{Duration, Instant},
 };
 
-use protocol::{Access, HarnessId, HarnessInfo, HarnessStatus, HostPath, Skill};
+use protocol::{Access, EndReason, HarnessId, HarnessInfo, HarnessStatus, HostPath, Skill};
+use tokio::sync::oneshot;
 
 use self::{cli::Probe, models::Catalog, parser::Parser};
 use super::{
@@ -29,6 +32,11 @@ const ACCESS: [Access; 4] = [
     Access::Auto,
     Access::FullAccess,
 ];
+// How long a session's app-server may hold up the next one's start.
+const START_TIMEOUT: Duration = Duration::from_secs(20);
+const SKILLS_TTL: Duration = Duration::from_secs(30);
+
+type SkillsCache = Arc<Mutex<HashMap<PathBuf, (Instant, Vec<Skill>)>>>;
 
 // OpenAI's Codex CLI, through `codex app-server` (JSON-RPC over stdio).
 pub struct Codex {
@@ -36,6 +44,8 @@ pub struct Codex {
     // From `model/list` (it depends on the account), at `load` and each `check`.
     catalog: Arc<RwLock<Catalog>>,
     releases_url: Option<String>,
+    // Each folder's skills, as last listed.
+    skills: SkillsCache,
 }
 
 impl Codex {
@@ -48,6 +58,7 @@ impl Codex {
             binary: Binary::new("codex", path),
             catalog: Arc::default(),
             releases_url: Some(cli::RELEASES_URL.to_owned()),
+            skills: SkillsCache::default(),
         }
     }
 
@@ -104,13 +115,22 @@ impl Harness for Codex {
     }
 
     // As Codex finds them for the folder (its own, the user's, plugins', the repo's), from an
-    // app-server of their own.
+    // app-server of their own; kept for `SKILLS_TTL`, as the menu asks on every `$`.
     fn skills(&self, root: PathBuf) -> HarnessFuture<Result<Vec<Skill>, HarnessError>> {
         let binary = self.binary.found();
+        let cache = self.skills.clone();
         Box::pin(async move {
+            let cached = (lock(&cache).get(&root))
+                .filter(|(at, _)| at.elapsed() < SKILLS_TTL)
+                .map(|(_, skills)| skills.clone());
+            if let Some(skills) = cached {
+                return Ok(skills);
+            }
             let binary = binary.ok_or_else(Self::not_installed)?;
             let mut probe = Probe::start(&binary).await.map_err(HarnessError::Failed)?;
-            (cli::skills(&mut probe, &root).await).map_err(HarnessError::Failed)
+            let skills = (cli::skills(&mut probe, &root).await).map_err(HarnessError::Failed)?;
+            lock(&cache).insert(root, (Instant::now(), skills.clone()));
+            Ok(skills)
         })
     }
 
@@ -190,9 +210,11 @@ impl Harness for Codex {
 
     fn set_path(&self, path: Option<PathBuf>) {
         self.binary.set_path(path);
+        lock(&self.skills).clear();
     }
 
-    // One app-server per session. A resumed thread's ID is reported first; a new one's once
+    // One app-server per session, spawned once no other is starting (`cli::starting`); one that
+    // can't be is a crashed session. A resumed thread's ID is reported first; a new one's once
     // Codex has started it.
     fn start(&self, options: StartOptions) -> Result<HarnessSession, HarnessError> {
         let Some(binary) = self.binary.found() else {
@@ -203,10 +225,6 @@ impl Harness for Codex {
             .arg("app-server")
             .current_dir(&options.cwd)
             .stdin(Stdio::piped());
-        let child = command.spawn().map_err(|source| HarnessError::Spawn {
-            name: Self::NAME.to_owned(),
-            source,
-        })?;
 
         let (session, io) = HarnessSession::pair();
         if let Some(thread_id) = &options.resume {
@@ -225,7 +243,27 @@ impl Harness for Codex {
             options.resume,
         )
         .with_add_dirs(add_dirs);
-        tokio::spawn(Process::new("codex", child, parser, io).run());
+        let (started, initialized) = oneshot::channel();
+        let parser = parser.on_started(started);
+        tokio::spawn(async move {
+            let starting = cli::starting().await;
+            let child = match command.spawn() {
+                Ok(child) => child,
+                Err(error) => {
+                    let reason = EndReason::Crashed {
+                        code: None,
+                        message: Some(format!("Couldn't run Codex: {error}")),
+                    };
+                    let _ = io.output.send(HarnessOutput::Exited(reason)).await;
+                    return;
+                }
+            };
+            tokio::spawn(async move {
+                let _ = tokio::time::timeout(START_TIMEOUT, initialized).await;
+                drop(starting);
+            });
+            Process::new("codex", child, parser, io).run().await;
+        });
         Ok(session)
     }
 
@@ -236,6 +274,10 @@ impl Harness for Codex {
             generate::run(&binary, options).await
         })
     }
+}
+
+fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+    mutex.lock().unwrap_or_else(|e| e.into_inner())
 }
 
 #[cfg(test)]

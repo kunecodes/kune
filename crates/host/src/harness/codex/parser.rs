@@ -9,6 +9,7 @@ use protocol::{
     ThreadEvent, Timestamp, ToolCall, TurnId, TurnOutcome, Usage,
 };
 use serde_json::{Value, json};
+use tokio::sync::oneshot;
 
 use super::{
     approvals,
@@ -61,6 +62,8 @@ pub(super) struct Parser {
     questions: Vec<Asked>,
     // The last compaction, until a usage update measures the context it left.
     compacted: Option<Item>,
+    // Told once Codex has answered `initialize`, so the next app-server may start.
+    started: Option<oneshot::Sender<()>>,
 }
 
 enum Queued {
@@ -197,11 +200,17 @@ impl Parser {
             approvals: Vec::new(),
             questions: Vec::new(),
             compacted: None,
+            started: None,
         }
     }
 
     pub(super) fn with_add_dirs(mut self, add_dirs: Vec<PathBuf>) -> Self {
         self.add_dirs = add_dirs;
+        self
+    }
+
+    pub(super) fn on_started(mut self, started: oneshot::Sender<()>) -> Self {
+        self.started = Some(started);
         self
     }
 
@@ -363,6 +372,11 @@ impl Parser {
                 .to_owned()
         });
         let result = message.get("result").unwrap_or(&Value::Null);
+        if kind == Request::Initialize
+            && let Some(started) = self.started.take()
+        {
+            let _ = started.send(());
+        }
         match (kind, error) {
             (Request::Initialize, Some(error)) => {
                 actions.crash = Some(format!("Codex didn't start: {error}"));

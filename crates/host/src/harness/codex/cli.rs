@@ -11,6 +11,7 @@ use serde_json::{Value, json};
 use tokio::{
     io::{AsyncBufReadExt, AsyncRead, AsyncReadExt, AsyncWriteExt, BufReader, Lines},
     process::{Child, ChildStdin, ChildStdout, Command},
+    sync::MutexGuard,
 };
 
 use super::{models::Catalog, skills, wire};
@@ -28,6 +29,11 @@ pub(super) const RELEASES_URL: &str = "https://registry.npmjs.org/@openai/codex/
 const MAX_MODEL_PAGES: usize = 10;
 // What's kept of stderr: the app-server logs at INFO whatever `RUST_LOG` says.
 const STDERR_TAIL: usize = 8 * 1024;
+// Tries at starting a probe whose app-server exits before it's up.
+const START_ATTEMPTS: u32 = 3;
+const START_BACKOFF: Duration = Duration::from_millis(250);
+
+static STARTING: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
 pub(super) fn command(binary: &Path) -> Command {
     let mut command = Command::new(binary);
@@ -51,8 +57,16 @@ pub(super) fn initialize_params() -> Value {
         "capabilities": {
             "experimentalApi": true,
             "requestAttestation": false,
+            // Unread, and costly: the whole turn's diff on every change, a patch's output.
+            "optOutNotificationMethods": ["turn/diff/updated", "item/fileChange/outputDelta"],
         },
     })
+}
+
+// App-servers starting together race to open Codex's SQLite under `$CODEX_HOME` and the loser
+// exits, so they start one at a time: each holds this until it has answered `initialize`.
+pub(super) async fn starting() -> MutexGuard<'static, ()> {
+    STARTING.lock().await
 }
 
 pub(super) async fn version(binary: &Path) -> Option<String> {
@@ -166,16 +180,33 @@ pub(super) struct Probe {
 }
 
 impl Probe {
+    // Tried again if the app-server exits before it's up, as it does when it loses the race
+    // for Codex's SQLite to one that isn't ours.
     pub(super) async fn start(binary: &Path) -> Result<Self, String> {
+        let _starting = starting().await;
+        let mut attempt = 1;
+        loop {
+            match Self::start_once(binary).await {
+                Err((message, true)) if attempt < START_ATTEMPTS => {
+                    tracing::debug!(message, attempt, "codex exited while starting; trying again");
+                    tokio::time::sleep(START_BACKOFF * attempt).await;
+                    attempt += 1;
+                }
+                result => return result.map_err(|(message, _)| message),
+            }
+        }
+    }
+
+    // The error, and whether the app-server exited.
+    async fn start_once(binary: &Path) -> Result<Self, (String, bool)> {
         let mut command = command(binary);
         command.arg("app-server").stdin(Stdio::piped());
-        let mut child = command
-            .spawn()
-            .map_err(|error| format!("Couldn't run Codex: {error}"))?;
+        let mut child = (command.spawn())
+            .map_err(|error| (format!("Couldn't run Codex: {error}"), false))?;
         let (Some(stdin), Some(stdout), Some(stderr)) =
             (child.stdin.take(), child.stdout.take(), child.stderr.take())
         else {
-            return Err("Couldn't talk to Codex.".into());
+            return Err(("Couldn't talk to Codex.".into(), false));
         };
         let tail = Arc::new(Mutex::new(String::new()));
         tokio::spawn(keep_tail(stderr, tail.clone()));
@@ -187,13 +218,27 @@ impl Probe {
             next_id: 0,
             notifications: VecDeque::new(),
         };
-        probe.request("initialize", initialize_params()).await?;
-        let initialized = send(&mut probe.stdin, &wire::notification("initialized")).await;
-        initialized.map_err(|error| probe.failure(error))?;
-        Ok(probe)
+        let mut handshake = probe.call("initialize", initialize_params()).await;
+        if handshake.is_ok() {
+            let initialized = send(&mut probe.stdin, &wire::notification("initialized")).await;
+            handshake = initialized.map(|()| Value::Null);
+        }
+        match handshake {
+            Ok(_) => Ok(probe),
+            Err(error) => {
+                let exited = matches!(error, Failure::Closed);
+                Err((probe.failure(error), exited))
+            }
+        }
     }
 
     pub(super) async fn request(&mut self, method: &str, params: Value) -> Result<Value, String> {
+        self.call(method, params)
+            .await
+            .map_err(|error| self.failure(error))
+    }
+
+    async fn call(&mut self, method: &str, params: Value) -> Result<Value, Failure> {
         let id = self.next_id;
         self.next_id += 1;
         let exchange = async {
@@ -206,10 +251,7 @@ impl Probe {
                 }
             }
         };
-        match tokio::time::timeout(PROBE_TIMEOUT, exchange).await {
-            Ok(result) => result.map_err(|error| self.failure(error)),
-            Err(_) => Err("Codex didn't answer in time.".into()),
-        }
+        (tokio::time::timeout(PROBE_TIMEOUT, exchange).await).unwrap_or(Err(Failure::TimedOut))
     }
 
     // The next notification, however long it takes: the caller bounds the wait.
@@ -229,6 +271,7 @@ impl Probe {
     fn failure(&self, error: Failure) -> String {
         match error {
             Failure::Rpc(message) => message,
+            Failure::TimedOut => "Codex didn't answer in time.".into(),
             Failure::Closed => {
                 let tail = last_lines(&self.stderr.lock().unwrap_or_else(|e| e.into_inner()));
                 match tail.is_empty() {
@@ -249,6 +292,7 @@ impl Drop for Probe {
 enum Failure {
     Rpc(String),
     Closed,
+    TimedOut,
 }
 
 impl From<&str> for Failure {

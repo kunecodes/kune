@@ -941,6 +941,26 @@ fn line(value: Value) -> String {
 }
 
 #[test]
+fn the_next_app_server_may_start_once_initialize_is_answered() {
+    let (started, mut initialized) = tokio::sync::oneshot::channel();
+    let mut parser = Parser::new(
+        SessionId::generate(),
+        PathBuf::from(CWD),
+        RunConfig::default(),
+        None,
+    )
+    .on_started(started);
+    let handshake = parser.handshake();
+    assert_eq!(
+        json(&handshake.stdin[0])["params"]["capabilities"]["optOutNotificationMethods"],
+        json!(["turn/diff/updated", "item/fileChange/outputDelta"])
+    );
+    assert!(initialized.try_recv().is_err());
+    parser.line(r#"{"id":0,"result":{}}"#);
+    assert_eq!(initialized.try_recv(), Ok(()));
+}
+
+#[test]
 fn a_message_waits_for_the_thread() {
     let mut parser = Parser::new(
         SessionId::generate(),
