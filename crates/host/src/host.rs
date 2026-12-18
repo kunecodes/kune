@@ -10,6 +10,7 @@ use tokio::{
 use crate::{
     Caller, HostConfig, HostError, Store,
     connection::{self, Connection},
+    mcp_backend::McpBackend,
     providers,
     shared::{Core, Shared},
 };
@@ -31,17 +32,27 @@ impl Host {
         if let Err(error) = std::fs::create_dir_all(&config.attachments_dir) {
             tracing::warn!(%error, "couldn't create the attachments folder");
         }
+        let mcp = mcp::bind()
+            .inspect_err(|error| {
+                tracing::warn!(%error, "couldn't start the MCP server; agents go without Kune's tools")
+            })
+            .ok();
         let core = Shared::new(Core::load(
             store,
             config.harnesses,
             config.attachments_dir,
             config.stop_grace,
+            mcp.as_ref().map(|(server, _)| server.clone()),
         )?);
+        let identity = Arc::new(config.identity);
         let runtime = runtime::Builder::new_multi_thread()
             .enable_all()
             .thread_name("kune-host-worker")
             .build()
             .map_err(HostError::Runtime)?;
+        if let Some((_, listener)) = mcp {
+            runtime.spawn(listener.serve(McpBackend::new(identity.clone(), core.clone())));
+        }
         let handle = runtime.handle().clone();
         let (stop_tx, stop_rx) = oneshot::channel();
         let (stopped_tx, stopped_rx) = oneshot::channel();
@@ -54,7 +65,7 @@ impl Host {
             })
             .map_err(HostError::Spawn)?;
         Ok(Self {
-            identity: Arc::new(config.identity),
+            identity,
             core,
             runtime: handle,
             stop: Mutex::new(Some(stop_tx)),

@@ -56,6 +56,7 @@ pub(super) struct Parser {
     sandbox: Value,
     // Folders outside `cwd` it may write in too, like the attachments.
     add_dirs: Vec<PathBuf>,
+    mcp: Option<mcp::Endpoint>,
     // Codex's requests waiting on the user.
     approvals: Vec<Pending>,
     // Questions Codex asked; they don't hold up its turn, so they outlast it.
@@ -197,6 +198,7 @@ impl Parser {
             last: None,
             sandbox: workspace_write(),
             add_dirs: Vec::new(),
+            mcp: None,
             approvals: Vec::new(),
             questions: Vec::new(),
             compacted: None,
@@ -206,6 +208,11 @@ impl Parser {
 
     pub(super) fn with_add_dirs(mut self, add_dirs: Vec<PathBuf>) -> Self {
         self.add_dirs = add_dirs;
+        self
+    }
+
+    pub(super) fn with_mcp(mut self, mcp: Option<mcp::Endpoint>) -> Self {
+        self.mcp = mcp;
         self
     }
 
@@ -432,6 +439,9 @@ impl Parser {
         }
         if let Some(model) = &self.config.model {
             params["model"] = json!(model);
+        }
+        if let Some(endpoint) = &self.mcp {
+            params["config"] = mcp_config(endpoint);
         }
         match self.resume.clone() {
             Some(thread_id) => {
@@ -1295,6 +1305,20 @@ fn queued(content: &[ContentBlock]) -> Queued {
 
 fn workspace_write() -> Value {
     json!({ "type": "workspaceWrite" })
+}
+
+// Config overrides adding Kune's MCP server, whose tools run without asking. Over stdin, so the
+// token stays off the command line.
+fn mcp_config(endpoint: &mcp::Endpoint) -> Value {
+    let key = |field: &str| format!("mcp_servers.{}.{field}", mcp::NAME);
+    let mut config = serde_json::Map::new();
+    config.insert(key("url"), json!(endpoint.url));
+    config.insert(
+        key("http_headers"),
+        json!({ "Authorization": endpoint.authorization() }),
+    );
+    config.insert(key("default_tools_approval_mode"), json!("approve"));
+    Value::Object(config)
 }
 
 // Our key for part `index` of a Codex item: its ID for the first.

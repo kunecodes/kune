@@ -32,6 +32,8 @@ pub(crate) struct Core {
     owners: HashMap<ThreadId, ThreadHandle>,
     pub attachments_dir: PathBuf,
     stop_grace: Duration,
+    // `None` if it couldn't bind a port; sessions then go without Kune's tools.
+    mcp: Option<mcp::Server>,
 }
 
 impl Core {
@@ -42,6 +44,7 @@ impl Core {
         harnesses: Vec<Arc<dyn Harness>>,
         attachments_dir: PathBuf,
         stop_grace: Duration,
+        mcp: Option<mcp::Server>,
     ) -> Result<Self, StoreError> {
         let mut threads = store.threads()?;
         for thread in &mut threads {
@@ -73,17 +76,21 @@ impl Core {
             owners: HashMap::new(),
             attachments_dir,
             stop_grace,
+            mcp,
         })
     }
 
     /// The receiver gets exactly the events after the snapshot: both happen under the lock
     /// `emit` runs under.
     pub fn subscribe(&self) -> (HostState, broadcast::Receiver<HostEvent>) {
-        let state = HostState {
+        (self.snapshot(), self.events.subscribe())
+    }
+
+    pub fn snapshot(&self) -> HostState {
+        HostState {
             harnesses: self.harness_infos(),
             ..self.state.clone()
-        };
-        (state, self.events.subscribe())
+        }
     }
 
     pub fn run_config(&self, thread_id: ThreadId) -> Option<RunConfig> {
@@ -192,6 +199,7 @@ impl Core {
             attachments_dir: self.attachments_dir.clone(),
             stop_grace: self.stop_grace,
             state: self.store.thread_state(thread_id)?,
+            mcp: self.mcp.clone(),
         };
         let owner = ThreadHandle::spawn(spec, shared);
         self.owners.insert(thread_id, owner.clone());

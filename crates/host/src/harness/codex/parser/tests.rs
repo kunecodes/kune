@@ -357,10 +357,41 @@ fn plain_answers() {
     let start = &replay.written[2]["params"];
     assert_eq!(start["approvalPolicy"], SUPERVISED_POLICY);
     assert_eq!(start.get("sandbox"), None, "the user's own");
+    assert_eq!(start.get("config"), None);
     let turn = &replay.written[3]["params"];
     assert_eq!(turn["approvalPolicy"], SUPERVISED_POLICY);
     assert_eq!(turn["sandboxPolicy"]["type"], "workspaceWrite");
     assert_eq!(replay.written[0]["params"]["clientInfo"]["name"], "kune");
+}
+
+#[test]
+fn the_thread_gets_kunes_mcp_server() {
+    let endpoint = mcp::Endpoint {
+        url: "http://127.0.0.1:1234/mcp".into(),
+        token: "t".into(),
+    };
+    for resume in [None, Some("thread-1".to_owned())] {
+        let mut parser = Parser::new(
+            SessionId::generate(),
+            PathBuf::from(CWD),
+            RunConfig::default(),
+            resume,
+        )
+        .with_mcp(Some(endpoint.clone()));
+        parser.handshake();
+        let actions = parser.line(r#"{"id":0,"result":{}}"#);
+        let open = json(actions.stdin.last().unwrap());
+        assert_eq!(
+            open["params"]["config"],
+            json!({
+                "mcp_servers.kune.url": "http://127.0.0.1:1234/mcp",
+                "mcp_servers.kune.http_headers": { "Authorization": "Bearer t" },
+                "mcp_servers.kune.default_tools_approval_mode": "approve",
+            }),
+            "{}",
+            open["method"]
+        );
+    }
 }
 
 #[test]

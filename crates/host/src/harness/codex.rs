@@ -242,7 +242,8 @@ impl Harness for Codex {
             options.config,
             options.resume,
         )
-        .with_add_dirs(add_dirs);
+        .with_add_dirs(add_dirs)
+        .with_mcp(options.mcp);
         let (started, initialized) = oneshot::channel();
         let parser = parser.on_started(started);
         tokio::spawn(async move {
@@ -299,6 +300,7 @@ mod tests {
             add_dirs: Vec::new(),
             resume: None,
             config: Default::default(),
+            mcp: None,
         };
         assert!(matches!(
             harness.start(options),

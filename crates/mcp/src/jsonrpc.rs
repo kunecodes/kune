@@ -1,0 +1,72 @@
+use serde_json::{Value, json};
+
+use crate::{Backend, NAME, Origin, tools};
+
+const PARSE_ERROR: i64 = -32700;
+const INVALID_REQUEST: i64 = -32600;
+const METHOD_NOT_FOUND: i64 = -32601;
+const INVALID_PARAMS: i64 = -32602;
+
+// Newest first; a client asking for another gets the newest.
+const VERSIONS: [&str; 4] = ["2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05"];
+
+const INSTRUCTIONS: &str = "\
+Kune runs coding agents side by side, each in a thread of a project on one of the person's \
+devices. `whoami` says which thread, project and device you are.";
+
+// `None` for a notification or a response, which get no reply.
+pub(crate) async fn handle(backend: &dyn Backend, origin: Origin, message: Value) -> Option<Value> {
+    if !message.is_object() {
+        return Some(error(
+            Value::Null,
+            INVALID_REQUEST,
+            "expected one JSON-RPC object",
+        ));
+    }
+    let id = message.get("id").cloned()?;
+    let method = message.get("method").and_then(Value::as_str)?;
+    let params = message.get("params").unwrap_or(&Value::Null);
+    tracing::debug!(method, "MCP request");
+    Some(match method {
+        "initialize" => ok(id, initialize(params)),
+        "ping" => ok(id, json!({})),
+        "tools/list" => ok(id, json!({ "tools": tools::list() })),
+        "tools/call" => match params.get("name").and_then(Value::as_str) {
+            None => error(id, INVALID_PARAMS, "tools/call needs a tool name"),
+            Some(name) if !tools::has(name) => {
+                error(id, INVALID_PARAMS, &format!("unknown tool: {name}"))
+            }
+            Some(name) => ok(id, tools::call(backend, origin, name).await),
+        },
+        other => error(id, METHOD_NOT_FOUND, &format!("unknown method: {other}")),
+    })
+}
+
+pub(crate) fn parse_error(cause: &serde_json::Error) -> Value {
+    error(Value::Null, PARSE_ERROR, &format!("parse error: {cause}"))
+}
+
+fn initialize(params: &Value) -> Value {
+    let asked = params.get("protocolVersion").and_then(Value::as_str);
+    let version = asked
+        .filter(|asked| VERSIONS.contains(asked))
+        .unwrap_or(VERSIONS[0]);
+    json!({
+        "protocolVersion": version,
+        "capabilities": { "tools": {} },
+        "serverInfo": {
+            "name": NAME,
+            "title": "Kune",
+            "version": env!("CARGO_PKG_VERSION"),
+        },
+        "instructions": INSTRUCTIONS,
+    })
+}
+
+fn ok(id: Value, result: Value) -> Value {
+    json!({ "jsonrpc": "2.0", "id": id, "result": result })
+}
+
+fn error(id: Value, code: i64, message: &str) -> Value {
+    json!({ "jsonrpc": "2.0", "id": id, "error": { "code": code, "message": message } })
+}

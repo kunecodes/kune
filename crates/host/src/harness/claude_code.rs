@@ -6,11 +6,14 @@ mod skills;
 mod wire;
 
 use std::{
+    io::{self, Write},
     path::{Path, PathBuf},
     process::Stdio,
 };
 
 use protocol::{HarnessId, HarnessInfo, HarnessStatus, HostPath, Skill};
+use serde_json::json;
+use tempfile::NamedTempFile;
 use tokio::process::Command;
 
 use self::parser::Parser;
@@ -163,9 +166,22 @@ impl Harness for ClaudeCode {
             Some(id) => ("--resume", id),
             None => ("--session-id", options.session_id.to_string()),
         };
+        let mcp_config = (options.mcp.as_ref()).and_then(|endpoint| {
+            (mcp_config(endpoint))
+                .inspect_err(|error| {
+                    tracing::warn!(%error, "couldn't write the MCP config; starting without Kune's tools")
+                })
+                .ok()
+        });
         let mut command = Command::new(binary);
+        command.args(ARGS);
+        if let Some(file) = &mcp_config {
+            command
+                .arg("--mcp-config")
+                .arg(file.path())
+                .arg(format!("--allowedTools=mcp__{}", mcp::NAME));
+        }
         command
-            .args(ARGS)
             .arg(flag)
             .arg(&harness_session_id)
             .current_dir(&options.cwd)
@@ -190,7 +206,10 @@ impl Harness for ClaudeCode {
             model: None,
         });
         let parser = Parser::new(options.session_id, Some(harness_session_id));
-        tokio::spawn(Process::new("claude", child, parser, io).run());
+        tokio::spawn(async move {
+            let _mcp_config = mcp_config;
+            Process::new("claude", child, parser, io).run().await;
+        });
         Ok(session)
     }
 
@@ -203,11 +222,51 @@ impl Harness for ClaudeCode {
     }
 }
 
+// A file only this user can read, kept for the session: on the command line the token would be
+// readable by anyone on the machine.
+fn mcp_config(endpoint: &mcp::Endpoint) -> io::Result<NamedTempFile> {
+    let config = json!({
+        "mcpServers": {
+            (mcp::NAME): {
+                "type": "http",
+                "url": endpoint.url,
+                "headers": { "Authorization": endpoint.authorization() },
+            },
+        },
+    });
+    let mut file = tempfile::Builder::new()
+        .prefix("kune-mcp-")
+        .suffix(".json")
+        .tempfile()?;
+    file.write_all(config.to_string().as_bytes())?;
+    file.flush()?;
+    Ok(file)
+}
+
 #[cfg(test)]
 mod tests {
     use protocol::{SessionId, ThreadId};
 
     use super::*;
+
+    #[test]
+    fn the_mcp_config_names_the_server_and_its_token() {
+        let endpoint = mcp::Endpoint {
+            url: "http://127.0.0.1:1234/mcp".into(),
+            token: "t".into(),
+        };
+        let file = mcp_config(&endpoint).unwrap();
+        let config: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(file.path()).unwrap()).unwrap();
+        assert_eq!(
+            config["mcpServers"]["kune"],
+            json!({
+                "type": "http",
+                "url": "http://127.0.0.1:1234/mcp",
+                "headers": { "Authorization": "Bearer t" },
+            })
+        );
+    }
 
     #[test]
     fn a_missing_binary_is_unavailable() {
@@ -222,6 +281,7 @@ mod tests {
             add_dirs: Vec::new(),
             resume: None,
             config: Default::default(),
+            mcp: None,
         };
         assert!(matches!(
             harness.start(options),

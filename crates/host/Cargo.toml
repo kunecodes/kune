@@ -7,12 +7,14 @@ edition.workspace = true
 base64.workspace = true
 file_search = { path = "../file_search" }
 identity = { path = "../identity" }
+mcp = { path = "../mcp" }
 notify.workspace = true
 protocol = { path = "../protocol" }
 rusqlite.workspace = true
 rustls.workspace = true
 serde.workspace = true
 serde_json.workspace = true
+tempfile.workspace = true
 thiserror.workspace = true
 tokio = { workspace = true, features = ["rt-multi-thread", "sync", "macros", "process", "io-util", "time"] }
 tracing.workspace = true
@@ -22,7 +24,6 @@ uuid.workspace = true
 which.workspace = true
 
 [dev-dependencies]
-tempfile.workspace = true
 tokio = { workspace = true, features = ["time"] }
 
 # Their own binaries double as a fake `claude` and `codex`, so they run their tests themselves.

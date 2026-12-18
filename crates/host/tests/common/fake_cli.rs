@@ -87,6 +87,7 @@ pub fn options(cwd: &Path) -> StartOptions {
         add_dirs: Vec::new(),
         resume: None,
         config: RunConfig::default(),
+        mcp: None,
     }
 }
 

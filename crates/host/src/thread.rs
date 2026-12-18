@@ -78,6 +78,7 @@ pub(crate) struct OwnerSpec {
     pub status: ThreadStatus,
     pub state: ThreadState,
     pub stop_grace: Duration,
+    pub mcp: Option<mcp::Server>,
 }
 
 impl ThreadHandle {
@@ -103,6 +104,7 @@ impl ThreadHandle {
             stop_grace: spec.stop_grace,
             stopping: None,
             pending: None,
+            mcp: spec.mcp,
         };
         tokio::spawn(owner.run(rx));
         Self { thread_id, tx }
@@ -141,6 +143,8 @@ struct Running {
     config: RunConfig,
     input: mpsc::Sender<HarnessInput>,
     output: mpsc::Receiver<HarnessOutput>,
+    // The agent's way into Kune's MCP server, revoked with the session.
+    _mcp: Option<mcp::Grant>,
 }
 
 // The only writer of its thread's events: everything that changes the thread's state comes
@@ -170,6 +174,7 @@ struct Owner {
     stop_grace: Duration,
     stopping: Option<Stopping>,
     pending: Option<Pending>,
+    mcp: Option<mcp::Server>,
 }
 
 // The session was asked to stop and has until `deadline` to exit; then it's dropped.
@@ -473,6 +478,12 @@ impl Owner {
         };
         let session_id = SessionId::generate();
         let resume = (self.state.sessions.iter().rev()).find_map(|s| s.harness_session_id.clone());
+        let grant = (self.mcp.as_ref()).map(|server| {
+            server.grant(mcp::Origin {
+                thread_id: self.thread_id,
+                session_id,
+            })
+        });
         let HarnessSession { input, mut output } = harness.start(StartOptions {
             session_id,
             thread_id: self.thread_id,
@@ -480,6 +491,7 @@ impl Owner {
             add_dirs: vec![self.attachments_dir.clone()],
             resume,
             config: config.clone(),
+            mcp: grant.as_ref().map(|grant| grant.endpoint().clone()),
         })?;
         let mut session = Session {
             id: session_id,
@@ -513,6 +525,7 @@ impl Owner {
             config,
             input,
             output,
+            _mcp: grant,
         });
         if let Some(output) = early {
             self.on_output(Some(output)).await;

@@ -111,6 +111,8 @@ pub struct StartOptions {
     pub add_dirs: Vec<PathBuf>,
     pub resume: Option<String>,
     pub config: RunConfig,
+    // Kune's own MCP server, for the agent; valid while the session runs.
+    pub mcp: Option<mcp::Endpoint>,
 }
 
 pub struct HarnessSession {

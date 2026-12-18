@@ -8,12 +8,16 @@ edition = "2024"
 [workspace.dependencies]
 anyhow = "1.0.105"
 base64 = "0.23.1"
+bytes = "1.12.2"
 futures = "0.3.34"
 gethostname = "1.1.0"
 getrandom = { version = "0.4", features = ["sys_rng"] }
 gpui = "0.3.0"
 gpui_platform = "0.3.0"
 hex = "0.4.3"
+http-body-util = "0.1"
+hyper = { version = "1", features = ["server", "http1"] }
+hyper-util = { version = "0.1", features = ["tokio"] }
 ignore = "0.4"
 image = { version = "0.25.10", default-features = false, features = ["png", "bmp", "tiff"] }
 interprocess = "2.4.11"

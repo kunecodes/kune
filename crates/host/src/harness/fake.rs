@@ -477,6 +477,7 @@ mod tests {
             add_dirs: Vec::new(),
             resume: None,
             config: Default::default(),
+            mcp: None,
         };
         let session = harness.start(options.clone()).unwrap();
         (options, session)
