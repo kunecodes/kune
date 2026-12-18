@@ -46,6 +46,7 @@ impl RenderOnce for ThreadStatusIcon {
             ThreadStatus::Running => DotSpinner::new("thread-status-dots").into_any_element(),
             ThreadStatus::AwaitingApproval => DotSpinner::new("thread-status-dots")
                 .mode(DotSpinnerMode::Breathe)
+                .color(Color::Warning)
                 .into_any_element(),
             ThreadStatus::Errored => dot(Color::Danger),
             ThreadStatus::Idle | ThreadStatus::Unknown => {
