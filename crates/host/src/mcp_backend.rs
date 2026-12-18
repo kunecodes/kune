@@ -1,14 +1,32 @@
-use std::sync::Arc;
+use std::{sync::Arc, time::Duration};
 
 use identity::Identity;
-use mcp::{Backend, Device, McpFuture};
+use mcp::{Backend, Device, McpFuture, NewThread, Origin};
 use protocol::{
-    EndReason, HostState, Seq, SessionId, ThreadEvent, ThreadId, ThreadState, Timestamp,
+    ApprovalDecision, Command, ContentBlock, EndReason, HostEvent, HostState, RunConfig, Seq,
+    SessionId, Thread, ThreadEvent, ThreadId, ThreadState, ThreadStatus, Timestamp,
+};
+use tokio::sync::broadcast::error::RecvError;
+
+use crate::{
+    HostError,
+    commands::{self, NewThread as CreateThread},
+    shared::Shared,
+    thread::{Ask, ThreadHandle},
 };
 
-use crate::{shared::Shared, thread::ThreadHandle};
+// How many agent-started threads deep delegation goes: 1 lets the user's own threads start
+// others, and those start nothing, so agents can't fan out without end.
+const MAX_DEPTH: usize = 1;
+// Under `mcp::TOOL_TIMEOUT`, so the question is withdrawn before the agent gives up on the call.
+const APPROVAL_WAIT: Duration = Duration::from_secs(mcp::TOOL_TIMEOUT.as_secs() - 30);
+const STOPPING: &str = "Kune's host is stopping.";
+// Of a prompt or message, on the approval card.
+const DETAIL_CHARS: usize = 600;
+const TITLE_CHARS: usize = 60;
 
 // The host as Kune's MCP tools see it.
+#[derive(Clone)]
 pub(crate) struct McpBackend {
     identity: Arc<Identity>,
     core: Shared,
@@ -17,6 +35,180 @@ pub(crate) struct McpBackend {
 impl McpBackend {
     pub fn new(identity: Arc<Identity>, core: Shared) -> Self {
         Self { identity, core }
+    }
+
+    async fn threads(&self) -> Result<Vec<Thread>, String> {
+        (self.core.with(|core| core.state.threads.clone()).await).map_err(|_| STOPPING.into())
+    }
+
+    // The calling thread, if its agent may start or message other threads.
+    async fn delegator(&self, origin: Origin) -> Result<(Thread, Vec<Thread>), String> {
+        let threads = self.threads().await?;
+        let caller = (threads.iter())
+            .find(|thread| thread.id == origin.thread_id)
+            .ok_or("This thread no longer exists.")?
+            .clone();
+        if depth(&threads, &caller) >= MAX_DEPTH {
+            return Err(
+                "Another agent started this thread, so it can't start or message threads itself."
+                    .into(),
+            );
+        }
+        Ok((caller, threads))
+    }
+
+    // On the caller's approval card, unless its access lets it go ahead (see `ThreadHandle::ask`).
+    async fn approve(
+        &self,
+        origin: Origin,
+        tool: &'static str,
+        title: String,
+        detail: Option<String>,
+    ) -> Result<(), String> {
+        let owner = (self.core.owner(origin.thread_id).await).map_err(|e| e.to_string())?;
+        let ask = Ask {
+            session_id: origin.session_id,
+            tool,
+            title,
+            detail,
+        };
+        match tokio::time::timeout(APPROVAL_WAIT, owner.ask(ask)).await {
+            Err(_) => Err("The user didn't answer in time.".into()),
+            Ok(Err(error)) => Err(error.to_string()),
+            Ok(Ok(ApprovalDecision::Allow | ApprovalDecision::AllowForSession)) => Ok(()),
+            Ok(Ok(_)) => Err("The user declined.".into()),
+        }
+    }
+
+    async fn send(&self, thread_id: ThreadId, text: String) -> Result<(), HostError> {
+        let command = Command::SendMessage {
+            thread_id,
+            content: vec![ContentBlock::Text { text }],
+            message_id: None,
+            steer: false,
+        };
+        commands::handle(&self.core, command).await.map(|_| ())
+    }
+
+    async fn start(&self, origin: Origin, new: NewThread) -> Result<Thread, String> {
+        let (caller, _) = self.delegator(origin).await?;
+        if new.worktree {
+            return Err("Worktrees aren't supported yet: leave out `worktree`.".into());
+        }
+        let harness = new.harness.clone();
+        let harness_name = (self
+            .core
+            .with(move |core| core.harness_info(&harness))
+            .await)
+            .map_err(|_| STOPPING)?
+            .map_or_else(|| new.harness.to_string(), |info| info.name);
+        let title = (new.title.as_deref().map(str::trim))
+            .filter(|title| !title.is_empty())
+            .map_or_else(|| first_line(&new.prompt), str::to_owned);
+        let mut detail = clip(new.prompt.trim(), DETAIL_CHARS);
+        if let Some(model) = &new.model {
+            detail.push_str(&format!("\n\nModel: {model}"));
+        }
+        let ask_title = format!("Start a {harness_name} thread: {title}");
+        self.approve(origin, "start_thread", ask_title, Some(detail))
+            .await?;
+        // As careful as the thread that started it: the user chose that access for its work.
+        let config = RunConfig {
+            model: new.model,
+            access: caller.config.access,
+            ..RunConfig::default()
+        };
+        let create = CreateThread {
+            thread_id: None,
+            project_id: caller.project_id,
+            harness: new.harness,
+            title: Some(title),
+            worktree: false,
+            config,
+            parent: Some(caller.id),
+        };
+        let thread =
+            (commands::create_thread(&self.core, create).await).map_err(|e| e.to_string())?;
+        if let Err(error) = self.send(thread.id, new.prompt).await {
+            return Err(format!(
+                "Started thread {} but couldn't send it the prompt: {error}",
+                thread.id
+            ));
+        }
+        let threads = self.threads().await?;
+        Ok((threads.into_iter())
+            .find(|t| t.id == thread.id)
+            .unwrap_or(thread))
+    }
+
+    async fn message(
+        &self,
+        origin: Origin,
+        thread_id: ThreadId,
+        text: String,
+    ) -> Result<(), String> {
+        let (caller, threads) = self.delegator(origin).await?;
+        let target = (threads.iter())
+            .find(|thread| thread.id == thread_id)
+            .ok_or_else(|| format!("No thread {thread_id} on this device."))?;
+        if target.id == caller.id {
+            return Err("That's this thread.".into());
+        }
+        if working(target.status) {
+            return Err(busy(target));
+        }
+        // A thread this one started was approved when it was.
+        if target.parent != Some(caller.id) {
+            let title = format!("Message {}", target.title);
+            let detail = clip(text.trim(), DETAIL_CHARS);
+            self.approve(origin, "send_message", title, Some(detail))
+                .await?;
+        }
+        match self.send(thread_id, text).await {
+            Err(HostError::InvalidState(_)) => Err(busy(target)),
+            other => other.map_err(|e| e.to_string()),
+        }
+    }
+}
+
+// Waiting for the user is still mid-turn: the answer comes after.
+fn working(status: ThreadStatus) -> bool {
+    matches!(
+        status,
+        ThreadStatus::Running | ThreadStatus::AwaitingApproval
+    )
+}
+
+fn busy(thread: &Thread) -> String {
+    format!(
+        "{} is still working: wait_thread for it first.",
+        thread.title
+    )
+}
+
+// How many agents started the chain that led to it.
+fn depth(threads: &[Thread], thread: &Thread) -> usize {
+    let mut depth = 0;
+    let mut parent = thread.parent;
+    while let Some(id) = parent {
+        depth += 1;
+        if depth > MAX_DEPTH {
+            break;
+        }
+        parent = (threads.iter().find(|t| t.id == id)).and_then(|t| t.parent);
+    }
+    depth
+}
+
+fn first_line(text: &str) -> String {
+    let line = text.lines().map(str::trim).find(|line| !line.is_empty());
+    clip(line.unwrap_or_default(), TITLE_CHARS)
+}
+
+fn clip(text: &str, chars: usize) -> String {
+    match text.char_indices().nth(chars) {
+        Some((end, _)) => format!("{}…", text[..end].trim_end()),
+        None => text.to_owned(),
     }
 }
 
@@ -72,6 +264,59 @@ impl Backend for McpBackend {
             }
         })
     }
+
+    fn start_thread(&self, origin: Origin, new: NewThread) -> McpFuture<Result<Thread, String>> {
+        let this = self.clone();
+        Box::pin(async move { this.start(origin, new).await })
+    }
+
+    fn send_message(
+        &self,
+        origin: Origin,
+        thread_id: ThreadId,
+        text: String,
+    ) -> McpFuture<Result<(), String>> {
+        let this = self.clone();
+        Box::pin(async move { this.message(origin, thread_id, text).await })
+    }
+
+    // On the host's events: done when the turn ends, not while it waits for the user.
+    fn settle(&self, thread_id: ThreadId, timeout: Duration) -> McpFuture<()> {
+        let core = self.core.clone();
+        Box::pin(async move {
+            let running = move |core: &mut crate::shared::Core| {
+                (core.state.threads.iter()).any(|t| t.id == thread_id && working(t.status))
+            };
+            let Ok((state, mut events)) = core.with(|core| core.subscribe()).await else {
+                return;
+            };
+            if !(state.threads.iter()).any(|t| t.id == thread_id && working(t.status)) {
+                return;
+            }
+            let wait = async {
+                loop {
+                    match events.recv().await {
+                        Ok(HostEvent::ThreadUpdated(thread)) if thread.id == thread_id => {
+                            if !working(thread.status) {
+                                return;
+                            }
+                        }
+                        Ok(HostEvent::ThreadRemoved { thread_id: id }) if id == thread_id => {
+                            return;
+                        }
+                        Ok(HostEvent::ProjectRemoved { .. }) | Err(RecvError::Lagged(_)) => {
+                            if !core.with(running).await.unwrap_or(false) {
+                                return;
+                            }
+                        }
+                        Ok(_) => {}
+                        Err(RecvError::Closed) => return,
+                    }
+                }
+            };
+            let _ = tokio::time::timeout(timeout, wait).await;
+        })
+    }
 }
 
 // Sessions still open in the log ended with the host that ran them; the owner records that when
@@ -123,6 +368,7 @@ mod tests {
             status: ThreadStatus::Idle,
             archived: false,
             pinned_at: None,
+            parent: None,
             config: RunConfig::default(),
             created_at: Timestamp::now(),
             updated_at: Timestamp::now(),
@@ -177,5 +423,263 @@ mod tests {
         assert_eq!(state.items[0].status, ItemStatus::Interrupted);
 
         assert!(backend.thread(ThreadId::generate()).await.is_none());
+    }
+
+    struct Delegation {
+        _dir: tempfile::TempDir,
+        shared: Shared,
+        backend: McpBackend,
+        caller: Thread,
+        origin: Origin,
+    }
+
+    // A thread of the user's with its turn held open, as an agent calling a tool would be.
+    async fn delegation() -> Delegation {
+        delegation_with(crate::FakeHarness::new().holding()).await
+    }
+
+    async fn delegation_with(harness: crate::FakeHarness) -> Delegation {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open_in_memory().unwrap();
+        let project = Project {
+            id: ProjectId::generate(),
+            name: "kune".into(),
+            root: dir.path().into(),
+            created_at: Timestamp::now(),
+        };
+        store.put_project(&project).unwrap();
+        let harness: Arc<dyn crate::Harness> = Arc::new(harness);
+        let core = Core::load(
+            store,
+            vec![harness],
+            dir.path().to_owned(),
+            Duration::from_secs(1),
+            None,
+        )
+        .unwrap();
+        let shared = Shared::new(core);
+        let identity = Arc::new(Identity::load_or_create_in(dir.path()).unwrap());
+        let backend = McpBackend::new(identity, shared.clone());
+        let create = CreateThread {
+            thread_id: None,
+            project_id: project.id,
+            harness: fake(),
+            title: Some("Ship it".into()),
+            worktree: false,
+            config: RunConfig::default(),
+            parent: None,
+        };
+        let caller = commands::create_thread(&shared, create).await.unwrap();
+        backend.send(caller.id, "Go".into()).await.unwrap();
+        let session_id = backend.thread(caller.id).await.unwrap().sessions[0].id;
+        let origin = Origin {
+            thread_id: caller.id,
+            session_id,
+        };
+        Delegation {
+            _dir: dir,
+            shared,
+            backend,
+            caller,
+            origin,
+        }
+    }
+
+    fn fake() -> HarnessId {
+        HarnessId::new("fake")
+    }
+
+    fn new(prompt: &str) -> NewThread {
+        NewThread {
+            harness: fake(),
+            model: None,
+            title: None,
+            prompt: prompt.into(),
+            worktree: false,
+        }
+    }
+
+    async fn until<T>(mut check: impl AsyncFnMut() -> Option<T>) -> T {
+        for _ in 0..500 {
+            if let Some(found) = check().await {
+                return found;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        panic!("timed out");
+    }
+
+    async fn pending(backend: &McpBackend, thread_id: ThreadId) -> protocol::Approval {
+        until(async || {
+            let state = backend.thread(thread_id).await?;
+            state.pending_approvals.first().cloned()
+        })
+        .await
+    }
+
+    async fn answer(d: &Delegation, approval_id: protocol::ApprovalId, decision: ApprovalDecision) {
+        let command = Command::ResolveApproval {
+            thread_id: d.caller.id,
+            approval_id,
+            decision,
+            answers: Vec::new(),
+        };
+        commands::handle(&d.shared, command).await.unwrap();
+    }
+
+    fn start(d: &Delegation, prompt: &str) -> tokio::task::JoinHandle<Result<Thread, String>> {
+        let (backend, origin, new) = (d.backend.clone(), d.origin, new(prompt));
+        tokio::spawn(async move { backend.start(origin, new).await })
+    }
+
+    #[tokio::test]
+    async fn starting_a_thread_asks_the_user() {
+        let d = delegation().await;
+        let task = start(&d, "Review the diff\nCarefully.");
+        let approval = pending(&d.backend, d.caller.id).await;
+        assert_eq!(approval.title, "Start a Fake thread: Review the diff");
+        assert_eq!(
+            approval.detail.as_deref(),
+            Some("Review the diff\nCarefully.")
+        );
+        assert_eq!(
+            d.backend.threads().await.unwrap().len(),
+            1,
+            "nothing before it's allowed"
+        );
+        answer(&d, approval.id, ApprovalDecision::Allow).await;
+        let child = task.await.unwrap().unwrap();
+        assert_eq!(child.parent, Some(d.caller.id));
+        assert_eq!(child.title, "Review the diff");
+        assert_eq!(child.status, ThreadStatus::Running);
+        let state = d.backend.thread(d.caller.id).await.unwrap();
+        assert!(state.pending_approvals.is_empty());
+
+        let task = start(&d, "Another");
+        let approval = pending(&d.backend, d.caller.id).await;
+        answer(&d, approval.id, ApprovalDecision::Deny).await;
+        assert_eq!(task.await.unwrap().unwrap_err(), "The user declined.");
+
+        let task = start(&d, "Given up on");
+        pending(&d.backend, d.caller.id).await;
+        task.abort();
+        until(async || {
+            let state = d.backend.thread(d.caller.id).await?;
+            state.pending_approvals.is_empty().then_some(())
+        })
+        .await;
+
+        let task = start(&d, "For the session");
+        let approval = pending(&d.backend, d.caller.id).await;
+        answer(&d, approval.id, ApprovalDecision::AllowForSession).await;
+        task.await.unwrap().unwrap();
+        let again = d.backend.start(d.origin, new("Without asking")).await;
+        assert_eq!(again.unwrap().title, "Without asking");
+        assert_eq!(d.backend.threads().await.unwrap().len(), 4);
+    }
+
+    #[tokio::test]
+    async fn a_turn_that_ends_takes_its_question() {
+        let d = delegation().await;
+        let task = start(&d, "Review");
+        pending(&d.backend, d.caller.id).await;
+        let interrupt = Command::Interrupt {
+            thread_id: d.caller.id,
+        };
+        commands::handle(&d.shared, interrupt).await.unwrap();
+        assert_eq!(task.await.unwrap().unwrap_err(), "The user declined.");
+        let state = d.backend.thread(d.caller.id).await.unwrap();
+        assert!(state.pending_approvals.is_empty());
+        assert_eq!(d.backend.threads().await.unwrap().len(), 1);
+    }
+
+    #[tokio::test]
+    async fn full_access_starts_without_asking() {
+        let d = delegation().await;
+        let config = RunConfig {
+            access: Some(protocol::Access::FullAccess),
+            ..RunConfig::default()
+        };
+        let command = Command::SetThreadConfig {
+            thread_id: d.caller.id,
+            config,
+        };
+        commands::handle(&d.shared, command).await.unwrap();
+        let child = d.backend.start(d.origin, new("Review")).await.unwrap();
+        assert_eq!(child.config.access, Some(protocol::Access::FullAccess));
+    }
+
+    #[tokio::test]
+    async fn waiting_holds_through_approvals() {
+        let d = delegation_with(crate::FakeHarness::new().asking()).await;
+        let approval = pending(&d.backend, d.caller.id).await;
+        let waited = tokio::time::Instant::now();
+        Backend::settle(&d.backend, d.caller.id, Duration::from_millis(100)).await;
+        assert!(waited.elapsed() >= Duration::from_millis(100));
+
+        answer(&d, approval.id, ApprovalDecision::Allow).await;
+        Backend::settle(&d.backend, d.caller.id, Duration::from_secs(5)).await;
+        let threads = d.backend.threads().await.unwrap();
+        let status = threads.iter().find(|t| t.id == d.caller.id).unwrap().status;
+        assert_eq!(status, ThreadStatus::Idle);
+    }
+
+    #[tokio::test]
+    async fn delegated_threads_go_one_deep_and_are_waited_for() {
+        let d = delegation().await;
+        let task = start(&d, "Review");
+        let approval = pending(&d.backend, d.caller.id).await;
+        answer(&d, approval.id, ApprovalDecision::Allow).await;
+        let child = task.await.unwrap().unwrap();
+
+        let session_id = d.backend.thread(child.id).await.unwrap().sessions[0].id;
+        let grandchild = Origin {
+            thread_id: child.id,
+            session_id,
+        };
+        let refused = d
+            .backend
+            .start(grandchild, new("Deeper"))
+            .await
+            .unwrap_err();
+        assert!(refused.contains("can't start or message"), "{refused}");
+        let refused = (d
+            .backend
+            .message(grandchild, d.caller.id, "Hi".into())
+            .await)
+            .unwrap_err();
+        assert!(refused.contains("can't start or message"), "{refused}");
+
+        let busy = (d.backend.message(d.origin, child.id, "More".into()).await).unwrap_err();
+        assert_eq!(busy, "Review is still working: wait_thread for it first.");
+        let waited = tokio::time::Instant::now();
+        Backend::settle(&d.backend, child.id, Duration::from_millis(100)).await;
+        assert!(
+            waited.elapsed() >= Duration::from_millis(100),
+            "it holds its turn"
+        );
+
+        let interrupt = Command::Interrupt {
+            thread_id: child.id,
+        };
+        commands::handle(&d.shared, interrupt).await.unwrap();
+        Backend::settle(&d.backend, child.id, Duration::from_secs(5)).await;
+        let threads = d.backend.threads().await.unwrap();
+        let status = threads.iter().find(|t| t.id == child.id).unwrap().status;
+        assert_eq!(status, ThreadStatus::Idle);
+
+        // Its own child was approved when it started.
+        d.backend
+            .message(d.origin, child.id, "More".into())
+            .await
+            .unwrap();
+        let state = d.backend.thread(d.caller.id).await.unwrap();
+        assert!(state.pending_approvals.is_empty());
+        assert!(
+            d.backend
+                .message(d.origin, d.caller.id, "Me".into())
+                .await
+                .is_err()
+        );
     }
 }

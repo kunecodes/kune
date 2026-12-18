@@ -23,10 +23,17 @@ pub(crate) async fn handle(core: &Shared, command: Command) -> Result<Reply, Hos
             config,
             thread_id,
         } => {
-            create_thread(
-                core, thread_id, project_id, harness, title, worktree, config,
-            )
-            .await
+            let new = NewThread {
+                thread_id,
+                project_id,
+                harness,
+                title,
+                worktree,
+                config,
+                parent: None,
+            };
+            let thread = create_thread(core, new).await?;
+            Ok(Reply::Thread { thread })
         }
         Command::SetThreadConfig { thread_id, config } => {
             // Not a change to what's in the thread, so it keeps its place in the list.
@@ -373,17 +380,28 @@ async fn list_skills(
     Ok(Reply::Skills { skills })
 }
 
+pub(crate) struct NewThread {
+    pub thread_id: Option<ThreadId>,
+    pub project_id: ProjectId,
+    pub harness: HarnessId,
+    pub title: Option<String>,
+    pub worktree: bool,
+    pub config: RunConfig,
+    pub parent: Option<ThreadId>,
+}
+
 // A `thread_id` the host already has was created by an earlier try whose reply got lost: it
 // answers with that thread, as long as it's in the same project.
-async fn create_thread(
-    core: &Shared,
-    thread_id: Option<ThreadId>,
-    project_id: ProjectId,
-    harness: HarnessId,
-    title: Option<String>,
-    worktree: bool,
-    config: RunConfig,
-) -> Result<Reply, HostError> {
+pub(crate) async fn create_thread(core: &Shared, new: NewThread) -> Result<Thread, HostError> {
+    let NewThread {
+        thread_id,
+        project_id,
+        harness,
+        title,
+        worktree,
+        config,
+        parent,
+    } = new;
     if worktree {
         return Err(HostError::Unsupported(
             "worktree threads are not implemented yet".into(),
@@ -399,9 +417,7 @@ async fn create_thread(
                     "thread {id} is in another project"
                 )));
             }
-            return Ok(Reply::Thread {
-                thread: existing.clone(),
-            });
+            return Ok(existing.clone());
         }
         if !core.state.projects.iter().any(|p| p.id == project_id) {
             return Err(HostError::NotFound(format!("no project {project_id}")));
@@ -416,13 +432,14 @@ async fn create_thread(
             status: ThreadStatus::Idle,
             archived: false,
             pinned_at: None,
+            parent,
             config,
             created_at: now,
             updated_at: now,
         };
         core.store.put_thread(&thread)?;
         core.emit(HostEvent::ThreadCreated(thread.clone()));
-        Ok(Reply::Thread { thread })
+        Ok(thread)
     })
     .await?
 }

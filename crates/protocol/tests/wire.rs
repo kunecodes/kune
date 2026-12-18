@@ -42,6 +42,7 @@ fn thread() -> Thread {
         status: ThreadStatus::AwaitingApproval,
         archived: false,
         pinned_at: None,
+        parent: None,
         config: RunConfig {
             model: Some("claude-opus-5-5".into()),
             effort: Some(Effort::XHigh),
@@ -83,7 +84,7 @@ fn golden_client_messages() {
         },
         json!({
             "type": "hello",
-            "version": { "major": 0, "minor": 20 },
+            "version": { "major": 0, "minor": 21 },
             "device_id": ID_1,
             "client_name": "MacBook",
             "client_version": "0.1.0",
@@ -251,7 +252,7 @@ fn golden_host_messages() {
         },
         json!({
             "type": "welcome",
-            "version": { "major": 0, "minor": 20 },
+            "version": { "major": 0, "minor": 21 },
             "host_id": ID_2,
             "host_name": "Studio",
             "host_version": "0.1.0",
@@ -491,6 +492,19 @@ fn threads_from_before_configs_get_the_default() {
     json.as_object_mut().unwrap().remove("config");
     let thread: Thread = serde_json::from_value(json).unwrap();
     assert_eq!(thread.config, RunConfig::default());
+}
+
+#[test]
+fn a_thread_names_its_parent_only_when_an_agent_started_it() {
+    let json = serde_json::to_value(thread()).unwrap();
+    assert!(json.get("parent").is_none());
+    let started = Thread {
+        parent: Some(THREAD),
+        ..thread()
+    };
+    let json = serde_json::to_value(&started).unwrap();
+    assert_eq!(json["parent"], ID_1);
+    assert_eq!(serde_json::from_value::<Thread>(json).unwrap(), started);
 }
 
 #[test]

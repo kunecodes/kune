@@ -25,7 +25,7 @@ The common types are re-exported at the crate root.
 - `PublicKey`: raw 32-byte X25519 key. `from_bytes`, `as_bytes`; `Display`, `FromStr` and serde use lowercase hex.
 - `Seq(u64)`: position in a stream. The first event is `Seq(1)`; `Seq::ZERO` means none yet. `next()`.
 - `Timestamp(i64)`: unix millis. `now()`.
-- `ProtocolVersion { major, minor }`, `CURRENT = 0.20`. `is_compatible` only compares majors; `check` returns the `VersionMismatch` error the host puts in `Rejected`.
+- `ProtocolVersion { major, minor }`, `CURRENT = 0.21`. `is_compatible` only compares majors; `check` returns the `VersionMismatch` error the host puts in `Rejected`.
 
 ## Model
 
@@ -40,7 +40,7 @@ The common types are re-exported at the crate root.
 - `Effort`: `Low`, `Medium`, `High`, `XHigh`, `Max` (`"low"` … `"xhigh"`, `"max"`, as the CLIs spell them; `as_str()`).
 - `RunConfig { model, effort, fast_mode, access }` (`#[serde(default)]`): what a thread's sessions run on; unset fields leave it to the harness. `.needs_restart(&other)`: whether a session started with one has to restart to run the other (model, effort or fast mode differ); an access change applies to a live session.
 - `ProjectIcon { media_type, data }`: an image file from a project's folder (favicon, logo, app icon); `data` is base64.
-- `Project`, `Thread` (+ `Worktree`, `ThreadStatus`, its `config: RunConfig`, and `pinned_at: Option<Timestamp>`: when it was pinned to the top of its project, left out when `None`), `Session` (+ `EndReason`). `Session::harness_session_id` is the harness's own ID, e.g. Claude's `--resume` ID.
+- `Project`, `Thread` (+ `Worktree`, `ThreadStatus`, its `config: RunConfig`, `pinned_at: Option<Timestamp>`: when it was pinned to the top of its project, and `parent: Option<ThreadId>`: the thread whose agent started it with Kune's `start_thread` tool; both left out when `None`), `Session` (+ `EndReason`). `Session::harness_session_id` is the harness's own ID, e.g. Claude's `--resume` ID.
 - `Item { id, session_id, turn_id, status, created_at, completed_at, kind }`: one timeline entry. `completed_at` is set by the host when the item completes (`None` while in progress, for items an ended session cut short, and for items stored before 0.3); it's left out of the JSON when `None`. `Item::new(session_id, turn_id, status, kind)` makes one with a fresh ID, created now. `ItemKind`: `UserMessage { content }`, `AssistantMessage { text }`, `Reasoning { text }`, `ToolCall(ToolCall)`, `Error { message }`, `Compaction(Compaction)`.
 - `Compaction { trigger, tokens_before, tokens_after }` (`#[serde(default)]`): the harness summarizing the conversation to free its context. In progress while it runs, completed with `trigger` (`CompactionTrigger`: `Auto`, `Manual`) the context before, and the harness's own count after if it has one; completed again (same ID) with `tokens_after` once the next model call measures it.
 - `ToolCall { name, title, tool: ToolKind, input, output }`. `ToolKind` is the UI category; unknown kinds decode to `Other`.
@@ -87,6 +87,7 @@ Client-chosen IDs (`CreateThread.thread_id`, `SendMessage.message_id`, both opti
 
 ### Version history
 
+- **0.21**: `Thread.parent` (`#[serde(default)]`, left out when `None`). An older client ignores it.
 - **0.20**: `SendMessage.steer` (`#[serde(default)]`, left out when `false`). An older host ignores it and refuses the message while a turn runs.
 - **0.19**: the file commands (`ListDirectory`, `SearchFiles`, `CreateEntry`, `RenameEntry`, `TrashEntry`) with `Reply::Entries` and `Reply::FileMatches`, `FileRoot`, `DirEntry`, `FileMatch`, `Stream::Files` and `HostMessage::FilesChanged`. An older host answers the commands `Unsupported` and ignores the subscription.
 - **0.18**: `Command::BrowseFolders`, `Reply::Folders`. An older host answers `Unsupported`.

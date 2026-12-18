@@ -253,6 +253,7 @@ fn host_state_tracks_projects_and_threads() {
         status: ThreadStatus::Idle,
         archived: false,
         pinned_at: None,
+        parent: None,
         config: RunConfig::default(),
         created_at: at(1),
         updated_at: at(1),

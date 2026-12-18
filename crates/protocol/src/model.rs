@@ -366,6 +366,9 @@ pub struct Thread {
     // Added in 0.16. When it was pinned to the top of its project; `None` if it isn't.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pinned_at: Option<Timestamp>,
+    // Added in 0.21. The thread whose agent started this one (Kune's `start_thread` tool).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub parent: Option<ThreadId>,
     /// Added in 0.4; older records and hosts leave it out.
     #[serde(default)]
     pub config: RunConfig,

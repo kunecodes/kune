@@ -1,11 +1,13 @@
+use std::time::Duration;
+
 use protocol::{
-    ContentBlock, HostState, Item, ItemKind, ItemStatus, Thread, ThreadId, ThreadStatus, Timestamp,
-    ToolKind,
+    ContentBlock, HarnessInfo, HostState, Item, ItemKind, ItemStatus, Thread, ThreadId,
+    ThreadStatus, Timestamp, ToolKind,
 };
 use serde::de::DeserializeOwned;
 use serde_json::{Map, Value, json};
 
-use crate::{Backend, Origin};
+use crate::{Backend, NewThread, Origin};
 
 const DEFAULT_READ_LIMIT: usize = 30;
 const MAX_READ_LIMIT: usize = 200;
@@ -45,7 +47,40 @@ const TOOLS: &[Tool] = &[
         input_schema: read_thread_schema,
         read_only: true,
     },
+    Tool {
+        name: "start_thread",
+        description: "Starts a new Kune thread in your project with a coding agent (another \
+            harness, or yours) and sends it `prompt`: to ask Codex for a review, say, or to hand \
+            off part of the work. The user may have to approve it in Kune first. The thread works \
+            on its own; call `wait_thread` with its ID for the answer. A thread started this way \
+            can't start or message others.",
+        input_schema: start_thread_schema,
+        read_only: false,
+    },
+    Tool {
+        name: "send_message",
+        description: "Sends `text` to another Kune thread as its next message, like a follow-up \
+            to a thread you started; then call `wait_thread` for the reply. Refused while that \
+            thread is still working: wait for it first. Messaging a thread you didn't start may \
+            need the user's approval.",
+        input_schema: send_message_schema,
+        read_only: false,
+    },
+    Tool {
+        name: "wait_thread",
+        description: "Waits for a Kune thread to finish its turn, up to `timeout` seconds, then \
+            gives its status and latest answer. While it's still `running`, call it again (do \
+            other work in between if you have some). `waiting` means it needs the user's approval \
+            in Kune, shown on your thread too: keep calling it, it goes on once they answer.",
+        input_schema: wait_thread_schema,
+        read_only: true,
+    },
 ];
+
+const DEFAULT_WAIT: u64 = 30;
+// Under the agents' own tool timeouts (Codex's default is 60 s), since the reply only comes
+// at the end: longer waits are polls.
+const MAX_WAIT: u64 = 50;
 
 fn no_arguments() -> Value {
     json!({ "type": "object", "properties": {} })
@@ -74,6 +109,61 @@ fn read_thread_schema() -> Value {
                 "maximum": MAX_READ_LIMIT,
                 "description": format!(
                     "How many of the latest entries (messages, tool calls, errors). Default {DEFAULT_READ_LIMIT}."
+                ),
+            },
+        },
+        "required": ["id"],
+    })
+}
+
+fn start_thread_schema() -> Value {
+    json!({
+        "type": "object",
+        "properties": {
+            "harness": {
+                "type": "string",
+                "description": "The coding agent to run: `claude_code` or `codex` (its ID or name).",
+            },
+            "prompt": { "type": "string", "description": "Its first message." },
+            "model": {
+                "type": "string",
+                "description": "One of the harness's model IDs; its default if left out.",
+            },
+            "title": {
+                "type": "string",
+                "description": "A short title for Kune's sidebar; the prompt's first line if left out.",
+            },
+            "worktree": {
+                "type": "boolean",
+                "description": "Run it in a git worktree of its own, on a new branch. Default false.",
+            },
+        },
+        "required": ["harness", "prompt"],
+    })
+}
+
+fn send_message_schema() -> Value {
+    json!({
+        "type": "object",
+        "properties": {
+            "thread_id": { "type": "string", "description": "The thread's ID." },
+            "text": { "type": "string", "description": "The message." },
+        },
+        "required": ["thread_id", "text"],
+    })
+}
+
+fn wait_thread_schema() -> Value {
+    json!({
+        "type": "object",
+        "properties": {
+            "id": { "type": "string", "description": "The thread's ID." },
+            "timeout": {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": MAX_WAIT,
+                "description": format!(
+                    "Seconds to wait at most; 0 only looks. Default {DEFAULT_WAIT}, at most {MAX_WAIT}."
                 ),
             },
         },
@@ -111,6 +201,9 @@ pub(crate) async fn call(
             "whoami" => whoami(backend, origin).await,
             "list_threads" => list_threads(backend, origin, &args).await,
             "read_thread" => read_thread(backend, &args).await,
+            "start_thread" => start_thread(backend, origin, &args).await,
+            "send_message" => send_message(backend, origin, &args).await,
+            "wait_thread" => wait_thread(backend, &args).await,
             other => Err(format!("unknown tool: {other}")),
         },
         Err(message) => Err(message),
@@ -260,6 +353,147 @@ async fn read_thread(backend: &dyn Backend, args: &Args<'_>) -> Result<Value, St
         "earlier": earlier,
         "entries": &entries[earlier..],
     }))
+}
+
+async fn start_thread(
+    backend: &dyn Backend,
+    origin: Origin,
+    args: &Args<'_>,
+) -> Result<Value, String> {
+    let wanted: String = args.required("harness")?;
+    let prompt: String = args.required("prompt")?;
+    let model: Option<String> = args.optional("model")?;
+    if prompt.trim().is_empty() {
+        return Err("invalid argument prompt: it's empty".into());
+    }
+    let state = host_state(backend).await?;
+    let harness = find_harness(&state, &wanted)?;
+    if let Some(model) = &model
+        && !harness.models.is_empty()
+        && !harness.models.iter().any(|m| m.id == *model)
+    {
+        let ids: Vec<&str> = harness.models.iter().map(|m| m.id.as_str()).collect();
+        return Err(format!(
+            "{} has no model {model}; it has: {}.",
+            harness.name,
+            ids.join(", ")
+        ));
+    }
+    let new = NewThread {
+        harness: harness.id.clone(),
+        model,
+        title: args.optional("title")?,
+        prompt,
+        worktree: args.optional("worktree")?.unwrap_or(false),
+    };
+    let thread = backend.start_thread(origin, new).await?;
+    Ok(json!({
+        "thread": thread_summary(&state, &thread),
+        "next": "It's working on it: call wait_thread with its id for the answer.",
+    }))
+}
+
+async fn send_message(
+    backend: &dyn Backend,
+    origin: Origin,
+    args: &Args<'_>,
+) -> Result<Value, String> {
+    let thread_id: ThreadId = args.required("thread_id")?;
+    let text: String = args.required("text")?;
+    if text.trim().is_empty() {
+        return Err("invalid argument text: it's empty".into());
+    }
+    backend.send_message(origin, thread_id, text).await?;
+    let state = host_state(backend).await?;
+    let thread = find_thread(&state, thread_id)?;
+    Ok(json!({
+        "thread": thread_summary(&state, thread),
+        "next": "Sent: call wait_thread with its id for the reply.",
+    }))
+}
+
+async fn wait_thread(backend: &dyn Backend, args: &Args<'_>) -> Result<Value, String> {
+    let thread_id: ThreadId = args.required("id")?;
+    let timeout = args.optional::<u64>("timeout")?.unwrap_or(DEFAULT_WAIT);
+    if timeout > MAX_WAIT {
+        return Err(format!(
+            "invalid argument timeout: at most {MAX_WAIT} seconds; call again to wait longer"
+        ));
+    }
+    find_thread(&host_state(backend).await?, thread_id)?;
+    backend
+        .settle(thread_id, Duration::from_secs(timeout))
+        .await;
+    let state = host_state(backend).await?;
+    let thread = find_thread(&state, thread_id)?;
+    let mut reply = json!({ "thread": thread_summary(&state, thread) });
+    match thread.status {
+        ThreadStatus::Running => {
+            reply["next"] = json!("Still working: call wait_thread again.");
+        }
+        ThreadStatus::AwaitingApproval => {
+            reply["next"] = json!(
+                "It's waiting for the user to approve or answer something in Kune; if you \
+                 started it, they see that on your thread too. Call wait_thread again: it goes \
+                 on once they answer, no need to ask them to tell you."
+            );
+        }
+        _ => {
+            let events = (backend.thread(thread_id).await)
+                .ok_or_else(|| format!("Couldn't read thread {thread_id}."))?;
+            let (answer, error) = latest_answer(&events.items);
+            reply["answer"] = json!(answer.map(clip));
+            if let Some(error) = error {
+                reply["error"] = json!(clip(error));
+            }
+        }
+    }
+    Ok(reply)
+}
+
+// The agent's last message, and the last error, since the user's last message.
+fn latest_answer(items: &[Item]) -> (Option<&str>, Option<&str>) {
+    let since = (items.iter())
+        .rposition(|item| matches!(item.kind, ItemKind::UserMessage { .. }))
+        .map_or(0, |at| at + 1);
+    let mut answer = None;
+    let mut error = None;
+    for item in &items[since..] {
+        match &item.kind {
+            ItemKind::AssistantMessage { text } if !text.trim().is_empty() => {
+                answer = Some(text.as_str())
+            }
+            ItemKind::Error { message } => error = Some(message.as_str()),
+            _ => {}
+        }
+    }
+    (answer, error)
+}
+
+fn find_thread(state: &HostState, thread_id: ThreadId) -> Result<&Thread, String> {
+    (state.threads.iter())
+        .find(|thread| thread.id == thread_id)
+        .ok_or_else(|| format!("No thread {thread_id} on this device."))
+}
+
+fn find_harness<'a>(state: &'a HostState, wanted: &str) -> Result<&'a HarnessInfo, String> {
+    let wanted = wanted.trim();
+    let harness = (state.harnesses.iter())
+        .find(|harness| harness.id.as_str() == wanted || harness.name.eq_ignore_ascii_case(wanted));
+    match harness {
+        Some(harness) if harness.available => Ok(harness),
+        Some(harness) => Err(format!("{} isn't installed on this device.", harness.name)),
+        None => {
+            let known: Vec<String> = (state.harnesses.iter())
+                .filter(|harness| harness.available)
+                .map(|harness| format!("{} ({})", harness.id, harness.name))
+                .collect();
+            Err(format!(
+                "No harness {wanted}; this device has: {}.",
+                known.join(", ")
+            ))
+        }
+    }
 }
 
 fn thread_summary(state: &HostState, thread: &Thread) -> Value {

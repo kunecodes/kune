@@ -1,3 +1,5 @@
+use std::{sync::Mutex, time::Duration};
+
 use protocol::{
     ContentBlock, HarnessId, HostState, Item, ItemKind, ItemStatus, Project, ProjectId, RunConfig,
     Thread, ThreadStatus, Timestamp, ToolCall, ToolKind, Worktree,
@@ -14,6 +16,9 @@ struct Fake {
     state: HostState,
     threads: Vec<ThreadState>,
     device: Device,
+    started: Mutex<Vec<NewThread>>,
+    sent: Mutex<Vec<(ThreadId, String)>>,
+    settled: Mutex<Vec<(ThreadId, Duration)>>,
 }
 
 impl Backend for Fake {
@@ -30,6 +35,40 @@ impl Backend for Fake {
         let thread = (self.threads.iter()).find(|thread| thread.thread_id == thread_id);
         let thread = thread.cloned();
         Box::pin(async move { thread })
+    }
+
+    fn start_thread(&self, origin: Origin, new: NewThread) -> McpFuture<Result<Thread, String>> {
+        let caller = self.state.threads[0].clone();
+        assert_eq!(origin.thread_id, caller.id);
+        let thread = Thread {
+            id: ThreadId::generate(),
+            title: new.title.clone().unwrap_or_else(|| new.prompt.clone()),
+            harness: new.harness.clone(),
+            status: ThreadStatus::Running,
+            parent: Some(caller.id),
+            config: RunConfig {
+                model: new.model.clone(),
+                ..RunConfig::default()
+            },
+            ..caller
+        };
+        self.started.lock().unwrap().push(new);
+        Box::pin(async move { Ok(thread) })
+    }
+
+    fn send_message(
+        &self,
+        _: Origin,
+        thread_id: ThreadId,
+        text: String,
+    ) -> McpFuture<Result<(), String>> {
+        self.sent.lock().unwrap().push((thread_id, text));
+        Box::pin(async { Ok(()) })
+    }
+
+    fn settle(&self, thread_id: ThreadId, timeout: Duration) -> McpFuture<()> {
+        self.settled.lock().unwrap().push((thread_id, timeout));
+        Box::pin(async {})
     }
 }
 
@@ -49,6 +88,7 @@ fn fake() -> (Fake, Origin) {
         status: ThreadStatus::Running,
         archived: false,
         pinned_at: None,
+        parent: None,
         config: RunConfig {
             model: Some("haiku".into()),
             ..RunConfig::default()
@@ -71,6 +111,9 @@ fn fake() -> (Fake, Origin) {
             id: DeviceId::generate(),
             name: "Studio".into(),
         },
+        started: Mutex::default(),
+        sent: Mutex::default(),
+        settled: Mutex::default(),
     };
     (fake, origin)
 }
@@ -146,7 +189,14 @@ async fn whoami_over_http() {
         .collect();
     assert_eq!(
         names,
-        vec![json!("whoami"), json!("list_threads"), json!("read_thread")]
+        [
+            "whoami",
+            "list_threads",
+            "read_thread",
+            "start_thread",
+            "send_message",
+            "wait_thread"
+        ]
     );
 
     let call = request(
@@ -255,6 +305,7 @@ fn other_thread(project_id: ProjectId, title: &str, updated_at: i64) -> Thread {
         status: ThreadStatus::Idle,
         archived: false,
         pinned_at: None,
+        parent: None,
         config: RunConfig::default(),
         created_at: Timestamp(updated_at),
         updated_at: Timestamp(updated_at),
@@ -437,6 +488,148 @@ async fn reading_a_thread() {
     assert_eq!(result["isError"], true);
     let result = call_tool(&fake, origin, "read_thread", json!({})).await;
     assert_eq!(result["content"][0]["text"], "missing argument: id");
+}
+
+fn harnesses() -> Vec<protocol::HarnessInfo> {
+    serde_json::from_value(json!([
+        {
+            "id": "claude_code", "name": "Claude Code", "available": true, "version": null,
+            "models": [{ "id": "claude-haiku-5-5", "label": "Haiku 5.5" }],
+        },
+        { "id": "codex", "name": "Codex", "available": true, "version": null, "models": [] },
+        { "id": "fake", "name": "Fake", "available": false, "version": null },
+    ]))
+    .unwrap()
+}
+
+#[tokio::test]
+async fn starting_a_thread() {
+    let (mut fake, origin) = fake();
+    fake.state.harnesses = harnesses();
+    let start = json!({ "harness": "Codex", "prompt": "Review my diff", "title": "Review" });
+    let result = call_tool(&fake, origin, "start_thread", start).await;
+    assert_eq!(result["isError"], false, "{result}");
+    let started = &result["structuredContent"]["thread"];
+    assert_eq!(started["title"], "Review");
+    assert_eq!(started["harness"], "Codex");
+    assert_eq!(started["status"], "running");
+    let new = fake.started.lock().unwrap().pop().unwrap();
+    assert_eq!(
+        new,
+        NewThread {
+            harness: HarnessId::CODEX,
+            model: None,
+            title: Some("Review".into()),
+            prompt: "Review my diff".into(),
+            worktree: false,
+        }
+    );
+
+    let refused = [
+        (
+            json!({ "harness": "claude_code", "prompt": "hi", "model": "gpt-6-luna" }),
+            "Claude Code has no model gpt-6-luna; it has: claude-haiku-5-5.",
+        ),
+        (
+            json!({ "harness": "gemini", "prompt": "hi" }),
+            "No harness gemini; this device has: claude_code (Claude Code), codex (Codex).",
+        ),
+        (
+            json!({ "harness": "fake", "prompt": "hi" }),
+            "Fake isn't installed on this device.",
+        ),
+        (
+            json!({ "harness": "codex", "prompt": " " }),
+            "invalid argument prompt: it's empty",
+        ),
+    ];
+    for (arguments, message) in refused {
+        let result = call_tool(&fake, origin, "start_thread", arguments).await;
+        assert_eq!(result["isError"], true);
+        assert_eq!(result["content"][0]["text"], message);
+    }
+    let model = json!({ "harness": "claude_code", "prompt": "hi", "model": "claude-haiku-5-5" });
+    let result = call_tool(&fake, origin, "start_thread", model).await;
+    assert_eq!(result["isError"], false, "{result}");
+    assert!(fake.started.lock().unwrap().len() == 1);
+}
+
+#[tokio::test]
+async fn messaging_and_waiting_for_a_thread() {
+    let (mut fake, origin) = fake();
+    let project_id = fake.state.projects[0].id;
+    let mut other = other_thread(project_id, "Review", 1_800_000_000_000);
+    let session_id = SessionId::generate();
+    let item = |kind| Item::new(session_id, None, ItemStatus::Completed, kind);
+    let mut events = ThreadState::new(other.id);
+    events.items = vec![
+        item(ItemKind::UserMessage {
+            content: vec![ContentBlock::Text {
+                text: "Review it".into(),
+            }],
+        }),
+        item(ItemKind::AssistantMessage {
+            text: "Looks good.".into(),
+        }),
+        item(ItemKind::UserMessage {
+            content: vec![ContentBlock::Text {
+                text: "And now?".into(),
+            }],
+        }),
+        item(ItemKind::AssistantMessage {
+            text: "Still good.".into(),
+        }),
+        item(ItemKind::Error {
+            message: "Overloaded".into(),
+        }),
+    ];
+    other.status = ThreadStatus::Errored;
+    fake.state.threads.push(other.clone());
+    fake.threads.push(events);
+    let id = json!(other.id);
+
+    let send = json!({ "thread_id": id, "text": "And now?" });
+    let result = call_tool(&fake, origin, "send_message", send).await;
+    assert_eq!(result["isError"], false, "{result}");
+    assert_eq!(
+        fake.sent.lock().unwrap().as_slice(),
+        [(other.id, "And now?".to_owned())]
+    );
+
+    let result = call_tool(&fake, origin, "wait_thread", json!({ "id": id })).await;
+    let waited = &result["structuredContent"];
+    assert_eq!(waited["thread"]["status"], "errored");
+    assert_eq!(waited["answer"], "Still good.");
+    assert_eq!(waited["error"], "Overloaded");
+    let result = call_tool(
+        &fake,
+        origin,
+        "wait_thread",
+        json!({ "id": id, "timeout": 5 }),
+    )
+    .await;
+    assert_eq!(result["isError"], false);
+    assert_eq!(
+        fake.settled.lock().unwrap().as_slice(),
+        [
+            (other.id, Duration::from_secs(30)),
+            (other.id, Duration::from_secs(5))
+        ]
+    );
+
+    fake.state.threads[1].status = ThreadStatus::Running;
+    let result = call_tool(&fake, origin, "wait_thread", json!({ "id": id })).await;
+    let waited = &result["structuredContent"];
+    assert_eq!(waited["thread"]["status"], "running");
+    assert!(waited.get("answer").is_none());
+    assert_eq!(waited["next"], "Still working: call wait_thread again.");
+
+    let long = json!({ "id": id, "timeout": 51 });
+    let result = call_tool(&fake, origin, "wait_thread", long).await;
+    assert_eq!(result["isError"], true);
+    let unknown = json!({ "id": ThreadId::generate() });
+    let result = call_tool(&fake, origin, "wait_thread", unknown).await;
+    assert_eq!(result["isError"], true);
 }
 
 #[test]

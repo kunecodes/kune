@@ -137,6 +137,7 @@ mod tests {
             status: ThreadStatus::Idle,
             archived,
             pinned_at: None,
+            parent: None,
             config: Default::default(),
             created_at: Timestamp(0),
             updated_at: Timestamp(updated_at),

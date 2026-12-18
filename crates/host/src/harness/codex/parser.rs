@@ -1318,6 +1318,8 @@ fn mcp_config(endpoint: &mcp::Endpoint) -> Value {
         json!({ "Authorization": endpoint.authorization() }),
     );
     config.insert(key("default_tools_approval_mode"), json!("approve"));
+    // Codex gives up on a tool after 60 s by default; Kune's wait for the user to approve.
+    config.insert(key("tool_timeout_sec"), json!(mcp::TOOL_TIMEOUT.as_secs()));
     Value::Object(config)
 }
 

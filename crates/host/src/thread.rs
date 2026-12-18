@@ -1,9 +1,14 @@
-use std::{collections::HashSet, path::PathBuf, sync::Arc, time::Duration};
+use std::{
+    collections::{HashMap, HashSet},
+    path::PathBuf,
+    sync::Arc,
+    time::Duration,
+};
 
 use protocol::{
-    Access, ApprovalDecision, ApprovalId, ContentBlock, EndReason, HarnessId, HostMessage, ItemId,
-    ItemStatus, RunConfig, Seq, Session, SessionId, ThreadDelta, ThreadEvent, ThreadId,
-    ThreadState, ThreadStatus, Timestamp, TurnOutcome,
+    Access, Approval, ApprovalDecision, ApprovalId, ContentBlock, EndReason, HarnessId,
+    HostMessage, ItemId, ItemKind, ItemStatus, RunConfig, Seq, Session, SessionId, ThreadDelta,
+    ThreadEvent, ThreadId, ThreadState, ThreadStatus, Timestamp, TurnOutcome,
 };
 use tokio::{
     sync::{broadcast, mpsc, oneshot},
@@ -39,6 +44,41 @@ pub(crate) enum ThreadCommand {
     SyncAccess,
 }
 
+// One of Kune's own tools asking the user, on the approval card of the session that called it.
+#[derive(Debug)]
+pub(crate) struct Ask {
+    pub session_id: SessionId,
+    // The tool's name on Kune's MCP server; what "allow for session" remembers.
+    pub tool: &'static str,
+    pub title: String,
+    pub detail: Option<String>,
+}
+
+#[derive(Debug)]
+enum Asked {
+    // Full access, or allowed for the session already.
+    Allowed,
+    Pending {
+        approval_id: ApprovalId,
+        answer: oneshot::Receiver<ApprovalDecision>,
+    },
+}
+
+// Withdraws the approval if whoever waits for it stops waiting first (the agent's call timed
+// out or its connection closed).
+struct Withdraw {
+    handle: ThreadHandle,
+    approval_id: Option<ApprovalId>,
+}
+
+impl Drop for Withdraw {
+    fn drop(&mut self) {
+        if let Some(approval_id) = self.approval_id.take() {
+            let _ = self.handle.send(Msg::Withdraw { approval_id });
+        }
+    }
+}
+
 pub(crate) struct Subscription {
     pub initial: Vec<HostMessage>,
     pub live: broadcast::Receiver<HostMessage>,
@@ -61,6 +101,13 @@ enum Msg {
     },
     State {
         reply: oneshot::Sender<ThreadState>,
+    },
+    Ask {
+        ask: Ask,
+        reply: oneshot::Sender<Result<Asked, HostError>>,
+    },
+    Withdraw {
+        approval_id: ApprovalId,
     },
 }
 
@@ -104,6 +151,8 @@ impl ThreadHandle {
             turn_requested: false,
             sent: None,
             answered: HashSet::new(),
+            asks: HashMap::new(),
+            allowed: HashSet::new(),
             stop_grace: spec.stop_grace,
             stopping: None,
             pending: None,
@@ -136,6 +185,29 @@ impl ThreadHandle {
         let (reply, rx) = oneshot::channel();
         self.send(Msg::State { reply })?;
         rx.await.map_err(|_| self.gone())
+    }
+
+    // Resolves with the user's answer, or at once when the session may go ahead without
+    // asking. Dropping the future withdraws the question (denied).
+    pub async fn ask(&self, ask: Ask) -> Result<ApprovalDecision, HostError> {
+        let (reply, rx) = oneshot::channel();
+        self.send(Msg::Ask { ask, reply })?;
+        match rx.await.map_err(|_| self.gone())?? {
+            Asked::Allowed => Ok(ApprovalDecision::Allow),
+            Asked::Pending {
+                approval_id,
+                answer,
+            } => {
+                let mut withdraw = Withdraw {
+                    handle: self.clone(),
+                    approval_id: Some(approval_id),
+                };
+                // The session ending drops the question unanswered.
+                let decision = answer.await.unwrap_or(ApprovalDecision::Deny);
+                withdraw.approval_id = None;
+                Ok(decision)
+            }
+        }
     }
 
     fn send(&self, msg: Msg) -> Result<(), HostError> {
@@ -178,6 +250,10 @@ struct Owner {
     // Approvals passed on to the harness that it hasn't resolved yet; answering one twice
     // would reach the harness twice.
     answered: HashSet<ApprovalId>,
+    // Kune's own questions on the approval card (`Ask`), answered here, not by the harness.
+    asks: HashMap<ApprovalId, (oneshot::Sender<ApprovalDecision>, &'static str)>,
+    // Kune's tools the user allowed for the running session.
+    allowed: HashSet<&'static str>,
     errored: bool,
     // What the thread record says.
     status: ThreadStatus,
@@ -229,6 +305,12 @@ impl Owner {
                 Next::Msg(Some(Msg::State { reply })) => {
                     self.flush();
                     let _ = reply.send(self.state.clone());
+                }
+                Next::Msg(Some(Msg::Ask { ask, reply })) => {
+                    let _ = reply.send(self.ask(ask).await);
+                }
+                Next::Msg(Some(Msg::Withdraw { approval_id })) => {
+                    self.answer_ask(approval_id, ApprovalDecision::Deny).await;
                 }
                 Next::Msg(None) => break,
                 Next::Output(output) => self.on_output(output).await,
@@ -370,6 +452,14 @@ impl Owner {
             ThreadCommand::ResolveApproval {
                 approval_id,
                 decision,
+                ..
+            } if self.asks.contains_key(&approval_id) => {
+                self.answer_ask(approval_id, decision).await;
+                return Ok(());
+            }
+            ThreadCommand::ResolveApproval {
+                approval_id,
+                decision,
                 answers,
             } => {
                 if !(self.state.pending_approvals.iter()).any(|a| a.id == approval_id) {
@@ -405,6 +495,72 @@ impl Owner {
             self.sync_status().await;
         }
         Ok(())
+    }
+
+    // Only the running session's agent can ask, during one of its turns. Full access, or the
+    // tool allowed for the session, goes ahead without asking.
+    async fn ask(&mut self, ask: Ask) -> Result<Asked, HostError> {
+        let Some(running) = &self.session else {
+            return Err(HostError::InvalidState("no session is running".into()));
+        };
+        if running.session.id != ask.session_id {
+            return Err(HostError::InvalidState("that session has ended".into()));
+        }
+        if running.config.access == Some(Access::FullAccess) || self.allowed.contains(ask.tool) {
+            return Ok(Asked::Allowed);
+        }
+        let name = format!("mcp__{}__{}", mcp::NAME, ask.tool);
+        let item_id = (self.state.items.iter().rev())
+            .find(|item| {
+                item.session_id == ask.session_id
+                    && item.status == ItemStatus::InProgress
+                    && matches!(&item.kind, ItemKind::ToolCall(call) if call.name == name)
+            })
+            .map(|item| item.id);
+        let approval = Approval {
+            id: ApprovalId::generate(),
+            session_id: ask.session_id,
+            item_id,
+            title: ask.title,
+            detail: ask.detail,
+            requested_at: Timestamp::now(),
+            questions: Vec::new(),
+        };
+        let approval_id = approval.id;
+        let (reply, answer) = oneshot::channel();
+        self.asks.insert(approval_id, (reply, ask.tool));
+        if let Err(error) = self.emit(ThreadEvent::ApprovalRequested(approval)).await {
+            self.asks.remove(&approval_id);
+            return Err(error);
+        }
+        Ok(Asked::Pending {
+            approval_id,
+            answer,
+        })
+    }
+
+    async fn answer_ask(&mut self, approval_id: ApprovalId, decision: ApprovalDecision) {
+        let Some((reply, tool)) = self.asks.remove(&approval_id) else {
+            return;
+        };
+        if decision == ApprovalDecision::AllowForSession {
+            self.allowed.insert(tool);
+        }
+        let event = ThreadEvent::ApprovalResolved {
+            approval_id,
+            decision,
+            at: Timestamp::now(),
+        };
+        self.emit_logged(event).await;
+        let _ = reply.send(decision);
+    }
+
+    // A turn that ends takes its questions with it, as the harnesses do theirs.
+    async fn deny_asks(&mut self) {
+        let pending: Vec<ApprovalId> = self.asks.keys().copied().collect();
+        for approval_id in pending {
+            self.answer_ask(approval_id, ApprovalDecision::Deny).await;
+        }
     }
 
     async fn stop(&mut self, reply: Reply) {
@@ -554,7 +710,13 @@ impl Owner {
             )) => {
                 tracing::warn!(thread_id = %self.thread_id, "harness sent a session event; ignored");
             }
-            Some(HarnessOutput::Event(event)) => self.emit_logged(event).await,
+            Some(HarnessOutput::Event(event)) => {
+                let turn_over = matches!(event, ThreadEvent::TurnCompleted { .. });
+                self.emit_logged(event).await;
+                if turn_over {
+                    self.deny_asks().await;
+                }
+            }
             Some(HarnessOutput::Delta(delta)) => self.buffer_delta(delta),
             Some(HarnessOutput::SessionInfo {
                 harness_session_id,
@@ -585,6 +747,9 @@ impl Owner {
         let Some(running) = self.session.take() else {
             return;
         };
+        // The reducer drops the session's approvals; their waiters get no answer, a denial.
+        self.asks.clear();
+        self.allowed.clear();
         let event = ThreadEvent::SessionEnded {
             session_id: running.session.id,
             reason,

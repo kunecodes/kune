@@ -1528,6 +1528,7 @@ mod tests {
                 status: ThreadStatus::Idle,
                 archived: false,
                 pinned_at: None,
+                parent: None,
                 config: Default::default(),
                 created_at: Timestamp(1),
                 updated_at: Timestamp(1),

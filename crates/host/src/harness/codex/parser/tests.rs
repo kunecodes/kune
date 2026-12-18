@@ -387,6 +387,7 @@ fn the_thread_gets_kunes_mcp_server() {
                 "mcp_servers.kune.url": "http://127.0.0.1:1234/mcp",
                 "mcp_servers.kune.http_headers": { "Authorization": "Bearer t" },
                 "mcp_servers.kune.default_tools_approval_mode": "approve",
+                "mcp_servers.kune.tool_timeout_sec": 600,
             }),
             "{}",
             open["method"]
