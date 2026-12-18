@@ -21,11 +21,11 @@ use markdown::Markdown;
 use model_picker::ModelPicker;
 use protocol::{
     Access, Approval, ApprovalDecision, ApprovalId, AttachmentKind, ContentBlock,
-    DEFAULT_THREAD_TITLE, ErrorCode, FileRoot, HarnessId, HarnessInfo, HostPath, Item, ItemId,
-    ItemKind, ItemStatus, NewSession, ProjectId, RunConfig, Skill, ThreadId, ThreadStatus,
+    DEFAULT_THREAD_TITLE, Effort, ErrorCode, FileRoot, HarnessId, HarnessInfo, HostPath, Item,
+    ItemId, ItemKind, ItemStatus, NewSession, ProjectId, RunConfig, Skill, ThreadId, ThreadStatus,
     ToolCall,
 };
-use settings::{ChatWidth, FollowUp, SendKey, Settings, SyncedSettings};
+use settings::{ChatWidth, FollowUp, ModelDefaults, SendKey, Settings, SyncedSettings};
 use theme::ActiveTheme;
 use ui::{
     Button, ButtonSize, ButtonVariant, Color, Icon, IconName, IconSize, InputSize, Lightbox,
@@ -379,16 +379,20 @@ impl ThreadView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        let access = cx.settings().default_access.as_deref().map(Access::parse);
+        let settings = cx.settings();
+        let defaults = (settings.default_models.get(harness.as_str()).cloned()).unwrap_or_default();
+        let config = RunConfig {
+            model: defaults.model,
+            effort: defaults.effort.as_deref().map(Effort::parse),
+            fast_mode: defaults.fast_mode,
+            access: settings.default_access.as_deref().map(Access::parse),
+        };
         let draft = Draft {
             thread_id: ThreadId::generate(),
             project_id,
             harness,
             worktree,
-            config: RunConfig {
-                access,
-                ..RunConfig::default()
-            },
+            config,
         };
         Self::build(client, Mode::Draft(draft), window, cx)
     }
@@ -2216,12 +2220,13 @@ impl ThreadView {
 
     fn model_picker(&self, radius: Pixels, cx: &mut Context<Self>) -> Option<ModelPicker> {
         let (harness, config) = self.harness_config(cx)?;
+        let id = harness.id.clone();
         let picker = ModelPicker::new("composer-model", harness, &config)
             .radius(radius)
             .slim(true)
-            .on_change(
-                cx.listener(|this, config: &RunConfig, _, cx| this.set_config(config.clone(), cx)),
-            );
+            .on_change(cx.listener(move |this, config: &RunConfig, _, cx| {
+                this.pick_model(id.clone(), config.clone(), cx)
+            }));
         if !matches!(self.mode, Mode::Draft(_)) {
             return Some(picker);
         }
@@ -2231,7 +2236,7 @@ impl ThreadView {
             .cloned()
             .collect();
         let on_switch = cx.listener(|this, (harness, config): &(HarnessId, RunConfig), _, cx| {
-            this.switch_harness(harness.clone(), config.clone(), cx);
+            this.pick_model(harness.clone(), config.clone(), cx);
         });
         Some(
             picker.switchable(harnesses, move |harness, config, window, cx| {
@@ -2255,17 +2260,30 @@ impl ThreadView {
             .map_or_else(|| draft.harness.clone(), |harness| harness.id.clone())
     }
 
-    // Makes it the default harness for new threads too.
-    fn switch_harness(&mut self, harness: HarnessId, config: RunConfig, cx: &mut Context<Self>) {
-        let Mode::Draft(draft) = &mut self.mode else {
-            return;
-        };
+    // Makes the config's model, effort and fast mode the harness's defaults for new threads. A
+    // draft also takes the harness and makes it the default one, even when it only stood in for
+    // a missing one: new drafts look their model up by the default harness.
+    pub fn pick_model(&mut self, harness: HarnessId, config: RunConfig, cx: &mut Context<Self>) {
         let id = harness.to_string();
-        cx.update_settings(|settings| settings.default_harness = id);
-        draft.harness = harness;
-        draft.config = config;
-        self.prepare(cx);
-        cx.notify();
+        let defaults = ModelDefaults {
+            model: config.model.clone(),
+            effort: config.effort.map(|effort| effort.as_str().to_owned()),
+            fast_mode: config.fast_mode,
+        };
+        let draft = match &mut self.mode {
+            Mode::Draft(draft) => {
+                draft.harness = harness;
+                true
+            }
+            Mode::Thread(_) => false,
+        };
+        cx.update_settings(|settings| {
+            if draft {
+                settings.default_harness = id.clone();
+            }
+            settings.default_models.insert(id, defaults);
+        });
+        self.set_config(config, cx);
     }
 
     fn set_config(&mut self, config: RunConfig, cx: &mut Context<Self>) {

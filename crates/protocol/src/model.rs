@@ -318,6 +318,19 @@ impl Effort {
             Effort::Unknown => "unknown",
         }
     }
+
+    pub fn parse(value: &str) -> Self {
+        [
+            Effort::Low,
+            Effort::Medium,
+            Effort::High,
+            Effort::XHigh,
+            Effort::Max,
+        ]
+        .into_iter()
+        .find(|effort| effort.as_str() == value)
+        .unwrap_or(Effort::Unknown)
+    }
 }
 
 #[derive(Clone, Default, PartialEq, Eq, Debug, Serialize, Deserialize)]

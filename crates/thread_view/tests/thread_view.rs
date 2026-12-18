@@ -16,8 +16,9 @@ use gpui::{ClipboardItem, Image, ImageFormat, TestAppContext, VisualTestContext}
 use host::{FakeHarness, Host, HostConfig};
 use identity::Identity;
 use protocol::{
-    Access, AttachmentKind, ClientMessage, Command, ContentBlock, DEFAULT_THREAD_TITLE, HarnessId,
-    HostMessage, ItemKind, ItemStatus, Project, Skill, SkillScope, ToolCall, ToolKind,
+    Access, AttachmentKind, ClientMessage, Command, ContentBlock, DEFAULT_THREAD_TITLE, Effort,
+    HarnessId, HostMessage, ItemKind, ItemStatus, Project, RunConfig, Skill, SkillScope, ToolCall,
+    ToolKind,
 };
 use settings::{DeviceSettings, FollowUp, Settings, SyncedSettings};
 use tempfile::TempDir;
@@ -768,6 +769,60 @@ async fn a_draft_on_a_missing_harness_uses_an_installed_one(cx: &mut TestAppCont
     .await;
     let thread = host_store.read_with(cx, |store, _| store.threads(project_id).active[0].clone());
     assert_eq!(thread.harness, FakeHarness::id());
+    setup.host.shutdown().await;
+}
+
+#[gpui::test]
+async fn a_picked_model_and_access_carry_into_the_next_draft(cx: &mut TestAppContext) {
+    let setup = setup(FakeHarness::with_reply("Sure"), cx).await;
+    let project_id = setup.project.id;
+    let host_store = cx.update(|cx| Client::local(cx).host_store());
+    cx.condition(&host_store, |store, _| {
+        store.harness(&FakeHarness::id()).is_some()
+    })
+    .await;
+
+    // On a harness that isn't installed, so the fake stands in for it.
+    let missing = HarnessId::new("gone");
+    let (first, cx) = cx.add_window_view(|window, cx| {
+        ThreadView::draft(Client::local(cx), project_id, missing, false, window, cx)
+    });
+    let picked = RunConfig {
+        model: Some("big".into()),
+        effort: Some(Effort::XHigh),
+        fast_mode: true,
+        access: None,
+    };
+    first.update(cx, |view, cx| {
+        view.pick_model(FakeHarness::id(), picked.clone(), cx);
+        assert!(view.cycle_access(cx));
+    });
+
+    // Through JSON, as a restart would read it.
+    let saved = cx.update(|_, cx| serde_json::to_string(cx.settings()).unwrap());
+    let restored: SyncedSettings = serde_json::from_str(&saved).unwrap();
+    let harness = HarnessId::new(restored.default_harness.clone());
+    assert_eq!(harness, FakeHarness::id());
+    cx.update(|_, cx| cx.set_global(restored));
+
+    let (second, cx) = cx.add_window_view(|window, cx| {
+        ThreadView::draft(Client::local(cx), project_id, harness, false, window, cx)
+    });
+    second.update_in(cx, |view, window, cx| view.focus_composer(window, cx));
+    cx.simulate_input("Hello");
+    cx.simulate_keystrokes("enter");
+    cx.condition(&host_store, |store, _| {
+        store.threads(project_id).active.len() == 1
+    })
+    .await;
+    let thread = host_store.read_with(cx, |store, _| store.threads(project_id).active[0].clone());
+    assert_eq!(
+        thread.config,
+        RunConfig {
+            access: Some(Access::FullAccess),
+            ..picked
+        }
+    );
     setup.host.shutdown().await;
 }
 

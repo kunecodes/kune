@@ -24,6 +24,9 @@ pub struct SyncedSettings {
     // The access new threads start with, as the protocol spells it (`full_access`); the last
     // one picked. `None` leaves it to the harness.
     pub default_access: Option<String>,
+    // By harness: the model, effort and fast mode its new threads start with; the last ones
+    // picked. A harness without an entry uses its own defaults.
+    pub default_models: BTreeMap<String, ModelDefaults>,
     // The model short text (titles, commit messages) is written with. `None` leaves it to
     // whatever asks.
     pub text_generation_model: Option<ModelRef>,
@@ -109,6 +112,15 @@ pub struct ModelRef {
     pub model: String,
 }
 
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ModelDefaults {
+    pub model: Option<String>,
+    // As the protocol spells it (`xhigh`).
+    pub effort: Option<String>,
+    pub fast_mode: bool,
+}
+
 impl Default for SyncedSettings {
     fn default() -> Self {
         Self {
@@ -119,6 +131,7 @@ impl Default for SyncedSettings {
             default_worktree: false,
             starred_models: Vec::new(),
             default_access: None,
+            default_models: BTreeMap::new(),
             text_generation_model: None,
             time_format: TimeFormat::default(),
             chat_width: ChatWidth::default(),

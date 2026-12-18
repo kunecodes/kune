@@ -160,6 +160,7 @@ The [`model_picker`](model_picker.md) crate's `ModelPicker` with its slim chip, 
 
 - Each change calls `on_change` with the whole new config. A draft keeps it and creates its thread with it; a thread sends `Client::set_thread_config` (an error shows under the composer). The host restarts the thread's session with it at the next message.
 - A draft's picker is `switchable` over every installed harness, so it lists all their models (a tab each) and picking another harness's model switches the draft to it, with the config fitted there. The harness picked becomes `settings.default_harness`, which new drafts start on. A thread keeps its harness, so its picker lists only that harness's models.
+- The model, effort and fast mode picked, in a draft or a thread, become that harness's entry in `settings.default_models`, which a new draft on it starts with. `.pick_model(harness, config, cx)` (pub) does all of this.
 
 ## Access
 
