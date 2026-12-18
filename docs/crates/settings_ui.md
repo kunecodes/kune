@@ -67,6 +67,7 @@ A `bare` `ui::Modal`, `XLarge` (960px) by 640px (both clamped to the window), sp
 | Agents | Chats | Text generation | `ModelPicker` (model only), see [Chats](#chats) | `settings.text_generation_model` |
 | Agents | Chats | Generate thread titles | `Switch` | `settings.generate_titles` |
 | Agents | Chats | Send messages with | `Select`: "Enter" or "Ctrl+Enter" ("Cmd+Enter" on macOS); the description says what adds a line | `settings.send_key` |
+| Agents | Chats | While the agent works | `Select`: "Queue", "Steer", "Interrupt"; the description says what each does | `settings.follow_up` |
 | Agents | Chats | Expand tool calls | `Switch` | `settings.expand_tool_calls` |
 | Agents | Chats | Show reasoning | `Switch` | `settings.show_reasoning` |
 | Agents | Chats | Show elapsed time | `Switch` | `settings.show_elapsed_time` |
@@ -75,7 +76,7 @@ A `bare` `ui::Modal`, `XLarge` (960px) by 640px (both clamped to the window), sp
 | Developer | Files | Settings file | Open: `settings::ensure_settings_file` then `open_with_system` | — |
 | Developer | Files | Data folder | Open: `open_with_system(paths::home_dir())` | — |
 
-Appearance is split into sections: General (Theme, Time format), Chat (Chat width, Chat font size) and Sidebar (Show project icons). Chats: General (Text generation, Generate thread titles), Composer (Send messages with) and Timeline (Expand tool calls, Show reasoning, Show elapsed time).
+Appearance is split into sections: General (Theme, Time format), Chat (Chat width, Chat font size) and Sidebar (Show project icons). Chats: General (Text generation, Generate thread titles), Composer (Send messages with, While the agent works) and Timeline (Expand tool calls, Show reasoning, Show elapsed time).
 
 Everything lives in `categories.rs`. To add a setting, add an `Item` to its category in `Category::items(cx)`: `Item::new(label, keywords, row)` (`.section(name)` puts it in that section's card), where `row` builds the whole row, usually with the `row(label, description, control)` helper, or `setting_row(label, description, modified, reset, control)` for a setting with a default (it adds the reset dot). A boolean setting is `switch_row(label, description, get, set, cx)`. Items built at runtime use `Item::build(label, keywords, row)` and `.in_section(Option<_>)`; consecutive items with the same `section` share one card. A new category is a `Category` variant (label, description, icon, items) listed in a `Group` in `GROUPS`.
 

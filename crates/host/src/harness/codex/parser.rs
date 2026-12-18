@@ -118,6 +118,8 @@ struct Turn {
     // ID, which is held back until it's known to be different.
     finals: Vec<String>,
     held: HashSet<String>,
+    // Messages for this turn, waiting for Codex to name it.
+    steers: Vec<Vec<Value>>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -240,6 +242,51 @@ impl Parser {
         actions
     }
 
+    // Into the running turn with `turn/steer` once Codex has named it, as typed (commands
+    // aren't run mid-turn). With no turn it's an ordinary message.
+    pub(super) fn steer(&mut self, id: ItemId, content: Vec<ContentBlock>) -> Actions {
+        let Some(turn_id) = self.turn.as_ref().map(|turn| turn.id) else {
+            return self.send(id, content);
+        };
+        let mut actions = Actions::default();
+        for asked in std::mem::take(&mut self.questions) {
+            actions.event(resolved(asked.id, ApprovalDecision::Deny));
+        }
+        let input = wire::user_input(&content);
+        let item = Item {
+            id,
+            ..self.item(
+                turn_id,
+                ItemStatus::Completed,
+                ItemKind::UserMessage { content },
+            )
+        };
+        actions.event(ThreadEvent::ItemCompleted(item));
+        if let Some(turn) = &mut self.turn {
+            turn.steers.push(input);
+        }
+        self.send_steers(&mut actions);
+        actions
+    }
+
+    fn send_steers(&mut self, actions: &mut Actions) {
+        let Some(turn) = &mut self.turn else {
+            return;
+        };
+        let (Some(codex_id), Some(thread_id)) = (turn.codex_id.clone(), self.thread_id.clone())
+        else {
+            return;
+        };
+        for input in std::mem::take(&mut turn.steers) {
+            let params = json!({
+                "threadId": thread_id,
+                "expectedTurnId": codex_id,
+                "input": input,
+            });
+            self.request(Request::Steer(input), "turn/steer", params, actions);
+        }
+    }
+
     fn run(&mut self, queued: Queued, actions: &mut Actions) {
         match queued {
             Queued::Turn(input) => self.start_turn(input, actions),
@@ -345,6 +392,7 @@ impl Parser {
                 {
                     turn.codex_id = codex_id.map(str::to_owned);
                 }
+                self.send_steers(actions);
                 self.send_interrupt(actions);
             }
             // The turn ended before the answer reached it.
@@ -698,6 +746,7 @@ impl Parser {
                 if turn.codex_id.is_none() {
                     turn.codex_id = codex_id;
                 }
+                self.send_steers(actions);
                 self.send_interrupt(actions);
             }
             "item/started" => self.item_started(&params["item"], actions),
@@ -1082,6 +1131,7 @@ impl Parser {
                 processes: HashMap::new(),
                 finals: Vec::new(),
                 held: HashSet::new(),
+                steers: Vec::new(),
             });
         }
         self.turn.as_mut().expect("set above")
@@ -1173,6 +1223,7 @@ impl Protocol for Parser {
     fn input(&mut self, input: HarnessInput) -> Actions {
         match input {
             HarnessInput::UserMessage { id, content } => self.send(id, content),
+            HarnessInput::Steer { id, content } => self.steer(id, content),
             HarnessInput::Interrupt => self.interrupt(),
             HarnessInput::SetAccess(access) => self.set_access(access),
             HarnessInput::ResolveApproval {

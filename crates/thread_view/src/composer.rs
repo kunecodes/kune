@@ -218,8 +218,14 @@ pub(crate) fn attach_button(
 }
 
 pub(crate) enum SendMode {
-    Send { enabled: bool, sending: bool },
-    Stop { keys: Option<SharedString> },
+    Send {
+        enabled: bool,
+        sending: bool,
+        label: &'static str,
+    },
+    Stop {
+        keys: Option<SharedString>,
+    },
 }
 
 pub(crate) fn send_button(
@@ -231,7 +237,11 @@ pub(crate) fn send_button(
     let colors = &cx.theme().colors;
     let accent = colors.accent;
     let (id, enabled, icon, tooltip): (ElementId, _, _, _) = match mode {
-        SendMode::Send { enabled, sending } => {
+        SendMode::Send {
+            enabled,
+            sending,
+            label,
+        } => {
             let color = if enabled {
                 colors.accent_fg
             } else {
@@ -245,7 +255,7 @@ pub(crate) fn send_button(
                     .text_color(color)
                     .into_any_element()
             };
-            let tooltip = Tooltip::new("Send").keybinding("enter");
+            let tooltip = Tooltip::new(label).keybinding("enter");
             ("composer-send".into(), enabled && !sending, icon, tooltip)
         }
         SendMode::Stop { keys } => {

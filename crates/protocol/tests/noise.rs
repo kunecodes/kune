@@ -168,6 +168,7 @@ fn ik_handshake_then_framed_messages() {
                 text: "x".repeat(200_000),
             }],
             message_id: None,
+            steer: false,
         },
     };
     for message in [small, large] {

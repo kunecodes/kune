@@ -114,6 +114,7 @@ mod tests {
                 thread_id,
                 content: Vec::new(),
                 message_id: Some(ItemId::generate()),
+                steer: false,
             },
             Command::Interrupt { thread_id },
             Command::StopThread { thread_id },

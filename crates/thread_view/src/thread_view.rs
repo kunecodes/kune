@@ -20,10 +20,10 @@ use markdown::Markdown;
 use model_picker::ModelPicker;
 use protocol::{
     Access, Approval, ApprovalDecision, ApprovalId, AttachmentKind, ContentBlock,
-    DEFAULT_THREAD_TITLE, FileRoot, HarnessId, HarnessInfo, HostPath, Item, ItemId, ItemKind,
-    ItemStatus, ProjectId, RunConfig, Skill, ThreadId,
+    DEFAULT_THREAD_TITLE, ErrorCode, FileRoot, HarnessId, HarnessInfo, HostPath, Item, ItemId,
+    ItemKind, ItemStatus, ProjectId, RunConfig, Skill, ThreadId, ThreadStatus,
 };
-use settings::{ChatWidth, SendKey, Settings, SyncedSettings};
+use settings::{ChatWidth, FollowUp, SendKey, Settings, SyncedSettings};
 use theme::ActiveTheme;
 use ui::{
     Button, ButtonSize, ButtonVariant, Color, Icon, IconName, IconSize, InputSize, Lightbox,
@@ -109,6 +109,18 @@ struct Attempt {
     draft: Option<Draft>,
     outgoing: Outgoing,
     title: Option<AutoTitle>,
+    // Into the running turn (see `SendMessage`).
+    steer: bool,
+    // Taken from the queue, so it goes back there if the agent turns out to be busy.
+    queued: bool,
+}
+
+// Sent while the agent works, waiting for its turn to end.
+struct Queued {
+    id: usize,
+    outgoing: Outgoing,
+    // Interrupted the turn to go next, ahead of the ones that wait.
+    first: bool,
 }
 
 // What a send takes out of the composer, and puts back if it fails.
@@ -155,6 +167,22 @@ impl Outgoing {
             });
         blocks.extend(attachments);
         blocks
+    }
+
+    // Commands run as a turn of their own, so they never steer.
+    fn is_command(&self) -> bool {
+        command_menu::leading(self.draft.value().trim_start()).is_some()
+    }
+
+    fn preview(&self) -> String {
+        let text = self.draft.value().trim();
+        match text.lines().next() {
+            Some(line) => line.to_owned(),
+            None => match &self.attachments[..] {
+                [one] => one.name.to_string(),
+                many => format!("{} attachments", many.len()),
+            },
+        }
     }
 
     fn title(&self) -> Option<String> {
@@ -239,6 +267,13 @@ pub struct ThreadView {
     sending: bool,
     // Sent without a reply, so it may or may not be on the host.
     unconfirmed: Option<Attempt>,
+    // Sent while the agent worked; the first goes once it's done.
+    queue: Vec<Queued>,
+    next_queued: usize,
+    // A queued message failed: the queue waits for the user.
+    queue_held: bool,
+    // Steered into the turn, until the agent takes them in.
+    steering: Vec<(ItemId, String)>,
     error: Option<SharedString>,
     // In the composer, to go with the next message.
     attachments: Vec<Pending>,
@@ -380,9 +415,13 @@ impl ThreadView {
             ),
             cx.observe(&host_store, |this, _, cx| {
                 this.confirm_sent(cx);
+                this.drain_queue(cx);
                 cx.notify()
             }),
-            cx.observe(&status, |_, _, cx| cx.notify()),
+            cx.observe(&status, |this, _, cx| {
+                this.drain_queue(cx);
+                cx.notify()
+            }),
             cx.observe_global::<SyncedSettings>(|this, cx| {
                 let submit_on_enter = cx.settings().send_key == SendKey::Enter;
                 (this.composer).update(cx, |input, _| input.set_submit_on_enter(submit_on_enter));
@@ -461,6 +500,10 @@ impl ThreadView {
             last_approval: None,
             sending: false,
             unconfirmed: None,
+            queue: Vec::new(),
+            next_queued: 0,
+            queue_held: false,
+            steering: Vec::new(),
             error: None,
             attachments: Vec::new(),
             next_attachment: 0,
@@ -481,6 +524,7 @@ impl ThreadView {
                 (this.answering).retain(|id| pending.iter().any(|a| a.id == *id));
                 this.sync_blocks(cx);
                 this.confirm_sent(cx);
+                this.drain_queue(cx);
                 cx.notify();
             }),
             cx.subscribe(&store, Self::on_store_event),
@@ -655,13 +699,18 @@ impl ThreadView {
     }
 
     // The motion of the "Worked for" fold around block `ix`, for its rows.
-    fn worked_motion(&self, ix: usize) -> Option<Motion> {
+    // Messages show with the fold closed too, so they don't move with it.
+    fn worked_motion(&self, ix: usize, items: &[Item]) -> Option<Motion> {
         if !self.motion.keys().any(|fold| matches!(fold, Fold::Turn(_))) {
             return None;
         }
         let block = self.blocks.get(ix)?;
-        if let Block::Worked { .. } = block {
-            return None;
+        match block {
+            Block::Worked { .. } => return None,
+            Block::Item(item) if matches!(items[*item].kind, ItemKind::UserMessage { .. }) => {
+                return None;
+            }
+            _ => {}
         }
         let range = block.items();
         let header = self.blocks[..ix]
@@ -811,28 +860,45 @@ impl ThreadView {
             .is_some_and(|store| store.read(cx).active_turn().is_some())
     }
 
+    // A turn runs, or one was asked for and hasn't started yet; the host refuses an ordinary
+    // message meanwhile.
+    fn agent_working(&self, cx: &App) -> bool {
+        let Some(thread_id) = self.thread_id() else {
+            return false;
+        };
+        let status = (self.host_store.read(cx).thread(thread_id)).map(|thread| thread.status);
+        self.turn_running(cx)
+            || matches!(
+                status,
+                Some(ThreadStatus::Running | ThreadStatus::AwaitingApproval)
+            )
+    }
+
+    // What's sent now follows `settings.follow_up` instead of going as the next message.
+    fn follows_up(&self, cx: &App) -> bool {
+        self.thread_id().is_some() && (!self.queue.is_empty() || self.agent_working(cx))
+    }
+
+    fn has_draft(&self, cx: &App) -> bool {
+        !self.attachments.is_empty() || !self.composer.read(cx).value().trim().is_empty()
+    }
+
     // Every attachment must be uploaded first; one that failed has to go before sending. While
-    // the host is away the draft stays, but nothing goes.
+    // the host is away the draft stays, but nothing goes. While the agent works it's sent as
+    // `settings.follow_up` says.
     pub fn can_send(&self, cx: &App) -> bool {
         let connected = matches!(self.status.read(cx), ConnectionStatus::Connected { .. });
         let attachments_ready = (self.attachments.iter())
             .all(|pending| matches!(pending.state, PendingState::Ready(_)));
-        let something =
-            !self.attachments.is_empty() || !self.composer.read(cx).value().trim().is_empty();
         connected
             && !self.sending
             && self.unconfirmed.is_none()
-            && !self.turn_running(cx)
             && attachments_ready
-            && something
+            && self.has_draft(cx)
     }
 
-    // Typing goes on during a turn, but sending waits for it to end: the host refuses
-    // `SendMessage` while a turn runs.
-    fn send(&mut self, cx: &mut Context<Self>) {
-        if !self.can_send(cx) {
-            return;
-        }
+    // Takes the message out of the composer.
+    fn take_outgoing(&mut self, cx: &mut Context<Self>) -> Outgoing {
         let outgoing = Outgoing {
             draft: self.composer.read(cx).snapshot(),
             attachments: std::mem::take(&mut self.attachments),
@@ -846,6 +912,44 @@ impl ThreadView {
                     .insert(attachment.path.clone(), Thumbnail::Ready(preview.clone()));
             }
         }
+        self.composer
+            .update(cx, |composer, cx| composer.set_text("", cx));
+        self.error = None;
+        self.list.set_follow_mode(FollowMode::Tail);
+        outgoing
+    }
+
+    // While the agent works: queued for after its turn (commands always are), steered into the
+    // turn, or put first in the queue and the turn stopped.
+    fn send(&mut self, cx: &mut Context<Self>) {
+        if !self.can_send(cx) {
+            return;
+        }
+        self.queue_held = false;
+        let follow_up = self.follows_up(cx).then(|| cx.settings().follow_up);
+        let outgoing = self.take_outgoing(cx);
+        let steer = match follow_up {
+            None => false,
+            Some(FollowUp::Steer) if !outgoing.is_command() && self.queue.is_empty() => true,
+            Some(FollowUp::Interrupt) => {
+                let index = (self.queue.iter())
+                    .take_while(|queued| queued.first)
+                    .count();
+                self.enqueue(index, outgoing, true);
+                if self.turn_running(cx) {
+                    self.interrupt_turn(cx);
+                }
+                self.drain_queue(cx);
+                cx.notify();
+                return;
+            }
+            Some(_) => {
+                self.enqueue(self.queue.len(), outgoing, false);
+                self.drain_queue(cx);
+                cx.notify();
+                return;
+            }
+        };
         let attempt = match &self.mode {
             Mode::Draft(draft) => {
                 let draft = Draft {
@@ -858,22 +962,139 @@ impl ThreadView {
                     title: outgoing.auto_title(&draft.harness),
                     draft: Some(draft),
                     outgoing,
+                    steer: false,
+                    queued: false,
                 }
             }
             Mode::Thread(opened) => Attempt {
                 thread_id: opened.thread_id,
                 message_id: ItemId::generate(),
-                title: self.auto_title(opened, &outgoing, cx),
+                title: (!steer)
+                    .then(|| self.auto_title(opened, &outgoing, cx))
+                    .flatten(),
                 draft: None,
                 outgoing,
+                steer,
+                queued: false,
             },
         };
+        self.try_send(attempt, cx);
+    }
 
-        self.composer
-            .update(cx, |composer, cx| composer.set_text("", cx));
-        self.error = None;
+    fn enqueue(&mut self, index: usize, outgoing: Outgoing, first: bool) {
+        let id = self.next_queued;
+        self.next_queued += 1;
+        let queued = Queued {
+            id,
+            outgoing,
+            first,
+        };
+        self.queue.insert(index, queued);
+    }
+
+    // The first queued message goes once the agent is done and nothing else is on its way.
+    fn drain_queue(&mut self, cx: &mut Context<Self>) {
+        let Mode::Thread(opened) = &self.mode else {
+            return;
+        };
+        if !self.steering.is_empty() {
+            let items = opened.store.read(cx).items();
+            let working = self.agent_working(cx);
+            (self.steering).retain(|(id, _)| working && !items.iter().any(|item| item.id == *id));
+        }
+        let idle = !self.queue_held
+            && !opened.store.read(cx).is_loading()
+            && self.client.is_connected()
+            && !self.sending
+            && self.unconfirmed.is_none()
+            && !self.agent_working(cx);
+        if self.queue.is_empty() || !idle {
+            return;
+        }
+        let thread_id = opened.thread_id;
+        let queued = self.queue.remove(0);
+        let attempt = Attempt {
+            thread_id,
+            message_id: ItemId::generate(),
+            draft: None,
+            outgoing: queued.outgoing,
+            title: None,
+            steer: false,
+            queued: true,
+        };
         self.list.set_follow_mode(FollowMode::Tail);
         self.try_send(attempt, cx);
+    }
+
+    // How many messages wait for the agent's turn to end.
+    pub fn queued(&self) -> usize {
+        self.queue.len()
+    }
+
+    pub(crate) fn remove_queued(&mut self, id: usize, cx: &mut Context<Self>) {
+        self.queue.retain(|queued| queued.id != id);
+        self.queue_held = false;
+        self.drain_queue(cx);
+        cx.notify();
+    }
+
+    // Into the running turn now, instead of after it.
+    pub(crate) fn steer_queued(&mut self, id: usize, cx: &mut Context<Self>) {
+        let Some(thread_id) = self.thread_id() else {
+            return;
+        };
+        if self.sending || self.unconfirmed.is_some() || !self.turn_running(cx) {
+            return;
+        }
+        let Some(index) = self.queue.iter().position(|queued| queued.id == id) else {
+            return;
+        };
+        let queued = self.queue.remove(index);
+        let attempt = Attempt {
+            thread_id,
+            message_id: ItemId::generate(),
+            draft: None,
+            outgoing: queued.outgoing,
+            title: None,
+            steer: true,
+            queued: true,
+        };
+        self.list.set_follow_mode(FollowMode::Tail);
+        self.try_send(attempt, cx);
+    }
+
+    // Above the composer, in the shelf: what each says, and steering or removing it.
+    fn queue_items(&self, cx: &mut Context<Self>) -> Vec<ShelfItem> {
+        let can_steer = self.turn_running(cx) && !self.sending && self.unconfirmed.is_none();
+        // Already with the agent, so they can't be taken back.
+        let steering = (self.steering.iter())
+            .map(|(_, preview)| ShelfItem::new(IconName::Clock, preview.clone()));
+        let queued = (self.queue.iter()).map(|queued| {
+            let id = queued.id;
+            let steer = (can_steer && !queued.outgoing.is_command()).then(|| {
+                Button::new(("queued-steer", id))
+                    .icon(IconName::ArrowUp)
+                    .size(ButtonSize::XSmall)
+                    .variant(ButtonVariant::Ghost)
+                    .on_click(cx.listener(move |this, _, _, cx| this.steer_queued(id, cx)))
+                    .with_tooltip(Tooltip::new("Send now").side(ui::Side::Top))
+            });
+            let remove = Button::new(("queued-remove", id))
+                .icon(IconName::WindowClose)
+                .size(ButtonSize::XSmall)
+                .variant(ButtonVariant::Ghost)
+                .on_click(cx.listener(move |this, _, _, cx| this.remove_queued(id, cx)))
+                .with_tooltip(Tooltip::new("Remove").side(ui::Side::Top));
+            ShelfItem::new(IconName::Clock, queued.outgoing.preview()).end(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(2.))
+                    .children(steer)
+                    .child(remove),
+            )
+        });
+        steering.chain(queued).collect()
     }
 
     fn auto_title(&self, opened: &Opened, outgoing: &Outgoing, cx: &App) -> Option<AutoTitle> {
@@ -923,8 +1144,13 @@ impl ThreadView {
             return;
         }
         let content = attempt.outgoing.content();
-        let sent =
-            (self.client).send_message(attempt.thread_id, content, Some(attempt.message_id), cx);
+        let sent = (self.client).send_message(
+            attempt.thread_id,
+            content,
+            Some(attempt.message_id),
+            attempt.steer,
+            cx,
+        );
         cx.spawn(async move |this, cx| {
             let result = sent.await;
             this.update(cx, |this, cx| match result {
@@ -957,9 +1183,13 @@ impl ThreadView {
 
     fn sent(&mut self, attempt: Attempt, cx: &mut Context<Self>) {
         self.sending = false;
+        if attempt.steer {
+            (self.steering).push((attempt.message_id, attempt.outgoing.preview()));
+        }
         if let Some(title) = attempt.title {
             auto_title(self.client.clone(), attempt.thread_id, title, cx);
         }
+        self.drain_queue(cx);
         cx.notify();
     }
 
@@ -975,7 +1205,24 @@ impl ThreadView {
             cx.notify();
             return;
         }
+        // The agent started again before it got there (its status hadn't caught up): it waits
+        // for this turn instead.
+        let busy =
+            matches!(&err, ClientError::Command(error) if error.code == ErrorCode::InvalidState);
+        if attempt.queued && !attempt.steer && busy && self.agent_working(cx) {
+            self.enqueue(0, attempt.outgoing, true);
+            cx.notify();
+            return;
+        }
         tracing::warn!(target = ?self.target(), "couldn't send the message: {err}");
+        // Kept first in the queue, which waits until the user does something about it.
+        if attempt.queued {
+            self.error = Some(err.to_string().into());
+            self.enqueue(0, attempt.outgoing, true);
+            self.queue_held = true;
+            cx.notify();
+            return;
+        }
         self.error = Some(err.to_string().into());
         self.restore(attempt.outgoing, cx);
     }
@@ -1931,7 +2178,7 @@ impl ThreadView {
             }
             None => row.into_any_element(),
         };
-        match self.worked_motion(ix) {
+        match self.worked_motion(ix, items) {
             Some(motion) => {
                 let key = Measured::Row(items[block.items().start].id);
                 motion::reveal(row, key, motion, now, &self.heights)
@@ -2117,10 +2364,15 @@ impl ThreadView {
             .filter(|_| self.thread_id().is_some())
             .and_then(|store| Some(store.pending_approvals().first()?.id));
         let loaded = store.is_some_and(|store| !store.is_loading());
-        let motion = self.arrivals.card(pending, loaded, !cx.reduce_motion());
+        // The card's motion moves the whole shelf, queued messages too, so they hold it still.
+        let animate = !cx.reduce_motion() && self.queue.is_empty() && self.steering.is_empty();
+        let motion = self.arrivals.card(pending, loaded, animate);
         let leaving = matches!(motion, CardMotion::Leaving(_));
         let card = self.approval_card(leaving, window, cx);
-        let shelf = Shelf::new().tuck(composer::SHELF_TUCK).children(card);
+        let shelf = Shelf::new()
+            .tuck(composer::SHELF_TUCK)
+            .children(self.queue_items(cx))
+            .children(card);
         div()
             .flex()
             .flex_col()
@@ -2173,14 +2425,22 @@ impl ThreadView {
         let frame = (self.shape).frame(self.composer.read(cx), has_attachments, window, cx);
         let focused = self.composer.focus_handle(cx).is_focused(window);
 
-        let mode = if self.turn_running(cx) {
+        // While a turn runs it's Stop until there's something to send.
+        let mode = if self.turn_running(cx) && !self.has_draft(cx) {
             SendMode::Stop {
                 keys: keymap::keys_for(&Interrupt, cx),
             }
         } else {
+            let label = match self.follows_up(cx).then(|| cx.settings().follow_up) {
+                None => "Send",
+                Some(FollowUp::Queue) => "Queue",
+                Some(FollowUp::Steer) => "Steer",
+                Some(FollowUp::Interrupt) => "Stop and send",
+            };
             SendMode::Send {
                 enabled: self.can_send(cx),
                 sending: self.sending,
+                label,
             }
         };
         let stop = matches!(mode, SendMode::Stop { .. });

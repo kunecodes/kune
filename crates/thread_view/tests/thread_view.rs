@@ -19,7 +19,7 @@ use protocol::{
     Access, AttachmentKind, ClientMessage, Command, ContentBlock, DEFAULT_THREAD_TITLE, HarnessId,
     HostMessage, ItemKind, ItemStatus, Project, Skill, SkillScope,
 };
-use settings::{DeviceSettings, Settings, SyncedSettings};
+use settings::{DeviceSettings, FollowUp, Settings, SyncedSettings};
 use tempfile::TempDir;
 use theme::Theme;
 use thread_view::{
@@ -793,6 +793,145 @@ async fn approvals_are_answered_from_the_view(cx: &mut TestAppContext) {
         store.items().len() == 8 && store.active_turn().is_none()
     })
     .await;
+    setup.host.shutdown().await;
+}
+
+// A thread on a harness that holds each turn open until it's interrupted, with "First" sent
+// and its turn running.
+async fn busy_thread(
+    follow_up: FollowUp,
+    cx: &mut TestAppContext,
+) -> (
+    Setup,
+    gpui::Entity<ThreadView>,
+    gpui::Entity<client::ThreadStore>,
+    protocol::ThreadId,
+    &mut VisualTestContext,
+) {
+    let setup = setup(FakeHarness::with_reply("Working").holding(), cx).await;
+    cx.update(|cx| cx.update_settings(|settings| settings.follow_up = follow_up));
+    let thread = cx
+        .update(|cx| {
+            Client::local(cx).create_thread(
+                setup.project.id,
+                FakeHarness::id(),
+                None,
+                false,
+                Default::default(),
+                cx,
+            )
+        })
+        .await
+        .unwrap();
+    let host_store = cx.update(|cx| Client::local(cx).host_store());
+    cx.condition(&host_store, |store, _| store.thread(thread.id).is_some())
+        .await;
+    let (view, cx) =
+        cx.add_window_view(|window, cx| ThreadView::new(Client::local(cx), thread.id, window, cx));
+    let store = view.read_with(cx, |view, _| view.store().unwrap().clone());
+    cx.condition(&store, |store, _| !store.is_loading()).await;
+    view.update_in(cx, |view, window, cx| view.focus_composer(window, cx));
+    cx.simulate_input("First");
+    cx.simulate_keystrokes("enter");
+    cx.condition(&store, |store, _| {
+        store.items().len() == 2 && store.active_turn().is_some()
+    })
+    .await;
+    (setup, view, store, thread.id, cx)
+}
+
+fn user_texts(
+    store: &gpui::Entity<client::ThreadStore>,
+    cx: &mut VisualTestContext,
+) -> Vec<String> {
+    store.read_with(cx, |store, _| {
+        (store.items().iter())
+            .filter_map(|item| match &item.kind {
+                ItemKind::UserMessage { content } => Some(
+                    (content.iter())
+                        .filter_map(|block| match block {
+                            ContentBlock::Text { text } => Some(text.as_str()),
+                            _ => None,
+                        })
+                        .collect(),
+                ),
+                _ => None,
+            })
+            .collect()
+    })
+}
+
+async fn interrupt(thread_id: protocol::ThreadId, cx: &mut VisualTestContext) {
+    cx.update(|_, cx| Client::local(cx).interrupt(thread_id, cx))
+        .await
+        .unwrap();
+}
+
+#[gpui::test]
+async fn a_message_sent_during_a_turn_waits_for_it_to_end(cx: &mut TestAppContext) {
+    let (setup, view, store, thread_id, cx) = busy_thread(FollowUp::Queue, cx).await;
+
+    cx.simulate_input("Second");
+    cx.simulate_keystrokes("enter");
+    cx.simulate_input("Third");
+    cx.simulate_keystrokes("enter");
+    settle(cx);
+    assert_eq!(view.read_with(cx, |view, _| view.queued()), 2);
+    assert_eq!(user_texts(&store, cx), ["First"]);
+
+    interrupt(thread_id, cx).await;
+    cx.condition(&store, |store, _| {
+        store.items().len() == 4 && store.active_turn().is_some()
+    })
+    .await;
+    assert_eq!(user_texts(&store, cx), ["First", "Second"]);
+    assert_eq!(view.read_with(cx, |view, _| view.queued()), 1);
+
+    interrupt(thread_id, cx).await;
+    cx.condition(&store, |store, _| {
+        store.items().len() == 6 && store.active_turn().is_some()
+    })
+    .await;
+    assert_eq!(user_texts(&store, cx), ["First", "Second", "Third"]);
+    assert_eq!(view.read_with(cx, |view, _| view.queued()), 0);
+    interrupt(thread_id, cx).await;
+    setup.host.shutdown().await;
+}
+
+#[gpui::test]
+async fn a_steered_message_goes_into_the_running_turn(cx: &mut TestAppContext) {
+    let (setup, view, store, thread_id, cx) = busy_thread(FollowUp::Steer, cx).await;
+
+    cx.simulate_input("Also this");
+    cx.simulate_keystrokes("enter");
+    cx.condition(&store, |store, _| store.items().len() == 3)
+        .await;
+    assert_eq!(view.read_with(cx, |view, _| view.queued()), 0);
+    store.read_with(cx, |store, _| {
+        let turn = store.active_turn().expect("still running").turn_id;
+        assert_eq!(store.items()[2].turn_id, Some(turn));
+        assert_eq!(store.items()[0].turn_id, Some(turn));
+    });
+    assert_eq!(user_texts(&store, cx), ["First", "Also this"]);
+    interrupt(thread_id, cx).await;
+    setup.host.shutdown().await;
+}
+
+#[gpui::test]
+async fn an_interrupting_message_stops_the_turn_and_goes_next(cx: &mut TestAppContext) {
+    let (setup, _view, store, thread_id, cx) = busy_thread(FollowUp::Interrupt, cx).await;
+
+    cx.simulate_input("Do this instead");
+    cx.simulate_keystrokes("enter");
+    cx.condition(&store, |store, _| {
+        store.items().len() == 4 && store.active_turn().is_some()
+    })
+    .await;
+    store.read_with(cx, |store, _| {
+        assert_eq!(store.items()[1].status, ItemStatus::Interrupted);
+    });
+    assert_eq!(user_texts(&store, cx), ["First", "Do this instead"]);
+    interrupt(thread_id, cx).await;
     setup.host.shutdown().await;
 }
 

@@ -146,6 +146,12 @@ pub enum HarnessInput {
         id: ItemId,
         content: Vec<ContentBlock>,
     },
+    // A message for the running turn, which the agent reads after its next tool call; its item
+    // goes in that turn. Only sent while a turn runs.
+    Steer {
+        id: ItemId,
+        content: Vec<ContentBlock>,
+    },
     ResolveApproval {
         approval_id: ApprovalId,
         decision: ApprovalDecision,

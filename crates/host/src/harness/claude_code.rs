@@ -32,6 +32,7 @@ const ARGS: &[&str] = &[
     "stream-json",
     "--verbose",
     "--include-partial-messages",
+    "--replay-user-messages",
     "--permission-prompts",
     "host",
     "--permission-prompt-tool",

@@ -83,7 +83,7 @@ fn golden_client_messages() {
         },
         json!({
             "type": "hello",
-            "version": { "major": 0, "minor": 19 },
+            "version": { "major": 0, "minor": 20 },
             "device_id": ID_1,
             "client_name": "MacBook",
             "client_version": "0.1.0",
@@ -114,6 +114,7 @@ fn golden_client_messages() {
                     }),
                 ],
                 message_id: Some(item_id(1)),
+                steer: true,
             },
         },
         json!({
@@ -136,6 +137,7 @@ fn golden_client_messages() {
                     },
                 ],
                 "message_id": "00000000-0000-0000-0000-000000000065",
+                "steer": true,
             },
         }),
     );
@@ -249,7 +251,7 @@ fn golden_host_messages() {
         },
         json!({
             "type": "welcome",
-            "version": { "major": 0, "minor": 19 },
+            "version": { "major": 0, "minor": 20 },
             "host_id": ID_2,
             "host_name": "Studio",
             "host_version": "0.1.0",
@@ -540,6 +542,7 @@ fn client_chosen_ids_are_optional() {
             thread_id: THREAD,
             content: vec![],
             message_id: None,
+            steer: false,
         },
         json!({ "type": "send_message", "thread_id": ID_1, "content": [] }),
     );
@@ -895,6 +898,7 @@ fn every_message_round_trips() {
                 },
             ],
             message_id: None,
+            steer: false,
         }),
         ClientMessage::Unsubscribe {
             stream: Stream::Host,

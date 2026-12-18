@@ -10,7 +10,7 @@ use gpui::{
 };
 use model_picker::{ModelPicker, TriggerState, harness_mark};
 use protocol::{HarnessId, RunConfig};
-use settings::{ChatWidth, ModelRef, SendKey, Settings, SyncedSettings, TimeFormat};
+use settings::{ChatWidth, FollowUp, ModelRef, SendKey, Settings, SyncedSettings, TimeFormat};
 use theme::{ActiveTheme, Theme};
 
 use crate::OpenThreadHandler;
@@ -162,6 +162,20 @@ impl Category {
                         "enter", "ctrl", "cmd", "submit", "newline", "shortcut", "composer",
                     ],
                     send_key_row,
+                )
+                .section("Composer"),
+                Item::new(
+                    "While the agent works",
+                    &[
+                        "queue",
+                        "steer",
+                        "interrupt",
+                        "follow-up",
+                        "busy",
+                        "running",
+                        "send",
+                    ],
+                    follow_up_row,
                 )
                 .section("Composer"),
                 Item::new(
@@ -694,6 +708,36 @@ fn send_key_row(cx: &App) -> AnyElement {
                 .on_change(|key: &SendKey, _, cx| {
                     let key = *key;
                     cx.update_settings(|settings| settings.send_key = key);
+                }),
+        ),
+    )
+}
+
+fn follow_up_row(cx: &App) -> AnyElement {
+    let options = vec![
+        SelectOption::new(FollowUp::Queue, "Queue"),
+        SelectOption::new(FollowUp::Steer, "Steer"),
+        SelectOption::new(FollowUp::Interrupt, "Interrupt"),
+    ];
+    let current = cx.settings().follow_up;
+    let description = match current {
+        FollowUp::Queue => "Messages wait and go once the agent is done",
+        FollowUp::Steer => "Messages reach the agent after its next tool call",
+        FollowUp::Interrupt => "Messages stop the agent and go right away",
+    };
+
+    setting_row(
+        "While the agent works",
+        description,
+        current != FollowUp::default(),
+        |cx| cx.update_settings(|settings| settings.follow_up = FollowUp::default()),
+        div().w(CONTROL_WIDTH).child(
+            Select::new("settings-follow-up", options)
+                .value(Some(current))
+                .full_width(true)
+                .on_change(|follow_up: &FollowUp, _, cx| {
+                    let follow_up = *follow_up;
+                    cx.update_settings(|settings| settings.follow_up = follow_up);
                 }),
         ),
     )

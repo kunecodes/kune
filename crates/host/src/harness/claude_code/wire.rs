@@ -2,7 +2,7 @@ use std::collections::HashMap;
 
 use base64::prelude::{BASE64_STANDARD, Engine as _};
 use protocol::{Attachment, AttachmentKind, ContentBlock, Question, QuestionOption};
-use serde::{Deserialize, de::IgnoredAny};
+use serde::Deserialize;
 use serde_json::{Value, json};
 
 #[derive(Debug, Deserialize)]
@@ -26,6 +26,9 @@ pub(super) enum Line {
         message: UserMessage,
         #[serde(default)]
         parent_tool_use_id: Option<String>,
+        // A message Kune wrote, echoed when Claude takes it in (`--replay-user-messages`).
+        #[serde(default, rename = "isReplay")]
+        is_replay: bool,
     },
     Result(ResultLine),
     ControlRequest {
@@ -139,14 +142,14 @@ pub(super) struct AssistantMessage {
 
 #[derive(Debug, Deserialize)]
 pub(super) struct UserMessage {
-    pub content: UserContent,
+    // Kept as sent, so a replayed message can be matched to what Kune wrote.
+    pub content: Value,
 }
 
-#[derive(Debug, Deserialize)]
-#[serde(untagged)]
-pub(super) enum UserContent {
-    Blocks(Vec<UserBlock>),
-    Other(IgnoredAny),
+impl UserMessage {
+    pub fn blocks(self) -> Vec<UserBlock> {
+        serde_json::from_value(self.content).unwrap_or_default()
+    }
 }
 
 #[derive(Debug, Deserialize)]
@@ -309,6 +312,14 @@ pub(super) fn questions(input: &Value) -> Vec<Question> {
 // Attached images go first, as image blocks Claude sees; every attachment is also listed by
 // path after the text, so Claude can open or reuse it.
 pub(super) fn user_message(content: &[ContentBlock]) -> String {
+    user_line(user_content(content))
+}
+
+pub(super) fn user_line(content: Value) -> String {
+    json!({ "type": "user", "message": { "role": "user", "content": content } }).to_string()
+}
+
+pub(super) fn user_content(content: &[ContentBlock]) -> Value {
     let mut images = Vec::new();
     let mut listed = Vec::new();
     let mut blocks: Vec<Value> = Vec::new();
@@ -351,7 +362,7 @@ pub(super) fn user_message(content: &[ContentBlock]) -> String {
         blocks.push(json!({ "type": "text", "text": text }));
     }
     images.extend(blocks);
-    json!({ "type": "user", "message": { "role": "user", "content": images } }).to_string()
+    Value::Array(images)
 }
 
 // The API refuses images over 5 MB of base64.

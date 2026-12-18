@@ -368,12 +368,14 @@ impl Client {
         thread_id: ThreadId,
         content: Vec<ContentBlock>,
         message_id: Option<ItemId>,
+        steer: bool,
         cx: &App,
     ) -> Task<Result<(), ClientError>> {
         let command = Command::SendMessage {
             thread_id,
             content,
             message_id,
+            steer,
         };
         self.request_as(command, cx, ok)
     }

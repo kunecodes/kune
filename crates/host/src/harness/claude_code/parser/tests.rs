@@ -624,6 +624,66 @@ fn thinking_gets_an_item_only_with_text_and_cut_off_items_are_interrupted() {
     assert_eq!(replay.assistant_texts(), ["par"]);
 }
 
+#[test]
+fn steers_show_where_claude_takes_them_in() {
+    let mut parser = Parser::new(SessionId::generate(), None);
+    let tool_use = r#"{"type":"assistant","message":{"id":"m1","content":[{"type":"tool_use","id":"t1","name":"Bash","input":{"command":"sleep 3"}}]}}"#;
+    let mut outputs = feed(&mut parser, &[tool_use]);
+    let steer = |parser: &mut Parser, text: &str| {
+        let actions = parser.steer(ItemId::generate(), text_content(text));
+        assert!(actions.outputs.is_empty());
+        json(&actions.stdin[0])
+    };
+    let a = steer(&mut parser, "a");
+    let b = steer(&mut parser, "b");
+    assert_eq!(a["message"]["content"][0]["text"], "a");
+    let replay = |sent: &Value| {
+        json!({ "type": "user", "message": sent["message"], "isReplay": true }).to_string()
+    };
+    let tool_result = r#"{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"t1","content":"ok"}]}}"#;
+    for line in [tool_result, &replay(&b), &replay(&a)] {
+        outputs.extend(parser.line(line).outputs);
+    }
+    let late = steer(&mut parser, "c");
+    for line in [
+        r#"{"type":"assistant","message":{"id":"m2","content":[{"type":"text","text":"done"}]}}"#,
+        DONE,
+        r#"{"type":"system","subtype":"init"}"#,
+        &replay(&late),
+        r#"{"type":"assistant","message":{"id":"m3","content":[{"type":"text","text":"ok"}]}}"#,
+        DONE,
+    ] {
+        outputs.extend(parser.line(line).outputs);
+    }
+    assert_eq!(
+        labels(&outputs),
+        [
+            "turn_started",
+            "completed user",
+            "started tool Bash",
+            "completed tool Bash",
+            "completed user",
+            "completed user",
+            "completed assistant",
+            "turn_completed Completed",
+            "turn_started",
+            "completed user",
+            "completed assistant",
+            "turn_completed Completed",
+        ]
+    );
+    let replay = apply(outputs);
+    assert_settled(&replay);
+    let users: Vec<_> = (replay.state.items.iter())
+        .filter_map(|item| match &item.kind {
+            ItemKind::UserMessage { content } => Some(content.clone()),
+            _ => None,
+        })
+        .collect();
+    let texts = ["go", "b", "a", "c"].map(text_content);
+    assert_eq!(users, texts);
+}
+
 fn text_content(text: &str) -> Vec<ContentBlock> {
     vec![ContentBlock::Text { text: text.into() }]
 }

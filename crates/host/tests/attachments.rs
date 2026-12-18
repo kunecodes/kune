@@ -65,6 +65,7 @@ async fn uploads_come_back_and_go_out_with_a_message() {
             thread_id: thread.id,
             content: content.clone(),
             message_id: None,
+            steer: false,
         })
         .await
         .unwrap();
@@ -102,6 +103,7 @@ async fn only_stored_attachments_are_read_or_sent() {
             thread_id: thread.id,
             content: vec![ContentBlock::Attachment(forged)],
             message_id: None,
+            steer: false,
         })
         .await
         .unwrap_err();

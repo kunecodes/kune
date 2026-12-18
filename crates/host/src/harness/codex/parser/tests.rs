@@ -1038,6 +1038,67 @@ fn an_interrupt_waits_for_codex_to_name_the_turn() {
 }
 
 #[test]
+fn a_steered_message_waits_for_codex_to_name_the_turn() {
+    let mut parser = ready();
+    parser.send(
+        ItemId::generate(),
+        vec![ContentBlock::Text { text: "hi".into() }],
+    );
+    let steered = parser.steer(
+        ItemId::generate(),
+        vec![ContentBlock::Text {
+            text: "also this".into(),
+        }],
+    );
+    assert!(steered.stdin.is_empty());
+    assert_eq!(labels(&steered.outputs), ["completed user"]);
+    let started = parser.line(&line(
+        json!({"id": 2, "result": {"turn": {"id": "turn-1"}}}),
+    ));
+    let steer = json(&started.stdin[0]);
+    assert_eq!(steer["method"], "turn/steer");
+    assert_eq!(steer["params"]["expectedTurnId"], "turn-1");
+    assert_eq!(steer["params"]["input"][0]["text"], "also this");
+
+    let again = parser.steer(
+        ItemId::generate(),
+        vec![ContentBlock::Text {
+            text: "and this".into(),
+        }],
+    );
+    assert_eq!(json(&again.stdin[0])["method"], "turn/steer");
+}
+
+#[test]
+fn a_steer_the_turn_missed_starts_one() {
+    let mut parser = running(RunConfig::default());
+    let steered = parser.steer(
+        ItemId::generate(),
+        vec![ContentBlock::Text {
+            text: "also this".into(),
+        }],
+    );
+    let steer = &sent(&steered)[0];
+    assert_eq!(steer["method"], "turn/steer");
+    end_turn(&mut parser);
+    let refused = parser.line(&line(
+        json!({"id": steer["id"], "error": {"code": -32600, "message": "no active turn"}}),
+    ));
+    assert_eq!(labels(&refused.outputs), ["turn_started"]);
+    let start = &sent(&refused)[0];
+    assert_eq!(start["method"], "turn/start");
+    assert_eq!(start["params"]["input"][0]["text"], "also this");
+
+    let mut idle = ready();
+    let sent = idle.steer(
+        ItemId::generate(),
+        vec![ContentBlock::Text { text: "hi".into() }],
+    );
+    assert_eq!(labels(&sent.outputs), ["turn_started", "completed user"]);
+    assert_eq!(json(&sent.stdin[0])["method"], "turn/start");
+}
+
+#[test]
 fn reasoning_streams_its_summary() {
     let mut parser = ready();
     let mut outputs = parser

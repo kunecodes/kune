@@ -71,6 +71,7 @@ pub(crate) async fn handle(core: &Shared, command: Command) -> Result<Reply, Hos
             thread_id,
             content,
             message_id,
+            steer,
         } => {
             if content.is_empty() {
                 return Err(HostError::InvalidRequest("the message is empty".into()));
@@ -79,6 +80,7 @@ pub(crate) async fn handle(core: &Shared, command: Command) -> Result<Reply, Hos
             let command = ThreadCommand::SendMessage {
                 message_id,
                 content,
+                steer,
             };
             thread_command(core, thread_id, command).await
         }

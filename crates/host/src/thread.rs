@@ -23,6 +23,8 @@ pub(crate) enum ThreadCommand {
     SendMessage {
         message_id: Option<ItemId>,
         content: Vec<ContentBlock>,
+        // Into the running turn, if there is one.
+        steer: bool,
     },
     Interrupt,
     ResolveApproval {
@@ -284,12 +286,19 @@ impl Owner {
             ThreadCommand::SendMessage {
                 message_id,
                 content,
+                steer,
             } => {
                 // A message the thread already has, or that's on its way to the harness, was
                 // sent by an earlier try whose reply got lost.
                 if let Some(id) = message_id
                     && (self.sent == Some(id) || (self.state.items.iter()).any(|i| i.id == id))
                 {
+                    return Ok(());
+                }
+                let id = message_id.unwrap_or_else(ItemId::generate);
+                if turn_running && steer && self.session.is_some() {
+                    self.send_input(HarnessInput::Steer { id, content })?;
+                    self.sent = Some(id);
                     return Ok(());
                 }
                 if turn_running {
@@ -305,10 +314,7 @@ impl Owner {
                     Some(_) => self.set_access(config.access)?,
                     None => self.start_session(config).await?,
                 }
-                HarnessInput::UserMessage {
-                    id: message_id.unwrap_or_else(ItemId::generate),
-                    content,
-                }
+                HarnessInput::UserMessage { id, content }
             }
             ThreadCommand::SyncAccess => {
                 if self.session.is_some() {

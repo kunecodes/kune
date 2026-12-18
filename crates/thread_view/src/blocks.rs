@@ -195,6 +195,12 @@ fn finished_turn(
     });
     if open.contains(&Fold::Turn(turn)) {
         runs(items, work.clone(), shown, blocks);
+    } else {
+        // Messages sent while it worked stay in view.
+        let messages = work
+            .clone()
+            .filter(|&ix| matches!(items[ix].kind, ItemKind::UserMessage { .. }));
+        blocks.extend(messages.map(Block::Item));
     }
     runs(items, work.end..turn_items.end, shown, blocks);
 }
@@ -423,6 +429,28 @@ mod tests {
                 Block::Item(1),
                 Block::Item(2),
                 Block::Item(3),
+                Block::Item(4),
+                Block::Footer { turn, answer: 4..5 },
+            ]
+        );
+    }
+
+    #[test]
+    fn messages_sent_while_it_worked_stay_out_of_the_fold() {
+        let turn = TurnId::generate();
+        let items = vec![
+            user(turn),
+            tool(turn, Shell, Done),
+            user(turn),
+            tool(turn, Shell, Done),
+            answer(turn),
+        ];
+        assert_eq!(
+            blocks(&items, None, &HashSet::new(), &HashSet::new(), true),
+            [
+                Block::Item(0),
+                Block::Worked { turn, items: 1..4 },
+                Block::Item(2),
                 Block::Item(4),
                 Block::Footer { turn, answer: 4..5 },
             ]

@@ -8,7 +8,7 @@ use protocol::{
 use serde_json::{Value, json};
 
 use super::wire::{
-    self, Block, BlockDelta, ControlRequest, Line, ResultLine, StreamEvent, UserBlock, UserContent,
+    self, Block, BlockDelta, ControlRequest, Line, ResultLine, StreamEvent, UserBlock,
 };
 use crate::harness::{
     HarnessInput, HarnessOutput,
@@ -36,6 +36,14 @@ pub(super) struct Parser {
     compacting: Option<ItemId>,
     // The last compaction, until the next API call measures the context it left.
     compacted: Option<Item>,
+    // Written mid-turn; each shows once Claude takes it in, which it echoes.
+    steers: Vec<Steer>,
+}
+
+struct Steer {
+    id: ItemId,
+    content: Vec<ContentBlock>,
+    sent: Value,
 }
 
 struct Turn {
@@ -80,6 +88,7 @@ impl Parser {
             next_request: 0,
             compacting: None,
             compacted: None,
+            steers: Vec::new(),
         }
     }
 
@@ -97,6 +106,39 @@ impl Parser {
         };
         actions.event(ThreadEvent::ItemCompleted(item));
         actions
+    }
+
+    // Claude reads it after the running turn's next tool call, or, with none left, as the
+    // next turn.
+    pub fn steer(&mut self, id: ItemId, content: Vec<ContentBlock>) -> Actions {
+        if self.turn.is_none() {
+            return self.send(id, content);
+        }
+        let mut actions = Actions::default();
+        let sent = wire::user_content(&content);
+        actions.stdin.push(wire::user_line(sent.clone()));
+        self.steers.push(Steer { id, content, sent });
+        actions
+    }
+
+    fn replayed(&mut self, content: Value, actions: &mut Actions) {
+        let Some(index) = self.steers.iter().position(|steer| steer.sent == content) else {
+            return;
+        };
+        let steer = self.steers.remove(index);
+        self.steered(steer, actions);
+    }
+
+    fn steered(&mut self, steer: Steer, actions: &mut Actions) {
+        let turn_id = self.turn(actions).id;
+        let kind = ItemKind::UserMessage {
+            content: steer.content,
+        };
+        let item = Item {
+            id: steer.id,
+            ..self.item(turn_id, ItemStatus::Completed, kind)
+        };
+        actions.event(ThreadEvent::ItemCompleted(item));
     }
 
     pub fn resolve(
@@ -206,7 +248,12 @@ impl Parser {
             Line::Assistant { message, error, .. } => {
                 self.assistant(message, error.is_some(), &mut actions)
             }
-            Line::User { message, .. } => self.user(message.content, &mut actions),
+            Line::User {
+                message,
+                is_replay: true,
+                ..
+            } => self.replayed(message.content, &mut actions),
+            Line::User { message, .. } => self.user(message.blocks(), &mut actions),
             Line::Result(result) => self.result(result, &mut actions),
             Line::ControlRequest {
                 request_id,
@@ -439,10 +486,7 @@ impl Parser {
         }
     }
 
-    fn user(&mut self, content: UserContent, actions: &mut Actions) {
-        let UserContent::Blocks(blocks) = content else {
-            return;
-        };
+    fn user(&mut self, blocks: Vec<UserBlock>, actions: &mut Actions) {
         for block in blocks {
             let UserBlock::ToolResult {
                 tool_use_id,
@@ -520,6 +564,9 @@ impl Parser {
             },
             at: Timestamp::now(),
         });
+        for steer in std::mem::take(&mut self.steers) {
+            self.steered(steer, actions);
+        }
     }
 
     // This turn's share of the cumulative `total_cost_usd`. A resumed process starts from the
@@ -690,6 +737,7 @@ impl Protocol for Parser {
     fn input(&mut self, input: HarnessInput) -> Actions {
         match input {
             HarnessInput::UserMessage { id, content } => self.send(id, content),
+            HarnessInput::Steer { id, content } => self.steer(id, content),
             HarnessInput::ResolveApproval {
                 approval_id,
                 decision,

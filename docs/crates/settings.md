@@ -48,6 +48,7 @@ Keys are snake_case. `#[serde(default)]` on each struct fills every missing key 
 | `chat_font_size` | `f32` px: the size of user and assistant messages in [`thread_view`](thread_view.md). Read it with `SyncedSettings::chat_font_size()`, which clamps it to `CHAT_FONT_SIZES` (10–24) | `14` |
 | `generate_titles` | whether a new thread's title is written by the text generation model; off, it's the first message's first line (see [`thread_view`](thread_view.md)) | `true` |
 | `send_key` | `SendKey`: `"enter"` (Enter sends, Shift+Enter adds a line) or `"mod_enter"` (Ctrl+Enter, Cmd+Enter on macOS, sends; Enter adds a line), in the thread composer | `"enter"` |
+| `follow_up` | `FollowUp`: what a message sent while the agent works does in the thread composer: `"queue"` (waits for the turn to end), `"steer"` (goes into the running turn) or `"interrupt"` (stops the turn and goes next); see [`thread_view`](thread_view.md#follow-ups) | `"queue"` |
 | `expand_tool_calls` | whether tool calls and runs of them start open in the timeline | `false` |
 | `show_reasoning` | whether the agent's reasoning has rows in the timeline | `true` |
 | `show_elapsed_time` | whether the timeline says how long a running turn, a finished turn's work and tool calls took | `true` |

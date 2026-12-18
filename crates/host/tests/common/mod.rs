@@ -235,6 +235,17 @@ impl Client {
             thread_id,
             content: text(message),
             message_id: None,
+            steer: false,
+        })
+        .await
+    }
+
+    pub async fn steer(&mut self, thread_id: ThreadId, message: &str) -> Result<(), ProtocolError> {
+        self.ok(Command::SendMessage {
+            thread_id,
+            content: text(message),
+            message_id: None,
+            steer: true,
         })
         .await
     }

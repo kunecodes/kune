@@ -98,6 +98,7 @@ async fn a_laptop_drives_a_thread_on_the_pc_through_a_dropped_connection() {
                 text: "Hello from the laptop".into(),
             }],
             message_id: None,
+            steer: false,
         })
         .await;
     laptop_end

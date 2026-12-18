@@ -61,6 +61,10 @@ pub enum Command {
         // Added in 0.17. The user message item's ID, so a retry can't send it twice.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         message_id: Option<ItemId>,
+        // Added in 0.20. While a turn runs, the message goes into it (the agent reads it after
+        // its next tool call) instead of being refused; with no turn it's an ordinary message.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        steer: bool,
     },
     Interrupt {
         thread_id: ThreadId,

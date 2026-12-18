@@ -249,7 +249,9 @@ impl Script {
     async fn run(mut self) {
         let end = loop {
             let result = match self.input.recv().await {
-                Some(HarnessInput::UserMessage { id, content }) => self.turn(id, content).await,
+                Some(
+                    HarnessInput::UserMessage { id, content } | HarnessInput::Steer { id, content },
+                ) => self.turn(id, content).await,
                 Some(HarnessInput::SetAccess(access)) => {
                     self.access = Some(access);
                     Ok(())
@@ -309,7 +311,7 @@ impl Script {
             self.send(HarnessOutput::Delta(delta)).await?;
         }
         let (status, outcome) = if self.hold {
-            self.wait_for_interrupt().await?;
+            self.wait_for_interrupt(turn_id).await?;
             (ItemStatus::Interrupted, TurnOutcome::Interrupted)
         } else {
             (ItemStatus::Completed, TurnOutcome::Completed)
@@ -387,6 +389,9 @@ impl Script {
                 Some(HarnessInput::Interrupt) => {
                     break (ApprovalDecision::Deny, Answer::Interrupted);
                 }
+                Some(HarnessInput::Steer { id, content }) => {
+                    self.steered(turn_id, id, content).await?
+                }
                 Some(HarnessInput::SetAccess(access)) => self.access = Some(access),
                 Some(HarnessInput::Stop) if !self.ignore_stop => return Err(End::Stopped),
                 Some(_) => {}
@@ -415,16 +420,34 @@ impl Script {
         Ok(answer)
     }
 
-    async fn wait_for_interrupt(&mut self) -> Result<(), End> {
+    async fn wait_for_interrupt(&mut self, turn_id: TurnId) -> Result<(), End> {
         loop {
             match self.input.recv().await {
                 Some(HarnessInput::Interrupt) => return Ok(()),
+                Some(HarnessInput::Steer { id, content }) => {
+                    self.steered(turn_id, id, content).await?
+                }
                 Some(HarnessInput::SetAccess(access)) => self.access = Some(access),
                 Some(HarnessInput::Stop) if !self.ignore_stop => return Err(End::Stopped),
                 Some(_) => {}
                 None => return Err(End::Gone),
             }
         }
+    }
+
+    // A message into the running turn: its item, and nothing else changes.
+    async fn steered(
+        &mut self,
+        turn_id: TurnId,
+        id: ItemId,
+        content: Vec<ContentBlock>,
+    ) -> Result<(), End> {
+        let kind = ItemKind::UserMessage { content };
+        let message = Item {
+            id,
+            ..self.item(turn_id, ItemStatus::Completed, kind)
+        };
+        self.event(ThreadEvent::ItemCompleted(message)).await
     }
 
     fn item(&self, turn_id: TurnId, status: ItemStatus, kind: ItemKind) -> Item {

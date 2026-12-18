@@ -288,6 +288,43 @@ async fn a_running_turn_refuses_a_second_message_and_can_be_interrupted() {
 }
 
 #[tokio::test]
+async fn a_steered_message_goes_into_the_running_turn() {
+    let (_dir, host) = holding("Working on it");
+    let mut client = Client::connect(&host).await;
+    let (_root, thread) = fake_thread(&mut client).await;
+    client.subscribe_thread(thread.id, None).await;
+    let mut state = client.thread_snapshot().await;
+
+    client.steer(thread.id, "hi").await.unwrap();
+    client
+        .follow(&mut state, |s| {
+            s.items.len() == 2 && s.items[1].kind == assistant("Working on it")
+        })
+        .await;
+    let turn = state.active_turn.expect("the steer started a turn");
+
+    client.steer(thread.id, "also this").await.unwrap();
+    client.follow(&mut state, |s| s.items.len() == 3).await;
+    assert_eq!(
+        state.items[2].kind,
+        ItemKind::UserMessage {
+            content: text("also this")
+        }
+    );
+    assert_eq!(state.items[2].turn_id, Some(turn.turn_id));
+    assert_eq!(state.active_turn, Some(turn));
+
+    client
+        .ok(Command::Interrupt {
+            thread_id: thread.id,
+        })
+        .await
+        .unwrap();
+    client.follow(&mut state, turn_done).await;
+    host.shutdown().await;
+}
+
+#[tokio::test]
 async fn stop_thread_ends_the_session() {
     let (_dir, host) = fake("Done");
     let mut client = Client::connect(&host).await;
@@ -423,6 +460,7 @@ async fn refuses_bad_thread_commands() {
         thread_id: thread.id,
         content: Vec::new(),
         message_id: None,
+        steer: false,
     };
     assert_eq!(
         client.ok(empty).await.unwrap_err().code,
@@ -591,6 +629,7 @@ async fn sending_a_message_twice_with_its_id_sends_it_once() {
         thread_id: thread.id,
         content: text("hi"),
         message_id: Some(message_id),
+        steer: false,
     };
 
     client.ok(send()).await.unwrap();

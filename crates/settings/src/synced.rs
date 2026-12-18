@@ -35,6 +35,8 @@ pub struct SyncedSettings {
     // Off, a new thread is titled from its first message without asking a model.
     pub generate_titles: bool,
     pub send_key: SendKey,
+    // What a message sent while the agent works does.
+    pub follow_up: FollowUp,
     pub expand_tool_calls: bool,
     pub show_reasoning: bool,
     pub show_elapsed_time: bool,
@@ -48,6 +50,18 @@ pub enum SendKey {
     Enter,
     // Ctrl+Enter (Cmd+Enter on macOS); Enter adds a line.
     ModEnter,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum FollowUp {
+    // Waits for the turn to end, then goes as the next message.
+    #[default]
+    Queue,
+    // Goes into the running turn; the agent reads it after its next tool call.
+    Steer,
+    // Stops the turn and goes once it has.
+    Interrupt,
 }
 
 impl SyncedSettings {
@@ -112,6 +126,7 @@ impl Default for SyncedSettings {
             show_project_icons: true,
             generate_titles: true,
             send_key: SendKey::default(),
+            follow_up: FollowUp::default(),
             expand_tool_calls: false,
             show_reasoning: true,
             show_elapsed_time: true,
