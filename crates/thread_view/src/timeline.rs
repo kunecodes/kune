@@ -19,8 +19,8 @@ use protocol::{
 use settings::{Settings, TimeFormat};
 use theme::ActiveTheme;
 use ui::{
-    Button, ButtonSize, ButtonVariant, Color, DotSpinner, DotSpinnerMode, Icon, IconName, IconSize,
-    LabeledDivider, MONOSPACE, Shimmer, Text, TextSelection, TextSize, Tooltip, TooltipExt,
+    Button, ButtonSize, ButtonVariant, Color, Icon, IconName, IconSize, LabeledDivider, MONOSPACE,
+    MarkSpinner, MarkSpinnerMode, Shimmer, Text, TextSelection, TextSize, Tooltip, TooltipExt,
     keep_press, relative_time,
 };
 
@@ -328,8 +328,8 @@ fn copy_button(
 
 fn turn_status(status: &TurnStatus, elapsed: bool, cx: &App) -> AnyElement {
     let (mode, color, label) = match status.waiting {
-        true => (DotSpinnerMode::Breathe, Color::Warning, "Waiting for you"),
-        false => (DotSpinnerMode::Wave, Color::Muted, status.label),
+        true => (MarkSpinnerMode::Waiting, Color::Warning, "Waiting for you"),
+        false => (MarkSpinnerMode::Working, Color::Muted, status.label),
     };
     let label = match status.waiting {
         true => (div().flex_none())
@@ -359,7 +359,7 @@ fn turn_status(status: &TurnStatus, elapsed: bool, cx: &App) -> AnyElement {
                 .flex()
                 .items_center()
                 .justify_center()
-                .child(DotSpinner::new("turn-status-dots").mode(mode).color(color)),
+                .child(MarkSpinner::new("turn-status-mark").mode(mode).color(color)),
         )
         .child(label)
         .children(elapsed)

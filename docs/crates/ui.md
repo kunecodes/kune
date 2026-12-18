@@ -53,16 +53,16 @@ ProgressRing::new(0.42).color(Color::Warning)
 - `relative_time(then, now)` — Unix millis to a short age: "now", "5m", "3h", "2d", "1w", "4mo", "2y". Future times (clock skew) count as now.
 - `relative_time_long(then, now)` — the same spelled out: "just now", "1 minute ago", "5 days ago". Both have unit tests.
 
-### DotSpinner
+### MarkSpinner
 
-- `DotSpinner::new(id)` — a 3×3 grid of dots fading in a slow pattern; nothing moves, only opacity changes. `.size(Pixels)` (default 10px; 15% gaps), `.color(Color)` (default `Muted`), `.mode(DotSpinnerMode)`:
-    - `Wave` (default): a glow sweeping corner to corner, 1.6s, each dot 0.18–0.95, delayed 0.14s per row and column. For working.
-    - `Breathe`: the whole grid at once, corners 0.25s behind, 2.4s, 0.25–0.75. For waiting.
-- The dots are painted (`canvas` + `paint_quad`) at exact, anti-aliased positions rather than laid out as divs: layout rounds each div to whole pixels, which leaves the dots uneven at most sizes.
-- Re-renders on GPUI's shared clock (`repeat_synced`, at most 30 fps), so every dot spinner moves in step. Still at half opacity with reduce motion on.
+- `MarkSpinner::new(id)` — our mark as a status animation. `.size(Pixels)` (its width, default 14px; the mark is about 0.64 as tall, centered in a square), `.color(Color)` (default `Muted`), `.mode(MarkSpinnerMode)`:
+    - `Working` (default): two lines start at opposite ends of a faint mark (0.16), meet in the middle, rest as the whole mark, then leave from the ends into the middle, 2.2s.
+    - `Waiting`: the two halves stand apart, breathing together, 2.4s, 0.35–0.95. The gap tells it from working without the color.
+- The mark is its centre line (the curve in `assets/logo/logo.svg`) stroked with `PathBuilder`, so a part of it is just a shorter stroke. If the logo changes, change the constants in `mark_spinner.rs` too.
+- Re-renders on GPUI's shared clock (`repeat_synced`, at most 30 fps), so spinners in the same mode move in step. With reduce motion on it's still, at 0.6: the whole mark for working, the halves apart for waiting.
 
 ```rust
-DotSpinner::new("status").mode(DotSpinnerMode::Breathe)
+MarkSpinner::new("status").mode(MarkSpinnerMode::Waiting)
 ```
 
 ### Shimmer
