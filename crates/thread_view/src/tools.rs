@@ -1,6 +1,6 @@
 use std::ops::{AddAssign, Range};
 
-use protocol::{Item, ToolCall, ToolKind};
+use protocol::{HarnessId, Item, ThreadStatus, Timestamp, ToolCall, ToolKind};
 use serde_json::Value;
 
 /// Lines a call added and removed.
@@ -59,11 +59,147 @@ pub(crate) fn kune_tool(call: &ToolCall) -> Option<KuneTool> {
             done: "Looked up",
             target: "this thread".into(),
         },
+        "list_threads" => KuneTool {
+            live: "Looking at",
+            done: "Looked at",
+            target: match call.input.get("all").and_then(Value::as_bool) {
+                Some(true) => "every thread".into(),
+                _ => "the project's threads".into(),
+            },
+        },
+        "read_thread" => KuneTool {
+            live: "Reading",
+            done: "Read",
+            target: read_thread_title(call).unwrap_or_else(|| "a thread".into()),
+        },
         other => KuneTool {
             live: "Calling",
             done: "Called",
             target: other.to_owned(),
         },
+    })
+}
+
+// The title from `read_thread`'s answer; none until it has answered.
+fn read_thread_title(call: &ToolCall) -> Option<String> {
+    let read: Value = serde_json::from_str(call.output.as_deref()?.trim()).ok()?;
+    let title = read["thread"]["title"].as_str()?.trim();
+    (!title.is_empty()).then(|| title.to_owned())
+}
+
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub(crate) struct ListedThread {
+    pub title: String,
+    pub status: ThreadStatus,
+    pub harness: Option<HarnessId>,
+    pub model: Option<String>,
+    pub branch: Option<String>,
+    pub project: Option<String>,
+    pub updated_at: Option<Timestamp>,
+}
+
+/// What `list_threads` answered, a row per thread; `None` until it has answered readably.
+pub(crate) fn listed_threads(call: &ToolCall) -> Option<Vec<ListedThread>> {
+    if call.name.strip_prefix(KUNE_TOOLS) != Some("list_threads") {
+        return None;
+    }
+    let answer: Value = serde_json::from_str(call.output.as_deref()?.trim()).ok()?;
+    let text = |value: &Value| value.as_str().filter(|s| !s.is_empty()).map(str::to_owned);
+    let threads = (answer["threads"].as_array()?.iter())
+        .map(|thread| ListedThread {
+            title: text(&thread["title"]).unwrap_or_else(|| "Untitled".into()),
+            status: match thread["status"].as_str() {
+                Some("running") => ThreadStatus::Running,
+                Some("waiting") => ThreadStatus::AwaitingApproval,
+                Some("errored") => ThreadStatus::Errored,
+                _ => ThreadStatus::Idle,
+            },
+            harness: harness_id(&thread["harness"]),
+            model: text(&thread["model"]),
+            branch: text(&thread["worktree"]["branch"]),
+            project: text(&thread["project"]),
+            updated_at: (thread["updatedAt"].as_str())
+                .and_then(|at| at.parse::<jiff::Timestamp>().ok())
+                .map(|at| Timestamp(at.as_millisecond())),
+        })
+        .collect();
+    Some(threads)
+}
+
+// Kune's tools name the harness for the agent; its mark needs the ID.
+fn harness_id(name: &Value) -> Option<HarnessId> {
+    match name.as_str()? {
+        "Claude Code" => Some(HarnessId::CLAUDE_CODE),
+        "Codex" => Some(HarnessId::CODEX),
+        _ => None,
+    }
+}
+
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub(crate) struct ReadThread {
+    pub harness: Option<HarnessId>,
+    pub earlier: u64,
+    pub entries: Vec<ReadEntry>,
+}
+
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub(crate) struct ReadEntry {
+    pub kind: ReadKind,
+    // "in progress", "failed", "interrupted"; `None` once completed.
+    pub status: Option<String>,
+}
+
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub(crate) enum ReadKind {
+    User(String),
+    Assistant(String),
+    Edit(String),
+    Tool {
+        kind: ToolKind,
+        name: String,
+        title: String,
+    },
+    Error(String),
+}
+
+/// What `read_thread` answered; `None` until it has answered readably. Entries of a kind it
+/// doesn't know are left out.
+pub(crate) fn read_thread(call: &ToolCall) -> Option<ReadThread> {
+    if call.name.strip_prefix(KUNE_TOOLS) != Some("read_thread") {
+        return None;
+    }
+    let answer: Value = serde_json::from_str(call.output.as_deref()?.trim()).ok()?;
+    let text = |value: &Value| value.as_str().unwrap_or_default().to_owned();
+    let entries = (answer["entries"].as_array()?.iter())
+        .filter_map(|entry| {
+            let kind = match entry["type"].as_str()? {
+                "user" => ReadKind::User(text(&entry["text"])),
+                "assistant" => ReadKind::Assistant(text(&entry["text"])),
+                "edit" => ReadKind::Edit(text(&entry["file"])),
+                "error" => ReadKind::Error(text(&entry["message"])),
+                "tool" => {
+                    let name = entry["name"].as_str().unwrap_or_default();
+                    let title = text(&entry["title"]);
+                    ReadKind::Tool {
+                        kind: serde_json::from_value(entry["kind"].clone())
+                            .unwrap_or(ToolKind::Other),
+                        // A call with nothing to say titles itself by its name.
+                        title: if title == name { String::new() } else { title },
+                        name: tool_name(name),
+                    }
+                }
+                _ => return None,
+            };
+            let status = entry["status"]
+                .as_str()
+                .map(|status| status.replace('_', " "));
+            Some(ReadEntry { kind, status })
+        })
+        .collect();
+    Some(ReadThread {
+        harness: harness_id(&answer["thread"]["harness"]),
+        earlier: answer["earlier"].as_u64().unwrap_or(0),
+        entries,
     })
 }
 
@@ -653,6 +789,24 @@ mod tests {
             (whoami.done, whoami.target.as_str()),
             ("Looked up", "this thread")
         );
+        let list = call(
+            ToolKind::Other,
+            "mcp__kune__list_threads",
+            json!({ "all": true }),
+        );
+        let list = kune_tool(&list).unwrap();
+        assert_eq!(
+            (list.done, list.target.as_str()),
+            ("Looked at", "every thread")
+        );
+        let mut read = call(
+            ToolKind::Other,
+            "mcp__kune__read_thread",
+            json!({ "id": "x" }),
+        );
+        assert_eq!(kune_tool(&read).unwrap().target, "a thread");
+        read.output = Some(json!({ "thread": { "title": "Fix the relay" } }).to_string());
+        assert_eq!(kune_tool(&read).unwrap().target, "Fix the relay");
         let later = kune_tool(&call(ToolKind::Other, "mcp__kune__later", json!({}))).unwrap();
         assert_eq!((later.done, later.target.as_str()), ("Called", "later"));
         assert_eq!(
@@ -671,6 +825,97 @@ mod tests {
             thought_preview("First this. Then that.", false).as_deref(),
             Some("First this.")
         );
+    }
+
+    #[test]
+    fn list_threads_reads_as_rows() {
+        let mut list = call(ToolKind::Other, "mcp__kune__list_threads", json!({}));
+        assert!(listed_threads(&list).is_none(), "no answer yet");
+        let answer = json!({ "threads": [
+            {
+                "title": "Fix the relay",
+                "harness": "Codex",
+                "model": "gpt-6-luna",
+                "status": "waiting",
+                "worktree": { "path": "/src/relay", "branch": "relay" },
+                "updatedAt": "2027-01-15T08:00:00Z",
+                "project": "kune",
+            },
+            { "title": "", "harness": "Other", "status": "idle", "worktree": null },
+        ]});
+        list.output = Some(answer.to_string());
+        let threads = listed_threads(&list).unwrap();
+        assert_eq!(
+            threads[0],
+            ListedThread {
+                title: "Fix the relay".into(),
+                status: ThreadStatus::AwaitingApproval,
+                harness: Some(HarnessId::CODEX),
+                model: Some("gpt-6-luna".into()),
+                branch: Some("relay".into()),
+                project: Some("kune".into()),
+                updated_at: Some(Timestamp(1_800_000_000_000)),
+            }
+        );
+        assert_eq!(threads[1].title, "Untitled");
+        assert_eq!(
+            (threads[1].harness.clone(), threads[1].branch.clone()),
+            (None, None)
+        );
+
+        list.output = Some(json!({ "threads": [] }).to_string());
+        assert_eq!(listed_threads(&list), Some(Vec::new()));
+        list.output = Some("not json".into());
+        assert!(listed_threads(&list).is_none());
+    }
+
+    #[test]
+    fn read_thread_reads_as_a_transcript() {
+        let mut read = call(
+            ToolKind::Other,
+            "mcp__kune__read_thread",
+            json!({ "id": "x" }),
+        );
+        assert!(super::read_thread(&read).is_none(), "no answer yet");
+        let answer = json!({
+            "thread": { "title": "Fix the relay", "harness": "Claude Code" },
+            "earlier": 4,
+            "entries": [
+                { "type": "user", "text": "look at @src/relay.rs" },
+                { "type": "assistant", "text": "On it." },
+                { "type": "edit", "file": "src/relay.rs" },
+                { "type": "tool", "kind": "shell", "name": "Bash", "title": "cargo test", "status": "in_progress" },
+                { "type": "tool", "kind": "later", "name": "mcp__github__get_me", "title": "mcp__github__get_me" },
+                { "type": "error", "message": "Overloaded" },
+                { "type": "later" },
+            ],
+        });
+        read.output = Some(answer.to_string());
+        let read = super::read_thread(&read).unwrap();
+        assert_eq!(read.harness, Some(HarnessId::CLAUDE_CODE));
+        assert_eq!(read.earlier, 4);
+        let kinds: Vec<ReadKind> = read.entries.iter().map(|e| e.kind.clone()).collect();
+        assert_eq!(
+            kinds,
+            [
+                ReadKind::User("look at @src/relay.rs".into()),
+                ReadKind::Assistant("On it.".into()),
+                ReadKind::Edit("src/relay.rs".into()),
+                ReadKind::Tool {
+                    kind: ToolKind::Shell,
+                    name: "Bash".into(),
+                    title: "cargo test".into(),
+                },
+                ReadKind::Tool {
+                    kind: ToolKind::Other,
+                    name: "github · get_me".into(),
+                    title: String::new(),
+                },
+                ReadKind::Error("Overloaded".into()),
+            ]
+        );
+        assert_eq!(read.entries[3].status.as_deref(), Some("in progress"));
+        assert_eq!(read.entries[0].status, None);
     }
 
     #[test]

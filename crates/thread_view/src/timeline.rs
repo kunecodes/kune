@@ -20,15 +20,16 @@ use theme::ActiveTheme;
 use ui::{
     Button, ButtonSize, ButtonVariant, Color, DotSpinner, DotSpinnerMode, Icon, IconName, IconSize,
     LabeledDivider, MONOSPACE, Shimmer, Text, TextSelection, TextSize, Tooltip, TooltipExt,
-    keep_press,
+    keep_press, relative_time,
 };
 
 use crate::{
-    ThreadView,
+    ThreadStatusIcon, ThreadView,
     attachments::{self, Thumbnails},
     blocks::{Block, Fold, Folds, RunKind},
     context,
     motion::{self, Heights, Measured, Motion},
+    status,
     tools::{self, Change},
 };
 
@@ -776,6 +777,12 @@ fn tool_body(item: &Item, call: &ToolCall, cx: &App) -> Option<AnyElement> {
     if let Some(facts) = tools::whoami_facts(call).filter(|_| !failed) {
         return Some(facts_body(facts, cx));
     }
+    if let Some(threads) = tools::listed_threads(call).filter(|_| !failed) {
+        return Some(threads_body(threads, cx));
+    }
+    if let Some(read) = tools::read_thread(call).filter(|_| !failed) {
+        return Some(read_thread_body(read, cx));
+    }
     match call.tool {
         ToolKind::Shell => Some(shell_body(item, call, cx)),
         ToolKind::Read | ToolKind::Edit | ToolKind::Write => {
@@ -950,6 +957,162 @@ fn facts_body(facts: Vec<tools::Fact>, cx: &App) -> AnyElement {
                 .children(rows),
         )
         .into_any_element()
+}
+
+// A row per thread as the sidebar shows it: its status (or harness) mark and title, then its
+// project, model, branch and age, quiet.
+fn threads_body(threads: Vec<tools::ListedThread>, cx: &App) -> AnyElement {
+    let colors = &cx.theme().colors;
+    let now = Timestamp::now().0;
+    let note = || {
+        div()
+            .flex_none()
+            .whitespace_nowrap()
+            .text_size(NOTE)
+            .text_color(colors.muted)
+    };
+    let rows = threads.into_iter().enumerate().map(|(ix, thread)| {
+        let mut icon = ThreadStatusIcon::new(thread.status);
+        if let Some(harness) = thread.harness {
+            icon = icon.harness(harness);
+        }
+        let about: Vec<String> = [thread.project, thread.model]
+            .into_iter()
+            .flatten()
+            .chain(thread.updated_at.map(|at| relative_time(at.0, now)))
+            .collect();
+        div()
+            .id(("listed-thread", ix))
+            .flex()
+            .items_center()
+            .gap(px(8.))
+            .min_h(px(24.))
+            .child(icon)
+            .child(
+                div().flex_1().min_w_0().child(
+                    Text::new(thread.title)
+                        .size(TextSize::Medium)
+                        .truncate(true),
+                ),
+            )
+            .children(thread.branch.map(|branch| {
+                note()
+                    .max_w(px(160.))
+                    .truncate()
+                    .font_family(MONOSPACE)
+                    .child(branch)
+            }))
+            .when(!about.is_empty(), |this| {
+                this.child(note().child(about.join(" · ")))
+            })
+    });
+    let body = div().px(px(12.)).py(px(8.)).flex().flex_col();
+    let body = match rows.len() {
+        0 => body.child(
+            Text::new("No other threads")
+                .size(TextSize::Medium)
+                .color(Color::Muted),
+        ),
+        _ => body.children(rows),
+    };
+    boxed(cx).child(body).into_any_element()
+}
+
+// The other thread as a short transcript: messages up to three lines each, a quiet line per tool
+// call or edited file, errors in red; what wasn't read summed up at the top.
+fn read_thread_body(read: tools::ReadThread, cx: &App) -> AnyElement {
+    let colors = &cx.theme().colors;
+    let note = || {
+        div()
+            .flex_none()
+            .whitespace_nowrap()
+            .text_size(NOTE)
+            .text_color(colors.muted)
+    };
+    let mark = |icon: Icon| {
+        div()
+            .flex_none()
+            .h(px(20.))
+            .flex()
+            .items_center()
+            .child(icon)
+    };
+    let quiet = |name: IconName| {
+        Icon::new(name)
+            .icon_size(IconSize::Small)
+            .color(Color::Muted)
+    };
+    let message = |text: String| {
+        div()
+            .flex_1()
+            .min_w_0()
+            .text_size(TextSize::Medium.px())
+            .line_height(px(20.))
+            .text_color(colors.text)
+            .text_ellipsis()
+            .line_clamp(3)
+            .child(text.trim().to_owned())
+    };
+    let call = |name: String, target: String| {
+        div()
+            .flex_1()
+            .min_w_0()
+            .h(px(20.))
+            .flex()
+            .items_center()
+            .gap(px(6.))
+            .child(note().child(name))
+            .child(
+                div()
+                    .min_w_0()
+                    .truncate()
+                    .font_family(MONOSPACE)
+                    .text_size(NOTE)
+                    .text_color(colors.text)
+                    .child(target),
+            )
+    };
+    let rows = read.entries.into_iter().enumerate().map(|(ix, entry)| {
+        let (icon, content) = match entry.kind {
+            tools::ReadKind::User(text) => (quiet(IconName::User), message(text)),
+            tools::ReadKind::Assistant(text) => {
+                (status::thread_icon(read.harness.as_ref()), message(text))
+            }
+            tools::ReadKind::Edit(file) => (quiet(IconName::ToolEdit), call("Edited".into(), file)),
+            tools::ReadKind::Tool { kind, name, title } => {
+                (quiet(tool_icon(kind)), call(name, title))
+            }
+            tools::ReadKind::Error(text) => (
+                Icon::new(IconName::DangerCircle)
+                    .icon_size(IconSize::Small)
+                    .color(Color::Danger),
+                message(text).text_color(colors.danger),
+            ),
+        };
+        div()
+            .id(("read-entry", ix))
+            .flex()
+            .items_start()
+            .gap(px(8.))
+            .py(px(2.))
+            .child(mark(icon))
+            .child(content)
+            .children(
+                (entry.status).map(|status| note().h(px(20.)).flex().items_center().child(status)),
+            )
+    });
+    let earlier =
+        (read.earlier > 0).then(|| note().pb(px(4.)).child(format!("{} earlier", read.earlier)));
+    let body = div().px(px(12.)).py(px(8.)).flex().flex_col();
+    let body = match rows.len() {
+        0 => body.child(
+            Text::new("Nothing yet")
+                .size(TextSize::Medium)
+                .color(Color::Muted),
+        ),
+        _ => body.children(earlier).children(rows),
+    };
+    boxed(cx).child(body).into_any_element()
 }
 
 fn boxed(cx: &App) -> gpui::Div {
