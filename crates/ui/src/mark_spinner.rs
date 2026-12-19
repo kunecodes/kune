@@ -37,7 +37,7 @@ pub enum MarkSpinnerMode {
 impl MarkSpinnerMode {
     fn period(self) -> f32 {
         match self {
-            MarkSpinnerMode::Working => 2.2,
+            MarkSpinnerMode::Working => 2.4,
             MarkSpinnerMode::Waiting => 2.4,
         }
     }
@@ -45,8 +45,12 @@ impl MarkSpinnerMode {
     fn frame(self, delta: f32) -> Frame {
         match self {
             MarkSpinnerMode::Working => {
-                let drawn = ease(delta / 0.44) / 2.;
-                let gone = ease((delta - 0.58) / 0.42) / 2.;
+                let drawn = ease(delta / 0.42) / 2.;
+                let gone = ease((delta - 0.54) / 0.38) / 2.;
+                // The strokes end in the middle and start at the ends: without the fades and the
+                // rest after `gone`, the next round pops in.
+                let fade_in = ease(delta / 0.18);
+                let fade_out = 1. - ease((delta - 0.78) / 0.14);
                 let spans = match drawn >= 0.5 {
                     // One stroke once joined: two would leave a seam in the middle.
                     true => [(gone, 1. - gone), (0., 0.)],
@@ -55,7 +59,7 @@ impl MarkSpinnerMode {
                 Frame {
                     track: TRACK_OPACITY,
                     spans,
-                    opacity: 1.,
+                    opacity: fade_in * fade_out,
                 }
             }
             MarkSpinnerMode::Waiting => Frame {
@@ -245,14 +249,18 @@ mod tests {
         assert_eq!(working.frame(0.5).spans[0], (0., 1.));
         let [first, second] = working.frame(0.2).spans;
         assert!(first.1 > 0. && first.1 < second.0 && second.0 < 1.);
-        let [left, _] = working.frame(0.999).spans;
-        assert!(left.1 - left.0 < 0.01);
+        assert_eq!(working.frame(0.5).opacity, 1.);
+        for rest in [0., 0.93, 0.999] {
+            let frame = working.frame(rest);
+            assert!(frame.opacity < 0.01, "{rest}");
+            assert!(frame.spans.iter().all(|(from, to)| to - from < 0.01));
+        }
 
         for step in 0..=100 {
             let delta = step as f32 / 100.;
             for mode in [working, MarkSpinnerMode::Waiting] {
                 let frame = mode.frame(delta);
-                assert!((0.34..=1.).contains(&frame.opacity));
+                assert!((0. ..=1.).contains(&frame.opacity));
                 for (from, to) in frame.spans {
                     assert!(0. <= from && from <= to && to <= 1., "{mode:?} {delta}");
                 }

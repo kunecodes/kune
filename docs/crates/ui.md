@@ -56,7 +56,7 @@ ProgressRing::new(0.42).color(Color::Warning)
 ### MarkSpinner
 
 - `MarkSpinner::new(id)` — our mark as a status animation. `.size(Pixels)` (its width, default 14px; the mark is about 0.64 as tall, centered in a square), `.color(Color)` (default `Muted`), `.mode(MarkSpinnerMode)`:
-    - `Working` (default): two lines start at opposite ends of a faint mark (0.16), meet in the middle, rest as the whole mark, then leave from the ends into the middle, 2.2s.
+    - `Working` (default): two lines start at opposite ends of a faint mark (0.16), meet in the middle, rest as the whole mark, then leave from the ends into the middle, 2.4s. They fade in as they start and out as they leave, with a short rest on the faint mark before the next round, so it doesn't pop in.
     - `Waiting`: the two halves stand apart, breathing together, 2.4s, 0.35–0.95. The gap tells it from working without the color.
 - The mark is its centre line (the curve in `assets/logo/logo.svg`) stroked with `PathBuilder`, so a part of it is just a shorter stroke. If the logo changes, change the constants in `mark_spinner.rs` too.
 - Re-renders on GPUI's shared clock (`repeat_synced`, at most 30 fps), so spinners in the same mode move in step. With reduce motion on it's still, at 0.6: the whole mark for working, the halves apart for waiting.
