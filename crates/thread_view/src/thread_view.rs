@@ -17,6 +17,7 @@ use gpui::{
     PathPromptOptions, Pixels, Render, SharedString, StatefulInteractiveElement, Styled,
     Subscription, Task, Window, div, list, prelude::FluentBuilder, px,
 };
+use link_preview::LinkPreview;
 use markdown::Markdown;
 use model_picker::ModelPicker;
 use protocol::{
@@ -29,8 +30,8 @@ use settings::{ChatWidth, FollowUp, ModelDefaults, SendKey, Settings, SyncedSett
 use theme::ActiveTheme;
 use ui::{
     Button, ButtonSize, ButtonVariant, Color, Icon, IconName, IconSize, InputSize, Lightbox,
-    LightboxImage, Paste, Scrollbar, Shelf, ShelfItem, Spinner, Text, TextInput, TextInputEvent,
-    TextSelection, TextSize, Tooltip, TooltipExt, keep_press,
+    LightboxImage, Paste, RowContent, Scrollbar, Shelf, ShelfItem, Spinner, Text, TextInput,
+    TextInputEvent, TextSelection, TextSize, Tooltip, TooltipExt, keep_press,
 };
 
 use crate::{
@@ -366,6 +367,10 @@ pub struct ThreadView {
     next_attachment: usize,
     // Sent images' pictures, fetched from the host as their rows show.
     thumbnails: Thumbnails,
+    // Of the links in the agent's messages, by URL, as their rows show.
+    link_previews: HashMap<SharedString, LinkPreview>,
+    // Waiting for the selection to go: they change the text it's in.
+    arrived_previews: Vec<(SharedString, LinkPreview)>,
     // Kept after closing, with `open` false, so it can animate out.
     viewer: Option<Viewer>,
     // Created from this view's draft: nothing to load, so the start screen stays until the
@@ -618,6 +623,8 @@ impl ThreadView {
             attachments: Vec::new(),
             next_attachment: 0,
             thumbnails: Thumbnails::default(),
+            link_previews: HashMap::new(),
+            arrived_previews: Vec::new(),
             viewer: None,
             fresh: false,
             prompting: (PLACEHOLDER.into(), None),
@@ -1854,6 +1861,51 @@ impl ThreadView {
         .detach();
     }
 
+    // After `load_thumbnails`, which parses the message.
+    fn load_link_previews(&mut self, ix: usize, cx: &mut Context<Self>) {
+        if !cx.settings().link_previews || self.selection.has_selection() {
+            return;
+        }
+        let Some(Block::Item(item_ix)) = self.blocks.get(ix) else {
+            return;
+        };
+        let item = (self.store()).and_then(|store| store.read(cx).items().get(*item_ix));
+        let Some(Item {
+            id,
+            kind: ItemKind::AssistantMessage { .. },
+            ..
+        }) = item
+        else {
+            return;
+        };
+        let Some(markdown) = self.markdown.get(id) else {
+            return;
+        };
+        for url in markdown.web_links() {
+            if self.link_previews.contains_key(&url) {
+                continue;
+            }
+            let Some(loading) = link_preview::load(&url, cx) else {
+                return;
+            };
+            if let Some(preview) = link_preview::loaded(&loading) {
+                self.link_previews.insert(url, preview);
+                continue;
+            }
+            self.link_previews
+                .insert(url.clone(), LinkPreview::default());
+            cx.spawn(async move |this, cx| {
+                let preview = loading.await;
+                this.update(cx, |this, cx| {
+                    this.arrived_previews.push((url, preview));
+                    cx.notify();
+                })
+                .ok();
+            })
+            .detach();
+        }
+    }
+
     pub fn viewed_image(&self) -> Option<usize> {
         (self.viewer.as_ref())
             .filter(|viewer| viewer.open)
@@ -2526,7 +2578,7 @@ impl ThreadView {
 
     // A block's text as the selection takes it, for copying across blocks the list hasn't
     // drawn.
-    fn row_text(&self, row: usize, cx: &App) -> Option<String> {
+    fn row_text(&self, row: usize, cx: &App) -> Option<RowContent> {
         let block = self.blocks.get(row)?;
         let items = self.store()?.read(cx).items();
         let diffs: Vec<String> = (self.open_diffs(block, items).into_iter())
@@ -2539,19 +2591,22 @@ impl ThreadView {
             })
             .collect();
         if !diffs.is_empty() {
-            return Some(diffs.join("\n"));
+            return Some(RowContent::Text(diffs.join("\n")));
         }
         let Block::Item(ix) = block else {
             return None;
         };
         let item = items.get(*ix)?;
         if let ItemKind::UserMessage { content } = &item.kind {
-            return Some(timeline::user_text(content));
+            return Some(RowContent::Text(timeline::user_text(content)));
         }
         let text = self.markdown_text(item)?;
+        let previews =
+            matches!(item.kind, ItemKind::AssistantMessage { .. }) && cx.settings().link_previews;
+        let find = |url: &str| self.link_previews.get(url).filter(|_| previews).cloned();
         Some(match self.markdown.get(&item.id) {
-            Some(markdown) => markdown::plain_text(markdown, cx),
-            None => markdown::plain_text(&Markdown::new(&text, false), cx),
+            Some(markdown) => markdown::row_content(markdown, &find, cx),
+            None => markdown::row_content(&Markdown::new(&text, false), &find, cx),
         })
     }
 
@@ -2571,6 +2626,7 @@ impl ThreadView {
     fn render_row(&mut self, ix: usize, _: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         self.selection.row(ix);
         self.load_thumbnails(ix, cx);
+        self.load_link_previews(ix, cx);
         self.make_diffs(ix, cx);
         let Some(entity) = self.store().cloned() else {
             return div().into_any_element();
@@ -2610,6 +2666,7 @@ impl ThreadView {
             hovered: self.hovered.as_ref().map(|(_, key)| *key),
             selection: &self.selection,
             thumbnails: &self.thumbnails,
+            link_previews: (cx.settings().link_previews).then_some(&self.link_previews),
             diffs: &self.diffs,
             whole_diffs: &self.whole_diffs,
             viewing: self.viewer.as_ref().is_some_and(|viewer| viewer.open),
@@ -3021,6 +3078,9 @@ impl Render for ThreadView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         if self.blocks_stale {
             self.sync_blocks(cx);
+        }
+        if !self.selection.has_selection() {
+            self.link_previews.extend(self.arrived_previews.drain(..));
         }
         let now = Instant::now();
         self.update_turn_status(now, cx);

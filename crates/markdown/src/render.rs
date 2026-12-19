@@ -1,26 +1,32 @@
 use std::ops::Range;
 
 use gpui::{
-    AnyElement, App, ClipboardItem, Div, ElementId, FontStyle, FontWeight, HighlightStyle,
+    AnyElement, App, ClipboardItem, Corners, Div, ElementId, FontStyle, FontWeight, HighlightStyle,
     InteractiveElement, InteractiveText, IntoElement, ParentElement, Pixels, SharedString,
-    StatefulInteractiveElement, StrikethroughStyle, Styled, UnderlineStyle, div,
-    prelude::FluentBuilder, px, relative,
+    StatefulInteractiveElement, StrikethroughStyle, Styled, TransformationMatrix, UnderlineStyle,
+    div, fill, prelude::FluentBuilder, px, relative,
 };
+use link_preview::LinkIcon;
 use theme::{ActiveTheme, SyntaxColors, ThemeColors};
 use ui::{
-    Button, ButtonSize, ButtonVariant, Color, Icon, IconName, IconSize, MONOSPACE, Scrollbar,
-    ScrollbarSize, Text, TextSelection, TextSize, Tooltip, TooltipExt, keep_press,
+    Button, ButtonSize, ButtonVariant, Color, Icon, IconName, IconSize, InlineIcon, MONOSPACE,
+    PaintIcon, RowContent, Scrollbar, ScrollbarSize, Text, TextSelection, TextSize, Tooltip,
+    TooltipExt, keep_press,
 };
 
 use crate::{
     Markdown,
     highlight::Token,
+    links::{self, FindPreview},
     parse::{Alignment, Block, ImageLink, Inline, InlineStyle, ListItem},
 };
 
 const LINE_HEIGHT: f32 = 1.55;
 const BLOCK_GAP: Pixels = px(10.);
 const ITEM_GAP: Pixels = px(4.);
+// An icon this close to the background in lightness gets a tile in the text's color under it.
+const FAINT: f32 = 0.25;
+const MAX_TOOLTIP: usize = 120;
 const BULLETS: [&str; 3] = ["•", "◦", "▪"];
 
 #[derive(Clone, Copy, Debug)]
@@ -52,7 +58,7 @@ pub fn render_markdown(
     markdown
         .selection()
         .area(ElementId::NamedInteger(id.clone(), 0), cx, |selection| {
-            render_blocks(markdown, id, style, selection, &|_, _| None, cx)
+            render_blocks(markdown, id, style, selection, &|_, _| None, &|_| None, cx)
         })
         .text_size(style.text_size)
         .line_height(relative(LINE_HEIGHT))
@@ -66,6 +72,7 @@ pub fn render_markdown_in(
     style: MarkdownStyle,
     selection: &TextSelection,
     draw_image: DrawImage,
+    find_preview: FindPreview,
     cx: &App,
 ) -> AnyElement {
     div()
@@ -77,23 +84,25 @@ pub fn render_markdown_in(
             style,
             selection,
             draw_image,
+            find_preview,
             cx,
         ))
         .into_any_element()
 }
 
-// The text as it copies when all selected, with the offsets a selection gives it.
-pub fn plain_text(markdown: &Markdown, cx: &App) -> String {
+// What copies of it while it isn't drawn, with the offsets a selection gives it when it is.
+pub fn row_content(markdown: &Markdown, find_preview: FindPreview, cx: &App) -> RowContent {
     let selection = TextSelection::default();
     render_blocks(
         markdown,
-        "plain".into(),
+        "row".into(),
         MarkdownStyle::default(),
         &selection,
         &|_, _| None,
+        find_preview,
         cx,
     );
-    selection.contents()
+    RowContent::Texts(selection)
 }
 
 fn render_blocks(
@@ -102,6 +111,7 @@ fn render_blocks(
     style: MarkdownStyle,
     selection: &TextSelection,
     draw_image: DrawImage,
+    find_preview: FindPreview,
     cx: &App,
 ) -> Div {
     let mut renderer = Renderer {
@@ -111,6 +121,7 @@ fn render_blocks(
         code_blocks: 0,
         images: 0,
         draw_image,
+        find_preview,
         style,
         colors: cx.theme().colors.clone(),
         syntax: cx.theme().syntax.clone(),
@@ -126,6 +137,7 @@ struct Renderer<'a> {
     code_blocks: usize,
     images: usize,
     draw_image: DrawImage<'a>,
+    find_preview: FindPreview<'a>,
     style: MarkdownStyle,
     colors: ThemeColors,
     syntax: SyntaxColors,
@@ -197,6 +209,16 @@ impl Renderer<'_> {
     }
 
     fn inline(&mut self, inline: &Inline, separator: &'static str) -> AnyElement {
+        let titled = links::titled(inline, self.find_preview);
+        let has_previews = titled.is_some();
+        let shown;
+        let (inline, copies, icons) = match titled {
+            Some(titled) => {
+                shown = titled.inline;
+                (&shown, titled.copies, titled.icons)
+            }
+            None => (inline, Vec::new(), Vec::new()),
+        };
         let highlights: Vec<_> = (inline.spans.iter())
             .map(|span| (span.range.clone(), self.highlight(span.style)))
             .collect();
@@ -204,17 +226,31 @@ impl Renderer<'_> {
             .filter(|span| span.style.code)
             .map(|span| (span.range.clone(), SharedString::new_static(MONOSPACE)))
             .collect();
-        let mut text = (self.selection).text(inline.text.clone(), highlights, separator);
+        let icons = (icons.into_iter())
+            .map(|(range, icon)| InlineIcon {
+                range,
+                paint: self.paint_icon(icon),
+            })
+            .collect();
+        let mut text = (self.selection)
+            .text_copying(inline.text.clone(), highlights, separator, copies)
+            .with_icons(icons);
         if !monospace.is_empty() {
             text = text.with_font_family_overrides(monospace);
         }
         if inline.links.is_empty() {
             return text.into_any_element();
         }
-        let ranges = inline.links.iter().map(|link| link.range.clone()).collect();
+        let ranges: Vec<_> = inline.links.iter().map(|link| link.range.clone()).collect();
         let urls: Vec<SharedString> = inline.links.iter().map(|link| link.url.clone()).collect();
         let id = self.next_id();
         let selection = self.selection.clone();
+        // A title can say anything; this is where it goes.
+        if has_previews {
+            let addresses = (urls.iter()).map(|url| Tooltip::new(links::shorten(url, MAX_TOOLTIP)));
+            let tooltips = ranges.iter().cloned().zip(addresses).collect();
+            text = text.with_tooltips(self.next_id(), tooltips);
+        }
         text.wrap(|text| {
             InteractiveText::new(id, text).on_click(ranges, move |ix, _, cx| {
                 // A drag that starts and ends on the same link selects rather than opens it.
@@ -227,6 +263,30 @@ impl Renderer<'_> {
             })
         })
         .into_any_element()
+    }
+
+    fn paint_icon(&self, icon: Option<LinkIcon>) -> PaintIcon {
+        let (muted, text, background) = (self.colors.muted, self.colors.text, self.colors.bg);
+        Box::new(move |bounds, window, cx| {
+            let Some(LinkIcon { image, lightness }) = icon else {
+                let globe = IconName::Globe.path().into();
+                let unit = TransformationMatrix::unit();
+                window.paint_svg(bounds, globe, None, unit, muted, cx).ok();
+                return;
+            };
+            let radius = bounds.size.width * 0.2;
+            let faint = lightness.is_some_and(|l| (l - background.l).abs() < FAINT);
+            let inner = match faint {
+                true => {
+                    window.paint_quad(fill(bounds, text).corner_radii(radius));
+                    bounds.dilate(-bounds.size.width * 0.1)
+                }
+                false => bounds,
+            };
+            window
+                .paint_image(inner, inner, Corners::all(radius), image, 0, false)
+                .ok();
+        })
     }
 
     // Not part of the selection, whether it's drawn or not: the offsets after it would move once

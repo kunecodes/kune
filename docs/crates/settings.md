@@ -54,6 +54,7 @@ Keys are snake_case. `#[serde(default)]` on each struct fills every missing key 
 | `expand_tool_calls` | whether tool calls and runs of them start open in the timeline | `false` |
 | `show_reasoning` | whether the agent's reasoning has rows in the timeline | `true` |
 | `show_elapsed_time` | whether the timeline says how long a running turn, a finished turn's work and tool calls took | `true` |
+| `link_previews` | whether links in the agent's messages show their page's icon and title, fetched from its site (see [`link_preview`](link_preview.md)); off, nothing is fetched and they show as written | `true` |
 | `show_project_icons` | whether the [`sidebar`](sidebar.md) shows the icon found in each project's folder; off, projects get the folder icon | `true` |
 
 `DeviceSettings`. Things that differ between machines:

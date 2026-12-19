@@ -10,15 +10,17 @@ use std::{
 };
 
 use gpui::{
-    App, Bounds, ClipboardItem, Corners, CursorStyle, Div, ElementId, FocusHandle, HighlightStyle,
-    Hitbox, HitboxBehavior, Hsla, InteractiveElement, IntoElement, KeyBinding, ListState,
-    MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, ParentElement, PathBuilder, Pixels,
-    Point, SharedString, Styled, StyledText, TextAlign, TextLayout, Window, WrappedLineLayout,
-    actions, canvas, div, fill, point, px,
+    AnyElement, App, AvailableSpace, Bounds, ClipboardItem, Corners, CursorStyle, Div, ElementId,
+    FocusHandle, HighlightStyle, Hitbox, HitboxBehavior, Hsla, InteractiveElement, IntoElement,
+    KeyBinding, ListState, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent,
+    ParentElement, PathBuilder, Pixels, Point, SharedString, Styled, StyledText, TextAlign,
+    TextLayout, Window, WrappedLineLayout, actions, canvas, div, fill, point, px,
 };
 use theme::ActiveTheme;
 
-use crate::{ContextMenu, Menu, MenuItem, kbd::keys_text, text_input::word_range};
+use crate::{
+    ContextMenu, Menu, MenuItem, Tooltip, TooltipExt, kbd::keys_text, text_input::word_range,
+};
 use inline::Layout;
 use shape::{Piece, Rect};
 
@@ -65,7 +67,23 @@ struct Pos {
     offset: usize,
 }
 
-type RowText = Rc<dyn Fn(usize, &App) -> Option<String>>;
+type RowText = Rc<dyn Fn(usize, &App) -> Option<RowContent>>;
+
+// What a row the list hasn't drawn copies.
+pub enum RowContent {
+    Text(String),
+    // Its texts, added to a selection of their own.
+    Texts(TextSelection),
+}
+
+type PartTooltips = Vec<(Range<usize>, Tooltip)>;
+pub type PaintIcon = Box<dyn FnOnce(Bounds<Pixels>, &mut Window, &mut App)>;
+
+// Drawn over blank characters in a text, at the text's size.
+pub struct InlineIcon {
+    pub range: Range<usize>,
+    pub paint: PaintIcon,
+}
 
 #[derive(Default)]
 struct State {
@@ -105,6 +123,7 @@ struct Segment {
     start: usize,
     text: SharedString,
     separator: &'static str,
+    copies: Vec<(Range<usize>, SharedString)>,
     layout: Layout,
     shown: Rc<Shown>,
 }
@@ -114,11 +133,31 @@ struct Shown {
     // `TextLayout` panics when read before prepaint, e.g. a list row measured but not drawn.
     prepainted: Cell<bool>,
     align: Cell<TextAlign>,
+    font_size: Cell<Pixels>,
 }
 
 impl Segment {
     fn end(&self) -> usize {
         self.start + self.text.len()
+    }
+
+    // A part that copies as something else does once it's all in `range`; one that copies as
+    // nothing never shows up.
+    fn copied(&self, range: Range<usize>) -> String {
+        let mut out = String::new();
+        let mut at = range.start;
+        for (part, copy) in &self.copies {
+            let whole = range.start <= part.start && part.end <= range.end;
+            let overlaps = part.start < range.end && range.start < part.end;
+            if !overlaps || !(whole || copy.is_empty()) {
+                continue;
+            }
+            out.push_str(self.text.get(at..part.start).unwrap_or_default());
+            out.push_str(copy);
+            at = part.end;
+        }
+        out.push_str(self.text.get(at..range.end).unwrap_or_default());
+        out
     }
 }
 
@@ -203,7 +242,7 @@ impl TextSelection {
 
     // The text of a row the list hasn't drawn, for copying across it; offsets as the row's
     // texts take them, separators included.
-    pub fn set_row_text(&self, text: impl Fn(usize, &App) -> Option<String> + 'static) {
+    pub fn set_row_text(&self, text: impl Fn(usize, &App) -> Option<RowContent> + 'static) {
         self.0.borrow_mut().row_text = Some(Rc::new(text));
     }
 
@@ -240,6 +279,17 @@ impl TextSelection {
         highlights: impl IntoIterator<Item = (Range<usize>, HighlightStyle)>,
         separator: &'static str,
     ) -> SelectableText {
+        self.text_copying(text, highlights, separator, Vec::new())
+    }
+
+    // `copies`, sorted and disjoint: what parts of the text copy as instead.
+    pub fn text_copying(
+        &self,
+        text: impl Into<SharedString>,
+        highlights: impl IntoIterator<Item = (Range<usize>, HighlightStyle)>,
+        separator: &'static str,
+        copies: Vec<(Range<usize>, SharedString)>,
+    ) -> SelectableText {
         let text = text.into();
         let mut state = self.0.borrow_mut();
         let (row, pass, start) = (state.row, state.pass, state.len);
@@ -255,6 +305,7 @@ impl TextSelection {
             start,
             text,
             separator,
+            copies,
             layout: Layout::Text(styled.layout().clone()),
             shown: shown.clone(),
         });
@@ -264,6 +315,8 @@ impl TextSelection {
             row,
             start,
             shown,
+            icons: Vec::new(),
+            tooltips: None,
         }
     }
 
@@ -292,7 +345,7 @@ impl TextSelection {
         self.selected_with(|row| row_text.as_ref().and_then(|text| text(row, cx)))
     }
 
-    fn selected_with(&self, row_text: impl Fn(usize) -> Option<String>) -> Option<String> {
+    fn selected_with(&self, row_text: impl Fn(usize) -> Option<RowContent>) -> Option<String> {
         let range = self.0.borrow().range.clone();
         if range.start >= range.end {
             return None;
@@ -313,7 +366,11 @@ impl TextSelection {
             let piece = match shown {
                 Some(piece) => piece,
                 None => match row_text(row) {
-                    Some(text) => slice(&text, lo, hi).to_owned(),
+                    Some(RowContent::Text(text)) => slice(&text, lo, hi).to_owned(),
+                    Some(RowContent::Texts(texts)) => {
+                        let texts = texts.0.borrow();
+                        texts.copy_row(texts.row, lo, hi).unwrap_or_default()
+                    }
                     None => continue,
                 },
             };
@@ -669,7 +726,7 @@ impl State {
             }
             let from = lo.max(segment.start) - segment.start;
             let to = hi.min(end) - segment.start;
-            out.push_str(segment.text.get(from..to).unwrap_or_default());
+            out.push_str(&segment.copied(from..to));
             let last = ix + 1 == segments.len();
             if !last && hi > end && hi >= end + segment.separator.len() {
                 out.push_str(segment.separator);
@@ -896,6 +953,57 @@ fn selection_rects(
     rects
 }
 
+fn paint_icons(
+    icons: Vec<InlineIcon>,
+    layout: &Layout,
+    shown: &Shown,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    if icons.is_empty() || !shown.prepainted.get() {
+        return;
+    }
+    let rows = rows(layout, shown.align.get());
+    let line_height = layout.line_height();
+    for InlineIcon { range, paint } in icons {
+        let row = (rows.iter())
+            .find(|row| (row.base + row.start..row.base + row.end).contains(&range.start));
+        let Some(row) = row else {
+            continue;
+        };
+        let left = row.x(range.start - row.base);
+        let room = row.x(range.end.min(row.base + row.end) - row.base) - left;
+        let size = shown.font_size.get().min(room);
+        let origin = point(left, row.top + (line_height - size) / 2.);
+        paint(Bounds::new(origin, gpui::size(size, size)), window, cx);
+    }
+}
+
+// One per row a part is on, each with its tooltip; presses go through to the text.
+fn hover_areas(
+    tooltips: PartTooltips,
+    layout: &Layout,
+    align: TextAlign,
+    window: &mut Window,
+    cx: &mut App,
+) -> Vec<AnyElement> {
+    let mut areas = Vec::new();
+    for (range, tooltip) in tooltips {
+        for rect in selection_rects(layout, align, range, false) {
+            let mut area = div()
+                .id(areas.len())
+                .w(px(rect.width))
+                .h(px(rect.height))
+                .with_tooltip(tooltip.clone())
+                .into_any_element();
+            let origin = point(px(rect.x), px(rect.y));
+            area.prepaint_as_root(origin, AvailableSpace::min_size(), window, cx);
+            areas.push(area);
+        }
+    }
+    areas
+}
+
 fn paint_piece(piece: Piece, color: Hsla, window: &mut Window) {
     let bounds = |r: Rect| {
         Bounds::new(
@@ -987,9 +1095,27 @@ pub struct SelectableText {
     row: usize,
     start: usize,
     shown: Rc<Shown>,
+    icons: Vec<InlineIcon>,
+    tooltips: Option<(ElementId, PartTooltips)>,
 }
 
 impl SelectableText {
+    // For parts of the text. `InteractiveText` has one tooltip for all of it, which stays as
+    // the pointer moves from one part to the next.
+    pub fn with_tooltips(
+        mut self,
+        id: impl Into<ElementId>,
+        tooltips: Vec<(Range<usize>, Tooltip)>,
+    ) -> Self {
+        self.tooltips = Some((id.into(), tooltips));
+        self
+    }
+
+    pub fn with_icons(mut self, icons: Vec<InlineIcon>) -> Self {
+        self.icons = icons;
+        self
+    }
+
     pub fn with_font_family_overrides(
         mut self,
         overrides: impl IntoIterator<Item = (Range<usize>, SharedString)>,
@@ -1006,8 +1132,34 @@ impl SelectableText {
             row,
             start,
             shown,
+            icons,
+            tooltips,
         } = self;
         let layout = Layout::Text(styled.layout().clone());
+        let hovers = tooltips.map(|(id, tooltips)| {
+            let (layout, shown) = (layout.clone(), shown.clone());
+            let paint_id = id.clone();
+            canvas(
+                // After the text, so it's laid out.
+                move |_, window, cx| {
+                    let align = shown.align.get();
+                    window.with_id(id, |window| {
+                        hover_areas(tooltips, &layout, align, window, cx)
+                    })
+                },
+                move |_, areas, window, cx| {
+                    window.with_id(paint_id, |window| {
+                        for mut area in areas {
+                            area.paint(window, cx);
+                        }
+                    })
+                },
+            )
+            .absolute()
+            .top_0()
+            .left_0()
+            .size_full()
+        });
         let prepainted = shown.clone();
         let aligned = shown.clone();
         div()
@@ -1016,12 +1168,16 @@ impl SelectableText {
             .child(
                 canvas(
                     move |bounds, window, _| {
-                        aligned.align.set(window.text_style().text_align);
+                        let style = window.text_style();
+                        aligned.align.set(style.text_align);
+                        let font_size = style.font_size.to_pixels(window.rem_size());
+                        aligned.font_size.set(font_size);
                         window.insert_hitbox(bounds, HitboxBehavior::Normal)
                     },
-                    move |_, hitbox, window, _| {
+                    move |_, hitbox, window, cx| {
                         window.set_cursor_style(CursorStyle::IBeam, &hitbox);
                         selection.paint_highlight(row, start, &layout, &shown, window);
+                        paint_icons(icons, &layout, &shown, window, cx);
                     },
                 )
                 .absolute()
@@ -1030,6 +1186,7 @@ impl SelectableText {
                 .size_full(),
             )
             .child(wrap(styled))
+            .children(hovers)
     }
 }
 
@@ -1043,7 +1200,7 @@ impl IntoElement for SelectableText {
 
 #[cfg(test)]
 mod tests {
-    use gpui::hsla;
+    use gpui::{Context, Render, TestAppContext, hsla};
 
     use super::*;
 
@@ -1113,8 +1270,103 @@ mod tests {
         selection.row(3);
         selection.text("last row", [], "\n");
         select(&selection, at(0, 6)..at(3, 4));
-        let text = selection.selected_with(|row| (row == 1).then(|| format!("row {row}")));
+        let text = selection
+            .selected_with(|row| (row == 1).then(|| RowContent::Text(format!("row {row}"))));
         assert_eq!(text.as_deref(), Some("row\n\nrow 1\n\nlast"));
+    }
+
+    fn linked(selection: &TextSelection) {
+        let copies = vec![(3..4, "".into()), (4..12, "https://a.dev".into())];
+        selection.text_copying("in _The page here", [], "\n", copies);
+    }
+
+    #[test]
+    fn parts_copy_as_something_else_when_whole() {
+        let selection = TextSelection::default();
+        linked(&selection);
+        let copy = |range: Range<usize>| {
+            select(&selection, at(0, range.start)..at(0, range.end));
+            selection.selected_with(|_| None).unwrap()
+        };
+        assert_eq!(copy(0..17), "in https://a.dev here");
+        assert_eq!(copy(4..12), "https://a.dev");
+        assert_eq!(copy(3..7), "The");
+        assert_eq!(copy(8..17), "page here");
+        assert_eq!(copy(0..3), "in ");
+    }
+
+    #[test]
+    fn rows_not_drawn_copy_their_parts_too() {
+        let selection = TextSelection::default();
+        select(&selection, at(0, 0)..at(1, 7));
+        let text = selection.selected_with(|_| {
+            let texts = TextSelection::default();
+            linked(&texts);
+            Some(RowContent::Texts(texts))
+        });
+        assert_eq!(text.as_deref(), Some("in https://a.dev here\n\nin The"));
+    }
+
+    struct Tips(TextSelection);
+
+    impl Render for Tips {
+        fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+            let area = self.0.area("area", cx, |selection| {
+                let tips = vec![(0..5, Tooltip::new("a")), (10..15, Tooltip::new("b"))];
+                selection
+                    .text("first and other", [], "\n")
+                    .with_tooltips("tips", tips)
+                    .into_element()
+                    .debug_selector(|| "text".into())
+            });
+            div()
+                .size_full()
+                .pt(px(100.))
+                .pl(px(100.))
+                .flex()
+                .child(area)
+        }
+    }
+
+    #[gpui::test]
+    fn each_part_has_its_own_tooltip(cx: &mut TestAppContext) {
+        cx.update(|cx| cx.set_global(theme::Theme::dark()));
+        let (_, cx) = cx.add_window_view(|_, _| Tips(TextSelection::default()));
+        let text = cx.debug_bounds("text").unwrap();
+        let mut shown = |part: f32| {
+            let x = text.left() + text.size.width * (part / 15.);
+            let at = point(x, text.center().y);
+            cx.simulate_mouse_move(at, None, Default::default());
+            let mut seen = Vec::new();
+            for wait in [0, 600] {
+                cx.executor().advance_clock(Duration::from_millis(wait));
+                cx.run_until_parked();
+                cx.update(|window, _| window.refresh());
+                cx.run_until_parked();
+                seen.push(["tooltip-a", "tooltip-b"].map(|tip| cx.debug_bounds(tip)));
+            }
+            seen
+        };
+        let first = shown(2.5);
+        assert!(
+            matches!(first[..], [[None, None], [Some(_), None]]),
+            "{first:?}"
+        );
+        let bubble = first[1][0].unwrap();
+        assert!(bubble.bottom() <= text.top(), "above the text");
+        let off = bubble.center().x - (text.left() + text.size.width / 6.);
+        assert!(off.abs() < px(1.5), "centred on its part: {off:?}");
+
+        let other = shown(12.5);
+        assert!(
+            matches!(other[..], [[None, None], [None, Some(_)]]),
+            "{other:?}"
+        );
+        let between = shown(7.5);
+        assert!(
+            matches!(between[..], [[None, None], [None, None]]),
+            "{between:?}"
+        );
     }
 
     #[test]

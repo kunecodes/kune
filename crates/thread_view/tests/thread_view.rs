@@ -1499,6 +1499,95 @@ async fn images_in_a_message_show_where_they_are(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+async fn links_show_as_titles_and_copy_as_addresses(cx: &mut TestAppContext) {
+    let reply = "Look at https://a.dev/page and [this](https://b.dev).";
+    let setup = setup(FakeHarness::with_reply(reply), cx).await;
+    cx.update(|cx| {
+        let preview = |title: &'static str| link_preview::LinkPreview {
+            title: Some(title.into()),
+            icon: None,
+        };
+        link_preview::preload("https://a.dev/page", preview("The page"), cx);
+        link_preview::preload("https://b.dev", preview("Never shown"), cx);
+    });
+    let (view, store, cx) = {
+        let thread = cx
+            .update(|cx| {
+                let (project, harness) = (setup.project.id, FakeHarness::id());
+                let config = Default::default();
+                Client::local(cx).create_thread(project, harness, None, false, config, cx)
+            })
+            .await
+            .unwrap();
+        let host_store = cx.update(|cx| Client::local(cx).host_store());
+        cx.condition(&host_store, |store, _| store.thread(thread.id).is_some())
+            .await;
+        let (view, cx) = cx.add_window_view(|window, cx| {
+            ThreadView::new(Client::local(cx), thread.id, window, cx)
+        });
+        let store = view.read_with(cx, |view, _| view.store().unwrap().clone());
+        (view, store, cx)
+    };
+    cx.condition(&store, |store, _| !store.is_loading()).await;
+    view.update_in(cx, |view, window, cx| view.focus_composer(window, cx));
+    cx.simulate_input("First");
+    cx.simulate_keystrokes("enter");
+    cx.condition(&store, |store, _| {
+        store.items().len() == 2 && store.active_turn().is_none()
+    })
+    .await;
+    settle(cx);
+
+    cx.update(|_, cx| cx.set_reduce_motion(true));
+    let answer = store.read_with(cx, |store, _| store.items()[1].id);
+    let answer: &str = format!("answer-{answer}").leak();
+    let copy = |cx: &mut VisualTestContext| {
+        cx.simulate_keystrokes(match cfg!(target_os = "macos") {
+            true => "cmd-c",
+            false => "ctrl-c",
+        });
+        let copied = cx.read_from_clipboard().and_then(|item| item.text());
+        copied.unwrap_or_default()
+    };
+    // What presses along the reply's line select.
+    let press = |clicks: usize, cx: &mut VisualTestContext| {
+        let answer = cx.debug_bounds(answer).unwrap();
+        let mut found = Vec::new();
+        for step in 0..40 {
+            let x = answer.left() + gpui::px(4. + 8. * step as f32);
+            let position = gpui::point(x, answer.center().y);
+            cx.write_to_clipboard(ClipboardItem::new_string(String::new()));
+            cx.simulate_event(gpui::MouseDownEvent {
+                position,
+                button: gpui::MouseButton::Left,
+                click_count: clicks,
+                ..Default::default()
+            });
+            cx.simulate_mouse_up(position, gpui::MouseButton::Left, Default::default());
+            let copied = copy(cx);
+            if !found.contains(&copied) {
+                found.push(copied);
+            }
+        }
+        found
+    };
+    let words = press(2, cx);
+    assert!(words.contains(&"The".into()), "{words:?}");
+    assert!(
+        !words.iter().any(|word| word.contains("https")),
+        "{words:?}"
+    );
+    let written = "Look at https://a.dev/page and this.";
+    assert_eq!(press(3, cx), [written]);
+
+    cx.update(|_, cx| cx.update_settings(|settings| settings.link_previews = false));
+    settle(cx);
+    assert!(!press(2, cx).contains(&"The".into()));
+    assert_eq!(press(3, cx), [written]);
+    setup.host.shutdown().await;
+}
+
+#[gpui::test]
 async fn a_pasted_image_is_uploaded_and_sent_with_the_message(cx: &mut TestAppContext) {
     let setup = setup(FakeHarness::with_reply("A red square"), cx).await;
     let project_id = setup.project.id;

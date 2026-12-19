@@ -1,12 +1,12 @@
 use std::{cell::RefCell, collections::HashMap};
 
-use gpui::ScrollHandle;
+use gpui::{ScrollHandle, SharedString};
 use ui::TextSelection;
 
 use crate::{
     highlight::CodeHighlighter,
     lines::Scanner,
-    parse::{Block, parse},
+    parse::{Block, parse, web_links},
     repair::repair,
 };
 
@@ -76,6 +76,14 @@ impl Markdown {
 
     pub fn blocks(&self) -> impl Iterator<Item = &Block> {
         self.stable.iter().chain(&self.tail)
+    }
+
+    // In what's finished: one still being written may be cut off.
+    pub fn web_links(&self) -> Vec<SharedString> {
+        match self.streaming {
+            true => web_links(&self.stable),
+            false => web_links(self.blocks()),
+        }
     }
 
     pub fn selection(&self) -> &TextSelection {
@@ -210,6 +218,24 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn a_link_counts_once_its_finished() {
+        let mut markdown = Markdown::new("See https://a.dev/lo", true);
+        assert!(markdown.web_links().is_empty());
+        markdown.set_source(
+            "See https://a.dev/long\n\n| [b](https://b.dev) |\n|---|\n",
+            true,
+        );
+        assert_eq!(markdown.web_links(), ["https://a.dev/long"]);
+        let rest = "\n\n- [c](src/c.rs) ![d](https://d.dev/d.png) <mailto:e@e.dev>";
+        let source = format!("{}{rest}", markdown.source());
+        markdown.set_source(&source, false);
+        assert_eq!(
+            markdown.web_links(),
+            ["https://a.dev/long", "https://b.dev"]
+        );
     }
 
     #[test]

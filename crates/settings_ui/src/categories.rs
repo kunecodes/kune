@@ -209,6 +209,12 @@ impl Category {
                     show_elapsed_time_row,
                 )
                 .section("Timeline"),
+                Item::new(
+                    "Show link titles",
+                    &["url", "favicon", "icon", "preview", "website", "privacy"],
+                    link_previews_row,
+                )
+                .section("Timeline"),
             ],
             Category::Archived => crate::archived::items(open_thread, cx),
             Category::Devices => crate::devices::items(cx),
@@ -689,6 +695,16 @@ fn show_reasoning_row(cx: &App) -> AnyElement {
         "The agent's thinking, between its tool calls",
         |settings| settings.show_reasoning,
         |settings, on| settings.show_reasoning = on,
+        cx,
+    )
+}
+
+fn link_previews_row(cx: &App) -> AnyElement {
+    switch_row(
+        "Show link titles",
+        "Visits each site an agent links to for its page's icon and title",
+        |settings| settings.link_previews,
+        |settings, on| settings.link_previews = on,
         cx,
     )
 }

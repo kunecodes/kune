@@ -1,7 +1,7 @@
 use gpui::{
-    App, AppContext, Bounds, Context, Div, IntoElement, ParentElement, Pixels, Point, Render,
-    RenderOnce, SharedString, Size, Stateful, StatefulInteractiveElement, Styled, Window, div,
-    prelude::FluentBuilder, px,
+    App, AppContext, Bounds, Context, Div, InteractiveElement, IntoElement, ParentElement, Pixels,
+    Point, Render, RenderOnce, SharedString, Size, Stateful, StatefulInteractiveElement, Styled,
+    Window, div, prelude::FluentBuilder, px,
 };
 use theme::ActiveTheme;
 
@@ -52,6 +52,7 @@ impl RenderOnce for Tooltip {
         // GPUI lays tooltips out at their minimum width, where wrapped text would break at
         // every word.
         div()
+            .debug_selector(|| format!("tooltip-{}", self.title))
             .sans()
             .flex()
             .flex_col()

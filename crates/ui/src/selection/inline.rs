@@ -90,6 +90,7 @@ impl TextSelection {
             start,
             text,
             separator: "",
+            copies: Vec::new(),
             layout: Layout::Pills(inline.clone()),
             shown: shown.clone(),
         });

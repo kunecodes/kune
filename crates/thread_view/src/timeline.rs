@@ -11,6 +11,7 @@ use gpui::{
     StatefulInteractiveElement, Styled, Transformation, canvas, div, linear_color_stop,
     linear_gradient, prelude::FluentBuilder, px, radians, relative, transparent_black,
 };
+use link_preview::LinkPreview;
 use markdown::{ImageLink, Markdown, MarkdownStyle, render_markdown_in};
 use protocol::{
     Attachment, Compaction, ContentBlock, Item, ItemId, ItemKind, ItemStatus, Timestamp, ToolCall,
@@ -68,6 +69,8 @@ pub(crate) struct Timeline<'a> {
     pub hovered: Option<MessageKey>,
     pub selection: &'a TextSelection,
     pub thumbnails: &'a Thumbnails,
+    // `None` with `settings.link_previews` off.
+    pub link_previews: Option<&'a HashMap<SharedString, LinkPreview>>,
     /// Of the edits and writes that are open.
     pub diffs: &'a HashMap<ItemId, OpenDiff>,
     /// Diffs shown past `MAX_LINES`.
@@ -1227,6 +1230,7 @@ fn waited_body(
                     MarkdownStyle::default(),
                     timeline.selection,
                     &|_, _| None,
+                    &|_| None,
                     cx,
                 ),
                 None => text(answer, colors.text).into_any_element(),
@@ -1713,6 +1717,7 @@ fn reasoning(
                     style,
                     timeline.selection,
                     &|_, _| None,
+                    &|_| None,
                     cx,
                 ))
                 .into_any_element()
@@ -2038,6 +2043,7 @@ fn assistant_message(
         attachments::linked_image(item.id, number, link, thumbnails, viewing, cx)
     };
     div()
+        .debug_selector(|| format!("answer-{}", item.id))
         .flex()
         .flex_col()
         .gap(px(4.))
@@ -2051,6 +2057,7 @@ fn assistant_message(
                 },
                 timeline.selection,
                 &draw_image,
+                &|url| timeline.link_previews?.get(url).cloned(),
                 cx,
             )
         }))

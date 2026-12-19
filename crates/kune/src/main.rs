@@ -48,6 +48,7 @@ fn main() {
             }
             theme::init(cx);
             ui::init(cx);
+            link_preview::init(cx);
             command_palette::init(cx);
             sidebar::init(cx);
             keymap::init(cx);

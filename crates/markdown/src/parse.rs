@@ -27,6 +27,8 @@ pub struct Span {
 pub struct Link {
     pub range: Range<usize>,
     pub url: SharedString,
+    // A picture's alt text.
+    pub image: bool,
 }
 
 // A picture in a file on the agent's machine: `url` is a path or a `file://` URL.
@@ -110,6 +112,35 @@ pub fn images<'a>(blocks: impl IntoIterator<Item = &'a Block>) -> Vec<ImageLink>
     found
 }
 
+// The links to the web in them, without pictures'.
+pub(crate) fn web_links<'a>(blocks: impl IntoIterator<Item = &'a Block>) -> Vec<SharedString> {
+    let of = |inline: &Inline| {
+        (inline.links.iter())
+            .filter(|link| !link.image)
+            .map(|link| link.url.clone())
+            .filter(|url| url.starts_with("https://") || url.starts_with("http://"))
+            .collect::<Vec<_>>()
+    };
+    let mut found = Vec::new();
+    for block in blocks {
+        match block {
+            Block::Paragraph(inline)
+            | Block::Heading {
+                content: inline, ..
+            } => found.extend(of(inline)),
+            Block::List { items, .. } => {
+                found.extend(items.iter().flat_map(|item| web_links(&item.blocks)))
+            }
+            Block::Quote(blocks) => found.extend(web_links(blocks)),
+            Block::Table { head, rows, .. } => {
+                found.extend(head.iter().chain(rows.iter().flatten()).flat_map(of))
+            }
+            Block::Code { .. } | Block::Image(_) | Block::Rule => {}
+        }
+    }
+    found
+}
+
 // Pictures on the web stay links: loading one tells its server whatever an agent was talked
 // into putting in the URL.
 fn is_file(url: &str) -> bool {
@@ -183,6 +214,7 @@ impl InlineBuilder {
             self.links.push(Link {
                 range: start..self.text.len(),
                 url: rest[url.clone()].to_owned().into(),
+                image: false,
             });
             rest = &rest[url.end..];
         }
@@ -212,13 +244,14 @@ impl InlineBuilder {
         self.open_links.push((self.text.len(), url.to_owned()));
     }
 
-    fn end_link(&mut self) {
+    fn end_link(&mut self, image: bool) {
         if let Some((start, url)) = self.open_links.pop()
             && start < self.text.len()
         {
             self.links.push(Link {
                 range: start..self.text.len(),
                 url: url.into(),
+                image,
             });
         }
     }
@@ -237,9 +270,10 @@ impl InlineBuilder {
             self.images.push(Link {
                 range: *start..self.text.len(),
                 url: url.clone().into(),
+                image: true,
             });
         }
-        self.end_link();
+        self.end_link(true);
     }
 
     // The paragraph, split around its images.
@@ -251,7 +285,7 @@ impl InlineBuilder {
         }
         let mut blocks = Vec::new();
         let mut from = 0;
-        for Link { range, url } in images {
+        for Link { range, url, .. } in images {
             blocks.extend(inline.slice(from..range.start).map(Block::Paragraph));
             from = range.end;
             let alt = inline.text[range].to_owned().into();
@@ -291,8 +325,8 @@ impl Inline {
                 .collect(),
             links: (self.links.iter())
                 .filter_map(|link| {
-                    let url = link.url.clone();
-                    clip(&link.range).map(|range| Link { range, url })
+                    let link = link.clone();
+                    clip(&link.range).map(|range| Link { range, ..link })
                 })
                 .collect(),
         })
@@ -548,7 +582,7 @@ impl Builder {
             TagEnd::Emphasis => self.inline().italic -= 1,
             TagEnd::Strong => self.inline().bold -= 1,
             TagEnd::Strikethrough => self.inline().strikethrough -= 1,
-            TagEnd::Link => self.inline().end_link(),
+            TagEnd::Link => self.inline().end_link(false),
             TagEnd::Image => self.inline().end_image(),
             _ => {}
         }

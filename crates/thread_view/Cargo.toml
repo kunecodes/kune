@@ -13,6 +13,7 @@ assets = { path = "../assets" }
 client = { path = "../client" }
 diff = { path = "../diff" }
 keymap = { path = "../keymap" }
+link_preview = { path = "../link_preview" }
 markdown = { path = "../markdown" }
 model_picker = { path = "../model_picker" }
 protocol = { path = "../protocol" }
@@ -25,6 +26,7 @@ futures.workspace = true
 gpui = { workspace = true, features = ["test-support"] }
 host = { path = "../host" }
 identity = { path = "../identity" }
+link_preview = { path = "../link_preview", features = ["test-support"] }
 settings = { path = "../settings", features = ["test-support"] }
 tempfile.workspace = true
 tokio = { workspace = true, features = ["sync"] }

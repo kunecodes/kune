@@ -9,6 +9,7 @@ pub fn ensure_dirs() -> io::Result<()> {
     fs::create_dir_all(logs_dir())?;
     fs::create_dir_all(data_dir())?;
     fs::create_dir_all(worktrees_dir())?;
+    fs::create_dir_all(link_previews_dir())?;
     fs::create_dir_all(identity_dir())?;
     #[cfg(unix)]
     {
@@ -87,6 +88,12 @@ pub fn host_db_file() -> &'static Path {
 
 pub fn worktrees_dir() -> &'static Path {
     static PATH: LazyLock<PathBuf> = LazyLock::new(|| data_dir().join("worktrees"));
+    &PATH
+}
+
+pub fn link_previews_dir() -> &'static Path {
+    static PATH: LazyLock<PathBuf> =
+        LazyLock::new(|| home_dir().join("cache").join("link_previews"));
     &PATH
 }
 

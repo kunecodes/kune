@@ -8,5 +8,6 @@ gpui.workspace = true
 pulldown-cmark.workspace = true
 syntect.workspace = true
 two-face.workspace = true
+link_preview = { path = "../link_preview" }
 theme = { path = "../theme" }
 ui = { path = "../ui" }

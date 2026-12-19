@@ -45,6 +45,8 @@ pub struct SyncedSettings {
     pub expand_tool_calls: bool,
     pub show_reasoning: bool,
     pub show_elapsed_time: bool,
+    // Show links in the agent's messages as their page's icon and title, fetched from the site.
+    pub link_previews: bool,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -146,6 +148,7 @@ impl Default for SyncedSettings {
             expand_tool_calls: false,
             show_reasoning: true,
             show_elapsed_time: true,
+            link_previews: true,
         }
     }
 }
