@@ -8,7 +8,7 @@ use settings_ui::SettingsModal;
 use sidebar::{NavItem, Sidebar};
 use theme::ActiveTheme;
 use thread_view::CycleAccess;
-use ui::IconName;
+use ui::{IconName, SansFont};
 use workspace::Workspace;
 
 use crate::{
@@ -268,7 +268,7 @@ impl Render for AppShell {
             .bg(colors.surface)
             .border_1()
             .border_color(colors.border)
-            .font_family(ui::SANS)
+            .sans()
             .text_color(colors.text)
             .child(top_bar(
                 workbench.left_sidebar_open(),

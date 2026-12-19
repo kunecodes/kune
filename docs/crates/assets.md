@@ -11,7 +11,7 @@ Paths are relative to `assets/`, e.g. `svg().path("icons/window-close.svg")`.
 
 ## Notes
 
-- `icons/**`, `file-icons/*` and `fonts/*.ttf` are embedded (`rust-embed` `include`). Fonts are static Geist / Geist Mono TTFs (v1.10.0, Regular / Medium / SemiBold / Bold + italics) under the OFL (`assets/fonts/OFL.txt`). Themes are embedded separately by the [`theme`](theme.md) crate with `include_str!`.
+- `icons/**`, `file-icons/*` and `fonts/*.ttf` are embedded (`rust-embed` `include`). Fonts are static Geist / Geist Mono TTFs (v1.10.0, Regular / Medium / SemiBold / Bold + italics) under the OFL (`assets/fonts/OFL.txt`), with their `ttfautohint` hinting removed: on Windows it snaps the letters to whole pixels, which flattens Geist's curves at UI sizes. When updating the fonts, remove it again (no `fpgm` / `cvt ` tables or glyph instructions, `gasp` at 15 for every size). Themes are embedded separately by the [`theme`](theme.md) crate with `include_str!`.
 - Add icons with `bun scripts/icon.ts` (see AGENTS.md). Render them with [`ui::Icon`](ui.md), which generates an `IconName` per file.
 
 ## File tree icons

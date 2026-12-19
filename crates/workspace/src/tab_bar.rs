@@ -11,7 +11,7 @@ use theme::{ActiveTheme, ThemeColors};
 use thread_view::ThreadStatusIcon;
 use ui::{
     Align, Button, ButtonVariant, Color, ContextMenu, DropdownMenu, FrameClock, Glide, Icon,
-    IconName, IconSize, Menu, MenuItem, Side, Text, TextSize, Tooltip, TooltipExt,
+    IconName, IconSize, Menu, MenuItem, SansFont, Side, Text, TextSize, Tooltip, TooltipExt,
 };
 
 use crate::{Location, TabId, Workspace};
@@ -83,7 +83,7 @@ impl Render for DraggedTab {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let colors = &cx.theme().colors;
         tab_body(self.title.clone(), self.status.clone(), true, self.remote)
-            .font_family(ui::SANS)
+            .sans()
             .h(px(TAB_HEIGHT))
             .w(self.width)
             .bg(colors.hover)

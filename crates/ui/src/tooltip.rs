@@ -6,7 +6,7 @@ use gpui::{
 use theme::ActiveTheme;
 
 use crate::{
-    Anchor, Color, Placement, Side, Text, TextSize,
+    Anchor, Color, Placement, SansFont, Side, Text, TextSize,
     animation::{fade_in, slide_in},
     kbd::keys_text,
 };
@@ -52,7 +52,7 @@ impl RenderOnce for Tooltip {
         // GPUI lays tooltips out at their minimum width, where wrapped text would break at
         // every word.
         div()
-            .font_family(crate::SANS)
+            .sans()
             .flex()
             .flex_col()
             .flex_none()

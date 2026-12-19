@@ -12,7 +12,7 @@ use gpui::{
 use theme::ActiveTheme;
 
 use crate::{
-    Align, Anchor, Placement, Side,
+    Align, Anchor, Placement, SansFont, Side,
     animation::{fade_in, slide_in},
 };
 
@@ -149,7 +149,7 @@ impl Render for HoverCardView {
         let content = (self.card.content)(window, cx);
         let colors = &cx.theme().colors;
         let panel = div()
-            .font_family(crate::SANS)
+            .sans()
             .w(self.card.width)
             .flex()
             .flex_col()

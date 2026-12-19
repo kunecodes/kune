@@ -1,12 +1,26 @@
+use std::sync::{Arc, LazyLock};
+
 use gpui::{
-    App, FontWeight, IntoElement, ParentElement, Pixels, RenderOnce, SharedString, Styled, Window,
-    div, prelude::FluentBuilder, px,
+    App, FontFeatures, FontWeight, IntoElement, ParentElement, Pixels, RenderOnce, SharedString,
+    Styled, Window, div, prelude::FluentBuilder, px,
 };
 
 use crate::Color;
 
 pub const SANS: &str = "Geist";
 pub const MONOSPACE: &str = "Geist Mono";
+
+// GPUI gives DirectWrite a feature list without `kern`, which turns kerning off.
+static KERNING: LazyLock<FontFeatures> =
+    LazyLock::new(|| FontFeatures(Arc::new(vec![("kern".into(), 1)])));
+
+pub trait SansFont: Styled {
+    fn sans(self) -> Self {
+        self.font_family(SANS).font_features(KERNING.clone())
+    }
+}
+
+impl<T: Styled> SansFont for T {}
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum TextSize {

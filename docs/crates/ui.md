@@ -80,7 +80,7 @@ Shimmer::new("running", "Running").color(Color::Muted)
 - Sizes: `XSmall` 11px, `Small` 12px, `Medium` 13px (default), `Large` 14px, `XLarge` 20px.
 - `gpui` also exports a `Text` element; import `ui::Text` explicitly if you glob-import `gpui::*`.
 - `truncate` keeps it on one line and ends with "…"; the parent must limit its width.
-- Fonts are the bundled Geist (`ui::SANS`) and Geist Mono (`ui::MONOSPACE`, used by `monospace`); `assets` registers them. GPUI's default is the system font, so `SANS` is set on the app root and on elements drawn outside it (tooltips, drag previews).
+- Fonts are the bundled Geist (`ui::SANS`) and Geist Mono (`ui::MONOSPACE`, used by `monospace`); `assets` registers them. GPUI's default is the system font, so the app root and elements drawn outside it (tooltips, drag previews) call `.sans()` (`SansFont`), which sets `SANS` and turns kerning on: GPUI's own feature list leaves `kern` out on Windows, which switches it off.
 
 ```rust
 Text::new(agent.name.clone())

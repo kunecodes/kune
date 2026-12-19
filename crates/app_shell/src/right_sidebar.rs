@@ -9,7 +9,7 @@ use settings::Settings;
 use theme::{ActiveTheme, ThemeColors};
 use ui::{
     Button, ButtonSize, ButtonVariant, Color, ContextMenu, DropdownMenu, Icon, IconName, IconSize,
-    Menu, MenuItem, Side, Text, TextSize, Tooltip, TooltipExt,
+    Menu, MenuItem, SansFont, Side, Text, TextSize, Tooltip, TooltipExt,
 };
 
 pub use panel::PanelKind;
@@ -389,7 +389,7 @@ impl Render for DraggedPanelTab {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let colors = &cx.theme().colors;
         div()
-            .font_family(ui::SANS)
+            .sans()
             .h(px(28.))
             .max_w(px(200.))
             .flex()
