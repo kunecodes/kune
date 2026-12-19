@@ -6,10 +6,10 @@ use std::{
 };
 
 use gpui::{
-    AnyElement, App, ElementId, Empty, FocusHandle, Image, InteractiveElement, IntoElement,
-    KeyBinding, MouseButton, ObjectFit, ParentElement, Pixels, RenderOnce, SharedString,
-    StatefulInteractiveElement, Styled, StyledImage, Transformation, Window, actions, black,
-    deferred, div, ease_out_quint, img, prelude::FluentBuilder, px, radians, size, white,
+    AnyElement, App, ElementId, Empty, FocusHandle, Image, ImageFormat, InteractiveElement,
+    IntoElement, KeyBinding, MouseButton, ObjectFit, ParentElement, Pixels, RenderOnce,
+    SharedString, StatefulInteractiveElement, Styled, StyledImage, Transformation, Window, actions,
+    black, deferred, div, ease_out_quint, img, prelude::FluentBuilder, px, radians, size, white,
 };
 
 use crate::{
@@ -334,9 +334,15 @@ fn picture(
         .w(px(width * fit))
         .h(px(height * fit))
         .rounded(px(8.))
-        .overflow_hidden()
         .shadow_lg()
-        .child(img(image).size_full().object_fit(ObjectFit::Contain))
+        // An SVG is mostly drawn for a white page; on the dark backdrop its lines would vanish.
+        .when(image.format() == ImageFormat::Svg, |this| this.bg(white()))
+        .child(
+            img(image)
+                .size_full()
+                .rounded(px(8.))
+                .object_fit(ObjectFit::Contain),
+        )
         .into_any_element()
 }
 

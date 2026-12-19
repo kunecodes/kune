@@ -96,6 +96,16 @@ const TOOLS: &[Tool] = &[
         input_schema: stop_thread_schema,
         read_only: false,
     },
+    Tool {
+        name: "show_image",
+        description: "Shows the user an image file in your Kune thread, right where you call it: \
+            a screenshot you took, a plot, a diagram. Use it when they'd want to see one: images \
+            you only read or write don't show. PNG, JPEG, GIF, WebP or SVG (shown on white; embed \
+            any images it uses), at most 10 MB, inside your thread's working folder. It keeps a \
+            copy, so you can change or delete the file afterwards.",
+        input_schema: show_image_schema,
+        read_only: true,
+    },
 ];
 
 const DEFAULT_WAIT: u64 = 30;
@@ -213,6 +223,23 @@ fn stop_thread_schema() -> Value {
     })
 }
 
+fn show_image_schema() -> Value {
+    json!({
+        "type": "object",
+        "properties": {
+            "path": {
+                "type": "string",
+                "description": "The image file: relative to your thread's working folder (`cwd` in `whoami`), or an absolute path inside it.",
+            },
+            "caption": {
+                "type": "string",
+                "description": "A short line shown under it, saying what it is.",
+            },
+        },
+        "required": ["path"],
+    })
+}
+
 pub(crate) fn list() -> Vec<Value> {
     (TOOLS.iter())
         .map(|tool| {
@@ -248,6 +275,7 @@ pub(crate) async fn call(
             "send_message" => send_message(backend, origin, &args).await,
             "wait_thread" => wait_thread(backend, &args).await,
             "stop_thread" => stop_thread(backend, origin, &args).await,
+            "show_image" => show_image(backend, origin, &args).await,
             other => Err(format!("unknown tool: {other}")),
         },
         Err(message) => Err(message),
@@ -558,6 +586,34 @@ async fn stop_thread(
         ),
     };
     Ok(json!({ "thread": thread_summary(&state, thread), "result": result, "next": next }))
+}
+
+// The timeline shows the image from this answer.
+async fn show_image(
+    backend: &dyn Backend,
+    origin: Origin,
+    args: &Args<'_>,
+) -> Result<Value, String> {
+    let path: String = args.required("path")?;
+    if path.trim().is_empty() {
+        return Err("invalid argument path: it's empty".into());
+    }
+    let caption = args
+        .optional::<String>("caption")?
+        .map(|caption| clip(caption.trim()))
+        .filter(|caption| !caption.is_empty());
+    let shown = backend.show_image(origin, path).await?;
+    Ok(json!({
+        "image": {
+            "name": shown.attachment.name,
+            "path": shown.attachment.path,
+            "mediaType": shown.attachment.media_type,
+            "size": shown.attachment.size,
+            "width": shown.width,
+            "height": shown.height,
+        },
+        "caption": caption,
+    }))
 }
 
 // The agent's last message, and the last error, since the user's last message.

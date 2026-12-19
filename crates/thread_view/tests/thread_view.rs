@@ -108,9 +108,17 @@ async fn setup(harness: FakeHarness, cx: &mut TestAppContext) -> Setup {
 }
 
 async fn setup_with(harness: FakeHarness, cut: Option<Cut>, cx: &mut TestAppContext) -> Setup {
+    setup_in(tempfile::tempdir().unwrap(), harness, cut, cx).await
+}
+
+async fn setup_in(
+    dir: TempDir,
+    harness: FakeHarness,
+    cut: Option<Cut>,
+    cx: &mut TestAppContext,
+) -> Setup {
     // The host answers from its own threads.
     cx.executor().allow_parking();
-    let dir = tempfile::tempdir().unwrap();
     let identity = Identity::load_or_create_in(dir.path()).unwrap();
     let info = ClientInfo {
         device_id: identity.id(),
@@ -1071,6 +1079,20 @@ async fn running_thread(
     &mut VisualTestContext,
 ) {
     let setup = setup(harness, cx).await;
+    run_thread(setup, items, cx).await
+}
+
+async fn run_thread(
+    setup: Setup,
+    items: usize,
+    cx: &mut TestAppContext,
+) -> (
+    Setup,
+    gpui::Entity<ThreadView>,
+    gpui::Entity<client::ThreadStore>,
+    protocol::ThreadId,
+    &mut VisualTestContext,
+) {
     let thread = cx
         .update(|cx| {
             Client::local(cx).create_thread(
@@ -1295,7 +1317,7 @@ async fn sent_images_open_in_the_viewer_and_page_with_the_arrow_keys(cx: &mut Te
     });
     assert_eq!(paths.len(), 2);
 
-    view.update(cx, |view, cx| view.view_sent_image(paths[0].clone(), cx));
+    view.update(cx, |view, cx| view.view_image(paths[0].clone(), cx));
     cx.run_until_parked();
     assert_eq!(view.read_with(cx, |view, _| view.viewed_image()), Some(0));
     cx.simulate_keystrokes("right");
@@ -1310,6 +1332,71 @@ async fn sent_images_open_in_the_viewer_and_page_with_the_arrow_keys(cx: &mut Te
     assert_eq!(view.read_with(cx, |view, _| view.viewed_image()), Some(0));
     cx.simulate_keystrokes("escape");
     assert_eq!(view.read_with(cx, |view, _| view.viewed_image()), None);
+    setup.host.shutdown().await;
+}
+
+#[gpui::test]
+async fn shown_images_sit_in_the_timeline_and_open_in_the_viewer(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let show = |name: &str, width: u32, height: u32| {
+        let path = dir.path().join("attachments").join(name);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        let svg = format!(
+            r#"<svg xmlns="http://www.w3.org/2000/svg" width="{width}" height="{height}"/>"#
+        );
+        std::fs::write(&path, svg).unwrap();
+        let image = serde_json::json!({
+            "name": name, "path": path.to_string_lossy(), "width": width, "height": height,
+        });
+        ToolCall {
+            name: "mcp__kune__show_image".into(),
+            title: String::new(),
+            tool: ToolKind::Other,
+            input: serde_json::json!({ "path": name }),
+            output: Some(serde_json::json!({ "image": image, "caption": "A plot" }).to_string()),
+        }
+    };
+    let calls = vec![show("wide.svg", 1200, 400), show("tall.svg", 400, 1440)];
+    let harness = FakeHarness::with_reply("Working").calling(calls).holding();
+    let setup = setup_in(dir, harness, None, cx).await;
+    let (setup, view, store, thread_id, cx) = run_thread(setup, 4, cx).await;
+    cx.update(|_, cx| cx.set_reduce_motion(true));
+    let tiles: Vec<&str> = store.read_with(cx, |store, _| {
+        (store.items()[1..3].iter())
+            .map(|item| &*format!("shown-image-{}", item.id).leak())
+            .collect()
+    });
+    let near = |a: gpui::Pixels, b: f32| (a - gpui::px(b)).abs() < gpui::px(1.5);
+
+    cx.simulate_resize(gpui::size(gpui::px(500.), gpui::px(1200.)));
+    cx.run_until_parked();
+    let wide = cx.debug_bounds(tiles[0]).unwrap().size;
+    assert!(wide.width < gpui::px(500.), "fits the column: {wide:?}");
+    assert!(near(wide.height * 3., f32::from(wide.width)), "{wide:?}");
+    let tall = cx.debug_bounds(tiles[1]).unwrap();
+    assert!(
+        near(tall.size.width, 100.) && near(tall.size.height, 360.),
+        "{tall:?}"
+    );
+
+    // They load from the host, which answers from its own threads.
+    settle(cx);
+    cx.simulate_click(tall.center(), Default::default());
+    cx.run_until_parked();
+    assert_eq!(view.read_with(cx, |view, _| view.viewed_image()), Some(1));
+    cx.simulate_keystrokes("left");
+    assert_eq!(view.read_with(cx, |view, _| view.viewed_image()), Some(0));
+    cx.simulate_keystrokes("escape");
+    assert_eq!(view.read_with(cx, |view, _| view.viewed_image()), None);
+
+    interrupt(thread_id, cx).await;
+    cx.condition(&store, |store, _| store.active_turn().is_none())
+        .await;
+    cx.run_until_parked();
+    assert!(
+        cx.debug_bounds(tiles[0]).is_some(),
+        "still there once the turn is over"
+    );
     setup.host.shutdown().await;
 }
 

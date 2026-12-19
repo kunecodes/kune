@@ -1,7 +1,9 @@
 use std::ops::{AddAssign, Range};
 
 use diff::Diff;
-use protocol::{HarnessId, Item, ItemStatus, ThreadStatus, Timestamp, ToolCall, ToolKind};
+use protocol::{
+    HarnessId, HostPath, Item, ItemKind, ItemStatus, ThreadStatus, Timestamp, ToolCall, ToolKind,
+};
 use serde_json::Value;
 
 /// Lines a call added and removed.
@@ -104,11 +106,51 @@ pub(crate) fn kune_tool(call: &ToolCall) -> Option<Wording> {
             done: "Stopped",
             target: answered_title(call).unwrap_or_else(|| "a thread".into()),
         },
+        // Once it's done, the image takes the row's place.
+        "show_image" => Wording {
+            live: "Showing",
+            done: "Showed",
+            target: path_of(call)
+                .map(|path| split_path(&path, None).1)
+                .unwrap_or_else(|| "an image".into()),
+        },
         other => Wording {
             live: "Calling",
             done: "Called",
             target: other.to_owned(),
         },
+    })
+}
+
+/// The image a `show_image` call put in the thread; `None` until it has, and for other items.
+#[derive(Clone, PartialEq, Debug)]
+pub(crate) struct ShownImage {
+    /// The host's copy.
+    pub path: HostPath,
+    pub name: String,
+    pub caption: Option<String>,
+    pub width: f32,
+    pub height: f32,
+}
+
+pub(crate) fn shown_image(item: &Item) -> Option<ShownImage> {
+    let ItemKind::ToolCall(call) = &item.kind else {
+        return None;
+    };
+    if item.status != ItemStatus::Completed
+        || call.name.strip_prefix(KUNE_TOOLS) != Some("show_image")
+    {
+        return None;
+    }
+    let answer: Value = serde_json::from_str(call.output.as_deref()?.trim()).ok()?;
+    let image = &answer["image"];
+    let side = |side: &Value| side.as_f64().filter(|side| *side >= 1.);
+    Some(ShownImage {
+        path: image["path"].as_str()?.into(),
+        name: image["name"].as_str()?.to_owned(),
+        caption: answer["caption"].as_str().map(str::to_owned),
+        width: side(&image["width"])? as f32,
+        height: side(&image["height"])? as f32,
     })
 }
 
@@ -1223,6 +1265,46 @@ mod tests {
 
         let wait = call(ToolKind::Other, "mcp__kune__wait_thread", json!({}));
         assert!(sent(&wait).is_none());
+    }
+
+    #[test]
+    fn show_image_reads_as_its_image() {
+        let input = json!({ "path": r"shots\home.png" });
+        let call = call(ToolKind::Other, "mcp__kune__show_image", input);
+        assert_eq!(kune_tool(&call).unwrap().target, "home.png");
+        let item = |status, output: Option<Value>| {
+            let call = ToolCall {
+                output: output.map(|output| output.to_string()),
+                ..call.clone()
+            };
+            let session = protocol::SessionId::generate();
+            Item::new(session, None, status, ItemKind::ToolCall(call))
+        };
+        let answer = |width| {
+            json!({
+                "image": { "name": "home.png", "path": "/kept/home.png", "width": width, "height": 480 },
+                "caption": "Home",
+            })
+        };
+        assert_eq!(shown_image(&item(ItemStatus::InProgress, None)), None);
+        assert_eq!(
+            shown_image(&item(ItemStatus::Failed, Some(answer(640)))),
+            None
+        );
+        assert_eq!(
+            shown_image(&item(ItemStatus::Completed, Some(answer(0)))),
+            None
+        );
+        assert_eq!(
+            shown_image(&item(ItemStatus::Completed, Some(answer(640)))),
+            Some(ShownImage {
+                path: "/kept/home.png".into(),
+                name: "home.png".into(),
+                caption: Some("Home".into()),
+                width: 640.,
+                height: 480.,
+            })
+        );
     }
 
     #[test]

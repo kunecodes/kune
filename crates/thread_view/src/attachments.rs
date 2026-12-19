@@ -3,19 +3,24 @@ use std::{collections::HashMap, io::Cursor, path::Path, sync::Arc};
 use gpui::{
     AnyElement, App, Context, ElementId, Image, ImageFormat, InteractiveElement, IntoElement,
     ObjectFit, ParentElement, Pixels, SharedString, StatefulInteractiveElement, Styled,
-    StyledImage, div, img, prelude::FluentBuilder, px,
+    StyledImage, div, img, prelude::FluentBuilder, px, white,
 };
-use protocol::{Attachment, AttachmentKind, HostPath, MAX_ATTACHMENT};
+use protocol::{Attachment, AttachmentKind, HostPath, ItemId, MAX_ATTACHMENT};
 use theme::ActiveTheme;
 use ui::{Color, Icon, IconName, IconSize, Spinner, Text, TextSize, Tooltip, TooltipExt};
 
-use crate::ThreadView;
+use crate::{ThreadView, tools::ShownImage};
 
 pub(crate) const CHIP: Pixels = px(56.);
 const THUMBNAIL: Pixels = px(96.);
+// An image the agent shows: at most this tall, and never a sliver.
+const SHOWN_HEIGHT: Pixels = px(360.);
+const SHOWN_MIN: Pixels = px(24.);
 const PILL: Pixels = px(30.);
 const PILL_WIDTH: Pixels = px(200.);
 const RADIUS: Pixels = px(10.);
+// Of a picture inside a 1px border: `overflow_hidden` clips to a rectangle, so it rounds itself.
+const PICTURE_RADIUS: Pixels = px(9.);
 const GAP: Pixels = px(6.);
 
 // An attachment in the composer: read, then uploaded to the host, before it can be sent.
@@ -250,9 +255,90 @@ pub(crate) fn message_attachments(
                 .when(viewable, |this| {
                     let path = attachment.path.clone();
                     this.cursor_pointer().on_click(
-                        cx.listener(move |this, _, _, cx| this.view_sent_image(path.clone(), cx)),
+                        cx.listener(move |this, _, _, cx| this.view_image(path.clone(), cx)),
                     )
                 })
+        }))
+        .into_any_element()
+}
+
+// An image the agent showed (`show_image`), over its caption. Its size is known before it loads,
+// so the timeline doesn't move once it has.
+pub(crate) fn shown_image(
+    id: ItemId,
+    shown: ShownImage,
+    thumbnails: &Thumbnails,
+    viewing: bool,
+    cx: &Context<ThreadView>,
+) -> AnyElement {
+    let colors = &cx.theme().colors;
+    let ratio = shown.width / shown.height;
+    let thumbnail = thumbnails.get(&shown.path);
+    let failed = matches!(thumbnail, Some(Thumbnail::Failed));
+    let broken = || {
+        div()
+            .size_full()
+            .flex()
+            .items_center()
+            .justify_center()
+            .child(
+                Icon::new(IconName::Image)
+                    .icon_size(IconSize::Medium)
+                    .color(Color::Muted),
+            )
+            .into_any_element()
+    };
+    let content = match thumbnail {
+        Some(Thumbnail::Ready(image)) => Some(
+            img(image.clone())
+                .id(ElementId::Name(format!("shown-image-{id}-picture").into()))
+                .absolute()
+                .top_0()
+                .left_0()
+                .size_full()
+                .rounded(PICTURE_RADIUS)
+                .object_fit(ObjectFit::Contain)
+                // An SVG is mostly drawn for a white page, and has no background of its own.
+                .when(image.format() == ImageFormat::Svg, |this| this.bg(white()))
+                .with_fallback(broken)
+                .into_any_element(),
+        ),
+        Some(Thumbnail::Failed) => Some(broken()),
+        Some(Thumbnail::Loading) | None => None,
+    };
+    let selector = SharedString::from(format!("shown-image-{id}"));
+    let path = shown.path;
+    let tile = div()
+        .id(ElementId::Name(selector.clone()))
+        .debug_selector(move || selector.to_string())
+        .relative()
+        .w(px(shown.width).min(SHOWN_HEIGHT * ratio))
+        .max_w_full()
+        .min_w(SHOWN_MIN)
+        .min_h(SHOWN_MIN)
+        .aspect_ratio(ratio)
+        .rounded(RADIUS)
+        .overflow_hidden()
+        .border_1()
+        .border_color(colors.border)
+        .bg(colors.raised)
+        .children(content)
+        .when(!viewing, |this| this.with_tooltip(Tooltip::new(shown.name)))
+        .when(!failed, |this| {
+            this.cursor_pointer()
+                .on_click(cx.listener(move |this, _, _, cx| this.view_image(path.clone(), cx)))
+        });
+    div()
+        .flex()
+        .flex_col()
+        .items_start()
+        .gap(GAP)
+        .py(px(4.))
+        .child(tile)
+        .children(shown.caption.map(|caption| {
+            div()
+                .max_w_full()
+                .child(Text::new(caption).size(TextSize::Small).color(Color::Muted))
         }))
         .into_any_element()
 }
@@ -283,6 +369,7 @@ fn image_tile(state: ImageState, size: Pixels, busy: bool, cx: &App) -> AnyEleme
                 .top_0()
                 .left_0()
                 .size_full()
+                .rounded(PICTURE_RADIUS)
                 .object_fit(ObjectFit::Cover),
         ),
         ImageState::Loading => tile,

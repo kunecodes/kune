@@ -1,5 +1,5 @@
 use std::{
-    fs,
+    fs, io,
     path::{Path, PathBuf},
 };
 
@@ -40,12 +40,17 @@ pub(crate) fn store(dir: &Path, name: &str, data: &str) -> Result<Attachment, Ho
     if bytes.len() as u64 > MAX_ATTACHMENT {
         return Err(too_large(&name));
     }
+    keep(dir, &name, &bytes).map_err(HostError::Attachment)
+}
+
+// Blocking.
+pub(crate) fn keep(dir: &Path, name: &str, bytes: &[u8]) -> io::Result<Attachment> {
+    let name = file_name(name);
     let folder = dir.join(uuid::Uuid::now_v7().simple().to_string());
     let path = folder.join(&name);
-    fs::create_dir_all(&folder)
-        .and_then(|_| fs::write(&path, &bytes))
-        .map_err(HostError::Attachment)?;
-    let media_type = media_type(&name, &bytes);
+    fs::create_dir_all(&folder)?;
+    fs::write(&path, bytes)?;
+    let media_type = media_type(&name, bytes);
     Ok(Attachment {
         kind: AttachmentKind::of(media_type),
         name,

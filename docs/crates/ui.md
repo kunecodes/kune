@@ -443,7 +443,7 @@ A dialog centred over the dimmed window. Render it with `.open(bool)` from your 
 A full-window image viewer. Like `Modal`, render it with `.open(bool)` from your state and set that to `false` in `on_dismiss`; keep the shown index in your state too.
 
 - `Lightbox::new(id, images, index)` takes `Vec<LightboxImage { image: Option<Arc<Image>>, name }>` (`None` while it loads: a spinner shows) and the shown index. Builder: `.open(bool)` (default `true`), `.on_change(|index, window, cx| ...)` (store the new index), `.on_dismiss(|window, cx| ...)`.
-- Drawn with `deferred` over the whole window, title bar included: black at 88% that blocks the mouse and wheel. The picture is centred with 88px at the sides and 72px above and below, at its natural size or smaller to fit, with 8px corners and a large shadow.
+- Drawn with `deferred` over the whole window, title bar included: black at 88% that blocks the mouse and wheel. The picture is centred with 88px at the sides and 72px above and below, at its natural size or smaller to fit, with 8px corners and a large shadow; an SVG is on white, since most are drawn for a white page.
 - Controls are 40px round buttons, white at 8% (16% on hover, 22% pressed): close at the top-right (16px in), and previous / next chevrons 24px from the sides, vertically centred, left out at either end of the list.
 - 12px left of close, right-aligned: the name (small, white at 92%, truncated) over, with more than one image, "2 of 5" (XSmall, white at 55%).
 - `on_dismiss` is called by close, escape, and a mouse down outside the picture. Left / right (and the arrows) call `on_change` with the neighbouring index; nothing happens at the ends.

@@ -4,7 +4,9 @@ mod tools;
 
 use std::{future::Future, pin::Pin, time::Duration};
 
-use protocol::{DeviceId, Effort, HarnessId, HostState, SessionId, Thread, ThreadId, ThreadState};
+use protocol::{
+    Attachment, DeviceId, Effort, HarnessId, HostState, SessionId, Thread, ThreadId, ThreadState,
+};
 
 pub use server::{Endpoint, Grant, Listener, Server, bind};
 
@@ -45,6 +47,10 @@ pub trait Backend: Send + Sync + 'static {
     // other thread is refused. `false` when it wasn't working. `settle` waits for it to stop.
     fn stop_thread(&self, origin: Origin, thread_id: ThreadId) -> McpFuture<Result<bool, String>>;
 
+    // Keeps a copy of an image for the clients to show, without the user's approval. `path` is
+    // absolute or relative to the folder the caller's thread runs in, and must be inside it.
+    fn show_image(&self, origin: Origin, path: String) -> McpFuture<Result<ShownImage, String>>;
+
     // Resolves once the thread's turn is over (not while it waits for the user), or after
     // `timeout`.
     fn settle(&self, thread_id: ThreadId, timeout: Duration) -> McpFuture<()>;
@@ -61,6 +67,14 @@ pub struct Device {
 pub struct Origin {
     pub thread_id: ThreadId,
     pub session_id: SessionId,
+}
+
+// The copy a `show_image` call made, and the image's own size in pixels.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub struct ShownImage {
+    pub attachment: Attachment,
+    pub width: u32,
+    pub height: u32,
 }
 
 // What `start_thread` asks for; `harness` is one the host has, `model` one of its models,

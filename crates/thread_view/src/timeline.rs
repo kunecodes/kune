@@ -130,10 +130,11 @@ impl Timeline<'_> {
 pub(crate) fn is_line(block: &Block, items: &[Item]) -> bool {
     match block {
         Block::Run { .. } | Block::Status(_) => true,
-        Block::Item(ix) => matches!(
-            items[*ix].kind,
-            ItemKind::ToolCall(_) | ItemKind::Reasoning { .. }
-        ),
+        Block::Item(ix) => match items[*ix].kind {
+            ItemKind::ToolCall(_) => tools::shown_image(&items[*ix]).is_none(),
+            ItemKind::Reasoning { .. } => true,
+            _ => false,
+        },
         Block::Worked { .. } | Block::Footer { .. } | Block::Interrupted(_) => false,
     }
 }
@@ -650,6 +651,9 @@ fn tool_call(
     timeline: &Timeline,
     cx: &Context<ThreadView>,
 ) -> AnyElement {
+    if let Some(image) = tools::shown_image(item) {
+        return attachments::shown_image(item.id, image, timeline.thumbnails, timeline.viewing, cx);
+    }
     let fold = Fold::Tool(item.id);
     let openness = timeline.openness(fold);
     let live = item.status == ItemStatus::InProgress;

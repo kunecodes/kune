@@ -1,16 +1,17 @@
 use std::{sync::Arc, time::Duration};
 
 use identity::Identity;
-use mcp::{Backend, Device, McpFuture, NewThread, Origin};
+use mcp::{Backend, Device, McpFuture, NewThread, Origin, ShownImage};
 use protocol::{
-    ApprovalDecision, Command, ContentBlock, EndReason, HostEvent, HostState, RunConfig, Seq,
-    SessionId, Thread, ThreadEvent, ThreadId, ThreadState, ThreadStatus, Timestamp,
+    ApprovalDecision, Command, ContentBlock, EndReason, FileRoot, HostEvent, HostState, RunConfig,
+    Seq, SessionId, Thread, ThreadEvent, ThreadId, ThreadState, ThreadStatus, Timestamp,
 };
 use tokio::sync::broadcast::error::RecvError;
 
 use crate::{
     HostError,
     commands::{self, NewThread as CreateThread},
+    files, images,
     shared::Shared,
     thread::{Ask, ThreadHandle},
 };
@@ -200,6 +201,21 @@ impl McpBackend {
         }
     }
 
+    // From the folder the thread runs in and nowhere else: a remote device may be looking.
+    async fn show(&self, origin: Origin, path: String) -> Result<ShownImage, String> {
+        let thread = self.thread_record(origin.thread_id).await?;
+        let root = FileRoot {
+            project_id: thread.project_id,
+            thread_id: Some(thread.id),
+        };
+        let root = (files::root(&self.core, root).await).map_err(|e| e.to_string())?;
+        let attachments =
+            (self.core.with(|core| core.attachments_dir.clone()).await).map_err(|_| STOPPING)?;
+        tokio::task::spawn_blocking(move || images::show(&attachments, &root, &path))
+            .await
+            .map_err(|_| "Couldn't read the image.")?
+    }
+
     async fn thread_record(&self, thread_id: ThreadId) -> Result<Thread, String> {
         (self.threads().await?.into_iter())
             .find(|thread| thread.id == thread_id)
@@ -319,6 +335,11 @@ impl Backend for McpBackend {
     fn stop_thread(&self, origin: Origin, thread_id: ThreadId) -> McpFuture<Result<bool, String>> {
         let this = self.clone();
         Box::pin(async move { this.interrupt(origin, thread_id).await })
+    }
+
+    fn show_image(&self, origin: Origin, path: String) -> McpFuture<Result<ShownImage, String>> {
+        let this = self.clone();
+        Box::pin(async move { this.show(origin, path).await })
     }
 
     // On the host's events: done when the turn ends, not while it waits for the user.
@@ -712,6 +733,35 @@ mod tests {
         let child = task.await.unwrap().unwrap();
         assert_eq!(child.config.model.as_deref(), Some("small"));
         assert_eq!(child.config.effort, Some(protocol::Effort::Low));
+    }
+
+    #[tokio::test]
+    async fn images_come_from_the_threads_folder_without_asking() {
+        let d = delegation().await;
+        let folder = d._dir.path();
+        let svg = r#"<svg xmlns="http://www.w3.org/2000/svg" width="30" height="20"/>"#;
+        std::fs::write(folder.join("plot.svg"), svg).unwrap();
+        let shown = d.backend.show(d.origin, "plot.svg".into()).await.unwrap();
+        assert_eq!((shown.width, shown.height), (30, 20));
+        assert_eq!(shown.attachment.name, "plot.svg");
+        let state = d.backend.thread(d.caller.id).await.unwrap();
+        assert!(state.pending_approvals.is_empty());
+
+        let tree = folder.join("worktree");
+        std::fs::create_dir(&tree).unwrap();
+        std::fs::write(tree.join("tree.svg"), svg).unwrap();
+        let (id, path) = (d.caller.id, tree.as_path().into());
+        let moved = d.shared.with(move |core| {
+            let thread = (core.state.threads.iter_mut()).find(|thread| thread.id == id);
+            thread.unwrap().worktree = Some(protocol::Worktree {
+                path,
+                branch: "tree".into(),
+            });
+        });
+        moved.await.unwrap();
+        d.backend.show(d.origin, "tree.svg".into()).await.unwrap();
+        let outside = d.backend.show(d.origin, "../plot.svg".into()).await;
+        assert!(outside.unwrap_err().contains("is outside"));
     }
 
     #[tokio::test]

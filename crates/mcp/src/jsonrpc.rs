@@ -16,7 +16,8 @@ devices. `whoami` says which thread, project and device you are; `list_threads` 
 other agents' threads (what they're on, where, and whether they're working) and `read_thread` \
 what's been said and done in one. `list_agents` shows the coding agents installed here with their \
 models; `start_thread` hands work to one (a review, part of a task) and `send_message` follows up; \
-`wait_thread` gets the answer (with `until_done`, however long it takes), and `stop_thread` stops one you started.";
+`wait_thread` gets the answer (with `until_done`, however long it takes), and `stop_thread` stops one you started. \
+`show_image` shows the person an image file (a screenshot, a plot, an SVG) in your thread.";
 
 // `None` for a notification or a response, which get no reply.
 pub(crate) async fn handle(backend: &dyn Backend, origin: Origin, message: Value) -> Option<Value> {

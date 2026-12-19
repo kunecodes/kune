@@ -2,6 +2,8 @@ use std::{collections::HashSet, ops::Range};
 
 use protocol::{Item, ItemId, ItemKind, ItemStatus, ToolCall, ToolKind, TurnId};
 
+use crate::tools;
+
 /// What a click opens or closes, kept across re-renders and folds.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub(crate) enum Fold {
@@ -147,6 +149,12 @@ pub(crate) fn is_plumbing(call: &ToolCall) -> bool {
     call.name == "ToolSearch"
 }
 
+/// What a finished turn's fold leaves in view: messages sent while it worked, and images the
+/// agent showed.
+pub(crate) fn stays_in_view(item: &Item) -> bool {
+    matches!(item.kind, ItemKind::UserMessage { .. }) || tools::shown_image(item).is_some()
+}
+
 fn footer(items: &[Item], turn_items: Range<usize>, turn: TurnId, blocks: &mut Vec<Block>) {
     let Some(start) = (turn_items.clone())
         .rev()
@@ -190,6 +198,7 @@ fn finished_turn(
     };
     let worked = items[work.clone()].iter().any(|item| {
         shown(item)
+            && !stays_in_view(item)
             && matches!(
                 item.kind,
                 ItemKind::ToolCall(_) | ItemKind::Reasoning { .. }
@@ -207,11 +216,8 @@ fn finished_turn(
     if open.contains(&Fold::Turn(turn)) {
         runs(items, work.clone(), shown, blocks);
     } else {
-        // Messages sent while it worked stay in view.
-        let messages = work
-            .clone()
-            .filter(|&ix| matches!(items[ix].kind, ItemKind::UserMessage { .. }));
-        blocks.extend(messages.map(Block::Item));
+        let kept = work.clone().filter(|&ix| stays_in_view(&items[ix]));
+        blocks.extend(kept.map(Block::Item));
     }
     runs(items, work.end..turn_items.end, shown, blocks);
 }
@@ -464,6 +470,43 @@ mod tests {
                 Block::Item(2),
                 Block::Item(4),
                 Block::Footer { turn, answer: 4..5 },
+            ]
+        );
+    }
+
+    #[test]
+    fn shown_images_stay_out_of_the_fold() {
+        let turn = TurnId::generate();
+        let mut image = tool(turn, ToolKind::Other, Done);
+        if let ItemKind::ToolCall(call) = &mut image.kind {
+            call.name = "mcp__kune__show_image".into();
+            let shown = r#"{"image":{"name":"a.png","path":"/a.png","width":2,"height":1}}"#;
+            call.output = Some(shown.into());
+        }
+        let items = vec![
+            user(turn),
+            tool(turn, Shell, Done),
+            image.clone(),
+            answer(turn),
+        ];
+        assert_eq!(
+            blocks(&items, None, &HashSet::new(), &HashSet::new(), true),
+            [
+                Block::Item(0),
+                Block::Worked { turn, items: 1..3 },
+                Block::Item(2),
+                Block::Item(3),
+                Block::Footer { turn, answer: 3..4 },
+            ]
+        );
+        let only = vec![user(turn), image, answer(turn)];
+        assert_eq!(
+            blocks(&only, None, &HashSet::new(), &HashSet::new(), true),
+            [
+                Block::Item(0),
+                Block::Item(1),
+                Block::Item(2),
+                Block::Footer { turn, answer: 2..3 },
             ]
         );
     }

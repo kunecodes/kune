@@ -7,6 +7,7 @@ mod files;
 mod git;
 mod harness;
 mod host;
+mod images;
 mod mcp_backend;
 mod policy;
 mod project_icon;

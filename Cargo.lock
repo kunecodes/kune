@@ -2722,6 +2722,7 @@ dependencies = [
  "base64",
  "file_search",
  "identity",
+ "imagesize",
  "mcp",
  "notify",
  "protocol",
@@ -2735,6 +2736,7 @@ dependencies = [
  "tracing",
  "trash",
  "ureq",
+ "usvg",
  "uuid",
  "which",
 ]

@@ -116,6 +116,25 @@ struct Shown {
 
 type Tail = (usize, Option<(ItemId, ItemStatus)>);
 
+// The images an item shows, as the host keeps them, each with what the viewer calls it.
+fn item_images(item: &Item) -> Vec<(HostPath, SharedString)> {
+    if let ItemKind::UserMessage { content } = &item.kind {
+        return (content.iter())
+            .filter_map(|block| match block {
+                ContentBlock::Attachment(attachment)
+                    if attachment.kind == AttachmentKind::Image =>
+                {
+                    Some((attachment.path.clone(), attachment.name.clone().into()))
+                }
+                _ => None,
+            })
+            .collect();
+    }
+    (tools::shown_image(item).into_iter())
+        .map(|image| (image.path, image.caption.unwrap_or(image.name).into()))
+        .collect()
+}
+
 struct Viewer {
     images: Vec<ViewerImage>,
     index: usize,
@@ -123,7 +142,8 @@ struct Viewer {
 }
 
 enum ViewerImage {
-    Sent {
+    // On the host, in `thumbnails` once it's here.
+    Stored {
         path: HostPath,
         name: SharedString,
     },
@@ -845,9 +865,7 @@ impl ThreadView {
         let block = self.blocks.get(ix)?;
         match block {
             Block::Worked { .. } => return None,
-            Block::Item(item) if matches!(items[*item].kind, ItemKind::UserMessage { .. }) => {
-                return None;
-            }
+            Block::Item(item) if blocks::stays_in_view(&items[*item]) => return None,
             _ => {}
         }
         let range = block.items();
@@ -1760,23 +1778,10 @@ impl ThreadView {
         let Some(store) = self.store() else {
             return;
         };
-        let Some(ItemKind::UserMessage { content }) =
-            store.read(cx).items().get(*item_ix).map(|item| &item.kind)
-        else {
+        let Some(item) = store.read(cx).items().get(*item_ix) else {
             return;
         };
-        let missing: Vec<HostPath> = (content.iter())
-            .filter_map(|block| match block {
-                ContentBlock::Attachment(attachment)
-                    if attachment.kind == AttachmentKind::Image
-                        && !self.thumbnails.contains_key(&attachment.path) =>
-                {
-                    Some(attachment.path.clone())
-                }
-                _ => None,
-            })
-            .collect();
-        for path in missing {
+        for (path, _) in item_images(item) {
             self.load_thumbnail(path, cx);
         }
     }
@@ -1811,37 +1816,23 @@ impl ThreadView {
             .map(|viewer| viewer.index)
     }
 
-    pub fn view_sent_image(&mut self, path: HostPath, cx: &mut Context<Self>) {
+    // Among every image in the thread, sent or shown by the agent.
+    pub fn view_image(&mut self, path: HostPath, cx: &mut Context<Self>) {
         let Some(store) = self.store() else {
             return;
         };
-        let sent: Vec<(HostPath, SharedString)> = (store.read(cx).items().iter())
-            .filter_map(|item| match &item.kind {
-                ItemKind::UserMessage { content } => Some(content),
-                _ => None,
-            })
-            .flatten()
-            .filter_map(|block| match block {
-                ContentBlock::Attachment(attachment)
-                    if attachment.kind == AttachmentKind::Image
-                        && !matches!(
-                            self.thumbnails.get(&attachment.path),
-                            Some(Thumbnail::Failed)
-                        ) =>
-                {
-                    Some((attachment.path.clone(), attachment.name.clone().into()))
-                }
-                _ => None,
-            })
+        let stored: Vec<(HostPath, SharedString)> = (store.read(cx).items().iter())
+            .flat_map(item_images)
+            .filter(|(path, _)| !matches!(self.thumbnails.get(path), Some(Thumbnail::Failed)))
             .collect();
-        let Some(index) = sent.iter().position(|(sent, _)| *sent == path) else {
+        let Some(index) = stored.iter().position(|(stored, _)| *stored == path) else {
             return;
         };
-        for (path, _) in &sent {
+        for (path, _) in &stored {
             self.load_thumbnail(path.clone(), cx);
         }
-        let images = (sent.into_iter())
-            .map(|(path, name)| ViewerImage::Sent { path, name })
+        let images = (stored.into_iter())
+            .map(|(path, name)| ViewerImage::Stored { path, name })
             .collect();
         self.open_viewer(images, index, cx);
     }
@@ -1875,7 +1866,7 @@ impl ThreadView {
         let viewer = self.viewer.as_ref()?;
         let images = (viewer.images.iter())
             .map(|image| match image {
-                ViewerImage::Sent { path, name } => LightboxImage {
+                ViewerImage::Stored { path, name } => LightboxImage {
                     image: match self.thumbnails.get(path) {
                         Some(Thumbnail::Ready(image)) => Some(image.clone()),
                         _ => None,

@@ -7,6 +7,7 @@ edition.workspace = true
 base64.workspace = true
 file_search = { path = "../file_search" }
 identity = { path = "../identity" }
+imagesize.workspace = true
 mcp = { path = "../mcp" }
 notify.workspace = true
 protocol = { path = "../protocol" }
@@ -20,6 +21,7 @@ tokio = { workspace = true, features = ["rt-multi-thread", "sync", "macros", "pr
 tracing.workspace = true
 trash.workspace = true
 ureq.workspace = true
+usvg.workspace = true
 uuid.workspace = true
 which.workspace = true
 

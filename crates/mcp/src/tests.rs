@@ -76,6 +76,24 @@ impl Backend for Fake {
         Box::pin(async move { Ok(working) })
     }
 
+    fn show_image(&self, _: Origin, path: String) -> McpFuture<Result<ShownImage, String>> {
+        let shown = match path.strip_prefix("shots/") {
+            Some(name) => Ok(ShownImage {
+                attachment: protocol::Attachment {
+                    kind: protocol::AttachmentKind::Image,
+                    name: name.into(),
+                    path: format!("/kept/{name}").into(),
+                    media_type: "image/png".into(),
+                    size: 1234,
+                },
+                width: 640,
+                height: 480,
+            }),
+            None => Err(format!("{path} is outside /src/kune.")),
+        };
+        Box::pin(async move { shown })
+    }
+
     fn settle(&self, thread_id: ThreadId, timeout: Duration) -> McpFuture<()> {
         self.settled.lock().unwrap().push((thread_id, timeout));
         Box::pin(async {})
@@ -208,7 +226,8 @@ async fn whoami_over_http() {
             "start_thread",
             "send_message",
             "wait_thread",
-            "stop_thread"
+            "stop_thread",
+            "show_image"
         ]
     );
 
@@ -589,6 +608,41 @@ async fn starting_a_thread() {
     let started = fake.started.lock().unwrap();
     assert_eq!(started.len(), 1);
     assert_eq!(started[0].effort, Some(Effort::High));
+}
+
+#[tokio::test]
+async fn showing_an_image() {
+    let (fake, origin) = fake();
+    let show = json!({ "path": "shots/home.png", "caption": " The new home page\n" });
+    let result = call_tool(&fake, origin, "show_image", show).await;
+    assert_eq!(result["isError"], false, "{result}");
+    assert_eq!(
+        result["structuredContent"],
+        json!({
+            "image": {
+                "name": "home.png",
+                "path": "/kept/home.png",
+                "mediaType": "image/png",
+                "size": 1234,
+                "width": 640,
+                "height": 480,
+            },
+            "caption": "The new home page",
+        })
+    );
+    let blank = json!({ "path": "shots/home.png", "caption": " " });
+    let result = call_tool(&fake, origin, "show_image", blank).await;
+    assert_eq!(result["structuredContent"]["caption"], Value::Null);
+
+    for (arguments, message) in [
+        (json!({}), "missing argument: path"),
+        (json!({ "path": " " }), "invalid argument path: it's empty"),
+        (json!({ "path": "/a.png" }), "/a.png is outside /src/kune."),
+    ] {
+        let result = call_tool(&fake, origin, "show_image", arguments).await;
+        assert_eq!(result["isError"], true);
+        assert_eq!(result["content"][0]["text"], message);
+    }
 }
 
 #[tokio::test]
