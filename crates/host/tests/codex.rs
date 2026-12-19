@@ -62,9 +62,14 @@ const TESTS: &[(&str, Test)] = &[
 ];
 
 // Costs a few tokens: `cargo test -p host --test codex -- --ignored`.
-const IGNORED: &[(&str, Test)] = &[("the_real_cli_answers_and_stops", || {
-    Box::pin(the_real_cli_answers_and_stops())
-})];
+const IGNORED: &[(&str, Test)] = &[
+    ("the_real_cli_suggests_a_prompt", || {
+        Box::pin(the_real_cli_suggests_a_prompt())
+    }),
+    ("the_real_cli_answers_and_stops", || {
+        Box::pin(the_real_cli_answers_and_stops())
+    }),
+];
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -561,4 +566,22 @@ async fn the_real_cli_answers_and_stops() {
         outputs.last(),
         Some(&HarnessOutput::Exited(EndReason::Stopped))
     );
+}
+
+async fn the_real_cli_suggests_a_prompt() {
+    let dir = tempfile::tempdir().unwrap();
+    let options = StartOptions {
+        config: RunConfig {
+            model: Some("gpt-6-luna".into()),
+            effort: Some(protocol::Effort::Low),
+            ..RunConfig::default()
+        },
+        suggest: true,
+        ..options(dir.path())
+    };
+    let mut session = Codex::new(None).start(options).unwrap();
+    let text = "I'm building a todo app in React. Give me a three-step plan in three short lines. \
+        Don't use tools.";
+    session.input.send(message(text)).await.unwrap();
+    until(&mut session.output, suggested).await;
 }

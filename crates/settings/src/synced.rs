@@ -40,6 +40,8 @@ pub struct SyncedSettings {
     pub send_key: SendKey,
     // What a message sent while the agent works does.
     pub follow_up: FollowUp,
+    // Show the agent's guess at the next message in the empty composer.
+    pub suggest_prompts: bool,
     pub expand_tool_calls: bool,
     pub show_reasoning: bool,
     pub show_elapsed_time: bool,
@@ -140,6 +142,7 @@ impl Default for SyncedSettings {
             generate_titles: true,
             send_key: SendKey::default(),
             follow_up: FollowUp::default(),
+            suggest_prompts: true,
             expand_tool_calls: false,
             show_reasoning: true,
             show_elapsed_time: true,

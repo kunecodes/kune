@@ -1,3 +1,4 @@
+mod hint;
 pub(crate) mod pills;
 pub use pills::{Pill, PillIcon};
 
@@ -212,6 +213,8 @@ pub enum TextInputEvent {
     Submitted,
     /// Escape. The keystroke also goes on to the input's parents.
     Cancelled,
+    /// A click on the keys after the placeholder; see [`TextInput::set_placeholder_hint`].
+    HintClicked,
     Focused,
     Blurred,
 }
@@ -260,6 +263,7 @@ pub struct TextInput {
     content: SharedString,
     pills: Vec<Pill>,
     placeholder: SharedString,
+    placeholder_hint: Option<SharedString>,
     size: InputSize,
     padding_x: Option<Pixels>,
     bordered: bool,
@@ -331,6 +335,7 @@ impl TextInput {
             content: SharedString::default(),
             pills: Vec::new(),
             placeholder: SharedString::default(),
+            placeholder_hint: None,
             size: InputSize::default(),
             padding_x: None,
             bordered: true,
@@ -487,20 +492,14 @@ impl TextInput {
     }
 
     pub fn line_width(&self, window: &mut Window) -> Option<Pixels> {
-        let (text, inset) = self.measured_text();
-        if text.contains('\n') {
+        let font = window.text_style().font();
+        let measured = self.measured(&font, window);
+        if measured.text.contains('\n') {
             return None;
         }
-        let run = plain_run(text.len(), window.text_style().font(), gpui::black());
-        let font_size = self.size.metrics().text;
-        if !self.visible_pills().is_empty() {
-            let lines = shape(text, &[run], font_size, None, self.visible_pills(), window);
-            return Some(lines.first()?.unwrapped_layout.width + inset);
-        }
-        let line = window
-            .text_system()
-            .shape_line(text, font_size, &[run], None);
-        Some(line.width + inset)
+        let lines = measured.shape(font, self.size.metrics().text, None, window);
+        let width = (lines.first()).map_or(px(0.), |line| line.unwrapped_layout.width);
+        Some(width + measured.inset)
     }
 
     // Ignores the start icon and the clear button.
@@ -512,35 +511,15 @@ impl TextInput {
         let border = if self.bordered { px(1.) } else { px(0.) };
         let padding_y = (m.height - m.line_height) / 2. - border;
         let padding_x = self.padding_x.unwrap_or(m.padding_x);
-        let (text, inset) = self.measured_text();
-        let wrap_width = (width - (padding_x + border) * 2. - inset).max(px(1.));
-        let runs = [plain_run(
-            text.len(),
-            window.text_style().font(),
-            gpui::black(),
-        )];
-        let rows: usize = shape(
-            text,
-            &runs,
-            m.text,
-            Some(wrap_width),
-            self.visible_pills(),
-            window,
-        )
-        .iter()
-        .map(|line| line.wrap_boundaries.len() + 1)
-        .sum();
+        let font = window.text_style().font();
+        let measured = self.measured(&font, window);
+        let wrap_width = (width - (padding_x + border) * 2. - measured.inset).max(px(1.));
+        let rows: usize = (measured.shape(font, m.text, Some(wrap_width), window))
+            .iter()
+            .map(|line| line.wrap_boundaries.len() + 1)
+            .sum();
         let rows = rows.clamp(self.min_rows, self.max_rows.max(self.min_rows));
         m.line_height * rows as f32 + (padding_y + border) * 2.
-    }
-
-    // What lays out: the text, or the placeholder while empty, and what it keeps clear.
-    fn measured_text(&self) -> (SharedString, Pixels) {
-        if self.content.is_empty() {
-            (self.placeholder.clone(), CARET_WIDTH + PLACEHOLDER_GAP)
-        } else {
-            (self.display_text(), CARET_WIDTH)
-        }
     }
 
     pub fn set_text(&mut self, text: impl Into<SharedString>, cx: &mut Context<Self>) {
@@ -1773,6 +1752,7 @@ struct TextElement {
 
 struct PrepaintState {
     pills: Vec<gpui::AnyElement>,
+    hint: Option<gpui::AnyElement>,
     layout: Rc<TextLayout>,
     placeholder: Option<TextLayout>,
     origin: Point<Pixels>,
@@ -1789,15 +1769,31 @@ fn shape(
     pills: &[Pill],
     window: &Window,
 ) -> Vec<WrappedLine> {
+    let font = &runs[0].font;
+    let spans: Vec<_> = (pills.iter())
+        .map(|pill| pill.span(font, wrap_width, window))
+        .collect();
+    shape_spans(text, runs, font_size, wrap_width, &spans, window)
+}
+
+// Each of `spans` (spaces in the text) takes up the width it says.
+fn shape_spans(
+    text: SharedString,
+    runs: &[TextRun],
+    font_size: Pixels,
+    wrap_width: Option<Pixels>,
+    spans: &[pills::Span],
+    window: &Window,
+) -> Vec<WrappedLine> {
     let mut lines: Vec<_> = window
         .text_system()
         .shape_text(text, font_size, runs, wrap_width, None)
         .map(|lines| lines.into_iter().collect())
         .unwrap_or_default();
-    if !pills.is_empty() {
+    if !spans.is_empty() {
         pills::layout(
             &mut lines,
-            pills,
+            spans,
             runs[0].font.clone(),
             font_size,
             wrap_width,
@@ -1850,13 +1846,8 @@ impl Element for TextElement {
         let text_style = window.text_style();
         let font_size = text_style.font_size.to_pixels(window.rem_size());
         let font = text_style.font();
-        let (text, inset) = if input.content.is_empty() {
-            (input.placeholder.clone(), CARET_WIDTH + PLACEHOLDER_GAP)
-        } else {
-            (input.display_text(), CARET_WIDTH)
-        };
+        let measured = input.measured(&font, window);
         let (min_rows, max_rows) = (input.min_rows, input.max_rows.max(input.min_rows));
-        let pills = input.visible_pills().to_vec();
         let layout_id = window.request_measured_layout(
             style,
             move |known: Size<Option<Pixels>>, available: Size<AvailableSpace>, window, _| {
@@ -1864,9 +1855,9 @@ impl Element for TextElement {
                     AvailableSpace::Definite(width) => Some(width),
                     _ => None,
                 });
-                let runs = [plain_run(text.len(), font.clone(), gpui::black())];
-                let wrap_width = width.map(|width| (width - inset).max(px(1.)));
-                let rows: usize = shape(text.clone(), &runs, font_size, wrap_width, &pills, window)
+                let wrap_width = width.map(|width| (width - measured.inset).max(px(1.)));
+                let rows: usize = measured
+                    .shape(font.clone(), font_size, wrap_width, window)
                     .iter()
                     .map(|line| line.wrap_boundaries.len() + 1)
                     .sum();
@@ -1935,10 +1926,11 @@ impl Element for TextElement {
         let layout = TextLayout::new(text, lines, line_height);
 
         let placeholder = (input.content.is_empty() && !input.placeholder.is_empty()).then(|| {
-            let text = input.placeholder.clone();
+            let text = input.placeholder_text();
             let runs = [plain_run(text.len(), style.font(), colors.muted)];
             let wrap_width = wrap_width.map(|width| (width - PLACEHOLDER_GAP).max(px(1.)));
-            let lines = shape(text.clone(), &runs, font_size, wrap_width, &[], window);
+            let spans = input.hint_spans(&style.font(), window);
+            let lines = shape_spans(text.clone(), &runs, font_size, wrap_width, &spans, window);
             TextLayout::new(text, lines, line_height)
         });
 
@@ -2017,8 +2009,13 @@ impl Element for TextElement {
 
         let pills = input.visible_pills().to_vec();
         let pills = pills::prepaint(&pills, &layout, origin, bounds, window, cx);
+        let hint = placeholder.as_ref().and_then(|placeholder| {
+            let origin = origin + point(PLACEHOLDER_GAP, px(0.));
+            hint::prepaint(&self.input, placeholder, origin, window, cx)
+        });
         PrepaintState {
             pills,
+            hint,
             layout: Rc::new(layout),
             placeholder,
             origin,
@@ -2067,6 +2064,9 @@ impl Element for TextElement {
                     window,
                     cx,
                 );
+            }
+            if let Some(hint) = &mut prepaint.hint {
+                hint.paint(window, cx);
             }
             paint_lines(&prepaint.layout, prepaint.origin, bounds, window, cx);
             if focused && let Some(caret) = prepaint.caret.take() {

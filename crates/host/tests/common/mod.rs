@@ -236,6 +236,7 @@ impl Client {
             content: text(message),
             message_id: None,
             steer: false,
+            suggest: false,
         })
         .await
     }
@@ -246,6 +247,7 @@ impl Client {
             content: text(message),
             message_id: None,
             steer: true,
+            suggest: false,
         })
         .await
     }

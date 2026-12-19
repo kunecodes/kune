@@ -74,16 +74,20 @@ pub(crate) async fn handle(core: &Shared, command: Command) -> Result<Reply, Hos
             })
             .await
         }
-        Command::PrepareSession { thread_id, new } => {
+        Command::PrepareSession {
+            thread_id,
+            new,
+            suggest,
+        } => {
             let exists = core
                 .with(move |core| core.state.threads.iter().any(|t| t.id == thread_id))
                 .await?;
             match new {
                 Some(new) if !exists => {
-                    warm::prepare_new(core, thread_id, new).await?;
+                    warm::prepare_new(core, thread_id, new, suggest).await?;
                     Ok(Reply::Ok)
                 }
-                _ => thread_command(core, thread_id, ThreadCommand::Prepare).await,
+                _ => thread_command(core, thread_id, ThreadCommand::Prepare { suggest }).await,
             }
         }
         Command::SendMessage {
@@ -91,6 +95,7 @@ pub(crate) async fn handle(core: &Shared, command: Command) -> Result<Reply, Hos
             content,
             message_id,
             steer,
+            suggest,
         } => {
             if content.is_empty() {
                 return Err(HostError::InvalidRequest("the message is empty".into()));
@@ -100,6 +105,7 @@ pub(crate) async fn handle(core: &Shared, command: Command) -> Result<Reply, Hos
                 message_id,
                 content,
                 steer,
+                suggest,
             };
             thread_command(core, thread_id, command).await
         }

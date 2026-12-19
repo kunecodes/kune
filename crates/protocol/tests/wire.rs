@@ -84,7 +84,7 @@ fn golden_client_messages() {
         },
         json!({
             "type": "hello",
-            "version": { "major": 0, "minor": 22 },
+            "version": { "major": 0, "minor": 23 },
             "device_id": ID_1,
             "client_name": "MacBook",
             "client_version": "0.1.0",
@@ -116,6 +116,7 @@ fn golden_client_messages() {
                 ],
                 message_id: Some(item_id(1)),
                 steer: true,
+                suggest: true,
             },
         },
         json!({
@@ -139,6 +140,7 @@ fn golden_client_messages() {
                 ],
                 "message_id": "00000000-0000-0000-0000-000000000065",
                 "steer": true,
+                "suggest": true,
             },
         }),
     );
@@ -252,7 +254,7 @@ fn golden_host_messages() {
         },
         json!({
             "type": "welcome",
-            "version": { "major": 0, "minor": 22 },
+            "version": { "major": 0, "minor": 23 },
             "host_id": ID_2,
             "host_name": "Studio",
             "host_version": "0.1.0",
@@ -455,6 +457,26 @@ fn golden_host_messages() {
         }),
     );
     golden(
+        HostMessage::ThreadEvent {
+            thread_id: THREAD,
+            seq: Seq(12),
+            event: ThreadEvent::PromptSuggested {
+                turn_id: TurnId::from_uuid(uuid(3)),
+                text: "Run the tests".into(),
+            },
+        },
+        json!({
+            "type": "thread_event",
+            "thread_id": ID_1,
+            "seq": 12,
+            "event": {
+                "type": "prompt_suggested",
+                "turn_id": ID_3,
+                "text": "Run the tests",
+            },
+        }),
+    );
+    golden(
         HostMessage::ThreadDelta {
             thread_id: THREAD,
             delta: ThreadDelta::Text {
@@ -557,6 +579,7 @@ fn client_chosen_ids_are_optional() {
             content: vec![],
             message_id: None,
             steer: false,
+            suggest: false,
         },
         json!({ "type": "send_message", "thread_id": ID_1, "content": [] }),
     );
@@ -564,6 +587,7 @@ fn client_chosen_ids_are_optional() {
         Command::PrepareSession {
             thread_id: THREAD,
             new: None,
+            suggest: false,
         },
         json!({ "type": "prepare_session", "thread_id": ID_1 }),
     );
@@ -915,6 +939,7 @@ fn every_message_round_trips() {
                 harness: HarnessId::CODEX,
                 config: RunConfig::default(),
             }),
+            suggest: true,
         }),
         request(Command::SendMessage {
             thread_id: THREAD,
@@ -928,6 +953,7 @@ fn every_message_round_trips() {
             ],
             message_id: None,
             steer: false,
+            suggest: false,
         }),
         ClientMessage::Unsubscribe {
             stream: Stream::Host,

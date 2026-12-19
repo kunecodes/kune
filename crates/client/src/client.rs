@@ -369,9 +369,15 @@ impl Client {
         &self,
         thread_id: ThreadId,
         new: Option<NewSession>,
+        suggest: bool,
         cx: &App,
     ) -> Task<Result<(), ClientError>> {
-        self.request_as(Command::PrepareSession { thread_id, new }, cx, ok)
+        let command = Command::PrepareSession {
+            thread_id,
+            new,
+            suggest,
+        };
+        self.request_as(command, cx, ok)
     }
 
     pub fn send_message(
@@ -380,6 +386,7 @@ impl Client {
         content: Vec<ContentBlock>,
         message_id: Option<ItemId>,
         steer: bool,
+        suggest: bool,
         cx: &App,
     ) -> Task<Result<(), ClientError>> {
         let command = Command::SendMessage {
@@ -387,6 +394,7 @@ impl Client {
             content,
             message_id,
             steer,
+            suggest,
         };
         self.request_as(command, cx, ok)
     }

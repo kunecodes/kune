@@ -67,6 +67,15 @@ pub struct ThreadState {
     // The latest `ContextUpdated`. Added in 0.10.
     #[serde(default)]
     pub context: Option<ContextUsage>,
+    // The latest `PromptSuggested`, until the next turn starts. Added in 0.23.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub suggestion: Option<Suggestion>,
+}
+
+#[derive(Clone, PartialEq, Eq, Debug, Serialize, Deserialize)]
+pub struct Suggestion {
+    pub turn_id: TurnId,
+    pub text: String,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Serialize, Deserialize)]
@@ -88,6 +97,7 @@ impl ThreadState {
             interrupted_turns: HashSet::new(),
             usage: Usage::default(),
             context: None,
+            suggestion: None,
         }
     }
 
@@ -133,6 +143,7 @@ impl ThreadState {
                     session_id: *session_id,
                     started_at: *at,
                 });
+                self.suggestion = None;
             }
             ThreadEvent::TurnCompleted {
                 turn_id,
@@ -167,6 +178,15 @@ impl ThreadState {
                     window_tokens: context.window_tokens.or(previous),
                     ..*context
                 });
+            }
+            // One that comes after the next turn started is too late.
+            ThreadEvent::PromptSuggested { turn_id, text } => {
+                if self.active_turn.is_none() {
+                    self.suggestion = Some(Suggestion {
+                        turn_id: *turn_id,
+                        text: text.clone(),
+                    });
+                }
             }
             ThreadEvent::Unknown => {}
         }

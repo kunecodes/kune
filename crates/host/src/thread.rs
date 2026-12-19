@@ -34,6 +34,7 @@ pub(crate) enum ThreadCommand {
         content: Vec<ContentBlock>,
         // Into the running turn, if there is one.
         steer: bool,
+        suggest: bool,
     },
     Interrupt,
     ResolveApproval {
@@ -42,7 +43,9 @@ pub(crate) enum ThreadCommand {
         answers: Vec<Vec<String>>,
     },
     // A message is being written: have a session waiting for it.
-    Prepare,
+    Prepare {
+        suggest: bool,
+    },
     // The thread's access changed: pass it on to the live session, if there is one.
     SyncAccess,
 }
@@ -228,10 +231,17 @@ struct Running {
     session: Session,
     // What it was started with; a message for another config restarts it.
     config: RunConfig,
+    suggest: bool,
     input: mpsc::Sender<HarnessInput>,
     output: mpsc::Receiver<HarnessOutput>,
     // The agent's way into Kune's MCP server, revoked with the session.
     _mcp: Option<mcp::Grant>,
+}
+
+impl Running {
+    fn needs_restart(&self, config: &RunConfig, suggest: bool) -> bool {
+        self.suggest != suggest || self.config.needs_restart(config)
+    }
 }
 
 // The only writer of its thread's events: everything that changes the thread's state comes
@@ -403,9 +413,9 @@ impl Owner {
     async fn command(&mut self, command: ThreadCommand) -> Result<(), HostError> {
         if self.stopping.is_some() {
             return match command {
-                ThreadCommand::Interrupt | ThreadCommand::SyncAccess | ThreadCommand::Prepare => {
-                    Ok(())
-                }
+                ThreadCommand::Interrupt
+                | ThreadCommand::SyncAccess
+                | ThreadCommand::Prepare { .. } => Ok(()),
                 _ => Err(HostError::InvalidState("the session is stopping".into())),
             };
         }
@@ -415,6 +425,7 @@ impl Owner {
                 message_id,
                 content,
                 steer,
+                suggest,
             } => {
                 // A message the thread already has, or that's on its way to the harness, was
                 // sent by an earlier try whose reply got lost.
@@ -434,20 +445,20 @@ impl Owner {
                 }
                 let config = self.run_config().await?;
                 if (self.session.as_ref())
-                    .is_some_and(|running| running.config.needs_restart(&config))
+                    .is_some_and(|running| running.needs_restart(&config, suggest))
                 {
                     self.end_idle_session().await;
                 }
                 let access = config.access;
                 if self.session.is_none() {
-                    self.start_session(config).await?;
+                    self.start_session(config, suggest).await?;
                 }
                 self.set_access(access)?;
                 HarnessInput::UserMessage { id, content }
             }
-            ThreadCommand::Prepare => {
+            ThreadCommand::Prepare { suggest } => {
                 if !turn_running {
-                    self.prepare().await?;
+                    self.prepare(suggest).await?;
                 }
                 return Ok(());
             }
@@ -656,19 +667,20 @@ impl Owner {
 
     // A session up on an old config goes now rather than at the message, unless something in
     // it still waits for the user.
-    async fn prepare(&mut self) -> Result<(), HostError> {
+    async fn prepare(&mut self, suggest: bool) -> Result<(), HostError> {
         let config = self.run_config().await?;
         if let Some(running) = &self.session {
-            if !running.config.needs_restart(&config) || !self.state.pending_approvals.is_empty() {
+            if !running.needs_restart(&config, suggest) || !self.state.pending_approvals.is_empty()
+            {
                 return Ok(());
             }
             self.end_idle_session().await;
         }
-        let spec = self.launch_spec(config)?;
+        let spec = self.launch_spec(config, suggest)?;
         warm::prepare(&self.shared, spec, false).await
     }
 
-    fn launch_spec(&self, config: RunConfig) -> Result<LaunchSpec, HostError> {
+    fn launch_spec(&self, config: RunConfig, suggest: bool) -> Result<LaunchSpec, HostError> {
         let Some(harness) = self.harness.clone() else {
             return Err(HostError::InvalidState(format!(
                 "harness {} is not available",
@@ -685,11 +697,12 @@ impl Owner {
             resume: (self.state.sessions.iter().rev()).find_map(|s| s.harness_session_id.clone()),
             config,
             mcp: self.mcp.clone(),
+            suggest,
         })
     }
 
-    async fn start_session(&mut self, config: RunConfig) -> Result<(), HostError> {
-        let spec = self.launch_spec(config)?;
+    async fn start_session(&mut self, config: RunConfig, suggest: bool) -> Result<(), HostError> {
+        let spec = self.launch_spec(config, suggest)?;
         let (launched, early) = warm::take_or_launch(&self.shared, spec).await?;
         tracing::info!(
             thread_id = %self.thread_id,
@@ -727,6 +740,7 @@ impl Owner {
         self.session = Some(Running {
             session,
             config: launched.config,
+            suggest: launched.suggest,
             input: launched.input,
             output,
             _mcp: launched.grant,

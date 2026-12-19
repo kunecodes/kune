@@ -14,6 +14,7 @@ use crate::harness::{
     HarnessInput, HarnessOutput,
     process::{Actions, Protocol},
     questions::answer_map,
+    suggestion,
     timing::Mark,
 };
 
@@ -39,6 +40,8 @@ pub(super) struct Parser {
     compacted: Option<Item>,
     // Written mid-turn; each shows once Claude takes it in, which it echoes.
     steers: Vec<Steer>,
+    // The last turn, if it ran to its end: what a suggestion follows.
+    completed: Option<TurnId>,
 }
 
 struct Steer {
@@ -90,6 +93,7 @@ impl Parser {
             compacting: None,
             compacted: None,
             steers: Vec::new(),
+            completed: None,
         }
     }
 
@@ -265,9 +269,19 @@ impl Parser {
                     actions.event(resolved(pending.id, ApprovalDecision::Deny));
                 }
             }
+            Line::PromptSuggestion { suggestion } => self.suggested(&suggestion, &mut actions),
             Line::Other => tracing::debug!(line, "skipping claude output"),
         }
         actions
+    }
+
+    // One that comes once the next turn runs is too late.
+    fn suggested(&self, text: &str, actions: &mut Actions) {
+        if let (None, Some(turn_id)) = (&self.turn, self.completed)
+            && let Some(text) = suggestion::clean(text)
+        {
+            actions.event(ThreadEvent::PromptSuggested { turn_id, text });
+        }
     }
 
     fn system(&mut self, system: wire::System, actions: &mut Actions) {
@@ -542,6 +556,7 @@ impl Parser {
         } else {
             TurnOutcome::Failed
         };
+        self.completed = (outcome == TurnOutcome::Completed).then_some(turn.id);
         let leftover = if outcome == TurnOutcome::Interrupted {
             ItemStatus::Interrupted
         } else {

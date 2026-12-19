@@ -32,11 +32,13 @@ pub(crate) struct LaunchSpec {
     // Fitted to the harness.
     pub config: RunConfig,
     pub mcp: Option<mcp::Server>,
+    pub suggest: bool,
 }
 
 pub(crate) struct Launched {
     pub session_id: SessionId,
     pub config: RunConfig,
+    pub suggest: bool,
     pub input: mpsc::Sender<HarnessInput>,
     pub output: mpsc::Receiver<HarnessOutput>,
     // What it said while it waited.
@@ -64,10 +66,12 @@ impl LaunchSpec {
             resume: self.resume.clone(),
             config: self.config.clone(),
             mcp: grant.as_ref().map(|grant| grant.endpoint().clone()),
+            suggest: self.suggest,
         })?;
         Ok(Launched {
             session_id,
             config: self.config.clone(),
+            suggest: self.suggest,
             input,
             output,
             said: Vec::new(),
@@ -82,6 +86,7 @@ impl LaunchSpec {
             cwd: self.cwd.clone(),
             resume: self.resume.clone(),
             config: self.config.clone(),
+            suggest: self.suggest,
         }
     }
 }
@@ -106,6 +111,7 @@ struct Wanted {
     cwd: PathBuf,
     resume: Option<String>,
     config: RunConfig,
+    suggest: bool,
 }
 
 impl Wanted {
@@ -113,6 +119,7 @@ impl Wanted {
         self.harness_id == other.harness_id
             && self.cwd == other.cwd
             && self.resume == other.resume
+            && self.suggest == other.suggest
             && !self.config.needs_restart(&other.config)
     }
 }
@@ -191,8 +198,9 @@ pub(crate) async fn prepare_new(
     shared: &Shared,
     thread_id: ThreadId,
     new: NewSession,
+    suggest: bool,
 ) -> Result<(), HostError> {
-    let spec = (shared.with(move |core| core.new_session(thread_id, new))).await??;
+    let spec = (shared.with(move |core| core.new_session(thread_id, new, suggest))).await??;
     prepare(shared, spec, true).await
 }
 
@@ -260,6 +268,7 @@ mod tests {
             resume: None,
             config: RunConfig::default(),
             mcp: None,
+            suggest: false,
         };
         let id = spec.thread_id;
         let mut pool = Pool::default();

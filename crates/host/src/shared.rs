@@ -182,6 +182,7 @@ impl Core {
         &self,
         thread_id: ThreadId,
         new: NewSession,
+        suggest: bool,
     ) -> Result<LaunchSpec, HostError> {
         let project = (self.state.projects.iter())
             .find(|project| project.id == new.project_id)
@@ -199,6 +200,7 @@ impl Core {
             attachments_dir: self.attachments_dir.clone(),
             resume: None,
             mcp: self.mcp.clone(),
+            suggest,
         })
     }
 

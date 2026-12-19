@@ -244,7 +244,8 @@ impl Harness for Codex {
             options.resume,
         )
         .with_add_dirs(add_dirs)
-        .with_mcp(options.mcp);
+        .with_mcp(options.mcp)
+        .with_suggest(options.suggest);
         let (started, initialized) = oneshot::channel();
         let parser = parser.on_started(started);
         tokio::spawn(async move {
@@ -304,6 +305,7 @@ mod tests {
             resume: None,
             config: Default::default(),
             mcp: None,
+            suggest: false,
         };
         assert!(matches!(
             harness.start(options),

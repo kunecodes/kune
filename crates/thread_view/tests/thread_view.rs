@@ -1481,3 +1481,137 @@ async fn a_message_that_never_arrived_is_sent_once_on_retry(cx: &mut TestAppCont
     assert_eq!(user_messages(&store, cx), 1);
     setup.host.shutdown().await;
 }
+
+// A thread whose first turn is done and left a suggestion, the composer focused.
+async fn suggested_thread<'a>(
+    text: &str,
+    cx: &'a mut TestAppContext,
+) -> (
+    Setup,
+    gpui::Entity<ThreadView>,
+    gpui::Entity<client::ThreadStore>,
+    &'a mut VisualTestContext,
+) {
+    let harness = FakeHarness::with_reply("Done").suggesting(text);
+    let setup = setup(harness, cx).await;
+    cx.update(|cx| {
+        keymap::init(cx);
+        thread_view::init(cx);
+    });
+    let project_id = setup.project.id;
+    let (view, cx) = cx.add_window_view(|window, cx| {
+        let client = Client::local(cx);
+        ThreadView::draft(client, project_id, FakeHarness::id(), false, window, cx)
+    });
+    view.update_in(cx, |view, window, cx| view.focus_composer(window, cx));
+    cx.simulate_input("First");
+    cx.simulate_keystrokes("enter");
+    cx.condition(&view, |view, _| view.thread_id().is_some())
+        .await;
+    let store = view.read_with(cx, |view, _| view.store().unwrap().clone());
+    cx.condition(&store, |store, _| store.suggestion().is_some())
+        .await;
+    settle(cx);
+    (setup, view, store, cx)
+}
+
+#[cfg(debug_assertions)]
+fn offered(cx: &mut VisualTestContext) -> bool {
+    cx.run_until_parked();
+    cx.debug_bounds("input-hint").is_some()
+}
+
+#[cfg(debug_assertions)]
+#[gpui::test]
+async fn tab_takes_the_suggested_prompt(cx: &mut TestAppContext) {
+    let (setup, view, store, cx) = suggested_thread("Run the tests", cx).await;
+    assert!(offered(cx));
+    cx.simulate_keystrokes("tab");
+    assert!(!offered(cx));
+    cx.simulate_input(" again");
+    cx.simulate_keystrokes("enter");
+    cx.condition(&store, |store, _| {
+        store.items().len() == 4 && store.suggestion().is_some()
+    })
+    .await;
+    assert_eq!(user_texts(&store, cx), ["First", "Run the tests again"]);
+    settle(cx);
+    assert!(offered(cx), "the next turn left its own");
+
+    let hint = cx.debug_bounds("input-hint").unwrap().center();
+    cx.simulate_click(hint, Default::default());
+    assert!(!offered(cx));
+    assert!(view.read_with(cx, |view, cx| view.can_send(cx)));
+    cx.simulate_keystrokes("enter");
+    cx.condition(&store, |store, _| {
+        store.items().len() == 6 && store.active_turn().is_none()
+    })
+    .await;
+    assert_eq!(user_texts(&store, cx)[2], "Run the tests");
+    setup.host.shutdown().await;
+}
+
+#[cfg(debug_assertions)]
+#[gpui::test]
+async fn a_suggestion_gives_way_to_typing_and_to_escape(cx: &mut TestAppContext) {
+    let (setup, view, _store, cx) = suggested_thread("Run the tests", cx).await;
+    cx.simulate_input("x");
+    assert!(!offered(cx));
+    cx.simulate_keystrokes("backspace");
+    assert!(offered(cx), "back once the composer is empty again");
+
+    cx.simulate_keystrokes("escape");
+    assert!(!offered(cx));
+    cx.simulate_input("x");
+    cx.simulate_keystrokes("backspace");
+    assert!(!offered(cx), "dismissed for good");
+
+    cx.simulate_keystrokes("tab");
+    assert!(!view.read_with(cx, |view, cx| view.can_send(cx)));
+    setup.host.shutdown().await;
+}
+
+#[cfg(debug_assertions)]
+#[gpui::test]
+async fn a_message_sent_takes_the_suggestion_with_it(cx: &mut TestAppContext) {
+    let (setup, _view, store, cx) = suggested_thread("Run the tests", cx).await;
+    let first = store.read_with(cx, |store, _| store.suggestion().unwrap().turn_id);
+    cx.simulate_input("Something else");
+    cx.simulate_keystrokes("enter");
+    loop {
+        let shown = offered(cx);
+        let current = store.read_with(cx, |store, _| store.suggestion().map(|s| s.turn_id));
+        if current.is_some_and(|turn_id| turn_id != first) {
+            break;
+        }
+        assert!(!shown, "the old one came back");
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    setup.host.shutdown().await;
+}
+
+#[cfg(debug_assertions)]
+#[gpui::test]
+async fn suggestions_can_be_turned_off(cx: &mut TestAppContext) {
+    let (setup, _view, store, cx) = suggested_thread("Run the tests", cx).await;
+    let set = |on: bool, cx: &mut VisualTestContext| {
+        cx.update(|_, cx| cx.update_settings(|settings| settings.suggest_prompts = on));
+    };
+    set(false, cx);
+    assert!(!offered(cx));
+    set(true, cx);
+    assert!(offered(cx));
+
+    set(false, cx);
+    cx.simulate_input("Again");
+    cx.simulate_keystrokes("enter");
+    cx.condition(&store, |store, _| {
+        store.items().len() == 4 && store.active_turn().is_none()
+    })
+    .await;
+    settle(cx);
+    store.read_with(cx, |store, _| {
+        assert_eq!(store.suggestion(), None, "it isn't asked for either");
+    });
+    setup.host.shutdown().await;
+}

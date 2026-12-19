@@ -68,6 +68,7 @@ A `bare` `ui::Modal`, `XLarge` (960px) by 640px (both clamped to the window), sp
 | Agents | Chats | Generate thread titles | `Switch` | `settings.generate_titles` |
 | Agents | Chats | Send messages with | `Select`: "Enter" or "Ctrl+Enter" ("Cmd+Enter" on macOS); the description says what adds a line | `settings.send_key` |
 | Agents | Chats | While the agent works | `Select`: "Queue", "Steer", "Interrupt"; the description says what each does | `settings.follow_up` |
+| Agents | Chats | Suggest next prompt | `Switch` | `settings.suggest_prompts` |
 | Agents | Chats | Expand tool calls | `Switch` | `settings.expand_tool_calls` |
 | Agents | Chats | Show reasoning | `Switch` | `settings.show_reasoning` |
 | Agents | Chats | Show elapsed time | `Switch` | `settings.show_elapsed_time` |

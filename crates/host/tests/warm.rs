@@ -43,6 +43,7 @@ async fn prepare(client: &mut Client, thread_id: ThreadId) {
     let command = Command::PrepareSession {
         thread_id,
         new: None,
+        suggest: false,
     };
     client.ok(command).await.unwrap();
 }
@@ -58,7 +59,11 @@ async fn prepare_new(
         harness: FakeHarness::id(),
         config,
     });
-    let command = Command::PrepareSession { thread_id, new };
+    let command = Command::PrepareSession {
+        thread_id,
+        new,
+        suggest: false,
+    };
     client.ok(command).await.unwrap();
 }
 
@@ -205,6 +210,7 @@ async fn a_waiting_session_ends_with_its_thread_or_project() {
             harness: FakeHarness::id(),
             config: RunConfig::default(),
         }),
+        suggest: false,
     };
     let error = client.ok(gone).await.unwrap_err();
     assert_eq!(error.code, ErrorCode::NotFound);
@@ -236,5 +242,45 @@ async fn a_running_turn_needs_nothing_prepared() {
     prepare(&mut client, thread.id).await;
     assert_eq!(sessions.started(), 1);
     assert_eq!(sessions.running(), 1);
+    host.shutdown().await;
+}
+
+#[tokio::test]
+async fn a_session_that_doesnt_suggest_makes_way_for_one_that_does() {
+    let (_dir, host, sessions) = fake(FakeHarness::new().suggesting("Run the tests"));
+    let mut client = Client::connect(&host).await;
+    let (_root, thread) = fake_thread(&mut client).await;
+    let prepare = |suggest| Command::PrepareSession {
+        thread_id: thread.id,
+        new: None,
+        suggest,
+    };
+    let send = |suggest| Command::SendMessage {
+        thread_id: thread.id,
+        content: text("hi"),
+        message_id: None,
+        steer: false,
+        suggest,
+    };
+    client.subscribe_thread(thread.id, None).await;
+    let mut state = client.thread_snapshot().await;
+
+    client.ok(prepare(false)).await.unwrap();
+    client.ok(prepare(true)).await.unwrap();
+    assert_eq!(sessions.started(), 2);
+    running(&sessions, 1).await;
+    client.ok(send(true)).await.unwrap();
+    client.follow(&mut state, |s| s.suggestion.is_some()).await;
+    assert_eq!(sessions.started(), 2);
+    client.ok(prepare(true)).await.unwrap();
+    assert_eq!(sessions.started(), 2, "its session is still up");
+
+    client.ok(send(false)).await.unwrap();
+    client
+        .follow(&mut state, |s| turn_done(s) && s.items.len() == 4)
+        .await;
+    assert_eq!(sessions.started(), 3);
+    assert_eq!(state.sessions.len(), 2);
+    assert_eq!(state.suggestion, None);
     host.shutdown().await;
 }

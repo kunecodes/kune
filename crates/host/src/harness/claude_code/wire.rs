@@ -38,6 +38,10 @@ pub(super) enum Line {
     ControlCancelRequest {
         request_id: String,
     },
+    // With `--prompt-suggestions`, some time after a turn's `result`.
+    PromptSuggestion {
+        suggestion: String,
+    },
     #[serde(other)]
     Other,
 }

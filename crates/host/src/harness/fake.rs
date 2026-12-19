@@ -25,6 +25,7 @@ pub struct FakeHarness {
     calls: Vec<ToolCall>,
     ignore_stop: bool,
     skills: Vec<Skill>,
+    suggestion: Option<String>,
     cli: Arc<FakeCli>,
     sessions: Arc<FakeSessions>,
 }
@@ -94,6 +95,7 @@ impl FakeHarness {
             calls: Vec::new(),
             ignore_stop: false,
             skills: Vec::new(),
+            suggestion: None,
             cli: Arc::new(FakeCli {
                 signed_in: AtomicBool::new(true),
                 version: Mutex::new(Self::VERSION.to_owned()),
@@ -134,6 +136,12 @@ impl FakeHarness {
     // What `skills` lists, whatever the root.
     pub fn with_skills(mut self, skills: Vec<Skill>) -> Self {
         self.skills = skills;
+        self
+    }
+
+    // What completed turns suggest as the next message, in sessions that ask for it.
+    pub fn suggesting(mut self, text: impl Into<String>) -> Self {
+        self.suggestion = Some(text.into());
         self
     }
 
@@ -187,6 +195,7 @@ impl Harness for FakeHarness {
             access: options.config.access,
             context_used: 0,
             ignore_stop: self.ignore_stop,
+            suggestion: self.suggestion.clone().filter(|_| options.suggest),
             input: io.input,
             output: io.output,
         };
@@ -295,6 +304,7 @@ struct Script {
     access: Option<Access>,
     context_used: u64,
     ignore_stop: bool,
+    suggestion: Option<String>,
     input: mpsc::Receiver<HarnessInput>,
     output: mpsc::Sender<HarnessOutput>,
 }
@@ -409,7 +419,14 @@ impl Script {
             },
             at: Timestamp::now(),
         })
-        .await
+        .await?;
+        match self.suggestion.clone() {
+            Some(text) if outcome == TurnOutcome::Completed => {
+                self.event(ThreadEvent::PromptSuggested { turn_id, text })
+                    .await
+            }
+            _ => Ok(()),
+        }
     }
 
     // Like Claude Code: an interrupt denies the pending approval and ends the turn.
@@ -540,6 +557,7 @@ mod tests {
             resume: None,
             config: Default::default(),
             mcp: None,
+            suggest: false,
         };
         let session = harness.start(options.clone()).unwrap();
         (options, session)

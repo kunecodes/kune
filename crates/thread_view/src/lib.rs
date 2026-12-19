@@ -28,7 +28,8 @@ actions!(
         AllowApproval,
         AllowApprovalForSession,
         DenyApproval,
-        CycleAccess
+        CycleAccess,
+        AcceptSuggestion
     ]
 );
 
@@ -37,6 +38,8 @@ const CONTEXT: &str = "ThreadView";
 // focusing back; anywhere else in the shell (the app shell sends it to the active thread)
 // other inputs' and dialogs' `shift-tab` still win.
 const CYCLE_ACCESS_CONTEXT: &str = "(ThreadView > TextInput) || AppShell";
+// As deep as the text input's own `tab`, which it falls back to with nothing to accept.
+const ACCEPT_SUGGESTION_CONTEXT: &str = "ThreadView > TextInput";
 
 // Call after `keymap::init`.
 pub fn init(cx: &mut App) {
@@ -57,6 +60,11 @@ pub fn init(cx: &mut App) {
                 .group("Threads")
                 .default_keys("shift-tab")
                 .context(CYCLE_ACCESS_CONTEXT),
+            Command::new("Use suggested prompt", AcceptSuggestion)
+                .description("Takes the agent's guess at your next message")
+                .group("Threads")
+                .default_keys("tab")
+                .context(ACCEPT_SUGGESTION_CONTEXT),
         ],
     );
 }
@@ -67,7 +75,31 @@ mod tests {
 
     use super::*;
 
-    actions!(test, [FocusPrev]);
+    actions!(test, [FocusNext, FocusPrev]);
+
+    #[test]
+    fn tab_takes_the_suggestion_before_moving_focus() {
+        let keymap = Keymap::new(vec![
+            KeyBinding::new("tab", FocusNext, Some("TextInput")),
+            KeyBinding::new("tab", AcceptSuggestion, Some(ACCEPT_SUGGESTION_CONTEXT)),
+        ]);
+        let actions = |stack: &[&str]| -> Vec<&str> {
+            let stack: Vec<KeyContext> = (stack.iter())
+                .map(|context| KeyContext::parse(context).unwrap())
+                .collect();
+            let (bindings, _) =
+                keymap.bindings_for_input(&[Keystroke::parse("tab").unwrap()], &stack);
+            (bindings.iter())
+                .map(|binding| binding.action().name())
+                .collect()
+        };
+        let (accept, focus) = (AcceptSuggestion.name(), FocusNext.name());
+        assert_eq!(
+            actions(&["AppShell", "ThreadView", "TextInput"]),
+            [accept, focus]
+        );
+        assert_eq!(actions(&["AppShell", "Sidebar", "TextInput"]), [focus]);
+    }
 
     // Later bindings win at the same depth, as the keymap binds commands last.
     #[test]

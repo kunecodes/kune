@@ -31,6 +31,9 @@ const TESTS: &[(&str, Test)] = &[
     ("a_resumed_session_passes_the_saved_id_and_model", || {
         Box::pin(a_resumed_session_passes_the_saved_id_and_model())
     }),
+    ("suggestions_are_asked_for_only_when_wanted", || {
+        Box::pin(suggestions_are_asked_for_only_when_wanted())
+    }),
     ("access_changes_reach_the_live_session", || {
         Box::pin(access_changes_reach_the_live_session())
     }),
@@ -55,9 +58,14 @@ const TESTS: &[(&str, Test)] = &[
 ];
 
 // Costs a few tokens: `cargo test -p host --test claude_code -- --ignored`.
-const IGNORED: &[(&str, Test)] = &[("the_real_cli_answers_and_stops", || {
-    Box::pin(the_real_cli_answers_and_stops())
-})];
+const IGNORED: &[(&str, Test)] = &[
+    ("the_real_cli_suggests_a_prompt", || {
+        Box::pin(the_real_cli_suggests_a_prompt())
+    }),
+    ("the_real_cli_answers_and_stops", || {
+        Box::pin(the_real_cli_answers_and_stops())
+    }),
+];
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -319,6 +327,21 @@ async fn a_resumed_session_passes_the_saved_id_and_model() {
         read(dir.path(), "args")
             .contains("--resume abc --permission-mode acceptEdits --model sonnet --effort low")
     );
+}
+
+async fn suggestions_are_asked_for_only_when_wanted() {
+    for suggest in [false, true] {
+        let dir = tempfile::tempdir().unwrap();
+        let options = StartOptions {
+            suggest,
+            ..options(dir.path())
+        };
+        let HarnessSession { input, mut output } = fake().start(options).unwrap();
+        drop(input);
+        until(&mut output, exited).await;
+        let args = read(dir.path(), "args");
+        assert_eq!(args.contains("--prompt-suggestions true"), suggest);
+    }
 }
 
 async fn access_changes_reach_the_live_session() {
@@ -607,4 +630,31 @@ async fn the_real_cli_answers_and_stops() {
         outputs.last(),
         Some(&HarnessOutput::Exited(EndReason::Stopped))
     );
+}
+
+// Claude leaves the first turns, and some others, without one.
+async fn the_real_cli_suggests_a_prompt() {
+    let dir = tempfile::tempdir().unwrap();
+    let options = StartOptions {
+        config: RunConfig {
+            model: Some("claude-haiku-5-5".into()),
+            ..RunConfig::default()
+        },
+        suggest: true,
+        ..options(dir.path())
+    };
+    let mut session = ClaudeCode::new(None).start(options).unwrap();
+    let plan = "I'm building a todo app in React. Give me a six-step plan in six short lines. \
+        Don't use tools.";
+    let steps = (1..=6).map(|step| format!("Now step {step}, briefly."));
+    for text in std::iter::once(plan.to_owned()).chain(steps) {
+        session.input.send(message(&text)).await.unwrap();
+        until(&mut session.output, turn_completed).await;
+        let suggestion = until(&mut session.output, suggested);
+        if let Ok(outputs) = tokio::time::timeout(Duration::from_secs(6), suggestion).await {
+            println!("after {text:?}: {:?}", outputs.last());
+            return;
+        }
+    }
+    panic!("no suggestion in seven turns");
 }

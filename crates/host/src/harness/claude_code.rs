@@ -78,6 +78,8 @@ impl ClaudeCode {
     }
 }
 
+const SUGGESTIONS_ENV: &str = "CLAUDE_CODE_ENABLE_PROMPT_SUGGESTION";
+
 impl Harness for ClaudeCode {
     fn info(&self) -> HarnessInfo {
         let binary = self.binary();
@@ -178,6 +180,13 @@ impl Harness for ClaudeCode {
         });
         let mut command = Command::new(binary);
         command.args(ARGS);
+        if options.suggest {
+            command.args(["--prompt-suggestions", "true"]);
+            // Without it Claude can leave them out, whatever the flag says.
+            if std::env::var_os(SUGGESTIONS_ENV).is_none() {
+                command.env(SUGGESTIONS_ENV, "true");
+            }
+        }
         if let Some(file) = &mcp_config {
             command
                 .arg("--mcp-config")
@@ -290,6 +299,7 @@ mod tests {
             resume: None,
             config: Default::default(),
             mcp: None,
+            suggest: false,
         };
         assert!(matches!(
             harness.start(options),

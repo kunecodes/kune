@@ -86,6 +86,7 @@ impl McpBackend {
             content: vec![ContentBlock::Text { text }],
             message_id: None,
             steer: false,
+            suggest: false,
         };
         commands::handle(&self.core, command).await.map(|_| ())
     }

@@ -73,6 +73,7 @@ pub async fn messages_cross_both_ways(relay: &impl Relay) {
             }],
             message_id: None,
             steer: false,
+            suggest: false,
         },
     };
     connection.tx.send(request.clone()).await.unwrap();

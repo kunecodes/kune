@@ -4,6 +4,7 @@ mod codex;
 mod fake;
 mod process;
 mod questions;
+mod suggestion;
 mod timing;
 
 use std::{future::Future, io, path::PathBuf, pin::Pin, sync::Arc};
@@ -118,6 +119,8 @@ pub struct StartOptions {
     pub config: RunConfig,
     // Kune's own MCP server, for the agent; valid while the session runs.
     pub mcp: Option<mcp::Endpoint>,
+    // Report a guess at the user's next message after each turn (`PromptSuggested`).
+    pub suggest: bool,
 }
 
 pub struct HarnessSession {

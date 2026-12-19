@@ -26,5 +26,5 @@ pub use model::{
     Question, QuestionOption, RunConfig, Session, Skill, SkillScope, Thread, ThreadStatus,
     ToolCall, ToolKind, TurnOutcome, Usage, Worktree,
 };
-pub use state::{ActiveTurn, Gap, HostState, ThreadState};
+pub use state::{ActiveTurn, Gap, HostState, Suggestion, ThreadState};
 pub use version::ProtocolVersion;

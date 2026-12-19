@@ -203,6 +203,44 @@ async fn events_survive_a_restart_and_the_next_message_starts_a_new_session() {
 }
 
 #[tokio::test]
+async fn a_suggestion_survives_a_restart_until_the_next_message() {
+    let dir = tempfile::tempdir().unwrap();
+    let configure = |config: host::HostConfig| {
+        config.harness(FakeHarness::with_reply("Done").suggesting("Run the tests"))
+    };
+    let host = start_in_with(dir.path(), configure);
+    let mut client = Client::connect(&host).await;
+    let (_root, thread) = fake_thread(&mut client).await;
+    client.subscribe_thread(thread.id, None).await;
+    let mut before = client.thread_snapshot().await;
+    let send = Command::SendMessage {
+        thread_id: thread.id,
+        content: text("hi"),
+        message_id: None,
+        steer: false,
+        suggest: true,
+    };
+    client.ok(send).await.unwrap();
+    client.follow(&mut before, |s| s.suggestion.is_some()).await;
+    let suggestion = before.suggestion.clone().unwrap();
+    assert_eq!(suggestion.text, "Run the tests");
+    assert_eq!(Some(suggestion.turn_id), before.items[0].turn_id);
+    host.shutdown().await;
+
+    let host = start_in_with(dir.path(), configure);
+    let mut client = Client::connect(&host).await;
+    client.subscribe_thread(thread.id, None).await;
+    let mut after = client.thread_snapshot().await;
+    assert_eq!(after.suggestion, before.suggestion);
+    client.send_message(thread.id, "again").await.unwrap();
+    client
+        .follow(&mut after, |s| turn_done(s) && s.items.len() == 4)
+        .await;
+    assert_eq!(after.suggestion, None);
+    host.shutdown().await;
+}
+
+#[tokio::test]
 async fn a_restart_mid_turn_leaves_the_thread_idle_and_the_turn_interrupted() {
     let dir = tempfile::tempdir().unwrap();
     let configure =
@@ -461,6 +499,7 @@ async fn refuses_bad_thread_commands() {
         content: Vec::new(),
         message_id: None,
         steer: false,
+        suggest: false,
     };
     assert_eq!(
         client.ok(empty).await.unwrap_err().code,
@@ -630,6 +669,7 @@ async fn sending_a_message_twice_with_its_id_sends_it_once() {
         content: text("hi"),
         message_id: Some(message_id),
         steer: false,
+        suggest: false,
     };
 
     client.ok(send()).await.unwrap();

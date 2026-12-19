@@ -230,6 +230,53 @@ fn context_updates_keep_the_last_known_window() {
 }
 
 #[test]
+fn a_suggestion_lasts_until_the_next_turn() {
+    let mut state = ThreadState::new(THREAD);
+    let [first, second] = [1, 2].map(|id| TurnId::from_uuid(uuid::Uuid::from_u128(id)));
+    let start = |turn_id| ThreadEvent::TurnStarted {
+        turn_id,
+        session_id: SESSION,
+        at: at(0),
+    };
+    let complete = |turn_id| ThreadEvent::TurnCompleted {
+        turn_id,
+        outcome: TurnOutcome::Completed,
+        usage: Usage::default(),
+        at: at(1),
+    };
+    let suggest = |turn_id| ThreadEvent::PromptSuggested {
+        turn_id,
+        text: "Run the tests".into(),
+    };
+    let suggested = |turn_id| {
+        Some(Suggestion {
+            turn_id,
+            text: "Run the tests".into(),
+        })
+    };
+
+    state.apply(Seq(1), &start(first)).unwrap();
+    state.apply(Seq(2), &complete(first)).unwrap();
+    state.apply(Seq(3), &suggest(first)).unwrap();
+    assert_eq!(state.suggestion, suggested(first));
+    let ended = ThreadEvent::SessionEnded {
+        session_id: SESSION,
+        reason: EndReason::Stopped,
+        at: at(2),
+    };
+    state.apply(Seq(4), &ended).unwrap();
+    assert_eq!(state.suggestion, suggested(first));
+
+    state.apply(Seq(5), &start(second)).unwrap();
+    assert_eq!(state.suggestion, None);
+    state.apply(Seq(6), &suggest(first)).unwrap();
+    assert_eq!(state.suggestion, None);
+    state.apply(Seq(7), &complete(second)).unwrap();
+    state.apply(Seq(8), &suggest(second)).unwrap();
+    assert_eq!(state.suggestion, suggested(second));
+}
+
+#[test]
 fn unknown_events_still_advance_the_seq() {
     let mut state = ThreadState::new(THREAD);
     state.apply(Seq(1), &ThreadEvent::Unknown).unwrap();

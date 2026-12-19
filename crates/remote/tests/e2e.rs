@@ -99,6 +99,7 @@ async fn a_laptop_drives_a_thread_on_the_pc_through_a_dropped_connection() {
             }],
             message_id: None,
             steer: false,
+            suggest: false,
         })
         .await;
     laptop_end

@@ -1,8 +1,15 @@
 use gpui::{
-    App, FontWeight, IntoElement, ParentElement, Pixels, RenderOnce, SharedString, Styled, Window,
-    div, px,
+    App, Font, FontWeight, InteractiveElement, IntoElement, ParentElement, Pixels, RenderOnce,
+    SharedString, Styled, TextRun, Window, div, prelude::FluentBuilder, px,
 };
 use theme::ActiveTheme;
+
+use crate::{Icon, IconName, IconSize};
+
+// Between outlined keycaps, and between chords of them.
+const KEY_GAP: Pixels = px(2.);
+const CHORD_GAP: Pixels = px(6.);
+const ICON_GAP: Pixels = px(4.);
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum KbdSize {
@@ -26,6 +33,9 @@ pub enum KbdVariant {
     /// A bordered keycap.
     #[default]
     Outline,
+    /// A roomier keycap with an even border, and the key's icon before its name if it has
+    /// one (`Tab`).
+    Flat,
     /// Just the key names, for dense places like menus.
     Ghost,
 }
@@ -36,6 +46,7 @@ pub struct Kbd {
     size: KbdSize,
     variant: KbdVariant,
     platform_symbols: bool,
+    hover_group: Option<SharedString>,
 }
 
 impl Kbd {
@@ -45,6 +56,7 @@ impl Kbd {
             size: KbdSize::default(),
             variant: KbdVariant::default(),
             platform_symbols: true,
+            hover_group: None,
         }
     }
 
@@ -64,12 +76,66 @@ impl Kbd {
         self.platform_symbols = symbols;
         self
     }
+
+    // Keycaps brighten while the group is hovered, for ones that take clicks.
+    pub(crate) fn hover_group(mut self, group: impl Into<SharedString>) -> Self {
+        self.hover_group = Some(group.into());
+        self
+    }
+
+    fn padding(&self) -> Pixels {
+        let (_, _, padding, _) = self.size.metrics();
+        match self.variant {
+            KbdVariant::Flat => padding + px(1.),
+            _ => padding,
+        }
+    }
+
+    // None for a key drawn as its macOS symbol, which is the same picture.
+    fn icon(&self, label: &str) -> Option<IconName> {
+        (self.variant == KbdVariant::Flat && label == "Tab").then_some(IconName::Tab)
+    }
+
+    // Of keycaps as they're drawn below, for text that leaves room for them.
+    pub(crate) fn width(&self, font: &Font, window: &Window) -> Pixels {
+        let (height, text, _, _) = self.size.metrics();
+        let padding = self.padding();
+        let mac = cfg!(target_os = "macos");
+        let font = Font {
+            weight: FontWeight::MEDIUM,
+            ..font.clone()
+        };
+        let key_width = |key: &str| {
+            let label = label(key, mac, self.platform_symbols);
+            let icon = match self.icon(&label) {
+                Some(_) => IconSize::XSmall.px() + ICON_GAP,
+                None => px(0.),
+            };
+            let run = TextRun {
+                len: label.len(),
+                font: font.clone(),
+                color: gpui::black(),
+                background_color: None,
+                underline: None,
+                strikethrough: None,
+            };
+            let line = (window.text_system()).shape_line(label, text, &[run], None);
+            (icon + line.width.ceil() + (padding + px(1.)) * 2.).max(height)
+        };
+        let chords = parse(&self.keys);
+        let keys = (chords.iter()).map(|chord| {
+            let keys: Pixels = chord.iter().map(|key| key_width(key)).sum();
+            keys + KEY_GAP * (chord.len() - 1) as f32
+        });
+        keys.sum::<Pixels>() + CHORD_GAP * chords.len().saturating_sub(1) as f32
+    }
 }
 
 impl RenderOnce for Kbd {
     fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
         let colors = &cx.theme().colors;
-        let (height, text, padding, radius) = self.size.metrics();
+        let (height, text, _, radius) = self.size.metrics();
+        let padding = self.padding();
         let mac = cfg!(target_os = "macos");
         let ghost = self.variant == KbdVariant::Ghost;
 
@@ -85,21 +151,34 @@ impl RenderOnce for Kbd {
             div()
                 .flex()
                 .items_center()
-                .gap(px(2.))
+                .gap(KEY_GAP)
                 .children(labels.map(|label| {
+                    let icon = self.icon(&label);
                     div()
                         .flex()
                         .flex_none()
                         .items_center()
                         .justify_center()
+                        .gap(ICON_GAP)
                         .h(height)
                         .min_w(height)
                         .px(padding)
                         .rounded(radius)
                         .border_1()
-                        .border_b_2()
+                        .when(self.variant == KbdVariant::Outline, |key| key.border_b_2())
                         .border_color(colors.border)
                         .bg(colors.raised)
+                        .when_some(self.hover_group.clone(), |key, group| {
+                            key.group_hover(group, |key| key.text_color(colors.text))
+                        })
+                        .children(icon.map(|icon| {
+                            Icon::new(icon)
+                                .icon_size(IconSize::XSmall)
+                                .text_color(colors.muted)
+                                .when_some(self.hover_group.clone(), |icon, group| {
+                                    icon.group_hover(group, |icon| icon.text_color(colors.text))
+                                })
+                        }))
                         .child(label)
                 }))
         });
@@ -108,7 +187,7 @@ impl RenderOnce for Kbd {
             .flex()
             .flex_none()
             .items_center()
-            .gap(if ghost { px(4.) } else { px(6.) })
+            .gap(if ghost { px(4.) } else { CHORD_GAP })
             .text_size(text)
             .font_weight(FontWeight::MEDIUM)
             .text_color(colors.muted)
@@ -234,6 +313,15 @@ mod tests {
     fn plain_text_joins_with_plus() {
         assert_eq!(keys_text("secondary-shift-n"), "Ctrl+Shift+N");
         assert_eq!(keys_text("ctrl-k ctrl-s"), "Ctrl+K Ctrl+S");
+    }
+
+    #[test]
+    fn only_a_spelled_out_tab_gets_an_icon() {
+        let kbd = Kbd::new("tab").variant(KbdVariant::Flat);
+        assert_eq!(kbd.icon(&label("tab", false, true)), Some(IconName::Tab));
+        assert_eq!(kbd.icon(&label("tab", true, true)), None);
+        assert_eq!(kbd.icon(&label("enter", false, true)), None);
+        assert_eq!(Kbd::new("tab").icon("Tab"), None);
     }
 
     #[test]

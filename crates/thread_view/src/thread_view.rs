@@ -22,8 +22,8 @@ use model_picker::ModelPicker;
 use protocol::{
     Access, Approval, ApprovalDecision, ApprovalId, AttachmentKind, ContentBlock,
     DEFAULT_THREAD_TITLE, Effort, ErrorCode, FileRoot, HarnessId, HarnessInfo, HostPath, Item,
-    ItemId, ItemKind, ItemStatus, NewSession, ProjectId, RunConfig, Skill, ThreadId, ThreadStatus,
-    ToolCall,
+    ItemId, ItemKind, ItemStatus, NewSession, ProjectId, RunConfig, Skill, Suggestion, ThreadId,
+    ThreadStatus, ToolCall, TurnId,
 };
 use settings::{ChatWidth, FollowUp, ModelDefaults, SendKey, Settings, SyncedSettings};
 use theme::ActiveTheme;
@@ -34,8 +34,8 @@ use ui::{
 };
 
 use crate::{
-    AllowApproval, AllowApprovalForSession, CONTEXT, CycleAccess, DenyApproval, Interrupt,
-    StopSession,
+    AcceptSuggestion, AllowApproval, AllowApprovalForSession, CONTEXT, CycleAccess, DenyApproval,
+    Interrupt, StopSession,
     access::{self, Flip},
     arrival::{self, Arrivals, CardMotion},
     attachments::{self, Pending, PendingState, Thumbnail, Thumbnails},
@@ -57,6 +57,7 @@ const SIDE_PADDING: Pixels = px(20.);
 const IDLE: Duration = Duration::from_secs(2);
 const COPIED: Duration = Duration::from_millis(1500);
 // How often writing on keeps the agent started early waiting; the host ends it after 5 minutes.
+const PLACEHOLDER: &str = "Ask anything";
 const PREPARE_AGAIN: Duration = Duration::from_secs(60);
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
@@ -87,6 +88,7 @@ struct Draft {
 struct Prepared {
     harness: HarnessId,
     config: RunConfig,
+    suggest: bool,
     at: Instant,
 }
 
@@ -327,6 +329,10 @@ pub struct ThreadView {
     // Created from this view's draft: nothing to load, so the start screen stays until the
     // first item arrives instead of flashing a spinner.
     fresh: bool,
+    // The placeholder and the keys after it, as the composer has them.
+    prompting: (SharedString, Option<SharedString>),
+    // The turn whose suggestion the user dismissed, or answered with a message of their own.
+    dismissed_suggestion: Option<TurnId>,
     chat_layout: ChatLayout,
     focus_handle: FocusHandle,
     _subscriptions: Vec<Subscription>,
@@ -425,7 +431,7 @@ impl ThreadView {
                 .start_trigger('/')
                 .bordered(false)
                 .filled(false)
-                .placeholder("Ask anything")
+                .placeholder(PLACEHOLDER)
         });
 
         let mention_menu = cx.new(|cx| MentionMenu::new(window, cx));
@@ -481,8 +487,9 @@ impl ThreadView {
                     this.sync_blocks(cx);
                     // The list keeps rows' heights.
                     this.list.remeasure();
-                    cx.notify();
                 }
+                // The composer follows `suggest_prompts` and the shortcut that takes one.
+                cx.notify();
             }),
             cx.subscribe_in(
                 &composer,
@@ -515,6 +522,10 @@ impl ThreadView {
                         this.prepare(cx);
                         cx.notify()
                     }
+                    TextInputEvent::HintClicked => {
+                        this.take_suggestion(window, cx);
+                    }
+                    TextInputEvent::Cancelled => this.dismiss_suggestion(cx),
                     TextInputEvent::Focused | TextInputEvent::Blurred => cx.notify(),
                     _ => {}
                 },
@@ -566,6 +577,8 @@ impl ThreadView {
             thumbnails: Thumbnails::default(),
             viewer: None,
             fresh: false,
+            prompting: (PLACEHOLDER.into(), None),
+            dismissed_suggestion: None,
             chat_layout: ChatLayout::read(cx),
             focus_handle: cx.focus_handle(),
             _subscriptions,
@@ -1022,6 +1035,75 @@ impl ThreadView {
             && self.has_draft(cx)
     }
 
+    // The agent's guess at the next message, while the composer waits for one.
+    fn suggestion<'a>(&self, cx: &'a App) -> Option<&'a Suggestion> {
+        let Mode::Thread(opened) = &self.mode else {
+            return None;
+        };
+        let store = opened.store.read(cx);
+        let waiting = cx.settings().suggest_prompts
+            && !store.is_loading()
+            && !self.sending
+            && self.unconfirmed.is_none()
+            && self.queue.is_empty()
+            && self.attachments.is_empty()
+            && self.composer.read(cx).value().is_empty()
+            && !self.agent_working(cx)
+            && self.shown_approval(cx).is_none();
+        (store.suggestion())
+            .filter(|suggestion| waiting && self.dismissed_suggestion != Some(suggestion.turn_id))
+    }
+
+    // Into the composer, to send or edit. Whether there was one.
+    fn take_suggestion(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let Some(text) = self
+            .suggestion(cx)
+            .map(|suggestion| suggestion.text.clone())
+        else {
+            return false;
+        };
+        (self.composer).update(cx, |input, cx| input.insert_text(&text, window, cx));
+        true
+    }
+
+    fn accept_suggestion(
+        &mut self,
+        _: &AcceptSuggestion,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let composing = self.composer.focus_handle(cx).is_focused(window);
+        if !composing || !self.take_suggestion(window, cx) {
+            cx.propagate();
+        }
+    }
+
+    fn dismiss_suggestion(&mut self, cx: &mut Context<Self>) {
+        if let Some(turn_id) = self.suggestion(cx).map(|suggestion| suggestion.turn_id) {
+            self.dismissed_suggestion = Some(turn_id);
+            cx.notify();
+        }
+    }
+
+    // Before the composer's shape is worked out, which depends on it.
+    fn sync_placeholder(&mut self, cx: &mut Context<Self>) {
+        let prompting = match self.suggestion(cx) {
+            Some(suggestion) => (
+                suggestion.text.clone().into(),
+                keymap::keys_for(&AcceptSuggestion, cx),
+            ),
+            None => (PLACEHOLDER.into(), None),
+        };
+        if self.prompting == prompting {
+            return;
+        }
+        self.prompting = prompting.clone();
+        self.composer.update(cx, |input, cx| {
+            input.set_placeholder(prompting.0, cx);
+            input.set_placeholder_hint(prompting.1, cx);
+        });
+    }
+
     // Takes the message out of the composer.
     fn take_outgoing(&mut self, cx: &mut Context<Self>) -> Outgoing {
         let outgoing = Outgoing {
@@ -1139,9 +1221,11 @@ impl ThreadView {
                 (thread.id, thread.harness.clone(), config, None)
             }
         };
+        let suggest = cx.settings().suggest_prompts;
         let recent = self.prepared.as_ref().is_some_and(|prepared| {
             prepared.harness == harness
                 && prepared.config == config
+                && prepared.suggest == suggest
                 && prepared.at.elapsed() < PREPARE_AGAIN
         });
         if recent {
@@ -1155,9 +1239,10 @@ impl ThreadView {
         self.prepared = Some(Prepared {
             harness,
             config,
+            suggest,
             at: Instant::now(),
         });
-        let prepared = self.client.prepare_session(thread_id, new, cx);
+        let prepared = (self.client).prepare_session(thread_id, new, suggest, cx);
         cx.spawn(async move |_, _| {
             // The message starts the agent itself then.
             if let Err(err) = prepared.await {
@@ -1329,12 +1414,18 @@ impl ThreadView {
             .detach();
             return;
         }
+        // Its turn isn't running yet when the reply comes; the old guess mustn't come back.
+        if let Some(store) = self.store() {
+            let suggestion = store.read(cx).suggestion();
+            self.dismissed_suggestion = suggestion.map(|suggestion| suggestion.turn_id);
+        }
         let content = attempt.outgoing.content();
         let sent = (self.client).send_message(
             attempt.thread_id,
             content,
             Some(attempt.message_id),
             attempt.steer,
+            cx.settings().suggest_prompts,
             cx,
         );
         cx.spawn(async move |this, cx| {
@@ -2710,6 +2801,7 @@ impl ThreadView {
     fn composer_box(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let colors = cx.theme().colors.clone();
         let has_attachments = !self.attachments.is_empty();
+        self.sync_placeholder(cx);
         let frame = (self.shape).frame(self.composer.read(cx), has_attachments, window, cx);
         let focused = self.composer.focus_handle(cx).is_focused(window);
 
@@ -2854,6 +2946,7 @@ impl Render for ThreadView {
             .on_action(cx.listener(Self::allow_for_session))
             .on_action(cx.listener(Self::deny))
             .on_action(cx.listener(Self::on_cycle_access))
+            .on_action(cx.listener(Self::accept_suggestion))
             .on_action(cx.listener(Self::paste))
             .on_drop(cx.listener(Self::drop_files))
             .group(DROP_GROUP)

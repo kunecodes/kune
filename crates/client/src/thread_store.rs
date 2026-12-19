@@ -2,8 +2,8 @@ use std::{collections::HashSet, ops::Range};
 
 use gpui::{Context, EventEmitter};
 use protocol::{
-    ActiveTurn, Approval, ContextUsage, Item, ItemId, ItemStatus, Seq, Session, ThreadDelta,
-    ThreadEvent, ThreadId, ThreadState, TurnId, Usage,
+    ActiveTurn, Approval, ContextUsage, Item, ItemId, ItemStatus, Seq, Session, Suggestion,
+    ThreadDelta, ThreadEvent, ThreadId, ThreadState, TurnId, Usage,
 };
 
 /// Views of the same thread share one store; the subscription ends when the last drops it.
@@ -74,6 +74,10 @@ impl ThreadStore {
 
     pub fn context(&self) -> Option<ContextUsage> {
         self.state.context
+    }
+
+    pub fn suggestion(&self) -> Option<&Suggestion> {
+        self.state.suggestion.as_ref()
     }
 
     /// The `since` for a fresh subscription: replay from where this store is, or a snapshot if

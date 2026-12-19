@@ -60,6 +60,11 @@ pub enum ThreadEvent {
         session_id: SessionId,
         context: ContextUsage,
     },
+    // Added in 0.23. The agent's guess at the user's next message, after the turn it follows.
+    PromptSuggested {
+        turn_id: TurnId,
+        text: String,
+    },
     #[serde(other)]
     Unknown,
 }

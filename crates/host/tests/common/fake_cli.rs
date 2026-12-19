@@ -88,6 +88,7 @@ pub fn options(cwd: &Path) -> StartOptions {
         resume: None,
         config: RunConfig::default(),
         mcp: None,
+        suggest: false,
     }
 }
 
@@ -121,6 +122,13 @@ pub fn turn_completed(output: &HarnessOutput) -> bool {
     matches!(
         output,
         HarnessOutput::Event(ThreadEvent::TurnCompleted { .. })
+    )
+}
+
+pub fn suggested(output: &HarnessOutput) -> bool {
+    matches!(
+        output,
+        HarnessOutput::Event(ThreadEvent::PromptSuggested { .. })
     )
 }
 

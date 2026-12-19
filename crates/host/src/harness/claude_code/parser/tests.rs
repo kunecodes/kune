@@ -979,3 +979,43 @@ fn allow_for_session_prefers_rules_and_falls_back_to_other_suggestions() {
     let outside = session_permissions(vec![add_dirs()]);
     assert_eq!(types(outside), ["addDirectories"]);
 }
+
+const SUGGESTED: &str = r#"{"type":"prompt_suggestion","suggestion":"now step 3, briefly","uuid":"u","session_id":"s","written_at":"2026-12-19T00:58:00.000Z"}"#;
+
+#[test]
+fn a_suggestion_follows_the_turn_that_completed() {
+    let mut parser = Parser::new(SessionId::generate(), None);
+    let outputs = feed(&mut parser, &[DONE, SUGGESTED]);
+    let state = apply(outputs).state;
+    let suggestion = state.suggestion.unwrap();
+    assert_eq!(suggestion.text, "now step 3, briefly");
+    assert_eq!(Some(suggestion.turn_id), state.items[0].turn_id);
+    assert_eq!(state.active_turn, None);
+}
+
+#[test]
+fn suggestions_that_follow_no_completed_turn_are_dropped() {
+    let mut fresh = Parser::new(SessionId::generate(), None);
+    assert!(fresh.line(SUGGESTED).outputs.is_empty());
+
+    let mut running = Parser::new(SessionId::generate(), None);
+    feed(&mut running, &[DONE]);
+    feed(&mut running, &[]);
+    assert!(running.line(SUGGESTED).outputs.is_empty());
+
+    let failed =
+        r#"{"type":"result","subtype":"error_during_execution","is_error":true,"usage":{}}"#;
+    let mut parser = Parser::new(SessionId::generate(), None);
+    feed(&mut parser, &[DONE]);
+    feed(&mut parser, &[failed]);
+    assert!(parser.line(SUGGESTED).outputs.is_empty());
+
+    feed(&mut parser, &[]);
+    parser.interrupt();
+    parser.line(DONE);
+    assert!(parser.line(SUGGESTED).outputs.is_empty());
+
+    feed(&mut parser, &[DONE]);
+    let blank = r#"{"type":"prompt_suggestion","suggestion":" "}"#;
+    assert!(parser.line(blank).outputs.is_empty());
+}

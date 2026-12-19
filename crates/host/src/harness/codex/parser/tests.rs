@@ -1665,3 +1665,89 @@ fn other_requests_are_refused() {
         json!({"id": 7, "error": {"code": -32601, "message": "unsupported by Kune"}})
     );
 }
+
+fn suggesting() -> Parser {
+    running(RunConfig::default()).with_suggest(true)
+}
+
+fn sampled(request: &Value, text: Value) -> String {
+    line(json!({"id": request["id"], "result": {
+        "sourceTurnId": "u1",
+        "responseId": "resp_1",
+        "text": text,
+        "inputTokens": 14637,
+        "cachedInputTokens": 13489,
+        "outputTokens": 14,
+    }}))
+}
+
+#[test]
+fn a_completed_turn_asks_for_the_next_message() {
+    let mut parser = suggesting();
+    let turn_id = parser.turn.as_ref().unwrap().id;
+    let sample = &sent(&end_turn(&mut parser))[0];
+    assert_eq!(sample["method"], "thread/sample");
+    let params = &sample["params"];
+    assert_eq!(params["threadId"], "t1");
+    assert_eq!(params["expectedTurnId"], "u1");
+    assert_eq!(params["turnTrigger"], "automation");
+    assert_eq!(params["prompt"], SUGGEST_PROMPT);
+
+    let replied = parser.line(&sampled(sample, json!("Run the tests")));
+    assert_eq!(
+        replied.outputs,
+        [HarnessOutput::Event(ThreadEvent::PromptSuggested {
+            turn_id,
+            text: "Run the tests".into(),
+        })]
+    );
+}
+
+#[test]
+fn only_completed_turns_of_sessions_that_want_it_ask_for_a_suggestion() {
+    let mut unwanted = running(RunConfig::default());
+    assert!(end_turn(&mut unwanted).stdin.is_empty());
+
+    let mut interrupted = suggesting();
+    interrupted.interrupt();
+    assert!(end_turn(&mut interrupted).stdin.is_empty());
+
+    let mut failed = suggesting();
+    let ended = failed.line(&line(json!({"method": "turn/completed", "params": {"threadId": "t1", "turn": {"id": "u1", "status": "failed"}}})));
+    assert_eq!(
+        labels(&ended.outputs).last().unwrap(),
+        "turn_completed Failed"
+    );
+    assert!(ended.stdin.is_empty());
+
+    let mut compacting = suggesting();
+    compacting.turn.as_mut().unwrap().compact = true;
+    assert!(end_turn(&mut compacting).stdin.is_empty());
+
+    let mut asked = suggesting();
+    ask_questions(&mut asked);
+    assert!(end_turn(&mut asked).stdin.is_empty());
+}
+
+#[test]
+fn late_failed_and_empty_suggestions_are_dropped() {
+    let mut late = suggesting();
+    let sample = &sent(&end_turn(&mut late))[0];
+    let content = vec![ContentBlock::Text { text: "hi".into() }];
+    late.send(ItemId::generate(), content);
+    let replied = late.line(&sampled(sample, json!("Run the tests")));
+    assert!(replied.outputs.is_empty());
+
+    for text in [json!(null), json!(" ")] {
+        let mut parser = suggesting();
+        let sample = &sent(&end_turn(&mut parser))[0];
+        assert!(parser.line(&sampled(sample, text)).outputs.is_empty());
+    }
+
+    let mut refused = suggesting();
+    let sample = &sent(&end_turn(&mut refused))[0];
+    let error =
+        json!({"code": -32600, "message": "sample source turn must be the latest finished turn"});
+    let replied = refused.line(&line(json!({"id": sample["id"], "error": error})));
+    assert!(replied.outputs.is_empty() && replied.crash.is_none());
+}

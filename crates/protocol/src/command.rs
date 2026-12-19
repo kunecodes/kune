@@ -62,6 +62,9 @@ pub enum Command {
         // For a thread that doesn't exist yet: what its `CreateThread` will say.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         new: Option<NewSession>,
+        // Added in 0.23. As in the `SendMessage` to come.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        suggest: bool,
     },
     SendMessage {
         thread_id: ThreadId,
@@ -73,6 +76,10 @@ pub enum Command {
         // its next tool call) instead of being refused; with no turn it's an ordinary message.
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         steer: bool,
+        // Added in 0.23. Suggest the user's next message once the turn is done
+        // (`PromptSuggested`), if the harness can.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        suggest: bool,
     },
     Interrupt {
         thread_id: ThreadId,

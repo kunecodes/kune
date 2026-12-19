@@ -34,6 +34,9 @@ impl From<IconName> for PillIcon {
     }
 }
 
+// A range of spaces in the text, and the width an inline element takes there.
+pub(super) type Span = (Range<usize>, Pixels);
+
 #[derive(Clone)]
 pub struct Pill {
     pub(crate) range: Range<usize>,
@@ -65,6 +68,10 @@ impl Pill {
         } else {
             edit.start >= self.range.end
         }
+    }
+
+    pub(super) fn span(&self, font: &Font, limit: Option<Pixels>, window: &Window) -> Span {
+        (self.range.clone(), self.width(font, limit, window))
     }
 
     fn width(&self, font: &Font, limit: Option<Pixels>, window: &Window) -> Pixels {
@@ -139,11 +146,11 @@ pub(crate) fn display_text(text: &str, pills: &[Pill]) -> String {
     display
 }
 
-// Keep the original byte offsets for IME and selection. Each pill's spaces become one
+// Keep the original byte offsets for IME and selection. Each element's spaces become one
 // blank glyph with the measured width, so hit testing can only land on either side.
 pub(super) fn layout(
     lines: &mut [WrappedLine],
-    mut pills: &[Pill],
+    mut inline: &[Span],
     font: Font,
     font_size: Pixels,
     limit: Option<Pixels>,
@@ -152,14 +159,13 @@ pub(super) fn layout(
     let mut start = 0;
     for line in lines {
         let end = start + line.len();
-        let count = pills.partition_point(|p| p.range.start < end);
+        let count = inline.partition_point(|(range, _)| range.start < end);
         if count > 0 {
             let mut fragments = Vec::new();
             let mut spans = Vec::new();
             let mut offset = 0;
-            for pill in &pills[..count] {
-                let range = pill.range.start - start..pill.range.end - start;
-                let width = pill.width(&font, limit, window);
+            for (range, width) in &inline[..count] {
+                let (range, width) = (range.start - start..range.end - start, *width);
                 fragments.push(LineFragment::text(&line.text[offset..range.start]));
                 fragments.push(LineFragment::element(width, range.len()));
                 offset = range.end;
@@ -218,7 +224,7 @@ pub(super) fn layout(
                 wrap_boundaries: boundaries.into_iter().collect(),
                 wrap_width: limit,
             });
-            pills = &pills[count..];
+            inline = &inline[count..];
         }
         start = end + 1;
     }

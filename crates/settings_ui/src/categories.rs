@@ -179,6 +179,19 @@ impl Category {
                 )
                 .section("Composer"),
                 Item::new(
+                    "Suggest next prompt",
+                    &[
+                        "suggestion",
+                        "prediction",
+                        "autocomplete",
+                        "completion",
+                        "tab",
+                        "message",
+                    ],
+                    suggest_prompts_row,
+                )
+                .section("Composer"),
+                Item::new(
                     "Expand tool calls",
                     &["open", "collapse", "fold", "output", "commands", "details"],
                     expand_tool_calls_row,
@@ -646,6 +659,16 @@ fn generate_titles_row(cx: &App) -> AnyElement {
         "Off, a new thread is named after its first message",
         |settings| settings.generate_titles,
         |settings, on| settings.generate_titles = on,
+        cx,
+    )
+}
+
+fn suggest_prompts_row(cx: &App) -> AnyElement {
+    switch_row(
+        "Suggest next prompt",
+        "Tab takes the agent's guess at your next message",
+        |settings| settings.suggest_prompts,
+        |settings, on| settings.suggest_prompts = on,
         cx,
     )
 }

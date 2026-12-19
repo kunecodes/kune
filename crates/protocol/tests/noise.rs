@@ -169,6 +169,7 @@ fn ik_handshake_then_framed_messages() {
             }],
             message_id: None,
             steer: false,
+            suggest: false,
         },
     };
     for message in [small, large] {

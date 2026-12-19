@@ -22,6 +22,7 @@ use crate::harness::{
     HarnessInput, HarnessOutput,
     process::{Actions, Protocol},
     questions::answer_map,
+    suggestion,
     timing::Mark,
 };
 
@@ -33,6 +34,9 @@ const AUTO_POLICY: &str = "on-request";
 const FAST_TIER: &str = "fast";
 // Reasoning summaries as the model likes; some providers refuse `detailed`.
 const SUMMARY: &str = "auto";
+const SUGGEST_PROMPT: &str = "Predict the user's next message in this conversation, in their own \
+    words and under 20 words. Reply with only that message. If there is no clear next step, reply \
+    with nothing. Do not use tools.";
 const SKIPPED: &str = "The user skipped these questions.";
 
 pub(super) struct Parser {
@@ -67,6 +71,10 @@ pub(super) struct Parser {
     compacted: Option<Item>,
     // Told once Codex has answered `initialize`, so the next app-server may start.
     started: Option<oneshot::Sender<()>>,
+    // Whether to ask for the user's likely next message after each turn.
+    suggest: bool,
+    // The last turn, if it ran to its end: what a suggestion follows.
+    completed: Option<TurnId>,
 }
 
 enum Queued {
@@ -98,6 +106,8 @@ enum Request {
     Compact,
     // An answer for the running turn, with its input for a turn of its own if that has ended.
     Steer(Vec<Value>),
+    // The user's likely next message, after this turn.
+    Sample(TurnId),
     Other,
 }
 
@@ -205,6 +215,8 @@ impl Parser {
             questions: Vec::new(),
             compacted: None,
             started: None,
+            suggest: false,
+            completed: None,
         }
     }
 
@@ -215,6 +227,11 @@ impl Parser {
 
     pub(super) fn with_mcp(mut self, mcp: Option<mcp::Endpoint>) -> Self {
         self.mcp = mcp;
+        self
+    }
+
+    pub(super) fn with_suggest(mut self, suggest: bool) -> Self {
+        self.suggest = suggest;
         self
     }
 
@@ -423,7 +440,15 @@ impl Parser {
                 self.turn(actions);
                 self.start_turn(input, actions);
             }
-            (Request::Steer(_) | Request::Other, Some(error)) => {
+            (Request::Sample(turn_id), None) => {
+                if self.turn.is_none()
+                    && self.completed == Some(turn_id)
+                    && let Some(text) = result["text"].as_str().and_then(suggestion::clean)
+                {
+                    actions.event(ThreadEvent::PromptSuggested { turn_id, text });
+                }
+            }
+            (Request::Steer(_) | Request::Sample(_) | Request::Other, Some(error)) => {
                 tracing::debug!(%error, "codex refused a request");
             }
             (Request::Compact | Request::Steer(_) | Request::Other, None) => {}
@@ -1140,6 +1165,31 @@ impl Parser {
             usage: used.map(Tokens::usage).unwrap_or_default(),
             at: Timestamp::now(),
         });
+        self.completed = (outcome == TurnOutcome::Completed).then_some(turn.id);
+        if let Some(codex_id) = turn.codex_id
+            && !turn.compact
+        {
+            self.sample(&codex_id, actions);
+        }
+    }
+
+    // Asks the model, outside the thread, for the user's likely next message. Questions still
+    // open already say what's next.
+    fn sample(&mut self, codex_id: &str, actions: &mut Actions) {
+        let Some(turn_id) = self.completed.filter(|_| self.suggest) else {
+            return;
+        };
+        if !self.questions.is_empty() {
+            return;
+        }
+        let params = json!({
+            "threadId": self.thread_id,
+            "expectedTurnId": codex_id,
+            "turnTrigger": "automation",
+            "prompt": SUGGEST_PROMPT,
+            "effort": "low",
+        });
+        self.request(Request::Sample(turn_id), "thread/sample", params, actions);
     }
 
     fn report_context(&mut self, actions: &mut Actions) {
