@@ -812,7 +812,7 @@ impl ThreadView {
         let index = self.store().and_then(|store| {
             let items = store.read(cx).items();
             match fold {
-                Fold::Item(id) | Fold::Tool(id) | Fold::Run(id) => {
+                Fold::Item(id) | Fold::Tool(id) | Fold::More(id) | Fold::Run(id) => {
                     items.iter().position(|item| item.id == id)
                 }
                 Fold::Turn(turn) => items.iter().position(|item| item.turn_id == Some(turn)),
@@ -2363,16 +2363,27 @@ impl ThreadView {
             return None;
         };
         let item = items.get(*ix)?;
-        let text = match &item.kind {
-            ItemKind::UserMessage { content } => return Some(timeline::user_text(content)),
-            ItemKind::AssistantMessage { text } => text,
-            ItemKind::Reasoning { text } if self.shows(Fold::Item(item.id)) => text,
-            _ => return None,
-        };
+        if let ItemKind::UserMessage { content } = &item.kind {
+            return Some(timeline::user_text(content));
+        }
+        let text = self.markdown_text(item)?;
         Some(match self.markdown.get(&item.id) {
             Some(markdown) => markdown::plain_text(markdown, cx),
-            None => markdown::plain_text(&Markdown::new(text, false), cx),
+            None => markdown::plain_text(&Markdown::new(&text, false), cx),
         })
+    }
+
+    // What an item shows as markdown: a message, an open thought, or the answer another thread
+    // gave, in an open `wait_thread` call.
+    fn markdown_text<'a>(&self, item: &'a Item) -> Option<std::borrow::Cow<'a, str>> {
+        match &item.kind {
+            ItemKind::AssistantMessage { text } => Some(text.into()),
+            ItemKind::Reasoning { text } if self.shows(Fold::Item(item.id)) => Some(text.into()),
+            ItemKind::ToolCall(call) if self.shows(Fold::Tool(item.id)) => {
+                tools::waited(call)?.answer.map(Into::into)
+            }
+            _ => None,
+        }
     }
 
     fn render_row(&mut self, ix: usize, _: &mut Window, cx: &mut Context<Self>) -> AnyElement {
@@ -2391,19 +2402,9 @@ impl ThreadView {
         let markdown = match block {
             Block::Item(item_ix) => {
                 let item = &items[*item_ix];
-                match &item.kind {
-                    ItemKind::AssistantMessage { text } => Some(text),
-                    ItemKind::Reasoning { text }
-                        if self.folds.is_open(&Fold::Item(item.id))
-                            || self.motion.contains_key(&Fold::Item(item.id)) =>
-                    {
-                        Some(text)
-                    }
-                    _ => None,
-                }
-                .map(|text| {
+                self.markdown_text(item).map(|text| {
                     let markdown = self.markdown.entry(item.id).or_default();
-                    markdown.set_source(text, item.status == ItemStatus::InProgress);
+                    markdown.set_source(&text, item.status == ItemStatus::InProgress);
                     &*markdown
                 })
             }

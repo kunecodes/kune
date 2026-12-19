@@ -967,6 +967,79 @@ async fn edits_and_writes_open_onto_their_diffs(cx: &mut TestAppContext) {
     setup.host.shutdown().await;
 }
 
+#[gpui::test]
+async fn a_long_answer_from_another_thread_is_cut_until_show_more(cx: &mut TestAppContext) {
+    let wait = |answer: String| ToolCall {
+        name: "mcp__kune__wait_thread".into(),
+        title: String::new(),
+        tool: ToolKind::Other,
+        input: serde_json::json!({ "id": "x" }),
+        output: Some(
+            serde_json::json!({
+                "thread": { "title": "Review", "harness": "Codex", "status": "idle" },
+                "answer": answer,
+            })
+            .to_string(),
+        ),
+    };
+    let long: String = (1..=40).map(|n| format!("- **point {n}**\n")).collect();
+    let calls = vec![wait("**Fine.**".into()), wait(long)];
+    let harness = FakeHarness::with_reply("Working").calling(calls).holding();
+    let (setup, _view, store, thread_id, cx) = running_thread(harness, 4, cx).await;
+    cx.update(|_, cx| cx.set_reduce_motion(true));
+    let ids: Vec<_> = store.read_with(cx, |store, _| {
+        store.items().iter().map(|item| item.id).collect()
+    });
+    let (short, long) = (ids[1], ids[2]);
+    // Tall enough for the whole answer, so both its ends are drawn.
+    cx.simulate_resize(gpui::size(gpui::px(1000.), gpui::px(2400.)));
+    let open = |id, cx: &mut VisualTestContext| {
+        let row = cx.debug_bounds(format!("tool-{id}").leak()).unwrap();
+        cx.simulate_click(row.center(), Default::default());
+        cx.run_until_parked();
+        // It's known to be long a frame after it's measured; test windows draw none by themselves.
+        cx.update(|window, _| window.refresh());
+        cx.run_until_parked();
+    };
+    open(short, cx);
+    assert!(
+        cx.debug_bounds(format!("card-{short}-more").leak())
+            .is_none()
+    );
+    open(short, cx);
+    open(long, cx);
+
+    let more: &str = format!("card-{long}-more").leak();
+    let row: &str = format!("tool-{long}").leak();
+    let toggle = cx.debug_bounds(more).unwrap();
+    let cut = toggle.top() - cx.debug_bounds(row).unwrap().bottom();
+    assert!(cut > gpui::px(190.) && cut < gpui::px(230.), "{cut:?}");
+
+    let copy = |cx: &mut VisualTestContext| {
+        cx.simulate_keystrokes(match cfg!(target_os = "macos") {
+            true => "cmd-a cmd-c",
+            false => "ctrl-a ctrl-c",
+        });
+        let copied = cx.read_from_clipboard().and_then(|item| item.text());
+        copied.unwrap_or_default()
+    };
+    let text = gpui::point(toggle.left() + gpui::px(40.), toggle.top() - gpui::px(100.));
+    cx.simulate_click(text, Default::default());
+    let copied = copy(cx);
+    assert!(
+        copied.contains("point 40") && !copied.contains("**"),
+        "{copied}"
+    );
+
+    cx.simulate_click(toggle.center(), Default::default());
+    cx.run_until_parked();
+    let whole = cx.debug_bounds(more).unwrap().top() - cx.debug_bounds(row).unwrap().bottom();
+    assert!(whole > gpui::px(600.), "{whole:?}");
+
+    interrupt(thread_id, cx).await;
+    setup.host.shutdown().await;
+}
+
 // A thread on a harness that holds each turn open until it's interrupted, with "First" sent
 // and its turn running.
 async fn busy_thread(

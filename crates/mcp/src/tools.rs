@@ -1,13 +1,13 @@
 use std::time::Duration;
 
 use protocol::{
-    ContentBlock, HarnessInfo, HostState, Item, ItemKind, ItemStatus, Thread, ThreadId,
-    ThreadStatus, Timestamp, ToolKind,
+    ContentBlock, Effort, HarnessInfo, HostState, Item, ItemKind, ItemStatus, RunConfig, Thread,
+    ThreadId, ThreadStatus, Timestamp, ToolKind,
 };
 use serde::de::DeserializeOwned;
 use serde_json::{Map, Value, json};
 
-use crate::{Backend, NewThread, Origin};
+use crate::{Backend, NewThread, Origin, TOOL_TIMEOUT};
 
 const DEFAULT_READ_LIMIT: usize = 30;
 const MAX_READ_LIMIT: usize = 200;
@@ -48,6 +48,14 @@ const TOOLS: &[Tool] = &[
         read_only: true,
     },
     Tool {
+        name: "list_agents",
+        description: "The coding agents (harnesses) Kune knows on this device: each one's ID and \
+            name, whether it's installed, its default model, and its models with the effort \
+            levels each takes. Check it before `start_thread` to pick a harness, model or effort.",
+        input_schema: no_arguments,
+        read_only: true,
+    },
+    Tool {
         name: "start_thread",
         description: "Starts a new Kune thread in your project with a coding agent (another \
             harness, or yours) and sends it `prompt`: to ask Codex for a review, say, or to hand \
@@ -68,19 +76,35 @@ const TOOLS: &[Tool] = &[
     },
     Tool {
         name: "wait_thread",
-        description: "Waits for a Kune thread to finish its turn, up to `timeout` seconds, then \
-            gives its status and latest answer. While it's still `running`, call it again (do \
-            other work in between if you have some). `waiting` means it needs the user's approval \
-            in Kune, shown on your thread too: keep calling it, it goes on once they answer.",
+        description: "Waits for a Kune thread to finish its turn, then gives its status and latest \
+            answer. With `until_done` it returns only once the thread has finished, however long \
+            that takes: best when you have nothing else to do until then. Without it, it waits up \
+            to `timeout` seconds; if the thread is still `running`, do other work and call it \
+            again. `waiting` means it needs the user's approval in Kune, shown on your thread too: \
+            keep calling it, it goes on once they answer. If you call it from a script that yields \
+            while it runs, give it a long yield time and keep waiting on it: don't end your turn \
+            before it answers.",
         input_schema: wait_thread_schema,
         read_only: true,
+    },
+    Tool {
+        name: "stop_thread",
+        description: "Stops the turn a Kune thread you started is working on, when it's going the \
+            wrong way or no longer needed. Only for threads you started; needs no approval. What \
+            it already did stays, and so does the thread: `send_message` can set it on the right \
+            track.",
+        input_schema: stop_thread_schema,
+        read_only: false,
     },
 ];
 
 const DEFAULT_WAIT: u64 = 30;
-// Under the agents' own tool timeouts (Codex's default is 60 s), since the reply only comes
-// at the end: longer waits are polls.
+// For an agent with other work to do in between; `until_done` is for longer waits.
 const MAX_WAIT: u64 = 50;
+// Short of the agents' tool timeout, so a thread that never ends still gets them an answer.
+const UNTIL_DONE: Duration = Duration::from_secs(TOOL_TIMEOUT.as_secs() - 60);
+// For a stopped thread to wind down, so the reply says whether it has.
+const STOP_WAIT: Duration = Duration::from_secs(10);
 
 fn no_arguments() -> Value {
     json!({ "type": "object", "properties": {} })
@@ -127,7 +151,11 @@ fn start_thread_schema() -> Value {
             "prompt": { "type": "string", "description": "Its first message." },
             "model": {
                 "type": "string",
-                "description": "One of the harness's model IDs; its default if left out.",
+                "description": "One of the harness's model IDs, as `list_agents` gives them; its default if left out.",
+            },
+            "effort": {
+                "type": "string",
+                "description": "One of the model's effort levels, as `list_agents` gives them; its default if left out.",
             },
             "title": {
                 "type": "string",
@@ -166,6 +194,20 @@ fn wait_thread_schema() -> Value {
                     "Seconds to wait at most; 0 only looks. Default {DEFAULT_WAIT}, at most {MAX_WAIT}."
                 ),
             },
+            "until_done": {
+                "type": "boolean",
+                "description": "Wait until the thread has finished, however long it takes; `timeout` is ignored. Default false.",
+            },
+        },
+        "required": ["id"],
+    })
+}
+
+fn stop_thread_schema() -> Value {
+    json!({
+        "type": "object",
+        "properties": {
+            "id": { "type": "string", "description": "The ID of a thread you started." },
         },
         "required": ["id"],
     })
@@ -201,9 +243,11 @@ pub(crate) async fn call(
             "whoami" => whoami(backend, origin).await,
             "list_threads" => list_threads(backend, origin, &args).await,
             "read_thread" => read_thread(backend, &args).await,
+            "list_agents" => list_agents(backend).await,
             "start_thread" => start_thread(backend, origin, &args).await,
             "send_message" => send_message(backend, origin, &args).await,
             "wait_thread" => wait_thread(backend, &args).await,
+            "stop_thread" => stop_thread(backend, origin, &args).await,
             other => Err(format!("unknown tool: {other}")),
         },
         Err(message) => Err(message),
@@ -355,6 +399,33 @@ async fn read_thread(backend: &dyn Backend, args: &Args<'_>) -> Result<Value, St
     }))
 }
 
+async fn list_agents(backend: &dyn Backend) -> Result<Value, String> {
+    let state = host_state(backend).await?;
+    let agents: Vec<Value> = (state.harnesses.iter())
+        .map(|harness| {
+            let models: Vec<Value> = (harness.models.iter())
+                .map(|model| {
+                    json!({
+                        "id": model.id,
+                        "name": model.label,
+                        "description": model.description,
+                        "efforts": model.efforts,
+                        "defaultEffort": model.default_effort(),
+                    })
+                })
+                .collect();
+            json!({
+                "id": harness.id,
+                "name": harness.name,
+                "installed": harness.available,
+                "defaultModel": harness.model(&RunConfig::default()).map(|model| &model.id),
+                "models": models,
+            })
+        })
+        .collect();
+    Ok(json!({ "agents": agents }))
+}
+
 async fn start_thread(
     backend: &dyn Backend,
     origin: Origin,
@@ -379,9 +450,14 @@ async fn start_thread(
             ids.join(", ")
         ));
     }
+    let effort = args
+        .optional::<String>("effort")?
+        .map(|effort| find_effort(harness, model.as_deref(), &effort))
+        .transpose()?;
     let new = NewThread {
         harness: harness.id.clone(),
         model,
+        effort,
         title: args.optional("title")?,
         prompt,
         worktree: args.optional("worktree")?.unwrap_or(false),
@@ -414,16 +490,20 @@ async fn send_message(
 
 async fn wait_thread(backend: &dyn Backend, args: &Args<'_>) -> Result<Value, String> {
     let thread_id: ThreadId = args.required("id")?;
-    let timeout = args.optional::<u64>("timeout")?.unwrap_or(DEFAULT_WAIT);
-    if timeout > MAX_WAIT {
-        return Err(format!(
-            "invalid argument timeout: at most {MAX_WAIT} seconds; call again to wait longer"
-        ));
-    }
+    let wait = if args.optional::<bool>("until_done")?.unwrap_or(false) {
+        UNTIL_DONE
+    } else {
+        let timeout = args.optional::<u64>("timeout")?.unwrap_or(DEFAULT_WAIT);
+        if timeout > MAX_WAIT {
+            return Err(format!(
+                "invalid argument timeout: at most {MAX_WAIT} seconds; pass until_done to wait \
+                 until it finishes"
+            ));
+        }
+        Duration::from_secs(timeout)
+    };
     find_thread(&host_state(backend).await?, thread_id)?;
-    backend
-        .settle(thread_id, Duration::from_secs(timeout))
-        .await;
+    backend.settle(thread_id, wait).await;
     let state = host_state(backend).await?;
     let thread = find_thread(&state, thread_id)?;
     let mut reply = json!({ "thread": thread_summary(&state, thread) });
@@ -449,6 +529,35 @@ async fn wait_thread(backend: &dyn Backend, args: &Args<'_>) -> Result<Value, St
         }
     }
     Ok(reply)
+}
+
+async fn stop_thread(
+    backend: &dyn Backend,
+    origin: Origin,
+    args: &Args<'_>,
+) -> Result<Value, String> {
+    let thread_id: ThreadId = args.required("id")?;
+    let stopping = backend.stop_thread(origin, thread_id).await?;
+    if stopping {
+        backend.settle(thread_id, STOP_WAIT).await;
+    }
+    let state = host_state(backend).await?;
+    let thread = find_thread(&state, thread_id)?;
+    let (result, next) = match (stopping, thread.status) {
+        (false, _) => (
+            "not_working",
+            "It wasn't working, so there was nothing to stop.",
+        ),
+        (true, ThreadStatus::Running | ThreadStatus::AwaitingApproval) => (
+            "stopping",
+            "Asked it to stop, but it hasn't yet: call wait_thread to see when it has.",
+        ),
+        (true, _) => (
+            "stopped",
+            "Stopped. send_message can give it something else to do.",
+        ),
+    };
+    Ok(json!({ "thread": thread_summary(&state, thread), "result": result, "next": next }))
 }
 
 // The agent's last message, and the last error, since the user's last message.
@@ -494,6 +603,36 @@ fn find_harness<'a>(state: &'a HostState, wanted: &str) -> Result<&'a HarnessInf
             ))
         }
     }
+}
+
+// Checked against the model the thread would run, the harness's default if none was asked for.
+fn find_effort(harness: &HarnessInfo, model: Option<&str>, wanted: &str) -> Result<Effort, String> {
+    let effort = Effort::parse(&wanted.trim().to_ascii_lowercase());
+    let config = RunConfig {
+        model: model.map(str::to_owned),
+        ..RunConfig::default()
+    };
+    let Some(model) = harness.model(&config) else {
+        return match effort {
+            Effort::Unknown => Err(format!("No effort level {wanted}.")),
+            effort => Ok(effort),
+        };
+    };
+    if effort != Effort::Unknown && model.efforts.contains(&effort) {
+        return Ok(effort);
+    }
+    if model.efforts.is_empty() {
+        return Err(format!(
+            "{} has no effort levels: leave out `effort`.",
+            model.id
+        ));
+    }
+    let levels: Vec<&str> = model.efforts.iter().map(|effort| effort.as_str()).collect();
+    Err(format!(
+        "{} has no effort level {wanted}; it has: {}.",
+        model.id,
+        levels.join(", ")
+    ))
 }
 
 fn thread_summary(state: &HostState, thread: &Thread) -> Value {

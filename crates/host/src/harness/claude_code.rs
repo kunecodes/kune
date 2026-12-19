@@ -237,6 +237,7 @@ fn mcp_config(endpoint: &mcp::Endpoint) -> io::Result<NamedTempFile> {
                 "type": "http",
                 "url": endpoint.url,
                 "headers": { "Authorization": endpoint.authorization() },
+                "timeout": mcp::TOOL_TIMEOUT.as_millis() as u64,
             },
         },
     });
@@ -270,6 +271,7 @@ mod tests {
                 "type": "http",
                 "url": "http://127.0.0.1:1234/mcp",
                 "headers": { "Authorization": "Bearer t" },
+                "timeout": 86_400_000,
             })
         );
     }

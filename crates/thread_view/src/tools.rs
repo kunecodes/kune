@@ -73,6 +73,11 @@ pub(crate) fn kune_tool(call: &ToolCall) -> Option<Wording> {
             done: "Read",
             target: answered_title(call).unwrap_or_else(|| "a thread".into()),
         },
+        "list_agents" => Wording {
+            live: "Looking at",
+            done: "Looked at",
+            target: "the coding agents".into(),
+        },
         "start_thread" => Wording {
             live: "Starting",
             done: "Started",
@@ -92,6 +97,11 @@ pub(crate) fn kune_tool(call: &ToolCall) -> Option<Wording> {
         "wait_thread" => Wording {
             live: "Waiting for",
             done: "Waited for",
+            target: answered_title(call).unwrap_or_else(|| "a thread".into()),
+        },
+        "stop_thread" => Wording {
+            live: "Stopping",
+            done: "Stopped",
             target: answered_title(call).unwrap_or_else(|| "a thread".into()),
         },
         other => Wording {
@@ -175,21 +185,107 @@ pub(crate) fn sent(call: &ToolCall) -> Option<Sent> {
     let to = (answer.as_ref())
         .and_then(|answer| answer.get("thread"))
         .unwrap_or(&call.input);
-    let text = |value: &Value| value.as_str().filter(|s| !s.is_empty()).map(str::to_owned);
-    let harness = harness_id(&to["harness"]);
-    let name = match &harness {
-        Some(id) if *id == HarnessId::CLAUDE_CODE => Some("Claude Code".to_owned()),
-        Some(id) if *id == HarnessId::CODEX => Some("Codex".to_owned()),
-        _ => text(&to["harness"]),
-    };
     Some(Sent {
-        agent: match (name, text(&to["model"])) {
-            (Some(name), Some(model)) => Some(format!("{name} · {model}")),
-            (name, model) => name.or(model),
-        },
-        harness,
+        harness: harness_id(&to["harness"]),
+        agent: agent(to),
         text: sent.to_owned(),
     })
+}
+
+// "Codex · gpt-6-luna": a thread's harness and model, as much as it says.
+fn agent(thread: &Value) -> Option<String> {
+    let text = |value: &Value| value.as_str().filter(|s| !s.is_empty()).map(str::to_owned);
+    let name = match harness_id(&thread["harness"]) {
+        Some(id) if id == HarnessId::CLAUDE_CODE => Some("Claude Code".to_owned()),
+        Some(id) if id == HarnessId::CODEX => Some("Codex".to_owned()),
+        _ => text(&thread["harness"]),
+    };
+    match (name, text(&thread["model"])) {
+        (Some(name), Some(model)) => Some(format!("{name} · {model}")),
+        (name, model) => name.or(model),
+    }
+}
+
+/// What `stop_thread` answered; `None` until it has answered readably.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub(crate) struct Stopped {
+    pub harness: Option<HarnessId>,
+    pub agent: Option<String>,
+    pub outcome: StopOutcome,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) enum StopOutcome {
+    Stopped,
+    Stopping,
+    NotWorking,
+}
+
+pub(crate) fn stopped(call: &ToolCall) -> Option<Stopped> {
+    if call.name.strip_prefix(KUNE_TOOLS) != Some("stop_thread") {
+        return None;
+    }
+    let answer: Value = serde_json::from_str(call.output.as_deref()?.trim()).ok()?;
+    let thread = answer.get("thread")?;
+    Some(Stopped {
+        harness: harness_id(&thread["harness"]),
+        agent: agent(thread),
+        outcome: match answer["result"].as_str() {
+            Some("not_working") => StopOutcome::NotWorking,
+            Some("stopping") => StopOutcome::Stopping,
+            _ => StopOutcome::Stopped,
+        },
+    })
+}
+
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub(crate) struct ListedAgent {
+    pub harness: Option<HarnessId>,
+    pub name: String,
+    pub installed: bool,
+    pub models: Vec<ListedModel>,
+}
+
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub(crate) struct ListedModel {
+    pub name: String,
+    pub default: bool,
+    // "low – max"; `None` when it takes none.
+    pub efforts: Option<String>,
+}
+
+/// What `list_agents` answered; `None` until it has answered readably.
+pub(crate) fn listed_agents(call: &ToolCall) -> Option<Vec<ListedAgent>> {
+    if call.name.strip_prefix(KUNE_TOOLS) != Some("list_agents") {
+        return None;
+    }
+    let answer: Value = serde_json::from_str(call.output.as_deref()?.trim()).ok()?;
+    let text = |value: &Value| value.as_str().unwrap_or_default().to_owned();
+    let model = |model: &Value, default: Option<&str>| {
+        let efforts: Vec<&str> = (model["efforts"].as_array().into_iter().flatten())
+            .filter_map(Value::as_str)
+            .collect();
+        ListedModel {
+            name: text(&model["name"]),
+            default: default.is_some() && model["id"].as_str() == default,
+            efforts: match efforts.as_slice() {
+                [] => None,
+                [only] => Some((*only).to_owned()),
+                [lowest, .., highest] => Some(format!("{lowest} – {highest}")),
+            },
+        }
+    };
+    let agents = (answer["agents"].as_array()?.iter())
+        .map(|agent| ListedAgent {
+            harness: harness_id(&agent["id"]),
+            name: text(&agent["name"]),
+            installed: agent["installed"] == true,
+            models: (agent["models"].as_array().into_iter().flatten())
+                .map(|listed| model(listed, agent["defaultModel"].as_str()))
+                .collect(),
+        })
+        .collect();
+    Some(agents)
 }
 
 fn thread_status(status: &Value) -> ThreadStatus {
@@ -878,6 +974,16 @@ mod tests {
             json!({ "id": "x" }),
         );
         assert_eq!(kune_tool(&wait).unwrap().live, "Waiting for");
+        let agents = call(ToolKind::Other, "mcp__kune__list_agents", json!({}));
+        assert_eq!(kune_tool(&agents).unwrap().target, "the coding agents");
+        let mut stop = call(
+            ToolKind::Other,
+            "mcp__kune__stop_thread",
+            json!({ "id": "x" }),
+        );
+        assert_eq!(kune_tool(&stop).unwrap().live, "Stopping");
+        stop.output = Some(json!({ "thread": { "title": "Review" } }).to_string());
+        assert_eq!(kune_tool(&stop).unwrap().target, "Review");
         let later = kune_tool(&call(ToolKind::Other, "mcp__kune__later", json!({}))).unwrap();
         assert_eq!((later.done, later.target.as_str()), ("Called", "later"));
         assert_eq!(
@@ -1019,6 +1125,77 @@ mod tests {
             (running.status, running.answer),
             (ThreadStatus::Running, None)
         );
+    }
+
+    #[test]
+    fn list_agents_reads_as_agents_and_models() {
+        let mut list = call(ToolKind::Other, "mcp__kune__list_agents", json!({}));
+        assert!(listed_agents(&list).is_none(), "no answer yet");
+        let answer = json!({ "agents": [
+            {
+                "id": "claude_code", "name": "Claude Code", "installed": true,
+                "defaultModel": "opus",
+                "models": [
+                    { "id": "opus", "name": "Opus", "efforts": ["low", "high", "max"] },
+                    { "id": "haiku", "name": "Haiku", "efforts": [] },
+                ],
+            },
+            { "id": "codex", "name": "Codex", "installed": false, "defaultModel": null, "models": [] },
+        ]});
+        list.output = Some(answer.to_string());
+        let model = |name: &str, default, efforts: Option<&str>| ListedModel {
+            name: name.into(),
+            default,
+            efforts: efforts.map(str::to_owned),
+        };
+        assert_eq!(
+            listed_agents(&list).unwrap(),
+            [
+                ListedAgent {
+                    harness: Some(HarnessId::CLAUDE_CODE),
+                    name: "Claude Code".into(),
+                    installed: true,
+                    models: vec![
+                        model("Opus", true, Some("low – max")),
+                        model("Haiku", false, None),
+                    ],
+                },
+                ListedAgent {
+                    harness: Some(HarnessId::CODEX),
+                    name: "Codex".into(),
+                    installed: false,
+                    models: Vec::new(),
+                },
+            ]
+        );
+        list.output = Some("not json".into());
+        assert!(listed_agents(&list).is_none());
+    }
+
+    #[test]
+    fn stop_thread_reads_as_its_outcome() {
+        let mut stop = call(
+            ToolKind::Other,
+            "mcp__kune__stop_thread",
+            json!({ "id": "x" }),
+        );
+        assert!(stopped(&stop).is_none(), "no answer yet");
+        for (result, outcome) in [
+            ("stopped", StopOutcome::Stopped),
+            ("stopping", StopOutcome::Stopping),
+            ("not_working", StopOutcome::NotWorking),
+        ] {
+            let thread = json!({ "harness": "Codex", "model": "gpt-6-luna" });
+            stop.output = Some(json!({ "thread": thread, "result": result }).to_string());
+            assert_eq!(
+                stopped(&stop),
+                Some(Stopped {
+                    harness: Some(HarnessId::CODEX),
+                    agent: Some("Codex · gpt-6-luna".into()),
+                    outcome,
+                })
+            );
+        }
     }
 
     #[test]

@@ -7,6 +7,8 @@ use protocol::{Item, ItemId, ItemKind, ItemStatus, ToolCall, ToolKind, TurnId};
 pub(crate) enum Fold {
     Item(ItemId),
     Tool(ItemId),
+    /// What an open tool call's card cuts short.
+    More(ItemId),
     /// A run, by its first item.
     Run(ItemId),
     /// A finished turn's work behind "Worked for".

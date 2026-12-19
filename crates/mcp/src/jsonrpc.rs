@@ -14,8 +14,9 @@ const INSTRUCTIONS: &str = "\
 Kune runs coding agents side by side, each in a thread of a project on one of the person's \
 devices. `whoami` says which thread, project and device you are; `list_threads` shows the \
 other agents' threads (what they're on, where, and whether they're working) and `read_thread` \
-what's been said and done in one. `start_thread` hands work to another agent (a review, part \
-of a task) and `send_message` follows up; `wait_thread` gets the answer, a poll at a time.";
+what's been said and done in one. `list_agents` shows the coding agents installed here with their \
+models; `start_thread` hands work to one (a review, part of a task) and `send_message` follows up; \
+`wait_thread` gets the answer (with `until_done`, however long it takes), and `stop_thread` stops one you started.";
 
 // `None` for a notification or a response, which get no reply.
 pub(crate) async fn handle(backend: &dyn Backend, origin: Origin, message: Value) -> Option<Value> {

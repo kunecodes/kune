@@ -4,16 +4,16 @@ mod tools;
 
 use std::{future::Future, pin::Pin, time::Duration};
 
-use protocol::{DeviceId, HarnessId, HostState, SessionId, Thread, ThreadId, ThreadState};
+use protocol::{DeviceId, Effort, HarnessId, HostState, SessionId, Thread, ThreadId, ThreadState};
 
 pub use server::{Endpoint, Grant, Listener, Server, bind};
 
 // What the agents' MCP config calls the server, so its tools are `mcp__kune__whoami` and so on.
 pub const NAME: &str = "kune";
 
-// How long one of Kune's tools may take: the longest the host waits for the user to approve,
-// with room to answer. The agents' MCP config raises their tool timeout to it where it's lower.
-pub const TOOL_TIMEOUT: Duration = Duration::from_secs(600);
+// How long one of Kune's tools may take: `wait_thread` can wait out a whole turn. The agents' MCP
+// config raises their own tool timeouts to it.
+pub const TOOL_TIMEOUT: Duration = Duration::from_secs(24 * 60 * 60);
 
 pub type McpFuture<T> = Pin<Box<dyn Future<Output = T> + Send>>;
 
@@ -41,6 +41,10 @@ pub trait Backend: Send + Sync + 'static {
         text: String,
     ) -> McpFuture<Result<(), String>>;
 
+    // Asks a thread `origin`'s agent started to stop its turn, without the user's approval; any
+    // other thread is refused. `false` when it wasn't working. `settle` waits for it to stop.
+    fn stop_thread(&self, origin: Origin, thread_id: ThreadId) -> McpFuture<Result<bool, String>>;
+
     // Resolves once the thread's turn is over (not while it waits for the user), or after
     // `timeout`.
     fn settle(&self, thread_id: ThreadId, timeout: Duration) -> McpFuture<()>;
@@ -59,11 +63,13 @@ pub struct Origin {
     pub session_id: SessionId,
 }
 
-// What `start_thread` asks for; `harness` is one the host has, `model` one of its models.
+// What `start_thread` asks for; `harness` is one the host has, `model` one of its models,
+// `effort` one of that model's.
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub struct NewThread {
     pub harness: HarnessId,
     pub model: Option<String>,
+    pub effort: Option<Effort>,
     pub title: Option<String>,
     pub prompt: String,
     pub worktree: bool,

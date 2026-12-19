@@ -6,7 +6,7 @@ use std::{
 
 use diff::DiffView;
 use gpui::{
-    AnimationExt, AnyElement, App, ClipboardItem, Context, ElementId, InteractiveElement,
+    AnimationExt, AnyElement, App, ClipboardItem, Context, ElementId, Hsla, InteractiveElement,
     IntoElement, ParentElement, Pixels, SharedString, SpringAnimation, SpringConfig,
     StatefulInteractiveElement, Styled, Transformation, canvas, div, linear_color_stop,
     linear_gradient, prelude::FluentBuilder, px, radians, relative, transparent_black,
@@ -45,6 +45,8 @@ const NOTE: Pixels = px(12.);
 // Output past this folds into a "N more lines" line.
 pub(crate) const MAX_LINES: usize = 24;
 const PEEK_LINES: usize = 3;
+// A card taller than this (about ten lines) shows that much until "Show more".
+const CARD_HEIGHT: Pixels = px(200.);
 // Calls quicker than this don't say how long they took.
 const SLOW_MS: i64 = 3000;
 const FILES_SHOWN: usize = 3;
@@ -151,7 +153,7 @@ pub(crate) fn render_block(
                     assistant_message(item, markdown, timeline.selection, cx)
                 }
                 ItemKind::Reasoning { text } => reasoning(item, text, markdown, timeline, cx),
-                ItemKind::ToolCall(call) => tool_call(item, call, timeline, cx),
+                ItemKind::ToolCall(call) => tool_call(item, call, markdown, timeline, cx),
                 ItemKind::Error { message } => error_banner(message, cx),
                 ItemKind::Compaction(compaction) => compaction_marker(item, compaction),
                 ItemKind::Unknown => div().into_any_element(),
@@ -644,6 +646,7 @@ fn counts(change: Change, cx: &App) -> gpui::Div {
 fn tool_call(
     item: &Item,
     call: &ToolCall,
+    markdown: Option<&Markdown>,
     timeline: &Timeline,
     cx: &Context<ThreadView>,
 ) -> AnyElement {
@@ -663,7 +666,8 @@ fn tool_call(
             timeline.body(fold, || {
                 let body = match timeline.diffs.get(&item.id) {
                     Some(open) => diff_body(item.id, open, timeline, cx),
-                    None => tool_body(item, call, cx).unwrap_or_else(|| div().into_any_element()),
+                    None => tool_body(item, call, markdown, timeline, cx)
+                        .unwrap_or_else(|| div().into_any_element()),
                 };
                 div().pl(INDENT).child(body).into_any_element()
             })
@@ -785,7 +789,13 @@ fn has_body(item: &Item, call: &ToolCall) -> bool {
 
 /// What a row opens onto: a command's output, a call's input and output, or why it failed.
 /// Reads open nothing (the file is the user's); edits and writes open onto `diff_body`.
-fn tool_body(item: &Item, call: &ToolCall, cx: &App) -> Option<AnyElement> {
+fn tool_body(
+    item: &Item,
+    call: &ToolCall,
+    markdown: Option<&Markdown>,
+    timeline: &Timeline,
+    cx: &Context<ThreadView>,
+) -> Option<AnyElement> {
     let failed = item.status == ItemStatus::Failed;
     let output = call.output.as_deref().filter(|o| !o.trim().is_empty());
     if let Some(facts) = tools::whoami_facts(call).filter(|_| !failed) {
@@ -798,10 +808,17 @@ fn tool_body(item: &Item, call: &ToolCall, cx: &App) -> Option<AnyElement> {
         return Some(read_thread_body(read, cx));
     }
     if let Some(waited) = tools::waited(call).filter(|_| !failed) {
-        return Some(waited_body(waited, cx));
+        return Some(waited_body(item.id, waited, markdown, timeline, cx));
+    }
+    if let Some(agents) = tools::listed_agents(call).filter(|_| !failed) {
+        return Some(agents_body(item.id, agents, timeline, cx));
+    }
+    if let Some(stopped) = tools::stopped(call).filter(|_| !failed) {
+        return Some(stopped_body(stopped, cx));
     }
     if let Some(sent) = tools::sent(call) {
-        return Some(sent_body(sent, output.filter(|_| failed), cx));
+        let error = output.filter(|_| failed);
+        return Some(sent_body(item.id, sent, error, timeline, cx));
     }
     match call.tool {
         ToolKind::Shell => Some(shell_body(item, call, cx)),
@@ -814,7 +831,9 @@ fn tool_body(item: &Item, call: &ToolCall, cx: &App) -> Option<AnyElement> {
             Some(question_body(tools::asked(call), error, cx))
         }
         _ => {
-            let invocation = tools::invocation(call);
+            // What Kune's own tools were asked is mostly IDs: noise beside an answer.
+            let invocation = tools::invocation(call)
+                .filter(|_| output.is_none() || tools::kune_tool(call).is_none());
             if invocation.is_none() && output.is_none() {
                 return None;
             }
@@ -1158,7 +1177,13 @@ fn read_thread_body(read: tools::ReadThread, cx: &App) -> AnyElement {
 
 // The other thread's answer as it came back, its mark beside it; while it still works (or waits
 // for the user), a quiet line saying so.
-fn waited_body(waited: tools::Waited, cx: &App) -> AnyElement {
+fn waited_body(
+    id: ItemId,
+    waited: tools::Waited,
+    markdown: Option<&Markdown>,
+    timeline: &Timeline,
+    cx: &Context<ThreadView>,
+) -> AnyElement {
     let colors = &cx.theme().colors;
     let mut icon = ThreadStatusIcon::new(waited.status);
     if let Some(harness) = waited.harness {
@@ -1180,8 +1205,26 @@ fn waited_body(waited: tools::Waited, cx: &App) -> AnyElement {
     };
     let answer = match (still, waited.answer) {
         (Some(still), _) => text(still.into(), colors.muted),
-        (None, Some(answer)) => text(answer, colors.text),
         (None, None) => text("No answer".into(), colors.muted),
+        (None, Some(answer)) => {
+            let body = match markdown {
+                Some(markdown) => render_markdown_in(
+                    markdown,
+                    format!("markdown-{id}"),
+                    MarkdownStyle::default(),
+                    timeline.selection,
+                    cx,
+                ),
+                None => text(answer, colors.text).into_any_element(),
+            };
+            let (body, more) = cut_card(id, body, timeline, cx);
+            div()
+                .flex_1()
+                .min_w_0()
+                .text_color(colors.text)
+                .child(body)
+                .children(more)
+        }
     };
     boxed(cx)
         .child(
@@ -1205,7 +1248,13 @@ fn waited_body(waited: tools::Waited, cx: &App) -> AnyElement {
 }
 
 // Who a thread's message went to, quiet, then the message itself; why it failed, if it did.
-fn sent_body(sent: tools::Sent, error: Option<&str>, cx: &App) -> AnyElement {
+fn sent_body(
+    id: ItemId,
+    sent: tools::Sent,
+    error: Option<&str>,
+    timeline: &Timeline,
+    cx: &Context<ThreadView>,
+) -> AnyElement {
     let colors = &cx.theme().colors;
     let text = |text: &str, color| {
         div()
@@ -1231,6 +1280,7 @@ fn sent_body(sent: tools::Sent, error: Option<&str>, cx: &App) -> AnyElement {
                     .child(agent),
             )
     });
+    let (body, more) = cut_card(id, text(&sent.text, colors.text), timeline, cx);
     boxed(cx)
         .child(
             div()
@@ -1240,10 +1290,120 @@ fn sent_body(sent: tools::Sent, error: Option<&str>, cx: &App) -> AnyElement {
                 .flex_col()
                 .gap(px(4.))
                 .children(to)
-                .child(text(&sent.text, colors.text))
+                .child(div().child(body).children(more))
                 .children(error.map(|error| text(error, colors.danger))),
         )
         .into_any_element()
+}
+
+// Each agent's mark and name, then its models with the effort levels they take.
+fn agents_body(
+    id: ItemId,
+    agents: Vec<tools::ListedAgent>,
+    timeline: &Timeline,
+    cx: &Context<ThreadView>,
+) -> AnyElement {
+    let colors = &cx.theme().colors;
+    let note = |text: String| {
+        div()
+            .flex_none()
+            .whitespace_nowrap()
+            .text_size(NOTE)
+            .text_color(colors.muted)
+            .child(text)
+    };
+    let row = || div().flex().items_center().gap(px(8.)).h(px(22.));
+    let name = |text: Text| {
+        div()
+            .min_w_0()
+            .child(text.size(TextSize::Medium).truncate(true))
+    };
+    let groups = agents.into_iter().map(|agent| {
+        let about = match (agent.installed, agent.models.is_empty()) {
+            (false, _) => Some("Not installed"),
+            (true, true) => Some("No models listed"),
+            (true, false) => None,
+        };
+        let models = (agent.models.into_iter())
+            .filter(|_| agent.installed)
+            .map(|model| {
+                row()
+                    .pl(INDENT)
+                    .child(name(Text::new(model.name).color(Color::Muted)))
+                    .children(model.default.then(|| note("default".into())))
+                    .child(div().flex_1())
+                    .children(model.efforts.map(note))
+            });
+        div()
+            .flex()
+            .flex_col()
+            .child(
+                row()
+                    .child(status::thread_icon(agent.harness.as_ref()))
+                    .child(name(Text::new(agent.name).weight(gpui::FontWeight::MEDIUM)))
+                    .child(div().flex_1())
+                    .children(about.map(|about| note(about.into()))),
+            )
+            .children(models)
+    });
+    let body = match groups.len() {
+        0 => note("No agents".into()),
+        _ => div().flex().flex_col().gap(px(6.)).children(groups),
+    };
+    let (body, more) = cut_card(id, body, timeline, cx);
+    boxed(cx)
+        .child(div().px(px(12.)).py(px(8.)).child(body).children(more))
+        .into_any_element()
+}
+
+// What came of stopping a thread, and which agent it runs.
+fn stopped_body(stopped: tools::Stopped, cx: &App) -> AnyElement {
+    let what = match stopped.outcome {
+        tools::StopOutcome::Stopped => "Stopped its turn",
+        tools::StopOutcome::Stopping => "Asked to stop, still finishing",
+        tools::StopOutcome::NotWorking => "Wasn't working, nothing to stop",
+    };
+    let agent = stopped.agent.map(|agent| {
+        div()
+            .flex_none()
+            .text_size(NOTE)
+            .text_color(cx.theme().colors.muted)
+            .child(agent)
+    });
+    boxed(cx)
+        .child(
+            div()
+                .px(px(12.))
+                .py(px(8.))
+                .flex()
+                .items_center()
+                .gap(px(8.))
+                .child(status::thread_icon(stopped.harness.as_ref()))
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .child(Text::new(what).size(TextSize::Medium).truncate(true)),
+                )
+                .children(agent),
+        )
+        .into_any_element()
+}
+
+fn cut_card(
+    id: ItemId,
+    body: impl IntoElement,
+    timeline: &Timeline,
+    cx: &Context<ThreadView>,
+) -> (AnyElement, Option<AnyElement>) {
+    let cut = Cut {
+        id: format!("card-{id}"),
+        fold: Fold::More(id),
+        height: CARD_HEIGHT,
+        fade: px(30.),
+        background: cx.theme().colors.surface,
+    };
+    cut_short(cut, body, timeline, cx)
 }
 
 fn boxed(cx: &App) -> gpui::Div {
@@ -1453,7 +1613,7 @@ fn run(kind: RunKind, items: &[Item], timeline: &Timeline, cx: &Context<ThreadVi
             .children(
                 calls
                     .iter()
-                    .map(|(item, call)| tool_call(item, call, timeline, cx)),
+                    .map(|(item, call)| tool_call(item, call, None, timeline, cx)),
             )
             .into_any_element()
     });
@@ -1656,8 +1816,110 @@ fn message_line_height(cx: &App) -> Pixels {
     (message_font_size(cx) * (22. / 14.)).round()
 }
 
-// The text is laid out whole and measured each frame; until it's measured it's cut to the
-// collapsed height anyway, so a long message never draws whole for a frame.
+struct Cut {
+    id: String,
+    fold: Fold,
+    height: Pixels,
+    fade: Pixels,
+    // What its end fades into.
+    background: Hsla,
+}
+
+// `body` cut to a height while it's taller, and the "Show more" that goes under it. It's laid
+// out whole and measured each frame; until it's measured it's cut anyway, so a long one never
+// draws whole for a frame.
+fn cut_short(
+    cut: Cut,
+    body: impl IntoElement,
+    timeline: &Timeline,
+    cx: &Context<ThreadView>,
+) -> (AnyElement, Option<AnyElement>) {
+    let colors = &cx.theme().colors;
+    let (fold, collapsed, background) = (cut.fold, cut.height, cut.background);
+    let key = Measured::Whole(fold);
+    let is_long = move |height: Pixels| height > collapsed + px(1.);
+    let natural = timeline.heights.borrow().get(&key).copied();
+    let long = natural.filter(|height| is_long(*height));
+    let openness = if long.is_some() {
+        timeline.openness(fold)
+    } else {
+        0.
+    };
+
+    let heights = timeline.heights.clone();
+    let view = cx.entity_id();
+    let measure = canvas(
+        move |bounds, window, _| {
+            let height = bounds.size.height;
+            let was = heights.borrow_mut().insert(key, height);
+            if was.is_some_and(is_long) != is_long(height) {
+                window.on_next_frame(move |_, cx| cx.notify(view));
+            }
+        },
+        |_, _, _, _| {},
+    )
+    .absolute()
+    .top_0()
+    .left_0()
+    .size_full();
+    let body = div().relative().flex_none().child(body).child(measure);
+
+    let frame = div().relative().flex().flex_col().overflow_hidden();
+    let frame = match long {
+        Some(_) if openness >= 1. => frame,
+        Some(natural) => frame.h(collapsed + (natural - collapsed) * openness),
+        None => frame.max_h(collapsed),
+    };
+    let fade = (long.is_some() && openness < 1.).then(|| {
+        div()
+            .absolute()
+            .bottom_0()
+            .left_0()
+            .w_full()
+            .h(cut.fade)
+            .opacity(1. - openness)
+            .bg(linear_gradient(
+                180.,
+                linear_color_stop(background.opacity(0.), 0.),
+                linear_color_stop(background, 1.),
+            ))
+    });
+
+    let toggle = long.map(|_| {
+        let group = SharedString::from(format!("{}-more", cut.id));
+        let label = match timeline.open.is_open(&fold) {
+            true => "Show less",
+            false => "Show more",
+        };
+        let hovered = colors.text;
+        keep_press(
+            div()
+                .id(ElementId::Name(group.clone()))
+                .debug_selector(|| group.to_string())
+                .group(group.clone())
+                .mt(px(4.))
+                .flex()
+                .items_center()
+                .gap(px(4.))
+                .text_size(NOTE)
+                .text_color(colors.muted)
+                .cursor_pointer()
+                .hover(move |style| style.text_color(hovered))
+                .on_click(cx.listener(move |this, _, _, cx| this.toggle(fold, cx)))
+                .child(label)
+                .child(
+                    Icon::new(IconName::ChevronDown)
+                        .icon_size(IconSize::XSmall)
+                        .color(Color::Muted)
+                        .group_hover(group, move |style| style.text_color(hovered))
+                        .transform(Transformation::rotate(radians(PI * openness))),
+                ),
+        )
+        .into_any_element()
+    });
+    (frame.child(body).children(fade).into_any_element(), toggle)
+}
+
 fn user_message(
     item: &Item,
     content: &[ContentBlock],
@@ -1690,93 +1952,17 @@ fn user_message(
             .children(attached)
             .into_any_element();
     }
-    let fold = Fold::Item(id);
-    let key = Measured::Message(id);
     let line = message_line_height(cx);
-    let collapsed = line * MESSAGE_LINES;
-    let is_long = move |height: Pixels| height > collapsed + px(1.);
-    let natural = timeline.heights.borrow().get(&key).copied();
-    let long = natural.filter(|height| is_long(*height));
-    let openness = if long.is_some() {
-        timeline.openness(fold)
-    } else {
-        0.
-    };
-
-    let heights = timeline.heights.clone();
-    let view = cx.entity_id();
-    let measure = canvas(
-        move |bounds, window, _| {
-            let height = bounds.size.height;
-            let was = heights.borrow_mut().insert(key, height);
-            if was.is_some_and(is_long) != is_long(height) {
-                window.on_next_frame(move |_, cx| cx.notify(view));
-            }
-        },
-        |_, _, _, _| {},
-    )
-    .absolute()
-    .top_0()
-    .left_0()
-    .size_full();
-    let body = div()
-        .relative()
-        .flex_none()
-        .child(timeline.selection.text_with_pills(text.clone(), pills))
-        .child(measure);
-
-    let frame = div().relative().flex().flex_col().overflow_hidden();
-    let frame = match long {
-        Some(_) if openness >= 1. => frame,
-        Some(natural) => frame.h(collapsed + (natural - collapsed) * openness),
-        None => frame.max_h(collapsed),
-    };
     let raised = colors.raised;
-    let fade = (long.is_some() && openness < 1.).then(|| {
-        div()
-            .absolute()
-            .bottom_0()
-            .left_0()
-            .w_full()
-            .h(line * 1.5)
-            .opacity(1. - openness)
-            .bg(linear_gradient(
-                180.,
-                linear_color_stop(raised.opacity(0.), 0.),
-                linear_color_stop(raised, 1.),
-            ))
-    });
-
-    let toggle = long.map(|_| {
-        let group = SharedString::from(format!("user-{id}-more"));
-        let label = match timeline.open.is_open(&fold) {
-            true => "Show less",
-            false => "Show more",
-        };
-        let hovered = colors.text;
-        keep_press(
-            div()
-                .id(ElementId::Name(group.clone()))
-                .group(group.clone())
-                .mt(px(4.))
-                .flex()
-                .items_center()
-                .gap(px(4.))
-                .text_size(NOTE)
-                .text_color(colors.muted)
-                .cursor_pointer()
-                .hover(move |style| style.text_color(hovered))
-                .on_click(cx.listener(move |this, _, _, cx| this.toggle(fold, cx)))
-                .child(label)
-                .child(
-                    Icon::new(IconName::ChevronDown)
-                        .icon_size(IconSize::XSmall)
-                        .color(Color::Muted)
-                        .group_hover(group, move |style| style.text_color(hovered))
-                        .transform(Transformation::rotate(radians(PI * openness))),
-                ),
-        )
-    });
+    let cut = Cut {
+        id: format!("user-{id}"),
+        fold: Fold::Item(id),
+        height: line * MESSAGE_LINES,
+        fade: line * 1.5,
+        background: raised,
+    };
+    let body = timeline.selection.text_with_pills(text.clone(), pills);
+    let (body, toggle) = cut_short(cut, body, timeline, cx);
 
     let key = MessageKey::Message(id);
     let copy = copy_button(
@@ -1813,7 +1999,7 @@ fn user_message(
                 .text_size(message_font_size(cx))
                 .line_height(line)
                 .text_color(colors.text)
-                .child(frame.child(body).children(fade))
+                .child(body)
                 .children(toggle),
         );
     div()

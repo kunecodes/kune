@@ -19,7 +19,7 @@ use crate::{
 // others, and those start nothing, so agents can't fan out without end.
 const MAX_DEPTH: usize = 1;
 // Under `mcp::TOOL_TIMEOUT`, so the question is withdrawn before the agent gives up on the call.
-const APPROVAL_WAIT: Duration = Duration::from_secs(mcp::TOOL_TIMEOUT.as_secs() - 30);
+const APPROVAL_WAIT: Duration = Duration::from_secs(570);
 const STOPPING: &str = "Kune's host is stopping.";
 // Of a prompt or message, on the approval card.
 const DETAIL_CHARS: usize = 600;
@@ -109,12 +109,17 @@ impl McpBackend {
         if let Some(model) = &new.model {
             detail.push_str(&format!("\n\nModel: {model}"));
         }
+        if let Some(effort) = new.effort {
+            let gap = if new.model.is_some() { "\n" } else { "\n\n" };
+            detail.push_str(&format!("{gap}Effort: {}", effort.as_str()));
+        }
         let ask_title = format!("Start a {harness_name} thread: {title}");
         self.approve(origin, "start_thread", ask_title, Some(detail))
             .await?;
         // As careful as the thread that started it: the user chose that access for its work.
         let config = RunConfig {
             model: new.model,
+            effort: new.effort,
             access: caller.config.access,
             ..RunConfig::default()
         };
@@ -168,6 +173,36 @@ impl McpBackend {
             Err(HostError::InvalidState(_)) => Err(busy(target)),
             other => other.map_err(|e| e.to_string()),
         }
+    }
+
+    // The user approved the thread when it started, so stopping it doesn't ask.
+    async fn interrupt(&self, origin: Origin, thread_id: ThreadId) -> Result<bool, String> {
+        let target = self.thread_record(thread_id).await?;
+        if target.parent != Some(origin.thread_id) {
+            return Err(format!(
+                "You didn't start {}: only threads you started can be stopped.",
+                target.title
+            ));
+        }
+        if !working(target.status) {
+            return Ok(false);
+        }
+        match commands::handle(&self.core, Command::Interrupt { thread_id }).await {
+            Ok(_) => Ok(true),
+            // Its turn may have ended in the meantime.
+            Err(HostError::InvalidState(_))
+                if !working(self.thread_record(thread_id).await?.status) =>
+            {
+                Ok(false)
+            }
+            Err(error) => Err(error.to_string()),
+        }
+    }
+
+    async fn thread_record(&self, thread_id: ThreadId) -> Result<Thread, String> {
+        (self.threads().await?.into_iter())
+            .find(|thread| thread.id == thread_id)
+            .ok_or_else(|| format!("No thread {thread_id} on this device."))
     }
 }
 
@@ -278,6 +313,11 @@ impl Backend for McpBackend {
     ) -> McpFuture<Result<(), String>> {
         let this = self.clone();
         Box::pin(async move { this.message(origin, thread_id, text).await })
+    }
+
+    fn stop_thread(&self, origin: Origin, thread_id: ThreadId) -> McpFuture<Result<bool, String>> {
+        let this = self.clone();
+        Box::pin(async move { this.interrupt(origin, thread_id).await })
     }
 
     // On the host's events: done when the turn ends, not while it waits for the user.
@@ -493,6 +533,7 @@ mod tests {
         NewThread {
             harness: fake(),
             model: None,
+            effort: None,
             title: None,
             prompt: prompt.into(),
             worktree: false,
@@ -607,6 +648,69 @@ mod tests {
         commands::handle(&d.shared, command).await.unwrap();
         let child = d.backend.start(d.origin, new("Review")).await.unwrap();
         assert_eq!(child.config.access, Some(protocol::Access::FullAccess));
+    }
+
+    #[tokio::test]
+    async fn stopping_only_the_threads_it_started() {
+        let d = delegation().await;
+        let task = start(&d, "Review");
+        let approval = pending(&d.backend, d.caller.id).await;
+        answer(&d, approval.id, ApprovalDecision::Allow).await;
+        let child = task.await.unwrap().unwrap();
+        let create = CreateThread {
+            thread_id: None,
+            project_id: d.caller.project_id,
+            harness: fake(),
+            title: Some("The user's".into()),
+            worktree: false,
+            config: RunConfig::default(),
+            parent: None,
+        };
+        let users = commands::create_thread(&d.shared, create).await.unwrap();
+        d.backend.send(users.id, "Go".into()).await.unwrap();
+
+        for thread_id in [users.id, d.caller.id] {
+            let refused = d.backend.interrupt(d.origin, thread_id).await.unwrap_err();
+            assert!(refused.contains("only threads you started"), "{refused}");
+            let thread = d.backend.thread_record(thread_id).await.unwrap();
+            assert_eq!(thread.status, ThreadStatus::Running);
+        }
+        let unknown = d.backend.interrupt(d.origin, ThreadId::generate()).await;
+        assert!(unknown.unwrap_err().starts_with("No thread"));
+
+        assert_eq!(d.backend.interrupt(d.origin, child.id).await, Ok(true));
+        Backend::settle(&d.backend, child.id, Duration::from_secs(5)).await;
+        let stopped = d.backend.thread_record(child.id).await.unwrap();
+        assert_eq!(stopped.status, ThreadStatus::Idle);
+        let state = d.backend.thread(d.caller.id).await.unwrap();
+        assert!(state.pending_approvals.is_empty(), "it doesn't ask");
+        assert_eq!(d.backend.interrupt(d.origin, child.id).await, Ok(false));
+
+        (d.backend
+            .message(d.origin, child.id, "Try again".into())
+            .await)
+            .unwrap();
+    }
+
+    #[tokio::test]
+    async fn the_model_and_effort_asked_for_reach_the_thread() {
+        let d = delegation().await;
+        let new = NewThread {
+            model: Some("small".into()),
+            effort: Some(protocol::Effort::Low),
+            ..new("Review")
+        };
+        let (backend, origin) = (d.backend.clone(), d.origin);
+        let task = tokio::spawn(async move { backend.start(origin, new).await });
+        let approval = pending(&d.backend, d.caller.id).await;
+        assert_eq!(
+            approval.detail.as_deref(),
+            Some("Review\n\nModel: small\nEffort: low")
+        );
+        answer(&d, approval.id, ApprovalDecision::Allow).await;
+        let child = task.await.unwrap().unwrap();
+        assert_eq!(child.config.model.as_deref(), Some("small"));
+        assert_eq!(child.config.effort, Some(protocol::Effort::Low));
     }
 
     #[tokio::test]
