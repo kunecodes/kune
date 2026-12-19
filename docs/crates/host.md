@@ -93,7 +93,7 @@ An agent takes seconds to come up: Claude Code waits for every MCP server before
 - `RefreshHarnesses`, `SignIn`, `SubmitSignInCode`, `CancelSignIn`, `SignOut`, `UpdateHarness`: see [Providers](#providers).
 - `Unknown`: `Unsupported`.
 
-`git.rs`: `run(cwd, args)` (trimmed stdout, or `GitError::Failed { args, stderr }`) and `toplevel(path)`. It uses `tokio::process` with `kill_on_drop`, and `CREATE_NO_WINDOW` on Windows so no console window flashes.
+Git runs through the [`git`](git.md) crate; so far only `CreateProject` uses it, to find the root of the repo a folder is in.
 
 ## Providers
 
@@ -263,7 +263,6 @@ Schema: v1 `projects`; v2 `threads` (+ index on `project_id`); v3 `thread_events
 | `thread` | the thread owner, `ThreadHandle`, `ThreadCommand`, `Subscription` |
 | `warm` | sessions started early: `LaunchSpec`, `Launched`, `Pool`, `prepare`, `take_or_launch` |
 | `commands` | `handle(command)` |
-| `git` | `run`, `toplevel` |
 | `providers` | `RefreshHarnesses`, sign-in and out, updates: the harness statuses and the sign-in in progress |
 | `project_icon` | `find`: a project's icon file |
 | `attachments` | `store`, `read`, `exists`: uploaded attachments on disk; `file_name`, `media_type` |
@@ -373,7 +372,6 @@ Unit tests:
 
 - `mcp_backend`: reading a stored thread without starting its owner (its open session ended, the streaming item `Interrupted`), then from its started owner; an unknown thread `None`. Delegation from a thread whose turn a holding `FakeHarness` keeps open: `start_thread` asking first (the card's title and detail, no thread until allowed, then one with its `parent`, running), a denial, a withdrawn question when the call is dropped, allow-for-session then not asking; full access not asking (the child at full access too); the model and effort on the card and the child; `stop_thread` stopping its own child without asking, then nothing to stop, the child still taking a message, and the user's thread, itself and an unknown one refused; an interrupted turn denying its question; a child refused delegating (start and message), a running child refused a message, `settle` waiting out its timeout while it holds and returning once it's interrupted, messaging its own child without asking, and messaging itself refused.
 - `store`: migrating once and reopening, rejecting a newer schema, a failed migration rolling back to the last good version, project upsert / order / lookup / delete, thread upsert / lookup, a thread needing its project, project delete cascading to threads, thread events in order / after a seq / refusing a duplicate seq / needing their thread / going with it, `thread_state` replaying and refusing a gap, the `json_valid` check, unreadable rows coming back as `Json` errors, `checkpoint` truncating the WAL.
-- `git`: `toplevel` from a subdirectory (native separators), failing outside a repo.
 - `project_icon`: name ranking, nothing found (other icons don't count), name before format before folder, monorepo packages, skipping empty and oversized files.
 - `attachments`: storing under the original name in a folder of its own, reading back only what's inside the folder (not `..`, not the folder itself), refusing bad base64 and oversized uploads, safe names, media types trusting the bytes for images.
 - `secrets`: a file living as long as it's held, clearing leftovers, only this user having access (the modes on Unix, the access list on Windows), telling when the folder is inside a project. `mcp_backend`: a secret nobody answers withdrawn after `APPROVAL_WAIT`, and one whose call is dropped.
@@ -399,4 +397,4 @@ Tests need `git` on `PATH`.
 
 ## Dependencies
 
-[`protocol`](protocol.md), [`identity`](identity.md), [`file_search`](file_search.md), [`mcp`](mcp.md), `tempfile` (Claude Code's MCP config), `notify` (watching files), `trash`, `base64`, `rusqlite` (`bundled`), `serde`, `serde_json`, `tokio` (`rt-multi-thread`, `sync`, `macros`, `process`, `io-util`, `time`), `tracing`, `thiserror`, `which` (finding `claude` and `codex`), `percent-encoding`, `imagesize` and `usvg` (both in GPUI's tree already; the size of images agents show), `ureq` and `rustls` (`ring`, not aws-lc-rs, which needs CMake and NASM to build on Windows; the latest Claude Code and Codex releases). Dev: `tokio` (`time`).
+[`protocol`](protocol.md), [`identity`](identity.md), [`file_search`](file_search.md), [`git`](git.md), [`mcp`](mcp.md), `tempfile` (Claude Code's MCP config), `notify` (watching files), `trash`, `base64`, `rusqlite` (`bundled`), `serde`, `serde_json`, `tokio` (`rt-multi-thread`, `sync`, `macros`, `process`, `io-util`, `time`), `tracing`, `thiserror`, `which` (finding `claude` and `codex`), `percent-encoding`, `imagesize` and `usvg` (both in GPUI's tree already; the size of images agents show), `ureq` and `rustls` (`ring`, not aws-lc-rs, which needs CMake and NASM to build on Windows; the latest Claude Code and Codex releases). Dev: `tokio` (`time`).

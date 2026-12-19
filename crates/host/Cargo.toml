@@ -6,6 +6,7 @@ edition.workspace = true
 [dependencies]
 base64.workspace = true
 file_search = { path = "../file_search" }
+git = { path = "../git" }
 identity = { path = "../identity" }
 imagesize.workspace = true
 mcp = { path = "../mcp" }

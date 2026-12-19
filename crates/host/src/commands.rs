@@ -6,7 +6,7 @@ use protocol::{
 };
 
 use crate::{
-    HostError, attachments, files, git, harness::GenerateOptions, images, project_icon, providers,
+    HostError, attachments, files, harness::GenerateOptions, images, project_icon, providers,
     secrets::MAX_SECRET, shared::Shared, thread::ThreadCommand, warm,
 };
 
