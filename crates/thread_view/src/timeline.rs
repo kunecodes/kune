@@ -1559,8 +1559,9 @@ fn run(kind: RunKind, items: &[Item], timeline: &Timeline, cx: &Context<ThreadVi
             let mut row = Row::new(
                 format!("run-{}", first.id),
                 IconName::Binoculars,
-                "Explored",
+                if live { "Exploring" } else { "Explored" },
             );
+            row.live = live;
             row.target = Some(Target::Soft(summary.into()));
             row
         }

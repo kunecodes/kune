@@ -98,10 +98,9 @@ impl Block {
 }
 
 /// The timeline's rows. Back-to-back calls of a kind fold into one: reads, searches and
-/// fetches once they've all finished, edits and writes always, commands once they've all
-/// finished, so the call that's running is never hidden. A finished turn's work up to its last
-/// answer folds behind "Worked for", which `open` can open. Plumbing has no rows, nor do
-/// thoughts without `reasoning`.
+/// fetches, edits and writes, and commands, except that a running command keeps its own row.
+/// A finished turn's work up to its last answer folds behind "Worked for", which `open` can
+/// open. Plumbing has no rows, nor do thoughts without `reasoning`.
 pub(crate) fn blocks(
     items: &[Item],
     active: Option<TurnId>,
@@ -239,15 +238,20 @@ fn runs(
             ix += 1;
             continue;
         };
+        let stands_alone =
+            |ix: usize| kind == RunKind::Commands && items[ix].status == ItemStatus::InProgress;
+        if stands_alone(ix) {
+            blocks.push(Block::Item(ix));
+            ix += 1;
+            continue;
+        }
         // Hidden items in between don't end a run.
         let calls: Vec<usize> = (ix..range.end)
             .filter(|&next| shown(&items[next]))
-            .take_while(|&next| run_kind(&items[next]) == Some(kind))
+            .take_while(|&next| run_kind(&items[next]) == Some(kind) && !stands_alone(next))
             .collect();
         let end = calls.last().map_or(ix + 1, |last| last + 1);
-        let finished = (calls.iter()).all(|&call| items[call].status != ItemStatus::InProgress);
-        let folds = calls.len() >= 2 && (kind == RunKind::Edits || finished);
-        if folds {
+        if calls.len() >= 2 {
             blocks.push(Block::Run {
                 kind,
                 items: ix..end,
@@ -360,7 +364,7 @@ mod tests {
     }
 
     #[test]
-    fn runs_fold_once_finished_except_edits() {
+    fn runs_fold_while_live_except_commands() {
         let turn = TurnId::generate();
         let items = vec![
             user(turn),
@@ -376,8 +380,10 @@ mod tests {
             blocks,
             [
                 Block::Item(0),
-                Block::Item(1),
-                Block::Item(2),
+                Block::Run {
+                    kind: RunKind::Explored,
+                    items: 1..3
+                },
                 Block::Run {
                     kind: RunKind::Edits,
                     items: 3..5
@@ -387,6 +393,30 @@ mod tests {
                 Block::Status(7),
             ]
         );
+    }
+
+    #[test]
+    fn finished_commands_stay_folded_around_a_running_one() {
+        let turn = TurnId::generate();
+        let mut items = vec![
+            tool(turn, Shell, Done),
+            tool(turn, Shell, Done),
+            tool(turn, Shell, Live),
+            tool(turn, Shell, Done),
+            tool(turn, Shell, ItemStatus::Failed),
+        ];
+        let rows =
+            |items: &[Item]| blocks(items, Some(turn), &HashSet::new(), &HashSet::new(), true);
+        let ran = |items| Block::Run {
+            kind: RunKind::Commands,
+            items,
+        };
+        assert_eq!(
+            rows(&items),
+            [ran(0..2), Block::Item(2), ran(3..5), Block::Status(5)]
+        );
+        items[2].status = Done;
+        assert_eq!(rows(&items), [ran(0..5), Block::Status(5)]);
     }
 
     #[test]
