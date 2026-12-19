@@ -68,7 +68,8 @@ MarkSpinner::new("status").mode(MarkSpinnerMode::Waiting)
 ### Shimmer
 
 - `Shimmer::new(id, text)` — text with a highlight sweeping across it, for something still in progress (a tool call's "Running"). `.size(TextSize)` (default `Medium`), `.color(Color)` (default `Muted`), `.highlight(Color)` (default `Default`). One line, no wrapping.
-- A `StyledText` whose per-character colors come from a band about 8 characters wide, moved by a repeating 1.6s animation on GPUI's shared clock (`repeat_synced`), so every shimmer sweeps in step, at most 30 fps. Re-renders the view each frame it runs; color changes don't re-shape the text. Plain `color` with reduce motion on.
+- Per-character colors come from a band about 8 characters wide, moved by a repeating 1.6s animation on GPUI's shared clock (`repeat_synced`), so every shimmer sweeps in step, at most 30 fps. Re-renders the view each frame it runs. Plain `color` with reduce motion on.
+- The line is shaped in one run and its glyphs painted one by one in their colors, not a `StyledText` with highlights: GPUI splits the text where the color changes, which loses the kerning there, so the letters and whatever follows them would move as the band passes.
 
 ```rust
 Shimmer::new("running", "Running").color(Color::Muted)
