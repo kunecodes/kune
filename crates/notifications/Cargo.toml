@@ -1,0 +1,24 @@
+[package]
+name = "notifications"
+version = "0.1.0"
+edition.workspace = true
+
+[dependencies]
+assets = { path = "../assets" }
+client = { path = "../client" }
+devices = { path = "../devices" }
+gpui.workspace = true
+protocol = { path = "../protocol" }
+pulldown-cmark.workspace = true
+rodio.workspace = true
+settings = { path = "../settings" }
+tracing.workspace = true
+ui = { path = "../ui" }
+workspace = { path = "../workspace" }
+
+[dev-dependencies]
+futures.workspace = true
+gpui = { workspace = true, features = ["test-support"] }
+settings = { path = "../settings", features = ["test-support"] }
+theme = { path = "../theme" }
+tokio = { workspace = true, features = ["sync"] }

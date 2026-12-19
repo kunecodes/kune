@@ -61,6 +61,10 @@ impl HostStore {
         ProjectThreads { active, archived }
     }
 
+    pub fn all_threads(&self) -> &[Thread] {
+        &self.state.threads
+    }
+
     pub fn thread(&self, id: ThreadId) -> Option<&Thread> {
         self.state.threads.iter().find(|t| t.id == id)
     }

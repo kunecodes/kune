@@ -9,6 +9,7 @@ client = { path = "../client" }
 devices = { path = "../devices" }
 keymap = { path = "../keymap" }
 model_picker = { path = "../model_picker" }
+notifications = { path = "../notifications" }
 paths = { path = "../paths" }
 protocol = { path = "../protocol" }
 remote = { path = "../remote" }

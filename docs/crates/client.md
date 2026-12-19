@@ -81,7 +81,7 @@ let task = client.create_thread(project_id, HarnessId::CLAUDE_CODE, None, false,
 - `is_loaded()`: whether the first snapshot has arrived, to tell "no projects" from "not loaded yet".
 - `projects() -> &[Project]` in the host's order (creation order); `project(id)`.
 - `threads(project_id) -> ProjectThreads { active, archived }`: `Vec<&Thread>`s, pinned first (most recently pinned on top), then most recently updated first (`pinned_at`, then `updated_at`, then `created_at`, then ID, all descending).
-- `thread(id)`.
+- `thread(id)`; `all_threads()`: every project's, in no particular order.
 - `children(id)`: the threads `id`'s agent started (their `parent` is `id`).
 - `status(&thread)`: the status to show: `AwaitingApproval` for a running thread with a child (not archived) awaiting approval, since its approvals show on the parent too; else its own. The sidebar's rows and hover card and the tabs use it.
 - `harness(&id) -> Option<&HarnessInfo>`: a harness, its models and its CLI's status; `harnesses()` all of them, sorted by ID.

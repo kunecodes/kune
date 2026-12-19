@@ -35,6 +35,7 @@ fn main() {
     let out_dir = PathBuf::from(env::var("OUT_DIR").unwrap());
 
     if target_os == "windows" {
+        fs::write(out_dir.join("kune.png"), render(&tree, 256, 0.0)).expect("failed to write icon");
         let ico_path = out_dir.join("kune.ico");
         fs::write(&ico_path, ico(&tree)).expect("failed to write icon");
         // GPUI's Windows backend loads the window icon from resource ID 1, which `set_icon` uses.

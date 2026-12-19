@@ -97,6 +97,11 @@ pub fn link_previews_dir() -> &'static Path {
     &PATH
 }
 
+pub fn app_icon_file() -> &'static Path {
+    static PATH: LazyLock<PathBuf> = LazyLock::new(|| home_dir().join("icon.png"));
+    &PATH
+}
+
 pub fn lock_file() -> &'static Path {
     static PATH: LazyLock<PathBuf> = LazyLock::new(|| home_dir().join("app.lock"));
     &PATH

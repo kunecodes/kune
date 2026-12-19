@@ -9,7 +9,7 @@ The desktop app binary. Entry point: `crates/kune/src/main.rs`.
 - Then runs the single-instance check (`src/single_instance.rs`), see below.
 - Then calls `identity::Identity::load_or_create()` and logs the device ID. It panics if the identity is corrupt or incomplete, rather than generating a new one. Its ID, name and public key, with the app version, become the `account::DeviceInfo`.
 - Boots the GPUI application via `gpui_platform::application()` with `assets::Assets` as the asset source.
-- Inside GPUI, first calls `Primary::serve(cx)`, then each crate's `init(cx)` before opening windows, `settings::init` first (`theme::init` reads it), then `local_host::init` (see below; if the host can't start, the error is logged and the app quits), then `theme::init`, `ui::init`, `command_palette::init`, `sidebar::init`, `keymap::init`, then `account::init`, `devices::init` (with `local_host::remote_callers`; a trust file it can't read is logged, and remote access stays off), `app_shell::init` and `thread_view::init` (they register their shortcuts).
+- Inside GPUI, first calls `app_identity::set(cx)` (see below) and `Primary::serve(cx)`, then each crate's `init(cx)` before opening windows, `settings::init` first (`theme::init` reads it), then `local_host::init` (see below; if the host can't start, the error is logged and the app quits), then `theme::init`, `ui::init`, `command_palette::init`, `sidebar::init`, `keymap::init`, then `account::init`, `devices::init` (with `local_host::remote_callers`; a trust file it can't read is logged, and remote access stays off), `app_shell::init` and `thread_view::init` (they register their shortcuts).
 - Opens the main window (min 800×500) with `platform::window_options()` at its last position from `platform::restore_window_bounds` (first launch: 1200×800, centered), and activates the app. The root view calls `platform::persist_window_state`.
 - Quits when the last window closes (`QuitMode::LastWindowClosed`).
 
@@ -23,6 +23,10 @@ Only one app process runs per Kune home directory. Debug and release builds use 
 - A failure to listen is logged, not fatal: the app runs, but later launches can't reach it.
 - `Primary::serve(cx)` keeps the lock in a GPUI global for the life of the app and handles incoming messages on the main thread. A background thread accepts connections and forwards messages over a channel.
 - Protocol: one JSON object per line, `Message` tagged by `type`. Currently there is only `{"type":"activate"}`, which calls `cx.activate(true)` and activates the first window. New messages (such as opening a path) are new `Message` variants.
+
+## App identity
+
+`src/app_identity.rs` sets who system notifications come from, before any window opens: `codes.kune.Kune` ("Kune"), or `codes.kune.Kune-Dev` ("Kune Dev") in debug builds, the same IDs as the macOS bundles. On Windows it's the process's AppUserModelID; GPUI registers its name under `HKCU\Software\Classes\AppUserModelId`, and we add the icon (`IconUri`): a PNG that `build.rs` renders, written to `paths::app_icon_file()`.
 
 ## Local host
 
@@ -54,7 +58,7 @@ On macOS, `scripts/dev.ts` runs the app from `Kune Dev.app` too, so the dock sho
 ## Dependencies
 
 - `gpui`, `gpui_platform`
-- `anyhow`, `futures`, `interprocess`, `serde`, `serde_json`, `tracing`
+- `anyhow`, `futures`, `interprocess`, `serde`, `serde_json`, `tracing`; `windows-registry` on Windows
 - Build: `resvg`, `winresource`
 - [`app_shell`](app_shell.md), [`assets`](assets.md), [`client`](client.md), [`command_palette`](command_palette.md), [`devices`](devices.md), [`host`](host.md), [`identity`](identity.md), [`keymap`](keymap.md), [`logging`](logging.md), [`paths`](paths.md), [`platform`](platform.md), [`protocol`](protocol.md), [`remote`](remote.md), [`settings`](settings.md), [`sidebar`](sidebar.md), [`theme`](theme.md), [`thread_view`](thread_view.md), [`ui`](ui.md)
 

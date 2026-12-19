@@ -5,6 +5,7 @@ use assets::Assets;
 use gpui::{App, AppContext, QuitMode, TaskExt, WindowOptions, px, size};
 use gpui_platform::application;
 
+mod app_identity;
 mod local_host;
 mod single_instance;
 
@@ -39,6 +40,7 @@ fn main() {
             if let Err(err) = Assets.load_fonts(cx) {
                 tracing::error!("failed to load fonts: {err:#}");
             }
+            app_identity::set(cx);
             instance.serve(cx);
             settings::init(cx);
             if let Err(err) = local_host::init(identity, cx) {

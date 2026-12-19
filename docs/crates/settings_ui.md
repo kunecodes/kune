@@ -9,15 +9,15 @@ The settings dialog. A separate crate because `settings` sits below `theme` and 
 │                  │                                              │
 │ Interface        │  General                                     │
 │ ◐ Appearance     │  ╭────────────────────────────────────────╮  │
-│ ⌨ Keyboard       │  │ Theme                    [ Dark    ⇅ ] │  │
-│ Agents           │  │ Colors for the whole app               │  │
-│ ⏚ Providers      │  ├────────────────────────────────────────┤  │
-│ ◌ Chats          │  │ Time format              [ 24-hour ⇅ ] │  │
-│ ▤ Archived       │  │ How times read, like a message's       │  │
-│ Account          │  ╰────────────────────────────────────────╯  │
-│ ▭ Devices        │                                              │
-│ Developer        │  Chat                                        │
-│ ▢ Files          │  ╭────────────────────────────────────────╮  │
+│ ♪ Notifications  │  │ Theme                    [ Dark    ⇅ ] │  │
+│ ⌨ Keyboard       │  │ Colors for the whole app               │  │
+│ Agents           │  ├────────────────────────────────────────┤  │
+│ ⏚ Providers      │  │ Time format              [ 24-hour ⇅ ] │  │
+│ ◌ Chats          │  │ How times read, like a message's       │  │
+│ ▤ Archived       │  ╰────────────────────────────────────────╯  │
+│ Account          │                                              │
+│ ▭ Devices        │  Chat                                        │
+│ Developer        │  ╭────────────────────────────────────────╮  │
 └──────────────────┴──────────────────────────────────────────────┘
 ```
 
@@ -62,6 +62,12 @@ A `bare` `ui::Modal`, `XLarge` (960px) by 640px (both clamped to the window), sp
 | Interface | Appearance | Chat width | `Select`: "Narrow", "Medium", "Wide", "Full width" | `settings.chat_width` |
 | Interface | Appearance | Chat font size | `Select`: 12–18px, 20px (plus the saved size if it's off that list) | `settings.chat_font_size` |
 | Interface | Appearance | Show project icons | `Switch` | `settings.show_project_icons` |
+| Interface | Notifications | Desktop notifications | `Switch` | `settings.desktop_notifications` |
+| Interface | Notifications | Sounds | `Switch` | `settings.notification_sounds` |
+| Interface | Notifications | Volume | `Slider`, 5–100% in steps of 5, with the value next to it; letting go (or resetting) plays a sound at it (`notifications::preview`); disabled while Sounds is off | `settings.notification_volume` |
+| Interface | Notifications | When a thread finishes | `Switch` | `settings.notify_finished` |
+| Interface | Notifications | When a thread needs you | `Switch` | `settings.notify_needs_you` |
+| Interface | Notifications | When a thread fails | `Switch` | `settings.notify_failed` |
 | Interface | Keyboard | One per [`keymap`](keymap.md) command, under its group | `ui::ShortcutInput` | `settings.keybindings` via `keymap::set_keys` |
 | Agents | Providers | Per harness: a header, Account, Version, and its binary | see [Providers](#providers) | `settings.device.harness_paths` |
 | Agents | Chats | Text generation | `ModelPicker` (model only), see [Chats](#chats) | `settings.text_generation_model` |
@@ -78,7 +84,7 @@ A `bare` `ui::Modal`, `XLarge` (960px) by 640px (both clamped to the window), sp
 | Developer | Files | Settings file | Open: `settings::ensure_settings_file` then `open_with_system` | — |
 | Developer | Files | Data folder | Open: `open_with_system(paths::home_dir())` | — |
 
-Appearance is split into sections: General (Theme, Time format), Chat (Chat width, Chat font size) and Sidebar (Show project icons). Chats: General (Text generation, Generate thread titles), Composer (Send messages with, While the agent works) and Timeline (Expand tool calls, Show reasoning, Show elapsed time, Show link titles).
+Appearance is split into sections: General (Theme, Time format), Chat (Chat width, Chat font size) and Sidebar (Show project icons). Notifications (see [`notifications`](notifications.md)): How (Desktop notifications, Sounds, Volume) and When (the rest). Chats: General (Text generation, Generate thread titles), Composer (Send messages with, While the agent works) and Timeline (Expand tool calls, Show reasoning, Show elapsed time, Show link titles).
 
 Everything lives in `categories.rs`. To add a setting, add an `Item` to its category in `Category::items(cx)`: `Item::new(label, keywords, row)` (`.section(name)` puts it in that section's card), where `row` builds the whole row, usually with the `row(label, description, control)` helper, or `setting_row(label, description, modified, reset, control)` for a setting with a default (it adds the reset dot). A boolean setting is `switch_row(label, description, get, set, cx)`. Items built at runtime use `Item::build(label, keywords, row)` and `.in_section(Option<_>)`; consecutive items with the same `section` share one card. A new category is a `Category` variant (label, description, icon, items) listed in a `Group` in `GROUPS`.
 

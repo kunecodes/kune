@@ -4,6 +4,7 @@ use gpui::{
     MouseButton, NavigationDirection, ParentElement, Render, StyleRefinement, Styled, Subscription,
     Window, div, px,
 };
+use notifications::{Notifier, NotifierEvent};
 use settings_ui::SettingsModal;
 use sidebar::{NavItem, Sidebar};
 use theme::ActiveTheme;
@@ -27,6 +28,7 @@ pub struct AppShell {
     settings_open: bool,
     command_palette_open: bool,
     _connection_toast: Entity<ConnectionToast>,
+    _notifier: Entity<Notifier>,
     _observers: Vec<Subscription>,
 }
 
@@ -59,6 +61,8 @@ impl AppShell {
         if let Some(devices) = devices::Devices::try_global(cx) {
             observers.push(cx.observe(&devices, |_, _, cx| cx.notify()));
         }
+        let notifier = cx.new(|cx| Notifier::new(&workspace, window, cx));
+        observers.push(cx.subscribe_in(&notifier, window, Self::on_notification));
         Self {
             focus_handle,
             sidebar,
@@ -66,8 +70,31 @@ impl AppShell {
             settings_open: false,
             command_palette_open: false,
             _connection_toast: cx.new(|cx| ConnectionToast::new(&workspace, cx)),
+            _notifier: notifier,
             _observers: observers,
         }
+    }
+
+    // Shows the notification's thread; for a device asking to pair, its dialog is up already.
+    fn on_notification(
+        &mut self,
+        _: &Entity<Notifier>,
+        event: &NotifierEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        cx.activate(true);
+        window.activate_window();
+        let NotifierEvent::Activated(Some(thread)) = *event else {
+            return;
+        };
+        self.settings_open = false;
+        self.command_palette_open = false;
+        cx.notify();
+        Workspace::global(cx).update(cx, |workspace, cx| {
+            workspace.open_thread(thread, false, window, cx);
+            workspace.focus_active(window, cx);
+        });
     }
 
     pub fn workbench(&self) -> &Entity<Workbench> {

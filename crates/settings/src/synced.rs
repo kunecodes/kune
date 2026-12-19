@@ -47,6 +47,15 @@ pub struct SyncedSettings {
     pub show_elapsed_time: bool,
     // Show links in the agent's messages as their page's icon and title, fetched from the site.
     pub link_previews: bool,
+    // The system's, while the window isn't active.
+    pub desktop_notifications: bool,
+    pub notification_sounds: bool,
+    // In percent; read it through `notification_volume()`.
+    pub notification_volume: f32,
+    // What a thread notifies about, by sound, toast or the system.
+    pub notify_finished: bool,
+    pub notify_needs_you: bool,
+    pub notify_failed: bool,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -73,6 +82,13 @@ pub enum FollowUp {
 
 impl SyncedSettings {
     pub const CHAT_FONT_SIZES: std::ops::RangeInclusive<f32> = 10.0..=24.0;
+
+    pub const NOTIFICATION_VOLUMES: std::ops::RangeInclusive<f32> = 5.0..=100.0;
+
+    pub fn notification_volume(&self) -> f32 {
+        let (min, max) = Self::NOTIFICATION_VOLUMES.into_inner();
+        self.notification_volume.clamp(min, max)
+    }
 
     pub fn chat_font_size(&self) -> Pixels {
         let (min, max) = Self::CHAT_FONT_SIZES.into_inner();
@@ -149,6 +165,12 @@ impl Default for SyncedSettings {
             show_reasoning: true,
             show_elapsed_time: true,
             link_previews: true,
+            desktop_notifications: true,
+            notification_sounds: true,
+            notification_volume: 50.,
+            notify_finished: true,
+            notify_needs_you: true,
+            notify_failed: true,
         }
     }
 }

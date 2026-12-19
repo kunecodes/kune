@@ -25,6 +25,7 @@ Every other location lives under `home_dir()`, and each is computed once:
 | `host_db_file()` | `data/host.db` | The host's SQLite database ([`host`](host.md)) |
 | `worktrees_dir()` | `data/worktrees/` | Git worktrees the host creates for threads |
 | `link_previews_dir()` | `cache/link_previews/` | Titles and icons of linked pages ([`link_preview`](link_preview.md)); safe to delete |
+| `app_icon_file()` | `icon.png` | The app's icon, for Windows' notifications |
 | `lock_file()` | `app.lock` | Single-instance lock for the app (the daemon will use its own `host.lock`) |
 | `socket_path()` | `app.sock` | Single-instance IPC socket (on Windows, the named pipe name is derived from it) |
 

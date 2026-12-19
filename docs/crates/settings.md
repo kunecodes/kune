@@ -56,6 +56,12 @@ Keys are snake_case. `#[serde(default)]` on each struct fills every missing key 
 | `show_elapsed_time` | whether the timeline says how long a running turn, a finished turn's work and tool calls took | `true` |
 | `link_previews` | whether links in the agent's messages show their page's icon and title, fetched from its site (see [`link_preview`](link_preview.md)); off, nothing is fetched and they show as written | `true` |
 | `show_project_icons` | whether the [`sidebar`](sidebar.md) shows the icon found in each project's folder; off, projects get the folder icon | `true` |
+| `desktop_notifications` | whether [`notifications`](notifications.md) use the system's while the window isn't active | `true` |
+| `notification_sounds` | whether notifications make a sound | `true` |
+| `notification_volume` | how loud they are, in percent; read it through `settings.notification_volume()` (clamped to 5–100) | `50` |
+| `notify_finished` | whether a thread that finishes notifies | `true` |
+| `notify_needs_you` | whether a thread that asks for an approval, an answer or a secret notifies | `true` |
+| `notify_failed` | whether a thread that fails notifies | `true` |
 
 `DeviceSettings`. Things that differ between machines:
 

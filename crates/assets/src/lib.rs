@@ -11,6 +11,7 @@ use rust_embed::RustEmbed;
 #[include = "icons/**/*"]
 #[include = "file-icons/*"]
 #[include = "fonts/*.ttf"]
+#[include = "sounds/*.wav"]
 pub struct Assets;
 
 pub fn file_icon(name: &str, directory: bool) -> &'static str {

@@ -25,6 +25,7 @@ mod selection;
 mod shelf;
 mod shimmer;
 mod shortcut_input;
+mod slider;
 mod spinner;
 mod switch;
 mod text;
@@ -59,6 +60,7 @@ pub use selection::{InlineIcon, PaintIcon, RowContent, SelectableText, TextSelec
 pub use shelf::{Shelf, ShelfItem};
 pub use shimmer::Shimmer;
 pub use shortcut_input::ShortcutInput;
+pub use slider::Slider;
 pub use spinner::Spinner;
 pub use switch::{LabelPosition, Switch, SwitchSize};
 pub use text::{MONOSPACE, SANS, SansFont, Text, TextSize};

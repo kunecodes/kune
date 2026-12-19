@@ -16,7 +16,7 @@ use theme::{ActiveTheme, Theme};
 use crate::OpenThreadHandler;
 use ui::{
     Align, Button, Color, Icon, IconName, IconSize, Select, SelectOption, ShortcutInput, Side,
-    Switch, Text, TextSize, Tooltip, TooltipExt,
+    Slider, Switch, Text, TextSize, Tooltip, TooltipExt,
 };
 
 pub(crate) struct Group {
@@ -29,7 +29,11 @@ pub(crate) struct Group {
 const GROUPS: &[Group] = &[
     Group {
         label: "Interface",
-        categories: &[Category::Appearance, Category::Keyboard],
+        categories: &[
+            Category::Appearance,
+            Category::Notifications,
+            Category::Keyboard,
+        ],
         dev_only: false,
     },
     Group {
@@ -58,6 +62,7 @@ pub(crate) fn groups() -> impl Iterator<Item = &'static Group> {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Category {
     Appearance,
+    Notifications,
     Keyboard,
     Providers,
     Chats,
@@ -74,6 +79,7 @@ impl Category {
     pub fn label(self) -> &'static str {
         match self {
             Category::Appearance => "Appearance",
+            Category::Notifications => "Notifications",
             Category::Keyboard => "Keyboard",
             Category::Providers => "Providers",
             Category::Chats => "Chats",
@@ -86,6 +92,7 @@ impl Category {
     pub fn icon(self) -> IconName {
         match self {
             Category::Appearance => IconName::Palette,
+            Category::Notifications => IconName::Bell,
             Category::Keyboard => IconName::Keyboard,
             Category::Providers => IconName::Plug,
             Category::Chats => IconName::ChatRound,
@@ -98,6 +105,7 @@ impl Category {
     pub fn description(self) -> &'static str {
         match self {
             Category::Appearance => "Theme, text and layout",
+            Category::Notifications => "How Kune tells you about threads you aren't looking at",
             Category::Keyboard => "Shortcuts for every command",
             Category::Providers => "The coding agents Kune runs, their accounts and versions",
             Category::Chats => "How threads read and behave",
@@ -140,6 +148,44 @@ impl Category {
                     project_icons_row,
                 )
                 .section("Sidebar"),
+            ],
+            Category::Notifications => vec![
+                Item::new(
+                    "Desktop notifications",
+                    &["system", "os", "banner", "alert", "toast", "popup"],
+                    desktop_notifications_row,
+                )
+                .section("How"),
+                Item::new(
+                    "Sounds",
+                    &["audio", "mute", "silent", "chime", "noise"],
+                    notification_sounds_row,
+                )
+                .section("How"),
+                Item::new(
+                    "Volume",
+                    &["sound", "audio", "loud", "quiet", "louder", "quieter"],
+                    notification_volume_row,
+                )
+                .section("How"),
+                Item::new(
+                    "When a thread finishes",
+                    &["notify", "done", "complete", "turn"],
+                    notify_finished_row,
+                )
+                .section("When"),
+                Item::new(
+                    "When a thread needs you",
+                    &["notify", "approval", "permission", "question", "secret"],
+                    notify_needs_you_row,
+                )
+                .section("When"),
+                Item::new(
+                    "When a thread fails",
+                    &["notify", "error", "crash"],
+                    notify_failed_row,
+                )
+                .section("When"),
             ],
             Category::Keyboard => keymap::commands(cx).iter().map(shortcut_item).collect(),
             Category::Providers => crate::providers::items(cx),
@@ -655,6 +701,98 @@ fn project_icons_row(cx: &App) -> AnyElement {
         "The icon found in each project's folder, in the sidebar",
         |settings| settings.show_project_icons,
         |settings, on| settings.show_project_icons = on,
+        cx,
+    )
+}
+
+fn desktop_notifications_row(cx: &App) -> AnyElement {
+    switch_row(
+        "Desktop notifications",
+        "From your system, while Kune isn't the active window",
+        |settings| settings.desktop_notifications,
+        |settings, on| settings.desktop_notifications = on,
+        cx,
+    )
+}
+
+fn notification_sounds_row(cx: &App) -> AnyElement {
+    switch_row(
+        "Sounds",
+        "A different one for each kind of notification",
+        |settings| settings.notification_sounds,
+        |settings, on| settings.notification_sounds = on,
+        cx,
+    )
+}
+
+fn notification_volume_row(cx: &App) -> AnyElement {
+    let volume = cx.settings().notification_volume();
+    let default = SyncedSettings::default().notification_volume;
+
+    setting_row(
+        "Volume",
+        "Of the sounds; plays one when you let go",
+        volume != default,
+        move |cx| {
+            cx.update_settings(|settings| settings.notification_volume = default);
+            notifications::preview(cx);
+        },
+        div()
+            .w(CONTROL_WIDTH)
+            .flex()
+            .items_center()
+            .gap(px(12.))
+            .child(
+                div().flex_1().child(
+                    Slider::new(
+                        "settings-notification-volume",
+                        SyncedSettings::NOTIFICATION_VOLUMES,
+                        5.,
+                    )
+                    .value(volume)
+                    .disabled(!cx.settings().notification_sounds)
+                    .on_change(|volume, _, cx| {
+                        cx.update_settings(|settings| settings.notification_volume = volume)
+                    })
+                    .on_release(|_, _, cx| notifications::preview(cx)),
+                ),
+            )
+            .child(
+                div().w(px(36.)).flex().justify_end().child(
+                    Text::new(format!("{volume:.0}%"))
+                        .size(TextSize::Small)
+                        .color(Color::Muted),
+                ),
+            ),
+    )
+}
+
+fn notify_finished_row(cx: &App) -> AnyElement {
+    switch_row(
+        "When a thread finishes",
+        "Not when you stop it, or when another agent started it",
+        |settings| settings.notify_finished,
+        |settings, on| settings.notify_finished = on,
+        cx,
+    )
+}
+
+fn notify_needs_you_row(cx: &App) -> AnyElement {
+    switch_row(
+        "When a thread needs you",
+        "For an approval, an answer or a secret",
+        |settings| settings.notify_needs_you,
+        |settings, on| settings.notify_needs_you = on,
+        cx,
+    )
+}
+
+fn notify_failed_row(cx: &App) -> AnyElement {
+    switch_row(
+        "When a thread fails",
+        "The agent ran into an error or crashed",
+        |settings| settings.notify_failed,
+        |settings, on| settings.notify_failed = on,
         cx,
     )
 }

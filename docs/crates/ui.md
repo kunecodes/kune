@@ -128,6 +128,13 @@ Switch::new("auto-approve")
     .on_change(move |checked, _, cx| settings.update(cx, |s, cx| s.set_auto_approve(checked, cx)))
 ```
 
+### Slider
+
+- `Slider::new(id, range, step)` — builder: `.value(f32)`, `.disabled(bool)`, `.on_change(|value, window, cx| ...)`, `.on_release(|value, window, cx| ...)`.
+- Controlled: it shows `value` and calls `on_change` with each new one, rounded to a step, when pressed anywhere along it and while dragging, wherever the pointer goes in the window. `on_release` comes once the pointer lets go, for what's too much to do on each step.
+- Fills its parent's width, 18px tall: a 4px track, `accent` up to a 14px `text` knob with 4px corners, `border` after it. `disabled` draws the fill and knob in `muted` (opacity would show where they overlap) and ignores the pointer.
+- No keyboard control yet.
+
 ### Checkbox
 
 - `Checkbox::new(id)` — builder: `.checked(CheckState | bool)`, `.label(text)`, `.label_position(LabelPosition::{Start, End})` (default `End`), `.size(CheckboxSize)`, `.disabled(bool)`, `.on_change(|state, window, cx| ...)`.
