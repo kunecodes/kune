@@ -168,6 +168,22 @@ fn settle(cx: &mut VisualTestContext) {
     }
 }
 
+#[cfg(debug_assertions)]
+fn wait_for_bounds(
+    selector: &'static str,
+    cx: &mut VisualTestContext,
+) -> gpui::Bounds<gpui::Pixels> {
+    let deadline = std::time::Instant::now() + Duration::from_secs(10);
+    loop {
+        cx.run_until_parked();
+        if let Some(bounds) = cx.debug_bounds(selector) {
+            return bounds;
+        }
+        assert!(std::time::Instant::now() < deadline, "no {selector}");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+}
+
 fn assistant(text: &str) -> ItemKind {
     ItemKind::AssistantMessage { text: text.into() }
 }
@@ -256,8 +272,7 @@ async fn clicking_a_file_inserts_that_row_and_refocuses_the_draft(cx: &mut TestA
     view.update_in(cx, |view, window, cx| view.focus_composer(window, cx));
     cx.simulate_input("Review ");
     cx.simulate_input("@");
-    settle(cx);
-    let row = cx.debug_bounds("mention-file-1").unwrap();
+    let row = wait_for_bounds("mention-file-1", cx);
     cx.simulate_click(row.center(), Default::default());
     let pill = cx.debug_bounds("input-pill-7").unwrap();
     assert!(pill.size.width > pill.size.height);
@@ -288,6 +303,12 @@ async fn clicking_a_file_inserts_that_row_and_refocuses_the_draft(cx: &mut TestA
             ]
         );
     });
+    // The reply still moves the message while it comes in.
+    let store = view.read_with(cx, |view, _| view.store().unwrap().clone());
+    cx.condition(&store, |store, _| {
+        store.items().len() == 2 && store.active_turn().is_none()
+    })
+    .await;
     cx.run_until_parked();
     let sent = cx.debug_bounds("input-pill-7").unwrap();
     assert_eq!(sent.size.width, pill.size.width);
@@ -326,8 +347,7 @@ async fn file_pills_move_wrap_and_undo_as_one_unit(cx: &mut TestAppContext) {
     view.update_in(cx, |view, window, cx| view.focus_composer(window, cx));
     cx.simulate_input("@");
     cx.simulate_keystrokes("enter");
-    settle(cx);
-    let first = cx.debug_bounds("input-pill-0").unwrap();
+    let first = wait_for_bounds("input-pill-0", cx);
     assert!(first.size.width <= gpui::px(220.));
     cx.simulate_keystrokes("left left");
     cx.simulate_input("See ");
@@ -341,15 +361,22 @@ async fn file_pills_move_wrap_and_undo_as_one_unit(cx: &mut TestAppContext) {
     });
     assert!(cx.debug_bounds("input-pill-4").is_some());
     cx.simulate_keystrokes("right right");
-    for _ in 0..5 {
+    for pill in [
+        "input-pill-49",
+        "input-pill-94",
+        "input-pill-139",
+        "input-pill-184",
+        "input-pill-229",
+    ] {
         cx.simulate_input("@");
         cx.simulate_keystrokes("enter");
-        settle(cx);
+        wait_for_bounds(pill, cx);
     }
     let last = cx.debug_bounds("input-pill-229").unwrap();
     assert!(last.top() > cx.debug_bounds("input-pill-4").unwrap().top());
 }
 
+#[cfg(debug_assertions)]
 #[gpui::test]
 async fn arrows_and_enter_insert_a_mention_at_the_caret(cx: &mut TestAppContext) {
     let setup = setup(FakeHarness::with_reply("Sure"), cx).await;
@@ -377,22 +404,23 @@ async fn arrows_and_enter_insert_a_mention_at_the_caret(cx: &mut TestAppContext)
     cx.simulate_keystrokes("left left left");
     cx.simulate_input("@");
     cx.simulate_keystrokes("up down down enter");
-    settle(cx);
+    wait_for_bounds("input-pill-7", cx);
     assert!(view.read_with(cx, |view, _| view.thread_id().is_none()));
     cx.simulate_keystrokes(if cfg!(target_os = "macos") {
         "cmd-z"
     } else {
         "ctrl-z"
     });
+    assert!(cx.debug_bounds("input-pill-7").is_none());
     cx.simulate_input("@");
     cx.simulate_input("c.rs");
     cx.simulate_keystrokes("enter");
     cx.executor()
         .advance_clock(std::time::Duration::from_millis(150));
-    settle(cx);
+    wait_for_bounds("input-pill-7", cx);
     cx.simulate_input("@");
     cx.simulate_keystrokes("up down down enter");
-    settle(cx);
+    wait_for_bounds("input-pill-17", cx);
     cx.simulate_keystrokes("enter");
     cx.condition(&view, |view, cx| {
         view.store()
@@ -1113,7 +1141,8 @@ async fn busy_thread(
     busy
 }
 
-// A thread with "First" sent and its turn running, once it has `items` items.
+// A thread with "First" sent and its turn running, once it has `items` items and the reply's
+// text: its item starts empty, and the timeline would still move as the text comes in.
 async fn running_thread(
     harness: FakeHarness,
     items: usize,
@@ -1164,9 +1193,14 @@ async fn run_thread(
     cx.simulate_input("First");
     cx.simulate_keystrokes("enter");
     cx.condition(&store, move |store, _| {
-        store.items().len() == items && store.active_turn().is_some()
+        let replied = match store.items().last().map(|item| &item.kind) {
+            Some(ItemKind::AssistantMessage { text }) => !text.is_empty(),
+            _ => false,
+        };
+        store.items().len() == items && store.active_turn().is_some() && replied
     })
     .await;
+    cx.run_until_parked();
     (setup, view, store, thread.id, cx)
 }
 
@@ -1215,7 +1249,8 @@ async fn a_message_sent_during_a_turn_waits_for_it_to_end(cx: &mut TestAppContex
     })
     .await;
     assert_eq!(user_texts(&store, cx), ["First", "Second"]);
-    assert_eq!(view.read_with(cx, |view, _| view.queued()), 1);
+    // It may go out before the thread shows as running; the host refuses it and it's back.
+    cx.condition(&view, |view, _| view.queued() == 1).await;
 
     interrupt(thread_id, cx).await;
     cx.condition(&store, |store, _| {
@@ -1447,6 +1482,7 @@ async fn shown_images_sit_in_the_timeline_and_open_in_the_viewer(cx: &mut TestAp
     setup.host.shutdown().await;
 }
 
+#[cfg(debug_assertions)]
 #[gpui::test]
 async fn images_in_a_message_show_where_they_are(cx: &mut TestAppContext) {
     let dir = tempfile::tempdir().unwrap();
@@ -1471,17 +1507,11 @@ async fn images_in_a_message_show_where_they_are(cx: &mut TestAppContext) {
     .await;
     let item = store.read_with(cx, |store, _| store.items()[1].id);
     let tile = |number: usize| &*format!("shown-image-{item}-{number}").leak();
-    for _ in 0..100 {
-        settle(cx);
-        if cx.debug_bounds(tile(1)).is_some() {
-            break;
-        }
-    }
-
     for number in [0, 1] {
-        let size = cx.debug_bounds(tile(number)).unwrap().size;
+        let size = wait_for_bounds(tile(number), cx).size;
         assert_eq!(size, gpui::size(gpui::px(200.), gpui::px(100.)));
     }
+    settle(cx);
     for number in [2, 3] {
         assert!(cx.debug_bounds(tile(number)).is_none(), "{number}");
     }
