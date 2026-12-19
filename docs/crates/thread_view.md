@@ -222,7 +222,7 @@ The [`model_picker`](model_picker.md) crate's `ModelPicker` with its slim chip, 
 ## States
 
 - Loading: a spinner while `is_loading()` (above the composer).
-- Disconnected: a banner above the composer from `ConnectionStatus`: naming the host ("this device's host" for the local one, else its name): amber "Connecting to Gaming PC…", "Lost the connection to Gaming PC. Reconnecting (attempt 2)…", or when it couldn't connect at all, "Can't reach Gaming PC: the device doesn't allow connections. Retrying (attempt 5)…"; red "Disconnected from Gaming PC: …".
+- Disconnected from this device's own host: a banner above the composer from `ConnectionStatus`: amber "Connecting to this device's host…", "Lost the connection to this device's host. Reconnecting (attempt 2)…", or when it couldn't connect at all, "Can't reach this device's host: … Retrying (attempt 5)…"; red "Disconnected from this device's host: …". Another device's connection shows as the shell's [toast](app_shell.md#layout) instead.
 
 ## Tests
 

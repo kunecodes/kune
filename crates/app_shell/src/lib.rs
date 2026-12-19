@@ -1,6 +1,7 @@
 mod app_shell;
 mod approval;
 mod category;
+mod connection;
 mod file_tree;
 mod rail;
 mod right_sidebar;

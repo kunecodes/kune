@@ -16,7 +16,8 @@ use crate::{
     ActivateTab6, ActivateTab7, ActivateTab8, AddProject, CONTEXT, Category, CloseTab, GoBack,
     GoForward, NewThread, NextTab, PreviousTab, ShowThreads, ToggleCommandPalette, ToggleFileTree,
     ToggleLeftSidebar, ToggleRightSidebar, ToggleRightSidebarMaximized, ToggleSettings,
-    approval::approval_dialog, rail::rail, top_bar::top_bar, workbench::Workbench,
+    approval::approval_dialog, connection::ConnectionToast, rail::rail, top_bar::top_bar,
+    workbench::Workbench,
 };
 
 pub struct AppShell {
@@ -25,6 +26,7 @@ pub struct AppShell {
     workbench: Entity<Workbench>,
     settings_open: bool,
     command_palette_open: bool,
+    _connection_toast: Entity<ConnectionToast>,
     _observers: Vec<Subscription>,
 }
 
@@ -63,6 +65,7 @@ impl AppShell {
             workbench,
             settings_open: false,
             command_palette_open: false,
+            _connection_toast: cx.new(|cx| ConnectionToast::new(&workspace, cx)),
             _observers: observers,
         }
     }

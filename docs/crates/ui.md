@@ -280,6 +280,7 @@ The stack keeps up to three timed messages, plus all persistent and pending card
 
 - Add detail with `.description(text)` and one or more buttons with `.action(label, |window, cx| ...)`. Clicking an action closes the card before running its callback.
 - Timed cards expire after four seconds by default. Set `.duration(Duration)` or use `.persistent()` to keep a card until dismissed. Each card has a close button. Both `.show(cx)` and `.promise(...)` return a `ToastId` for `id.dismiss(cx)`.
+- `id.update(toast, cx)` changes an open card in place (its timer starts over) and does nothing once it's closed; `id.is_open(cx)` tells which.
 - `.promise(future, resolved, cx)` shows a spinner while a Rust future returning `Result<T, E>` runs. The callback turns the result into a replacement toast with its own actions and timeout. Closing the pending card suppresses the replacement and lets the work finish.
 
 ```rust

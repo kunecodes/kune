@@ -56,6 +56,16 @@ impl ToastId {
             stack.remove(self, cx);
         });
     }
+
+    pub fn is_open(self, cx: &App) -> bool {
+        let stack = Toasts::stack(cx);
+        stack.read(cx).visible.iter().any(|entry| entry.id == self)
+    }
+
+    /// Changes the card in place; does nothing once it's closed.
+    pub fn update(self, toast: Toast, cx: &mut App) {
+        Toasts::stack(cx).update(cx, |stack, cx| stack.replace(self, toast, cx));
+    }
 }
 
 pub struct Toast {
@@ -121,15 +131,8 @@ impl Toast {
                 let result = future.await;
                 stack
                     .update(cx, |stack, cx| {
-                        let paused = stack.hovered;
-                        if let Some(entry) = stack.visible.iter_mut().find(|entry| entry.id == id) {
-                            entry.toast = resolved(result);
-                            entry.loading = false;
-                            if !paused {
-                                entry.resume(cx);
-                            }
-                            stack.trim(id);
-                            cx.notify();
+                        if stack.visible.iter().any(|entry| entry.id == id) {
+                            stack.replace(id, resolved(result), cx);
                         }
                     })
                     .ok();
@@ -328,6 +331,21 @@ impl Stack {
         self.scroll.scroll_to_bottom();
         cx.notify();
         id
+    }
+
+    fn replace(&mut self, id: ToastId, toast: Toast, cx: &mut Context<Self>) {
+        let paused = self.hovered;
+        let Some(entry) = self.visible.iter_mut().find(|entry| entry.id == id) else {
+            return;
+        };
+        entry.toast = toast;
+        entry.loading = false;
+        entry.timer = None;
+        if !paused {
+            entry.resume(cx);
+        }
+        self.trim(id);
+        cx.notify();
     }
 
     fn trim(&mut self, newest: ToastId) {
@@ -652,6 +670,27 @@ mod tests {
         cx.executor().advance_clock(Duration::from_secs(4));
         cx.run_until_parked();
         cx.update(|cx| assert!(stack.read(cx).visible.is_empty()));
+    }
+
+    #[gpui::test]
+    fn updates_change_the_card_until_its_closed(cx: &mut gpui::TestAppContext) {
+        cx.update(|cx| {
+            init(cx);
+            let stack = Toasts::stack(cx);
+            let id = Toast::new(ToastKind::Warning, "Attempt 1")
+                .persistent()
+                .show(cx);
+            id.update(Toast::new(ToastKind::Warning, "Attempt 2").persistent(), cx);
+            assert!(id.is_open(cx));
+            assert_eq!(stack.read(cx).visible.len(), 1);
+            let message = stack.read(cx).visible[0].toast.message.clone();
+            assert_eq!(message.as_ref(), "Attempt 2");
+
+            id.dismiss(cx);
+            id.update(Toast::new(ToastKind::Warning, "Attempt 3"), cx);
+            assert!(!id.is_open(cx));
+            assert!(stack.read(cx).visible.is_empty());
+        });
     }
 
     #[gpui::test]

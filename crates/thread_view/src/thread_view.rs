@@ -2931,10 +2931,11 @@ impl ThreadView {
     }
 
     fn connection_banner(&self, cx: &App) -> Option<AnyElement> {
-        let host = match self.client.is_local() {
-            true => "this device's host".to_owned(),
-            false => self.client.host().name.clone(),
-        };
+        // The shell shows other devices' as a toast.
+        if !self.client.is_local() {
+            return None;
+        }
+        let host = "this device's host";
         let (color, label) = match self.status.read(cx) {
             ConnectionStatus::Connected { .. } => return None,
             ConnectionStatus::Connecting => (Color::Warning, format!("Connecting to {host}…")),
