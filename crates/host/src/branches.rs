@@ -70,7 +70,7 @@ pub(crate) async fn switch(
         .await?;
     if busy {
         return Err(HostError::InvalidState(
-            "An agent is working in this folder. Switch once it’s done.".into(),
+            "An agent is still working in this folder".into(),
         ));
     }
     match target {
@@ -86,6 +86,7 @@ pub(crate) async fn switch(
 }
 
 fn refused(error: git::GitError) -> HostError {
+    tracing::info!(%error, "git refused");
     match error {
         git::GitError::BranchName(_) => HostError::InvalidRequest(error.message()),
         _ => HostError::InvalidState(error.message()),

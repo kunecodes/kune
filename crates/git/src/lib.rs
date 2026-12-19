@@ -16,24 +16,65 @@ pub enum GitError {
 }
 
 impl GitError {
-    // What to tell the user: git's own words, without its prefixes and asides.
+    // What to tell the user, in one line: what to do about the usual refusals, or else the first
+    // of git's own.
     pub fn message(&self) -> String {
         let Self::Failed { stderr, .. } = self else {
             return self.to_string();
         };
-        let lines: Vec<&str> = (stderr.lines().map(str::trim))
-            .filter(|line| !line.is_empty() && !line.starts_with("hint:") && *line != "Aborting")
+        if let Some(known) = known(stderr) {
+            return known.to_owned();
+        }
+        let line = (stderr.lines().map(str::trim))
+            .find(|line| !line.is_empty() && !line.starts_with("hint:"))
             .map(|line| {
                 (line.strip_prefix("error: "))
                     .or_else(|| line.strip_prefix("fatal: "))
                     .unwrap_or(line)
-            })
-            .collect();
-        match lines.is_empty() {
-            true => self.to_string(),
-            false => lines.join("\n"),
-        }
+            });
+        let mut chars = line.unwrap_or("git failed").chars();
+        chars.next().map_or_else(String::new, |first| {
+            first.to_uppercase().chain(chars).collect()
+        })
     }
+}
+
+fn known(stderr: &str) -> Option<&'static str> {
+    const KNOWN: [(&str, &str); 12] = [
+        (
+            "local changes to the following files would be overwritten",
+            "Commit or stash your changes first",
+        ),
+        (
+            "untracked working tree files would be",
+            "Commit or move your new files first",
+        ),
+        (
+            "resolve your current index first",
+            "Resolve the conflicts first",
+        ),
+        ("while merging", "Finish the merge first"),
+        ("while rebasing", "Finish the rebase first"),
+        ("while cherry-picking", "Finish the cherry-pick first"),
+        ("while reverting", "Finish the revert first"),
+        ("index.lock", "Git is busy in this folder, try again"),
+        ("invalid reference", "That branch doesn’t exist anymore"),
+        (
+            "already used by worktree",
+            "That branch is open in another worktree",
+        ),
+        (
+            "already checked out at",
+            "That branch is open in another worktree",
+        ),
+        (
+            "exists; cannot create",
+            "That name clashes with another branch’s",
+        ),
+    ];
+    (KNOWN.iter())
+        .find(|(words, _)| stderr.contains(words))
+        .map(|(_, message)| *message)
 }
 
 // Where HEAD is: on a branch (with no commit before the first one), or detached at a commit.
@@ -60,6 +101,8 @@ pub async fn run(cwd: &Path, args: &[&str]) -> Result<String, GitError> {
     command.args(args).current_dir(cwd).kill_on_drop(true);
     // There's no terminal to ask on.
     command.env("GIT_TERMINAL_PROMPT", "0");
+    // `GitError::message` goes by git's English.
+    command.env("LC_ALL", "C");
     // Without this, a GUI app spawning git flashes a console window.
     #[cfg(windows)]
     command.creation_flags(0x0800_0000);
@@ -271,10 +314,68 @@ mod tests {
         git(dir.path(), &["commit", "-q", "-am", "two"]).await;
         std::fs::write(dir.path().join("a.txt"), "three").unwrap();
         let error = switch(dir.path(), "main").await.unwrap_err();
-        let message = error.message();
-        assert!(message.contains("a.txt"), "{message}");
-        assert!(!message.contains("error:") && !message.contains("Aborting"));
+        assert_eq!(error.message(), "Commit or stash your changes first");
         assert_eq!(std::fs::read(dir.path().join("a.txt")).unwrap(), b"three");
+    }
+
+    #[tokio::test]
+    async fn refusals_are_told_in_a_line() {
+        let dir = repo().await;
+        let path = dir.path();
+        create(path, "other").await.unwrap();
+        std::fs::write(path.join("new.txt"), "theirs").unwrap();
+        std::fs::write(path.join("a.txt"), "theirs").unwrap();
+        git(path, &["add", "."]).await;
+        git(path, &["commit", "-q", "-m", "two"]).await;
+        switch(path, "main").await.unwrap();
+
+        let told = |result: Result<(), GitError>| result.unwrap_err().message();
+        assert_eq!(
+            told(switch(path, "nope").await),
+            "That branch doesn’t exist anymore"
+        );
+        assert_eq!(
+            told(create(path, "other").await),
+            "A branch named 'other' already exists"
+        );
+        assert_eq!(
+            told(create(path, "other/one").await),
+            "That name clashes with another branch’s"
+        );
+        assert_eq!(
+            told(create(path, "a..b").await),
+            "'a..b' is not a valid branch name"
+        );
+
+        std::fs::write(path.join("new.txt"), "ours").unwrap();
+        assert_eq!(
+            told(switch(path, "other").await),
+            "Commit or move your new files first"
+        );
+        std::fs::remove_file(path.join("new.txt")).unwrap();
+
+        std::fs::write(path.join(".git/index.lock"), "").unwrap();
+        assert_eq!(
+            told(switch(path, "other").await),
+            "Git is busy in this folder, try again"
+        );
+        std::fs::remove_file(path.join(".git/index.lock")).unwrap();
+
+        std::fs::write(path.join("a.txt"), "ours").unwrap();
+        git(path, &["commit", "-q", "-am", "three"]).await;
+        assert!(run(path, &["merge", "other"]).await.is_err());
+        assert_eq!(told(switch(path, "other").await), "Finish the merge first");
+        git(path, &["merge", "--abort"]).await;
+
+        std::fs::write(path.join("a.txt"), "stashed").unwrap();
+        git(path, &["stash", "-q"]).await;
+        std::fs::write(path.join("a.txt"), "four").unwrap();
+        git(path, &["commit", "-q", "-am", "four"]).await;
+        assert!(run(path, &["stash", "pop"]).await.is_err());
+        assert_eq!(
+            told(switch(path, "other").await),
+            "Resolve the conflicts first"
+        );
     }
 
     #[tokio::test]
@@ -304,6 +405,8 @@ mod tests {
             .map(|b| b.name.as_str())
             .collect();
         assert_eq!(elsewhere, ["main"]);
+        let error = switch(&clone, "main").await.unwrap_err();
+        assert_eq!(error.message(), "That branch is open in another worktree");
         assert!(git_dir(&tree).await.unwrap().join("HEAD").is_file());
         assert_ne!(
             git_dir(&tree).await.unwrap(),

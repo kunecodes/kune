@@ -672,7 +672,7 @@ impl State {
     fn branch_room(&self) -> usize {
         const EDGE: Pixels = px(8.);
         // The most an error takes.
-        const ERROR: Pixels = px(100.);
+        const ERROR: Pixels = px(56.);
         let Some(trigger) = self.trigger.bounds() else {
             return BRANCH_ROWS;
         };
@@ -723,7 +723,7 @@ impl State {
                 .py(px(8.))
                 .border_b_1()
                 .border_color(colors.border)
-                .line_clamp(5)
+                .line_clamp(2)
                 .child(Text::new(error).size(TextSize::Small).color(Color::Danger))
                 .with_animation("project-picker-error", fade(), |this, shown| {
                     this.opacity(shown)
@@ -1295,7 +1295,11 @@ fn message(error: ClientError) -> SharedString {
         ClientError::Command(error) if error.code == ErrorCode::Unsupported => {
             "Update Kune on this device to switch branches".into()
         }
-        ClientError::Command(error) => error.message.into(),
+        // A host older than this one sends git's whole output.
+        ClientError::Command(error) => {
+            let line = error.message.lines().next().unwrap_or_default();
+            line.to_owned().into()
+        }
         error => error.to_string().into(),
     }
 }

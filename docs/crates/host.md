@@ -91,7 +91,7 @@ An agent takes seconds to come up: Claude Code waits for every MCP server before
   - `TrashEntry { root, path }`: moves it to the host's trash (`trash`). The root itself can't be renamed or trashed (`InvalidRequest`).
 - Branch commands (`branches.rs`), on a `FileRoot` too:
   - `ListBranches { root }`: `Reply::Branches`, with `head: None` and no branches for a folder outside a repository.
-  - `SwitchBranch { root, name, remote }`, `CreateBranch { root, name }`: in the folder itself, so every thread in it moves along. `InvalidState` while one of them is running or waiting for approval, and with git's own words when git refuses. Agents started early for the project are ended, since they read the old branch.
+  - `SwitchBranch { root, name, remote }`, `CreateBranch { root, name }`: in the folder itself, so every thread in it moves along. `InvalidState` while one of them is running or waiting for approval, and with `GitError::message`'s line when git refuses (its whole output goes to the log). Agents started early for the project are ended, since they read the old branch.
 - `GenerateText { harness, model, prompt }`: a blank `prompt` is `InvalidRequest`, an unregistered harness `InvalidState`. The model is fitted to the harness (`model: None` is its default) at `Low` effort where the model takes it, then `Harness::generate` answers; `Reply::Text`. A harness that isn't installed is `InvalidState`, a failed answer `Internal`.
 - `RefreshHarnesses`, `SignIn`, `SubmitSignInCode`, `CancelSignIn`, `SignOut`, `UpdateHarness`: see [Providers](#providers).
 - `Unknown`: `Unsupported`.
