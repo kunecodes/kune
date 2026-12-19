@@ -283,6 +283,7 @@ fn labels(outputs: &[HarnessOutput]) -> Vec<String> {
                 ThreadEvent::ContextUpdated { .. } => continue,
                 other => format!("{other:?}"),
             },
+            HarnessOutput::GeneratedImage { .. } => "image".into(),
         };
         labels.push(label);
     }

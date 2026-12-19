@@ -955,6 +955,7 @@ impl Parser {
             index,
             mut call,
             status,
+            image,
         } in calls
         {
             let key = part_key(codex_id, index);
@@ -963,7 +964,16 @@ impl Parser {
             {
                 call.output.clone_from(&open.output);
             }
-            self.complete(&key, status, ItemKind::ToolCall(call), actions);
+            let kind = ItemKind::ToolCall(call);
+            match image {
+                Some(image) => {
+                    let item = self.close(&key, status, kind, actions);
+                    (actions.outputs).push(HarnessOutput::GeneratedImage { item, image });
+                }
+                None => {
+                    self.complete(&key, status, kind, actions);
+                }
+            }
         }
         for index in count.. {
             let key = part_key(codex_id, index);
@@ -1287,21 +1297,32 @@ impl Parser {
         kind: ItemKind,
         actions: &mut Actions,
     ) -> Item {
+        let item = self.close(codex_id, status, kind, actions);
+        actions.event(ThreadEvent::ItemCompleted(item.clone()));
+        item
+    }
+
+    // The completed item, for the caller to report.
+    fn close(
+        &mut self,
+        codex_id: &str,
+        status: ItemStatus,
+        kind: ItemKind,
+        actions: &mut Actions,
+    ) -> Item {
         let turn_id = self.turn(actions).id;
         let turn = self.turn.as_mut().expect("started above");
         let open = (turn.items.get(codex_id))
             .and_then(|item_id| turn.open.iter().position(|item| item.id == *item_id))
             .map(|index| turn.open.remove(index));
-        let item = match open {
+        match open {
             Some(open) => Item {
                 status,
                 kind,
                 ..open
             },
             None => self.item(turn_id, status, kind),
-        };
-        actions.event(ThreadEvent::ItemCompleted(item.clone()));
-        item
+        }
     }
 
     fn item(&self, turn_id: TurnId, status: ItemStatus, kind: ItemKind) -> Item {

@@ -296,6 +296,15 @@ const scenarios: Scenario[] = [
     },
   },
   {
+    name: "image_generation",
+    async run({ s, cwd }) {
+      const thread = await startThread(s, cwd);
+      await turn(s, thread, [
+        text("Generate one small, simple image of a red square on white with your image generation tool, then say done. Don't copy or edit any files."),
+      ]);
+    },
+  },
+  {
     name: "compact",
     async run({ s, cwd }) {
       const thread = await startThread(s, cwd);
@@ -391,6 +400,8 @@ function scrubber(cwd: string, account: Json): (text: string) => string {
     let out = text;
     for (const [from, to] of pairs.sort((a, b) => b[0].length - a[0].length)) out = out.replaceAll(from, to);
     if (user && user.length > 3) out = out.replaceAll(user, "me");
+    // A generated picture is megabytes of base64.
+    out = out.replace(/"(?:iVBOR|\/9j\/|UklGR)[A-Za-z0-9+/=]{1000,}"/g, `"${RED_PNG.toString("base64")}"`);
     return out.replace(/S-1-5-21-[\d-]+/g, "S-1-5-21-0-0-0-1001");
   };
 }

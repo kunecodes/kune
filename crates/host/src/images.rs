@@ -4,11 +4,12 @@ use std::{
     sync::atomic::{AtomicBool, Ordering},
 };
 
+use base64::prelude::{BASE64_STANDARD, Engine as _};
 use mcp::ShownImage;
 use protocol::{AttachmentKind, MAX_ATTACHMENT};
 use usvg::{ImageHrefResolver, Options, Tree};
 
-use crate::attachments;
+use crate::{attachments, harness::GeneratedImage};
 
 // Past these GPUI has no texture for it, or it takes too much memory to decode.
 const MAX_SIDE: usize = 16_384;
@@ -21,15 +22,37 @@ pub(crate) fn show(attachments: &Path, root: &Path, path: &str) -> Result<ShownI
     let name = (Path::new(path).file_name())
         .map(|name| name.to_string_lossy().into_owned())
         .unwrap_or_default();
-    let media_type = attachments::media_type(&name, &bytes);
+    keep(attachments, &name, &bytes).map_err(|why| format!("{path} {why}."))
+}
+
+// The same for an image the agent generated. A file is where the harness itself saved it, not a
+// path the agent chose, so it may be anywhere. Blocking.
+pub(crate) fn keep_generated(
+    attachments: &Path,
+    image: &GeneratedImage,
+) -> Result<ShownImage, String> {
+    let bytes = match image {
+        GeneratedImage::Base64(data) => BASE64_STANDARD.decode(data).map_err(|e| e.to_string())?,
+        GeneratedImage::File(path) => fs::read(path).map_err(|e| e.to_string())?,
+    };
+    if bytes.len() as u64 > MAX_ATTACHMENT {
+        return Err("is over the size limit".into());
+    }
+    let ext = attachments::extension(attachments::media_type("", &bytes)).unwrap_or("png");
+    keep(attachments, &format!("Generated image.{ext}"), &bytes)
+}
+
+// Errors say what's wrong with the image: "is a broken image".
+fn keep(attachments: &Path, name: &str, bytes: &[u8]) -> Result<ShownImage, String> {
+    let media_type = attachments::media_type(name, bytes);
     let size = match AttachmentKind::of(media_type) {
-        AttachmentKind::Image => raster_size(&bytes),
-        _ if media_type == "image/svg+xml" => svg_size(&bytes),
+        AttachmentKind::Image => raster_size(bytes),
+        _ if media_type == "image/svg+xml" => svg_size(bytes),
         _ => Err("isn't a PNG, JPEG, GIF, WebP or SVG image".into()),
     };
-    let (width, height) = size.map_err(|why| format!("{path} {why}."))?;
-    let attachment = (attachments::keep(attachments, &name, &bytes))
-        .map_err(|error| format!("Couldn't keep a copy of {path}: {error}"))?;
+    let (width, height) = size?;
+    let attachment = (attachments::keep(attachments, name, bytes))
+        .map_err(|error| format!("couldn't be copied: {error}"))?;
     Ok(ShownImage {
         attachment,
         width,
@@ -213,6 +236,29 @@ mod tests {
         );
         assert!(folders.show("gone.png").unwrap_err().contains("No file"));
         assert!(folders.show("shots").unwrap_err().contains("isn't a file"));
+    }
+
+    #[test]
+    fn keeps_a_copy_of_a_generated_image() {
+        let folders = Folders::new();
+        let file = folders.dir.path().join("exec-1.png");
+        fs::write(&file, png(300, 200)).unwrap();
+        let data = BASE64_STANDARD.encode(png(300, 200));
+        for image in [GeneratedImage::Base64(data), GeneratedImage::File(file)] {
+            let shown = keep_generated(&folders.attachments, &image).unwrap();
+            assert_eq!((shown.width, shown.height), (300, 200));
+            assert_eq!(shown.attachment.name, "Generated image.png");
+            let path = &shown.attachment.path;
+            assert!(attachments::exists(&folders.attachments, path));
+        }
+        for broken in [
+            GeneratedImage::Base64("not base64".into()),
+            GeneratedImage::Base64(BASE64_STANDARD.encode("hi")),
+            GeneratedImage::Base64(BASE64_STANDARD.encode(vec![0; MAX_ATTACHMENT as usize + 1])),
+            GeneratedImage::File(folders.dir.path().join("gone.png")),
+        ] {
+            assert!(keep_generated(&folders.attachments, &broken).is_err());
+        }
     }
 
     #[test]

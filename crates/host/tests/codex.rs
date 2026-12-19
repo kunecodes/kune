@@ -19,8 +19,8 @@ use host::{
     StartOptions,
 };
 use protocol::{
-    EndReason, HarnessAccount, HarnessId, HostEvent, ItemKind, RunConfig, Skill, SkillScope,
-    ThreadEvent, ThreadId, ThreadState,
+    Command, EndReason, HarnessAccount, HarnessId, HostEvent, ItemKind, ItemStatus, Reply,
+    RunConfig, Skill, SkillScope, ThreadEvent, ThreadId, ThreadState,
 };
 use serde_json::{Value, json};
 
@@ -58,6 +58,9 @@ const TESTS: &[(&str, Test)] = &[
     }),
     ("a_thread_saves_the_codex_thread_and_resumes_it", || {
         Box::pin(a_thread_saves_the_codex_thread_and_resumes_it())
+    }),
+    ("a_generated_image_is_kept_for_clients", || {
+        Box::pin(a_generated_image_is_kept_for_clients())
     }),
 ];
 
@@ -523,6 +526,41 @@ async fn a_thread_saves_the_codex_thread_and_resumes_it() {
     assert_eq!(threads[0]["method"], "thread/start");
     assert_eq!(threads[1]["method"], "thread/resume");
     assert_eq!(threads[1]["params"]["threadId"], RECORDED_THREAD);
+}
+
+async fn a_generated_image_is_kept_for_clients() {
+    let dir = tempfile::tempdir().unwrap();
+    let work = tempfile::tempdir().unwrap();
+    replaying(work.path(), "image_generation");
+    let host = start_in_with(dir.path(), |config| config.harness(fake()));
+    let mut client = Client::connect(&host).await;
+    let project = client.create_project(work.path()).await.unwrap();
+    let thread = (client.create_thread_with(project.id, HarnessId::CODEX, None))
+        .await
+        .unwrap();
+    let state = run_turn(&host, thread.id).await;
+
+    let (item, call) = (state.items.iter())
+        .find_map(|item| match &item.kind {
+            ItemKind::ToolCall(call) if call.name == "imageGeneration" => Some((item, call)),
+            _ => None,
+        })
+        .unwrap();
+    assert_eq!(item.status, ItemStatus::Completed);
+    let answer: Value = serde_json::from_str(call.output.as_deref().unwrap()).unwrap();
+    let image = &answer["image"];
+    assert_eq!(image["name"], "Generated image.png");
+    assert_eq!((&image["width"], &image["height"]), (&json!(1), &json!(1)));
+    let path = image["path"].as_str().unwrap();
+    let reply = client
+        .request(Command::GetAttachment { path: path.into() })
+        .await
+        .unwrap();
+    assert!(
+        matches!(&reply, Reply::AttachmentData { media_type, .. } if media_type == "image/png"),
+        "{reply:?}"
+    );
+    host.shutdown().await;
 }
 
 async fn the_real_cli_answers_and_stops() {

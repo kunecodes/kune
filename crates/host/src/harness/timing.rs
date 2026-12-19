@@ -161,6 +161,7 @@ impl Timing {
             {
                 self.asked = Some(now);
             }
+            HarnessOutput::GeneratedImage { .. } => self.asked = Some(now),
             HarnessOutput::Event(ThreadEvent::TurnCompleted { .. }) => {
                 self.asked = None;
                 self.message = None;

@@ -11,7 +11,7 @@ use std::{future::Future, io, path::PathBuf, pin::Pin, sync::Arc};
 
 use protocol::{
     Access, ApprovalDecision, ApprovalId, ContentBlock, EndReason, HarnessAccount, HarnessInfo,
-    ItemId, RunConfig, SessionId, Skill, ThreadDelta, ThreadEvent, ThreadId,
+    Item, ItemId, RunConfig, SessionId, Skill, ThreadDelta, ThreadEvent, ThreadId,
 };
 use tokio::sync::mpsc;
 
@@ -178,6 +178,12 @@ pub enum HarnessOutput {
     /// Never `SessionStarted` or `SessionEnded`: the session's lifecycle is the host's.
     Event(ThreadEvent),
     Delta(ThreadDelta),
+    /// The completed call of an image tool the agent has itself. The host keeps the image and
+    /// answers the call with its copy, as `show_image` does.
+    GeneratedImage {
+        item: Item,
+        image: GeneratedImage,
+    },
     /// `None` fields are unchanged.
     SessionInfo {
         harness_session_id: Option<String>,
@@ -185,6 +191,12 @@ pub enum HarnessOutput {
     },
     /// The last output of a session.
     Exited(EndReason),
+}
+
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub enum GeneratedImage {
+    Base64(String),
+    File(PathBuf),
 }
 
 #[derive(Debug, thiserror::Error)]

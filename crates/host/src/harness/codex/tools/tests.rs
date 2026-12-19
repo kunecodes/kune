@@ -217,16 +217,24 @@ fn sleeps() {
 }
 
 #[test]
-fn generated_images_keep_the_path_and_not_the_picture() {
-    let image = one(json!({
-        "type": "imageGeneration",
-        "id": "g1",
-        "status": "completed",
-        "revisedPrompt": "A red fox",
-        "failure": null,
-        "savedPath": "/w/fox.png",
-        "result": "aGVsbG8=",
-    }));
+fn generated_images_go_beside_the_call() {
+    let item = |status: &str, result: &str| {
+        json!({
+            "type": "imageGeneration",
+            "id": "g1",
+            "status": status,
+            "revisedPrompt": "A red fox",
+            "failure": null,
+            "savedPath": "/w/fox.png",
+            "result": result,
+        })
+    };
+    let image = one(item("completed", "aGVsbG8="));
+    let data = GeneratedImage::Base64("aGVsbG8=".into());
+    assert_eq!(image.image, Some(data));
+    let saved = one(item("completed", "")).image;
+    assert_eq!(saved, Some(GeneratedImage::File("/w/fox.png".into())));
+    assert_eq!(one(item("failed", "aGVsbG8=")).image, None);
     assert_eq!(image.call.name, "imageGeneration");
     assert_eq!(image.call.title, "A red fox");
     assert_eq!(image.call.input, json!({ "prompt": "A red fox" }));
@@ -241,6 +249,7 @@ fn generated_images_keep_the_path_and_not_the_picture() {
         "failure": { "type": "usageLimitExceeded", "limitId": "images", "resetsAt": null },
     }));
     assert_eq!(refused.status, ItemStatus::Failed);
+    assert_eq!(refused.image, None);
     assert_eq!(refused.call.input, json!({}));
     assert!(refused.call.output.unwrap().contains("limit"));
 }

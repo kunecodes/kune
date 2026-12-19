@@ -7,7 +7,7 @@ use std::{
 
 use protocol::{
     Access, Approval, ApprovalDecision, ApprovalId, ContentBlock, EndReason, HarnessId,
-    HostMessage, ItemId, ItemKind, ItemStatus, ProjectId, RunConfig, Seq, Session, SessionId,
+    HostMessage, Item, ItemId, ItemKind, ItemStatus, ProjectId, RunConfig, Seq, Session, SessionId,
     ThreadDelta, ThreadEvent, ThreadId, ThreadState, ThreadStatus, Timestamp, TurnOutcome,
 };
 use tokio::{
@@ -17,7 +17,8 @@ use tokio::{
 
 use crate::{
     HostError,
-    harness::{Harness, HarnessInput, HarnessOutput},
+    harness::{GeneratedImage, Harness, HarnessInput, HarnessOutput},
+    images,
     shared::Shared,
     warm::{self, LaunchSpec},
 };
@@ -766,6 +767,10 @@ impl Owner {
                 }
             }
             Some(HarnessOutput::Delta(delta)) => self.buffer_delta(delta),
+            Some(HarnessOutput::GeneratedImage { item, image }) => {
+                let item = self.keep_image(item, image).await;
+                self.emit_logged(ThreadEvent::ItemCompleted(item)).await;
+            }
             Some(HarnessOutput::SessionInfo {
                 harness_session_id,
                 model,
@@ -789,6 +794,25 @@ impl Owner {
                 self.end_session(reason).await;
             }
         }
+    }
+
+    // One that can't be kept leaves the call as the harness answered it.
+    async fn keep_image(&self, mut item: Item, image: GeneratedImage) -> Item {
+        let attachments = self.attachments_dir.clone();
+        let kept =
+            tokio::task::spawn_blocking(move || images::keep_generated(&attachments, &image))
+                .await
+                .unwrap_or_else(|error| Err(error.to_string()));
+        match (kept, &mut item.kind) {
+            (Ok(shown), ItemKind::ToolCall(call)) => {
+                call.output = Some(shown.answer(None).to_string());
+            }
+            (Err(error), _) => {
+                tracing::warn!(thread_id = %self.thread_id, error, "couldn't keep a generated image");
+            }
+            _ => {}
+        }
+        item
     }
 
     async fn end_session(&mut self, reason: EndReason) {

@@ -100,7 +100,8 @@ const TOOLS: &[Tool] = &[
         name: "show_image",
         description: "Shows the user an image file in your Kune thread, right where you call it: \
             a screenshot you took, a plot, a diagram. Use it when they'd want to see one: images \
-            you only read or write don't show. PNG, JPEG, GIF, WebP or SVG (shown on white; embed \
+            you only read or write don't show, but one your own image generation tool made \
+            already does. PNG, JPEG, GIF, WebP or SVG (shown on white; embed \
             any images it uses), at most 10 MB, inside your thread's working folder. It keeps a \
             copy, so you can change or delete the file afterwards.",
         input_schema: show_image_schema,
@@ -588,7 +589,6 @@ async fn stop_thread(
     Ok(json!({ "thread": thread_summary(&state, thread), "result": result, "next": next }))
 }
 
-// The timeline shows the image from this answer.
 async fn show_image(
     backend: &dyn Backend,
     origin: Origin,
@@ -603,17 +603,7 @@ async fn show_image(
         .map(|caption| clip(caption.trim()))
         .filter(|caption| !caption.is_empty());
     let shown = backend.show_image(origin, path).await?;
-    Ok(json!({
-        "image": {
-            "name": shown.attachment.name,
-            "path": shown.attachment.path,
-            "mediaType": shown.attachment.media_type,
-            "size": shown.attachment.size,
-            "width": shown.width,
-            "height": shown.height,
-        },
-        "caption": caption,
-    }))
+    Ok(shown.answer(caption.as_deref()))
 }
 
 // The agent's last message, and the last error, since the user's last message.

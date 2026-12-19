@@ -691,6 +691,7 @@ fn tool_row(item: &Item, call: &ToolCall, timeline: &Timeline) -> Row {
     let kune = tools::kune_tool(call);
     let icon = match &kune {
         Some(_) => IconName::Kune,
+        None if tools::is_generation(call) => IconName::Image,
         None => tool_icon(call.tool),
     };
     let wording = kune.or_else(|| tools::codex_step(call));
@@ -705,14 +706,16 @@ fn tool_row(item: &Item, call: &ToolCall, timeline: &Timeline) -> Row {
     );
     row.live = live;
     let path = tools::path_of(call);
-    row.target = Some(match (wording, call.tool) {
-        (Some(wording), _) => Target::Text(wording.target.into()),
-        (None, ToolKind::Read | ToolKind::Edit | ToolKind::Write) => match &path {
+    row.target = match (wording, call.tool) {
+        (Some(wording), _) => {
+            (!wording.target.is_empty()).then(|| Target::Text(wording.target.into()))
+        }
+        (None, ToolKind::Read | ToolKind::Edit | ToolKind::Write) => Some(match &path {
             Some(path) => Target::Path(path.clone()),
             None => Target::Text(tools::title(call).into()),
-        },
-        (None, _) => Target::Text(tools::title(call).into()),
-    });
+        }),
+        (None, _) => Some(Target::Text(tools::title(call).into())),
+    };
     row.copy = tools::copy_text(call);
 
     let failed = item.status == ItemStatus::Failed;

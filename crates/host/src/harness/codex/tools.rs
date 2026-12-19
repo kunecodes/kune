@@ -1,6 +1,8 @@
 use protocol::{ItemStatus, ToolCall, ToolKind};
 use serde_json::{Value, json};
 
+use crate::harness::GeneratedImage;
+
 // What Claude Code says of a call the user denied; the timeline shows it as denied.
 const DENIED: &str = "The user denied this.";
 
@@ -9,6 +11,7 @@ pub(super) struct Call {
     pub index: usize,
     pub call: ToolCall,
     pub status: ItemStatus,
+    pub image: Option<GeneratedImage>,
 }
 
 // A Codex item as the tool calls the timeline shows, in the shape Claude Code's tools have.
@@ -20,6 +23,7 @@ pub(super) fn calls(item: &Value) -> Option<Vec<Call>> {
             index: 0,
             call,
             status,
+            image: None,
         }])
     };
     match item["type"].as_str()? {
@@ -47,7 +51,8 @@ pub(super) fn calls(item: &Value) -> Option<Vec<Call>> {
     }
 }
 
-// Never its `result`, the whole picture as base64.
+// Its `result` is the whole picture as base64, so it never goes in the call. `savedPath` is in
+// Codex's own folder, which clients can't read.
 fn image_generation(item: &Value) -> Call {
     let prompt = str(item, "revisedPrompt");
     let input = match prompt {
@@ -65,10 +70,17 @@ fn image_generation(item: &Value) -> Call {
         Some(other) => Some(other.to_owned()),
         None => item["savedPath"].as_str().map(str::to_owned),
     };
+    let image = match (str(item, "result"), str(item, "savedPath")) {
+        _ if status != ItemStatus::Completed => None,
+        ("", "") => None,
+        ("", path) => Some(GeneratedImage::File(path.into())),
+        (data, _) => Some(GeneratedImage::Base64(data.to_owned())),
+    };
     Call {
         index: 0,
         call,
         status,
+        image,
     }
 }
 
@@ -163,6 +175,7 @@ fn file_changes(item: &Value, status: ItemStatus) -> Vec<Call> {
                 index,
                 call,
                 status,
+                image: None,
             }
         })
         .collect()

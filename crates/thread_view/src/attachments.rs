@@ -262,8 +262,8 @@ pub(crate) fn message_attachments(
         .into_any_element()
 }
 
-// An image the agent showed (`show_image`), over its caption. Its size is known before it loads,
-// so the timeline doesn't move once it has.
+// An image the agent showed (`show_image`) or generated, over its caption. Its size is known
+// before it loads, so the timeline doesn't move once it has.
 pub(crate) fn shown_image(
     id: ItemId,
     shown: ShownImage,

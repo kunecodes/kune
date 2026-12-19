@@ -49,6 +49,7 @@ const KUNE_TOOLS: &str = "mcp__kune__";
 pub(crate) struct Wording {
     pub live: &'static str,
     pub done: &'static str,
+    // Empty when the verb says it all.
     pub target: String,
 }
 
@@ -122,7 +123,8 @@ pub(crate) fn kune_tool(call: &ToolCall) -> Option<Wording> {
     })
 }
 
-/// The image a `show_image` call put in the thread; `None` until it has, and for other items.
+/// The image a `show_image` call put in the thread, or one Codex generated; `None` until it's
+/// there, and for other items.
 #[derive(Clone, PartialEq, Debug)]
 pub(crate) struct ShownImage {
     /// The host's copy.
@@ -137,9 +139,8 @@ pub(crate) fn shown_image(item: &Item) -> Option<ShownImage> {
     let ItemKind::ToolCall(call) = &item.kind else {
         return None;
     };
-    if item.status != ItemStatus::Completed
-        || call.name.strip_prefix(KUNE_TOOLS) != Some("show_image")
-    {
+    let shows = call.name.strip_prefix(KUNE_TOOLS) == Some("show_image") || is_generation(call);
+    if item.status != ItemStatus::Completed || !shows {
         return None;
     }
     let answer: Value = serde_json::from_str(call.output.as_deref()?.trim()).ok()?;
@@ -154,6 +155,10 @@ pub(crate) fn shown_image(item: &Item) -> Option<ShownImage> {
     })
 }
 
+pub(crate) fn is_generation(call: &ToolCall) -> bool {
+    call.tool == ToolKind::Other && call.name == "imageGeneration"
+}
+
 /// What Codex does itself rather than call a tool for; `None` for anything else.
 pub(crate) fn codex_step(call: &ToolCall) -> Option<Wording> {
     if call.tool != ToolKind::Other {
@@ -165,10 +170,11 @@ pub(crate) fn codex_step(call: &ToolCall) -> Option<Wording> {
             done: "Slept for",
             target: duration(call.input["duration_ms"].as_i64()?),
         }),
+        // Once it's done, the image takes the row's place.
         "imageGeneration" => Some(Wording {
-            live: "Generating",
-            done: "Generated",
-            target: "an image".into(),
+            live: "Generating image",
+            done: "Generated image",
+            target: String::new(),
         }),
         _ => None,
     }
@@ -1305,6 +1311,18 @@ mod tests {
                 height: 480.,
             })
         );
+
+        let mut generated = item(ItemStatus::Completed, Some(answer(640)));
+        let ItemKind::ToolCall(call) = &mut generated.kind else {
+            unreachable!();
+        };
+        call.name = "imageGeneration".into();
+        assert_eq!(shown_image(&generated).unwrap().name, "home.png");
+        let ItemKind::ToolCall(call) = &mut generated.kind else {
+            unreachable!();
+        };
+        call.output = Some("/codex/fox.png".into());
+        assert_eq!(shown_image(&generated), None, "the host has no copy");
     }
 
     #[test]
@@ -1347,7 +1365,7 @@ mod tests {
         let unknown = call(ToolKind::Other, "sleep", json!({}));
         assert_eq!(codex_step(&unknown), None);
         let image = call(ToolKind::Other, "imageGeneration", json!({}));
-        assert_eq!(codex_step(&image).unwrap().done, "Generated");
+        assert_eq!(codex_step(&image).unwrap().live, "Generating image");
         assert_eq!(codex_step(&call(ToolKind::Shell, "sleep", json!({}))), None);
     }
 }

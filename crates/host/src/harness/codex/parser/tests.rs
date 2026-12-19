@@ -3,6 +3,7 @@ use protocol::{
 };
 
 use super::*;
+use crate::harness::GeneratedImage;
 
 // What `codex app-server` printed, and what was written to its stdin.
 struct Fixture {
@@ -38,6 +39,7 @@ const INTERRUPT: Fixture = fixture!("interrupt");
 const INTERRUPT_APPROVAL: Fixture = fixture!("interrupt_approval");
 const ERROR: Fixture = fixture!("error");
 const IMAGE: Fixture = fixture!("image");
+const IMAGE_GENERATION: Fixture = fixture!("image_generation");
 const COMPACT: Fixture = fixture!("compact");
 const QUESTION: Fixture = fixture!("question");
 const REVIEW: Fixture = fixture!("review");
@@ -243,6 +245,10 @@ fn apply(outputs: Vec<HarnessOutput>, written: Vec<Value>) -> Replay {
                 state.apply(seq, event).unwrap();
             }
             HarnessOutput::Delta(delta) => deltas_applied &= state.apply_delta(delta),
+            HarnessOutput::GeneratedImage { item, .. } => {
+                seq = seq.next();
+                (state.apply(seq, &ThreadEvent::ItemCompleted(item.clone()))).unwrap();
+            }
             _ => {}
         }
     }
@@ -285,6 +291,7 @@ fn labels(outputs: &[HarnessOutput]) -> Vec<String> {
                 if model.is_some() { " model" } else { "" }
             ),
             HarnessOutput::Exited(reason) => format!("exited {reason:?}"),
+            HarnessOutput::GeneratedImage { .. } => "image".into(),
             HarnessOutput::Event(event) => match event {
                 ThreadEvent::TurnStarted { .. } => "turn_started".into(),
                 ThreadEvent::TurnCompleted { outcome, .. } => {
@@ -630,6 +637,30 @@ fn an_image_goes_as_a_local_image() {
         start["params"]["input"][1],
         json!({ "type": "localImage", "path": "C:\\repo\\red.png" })
     );
+}
+
+#[test]
+fn a_generated_image_goes_to_the_host_with_its_call() {
+    let replay = replay(&IMAGE_GENERATION);
+    let images: Vec<_> = (replay.outputs.iter())
+        .filter_map(|output| match output {
+            HarnessOutput::GeneratedImage { item, image } => Some((item, image)),
+            _ => None,
+        })
+        .collect();
+    let [(item, GeneratedImage::Base64(data))] = images[..] else {
+        panic!("unexpected {images:?}");
+    };
+    assert!(data.starts_with("iVBOR"));
+    assert_eq!(item.status, ItemStatus::Completed);
+    let started = (replay.events()).any(|event| {
+        matches!(event, ThreadEvent::ItemStarted(started)
+            if started.id == item.id && started.status == ItemStatus::InProgress)
+    });
+    assert!(started, "the same item as while it was generating");
+    let completed = (replay.events())
+        .any(|event| matches!(event, ThreadEvent::ItemCompleted(done) if done.id == item.id));
+    assert!(!completed, "the host completes it");
 }
 
 #[test]

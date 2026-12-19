@@ -7,6 +7,7 @@ use std::{future::Future, pin::Pin, time::Duration};
 use protocol::{
     Attachment, DeviceId, Effort, HarnessId, HostState, SessionId, Thread, ThreadId, ThreadState,
 };
+use serde_json::{Value, json};
 
 pub use server::{Endpoint, Grant, Listener, Server, bind};
 
@@ -75,6 +76,23 @@ pub struct ShownImage {
     pub attachment: Attachment,
     pub width: u32,
     pub height: u32,
+}
+
+impl ShownImage {
+    // What `show_image` answers, which the timeline shows the image from.
+    pub fn answer(&self, caption: Option<&str>) -> Value {
+        json!({
+            "image": {
+                "name": self.attachment.name,
+                "path": self.attachment.path,
+                "mediaType": self.attachment.media_type,
+                "size": self.attachment.size,
+                "width": self.width,
+                "height": self.height,
+            },
+            "caption": caption,
+        })
+    }
 }
 
 // What `start_thread` asks for; `harness` is one the host has, `model` one of its models,

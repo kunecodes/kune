@@ -140,6 +140,12 @@ pub(crate) fn media_type(name: &str, bytes: &[u8]) -> &'static str {
     }
 }
 
+pub(crate) fn extension(media_type: &str) -> Option<&'static str> {
+    (EXTENSIONS.iter())
+        .find(|(_, known)| *known == media_type)
+        .map(|(ext, _)| *ext)
+}
+
 fn sniff(bytes: &[u8]) -> Option<&'static str> {
     if bytes.starts_with(b"\x89PNG\r\n\x1a\n") {
         Some("image/png")

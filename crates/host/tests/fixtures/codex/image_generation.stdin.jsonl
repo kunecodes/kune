@@ -1,0 +1,4 @@
+{"id":0,"method":"initialize","params":{"clientInfo":{"name":"kune","title":"Kune","version":"0.0.0"},"capabilities":{"experimentalApi":true,"requestAttestation":false}}}
+{"method":"initialized"}
+{"id":1,"method":"thread/start","params":{"cwd":"C:\\repo","approvalPolicy":"never","sandbox":"workspace-write","model":"gpt-6-luna"}}
+{"id":2,"method":"turn/start","params":{"threadId":"01a28e14-e778-78b1-aa60-fa60a59acfdc","input":[{"type":"text","text":"Generate one small, simple image of a red square on white with your image generation tool, then say done. Don't copy or edit any files.","text_elements":[]}],"effort":"low"}}
