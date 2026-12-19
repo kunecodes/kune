@@ -4861,6 +4861,31 @@ dependencies = [
 ]
 
 [[package]]
+name = "project_icon"
+version = "0.1.0"
+dependencies = [
+ "client",
+ "gpui",
+ "image",
+ "protocol",
+ "settings",
+ "tracing",
+ "ui",
+]
+
+[[package]]
+name = "project_picker"
+version = "0.1.0"
+dependencies = [
+ "client",
+ "gpui",
+ "project_icon",
+ "protocol",
+ "theme",
+ "ui",
+]
+
+[[package]]
 name = "proptest"
 version = "1.12.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -5809,11 +5834,10 @@ dependencies = [
  "client",
  "devices",
  "gpui",
- "image",
  "keymap",
  "model_picker",
+ "project_icon",
  "protocol",
- "settings",
  "settings_ui",
  "theme",
  "thread_view",
@@ -6303,6 +6327,7 @@ dependencies = [
  "link_preview",
  "markdown",
  "model_picker",
+ "project_picker",
  "protocol",
  "serde_json",
  "settings",

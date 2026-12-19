@@ -43,7 +43,7 @@ pub(crate) fn ease_out_cubic(t: f32) -> f32 {
 }
 
 /// Keep one in element state and [`step`](Self::step) it every frame.
-pub(crate) struct Presence {
+pub struct Presence {
     open: bool,
     /// Where the current transition started, and when.
     from: f32,
@@ -61,7 +61,7 @@ impl Default for Presence {
 
 impl Presence {
     /// For motion that moves layout, which needs longer and gentler curves than a fade.
-    pub(crate) fn with_timing(enter: Duration, exit: Duration, easing: fn(f32) -> f32) -> Self {
+    pub fn with_timing(enter: Duration, exit: Duration, easing: fn(f32) -> f32) -> Self {
         Self {
             open: false,
             from: 0.,
@@ -72,9 +72,15 @@ impl Presence {
         }
     }
 
+    /// Goes there at once.
+    pub fn snap(&mut self, open: bool) {
+        self.open = open;
+        self.since = None;
+    }
+
     /// Moves toward `open` and returns how much shows; draws again until it settles. A change
     /// mid-way continues from where it is.
-    pub(crate) fn step(&mut self, open: bool, window: &mut Window, cx: &App) -> f32 {
+    pub fn step(&mut self, open: bool, window: &mut Window, cx: &App) -> f32 {
         let now = Instant::now();
         if open != self.open {
             self.from = self.value(now);
@@ -113,11 +119,11 @@ impl Presence {
     }
 }
 
-pub(crate) fn slide(placement: Placement, shown: f32) -> Placement {
+pub fn slide(placement: Placement, shown: f32) -> Placement {
     placement.slide(SLIDE * (1. - shown))
 }
 
-pub(crate) fn inert(child: impl IntoElement, inert: bool) -> AnyElement {
+pub fn inert(child: impl IntoElement, inert: bool) -> AnyElement {
     match inert {
         true => Inert(child.into_any_element()).into_any_element(),
         false => child.into_any_element(),

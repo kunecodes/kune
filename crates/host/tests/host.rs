@@ -695,6 +695,103 @@ async fn watching_files_reports_changes() {
     host.shutdown().await;
 }
 
+fn git(dir: &std::path::Path, args: &[&str]) {
+    let status = std::process::Command::new("git")
+        .args(["-c", "user.name=t", "-c", "user.email=t@example.com"])
+        .args(args)
+        .current_dir(dir)
+        .status()
+        .unwrap();
+    assert!(status.success(), "{args:?}");
+}
+
+async fn next_branch(client: &mut Client, root: FileRoot) -> Option<String> {
+    loop {
+        if let HostMessage::GitHead { root: got, head } = client.next().await {
+            assert_eq!(got, root);
+            return head.and_then(|head| head.branch);
+        }
+    }
+}
+
+#[tokio::test]
+async fn branches_are_listed_created_switched_and_followed() {
+    let (_dir, host) = start();
+    let mut client = Client::connect(&host).await;
+    let folder = tempfile::tempdir().unwrap();
+    let project = client.create_project(folder.path()).await.unwrap();
+    let root = FileRoot {
+        project_id: project.id,
+        thread_id: None,
+    };
+    let Ok(Reply::Branches { head, branches }) =
+        client.request(Command::ListBranches { root }).await
+    else {
+        panic!("expected branches");
+    };
+    assert_eq!((head, branches), (None, Vec::new()));
+    client
+        .send(ClientMessage::Subscribe {
+            stream: Stream::Git { root },
+            since: None,
+        })
+        .await;
+    assert_eq!(next_branch(&mut client, root).await, None);
+
+    // Becoming a repository shows without asking again.
+    git(folder.path(), &["init", "-q", "-b", "main"]);
+    git(
+        folder.path(),
+        &["commit", "-q", "--allow-empty", "-m", "one"],
+    );
+    while next_branch(&mut client, root).await.as_deref() != Some("main") {}
+
+    client
+        .ok(Command::CreateBranch {
+            root,
+            name: "topic".into(),
+        })
+        .await
+        .unwrap();
+    while next_branch(&mut client, root).await.as_deref() != Some("topic") {}
+    let Ok(Reply::Branches { head, branches }) =
+        client.request(Command::ListBranches { root }).await
+    else {
+        panic!("expected branches");
+    };
+    assert_eq!(head.unwrap().branch.as_deref(), Some("topic"));
+    assert_eq!(branches.len(), 2);
+    client
+        .ok(Command::SwitchBranch {
+            root,
+            name: "main".into(),
+            remote: false,
+        })
+        .await
+        .unwrap();
+    while next_branch(&mut client, root).await.as_deref() != Some("main") {}
+
+    // So does a switch made outside Kune.
+    git(folder.path(), &["switch", "-q", "topic"]);
+    while next_branch(&mut client, root).await.as_deref() != Some("topic") {}
+
+    for (name, code) in [
+        ("nope", ErrorCode::InvalidState),
+        ("-", ErrorCode::InvalidRequest),
+    ] {
+        let error = client
+            .ok(Command::SwitchBranch {
+                root,
+                name: name.into(),
+                remote: false,
+            })
+            .await
+            .unwrap_err();
+        assert_eq!(error.code, code);
+    }
+    host.shutdown().await;
+}
+
 #[tokio::test]
 async fn shutdown_closes_connections() {
     let (_dir, host) = start();

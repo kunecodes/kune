@@ -1,8 +1,5 @@
 use client::{Client, ThreadRef};
-use gpui::{
-    AnyElement, App, FontWeight, ImageSource, IntoElement, ParentElement, Styled, StyledImage, div,
-    img, px,
-};
+use gpui::{AnyElement, App, FontWeight, ImageSource, IntoElement, ParentElement, Styled, div, px};
 use protocol::{HarnessInfo, Thread, ThreadStatus, Timestamp};
 use thread_view::ThreadStatusIcon;
 use ui::{Color, Divider, HoverCard, Icon, IconName, IconSize, Text, TextSize, relative_time_long};
@@ -35,7 +32,7 @@ fn details(thread: ThreadRef, project_icon: Option<ImageSource>, cx: &App) -> Op
 
     let mut rows = Vec::new();
     if let Some(project) = store.project(thread.project_id) {
-        rows.push((project_mark(project_icon), project.name.clone()));
+        rows.push((project_icon::mark(project_icon), project.name.clone()));
     }
     if let Some(worktree) = &thread.worktree {
         rows.push((
@@ -86,17 +83,6 @@ fn muted_icon(name: IconName) -> Icon {
     Icon::new(name)
         .icon_size(IconSize::Small)
         .color(Color::Muted)
-}
-
-fn project_mark(image: Option<ImageSource>) -> AnyElement {
-    match image {
-        Some(image) => img(image)
-            .size(px(14.))
-            .rounded(px(3.))
-            .with_fallback(|| muted_icon(IconName::Folder).into_any_element())
-            .into_any_element(),
-        None => muted_icon(IconName::Folder).into_any_element(),
-    }
 }
 
 fn content(thread: ThreadRef, project_icon: Option<ImageSource>, cx: &mut App) -> AnyElement {

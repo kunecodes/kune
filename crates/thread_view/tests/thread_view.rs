@@ -1919,3 +1919,177 @@ async fn suggestions_can_be_turned_off(cx: &mut TestAppContext) {
     });
     setup.host.shutdown().await;
 }
+
+#[cfg(debug_assertions)]
+fn wait_until_gone(selector: &'static str, cx: &mut VisualTestContext) {
+    let deadline = std::time::Instant::now() + Duration::from_secs(10);
+    loop {
+        cx.update(|window, cx| window.simulate_next_frame(cx));
+        cx.run_until_parked();
+        if cx.debug_bounds(selector).is_none() {
+            return;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "{selector} still shows"
+        );
+        std::thread::sleep(Duration::from_millis(5));
+    }
+}
+
+#[cfg(debug_assertions)]
+#[gpui::test]
+async fn the_project_picker_switches_branches_and_moves_the_draft(cx: &mut TestAppContext) {
+    let setup = setup(FakeHarness::with_reply("Sure"), cx).await;
+    let folder = setup._dir.path().join("project");
+    for args in [
+        &["init", "-q", "-b", "main"][..],
+        &["commit", "-q", "--allow-empty", "-m", "one"],
+    ] {
+        let status = std::process::Command::new("git")
+            .args(["-c", "user.name=t", "-c", "user.email=t@example.com"])
+            .args(args)
+            .current_dir(&folder)
+            .status()
+            .unwrap();
+        assert!(status.success(), "{args:?}");
+    }
+    let other = setup._dir.path().join("second");
+    std::fs::create_dir_all(&other).unwrap();
+    let other = cx
+        .update(|cx| Client::local(cx).create_project(other.as_path().into(), None, cx))
+        .await
+        .unwrap();
+    let host_store = cx.update(|cx| {
+        keymap::init(cx);
+        thread_view::init(cx);
+        cx.set_reduce_motion(true);
+        Client::local(cx).host_store()
+    });
+    cx.condition(&host_store, |store, _| store.projects().len() == 2)
+        .await;
+
+    let (view, cx) = cx.add_window_view(|window, cx| {
+        ThreadView::draft(
+            Client::local(cx),
+            setup.project.id,
+            FakeHarness::id(),
+            false,
+            window,
+            cx,
+        )
+    });
+    let root = protocol::FileRoot {
+        project_id: setup.project.id,
+        thread_id: None,
+    };
+    let git = cx.update(|_, cx| Client::local(cx).watch_git(root, cx));
+    let on = |branch: &'static str| {
+        move |git: &mut client::GitWatch, _: &mut gpui::Context<client::GitWatch>| {
+            git.head().and_then(|head| head.branch.as_deref()) == Some(branch)
+        }
+    };
+    cx.condition(&git, on("main")).await;
+    view.update_in(cx, |view, window, cx| view.focus_composer(window, cx));
+    cx.simulate_input("Fix it");
+
+    let chip = wait_for_bounds("project-picker-trigger", cx);
+    cx.simulate_click(chip.center(), Default::default());
+    wait_for_bounds("project-picker-branch-0", cx);
+    cx.simulate_input("new topic");
+    cx.simulate_keystrokes("enter");
+    cx.condition(&git, on("new-topic")).await;
+    wait_until_gone("project-picker-card", cx);
+    let wider = wait_for_bounds("project-picker-trigger", cx);
+    assert!(wider.size.width > chip.size.width, "the chip names it");
+
+    cx.simulate_click(wider.center(), Default::default());
+    wait_for_bounds("project-picker-branch-1", cx);
+    cx.simulate_keystrokes("down enter");
+    cx.condition(&git, on("main")).await;
+    wait_until_gone("project-picker-card", cx);
+
+    let chip = wait_for_bounds("project-picker-trigger", cx);
+    cx.simulate_click(chip.center(), Default::default());
+    wait_for_bounds("project-picker-branch-1", cx);
+    let card = cx.debug_bounds("project-picker-card").unwrap();
+    let checkout = wait_for_bounds("project-picker-place-checkout", cx);
+    cx.simulate_click(checkout.center(), Default::default());
+    wait_for_bounds("project-picker-branch-1", cx);
+    let target = |cx: &mut VisualTestContext| {
+        view.read_with(cx, |view, _| match view.target() {
+            thread_view::ThreadTarget::Draft(project) => project.project,
+            thread_view::ThreadTarget::Thread(_) => panic!("still a draft"),
+        })
+    };
+    assert_eq!(target(cx), setup.project.id);
+    let at = host_store.read_with(cx, |store, _| {
+        (store.projects().iter())
+            .position(|project| project.id == other.id)
+            .unwrap()
+    });
+    let device = wait_for_bounds("project-picker-place-device", cx);
+    cx.simulate_click(device.center(), Default::default());
+    cx.run_until_parked();
+    assert!(
+        cx.debug_bounds("project-picker-side").is_none(),
+        "there's only this device"
+    );
+    let row = wait_for_bounds("project-picker-place-project", cx);
+    cx.simulate_mouse_move(row.center(), None, Default::default());
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("project-picker-side").is_none());
+    cx.executor().advance_clock(Duration::from_millis(200));
+    wait_for_bounds("project-picker-project-1", cx);
+    assert!(cx.debug_bounds("project-picker-branch-1").is_some());
+    let side = cx.debug_bounds("project-picker-side").unwrap();
+    assert!(side.left() >= card.right(), "{side:?} covers {card:?}");
+    assert_eq!(cx.debug_bounds("project-picker-card"), Some(card));
+    cx.simulate_click(row.center(), Default::default());
+    cx.run_until_parked();
+    assert!(
+        cx.debug_bounds("project-picker-side").is_some(),
+        "a click right after the hover opened it keeps it"
+    );
+    cx.simulate_click(row.center(), Default::default());
+    wait_until_gone("project-picker-side", cx);
+    cx.executor().advance_clock(Duration::from_millis(200));
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("project-picker-side").is_none());
+    cx.simulate_click(row.center(), Default::default());
+    wait_for_bounds("project-picker-side", cx);
+    cx.simulate_keystrokes("escape");
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("project-picker-project-1").is_none());
+    cx.simulate_keystrokes("tab");
+    wait_for_bounds("project-picker-project-1", cx);
+    cx.simulate_keystrokes(if at == 0 { "up enter" } else { "down enter" });
+    cx.run_until_parked();
+    assert_eq!(target(cx), other.id);
+    cx.run_until_parked();
+    assert_eq!(cx.debug_bounds("project-picker-card"), Some(card));
+    cx.simulate_keystrokes("escape");
+    wait_until_gone("project-picker-card", cx);
+
+    // The composer has the focus back.
+    cx.simulate_keystrokes("enter");
+    cx.condition(&host_store, |store, _| {
+        store.threads(other.id).active.len() == 1
+    })
+    .await;
+    host_store.read_with(cx, |store, _| {
+        assert!(store.threads(setup.project.id).active.is_empty());
+    });
+    cx.condition(&view, |view, _| {
+        matches!(view.target(), thread_view::ThreadTarget::Thread(_))
+    })
+    .await;
+    let chip = wait_for_bounds("project-picker-trigger", cx);
+    cx.simulate_click(chip.center(), Default::default());
+    cx.run_until_parked();
+    assert!(
+        cx.debug_bounds("project-picker-card").is_none(),
+        "a thread stays where it was started"
+    );
+    setup.host.shutdown().await;
+}

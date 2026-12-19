@@ -32,6 +32,7 @@ mod text_input;
 mod toast;
 mod tooltip;
 
+pub use animation::{Presence, inert, slide};
 pub use avatar::Avatar;
 pub use button::{Button, ButtonSize, ButtonVariant, IconPosition};
 pub use checkbox::{CheckState, Checkbox, CheckboxSize};

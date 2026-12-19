@@ -38,6 +38,7 @@ Workspace::global(cx).update(cx, |workspace, cx| {
 
 - A draft is a `ThreadView` with no thread yet: the composer in the middle of the tab, titled "New thread" in the tab bar.
 - Its first message creates the thread, and the same view turns into it (see [thread_view](thread_view.md#drafts)). The view emits `ThreadViewEvent::Created`; the workspace saves and emits `ActiveTabChanged` if it's the active tab, so the sidebar selects the new thread.
+- The composer's project picker can take a draft to another project, on any host ([thread_view](thread_view.md#drafts)). The tab stays, with what's typed; on `ThreadViewEvent::Moved` the workspace saves and emits the same way.
 - A tab keeps its draft view while it shows something else, so going back to the draft keeps what you typed.
 
 ## History
@@ -74,6 +75,8 @@ Workspace::global(cx).update(cx, |workspace, cx| {
 `tests/hosts.rs`, `#[gpui::test]`s against two real `Host`s (this device's and another, each with a `FakeHarness` and a project) over in-process transports:
 
 - a draft on the other host sending its first message while another tab opens: the thread is created there and nowhere else, its tab turns into it, and the saved tabs carry the other host's ID only
+- a draft moved to the other host from the picker's devices: its text and image go along (the image uploaded there too), the saved tab follows, and its message creates the thread there only
+- the picker's side card, with motion on: level with the device's row, then with the project's and as tall as its list, then gone
 - removing the other host's project closing only its tabs
 - removing the other host from `Hosts` closing its tabs
 - more tabs than fit in a narrow window (`TabBar`): the active one scrolled into view, the tab list button, the space to drag the window by, the wheel over a tab

@@ -7,13 +7,14 @@ use std::{
 use client::{Client, ConnectionStatus, HostStoreEvent, Hosts, ProjectRef, ThreadRef};
 use gpui::{
     Action, AnyElement, App, AppContext, ClickEvent, ClipboardItem, Context, DismissEvent,
-    ElementId, Entity, FocusHandle, Focusable, FontWeight, ImageSource, InteractiveElement,
-    IntoElement, MouseButton, ParentElement, Render, ScrollHandle, SharedString,
-    StatefulInteractiveElement, Styled, StyledImage, Subscription, Task, Transformation,
-    WeakEntity, Window, div, img, prelude::FluentBuilder, px, radians,
+    ElementId, Entity, FocusHandle, Focusable, FontWeight, InteractiveElement, IntoElement,
+    MouseButton, ParentElement, Render, ScrollHandle, SharedString, StatefulInteractiveElement,
+    Styled, Subscription, Task, Transformation, WeakEntity, Window, div, prelude::FluentBuilder,
+    px, radians,
 };
+use project_icon::ProjectIcons;
 use protocol::{DeviceId, Project, Thread, ThreadStatus, Timestamp};
-use settings::Settings;
+
 use theme::{ActiveTheme, ThemeColors};
 use thread_view::ThreadStatusIcon;
 use ui::{
@@ -25,12 +26,11 @@ use workspace::{Location, Workspace, WorkspaceEvent};
 
 use crate::{
     CONTEXT, Collapse, Confirm, Expand, SelectNext, SelectPrev, folder_browser::FolderBrowser,
-    project_icon::ProjectIcon, thread_card::thread_card,
+    thread_card::thread_card,
 };
 
 const RECENT_THREADS: usize = 5;
 const ROW_HEIGHT: gpui::Pixels = px(28.);
-const PROJECT_ICON_SIZE: gpui::Pixels = px(14.);
 const PROJECT_INDENT: gpui::Pixels = px(8.);
 const THREAD_INDENT: gpui::Pixels = px(24.);
 const TICK: Duration = Duration::from_secs(30);
@@ -152,20 +152,20 @@ pub struct Sidebar {
     removing: Option<(DeviceId, Project)>,
     remove_open: bool,
     browser: Option<(DeviceId, Entity<FolderBrowser>, Subscription)>,
-    icons: HashMap<ProjectRef, ProjectIcon>,
-    icon_tasks: HashMap<ProjectRef, Task<()>>,
     titling: HashMap<ThreadRef, Task<()>>,
     host_subscriptions: HashMap<DeviceId, [Subscription; 3]>,
     _tick: Task<()>,
-    _subscriptions: [Subscription; 2],
+    _subscriptions: [Subscription; 3],
 }
 
 impl Sidebar {
     /// Call after [`Workspace::init`].
     pub fn new(nav: Vec<NavItem>, cx: &mut Context<Self>) -> Self {
         let workspace = Workspace::global(cx);
+        let icons = ProjectIcons::global(cx);
         let _subscriptions = [
             cx.observe(&Hosts::global(cx), |this, _, cx| this.sync_hosts(cx)),
+            cx.observe(&icons, |_, _, cx| cx.notify()),
             cx.subscribe(&workspace, |this, workspace, event, cx| match event {
                 WorkspaceEvent::ActiveTabChanged => {
                     if let Some(row) = active_row(&workspace, cx) {
@@ -196,8 +196,6 @@ impl Sidebar {
             removing: None,
             remove_open: false,
             browser: None,
-            icons: HashMap::new(),
-            icon_tasks: HashMap::new(),
             titling: HashMap::new(),
             host_subscriptions: HashMap::new(),
             _tick,
@@ -217,8 +215,6 @@ impl Sidebar {
         }
         self.collapsed.retain(|project| known(&project.host));
         self.expanded_threads.retain(|project| known(&project.host));
-        self.icons.retain(|project, _| known(&project.host));
-        self.icon_tasks.retain(|project, _| known(&project.host));
         for client in &clients {
             let host = client.host_id();
             if self.host_subscriptions.contains_key(&host) {
@@ -227,71 +223,17 @@ impl Sidebar {
             let store = client.host_store();
             let subscriptions = [
                 cx.observe(&store, |_, _, cx| cx.notify()),
-                cx.subscribe(&store, move |this, _, event, cx| {
-                    let project = |id| ProjectRef { host, project: id };
-                    match event {
-                        HostStoreEvent::Snapshot => this.load_icons(host, cx),
-                        HostStoreEvent::ProjectAdded(id) | HostStoreEvent::ProjectUpdated(id) => {
-                            this.load_icon(project(*id), cx)
-                        }
-                        HostStoreEvent::ProjectRemoved(id) => {
-                            this.expanded_threads.remove(&project(*id));
-                            this.icons.remove(&project(*id));
-                            this.icon_tasks.remove(&project(*id));
-                        }
-                        _ => {}
+                cx.subscribe(&store, move |this, _, event, _| {
+                    if let HostStoreEvent::ProjectRemoved(id) = event {
+                        let project = ProjectRef { host, project: *id };
+                        this.expanded_threads.remove(&project);
                     }
                 }),
                 cx.observe(&client.status(), |_, _, cx| cx.notify()),
             ];
             self.host_subscriptions.insert(host, subscriptions);
-            if store.read(cx).is_loaded() {
-                self.load_icons(host, cx);
-            }
         }
         cx.notify();
-    }
-
-    // A snapshot comes with every (re)connect, so icons added since are picked up then.
-    fn load_icons(&mut self, host: DeviceId, cx: &mut Context<Self>) {
-        let Some(client) = Client::for_host(host, cx) else {
-            return;
-        };
-        let projects: Vec<ProjectRef> = (client.host_store().read(cx).projects().iter())
-            .map(|project| client.project_ref(project.id))
-            .collect();
-        let keep = |project: &ProjectRef| project.host != host || projects.contains(project);
-        self.icons.retain(|project, _| keep(project));
-        self.icon_tasks.retain(|project, _| keep(project));
-        for project in projects {
-            self.load_icon(project, cx);
-        }
-    }
-
-    fn load_icon(&mut self, project: ProjectRef, cx: &mut Context<Self>) {
-        let Some(client) = Client::for_host(project.host, cx) else {
-            return;
-        };
-        let icon = client.project_icon(project.project, cx);
-        let task = cx.spawn(async move |this, cx| {
-            let icon = icon.await;
-            this.update(cx, |this, cx| {
-                match icon {
-                    Ok(Some(icon)) => {
-                        this.icons.insert(project, ProjectIcon::new(icon));
-                    }
-                    Ok(None) => {
-                        this.icons.remove(&project);
-                    }
-                    Err(error) => {
-                        tracing::debug!(%project, %error, "couldn't load the project icon");
-                    }
-                }
-                cx.notify();
-            })
-            .ok();
-        });
-        self.icon_tasks.insert(project, task);
     }
 
     fn thread(&self, thread: ThreadRef, cx: &App) -> Option<Thread> {
@@ -753,14 +695,7 @@ impl Sidebar {
         group: SharedString,
         cx: &App,
     ) -> impl IntoElement {
-        let icon = match self.found_icon(project_id, cx) {
-            Some(icon) => img(icon)
-                .size(PROJECT_ICON_SIZE)
-                .rounded(px(3.))
-                .with_fallback(|| folder_icon().into_any_element())
-                .into_any_element(),
-            None => folder_icon().into_any_element(),
-        };
+        let icon = project_icon::mark(project_icon::image(project_id, cx));
         let layer = || {
             div()
                 .absolute()
@@ -784,13 +719,6 @@ impl Sidebar {
                     .group_hover(group, |style| style.visible())
                     .child(chevron(expanded)),
             )
-    }
-
-    fn found_icon(&self, project_id: ProjectRef, cx: &App) -> Option<ImageSource> {
-        if !cx.settings().show_project_icons {
-            return None;
-        }
-        self.icons.get(&project_id).map(ProjectIcon::image)
     }
 
     fn thread_row(
@@ -820,7 +748,7 @@ impl Sidebar {
                     host: thread_ref.host,
                     project: thread.project_id,
                 };
-                let icon = self.found_icon(project, cx);
+                let icon = project_icon::image(project, cx);
                 row.with_hover_card(thread_card(thread_id, icon))
             })
             .pl(THREAD_INDENT)
@@ -1295,9 +1223,7 @@ impl Focusable for Sidebar {
 
 impl Render for Sidebar {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        for icon in self.icons.values_mut() {
-            icon.prepare(PROJECT_ICON_SIZE, window, cx);
-        }
+        project_icon::prepare(window, cx);
         let colors = cx.theme().colors.clone();
         let local = Client::local(cx);
         let store = local.host_store().read(cx);
@@ -1429,12 +1355,6 @@ fn host_menu(
                 }
             }),
     )
-}
-
-fn folder_icon() -> Icon {
-    Icon::new(IconName::Folder)
-        .icon_size(IconSize::Small)
-        .color(Color::Muted)
 }
 
 fn chevron(expanded: bool) -> Icon {

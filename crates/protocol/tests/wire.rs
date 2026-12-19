@@ -84,7 +84,7 @@ fn golden_client_messages() {
         },
         json!({
             "type": "hello",
-            "version": { "major": 0, "minor": 25 },
+            "version": { "major": 0, "minor": 26 },
             "device_id": ID_1,
             "client_name": "MacBook",
             "client_version": "0.1.0",
@@ -251,6 +251,38 @@ fn golden_client_messages() {
             "link": "assets/logo.svg",
         }),
     );
+    let root = FileRoot {
+        project_id: PROJECT,
+        thread_id: None,
+    };
+    golden(
+        Command::ListBranches { root },
+        json!({ "type": "list_branches", "root": { "project_id": ID_2 } }),
+    );
+    golden(
+        Command::SwitchBranch {
+            root,
+            name: "origin/main".into(),
+            remote: true,
+        },
+        json!({
+            "type": "switch_branch",
+            "root": { "project_id": ID_2 },
+            "name": "origin/main",
+            "remote": true,
+        }),
+    );
+    golden(
+        Command::CreateBranch {
+            root,
+            name: "topic".into(),
+        },
+        json!({ "type": "create_branch", "root": { "project_id": ID_2 }, "name": "topic" }),
+    );
+    golden(
+        Stream::Git { root },
+        json!({ "type": "git", "root": { "project_id": ID_2 } }),
+    );
     golden(
         ClientMessage::Subscribe {
             stream: Stream::Files {
@@ -296,7 +328,7 @@ fn golden_host_messages() {
         },
         json!({
             "type": "welcome",
-            "version": { "major": 0, "minor": 25 },
+            "version": { "major": 0, "minor": 26 },
             "host_id": ID_2,
             "host_name": "Studio",
             "host_version": "0.1.0",
@@ -545,6 +577,58 @@ fn golden_host_messages() {
             "type": "files_changed",
             "root": { "project_id": ID_2 },
             "paths": ["src/lib.rs"],
+        }),
+    );
+    let root = FileRoot {
+        project_id: PROJECT,
+        thread_id: None,
+    };
+    golden(
+        HostMessage::GitHead {
+            root,
+            head: Some(GitHead {
+                branch: Some("main".into()),
+                commit: Some("de79b5d".into()),
+            }),
+        },
+        json!({
+            "type": "git_head",
+            "root": { "project_id": ID_2 },
+            "head": { "branch": "main", "commit": "de79b5d" },
+        }),
+    );
+    golden(
+        HostMessage::GitHead { root, head: None },
+        json!({ "type": "git_head", "root": { "project_id": ID_2 } }),
+    );
+    golden(
+        Reply::Branches {
+            head: Some(GitHead {
+                branch: Some("main".into()),
+                commit: None,
+            }),
+            branches: vec![
+                GitBranch {
+                    name: "main".into(),
+                    remote: false,
+                    updated_at: Timestamp(1000),
+                    elsewhere: true,
+                },
+                GitBranch {
+                    name: "origin/topic".into(),
+                    remote: true,
+                    updated_at: Timestamp(0),
+                    elsewhere: false,
+                },
+            ],
+        },
+        json!({
+            "type": "branches",
+            "head": { "branch": "main" },
+            "branches": [
+                { "name": "main", "updated_at": 1000, "elsewhere": true },
+                { "name": "origin/topic", "remote": true, "updated_at": 0 },
+            ],
         }),
     );
     golden(HostMessage::Pong, json!({ "type": "pong" }));

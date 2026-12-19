@@ -456,10 +456,9 @@ impl Workspace {
     fn on_view_event(
         &mut self,
         view: Entity<ThreadView>,
-        event: &ThreadViewEvent,
+        _: &ThreadViewEvent,
         cx: &mut Context<Self>,
     ) {
-        let ThreadViewEvent::Created { .. } = event;
         let active = self
             .active_tab()
             .is_some_and(|tab| tab.view.entity_id() == view.entity_id());

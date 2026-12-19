@@ -5,12 +5,12 @@ use gpui::{
 };
 use image::{Frame, ImageBuffer, Rgba, imageops::FilterType};
 
-pub(crate) struct ProjectIcon {
+pub(crate) struct Raster {
     source: Arc<Image>,
     rendered: Option<(u32, Option<Arc<RenderImage>>)>,
 }
 
-impl ProjectIcon {
+impl Raster {
     pub(crate) fn new(source: Arc<Image>) -> Self {
         Self {
             source,

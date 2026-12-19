@@ -328,13 +328,13 @@ row.with_hover_card(HoverCard::new(move |_, cx| thread_details(thread_id, cx)))
 
 A panel that opens beside its trigger on click; the base for menus, pickers and the like.
 
-- `Popover::new(id)` — builder: `.trigger(element)`, `.content(|window, cx| element)` (built only while it shows, closing included), `.side(Side)` (default `Bottom`), `.align(Align)` (default `Start`), `.offset(px)` (default 4px), `.fit(bool)` (default `false`), `.open(bool)`, `.on_open_change(|open, window, cx| ...)`, `.dismiss_on_outside_click(bool)` (default `true`), `.dismiss_on_escape(bool)` (default `true`).
+- `Popover::new(id)` — builder: `.trigger(element)`, `.content(|window, cx| element)` (built only while it shows, closing included), `.side(Side)` (default `Bottom`), `.align(Align)` (default `Start`), `.offset(px)` (default 4px), `.fit(bool)` (default `false`), `.shrink(bool)` (default `false`), `.open(bool)`, `.on_open_change(|open, window, cx| ...)`, `.dismiss_on_outside_click(bool)` (default `true`), `.dismiss_on_escape(bool)` (default `true`).
 - Uncontrolled by default: it keeps its own open state (keyed by `id`) and still reports changes to `on_open_change`. With `.open(bool)` it's controlled: it only asks through `on_open_change`, and the parent decides (and can close it from inside the content).
 - Clicking the trigger toggles. A mouse down outside the panel and the trigger closes it; escape closes it while focus is inside (including from a `TextInput` in it, whose escape passes on).
 - Opening moves focus into the panel; closing with focus inside hands it back to whatever had it before.
 - The panel is raised with a border, 8px corners and a large shadow, and no padding: the content sets its own. It's drawn with `deferred` over the rest of the window, placed by [Placement](#placement) (flips and shifts to stay 8px inside the window), and occludes what's under it.
 - `.fit(true)`, for a panel above or below whose contents grow while it's open (search results): the panel is at most as tall as the room on its side and never flips because of its contents. It takes the opposite side only when its own has under 200px and the other has more. The panel is then a flex column; the contents need `min_h_0` down to the part that scrolls, and `flex_none` on the rest.
-- The trigger sits in a flex wrapper `div` with the popover's `id` that also records its bounds; a stretching parent stretches the wrapper (and the alignment target) too.
+- The trigger sits in a flex wrapper `div` with the popover's `id` that also records its bounds; a stretching parent stretches the wrapper (and the alignment target) too. It keeps the trigger's own width; `.shrink(true)` lets it get narrower where room is short, for a trigger that truncates (give it `min_w_0`).
 - Needs `ui::init(cx)` for escape.
 
 ```rust
@@ -487,13 +487,13 @@ Button::new("new-agent")
 
 ## Motion
 
-Shared timings live in `animation.rs` (crate-private). Everything is static when the app has reduce motion on.
+Shared timings live in `animation.rs`. Everything is static when the app has reduce motion on.
 
 - Floating panels (`Tooltip`, `Popover`, `Menu` and its submenus, `Select`'s menu) fade in and slide 4px from the trigger's side over 140ms (ease-out quint). The slide is applied by `Placement` after flipping, so it always moves away from the control and never changes the final position.
 - `Popover`, `DropdownMenu`, `ContextMenu` and `Select` also close that way, over 100ms. Reopening mid-way continues from where it is. A closing panel is inert: it hands focus back at once and is left out of hit testing (no hover, clicks or occlusion), so it never gets in the way. Submenus switching on hover, and tooltips (GPUI drops them at once), close instantly.
 - `Modal`: the overlay fades to 50% black and the panel fades in while rising 12px, over the same 140ms. It animates out only when kept rendered with `.open(false)`; one that stops being rendered disappears at once.
 - `Lightbox`: opens and closes like `Modal` (the picture grows from 96%). Changing the index slides the pictures over 280ms (ease-out quint): the old one moves 64px away from the new one's side, shrinking 3% and gone by 60% of the way; the new one comes 64px in from that side, fading in and growing from 97%. A change mid-slide starts from the picture shown.
-- Panels use `animation::Presence` (a value from 0 to 1 kept in element state that asks for frames only while it moves) and `animation::inert` for the way out.
+- Panels use `Presence` (a value from 0 to 1 kept in element state; `.step(open, window, cx)` each frame, asking for frames only while it moves; `.snap(open)` goes there at once; `::with_timing` for other durations), `slide(placement, shown)` for the 4px and `inert(child, bool)` for the way out. They're public, for a crate's own floating panel.
 - `Switch` and `Checkbox` animate toggles with a stiff, critically damped spring (no overshoot): the knob slides and the track and knob colors blend; the checkbox's fill and border blend and its mark fades. A spring keeps its velocity if toggled mid-flight; a newly rendered control starts at rest.
 - `Scrollbar` fades in and out over 150ms instead of popping, and eases mouse wheel scrolling (see [Scrollbar](#scrollbar)).
 - `Glide::new(id, child)`: when layout moves `child` (reordered siblings), it slides from where it was drawn to its new place over 180ms (ease-out quint), keeping the in-flight offset if it moves again mid-way. It runs on a `FrameClock`, so a slow frame slows it down instead of skipping to the end.

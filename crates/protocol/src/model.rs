@@ -70,6 +70,31 @@ pub struct FileMatch {
     pub hidden: bool,
 }
 
+// Added in 0.26. Where a root's HEAD is: on a branch (with no commit before the first one), or
+// detached at a commit.
+#[derive(Clone, PartialEq, Eq, Debug, Serialize, Deserialize)]
+pub struct GitHead {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub branch: Option<String>,
+    // Abbreviated.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub commit: Option<String>,
+}
+
+// Added in 0.26.
+#[derive(Clone, PartialEq, Eq, Debug, Serialize, Deserialize)]
+pub struct GitBranch {
+    // With its remote, for a remote one: `origin/main`.
+    pub name: String,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub remote: bool,
+    // Its last commit.
+    pub updated_at: Timestamp,
+    // Checked out in another worktree, so this root can't switch to it.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub elsewhere: bool,
+}
+
 pub const DEFAULT_THREAD_TITLE: &str = "New thread";
 
 /// A string, not an enum, so a newer host can offer harnesses an older client doesn't know.

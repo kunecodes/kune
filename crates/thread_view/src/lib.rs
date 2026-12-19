@@ -46,6 +46,7 @@ const ACCEPT_SUGGESTION_CONTEXT: &str = "ThreadView > TextInput";
 pub fn init(cx: &mut App) {
     markdown::warm_up();
     model_picker::init(cx);
+    project_picker::init(cx);
     mention_menu::init(cx);
     command_menu::init(cx);
     keymap::register(

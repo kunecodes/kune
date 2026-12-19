@@ -55,6 +55,9 @@ pub(crate) fn check(caller: Caller, command: &Command) -> Result<(), HostError> 
         | Command::RenameEntry { .. }
         | Command::TrashEntry { .. }
         | Command::GetImage { .. }
+        | Command::ListBranches { .. }
+        | Command::SwitchBranch { .. }
+        | Command::CreateBranch { .. }
         | Command::Unknown => Ok(()),
     }
 }
@@ -199,6 +202,16 @@ mod tests {
             Command::GetImage {
                 root,
                 link: "logo.png".into(),
+            },
+            Command::ListBranches { root },
+            Command::SwitchBranch {
+                root,
+                name: "main".into(),
+                remote: false,
+            },
+            Command::CreateBranch {
+                root,
+                name: "topic".into(),
             },
             Command::Unknown,
         ]

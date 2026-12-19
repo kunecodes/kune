@@ -3,8 +3,9 @@ use serde::{Deserialize, Serialize};
 use crate::{
     ids::{ApprovalId, ItemId, ProjectId, ThreadId},
     model::{
-        ApprovalDecision, Attachment, ContentBlock, DirEntry, FileMatch, FileRoot, HarnessId,
-        HarnessInfo, HostPath, NewSession, Project, ProjectIcon, RunConfig, Secret, Skill, Thread,
+        ApprovalDecision, Attachment, ContentBlock, DirEntry, FileMatch, FileRoot, GitBranch,
+        GitHead, HarnessId, HarnessInfo, HostPath, NewSession, Project, ProjectIcon, RunConfig,
+        Secret, Skill, Thread,
     },
 };
 
@@ -195,6 +196,24 @@ pub enum Command {
         root: FileRoot,
         link: String,
     },
+    // Added in 0.26, like the two after it. The root's local branches, then the remotes' without
+    // a local one by their name; the latest commit first in both.
+    ListBranches {
+        root: FileRoot,
+    },
+    // A `remote` one gets a local branch that tracks it. Refused (`InvalidState`) while an agent
+    // works in the folder, and by git when uncommitted changes would be overwritten.
+    SwitchBranch {
+        root: FileRoot,
+        name: String,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        remote: bool,
+    },
+    // From where the root is now, and switches to it; refused like `SwitchBranch`.
+    CreateBranch {
+        root: FileRoot,
+        name: String,
+    },
     /// A command from a newer client. The host answers `ErrorCode::Unsupported`.
     #[serde(other)]
     Unknown,
@@ -257,6 +276,12 @@ pub enum Reply {
         truncated: bool,
         // Some folders couldn't be read.
         incomplete: bool,
+    },
+    Branches {
+        // `None` when the root isn't in a git repository.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        head: Option<GitHead>,
+        branches: Vec<GitBranch>,
     },
     #[serde(other)]
     Unknown,

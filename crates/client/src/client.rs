@@ -16,8 +16,8 @@ use protocol::{
 use tokio::sync::mpsc::{self, error::TrySendError};
 
 use crate::{
-    ClientError, Connection, FileMatches, FileWatch, FilesChanged, HostStore, Hosts, ProjectRef,
-    Refusal, ThreadRef, ThreadStore, Transport, TransportError,
+    Branches, ClientError, Connection, FileMatches, FileWatch, FilesChanged, GitWatch, HostStore,
+    Hosts, ProjectRef, Refusal, ThreadRef, ThreadStore, Transport, TransportError,
 };
 
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
@@ -123,6 +123,7 @@ struct State {
     connected: bool,
     threads: HashMap<ThreadId, WeakEntity<ThreadStore>>,
     files: HashMap<FileRoot, WeakEntity<FileWatch>>,
+    git: HashMap<FileRoot, WeakEntity<GitWatch>>,
 }
 
 impl Client {
@@ -670,6 +671,72 @@ impl Client {
             .send_if_connected(ClientMessage::Unsubscribe { stream }, cx);
     }
 
+    pub fn list_branches(&self, root: FileRoot, cx: &App) -> Task<Result<Branches, ClientError>> {
+        self.request_as(Command::ListBranches { root }, cx, |reply| match reply {
+            Reply::Branches { head, branches } => Some(Branches { head, branches }),
+            _ => None,
+        })
+    }
+
+    // A `remote` one gets a local branch that tracks it.
+    pub fn switch_branch(
+        &self,
+        root: FileRoot,
+        name: String,
+        remote: bool,
+        cx: &App,
+    ) -> Task<Result<(), ClientError>> {
+        self.request_as(Command::SwitchBranch { root, name, remote }, cx, ok)
+    }
+
+    pub fn create_branch(
+        &self,
+        root: FileRoot,
+        name: String,
+        cx: &App,
+    ) -> Task<Result<(), ClientError>> {
+        self.request_as(Command::CreateBranch { root, name }, cx, ok)
+    }
+
+    // Where the root's HEAD is, shared like `watch_files`.
+    pub fn watch_git(&self, root: FileRoot, cx: &mut App) -> Entity<GitWatch> {
+        let existing = self.inner.state.borrow().git.get(&root).cloned();
+        if let Some(watch) = existing.and_then(|weak| weak.upgrade()) {
+            return watch;
+        }
+        let owner = Rc::downgrade(&self.inner);
+        let watch = cx.new(|cx| {
+            cx.on_release(move |watch: &mut GitWatch, cx| {
+                if let Some(inner) = owner.upgrade() {
+                    Client { inner }.release_git(watch.root(), cx);
+                }
+            })
+            .detach();
+            GitWatch::new(root)
+        });
+        let weak = watch.downgrade();
+        self.inner.state.borrow_mut().git.insert(root, weak);
+        let subscribe = ClientMessage::Subscribe {
+            stream: Stream::Git { root },
+            since: None,
+        };
+        self.inner.send_if_connected(subscribe, cx);
+        watch
+    }
+
+    fn release_git(&self, root: FileRoot, cx: &App) {
+        let mut state = self.inner.state.borrow_mut();
+        let released = (state.git.get(&root)).is_some_and(|weak| weak.upgrade().is_none());
+        if !released {
+            return;
+        }
+        state.git.remove(&root);
+        drop(state);
+        let stream = Stream::Git { root };
+        self.inner
+            .send_if_connected(ClientMessage::Unsubscribe { stream }, cx);
+    }
+
     pub fn project_icon(
         &self,
         project_id: ProjectId,
@@ -833,6 +900,19 @@ impl Inner {
     fn file_watch(&self, root: FileRoot) -> Option<Entity<FileWatch>> {
         let state = self.state.borrow();
         state.files.get(&root).and_then(|weak| weak.upgrade())
+    }
+
+    fn git_watch(&self, root: FileRoot) -> Option<Entity<GitWatch>> {
+        let state = self.state.borrow();
+        state.git.get(&root).and_then(|weak| weak.upgrade())
+    }
+
+    fn open_git_watches(&self) -> Vec<Entity<GitWatch>> {
+        let mut state = self.state.borrow_mut();
+        state.git.retain(|_, weak| weak.upgrade().is_some());
+        (state.git.values())
+            .filter_map(|weak| weak.upgrade())
+            .collect()
     }
 
     fn open_file_watches(&self) -> Vec<Entity<FileWatch>> {
@@ -1091,6 +1171,11 @@ fn apply_run(inner: &Inner, run: Vec<HostMessage>, cx: &mut AsyncApp) -> Vec<(Th
                         watch.update(cx, |_, cx| cx.emit(FilesChanged { paths, rescan }));
                     }
                 }
+                HostMessage::GitHead { root, head } => {
+                    if let Some(watch) = inner.git_watch(root) {
+                        watch.update(cx, |watch, cx| watch.set_head(head, cx));
+                    }
+                }
                 HostMessage::Pong => {}
                 HostMessage::Unknown => tracing::debug!("unknown message from the host"),
                 HostMessage::Welcome { .. } | HostMessage::Rejected { .. } => {
@@ -1140,6 +1225,10 @@ async fn subscribe_all(
                 rescan: true,
             })
         });
+    }
+    for watch in inner.open_git_watches() {
+        let root = watch.read_with(cx, |watch, _| watch.root());
+        subscribe(tx, Stream::Git { root }, None).await?;
     }
     Ok(())
 }
@@ -1706,6 +1795,59 @@ mod tests {
             next.recv(),
             ClientMessage::Unsubscribe {
                 stream: Stream::Files { root }
+            }
+        );
+    }
+
+    #[gpui::test]
+    fn git_watches_keep_the_head_and_resubscribe_after_a_reconnect(cx: &mut TestAppContext) {
+        let (transport, mut host) = start(cx);
+        connect(&mut host, cx);
+        let root = FileRoot {
+            project_id: ProjectId::generate(),
+            thread_id: None,
+        };
+        let subscribed = ClientMessage::Subscribe {
+            stream: Stream::Git { root },
+            since: None,
+        };
+        let on = |branch: &str| protocol::GitHead {
+            branch: Some(branch.into()),
+            commit: None,
+        };
+
+        let watch = cx.update(|cx| Client::local(cx).watch_git(root, cx));
+        let again = cx.update(|cx| Client::local(cx).watch_git(root, cx));
+        assert_eq!(watch.entity_id(), again.entity_id());
+        drop(again);
+        cx.run_until_parked();
+        assert_eq!(host.recv(), subscribed);
+        assert_eq!(watch.read_with(cx, |watch, _| watch.head().cloned()), None);
+        host.send(HostMessage::GitHead {
+            root,
+            head: Some(on("main")),
+        });
+        cx.run_until_parked();
+        let head = watch.read_with(cx, |watch, _| watch.head().cloned());
+        assert_eq!(head, Some(on("main")));
+
+        let mut next = transport.push();
+        drop(host);
+        cx.run_until_parked();
+        cx.executor().advance_clock(MAX_BACKOFF);
+        cx.run_until_parked();
+        connect(&mut next, cx);
+        assert_eq!(next.recv(), subscribed);
+        let head = watch.read_with(cx, |watch, _| watch.head().cloned());
+        assert_eq!(head, Some(on("main")), "kept while away");
+
+        drop(watch);
+        cx.update(|_| {});
+        cx.run_until_parked();
+        assert_eq!(
+            next.recv(),
+            ClientMessage::Unsubscribe {
+                stream: Stream::Git { root }
             }
         );
     }

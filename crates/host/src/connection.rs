@@ -14,7 +14,9 @@ use tokio::{
 };
 
 use crate::{
-    Caller, HostError, commands,
+    Caller, HostError,
+    branches::{self, HeadWatch},
+    commands,
     files::{self, Watch},
     policy,
     shared::Shared,
@@ -90,6 +92,7 @@ pub(crate) async fn serve(peer: Peer, caller: Caller, identity: Arc<Identity>, c
     let mut host_events = None;
     let mut threads: HashMap<ThreadId, Forward> = HashMap::new();
     let mut watches: HashMap<FileRoot, Watch> = HashMap::new();
+    let mut heads: HashMap<FileRoot, HeadWatch> = HashMap::new();
     loop {
         let reply = tokio::select! {
             message = rx.recv() => {
@@ -145,6 +148,17 @@ pub(crate) async fn serve(peer: Peer, caller: Caller, identity: Arc<Identity>, c
                     }
                     ClientMessage::Unsubscribe { stream: Stream::Files { root } } => {
                         watches.remove(&root);
+                        None
+                    }
+                    ClientMessage::Subscribe { stream: Stream::Git { root }, .. } => {
+                        match branches::watch(&core, root, tx.clone()).await {
+                            Ok(watch) => _ = heads.insert(root, watch),
+                            Err(error) => tracing::debug!(?root, %error, "couldn't watch HEAD"),
+                        }
+                        None
+                    }
+                    ClientMessage::Unsubscribe { stream: Stream::Git { root } } => {
+                        heads.remove(&root);
                         None
                     }
                     ClientMessage::Subscribe { .. } | ClientMessage::Unsubscribe { .. } => None,

@@ -6,13 +6,13 @@ use client::{
 };
 use futures::{FutureExt, future::BoxFuture};
 use gpui::{
-    Bounds, Entity, InteractiveElement, IntoElement, Modifiers, MouseButton, ParentElement, Pixels,
-    Render, ScrollDelta, ScrollEvent, Styled, TestAppContext, VisualTestContext, Window, div,
-    point, px, size,
+    Bounds, ClipboardItem, Entity, Image, ImageFormat, InteractiveElement, IntoElement, Modifiers,
+    MouseButton, ParentElement, Pixels, Render, ScrollDelta, ScrollEvent, Styled, TestAppContext,
+    VisualTestContext, Window, div, point, px, size,
 };
 use host::{FakeHarness, Host, HostConfig};
 use identity::Identity;
-use protocol::{DeviceId, ProjectId};
+use protocol::{ContentBlock, DeviceId, ItemKind, ProjectId};
 use settings::{DeviceSettings, SavedTab, Settings, SyncedSettings, TabsState};
 use tempfile::TempDir;
 use theme::Theme;
@@ -407,5 +407,144 @@ async fn tabs_that_dont_fit_stay_reachable(cx: &mut TestAppContext) {
     let active = workspace.read_with(cx, |workspace, _| workspace.active_index());
     assert_eq!(active, Some(0), "picked from the tab list");
     assert!(bounds("tab-0", cx).left() >= px(0.));
+    setup.shutdown().await;
+}
+
+fn until(cx: &mut VisualTestContext, mut done: impl FnMut(&mut VisualTestContext) -> bool) {
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    while !done(cx) {
+        assert!(std::time::Instant::now() < deadline, "never settled");
+        std::thread::sleep(std::time::Duration::from_millis(5));
+        draw_frames(cx);
+    }
+}
+
+#[gpui::test]
+async fn the_pickers_side_card_moves_from_row_to_row(cx: &mut TestAppContext) {
+    let setup = setup(TabsState::default(), cx).await;
+    for name in ["second", "third", "fourth"] {
+        let root = setup._dir.path().join(name);
+        std::fs::create_dir_all(&root).unwrap();
+        cx.update(|cx| Client::local(cx).create_project(root.as_path().into(), None, cx))
+            .await
+            .unwrap();
+    }
+    let store = cx.update(|cx| Client::local(cx).host_store());
+    cx.condition(&store, |store, _| store.projects().len() == 4)
+        .await;
+    let (_workspace, cx) = open_workspace(cx);
+    draw_frames(cx);
+    let click = |selector, cx: &mut VisualTestContext| {
+        let at = bounds(selector, cx).center();
+        cx.simulate_click(at, Modifiers::default());
+        draw_frames(cx);
+    };
+    click("project-picker-trigger", cx);
+    // The motion runs on real time, so it's waited for frame by frame.
+    let level = |side: &'static str, row: &'static str, cx: &mut VisualTestContext| {
+        until(cx, |cx| {
+            let mut top = |selector| cx.debug_bounds(selector).map(|bounds| bounds.top());
+            top(side).is_some() && top(side) == top(row)
+        });
+    };
+    until(cx, |cx| {
+        cx.debug_bounds("project-picker-place-device").is_some()
+    });
+    click("project-picker-place-device", cx);
+    level("project-picker-device-0", "project-picker-place-device", cx);
+    let device = bounds("project-picker-side", cx);
+
+    click("project-picker-place-project", cx);
+    level(
+        "project-picker-project-0",
+        "project-picker-place-project",
+        cx,
+    );
+    until(cx, |cx| {
+        bounds("project-picker-side", cx).size.height == device.size.height + px(64.)
+    });
+
+    click("project-picker-place-project", cx);
+    until(cx, |cx| cx.debug_bounds("project-picker-side").is_none());
+    setup.shutdown().await;
+}
+
+#[gpui::test]
+async fn a_draft_moves_to_another_host_with_what_it_holds(cx: &mut TestAppContext) {
+    let setup = setup(TabsState::default(), cx).await;
+    cx.update(|cx| cx.set_reduce_motion(true));
+    let (workspace, cx) = open_workspace(cx);
+    assert_eq!(locations(&workspace, cx), [Location::Draft(setup.local)]);
+    let view = workspace.read_with(cx, |workspace, _| {
+        workspace.active_tab().unwrap().view().clone()
+    });
+    workspace.update_in(cx, |workspace, window, cx| {
+        workspace.focus_active(window, cx);
+    });
+    let png = b"not much of an image".to_vec();
+    cx.update(|_, cx| {
+        let image = Image::from_bytes(ImageFormat::Png, png.clone());
+        cx.write_to_clipboard(ClipboardItem::new_image(&image));
+    });
+    cx.dispatch_action(ui::Paste);
+    cx.simulate_input("What's this?");
+    cx.condition(&view, |view, cx| view.can_send(cx)).await;
+
+    cx.run_until_parked();
+    let chip = bounds("project-picker-trigger", cx);
+    cx.simulate_click(chip.center(), Modifiers::default());
+    draw_frames(cx);
+    let place = bounds("project-picker-place-device", cx);
+    cx.simulate_click(place.center(), Modifiers::default());
+    draw_frames(cx);
+    let device = bounds("project-picker-device-1", cx);
+    cx.simulate_click(device.center(), Modifiers::default());
+    cx.run_until_parked();
+    assert_eq!(locations(&workspace, cx), [Location::Draft(setup.other)]);
+    assert_eq!(tab_hosts(&workspace, cx), [setup.other.host]);
+    let saved = cx.update(|_, cx| cx.device_settings().tabs.open.clone());
+    assert_eq!(
+        saved,
+        [SavedTab::Draft {
+            project_id: setup.other.project.to_string(),
+            host_id: Some(setup.other.host.to_string()),
+        }]
+    );
+
+    cx.condition(&view, |view, cx| view.can_send(cx)).await;
+    cx.simulate_keystrokes("escape");
+    draw_frames(cx);
+    workspace.update_in(cx, |workspace, window, cx| {
+        workspace.focus_active(window, cx);
+    });
+    cx.simulate_keystrokes("enter");
+    cx.condition(&view, |view, cx| {
+        (view.store()).is_some_and(|store| !store.read(cx).items().is_empty())
+    })
+    .await;
+    let content = view.read_with(cx, |view, cx| {
+        match &view.store().unwrap().read(cx).items()[0].kind {
+            ItemKind::UserMessage { content } => content.clone(),
+            other => panic!("unexpected {other:?}"),
+        }
+    });
+    let [
+        ContentBlock::Text { text },
+        ContentBlock::Attachment(attachment),
+    ] = &content[..]
+    else {
+        panic!("unexpected {content:?}");
+    };
+    assert_eq!(text, "What's this?");
+    let path = attachment.path.as_path();
+    assert!(
+        path.starts_with(setup._dir.path().join("other")),
+        "{path:?}"
+    );
+    assert_eq!(std::fs::read(path).unwrap(), png);
+    let local = cx.update(|_, cx| Client::local(cx));
+    local.host_store().read_with(cx, |store, _| {
+        assert!(store.threads(setup.local.project).active.is_empty());
+    });
     setup.shutdown().await;
 }

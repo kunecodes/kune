@@ -89,11 +89,14 @@ An agent takes seconds to come up: Claude Code waits for every MCP server before
   - `CreateEntry { root, path, directory }`: makes the missing folders too; never overwrites a file (`InvalidState`).
   - `RenameEntry { root, path, name }`: `name` must be one name; an existing one is `InvalidState`, except a case-only rename.
   - `TrashEntry { root, path }`: moves it to the host's trash (`trash`). The root itself can't be renamed or trashed (`InvalidRequest`).
+- Branch commands (`branches.rs`), on a `FileRoot` too:
+  - `ListBranches { root }`: `Reply::Branches`, with `head: None` and no branches for a folder outside a repository.
+  - `SwitchBranch { root, name, remote }`, `CreateBranch { root, name }`: in the folder itself, so every thread in it moves along. `InvalidState` while one of them is running or waiting for approval, and with git's own words when git refuses. Agents started early for the project are ended, since they read the old branch.
 - `GenerateText { harness, model, prompt }`: a blank `prompt` is `InvalidRequest`, an unregistered harness `InvalidState`. The model is fitted to the harness (`model: None` is its default) at `Low` effort where the model takes it, then `Harness::generate` answers; `Reply::Text`. A harness that isn't installed is `InvalidState`, a failed answer `Internal`.
 - `RefreshHarnesses`, `SignIn`, `SubmitSignInCode`, `CancelSignIn`, `SignOut`, `UpdateHarness`: see [Providers](#providers).
 - `Unknown`: `Unsupported`.
 
-Git runs through the [`git`](git.md) crate; so far only `CreateProject` uses it, to find the root of the repo a folder is in.
+Git runs through the [`git`](git.md) crate; `CreateProject` uses it to find the root of the repo a folder is in, and `branches.rs` for the branch commands and the git stream.
 
 ## Providers
 
@@ -257,6 +260,7 @@ Schema: v1 `projects`; v2 `threads` (+ index on `project_id`); v3 `thread_events
 | `config` | `HostConfig` |
 | `host` | `Host`: `start`, `connect`, `connect_as`, `shutdown` |
 | `files` | File commands on a project's folder and the files stream's `Watch` |
+| `branches` | Branch commands and the git stream's `HeadWatch` |
 | `policy` | `Caller`, `check`: what each caller may do |
 | `connection` | `Connection`, the handshake, the task serving each client, and thread stream forwarding |
 | `shared` | `Core`, `Shared`: store + `HostState` + event broadcast + harnesses + thread owners behind one lock |
@@ -284,7 +288,8 @@ Schema: v1 `projects`; v2 `threads` (+ index on `project_id`); v3 `thread_events
 
    Then everything live: events and deltas. Falling more than 1024 messages behind gets a fresh snapshot. An unknown thread gets nothing, and a removed thread's stream just ends.
 5. `Subscribe { stream: Files { root } }` starts a `notify` watch on the root for this connection (replacing any earlier one), and `Unsubscribe` or the connection closing drops it. Events are batched for 100 ms, then the changed paths under the root go out as `FilesChanged`; access and content or metadata-only changes are left out, and watcher errors or its rescan flag set `rescan`. On Linux (inotify) the root and each folder this connection lists (`ListDirectory`) get a non-recursive watch, kept until the watch is dropped; elsewhere one recursive watch covers the root and holds no handles on its folders. An unknown root gets no watch.
-6. `Ping` gets `Pong`. A second `Hello` and `Unknown` are ignored.
+6. `Subscribe { stream: Git { root } }` sends `GitHead` at once, then whenever the head changes: a `notify` watch on the git folder's `HEAD` (on the root, for a `.git` to appear, outside a repository). Dropped like a files stream.
+7. `Ping` gets `Pong`. A second `Hello` and `Unknown` are ignored.
 
 The task ends when the client drops its `tx` or the host stops.
 
@@ -316,6 +321,7 @@ The task ends when the client drops its `tx` or the host stops.
 - `Unsubscribe` stopping events
 - projects and threads surviving a restart
 - `BrowseFolders`: visible folders sorted, the drives, a missing or relative path
+- branches: listed, created and switched, the git stream following each change; a folder outside a repository; refused while an agent works in the folder (`tests/threads.rs`)
 - the file commands: creating (nested, never over a file), listing (no `.git`, folders first, hidden flagged), renaming (refusing a taken name, allowing a case-only one), searching; refusing `..` paths, a name with a path, the root itself, a missing entry and an unknown project; on Unix, a symlink leading outside (`Forbidden`, nothing created there)
 - a files stream reporting a new file
 - shutdown closing connections

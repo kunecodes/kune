@@ -273,6 +273,39 @@ async fn a_restart_mid_turn_leaves_the_thread_idle_and_the_turn_interrupted() {
 }
 
 #[tokio::test]
+async fn the_branch_stays_while_an_agent_works_in_the_folder() {
+    let (_dir, host) = holding("Working on it");
+    let mut client = Client::connect(&host).await;
+    let mut watcher = Client::connect(&host).await;
+    let (_root, thread) = fake_thread(&mut client).await;
+    watcher.subscribe().await;
+    client.send_message(thread.id, "hi").await.unwrap();
+    statuses_until(&mut watcher, thread.id, ThreadStatus::Running).await;
+    let root = protocol::FileRoot {
+        project_id: thread.project_id,
+        thread_id: None,
+    };
+    let create = Command::CreateBranch {
+        root,
+        name: "topic".into(),
+    };
+    let error = client.ok(create.clone()).await.unwrap_err();
+    assert_eq!(error.code, ErrorCode::InvalidState);
+    assert!(error.message.contains("working"), "{}", error.message);
+
+    let interrupt = Command::Interrupt {
+        thread_id: thread.id,
+    };
+    client.ok(interrupt).await.unwrap();
+    statuses_until(&mut watcher, thread.id, ThreadStatus::Idle).await;
+    // Whether the folder is a repository or not, it's past the agent now.
+    if let Err(error) = client.ok(create).await {
+        assert!(!error.message.contains("working"), "{}", error.message);
+    }
+    host.shutdown().await;
+}
+
+#[tokio::test]
 async fn a_running_turn_refuses_a_second_message_and_can_be_interrupted() {
     let (_dir, host) = holding("Working on it");
     let mut client = Client::connect(&host).await;

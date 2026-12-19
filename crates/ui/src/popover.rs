@@ -33,6 +33,7 @@ pub struct Popover {
     align: Align,
     offset: Pixels,
     fit: bool,
+    shrink: bool,
     open: Option<bool>,
     on_open_change: Option<OpenChange>,
     dismiss_on_outside_click: bool,
@@ -49,6 +50,7 @@ impl Popover {
             align: Align::Start,
             offset: px(4.),
             fit: false,
+            shrink: false,
             open: None,
             on_open_change: None,
             dismiss_on_outside_click: true,
@@ -93,6 +95,11 @@ impl Popover {
 
     pub fn fit(mut self, fit: bool) -> Self {
         self.fit = fit;
+        self
+    }
+
+    pub fn shrink(mut self, shrink: bool) -> Self {
+        self.shrink = shrink;
         self
     }
 
@@ -194,7 +201,10 @@ impl RenderOnce for Popover {
         div()
             .id(self.id.clone())
             .flex()
-            .flex_none()
+            .map(|this| match self.shrink {
+                true => this.min_w_0(),
+                false => this.flex_none(),
+            })
             .children(self.trigger)
             .child(anchor.probe())
             .on_click({

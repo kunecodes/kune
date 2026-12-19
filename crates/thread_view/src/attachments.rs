@@ -32,6 +32,8 @@ pub(crate) struct Pending {
     pub name: SharedString,
     pub size: u64,
     pub preview: Option<Arc<Image>>,
+    // Once read, to upload again if its draft moves to another host.
+    pub bytes: Option<Arc<Vec<u8>>>,
     pub state: PendingState,
 }
 

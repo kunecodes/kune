@@ -5,7 +5,7 @@ use crate::{
     error::ProtocolError,
     event::{HostEvent, ThreadDelta, ThreadEvent},
     ids::{DeviceId, RequestId, Seq, ThreadId},
-    model::FileRoot,
+    model::{FileRoot, GitHead},
     state::{HostState, ThreadState},
     version::ProtocolVersion,
 };
@@ -85,6 +85,12 @@ pub enum HostMessage {
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         rescan: bool,
     },
+    // Added in 0.26. `None` when the root isn't in a git repository.
+    GitHead {
+        root: FileRoot,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        head: Option<GitHead>,
+    },
     Pong,
     #[serde(other)]
     Unknown,
@@ -99,6 +105,10 @@ pub enum Stream {
     },
     // Added in 0.19. `FilesChanged` while a root's files change; nothing comes first.
     Files {
+        root: FileRoot,
+    },
+    // Added in 0.26. `GitHead` at once, then whenever it changes.
+    Git {
         root: FileRoot,
     },
     #[serde(other)]

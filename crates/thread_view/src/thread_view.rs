@@ -20,6 +20,7 @@ use gpui::{
 use link_preview::LinkPreview;
 use markdown::Markdown;
 use model_picker::ModelPicker;
+use project_picker::ProjectPicker;
 use protocol::{
     Access, Approval, ApprovalDecision, ApprovalId, AttachmentKind, ContentBlock,
     DEFAULT_THREAD_TITLE, Effort, ErrorCode, FileRoot, HarnessId, HarnessInfo, HostPath, Item,
@@ -74,6 +75,8 @@ pub enum ThreadViewEvent {
         project: ProjectRef,
         thread: ThreadRef,
     },
+    // A draft went to another project, maybe on another host.
+    Moved,
 }
 
 #[derive(Clone)]
@@ -382,6 +385,7 @@ pub struct ThreadView {
     dismissed_suggestion: Option<TurnId>,
     chat_layout: ChatLayout,
     focus_handle: FocusHandle,
+    _host_subscriptions: [Subscription; 2],
     _subscriptions: Vec<Subscription>,
 }
 
@@ -453,6 +457,7 @@ impl ThreadView {
     fn build(client: Client, mode: Mode, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let host_store = client.host_store();
         let status = client.status();
+        let _host_subscriptions = Self::observe_host(&host_store, &status, cx);
 
         let list = ListState::new(0, ListAlignment::Bottom, px(1024.));
         list.set_follow_mode(FollowMode::Tail);
@@ -514,16 +519,6 @@ impl ThreadView {
                     this.focus_composer(window, cx);
                 },
             ),
-            cx.observe(&host_store, |this, _, cx| {
-                this.sync_children(cx);
-                this.confirm_sent(cx);
-                this.drain_queue(cx);
-                cx.notify()
-            }),
-            cx.observe(&status, |this, _, cx| {
-                this.drain_queue(cx);
-                cx.notify()
-            }),
             cx.observe_global::<SyncedSettings>(|this, cx| {
                 let submit_on_enter = cx.settings().send_key == SendKey::Enter;
                 (this.composer).update(cx, |input, _| input.set_submit_on_enter(submit_on_enter));
@@ -631,8 +626,99 @@ impl ThreadView {
             dismissed_suggestion: None,
             chat_layout: ChatLayout::read(cx),
             focus_handle: cx.focus_handle(),
+            _host_subscriptions,
             _subscriptions,
         }
+    }
+
+    fn observe_host(
+        host_store: &Entity<HostStore>,
+        status: &Entity<ConnectionStatus>,
+        cx: &mut Context<Self>,
+    ) -> [Subscription; 2] {
+        [
+            cx.observe(host_store, |this, _, cx| {
+                this.sync_children(cx);
+                this.confirm_sent(cx);
+                this.drain_queue(cx);
+                cx.notify()
+            }),
+            cx.observe(status, |this, _, cx| {
+                this.drain_queue(cx);
+                cx.notify()
+            }),
+        ]
+    }
+
+    pub fn move_draft(&mut self, project: ProjectRef, cx: &mut Context<Self>) {
+        if !self.can_move() || self.target() == ThreadTarget::Draft(project) {
+            return;
+        }
+        let Some(client) = Client::for_host(project.host, cx) else {
+            return;
+        };
+        let Mode::Draft(draft) = &mut self.mode else {
+            return;
+        };
+        draft.project_id = project.project;
+        let early = self.prepared.take().map(|_| draft.thread_id);
+        if project.host != self.client.host_id() {
+            // The agent started early there has nothing coming.
+            if let Some(thread_id) = early {
+                self.client.stop_thread(thread_id, cx).detach();
+            }
+            self.set_client(client, cx);
+        }
+        self.error = None;
+        self.prepare(cx);
+        cx.emit(ThreadViewEvent::Moved);
+        cx.notify();
+    }
+
+    // Not while its thread may be on its way to the host.
+    fn can_move(&self) -> bool {
+        matches!(self.mode, Mode::Draft(_)) && !self.sending && self.unconfirmed.is_none()
+    }
+
+    // Attachments are on the host they were uploaded to, so they go up again.
+    fn set_client(&mut self, client: Client, cx: &mut Context<Self>) {
+        self.host_store = client.host_store();
+        self.status = client.status();
+        self._host_subscriptions = Self::observe_host(&self.host_store, &self.status, cx);
+        self.client = client;
+        let read: Vec<_> = (self.attachments.iter_mut())
+            .filter_map(|pending| {
+                let bytes = pending.bytes.clone()?;
+                pending.state = PendingState::Uploading;
+                Some((pending.id, bytes, pending.preview.clone()))
+            })
+            .collect();
+        for (id, bytes, preview) in read {
+            self.upload(id, bytes, preview, cx);
+        }
+    }
+
+    fn project_picker(&self, cx: &mut Context<Self>) -> Option<ProjectPicker> {
+        let (root, _) = self.files(cx)?;
+        let view = cx.entity().downgrade();
+        let picker = ProjectPicker::new("composer-project", self.client.clone(), root).on_switched(
+            move |cx| {
+                view.update(cx, |this, cx| {
+                    // The host ended the agent it had started on the old branch.
+                    this.prepared = None;
+                    this.prepare(cx);
+                })
+                .ok();
+            },
+        );
+        if !self.can_move() {
+            return Some(picker);
+        }
+        let view = cx.entity().downgrade();
+        Some(picker.on_pick(move |project, _, cx| {
+            view.update(cx, |this, cx| this.move_draft(project, cx))
+                .ok();
+        }))
     }
 
     fn open(client: &Client, thread_id: ThreadId, cx: &mut Context<Self>) -> Opened {
@@ -1714,7 +1800,7 @@ impl ThreadView {
                     Ok(bytes) => {
                         let preview = (this.attachments.iter().find(|p| p.id == id))
                             .and_then(|pending| attachments::preview(&pending.name, &bytes));
-                        this.upload(id, bytes, preview, cx);
+                        this.upload(id, Arc::new(bytes), preview, cx);
                     }
                     Err(error) => this.attachment_failed(id, error.into(), cx),
                 })
@@ -1736,7 +1822,7 @@ impl ThreadView {
         };
         let preview = Arc::new(Image::from_bytes(format, bytes.clone()));
         let id = self.add_pending(name, bytes.len() as u64, Some(preview.clone()));
-        self.upload(id, bytes, Some(preview), cx);
+        self.upload(id, Arc::new(bytes), Some(preview), cx);
         self.focus_composer(window, cx);
     }
 
@@ -1748,6 +1834,7 @@ impl ThreadView {
             name: name.into(),
             size,
             preview,
+            bytes: None,
             state: PendingState::Uploading,
         });
         id
@@ -1756,7 +1843,7 @@ impl ThreadView {
     fn upload(
         &mut self,
         id: usize,
-        bytes: Vec<u8>,
+        bytes: Arc<Vec<u8>>,
         preview: Option<Arc<Image>>,
         cx: &mut Context<Self>,
     ) {
@@ -1769,11 +1856,15 @@ impl ThreadView {
             let error = attachments::too_large_error(&pending.name);
             return self.attachment_failed(id, error, cx);
         }
+        pending.bytes = Some(bytes.clone());
         let name = pending.name.to_string();
-        let uploaded = self.client.upload_attachment(name, bytes, cx);
+        let host = self.client.host_id();
+        let uploaded = (self.client).upload_attachment(name, bytes.as_ref().clone(), cx);
         cx.spawn(async move |this, cx| {
             let result = uploaded.await;
             this.update(cx, |this, cx| match result {
+                // The draft moved meanwhile, and the file went along in another upload.
+                _ if this.client.host_id() != host => {}
                 Ok(attachment) => {
                     if let Some(pending) = this.attachments.iter_mut().find(|p| p.id == id) {
                         pending.state = PendingState::Ready(attachment);
@@ -2935,10 +3026,16 @@ impl ThreadView {
         div()
             .flex()
             .items_center()
-            .justify_end()
             .gap(px(2.))
             .pt(px(4.))
             .px(px(4.))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .flex()
+                    .children(self.project_picker(cx)),
+            )
             .children(picker)
             .children(access)
             .children(context)

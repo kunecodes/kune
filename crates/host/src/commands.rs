@@ -6,8 +6,15 @@ use protocol::{
 };
 
 use crate::{
-    HostError, attachments, files, harness::GenerateOptions, images, project_icon, providers,
-    secrets::MAX_SECRET, shared::Shared, thread::ThreadCommand, warm,
+    HostError, attachments,
+    branches::{self, Target},
+    files,
+    harness::GenerateOptions,
+    images, project_icon, providers,
+    secrets::MAX_SECRET,
+    shared::Shared,
+    thread::ThreadCommand,
+    warm,
 };
 
 pub(crate) async fn handle(core: &Shared, command: Command) -> Result<Reply, HostError> {
@@ -212,6 +219,20 @@ pub(crate) async fn handle(core: &Shared, command: Command) -> Result<Reply, Hos
             blocking(move || images::linked(&root, &link))
                 .await?
                 .map_err(HostError::InvalidRequest)
+        }
+        Command::ListBranches { root } => {
+            let root = files::root(core, root).await?;
+            branches::list(&root).await
+        }
+        Command::SwitchBranch { root, name, remote } => {
+            let target = match remote {
+                true => Target::Remote(name),
+                false => Target::Local(name),
+            };
+            branches::switch(core, root, target).await
+        }
+        Command::CreateBranch { root, name } => {
+            branches::switch(core, root, Target::New(name)).await
         }
         Command::Unknown => Err(HostError::Unsupported("unknown command".into())),
     }
