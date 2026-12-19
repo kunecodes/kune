@@ -54,6 +54,7 @@ pub(crate) fn check(caller: Caller, command: &Command) -> Result<(), HostError> 
         | Command::CreateEntry { .. }
         | Command::RenameEntry { .. }
         | Command::TrashEntry { .. }
+        | Command::GetImage { .. }
         | Command::Unknown => Ok(()),
     }
 }
@@ -194,6 +195,10 @@ mod tests {
             Command::TrashEntry {
                 root,
                 path: "old.rs".into(),
+            },
+            Command::GetImage {
+                root,
+                link: "logo.png".into(),
             },
             Command::Unknown,
         ]

@@ -38,7 +38,7 @@ use crate::{
     Interrupt, StopSession,
     access::{self, Flip},
     arrival::{self, Arrivals, CardMotion},
-    attachments::{self, Pending, PendingState, Thumbnail, Thumbnails},
+    attachments::{self, ImageRef, Pending, PendingState, Thumbnail, Thumbnails},
     blocks::{self, Block, Fold, Folds},
     command_menu::{self, CommandMenu, Entry, Kind, MenuEvent, SKILL_ICON},
     composer::{self, SendMode, Shape},
@@ -117,22 +117,41 @@ struct Shown {
 
 type Tail = (usize, Option<(ItemId, ItemStatus)>);
 
-// The images an item shows, as the host keeps them, each with what the viewer calls it.
-fn item_images(item: &Item) -> Vec<(HostPath, SharedString)> {
+// The images an item shows, each with what the viewer calls it.
+fn item_images(item: &Item) -> Vec<(ImageRef, SharedString)> {
     if let ItemKind::UserMessage { content } = &item.kind {
         return (content.iter())
             .filter_map(|block| match block {
                 ContentBlock::Attachment(attachment)
                     if attachment.kind == AttachmentKind::Image =>
                 {
-                    Some((attachment.path.clone(), attachment.name.clone().into()))
+                    let image = ImageRef::Stored(attachment.path.clone());
+                    Some((image, attachment.name.clone().into()))
                 }
                 _ => None,
             })
             .collect();
     }
+    if let ItemKind::AssistantMessage { text } = &item.kind {
+        if !text.contains("![") {
+            return Vec::new();
+        }
+        return linked_images(item.id, &markdown::parse(text));
+    }
     (tools::shown_image(item).into_iter())
-        .map(|image| (image.path, image.caption.unwrap_or(image.name).into()))
+        .map(|shown| (shown.image, shown.caption.unwrap_or(shown.name).into()))
+        .collect()
+}
+
+fn linked_images<'a>(
+    item: ItemId,
+    blocks: impl IntoIterator<Item = &'a markdown::Block>,
+) -> Vec<(ImageRef, SharedString)> {
+    (markdown::images(blocks).into_iter())
+        .map(|link| {
+            let name = attachments::link_name(&link);
+            (ImageRef::Linked(item, link.url), name)
+        })
         .collect()
 }
 
@@ -144,8 +163,8 @@ struct Viewer {
 
 enum ViewerImage {
     // On the host, in `thumbnails` once it's here.
-    Stored {
-        path: HostPath,
+    Remote {
+        image: ImageRef,
         name: SharedString,
     },
     Local {
@@ -1137,8 +1156,8 @@ impl ThreadView {
             if let (PendingState::Ready(attachment), Some(preview)) =
                 (&pending.state, &pending.preview)
             {
-                (self.thumbnails)
-                    .insert(attachment.path.clone(), Thumbnail::Ready(preview.clone()));
+                let stored = ImageRef::Stored(attachment.path.clone());
+                (self.thumbnails).insert(stored, Thumbnail::Ready(preview.clone()));
             }
         }
         self.composer
@@ -1779,34 +1798,55 @@ impl ThreadView {
         let Some(Block::Item(item_ix)) = self.blocks.get(ix) else {
             return;
         };
-        let Some(store) = self.store() else {
+        let Some(store) = self.store().cloned() else {
             return;
         };
         let Some(item) = store.read(cx).items().get(*item_ix) else {
             return;
         };
-        for (path, _) in item_images(item) {
-            self.load_thumbnail(path, cx);
+        let images = match &item.kind {
+            // Already parsed, which matters for one that's streaming in.
+            ItemKind::AssistantMessage { text } => {
+                let markdown = self.markdown.entry(item.id).or_default();
+                markdown.set_source(text, item.status == ItemStatus::InProgress);
+                linked_images(item.id, markdown.blocks())
+            }
+            _ => item_images(item),
+        };
+        for (image, _) in images {
+            self.load_thumbnail(image, cx);
         }
     }
 
-    fn load_thumbnail(&mut self, path: HostPath, cx: &mut Context<Self>) {
-        if self.thumbnails.contains_key(&path) {
+    fn load_thumbnail(&mut self, image: ImageRef, cx: &mut Context<Self>) {
+        if self.thumbnails.contains_key(&image) {
             return;
         }
-        self.thumbnails.insert(path.clone(), Thumbnail::Loading);
-        let image = self.client.attachment_image(path.clone(), cx);
+        let loading = match &image {
+            ImageRef::Stored(path) => {
+                let loading = self.client.attachment_image(path.clone(), cx);
+                cx.spawn(async move |_, _| Ok(loading.await?.map(Thumbnail::Ready)))
+            }
+            ImageRef::Linked(_, url) => {
+                let Some((root, _)) = self.files(cx) else {
+                    return;
+                };
+                let loading = self.client.linked_image(root, url.to_string(), cx);
+                cx.spawn(async move |_, _| Ok(loading.await?.map(Thumbnail::Linked)))
+            }
+        };
+        self.thumbnails.insert(image.clone(), Thumbnail::Loading);
         cx.spawn(async move |this, cx| {
-            let thumbnail = match image.await {
-                Ok(Some(image)) => Thumbnail::Ready(image),
-                Ok(None) => Thumbnail::Failed,
+            let loaded: Result<_, client::ClientError> = loading.await;
+            let thumbnail = match loaded {
+                Ok(thumbnail) => thumbnail.unwrap_or(Thumbnail::Failed),
                 Err(err) => {
-                    tracing::warn!(%path, "couldn't load an attached image: {err}");
+                    tracing::warn!(?image, "couldn't load an image: {err}");
                     Thumbnail::Failed
                 }
             };
             this.update(cx, |this, cx| {
-                this.thumbnails.insert(path, thumbnail);
+                this.thumbnails.insert(image, thumbnail);
                 cx.notify();
             })
             .ok();
@@ -1820,23 +1860,31 @@ impl ThreadView {
             .map(|viewer| viewer.index)
     }
 
-    // Among every image in the thread, sent or shown by the agent.
     pub fn view_image(&mut self, path: HostPath, cx: &mut Context<Self>) {
+        self.view(&ImageRef::Stored(path), cx);
+    }
+
+    // Among every image in the thread, sent or shown by the agent. Files its messages link to
+    // are only in it once loaded: they may well be gone by now.
+    pub(crate) fn view(&mut self, image: &ImageRef, cx: &mut Context<Self>) {
         let Some(store) = self.store() else {
             return;
         };
-        let stored: Vec<(HostPath, SharedString)> = (store.read(cx).items().iter())
+        let shown: Vec<(ImageRef, SharedString)> = (store.read(cx).items().iter())
             .flat_map(item_images)
-            .filter(|(path, _)| !matches!(self.thumbnails.get(path), Some(Thumbnail::Failed)))
+            .filter(|(image, _)| match (image, self.thumbnails.get(image)) {
+                (ImageRef::Stored(_), thumbnail) => !matches!(thumbnail, Some(Thumbnail::Failed)),
+                (ImageRef::Linked(..), thumbnail) => thumbnail.is_some_and(|t| t.image().is_some()),
+            })
             .collect();
-        let Some(index) = stored.iter().position(|(stored, _)| *stored == path) else {
+        let Some(index) = shown.iter().position(|(shown, _)| shown == image) else {
             return;
         };
-        for (path, _) in &stored {
-            self.load_thumbnail(path.clone(), cx);
+        for (image, _) in &shown {
+            self.load_thumbnail(image.clone(), cx);
         }
-        let images = (stored.into_iter())
-            .map(|(path, name)| ViewerImage::Stored { path, name })
+        let images = (shown.into_iter())
+            .map(|(image, name)| ViewerImage::Remote { image, name })
             .collect();
         self.open_viewer(images, index, cx);
     }
@@ -1870,11 +1918,10 @@ impl ThreadView {
         let viewer = self.viewer.as_ref()?;
         let images = (viewer.images.iter())
             .map(|image| match image {
-                ViewerImage::Stored { path, name } => LightboxImage {
-                    image: match self.thumbnails.get(path) {
-                        Some(Thumbnail::Ready(image)) => Some(image.clone()),
-                        _ => None,
-                    },
+                ViewerImage::Remote { image, name } => LightboxImage {
+                    image: (self.thumbnails.get(image))
+                        .and_then(Thumbnail::image)
+                        .cloned(),
                     name: name.clone(),
                 },
                 ViewerImage::Local { image, name } => LightboxImage {

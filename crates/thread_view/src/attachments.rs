@@ -1,10 +1,12 @@
 use std::{collections::HashMap, io::Cursor, path::Path, sync::Arc};
 
+use client::LinkedImage;
 use gpui::{
     AnyElement, App, Context, ElementId, Image, ImageFormat, InteractiveElement, IntoElement,
     ObjectFit, ParentElement, Pixels, SharedString, StatefulInteractiveElement, Styled,
     StyledImage, div, img, prelude::FluentBuilder, px, white,
 };
+use markdown::ImageLink;
 use protocol::{Attachment, AttachmentKind, HostPath, ItemId, MAX_ATTACHMENT};
 use theme::ActiveTheme;
 use ui::{Color, Icon, IconName, IconSize, Spinner, Text, TextSize, Tooltip, TooltipExt};
@@ -50,13 +52,35 @@ impl Pending {
     }
 }
 
+// An image on the host.
+#[derive(Clone, PartialEq, Eq, Hash, Debug)]
+pub(crate) enum ImageRef {
+    // In the attachments, where it never changes.
+    Stored(HostPath),
+    // A file a message's markdown links to. Loaded for each message: an agent may draw it again
+    // for the next one.
+    Linked(ItemId, SharedString),
+}
+
 pub(crate) enum Thumbnail {
     Loading,
     Ready(Arc<Image>),
+    // With its own size in pixels, which only the file itself says.
+    Linked(LinkedImage),
     Failed,
 }
 
-pub(crate) type Thumbnails = HashMap<HostPath, Thumbnail>;
+impl Thumbnail {
+    pub fn image(&self) -> Option<&Arc<Image>> {
+        match self {
+            Thumbnail::Ready(image) => Some(image),
+            Thumbnail::Linked(linked) => Some(&linked.image),
+            Thumbnail::Loading | Thumbnail::Failed => None,
+        }
+    }
+}
+
+pub(crate) type Thumbnails = HashMap<ImageRef, Thumbnail>;
 
 pub(crate) fn too_large(size: u64) -> bool {
     size > MAX_ATTACHMENT
@@ -220,14 +244,16 @@ pub(crate) fn message_attachments(
         .justify_end()
         .gap(GAP)
         .children(attachments.iter().map(|attachment| {
+            let stored = ImageRef::Stored(attachment.path.clone());
+            let thumbnail = thumbnails.get(&stored);
             let viewable = attachment.kind == AttachmentKind::Image
-                && !matches!(thumbnails.get(&attachment.path), Some(Thumbnail::Failed));
+                && !matches!(thumbnail, Some(Thumbnail::Failed));
             let tile = match attachment.kind {
                 AttachmentKind::Image => {
-                    let state = match thumbnails.get(&attachment.path) {
-                        Some(Thumbnail::Ready(image)) => ImageState::Ready(image.clone()),
-                        Some(Thumbnail::Failed) => ImageState::Failed,
-                        Some(Thumbnail::Loading) | None => ImageState::Loading,
+                    let state = match (thumbnail, thumbnail.and_then(Thumbnail::image)) {
+                        (_, Some(image)) => ImageState::Ready(image.clone()),
+                        (Some(Thumbnail::Failed), _) => ImageState::Failed,
+                        _ => ImageState::Loading,
                     };
                     image_tile(state, THUMBNAIL, false, cx)
                 }
@@ -253,19 +279,50 @@ pub(crate) fn message_attachments(
                     this.with_tooltip(Tooltip::new(attachment.name.clone()))
                 })
                 .when(viewable, |this| {
-                    let path = attachment.path.clone();
-                    this.cursor_pointer().on_click(
-                        cx.listener(move |this, _, _, cx| this.view_image(path.clone(), cx)),
-                    )
+                    this.cursor_pointer()
+                        .on_click(cx.listener(move |this, _, _, cx| this.view(&stored, cx)))
                 })
         }))
         .into_any_element()
 }
 
+// An image in an agent's message, once it's here. Its `number` in the message tells apart two of
+// the same file.
+pub(crate) fn linked_image(
+    item: ItemId,
+    number: usize,
+    link: &ImageLink,
+    thumbnails: &Thumbnails,
+    viewing: bool,
+    cx: &Context<ThreadView>,
+) -> Option<AnyElement> {
+    let image = ImageRef::Linked(item, link.url.clone());
+    let Some(Thumbnail::Linked(linked)) = thumbnails.get(&image) else {
+        return None;
+    };
+    let shown = ShownImage {
+        image,
+        name: link_name(link).to_string(),
+        caption: None,
+        width: linked.width as f32,
+        height: linked.height as f32,
+    };
+    let id = format!("{item}-{number}");
+    Some(shown_image(id, shown, thumbnails, viewing, cx))
+}
+
+pub(crate) fn link_name(link: &ImageLink) -> SharedString {
+    if !link.alt.is_empty() {
+        return link.alt.clone();
+    }
+    let file = link.url.rsplit(['/', '\\']).next().unwrap_or_default();
+    file.to_owned().into()
+}
+
 // An image the agent showed (`show_image`) or generated, over its caption. Its size is known
 // before it loads, so the timeline doesn't move once it has.
 pub(crate) fn shown_image(
-    id: ItemId,
+    id: impl std::fmt::Display,
     shown: ShownImage,
     thumbnails: &Thumbnails,
     viewing: bool,
@@ -273,7 +330,7 @@ pub(crate) fn shown_image(
 ) -> AnyElement {
     let colors = &cx.theme().colors;
     let ratio = shown.width / shown.height;
-    let thumbnail = thumbnails.get(&shown.path);
+    let thumbnail = thumbnails.get(&shown.image);
     let failed = matches!(thumbnail, Some(Thumbnail::Failed));
     let broken = || {
         div()
@@ -288,8 +345,8 @@ pub(crate) fn shown_image(
             )
             .into_any_element()
     };
-    let content = match thumbnail {
-        Some(Thumbnail::Ready(image)) => Some(
+    let content = match thumbnail.and_then(Thumbnail::image) {
+        Some(image) => Some(
             img(image.clone())
                 .id(ElementId::Name(format!("shown-image-{id}-picture").into()))
                 .absolute()
@@ -303,11 +360,10 @@ pub(crate) fn shown_image(
                 .with_fallback(broken)
                 .into_any_element(),
         ),
-        Some(Thumbnail::Failed) => Some(broken()),
-        Some(Thumbnail::Loading) | None => None,
+        None => failed.then(broken),
     };
     let selector = SharedString::from(format!("shown-image-{id}"));
-    let path = shown.path;
+    let image = shown.image;
     let tile = div()
         .id(ElementId::Name(selector.clone()))
         .debug_selector(move || selector.to_string())
@@ -326,7 +382,7 @@ pub(crate) fn shown_image(
         .when(!viewing, |this| this.with_tooltip(Tooltip::new(shown.name)))
         .when(!failed, |this| {
             this.cursor_pointer()
-                .on_click(cx.listener(move |this, _, _, cx| this.view_image(path.clone(), cx)))
+                .on_click(cx.listener(move |this, _, _, cx| this.view(&image, cx)))
         });
     div()
         .flex()

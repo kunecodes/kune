@@ -6,7 +6,7 @@ use protocol::{
 };
 
 use crate::{
-    HostError, attachments, files, git, harness::GenerateOptions, project_icon, providers,
+    HostError, attachments, files, git, harness::GenerateOptions, images, project_icon, providers,
     secrets::MAX_SECRET, shared::Shared, thread::ThreadCommand, warm,
 };
 
@@ -206,6 +206,12 @@ pub(crate) async fn handle(core: &Shared, command: Command) -> Result<Reply, Hos
         Command::TrashEntry { root, path } => {
             let root = files::root(core, root).await?;
             blocking(move || files::trash(&root, &path)).await?
+        }
+        Command::GetImage { root, link } => {
+            let root = files::root(core, root).await?;
+            blocking(move || images::linked(&root, &link))
+                .await?
+                .map_err(HostError::InvalidRequest)
         }
         Command::Unknown => Err(HostError::Unsupported("unknown command".into())),
     }

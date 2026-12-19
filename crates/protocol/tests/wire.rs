@@ -84,7 +84,7 @@ fn golden_client_messages() {
         },
         json!({
             "type": "hello",
-            "version": { "major": 0, "minor": 24 },
+            "version": { "major": 0, "minor": 25 },
             "device_id": ID_1,
             "client_name": "MacBook",
             "client_version": "0.1.0",
@@ -238,6 +238,20 @@ fn golden_client_messages() {
         }),
     );
     golden(
+        Command::GetImage {
+            root: FileRoot {
+                project_id: PROJECT,
+                thread_id: None,
+            },
+            link: "assets/logo.svg".into(),
+        },
+        json!({
+            "type": "get_image",
+            "root": { "project_id": ID_2 },
+            "link": "assets/logo.svg",
+        }),
+    );
+    golden(
         ClientMessage::Subscribe {
             stream: Stream::Files {
                 root: FileRoot {
@@ -282,7 +296,7 @@ fn golden_host_messages() {
         },
         json!({
             "type": "welcome",
-            "version": { "major": 0, "minor": 24 },
+            "version": { "major": 0, "minor": 25 },
             "host_id": ID_2,
             "host_name": "Studio",
             "host_version": "0.1.0",
@@ -1061,6 +1075,12 @@ fn every_message_round_trips() {
         response(Reply::AttachmentData {
             media_type: "image/png".into(),
             data: "iVBORw0K".into(),
+        }),
+        response(Reply::Image {
+            media_type: "image/png".into(),
+            data: "iVBORw0K".into(),
+            width: 640,
+            height: 480,
         }),
         response(Reply::Text {
             text: "Fix the build".into(),

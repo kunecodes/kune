@@ -43,6 +43,15 @@ pub struct Folders {
     pub roots: Vec<HostPath>,
 }
 
+// An image file an agent's markdown links to, from `linked_image`.
+#[derive(Clone, Debug)]
+pub struct LinkedImage {
+    pub image: Arc<Image>,
+    // Its own size, in pixels.
+    pub width: u32,
+    pub height: u32,
+}
+
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub enum ConnectionStatus {
     Connecting,
@@ -707,14 +716,34 @@ impl Client {
             let Reply::AttachmentData { media_type, data } = request.await? else {
                 return Err(ClientError::UnexpectedReply);
             };
-            let Some(format) = ImageFormat::from_mime_type(&media_type) else {
-                return Ok(None);
+            decode_image(&media_type, data, cx).await
+        })
+    }
+
+    // `None` if it's not a format GPUI draws.
+    pub fn linked_image(
+        &self,
+        root: FileRoot,
+        link: String,
+        cx: &App,
+    ) -> Task<Result<Option<LinkedImage>, ClientError>> {
+        let request = self.request(Command::GetImage { root, link }, cx);
+        cx.spawn(async move |cx| {
+            let Reply::Image {
+                media_type,
+                data,
+                width,
+                height,
+            } = request.await?
+            else {
+                return Err(ClientError::UnexpectedReply);
             };
-            let decode = async move { BASE64_STANDARD.decode(data) };
-            match cx.background_spawn(decode).await {
-                Ok(bytes) => Ok(Some(Arc::new(Image::from_bytes(format, bytes)))),
-                Err(_) => Err(ClientError::UnexpectedReply),
-            }
+            let image = decode_image(&media_type, data, cx).await?;
+            Ok(image.map(|image| LinkedImage {
+                image,
+                width,
+                height,
+            }))
         })
     }
 
@@ -731,6 +760,21 @@ impl Client {
 
 fn ok(reply: Reply) -> Option<()> {
     matches!(reply, Reply::Ok).then_some(())
+}
+
+async fn decode_image(
+    media_type: &str,
+    data: String,
+    cx: &AsyncApp,
+) -> Result<Option<Arc<Image>>, ClientError> {
+    let Some(format) = ImageFormat::from_mime_type(media_type) else {
+        return Ok(None);
+    };
+    let decode = async move { BASE64_STANDARD.decode(data) };
+    match cx.background_spawn(decode).await {
+        Ok(bytes) => Ok(Some(Arc::new(Image::from_bytes(format, bytes)))),
+        Err(_) => Err(ClientError::UnexpectedReply),
+    }
 }
 
 fn decode_icon(project_id: ProjectId, icon: ProjectIcon) -> Option<Arc<Image>> {

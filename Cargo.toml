@@ -25,6 +25,7 @@ interprocess = "2.4.11"
 jiff = "0.2.46"
 keyring = "4.2.0"
 notify = "8"
+percent-encoding = "2.3.2"
 pulldown-cmark = { version = "0.13.6", default-features = false }
 rand_core = "0.10"
 rusqlite = { version = "0.44.0", features = ["bundled"] }

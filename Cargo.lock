@@ -2725,6 +2725,7 @@ dependencies = [
  "imagesize",
  "mcp",
  "notify",
+ "percent-encoding",
  "protocol",
  "rusqlite",
  "rustls",

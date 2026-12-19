@@ -3,7 +3,7 @@ use std::{mem, ops::Range};
 use gpui::SharedString;
 use pulldown_cmark::{
     Alignment as CmarkAlignment, CodeBlockKind, Event, HeadingLevel, Options, Parser, Tag, TagEnd,
-    TextMergeStream,
+    TextMergeWithOffset,
 };
 
 use crate::highlight::Token;
@@ -26,6 +26,13 @@ pub struct Span {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Link {
     pub range: Range<usize>,
+    pub url: SharedString,
+}
+
+// A picture in a file on the agent's machine: `url` is a path or a `file://` URL.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ImageLink {
+    pub alt: SharedString,
     pub url: SharedString,
 }
 
@@ -53,6 +60,7 @@ pub struct ListItem {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Block {
     Paragraph(Inline),
+    Image(ImageLink),
     Heading {
         level: u8,
         content: Inline,
@@ -80,10 +88,57 @@ pub fn parse(source: &str) -> Vec<Block> {
     let options =
         Options::ENABLE_TABLES | Options::ENABLE_STRIKETHROUGH | Options::ENABLE_TASKLISTS;
     let mut builder = Builder::default();
-    for event in TextMergeStream::new(Parser::new_ext(source, options)) {
-        builder.event(event);
+    let events = Parser::new_ext(source, options).into_offset_iter();
+    for (event, range) in TextMergeWithOffset::new(events) {
+        builder.event(event, &source[range]);
     }
     builder.finish()
+}
+
+pub fn images<'a>(blocks: impl IntoIterator<Item = &'a Block>) -> Vec<ImageLink> {
+    let mut found = Vec::new();
+    for block in blocks {
+        match block {
+            Block::Image(image) => found.push(image.clone()),
+            Block::List { items, .. } => {
+                found.extend(items.iter().flat_map(|item| images(&item.blocks)))
+            }
+            Block::Quote(blocks) => found.extend(images(blocks)),
+            _ => {}
+        }
+    }
+    found
+}
+
+// Pictures on the web stay links: loading one tells its server whatever an agent was talked
+// into putting in the URL.
+fn is_file(url: &str) -> bool {
+    if url.is_empty() || url.starts_with("//") || url.starts_with(r"\\") {
+        return false;
+    }
+    let scheme = url.split_once(':').map(|(scheme, _)| scheme);
+    let scheme = scheme.filter(|s| {
+        s.chars()
+            .all(|c| c.is_ascii_alphanumeric() || "+-.".contains(c))
+    });
+    scheme.is_none_or(|scheme| scheme.len() == 1 || scheme.eq_ignore_ascii_case("file"))
+}
+
+// Markdown reads the backslashes of `C:\app\.out\a.png` as escapes; this has them all.
+// `markup` is the whole image.
+fn windows_path<'a>(markup: &'a str, url: &str) -> Option<&'a str> {
+    if !matches!(url.as_bytes(), [drive, b':', ..] if drive.is_ascii_alphabetic()) {
+        return None;
+    }
+    let (_, rest) = markup.rsplit_once("](")?;
+    let rest = rest.trim_start();
+    match rest.strip_prefix('<') {
+        Some(rest) => rest.split('>').next(),
+        None => match rest.split_once(char::is_whitespace) {
+            Some((path, _)) => Some(path),
+            None => rest.strip_suffix(')'),
+        },
+    }
 }
 
 #[derive(Default)]
@@ -95,6 +150,9 @@ struct InlineBuilder {
     italic: u32,
     strikethrough: u32,
     open_links: Vec<(usize, String)>,
+    // Also in `links`, for where a picture can't go: headings and table cells.
+    images: Vec<Link>,
+    open_images: usize,
 }
 
 impl InlineBuilder {
@@ -165,12 +223,79 @@ impl InlineBuilder {
         }
     }
 
+    fn start_image(&mut self, url: &str) {
+        self.open_images += 1;
+        self.start_link(url);
+    }
+
+    fn end_image(&mut self) {
+        self.open_images = self.open_images.saturating_sub(1);
+        if self.open_images == 0
+            && let Some((start, url)) = self.open_links.last()
+            && is_file(url)
+        {
+            self.images.push(Link {
+                range: *start..self.text.len(),
+                url: url.clone().into(),
+            });
+        }
+        self.end_link();
+    }
+
+    // The paragraph, split around its images.
+    fn paragraphs(mut self) -> Vec<Block> {
+        let images = mem::take(&mut self.images);
+        let inline = self.finish();
+        if images.is_empty() {
+            return vec![Block::Paragraph(inline)];
+        }
+        let mut blocks = Vec::new();
+        let mut from = 0;
+        for Link { range, url } in images {
+            blocks.extend(inline.slice(from..range.start).map(Block::Paragraph));
+            from = range.end;
+            let alt = inline.text[range].to_owned().into();
+            blocks.push(Block::Image(ImageLink { alt, url }));
+        }
+        blocks.extend(inline.slice(from..inline.text.len()).map(Block::Paragraph));
+        blocks
+    }
+
     fn finish(self) -> Inline {
         Inline {
             text: self.text.into(),
             spans: self.spans,
             links: self.links,
         }
+    }
+}
+
+impl Inline {
+    // A part of it without the space around it; `None` if that's all there is.
+    fn slice(&self, range: Range<usize>) -> Option<Inline> {
+        let text = &self.text[range.clone()];
+        let start = range.start + text.len() - text.trim_start().len();
+        let text = text.trim();
+        let end = start + text.len();
+        let clip = |range: &Range<usize>| {
+            let clipped = range.start.max(start)..range.end.min(end);
+            (clipped.start < clipped.end).then(|| clipped.start - start..clipped.end - start)
+        };
+        (!text.is_empty()).then(|| Inline {
+            text: text.to_owned().into(),
+            spans: (self.spans.iter())
+                .filter_map(|span| {
+                    let style = span.style;
+                    clip(&span.range).map(|range| Span { range, style })
+                })
+                .collect(),
+            links: (self.links.iter())
+                .filter_map(|link| {
+                    let url = link.url.clone();
+                    clip(&link.range).map(|range| Link { range, url })
+                })
+                .collect(),
+        })
     }
 }
 
@@ -250,8 +375,13 @@ struct Builder {
 }
 
 impl Builder {
-    fn event(&mut self, event: Event) {
+    // `markup` is the event's source: for a start, up to its end.
+    fn event(&mut self, event: Event, markup: &str) {
         match event {
+            Event::Start(Tag::Image { dest_url, .. }) => {
+                let url = windows_path(markup, &dest_url).unwrap_or(&dest_url);
+                self.inline().start_image(url)
+            }
             Event::Start(tag) => self.start(tag),
             Event::End(tag) => self.end(tag),
             Event::Text(text) => {
@@ -340,9 +470,7 @@ impl Builder {
             Tag::Emphasis => self.inline().italic += 1,
             Tag::Strong => self.inline().bold += 1,
             Tag::Strikethrough => self.inline().strikethrough += 1,
-            Tag::Link { dest_url, .. } | Tag::Image { dest_url, .. } => {
-                self.inline().start_link(&dest_url)
-            }
+            Tag::Link { dest_url, .. } => self.inline().start_link(&dest_url),
             _ => {}
         }
     }
@@ -420,7 +548,8 @@ impl Builder {
             TagEnd::Emphasis => self.inline().italic -= 1,
             TagEnd::Strong => self.inline().bold -= 1,
             TagEnd::Strikethrough => self.inline().strikethrough -= 1,
-            TagEnd::Link | TagEnd::Image => self.inline().end_link(),
+            TagEnd::Link => self.inline().end_link(),
+            TagEnd::Image => self.inline().end_image(),
             _ => {}
         }
     }
@@ -442,13 +571,19 @@ impl Builder {
         let Some((leaf, inline)) = self.inline.take() else {
             return;
         };
-        let content = inline.finish();
         match leaf {
-            Leaf::Paragraph => self.push_block(Block::Paragraph(content)),
-            Leaf::Heading(level) => self.push_block(Block::Heading { level, content }),
+            Leaf::Paragraph => {
+                for block in inline.paragraphs() {
+                    self.push_block(block);
+                }
+            }
+            Leaf::Heading(level) => {
+                let content = inline.finish();
+                self.push_block(Block::Heading { level, content })
+            }
             Leaf::Cell => {
                 if let Some(Frame::Table { row, .. }) = self.frames.last_mut() {
-                    row.push(content);
+                    row.push(inline.finish());
                 }
             }
         }
@@ -559,6 +694,67 @@ mod tests {
                 ("https://b.dev/x_(y)", "https://b.dev/x_(y)")
             ]
         );
+    }
+
+    fn image(alt: &str, url: &str) -> Block {
+        Block::Image(ImageLink {
+            alt: alt.to_owned().into(),
+            url: url.to_owned().into(),
+        })
+    }
+
+    #[test]
+    fn images_in_files_are_blocks_of_their_own() {
+        assert_eq!(
+            parse("![Kune logo](assets/logo.svg)"),
+            [image("Kune logo", "assets/logo.svg")]
+        );
+        let blocks =
+            parse("Before **b** ![](a.png)![two](<b c.png> \"t\") after [x](https://x.dev)");
+        assert_eq!(paragraph(&blocks).text.as_ref(), "Before b");
+        assert_eq!(blocks[1..3], [image("", "a.png"), image("two", "b c.png")]);
+        let after = paragraph(&blocks[3..]);
+        assert_eq!(after.text.as_ref(), "after x");
+        assert_eq!(after.links[0].range, 6..7);
+        assert_eq!(after.spans[0].range, 6..7);
+
+        let linked = parse("[![a ![b](b.png)](a.png)](https://x.dev)");
+        assert_eq!(linked, [image("a b", "a.png")]);
+        let nested = parse("- one ![a](a.png)\n\n> ![b](b.png)");
+        let urls: Vec<_> = images(&nested).into_iter().map(|i| i.url).collect();
+        assert_eq!(urls, ["a.png", "b.png"]);
+    }
+
+    #[test]
+    fn images_take_every_kind_of_path() {
+        for (url, path) in [
+            ("/home/me/a.png", "/home/me/a.png"),
+            ("C:/app/a.png", "C:/app/a.png"),
+            ("/C:/app/a.png", "/C:/app/a.png"),
+            ("file:///C:/app/a.png", "file:///C:/app/a.png"),
+            (r"C:\app\.out\_a(1).png", r"C:\app\.out\_a(1).png"),
+            (r"<C:\my app\.out\a.png>", r"C:\my app\.out\a.png"),
+            (r#"C:\app\.out\a.png "Title""#, r"C:\app\.out\a.png"),
+            (r"C:\.out\a.png", r"C:\.out\a.png"),
+        ] {
+            assert_eq!(parse(&format!("![a]({url})")), [image("a", path)]);
+        }
+    }
+
+    #[test]
+    fn images_elsewhere_stay_links() {
+        for url in [
+            "https://a.dev/a.png",
+            "//a.dev/a.png",
+            "data:image/png;base64,iVBO",
+        ] {
+            let blocks = parse(&format!("see ![a]({url}) there"));
+            let inline = paragraph(&blocks);
+            assert_eq!(inline.text.as_ref(), "see a there");
+            assert_eq!(inline.links[0].url.as_ref(), url);
+        }
+        let heading = parse("# ![a](a.png)");
+        assert!(matches!(&heading[0], Block::Heading { content, .. } if content.links.len() == 1));
     }
 
     #[test]

@@ -11,7 +11,7 @@ use gpui::{
     StatefulInteractiveElement, Styled, Transformation, canvas, div, linear_color_stop,
     linear_gradient, prelude::FluentBuilder, px, radians, relative, transparent_black,
 };
-use markdown::{Markdown, MarkdownStyle, render_markdown_in};
+use markdown::{ImageLink, Markdown, MarkdownStyle, render_markdown_in};
 use protocol::{
     Attachment, Compaction, ContentBlock, Item, ItemId, ItemKind, ItemStatus, Timestamp, ToolCall,
     ToolKind, TurnId,
@@ -151,7 +151,7 @@ pub(crate) fn render_block(
             match &item.kind {
                 ItemKind::UserMessage { content } => user_message(item, content, timeline, cx),
                 ItemKind::AssistantMessage { .. } => {
-                    assistant_message(item, markdown, timeline.selection, cx)
+                    assistant_message(item, markdown, timeline, cx)
                 }
                 ItemKind::Reasoning { text } => reasoning(item, text, markdown, timeline, cx),
                 ItemKind::ToolCall(call) => tool_call(item, call, markdown, timeline, cx),
@@ -1226,6 +1226,7 @@ fn waited_body(
                     format!("markdown-{id}"),
                     MarkdownStyle::default(),
                     timeline.selection,
+                    &|_, _| None,
                     cx,
                 ),
                 None => text(answer, colors.text).into_any_element(),
@@ -1711,6 +1712,7 @@ fn reasoning(
                     format!("markdown-{}", item.id),
                     style,
                     timeline.selection,
+                    &|_, _| None,
                     cx,
                 ))
                 .into_any_element()
@@ -2028,9 +2030,13 @@ fn user_message(
 fn assistant_message(
     item: &Item,
     markdown: Option<&Markdown>,
-    selection: &TextSelection,
-    cx: &App,
+    timeline: &Timeline,
+    cx: &Context<ThreadView>,
 ) -> AnyElement {
+    let draw_image = |number: usize, link: &ImageLink| {
+        let (thumbnails, viewing) = (timeline.thumbnails, timeline.viewing);
+        attachments::linked_image(item.id, number, link, thumbnails, viewing, cx)
+    };
     div()
         .flex()
         .flex_col()
@@ -2043,7 +2049,8 @@ fn assistant_message(
                 MarkdownStyle {
                     text_size: message_font_size(cx),
                 },
-                selection,
+                timeline.selection,
+                &draw_image,
                 cx,
             )
         }))

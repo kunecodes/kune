@@ -2,9 +2,11 @@ use std::ops::{AddAssign, Range};
 
 use diff::Diff;
 use protocol::{
-    HarnessId, HostPath, Item, ItemKind, ItemStatus, ThreadStatus, Timestamp, ToolCall, ToolKind,
+    HarnessId, Item, ItemKind, ItemStatus, ThreadStatus, Timestamp, ToolCall, ToolKind,
 };
 use serde_json::Value;
+
+use crate::attachments::ImageRef;
 
 /// Lines a call added and removed.
 #[derive(Clone, Copy, Default, PartialEq, Eq, Debug)]
@@ -136,8 +138,7 @@ pub(crate) fn kune_tool(call: &ToolCall) -> Option<Wording> {
 /// there, and for other items.
 #[derive(Clone, PartialEq, Debug)]
 pub(crate) struct ShownImage {
-    /// The host's copy.
-    pub path: HostPath,
+    pub image: ImageRef,
     pub name: String,
     pub caption: Option<String>,
     pub width: f32,
@@ -156,7 +157,7 @@ pub(crate) fn shown_image(item: &Item) -> Option<ShownImage> {
     let image = &answer["image"];
     let side = |side: &Value| side.as_f64().filter(|side| *side >= 1.);
     Some(ShownImage {
-        path: image["path"].as_str()?.into(),
+        image: ImageRef::Stored(image["path"].as_str()?.into()),
         name: image["name"].as_str()?.to_owned(),
         caption: answer["caption"].as_str().map(str::to_owned),
         width: side(&image["width"])? as f32,
@@ -1327,7 +1328,7 @@ mod tests {
         assert_eq!(
             shown_image(&item(ItemStatus::Completed, Some(answer(640)))),
             Some(ShownImage {
-                path: "/kept/home.png".into(),
+                image: ImageRef::Stored("/kept/home.png".into()),
                 name: "home.png".into(),
                 caption: Some("Home".into()),
                 width: 640.,

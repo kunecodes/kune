@@ -189,7 +189,7 @@ mod tests {
                         .chain(rows.iter().flatten())
                         .map(|c| c.text.to_string()),
                 ),
-                Block::Code { .. } | Block::Rule => {}
+                Block::Code { .. } | Block::Image(_) | Block::Rule => {}
             }
         }
     }

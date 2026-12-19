@@ -15,7 +15,7 @@ use ui::{
 use crate::{
     Markdown,
     highlight::Token,
-    parse::{Alignment, Block, Inline, InlineStyle, ListItem},
+    parse::{Alignment, Block, ImageLink, Inline, InlineStyle, ListItem},
 };
 
 const LINE_HEIGHT: f32 = 1.55;
@@ -36,6 +36,10 @@ impl Default for MarkdownStyle {
     }
 }
 
+// Draws an image, given its number in the message. `None` leaves its alt text in its place: it's
+// loading, or can't be shown.
+pub type DrawImage<'a> = &'a dyn Fn(usize, &ImageLink) -> Option<AnyElement>;
+
 // Text color comes from the parent, so a muted container gives muted markdown. `id` must be
 // unique among its siblings; links, code blocks' scrolling and copy buttons key off it.
 pub fn render_markdown(
@@ -48,7 +52,7 @@ pub fn render_markdown(
     markdown
         .selection()
         .area(ElementId::NamedInteger(id.clone(), 0), cx, |selection| {
-            render_blocks(markdown, id, style, selection, cx)
+            render_blocks(markdown, id, style, selection, &|_, _| None, cx)
         })
         .text_size(style.text_size)
         .line_height(relative(LINE_HEIGHT))
@@ -61,12 +65,20 @@ pub fn render_markdown_in(
     id: impl Into<SharedString>,
     style: MarkdownStyle,
     selection: &TextSelection,
+    draw_image: DrawImage,
     cx: &App,
 ) -> AnyElement {
     div()
         .text_size(style.text_size)
         .line_height(relative(LINE_HEIGHT))
-        .child(render_blocks(markdown, id.into(), style, selection, cx))
+        .child(render_blocks(
+            markdown,
+            id.into(),
+            style,
+            selection,
+            draw_image,
+            cx,
+        ))
         .into_any_element()
 }
 
@@ -78,6 +90,7 @@ pub fn plain_text(markdown: &Markdown, cx: &App) -> String {
         "plain".into(),
         MarkdownStyle::default(),
         &selection,
+        &|_, _| None,
         cx,
     );
     selection.contents()
@@ -88,6 +101,7 @@ fn render_blocks(
     id: SharedString,
     style: MarkdownStyle,
     selection: &TextSelection,
+    draw_image: DrawImage,
     cx: &App,
 ) -> Div {
     let mut renderer = Renderer {
@@ -95,6 +109,8 @@ fn render_blocks(
         id,
         next: 0,
         code_blocks: 0,
+        images: 0,
+        draw_image,
         style,
         colors: cx.theme().colors.clone(),
         syntax: cx.theme().syntax.clone(),
@@ -108,6 +124,8 @@ struct Renderer<'a> {
     id: SharedString,
     next: u64,
     code_blocks: usize,
+    images: usize,
+    draw_image: DrawImage<'a>,
     style: MarkdownStyle,
     colors: ThemeColors,
     syntax: SyntaxColors,
@@ -150,6 +168,7 @@ impl Renderer<'_> {
     fn block(&mut self, block: &Block, depth: usize) -> AnyElement {
         match block {
             Block::Paragraph(inline) => self.inline(inline, "\n"),
+            Block::Image(image) => self.image(image),
             Block::Heading { level, content } => self.heading(*level, content),
             Block::Code {
                 lang,
@@ -208,6 +227,35 @@ impl Renderer<'_> {
             })
         })
         .into_any_element()
+    }
+
+    // Not part of the selection, whether it's drawn or not: the offsets after it would move once
+    // it loads.
+    fn image(&mut self, image: &ImageLink) -> AnyElement {
+        let number = self.images;
+        self.images += 1;
+        if let Some(drawn) = (self.draw_image)(number, image) {
+            return drawn;
+        }
+        let name = match image.alt.is_empty() {
+            true => image.url.clone(),
+            false => image.alt.clone(),
+        };
+        div()
+            .id(self.next_id())
+            .flex()
+            .items_center()
+            .gap(px(6.))
+            .max_w_full()
+            .text_color(self.colors.muted)
+            .child(
+                Icon::new(IconName::Image)
+                    .icon_size(IconSize::Small)
+                    .color(Color::Muted),
+            )
+            .child(div().min_w_0().truncate().child(name))
+            .with_tooltip(Tooltip::new(image.url.clone()))
+            .into_any_element()
     }
 
     fn highlight(&self, style: InlineStyle) -> HighlightStyle {

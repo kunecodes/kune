@@ -1448,6 +1448,57 @@ async fn shown_images_sit_in_the_timeline_and_open_in_the_viewer(cx: &mut TestAp
 }
 
 #[gpui::test]
+async fn images_in_a_message_show_where_they_are(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let project = dir.path().join("project");
+    std::fs::create_dir_all(project.join("assets")).unwrap();
+    let svg = r#"<svg xmlns="http://www.w3.org/2000/svg" width="200" height="100"/>"#;
+    std::fs::write(project.join("assets/logo.svg"), svg).unwrap();
+    std::fs::write(dir.path().join("secret.svg"), svg).unwrap();
+    let absolute = project.join("assets").join("logo.svg");
+    let reply = format!(
+        "Here it is:\n\n![Kune logo](assets/logo.svg)\n\nAgain: ![]({}) and \
+         ![gone](gone.svg) ![secret](../secret.svg)",
+        absolute.display()
+    );
+    let setup = setup_in(dir, FakeHarness::with_reply(reply).holding(), None, cx).await;
+    let (setup, view, store, _, cx) = run_thread(setup, 2, cx).await;
+    cx.update(|_, cx| cx.set_reduce_motion(true));
+    cx.condition(&store, |store, _| match &store.items()[1].kind {
+        ItemKind::AssistantMessage { text } => text.ends_with("secret.svg)"),
+        _ => false,
+    })
+    .await;
+    let item = store.read_with(cx, |store, _| store.items()[1].id);
+    let tile = |number: usize| &*format!("shown-image-{item}-{number}").leak();
+    for _ in 0..100 {
+        settle(cx);
+        if cx.debug_bounds(tile(1)).is_some() {
+            break;
+        }
+    }
+
+    for number in [0, 1] {
+        let size = cx.debug_bounds(tile(number)).unwrap().size;
+        assert_eq!(size, gpui::size(gpui::px(200.), gpui::px(100.)));
+    }
+    for number in [2, 3] {
+        assert!(cx.debug_bounds(tile(number)).is_none(), "{number}");
+    }
+    let second = cx.debug_bounds(tile(1)).unwrap().center();
+    cx.simulate_click(second, Default::default());
+    cx.run_until_parked();
+    assert_eq!(view.read_with(cx, |view, _| view.viewed_image()), Some(1));
+    cx.simulate_keystrokes("right");
+    assert_eq!(
+        view.read_with(cx, |view, _| view.viewed_image()),
+        Some(1),
+        "ones that can't load aren't in the viewer"
+    );
+    setup.host.shutdown().await;
+}
+
+#[gpui::test]
 async fn a_pasted_image_is_uploaded_and_sent_with_the_message(cx: &mut TestAppContext) {
     let setup = setup(FakeHarness::with_reply("A red square"), cx).await;
     let project_id = setup.project.id;

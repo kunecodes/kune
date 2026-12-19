@@ -10,6 +10,7 @@ identity = { path = "../identity" }
 imagesize.workspace = true
 mcp = { path = "../mcp" }
 notify.workspace = true
+percent-encoding.workspace = true
 protocol = { path = "../protocol" }
 rusqlite.workspace = true
 rustls.workspace = true

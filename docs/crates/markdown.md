@@ -7,13 +7,14 @@ Markdown for agent messages, built to render while it streams: parsing with `pul
 - `Markdown` — the parsed state of one message. `Markdown::new(source, streaming)`, or `Markdown::default()` then `.set_source(source, streaming)`. `.blocks()` iterates the parsed `Block`s, `.source()` returns the text, `.selection()` the message's `ui::TextSelection` (kept across streaming updates, cleared when the source is replaced).
 - `.set_source(source, streaming)` is cheap to call every frame: nothing happens if the source and flag are unchanged. A source that extends the previous one is parsed incrementally (see [Streaming](#streaming)); any other source starts over. `streaming: true` turns on the [tail repair](#tail-repair); pass `false` once the message is final.
 - `render_markdown(&markdown, id, MarkdownStyle, cx) -> AnyElement` — the blocks as GPUI elements. `id` (a `SharedString` prefix) must be unique among its siblings; links, code block scrolling and copy buttons get `ElementId::NamedInteger(id, n)`. Text color is inherited from the parent, so a muted container renders muted markdown.
-- `render_markdown_in(&markdown, id, MarkdownStyle, &selection, cx)` — the same, but its text goes into `selection`, an area around more than this message (the thread's); `.selection()` isn't used.
+- `render_markdown_in(&markdown, id, MarkdownStyle, &selection, draw_image, cx)` — the same, but its text goes into `selection`, an area around more than this message (the thread's); `.selection()` isn't used. `draw_image` (`DrawImage`: `&dyn Fn(number, &ImageLink) -> Option<AnyElement>`, `number` counting the message's images) draws its pictures; `None` leaves the alt text (see [Rendering](#rendering)). `render_markdown` draws none.
+- `images(blocks) -> Vec<ImageLink>` — the pictures in them, in order, for loading.
 - `plain_text(&markdown, cx) -> String` — the text as a selection copies it when all selected, with the offsets the selection gives it (it renders into a scratch `TextSelection`); for copying a message the list hasn't drawn.
 - `MarkdownStyle { text_size }` — base size (default `TextSize::Medium`, 13px); headings scale from it.
 - `parse(&str) -> Vec<Block>` — one-shot parse, no repair and no highlighting.
 - `highlight_code(lang, text) -> Vec<(Range<usize>, Token)>` — one-shot highlighting outside markdown (the [`diff`](diff.md) view); `lang` is a language's name or file extension. `token_style(token, &SyntaxColors) -> HighlightStyle` is how a token is drawn.
 - `warm_up()` — loads the syntax set on a background thread so the first code block doesn't wait for it. `thread_view::init` calls it.
-- Types: `Block` (`Paragraph`, `Heading { level, content }`, `Code { lang, text, highlights }`, `List { start, items }`, `Quote`, `Table { alignments, head, rows }`, `Rule`), `ListItem { checked, blocks }`, `Inline { text, spans, links }`, `Span { range, style }`, `InlineStyle { bold, italic, strikethrough, code, link }`, `Link { range, url }`, `Alignment`, `Token` (a highlighted code token's kind).
+- Types: `Block` (`Paragraph`, `Image(ImageLink { alt, url })`, `Heading { level, content }`, `Code { lang, text, highlights }`, `List { start, items }`, `Quote`, `Table { alignments, head, rows }`, `Rule`), `ListItem { checked, blocks }`, `Inline { text, spans, links }`, `Span { range, style }`, `InlineStyle { bold, italic, strikethrough, code, link }`, `Link { range, url }`, `Alignment`, `Token` (a highlighted code token's kind).
 
 ```rust
 let markdown = self.cache.entry(item.id).or_default();
@@ -26,7 +27,7 @@ render_markdown(markdown, format!("markdown-{}", item.id), MarkdownStyle::defaul
 - CommonMark plus GFM tables, strikethrough and task lists.
 - Inline styles are flattened into sorted, disjoint `Span`s (only styled ranges), which is what `StyledText::with_highlights` needs. Nested emphasis becomes one span per style combination.
 - Bare `http://` / `https://` URLs become links (trailing punctuation and unbalanced `)` stay outside).
-- Tight list items' text gets a `Paragraph`, like loose ones. Images render as their alt text, linked. `<br>` is a line break; other HTML shows as text. Soft breaks are spaces.
+- Tight list items' text gets a `Paragraph`, like loose ones. An image in a file (`url` is a path or a `file://` URL) is a `Block::Image` of its own, splitting its paragraph; in a heading or a table cell it's its alt text, linked. So is one on the web (or a `data:` URL) anywhere: loading it would tell its server whatever an agent was talked into putting in the URL. A Windows path keeps its backslashes, which CommonMark takes as escapes (`C:\app\.out\a.png`). `<br>` is a line break; other HTML shows as text. Soft breaks are spaces.
 - Code block `lang` is the info string's first word; one trailing newline is dropped.
 
 ## Streaming
@@ -53,6 +54,7 @@ While streaming, the tail is fixed up before parsing so it renders the way it wi
 
 - Paragraphs: `StyledText` with highlights (bold is semibold, italic, strikethrough; inline code in `MONOSPACE` on `raised`; links in `info`, underlined at 40%). Text with links is an `InteractiveText`; clicking opens `http(s)` and `mailto` URLs with `cx.open_url`, other URLs (relative paths) do nothing, and a click that ends with text selected doesn't open anything.
 - Selection: the whole message is one `TextSelection` area (see [ui](ui.md#textselection)); every paragraph, heading, table cell and code block is a selectable text, so a drag selects across blocks. Copy joins top-level (and quoted) blocks with a blank line (`block_break`), other texts with `\n` and table cells with `\t`; list markers and code block headers aren't selected (the copy button keeps its press). With `render_markdown`, selection is per message; with `render_markdown_in`, it's the given area's.
+- Images: what `draw_image` gives, else a muted line with an image icon and the alt text (the URL without one), its URL as a tooltip: while it loads, and if it can't be shown. Never part of the selection, so offsets don't move when one loads.
 - Headings: semibold, 1.45× / 1.25× / 1.1× the base size for levels 1–3, base size below; 4px extra above levels 1–2.
 - Code blocks: `surface` box with a `border` border and 8px corners; a 28px header with the language (muted, 11px) and a ghost copy button; the code unwrapped in `MONOSPACE` at 1px under the base size, colored by the theme's `syntax` colors (comments italic), scrolling horizontally (`restrict_scroll_to_axis`, so the wheel still scrolls the timeline; shift+wheel or a trackpad scrolls the code) with a small auto-hiding `Scrollbar` along the bottom. Each code block's `ScrollHandle` lives in the `Markdown` by its number in the message, so the offset survives streaming updates.
 - Lists: muted markers in a fixed column (`•`, `◦`, `▪` by depth; `N.` right-aligned for ordered lists; a 14px checkbox for tasks), 4px between items.
@@ -62,7 +64,7 @@ While streaming, the tail is fixed up before parsing so it renders the way it wi
 
 ## Tests
 
-Unit tests per module: tokens for Rust, language aliases, and that highlighting a growing block matches highlighting it at once (`highlight`); span flattening, links and bare URLs, lists, code and tables (`parse`); boundaries (`lines`); each repair rule (`repair`); and in `stream`, that streaming a sample document char by char ends up equal to parsing it at once (highlights included) and never shows `*`, `` ` ``, `|`, `[` or a lone `-` as text along the way.
+Unit tests per module: tokens for Rust, language aliases, and that highlighting a growing block matches highlighting it at once (`highlight`); span flattening, links and bare URLs, images (split out of paragraphs, kinds of paths, web ones left as links), lists, code and tables (`parse`); boundaries (`lines`); each repair rule (`repair`); and in `stream`, that streaming a sample document char by char ends up equal to parsing it at once (highlights included) and never shows `*`, `` ` ``, `|`, `[` or a lone `-` as text along the way.
 
 ## Not yet
 

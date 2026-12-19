@@ -189,6 +189,12 @@ pub enum Command {
         root: FileRoot,
         path: String,
     },
+    // Added in 0.25. An image file inside the root, as an agent's markdown links to it: `link` is
+    // a path, relative or absolute, or a `file://` URL.
+    GetImage {
+        root: FileRoot,
+        link: String,
+    },
     /// A command from a newer client. The host answers `ErrorCode::Unsupported`.
     #[serde(other)]
     Unknown,
@@ -217,6 +223,14 @@ pub enum Reply {
         media_type: String,
         /// Base64.
         data: String,
+    },
+    Image {
+        media_type: String,
+        // Base64.
+        data: String,
+        // Its own size, in pixels.
+        width: u32,
+        height: u32,
     },
     Text {
         text: String,

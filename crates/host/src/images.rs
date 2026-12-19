@@ -1,12 +1,13 @@
 use std::{
     fs, io,
-    path::Path,
+    path::{Component, Path, Prefix},
     sync::atomic::{AtomicBool, Ordering},
 };
 
 use base64::prelude::{BASE64_STANDARD, Engine as _};
 use mcp::ShownImage;
-use protocol::{AttachmentKind, MAX_ATTACHMENT};
+use percent_encoding::percent_decode_str;
+use protocol::{AttachmentKind, MAX_ATTACHMENT, Reply};
 use usvg::{ImageHrefResolver, Options, Tree};
 
 use crate::{attachments, harness::GeneratedImage};
@@ -42,15 +43,40 @@ pub(crate) fn keep_generated(
     keep(attachments, &format!("Generated image.{ext}"), &bytes)
 }
 
+// An image in an agent's markdown, as it is now: no copy is kept. Blocking.
+pub(crate) fn linked(root: &Path, link: &str) -> Result<Reply, String> {
+    let path = link_path(link);
+    let (path, bytes) = match read(root, path) {
+        Ok(bytes) => (path.into(), bytes),
+        Err(error) => match percent_decode_str(path).decode_utf8() {
+            Ok(decoded) if decoded != path => {
+                let bytes = read(root, &decoded)?;
+                (decoded, bytes)
+            }
+            _ => return Err(error),
+        },
+    };
+    let (media_type, width, height) =
+        check(&path, &bytes).map_err(|why| format!("{path} {why}."))?;
+    Ok(Reply::Image {
+        media_type: media_type.to_owned(),
+        data: BASE64_STANDARD.encode(bytes),
+        width,
+        height,
+    })
+}
+
+// `file:///C:/a.png` and the `/C:/a.png` Codex writes are both `C:/a.png`.
+fn link_path(link: &str) -> &str {
+    let path = link.strip_prefix("file://").unwrap_or(link);
+    (path.strip_prefix('/'))
+        .filter(|rest| matches!(rest.as_bytes(), [drive, b':', ..] if drive.is_ascii_alphabetic()))
+        .unwrap_or(path)
+}
+
 // Errors say what's wrong with the image: "is a broken image".
 fn keep(attachments: &Path, name: &str, bytes: &[u8]) -> Result<ShownImage, String> {
-    let media_type = attachments::media_type(name, bytes);
-    let size = match AttachmentKind::of(media_type) {
-        AttachmentKind::Image => raster_size(bytes),
-        _ if media_type == "image/svg+xml" => svg_size(bytes),
-        _ => Err("isn't a PNG, JPEG, GIF, WebP or SVG image".into()),
-    };
-    let (width, height) = size?;
+    let (_, width, height) = check(name, bytes)?;
     let attachment = (attachments::keep(attachments, name, bytes))
         .map_err(|error| format!("couldn't be copied: {error}"))?;
     Ok(ShownImage {
@@ -60,18 +86,36 @@ fn keep(attachments: &Path, name: &str, bytes: &[u8]) -> Result<ShownImage, Stri
     })
 }
 
+// Its media type and size, if it's one clients can show.
+fn check(name: &str, bytes: &[u8]) -> Result<(&'static str, u32, u32), String> {
+    let media_type = attachments::media_type(name, bytes);
+    let size = match AttachmentKind::of(media_type) {
+        AttachmentKind::Image => raster_size(bytes),
+        _ if media_type == "image/svg+xml" => svg_size(bytes),
+        _ => Err("isn't a PNG, JPEG, GIF, WebP or SVG image".into()),
+    };
+    let (width, height) = size?;
+    Ok((media_type, width, height))
+}
+
 fn read(root: &Path, path: &str) -> Result<Vec<u8>, String> {
     let failed = |error: io::Error| match error.kind() {
         io::ErrorKind::NotFound => format!("No file {path} in {}.", root.display()),
         _ => format!("Couldn't read {path}: {error}"),
     };
+    let outside = || {
+        format!(
+            "{path} is outside {}: only images inside it can be shown. Save or copy it there first.",
+            root.display()
+        )
+    };
+    if on_another_share(root, Path::new(path)) {
+        return Err(outside());
+    }
     // Symlinks and `..` may lead anywhere; what counts is where they end up.
     let file = root.join(path).canonicalize().map_err(failed)?;
     if !file.starts_with(root.canonicalize().map_err(failed)?) {
-        return Err(format!(
-            "{path} is outside {}: only images inside it can be shown. Save or copy it there first.",
-            root.display()
-        ));
+        return Err(outside());
     }
     let meta = fs::metadata(&file).map_err(failed)?;
     if !meta.is_file() {
@@ -82,6 +126,18 @@ fn read(root: &Path, path: &str) -> Result<Vec<u8>, String> {
         return Err(format!("{path} is over the {mb} MB limit."));
     }
     fs::read(&file).map_err(failed)
+}
+
+// Windows signs in to a server just to look at a path on it, so an agent could send the user's
+// credentials anywhere: these are refused before touching the file system.
+fn on_another_share(root: &Path, path: &Path) -> bool {
+    let (path, root) = (path.components().next(), root.components().next());
+    match path {
+        Some(Component::Prefix(prefix)) => {
+            !matches!(prefix.kind(), Prefix::Disk(_) | Prefix::VerbatimDisk(_)) && path != root
+        }
+        _ => false,
+    }
 }
 
 fn raster_size(bytes: &[u8]) -> Result<(u32, u32), String> {
@@ -214,6 +270,73 @@ mod tests {
             assert!(error.contains("is outside"), "{error}");
         }
         assert_eq!(fs::read_dir(&folders.attachments).unwrap().count(), 0);
+    }
+
+    #[test]
+    fn reads_links_as_agents_write_them() {
+        let folders = Folders::new();
+        let file = folders.root.join("shots").join("my home.png");
+        fs::write(&file, png(640, 480)).unwrap();
+        fs::write(folders.root.join("100%25.png"), png(1, 1)).unwrap();
+        let absolute = file.to_string_lossy().replace('\\', "/");
+        let rooted = format!("/{}", absolute.trim_start_matches('/'));
+        for link in [
+            "shots/my home.png",
+            "./shots/my%20home.png",
+            &absolute,
+            &rooted,
+            &format!("file://{rooted}"),
+            &format!("file://{}", rooted.replace(' ', "%20")),
+        ] {
+            let Reply::Image {
+                media_type,
+                data,
+                width,
+                height,
+            } = linked(&folders.root, link).unwrap()
+            else {
+                panic!("not an image: {link}");
+            };
+            assert_eq!((&*media_type, width, height), ("image/png", 640, 480));
+            assert_eq!(BASE64_STANDARD.decode(data).unwrap(), png(640, 480));
+        }
+        assert!(linked(&folders.root, "100%25.png").is_ok(), "its own name");
+
+        fs::write(folders.dir.path().join("secret.png"), png(1, 1)).unwrap();
+        for link in ["../secret.png", "%2E%2E/secret.png"] {
+            let error = linked(&folders.root, link).unwrap_err();
+            assert!(error.contains("is outside"), "{error}");
+        }
+        assert!(linked(&folders.root, "gone.png").is_err());
+        assert_eq!(fs::read_dir(&folders.attachments).unwrap().count(), 0);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn never_looks_at_another_share() {
+        let root = Path::new(r"C:\project");
+        for path in [
+            r"\\evil\share\a.png",
+            "//evil/share/a.png",
+            r"\\?\UNC\evil\share\a.png",
+            r"\\.\pipe\a",
+        ] {
+            assert!(on_another_share(root, Path::new(path)), "{path}");
+            let error = linked(root, &path.replace('\\', "%5C")).unwrap_err();
+            assert!(
+                error.contains("is outside") || error.contains("No file"),
+                "{error}"
+            );
+        }
+        for path in ["a.png", "C:/project/a.png", r"D:\a.png", r"\a.png"] {
+            assert!(!on_another_share(root, Path::new(path)), "{path}");
+        }
+        let share = Path::new(r"\\nas\code\project");
+        assert!(!on_another_share(
+            share,
+            Path::new(r"\\nas\code\project\a.png")
+        ));
+        assert!(on_another_share(share, Path::new(r"\\evil\code\a.png")));
     }
 
     #[test]
