@@ -2,7 +2,7 @@ mod jsonrpc;
 mod server;
 mod tools;
 
-use std::{future::Future, pin::Pin, time::Duration};
+use std::{future::Future, path::PathBuf, pin::Pin, time::Duration};
 
 use protocol::{
     Attachment, DeviceId, Effort, HarnessId, HostState, SessionId, Thread, ThreadId, ThreadState,
@@ -52,6 +52,14 @@ pub trait Backend: Send + Sync + 'static {
     // absolute or relative to the folder the caller's thread runs in, and must be inside it.
     fn show_image(&self, origin: Origin, path: String) -> McpFuture<Result<ShownImage, String>>;
 
+    // Asks the user for a key, token or password, whatever the thread's access. Resolves with
+    // the private file the host wrote it to; the value itself never comes this way.
+    fn request_secret(
+        &self,
+        origin: Origin,
+        secret: SecretAsk,
+    ) -> McpFuture<Result<PathBuf, String>>;
+
     // Resolves once the thread's turn is over (not while it waits for the user), or after
     // `timeout`.
     fn settle(&self, thread_id: ThreadId, timeout: Duration) -> McpFuture<()>;
@@ -68,6 +76,14 @@ pub struct Device {
 pub struct Origin {
     pub thread_id: ThreadId,
     pub session_id: SessionId,
+}
+
+// What a `request_secret` call asks for.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub struct SecretAsk {
+    pub label: String,
+    pub reason: String,
+    pub placeholder: Option<String>,
 }
 
 // The copy a `show_image` call made, and the image's own size in pixels.

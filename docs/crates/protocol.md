@@ -25,7 +25,7 @@ The common types are re-exported at the crate root.
 - `PublicKey`: raw 32-byte X25519 key. `from_bytes`, `as_bytes`; `Display`, `FromStr` and serde use lowercase hex.
 - `Seq(u64)`: position in a stream. The first event is `Seq(1)`; `Seq::ZERO` means none yet. `next()`.
 - `Timestamp(i64)`: unix millis. `now()`.
-- `ProtocolVersion { major, minor }`, `CURRENT = 0.23`. `is_compatible` only compares majors; `check` returns the `VersionMismatch` error the host puts in `Rejected`.
+- `ProtocolVersion { major, minor }`, `CURRENT = 0.24`. `is_compatible` only compares majors; `check` returns the `VersionMismatch` error the host puts in `Rejected`.
 
 ## Model
 
@@ -47,7 +47,9 @@ The common types are re-exported at the crate root.
 - `ContentBlock`: `Text`, `Image { media_type, data }` (base64), `FileRef { path }`, `Attachment(Attachment)`, `Skill { name }` (one of the harness's skills, for it to use; each harness writes it its own way).
 - `Skill { name, description, scope }`: something a harness does on request, from its own files. `scope: SkillScope` is `User` (the user's own), `Project` (the project's), anything else `Unknown` (the default).
 - `Attachment { kind, name, path, media_type, size }`: a file attached to a message, stored on the host by `UploadAttachment`. `path` is the host's copy, `name` the original file's. `AttachmentKind`: `Image` (the types models take as images, `AttachmentKind::IMAGE_TYPES`: PNG, JPEG, GIF, WebP; `AttachmentKind::of(media_type)`), `File`. `MAX_ATTACHMENT` (10 MiB): the most one may be, so its base64 fits a frame.
-- `Approval { id, session_id, item_id, title, detail, requested_at, questions }`, `ApprovalDecision`, `TurnOutcome`. `questions` (`Question { question, header, options: Vec<QuestionOption { label, description }>, multi_select }`, left out of the JSON when empty) makes it a request for answers instead of permission: `ResolveApproval` with `Allow` carries `answers` (one per question: picked labels or the user's own words), `Deny` skips them.
+- `Approval { id, session_id, item_id, title, detail, requested_at, questions, secret }`, `ApprovalDecision`, `TurnOutcome`. `questions` (`Question { question, header, options: Vec<QuestionOption { label, description }>, multi_select }`, left out of the JSON when empty) makes it a request for answers instead of permission: `ResolveApproval` with `Allow` carries `answers` (one per question: picked labels or the user's own words), `Deny` skips them.
+- `SecretRequest { placeholder }`: an approval's `secret` (left out of the JSON when `None`) makes it a request for a key, token or password: `title` says which, `detail` why. `ProvideSecret` gives the value, `ResolveApproval` can only decline.
+- `Secret(String)`: that value. Its `Debug` leaves it out, so a logged command can't leak it.
 - `Usage`: token counts and optional `cost_usd`, with `AddAssign` for totals.
 - `ContextUsage { used_tokens, window_tokens }`: how full the conversation's context window is, as of the harness's last model call; `window_tokens` is `None` until the harness knows the model's window. `.fraction()` is 0 to 1 (`None` without a window).
 
@@ -87,6 +89,7 @@ Client-chosen IDs (`CreateThread.thread_id`, `SendMessage.message_id`, both opti
 
 ### Version history
 
+- **0.24**: `Command::ProvideSecret`, `Secret`, `SecretRequest`, `Approval.secret` (`#[serde(default)]`, left out when `None`). An older client shows an ordinary approval, which it can only deny.
 - **0.23**: `SendMessage.suggest`, `PrepareSession.suggest` (`#[serde(default)]`, left out when `false`), `ThreadEvent::PromptSuggested`, `Suggestion`, `ThreadState.suggestion`. An older host ignores the flag and suggests nothing; an older client reads the event as `Unknown`.
 - **0.22**: `PrepareSession`. An older host answers `Unsupported`, and the message starts the agent.
 - **0.21**: `Thread.parent` (`#[serde(default)]`, left out when `None`). An older client ignores it.

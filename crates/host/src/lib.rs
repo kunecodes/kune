@@ -12,6 +12,7 @@ mod mcp_backend;
 mod policy;
 mod project_icon;
 mod providers;
+mod secrets;
 mod shared;
 mod store;
 mod thread;

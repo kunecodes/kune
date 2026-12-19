@@ -9,6 +9,9 @@ pub struct HostConfig {
     pub db_path: PathBuf,
     // Where uploaded attachments go; next to the database unless set.
     pub attachments_dir: PathBuf,
+    // Where the secrets users give their agents are kept while a session runs; next to the
+    // database unless set. The host empties it when it starts.
+    pub secrets_dir: PathBuf,
     pub harnesses: Vec<Arc<dyn Harness>>,
     // How long a stopped session gets to exit before the host drops it.
     pub stop_grace: Duration,
@@ -19,14 +22,17 @@ impl HostConfig {
 
     pub fn new(identity: Identity, db_path: impl Into<PathBuf>) -> Self {
         let db_path = db_path.into();
-        let attachments_dir = db_path
-            .parent()
-            .map(|dir| dir.join("attachments"))
-            .unwrap_or_else(|| PathBuf::from("attachments"));
+        let beside = |name: &str| match db_path.parent() {
+            Some(dir) => dir.join(name),
+            None => PathBuf::from(name),
+        };
+        let attachments_dir = beside("attachments");
+        let secrets_dir = beside("secrets");
         Self {
             identity,
             db_path,
             attachments_dir,
+            secrets_dir,
             harnesses: Vec::new(),
             stop_grace: Self::STOP_GRACE,
         }
@@ -44,6 +50,11 @@ impl HostConfig {
 
     pub fn attachments_dir(mut self, dir: impl Into<PathBuf>) -> Self {
         self.attachments_dir = dir.into();
+        self
+    }
+
+    pub fn secrets_dir(mut self, dir: impl Into<PathBuf>) -> Self {
+        self.secrets_dir = dir.into();
         self
     }
 }

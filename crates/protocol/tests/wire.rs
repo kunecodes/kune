@@ -84,7 +84,7 @@ fn golden_client_messages() {
         },
         json!({
             "type": "hello",
-            "version": { "major": 0, "minor": 23 },
+            "version": { "major": 0, "minor": 24 },
             "device_id": ID_1,
             "client_name": "MacBook",
             "client_version": "0.1.0",
@@ -193,6 +193,19 @@ fn golden_client_messages() {
         }),
     );
     golden(
+        Command::ProvideSecret {
+            thread_id: THREAD,
+            approval_id: ApprovalId::from_uuid(uuid(2)),
+            secret: Secret("sk_test_1".into()),
+        },
+        json!({
+            "type": "provide_secret",
+            "thread_id": ID_1,
+            "approval_id": ID_2,
+            "secret": "sk_test_1",
+        }),
+    );
+    golden(
         ClientMessage::Subscribe {
             stream: Stream::Thread { thread_id: THREAD },
             since: Some(Seq(41)),
@@ -244,6 +257,21 @@ fn golden_client_messages() {
 }
 
 #[test]
+fn secrets_stay_out_of_debug_output() {
+    let message = ClientMessage::Request {
+        id: RequestId::from_uuid(uuid(4)),
+        command: Command::ProvideSecret {
+            thread_id: THREAD,
+            approval_id: ApprovalId::from_uuid(uuid(2)),
+            secret: Secret("sk_test_1".into()),
+        },
+    };
+    let debug = format!("{message:?} {message:#?}");
+    assert!(debug.contains("ProvideSecret"), "{debug}");
+    assert!(!debug.contains("sk_test_1"), "{debug}");
+}
+
+#[test]
 fn golden_host_messages() {
     golden(
         HostMessage::Welcome {
@@ -254,7 +282,7 @@ fn golden_host_messages() {
         },
         json!({
             "type": "welcome",
-            "version": { "major": 0, "minor": 23 },
+            "version": { "major": 0, "minor": 24 },
             "host_id": ID_2,
             "host_name": "Studio",
             "host_version": "0.1.0",

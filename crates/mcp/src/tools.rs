@@ -7,7 +7,7 @@ use protocol::{
 use serde::de::DeserializeOwned;
 use serde_json::{Map, Value, json};
 
-use crate::{Backend, NewThread, Origin, TOOL_TIMEOUT};
+use crate::{Backend, NewThread, Origin, SecretAsk, TOOL_TIMEOUT};
 
 const DEFAULT_READ_LIMIT: usize = 30;
 const MAX_READ_LIMIT: usize = 200;
@@ -106,6 +106,21 @@ const TOOLS: &[Tool] = &[
             copy, so you can change or delete the file afterwards.",
         input_schema: show_image_schema,
         read_only: true,
+    },
+    Tool {
+        name: "request_secret",
+        description: "Asks the user for a key, token or password, without its value showing up in \
+            the chat. Always use it instead of asking for one in chat. They get a card with your \
+            `label` and `reason` and a masked field; what they enter goes to a private file, and \
+            you get only the file's `path`. Use the file inside commands, with the path in single \
+            quotes: TOKEN=\"$(cat '<path>')\" some-cli login. Never print, log or copy the value, \
+            never read the file on its own, and never write the value into the project: anything \
+            you print ends up in the transcript. If a sandbox keeps a command from reading the \
+            file, ask to run that command outside it. It's one line of text. The file is deleted \
+            when your session ends, so call this again if it's gone. Fails if the user declines \
+            or doesn't answer in time; don't ask again unless they say so.",
+        input_schema: request_secret_schema,
+        read_only: false,
     },
 ];
 
@@ -241,6 +256,27 @@ fn show_image_schema() -> Value {
     })
 }
 
+fn request_secret_schema() -> Value {
+    json!({
+        "type": "object",
+        "properties": {
+            "label": {
+                "type": "string",
+                "description": "What you need, in a few words, e.g. \"Stripe API key\".",
+            },
+            "reason": {
+                "type": "string",
+                "description": "What it's for and where to find it, e.g. \"To run the webhook tests. Get it from the Stripe dashboard.\"",
+            },
+            "placeholder": {
+                "type": "string",
+                "description": "What the value looks like, shown in the empty field, e.g. \"sk_test_…\". Never a real value.",
+            },
+        },
+        "required": ["label", "reason"],
+    })
+}
+
 pub(crate) fn list() -> Vec<Value> {
     (TOOLS.iter())
         .map(|tool| {
@@ -277,6 +313,7 @@ pub(crate) async fn call(
             "wait_thread" => wait_thread(backend, &args).await,
             "stop_thread" => stop_thread(backend, origin, &args).await,
             "show_image" => show_image(backend, origin, &args).await,
+            "request_secret" => request_secret(backend, origin, &args).await,
             other => Err(format!("unknown tool: {other}")),
         },
         Err(message) => Err(message),
@@ -604,6 +641,29 @@ async fn show_image(
         .filter(|caption| !caption.is_empty());
     let shown = backend.show_image(origin, path).await?;
     Ok(shown.answer(caption.as_deref()))
+}
+
+async fn request_secret(
+    backend: &dyn Backend,
+    origin: Origin,
+    args: &Args<'_>,
+) -> Result<Value, String> {
+    let text = |name: &str| {
+        let text: String = args.required(name)?;
+        match text.trim() {
+            "" => Err(format!("invalid argument {name}: it's empty")),
+            text => Ok(text.to_owned()),
+        }
+    };
+    let secret = SecretAsk {
+        label: text("label")?,
+        reason: text("reason")?,
+        placeholder: (args.optional::<String>("placeholder")?)
+            .map(|placeholder| placeholder.trim().to_owned())
+            .filter(|placeholder| !placeholder.is_empty()),
+    };
+    let path = backend.request_secret(origin, secret).await?;
+    Ok(json!({ "path": path.to_string_lossy() }))
 }
 
 // The agent's last message, and the last error, since the user's last message.

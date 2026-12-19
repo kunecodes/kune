@@ -9,7 +9,7 @@ use protocol::{
     SessionId, Skill, ThreadDelta, ThreadEvent, Timestamp, ToolCall, ToolKind, TurnId, TurnOutcome,
     Usage,
 };
-use serde_json::json;
+use serde_json::{Value, json};
 use tokio::sync::{mpsc, oneshot};
 
 use super::{
@@ -35,6 +35,8 @@ pub struct FakeHarness {
 pub struct FakeSessions {
     started: AtomicUsize,
     running: AtomicUsize,
+    // The last one's way into Kune's MCP server.
+    mcp: Mutex<Option<mcp::Endpoint>>,
 }
 
 // Counts a session until it's dropped, so also when the host's runtime goes.
@@ -61,6 +63,26 @@ impl FakeSessions {
 
     pub fn running(&self) -> usize {
         self.running.load(Ordering::SeqCst)
+    }
+
+    // Calls one of Kune's tools over HTTP as the last session's agent, and blocks until it
+    // answers; gives back its `CallToolResult`.
+    pub fn call_tool(&self, name: &str, arguments: Value) -> Value {
+        let endpoint = lock(&self.mcp).clone().expect("no session with MCP");
+        let call = json!({
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "tools/call",
+            "params": { "name": name, "arguments": arguments },
+        });
+        let answer = ureq::post(&endpoint.url)
+            .header("Authorization", endpoint.authorization())
+            .header("Content-Type", "application/json")
+            .send(call.to_string())
+            .and_then(|mut response| response.body_mut().read_to_string())
+            .expect("the MCP server didn't answer");
+        let mut answer: Value = serde_json::from_str(&answer).expect("not JSON");
+        answer["result"].take()
     }
 }
 
@@ -199,6 +221,7 @@ impl Harness for FakeHarness {
             input: io.input,
             output: io.output,
         };
+        *lock(&self.sessions.mcp) = options.mcp;
         let running = Running::new(self.sessions.clone());
         tokio::spawn(async move {
             let _running = running;
@@ -448,6 +471,7 @@ impl Script {
             detail: Some("Create an empty file".into()),
             requested_at: Timestamp::now(),
             questions: Vec::new(),
+            secret: None,
         };
         let approval_id = approval.id;
         self.event(ThreadEvent::ApprovalRequested(approval)).await?;

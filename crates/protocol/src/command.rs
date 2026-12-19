@@ -4,7 +4,7 @@ use crate::{
     ids::{ApprovalId, ItemId, ProjectId, ThreadId},
     model::{
         ApprovalDecision, Attachment, ContentBlock, DirEntry, FileMatch, FileRoot, HarnessId,
-        HarnessInfo, HostPath, NewSession, Project, ProjectIcon, RunConfig, Skill, Thread,
+        HarnessInfo, HostPath, NewSession, Project, ProjectIcon, RunConfig, Secret, Skill, Thread,
     },
 };
 
@@ -95,6 +95,13 @@ pub enum Command {
         /// options' labels, or the user's own words.
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         answers: Vec<Vec<String>>,
+    },
+    // Added in 0.24. The value an approval with `secret` asks for. Apart from `ResolveApproval`
+    // so it can't reach a harness: the host only writes it to a private file.
+    ProvideSecret {
+        thread_id: ThreadId,
+        approval_id: ApprovalId,
+        secret: Secret,
     },
     ListHarnesses,
     /// Added in 0.7. Stores the file on the host for a later `SendMessage`; `data` is base64.

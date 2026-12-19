@@ -652,6 +652,7 @@ impl Parser {
             detail: request.detail,
             requested_at: Timestamp::now(),
             questions: Vec::new(),
+            secret: None,
         };
         self.approvals.push(Pending {
             id: approval.id,
@@ -710,6 +711,7 @@ impl Parser {
             detail: None,
             requested_at: Timestamp::now(),
             questions: asked.clone(),
+            secret: None,
         };
         self.questions.push(Asked {
             id: approval.id,

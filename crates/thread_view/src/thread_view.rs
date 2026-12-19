@@ -46,6 +46,7 @@ use crate::{
     mention_menu::{FilePicked, MentionMenu},
     motion::{self, Heights, Measured, Motion},
     questions::QuestionForm,
+    secret::SecretForm,
     timeline::{self, MessageKey, Timeline, TurnStatus},
     title::{clean_generated, conversation_title_prompt, title_from_message, title_prompt},
     tools,
@@ -323,6 +324,8 @@ pub struct ThreadView {
     answering: HashSet<ApprovalId>,
     // For the shown approval, when it asks questions.
     questions: Option<QuestionForm>,
+    // For the shown approval, when it asks for a secret.
+    secret: Option<SecretForm>,
     // The shown approval, kept to draw its card while it leaves.
     last_approval: Option<Shown>,
     // By ID, so the oldest child's approvals come first.
@@ -582,6 +585,7 @@ impl ThreadView {
             selection,
             answering: HashSet::new(),
             questions: None,
+            secret: None,
             last_approval: None,
             children: BTreeMap::new(),
             prepared: None,
@@ -1927,7 +1931,7 @@ impl ThreadView {
         .detach();
     }
 
-    fn answer(
+    pub(crate) fn answer(
         &mut self,
         thread_id: ThreadId,
         approval_id: ApprovalId,
@@ -1935,13 +1939,40 @@ impl ThreadView {
         answers: Vec<Vec<String>>,
         cx: &mut Context<Self>,
     ) {
+        self.send_answer(thread_id, approval_id, cx, |client, cx| {
+            client.resolve_approval(thread_id, approval_id, decision, answers, cx)
+        });
+    }
+
+    pub(crate) fn save_secret(&mut self, cx: &mut Context<Self>) {
+        let Some((thread_id, form)) = (self.shown_approval(cx))
+            .zip(self.secret.as_ref())
+            .filter(|(shown, form)| shown.approval.id == form.approval_id)
+            .map(|(shown, form)| (shown.thread_id, form))
+        else {
+            return;
+        };
+        let Some(secret) = form.value(cx) else {
+            return;
+        };
+        let approval_id = form.approval_id;
+        self.send_answer(thread_id, approval_id, cx, |client, cx| {
+            client.provide_secret(thread_id, approval_id, secret, cx)
+        });
+    }
+
+    fn send_answer(
+        &mut self,
+        thread_id: ThreadId,
+        approval_id: ApprovalId,
+        cx: &mut Context<Self>,
+        send: impl FnOnce(&Client, &App) -> Task<Result<(), ClientError>>,
+    ) {
         if !self.answering.insert(approval_id) {
             return;
         }
         self.error = None;
-        let resolved = self
-            .client
-            .resolve_approval(thread_id, approval_id, decision, answers, cx);
+        let resolved = send(&self.client, cx);
         cx.spawn(async move |this, cx| {
             let result = resolved.await;
             this.update(cx, |this, cx| {
@@ -2029,10 +2060,12 @@ impl ThreadView {
     }
 
     // The card shows the first pending approval; the actions answer that one. Questions take
-    // answers, so only denying (skipping) works on them.
+    // answers and a secret its value, so only denying (skipping) works on them.
     fn answer_shown(&mut self, decision: ApprovalDecision, cx: &mut Context<Self>) {
         let shown = self.shown_approval(cx).filter(|shown| {
-            shown.approval.questions.is_empty() || decision == ApprovalDecision::Deny
+            let approval = &shown.approval;
+            (approval.questions.is_empty() && approval.secret.is_none())
+                || decision == ApprovalDecision::Deny
         });
         match shown {
             Some(shown) => {
@@ -2118,6 +2151,14 @@ impl ThreadView {
         self.answer_shown(ApprovalDecision::Deny, cx);
     }
 
+    // Focus in its field would go with it, and the thread's shortcuts too.
+    fn close_secret(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let focused = (self.secret.take()).is_some_and(|form| form.is_focused(window, cx));
+        if focused {
+            cx.defer_in(window, |this, window, cx| this.focus_composer(window, cx));
+        }
+    }
+
     // While `leaving`, the card that was shown stays (answered, so its buttons are off) until
     // its motion ends.
     fn approval_card(
@@ -2128,6 +2169,7 @@ impl ThreadView {
     ) -> Option<ShelfItem> {
         if self.thread_id().is_none() {
             self.questions = None;
+            self.close_secret(window, cx);
             self.last_approval = None;
             return None;
         }
@@ -2142,6 +2184,7 @@ impl ThreadView {
                 Some(shown) => (shown, true),
                 None => {
                     self.questions = None;
+                    self.close_secret(window, cx);
                     self.last_approval = None;
                     return None;
                 }
@@ -2152,6 +2195,16 @@ impl ThreadView {
             approval,
             from,
         } = shown;
+        if approval.secret.is_some() {
+            self.questions = None;
+            if self.secret.as_ref().map(|form| form.approval_id) != Some(approval.id) {
+                self.close_secret(window, cx);
+                self.secret = Some(SecretForm::new(&approval, window, cx));
+            }
+            let form = self.secret.as_ref()?;
+            return Some(form.card(thread_id, approval, from, count, busy, cx));
+        }
+        self.close_secret(window, cx);
         if !approval.questions.is_empty() {
             if self.questions.as_ref().map(|form| form.approval_id) != Some(approval.id) {
                 self.questions = Some(QuestionForm::new(&approval, window, cx));

@@ -12,6 +12,7 @@ use crate::{
     connection::{self, Connection},
     mcp_backend::McpBackend,
     providers,
+    secrets::Secrets,
     shared::{Core, Shared},
 };
 
@@ -32,6 +33,10 @@ impl Host {
         if let Err(error) = std::fs::create_dir_all(&config.attachments_dir) {
             tracing::warn!(%error, "couldn't create the attachments folder");
         }
+        let secrets = Secrets::new(config.secrets_dir);
+        if let Err(error) = secrets.clear() {
+            tracing::warn!(%error, "couldn't delete the secrets left from last time");
+        }
         let mcp = mcp::bind()
             .inspect_err(|error| {
                 tracing::warn!(%error, "couldn't start the MCP server; agents go without Kune's tools")
@@ -41,6 +46,7 @@ impl Host {
             store,
             config.harnesses,
             config.attachments_dir,
+            secrets,
             config.stop_grace,
             mcp.as_ref().map(|(server, _)| server.clone()),
         )?);

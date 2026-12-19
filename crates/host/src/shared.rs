@@ -16,6 +16,7 @@ use crate::{
     HostError, Store, StoreError,
     harness::Harness,
     providers::ActiveSignIn,
+    secrets::Secrets,
     thread::{OwnerSpec, ThreadHandle},
     warm::{self, LaunchSpec},
 };
@@ -33,6 +34,7 @@ pub(crate) struct Core {
     owners: HashMap<ThreadId, ThreadHandle>,
     pub warm: warm::Pool,
     pub attachments_dir: PathBuf,
+    pub secrets: Secrets,
     stop_grace: Duration,
     // `None` if it couldn't bind a port; sessions then go without Kune's tools.
     mcp: Option<mcp::Server>,
@@ -45,6 +47,7 @@ impl Core {
         store: Store,
         harnesses: Vec<Arc<dyn Harness>>,
         attachments_dir: PathBuf,
+        secrets: Secrets,
         stop_grace: Duration,
         mcp: Option<mcp::Server>,
     ) -> Result<Self, StoreError> {
@@ -78,6 +81,7 @@ impl Core {
             owners: HashMap::new(),
             warm: warm::Pool::default(),
             attachments_dir,
+            secrets,
             stop_grace,
             mcp,
         })
@@ -234,6 +238,7 @@ impl Core {
             cwd,
             status: thread.status,
             attachments_dir: self.attachments_dir.clone(),
+            secrets: self.secrets.clone(),
             stop_grace: self.stop_grace,
             state: self.store.thread_state(thread_id)?,
             mcp: self.mcp.clone(),

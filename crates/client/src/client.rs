@@ -11,7 +11,7 @@ use protocol::{
     ApprovalDecision, ApprovalId, Attachment, ClientMessage, Command, ContentBlock, DeviceId,
     DirEntry, ErrorCode, FileRoot, HarnessId, HarnessInfo, HostMessage, HostPath, ItemId,
     NewSession, Project, ProjectIcon, ProjectId, ProtocolError, ProtocolVersion, Reply, RequestId,
-    RunConfig, Seq, Skill, Stream, Thread, ThreadId,
+    RunConfig, Secret, Seq, Skill, Stream, Thread, ThreadId,
 };
 use tokio::sync::mpsc::{self, error::TrySendError};
 
@@ -420,6 +420,22 @@ impl Client {
             approval_id,
             decision,
             answers,
+        };
+        self.request_as(command, cx, ok)
+    }
+
+    // For an approval that asks for a secret; declining one is `resolve_approval`.
+    pub fn provide_secret(
+        &self,
+        thread_id: ThreadId,
+        approval_id: ApprovalId,
+        secret: Secret,
+        cx: &App,
+    ) -> Task<Result<(), ClientError>> {
+        let command = Command::ProvideSecret {
+            thread_id,
+            approval_id,
+            secret,
         };
         self.request_as(command, cx, ok)
     }

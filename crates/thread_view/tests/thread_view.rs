@@ -24,7 +24,7 @@ use settings::{DeviceSettings, FollowUp, Settings, SyncedSettings};
 use tempfile::TempDir;
 use theme::Theme;
 use thread_view::{
-    AllowApprovalForSession, CycleAccess, DenyApproval, ThreadView, ThreadViewEvent,
+    AllowApproval, AllowApprovalForSession, CycleAccess, DenyApproval, ThreadView, ThreadViewEvent,
 };
 
 struct InProcessTransport {
@@ -893,6 +893,53 @@ async fn approvals_are_answered_from_the_view(cx: &mut TestAppContext) {
         store.items().len() == 8 && store.active_turn().is_none()
     })
     .await;
+    setup.host.shutdown().await;
+}
+
+#[cfg(debug_assertions)]
+#[gpui::test]
+async fn a_secret_is_typed_into_its_card(cx: &mut TestAppContext) {
+    let harness = FakeHarness::new().holding();
+    let sessions = harness.sessions();
+    let (setup, _view, store, _, cx) = running_thread(harness, 2, cx).await;
+    cx.update(|_, cx| cx.set_reduce_motion(true));
+    let request = || {
+        let sessions = sessions.clone();
+        std::thread::spawn(move || {
+            let ask = serde_json::json!({ "label": "Stripe API key", "reason": "For the tests." });
+            sessions.call_tool("request_secret", ask)
+        })
+    };
+
+    let call = request();
+    cx.condition(&store, |store, _| store.pending_approvals().len() == 1)
+        .await;
+    settle(cx);
+    let field = cx.debug_bounds("secret-field").unwrap();
+    cx.simulate_click(field.center(), Default::default());
+    cx.simulate_keystrokes("enter");
+    cx.dispatch_action(AllowApproval);
+    settle(cx);
+    let pending = store.read_with(cx, |store, _| store.pending_approvals().len());
+    assert_eq!(pending, 1, "nothing to save yet");
+    cx.write_to_clipboard(ClipboardItem::new_string("sk_test_1\n".into()));
+    cx.simulate_keystrokes("secondary-v enter");
+    cx.condition(&store, |store, _| store.pending_approvals().is_empty())
+        .await;
+    let result = call.join().unwrap();
+    let path = result["structuredContent"]["path"].as_str().unwrap();
+    assert_eq!(std::fs::read_to_string(path).unwrap(), "sk_test_1");
+
+    // The field was focused; with it gone the thread's own shortcuts still work.
+    let call = request();
+    cx.condition(&store, |store, _| store.pending_approvals().len() == 1)
+        .await;
+    settle(cx);
+    cx.dispatch_action(DenyApproval);
+    cx.condition(&store, |store, _| store.pending_approvals().is_empty())
+        .await;
+    let result = call.join().unwrap();
+    assert_eq!(result["content"][0]["text"], "The user declined.");
     setup.host.shutdown().await;
 }
 

@@ -7,8 +7,9 @@ use std::{
 
 use protocol::{
     Access, Approval, ApprovalDecision, ApprovalId, ContentBlock, EndReason, HarnessId,
-    HostMessage, Item, ItemId, ItemKind, ItemStatus, ProjectId, RunConfig, Seq, Session, SessionId,
-    ThreadDelta, ThreadEvent, ThreadId, ThreadState, ThreadStatus, Timestamp, TurnOutcome,
+    HostMessage, Item, ItemId, ItemKind, ItemStatus, ProjectId, RunConfig, Secret, SecretRequest,
+    Seq, Session, SessionId, ThreadDelta, ThreadEvent, ThreadId, ThreadState, ThreadStatus,
+    Timestamp, TurnOutcome,
 };
 use tokio::{
     sync::{broadcast, mpsc, oneshot},
@@ -19,6 +20,7 @@ use crate::{
     HostError,
     harness::{GeneratedImage, Harness, HarnessInput, HarnessOutput},
     images,
+    secrets::{SecretFile, Secrets},
     shared::Shared,
     warm::{self, LaunchSpec},
 };
@@ -42,6 +44,10 @@ pub(crate) enum ThreadCommand {
         approval_id: ApprovalId,
         decision: ApprovalDecision,
         answers: Vec<Vec<String>>,
+    },
+    ProvideSecret {
+        approval_id: ApprovalId,
+        secret: Secret,
     },
     // A message is being written: have a session waiting for it.
     Prepare {
@@ -69,6 +75,16 @@ enum Asked {
         approval_id: ApprovalId,
         answer: oneshot::Receiver<ApprovalDecision>,
     },
+}
+
+// Who waits for an answer to one of Kune's own questions.
+enum Waiter {
+    Approval {
+        tool: &'static str,
+        reply: oneshot::Sender<ApprovalDecision>,
+    },
+    // Gets the path of the file with the value; dropped when the user declines.
+    Secret(oneshot::Sender<PathBuf>),
 }
 
 // Withdraws the approval if whoever waits for it stops waiting first (the agent's call timed
@@ -113,6 +129,11 @@ enum Msg {
         ask: Ask,
         reply: oneshot::Sender<Result<Asked, HostError>>,
     },
+    AskSecret {
+        ask: Ask,
+        request: SecretRequest,
+        reply: oneshot::Sender<Result<(ApprovalId, oneshot::Receiver<PathBuf>), HostError>>,
+    },
     Withdraw {
         approval_id: ApprovalId,
     },
@@ -133,6 +154,7 @@ pub(crate) struct OwnerSpec {
     pub harness: Option<Arc<dyn Harness>>,
     pub cwd: PathBuf,
     pub attachments_dir: PathBuf,
+    pub secrets: Secrets,
     pub status: ThreadStatus,
     pub state: ThreadState,
     pub stop_grace: Duration,
@@ -151,6 +173,7 @@ impl ThreadHandle {
             harness: spec.harness,
             cwd: spec.cwd,
             attachments_dir: spec.attachments_dir,
+            secrets: spec.secrets,
             shared,
             errored: spec.status == ThreadStatus::Errored,
             status: spec.status,
@@ -219,6 +242,29 @@ impl ThreadHandle {
         }
     }
 
+    // Always asks, whatever the access. Resolves with the path of the file the value went to,
+    // `None` if the user declined. Dropping the future withdraws the question, like `ask`.
+    pub async fn ask_secret(
+        &self,
+        ask: Ask,
+        request: SecretRequest,
+    ) -> Result<Option<PathBuf>, HostError> {
+        let (reply, rx) = oneshot::channel();
+        self.send(Msg::AskSecret {
+            ask,
+            request,
+            reply,
+        })?;
+        let (approval_id, path) = rx.await.map_err(|_| self.gone())??;
+        let mut withdraw = Withdraw {
+            handle: self.clone(),
+            approval_id: Some(approval_id),
+        };
+        let path = path.await.ok();
+        withdraw.approval_id = None;
+        Ok(path)
+    }
+
     fn send(&self, msg: Msg) -> Result<(), HostError> {
         self.tx.send(msg).map_err(|_| self.gone())
     }
@@ -237,6 +283,8 @@ struct Running {
     output: mpsc::Receiver<HarnessOutput>,
     // The agent's way into Kune's MCP server, revoked with the session.
     _mcp: Option<mcp::Grant>,
+    // What the user gave its agent, deleted with the session.
+    secrets: Vec<SecretFile>,
 }
 
 impl Running {
@@ -254,6 +302,7 @@ struct Owner {
     harness: Option<Arc<dyn Harness>>,
     cwd: PathBuf,
     attachments_dir: PathBuf,
+    secrets: Secrets,
     shared: Shared,
     state: ThreadState,
     live: broadcast::Sender<HostMessage>,
@@ -268,7 +317,7 @@ struct Owner {
     // would reach the harness twice.
     answered: HashSet<ApprovalId>,
     // Kune's own questions on the approval card (`Ask`), answered here, not by the harness.
-    asks: HashMap<ApprovalId, (oneshot::Sender<ApprovalDecision>, &'static str)>,
+    asks: HashMap<ApprovalId, Waiter>,
     // Kune's tools the user allowed for the running session.
     allowed: HashSet<&'static str>,
     errored: bool,
@@ -325,6 +374,13 @@ impl Owner {
                 }
                 Next::Msg(Some(Msg::Ask { ask, reply })) => {
                     let _ = reply.send(self.ask(ask).await);
+                }
+                Next::Msg(Some(Msg::AskSecret {
+                    ask,
+                    request,
+                    reply,
+                })) => {
+                    let _ = reply.send(self.ask_secret(ask, request).await);
                 }
                 Next::Msg(Some(Msg::Withdraw { approval_id })) => {
                     self.answer_ask(approval_id, ApprovalDecision::Deny).await;
@@ -481,9 +537,23 @@ impl Owner {
                 decision,
                 ..
             } if self.asks.contains_key(&approval_id) => {
+                if matches!(self.asks[&approval_id], Waiter::Secret(_))
+                    && matches!(
+                        decision,
+                        ApprovalDecision::Allow | ApprovalDecision::AllowForSession
+                    )
+                {
+                    return Err(HostError::InvalidRequest(
+                        "this one needs a value, not permission".into(),
+                    ));
+                }
                 self.answer_ask(approval_id, decision).await;
                 return Ok(());
             }
+            ThreadCommand::ProvideSecret {
+                approval_id,
+                secret,
+            } => return self.provide_secret(approval_id, secret).await,
             ThreadCommand::ResolveApproval {
                 approval_id,
                 decision,
@@ -527,15 +597,50 @@ impl Owner {
     // Only the running session's agent can ask, during one of its turns. Full access, or the
     // tool allowed for the session, goes ahead without asking.
     async fn ask(&mut self, ask: Ask) -> Result<Asked, HostError> {
+        let running = self.asking_session(&ask)?;
+        if running.config.access == Some(Access::FullAccess) || self.allowed.contains(ask.tool) {
+            return Ok(Asked::Allowed);
+        }
+        let (reply, answer) = oneshot::channel();
+        let waiter = Waiter::Approval {
+            tool: ask.tool,
+            reply,
+        };
+        let approval_id = self.show_ask(ask, None, waiter).await?;
+        Ok(Asked::Pending {
+            approval_id,
+            answer,
+        })
+    }
+
+    async fn ask_secret(
+        &mut self,
+        ask: Ask,
+        request: SecretRequest,
+    ) -> Result<(ApprovalId, oneshot::Receiver<PathBuf>), HostError> {
+        self.asking_session(&ask)?;
+        let (reply, path) = oneshot::channel();
+        let waiter = Waiter::Secret(reply);
+        let approval_id = self.show_ask(ask, Some(request), waiter).await?;
+        Ok((approval_id, path))
+    }
+
+    fn asking_session(&self, ask: &Ask) -> Result<&Running, HostError> {
         let Some(running) = &self.session else {
             return Err(HostError::InvalidState("no session is running".into()));
         };
         if running.session.id != ask.session_id {
             return Err(HostError::InvalidState("that session has ended".into()));
         }
-        if running.config.access == Some(Access::FullAccess) || self.allowed.contains(ask.tool) {
-            return Ok(Asked::Allowed);
-        }
+        Ok(running)
+    }
+
+    async fn show_ask(
+        &mut self,
+        ask: Ask,
+        secret: Option<SecretRequest>,
+        waiter: Waiter,
+    ) -> Result<ApprovalId, HostError> {
         let name = format!("mcp__{}__{}", mcp::NAME, ask.tool);
         let item_id = (self.state.items.iter().rev())
             .find(|item| {
@@ -552,25 +657,71 @@ impl Owner {
             detail: ask.detail,
             requested_at: Timestamp::now(),
             questions: Vec::new(),
+            secret,
         };
         let approval_id = approval.id;
-        let (reply, answer) = oneshot::channel();
-        self.asks.insert(approval_id, (reply, ask.tool));
+        self.asks.insert(approval_id, waiter);
         if let Err(error) = self.emit(ThreadEvent::ApprovalRequested(approval)).await {
             self.asks.remove(&approval_id);
             return Err(error);
         }
-        Ok(Asked::Pending {
+        Ok(approval_id)
+    }
+
+    // The value goes to its file and nowhere else. If it can't be saved, the question stays for
+    // another try.
+    async fn provide_secret(
+        &mut self,
+        approval_id: ApprovalId,
+        secret: Secret,
+    ) -> Result<(), HostError> {
+        match self.asks.get(&approval_id) {
+            Some(Waiter::Secret(reply)) if reply.is_closed() => {
+                self.answer_ask(approval_id, ApprovalDecision::Deny).await;
+                return Err(HostError::InvalidState(
+                    "the agent stopped waiting for it".into(),
+                ));
+            }
+            Some(Waiter::Secret(_)) => {}
+            None if !(self.state.pending_approvals.iter()).any(|a| a.id == approval_id) => {
+                return Err(HostError::NotFound(format!("approval {approval_id}")));
+            }
+            _ => {
+                return Err(HostError::InvalidRequest(
+                    "this one needs permission, not a value".into(),
+                ));
+            }
+        }
+        let secrets = self.secrets.clone();
+        let file = tokio::task::spawn_blocking(move || secrets.store(&secret))
+            .await
+            .map_err(|_| HostError::Stopped)?
+            .map_err(HostError::Secret)
+            .inspect_err(|error| {
+                tracing::warn!(thread_id = %self.thread_id, error = ?error, "couldn't save a secret");
+            })?;
+        self.emit(ThreadEvent::ApprovalResolved {
             approval_id,
-            answer,
+            decision: ApprovalDecision::Allow,
+            at: Timestamp::now(),
         })
+        .await?;
+        if let Some(Waiter::Secret(reply)) = self.asks.remove(&approval_id)
+            && let Some(running) = &mut self.session
+            && reply.send(file.path().to_owned()).is_ok()
+        {
+            running.secrets.push(file);
+        }
+        Ok(())
     }
 
     async fn answer_ask(&mut self, approval_id: ApprovalId, decision: ApprovalDecision) {
-        let Some((reply, tool)) = self.asks.remove(&approval_id) else {
+        let Some(waiter) = self.asks.remove(&approval_id) else {
             return;
         };
-        if decision == ApprovalDecision::AllowForSession {
+        if let Waiter::Approval { tool, .. } = waiter
+            && decision == ApprovalDecision::AllowForSession
+        {
             self.allowed.insert(tool);
         }
         let event = ThreadEvent::ApprovalResolved {
@@ -579,7 +730,9 @@ impl Owner {
             at: Timestamp::now(),
         };
         self.emit_logged(event).await;
-        let _ = reply.send(decision);
+        if let Waiter::Approval { reply, .. } = waiter {
+            let _ = reply.send(decision);
+        }
     }
 
     // A turn that ends takes its questions with it, as the harnesses do theirs.
@@ -745,6 +898,7 @@ impl Owner {
             input: launched.input,
             output,
             _mcp: launched.grant,
+            secrets: Vec::new(),
         });
         for output in later {
             self.on_output(Some(output)).await;

@@ -20,6 +20,7 @@ struct Fake {
     sent: Mutex<Vec<(ThreadId, String)>>,
     settled: Mutex<Vec<(ThreadId, Duration)>>,
     stopped: Mutex<Vec<ThreadId>>,
+    secrets: Mutex<Vec<SecretAsk>>,
 }
 
 impl Backend for Fake {
@@ -94,6 +95,15 @@ impl Backend for Fake {
         Box::pin(async move { shown })
     }
 
+    fn request_secret(&self, _: Origin, secret: SecretAsk) -> McpFuture<Result<PathBuf, String>> {
+        let answer = match secret.label.as_str() {
+            "Declined" => Err("The user declined.".into()),
+            _ => Ok("/private/1".into()),
+        };
+        self.secrets.lock().unwrap().push(secret);
+        Box::pin(async move { answer })
+    }
+
     fn settle(&self, thread_id: ThreadId, timeout: Duration) -> McpFuture<()> {
         self.settled.lock().unwrap().push((thread_id, timeout));
         Box::pin(async {})
@@ -143,6 +153,7 @@ fn fake() -> (Fake, Origin) {
         sent: Mutex::default(),
         settled: Mutex::default(),
         stopped: Mutex::default(),
+        secrets: Mutex::default(),
     };
     (fake, origin)
 }
@@ -227,7 +238,8 @@ async fn whoami_over_http() {
             "send_message",
             "wait_thread",
             "stop_thread",
-            "show_image"
+            "show_image",
+            "request_secret"
         ]
     );
 
@@ -640,6 +652,46 @@ async fn showing_an_image() {
         (json!({ "path": "/a.png" }), "/a.png is outside /src/kune."),
     ] {
         let result = call_tool(&fake, origin, "show_image", arguments).await;
+        assert_eq!(result["isError"], true);
+        assert_eq!(result["content"][0]["text"], message);
+    }
+}
+
+#[tokio::test]
+async fn asking_for_a_secret() {
+    let (fake, origin) = fake();
+    let ask = json!({
+        "label": " Stripe API key\n",
+        "reason": "To run the webhook tests.",
+        "placeholder": "sk_test_…",
+    });
+    let result = call_tool(&fake, origin, "request_secret", ask).await;
+    assert_eq!(result["isError"], false, "{result}");
+    assert_eq!(result["structuredContent"], json!({ "path": "/private/1" }));
+    let blank = json!({ "label": "Token", "reason": "To sign in.", "placeholder": " " });
+    call_tool(&fake, origin, "request_secret", blank).await;
+    let asked = fake.secrets.lock().unwrap().clone();
+    assert_eq!(asked[0].label, "Stripe API key");
+    assert_eq!(asked[0].placeholder.as_deref(), Some("sk_test_…"));
+    assert_eq!(asked[1].placeholder, None);
+
+    for (arguments, message) in [
+        (json!({ "reason": "r" }), "missing argument: label"),
+        (json!({ "label": "l" }), "missing argument: reason"),
+        (
+            json!({ "label": " ", "reason": "r" }),
+            "invalid argument label: it's empty",
+        ),
+        (
+            json!({ "label": "l", "reason": "" }),
+            "invalid argument reason: it's empty",
+        ),
+        (
+            json!({ "label": "Declined", "reason": "r" }),
+            "The user declined.",
+        ),
+    ] {
+        let result = call_tool(&fake, origin, "request_secret", arguments).await;
         assert_eq!(result["isError"], true);
         assert_eq!(result["content"][0]["text"], message);
     }

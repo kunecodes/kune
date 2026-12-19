@@ -39,6 +39,7 @@ pub(crate) fn check(caller: Caller, command: &Command) -> Result<(), HostError> 
         | Command::Interrupt { .. }
         | Command::StopThread { .. }
         | Command::ResolveApproval { .. }
+        | Command::ProvideSecret { .. }
         | Command::ListHarnesses
         | Command::UploadAttachment { .. }
         | Command::GetAttachment { .. }
@@ -61,7 +62,7 @@ pub(crate) fn check(caller: Caller, command: &Command) -> Result<(), HostError> 
 mod tests {
     use protocol::{
         ApprovalDecision, ApprovalId, ErrorCode, FileRoot, HarnessId, HostPath, ItemId, ProjectId,
-        RunConfig, ThreadId,
+        RunConfig, Secret, ThreadId,
     };
 
     use super::*;
@@ -130,6 +131,11 @@ mod tests {
                 approval_id: ApprovalId::generate(),
                 decision: ApprovalDecision::Allow,
                 answers: Vec::new(),
+            },
+            Command::ProvideSecret {
+                thread_id,
+                approval_id: ApprovalId::generate(),
+                secret: Secret("s".into()),
             },
             Command::ListHarnesses,
             Command::UploadAttachment {

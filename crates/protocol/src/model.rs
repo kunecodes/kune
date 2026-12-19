@@ -645,6 +645,28 @@ pub struct Approval {
     /// the answers go back in `ResolveApproval`.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub questions: Vec<Question>,
+    // Added in 0.24. Set when the agent asks for a key, token or password: `title` says which,
+    // `detail` why. The value goes back in `ProvideSecret`; `ResolveApproval` can only decline.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub secret: Option<SecretRequest>,
+}
+
+#[derive(Clone, Default, PartialEq, Eq, Debug, Serialize, Deserialize)]
+pub struct SecretRequest {
+    // What the value looks like, e.g. `sk_test_…`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub placeholder: Option<String>,
+}
+
+// A value the user typed for an agent. `Debug` leaves it out, so it can't end up in a log.
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(transparent)]
+pub struct Secret(pub String);
+
+impl fmt::Debug for Secret {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("Secret(…)")
+    }
 }
 
 #[derive(Clone, PartialEq, Eq, Debug, Serialize, Deserialize)]

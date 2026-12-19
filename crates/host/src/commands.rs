@@ -7,7 +7,7 @@ use protocol::{
 
 use crate::{
     HostError, attachments, files, git, harness::GenerateOptions, project_icon, providers,
-    shared::Shared, thread::ThreadCommand, warm,
+    secrets::MAX_SECRET, shared::Shared, thread::ThreadCommand, warm,
 };
 
 pub(crate) async fn handle(core: &Shared, command: Command) -> Result<Reply, HostError> {
@@ -137,6 +137,23 @@ pub(crate) async fn handle(core: &Shared, command: Command) -> Result<Reply, Hos
                 approval_id,
                 decision,
                 answers,
+            };
+            thread_command(core, thread_id, command).await
+        }
+        Command::ProvideSecret {
+            thread_id,
+            approval_id,
+            secret,
+        } => {
+            if secret.0.trim().is_empty() {
+                return Err(HostError::InvalidRequest("the value is empty".into()));
+            }
+            if secret.0.len() > MAX_SECRET {
+                return Err(HostError::InvalidRequest("the value is too long".into()));
+            }
+            let command = ThreadCommand::ProvideSecret {
+                approval_id,
+                secret,
             };
             thread_command(core, thread_id, command).await
         }

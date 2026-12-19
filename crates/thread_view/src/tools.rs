@@ -115,6 +115,15 @@ pub(crate) fn kune_tool(call: &ToolCall) -> Option<Wording> {
                 .map(|path| split_path(&path, None).1)
                 .unwrap_or_else(|| "an image".into()),
         },
+        "request_secret" => Wording {
+            live: "Asking for",
+            done: "Asked for",
+            target: (call.input.get("label").and_then(Value::as_str))
+                .map(str::trim)
+                .filter(|label| !label.is_empty())
+                .unwrap_or("a secret")
+                .to_owned(),
+        },
         other => Wording {
             live: "Calling",
             done: "Called",
@@ -733,8 +742,13 @@ pub(crate) fn search_hits(output: &str) -> Option<String> {
     Some(plural(count, "result", "results"))
 }
 
-const DENIALS: [&str; 3] = [
+pub(crate) fn asks_for_secret(call: &ToolCall) -> bool {
+    call.name.strip_prefix(KUNE_TOOLS) == Some("request_secret")
+}
+
+const DENIALS: [&str; 4] = [
     "The user denied this.",
+    "The user declined.",
     "The user skipped these questions.",
     "doesn't want to proceed",
 ];
@@ -954,6 +968,7 @@ mod tests {
         assert_eq!(failure(Some("Exit code 101\nerror: …")), "exit 101");
         assert_eq!(failure(Some("boom")), "failed");
         assert!(is_denied(Some("The user denied this.")));
+        assert!(is_denied(Some("The user declined.")));
         assert_eq!(
             search_hits("Found 3 files\na\nb\nc").as_deref(),
             Some("3 files")
@@ -1032,6 +1047,14 @@ mod tests {
         assert_eq!(kune_tool(&stop).unwrap().live, "Stopping");
         stop.output = Some(json!({ "thread": { "title": "Review" } }).to_string());
         assert_eq!(kune_tool(&stop).unwrap().target, "Review");
+        let input = json!({ "label": "Stripe API key", "reason": "To run the webhook tests." });
+        let secret = call(ToolKind::Other, "mcp__kune__request_secret", input);
+        assert!(asks_for_secret(&secret));
+        let secret = kune_tool(&secret).unwrap();
+        assert_eq!(
+            (secret.live, secret.target.as_str()),
+            ("Asking for", "Stripe API key")
+        );
         let later = kune_tool(&call(ToolKind::Other, "mcp__kune__later", json!({}))).unwrap();
         assert_eq!((later.done, later.target.as_str()), ("Called", "later"));
         assert_eq!(

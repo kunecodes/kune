@@ -8,6 +8,7 @@ mod context;
 mod mention_menu;
 mod motion;
 mod questions;
+mod secret;
 mod status;
 mod thread_view;
 mod timeline;

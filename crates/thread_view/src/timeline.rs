@@ -739,8 +739,9 @@ fn tool_row(item: &Item, call: &ToolCall, timeline: &Timeline) -> Row {
         row.notes.push(Note::Faint(tools::duration(ms).into()));
     }
     let question = call.tool == ToolKind::Question;
+    let secret = tools::asks_for_secret(call);
     if timeline.awaiting.contains(&item.id) && live {
-        let note = if question {
+        let note = if question || secret {
             "needs answer"
         } else {
             "needs approval"
@@ -749,9 +750,14 @@ fn tool_row(item: &Item, call: &ToolCall, timeline: &Timeline) -> Row {
     }
     match item.status {
         ItemStatus::Failed if tools::is_denied(output) => {
-            let note = if question { "skipped" } else { "denied" };
+            let note = match (question, secret) {
+                (true, _) => "skipped",
+                (_, true) => "declined",
+                _ => "denied",
+            };
             row.notes.push(Note::Faint(note.into()))
         }
+        ItemStatus::Completed if secret => row.notes.push(Note::Faint("saved".into())),
         ItemStatus::Failed => row.notes.push(Note::Danger(tools::failure(output).into())),
         ItemStatus::Interrupted => row.notes.push(Note::Faint("stopped".into())),
         _ => {}

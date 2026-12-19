@@ -1,10 +1,11 @@
-use std::{sync::Arc, time::Duration};
+use std::{path::PathBuf, sync::Arc, time::Duration};
 
 use identity::Identity;
-use mcp::{Backend, Device, McpFuture, NewThread, Origin, ShownImage};
+use mcp::{Backend, Device, McpFuture, NewThread, Origin, SecretAsk, ShownImage};
 use protocol::{
     ApprovalDecision, Command, ContentBlock, EndReason, FileRoot, HostEvent, HostState, RunConfig,
-    Seq, SessionId, Thread, ThreadEvent, ThreadId, ThreadState, ThreadStatus, Timestamp,
+    SecretRequest, Seq, SessionId, Thread, ThreadEvent, ThreadId, ThreadState, ThreadStatus,
+    Timestamp,
 };
 use tokio::sync::broadcast::error::RecvError;
 
@@ -21,6 +22,8 @@ use crate::{
 const MAX_DEPTH: usize = 1;
 // Under `mcp::TOOL_TIMEOUT`, so the question is withdrawn before the agent gives up on the call.
 const APPROVAL_WAIT: Duration = Duration::from_secs(570);
+const NO_ANSWER: &str = "The user didn't answer in time.";
+const DECLINED: &str = "The user declined.";
 const STOPPING: &str = "Kune's host is stopping.";
 // Of a prompt or message, on the approval card.
 const DETAIL_CHARS: usize = 600;
@@ -74,10 +77,36 @@ impl McpBackend {
             detail,
         };
         match tokio::time::timeout(APPROVAL_WAIT, owner.ask(ask)).await {
-            Err(_) => Err("The user didn't answer in time.".into()),
+            Err(_) => Err(NO_ANSWER.into()),
             Ok(Err(error)) => Err(error.to_string()),
             Ok(Ok(ApprovalDecision::Allow | ApprovalDecision::AllowForSession)) => Ok(()),
-            Ok(Ok(_)) => Err("The user declined.".into()),
+            Ok(Ok(_)) => Err(DECLINED.into()),
+        }
+    }
+
+    async fn secret(&self, origin: Origin, secret: SecretAsk) -> Result<PathBuf, String> {
+        let folder = self.folder(origin.thread_id).await?;
+        let secrets = (self.core.with(|core| core.secrets.clone()).await).map_err(|_| STOPPING)?;
+        if secrets.is_inside(&folder) {
+            return Err(
+                "Kune keeps secrets outside the project, but this project's folder contains Kune's own data folder."
+                    .into(),
+            );
+        }
+        let owner = (self.core.owner(origin.thread_id).await).map_err(|e| e.to_string())?;
+        let ask = Ask {
+            session_id: origin.session_id,
+            tool: "request_secret",
+            title: clip(&secret.label, TITLE_CHARS),
+            detail: Some(clip(&secret.reason, DETAIL_CHARS)),
+        };
+        let request = SecretRequest {
+            placeholder: secret.placeholder.map(|text| clip(&text, TITLE_CHARS)),
+        };
+        match tokio::time::timeout(APPROVAL_WAIT, owner.ask_secret(ask, request)).await {
+            Err(_) => Err(NO_ANSWER.into()),
+            Ok(Err(error)) => Err(error.to_string()),
+            Ok(Ok(path)) => path.ok_or_else(|| DECLINED.into()),
         }
     }
 
@@ -203,17 +232,22 @@ impl McpBackend {
 
     // From the folder the thread runs in and nowhere else: a remote device may be looking.
     async fn show(&self, origin: Origin, path: String) -> Result<ShownImage, String> {
-        let thread = self.thread_record(origin.thread_id).await?;
-        let root = FileRoot {
-            project_id: thread.project_id,
-            thread_id: Some(thread.id),
-        };
-        let root = (files::root(&self.core, root).await).map_err(|e| e.to_string())?;
+        let root = self.folder(origin.thread_id).await?;
         let attachments =
             (self.core.with(|core| core.attachments_dir.clone()).await).map_err(|_| STOPPING)?;
         tokio::task::spawn_blocking(move || images::show(&attachments, &root, &path))
             .await
             .map_err(|_| "Couldn't read the image.")?
+    }
+
+    // Where the thread runs: its worktree or its project's folder.
+    async fn folder(&self, thread_id: ThreadId) -> Result<PathBuf, String> {
+        let thread = self.thread_record(thread_id).await?;
+        let root = FileRoot {
+            project_id: thread.project_id,
+            thread_id: Some(thread.id),
+        };
+        (files::root(&self.core, root).await).map_err(|e| e.to_string())
     }
 
     async fn thread_record(&self, thread_id: ThreadId) -> Result<Thread, String> {
@@ -342,6 +376,15 @@ impl Backend for McpBackend {
         Box::pin(async move { this.show(origin, path).await })
     }
 
+    fn request_secret(
+        &self,
+        origin: Origin,
+        secret: SecretAsk,
+    ) -> McpFuture<Result<PathBuf, String>> {
+        let this = self.clone();
+        Box::pin(async move { this.secret(origin, secret).await })
+    }
+
     // On the host's events: done when the turn ends, not while it waits for the user.
     fn settle(&self, thread_id: ThreadId, timeout: Duration) -> McpFuture<()> {
         let core = self.core.clone();
@@ -465,6 +508,7 @@ mod tests {
             store,
             Vec::new(),
             dir.path().to_owned(),
+            crate::secrets::Secrets::new(dir.path().join("secrets")),
             Duration::from_secs(1),
             None,
         )
@@ -489,6 +533,7 @@ mod tests {
 
     struct Delegation {
         _dir: tempfile::TempDir,
+        _secrets: tempfile::TempDir,
         shared: Shared,
         backend: McpBackend,
         caller: Thread,
@@ -502,6 +547,7 @@ mod tests {
 
     async fn delegation_with(harness: crate::FakeHarness) -> Delegation {
         let dir = tempfile::tempdir().unwrap();
+        let secrets = tempfile::tempdir().unwrap();
         let store = Store::open_in_memory().unwrap();
         let project = Project {
             id: ProjectId::generate(),
@@ -515,6 +561,7 @@ mod tests {
             store,
             vec![harness],
             dir.path().to_owned(),
+            crate::secrets::Secrets::new(secrets.path().join("secrets")),
             Duration::from_secs(1),
             None,
         )
@@ -540,6 +587,7 @@ mod tests {
         };
         Delegation {
             _dir: dir,
+            _secrets: secrets,
             shared,
             backend,
             caller,
@@ -654,6 +702,41 @@ mod tests {
         let state = d.backend.thread(d.caller.id).await.unwrap();
         assert!(state.pending_approvals.is_empty());
         assert_eq!(d.backend.threads().await.unwrap().len(), 1);
+    }
+
+    fn ask_secret(d: &Delegation) -> tokio::task::JoinHandle<Result<PathBuf, String>> {
+        let (backend, origin) = (d.backend.clone(), d.origin);
+        let secret = SecretAsk {
+            label: "Token".into(),
+            reason: "To sign in.".into(),
+            placeholder: None,
+        };
+        tokio::spawn(async move { backend.secret(origin, secret).await })
+    }
+
+    #[tokio::test]
+    async fn a_secret_nobody_answers_is_withdrawn() {
+        let d = delegation().await;
+        let task = ask_secret(&d);
+        pending(&d.backend, d.caller.id).await;
+        tokio::time::pause();
+        tokio::time::advance(APPROVAL_WAIT).await;
+        tokio::time::resume();
+        assert_eq!(task.await.unwrap().unwrap_err(), NO_ANSWER);
+
+        until(async || {
+            let state = d.backend.thread(d.caller.id).await?;
+            state.pending_approvals.is_empty().then_some(())
+        })
+        .await;
+        let task = ask_secret(&d);
+        pending(&d.backend, d.caller.id).await;
+        task.abort();
+        until(async || {
+            let state = d.backend.thread(d.caller.id).await?;
+            state.pending_approvals.is_empty().then_some(())
+        })
+        .await;
     }
 
     #[tokio::test]
