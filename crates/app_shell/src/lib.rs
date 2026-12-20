@@ -106,7 +106,7 @@ pub fn init(cx: &mut App) {
                 .default_keys("secondary-9")
                 .in_palette(false),
             command("Go back", GoBack)
-                .description("Goes back to what the tab showed before")
+                .description("Goes back to what you had open before, in any tab")
                 .keywords("previous history")
                 .group("Tabs")
                 .default_keys("secondary-["),

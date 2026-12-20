@@ -86,6 +86,7 @@ pub enum ThreadTarget {
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum ThreadViewEvent {
     Created {
+        draft: DraftId,
         project: ProjectRef,
         thread: ThreadRef,
     },
@@ -2271,6 +2272,9 @@ impl ThreadView {
         thread_id: ThreadId,
         cx: &mut Context<Self>,
     ) {
+        let Mode::Draft(Draft { id: draft, .. }) = self.mode else {
+            return;
+        };
         let opened = Self::open(&self.client, thread_id, None, cx);
         self.markdown.clear();
         self.diffs.clear();
@@ -2282,6 +2286,7 @@ impl ThreadView {
         self.sync_blocks(cx);
         self.fresh = true;
         cx.emit(ThreadViewEvent::Created {
+            draft,
             project: self.client.project_ref(project_id),
             thread: self.client.thread_ref(thread_id),
         });

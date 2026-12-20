@@ -20,8 +20,8 @@ pub(crate) fn top_bar(
 ) -> TitleBar {
     let traffic_lights = cfg!(target_os = "macos") && !window.is_fullscreen();
     let workspace = Workspace::global(cx).read(cx);
-    let can_go_back = workspace.can_go_back();
-    let can_go_forward = workspace.can_go_forward();
+    let can_go_back = workspace.can_go_back(cx);
+    let can_go_forward = workspace.can_go_forward(cx);
 
     TitleBar::new()
         .child(

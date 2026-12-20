@@ -1,10 +1,11 @@
 # workspace
 
-Browser-style tabs. Each shows a `Location` and has its own back / forward history. `Workspace` renders the active tab in the center; `TabBar` draws the strip in the top bar.
+Browser-style tabs. Each shows a `Location`, and one back / forward history goes across all of them. `Workspace` renders the active tab in the center; `TabBar` draws the strip in the top bar.
 
 ## Map
 
-- `src/workspace.rs`: `Workspace` (a global: `Workspace::init`, then `Workspace::global`), `Location`, `Tab`, `ClosedTab`, `WorkspaceEvent`; opening, history, closing, restoring and saving.
+- `src/workspace.rs`: `Workspace` (a global: `Workspace::init`, then `Workspace::global`), `Location`, `Tab`, `ClosedTab`, `WorkspaceEvent`; opening, going back and forward, closing, restoring and saving.
+- `src/history.rs`: `History`, the list of `Visit`s (a tab and what it showed) and which one is shown now.
 - `src/tab_bar.rs`: `TabBar`. `tab_infos` turns tabs into plain `TabInfo`s, `TabBarState` holds what's animated, dragged and scrolled, `tab_element` is one tab with its menu, `tab_list` the menu for when they don't fit.
 - `tests/hosts.rs`: the tests.
 
@@ -23,21 +24,21 @@ A tab's content is always a `ThreadView` from [`thread_view`](thread_view.md), w
 
 It activates the tab already showing the thread, or one showing a subagent of it (which goes back to the thread), else uses the active tab, or a new one with `new_tab`. `open_subagent` (from `ThreadViewEvent::OpenSubagent`) and `open_draft` work alike. Links in messages go to the browser (in [`markdown`](markdown.md)); no URL opens a thread.
 
-Underneath, `open_tab` adds a tab and `navigate` changes the active one: it pushes the old location to `back`, clears `forward` and calls `show`, which swaps the view. `create_view` is the only place views are made and subscribed to.
+Underneath, `open_tab` adds a tab, and `go_to` shows a location in a tab and activates it (`navigate` does that for the active tab, `activate` for what a tab shows already). Both end in `changed`. `show` swaps a tab's view. `create_view` is the only place views are made and subscribed to.
 
 **A draft becomes a thread.**
 
 1. `new_thread` shows a blank draft, in the active tab if that's a draft, else in any blank one, else in a new tab. `new_thread_with_text` also fills it in. No thread exists on the host yet.
 2. The first message makes `ThreadView::try_send` create the thread, then `become_thread` turns the same view into it and emits `ThreadViewEvent::Created`.
-3. `on_view_event` calls `changed`, which saves the tabs and, for the active tab, emits `WorkspaceEvent::ActiveTabChanged`, on which the sidebar selects the new row.
+3. `on_view_event` turns the draft's visits into the thread's (`History::replace_draft`), so going back leads to the thread, and calls `changed`, which saves the tabs and, for the active tab, emits `WorkspaceEvent::ActiveTabChanged`, on which the sidebar selects the new row.
 
 `ThreadViewEvent::Moved` (the project picker moved the draft) takes the same path.
 
 **Continuing a thread.** `continue_thread` opens a draft in a new tab and calls `ThreadView::continue_from` on it. It comes from `ThreadViewEvent::Continue` with a turn, or from the sidebar's menu without one, which then loads the thread and takes the last turn that's over.
 
-**History.** `go_back` and `go_forward` call `travel`, which skips locations that no longer exist. A tab keeps two views besides the one shown: `draft`, which may still be sending, and `thread` while it shows one of its subagents, so that going back finds what was typed and queued.
+**History.** `changed` records what's shown as a `Visit`, so opening something, switching tabs and closing the active tab are all steps. `go_back` and `go_forward` call `travel`, which takes the nearest visit that `tab_for` finds a tab for: the one showing the location (or its thread, or a subagent of it), else the one that showed it. Visits to what's gone, and to closed tabs, are skipped but stay in the list. `can_go_back` and `can_go_forward` look the same way, so a button is enabled only if it does something. The history is gone after a restart. A tab keeps two views besides the one shown: `draft`, which may still be sending, and `thread` while it shows one of its subagents, so that going back finds what was typed and queued.
 
-**Closing and reopening.** The user's closes go through `close_tabs`, which records each tab with `remember_closed` and calls `remove_tabs`. `reopen_tab` makes a new view at the old place with the old history. The draft text comes back from `Drafts`; the queue is gone, and so is the list of closed tabs after a restart. `close_missing` (a thread or project is gone) and `sync_hosts` (a host is gone) call `remove_tabs` directly, so those tabs can't be reopened.
+**Closing and reopening.** The user's closes go through `close_tabs`, which records each tab with `remember_closed` and calls `remove_tabs`. `reopen_tab` makes a new tab at the old place and hands it the old one's visits (`History::replace_tab`). The draft text comes back from `Drafts`; the queue is gone, and so is the list of closed tabs after a restart. `close_missing` (a thread or project is gone) and `sync_hosts` (a host is gone) call `remove_tabs` directly, so those tabs can't be reopened.
 
 **Launch.** `restore` runs once this device's `HostStore` has its first snapshot. It turns the `SavedTab`s in `device.json` into locations, skips what's gone, and puts tabs opened meanwhile after them. `save` runs on every `changed`.
 
@@ -58,6 +59,7 @@ Underneath, `open_tab` adds a tab and `navigate` changes the active one: it push
 
 ## Gotchas
 
+- Change the active tab and its location in one `go_to`, not in two steps: each `changed` is a step in the history.
 - An open tab is a live subscription to its thread. Anything that drops a view must `release` it. `ClosedTab` holds no view: it would stay subscribed and keep sending its queue.
 - There's always a tab while a project exists: `ensure_tab` opens a draft after the last one closes, and `can_close` refuses a lone draft.
 - A draft has an ID because a project can have many. A written one that "New thread" leaves stays in the sidebar.
@@ -70,4 +72,4 @@ Underneath, `open_tab` adds a tab and `navigate` changes the active one: it push
 
 ## Tests
 
-`cargo test -p workspace`: `tests/hosts.rs` runs a window against two real hosts with a `FakeHarness`. It covers drafts, subagents, history, reopening, restoring, hosts that go away, and a strip too narrow for its tabs.
+`cargo test -p workspace`: `tests/hosts.rs` runs a window against two real hosts with a `FakeHarness`. It covers drafts, subagents, history across tabs, reopening, restoring, hosts that go away, and a strip too narrow for its tabs.

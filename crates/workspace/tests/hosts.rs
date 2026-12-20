@@ -456,6 +456,133 @@ async fn restoring_keeps_known_hosts_tabs(cx: &mut TestAppContext) {
     setup.shutdown().await;
 }
 
+fn shown(workspace: &Entity<Workspace>, cx: &mut VisualTestContext) -> (usize, Location) {
+    workspace.read_with(cx, |workspace, cx| {
+        let location = match workspace.active_location(cx).unwrap() {
+            Location::Draft(project, _) => draft(project),
+            location => location,
+        };
+        (workspace.active_index().unwrap(), location)
+    })
+}
+
+fn go(back: bool, workspace: &Entity<Workspace>, cx: &mut VisualTestContext) -> (usize, Location) {
+    workspace.update_in(cx, |workspace, window, cx| match back {
+        true => {
+            assert!(workspace.can_go_back(cx));
+            workspace.go_back(window, cx)
+        }
+        false => {
+            assert!(workspace.can_go_forward(cx));
+            workspace.go_forward(window, cx)
+        }
+    });
+    cx.run_until_parked();
+    shown(workspace, cx)
+}
+
+#[gpui::test]
+async fn back_and_forward_go_across_tabs(cx: &mut TestAppContext) {
+    let setup = setup(TabsState::default(), cx).await;
+    let (workspace, cx) = open_workspace(cx);
+    let first = create_thread(setup.local, cx).await;
+    let second = create_thread(setup.local, cx).await;
+    let gone = create_thread(setup.other, cx).await;
+    workspace.update_in(cx, |workspace, window, cx| {
+        workspace.open_thread(first, false, window, cx);
+        workspace.open_thread(second, true, window, cx);
+        workspace.open_thread(gone, false, window, cx);
+        // Open already, so this switches tabs.
+        workspace.open_thread(first, false, window, cx);
+        assert!(!workspace.can_go_forward(cx));
+    });
+    let seen = [
+        (0, draft(setup.local)),
+        (0, Location::Thread(first)),
+        (1, Location::Thread(second)),
+        (1, Location::Thread(gone)),
+        (0, Location::Thread(first)),
+    ];
+    for before in seen[..4].iter().rev() {
+        assert_eq!(go(true, &workspace, cx), *before);
+    }
+    workspace.read_with(cx, |workspace, cx| assert!(!workspace.can_go_back(cx)));
+    for after in &seen[1..] {
+        assert_eq!(go(false, &workspace, cx), *after);
+    }
+    workspace.read_with(cx, |workspace, cx| {
+        assert!(!workspace.can_go_forward(cx));
+        assert_eq!(workspace.tabs().len(), 2);
+    });
+
+    let other = cx.update(|_, cx| Client::for_host(setup.other.host, cx).unwrap());
+    cx.update(|_, cx| other.remove_project(setup.other.project, cx))
+        .await
+        .unwrap();
+    cx.run_until_parked();
+    assert_eq!(shown(&workspace, cx), seen[4]);
+    assert_eq!(locations(&workspace, cx), [seen[4].1], "its tab went too");
+    assert_eq!(go(true, &workspace, cx), seen[0], "past what's gone");
+    workspace.read_with(cx, |workspace, cx| assert!(!workspace.can_go_back(cx)));
+    setup.shutdown().await;
+}
+
+#[gpui::test]
+async fn back_skips_closed_tabs_until_they_reopen(cx: &mut TestAppContext) {
+    let setup = setup(TabsState::default(), cx).await;
+    let (workspace, cx) = open_workspace(cx);
+    let first = create_thread(setup.local, cx).await;
+    let second = create_thread(setup.local, cx).await;
+    let third = create_thread(setup.local, cx).await;
+    workspace.update_in(cx, |workspace, window, cx| {
+        workspace.open_thread(first, false, window, cx);
+        workspace.open_thread(second, true, window, cx);
+        workspace.open_thread(third, false, window, cx);
+        workspace.close_active_tab(window, cx);
+    });
+    cx.run_until_parked();
+    assert_eq!(shown(&workspace, cx), (0, Location::Thread(first)));
+    assert_eq!(go(true, &workspace, cx), (0, draft(setup.local)));
+    assert_eq!(go(false, &workspace, cx), (0, Location::Thread(first)));
+
+    workspace.update_in(cx, |workspace, window, cx| workspace.reopen_tab(window, cx));
+    cx.run_until_parked();
+    assert_eq!(shown(&workspace, cx), (1, Location::Thread(third)));
+    assert_eq!(go(true, &workspace, cx), (0, Location::Thread(first)));
+    assert_eq!(go(false, &workspace, cx), (1, Location::Thread(third)));
+    setup.shutdown().await;
+}
+
+#[gpui::test]
+async fn back_leads_to_the_thread_a_draft_became(cx: &mut TestAppContext) {
+    let setup = setup(TabsState::default(), cx).await;
+    let (workspace, cx) = open_workspace(cx);
+    let first = create_thread(setup.local, cx).await;
+    workspace.update_in(cx, |workspace, window, cx| {
+        workspace.focus_active(window, cx)
+    });
+    cx.simulate_input("Hello");
+    cx.simulate_keystrokes("enter");
+    // Left before the host has answered.
+    workspace.update_in(cx, |workspace, window, cx| {
+        workspace.open_thread(first, false, window, cx)
+    });
+    let store = cx.update(|_, cx| Client::local(cx).host_store());
+    cx.condition(&store, |store, _| store.all_threads().len() == 2)
+        .await;
+    cx.run_until_parked();
+    let created = cx.update(|_, cx| {
+        let client = Client::local(cx);
+        let store = store.read(cx);
+        let threads = store.threads(setup.local.project).active;
+        let thread = threads.iter().find(|t| t.id != first.thread).unwrap();
+        client.thread_ref(thread.id)
+    });
+    assert_eq!(go(true, &workspace, cx), (0, Location::Thread(created)));
+    assert_eq!(go(false, &workspace, cx), (0, Location::Thread(first)));
+    setup.shutdown().await;
+}
+
 #[gpui::test]
 async fn back_and_forward_go_through_a_subagent(cx: &mut TestAppContext) {
     let found = ItemKind::AssistantMessage {
@@ -500,8 +627,8 @@ async fn back_and_forward_go_through_a_subagent(cx: &mut TestAppContext) {
         })
     };
     let ways = |workspace: &Entity<Workspace>, cx: &mut VisualTestContext| {
-        workspace.read_with(cx, |workspace, _| {
-            (workspace.can_go_back(), workspace.can_go_forward())
+        workspace.read_with(cx, |workspace, cx| {
+            (workspace.can_go_back(cx), workspace.can_go_forward(cx))
         })
     };
     let thread_view = view(&workspace, cx);
@@ -656,9 +783,9 @@ async fn closed_tabs_reopen_where_they_were(cx: &mut TestAppContext) {
 
     reopen(cx);
     assert_eq!(locations(&workspace, cx), [Location::Thread(first), blank]);
-    workspace.read_with(cx, |workspace, _| {
+    workspace.read_with(cx, |workspace, cx| {
         assert_eq!(workspace.active_index(), Some(0));
-        assert!(workspace.can_go_back(), "with its history");
+        assert!(workspace.can_go_back(cx), "with its history");
     });
     reopen(cx);
     let threads = [Location::Thread(first), Location::Thread(second)];

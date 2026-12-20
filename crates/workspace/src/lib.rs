@@ -1,3 +1,4 @@
+mod history;
 mod tab_bar;
 mod workspace;
 

@@ -699,7 +699,10 @@ async fn a_drafts_first_message_creates_the_thread(cx: &mut TestAppContext) {
             created.borrow_mut().push(*event)
         })
     });
-    assert_eq!(view.read_with(cx, |view, _| view.thread_id()), None);
+    let thread_view::ThreadTarget::Draft(_, draft) = view.read_with(cx, |view, _| view.target())
+    else {
+        panic!("not a draft");
+    };
     cx.update(|_, cx| {
         assert!(host_store.read(cx).threads(project_id).active.is_empty());
     });
@@ -724,6 +727,7 @@ async fn a_drafts_first_message_creates_the_thread(cx: &mut TestAppContext) {
     assert_eq!(
         *created.borrow(),
         [ThreadViewEvent::Created {
+            draft,
             project: client::ProjectRef {
                 host: thread_host,
                 project: project_id,
