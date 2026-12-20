@@ -1,83 +1,78 @@
 # AGENTS.md
 
-This file provides guidance to coding agents when working with code in this repository.
-
-## Project
-
-Kune ("together" in Esperanto) is a desktop app for running multiple coding agents (Claude Code, Codex and others) side by side in one place. Tagline: "All your coding agents, together."
-
-- Website: https://kune.codes
-- Remote: `origin` → https://github.com/kunecodes/kune.git
-- Default branch: `main`
-- Stack: Rust + GPUI
+Kune ("together" in Esperanto) is a desktop app for running coding agents (Claude Code, Codex and others) side by side. Rust + GPUI. Default branch: `main`. https://kune.codes
 
 ## Crates
 
-Workspace crates live in `crates/`. Each has a doc in `docs/crates/`; read it before working on that crate, and update it when you change the crate's API or behavior. New crates get a new doc and an entry here.
+Crates live in `crates/`, each with a short doc in `docs/crates/<name>.md`: read it before working on that crate.
 
-- `kune` — app binary; boots GPUI, starts the in-process host and connects the client to it (`local_host`; in debug builds `KUNE_DEBUG_SECOND_HOST` adds a second in-process host), and opens the main window. [docs/crates/kune.md](docs/crates/kune.md)
-- `account` — the Kune account on this device: browser sign-in to the server (PKCE, loopback redirect), refresh token in the OS keychain, `account.json` profile, `access_token()` with one shared refresh; `SignIn` / `SignOut` commands. [docs/crates/account.md](docs/crates/account.md)
-- `app_shell` — window layout: top bar, rail (its `Category` buttons pick what the workbench shows; only Threads so far; the account menu at its bottom: avatar, settings, sign in / out), and the `Workbench` (left sidebar, center, right sidebar with its tabs: `RightSidebar`, `PanelKind`, mock content so far); sets up the global `Workspace`, owns the `Sidebar`, and handles the shell-wide actions (new thread, tabs, back / forward); shows the dialog that approves or denies a device asking to control this one, with its pairing code, and a toast while the active tab's device can't be reached. [docs/crates/app_shell.md](docs/crates/app_shell.md)
-- `assets` — embeds `assets/icons`, `assets/sounds` and `assets/fonts` (Geist, Geist Mono), serves them as GPUI's `AssetSource`, and registers the fonts (`load_fonts`). [docs/crates/assets.md](docs/crates/assets.md)
-- `client` — the layer between the GPUI views and the hosts: a `Client` per host in the `Hosts` global (this device's own first), each with its handshake, reconnects (backoff, a transport's keepalive, `Refusal`s that wait for `reconnect_now`), request/reply matching, and the host and thread states (kept current with `protocol`'s reducer) as GPUI entities; the file commands and `watch_files` (a shared `FileWatch` per root); the branch commands and `watch_git` (a shared `GitWatch` per root); `ThreadRef` / `ProjectRef` name a thread or project on a host. Depends on `protocol`, not `host`. [docs/crates/client.md](docs/crates/client.md)
-- `command_palette` — the command palette (`CommandPalette`): searches the registered `keymap` commands and runs the chosen one. [docs/crates/command_palette.md](docs/crates/command_palette.md)
-- `devices` — this device among the account's others, for the UI (GPUI): the relay `Link` while signed in, the `Trust` store and `TrustGate` (who may control this device; incoming off by default), pairing requests to approve, pairing with another device's host (its key pinned) and a `RelayTransport` client in `Hosts` for each paired host (dial errors mapped to refusals, a 15 s keepalive, woken with `reconnect_now` when the host may be reachable again), revoke / forget, rename / remove through the account. [docs/crates/devices.md](docs/crates/devices.md)
-- `diff` — one file's changes: `Diff` works them out (`similar`) and highlights them, from two versions, an edit's snippets or a new file; `DiffView` draws them as one column with line numbers, tinted rows, changed words, selection, and a cut-off with "Show N more lines". The timeline's edits and writes open onto it. [docs/crates/diff.md](docs/crates/diff.md)
-- `file_search` — filename and relative path search (`find`, no GPUI), run by the host for the file tree and the composer's mention menu. [docs/crates/file_search.md](docs/crates/file_search.md)
-- `git` — runs the `git` CLI for the host (`run`, `toplevel`, the head and branches, switching and creating them, `GitError`), no GPUI and nothing of the protocol. [docs/crates/git.md](docs/crates/git.md)
-- `host` — the host, no GPUI: `Host::start(HostConfig)` runs it on its own thread and tokio runtime; clients talk to it only in protocol messages over a `Connection` (`host.connect()`). Being rebuilt feature by feature: so far the handshake, callers (`connect_as(Caller)`: a remote device may do everything but sign harnesses in, `Forbidden`), the SQLite `Store` (JSON-blob rows, append-only migrations), projects (`CreateProject` / `RemoveProject` / `GetProjectIcon`), attachments (`UploadAttachment` / `GetAttachment`: files kept in the host's attachments folder), thread records (`CreateThread` / `RenameThread` / `ArchiveThread` / `PinThread`), text generation (`GenerateText`: a one-off answer from a harness, like a thread's title), skills (`ListSkills`: a harness's skills for a project, Claude Code's from `~/.claude` and the project's `.claude`, Codex's from its `skills/list`), folders (`BrowseFolders`: the folders in a folder on the host, for picking a project from another device), files (`ListDirectory` / `SearchFiles` / `CreateEntry` / `RenameEntry` / `TrashEntry` inside a project's folder or worktree, symlinks that lead outside refused; `GetImage`: an image there that an agent's markdown links to; a `notify` watch per files stream, sent as `FilesChanged`), branches (`ListBranches` / `SwitchBranch` / `CreateBranch` in a project's folder or worktree, refused while an agent works there; a git stream with its head, `GitHead`), providers (`RefreshHarnesses` / `SignIn` / `SignOut` / `UpdateHarness`: each harness's CLI, where it is, its version and the latest, who's signed in; sent as `HarnessUpdated`), the host stream (snapshot + live events, no `Seq`), and running threads: one owner task per thread for its whole life, holding its harness session and the only writer of its stored, numbered events (thread streams: snapshot or replay, then live events and deltas); sessions started early while a message is written (`PrepareSession`, `warm`), and where a session's time goes logged (`harness/timing`); a guess at the user's next message after a turn, when asked for (`PromptSuggested`); Kune's MCP server (`mcp`) for every session, a token each, in Claude Code's `--mcp-config` file and Codex's thread config; subagents' own items (`SubagentUpdated` / `SubagentItem`, from both CLIs); the images agents show (`images`: only from the thread's folder, checked and copied into the attachments) or generate (Codex's, copied the same way); the secrets users give their agents (`secrets`: `ProvideSecret`, a file only this user can read, deleted with the session and at start, the value nowhere else). Harnesses: `ClaudeCode` (one `claude -p` stream-json process per session; attached images go as image blocks, every attachment's path in the text; context per API call), `Codex` (one `codex app-server` per session; so far answers, its `/compact`, `/review` and `/init`, reasoning, compaction, interrupts, usage and context, attachments (images as local images, every path in the text), and tool calls shaped like Claude Code's (commands, file changes per file, MCP, web search); models from `model/list` with effort and fast mode; access levels (supervised, accept edits, auto in the user's sandbox; full access unsandboxed) with its approvals asked on the approval card; its questions on the question card, answered into the turn or as the next; skills; text generation on an ephemeral thread; version (the latest from npm, `codex update`) and account (`codex login` / `logout`)) and the `FakeHarness`. [docs/crates/host.md](docs/crates/host.md)
-- `identity` — device identity: `DeviceId` (UUIDv7, re-exported from `protocol`), name, and static X25519 keypair (`device.json` in `identity_dir()`, the private key in the OS keychain, `device.key` as the fallback and migrated from); `Identity::load_or_create()`. [docs/crates/identity.md](docs/crates/identity.md)
-- `keymap` — rebindable shortcuts: crates `register` `Command`s (action, label, default keys); applies `settings.keybindings` overrides live. [docs/crates/keymap.md](docs/crates/keymap.md)
-- `link_preview` — the title and icon of the pages agents link to: fetched on its own threads (never a link's query, never this machine or its network), cached on disk; `load(url)` gives a shared task with the `LinkPreview`. [docs/crates/link_preview.md](docs/crates/link_preview.md)
-- `logging` — `tracing` setup: daily log file in `logs_dir()`, stderr in debug, `KUNE_LOG` filter, `log` bridge, panic hook. [docs/crates/logging.md](docs/crates/logging.md)
-- `markdown` — streaming markdown: `Markdown` parses with `pulldown-cmark`, re-parsing only the tail after the last block boundary and repairing half-written syntax while streaming, and highlighting code blocks incrementally (`syntect`); `render_markdown` draws it with GPUI, images in files as blocks the caller draws (web ones stay links), links with their page's icon and title when given them. [docs/crates/markdown.md](docs/crates/markdown.md)
-- `mcp` — Kune's own MCP server for the agents the host runs, no GPUI: Streamable HTTP on the loopback (`bind`, `Listener::serve(backend)`), a bearer token per session (`Server::grant(Origin)`, revoked when the `Grant` drops; its `Endpoint` goes in the agent's MCP config), the protocol hand-rolled; the host answers through a `Backend` (its device, `HostState`, a thread's `ThreadState`, and delegation). Tools so far: read-only `whoami` (the agent's thread, project, folder and device), `list_threads` (the other threads in its project, or all: harness, model, status, worktree, last update), `read_thread` (another thread's latest messages, a line per tool call or edited file), `list_agents` (the harnesses: installed or not, models, effort levels); delegation `start_thread` (a new thread with another agent and a prompt), `send_message` (a follow-up), `wait_thread` (its answer: polls of at most 50 s, or one call that stays open until it's done with `until_done`), `stop_thread` (interrupts a thread the caller started, never asking); `show_image` (an image file from the thread's folder, SVG too, shown in the timeline with a caption); `request_secret` (asks the user for a key, token or password on a masked card, always, and answers only the path of a private file with it). The host gates delegation on the approval card unless the thread runs at full access, and threads an agent started (`Thread.parent`) can't delegate. [docs/crates/mcp.md](docs/crates/mcp.md)
-- `notifications` — `Notifier`: tells the user when a thread they aren't looking at finishes, fails or needs them, on any host, and when a device asks to pair: a sound (`Sound`, played with `rodio`), with a system notification (GPUI's) while the window isn't active or a toast while it is; per `settings.desktop_notifications`, `notification_sounds`, `notification_volume` and `notify_*`. [docs/crates/notifications.md](docs/crates/notifications.md)
-- `model_picker` — `ModelPicker`: a harness's models in a popover card (search, starred models, effort and fast mode), with the composer's chip or a custom trigger, a model-only mode, and `switchable` (every harness's models, picking one switches harness). [docs/crates/model_picker.md](docs/crates/model_picker.md)
-- `paths` — filesystem locations (`~/.kune`, `~/.kune.dev` in debug). [docs/crates/paths.md](docs/crates/paths.md)
-- `project_icon` — the icon found in each project's folder (`ProjectIcons`, every host's), rasterized for the window, or a folder: `ProjectIcon`. [docs/crates/project_icon.md](docs/crates/project_icon.md)
-- `project_picker` — `ProjectPicker`: the composer's chip with the project and its branch (disabled in a thread), and a draft's card to change them: the branches always in it, the devices and projects in a side card from their rows, the mode locked to "Local checkout" until there are worktrees; switches and creates branches in the folder itself. [docs/crates/project_picker.md](docs/crates/project_picker.md)
-- `protocol` — wire types shared by host, client and relay: IDs, domain model, events, commands, messages, the shared state reducer, the codec, and the relay frame format. No I/O. [docs/crates/protocol.md](docs/crates/protocol.md)
-- `platform` — per-platform window chrome (`window_options`, `TitleBar`, window controls, Linux resize handles) and main window state persistence. [docs/crates/platform.md](docs/crates/platform.md)
-- `remote` — this device's relay connection (`Link`, own thread and tokio runtime): the socket with its reconnects (also on waking from sleep) and control messages (directory, presence, revoked keys), end-to-end encrypted Noise IK channels to the account's other devices (dial as a controller; accept as a host through a `Gatekeeper` that decides admission and pairing and connects to the host), frames split and reassembled; `Trust` (`remote.json`: whether incoming connections are on, trusted controllers, pinned hosts) and `TrustGate`, the gatekeeper over it with its `PairingRequest`s. No GPUI. [docs/crates/remote.md](docs/crates/remote.md)
-- `settings` — `SyncedSettings` (`settings.json`) and `DeviceSettings` (`device.json`) as GPUI globals: `cx.settings()`, `cx.device_settings()`, atomic saves, live reload of `settings.json`. [docs/crates/settings.md](docs/crates/settings.md)
-- `sidebar` — the left sidebar (`Sidebar`): nav buttons at the top (`NavItem`: label, icon, action, its shortcut), projects (with the icon found in their folder) as collapsible groups of active threads, pinned threads first in their project, context menus (pin, rename, generate a new title, copy session ID, archive, remove project), a hover card per thread (status, updated, project, branch, model), keyboard navigation, `add_project`; a header per host once there are several (this device first; a menu with new thread, add project, device settings, disconnect), offline hosts collapsed and muted with their actions disabled, and a folder browser for adding a project on another device. [docs/crates/sidebar.md](docs/crates/sidebar.md)
-- `settings_ui` — the settings dialog (`SettingsModal`): search and grouped categories on the left, the category's settings on the right (appearance: theme, time format; notifications; keyboard, providers: a tab per agent CLI with its status, account with sign in / out, version with update, Claude Code's binary; chats: the text generation model, what a message sent while the agent works does, suggested prompts; archived: archived threads by project, with unarchive; devices: this device (name, allow connections, relay status), the account's other devices with connect / pairing code / disconnect, rename and remove, and the devices that can control this one, with revoke). [docs/crates/settings_ui.md](docs/crates/settings_ui.md)
-- `theme` — global color theme (UI and syntax colors) loaded from `assets/themes/*.json`, selected by `settings.theme`. [docs/crates/theme.md](docs/crates/theme.md)
-- `thread_view` — one open thread as a tab (`ThreadView`), or a new thread's draft that its first message creates: the timeline as a tail-following `ListState` of blocks derived from the items (tool calls as quiet one-line rows, back-to-back calls folded, a finished turn's work behind "Worked for" and a copy footer under its answer; assistant messages and reasoning as streaming `markdown`), a status row under a running turn (Working / Thinking / Waiting for you, elapsed), the composer (send / stop, the agent started early once typing starts, messages sent while the agent works queued, steered into the turn or interrupting it per `settings.follow_up`, the `/` command menu: per-harness commands sent as text, Claude Code's `/compact`, `/init`, `/code-review`, `/simplify`, `/security-review` so far, and Codex's `/compact`, `/init`, `/review`; the `$` skills menu: the harness's skills as pills, sent as `ContentBlock::Skill`, attachments: picked, dropped or pasted files and images uploaded to the host, shown above the field and above the sent message, opened in a `Lightbox` on click, like the images the agent shows (`show_image`), links to in its markdown (files in the thread's folder) or Codex generates, inline, the access chip: what the agent may do without asking, per harness, cycled by click or shift-tab and applied to a live session; the model picker (`model_picker`): model, effort and fast mode per thread; the project picker (`project_picker`) on the footer's left: a draft's device, project and branch, disabled in a thread; suggested prompts: the agent's guess at the next message as the placeholder, taken with tab, per `settings.suggest_prompts`; the context meter: a ring showing how full the context window is, from the harness's `ContextUpdated`; auto-title: "New thread" until the text generation model's title is back (the first line if it fails); centered while there are no items), the approval card (allow / allow for session / deny) or, for an agent's questions, the question card (options, own words, skip), or for `request_secret` the secret card (masked field, save / decline), loading / disconnected states; subagents: a call that started one is a row with its status and latest words, opening its own read-only timeline (`ThreadView::subagent`, titled `<thread> / <subagent>`) with a bar in the composer's place (back to the thread, its status, the previous and next subagent); `ThreadStatusIcon`. [docs/crates/thread_view.md](docs/crates/thread_view.md)
-- `ui` — shared UI components: `Avatar`, `Button`, `Text`, `TextInput`, `ShortcutInput`, `Scrollbar`, `Divider`, `LabeledDivider` (a rule with a label in the middle, for timeline moments), `Shelf`, `Spinner`, `MarkSpinner` (our mark, joining while an agent works, apart while it waits), `Shimmer`, `ProgressRing`, `Glide` (slides an element to its new layout position), `FrameClock` (animation time that slows on slow frames instead of skipping), `Tooltip`, `HoverCard`, `Popover`, `Menu` (`DropdownMenu`, `ContextMenu`), `Modal`, `TextSelection` (mouse selection + copy over read-only text), `Switch`, `Slider`, `Checkbox`, `Select`, `Kbd`, `Lightbox` (image viewer), `ResizablePanel`, `Placement` (floating positioning), `Color`, `relative_time` (ages like "5m" or "5 minutes ago"), and `Icon` with a generated `IconName` per file in `assets/icons`, plus `harness_icon` (a harness's brand mark). [docs/crates/ui.md](docs/crates/ui.md)
-- `workspace` — `Workspace` (a GPUI global: `Workspace::init` / `Workspace::global`): browser-style tabs (each shows a thread, a draft or a thread's subagent, with its own back / forward history; always one while a project exists), closing, reordering, and restoring tabs at launch; `TabBar` for the top bar; `new_thread` (opens a draft). [docs/crates/workspace.md](docs/crates/workspace.md)
+App:
+
+- `kune`: the binary; starts the in-process host and the main window
+- `app_shell`: window layout, shell-wide actions, file tree, right sidebar
+- `workspace`: tabs, their history, the tab bar
+- `sidebar`: hosts, projects and threads
+- `thread_view`: a thread's timeline and composer
+- `settings_ui`: the settings dialog
+- `command_palette`, `model_picker`, `project_picker`: pickers
+- `notifications`: sounds, toasts and system notifications
+
+Shared UI:
+
+- `ui`: components; look here before building one
+- `theme`, `assets`, `platform`: colors; embedded files; window chrome
+- `markdown`, `diff`: streaming markdown; one file's changes
+- `link_preview`, `project_icon`: linked pages' titles and icons; projects' icons
+- `keymap`: rebindable commands
+
+Hosts and agents:
+
+- `protocol`: wire types and the shared state reducer; no I/O
+- `host`: projects, threads, agent sessions; no GPUI
+- `client`: the only layer between views and hosts
+- `mcp`: Kune's MCP server for the agents
+- `git`, `file_search`: used by the host
+
+Account and devices:
+
+- `account`: sign-in and tokens
+- `identity`: this device's ID and keys
+- `remote`: encrypted channels over the relay; no GPUI
+- `devices`: pairing and trust, for the UI
+
+Base: `settings`, `paths`, `logging`.
+
+`server/` is a separate Bun + Hono app (accounts, devices, relay): [docs/server.md](docs/server.md).
 
 ## Dev loop
 
-`bun scripts/dev.ts` rebuilds and relaunches the app on every change under `crates/` or `assets/`; theme JSON reloads live without a restart. If it's running, don't `cargo run` yourself.
+`bun scripts/dev.ts` rebuilds and relaunches on changes; theme JSON reloads live. If it's running, don't `cargo run` yourself. macOS bundle: `bun scripts/bundle.ts` (`--dev` for debug).
 
-macOS app bundle: `bun scripts/bundle.ts` (`--dev` for the debug build).
+## Assets
 
-## Server
+- Icons are [Solar](https://icon-sets.iconify.design/solar/) SVGs. Add only ones you use: `bun scripts/icon.ts [--flip] <icon>[=<file-name>]`. Our own: `spinner`, `tab`, `kune`, `sidebar-*-filled`; brand marks: `claude`, `openai`.
+- Sounds are made by `bun scripts/sounds.ts`; change them there, not the files.
 
-`server/` is a separate Bun + Hono app on Postgres: accounts, desktop sign-in (GitHub, email links) the device directory (`/api/devices`, key revocations) and the relay (`/relay/v1`: routes end-to-end encrypted frames between an account's devices, presence, limits) so far. [docs/server.md](docs/server.md)
+## Docs
 
-## Icons
+Agents read these files on every task, so every sentence costs tokens. Don't overexplain.
 
-Icons are [Solar](https://icon-sets.iconify.design/solar/) SVGs in `assets/icons/`. Add only the ones you use: `bun scripts/icon.ts [--flip] <icon>[=<file-name>] ...` (e.g. `home-2-linear`); `--flip` mirrors horizontally (`sidebar-left` is a flipped `sidebar-minimalistic-linear`). `spinner.svg` and `tab.svg` (the Tab key) are our own (Solar has neither), `kune.svg` is our mark, the app icon's path as it is (`assets/logo/logo.svg`), centered 20 wide on the 24 grid, `claude.svg` is Anthropic's mark, `openai.svg` is OpenAI's (Simple Icons, `simple-icons:openai`), and `sidebar-{left,right}-filled.svg` are `sidebar-minimalistic-linear` with the panel filled in (from its `bold-duotone`).
+- Write only what the code can't say: why, invariants, gotchas, quirks of external tools, steps that span crates.
+- Never document signatures, options, defaults, sizes, colors or timings, UI walkthroughs, test lists, dependencies, module tables, version history, or what's done "so far". If the reason for a value isn't obvious, document the reason.
+- One fact per bullet, one or two sentences, said once. Link instead of repeating.
+- A crate doc stays under 50 lines (`host`: 100). An entry above is one line.
+- Most changes need no doc edit. When a documented fact changes, edit or delete its line; don't append. Over the limit, cut something.
+- A new crate gets a doc and an entry above.
 
-## Sounds
-
-The notification sounds in `assets/sounds/` are synthesized by `bun scripts/sounds.ts`. Change them there, not the files.
+The same goes for code comments, commit messages and PR descriptions.
 
 ## Code style
 
-- Don't write comments by default. Add one only when the code can't explain itself: a constraint, a quirk of an external API, or an invariant. Keep it to 1–4 lines.
-
-## Errors
-
-- Library crates use `thiserror` enums when callers need to match on the error, e.g. `SettingsError::Parse` or `IdentityError::Corrupt`. Each crate owns its error type.
-- Binaries and other top-level code use `anyhow` and add `.context(...)` to errors.
-- No shared error crate; it turns into a dumping ground.
+- No comments by default, doc comments included. Add one only for a constraint, an external quirk or an invariant, in 1–4 lines.
+- Library crates own a `thiserror` enum when callers match on errors; binaries use `anyhow` with `.context(...)`. No shared error crate.
 
 ## Git
 
-- Commit messages follow Conventional Commits (`feat:`, `chore:`, `fix:`, …) with short subjects. Keep messages brief: a short subject line, body only when truly needed.
-- Never add a `Co-Authored-By` trailer (or any other attribution footer) to commit messages.
-- Never commit unless the user explicitly asks for it.
+- Never commit unless the user explicitly asks.
+- Conventional Commits with a short subject; a body only when truly needed.
+- Never add a `Co-Authored-By` trailer or any other attribution.
