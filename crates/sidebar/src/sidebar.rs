@@ -1598,12 +1598,16 @@ impl Sidebar {
             return base;
         };
         if let Some(input) = self.rename_input(Named::Thread(id)) {
-            let input = div().w_full().child(input).into_any_element();
+            let input = div().flex_1().min_w_0().child(input).into_any_element();
             return base.children(row::thread_content(view, input, None, cx));
         }
         let title = match self.titling.contains_key(&id) {
-            true => Shimmer::new(row_id("titling", row), view.title.clone())
-                .size(TextSize::Small)
+            true => div()
+                .min_w_0()
+                .overflow_hidden()
+                .child(
+                    Shimmer::new(row_id("titling", row), view.title.clone()).size(TextSize::Small),
+                )
                 .into_any_element(),
             false => row::thread_title(view, selected),
         };
