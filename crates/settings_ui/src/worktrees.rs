@@ -48,8 +48,10 @@ pub(crate) fn items() -> Vec<Item> {
         )
         .section("Storage"),
         Item::new(
-            "Remove when archived",
-            &["worktree", "delete", "clean up", "cleanup", "disk", "space"],
+            "Remove when done",
+            &[
+                "worktree", "delete", "clean up", "cleanup", "disk", "space", "archive",
+            ],
             remove_row,
         )
         .section("Storage"),
@@ -212,8 +214,8 @@ fn choose_folder(cx: &mut App) {
 
 fn remove_row(cx: &App) -> AnyElement {
     switch_row(
-        "Remove when archived",
-        "Only if everything is committed. Ignored files are lost",
+        "Remove when done",
+        "Once its thread is, if everything is committed. Ignored files are lost",
         |settings| settings.remove_archived_worktrees,
         |settings, on| settings.remove_archived_worktrees = on,
         cx,

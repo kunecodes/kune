@@ -1,7 +1,6 @@
 # sidebar
 
-Every host's active threads in one list: pinned, the user's own sections, new threads' drafts, then the rest by status, by project or ungrouped, and hidden ones last. Opening goes through [`Workspace`](workspace.md), everything else through the `Client` of the row's host. Archived threads live in the settings, not here.
-
+Every host's threads in one list: pinned, the user's own sections, new threads' drafts, then the rest by status, by project or ungrouped, then hidden ones, and last the done (archived) ones. Opening goes through [`Workspace`](workspace.md), everything else through the `Client` of the row's host.
 ## Map
 
 - `src/lib.rs`: `init` (the list's keys), and `add_project`, the system folder picker for this device.
@@ -41,7 +40,7 @@ Threads drop into the pins, a section or back home (`Target`). Projects reorder 
 
 **Menus.** `row_menu` picks by row: `thread_menu` (with `sections_menu` and `hide_menu`; "Continue in a new thread" is `Workspace::continue_thread`), `draft_menu`, `project_menu`, `host_menu`, `section_menu`, else `view_menu`, which the empty space has too. `quick_actions` are the buttons on a hovered thread.
 
-**Archiving.** "Mark as done" archives the thread (`mark_done`). With `auto_cleanup` on, every tick runs `clean_up`, which archives the threads nothing has happened in for `cleanup_days`. `Model::is_kept` says which stay whatever their age; the one on screen does too. Once the host has answered, both show a toast with Undo. An archived thread is still found by the [command palette](command_palette.md) and listed in the settings, and a message sent to it brings it back (in [`host`](host.md)).
+**Archiving.** "Mark as done" archives the thread (`mark_done`). With `auto_cleanup` on, every tick runs `clean_up`, which archives the threads nothing has happened in for `cleanup_days`. `Model::is_kept` says which stay whatever their age; the one on screen does too. Once the host has answered, both show a toast with Undo. An archived thread goes to the Done group, closed until the user opens it, and the [command palette](command_palette.md) still finds it. Opening one only shows it; `reopen`, or a message sent to it (in [`host`](host.md)), brings it back.
 
 **Adding and removing projects.** `add_project_on` uses `add_project` for this device and the `FolderBrowser` for others. `remove_project` deletes the project with its threads, or only hides it (`Client::hide_project`), depending on the setting `delete_threads_with_project`.
 
@@ -56,7 +55,7 @@ Threads drop into the pins, a section or back home (`Target`). Projects reorder 
 
 ## Gotchas
 
-- A thread shows in one place: hidden beats pinned beats section. Busy, unread, open or drafted ones show even past a group's limit (`Rows::threads`).
+- A thread shows in one place: done beats hidden beats pinned beats section. Done ones keep their pin and section for when they're reopened, and show no signal. Busy, unread, open or drafted ones show even past a group's limit (`Rows::threads`).
 - Pins live on the host. Their order, the projects' order and the sections are synced settings, which may name threads of hosts that aren't here: keep those.
 - A row's identity is its `Key`, the place and the row together. A thread changing groups leaves one slot and enters another.
 - `RowView::height` has to be exact: drop targets and animations are worked out without measuring.

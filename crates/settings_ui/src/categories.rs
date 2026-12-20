@@ -2,7 +2,7 @@ use std::{path::Path, rc::Rc};
 
 use keymap::Command;
 
-use client::{Client, ProjectRef};
+use client::Client;
 use gpui::{
     AnimationExt, AnyElement, App, Div, FontWeight, InteractiveElement, IntoElement, ParentElement,
     RenderOnce, SharedString, SpringAnimation, SpringConfig, StatefulInteractiveElement, Styled,
@@ -13,7 +13,6 @@ use protocol::{HarnessId, RunConfig};
 use settings::{ChatWidth, FollowUp, ModelRef, SendKey, Settings, SyncedSettings, TimeFormat};
 use theme::{ActiveTheme, Theme};
 
-use crate::OpenThreadHandler;
 use ui::{
     Align, Button, Color, Icon, IconName, IconSize, Select, SelectOption, ShortcutInput, Side,
     Slider, Switch, Text, TextSize, Tooltip, TooltipExt,
@@ -38,12 +37,7 @@ const GROUPS: &[Group] = &[
     },
     Group {
         label: "Agents",
-        categories: &[
-            Category::Providers,
-            Category::Threads,
-            Category::Worktrees,
-            Category::Archived,
-        ],
+        categories: &[Category::Providers, Category::Threads, Category::Worktrees],
         dev_only: false,
     },
     Group {
@@ -72,7 +66,6 @@ pub(crate) enum Category {
     Providers,
     Threads,
     Worktrees,
-    Archived,
     Devices,
     Files,
 }
@@ -90,7 +83,6 @@ impl Category {
             Category::Providers => "Providers",
             Category::Threads => "Threads",
             Category::Worktrees => "Worktrees",
-            Category::Archived => "Archived",
             Category::Devices => "Devices",
             Category::Files => "Files",
         }
@@ -104,13 +96,12 @@ impl Category {
             Category::Providers => IconName::Plug,
             Category::Threads => IconName::ChatRound,
             Category::Worktrees => IconName::Worktree,
-            Category::Archived => IconName::Archive,
             Category::Devices => IconName::Devices,
             Category::Files => IconName::Folder,
         }
     }
 
-    pub fn items(self, open_thread: Option<&OpenThreadHandler>, cx: &App) -> Vec<Item> {
+    pub fn items(self, cx: &App) -> Vec<Item> {
         match self {
             Category::Appearance => vec![
                 Item::new("Theme", &["color", "colour", "dark", "light"], theme_row)
@@ -276,7 +267,6 @@ impl Category {
                 .section("Timeline"),
             ],
             Category::Worktrees => crate::worktrees::items(),
-            Category::Archived => crate::archived::items(open_thread, cx),
             Category::Devices => crate::devices::items(cx),
             Category::Files => vec![
                 Item::new(
@@ -295,13 +285,8 @@ impl Category {
 
     /// The items `query` (lowercase) finds: all of them when it matches the category's name,
     /// otherwise the ones it matches.
-    pub fn search(
-        self,
-        query: &str,
-        open_thread: Option<&OpenThreadHandler>,
-        cx: &App,
-    ) -> Vec<Item> {
-        let items = self.items(open_thread, cx).into_iter();
+    pub fn search(self, query: &str, cx: &App) -> Vec<Item> {
+        let items = self.items(cx).into_iter();
         if contains(self.label(), query) {
             return items.collect();
         }
@@ -315,8 +300,6 @@ pub(crate) struct Item {
     pub keywords: Vec<SharedString>,
     /// Subheading it's listed under; consecutive items with the same one share it.
     pub section: Option<SharedString>,
-    /// Whose icon goes before the subheading.
-    pub project: Option<ProjectRef>,
     /// Drawn on its own instead of in a card, as the heading of the card after it.
     pub standalone: bool,
     pub row: Rc<dyn Fn(&App) -> AnyElement>,
@@ -344,7 +327,6 @@ impl Item {
             label: label.into(),
             keywords,
             section: None,
-            project: None,
             standalone: false,
             row: Rc::new(row),
         }
@@ -352,11 +334,6 @@ impl Item {
 
     pub fn in_section(mut self, section: Option<impl Into<SharedString>>) -> Self {
         self.section = section.map(Into::into);
-        self
-    }
-
-    pub fn in_project(mut self, project: ProjectRef) -> Self {
-        self.project = Some(project);
         self
     }
 
@@ -846,7 +823,7 @@ fn delete_threads_row(cx: &App) -> AnyElement {
 fn auto_cleanup_row(cx: &App) -> AnyElement {
     switch_row(
         "Automatic cleanup",
-        "Archives inactive threads, except ones you still need",
+        "Marks inactive threads as done, except ones you still need",
         |settings| settings.auto_cleanup,
         |settings, on| settings.auto_cleanup = on,
         cx,

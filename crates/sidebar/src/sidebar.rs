@@ -464,24 +464,26 @@ impl Sidebar {
                     .map(|project| client.project_ref(project.id))
                     .collect(),
             });
-            let threads = store.all_threads().iter().filter(|thread| !thread.archived);
-            model.threads.extend(threads.map(|thread| {
-                let id = client.thread_ref(thread.id);
-                let pinned = self.is_pinned(thread, id);
-                ThreadInfo {
-                    id,
-                    project: client.project_ref(thread.project_id),
-                    status: store.status(thread),
-                    // The one on screen is being read.
-                    unread: thread.unread && active != Some(Row::Thread(id)),
-                    lingers: self.lingering == Some(id),
-                    pinned_at: pinned.then(|| thread.pinned_at.unwrap_or(now)),
-                    hidden: thread.is_hidden(now),
-                    // The one on screen shows it itself.
-                    draft: drafts.has(DraftKey::Thread(id)) && active != Some(Row::Thread(id)),
-                    updated_at: thread.updated_at,
-                }
-            }));
+            model
+                .threads
+                .extend(store.all_threads().iter().map(|thread| {
+                    let id = client.thread_ref(thread.id);
+                    let pinned = self.is_pinned(thread, id);
+                    ThreadInfo {
+                        id,
+                        project: client.project_ref(thread.project_id),
+                        status: store.status(thread),
+                        // The one on screen is being read.
+                        unread: thread.unread && active != Some(Row::Thread(id)),
+                        lingers: self.lingering == Some(id),
+                        pinned_at: pinned.then(|| thread.pinned_at.unwrap_or(now)),
+                        hidden: thread.is_hidden(now) && !thread.archived,
+                        done: thread.archived,
+                        // The one on screen shows it itself.
+                        draft: drafts.has(DraftKey::Thread(id)) && active != Some(Row::Thread(id)),
+                        updated_at: thread.updated_at,
+                    }
+                }));
         }
         model
     }
@@ -1153,6 +1155,7 @@ impl Sidebar {
                     Group::Recent => "Recent".into(),
                     Group::Projects => "Projects".into(),
                     Group::Hidden => "Hidden".into(),
+                    Group::Done => "Done".into(),
                 };
                 let open = self.is_open(item.row, cx);
                 let count = (!open && cx.settings().sidebar_show_count).then_some(item.count);
@@ -1613,7 +1616,7 @@ impl Sidebar {
         };
         let hovered = self.hovered == Some(key) && self.drag.is_none() && view.online;
         let actions = hovered.then(|| self.quick_actions(id, view, cx)).flatten();
-        let hidden = place == Place::Group(Group::Hidden);
+        let put_away = matches!(place, Place::Group(Group::Hidden | Group::Done));
         let base = base
             .with_hover_card(thread_card(id, view.icon.clone()))
             .on_hover(Self::track_hover(key, cx))
@@ -1629,7 +1632,7 @@ impl Sidebar {
                 }
             }))
             .children(row::thread_content(view, title, actions, cx));
-        match view.online && !hidden {
+        match view.online && !put_away {
             true => self.draggable(base, row, cx),
             false => base,
         }
@@ -1696,10 +1699,12 @@ impl Sidebar {
         view: &ThreadView,
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
+        let thread = self.thread(id, cx)?;
+        let is_done = thread.archived;
         let settings = cx.settings();
         let working = matches!(view.signal, Some(Signal::Running | Signal::Waiting));
         let (pin, read, done) = (
-            settings.sidebar_pin_action,
+            settings.sidebar_pin_action && !is_done,
             settings.sidebar_read_action && view.signal == Some(Signal::Unread),
             // It would stop the agent.
             settings.sidebar_done_action && !working,
@@ -1707,9 +1712,13 @@ impl Sidebar {
         if !pin && !read && !done {
             return None;
         }
-        let (pin_label, pin_to) = match self.shows_pinned(&self.thread(id, cx)?, id) {
+        let (pin_label, pin_to) = match self.shows_pinned(&thread, id) {
             true => ("Unpin", Target::Home),
             false => ("Pin", Target::Pinned(usize::MAX)),
+        };
+        let (done_label, done_icon) = match is_done {
+            true => ("Reopen", IconName::Reset),
+            false => ("Mark as done", IconName::Check),
         };
         type Act = Box<dyn Fn(&mut Sidebar, &mut Context<Sidebar>)>;
         let actions: [(bool, IconName, &'static str, Act); 3] = [
@@ -1727,9 +1736,12 @@ impl Sidebar {
             ),
             (
                 done,
-                IconName::Check,
-                "Mark as done",
-                Box::new(move |this, cx| this.mark_done(id, cx)),
+                done_icon,
+                done_label,
+                Box::new(move |this, cx| match is_done {
+                    true => this.reopen(id, cx),
+                    false => this.mark_done(id, cx),
+                }),
             ),
         ];
         let buttons =

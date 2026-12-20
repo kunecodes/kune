@@ -20,7 +20,7 @@ The sidebar itself is in [`sidebar`](sidebar.md), the center in [`workspace`](wo
 
 **Actions.** Buttons and menus dispatch an action; it bubbles from the focused element up to `AppShell`, whose handler calls `Workspace::global`, the `Workbench`, or sets a flag like `settings_open`. A view closer to the focus can take it first: `RightSidebar` handles `CloseTab` for its own tabs. `NewThread` uses `Sidebar::selected_project`. Two handled actions come from other crates: `settings_ui::ShowDeviceSettings` (the sidebar's host menu) and `thread_view::CycleAccess`, passed to the active tab's view when focus is outside it.
 
-**Opening a thread** always ends in `Workspace::open_thread`. From here: `on_notification` (a notification or its toast, through `NotifierEvent::Activated`) and `SettingsModal`'s `on_open_thread` (an archived thread). Both close the settings, open the thread and focus it.
+**Opening a thread** always ends in `Workspace::open_thread`. From here: `on_notification` (a notification or its toast, through `NotifierEvent::Activated`), which closes the settings, opens the thread and focuses it.
 
 **State.** `Workbench::save` and `RightSidebar::save` write to `workbench` in `device.json` (`WorkbenchState` in `crates/settings/src/device.rs`). `Workbench::new` and `RightSidebar::new` restore it. A maximized right sidebar takes the center's place, and isn't saved.
 

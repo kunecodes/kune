@@ -151,7 +151,16 @@ impl Sidebar {
                     .icon(IconName::Copy)
                     .on_click(move |_, cx| copy_session_id(id, cx)),
             )
-            .separator()
+            .separator();
+        if thread.archived {
+            return Some(
+                menu.item(
+                    item("Reopen".into(), IconName::Reset)
+                        .on_click(Self::act(cx, move |this, _, cx| this.reopen(id, cx))),
+                ),
+            );
+        }
+        let menu = menu
             .item({
                 let target = match pinned {
                     true => Target::Home,

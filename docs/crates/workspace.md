@@ -18,7 +18,7 @@ A tab's content is always a `ThreadView` from [`thread_view`](thread_view.md), w
 
 - the sidebar, through `Sidebar::open_thread`, which first unhides a hidden thread;
 - the palette, in `PaletteView::confirm`;
-- a notification and an archived thread in the settings, both in `AppShell`;
+- a notification, in `AppShell`;
 - the header and bar of a subagent's view, and the first row of a thread that continues another, through `ThreadViewEvent::OpenThread` and `on_view_event`.
 
 It activates the tab already showing the thread, or one showing a subagent of it (which goes back to the thread), else uses the active tab, or a new one with `new_tab`. `open_subagent` (from `ThreadViewEvent::OpenSubagent`) and `open_draft` work alike. Links in messages go to the browser (in [`markdown`](markdown.md)); no URL opens a thread.

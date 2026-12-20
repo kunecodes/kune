@@ -240,7 +240,7 @@ fn thread_entry(id: ThreadRef, cx: &App) -> Option<Entry> {
     let thread = store.thread(id.thread)?;
     let status = store.status(thread);
     let when = match status {
-        _ if thread.archived => "Archived".to_owned(),
+        _ if thread.archived => "Done".to_owned(),
         ThreadStatus::AwaitingApproval => "Waiting for you".to_owned(),
         ThreadStatus::Running => "Working".to_owned(),
         _ => relative_time(thread.updated_at.0, Timestamp::now().0),

@@ -1,4 +1,3 @@
-mod archived;
 mod categories;
 mod devices;
 mod providers;
@@ -7,7 +6,6 @@ mod worktrees;
 
 use std::{rc::Rc, sync::Arc};
 
-use client::ThreadRef;
 use gpui::{App, ElementId, Global, IntoElement, RenderOnce, Window, actions, px};
 use ui::{Modal, ModalWidth};
 
@@ -28,14 +26,12 @@ pub fn show_devices(cx: &mut App) {
 }
 
 type DismissHandler = Rc<dyn Fn(&mut Window, &mut App)>;
-type OpenThreadHandler = Rc<dyn Fn(ThreadRef, &mut Window, &mut App)>;
 
 #[derive(IntoElement)]
 pub struct SettingsModal {
     id: ElementId,
     open: bool,
     on_dismiss: Option<DismissHandler>,
-    on_open_thread: Option<OpenThreadHandler>,
 }
 
 impl SettingsModal {
@@ -44,16 +40,7 @@ impl SettingsModal {
             id: id.into(),
             open: true,
             on_dismiss: None,
-            on_open_thread: None,
         }
-    }
-
-    pub fn on_open_thread(
-        mut self,
-        handler: impl Fn(ThreadRef, &mut Window, &mut App) + 'static,
-    ) -> Self {
-        self.on_open_thread = Some(Rc::new(handler));
-        self
     }
 
     pub fn open(mut self, open: bool) -> Self {
@@ -76,10 +63,8 @@ impl RenderOnce for SettingsModal {
             SettingsView::new,
         );
         let on_dismiss = self.on_dismiss.clone();
-        let on_open_thread = self.on_open_thread;
         view.update(cx, |view, cx| {
             view.on_dismiss = on_dismiss;
-            view.on_open_thread = on_open_thread;
             view.set_open(self.open, window, cx);
             if self.open && cx.has_global::<Requested>() {
                 let Requested(category) = cx.remove_global::<Requested>();

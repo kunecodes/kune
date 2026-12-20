@@ -411,6 +411,31 @@ async fn marking_a_thread_as_done_can_be_undone(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+async fn done_threads_can_be_read_and_reopened(cx: &mut TestAppContext) {
+    let (f, cx) = setup(cx).await;
+    let id = f.threads[1];
+    click_button("Mark as done", id, cx);
+    f.until(cx, |thread| thread.archived, 1).await;
+    assert_eq!(f.groups(cx).last().unwrap(), &(Group::Done, vec![]));
+
+    let header = bounds(Row::Group(Group::Done), cx).center();
+    cx.simulate_click(header, Modifiers::default());
+    cx.run_until_parked();
+    assert_eq!(f.group(Group::Done, cx), [id]);
+    let row = bounds(Row::Thread(id), cx).center();
+    cx.simulate_click(row, Modifiers::default());
+    cx.run_until_parked();
+    assert_eq!(f.active(cx), Some(Row::Thread(id)));
+    assert_eq!(f.group(Group::Done, cx), [id], "reading it isn't reopening");
+
+    click_button("Reopen", id, cx);
+    f.until(cx, |thread| !thread.archived, 1).await;
+    assert_eq!(f.group(Group::Recent, cx).len(), 3);
+    assert_eq!(f.groups(cx).len(), 1);
+    f.host.shutdown().await;
+}
+
+#[gpui::test]
 async fn cleanup_archives_what_has_been_inactive(cx: &mut TestAppContext) {
     const DAY: i64 = 24 * 60 * 60 * 1000;
     let (f, cx) = setup(cx).await;

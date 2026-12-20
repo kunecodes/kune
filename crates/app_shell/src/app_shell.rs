@@ -362,20 +362,6 @@ impl Render for AppShell {
                             })
                             .ok();
                         }
-                    })
-                    .on_open_thread({
-                        let this = cx.entity().downgrade();
-                        move |thread_id, window, cx| {
-                            this.update(cx, |this, cx| {
-                                this.settings_open = false;
-                                cx.notify();
-                            })
-                            .ok();
-                            Workspace::global(cx).update(cx, |workspace, cx| {
-                                workspace.open_thread(thread_id, false, window, cx);
-                                workspace.focus_active(window, cx);
-                            });
-                        }
                     }),
             )
             // After the settings, so it's drawn over them.

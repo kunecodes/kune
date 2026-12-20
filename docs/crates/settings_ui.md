@@ -1,6 +1,6 @@
 # settings_ui
 
-The settings dialog: categories on the left, rows on the right, one search over all. It edits [`settings`](settings.md), shortcuts, the local host's agents, devices and archived threads. It's apart from `settings`, which sits below `theme` and `ui` and can't render.
+The settings dialog: categories on the left, rows on the right, one search over all. It edits [`settings`](settings.md), shortcuts, the local host's agents and devices. It's apart from `settings`, which sits below `theme` and `ui` and can't render.
 
 ## Map
 
@@ -9,20 +9,17 @@ The settings dialog: categories on the left, rows on the right, one search over 
 - `src/view.rs`: `SettingsView`: sidebar, search, and `blocks`, which groups items into cards.
 - `src/providers.rs`: Providers: each agent's status, account, version, binary and compaction. `SignInPanel` for the sign-in's code.
 - `src/worktrees.rs`: Worktrees, and `TextSetting`, a text field saved as it's typed.
-- `src/archived.rs`: Archived, over every host.
 - `src/devices.rs`: Devices: this device's name, pairing, trust, and who may connect.
 
 ## How it works
 
-**Items.** `Category::items` builds a list of `Item`s every render: a label, keywords and a closure drawing the row. `SettingsView::blocks` puts neighbours with the same `section` (and project) in one card; a `standalone` item heads the ones after it. The search (`Category::search`) runs over every category and matches its label, the item's label and keywords, not descriptions.
+**Items.** `Category::items` builds a list of `Item`s every render: a label, keywords and a closure drawing the row. `SettingsView::blocks` puts neighbours with the same `section` in one card; a `standalone` item heads the ones after it. The search (`Category::search`) runs over every category and matches its label, the item's label and keywords, not descriptions.
 
 **Opening.** `ToggleSettings` is the shell's. `SettingsView` is kept by `use_keyed_state`, so the category, scroll and provider tab survive closing; `set_open` only clears and focuses the search. `show_devices` leaves a `Requested` global that the view takes when it opens. The sidebar's host menu dispatches `ShowDeviceSettings` for it.
 
 **Providers** acts on `Client::local` only. Opening it calls `refresh`, and the rows follow `HarnessUpdated` through the host's store. What goes wrong comes back as the status's `error`, so failed requests are only logged, except a sign-in code's, which `SignInPanel` shows. The binary's path is the device's `harness_paths`, handed to the host by [`kune`](kune.md).
 
 **Compaction.** `auto_compact_row` offers points that make sense for the agent (`compact_points`), and "Never" only where the CLI can turn it off. `idle_compact_row` is Claude Code's alone: only it says how long its cache lasts.
-
-**Archived** lists `Hosts::global`'s threads. Open goes through `on_open_thread` to the shell, Unarchive through `Client::archive_thread`.
 
 **Devices** shows [`devices`](devices.md)' state: `state` sorts a device into pairing, paired or other. Only one row is edited at a time (`RowEdit`). Accepting a request from another device is the shell's `approval_dialog`, not here.
 

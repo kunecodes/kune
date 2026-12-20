@@ -19,6 +19,10 @@ impl Sidebar {
         archive(vec![id], toast, cx);
     }
 
+    pub(super) fn reopen(&self, id: ThreadRef, cx: &App) {
+        unarchive(vec![id], cx);
+    }
+
     // Archives this device's inactive threads. Other devices see to their own: only they know
     // which have a draft or a section there.
     pub(super) fn clean_up(&mut self, now: Timestamp, cx: &mut Context<Self>) {
@@ -40,7 +44,7 @@ impl Sidebar {
         let mut notes = BTreeMap::new();
         let mut inactive = Vec::new();
         for thread in &model.threads {
-            if thread.id.host != client.host_id() {
+            if thread.done || thread.id.host != client.host_id() {
                 continue;
             }
             let key = thread.id.to_string();
@@ -59,7 +63,7 @@ impl Sidebar {
         cx.update_device_settings(|settings| settings.kept_threads = notes);
         let toast = |count| {
             let threads = if count == 1 { "thread" } else { "threads" };
-            let message = format!("Archived {count} inactive {threads}");
+            let message = format!("Marked {count} inactive {threads} as done");
             Toast::new(ToastKind::Info, message).duration(Duration::from_secs(10))
         };
         archive(inactive, toast, cx);
