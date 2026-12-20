@@ -59,6 +59,8 @@ pub(crate) struct Timeline<'a> {
     // The whole thread's, whichever items these are.
     pub subagents: &'a [SubagentState],
     pub harness: Option<&'a HarnessId>,
+    /// The thread's worktree's branch, once there is one.
+    pub branch: Option<&'a str>,
     pub open: &'a Folds,
     // `settings.show_elapsed_time`: how long a turn, its work and its calls took.
     pub elapsed: bool,
@@ -150,7 +152,10 @@ pub(crate) fn is_line(block: &Block, items: &[Item], subagents: &[SubagentState]
             ItemKind::Reasoning { .. } => true,
             _ => false,
         },
-        Block::Worked { .. } | Block::Footer { .. } | Block::Interrupted(_) => false,
+        Block::Worked { .. }
+        | Block::Footer { .. }
+        | Block::Interrupted(_)
+        | Block::Worktree(_) => false,
     }
 }
 
@@ -200,6 +205,7 @@ pub(crate) fn render_block(
                 .icon(IconName::Stop)
                 .icon_size(IconSize::XSmall),
         ),
+        Block::Worktree(_) => worktree_marker(timeline.branch),
         Block::Status(_) => match timeline.status {
             Some(status) => turn_status(status, timeline.elapsed, cx),
             None => div().into_any_element(),
@@ -229,6 +235,23 @@ fn compaction_marker(item: &Item, compaction: &Compaction) -> AnyElement {
         }
     }
     timeline_marker(divider)
+}
+
+fn worktree_marker(branch: Option<&str>) -> AnyElement {
+    let (selector, label) = match branch {
+        Some(_) => ("worktree-created", "Worktree created"),
+        None => ("worktree-setup", "Setting up worktree…"),
+    };
+    let mut divider = LabeledDivider::new("worktree", label)
+        .icon(IconName::Worktree)
+        .live(branch.is_none());
+    if let Some(branch) = branch {
+        divider = divider.detail(branch.to_owned());
+    }
+    div()
+        .debug_selector(|| selector.into())
+        .child(timeline_marker(divider))
+        .into_any_element()
 }
 
 fn timeline_marker(divider: LabeledDivider) -> AnyElement {

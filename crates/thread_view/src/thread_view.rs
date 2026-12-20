@@ -15,8 +15,8 @@ use client::{
 };
 use diff::Diff;
 use gpui::{
-    AnyElement, App, AppContext, ClipboardEntry, ClipboardItem, Context, Div, ElementId, Entity,
-    EventEmitter, ExternalPaths, FocusHandle, Focusable, FollowMode, FontWeight, Image,
+    AnyElement, App, AppContext, AsyncApp, ClipboardEntry, ClipboardItem, Context, Div, ElementId,
+    Entity, EventEmitter, ExternalPaths, FocusHandle, Focusable, FollowMode, FontWeight, Image,
     InteractiveElement, IntoElement, ListAlignment, ListState, MouseButton, ParentElement,
     PathPromptOptions, Pixels, Render, SharedString, StatefulInteractiveElement, Styled,
     Subscription, Task, Window, div, list, prelude::FluentBuilder, px,
@@ -28,8 +28,9 @@ use project_picker::ProjectPicker;
 use protocol::{
     Access, Approval, ApprovalDecision, ApprovalId, AttachmentKind, ContentBlock,
     DEFAULT_THREAD_TITLE, Effort, ErrorCode, FileRoot, HarnessId, HarnessInfo, HostPath, Item,
-    ItemId, ItemKind, ItemStatus, NewSession, ProjectId, RunConfig, Skill, SubagentState,
-    Suggestion, ThreadId, ThreadStatus, Timestamp, ToolCall, TurnId, WorktreeBase, WorktreeOptions,
+    ItemId, ItemKind, ItemStatus, NewSession, ProjectId, RunConfig, SessionId, Skill,
+    SubagentState, Suggestion, ThreadId, ThreadStatus, Timestamp, ToolCall, TurnId, WorktreeBase,
+    WorktreeOptions,
 };
 use settings::{
     BranchNaming, ChatWidth, FollowUp, IdleCompact, ModelDefaults, SendKey, Settings,
@@ -446,6 +447,9 @@ pub struct ThreadView {
     // Created from this view's draft: nothing to load, so the start screen stays until the
     // first item arrives instead of flashing a spinner.
     fresh: bool,
+    // The message a new thread with a worktree starts with, shown until the thread has it:
+    // making the worktree and starting the agent in it take a while.
+    setup: Option<Entity<Item>>,
     // The placeholder and the keys after it, as the composer has them.
     prompting: (SharedString, Option<SharedString>),
     // The turn whose suggestion the user dismissed, or answered with a message of their own.
@@ -707,6 +711,7 @@ impl ThreadView {
             arrived_previews: Vec::new(),
             viewer: None,
             fresh: false,
+            setup: None,
             prompting: (PLACEHOLDER.into(), None),
             dismissed_suggestion: None,
             dismissed_compaction: None,
@@ -726,6 +731,8 @@ impl ThreadView {
     ) -> [Subscription; 2] {
         [
             cx.observe(host_store, |this, _, cx| {
+                // Whether the thread has a worktree.
+                this.blocks_stale = true;
                 this.sync_children(cx);
                 this.confirm_sent(cx);
                 this.drain_queue(cx);
@@ -912,7 +919,10 @@ impl ThreadView {
     ) -> Opened {
         let store = client.open_thread(thread_id, cx);
         let _subscriptions = [
-            cx.observe(&store, |this, _, cx| {
+            cx.observe(&store, |this, store, cx| {
+                if !store.read(cx).items().is_empty() {
+                    this.setup = None;
+                }
                 this.prune_answering(cx);
                 this.blocks_stale = true;
                 this.confirm_sent(cx);
@@ -975,8 +985,31 @@ impl ThreadView {
         }
     }
 
+    fn setting_up<'a>(&self, cx: &'a App) -> Option<&'a Item> {
+        let message = self.setup.as_ref()?.read(cx);
+        let arrived = (self.store()).is_some_and(|store| !store.read(cx).items().is_empty());
+        (!arrived).then_some(message)
+    }
+
+    // Of the worktree made for this thread, not one it shares with the thread that started it.
+    fn worktree_branch<'a>(&self, cx: &'a App) -> Option<&'a str> {
+        if self.subagent_call().is_some() {
+            return None;
+        }
+        let host = self.host_store.read(cx);
+        let thread = host.thread(self.thread_id()?)?;
+        let tree = thread.worktree.as_ref()?;
+        let shared = (thread.parent.and_then(|parent| host.thread(parent)))
+            .and_then(|parent| parent.worktree.as_ref())
+            .is_some_and(|parents| parents.path == tree.path);
+        (!shared).then_some(tree.branch.as_str())
+    }
+
     // What the timeline shows: the thread's items, or its subagent's.
     fn items<'a>(&self, cx: &'a App) -> &'a [Item] {
+        if let Some(message) = self.setting_up(cx) {
+            return std::slice::from_ref(message);
+        }
         match (self.store(), self.subagent_call()) {
             (None, _) => &[],
             (Some(store), None) => store.read(cx).items(),
@@ -1120,7 +1153,8 @@ impl ThreadView {
         if !cx.reduce_motion()
             && let Some(items) = self.items(cx).get(range)
         {
-            self.arrivals.inserted(items);
+            let shown = self.setup.as_ref().map(|message| message.read(cx).id);
+            (self.arrivals).inserted(items.iter().filter(|item| Some(item.id) != shown));
         }
     }
 
@@ -1152,6 +1186,10 @@ impl ThreadView {
         );
         let reasoning = cx.settings().show_reasoning;
         let mut blocks = match self.store() {
+            store if self.setting_up(cx).is_some() => {
+                let status = store.map(|_| Block::Status(1));
+                std::iter::once(Block::Item(0)).chain(status).collect()
+            }
             Some(store) => {
                 let active = self.active_turn(cx).map(|(turn, _)| turn);
                 let interrupted = match self.subagent_call() {
@@ -1176,6 +1214,17 @@ impl ThreadView {
             }
             None => Vec::new(),
         };
+        if matches!(self.mode, Mode::Draft(_)) || self.worktree_branch(cx).is_some() {
+            let items = self.items(cx);
+            let first = blocks.iter().position(|block| {
+                matches!(block, Block::Item(ix)
+                    if matches!(items[*ix].kind, ItemKind::UserMessage { .. }))
+            });
+            if let Some(row) = first {
+                let at = blocks[row].items().end;
+                blocks.insert(row + 1, Block::Worktree(at));
+            }
+        }
         // The bar under a subagent's timeline says how it's doing.
         if self.subagent_call().is_some() {
             blocks.retain(|block| !matches!(block, Block::Status(_)));
@@ -1377,7 +1426,11 @@ impl ThreadView {
             let tail = (items.len(), items.last().map(|item| (item.id, item.status)));
             (started_at, tail, self.waiting(cx), live)
         });
-        if running.is_none() && self.working(cx).is_empty() {
+        // The worktree is there, the agent isn't yet.
+        let starting = (self.setting_up(cx))
+            .filter(|_| self.store().is_some())
+            .map(|message| message.created_at);
+        if running.is_none() && starting.is_none() && self.working(cx).is_empty() {
             self.ticker = None;
         } else if self.ticker.is_none() {
             self.ticker = Some(cx.spawn(async move |this, cx| {
@@ -1390,7 +1443,11 @@ impl ThreadView {
             }));
         }
         let Some((since, tail, waiting, live)) = running else {
-            self.turn_status = None;
+            self.turn_status = starting.map(|since| TurnStatus {
+                label: "Starting",
+                since,
+                waiting: false,
+            });
             self.idle = None;
             return;
         };
@@ -1993,8 +2050,19 @@ impl ThreadView {
                 draft.config.clone(),
                 cx,
             );
+            if draft.worktree.is_some() {
+                self.show_setup(&attempt, cx);
+            }
+            let client = self.client.clone();
             cx.spawn(async move |this, cx| {
                 let result = created.await;
+                let Some(this) = this.upgrade() else {
+                    match result {
+                        Ok(_) => send_unseen(client, attempt, cx).await,
+                        Err(err) => tracing::warn!("couldn't create a closed tab's thread: {err}"),
+                    }
+                    return;
+                };
                 this.update(cx, |this, cx| match result {
                     Ok(thread) => {
                         if let Some(draft) = attempt.draft.take()
@@ -2005,8 +2073,7 @@ impl ThreadView {
                         this.try_send(attempt, cx);
                     }
                     Err(err) => this.failed(err, attempt, cx),
-                })
-                .ok();
+                });
             })
             .detach();
             return;
@@ -2035,6 +2102,22 @@ impl ThreadView {
             .ok();
         })
         .detach();
+    }
+
+    // Under the ID the thread will have it by, so its row stays the same one.
+    fn show_setup(&mut self, attempt: &Attempt, cx: &mut Context<Self>) {
+        let kind = ItemKind::UserMessage {
+            content: attempt.outgoing.content(),
+        };
+        let message = Item {
+            id: attempt.message_id,
+            ..Item::new(SessionId::generate(), None, ItemStatus::Completed, kind)
+        };
+        if !cx.reduce_motion() {
+            self.arrivals.inserted([&message]);
+        }
+        self.setup = Some(cx.new(|_| message));
+        self.sync_blocks(cx);
     }
 
     fn become_thread(
@@ -2079,6 +2162,9 @@ impl ThreadView {
     // thread has it, and until then can be retried with the same IDs or taken back.
     fn failed(&mut self, err: ClientError, attempt: Attempt, cx: &mut Context<Self>) {
         self.sending = false;
+        if self.setup.take().is_some() {
+            self.blocks_stale = true;
+        }
         if matches!(err, ClientError::Disconnected | ClientError::Timeout) {
             tracing::info!(target = ?self.target(), "the message may not have been sent: {err}");
             self.unconfirmed = Some(attempt);
@@ -3350,6 +3436,9 @@ impl ThreadView {
     }
 
     fn starting(&self, cx: &App) -> bool {
+        if self.setting_up(cx).is_some() {
+            return false;
+        }
         match &self.mode {
             Mode::Draft(_) => true,
             Mode::Thread(opened) if opened.subagent.is_some() => false,
@@ -3412,11 +3501,10 @@ impl ThreadView {
         self.load_thumbnails(ix, cx);
         self.load_link_previews(ix, cx);
         self.make_diffs(ix, cx);
-        let Some(entity) = self.store().cloned() else {
-            return div().into_any_element();
-        };
         let root = self.root(cx);
-        let store = entity.read(cx);
+        let store = self.store().map(|store| store.read(cx));
+        let subagents = store.map_or(&[][..], |store| store.subagents());
+        let branch = self.worktree_branch(cx);
         let items = self.items(cx);
         let harness = (self.thread_id())
             .and_then(|thread_id| self.host_store.read(cx).thread(thread_id))
@@ -3435,14 +3523,16 @@ impl ThreadView {
             }
             _ => None,
         };
-        let awaiting: HashSet<ItemId> = (store.pending_approvals().iter())
+        let awaiting: HashSet<ItemId> = (store.into_iter())
+            .flat_map(|store| store.pending_approvals())
             .filter_map(|approval| approval.item_id)
             .collect();
         let now = Instant::now();
         let timeline = Timeline {
             items,
-            subagents: store.subagents(),
+            subagents,
             harness,
+            branch,
             open: &self.folds,
             elapsed: cx.settings().show_elapsed_time,
             awaiting: &awaiting,
@@ -3462,7 +3552,7 @@ impl ThreadView {
         };
         let content = timeline::render_block(block, &timeline, markdown, cx);
 
-        let line = |block: &Block| timeline::is_line(block, items, store.subagents());
+        let line = |block: &Block| timeline::is_line(block, items, subagents);
         let between = |above: &Block, below: &Block| match below {
             Block::Footer { .. } => px(4.),
             _ if line(above) && line(below) => px(0.),
@@ -3507,10 +3597,20 @@ impl ThreadView {
     }
 
     fn header(&self, cx: &Context<Self>) -> Option<Div> {
-        let thread = self.host_store.read(cx).thread(self.thread_id()?)?;
+        let host = self.host_store.read(cx);
+        let (harness, title) = match &self.mode {
+            Mode::Draft(draft) => (
+                Self::draft_harness(draft, host),
+                DEFAULT_THREAD_TITLE.to_owned(),
+            ),
+            Mode::Thread(opened) => {
+                let thread = host.thread(opened.thread_id)?;
+                (thread.harness.clone(), thread.title.clone())
+            }
+        };
         let title = match self.subagent_call() {
-            Some(_) => self.breadcrumb(thread.title.clone().into(), cx),
-            None => Text::new(thread.title.clone())
+            Some(_) => self.breadcrumb(title.into(), cx),
+            None => Text::new(title)
                 .size(TextSize::Small)
                 .weight(FontWeight::MEDIUM)
                 .truncate(true)
@@ -3524,7 +3624,7 @@ impl ThreadView {
                 .h(px(40.))
                 .px(px(16.))
                 .gap(px(8.))
-                .child(crate::status::thread_icon(Some(&thread.harness)))
+                .child(crate::status::thread_icon(Some(&harness)))
                 .child(div().flex_1().min_w_0().child(title))
                 .when(!self.client.is_local(), |this| {
                     this.child(
@@ -3589,7 +3689,8 @@ impl ThreadView {
     }
 
     fn timeline(&self, cx: &mut Context<Self>) -> AnyElement {
-        let loading = self.store().is_none_or(|store| store.read(cx).is_loading());
+        let loading = self.setting_up(cx).is_none()
+            && self.store().is_none_or(|store| store.read(cx).is_loading());
         if loading {
             return centered(Spinner::new().size(IconSize::Large).color(Color::Muted));
         }
@@ -3850,7 +3951,8 @@ impl ThreadView {
             };
             SendMode::Send {
                 enabled: self.can_send(cx),
-                sending: self.sending,
+                // The timeline says what it waits for then.
+                sending: self.sending && self.setup.is_none(),
                 label,
             }
         };
@@ -4096,6 +4198,29 @@ fn default_base(cx: &App) -> WorktreeBase {
     match cx.settings().worktree_base {
         WorktreeStart::CurrentBranch => WorktreeBase::Current,
         WorktreeStart::DefaultBranch => WorktreeBase::Default,
+    }
+}
+
+// The first message of a thread whose tab was closed while its worktree was made.
+async fn send_unseen(client: Client, attempt: Attempt, cx: &mut AsyncApp) {
+    let thread_id = attempt.thread_id;
+    let sent = cx.update(|cx| {
+        client.send_message(
+            thread_id,
+            attempt.outgoing.content(),
+            Some(attempt.message_id),
+            attempt.steer,
+            cx.settings().suggest_prompts,
+            cx,
+        )
+    });
+    match sent.await {
+        Ok(()) => {
+            if let Some(title) = attempt.title {
+                cx.update(|cx| auto_title(client, thread_id, title, cx));
+            }
+        }
+        Err(err) => tracing::warn!(%thread_id, "couldn't send a closed tab's message: {err}"),
     }
 }
 

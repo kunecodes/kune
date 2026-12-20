@@ -2278,6 +2278,151 @@ async fn a_draft_starts_in_a_worktree_named_after_its_title(cx: &mut TestAppCont
     setup.host.shutdown().await;
 }
 
+// Making a worktree runs `script` before it's done.
+#[cfg(debug_assertions)]
+fn on_worktree(folder: &std::path::Path, script: &str) {
+    let hook = folder.join(".git/hooks/post-checkout");
+    std::fs::create_dir_all(hook.parent().unwrap()).unwrap();
+    std::fs::write(&hook, format!("#!/bin/sh\n{script}\n")).unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&hook, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+}
+
+// A worktree that isn't done until the file this returns exists.
+#[cfg(debug_assertions)]
+fn hold_worktrees(setup: &Setup) -> std::path::PathBuf {
+    let gate = setup._dir.path().join("gate");
+    let path = gate.to_string_lossy().replace('\\', "/");
+    let wait =
+        format!("n=0; while [ ! -e '{path}' ] && [ $n -lt 400 ]; do sleep 0.05; n=$((n+1)); done");
+    on_worktree(&setup._dir.path().join("project"), &wait);
+    gate
+}
+
+// A draft that gets a worktree, with "Hi" just sent.
+#[cfg(debug_assertions)]
+async fn sent_to_a_worktree<'a>(
+    setup: &Setup,
+    cx: &'a mut TestAppContext,
+) -> (gpui::Entity<ThreadView>, &'a mut VisualTestContext) {
+    let project = setup.project.id;
+    cx.update(|cx| {
+        keymap::init(cx);
+        thread_view::init(cx);
+        cx.set_reduce_motion(true);
+    });
+    let (view, cx) = cx.add_window_view(|window, cx| {
+        let client = Client::local(cx);
+        ThreadView::draft(client, project, FakeHarness::id(), true, window, cx)
+    });
+    let root = protocol::FileRoot {
+        project_id: project,
+        thread_id: None,
+    };
+    let git = cx.update(|_, cx| Client::local(cx).watch_git(root, cx));
+    cx.condition(&git, |git, _| git.has_commit() == Some(true))
+        .await;
+    view.update_in(cx, |view, window, cx| view.focus_composer(window, cx));
+    cx.simulate_input("Hi");
+    wait_for_bounds("start-composer", cx);
+    cx.simulate_keystrokes("enter");
+    (view, cx)
+}
+
+#[cfg(debug_assertions)]
+#[gpui::test]
+async fn a_thread_shows_while_its_worktree_is_made(cx: &mut TestAppContext) {
+    let setup = setup(FakeHarness::with_reply("Sure"), cx).await;
+    init_repo(&setup._dir.path().join("project"));
+    let gate = hold_worktrees(&setup);
+    let (view, cx) = sent_to_a_worktree(&setup, cx).await;
+    wait_for_bounds("worktree-setup", cx);
+    assert!(cx.debug_bounds("start-composer").is_none());
+    assert!(view.read_with(cx, |view, _| view.thread_id().is_none()));
+    cx.simulate_input("And then");
+
+    std::fs::write(gate, "").unwrap();
+    cx.condition(&view, |view, _| view.thread_id().is_some())
+        .await;
+    let store = view.read_with(cx, |view, _| view.store().unwrap().clone());
+    loop {
+        cx.run_until_parked();
+        assert!(
+            cx.debug_bounds("start-composer").is_none(),
+            "the start screen came back"
+        );
+        if store.read_with(cx, |store, _| {
+            store.items().len() == 2 && store.active_turn().is_none()
+        }) {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    assert!(cx.debug_bounds("worktree-setup").is_none());
+    assert!(cx.debug_bounds("worktree-created").is_some());
+    assert_eq!(user_texts(&store, cx), ["Hi"]);
+    assert_eq!(composer_text(&view, cx), "And then");
+
+    // It's there when the thread is opened again, too.
+    let thread = view.read_with(cx, |view, _| view.thread_id().unwrap());
+    cx.update(|window, cx| {
+        window.replace_root(cx, |window, cx| {
+            ThreadView::new(Client::local(cx), thread, window, cx)
+        })
+    });
+    wait_for_bounds("worktree-created", cx);
+    setup.host.shutdown().await;
+}
+
+#[cfg(debug_assertions)]
+#[gpui::test]
+async fn a_worktree_that_fails_gives_the_message_back(cx: &mut TestAppContext) {
+    let setup = setup(FakeHarness::with_reply("Sure"), cx).await;
+    let folder = setup._dir.path().join("project");
+    init_repo(&folder);
+    on_worktree(&folder, "exit 1");
+    let (view, cx) = sent_to_a_worktree(&setup, cx).await;
+    wait_for_bounds("worktree-setup", cx);
+    wait_for_bounds("start-composer", cx);
+    assert!(cx.debug_bounds("worktree-setup").is_none());
+    assert_eq!(composer_text(&view, cx), "Hi");
+    setup.host.shutdown().await;
+}
+
+#[cfg(debug_assertions)]
+#[gpui::test]
+async fn a_tab_closed_while_its_worktree_is_made_still_sends(cx: &mut TestAppContext) {
+    let setup = setup(FakeHarness::with_reply("Sure"), cx).await;
+    init_repo(&setup._dir.path().join("project"));
+    let gate = hold_worktrees(&setup);
+    let project = setup.project.id;
+    let (view, cx) = sent_to_a_worktree(&setup, cx).await;
+    wait_for_bounds("worktree-setup", cx);
+    let closed = view.downgrade();
+    drop(view);
+    cx.update(|window, cx| window.replace_root(cx, |_, _| gpui::Empty));
+    cx.run_until_parked();
+    assert!(closed.upgrade().is_none());
+
+    std::fs::write(gate, "").unwrap();
+    let host_store = cx.update(|_, cx| Client::local(cx).host_store());
+    cx.condition(&host_store, |store, _| {
+        (store.threads(project).active.first()).is_some_and(|thread| thread.title == "Hi")
+    })
+    .await;
+    let thread = host_store.read_with(cx, |store, _| store.threads(project).active[0].id);
+    let store = cx.update(|_, cx| Client::local(cx).open_thread(thread, cx));
+    cx.condition(&store, |store, _| {
+        store.items().len() == 2 && store.active_turn().is_none()
+    })
+    .await;
+    assert_eq!(user_texts(&store, cx), ["Hi"]);
+    setup.host.shutdown().await;
+}
+
 #[cfg(debug_assertions)]
 #[gpui::test]
 async fn worktrees_by_default_leave_other_folders_alone(cx: &mut TestAppContext) {

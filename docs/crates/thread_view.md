@@ -45,7 +45,7 @@ In file order, roughly:
 - **Status, hover, copy:** `update_turn_status`, `hover_row`, `message_key`, `copy`.
 - **State checks:** `turn_running`, `agent_working`, `follows_up`, `has_draft`, `can_send`.
 - **Suggested prompt:** `suggestion`, `take_suggestion`, `dismiss_suggestion`, `sync_placeholder`.
-- **Sending:** `take_outgoing`, `send`, `try_send`, `become_thread`, `sent`, `failed`, `restore`, `confirm_sent`, `retry`, `take_back`; `prepare` starts the agent early.
+- **Sending:** `take_outgoing`, `send`, `try_send`, `show_setup`, `become_thread`, `send_unseen`, `sent`, `failed`, `restore`, `confirm_sent`, `retry`, `take_back`; `prepare` starts the agent early.
 - **Queue:** `enqueue`, `drain_queue`, `steer_queued`, `remove_queued`, `queue_items`.
 - **Idle compaction:** `cache_expiry`, `compaction_card`, `compact`.
 - **Attachments:** `pick_files`, `paste`, `drop_files`, `attach_paths`, `attach_image`, `add_pending`, `upload`, `attachment_failed`, `remove_attachment`.
@@ -73,7 +73,8 @@ In file order, roughly:
 1. Enter calls `send`. `take_outgoing` empties the composer into an `Outgoing`, whose `content` is the message's `ContentBlock`s and whose `from_content` reads them back.
 2. While the agent works (`follows_up`), `settings.follow_up` decides. Queue adds it to the queue. Steer sends it into the turn, unless it's a command or others already wait. Interrupt puts it first and stops the turn.
 3. Otherwise it becomes an `Attempt` with its thread and message IDs. From a draft, `try_send` first calls `Client::create_thread` (with `WorktreeOptions` for a worktree); `become_thread` turns the view into the thread and emits `ThreadViewEvent::Created`; then `try_send` runs again for `Client::send_message`.
-4. `sent` starts the auto title and drains the queue. `failed` puts the message back (`restore`), or at the front of the queue, which then waits for the user (`queue_held`).
+4. With a worktree, `show_setup` keeps the message in `setup` and the view leaves the start screen at once. While `setting_up`, `items` is that message alone, with `Block::Worktree` under it, and "Starting" too once the worktree is there, until the agent is up. The thread's own item takes over under the same ID; `failed` goes back to the start screen. A tab closed meanwhile still sends (`send_unseen`).
+5. `sent` starts the auto title and drains the queue. `failed` puts the message back (`restore`), or at the front of the queue, which then waits for the user (`queue_held`).
 
 **A lost reply** (`ClientError::Disconnected` or `Timeout`): the message may have arrived, so it stays in `unconfirmed` and is never resent by itself. `confirm_sent` runs on every host or store change, looking for the thread, then the message. `unconfirmed_notice` offers Retry, with the same IDs so the host can tell it's the same one, or Edit, which takes it back.
 
@@ -129,6 +130,7 @@ Timeline:
 
 - A delta must re-measure only a row or two. Whatever changes a row's height without changing its block has to call `mark_dirty` or remeasure the list, or the old height stays.
 - `blocks::splice` also redraws a changed block's neighbours, since spacing depends on them.
+- `Block::Worktree` stays under the first message. It isn't an item: `sync_blocks` adds it when the thread has a worktree of its own (`worktree_branch`), so one shared with the thread that started it shows none.
 - Folded work keeps in view what `stays_in_view` names: steered messages, shown images, subagents at work.
 - A row animates only if its item arrived live. Ones from a snapshot or a replay after reconnecting just show. Nothing moves with reduce motion.
 - One `TextSelection` covers the whole timeline. Controls over it need `keep_press`, or pressing them starts a selection.

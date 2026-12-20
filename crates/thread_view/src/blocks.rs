@@ -82,6 +82,8 @@ pub(crate) enum Block {
     // Under a running turn, after all the items.
     Status(usize),
     Interrupted(usize),
+    // Under the first message of a thread that got a worktree, from while it's being made.
+    Worktree(usize),
     // Under a finished turn's answer: the messages after its last bit of work.
     Footer { turn: TurnId, answer: Range<usize> },
 }
@@ -91,7 +93,7 @@ impl Block {
         match self {
             Block::Item(ix) => *ix..*ix + 1,
             Block::Run { items, .. } | Block::Worked { items, .. } => items.clone(),
-            Block::Status(at) | Block::Interrupted(at) => *at..*at,
+            Block::Status(at) | Block::Interrupted(at) | Block::Worktree(at) => *at..*at,
             Block::Footer { answer, .. } => answer.clone(),
         }
     }

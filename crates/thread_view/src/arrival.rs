@@ -55,7 +55,7 @@ impl Arrivals {
         self.items.clear();
     }
 
-    pub fn inserted(&mut self, items: &[Item]) {
+    pub fn inserted<'a>(&mut self, items: impl IntoIterator<Item = &'a Item>) {
         let now = Timestamp::now().0;
         for item in items {
             if now - item.created_at.0 < LIVE {
