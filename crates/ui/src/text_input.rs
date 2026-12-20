@@ -208,7 +208,11 @@ pub enum TextInputEvent {
     /// The user changed the text (typing, deleting, pasting, undo). Not emitted by
     /// [`TextInput::set_text`].
     Changed,
-    WordTriggered(char),
+    /// A trigger character was typed at a word's start; it's in the text, at this offset.
+    WordTriggered {
+        trigger: char,
+        at: usize,
+    },
     /// Enter in a single-line input; see [`TextInput::submit_on_enter`] for multi-line ones.
     Submitted,
     /// Escape. The keystroke also goes on to the input's parents.
@@ -500,6 +504,16 @@ impl TextInput {
 
     pub fn value(&self) -> &SharedString {
         &self.content
+    }
+
+    // The text from `start` to the caret. `None` across lines or pills, or with a selection.
+    pub fn typed_since(&self, start: usize) -> Option<&str> {
+        let caret = self.cursor_offset();
+        let pill = (self.pills.iter()).any(|p| p.range.start < caret && start < p.range.end);
+        if pill || !self.selected_range.is_empty() {
+            return None;
+        }
+        (self.content.get(start..caret)).filter(|text| !text.contains('\n'))
     }
 
     pub fn line_width(&self, window: &mut Window) -> Option<Pixels> {
@@ -1395,11 +1409,11 @@ impl EntityInputHandler for TextInput {
                 || (self.word_triggers.contains(&typed)
                     && (before.is_empty() || before.ends_with(char::is_whitespace)))
         });
-        if let Some(trigger) = triggered {
-            cx.emit(TextInputEvent::WordTriggered(trigger));
-            return;
-        }
+        let at = range.start;
         self.edit(range, new_text, kind, window, cx);
+        if let Some(trigger) = triggered {
+            cx.emit(TextInputEvent::WordTriggered { trigger, at });
+        }
     }
 
     fn replace_and_mark_text_in_range(

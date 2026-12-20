@@ -169,7 +169,7 @@ fn measure(width: Rc<Cell<Pixels>>) -> impl IntoElement {
     measure_by(width, |bounds| bounds.size.width)
 }
 
-fn measure_by(
+pub(crate) fn measure_by(
     value: Rc<Cell<Pixels>>,
     of: impl Fn(Bounds<Pixels>) -> Pixels + 'static,
 ) -> impl IntoElement {

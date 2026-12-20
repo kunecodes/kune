@@ -1,6 +1,6 @@
 use gpui::{
     AnyElement, App, Empty, FontWeight, IntoElement, ParentElement, Pixels, RenderOnce,
-    SharedString, Styled, Window, div, px,
+    SharedString, Styled, Window, div, prelude::FluentBuilder, px,
 };
 use theme::ActiveTheme;
 
@@ -15,6 +15,7 @@ const ICON: Pixels = px(14.);
 pub struct Shelf {
     inset: Pixels,
     tuck: Pixels,
+    joined: bool,
     items: Vec<AnyElement>,
 }
 
@@ -23,6 +24,7 @@ impl Shelf {
         Self {
             inset: px(12.),
             tuck: px(0.),
+            joined: false,
             items: Vec::new(),
         }
     }
@@ -34,6 +36,12 @@ impl Shelf {
 
     pub fn tuck(mut self, tuck: Pixels) -> Self {
         self.tuck = tuck;
+        self
+    }
+
+    // Sits right under another shelf, so its top is a divider instead of rounded corners.
+    pub fn joined(mut self, joined: bool) -> Self {
+        self.joined = joined;
         self
     }
 }
@@ -69,7 +77,7 @@ impl RenderOnce for Shelf {
             .mx(self.inset)
             .mb(-self.tuck)
             .pb(self.tuck)
-            .rounded_t(RADIUS)
+            .when(!self.joined, |this| this.rounded_t(RADIUS))
             .bg(colors.bg)
             .border_t_1()
             .border_l_1()

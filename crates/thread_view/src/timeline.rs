@@ -1920,11 +1920,11 @@ pub(crate) fn message_pills(content: &[ContentBlock]) -> (String, Vec<ui::Pill>)
             }
         }
     }
-    let command = crate::command_menu::leading(&text)
+    let command = crate::commands::leading(&text)
         .map(|(range, command)| ui::Pill::new(range, command.name, command.icon));
     let skills = skills.into_iter().map(|range| {
         let name = text[range.start + 1..range.end].to_owned();
-        ui::Pill::new(range, name, crate::command_menu::SKILL_ICON)
+        ui::Pill::new(range, name, crate::commands::SKILL_ICON)
     });
     let files = ranges.into_iter().filter_map(|range| {
         let path = &text[range.start + 1..range.end];

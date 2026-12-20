@@ -255,6 +255,7 @@ async fn sending_a_message_streams_the_reply_and_titles_the_thread(cx: &mut Test
 #[gpui::test]
 async fn clicking_a_file_inserts_that_row_and_refocuses_the_draft(cx: &mut TestAppContext) {
     let setup = setup(FakeHarness::with_reply("Sure"), cx).await;
+    cx.update(|cx| cx.set_reduce_motion(true));
     std::fs::create_dir(setup._dir.path().join("project/src")).unwrap();
     for name in ["a.rs", "src/b file.rs"] {
         std::fs::write(setup._dir.path().join("project").join(name), "").unwrap();
@@ -272,7 +273,7 @@ async fn clicking_a_file_inserts_that_row_and_refocuses_the_draft(cx: &mut TestA
     view.update_in(cx, |view, window, cx| view.focus_composer(window, cx));
     cx.simulate_input("Review ");
     cx.simulate_input("@");
-    let row = wait_for_bounds("mention-file-1", cx);
+    let row = wait_for_bounds("composer-menu-entry-1", cx);
     cx.simulate_click(row.center(), Default::default());
     let pill = cx.debug_bounds("input-pill-7").unwrap();
     assert!(pill.size.width > pill.size.height);
@@ -332,6 +333,10 @@ async fn clicking_a_file_inserts_that_row_and_refocuses_the_draft(cx: &mut TestA
 #[gpui::test]
 async fn file_pills_move_wrap_and_undo_as_one_unit(cx: &mut TestAppContext) {
     let setup = setup(FakeHarness::with_reply("Sure"), cx).await;
+    cx.update(|cx| {
+        keymap::init(cx);
+        thread_view::init(cx);
+    });
     let name = "long filename with spaces and unicode é.rs";
     std::fs::write(setup._dir.path().join("project").join(name), "").unwrap();
     let (view, cx) = cx.add_window_view(|window, cx| {
@@ -412,6 +417,8 @@ async fn arrows_and_enter_insert_a_mention_at_the_caret(cx: &mut TestAppContext)
         "ctrl-z"
     });
     assert!(cx.debug_bounds("input-pill-7").is_none());
+    // Back to what was typed for it.
+    cx.simulate_keystrokes("backspace");
     cx.simulate_input("@");
     cx.simulate_input("c.rs");
     cx.simulate_keystrokes("enter");
@@ -454,8 +461,12 @@ async fn arrows_and_enter_insert_a_mention_at_the_caret(cx: &mut TestAppContext)
 }
 
 #[gpui::test]
-async fn mention_search_keeps_the_draft_intact(cx: &mut TestAppContext) {
+async fn a_dismissed_mention_stays_as_text(cx: &mut TestAppContext) {
     let setup = setup(FakeHarness::with_reply("Sure"), cx).await;
+    cx.update(|cx| {
+        keymap::init(cx);
+        thread_view::init(cx);
+    });
     let (view, cx) = cx.add_window_view(|window, cx| {
         ThreadView::draft(
             Client::local(cx),
@@ -473,7 +484,7 @@ async fn mention_search_keeps_the_draft_intact(cx: &mut TestAppContext) {
     cx.simulate_input("@");
     cx.simulate_input("search only");
     cx.simulate_keystrokes("escape");
-    cx.simulate_input("today");
+    cx.simulate_input(" today");
     cx.simulate_keystrokes("enter");
     cx.condition(&view, |view, cx| {
         view.store()
@@ -488,7 +499,7 @@ async fn mention_search_keeps_the_draft_intact(cx: &mut TestAppContext) {
         assert_eq!(
             content,
             &[ContentBlock::Text {
-                text: "Email dev@example.com today".into()
+                text: "Email dev@example.com @search only today".into()
             }]
         );
     });
@@ -562,6 +573,7 @@ async fn first_message(
 #[gpui::test]
 async fn a_picked_skill_goes_with_the_message(cx: &mut TestAppContext) {
     let setup = setup(deploy_skill(), cx).await;
+    cx.update(|cx| cx.set_reduce_motion(true));
     let (view, cx) = cx.add_window_view(|window, cx| {
         ThreadView::draft(
             Client::local(cx),
@@ -578,7 +590,7 @@ async fn a_picked_skill_goes_with_the_message(cx: &mut TestAppContext) {
     let row = (0..500)
         .find_map(|_| {
             cx.run_until_parked();
-            let row = cx.debug_bounds("command-menu-entry-0");
+            let row = cx.debug_bounds("composer-menu-entry-0");
             if row.is_none() {
                 std::thread::sleep(std::time::Duration::from_millis(5));
             }
@@ -604,6 +616,10 @@ async fn a_picked_skill_goes_with_the_message(cx: &mut TestAppContext) {
 #[gpui::test]
 async fn a_dismissed_skill_menu_leaves_a_dollar_sign(cx: &mut TestAppContext) {
     let setup = setup(deploy_skill(), cx).await;
+    cx.update(|cx| {
+        keymap::init(cx);
+        thread_view::init(cx);
+    });
     let (view, cx) = cx.add_window_view(|window, cx| {
         ThreadView::draft(
             Client::local(cx),
@@ -628,6 +644,35 @@ async fn a_dismissed_skill_menu_leaves_a_dollar_sign(cx: &mut TestAppContext) {
             text: "costs $5 total".into()
         }]
     );
+}
+
+#[cfg(debug_assertions)]
+#[gpui::test]
+async fn an_approval_comes_before_the_menu(cx: &mut TestAppContext) {
+    let harness = FakeHarness::new().holding();
+    let sessions = harness.sessions();
+    let (setup, _view, store, _, cx) = running_thread(harness, 2, cx).await;
+    cx.update(|_, cx| cx.set_reduce_motion(true));
+    cx.simulate_input("See ");
+    cx.simulate_input("@");
+    assert!(cx.debug_bounds("composer-menu").is_some());
+
+    let call = std::thread::spawn(move || {
+        let ask = serde_json::json!({ "label": "Stripe API key", "reason": "For the tests." });
+        sessions.call_tool("request_secret", ask)
+    });
+    cx.condition(&store, |store, _| store.pending_approvals().len() == 1)
+        .await;
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("composer-menu").is_none());
+
+    cx.dispatch_action(DenyApproval);
+    cx.condition(&store, |store, _| store.pending_approvals().is_empty())
+        .await;
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("composer-menu").is_some());
+    call.join().unwrap();
+    setup.host.shutdown().await;
 }
 
 #[gpui::test]
@@ -1336,6 +1381,33 @@ async fn a_message_stopped_before_an_answer_comes_back(cx: &mut TestAppContext) 
     settle(cx);
     assert_eq!(user_texts(&store, cx), ["First again"]);
     assert_eq!(composer_text(&other, cx), "Next");
+    setup.host.shutdown().await;
+}
+
+#[cfg(debug_assertions)]
+#[gpui::test]
+async fn the_menu_opens_under_queued_messages(cx: &mut TestAppContext) {
+    let (setup, _view, _store, _, cx) = busy_thread(FollowUp::Queue, cx).await;
+    cx.update(|_, cx| {
+        keymap::init(cx);
+        thread_view::init(cx);
+        cx.set_reduce_motion(true);
+    });
+    cx.simulate_input("Second");
+    cx.simulate_keystrokes("enter");
+    let before = wait_for_bounds("queued-0", cx);
+
+    cx.simulate_input("@");
+    cx.run_until_parked();
+    let menu = cx.debug_bounds("composer-menu").unwrap();
+    let raised = cx.debug_bounds("queued-0").unwrap();
+    assert!(raised.bottom() <= menu.top(), "{raised:?} {menu:?}");
+    assert_eq!(before.top() - raised.top(), menu.size.height);
+
+    cx.simulate_keystrokes("escape");
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("composer-menu").is_none());
+    assert_eq!(cx.debug_bounds("queued-0"), Some(before));
     setup.host.shutdown().await;
 }
 

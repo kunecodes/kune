@@ -7,7 +7,7 @@ use gpui::{
 };
 use theme::ActiveTheme;
 
-use super::{TextInput, TextLayout, plain_run};
+use super::{EditKind, TextInput, TextLayout, plain_run};
 use crate::{Color, Icon, IconName, Text, TextSize};
 
 const ICON: Pixels = px(16.);
@@ -111,6 +111,19 @@ impl TextInput {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        let range = (self.marked_range.clone()).unwrap_or(self.selected_range.clone());
+        self.replace_with_pill(range, text, label, icon, window, cx);
+    }
+
+    pub fn replace_with_pill(
+        &mut self,
+        range: Range<usize>,
+        text: &str,
+        label: &str,
+        icon: impl Into<PillIcon>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         if self.disabled
             || text.is_empty()
             || text.contains(['\n', '\r'])
@@ -118,12 +131,8 @@ impl TextInput {
         {
             return;
         }
-        let start = self
-            .marked_range
-            .as_ref()
-            .unwrap_or(&self.selected_range)
-            .start;
-        self.insert_text(&format!("{text} "), window, cx);
+        let start = range.start;
+        self.edit(range, &format!("{text} "), EditKind::Other, window, cx);
         if self.cursor_offset() >= start + text.len() {
             let at = self.pills.partition_point(|p| p.range.start < start);
             self.pills.insert(

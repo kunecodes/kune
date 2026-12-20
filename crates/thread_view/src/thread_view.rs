@@ -1,8 +1,10 @@
 use std::{
     borrow::Cow,
+    cell::Cell,
     collections::{BTreeMap, HashMap, HashSet},
     ops::Range,
     path::PathBuf,
+    rc::Rc,
     sync::Arc,
     time::{Duration, Instant},
 };
@@ -47,11 +49,11 @@ use crate::{
     arrival::{self, Arrivals, CardMotion},
     attachments::{self, ImageRef, Pending, PendingState, Thumbnail, Thumbnails},
     blocks::{self, Block, Fold, Folds},
-    command_menu::{self, CommandMenu, Entry, Kind, MenuEvent, SKILL_ICON},
+    commands::{self, SKILL_ICON, SlashCommand},
     composer::{self, SendMode, Shape},
+    composer_menu::{ComposerMenu, Entry, Picked},
     context,
     drafts::{DraftId, DraftKey, Drafts, Kept, Start},
-    mention_menu::{FilePicked, MentionMenu},
     motion::{self, Heights, Measured, Motion},
     questions::QuestionForm,
     secret::SecretForm,
@@ -62,6 +64,8 @@ use crate::{
 };
 
 const SIDE_PADDING: Pixels = px(20.);
+// Kept between the composer's menu and the top of the view.
+const MENU_GAP: Pixels = px(8.);
 // How long a running turn sits with nothing live before its status says "Thinking": the gap
 // between one call ending and the next starting would otherwise blink it in and out.
 const IDLE: Duration = Duration::from_secs(2);
@@ -298,7 +302,7 @@ impl Outgoing {
 
     // Commands run as a turn of their own, so they never steer.
     fn is_command(&self) -> bool {
-        command_menu::leading(self.draft.value().trim_start()).is_some()
+        commands::leading(self.draft.value().trim_start()).is_some()
     }
 
     pub(crate) fn preview(&self) -> String {
@@ -321,7 +325,7 @@ impl Outgoing {
 
     fn auto_title(&self, harness: &HarnessId) -> Option<AutoTitle> {
         let text = self.draft.value().trim();
-        if let Some((range, command)) = command_menu::leading_for(harness, text)
+        if let Some((range, command)) = commands::leading_for(harness, text)
             && text[range.end..].trim().is_empty()
             && self.attachments.is_empty()
         {
@@ -366,8 +370,10 @@ pub struct ThreadView {
     status: Entity<ConnectionStatus>,
     list: ListState,
     composer: Entity<TextInput>,
-    mention_menu: Entity<MentionMenu>,
-    command_menu: Entity<CommandMenu>,
+    menu: Entity<ComposerMenu>,
+    // Where the view and the composer's shelf start, which is the menu's room.
+    top: Rc<Cell<Pixels>>,
+    shelf_top: Rc<Cell<Pixels>>,
     drafts: Entity<Drafts>,
     shape: Shape,
     access_flip: Flip,
@@ -591,40 +597,28 @@ impl ThreadView {
                 .placeholder(PLACEHOLDER)
         });
 
-        let mention_menu = cx.new(|cx| MentionMenu::new(window, cx));
-        let command_menu = cx.new(|cx| CommandMenu::new(window, cx));
+        let menu = cx.new(|cx| ComposerMenu::new(composer.clone(), window, cx));
         let drafts = Drafts::global(cx);
         let _subscriptions = vec![
-            cx.subscribe_in(
-                &mention_menu,
-                window,
-                |this, _, file: &FilePicked, window, cx| {
-                    this.mention_path(&file.0, false, window, cx)
-                },
-            ),
-            cx.subscribe_in(
-                &command_menu,
-                window,
-                |this, _, event: &MenuEvent, window, cx| {
-                    this.composer.update(cx, |input, cx| match event {
-                        MenuEvent::Picked(Entry::Command(command)) => {
-                            let text = format!("/{}", command.name);
-                            input.insert_pill(&text, command.name, command.icon, window, cx);
-                        }
-                        MenuEvent::Picked(Entry::Skill(skill)) => {
-                            let text = format!("${}", skill.name);
-                            input.insert_pill(&text, &skill.name, SKILL_ICON, window, cx);
-                        }
-                        // `$` is also just a dollar sign, so it comes back unless picked.
-                        MenuEvent::Dismissed {
-                            kind: Kind::Skills,
-                            query,
-                        } => input.insert_text(&format!("${query}"), window, cx),
-                        MenuEvent::Dismissed { .. } => {}
-                    });
-                    this.focus_composer(window, cx);
-                },
-            ),
+            cx.observe(&menu, |_, _, cx| cx.notify()),
+            cx.subscribe_in(&menu, window, |this, _, picked: &Picked, window, cx| {
+                let range = picked.range.clone();
+                this.composer.update(cx, |input, cx| match &picked.entry {
+                    Entry::File(path) => {
+                        let (text, name, icon) = file_pill(path, false);
+                        input.replace_with_pill(range, &text, name, icon, window, cx);
+                    }
+                    Entry::Command(command) => {
+                        let text = format!("/{}", command.name);
+                        let (name, icon) = (command.name, command.icon);
+                        input.replace_with_pill(range, &text, name, icon, window, cx);
+                    }
+                    Entry::Skill(skill) => {
+                        let text = format!("${}", skill.name);
+                        input.replace_with_pill(range, &text, &skill.name, SKILL_ICON, window, cx);
+                    }
+                });
+            }),
             cx.observe_global::<SyncedSettings>(|this, cx| {
                 let submit_on_enter = cx.settings().send_key == SendKey::Enter;
                 (this.composer).update(cx, |input, _| input.set_submit_on_enter(submit_on_enter));
@@ -644,28 +638,9 @@ impl ThreadView {
                 window,
                 |this, _, event, window, cx| match event {
                     TextInputEvent::Submitted => this.send(cx),
-                    TextInputEvent::WordTriggered('@') => {
-                        let files = (this.files(cx)).map(|(root, _)| (this.client.clone(), root));
-                        this.mention_menu
-                            .update(cx, |menu, cx| menu.open(files, cx))
+                    TextInputEvent::WordTriggered { trigger, at } => {
+                        this.open_menu(*trigger, *at, cx)
                     }
-                    TextInputEvent::WordTriggered('/') => {
-                        let commands = this.slash_commands(cx);
-                        if commands.is_empty() {
-                            (this.composer)
-                                .update(cx, |input, cx| input.insert_text("/", window, cx));
-                        } else {
-                            (this.command_menu)
-                                .update(cx, |menu, cx| menu.open_commands(commands, cx));
-                        }
-                    }
-                    TextInputEvent::WordTriggered('$') => match this.list_skills(cx) {
-                        Some(load) => {
-                            (this.command_menu).update(cx, |menu, cx| menu.open_skills(load, cx))
-                        }
-                        None => (this.composer)
-                            .update(cx, |input, cx| input.insert_text("$", window, cx)),
-                    },
                     TextInputEvent::Changed => {
                         this.keep_draft(cx);
                         this.prepare(cx);
@@ -676,7 +651,6 @@ impl ThreadView {
                     }
                     TextInputEvent::Cancelled => this.dismiss_suggestion(cx),
                     TextInputEvent::Focused | TextInputEvent::Blurred => cx.notify(),
-                    _ => {}
                 },
             ),
         ];
@@ -688,8 +662,9 @@ impl ThreadView {
             status,
             list,
             composer,
-            mention_menu,
-            command_menu,
+            menu,
+            top: Rc::default(),
+            shelf_top: Rc::default(),
             drafts,
             shape: Shape::default(),
             access_flip: Flip::default(),
@@ -1086,14 +1061,8 @@ impl ThreadView {
             return;
         }
         self.composer.update(cx, |input, cx| {
-            let name = path.rsplit('/').next().unwrap_or(path);
-            input.insert_pill(
-                &format!("@{path}"),
-                name,
-                assets::file_icon(name, directory),
-                window,
-                cx,
-            );
+            let (text, name, icon) = file_pill(path, directory);
+            input.insert_pill(&text, name, icon, window, cx);
         });
         self.focus_composer(window, cx);
     }
@@ -1978,6 +1947,7 @@ impl ThreadView {
                 .with_tooltip(Tooltip::new("Remove").side(ui::Side::Top));
             ShelfItem::new(IconName::Clock, queued.outgoing.preview()).end(
                 div()
+                    .debug_selector(|| format!("queued-{id}"))
                     .flex()
                     .items_center()
                     .gap(px(2.))
@@ -3143,7 +3113,28 @@ impl ThreadView {
         Some(item)
     }
 
-    fn slash_commands(&self, cx: &App) -> Vec<command_menu::SlashCommand> {
+    fn open_menu(&mut self, trigger: char, at: usize, cx: &mut Context<Self>) {
+        match trigger {
+            '@' => {
+                let files = (self.files(cx)).map(|(root, _)| (self.client.clone(), root));
+                (self.menu).update(cx, |menu, cx| menu.open_mentions(at, files, cx));
+            }
+            '/' => {
+                let commands = self.slash_commands(cx);
+                if !commands.is_empty() {
+                    (self.menu).update(cx, |menu, cx| menu.open_commands(at, commands, cx));
+                }
+            }
+            '$' => {
+                if let Some(skills) = self.list_skills(cx) {
+                    (self.menu).update(cx, |menu, cx| menu.open_skills(at, skills, cx));
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn slash_commands(&self, cx: &App) -> Vec<SlashCommand> {
         let host = self.host_store.read(cx);
         let harness = match &self.mode {
             Mode::Draft(draft) => Some(Self::draft_harness(draft, host)),
@@ -3152,7 +3143,7 @@ impl ThreadView {
             }
         };
         harness.map_or_else(Vec::new, |harness| {
-            command_menu::commands(&harness, !self.blocks.is_empty())
+            commands::commands(&harness, !self.blocks.is_empty())
         })
     }
 
@@ -3756,10 +3747,25 @@ impl ThreadView {
         let motion = self.arrivals.card(pending, loaded, animate);
         let leaving = matches!(motion, CardMotion::Leaving(_));
         let card = (self.approval_card(leaving, window, cx)).or_else(|| self.compaction_card(cx));
-        let shelf = Shelf::new()
-            .tuck(composer::SHELF_TUCK)
-            .children(self.queue_items(cx))
-            .children(card);
+        let items: Vec<ShelfItem> = self.queue_items(cx).into_iter().chain(card).collect();
+        // An approval comes first: the agent waits for it.
+        let shown = pending.is_none() && self.menu.read(cx).is_visible();
+        let room = self.shelf_top.get() - self.top.get() - MENU_GAP;
+        let menu = (self.menu).update(cx, |menu, cx| {
+            menu.shelf(shown, !items.is_empty(), room, window, cx)
+        });
+        let (raised, menu) = menu.unzip();
+        let shelf = Shelf::new().tuck(composer::SHELF_TUCK).children(items);
+        let composer = div()
+            .relative()
+            .flex()
+            .flex_col()
+            .children(menu)
+            .child(self.composer_box(window, cx));
+        let composer = match shown {
+            true => (self.menu).update(cx, |menu, cx| menu.handle_keys(composer, cx)),
+            false => composer,
+        };
         div()
             .flex()
             .flex_col()
@@ -3769,13 +3775,17 @@ impl ThreadView {
                 div()
                     .flex()
                     .flex_col()
+                    .relative()
+                    .child(composer::measure_by(self.shelf_top.clone(), |bounds| {
+                        bounds.top()
+                    }))
+                    // The menu goes over the timeline, between the composer and what's on the
+                    // shelf already, so nothing else moves.
                     .child(
-                        self.arrivals
-                            .card_frame(shelf, motion, composer::SHELF_TUCK),
+                        (div().relative().top(-raised.unwrap_or_default()))
+                            .child((self.arrivals).card_frame(shelf, motion, composer::SHELF_TUCK)),
                     )
-                    .child(self.mention_menu.clone())
-                    .child(self.command_menu.clone())
-                    .child(self.composer_box(window, cx))
+                    .child(composer)
                     .child(self.composer_footer(window, cx)),
             )
             .children(self.error.clone().map(|error| {
@@ -3967,7 +3977,10 @@ impl Render for ThreadView {
             .relative()
             .size_full()
             .flex()
-            .flex_col();
+            .flex_col()
+            .child(composer::measure_by(self.top.clone(), |bounds| {
+                bounds.top()
+            }));
         if self.subagent_call().is_some() {
             return root
                 .children(self.header(cx))
@@ -4037,6 +4050,12 @@ fn drop_overlay(cx: &App) -> impl IntoElement {
                         .child(Text::new("Drop to attach").size(TextSize::Small)),
                 ),
         )
+}
+
+// A mentioned file's text, label and icon.
+fn file_pill(path: &str, directory: bool) -> (String, &str, &'static str) {
+    let name = path.rsplit('/').next().unwrap_or(path);
+    (format!("@{path}"), name, assets::file_icon(name, directory))
 }
 
 fn column(content: impl IntoElement, cx: &App) -> Div {

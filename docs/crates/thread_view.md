@@ -28,7 +28,9 @@ One thread, a new thread's draft, or a subagent's read-only timeline, as a works
 - The offer to compact an idle thread follows this device's setting, on any host; compacting before the cache expires is up to the host.
 - Stopping before the agent has shown anything takes the message back into the composer (`taking_back`), but not with a draft typed or messages queued.
 - The queue (`settings.follow_up`) lives in the view: closing the tab drops it. Commands can't be steered.
-- `/` commands are text the harness runs, listed per harness in `command_menu::commands`. `$` skills go as `ContentBlock::Skill`; since `$` is also a dollar sign, escape types it back.
+- `/` commands are text the harness runs, listed per harness in `commands.rs`. `$` skills go as `ContentBlock::Skill`.
+- `@`, `/` and `$` open `ComposerMenu`, which searches for what's typed after them in the composer itself. With nothing to pick, its keys stay the composer's, so enter sends.
+- The menu draws over the timeline and raises the rest of the shelf, so opening it moves nothing. It hides while an approval waits.
 - Changing shape (one row or two) is animated from computed heights, as the new shape isn't laid out yet on that frame.
 - Pasted bitmaps become PNG: models don't take BMP.
 - Attachments live on the host they went to, so moving a draft to another host uploads them again, read back from the old host if the draft came from disk.

@@ -2,11 +2,11 @@ mod access;
 mod arrival;
 mod attachments;
 mod blocks;
-mod command_menu;
+mod commands;
 mod composer;
+mod composer_menu;
 mod context;
 mod drafts;
-mod mention_menu;
 mod motion;
 mod questions;
 mod secret;
@@ -41,8 +41,8 @@ actions!(
 const CONTEXT: &str = "ThreadView";
 // In the composer it's bound as deep as the text input's own `shift-tab`, so it wins over
 // focusing back; anywhere else in the shell (the app shell sends it to the active thread)
-// other inputs' and dialogs' `shift-tab` still win.
-const CYCLE_ACCESS_CONTEXT: &str = "(ThreadView > TextInput) || AppShell";
+// other inputs' and dialogs' `shift-tab` still win, as does the mention menu's.
+const CYCLE_ACCESS_CONTEXT: &str = "((ThreadView > TextInput) && !MentionMenu) || AppShell";
 // As deep as the text input's own `tab`, which it falls back to with nothing to accept.
 const ACCEPT_SUGGESTION_CONTEXT: &str = "ThreadView > TextInput";
 
@@ -51,8 +51,7 @@ pub fn init(cx: &mut App) {
     markdown::warm_up();
     model_picker::init(cx);
     project_picker::init(cx);
-    mention_menu::init(cx);
-    command_menu::init(cx);
+    composer_menu::init(cx);
     keymap::register(
         cx,
         [
@@ -81,7 +80,7 @@ mod tests {
 
     use super::*;
 
-    actions!(test, [FocusNext, FocusPrev]);
+    actions!(test, [FocusNext, FocusPrev, PreviousTab]);
 
     #[test]
     fn tab_takes_the_suggestion_before_moving_focus() {
@@ -112,6 +111,7 @@ mod tests {
     fn shift_tab_cycles_access_except_in_other_inputs() {
         let keymap = Keymap::new(vec![
             KeyBinding::new("shift-tab", FocusPrev, Some("TextInput")),
+            KeyBinding::new("shift-tab", PreviousTab, Some("MentionMenu > TextInput")),
             KeyBinding::new("shift-tab", CycleAccess, Some(CYCLE_ACCESS_CONTEXT)),
         ]);
         let first = |stack: &[&str]| {
@@ -127,6 +127,10 @@ mod tests {
         assert_eq!(first(&["AppShell", "ThreadView", "TextSelection"]), cycle);
         assert_eq!(first(&["AppShell", "Sidebar"]), cycle);
         assert_eq!(first(&["AppShell"]), cycle);
+        assert_eq!(
+            first(&["AppShell", "ThreadView", "MentionMenu", "TextInput"]),
+            Some(PreviousTab.name())
+        );
         assert_eq!(
             first(&["AppShell", "Sidebar", "TextInput"]),
             Some(FocusPrev.name())
