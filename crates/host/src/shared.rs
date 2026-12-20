@@ -7,8 +7,8 @@ use std::{
 };
 
 use protocol::{
-    HarnessId, HarnessInfo, HarnessStatus, HostEvent, HostState, NewSession, RunConfig, Thread,
-    ThreadId, ThreadStatus, Timestamp,
+    HarnessId, HarnessInfo, HarnessStatus, Hidden, HostEvent, HostState, NewSession, RunConfig,
+    Thread, ThreadId, ThreadStatus, Timestamp,
 };
 use tokio::sync::broadcast;
 
@@ -269,6 +269,20 @@ impl Core {
             return Ok(());
         };
         let mut thread = thread.clone();
+        let worked = matches!(
+            thread.status,
+            ThreadStatus::Running | ThreadStatus::AwaitingApproval
+        );
+        let done = worked && matches!(status, ThreadStatus::Idle | ThreadStatus::Errored);
+        // One an agent started reports to that agent.
+        if done && thread.parent.is_none() {
+            thread.unread = true;
+        }
+        if (done || status == ThreadStatus::AwaitingApproval)
+            && thread.hidden == Some(Hidden::UntilReply)
+        {
+            thread.hidden = None;
+        }
         thread.status = status;
         thread.updated_at = Timestamp::now();
         self.store.put_thread(&thread)?;

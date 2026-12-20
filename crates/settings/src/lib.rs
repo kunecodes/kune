@@ -13,7 +13,7 @@ pub use device::{
 };
 pub use synced::{
     AutoCompact, BranchNaming, ChatWidth, FollowUp, IdleCompact, ModelDefaults, ModelRef, SendKey,
-    SyncedSettings, TimeFormat, WorktreeStart,
+    SidebarGroupBy, SidebarSection, SyncedSettings, TimeFormat, WorktreeStart,
 };
 
 use file::Loaded;

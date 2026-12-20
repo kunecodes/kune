@@ -35,6 +35,9 @@ pub(crate) fn check(caller: Caller, command: &Command) -> Result<(), HostError> 
         | Command::RenameThread { .. }
         | Command::ArchiveThread { .. }
         | Command::PinThread { .. }
+        | Command::MarkThread { .. }
+        | Command::MuteThread { .. }
+        | Command::HideThread { .. }
         | Command::PrepareSession { .. }
         | Command::SendMessage { .. }
         | Command::Interrupt { .. }
@@ -120,6 +123,18 @@ mod tests {
             Command::PinThread {
                 thread_id,
                 pinned: true,
+            },
+            Command::MarkThread {
+                thread_id,
+                unread: true,
+            },
+            Command::MuteThread {
+                thread_id,
+                muted: true,
+            },
+            Command::HideThread {
+                thread_id,
+                hidden: None,
             },
             Command::PrepareSession {
                 thread_id,

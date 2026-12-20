@@ -5,9 +5,9 @@ use std::time::Duration;
 use common::*;
 use host::{FakeHarness, Harness, Host};
 use protocol::{
-    Command, ContextUsage, EndReason, ErrorCode, HarnessId, HostEvent, HostMessage, ItemKind,
-    ItemStatus, ProjectId, Reply, RunConfig, Seq, Skill, SkillScope, ThreadEvent, ThreadId,
-    ThreadState, ThreadStatus, TurnOutcome,
+    Command, ContextUsage, EndReason, ErrorCode, HarnessId, Hidden, HostEvent, HostMessage,
+    ItemKind, ItemStatus, ProjectId, Reply, RunConfig, Seq, Skill, SkillScope, ThreadEvent,
+    ThreadId, ThreadState, ThreadStatus, TurnOutcome,
 };
 use tempfile::TempDir;
 
@@ -104,6 +104,40 @@ async fn other_idle_threads_keep_their_context() {
         assert!(!compacted(&state), "{tokens} {cached_for:?} {compact_idle}");
         host.shutdown().await;
     }
+}
+
+#[tokio::test]
+async fn a_finished_turn_is_unread_and_shows_a_thread_hidden_until_it() {
+    let (_dir, host) = fake("Hello there");
+    let mut client = Client::connect(&host).await;
+    let mut watcher = Client::connect(&host).await;
+    let (_root, thread) = fake_thread(&mut client).await;
+    let thread_id = thread.id;
+    let hide = Command::HideThread {
+        thread_id,
+        hidden: Some(Hidden::UntilReply),
+    };
+    client.thread_request(hide).await.unwrap();
+    watcher.subscribe().await;
+
+    client.send_message(thread_id, "hi").await.unwrap();
+    let mut seen: Vec<(ThreadStatus, bool, Option<Hidden>)> = Vec::new();
+    while seen
+        .last()
+        .is_none_or(|(status, ..)| *status != ThreadStatus::Idle)
+    {
+        if let HostEvent::ThreadUpdated(thread) = watcher.event().await {
+            seen.push((thread.status, thread.unread, thread.hidden));
+        }
+    }
+    assert_eq!(
+        seen,
+        [
+            (ThreadStatus::Running, false, Some(Hidden::UntilReply)),
+            (ThreadStatus::Idle, true, None),
+        ]
+    );
+    host.shutdown().await;
 }
 
 #[tokio::test]

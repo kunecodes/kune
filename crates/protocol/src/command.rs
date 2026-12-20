@@ -4,8 +4,8 @@ use crate::{
     ids::{ApprovalId, ItemId, ProjectId, ThreadId},
     model::{
         ApprovalDecision, Attachment, ContentBlock, DirEntry, FileMatch, FileRoot, GitBranch,
-        GitHead, HarnessId, HarnessInfo, HostPath, NewSession, Project, ProjectIcon, RunConfig,
-        Secret, Skill, Thread, WorktreeOptions,
+        GitHead, HarnessId, HarnessInfo, Hidden, HostPath, NewSession, Project, ProjectIcon,
+        RunConfig, Secret, Skill, Thread, WorktreeOptions,
     },
 };
 
@@ -68,6 +68,22 @@ pub enum Command {
     PinThread {
         thread_id: ThreadId,
         pinned: bool,
+    },
+    // Added in 0.32.
+    MarkThread {
+        thread_id: ThreadId,
+        unread: bool,
+    },
+    // Added in 0.32.
+    MuteThread {
+        thread_id: ThreadId,
+        muted: bool,
+    },
+    // Added in 0.32. `None` shows it again.
+    HideThread {
+        thread_id: ThreadId,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        hidden: Option<Hidden>,
     },
     // Added in 0.22. A message is being written: the host may start the agent now, so it's up
     // by the time the message comes. Safe to repeat, and to never follow up on.

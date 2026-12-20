@@ -22,10 +22,10 @@ pub use model::{
     Access, Approval, ApprovalDecision, Attachment, AttachmentKind, Compaction, CompactionTrigger,
     ContentBlock, ContextUsage, DEFAULT_THREAD_TITLE, DirEntry, Effort, EndReason, FileMatch,
     FileRoot, GitBranch, GitHead, HarnessAccount, HarnessActivity, HarnessId, HarnessInfo,
-    HarnessStatus, HostPath, Item, ItemKind, ItemStatus, MAX_ATTACHMENT, ModelInfo, NewSession,
-    Project, ProjectIcon, Question, QuestionOption, RunConfig, Secret, SecretRequest, Session,
-    Skill, SkillScope, Subagent, Thread, ThreadStatus, ToolCall, ToolKind, TurnOutcome, Usage,
-    Worktree, WorktreeBase, WorktreeOptions,
+    HarnessStatus, Hidden, HostPath, Item, ItemKind, ItemStatus, MAX_ATTACHMENT, ModelInfo,
+    NewSession, Project, ProjectIcon, Question, QuestionOption, RunConfig, Secret, SecretRequest,
+    Session, Skill, SkillScope, Subagent, Thread, ThreadStatus, ToolCall, ToolKind, TurnOutcome,
+    Usage, Worktree, WorktreeBase, WorktreeOptions,
 };
 pub use state::{ActiveTurn, Gap, HostState, SubagentState, Suggestion, ThreadState};
 pub use version::ProtocolVersion;

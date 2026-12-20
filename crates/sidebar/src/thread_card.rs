@@ -47,6 +47,11 @@ fn details(thread: ThreadRef, project_icon: Option<ImageSource>, cx: &App) -> Op
         model,
     ));
 
+    if thread.muted {
+        let icon = muted_icon(IconName::BellOff).into_any_element();
+        rows.push((icon, "Muted".to_owned()));
+    }
+
     Some(Details {
         title: thread.title.clone(),
         status,

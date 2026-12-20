@@ -1,8 +1,8 @@
 use std::path::{Path, PathBuf};
 
 use protocol::{
-    Command, ContentBlock, DEFAULT_THREAD_TITLE, Effort, HarnessId, HostEvent, HostPath, Project,
-    ProjectId, Reply, RunConfig, Thread, ThreadId, ThreadStatus, Timestamp, Worktree,
+    Command, ContentBlock, DEFAULT_THREAD_TITLE, Effort, HarnessId, Hidden, HostEvent, HostPath,
+    Project, ProjectId, Reply, RunConfig, Thread, ThreadId, ThreadStatus, Timestamp, Worktree,
     WorktreeOptions,
 };
 use tokio::task::JoinSet;
@@ -98,6 +98,29 @@ pub(crate) async fn handle(core: &Shared, command: Command) -> Result<Reply, Hos
                 }
                 t.pinned_at = pinned.then(Timestamp::now);
                 true
+            })
+            .await
+        }
+        Command::MarkThread { thread_id, unread } => {
+            update_thread(core, thread_id, false, move |t| {
+                replace(&mut t.unread, unread)
+            })
+            .await
+        }
+        Command::MuteThread { thread_id, muted } => {
+            update_thread(core, thread_id, false, move |t| {
+                replace(&mut t.muted, muted)
+            })
+            .await
+        }
+        Command::HideThread { thread_id, hidden } => {
+            if hidden == Some(Hidden::Unknown) {
+                return Err(HostError::Unsupported(
+                    "unknown way to hide a thread".into(),
+                ));
+            }
+            update_thread(core, thread_id, false, move |t| {
+                replace(&mut t.hidden, hidden)
             })
             .await
         }
@@ -593,6 +616,9 @@ pub(crate) async fn create_thread(core: &Shared, new: NewThread) -> Result<Threa
                 archived: false,
                 pinned_at: None,
                 parent,
+                unread: false,
+                muted: false,
+                hidden: None,
                 config,
                 created_at: now,
                 updated_at: now,

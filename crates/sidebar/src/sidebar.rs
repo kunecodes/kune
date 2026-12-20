@@ -1,120 +1,118 @@
+mod menus;
+#[cfg(test)]
+mod tests;
+
 use std::{
     collections::{HashMap, HashSet},
-    f32::consts::FRAC_PI_2,
+    hash::{DefaultHasher, Hash, Hasher},
     time::Duration,
 };
 
-use client::{Client, ConnectionStatus, HostStoreEvent, Hosts, ProjectRef, ThreadRef};
+use client::{Client, ClientError, ConnectionStatus, HostStoreEvent, Hosts, ProjectRef, ThreadRef};
 use gpui::{
-    Action, AnyElement, App, AppContext, ClickEvent, ClipboardItem, Context, DismissEvent,
-    ElementId, Entity, FocusHandle, Focusable, FontWeight, InteractiveElement, IntoElement,
-    MouseButton, ParentElement, Render, ScrollHandle, SharedString, StatefulInteractiveElement,
-    Styled, Subscription, Task, Transformation, WeakEntity, Window, div, prelude::FluentBuilder,
-    px, radians,
+    Action, AnyElement, App, AppContext, ClickEvent, Context, DismissEvent, Div, DragMoveEvent,
+    ElementId, Entity, FocusHandle, Focusable, InteractiveElement, IntoElement, MouseButton,
+    ParentElement, Pixels, Point, Render, ScrollHandle, SharedString, Stateful,
+    StatefulInteractiveElement, Styled, Subscription, Task, WeakEntity, Window, div, point,
+    prelude::FluentBuilder, px,
 };
 use project_icon::ProjectIcons;
-use protocol::{DeviceId, Project, Thread, ThreadStatus, Timestamp};
-use settings::Settings;
-
+use protocol::{DeviceId, Hidden, Project, Thread, ThreadStatus, Timestamp};
+use settings::{Settings, SidebarGroupBy, SidebarSection, SyncedSettings};
 use theme::{ActiveTheme, ThemeColors};
-use thread_view::ThreadStatusIcon;
 use ui::{
-    Align, Button, ButtonSize, ButtonVariant, Color, ContextMenu, DropdownMenu, HoverCardExt, Icon,
-    IconName, IconSize, InputSize, Menu, MenuItem, Modal, ModalWidth, Scrollbar, Shimmer, Side,
-    Text, TextInput, TextInputEvent, TextSize, Tooltip, TooltipExt, keys_text, relative_time,
+    Align, Button, ButtonSize, ButtonVariant, Color, ContextMenu, DropdownMenu, Glide,
+    HoverCardExt, Icon, IconName, IconSize, InputSize, Menu, Modal, ModalWidth, Scrollbar, Shimmer,
+    Side, Text, TextInput, TextInputEvent, TextSize, Tooltip, TooltipExt, inert, keys_text,
+    relative_time,
 };
 use workspace::{Location, Workspace, WorkspaceEvent};
 
 use crate::{
-    CONTEXT, Collapse, Confirm, Expand, SelectNext, SelectPrev, folder_browser::FolderBrowser,
+    CONTEXT, Collapse, Confirm, Expand, SelectNext, SelectPrev,
+    folder_browser::FolderBrowser,
+    list::{Entry, Key, ListState, MOTION, Slot, progress},
+    model::{
+        Group, HostInfo, Item, Model, Place, Row, Rows, Section, SectionId, Signal, Target,
+        ThreadInfo, View,
+    },
+    row::{
+        self, DragPreview, GroupView, HostView, ProjectView, RowView, ThreadView, chevron, icon_box,
+    },
     thread_card::thread_card,
 };
 
-const RECENT_THREADS: usize = 5;
-const ROW_HEIGHT: gpui::Pixels = px(28.);
-const PROJECT_INDENT: gpui::Pixels = px(8.);
-const THREAD_INDENT: gpui::Pixels = px(24.);
 const TICK: Duration = Duration::from_secs(30);
+const LIST_PAD: Pixels = px(6.);
+// Less than this and it was a click by an unsteady hand.
+const DRAG_MIN: Pixels = px(5.);
+// How near the list's edge a dragged row scrolls it.
+const SCROLL_EDGE: Pixels = px(28.);
+const PREVIEW_ROWS: usize = 8;
+const ROW_GROUP: &str = "sidebar-row";
 
-#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
-enum Row {
-    // Only while there's more than one host.
-    Host(DeviceId),
-    Project(ProjectRef),
-    Thread(ThreadRef),
-    More(ProjectRef),
-}
-
-#[derive(Default)]
-struct Rows {
-    items: Vec<Row>,
-    counts: HashMap<Row, usize>,
-    first_hidden: Option<ThreadRef>,
-}
-
-impl Rows {
-    fn active_threads(
-        &mut self,
-        project: ProjectRef,
-        threads: &[&Thread],
-        expanded: bool,
-        active: Option<Row>,
-        selected: Option<Row>,
-    ) {
-        let thread_ref = |thread: &Thread| ThreadRef {
-            host: project.host,
-            thread: thread.id,
-        };
-        let pinned = threads.partition_point(|thread| thread.pinned_at.is_some());
-        let (pinned, threads) = threads.split_at(pinned);
-        let (recent, older) = threads.split_at(threads.len().min(RECENT_THREADS));
-        self.items
-            .extend((pinned.iter().chain(recent)).map(|thread| Row::Thread(thread_ref(thread))));
-        let mut more = 0;
-        for thread in older {
-            let row = Row::Thread(thread_ref(thread));
-            let keep = Some(row) == active
-                || (!expanded && Some(row) == selected)
-                || matches!(
-                    thread.status,
-                    ThreadStatus::Running | ThreadStatus::AwaitingApproval
-                );
-            if !keep {
-                if more == 0 && selected == Some(Row::More(project)) {
-                    self.first_hidden = Some(thread_ref(thread));
-                }
-                more += 1;
-            }
-            if expanded || keep {
-                self.items.push(row);
-            }
-        }
-        if more > 0 {
-            self.items.push(Row::More(project));
-            self.counts.insert(Row::More(project), more);
-        }
-    }
-}
-
-// A draft selects its project, a subagent its thread.
+// A draft is its project's, a subagent its thread's.
 fn active_row(workspace: &Entity<Workspace>, cx: &App) -> Option<Row> {
     match workspace.read(cx).active_location(cx)? {
         Location::Thread(thread) | Location::Subagent(thread, _) => Some(Row::Thread(thread)),
-        Location::Draft(project) => Some(Row::Project(project)),
+        Location::Draft(project) => Some(Row::Draft(project)),
     }
 }
 
-fn open_thread(thread: ThreadRef, new_tab: bool, focus: bool, window: &mut Window, cx: &mut App) {
-    Workspace::global(cx).update(cx, |workspace, cx| {
-        workspace.open_thread(thread, new_tab, window, cx);
-        if focus {
-            workspace.focus_active(window, cx);
-        }
-    });
+// The active tab's draft, or else any tab's.
+fn draft(workspace: &Entity<Workspace>, cx: &App) -> Option<ProjectRef> {
+    let workspace = workspace.read(cx);
+    (workspace.active_location(cx).into_iter())
+        .chain(workspace.tabs().iter().map(|tab| tab.location(cx)))
+        .find_map(|location| match location {
+            Location::Draft(project) => Some(project),
+            _ => None,
+        })
 }
 
 fn clients(cx: &App) -> Vec<Client> {
     Hosts::global(cx).read(cx).clients().cloned().collect()
+}
+
+// Another device's host can go offline; this device's own is always there to reconnect to.
+fn online(client: &Client, cx: &App) -> bool {
+    client.is_local() || matches!(client.status().read(cx), ConnectionStatus::Connected { .. })
+}
+
+fn host_of(row: Row) -> Option<DeviceId> {
+    match row {
+        Row::Host(host) => Some(host),
+        Row::Draft(id) | Row::Project(id) | Row::More(Place::Project(id)) => Some(id.host),
+        Row::Thread(id) => Some(id.host),
+        Row::Group(_) | Row::More(_) => None,
+    }
+}
+
+// Whether the row moves when `dragged` does: a project takes its threads along.
+fn moves_with(key: Key, dragged: Row) -> bool {
+    key.1 == dragged || matches!(dragged, Row::Project(id) if key.0 == Place::Project(id))
+}
+
+fn refs<T: std::str::FromStr>(texts: &[String]) -> Vec<T> {
+    texts.iter().filter_map(|text| text.parse().ok()).collect()
+}
+
+fn texts<T: ToString>(refs: &[T]) -> Vec<String> {
+    refs.iter().map(T::to_string).collect()
+}
+
+fn warn_on_error<T: 'static>(
+    thread: ThreadRef,
+    what: &'static str,
+    task: Task<Result<T, ClientError>>,
+    cx: &App,
+) {
+    cx.spawn(async move |_| {
+        if let Err(err) = task.await {
+            tracing::warn!(%thread, "couldn't {what} the thread: {err}");
+        }
+    })
+    .detach();
 }
 
 pub struct NavItem {
@@ -133,22 +131,82 @@ impl NavItem {
     }
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Named {
+    Thread(ThreadRef),
+    Section(SectionId),
+}
+
 struct Rename {
-    thread: ThreadRef,
+    what: Named,
     input: Entity<TextInput>,
     _events: Subscription,
+}
+
+// A section that has no name yet; it's saved once it does.
+struct NewSection {
+    id: SectionId,
+    thread: Option<ThreadRef>,
+}
+
+struct Dragged(Row);
+
+#[derive(Clone, Copy)]
+enum DropTarget {
+    Thread(ThreadRef, Target),
+    Project(ProjectRef, usize),
+}
+
+impl DropTarget {
+    fn apply(self, model: &mut Model) {
+        match self {
+            DropTarget::Thread(id, target) => model.move_thread(id, target),
+            DropTarget::Project(id, ix) => model.move_project(id, ix),
+        }
+    }
+}
+
+struct Drag {
+    row: Row,
+    // From the top of what's dragged to where it was grabbed.
+    grab: Pixels,
+    height: f32,
+    from: Pixels,
+    mouse: Pixels,
+    moved: bool,
+    // `None` until it moves.
+    target: Option<DropTarget>,
+}
+
+// A dropped row going from where it was let go to its place.
+struct Settle {
+    row: Row,
+    from: f32,
+    since: Duration,
 }
 
 pub struct Sidebar {
     focus_handle: FocusHandle,
     scroll: ScrollHandle,
     nav: Vec<NavItem>,
-    // Hosts the user opened or closed; the rest are open while online.
-    host_open: HashMap<DeviceId, bool>,
-    collapsed: HashSet<ProjectRef>,
-    expanded_threads: HashSet<ProjectRef>,
+    list: ListState<RowView>,
+    // What the list was last drawn by: another grouping is another list, with nothing to animate.
+    group_by: SidebarGroupBy,
+    open: HashMap<Row, bool>,
+    expanded: HashSet<Place>,
     selected: Option<Row>,
+    reveal: Option<Row>,
+    hovered: Option<Key>,
+    draft: Option<ProjectRef>,
+    lingering: Option<ThreadRef>,
+    // What each thread last showed, and since when if it changed on screen.
+    signals: HashMap<ThreadRef, (Option<Signal>, Option<Duration>)>,
+    // Asked of the host and not back yet.
+    pending_pins: HashMap<ThreadRef, bool>,
+    drag: Option<Drag>,
+    settle: Option<Settle>,
     renaming: Option<Rename>,
+    new_section: Option<NewSection>,
     /// The project the remove dialog asks about; kept after it closes so it can animate out.
     removing: Option<(DeviceId, Project)>,
     remove_open: bool,
@@ -156,7 +214,7 @@ pub struct Sidebar {
     titling: HashMap<ThreadRef, Task<()>>,
     host_subscriptions: HashMap<DeviceId, [Subscription; 3]>,
     _tick: Task<()>,
-    _subscriptions: [Subscription; 3],
+    _subscriptions: [Subscription; 5],
 }
 
 impl Sidebar {
@@ -167,15 +225,26 @@ impl Sidebar {
         let _subscriptions = [
             cx.observe(&Hosts::global(cx), |this, _, cx| this.sync_hosts(cx)),
             cx.observe(&icons, |_, _, cx| cx.notify()),
+            cx.observe_global::<SyncedSettings>(|_, cx| cx.notify()),
+            cx.observe(&workspace, |this, workspace, cx| {
+                let draft = draft(&workspace, cx);
+                if this.draft != draft {
+                    this.draft = draft;
+                    cx.notify();
+                }
+            }),
             cx.subscribe(&workspace, |this, workspace, event, cx| match event {
                 WorkspaceEvent::ActiveTabChanged => {
-                    if let Some(row) = active_row(&workspace, cx) {
+                    this.draft = draft(&workspace, cx);
+                    let active = active_row(&workspace, cx);
+                    this.linger(active, cx);
+                    if let Some(row) = active {
                         this.select(row, cx);
                     }
                 }
             }),
         ];
-        // Relative times go stale; re-render now and then to keep them current.
+        // Relative times go stale, and threads hidden for a while come back.
         let _tick = cx.spawn(async move |this: WeakEntity<Self>, cx| {
             loop {
                 cx.background_executor().timer(TICK).await;
@@ -184,16 +253,25 @@ impl Sidebar {
                 }
             }
         });
-        let selected = active_row(&workspace, cx);
         let mut this = Self {
             focus_handle: cx.focus_handle(),
             scroll: ScrollHandle::new(),
             nav,
-            host_open: HashMap::new(),
-            collapsed: HashSet::new(),
-            expanded_threads: HashSet::new(),
-            selected,
+            list: ListState::default(),
+            group_by: cx.settings().sidebar_group_by,
+            open: HashMap::new(),
+            expanded: HashSet::new(),
+            selected: active_row(&workspace, cx),
+            reveal: None,
+            hovered: None,
+            draft: draft(&workspace, cx),
+            lingering: None,
+            signals: HashMap::new(),
+            pending_pins: HashMap::new(),
+            drag: None,
+            settle: None,
             renaming: None,
+            new_section: None,
             removing: None,
             remove_open: false,
             browser: None,
@@ -210,12 +288,14 @@ impl Sidebar {
         let clients = clients(cx);
         let known = |host: &DeviceId| clients.iter().any(|client| client.host_id() == *host);
         self.host_subscriptions.retain(|host, _| known(host));
-        self.host_open.retain(|host, _| known(host));
         if self.browser.as_ref().is_some_and(|(host, ..)| !known(host)) {
             self.browser = None;
         }
-        self.collapsed.retain(|project| known(&project.host));
-        self.expanded_threads.retain(|project| known(&project.host));
+        self.open
+            .retain(|row, _| host_of(*row).is_none_or(|host| known(&host)));
+        self.expanded
+            .retain(|place| host_of(Row::More(*place)).is_none_or(|host| known(&host)));
+        self.pending_pins.retain(|thread, _| known(&thread.host));
         for client in &clients {
             let host = client.host_id();
             if self.host_subscriptions.contains_key(&host) {
@@ -223,11 +303,11 @@ impl Sidebar {
             }
             let store = client.host_store();
             let subscriptions = [
-                cx.observe(&store, |_, _, cx| cx.notify()),
+                cx.observe(&store, |this, _, cx| this.on_threads_changed(cx)),
                 cx.subscribe(&store, move |this, _, event, _| {
                     if let HostStoreEvent::ProjectRemoved(id) = event {
                         let project = ProjectRef { host, project: *id };
-                        this.expanded_threads.remove(&project);
+                        this.expanded.remove(&Place::Project(project));
                     }
                 }),
                 cx.observe(&client.status(), |_, _, cx| cx.notify()),
@@ -235,6 +315,32 @@ impl Sidebar {
             self.host_subscriptions.insert(host, subscriptions);
         }
         cx.notify();
+    }
+
+    fn on_threads_changed(&mut self, cx: &mut Context<Self>) {
+        let mut pending = std::mem::take(&mut self.pending_pins);
+        pending.retain(|id, pinned| {
+            (self.thread(*id, cx)).is_some_and(|thread| thread.pinned_at.is_some() != *pinned)
+        });
+        self.pending_pins = pending;
+        let worked =
+            |id| (self.thread(id, cx)).is_none_or(|thread| thread.status == ThreadStatus::Running);
+        if self.lingering.is_some_and(worked) {
+            self.lingering = None;
+        }
+        cx.notify();
+    }
+
+    fn linger(&mut self, active: Option<Row>, cx: &App) {
+        let active = match active {
+            Some(Row::Thread(id)) => Some(id),
+            _ => None,
+        };
+        let unread = |id: &ThreadRef| self.thread(*id, cx).is_some_and(|thread| thread.unread);
+        let unread = active.filter(unread);
+        if unread.is_some() || self.lingering != active {
+            self.lingering = unread;
+        }
     }
 
     fn thread(&self, thread: ThreadRef, cx: &App) -> Option<Thread> {
@@ -251,23 +357,43 @@ impl Sidebar {
             .cloned()
     }
 
-    fn project_of(&self, thread: ThreadRef, cx: &App) -> Option<ProjectRef> {
-        Some(ProjectRef {
-            host: thread.host,
-            project: self.thread(thread, cx)?.project_id,
-        })
+    fn is_active(&self, thread: ThreadRef, cx: &App) -> bool {
+        active_row(&Workspace::global(cx), cx) == Some(Row::Thread(thread))
+    }
+
+    fn is_hidden(&self, id: ThreadRef, cx: &App) -> bool {
+        (self.thread(id, cx)).is_some_and(|thread| thread.is_hidden(Timestamp::now()))
+    }
+
+    // A pinned thread that's hidden isn't among the pins, so it can be pinned again.
+    fn shows_pinned(&self, thread: &Thread, id: ThreadRef) -> bool {
+        self.is_pinned(thread, id) && !thread.is_hidden(Timestamp::now())
+    }
+
+    fn is_pinned(&self, thread: &Thread, id: ThreadRef) -> bool {
+        (self.pending_pins.get(&id).copied()).unwrap_or(thread.pinned_at.is_some())
+    }
+
+    fn project_at(&self, row: Row, cx: &App) -> Option<ProjectRef> {
+        match row {
+            Row::Project(project) | Row::Draft(project) | Row::More(Place::Project(project)) => {
+                Some(project)
+            }
+            Row::Thread(id) => Some(ProjectRef {
+                host: id.host,
+                project: self.thread(id, cx)?.project_id,
+            }),
+            Row::Host(_) | Row::Group(_) | Row::More(_) => None,
+        }
     }
 
     /// Where a new thread goes: the selected row's project (the selection follows the active
-    /// tab), or else the first project, this device's first.
+    /// tab), the active tab's, or else the first, this device's first.
     pub fn selected_project(&self, cx: &App) -> Option<ProjectRef> {
-        let selected = match self.selected? {
-            Row::Project(project) | Row::More(project) => Some(project),
-            Row::Thread(thread) => self.project_of(thread, cx),
-            Row::Host(_) => None,
-        };
-        selected
-            .filter(|project| self.project(*project, cx).is_some())
+        (self.selected.into_iter())
+            .chain(active_row(&Workspace::global(cx), cx))
+            .filter_map(|row| self.project_at(row, cx))
+            .find(|project| self.project(*project, cx).is_some())
             .or_else(|| {
                 clients(cx).iter().find_map(|client| {
                     let first = client.host_store().read(cx).projects().first()?.id;
@@ -276,50 +402,193 @@ impl Sidebar {
             })
     }
 
-    fn rows(&self, cx: &App) -> Rows {
+    // As saved: without a section that's still being named.
+    fn saved_model(&self, cx: &App) -> Model {
+        let now = Timestamp::now();
         let active = active_row(&Workspace::global(cx), cx);
-        let clients = clients(cx);
-        let grouped = clients.len() > 1;
-        let mut rows = Rows::default();
-        for client in &clients {
-            let host = client.host_id();
-            if grouped {
-                rows.items.push(Row::Host(host));
-                if self.host_collapsed(host, cx) {
-                    continue;
+        let settings = cx.settings();
+        let mut model = Model {
+            draft: self.draft,
+            pins: refs(&settings.sidebar_pins),
+            sections: (settings.sidebar_sections.iter())
+                .map(|section| Section {
+                    id: section.id,
+                    name: section.name.clone(),
+                    threads: refs(&section.threads),
+                })
+                .collect(),
+            project_order: refs(&settings.sidebar_projects),
+            ..Model::default()
+        };
+        for client in clients(cx) {
+            let store = client.host_store();
+            let store = store.read(cx);
+            model.hosts.push(HostInfo {
+                id: client.host_id(),
+                projects: (store.projects().iter())
+                    .map(|project| client.project_ref(project.id))
+                    .collect(),
+            });
+            let threads = store.all_threads().iter().filter(|thread| !thread.archived);
+            model.threads.extend(threads.map(|thread| {
+                let id = client.thread_ref(thread.id);
+                let pinned = self.is_pinned(thread, id);
+                ThreadInfo {
+                    id,
+                    project: client.project_ref(thread.project_id),
+                    status: store.status(thread),
+                    // The one on screen is being read.
+                    unread: thread.unread && active != Some(Row::Thread(id)),
+                    lingers: self.lingering == Some(id),
+                    pinned_at: pinned.then(|| thread.pinned_at.unwrap_or(now)),
+                    hidden: thread.is_hidden(now),
+                    updated_at: thread.updated_at,
                 }
-            }
-            let store = client.host_store().read(cx);
-            for project in store.projects() {
-                let project_ref = client.project_ref(project.id);
-                rows.items.push(Row::Project(project_ref));
-                if self.collapsed.contains(&project_ref) {
-                    continue;
-                }
-                rows.active_threads(
-                    project_ref,
-                    &store.threads(project.id).active,
-                    self.expanded_threads.contains(&project_ref),
-                    active,
-                    self.selected,
-                );
-            }
+            }));
         }
-        rows
+        model
     }
 
-    fn select(&mut self, row: Row, cx: &mut Context<Self>) {
-        self.selected = Some(row);
-        if let Some(ix) = self.rows(cx).items.iter().position(|r| *r == row) {
-            self.scroll.scroll_to_item(ix);
+    fn model(&self, cx: &App) -> Model {
+        let mut model = self.saved_model(cx);
+        if let Some(new) = &self.new_section {
+            model.sections.push(Section {
+                id: new.id,
+                name: String::new(),
+                threads: Vec::new(),
+            });
+            if let Some(thread) = new.thread {
+                model.move_thread(thread, Target::Section(new.id, 0));
+            }
+        }
+        model
+    }
+
+    fn with_view<R>(&self, cx: &App, f: impl FnOnce(&View) -> R) -> R {
+        let offline = (clients(cx).iter())
+            .filter(|client| !online(client, cx))
+            .map(Client::host_id)
+            .collect();
+        f(&View {
+            group_by: cx.settings().sidebar_group_by,
+            open: &self.open,
+            offline: &offline,
+            expanded: &self.expanded,
+            active: active_row(&Workspace::global(cx), cx),
+            selected: self.selected,
+        })
+    }
+
+    fn rows(&self, cx: &App) -> Rows {
+        let model = self.model(cx);
+        self.with_view(cx, |view| model.rows(view))
+    }
+
+    fn is_open(&self, row: Row, cx: &App) -> bool {
+        self.with_view(cx, |view| view.is_open(row))
+    }
+
+    // Makes a change the user asked for and saves what it did: the order and the sections in
+    // the settings, pins on their hosts.
+    fn apply(&mut self, change: impl FnOnce(&mut Model), cx: &mut Context<Self>) {
+        let before = self.saved_model(cx);
+        let mut after = before.clone();
+        change(&mut after);
+        for (old, new) in before.threads.iter().zip(&after.threads) {
+            if old.pinned_at.is_some() != new.pinned_at.is_some() {
+                self.pin(new.id, new.pinned_at.is_some(), cx);
+            }
+        }
+
+        // Threads of a host that isn't here may still be there.
+        let exists = |id: &ThreadRef| {
+            Client::for_host(id.host, cx).is_none_or(|client| {
+                let store = client.host_store();
+                let store = store.read(cx);
+                !store.is_loaded() || store.thread(id.thread).is_some()
+            })
+        };
+        after.pins.retain(exists);
+        for section in &mut after.sections {
+            section.threads.retain(exists);
+        }
+        if after.pins != before.pins
+            || after.sections != before.sections
+            || after.project_order != before.project_order
+        {
+            cx.update_settings(|settings| {
+                settings.sidebar_pins = texts(&after.pins);
+                settings.sidebar_projects = texts(&after.project_order);
+                settings.sidebar_sections = (after.sections.into_iter())
+                    .map(|section| SidebarSection {
+                        id: section.id,
+                        name: section.name,
+                        threads: texts(&section.threads),
+                    })
+                    .collect();
+            });
         }
         cx.notify();
     }
 
-    // Clicking a toggle row leaves the selection on the active tab's row; only keyboard
-    // navigation selects toggle rows.
-    fn reset_selection(&mut self, cx: &App) {
-        self.selected = active_row(&Workspace::global(cx), cx);
+    // Giving a hidden thread a place shows it again, or nothing would seem to happen.
+    fn move_thread(&mut self, id: ThreadRef, target: Target, cx: &mut Context<Self>) {
+        if target != Target::Home && self.is_hidden(id, cx) {
+            self.hide(id, None, cx);
+        }
+        self.apply(|model| model.move_thread(id, target), cx);
+    }
+
+    fn pin(&mut self, id: ThreadRef, pinned: bool, cx: &mut Context<Self>) {
+        let Some(client) = Client::for_host(id.host, cx) else {
+            return;
+        };
+        self.pending_pins.insert(id, pinned);
+        let task = client.pin_thread(id.thread, pinned, cx);
+        cx.spawn(async move |this, cx| {
+            if let Err(err) = task.await {
+                tracing::warn!(thread = %id, "couldn't pin or unpin the thread: {err}");
+                this.update(cx, |this, cx| {
+                    this.pending_pins.remove(&id);
+                    cx.notify();
+                })
+                .ok();
+            }
+        })
+        .detach();
+    }
+
+    fn mark(&self, id: ThreadRef, unread: bool, cx: &App) {
+        if let Some(client) = Client::for_host(id.host, cx) {
+            warn_on_error(id, "mark", client.mark_thread(id.thread, unread, cx), cx);
+        }
+    }
+
+    fn mute(&self, id: ThreadRef, muted: bool, cx: &App) {
+        if let Some(client) = Client::for_host(id.host, cx) {
+            warn_on_error(id, "mute", client.mute_thread(id.thread, muted, cx), cx);
+        }
+    }
+
+    fn hide(&self, id: ThreadRef, hidden: Option<Hidden>, cx: &App) {
+        if let Some(client) = Client::for_host(id.host, cx) {
+            let what = if hidden.is_some() { "hide" } else { "show" };
+            warn_on_error(id, what, client.hide_thread(id.thread, hidden, cx), cx);
+        }
+    }
+
+    fn archive(&self, id: ThreadRef, cx: &App) {
+        if let Some(client) = Client::for_host(id.host, cx) {
+            let remove_worktree = cx.settings().remove_archived_worktrees;
+            let task = client.archive_thread(id.thread, true, remove_worktree, cx);
+            warn_on_error(id, "archive", task, cx);
+        }
+    }
+
+    fn select(&mut self, row: Row, cx: &mut Context<Self>) {
+        self.selected = Some(row);
+        self.reveal = Some(row);
+        cx.notify();
     }
 
     fn step(&mut self, delta: isize, cx: &mut Context<Self>) {
@@ -332,13 +601,13 @@ impl Sidebar {
         }
         let current = self
             .selected
-            .and_then(|selected| rows.iter().position(|row| *row == selected));
+            .and_then(|selected| rows.iter().position(|item| item.row == selected));
         let ix = match current {
             Some(ix) => (ix as isize + delta).clamp(0, rows.len() as isize - 1) as usize,
             None if delta > 0 => 0,
             None => rows.len() - 1,
         };
-        self.select(rows[ix], cx);
+        self.select(rows[ix].row, cx);
     }
 
     fn select_next(&mut self, _: &SelectNext, _: &mut Window, cx: &mut Context<Self>) {
@@ -351,77 +620,125 @@ impl Sidebar {
 
     fn confirm(&mut self, _: &Confirm, window: &mut Window, cx: &mut Context<Self>) {
         match self.selected {
-            Some(Row::Thread(id)) => open_thread(id, false, true, window, cx),
-            Some(Row::Project(id)) => self.toggle_project(id, cx),
-            Some(Row::Host(id)) => self.toggle_host(id, cx),
-            Some(Row::More(id)) => {
-                let expanded = self.expanded_threads.contains(&id);
-                self.set_expanded(id, !expanded, cx);
-            }
+            Some(Row::Thread(id)) => self.open_thread(id, false, true, window, cx),
+            Some(row) => self.press(row, window, cx),
             None => {}
         }
     }
 
+    // Clicking a toggle leaves the selection on the active tab's row; only the keys select
+    // toggles.
+    fn click(&mut self, row: Row, window: &mut Window, cx: &mut Context<Self>) {
+        self.selected = match row {
+            Row::Thread(_) | Row::Draft(_) => Some(row),
+            _ => active_row(&Workspace::global(cx), cx),
+        };
+        self.press(row, window, cx);
+    }
+
+    fn press(&mut self, row: Row, window: &mut Window, cx: &mut Context<Self>) {
+        match row {
+            Row::Thread(id) => self.open_thread(id, false, false, window, cx),
+            Row::Draft(project) => self.new_thread(project, window, cx),
+            Row::Group(_) | Row::Host(_) | Row::Project(_) => {
+                let open = self.is_open(row, cx);
+                self.set_open(row, !open, cx);
+            }
+            Row::More(place) => self.set_expanded(place, !self.expanded.contains(&place), cx),
+        }
+    }
+
+    // Opening a hidden thread brings it back.
+    fn open_thread(
+        &mut self,
+        id: ThreadRef,
+        new_tab: bool,
+        focus: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.selected = Some(Row::Thread(id));
+        if self.is_hidden(id, cx) {
+            self.hide(id, None, cx);
+        }
+        Workspace::global(cx).update(cx, |workspace, cx| {
+            workspace.open_thread(id, new_tab, window, cx);
+            if focus {
+                workspace.focus_active(window, cx);
+            }
+        });
+        cx.notify();
+    }
+
+    fn parent(&self, row: Row, cx: &App) -> Option<Row> {
+        let rows = self.rows(cx).items;
+        let place = rows.iter().find(|item| item.row == row)?.place;
+        let projects = Row::Group(Group::Projects);
+        match (row, place) {
+            (Row::Thread(_) | Row::More(_), Place::Project(id)) => Some(Row::Project(id)),
+            (Row::Thread(_) | Row::More(_), Place::Group(group)) => Some(Row::Group(group)),
+            (Row::Project(id), _) => {
+                let host = Row::Host(id.host);
+                let shown = rows.iter().any(|item| item.row == host);
+                Some(if shown { host } else { projects })
+            }
+            (Row::Host(_), _) => Some(projects),
+            _ => None,
+        }
+    }
+
     fn collapse(&mut self, _: &Collapse, _: &mut Window, cx: &mut Context<Self>) {
-        match self.selected {
-            Some(Row::Host(id)) => {
-                if !self.host_collapsed(id, cx) {
-                    self.set_host_open(id, false, cx);
+        let Some(row) = self.selected else {
+            return;
+        };
+        match row {
+            Row::Group(_) | Row::Host(_) | Row::Project(_) if self.is_open(row, cx) => {
+                self.set_open(row, false, cx)
+            }
+            Row::More(place) if self.expanded.contains(&place) => {
+                self.set_expanded(place, false, cx)
+            }
+            _ => {
+                if let Some(parent) = self.parent(row, cx) {
+                    self.select(parent, cx);
                 }
             }
-            Some(Row::Project(id)) => {
-                if self.collapsed.insert(id) {
-                    cx.notify();
-                } else if self.rows(cx).items.contains(&Row::Host(id.host)) {
-                    self.select(Row::Host(id.host), cx);
-                }
-            }
-            Some(Row::More(id)) if self.expanded_threads.contains(&id) => {
-                self.set_expanded(id, false, cx)
-            }
-            Some(Row::More(id)) => self.select(Row::Project(id), cx),
-            Some(Row::Thread(id)) => {
-                let Some(project) = self.project_of(id, cx) else {
-                    return;
-                };
-                self.select(Row::Project(project), cx);
-            }
-            None => {}
         }
     }
 
     fn expand(&mut self, _: &Expand, _: &mut Window, cx: &mut Context<Self>) {
         match self.selected {
-            Some(Row::Host(id)) if self.host_collapsed(id, cx) => self.set_host_open(id, true, cx),
-            Some(Row::Project(id)) if self.collapsed.remove(&id) => cx.notify(),
-            Some(Row::More(id)) if !self.expanded_threads.contains(&id) => {
-                self.set_expanded(id, true, cx)
+            Some(row @ (Row::Group(_) | Row::Host(_) | Row::Project(_))) => {
+                self.set_open(row, true, cx)
+            }
+            Some(Row::More(place)) if !self.expanded.contains(&place) => {
+                self.set_expanded(place, true, cx)
             }
             _ => {}
         }
     }
 
-    fn toggle_project(&mut self, id: ProjectRef, cx: &mut Context<Self>) {
-        if !self.collapsed.remove(&id) {
-            self.collapsed.insert(id);
-        }
+    fn set_open(&mut self, row: Row, open: bool, cx: &mut Context<Self>) {
+        self.open.insert(row, open);
         cx.notify();
     }
 
-    fn toggle_host(&mut self, id: DeviceId, cx: &mut Context<Self>) {
-        let collapsed = self.host_collapsed(id, cx);
-        self.set_host_open(id, collapsed, cx);
-    }
-
-    fn host_collapsed(&self, host: DeviceId, cx: &App) -> bool {
-        match self.host_open.get(&host) {
-            Some(open) => !open,
-            None => Client::for_host(host, cx).is_some_and(|client| !online(&client, cx)),
+    fn set_expanded(&mut self, place: Place, expanded: bool, cx: &mut Context<Self>) {
+        let link = Row::More(place);
+        if expanded {
+            let first = (self.selected == Some(link))
+                .then(|| self.rows(cx).first_hidden)
+                .flatten();
+            self.expanded.insert(place);
+            if let Some(first) = first {
+                self.select(Row::Thread(first), cx);
+            }
+        } else {
+            self.expanded.remove(&place);
+            if self.selected == Some(link) {
+                self.select(link, cx);
+            }
         }
-    }
-
-    fn set_host_open(&mut self, host: DeviceId, open: bool, cx: &mut Context<Self>) {
-        self.host_open.insert(host, open);
         cx.notify();
     }
 
@@ -452,49 +769,59 @@ impl Sidebar {
             this.browser = None;
             cx.notify();
         });
-        self.host_open.insert(host, true);
+        self.open.insert(Row::Host(host), true);
         self.browser = Some((host, browser, closed));
         cx.notify();
     }
 
-    fn set_expanded(&mut self, id: ProjectRef, expanded: bool, cx: &mut Context<Self>) {
-        let link = Row::More(id);
-        if expanded {
-            let first = (self.selected == Some(link))
-                .then(|| self.rows(cx).first_hidden)
-                .flatten();
-            self.expanded_threads.insert(id);
-            if let Some(first) = first {
-                self.select(Row::Thread(first), cx);
-                return;
-            }
-        } else {
-            self.expanded_threads.remove(&id);
-            if self.selected == Some(link) {
-                self.select(link, cx);
-                return;
-            }
-        }
-        cx.notify();
-    }
-
     fn new_thread(&mut self, project: ProjectRef, window: &mut Window, cx: &mut Context<Self>) {
-        self.collapsed.remove(&project);
-        self.host_open.insert(project.host, true);
         Workspace::global(cx).update(cx, |workspace, cx| {
             workspace.new_thread(project, window, cx)
         });
         cx.notify();
     }
 
-    fn start_rename(&mut self, thread: ThreadRef, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(title) = self.thread(thread, cx).map(|thread| thread.title) else {
-            return;
-        };
+    fn start_rename(&mut self, id: ThreadRef, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(thread) = self.thread(id, cx) {
+            self.selected = Some(Row::Thread(id));
+            self.name(Named::Thread(id), thread.title, window, cx);
+        }
+    }
+
+    fn rename_section(&mut self, id: SectionId, window: &mut Window, cx: &mut Context<Self>) {
+        let sections = &cx.settings().sidebar_sections;
+        let name = (sections.iter())
+            .find(|section| section.id == id)
+            .map(|section| section.name.clone());
+        if let Some(name) = name {
+            self.name(Named::Section(id), name, window, cx);
+        }
+    }
+
+    fn start_section(
+        &mut self,
+        thread: Option<ThreadRef>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let id = Timestamp::now().0;
+        self.name(Named::Section(id), String::new(), window, cx);
+        self.new_section = Some(NewSection { id, thread });
+        self.reveal = Some(Row::Group(Group::Section(id)));
+    }
+
+    fn name(&mut self, what: Named, text: String, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(before) = self.renaming.as_ref().map(|rename| rename.what) {
+            self.finish_rename(before, true, window, cx);
+        }
         let input = cx.new(|cx| {
-            TextInput::new(window, cx)
-                .text(title)
-                .size(InputSize::XSmall)
+            let input = TextInput::new(window, cx)
+                .text(text)
+                .size(InputSize::XSmall);
+            match what {
+                Named::Thread(_) => input,
+                Named::Section(_) => input.placeholder("Section name"),
+            }
         });
         input.update(cx, |input, cx| input.select_all_text(cx));
         let _events = cx.subscribe_in(
@@ -502,16 +829,15 @@ impl Sidebar {
             window,
             move |this, _, event: &TextInputEvent, window, cx| match event {
                 TextInputEvent::Submitted | TextInputEvent::Blurred => {
-                    this.finish_rename(thread, true, window, cx)
+                    this.finish_rename(what, true, window, cx)
                 }
-                TextInputEvent::Cancelled => this.finish_rename(thread, false, window, cx),
+                TextInputEvent::Cancelled => this.finish_rename(what, false, window, cx),
                 _ => {}
             },
         );
         window.focus(&input.focus_handle(cx), cx);
-        self.selected = Some(Row::Thread(thread));
         self.renaming = Some(Rename {
-            thread,
+            what,
             input,
             _events,
         });
@@ -520,40 +846,61 @@ impl Sidebar {
 
     fn finish_rename(
         &mut self,
-        thread: ThreadRef,
+        what: Named,
         commit: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self
-            .renaming
-            .as_ref()
-            .is_none_or(|rename| rename.thread != thread)
-        {
-            return;
-        }
-        let Some(rename) = self.renaming.take() else {
+        let Some(rename) = self.renaming.take_if(|rename| rename.what == what) else {
             return;
         };
-        let title = rename.input.read(cx).value().trim().to_owned();
-        let current = self.thread(thread, cx).map(|thread| thread.title);
-        if commit
-            && !title.is_empty()
-            && current.as_ref() != Some(&title)
-            && let Some(client) = Client::for_host(thread.host, cx)
-        {
-            let renamed = client.rename_thread(thread.thread, title, cx);
-            cx.spawn(async move |_, _| {
-                if let Err(err) = renamed.await {
-                    tracing::warn!(%thread, "couldn't rename the thread: {err}");
+        let name = rename.input.read(cx).value().trim().to_owned();
+        let name = Some(name).filter(|name| commit && !name.is_empty());
+        match what {
+            Named::Thread(id) => {
+                let current = self.thread(id, cx).map(|thread| thread.title);
+                if let Some(title) = name.filter(|title| current.as_ref() != Some(title))
+                    && let Some(client) = Client::for_host(id.host, cx)
+                {
+                    let task = client.rename_thread(id.thread, title, cx);
+                    warn_on_error(id, "rename", task, cx);
                 }
-            })
-            .detach();
+            }
+            Named::Section(id) => {
+                let new = self.new_section.take_if(|new| new.id == id);
+                if let Some(name) = name {
+                    self.save_section(id, name, new, cx);
+                }
+            }
         }
         if rename.input.focus_handle(cx).contains_focused(window, cx) {
             window.focus(&self.focus_handle, cx);
         }
         cx.notify();
+    }
+
+    fn save_section(
+        &mut self,
+        id: SectionId,
+        name: String,
+        new: Option<NewSection>,
+        cx: &mut Context<Self>,
+    ) {
+        cx.update_settings(|settings| {
+            let sections = &mut settings.sidebar_sections;
+            match sections.iter_mut().find(|section| section.id == id) {
+                Some(section) => section.name = name,
+                None if new.is_some() => sections.push(SidebarSection {
+                    id,
+                    name,
+                    threads: Vec::new(),
+                }),
+                None => {}
+            }
+        });
+        if let Some(thread) = new.and_then(|new| new.thread) {
+            self.move_thread(thread, Target::Section(id, 0), cx);
+        }
     }
 
     fn generate_title(&mut self, thread: ThreadRef, cx: &mut Context<Self>) {
@@ -571,6 +918,12 @@ impl Sidebar {
         });
         self.titling.insert(thread, task);
         cx.notify();
+    }
+
+    fn rename_input(&self, what: Named) -> Option<Entity<TextInput>> {
+        (self.renaming.as_ref())
+            .filter(|rename| rename.what == what)
+            .map(|rename| rename.input.clone())
     }
 
     fn rename_has_focus(&self, window: &Window, cx: &App) -> bool {
@@ -612,345 +965,273 @@ impl Sidebar {
         .detach();
     }
 
-    fn project_row(
-        &self,
-        project_ref: ProjectRef,
-        project: &Project,
-        selected: bool,
-        online: bool,
-        colors: &ThemeColors,
-        cx: &mut Context<Self>,
-    ) -> AnyElement {
-        let project_id = project_ref;
-        let expanded = !self.collapsed.contains(&project_id);
-        let group = SharedString::from(format!("project-{project_id}"));
-        let this = cx.entity().downgrade();
-
-        let row = row_base(row_id("project", project_id), selected, colors)
-            .group(group.clone())
-            .pl(PROJECT_INDENT)
-            .pr(px(4.))
-            .on_click(cx.listener(move |this, _, _, cx| {
-                this.reset_selection(cx);
-                this.toggle_project(project_id, cx);
-            }))
-            .child(self.project_icon(project_id, expanded, group.clone(), cx))
-            .child(
-                div().flex_1().min_w_0().child(
-                    Text::new(project.name.clone())
-                        .size(TextSize::Small)
-                        .weight(FontWeight::MEDIUM)
-                        .truncate(true),
-                ),
-            )
-            .child(
-                Button::new(row_id("new-thread", project_id))
-                    .icon(IconName::Plus)
-                    .size(ButtonSize::XSmall)
-                    .variant(ButtonVariant::Ghost)
-                    .when(!selected, |this| {
-                        this.invisible().group_hover(group, |style| style.visible())
-                    })
-                    .disabled(!online)
-                    .with_tooltip(Tooltip::new("New thread").side(Side::Bottom))
-                    .on_click(cx.listener(move |this, _, window, cx| {
-                        cx.stop_propagation();
-                        this.new_thread(project_id, window, cx);
-                    })),
-            );
-
-        ContextMenu::new(row_id("project-menu", project_id))
-            .child(row)
-            .menu(move |_, _| {
-                let new_thread = this.clone();
-                let remove = this.clone();
-                Menu::new()
-                    .item(
-                        MenuItem::new("New thread")
-                            .icon(IconName::Plus)
-                            .disabled(!online)
-                            .on_click(move |window, cx| {
-                                new_thread
-                                    .update(cx, |this, cx| this.new_thread(project_id, window, cx))
-                                    .ok();
-                            }),
-                    )
-                    .separator()
-                    .item(
-                        MenuItem::new("Remove project…")
-                            .icon(IconName::Trash)
-                            .destructive(true)
-                            .disabled(!online)
-                            .on_click(move |_, cx| {
-                                remove
-                                    .update(cx, |this, cx| this.open_remove_dialog(project_id, cx))
-                                    .ok();
-                            }),
-                    )
-            })
-            .into_any_element()
-    }
-
-    // The project's icon, or a folder; the chevron takes its place while the row is hovered.
-    fn project_icon(
-        &self,
-        project_id: ProjectRef,
-        expanded: bool,
-        group: SharedString,
-        cx: &App,
-    ) -> impl IntoElement {
-        let icon = project_icon::mark(project_icon::image(project_id, cx));
-        let layer = || {
-            div()
-                .absolute()
-                .inset_0()
-                .flex()
-                .items_center()
-                .justify_center()
-        };
-        div()
-            .flex_none()
-            .relative()
-            .size(px(16.))
-            .child(
-                layer()
-                    .group_hover(group.clone(), |style| style.invisible())
-                    .child(icon),
-            )
-            .child(
-                layer()
-                    .invisible()
-                    .group_hover(group, |style| style.visible())
-                    .child(chevron(expanded)),
-            )
-    }
-
-    fn thread_row(
-        &self,
-        thread_ref: ThreadRef,
-        thread: &Thread,
-        selected: bool,
-        online: bool,
-        colors: &ThemeColors,
-        cx: &mut Context<Self>,
-    ) -> AnyElement {
-        let thread_id = thread_ref;
-        let pinned = thread.pinned_at.is_some();
-        let status = (Client::for_host(thread_ref.host, cx)).map_or(thread.status, |client| {
-            client.host_store().read(cx).status(thread)
+    fn start_drag(&mut self, row: Row, grab: Pixels, window: &Window) -> Vec<RowView> {
+        let dragged = || (self.list.entries().iter()).filter(|entry| moves_with(entry.key, row));
+        let height = dragged().map(|entry| entry.height).sum();
+        let views: Vec<RowView> = (dragged().take(PREVIEW_ROWS))
+            .map(|entry| entry.view.clone())
+            .collect();
+        let space = views.first().map_or(0., RowView::space_above);
+        let mouse = window.mouse_position().y;
+        self.hovered = None;
+        self.settle = None;
+        self.drag = Some(Drag {
+            row,
+            grab: grab + px(space),
+            height,
+            from: mouse,
+            mouse,
+            moved: false,
+            target: None,
         });
-        let renaming = self
-            .renaming
-            .as_ref()
-            .filter(|rename| rename.thread == thread_id)
-            .map(|rename| rename.input.clone());
-        let this = cx.entity().downgrade();
+        views
+    }
 
-        let row = row_base(row_id("thread", thread_id), selected, colors)
-            .when(renaming.is_none(), |row| {
-                let project = ProjectRef {
-                    host: thread_ref.host,
-                    project: thread.project_id,
-                };
-                let icon = project_icon::image(project, cx);
-                row.with_hover_card(thread_card(thread_id, icon))
-            })
-            .pl(THREAD_INDENT)
-            .pr(px(8.))
-            .child(ThreadStatusIcon::new(status).harness(thread.harness.clone()))
-            .map(|row| match renaming {
-                Some(input) => row.child(div().flex_1().min_w_0().child(input)),
-                None => row
-                    .on_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
-                        this.selected = Some(Row::Thread(thread_id));
-                        let new_tab = event.modifiers().secondary(cx);
-                        open_thread(thread_id, new_tab, false, window, cx);
-                        cx.notify();
-                    }))
-                    .on_aux_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
-                        if event.is_middle_click() {
-                            this.selected = Some(Row::Thread(thread_id));
-                            open_thread(thread_id, true, false, window, cx);
-                            cx.notify();
-                        }
-                    }))
-                    .child(div().flex_1().min_w_0().overflow_hidden().map(|title| {
-                        if self.titling.contains_key(&thread_id) {
-                            title.child(
-                                Shimmer::new(row_id("titling", thread_id), thread.title.clone())
-                                    .size(TextSize::Small),
-                            )
-                        } else {
-                            title.child(
-                                Text::new(thread.title.clone())
-                                    .size(TextSize::Small)
-                                    .color(if selected {
-                                        Color::Default
-                                    } else {
-                                        Color::Muted
-                                    })
-                                    .truncate(true),
-                            )
-                        }
-                    }))
-                    .child(match pinned {
-                        true => Icon::new(IconName::Pin)
-                            .icon_size(IconSize::XSmall)
-                            .color(Color::Muted)
-                            .into_any_element(),
-                        false => Text::new(relative_time(thread.updated_at.0, Timestamp::now().0))
-                            .size(TextSize::XSmall)
-                            .color(Color::Muted)
-                            .into_any_element(),
-                    }),
+    // The top of what's dragged, in the list.
+    fn held_top(&self, drag: &Drag) -> f32 {
+        f32::from(drag.mouse - drag.grab - self.scroll.bounds().top() - self.scroll.offset().y)
+    }
+
+    fn drag_to(&mut self, mouse: Pixels, cx: &mut Context<Self>) {
+        let Some(drag) = &mut self.drag else {
+            return;
+        };
+        drag.mouse = mouse;
+        drag.moved |= (mouse - drag.from).abs() >= DRAG_MIN;
+        self.retarget();
+        cx.notify();
+    }
+
+    fn retarget(&mut self) {
+        let Some(drag) = self.drag.as_ref().filter(|drag| drag.moved) else {
+            return;
+        };
+        let top = self.held_top(drag);
+        let bottom = top + drag.height;
+        let target = match drag.row {
+            Row::Thread(id) => DropTarget::Thread(id, self.list.thread_target(id, top, bottom)),
+            Row::Project(id) => DropTarget::Project(id, self.list.project_target(id, top, bottom)),
+            _ => return,
+        };
+        if let Some(drag) = &mut self.drag {
+            drag.target = Some(target);
+        }
+    }
+
+    fn scroll_at_edges(&mut self, window: &mut Window) {
+        let Some(drag) = self.drag.as_ref().filter(|drag| drag.moved) else {
+            return;
+        };
+        let bounds = self.scroll.bounds();
+        let past = match drag.mouse {
+            y if y < bounds.top() + SCROLL_EDGE => bounds.top() + SCROLL_EDGE - y,
+            y if y > bounds.bottom() - SCROLL_EDGE => bounds.bottom() - SCROLL_EDGE - y,
+            _ => return,
+        };
+        let offset = self.scroll.offset();
+        let y = offset.y + (past / 4.).clamp(px(-10.), px(10.));
+        let y = y.clamp(-self.scroll.max_offset().y, px(0.));
+        if y != offset.y {
+            self.scroll.set_offset(point(offset.x, y));
+            self.retarget();
+            window.request_animation_frame();
+        }
+    }
+
+    fn drop_dragged(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(drag) = self.drag.take() else {
+            return;
+        };
+        if !drag.moved {
+            self.click(drag.row, window, cx);
+            return;
+        }
+        if !cx.reduce_motion() {
+            self.settle = Some(Settle {
+                row: drag.row,
+                from: self.held_top(&drag),
+                since: self.list.now(),
             });
-
-        ContextMenu::new(row_id("thread-menu", thread_id))
-            .child(row)
-            .menu(move |_, _| {
-                let rename = this.clone();
-                let generate = this.clone();
-                Menu::new()
-                    .item(
-                        MenuItem::new("Open in new tab")
-                            .icon(IconName::OpenNewTab)
-                            .on_click(move |window, cx| {
-                                open_thread(thread_id, true, true, window, cx)
-                            }),
-                    )
-                    .separator()
-                    .item(
-                        MenuItem::new("Rename")
-                            .icon(IconName::Pen)
-                            .disabled(!online)
-                            .on_click(move |window, cx| {
-                                rename
-                                    .update(cx, |this, cx| this.start_rename(thread_id, window, cx))
-                                    .ok();
-                            }),
-                    )
-                    .item(
-                        MenuItem::new("Generate new title")
-                            .icon(IconName::MagicStick)
-                            .disabled(!online)
-                            .on_click(move |_, cx| {
-                                generate
-                                    .update(cx, |this, cx| this.generate_title(thread_id, cx))
-                                    .ok();
-                            }),
-                    )
-                    .separator()
-                    .item(
-                        MenuItem::new("Copy session ID")
-                            .icon(IconName::Copy)
-                            .on_click(move |_, cx| copy_session_id(thread_id, cx)),
-                    )
-                    .separator()
-                    .item(
-                        MenuItem::new(if pinned { "Unpin" } else { "Pin" })
-                            .icon(IconName::Pin)
-                            .disabled(!online)
-                            .on_click(move |_, cx| pin(thread_id, !pinned, cx)),
-                    )
-                    .item(
-                        MenuItem::new("Archive")
-                            .icon(IconName::Archive)
-                            .disabled(!online)
-                            .on_click(move |_, cx| archive(thread_id, cx)),
-                    )
-            })
-            .into_any_element()
+        }
+        if let Some(target) = drag.target {
+            self.apply(|model| target.apply(model), cx);
+        }
+        cx.notify();
     }
 
-    fn more_link(
-        &self,
-        id: ProjectRef,
-        count: usize,
-        selected: bool,
-        colors: &ThemeColors,
-        cx: &mut Context<Self>,
-    ) -> AnyElement {
-        let expanded = self.expanded_threads.contains(&id);
-        let text = colors.text;
-        div()
-            .flex_none()
-            .flex()
-            .pl(THREAD_INDENT + IconSize::Small.px() + px(6.))
-            .child(
-                div()
-                    .id(row_id("more", id))
-                    .py(px(4.))
-                    .text_size(TextSize::Small.px())
-                    .text_color(if selected { text } else { colors.muted })
-                    .cursor_pointer()
-                    .hover(move |style| style.text_color(text))
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        this.reset_selection(cx);
-                        this.set_expanded(id, !expanded, cx)
-                    }))
-                    .child(if expanded {
-                        "Show less".to_owned()
-                    } else {
-                        format!("Show {count} more")
-                    }),
-            )
-            .into_any_element()
-    }
-
-    fn list(&self, colors: &ThemeColors, cx: &mut Context<Self>) -> AnyElement {
-        let Rows {
-            items: rows,
-            counts,
-            ..
-        } = self.rows(cx);
-        let threads: HashMap<ThreadRef, Thread> = rows
-            .iter()
-            .filter_map(|row| match row {
-                Row::Thread(id) => self.thread(*id, cx).map(|thread| (*id, thread)),
-                _ => None,
-            })
-            .collect();
-        let projects: HashMap<ProjectRef, Project> = rows
-            .iter()
-            .filter_map(|row| match row {
-                Row::Project(id) => self.project(*id, cx).map(|project| (*id, project)),
-                _ => None,
-            })
-            .collect();
-        let offline: HashSet<DeviceId> = (clients(cx).iter())
-            .filter(|client| !online(client, cx))
-            .map(Client::host_id)
-            .collect();
-
-        let elements: Vec<AnyElement> = rows
-            .iter()
-            .filter_map(|row| {
-                let selected = self.selected == Some(*row);
-                let host = match row {
-                    Row::Host(_) => None,
-                    Row::Project(id) | Row::More(id) => Some(id.host),
-                    Row::Thread(id) => Some(id.host),
-                };
-                let online = host.is_none_or(|host| !offline.contains(&host));
-                let element = match row {
-                    Row::Host(id) => self.host_row(*id, selected, colors, cx)?,
-                    Row::Project(id) => {
-                        self.project_row(*id, projects.get(id)?, selected, online, colors, cx)
-                    }
-                    Row::Thread(id) => {
-                        self.thread_row(*id, threads.get(id)?, selected, online, colors, cx)
-                    }
-                    Row::More(id) => self.more_link(*id, counts[row], selected, colors, cx),
-                };
-                // An offline host's rows stay readable, muted.
-                Some(match online {
-                    true => element,
-                    false => div().opacity(0.5).child(element).into_any_element(),
+    fn entries(&self, cx: &App) -> Vec<Entry<RowView>> {
+        let mut model = self.model(cx);
+        let drag = self.drag.as_ref();
+        if let Some(target) = drag.and_then(|drag| drag.target) {
+            target.apply(&mut model);
+        }
+        let threads = model.by_id();
+        let rows = self.with_view(cx, |view| model.rows(view));
+        (rows.items.iter())
+            .filter_map(|item| {
+                let key = (item.place, item.row);
+                let view = self.row_view(item, &model, &threads, cx)?;
+                Some(Entry {
+                    key,
+                    height: view.height(),
+                    view,
+                    held: drag.is_some_and(|drag| moves_with(key, drag.row)),
                 })
             })
+            .collect()
+    }
+
+    fn row_view(
+        &self,
+        item: &Item,
+        model: &Model,
+        threads: &HashMap<ThreadRef, &ThreadInfo>,
+        cx: &App,
+    ) -> Option<RowView> {
+        Some(match item.row {
+            Row::Draft(project) => RowView::Draft {
+                project: self.project(project, cx)?.name.into(),
+            },
+            Row::Group(group) => {
+                let title = match group {
+                    Group::Pinned => "Pinned".into(),
+                    Group::Section(id) => {
+                        let section = model.sections.iter().find(|section| section.id == id)?;
+                        section.name.clone().into()
+                    }
+                    Group::Unread => "Unread".into(),
+                    Group::Running => "Running".into(),
+                    Group::Recent => "Recent".into(),
+                    Group::Projects => "Projects".into(),
+                    Group::Hidden => "Hidden".into(),
+                };
+                let open = self.is_open(item.row, cx);
+                let count = (!open && cx.settings().sidebar_show_count).then_some(item.count);
+                RowView::Group(GroupView {
+                    title,
+                    open,
+                    count,
+                    signal: item.signal,
+                    view_menu: item.menu,
+                })
+            }
+            Row::Host(host) => {
+                let client = Client::for_host(host, cx)?;
+                let (dot, status) = connection_label(client.status().read(cx))
+                    .unwrap_or((Color::Success, "Connected".to_owned()));
+                RowView::Host(HostView {
+                    name: match client.is_local() {
+                        true => "This device".into(),
+                        false => client.host().name.clone().into(),
+                    },
+                    open: self.is_open(item.row, cx),
+                    dot,
+                    status: status.into(),
+                })
+            }
+            Row::Project(id) => RowView::Project(ProjectView {
+                name: self.project(id, cx)?.name.into(),
+                icon: project_icon::image(id, cx),
+                open: self.is_open(item.row, cx),
+                signal: item.signal,
+                online: online(&Client::for_host(id.host, cx)?, cx),
+            }),
+            Row::Thread(id) => {
+                let nested = matches!(item.place, Place::Project(_));
+                RowView::Thread(self.thread_view(threads.get(&id)?, nested, cx)?)
+            }
+            Row::More(place) => RowView::More {
+                label: match self.expanded.contains(&place) {
+                    true => "Show less".into(),
+                    false => format!("Show {} more", item.count).into(),
+                },
+                nested: matches!(place, Place::Project(_)),
+            },
+        })
+    }
+
+    fn thread_view(&self, info: &ThreadInfo, nested: bool, cx: &App) -> Option<ThreadView> {
+        let client = Client::for_host(info.id.host, cx)?;
+        let thread = self.thread(info.id, cx)?;
+        let project: SharedString = self.project(info.project, cx)?.name.into();
+        let settings = cx.settings();
+        let now = Timestamp::now();
+        let time = match &thread.hidden {
+            Some(Hidden::Until { at }) if info.hidden => {
+                Some(format!("{} left", relative_time(now.0, at.0)))
+            }
+            Some(_) if info.hidden => Some("until reply".to_owned()),
+            _ => (settings.sidebar_show_time).then(|| relative_time(thread.updated_at.0, now.0)),
+        };
+        Some(ThreadView {
+            title: thread.title.into(),
+            second_line: (settings.sidebar_show_project && !nested).then(|| project.clone()),
+            project,
+            icon: project_icon::image(info.project, cx),
+            harness: thread.harness,
+            nested,
+            time: time.map(Into::into),
+            signal: info.signal(),
+            signal_shown: 1.,
+            muted: thread.muted,
+            remote: !nested && !client.is_local(),
+            online: online(&client, cx),
+        })
+    }
+
+    fn list(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        if !cx.has_active_drag() {
+            self.drag = None;
+        }
+        self.scroll_at_edges(window);
+        let colors = cx.theme().colors.clone();
+        let group_by = cx.settings().sidebar_group_by;
+        let animate = !cx.reduce_motion() && self.group_by == group_by;
+        self.group_by = group_by;
+
+        let mut entries = self.entries(cx);
+        let now = self.list.tick();
+        let fading = self.fade_signals(&mut entries, now, animate);
+        let (slots, moved) = self.list.sync(entries, now, animate);
+        self.settle
+            .take_if(|settle| now.saturating_sub(settle.since) >= MOTION);
+        let settling = self.settle.as_ref().and_then(|settle| {
+            let place = (self.list.entries().iter())
+                .find(|entry| moves_with(entry.key, settle.row))
+                .and_then(|entry| self.list.top_of(entry.key.1))?;
+            let left = 1. - progress(now, settle.since);
+            Some((settle.row, (settle.from - place) * left))
+        });
+        if self.list.animating() || settling.is_some() || fading {
+            window.request_animation_frame();
+        }
+        if let Some(row) = self.reveal.take()
+            && let Some(ix) = (slots.iter()).position(|slot| !slot.gone && slot.entry.key.1 == row)
+        {
+            self.scroll.scroll_to_item(ix);
+        }
+
+        let rows: Vec<AnyElement> = (slots.iter())
+            .map(|slot| {
+                let offset = settling
+                    .filter(|(row, _)| !slot.gone && moves_with(slot.entry.key, *row))
+                    .map(|(_, offset)| px(offset));
+                let element = self.slot(slot, offset, &colors, cx);
+                let mut hasher = DefaultHasher::new();
+                slot.entry.key.hash(&mut hasher);
+                Glide::new(("sidebar-slot", hasher.finish()), element)
+                    .animate(moved && offset.is_none())
+                    .duration(MOTION)
+                    .into_any_element()
+            })
             .collect();
 
-        div()
+        let this = cx.entity().downgrade();
+        let on_drag_move = cx.listener(|this, event: &DragMoveEvent<Dragged>, _, cx| {
+            this.drag_to(event.event.position.y, cx)
+        });
+        let on_drop = cx.listener(|this, _: &Dragged, window, cx| this.drop_dragged(window, cx));
+        ContextMenu::new("sidebar-view-menu")
             .flex_1()
             .min_h_0()
             .relative()
@@ -960,61 +1241,431 @@ impl Sidebar {
                     .size_full()
                     .overflow_y_scroll()
                     .track_scroll(&self.scroll)
-                    .px(px(6.))
-                    .pb(px(6.))
+                    .px(LIST_PAD)
+                    .pb(LIST_PAD)
                     .flex()
                     .flex_col()
-                    .gap(px(1.))
-                    .children(elements),
+                    .on_drag_move::<Dragged>(on_drag_move)
+                    .on_drop::<Dragged>(on_drop)
+                    // Rows only go up and down, so letting go beside the list counts too.
+                    .on_mouse_up_out(
+                        MouseButton::Left,
+                        cx.listener(|this, _, window, cx| this.drop_dragged(window, cx)),
+                    )
+                    .children(rows),
             )
             .child(Scrollbar::vertical(&self.scroll))
+            .menu(move |_, cx| (this.update(cx, |this, cx| this.view_menu(cx))).unwrap_or_default())
             .into_any_element()
     }
 
+    // Followed per thread and not by the row's element, which is another one wherever it moves.
+    fn fade_signals(
+        &mut self,
+        entries: &mut [Entry<RowView>],
+        now: Duration,
+        animate: bool,
+    ) -> bool {
+        let mut fading = false;
+        for entry in entries {
+            let (Row::Thread(id), RowView::Thread(view)) = (entry.key.1, &mut entry.view) else {
+                continue;
+            };
+            let seen = self.signals.entry(id).or_insert((view.signal, None));
+            if seen.0 != view.signal {
+                *seen = (view.signal, animate.then_some(now));
+            }
+            if let Some(since) = seen.1 {
+                view.signal_shown = progress(now, since);
+                match now.saturating_sub(since) < MOTION {
+                    true => fading = true,
+                    false => seen.1 = None,
+                }
+            }
+        }
+        fading
+    }
+
+    fn slot(
+        &self,
+        slot: &Slot<RowView>,
+        offset: Option<Pixels>,
+        colors: &ThemeColors,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        let Entry {
+            key,
+            view,
+            height,
+            held,
+        } = &slot.entry;
+        let content = match (held, slot.gone) {
+            (true, _) => None,
+            (_, true) => Some(inert(row::still(view, cx), true)),
+            _ => Some(self.row(*key, view, offset.is_some(), colors, cx)),
+        };
+        div()
+            .relative()
+            .flex_none()
+            .w_full()
+            .h(px(height * slot.shown))
+            .when(slot.shown < 1., |this| {
+                this.overflow_hidden().opacity(slot.shown)
+            })
+            .when_some(offset, |this, offset| this.top(offset))
+            .child(row::slot(view, content, colors))
+    }
+
+    fn row(
+        &self,
+        key: Key,
+        view: &RowView,
+        settling: bool,
+        colors: &ThemeColors,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let row = key.1;
+        let selected = self.selected == Some(row);
+        let hover = colors.hover;
+        let quiet = matches!(row, Row::Group(_) | Row::More(_));
+        let base = row::lay_out(div().id(row_id("row", row)), view)
+            .debug_selector(|| format!("{row:?}"))
+            .group(ROW_GROUP)
+            .cursor_pointer()
+            .map(|this| match selected || settling {
+                true => this.bg(hover),
+                false if quiet => this,
+                false => this.hover(move |style| style.bg(hover.opacity(0.6))),
+            });
+        let element = match view {
+            RowView::Group(view) => self.group_row(base, row, view, cx),
+            RowView::Host(view) => self.host_row(base, row, view, selected, cx),
+            RowView::Project(view) => self.project_row(base, row, view, selected, cx),
+            RowView::Thread(view) => self.thread_row(base, key, view, selected, cx),
+            RowView::Draft { project } => self
+                .clickable(base, row, cx)
+                .children(row::draft_content(project.clone(), selected)),
+            RowView::More { label, nested } => self
+                .clickable(base, row, cx)
+                .child(row::more_content(label.clone(), *nested, selected)),
+        };
+        ContextMenu::new(row_id("menu", row))
+            .child(element)
+            .menu(self.menu_of(row, cx))
+            .into_any_element()
+    }
+
+    fn menu_of(
+        &self,
+        row: Row,
+        cx: &Context<Self>,
+    ) -> impl Fn(&mut Window, &mut App) -> Menu + use<> + 'static {
+        let this = cx.entity().downgrade();
+        move |_, cx| (this.update(cx, |this, cx| this.row_menu(row, cx))).unwrap_or_default()
+    }
+
+    fn clickable(&self, base: Stateful<Div>, row: Row, cx: &Context<Self>) -> Stateful<Div> {
+        base.on_click(cx.listener(move |this, _, window, cx| this.click(row, window, cx)))
+    }
+
+    fn draggable(&self, base: Stateful<Div>, row: Row, cx: &Context<Self>) -> Stateful<Div> {
+        let this = cx.entity().downgrade();
+        base.on_drag(
+            Dragged(row),
+            move |dragged, grab: Point<Pixels>, window, cx| {
+                let started = this.update(cx, |this, _| {
+                    let rows = this.start_drag(dragged.0, grab.y, window);
+                    (rows, this.scroll.bounds())
+                });
+                let (rows, bounds) = started.unwrap_or_default();
+                cx.new(|_| DragPreview {
+                    rows,
+                    left: bounds.left() + LIST_PAD,
+                    width: bounds.size.width - LIST_PAD * 2.,
+                    grab,
+                })
+            },
+        )
+    }
+
+    // A row's own buttons, shown while it's hovered or with `shown`.
+    fn controls(&self, shown: bool, child: impl IntoElement) -> Div {
+        div()
+            .flex_none()
+            .when(!shown, |this| {
+                this.invisible()
+                    .group_hover(ROW_GROUP, |style| style.visible())
+            })
+            // The row would take the press as its own.
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .child(child)
+    }
+
+    fn menu_button(&self, row: Row, icon: IconName, cx: &Context<Self>) -> DropdownMenu {
+        DropdownMenu::new(row_id("menu-button", row))
+            .align(Align::End)
+            .trigger(
+                Button::new(row_id("menu-trigger", row))
+                    .icon(icon)
+                    .size(ButtonSize::XSmall)
+                    .variant(ButtonVariant::Ghost),
+            )
+            .menu(self.menu_of(row, cx))
+    }
+
+    fn group_row(
+        &self,
+        base: Stateful<Div>,
+        row: Row,
+        view: &GroupView,
+        cx: &mut Context<Self>,
+    ) -> Stateful<Div> {
+        let section = match row {
+            Row::Group(Group::Section(id)) => Some(id),
+            _ => None,
+        };
+        if let Some(input) = section.and_then(|id| self.rename_input(Named::Section(id))) {
+            return base.child(div().flex_1().min_w_0().child(input));
+        }
+        let on_hover = |this: Div| {
+            this.invisible()
+                .group_hover(ROW_GROUP, |style| style.visible())
+        };
+        let title = row::header_label(view.title.clone());
+        self.clickable(base, row, cx)
+            .children(row::group_content(view, title, on_hover, cx))
+            .when(section.is_some(), |this| {
+                let button = self.menu_button(row, IconName::MenuDots, cx);
+                this.child(self.controls(false, button))
+            })
+            .when(view.view_menu, |this| {
+                let button = self.menu_button(row, IconName::Tuning, cx);
+                this.child(self.controls(true, button))
+            })
+    }
+
+    // A header for a host's projects: this device's, then the others', with each one's
+    // connection as a dot and a menu for the host.
+    fn host_row(
+        &self,
+        base: Stateful<Div>,
+        row: Row,
+        view: &HostView,
+        selected: bool,
+        cx: &mut Context<Self>,
+    ) -> Stateful<Div> {
+        let button = self.menu_button(row, IconName::MenuDots, cx);
+        let name = row::header_label(view.name.clone());
+        self.clickable(base, row, cx)
+            .child(icon_box(chevron(view.open)))
+            .child(div().flex_1().min_w_0().child(name))
+            .child(self.controls(selected, button))
+            .child(
+                row::dot(view.dot, cx)
+                    .id(row_id("status", row))
+                    .with_tooltip(Tooltip::new(view.status.clone()).side(Side::Bottom)),
+            )
+    }
+
+    fn project_row(
+        &self,
+        base: Stateful<Div>,
+        row: Row,
+        view: &ProjectView,
+        selected: bool,
+        cx: &mut Context<Self>,
+    ) -> Stateful<Div> {
+        let Row::Project(id) = row else {
+            return base;
+        };
+        // The chevron takes the icon's place while the row is hovered.
+        let icon = div()
+            .flex_none()
+            .relative()
+            .child(
+                div()
+                    .group_hover(ROW_GROUP, |style| style.invisible())
+                    .child(row::project_mark(view.icon.clone(), &view.name, cx)),
+            )
+            .child(
+                div()
+                    .absolute()
+                    .inset_0()
+                    .invisible()
+                    .group_hover(ROW_GROUP, |style| style.visible())
+                    .child(icon_box(chevron(view.open))),
+            );
+        let new_thread = Button::new(row_id("new-thread", row))
+            .icon(IconName::Plus)
+            .size(ButtonSize::XSmall)
+            .variant(ButtonVariant::Ghost)
+            .disabled(!view.online)
+            .with_tooltip(Tooltip::new("New thread").side(Side::Bottom))
+            .on_click(cx.listener(move |this, _, window, cx| {
+                cx.stop_propagation();
+                this.new_thread(id, window, cx);
+            }));
+        let base = self.clickable(base, row, cx);
+        let base = match view.online {
+            true => self.draggable(base, row, cx),
+            false => base,
+        };
+        base.children(row::project_content(view, icon.into_any_element(), cx))
+            .child(self.controls(selected, new_thread))
+    }
+
+    fn thread_row(
+        &self,
+        base: Stateful<Div>,
+        key: Key,
+        view: &ThreadView,
+        selected: bool,
+        cx: &mut Context<Self>,
+    ) -> Stateful<Div> {
+        let (place, row @ Row::Thread(id)) = key else {
+            return base;
+        };
+        if let Some(input) = self.rename_input(Named::Thread(id)) {
+            let input = div().w_full().child(input).into_any_element();
+            return base.children(row::thread_content(view, input, None, cx));
+        }
+        let title = match self.titling.contains_key(&id) {
+            true => Shimmer::new(row_id("titling", row), view.title.clone())
+                .size(TextSize::Small)
+                .into_any_element(),
+            false => row::thread_title(view, selected),
+        };
+        let hovered = self.hovered == Some(key) && self.drag.is_none() && view.online;
+        let actions = hovered.then(|| self.quick_actions(id, view, cx)).flatten();
+        let hidden = place == Place::Group(Group::Hidden);
+        let base = base
+            .with_hover_card(thread_card(id, view.icon.clone()))
+            .on_hover(cx.listener(move |this, hovered: &bool, _, cx| {
+                match hovered {
+                    true => this.hovered = Some(key),
+                    false if this.hovered == Some(key) => this.hovered = None,
+                    false => return,
+                }
+                cx.notify();
+            }))
+            .on_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
+                match event.modifiers().secondary(cx) {
+                    true => this.open_thread(id, true, false, window, cx),
+                    false => this.click(row, window, cx),
+                }
+            }))
+            .on_aux_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
+                if event.is_middle_click() {
+                    this.open_thread(id, true, false, window, cx);
+                }
+            }))
+            .children(row::thread_content(view, title, actions, cx));
+        match view.online && !hidden {
+            true => self.draggable(base, row, cx),
+            false => base,
+        }
+    }
+
+    fn quick_actions(
+        &self,
+        id: ThreadRef,
+        view: &ThreadView,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
+        let settings = cx.settings();
+        let (pin, read, archive) = (
+            settings.sidebar_pin_action,
+            settings.sidebar_read_action && view.signal == Some(Signal::Unread),
+            settings.sidebar_archive_action,
+        );
+        if !pin && !read && !archive {
+            return None;
+        }
+        let (pin_label, pin_to) = match self.shows_pinned(&self.thread(id, cx)?, id) {
+            true => ("Unpin", Target::Home),
+            false => ("Pin", Target::Pinned(usize::MAX)),
+        };
+        type Act = Box<dyn Fn(&mut Sidebar, &mut Context<Sidebar>)>;
+        let actions: [(bool, IconName, &'static str, Act); 3] = [
+            (
+                read,
+                IconName::Check,
+                "Mark as read",
+                Box::new(move |this, cx| this.mark(id, false, cx)),
+            ),
+            (
+                pin,
+                IconName::Pin,
+                pin_label,
+                Box::new(move |this, cx| this.move_thread(id, pin_to, cx)),
+            ),
+            (
+                archive,
+                IconName::Archive,
+                "Archive",
+                Box::new(move |this, cx| this.archive(id, cx)),
+            ),
+        ];
+        let buttons =
+            (actions.into_iter())
+                .filter(|(shown, ..)| *shown)
+                .map(|(_, icon, label, act)| {
+                    Button::new(row_id(label, Row::Thread(id)))
+                        .icon(icon)
+                        .size(ButtonSize::XSmall)
+                        .variant(ButtonVariant::Ghost)
+                        .with_tooltip(Tooltip::new(label).side(Side::Bottom))
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            cx.stop_propagation();
+                            act(this, cx);
+                        }))
+                });
+        let buttons: Vec<Button> = buttons.collect();
+        let buttons = div().flex().items_center().gap(px(1.)).children(buttons);
+        Some(self.controls(true, buttons).into_any_element())
+    }
+
     fn nav(&self, colors: &ThemeColors, cx: &App) -> impl IntoElement {
+        let hover = colors.hover;
         div()
             .flex_none()
             .flex()
             .flex_col()
             .gap(px(1.))
-            .px(px(6.))
+            .px(LIST_PAD)
             .pt(px(6.))
-            .pb(px(10.))
+            .pb(px(2.))
             .children(self.nav.iter().enumerate().map(|(ix, item)| {
                 let action = item.action.boxed_clone();
-                row_base(
-                    ElementId::NamedInteger("sidebar-nav".into(), ix as u64),
-                    false,
-                    colors,
-                )
-                .pl(PROJECT_INDENT)
-                .pr(px(8.))
-                .on_click(move |_, window, cx| window.dispatch_action(action.boxed_clone(), cx))
-                .child(
-                    div()
-                        .flex_none()
-                        .size(px(16.))
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .child(
-                            Icon::new(item.icon)
-                                .icon_size(IconSize::Small)
-                                .color(Color::Muted),
+                div()
+                    .id(ElementId::NamedInteger("sidebar-nav".into(), ix as u64))
+                    .h(px(row::ROW))
+                    .flex_none()
+                    .flex()
+                    .items_center()
+                    .gap(px(6.))
+                    .px(px(8.))
+                    .rounded(px(6.))
+                    .cursor_pointer()
+                    .hover(move |style| style.bg(hover.opacity(0.6)))
+                    .on_click(move |_, window, cx| window.dispatch_action(action.boxed_clone(), cx))
+                    .child(icon_box(
+                        Icon::new(item.icon)
+                            .icon_size(IconSize::Small)
+                            .color(Color::Muted),
+                    ))
+                    .child(
+                        div().flex_1().min_w_0().child(
+                            Text::new(item.label.clone())
+                                .size(TextSize::Small)
+                                .truncate(true),
                         ),
-                )
-                .child(
-                    div().flex_1().min_w_0().child(
-                        Text::new(item.label.clone())
-                            .size(TextSize::Small)
-                            .truncate(true),
-                    ),
-                )
-                .children(keymap::keys_for(item.action.as_ref(), cx).map(|keys| {
-                    Text::new(keys_text(&keys))
-                        .size(TextSize::XSmall)
-                        .color(Color::Muted)
-                }))
+                    )
+                    .children(keymap::keys_for(item.action.as_ref(), cx).map(|keys| {
+                        Text::new(keys_text(&keys))
+                            .size(TextSize::XSmall)
+                            .color(Color::Muted)
+                    }))
             }))
     }
 
@@ -1035,97 +1686,6 @@ impl Sidebar {
             .p(px(16.))
             .child(content)
             .into_any_element()
-    }
-
-    // A group header for a host's projects: this device's, then the others', with each one's
-    // connection as a dot and a menu for the host.
-    fn host_row(
-        &self,
-        host: DeviceId,
-        selected: bool,
-        colors: &ThemeColors,
-        cx: &mut Context<Self>,
-    ) -> Option<AnyElement> {
-        let client = Client::for_host(host, cx)?;
-        let expanded = !self.host_collapsed(host, cx);
-        let (dot, label) = connection_label(client.status().read(cx))
-            .unwrap_or((Color::Success, "Connected".to_owned()));
-        let local = client.is_local();
-        let name: SharedString = match local {
-            true => "This device".into(),
-            false => client.host().name.clone().into(),
-        };
-        let online = online(&client, cx);
-        let has_project = !client.host_store().read(cx).projects().is_empty();
-        let group = SharedString::from(format!("host-{host}"));
-        let this = cx.entity().downgrade();
-        let menu = move |_: &mut Window, _: &mut App| {
-            host_menu(this.clone(), host, local, online, has_project)
-        };
-
-        let row = row_base(row_id("host", host), selected, colors)
-            .group(group.clone())
-            .pl(PROJECT_INDENT)
-            .pr(px(4.))
-            .on_click(cx.listener(move |this, _, _, cx| {
-                this.reset_selection(cx);
-                this.toggle_host(host, cx);
-            }))
-            .child(
-                div()
-                    .flex_none()
-                    .size(px(16.))
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .child(chevron(expanded)),
-            )
-            .child(
-                div().flex_1().min_w_0().child(
-                    Text::new(name)
-                        .size(TextSize::XSmall)
-                        .weight(FontWeight::MEDIUM)
-                        .color(Color::Muted)
-                        .truncate(true),
-                ),
-            )
-            .child(
-                div()
-                    .flex_none()
-                    .when(!selected, |this| {
-                        this.invisible().group_hover(group, |style| style.visible())
-                    })
-                    // The row would toggle under the menu's click.
-                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                    .child(
-                        DropdownMenu::new(row_id("host-menu-button", host))
-                            .align(Align::End)
-                            .trigger(
-                                Button::new(row_id("host-menu-trigger", host))
-                                    .icon(IconName::MenuDots)
-                                    .size(ButtonSize::XSmall)
-                                    .variant(ButtonVariant::Ghost),
-                            )
-                            .menu(menu.clone()),
-                    ),
-            )
-            .child(
-                div()
-                    .id(row_id("host-status", host))
-                    .flex_none()
-                    .size(px(16.))
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .child(div().size(px(7.)).rounded_full().bg(dot.hsla(cx)))
-                    .with_tooltip(Tooltip::new(label).side(Side::Bottom)),
-            );
-        Some(
-            ContextMenu::new(row_id("host-menu", host))
-                .child(row)
-                .menu(menu)
-                .into_any_element(),
-        )
     }
 
     /// Only shown while this device's own host isn't connected; other hosts show theirs on
@@ -1237,7 +1797,7 @@ impl Render for Sidebar {
         let loaded = store.is_loaded();
         let grouped = Hosts::global(cx).read(cx).clients().count() > 1;
         let body = if grouped || (loaded && !store.projects().is_empty()) {
-            self.list(&colors, cx)
+            self.list(window, cx)
         } else {
             self.empty_state(loaded)
         };
@@ -1270,28 +1830,8 @@ impl Render for Sidebar {
     }
 }
 
-fn row_id(kind: &str, id: impl std::fmt::Display) -> ElementId {
-    ElementId::Name(format!("sidebar-{kind}-{id}").into())
-}
-
-fn row_base(id: ElementId, selected: bool, colors: &ThemeColors) -> gpui::Stateful<gpui::Div> {
-    let hover = colors.hover;
-    div()
-        .id(id)
-        .h(ROW_HEIGHT)
-        .flex_none()
-        .flex()
-        .items_center()
-        .gap(px(6.))
-        .rounded(px(6.))
-        .cursor_pointer()
-        .map(|row| {
-            if selected {
-                row.bg(hover)
-            } else {
-                row.hover(move |style| style.bg(hover.opacity(0.6)))
-            }
-        })
+fn row_id(kind: &str, row: Row) -> ElementId {
+    ElementId::Name(format!("sidebar-{kind}-{row:?}").into())
 }
 
 // None while connected.
@@ -1304,242 +1844,4 @@ fn connection_label(status: &ConnectionStatus) -> Option<(Color, String)> {
         }
         ConnectionStatus::Disconnected { error } => (Color::Danger, error.to_string()),
     })
-}
-
-// Another device's host can go offline; this device's own is always there to reconnect to.
-fn online(client: &Client, cx: &App) -> bool {
-    client.is_local() || matches!(client.status().read(cx), ConnectionStatus::Connected { .. })
-}
-
-fn host_menu(
-    this: WeakEntity<Sidebar>,
-    host: DeviceId,
-    local: bool,
-    online: bool,
-    has_project: bool,
-) -> Menu {
-    let new_thread = this.clone();
-    let add_project = this;
-    let menu = Menu::new()
-        .item(
-            MenuItem::new("New thread")
-                .icon(IconName::Plus)
-                .disabled(!online || !has_project)
-                .on_click(move |window, cx| {
-                    new_thread
-                        .update(cx, |this, cx| this.new_thread_on(host, window, cx))
-                        .ok();
-                }),
-        )
-        .item(
-            MenuItem::new("Add project…")
-                .icon(IconName::AddFolder)
-                .disabled(!online)
-                .on_click(move |window, cx| {
-                    add_project
-                        .update(cx, |this, cx| this.add_project_on(host, window, cx))
-                        .ok();
-                }),
-        )
-        .separator()
-        .item(
-            MenuItem::new("Device settings")
-                .icon(IconName::Devices)
-                .on_click(|window, cx| {
-                    window.dispatch_action(Box::new(settings_ui::ShowDeviceSettings), cx)
-                }),
-        );
-    if local {
-        return menu;
-    }
-    menu.item(
-        MenuItem::new("Disconnect")
-            .icon(IconName::Logout)
-            .destructive(true)
-            .on_click(move |_, cx| {
-                if let Some(devices) = devices::Devices::try_global(cx) {
-                    devices.update(cx, |devices, cx| devices.forget(host, cx));
-                }
-            }),
-    )
-}
-
-fn chevron(expanded: bool) -> Icon {
-    let icon = Icon::new(IconName::ChevronRight)
-        .icon_size(IconSize::XSmall)
-        .color(Color::Muted);
-    if expanded {
-        icon.transform(Transformation::rotate(radians(FRAC_PI_2)))
-    } else {
-        icon
-    }
-}
-
-// The harness's own ID for the latest session, what its CLI takes to resume it.
-fn copy_session_id(thread_id: ThreadRef, cx: &mut App) {
-    let Some(client) = Client::for_host(thread_id.host, cx) else {
-        return;
-    };
-    let loaded = client.load_thread(thread_id.thread, cx);
-    cx.spawn(async move |cx| {
-        let store = match loaded.await {
-            Ok(store) => store,
-            Err(err) => {
-                tracing::warn!(%thread_id, "couldn't load the thread's sessions: {err}");
-                return;
-            }
-        };
-        cx.update(|cx| {
-            let session_id = (store.read(cx).sessions().iter().rev())
-                .find_map(|session| session.harness_session_id.clone());
-            match session_id {
-                Some(id) => cx.write_to_clipboard(ClipboardItem::new_string(id)),
-                None => tracing::info!(%thread_id, "the thread has no session yet"),
-            }
-        });
-    })
-    .detach();
-}
-
-fn pin(thread_id: ThreadRef, pinned: bool, cx: &mut App) {
-    let Some(client) = Client::for_host(thread_id.host, cx) else {
-        return;
-    };
-    let task = client.pin_thread(thread_id.thread, pinned, cx);
-    cx.spawn(async move |_| {
-        if let Err(err) = task.await {
-            tracing::warn!(%thread_id, "couldn't pin or unpin the thread: {err}");
-        }
-    })
-    .detach();
-}
-
-fn archive(thread_id: ThreadRef, cx: &mut App) {
-    let Some(client) = Client::for_host(thread_id.host, cx) else {
-        return;
-    };
-    let remove_worktree = cx.settings().remove_archived_worktrees;
-    let task = client.archive_thread(thread_id.thread, true, remove_worktree, cx);
-    cx.spawn(async move |_| {
-        if let Err(err) = task.await {
-            tracing::warn!(%thread_id, "couldn't archive the thread: {err}");
-        }
-    })
-    .detach();
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    use protocol::{ProjectId, ThreadId};
-
-    fn project() -> ProjectRef {
-        ProjectRef {
-            host: DeviceId::generate(),
-            project: ProjectId::generate(),
-        }
-    }
-
-    fn row(project: ProjectRef, thread: &Thread) -> Row {
-        Row::Thread(ThreadRef {
-            host: project.host,
-            thread: thread.id,
-        })
-    }
-
-    fn threads(project: ProjectRef, count: usize) -> Vec<Thread> {
-        (0..count)
-            .map(|_| Thread {
-                id: ThreadId::generate(),
-                project_id: project.project,
-                title: String::new(),
-                harness: protocol::HarnessId::CLAUDE_CODE,
-                worktree: None,
-                status: ThreadStatus::Idle,
-                archived: false,
-                pinned_at: None,
-                parent: None,
-                config: Default::default(),
-                created_at: Timestamp(1),
-                updated_at: Timestamp(1),
-            })
-            .collect()
-    }
-
-    #[test]
-    fn only_long_projects_get_a_toggle() {
-        let project = project();
-        let threads = threads(project, RECENT_THREADS + 2);
-        let refs: Vec<_> = threads.iter().collect();
-        let mut rows = Rows::default();
-        rows.active_threads(project, &refs[..RECENT_THREADS], false, None, None);
-        let mut expected: Vec<_> = refs[..RECENT_THREADS]
-            .iter()
-            .map(|t| row(project, t))
-            .collect();
-        assert_eq!(rows.items, expected);
-
-        let mut rows = Rows::default();
-        rows.active_threads(project, &refs, false, None, Some(Row::More(project)));
-        assert_eq!(
-            rows.first_hidden,
-            Some(ThreadRef {
-                host: project.host,
-                thread: refs[RECENT_THREADS].id
-            })
-        );
-        assert_eq!(rows.counts[&Row::More(project)], 2);
-        expected.push(Row::More(project));
-        assert_eq!(rows.items, expected);
-
-        let mut rows = Rows::default();
-        rows.active_threads(project, &refs, true, None, None);
-        expected.pop();
-        expected.extend(refs[RECENT_THREADS..].iter().map(|t| row(project, t)));
-        expected.push(Row::More(project));
-        assert_eq!(rows.items, expected);
-    }
-
-    #[test]
-    fn keeps_open_and_busy_threads_visible_and_restores_date_order() {
-        let project = project();
-        let mut threads = threads(project, RECENT_THREADS + 4);
-        let older = &mut threads[RECENT_THREADS..];
-        older[1].status = ThreadStatus::Running;
-        older[2].status = ThreadStatus::AwaitingApproval;
-        let active = row(project, &older[3]);
-        let hidden = row(project, &older[0]);
-        let refs: Vec<_> = threads.iter().collect();
-        for expanded in [false, true] {
-            let mut rows = Rows::default();
-            rows.active_threads(project, &refs, expanded, Some(active), None);
-            let mut expected: Vec<_> = refs
-                .iter()
-                .map(|t| row(project, t))
-                .filter(|row| expanded || *row != hidden)
-                .collect();
-            expected.push(Row::More(project));
-            assert_eq!(rows.items, expected);
-            assert_eq!(rows.counts[&Row::More(project)], 1);
-        }
-    }
-
-    #[test]
-    fn pinned_threads_dont_take_recent_slots() {
-        let project = project();
-        let mut threads = threads(project, RECENT_THREADS + 3);
-        threads[0].pinned_at = Some(Timestamp(2));
-        threads[1].pinned_at = Some(Timestamp(1));
-        let refs: Vec<_> = threads.iter().collect();
-        let mut rows = Rows::default();
-        rows.active_threads(project, &refs, false, None, None);
-        let mut expected: Vec<_> = refs[..RECENT_THREADS + 2]
-            .iter()
-            .map(|t| row(project, t))
-            .collect();
-        expected.push(Row::More(project));
-        assert_eq!(rows.items, expected);
-        assert_eq!(rows.counts[&Row::More(project)], 1);
-    }
 }

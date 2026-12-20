@@ -7,6 +7,7 @@ Owns projects, threads and their harness sessions, and serves [`protocol`](proto
 - `Shared` locks `Core` (store, `HostState`, event broadcast, harnesses, thread owners). It blocks on SQLite, so use `Shared::with`.
 - Order of a change, under the lock: store first, then `Core::emit`. No client may see a change a crash would lose.
 - Harness status is in memory only and checked again after a restart.
+- `unread` is set when a turn ends, except on threads agents started: those report to their agent. Marking, muting and hiding leave `updated_at` alone, or lists would reorder.
 - `policy::check` names every `Command`, so a new one doesn't compile until it's decided for remote callers. Remote may do everything but sign harnesses in: OAuth ends in a browser on the host's machine.
 - `From<HostError> for ProtocolError` is the only place host errors cross into the protocol.
 

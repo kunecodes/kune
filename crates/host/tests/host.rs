@@ -6,8 +6,8 @@ use common::*;
 use identity::Identity;
 use protocol::{
     ClientMessage, Command, DEFAULT_THREAD_TITLE, DirEntry, ErrorCode, FileMatch, FileRoot,
-    HarnessId, HostEvent, HostMessage, HostPath, HostState, ProjectIcon, ProjectId,
-    ProtocolVersion, Reply, Stream, ThreadId, ThreadState, ThreadStatus,
+    HarnessId, Hidden, HostEvent, HostMessage, HostPath, HostState, ProjectIcon, ProjectId,
+    ProtocolVersion, Reply, Stream, ThreadId, ThreadState, ThreadStatus, Timestamp,
 };
 
 #[tokio::test]
@@ -376,6 +376,50 @@ async fn archive_thread() {
     let restored = client.archive_thread(thread.id, false).await.unwrap();
     assert!(!restored.archived);
     assert_eq!(client.event().await, HostEvent::ThreadUpdated(restored));
+    host.shutdown().await;
+}
+
+#[tokio::test]
+async fn mark_mute_and_hide_a_thread() {
+    let (_dir, host) = start();
+    let mut client = Client::connect(&host).await;
+    let (_root, project) = project_in_plain_dir(&mut client).await;
+    let thread = client.create_thread(project.id, None).await.unwrap();
+    let thread_id = thread.id;
+    assert!(!thread.unread && !thread.muted && thread.hidden.is_none());
+
+    let hidden = Some(Hidden::Until { at: Timestamp(5) });
+    let commands = [
+        Command::MarkThread {
+            thread_id,
+            unread: true,
+        },
+        Command::MuteThread {
+            thread_id,
+            muted: true,
+        },
+        Command::HideThread { thread_id, hidden },
+    ];
+    let mut changed = thread.clone();
+    for command in commands {
+        changed = client.thread_request(command).await.unwrap();
+    }
+    assert!(changed.unread && changed.muted);
+    assert_eq!(changed.hidden, hidden);
+    assert!(changed.is_hidden(Timestamp(4)) && !changed.is_hidden(Timestamp(5)));
+    assert_eq!(changed.updated_at, thread.updated_at);
+
+    let unknown = Command::HideThread {
+        thread_id,
+        hidden: Some(Hidden::Unknown),
+    };
+    let error = client.thread_request(unknown).await.unwrap_err();
+    assert_eq!(error.code, ErrorCode::Unsupported);
+    let show = Command::HideThread {
+        thread_id,
+        hidden: None,
+    };
+    assert_eq!(client.thread_request(show).await.unwrap().hidden, None);
     host.shutdown().await;
 }
 

@@ -237,7 +237,7 @@ impl Notifier {
             store.thread(thread.thread).is_some_and(|thread| {
                 // An agent's own threads report to it; only what they ask the user comes here.
                 let reports = thread.parent.is_some() && status != ThreadStatus::AwaitingApproval;
-                !thread.archived && !reports
+                !thread.archived && !thread.muted && !reports
             })
         })
     }
@@ -340,7 +340,34 @@ impl Notifier {
         }
     }
 
+    // The thread on screen counts as read, also when its agent gets done just then.
+    fn mark_viewed(&self, cx: &mut Context<Self>) {
+        if !self.window_active {
+            return;
+        }
+        let Some(viewed) = self.workspace.read(cx).active_thread(cx) else {
+            return;
+        };
+        let Some(client) = Client::for_host(viewed.host, cx) else {
+            return;
+        };
+        let unread = (client.host_store().read(cx))
+            .thread(viewed.thread)
+            .is_some_and(|thread| thread.unread);
+        if !unread {
+            return;
+        }
+        let marked = client.mark_thread(viewed.thread, false, cx);
+        cx.spawn(async move |_, _| {
+            if let Err(err) = marked.await {
+                tracing::warn!(thread = %viewed, "couldn't mark the thread as read: {err}");
+            }
+        })
+        .detach();
+    }
+
     fn clear_viewed(&mut self, cx: &mut Context<Self>) {
+        self.mark_viewed(cx);
         let viewed: Vec<ThreadRef> = (self.shown.keys().copied())
             .filter(|thread| self.is_viewed(*thread, cx))
             .collect();
@@ -374,11 +401,7 @@ fn pairing_tag(device: DeviceId) -> String {
 }
 
 fn thread_of(tag: &SharedString) -> Option<ThreadRef> {
-    let (host, thread) = tag.strip_prefix("thread/")?.split_once('/')?;
-    Some(ThreadRef {
-        host: host.parse().ok()?,
-        thread: thread.parse().ok()?,
-    })
+    tag.strip_prefix("thread/")?.parse().ok()
 }
 
 #[cfg(test)]

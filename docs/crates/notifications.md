@@ -5,7 +5,8 @@ Tells the user when a thread they aren't looking at finishes, fails or needs the
 - `Notifier` takes over GPUI's `on_system_notification_response`, so there can be only one; [`app_shell`](app_shell.md) owns it.
 - It's triggered by `ThreadStatus` changes in each `HostStore`. Snapshots are compared with the last known statuses, so what happened while disconnected still notifies.
 - "Finished" and "failed" wait 600 ms for the status to hold, so queued messages notify only after the last.
-- Silent: turns the user stopped, archived threads, the state at launch, and agent-started threads finishing (they report to that agent; their approvals do notify).
+- It also marks the thread on screen read, since it's what knows whether the window is active.
+- Silent: turns the user stopped, muted and archived threads, the state at launch, and agent-started threads finishing (they report to that agent; their approvals do notify).
 - A child's approval counts as seen while its parent is on screen.
 - Sounds are made by `scripts/sounds.ts`; they play on their own thread and repeats collapse.
 

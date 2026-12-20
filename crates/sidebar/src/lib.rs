@@ -1,4 +1,7 @@
 mod folder_browser;
+mod list;
+mod model;
+mod row;
 mod sidebar;
 mod thread_card;
 

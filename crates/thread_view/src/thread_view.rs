@@ -3464,7 +3464,7 @@ impl ThreadView {
                         .justify_center()
                         .child(keep_press(
                             Button::new("jump-to-bottom")
-                                .icon(IconName::ArrowDown)
+                                .icon(IconName::ChevronDown)
                                 .size(ButtonSize::Small)
                                 .with_tooltip(Tooltip::new("Jump to bottom"))
                                 .on_click(cx.listener(|this, _, _, cx| {

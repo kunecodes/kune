@@ -416,11 +416,43 @@ pub struct Thread {
     // Added in 0.21. The thread whose agent started this one (Kune's `start_thread` tool).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub parent: Option<ThreadId>,
+    // Added in 0.32. Its agent got done since someone last looked, or the user marked it so.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub unread: bool,
+    // Added in 0.32. Doesn't notify.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub muted: bool,
+    // Added in 0.32. Put away for a while; read it through `is_hidden`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hidden: Option<Hidden>,
     /// Added in 0.4; older records and hosts leave it out.
     #[serde(default)]
     pub config: RunConfig,
     pub created_at: Timestamp,
     pub updated_at: Timestamp,
+}
+
+impl Thread {
+    pub fn is_hidden(&self, now: Timestamp) -> bool {
+        match self.hidden {
+            Some(Hidden::Until { at }) => now < at,
+            Some(Hidden::UntilReply) => true,
+            Some(Hidden::Unknown) | None => false,
+        }
+    }
+}
+
+// Added in 0.32. How long a thread stays hidden.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum Hidden {
+    Until {
+        at: Timestamp,
+    },
+    // The host shows it again once the agent is done or asks something.
+    UntilReply,
+    #[serde(other)]
+    Unknown,
 }
 
 #[derive(Clone, PartialEq, Eq, Debug, Serialize, Deserialize)]

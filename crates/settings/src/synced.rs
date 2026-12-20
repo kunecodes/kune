@@ -71,6 +71,38 @@ pub struct SyncedSettings {
     pub notify_finished: bool,
     pub notify_needs_you: bool,
     pub notify_failed: bool,
+    pub sidebar_group_by: SidebarGroupBy,
+    pub sidebar_show_time: bool,
+    // As a second line.
+    pub sidebar_show_project: bool,
+    // On collapsed groups.
+    pub sidebar_show_count: bool,
+    // The buttons on a hovered thread.
+    pub sidebar_pin_action: bool,
+    pub sidebar_read_action: bool,
+    pub sidebar_archive_action: bool,
+    // The user's order, as `<host>/<thread>` and `<host>/<project>`. What's missing comes last.
+    pub sidebar_pins: Vec<String>,
+    pub sidebar_projects: Vec<String>,
+    pub sidebar_sections: Vec<SidebarSection>,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SidebarGroupBy {
+    #[default]
+    Status,
+    Project,
+    None,
+}
+
+// The user's own group of threads, in their order.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SidebarSection {
+    pub id: i64,
+    pub name: String,
+    #[serde(default)]
+    pub threads: Vec<String>,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -262,6 +294,16 @@ impl Default for SyncedSettings {
             notify_finished: true,
             notify_needs_you: true,
             notify_failed: true,
+            sidebar_group_by: SidebarGroupBy::default(),
+            sidebar_show_time: true,
+            sidebar_show_project: false,
+            sidebar_show_count: true,
+            sidebar_pin_action: true,
+            sidebar_read_action: true,
+            sidebar_archive_action: false,
+            sidebar_pins: Vec::new(),
+            sidebar_projects: Vec::new(),
+            sidebar_sections: Vec::new(),
         }
     }
 }

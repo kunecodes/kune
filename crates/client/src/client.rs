@@ -9,7 +9,7 @@ use futures::{
 use gpui::{App, AppContext, AsyncApp, Entity, Image, ImageFormat, Task, WeakEntity};
 use protocol::{
     ApprovalDecision, ApprovalId, Attachment, ClientMessage, Command, ContentBlock, DeviceId,
-    DirEntry, ErrorCode, FileRoot, HarnessId, HarnessInfo, HostMessage, HostPath, ItemId,
+    DirEntry, ErrorCode, FileRoot, HarnessId, HarnessInfo, Hidden, HostMessage, HostPath, ItemId,
     NewSession, Project, ProjectIcon, ProjectId, ProtocolError, ProtocolVersion, Reply, RequestId,
     RunConfig, Secret, Seq, Skill, Stream, Thread, ThreadId, WorktreeOptions,
 };
@@ -394,6 +394,33 @@ impl Client {
         cx: &App,
     ) -> Task<Result<Thread, ClientError>> {
         self.request_as(Command::PinThread { thread_id, pinned }, cx, thread)
+    }
+
+    pub fn mark_thread(
+        &self,
+        thread_id: ThreadId,
+        unread: bool,
+        cx: &App,
+    ) -> Task<Result<Thread, ClientError>> {
+        self.request_as(Command::MarkThread { thread_id, unread }, cx, thread)
+    }
+
+    pub fn mute_thread(
+        &self,
+        thread_id: ThreadId,
+        muted: bool,
+        cx: &App,
+    ) -> Task<Result<Thread, ClientError>> {
+        self.request_as(Command::MuteThread { thread_id, muted }, cx, thread)
+    }
+
+    pub fn hide_thread(
+        &self,
+        thread_id: ThreadId,
+        hidden: Option<Hidden>,
+        cx: &App,
+    ) -> Task<Result<Thread, ClientError>> {
+        self.request_as(Command::HideThread { thread_id, hidden }, cx, thread)
     }
 
     // `new` is for a thread that doesn't exist yet.

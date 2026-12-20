@@ -188,7 +188,11 @@ impl Probe {
         loop {
             match Self::start_once(binary).await {
                 Err((message, true)) if attempt < START_ATTEMPTS => {
-                    tracing::debug!(message, attempt, "codex exited while starting; trying again");
+                    tracing::debug!(
+                        message,
+                        attempt,
+                        "codex exited while starting; trying again"
+                    );
                     tokio::time::sleep(START_BACKOFF * attempt).await;
                     attempt += 1;
                 }
@@ -201,8 +205,8 @@ impl Probe {
     async fn start_once(binary: &Path) -> Result<Self, (String, bool)> {
         let mut command = command(binary);
         command.arg("app-server").stdin(Stdio::piped());
-        let mut child = (command.spawn())
-            .map_err(|error| (format!("Couldn't run Codex: {error}"), false))?;
+        let mut child =
+            (command.spawn()).map_err(|error| (format!("Couldn't run Codex: {error}"), false))?;
         let (Some(stdin), Some(stdout), Some(stderr)) =
             (child.stdin.take(), child.stdout.take(), child.stderr.take())
         else {

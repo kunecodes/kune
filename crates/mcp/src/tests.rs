@@ -127,6 +127,9 @@ fn fake() -> (Fake, Origin) {
         archived: false,
         pinned_at: None,
         parent: None,
+        unread: false,
+        muted: false,
+        hidden: None,
         config: RunConfig {
             model: Some("haiku".into()),
             ..RunConfig::default()
@@ -350,6 +353,9 @@ fn other_thread(project_id: ProjectId, title: &str, updated_at: i64) -> Thread {
         archived: false,
         pinned_at: None,
         parent: None,
+        unread: false,
+        muted: false,
+        hidden: None,
         config: RunConfig::default(),
         created_at: Timestamp(updated_at),
         updated_at: Timestamp(updated_at),

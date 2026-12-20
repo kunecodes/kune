@@ -43,6 +43,9 @@ fn thread() -> Thread {
         archived: false,
         pinned_at: None,
         parent: None,
+        unread: false,
+        muted: false,
+        hidden: None,
         config: RunConfig {
             model: Some("claude-opus-5-5".into()),
             effort: Some(Effort::XHigh),
@@ -61,6 +64,31 @@ fn project() -> Project {
         root: "C:\\code\\kune".into(),
         created_at: Timestamp(1),
     }
+}
+
+#[test]
+fn golden_thread_marks() {
+    let plain = serde_json::to_value(thread()).unwrap();
+    for field in ["unread", "muted", "hidden"] {
+        assert!(plain.get(field).is_none(), "{field} is left out");
+    }
+    let marked = Thread {
+        unread: true,
+        muted: true,
+        hidden: Some(Hidden::Until { at: Timestamp(3) }),
+        ..thread()
+    };
+    round_trip(&marked);
+    let json = serde_json::to_value(&marked).unwrap();
+    assert_eq!(json["unread"], true);
+    assert_eq!(json["muted"], true);
+    assert_eq!(json["hidden"], json!({ "type": "until", "at": 3 }));
+    assert_eq!(
+        serde_json::to_value(Hidden::UntilReply).unwrap(),
+        json!({ "type": "until_reply" })
+    );
+    let newer: Hidden = serde_json::from_value(json!({ "type": "until_friday" })).unwrap();
+    assert_eq!(newer, Hidden::Unknown);
 }
 
 #[test]
@@ -84,7 +112,7 @@ fn golden_client_messages() {
         },
         json!({
             "type": "hello",
-            "version": { "major": 0, "minor": 31 },
+            "version": { "major": 0, "minor": 32 },
             "device_id": ID_1,
             "client_name": "MacBook",
             "client_version": "0.1.0",
@@ -328,7 +356,7 @@ fn golden_host_messages() {
         },
         json!({
             "type": "welcome",
-            "version": { "major": 0, "minor": 31 },
+            "version": { "major": 0, "minor": 32 },
             "host_id": ID_2,
             "host_name": "Studio",
             "host_version": "0.1.0",
@@ -1162,6 +1190,22 @@ fn every_message_round_trips() {
         request(Command::PinThread {
             thread_id: THREAD,
             pinned: true,
+        }),
+        request(Command::MarkThread {
+            thread_id: THREAD,
+            unread: true,
+        }),
+        request(Command::MuteThread {
+            thread_id: THREAD,
+            muted: true,
+        }),
+        request(Command::HideThread {
+            thread_id: THREAD,
+            hidden: Some(Hidden::Until { at: Timestamp(3) }),
+        }),
+        request(Command::HideThread {
+            thread_id: THREAD,
+            hidden: None,
         }),
         request(Command::Interrupt {
             thread_id: THREAD,

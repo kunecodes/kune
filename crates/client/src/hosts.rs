@@ -1,4 +1,4 @@
-use std::fmt;
+use std::{fmt, str::FromStr};
 
 use gpui::{App, AppContext, Context, Entity, Global, Task};
 use protocol::{DeviceId, ProjectId, ThreadId};
@@ -26,6 +26,33 @@ impl fmt::Display for ThreadRef {
 impl fmt::Display for ProjectRef {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(f, "{}/{}", self.host, self.project)
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct InvalidRef;
+
+impl FromStr for ThreadRef {
+    type Err = InvalidRef;
+
+    fn from_str(text: &str) -> Result<Self, InvalidRef> {
+        let (host, thread) = text.split_once('/').ok_or(InvalidRef)?;
+        Ok(Self {
+            host: host.parse().map_err(|_| InvalidRef)?,
+            thread: thread.parse().map_err(|_| InvalidRef)?,
+        })
+    }
+}
+
+impl FromStr for ProjectRef {
+    type Err = InvalidRef;
+
+    fn from_str(text: &str) -> Result<Self, InvalidRef> {
+        let (host, project) = text.split_once('/').ok_or(InvalidRef)?;
+        Ok(Self {
+            host: host.parse().map_err(|_| InvalidRef)?,
+            project: project.parse().map_err(|_| InvalidRef)?,
+        })
     }
 }
 
