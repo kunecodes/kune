@@ -782,6 +782,38 @@ async fn the_text_generation_model_titles_a_new_thread(cx: &mut TestAppContext) 
     setup.host.shutdown().await;
 }
 
+#[cfg(debug_assertions)]
+#[gpui::test]
+async fn a_draft_offers_updates_without_moving_the_composer(cx: &mut TestAppContext) {
+    let setup = setup(FakeHarness::new(), cx).await;
+    let project_id = setup.project.id;
+    let host_store = cx.update(|cx| Client::local(cx).host_store());
+    let (view, cx) = cx.add_window_view(|window, cx| {
+        let client = Client::local(cx);
+        ThreadView::draft(client, project_id, FakeHarness::id(), false, window, cx)
+    });
+    let toggle = wait_for_bounds("updates", cx);
+    let composer = wait_for_bounds("start-composer", cx);
+    assert!(toggle.top() > composer.bottom());
+    assert!(cx.debug_bounds("update-fake").is_none(), "closed at first");
+
+    cx.simulate_click(toggle.center(), Default::default());
+    let button = wait_for_bounds("update-fake", cx);
+    assert_eq!(wait_for_bounds("updates", cx), toggle);
+    assert_eq!(wait_for_bounds("start-composer", cx), composer);
+
+    cx.simulate_click(button.center(), Default::default());
+    cx.condition(&host_store, |store, _| {
+        let version = &store.harness(&FakeHarness::id()).unwrap().version;
+        version.as_deref() == Some(FakeHarness::LATEST_VERSION)
+    })
+    .await;
+    wait_until_gone("updates", cx);
+    assert_eq!(wait_for_bounds("start-composer", cx), composer);
+    drop(view);
+    setup.host.shutdown().await;
+}
+
 #[gpui::test]
 async fn a_draft_on_a_missing_harness_uses_an_installed_one(cx: &mut TestAppContext) {
     let setup = setup(FakeHarness::with_reply("Sure"), cx).await;

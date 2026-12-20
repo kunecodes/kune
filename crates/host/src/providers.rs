@@ -231,7 +231,10 @@ pub(crate) async fn update(core: &Shared, id: HarnessId) -> Result<Reply, HostEr
             tracing::warn!(harness = %id, %error, "update failed");
         }
         end(&core, &id, result.as_ref().err()).await;
-        refresh_one(core, id).await;
+        // A check would replace the error.
+        if result.is_ok() {
+            refresh_one(core, id).await;
+        }
     });
     Ok(Reply::Ok)
 }

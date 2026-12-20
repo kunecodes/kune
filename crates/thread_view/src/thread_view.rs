@@ -57,7 +57,7 @@ use crate::{
     subagent_bar::subagent_bar,
     timeline::{self, MessageKey, Timeline, TurnStatus},
     title::{clean_generated, conversation_title_prompt, title_from_message, title_prompt},
-    tools,
+    tools, updates,
 };
 
 const SIDE_PADDING: Pixels = px(20.);
@@ -442,6 +442,7 @@ pub struct ThreadView {
     dismissed_suggestion: Option<TurnId>,
     // The cache expiry that compacting was last offered for, once answered or written past.
     dismissed_compaction: Option<Timestamp>,
+    updates_open: bool,
     // Draws the offer when the cache expires with the thread open.
     cache_timer: Option<(Timestamp, Task<()>)>,
     chat_layout: ChatLayout,
@@ -525,6 +526,7 @@ impl ThreadView {
             worktree: worktree.then(|| default_base(cx)),
             config,
         };
+        updates::check(&client, cx);
         Self::build(client, Mode::Draft(draft), window, cx)
     }
 
@@ -701,6 +703,7 @@ impl ThreadView {
             prompting: (PLACEHOLDER.into(), None),
             dismissed_suggestion: None,
             dismissed_compaction: None,
+            updates_open: false,
             cache_timer: None,
             chat_layout: ChatLayout::read(cx),
             focus_handle: cx.focus_handle(),
@@ -722,6 +725,9 @@ impl ThreadView {
                 cx.notify()
             }),
             cx.observe(status, |this, _, cx| {
+                if matches!(this.mode, Mode::Draft(_)) {
+                    updates::check(&this.client, cx);
+                }
                 this.drain_queue(cx);
                 cx.notify()
             }),
@@ -813,6 +819,7 @@ impl ThreadView {
         self.status = client.status();
         self._host_subscriptions = Self::observe_host(&self.host_store, &self.status, cx);
         self.client = client;
+        updates::check(&self.client, cx);
         let read: Vec<_> = (self.attachments.iter_mut())
             .filter_map(|pending| {
                 let bytes = pending.bytes.clone()?;
@@ -3443,28 +3450,52 @@ impl ThreadView {
 
     fn start_screen(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let heading = self.start_heading(cx);
+        let toggle = cx.listener(|this, _, window, cx| {
+            this.updates_open = !this.updates_open;
+            this.focus_composer(window, cx);
+            cx.notify();
+        });
+        let updates = updates::updates(&self.client, self.updates_open, toggle, cx);
         div()
             .flex_1()
             .min_h_0()
             .flex()
             .flex_col()
-            .justify_center()
-            .pb(px(64.))
-            .child(column(
+            .child(div().flex_1())
+            .child(
+                column(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap(px(20.))
+                        .child(
+                            div().flex().justify_center().child(
+                                Text::new(heading)
+                                    .size(TextSize::XLarge)
+                                    .weight(FontWeight::MEDIUM),
+                            ),
+                        )
+                        .child(
+                            self.composer_card(window, cx)
+                                .debug_selector(|| "start-composer".into()),
+                        ),
+                    cx,
+                )
+                .flex_none(),
+            )
+            // As tall as the space above, so updates turning up don't move the composer.
+            .child(
                 div()
+                    .flex_1()
                     .flex()
                     .flex_col()
-                    .gap(px(20.))
-                    .child(
-                        div().flex().justify_center().child(
-                            Text::new(heading)
-                                .size(TextSize::XLarge)
-                                .weight(FontWeight::MEDIUM),
-                        ),
-                    )
-                    .child(self.composer_card(window, cx)),
-                cx,
-            ))
+                    .justify_end()
+                    .items_center()
+                    .pt(px(64.))
+                    .px(SIDE_PADDING)
+                    .pb(px(16.))
+                    .children(updates),
+            )
             .into_any_element()
     }
 

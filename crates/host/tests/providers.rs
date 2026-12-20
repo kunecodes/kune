@@ -1,5 +1,7 @@
 mod common;
 
+use std::time::Duration;
+
 use common::*;
 use host::{FakeHarness, Host};
 use protocol::{Command, ErrorCode, HarnessActivity, HarnessId, HarnessInfo, HostEvent, HostState};
@@ -204,6 +206,33 @@ async fn updating_reaches_the_latest_version() {
         Some(FakeHarness::LATEST_VERSION)
     );
     assert_eq!(updated.update_available(), None);
+}
+
+#[tokio::test]
+async fn a_failed_update_keeps_its_error() {
+    let (_dir, host) = start_with(|config| config.harness(FakeHarness::new().failing_updates()));
+    let mut client = Client::connect(&host).await;
+    client.subscribe().await;
+    client
+        .ok(Command::RefreshHarnesses { harness: None })
+        .await
+        .unwrap();
+    harness_until(&mut client, |info| idle(info) && info.status.checked).await;
+
+    client
+        .ok(Command::UpdateHarness {
+            harness: FakeHarness::id(),
+        })
+        .await
+        .unwrap();
+    let failed = harness_until(&mut client, idle).await;
+    assert_eq!(
+        failed.status.error.as_deref(),
+        Some(FakeHarness::UPDATE_ERROR)
+    );
+    assert!(failed.update_available().is_some());
+    let next = tokio::time::timeout(Duration::from_millis(200), client.event()).await;
+    assert!(next.is_err(), "nothing replaces it: {next:?}");
 }
 
 #[tokio::test]

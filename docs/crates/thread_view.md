@@ -4,6 +4,7 @@ One thread, a new thread's draft, or a subagent's read-only timeline, as a works
 
 - The view keeps the `Client` it was made with and sends everything through it, whatever tab is active when a reply comes.
 - A draft doesn't exist on the host until its first message. The same view then becomes the thread and emits `Created`.
+- Drafts have their host check the providers for updates, throttled per host (`updates.rs`): a host never checks by itself.
 
 ## Timeline
 

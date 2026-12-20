@@ -29,6 +29,7 @@ pub struct FakeHarness {
     calls: Vec<ToolCall>,
     subagent: Option<Vec<ItemKind>>,
     ignore_stop: bool,
+    fail_updates: bool,
     skills: Vec<Skill>,
     suggestion: Option<String>,
     context: Option<(u64, Duration)>,
@@ -105,6 +106,7 @@ impl FakeHarness {
     pub const EMAIL: &str = "fake@kune.codes";
     pub const PLAN: &str = "Fake plan";
     pub const SIGN_IN_URL: &str = "https://kune.codes/sign-in";
+    pub const UPDATE_ERROR: &str = "Couldn't update.";
     pub const DEFAULT_REPLY: &str = "Done.";
     pub const COMMAND: &str = "touch fake.txt";
     pub const SUBAGENT: &str = "Look around";
@@ -131,6 +133,7 @@ impl FakeHarness {
             calls: Vec::new(),
             subagent: None,
             ignore_stop: false,
+            fail_updates: false,
             skills: Vec::new(),
             suggestion: None,
             context: None,
@@ -199,6 +202,11 @@ impl FakeHarness {
     // What completed turns suggest as the next message, in sessions that ask for it.
     pub fn suggesting(mut self, text: impl Into<String>) -> Self {
         self.suggestion = Some(text.into());
+        self
+    }
+
+    pub fn failing_updates(mut self) -> Self {
+        self.fail_updates = true;
         self
     }
 
@@ -331,6 +339,10 @@ impl Harness for FakeHarness {
     }
 
     fn update(&self) -> HarnessFuture<Result<(), HarnessError>> {
+        if self.fail_updates {
+            let error = HarnessError::Failed(Self::UPDATE_ERROR.into());
+            return Box::pin(std::future::ready(Err(error)));
+        }
         *lock(&self.cli.version) = Self::LATEST_VERSION.to_owned();
         Box::pin(std::future::ready(Ok(())))
     }

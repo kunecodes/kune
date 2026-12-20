@@ -15,6 +15,7 @@ mod thread_view;
 mod timeline;
 mod title;
 mod tools;
+mod updates;
 
 use gpui::{App, actions};
 use keymap::Command;
