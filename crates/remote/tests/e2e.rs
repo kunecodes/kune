@@ -118,6 +118,7 @@ async fn a_laptop_drives_a_thread_on_the_pc_through_a_dropped_connection() {
     laptop_end
         .request(Command::Interrupt {
             thread_id: thread.id,
+            take_back: false,
         })
         .await;
     laptop_end.follow(|state| state.active_turn.is_none()).await;

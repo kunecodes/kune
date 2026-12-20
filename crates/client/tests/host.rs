@@ -174,7 +174,7 @@ async fn interrupting_and_stopping_a_thread(cx: &mut TestAppContext) {
     })
     .await;
 
-    cx.update(|cx| Client::local(cx).interrupt(thread.id, cx))
+    cx.update(|cx| Client::local(cx).interrupt(thread.id, false, cx))
         .await
         .unwrap();
     cx.condition(&store, |store, _| store.active_turn().is_none())

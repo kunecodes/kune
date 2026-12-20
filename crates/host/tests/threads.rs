@@ -295,6 +295,7 @@ async fn the_branch_stays_while_an_agent_works_in_the_folder() {
 
     let interrupt = Command::Interrupt {
         thread_id: thread.id,
+        take_back: false,
     };
     client.ok(interrupt).await.unwrap();
     statuses_until(&mut watcher, thread.id, ThreadStatus::Idle).await;
@@ -318,6 +319,7 @@ async fn a_running_turn_refuses_a_second_message_and_can_be_interrupted() {
     let error = client
         .ok(Command::Interrupt {
             thread_id: thread.id,
+            take_back: false,
         })
         .await
         .unwrap_err();
@@ -339,6 +341,7 @@ async fn a_running_turn_refuses_a_second_message_and_can_be_interrupted() {
     client
         .ok(Command::Interrupt {
             thread_id: thread.id,
+            take_back: false,
         })
         .await
         .unwrap();
@@ -355,6 +358,86 @@ async fn a_running_turn_refuses_a_second_message_and_can_be_interrupted() {
         statuses_until(&mut watcher, thread.id, ThreadStatus::Idle).await,
         [ThreadStatus::Running, ThreadStatus::Idle]
     );
+    host.shutdown().await;
+}
+
+fn interrupt(thread_id: ThreadId, take_back: bool) -> Command {
+    Command::Interrupt {
+        thread_id,
+        take_back,
+    }
+}
+
+#[tokio::test]
+async fn a_message_taken_back_before_an_answer_leaves_no_trace() {
+    let harness = FakeHarness::new().silent();
+    let sessions = harness.sessions();
+    let (_dir, host) = start_with(move |config| config.harness(harness));
+    let mut client = Client::connect(&host).await;
+    let (_root, thread) = fake_thread(&mut client).await;
+    client.subscribe_thread(thread.id, None).await;
+    let mut state = client.thread_snapshot().await;
+    let asked = |s: &ThreadState| s.items.len() == 1 && s.active_turn.is_some();
+
+    client.send_message(thread.id, "hi").await.unwrap();
+    client.follow(&mut state, asked).await;
+    let message = state.items[0].id;
+    client.ok(interrupt(thread.id, true)).await.unwrap();
+    let events = client.follow(&mut state, |s| s.active_turn.is_none()).await;
+    assert!(state.items.is_empty());
+    let ends: Vec<_> = (events.iter())
+        .filter(|event| {
+            matches!(
+                event,
+                ThreadEvent::TurnWithdrawn { .. } | ThreadEvent::TurnCompleted { .. }
+            )
+        })
+        .collect();
+    assert!(
+        matches!(
+            ends[..],
+            [
+                ThreadEvent::TurnWithdrawn { .. },
+                ThreadEvent::TurnCompleted { .. }
+            ]
+        ),
+        "{ends:?}"
+    );
+
+    // The session goes on, and by its next turn the agent was told.
+    client.send_message(thread.id, "again").await.unwrap();
+    client.follow(&mut state, asked).await;
+    assert_eq!(sessions.started(), 1);
+    assert_eq!(sessions.forgotten(), [message]);
+
+    // Only for who asks.
+    client.ok(interrupt(thread.id, false)).await.unwrap();
+    client.follow(&mut state, |s| s.active_turn.is_none()).await;
+    assert_eq!(state.items.len(), 1);
+
+    let mut other = Client::connect(&host).await;
+    other.subscribe_thread(thread.id, None).await;
+    assert_eq!(other.thread_snapshot().await, state);
+    host.shutdown().await;
+}
+
+#[tokio::test]
+async fn a_message_the_agent_answered_cant_be_taken_back() {
+    let (_dir, host) = holding("Working on it");
+    let mut client = Client::connect(&host).await;
+    let (_root, thread) = fake_thread(&mut client).await;
+    client.subscribe_thread(thread.id, None).await;
+    let mut state = client.thread_snapshot().await;
+    client.send_message(thread.id, "hi").await.unwrap();
+    client
+        .follow(&mut state, |s| {
+            s.items.len() == 2 && s.items[1].kind == assistant("Working on it")
+        })
+        .await;
+    client.ok(interrupt(thread.id, true)).await.unwrap();
+    client.follow(&mut state, turn_done).await;
+    assert_eq!(state.items.len(), 2);
+    assert_eq!(state.items[1].status, ItemStatus::Interrupted);
     host.shutdown().await;
 }
 
@@ -388,6 +471,7 @@ async fn a_steered_message_goes_into_the_running_turn() {
     client
         .ok(Command::Interrupt {
             thread_id: thread.id,
+            take_back: false,
         })
         .await
         .unwrap();

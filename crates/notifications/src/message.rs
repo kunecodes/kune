@@ -75,8 +75,9 @@ pub(crate) fn message(status: ThreadStatus, store: Option<&ThreadStore>) -> Opti
 
 // Its last turn was interrupted, or its session was stopped under it.
 fn stopped(store: &ThreadStore) -> bool {
-    let interrupted =
-        last_turn(store).is_some_and(|turn| store.interrupted_turns().contains(&turn));
+    // Turn IDs go up, and a withdrawn turn has no items: it's newer than the last one that does.
+    let last = last_turn(store);
+    let interrupted = (store.interrupted_turns().iter()).any(|turn| Some(*turn) >= last);
     let ended = (store.sessions().last())
         .is_some_and(|session| session.end_reason == Some(EndReason::Stopped));
     interrupted || ended

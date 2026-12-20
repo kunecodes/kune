@@ -121,6 +121,21 @@ impl ThreadState {
         self.items.iter().chain(subagents)
     }
 
+    // The message of the last turn, if the agent has shown nothing for it yet.
+    pub fn unanswered(&self, turn_id: TurnId) -> Option<&Item> {
+        let mut message = None;
+        let turn = (self.items.iter().rev()).take_while(|item| item.turn_id == Some(turn_id));
+        for item in turn {
+            match &item.kind {
+                ItemKind::UserMessage { .. } if message.is_none() => message = Some(item),
+                ItemKind::AssistantMessage { text } | ItemKind::Reasoning { text }
+                    if text.trim().is_empty() => {}
+                _ => return None,
+            }
+        }
+        message
+    }
+
     /// Ignores duplicates (`seq` at or below the current one) and fails on a skipped `seq`.
     pub fn apply(&mut self, seq: Seq, event: &ThreadEvent) -> Result<(), Gap> {
         if !advance(&mut self.seq, seq)? {
@@ -189,6 +204,9 @@ impl ThreadState {
                 {
                     self.active_turn = None;
                 }
+            }
+            ThreadEvent::TurnWithdrawn { turn_id } => {
+                self.items.retain(|item| item.turn_id != Some(*turn_id));
             }
             ThreadEvent::ItemStarted(item) | ThreadEvent::ItemCompleted(item) => {
                 upsert(&mut self.items, item.clone(), |i| i.id);

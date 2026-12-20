@@ -208,7 +208,10 @@ fn replay(fixture: &Fixture, resume: Option<&str>) -> Replay {
     );
     for (lines, expected) in &written {
         assert_eq!(lines.len(), 1);
-        assert_eq!(json(&lines[0]), *expected);
+        let mut line = json(&lines[0]);
+        // The recordings are from before messages had one.
+        line.as_object_mut().unwrap().remove("uuid");
+        assert_eq!(line, *expected);
     }
     apply(outputs)
 }
@@ -720,6 +723,26 @@ fn interrupts_end_the_turn_as_interrupted() {
         "the recorded thinking is empty, so it leaves no items"
     );
     assert_eq!(replay.assistant_texts(), ["ok"]);
+}
+
+#[test]
+fn a_message_taken_back_is_rewound_by_its_id() {
+    let mut parser = Parser::new(SessionId::generate(), None);
+    let message = ItemId::generate();
+    let sent = parser.send(message, text_content("hi"));
+    assert_eq!(json(&sent.stdin[0])["uuid"], json!(message));
+    parser.interrupt();
+    parser.line(r#"{"type":"result","subtype":"error_during_execution","is_error":true}"#);
+    let forgotten = parser.forget(message);
+    assert!(forgotten.outputs.is_empty());
+    assert_eq!(
+        json(&forgotten.stdin[0]),
+        json!({
+            "type": "control_request",
+            "request_id": "kune_2",
+            "request": { "subtype": "rewind_conversation", "target_message_uuid": message },
+        })
+    );
 }
 
 #[test]

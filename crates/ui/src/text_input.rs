@@ -228,6 +228,17 @@ pub struct InputSnapshot {
 }
 
 impl InputSnapshot {
+    // With the caret at the end. The pills in order, over `text`.
+    pub fn new(text: impl Into<SharedString>, pills: Vec<Pill>) -> Self {
+        let content = text.into();
+        Self {
+            selected_range: content.len()..content.len(),
+            content,
+            pills,
+            selection_reversed: false,
+        }
+    }
+
     pub fn pill_ranges(&self) -> impl Iterator<Item = Range<usize>> + '_ {
         self.pills.iter().map(|pill| pill.range.clone())
     }

@@ -21,6 +21,7 @@ pub struct FakeHarness {
     reply: String,
     generated: String,
     hold: bool,
+    silent: bool,
     ask: bool,
     calls: Vec<ToolCall>,
     subagent: Option<Vec<ItemKind>>,
@@ -38,6 +39,7 @@ pub struct FakeSessions {
     running: AtomicUsize,
     // The last one's way into Kune's MCP server.
     mcp: Mutex<Option<mcp::Endpoint>>,
+    forgotten: Mutex<Vec<ItemId>>,
 }
 
 // Counts a session until it's dropped, so also when the host's runtime goes.
@@ -64,6 +66,11 @@ impl FakeSessions {
 
     pub fn running(&self) -> usize {
         self.running.load(Ordering::SeqCst)
+    }
+
+    // The messages they were told to forget.
+    pub fn forgotten(&self) -> Vec<ItemId> {
+        lock(&self.forgotten).clone()
     }
 
     // Calls one of Kune's tools over HTTP as the last session's agent, and blocks until it
@@ -115,6 +122,7 @@ impl FakeHarness {
             reply: reply.into(),
             generated: Self::DEFAULT_GENERATED.into(),
             hold: false,
+            silent: false,
             ask: false,
             calls: Vec::new(),
             subagent: None,
@@ -142,6 +150,12 @@ impl FakeHarness {
     // Turns stream the reply, then stay open until interrupted.
     pub fn holding(mut self) -> Self {
         self.hold = true;
+        self
+    }
+
+    // Turns stay open like `holding`'s, but say nothing.
+    pub fn silent(mut self) -> Self {
+        self.silent = true;
         self
     }
 
@@ -222,6 +236,7 @@ impl Harness for FakeHarness {
             session_id: options.session_id,
             reply: self.reply.clone(),
             hold: self.hold,
+            silent: self.silent,
             ask: self.ask,
             calls: self.calls.clone(),
             subagent: self.subagent.clone(),
@@ -231,6 +246,7 @@ impl Harness for FakeHarness {
             suggestion: self.suggestion.clone().filter(|_| options.suggest),
             input: io.input,
             output: io.output,
+            sessions: self.sessions.clone(),
         };
         *lock(&self.sessions.mcp) = options.mcp;
         let running = Running::new(self.sessions.clone());
@@ -333,6 +349,7 @@ struct Script {
     session_id: SessionId,
     reply: String,
     hold: bool,
+    silent: bool,
     ask: bool,
     calls: Vec<ToolCall>,
     subagent: Option<Vec<ItemKind>>,
@@ -342,6 +359,7 @@ struct Script {
     suggestion: Option<String>,
     input: mpsc::Receiver<HarnessInput>,
     output: mpsc::Sender<HarnessOutput>,
+    sessions: Arc<FakeSessions>,
 }
 
 impl Script {
@@ -353,6 +371,10 @@ impl Script {
                 ) => self.turn(id, content).await,
                 Some(HarnessInput::SetAccess(access)) => {
                     self.access = Some(access);
+                    Ok(())
+                }
+                Some(HarnessInput::Forget { message }) => {
+                    lock(&self.sessions.forgotten).push(message);
                     Ok(())
                 }
                 Some(HarnessInput::Stop) if !self.ignore_stop => Err(End::Stopped),
@@ -385,6 +407,11 @@ impl Script {
             )
         };
         self.event(ThreadEvent::ItemCompleted(message)).await?;
+
+        if self.silent {
+            self.wait_for_interrupt(turn_id).await?;
+            return self.complete(turn_id, TurnOutcome::Interrupted).await;
+        }
 
         if self.ask
             && self.access != Some(Access::FullAccess)

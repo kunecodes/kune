@@ -205,6 +205,7 @@ async fn interrupting_or_stopping_clears_a_pending_approval() {
     client
         .ok(Command::Interrupt {
             thread_id: thread.id,
+            take_back: false,
         })
         .await
         .unwrap();

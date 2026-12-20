@@ -126,9 +126,10 @@ pub(crate) async fn handle(core: &Shared, command: Command) -> Result<Reply, Hos
             let (media_type, data) = blocking(move || attachments::read(&dir, &path)).await??;
             Ok(Reply::AttachmentData { media_type, data })
         }
-        Command::Interrupt { thread_id } => {
-            thread_command(core, thread_id, ThreadCommand::Interrupt).await
-        }
+        Command::Interrupt {
+            thread_id,
+            take_back,
+        } => thread_command(core, thread_id, ThreadCommand::Interrupt { take_back }).await,
         Command::StopThread { thread_id } => {
             core.with(move |core| core.warm.discard(thread_id)).await?;
             core.owner(thread_id).await?.stop().await?;

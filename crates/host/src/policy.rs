@@ -128,7 +128,10 @@ mod tests {
                 steer: false,
                 suggest: false,
             },
-            Command::Interrupt { thread_id },
+            Command::Interrupt {
+                thread_id,
+                take_back: false,
+            },
             Command::StopThread { thread_id },
             Command::ResolveApproval {
                 thread_id,

@@ -78,6 +78,8 @@ pub(super) struct Parser {
     suggest: bool,
     // The last turn, if it ran to its end: what a suggestion follows.
     completed: Option<TurnId>,
+    // Codex's ID of the last turn, if it got one.
+    last_turn: Option<String>,
     children: Vec<Child>,
 }
 
@@ -120,6 +122,8 @@ enum Request {
 struct Turn {
     id: TurnId,
     codex_id: Option<String>,
+    // Codex said it started; it refuses to interrupt it before.
+    started: bool,
     interrupted: bool,
     interrupt_sent: bool,
     // Started by `/compact`, so its compaction is the user's.
@@ -223,6 +227,7 @@ impl Parser {
             started: None,
             suggest: false,
             completed: None,
+            last_turn: None,
             children: Vec::new(),
         }
     }
@@ -344,7 +349,7 @@ impl Parser {
         }
     }
 
-    // Asks Codex to stop the running turn, as soon as it has said which turn that is. A turn
+    // Asks Codex to stop the running turn, as soon as it has started it. A turn
     // that hasn't reached Codex yet ends here.
     pub(super) fn interrupt(&mut self) -> Actions {
         let mut actions = Actions::default();
@@ -365,6 +370,18 @@ impl Parser {
             actions.event(resolved(pending.id, ApprovalDecision::Deny));
         }
         self.send_interrupt(&mut actions);
+        actions
+    }
+
+    // Takes the last turn out of the thread. One that never reached Codex isn't in it.
+    pub(super) fn forget(&mut self) -> Actions {
+        let mut actions = Actions::default();
+        if self.turn.is_none()
+            && let (Some(thread_id), Some(turn_id)) = (&self.thread_id, self.last_turn.take())
+        {
+            let params = json!({ "threadId": thread_id, "beforeTurnId": turn_id });
+            self.request(Request::Other, "thread/revert", params, &mut actions);
+        }
         actions
     }
 
@@ -440,7 +457,6 @@ impl Parser {
                     turn.codex_id = codex_id.map(str::to_owned);
                 }
                 self.send_steers(actions);
-                self.send_interrupt(actions);
             }
             // The turn ended before the answer reached it.
             (Request::Steer(input), Some(_)) if self.turn.is_none() => {
@@ -617,7 +633,7 @@ impl Parser {
         let (Some(codex_id), Some(thread_id)) = (&turn.codex_id, &self.thread_id) else {
             return;
         };
-        if !turn.interrupted || turn.interrupt_sent {
+        if !turn.interrupted || !turn.started || turn.interrupt_sent {
             return;
         }
         turn.interrupt_sent = true;
@@ -814,6 +830,7 @@ impl Parser {
             "turn/started" => {
                 let codex_id = params["turn"]["id"].as_str().map(str::to_owned);
                 let turn = self.turn(actions);
+                turn.started = true;
                 if turn.codex_id.is_none() {
                     turn.codex_id = codex_id;
                 }
@@ -1197,6 +1214,7 @@ impl Parser {
             at: Timestamp::now(),
         });
         self.completed = (outcome == TurnOutcome::Completed).then_some(turn.id);
+        self.last_turn.clone_from(&turn.codex_id);
         if let Some(codex_id) = turn.codex_id
             && !turn.compact
         {
@@ -1245,6 +1263,7 @@ impl Parser {
             self.turn = Some(Turn {
                 id,
                 codex_id: None,
+                started: false,
                 interrupted: false,
                 interrupt_sent: false,
                 compact: false,
@@ -1361,6 +1380,7 @@ impl Protocol for Parser {
             HarnessInput::UserMessage { id, content } => self.send(id, content),
             HarnessInput::Steer { id, content } => self.steer(id, content),
             HarnessInput::Interrupt => self.interrupt(),
+            HarnessInput::Forget { .. } => self.forget(),
             HarnessInput::SetAccess(access) => self.set_access(access),
             HarnessInput::ResolveApproval {
                 approval_id,

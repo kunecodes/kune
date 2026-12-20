@@ -1894,7 +1894,7 @@ fn message_text(
     text
 }
 
-fn message_pills(content: &[ContentBlock]) -> (String, Vec<ui::Pill>) {
+pub(crate) fn message_pills(content: &[ContentBlock]) -> (String, Vec<ui::Pill>) {
     let mut ranges = Vec::new();
     let mut skills = Vec::new();
     let text = message_text(content, |range, sigil| match sigil {

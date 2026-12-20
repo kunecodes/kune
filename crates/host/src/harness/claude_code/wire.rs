@@ -1,7 +1,7 @@
 use std::collections::HashMap;
 
 use base64::prelude::{BASE64_STANDARD, Engine as _};
-use protocol::{Attachment, AttachmentKind, ContentBlock, Question, QuestionOption};
+use protocol::{Attachment, AttachmentKind, ContentBlock, ItemId, Question, QuestionOption};
 use serde::Deserialize;
 use serde_json::{Value, json};
 
@@ -328,8 +328,14 @@ pub(super) fn questions(input: &Value) -> Vec<Question> {
 
 // Attached images go first, as image blocks Claude sees; every attachment is also listed by
 // path after the text, so Claude can open or reuse it.
-pub(super) fn user_message(content: &[ContentBlock]) -> String {
-    user_line(user_content(content))
+// Claude keeps `id` as the message's own, so `rewind` can name it.
+pub(super) fn user_message(id: ItemId, content: &[ContentBlock]) -> String {
+    json!({
+        "type": "user",
+        "uuid": id,
+        "message": { "role": "user", "content": user_content(content) },
+    })
+    .to_string()
 }
 
 pub(super) fn user_line(content: Value) -> String {
@@ -418,6 +424,17 @@ pub(super) fn interrupt(request_id: &str) -> String {
     .to_string()
 }
 
+// Takes the message and all after it out of the conversation. Undocumented; a Claude without it
+// answers with an error and keeps the message.
+pub(super) fn rewind(request_id: &str, message: ItemId) -> String {
+    json!({
+        "type": "control_request",
+        "request_id": request_id,
+        "request": { "subtype": "rewind_conversation", "target_message_uuid": message },
+    })
+    .to_string()
+}
+
 pub(super) fn set_permission_mode(request_id: &str, mode: &str) -> String {
     json!({
         "type": "control_request",
@@ -477,7 +494,8 @@ mod tests {
                 "text/markdown",
             ),
         ];
-        let line: Value = serde_json::from_str(&user_message(&content)).unwrap();
+        let line: Value =
+            serde_json::from_str(&user_message(ItemId::generate(), &content)).unwrap();
         let blocks = line["message"]["content"].as_array().unwrap();
         assert_eq!(blocks.len(), 3);
         assert_eq!(blocks[0]["type"], "image");
@@ -513,7 +531,8 @@ mod tests {
                 text: "thanks".into(),
             },
         ];
-        let line: Value = serde_json::from_str(&user_message(&content)).unwrap();
+        let line: Value =
+            serde_json::from_str(&user_message(ItemId::generate(), &content)).unwrap();
         let blocks = line["message"]["content"].as_array().unwrap();
         assert_eq!(blocks.len(), 1);
         assert_eq!(blocks[0]["text"], "/review check @src/a.rs now\nthanks");
@@ -528,7 +547,8 @@ mod tests {
             media_type: "image/png".into(),
             size: 5,
         })];
-        let line: Value = serde_json::from_str(&user_message(&content)).unwrap();
+        let line: Value =
+            serde_json::from_str(&user_message(ItemId::generate(), &content)).unwrap();
         let blocks = line["message"]["content"].as_array().unwrap();
         assert_eq!(blocks.len(), 1);
         assert_eq!(blocks[0]["text"], "Attached files:\n- /nowhere/gone.png");

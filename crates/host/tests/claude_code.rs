@@ -521,7 +521,7 @@ async fn a_thread_saves_the_claude_session_and_resumes_it() {
 }
 
 // Plays the `approval` recording through a thread, answering as the recording did, so what
-// Claude gets on stdin must match it line for line.
+// Claude gets on stdin must match it line for line, but for the IDs Kune gives the messages.
 async fn approvals_reach_claude_as_control_responses() {
     let (_dir, host) = start_with(|config| config.harness(fake()));
     let work = tempfile::tempdir().unwrap();
@@ -572,10 +572,18 @@ async fn approvals_reach_claude_as_control_responses() {
     }
     host.shutdown().await;
 
-    let written: Vec<serde_json::Value> = read(work.path(), "stdin")
+    let mut written: Vec<serde_json::Value> = read(work.path(), "stdin")
         .lines()
         .map(|line| serde_json::from_str(line).unwrap())
         .collect();
+    let ids: Vec<_> = (written.iter_mut())
+        .filter_map(|line| line.as_object_mut().unwrap().remove("uuid"))
+        .collect();
+    let messages: Vec<_> = (state.items.iter())
+        .filter(|item| matches!(item.kind, ItemKind::UserMessage { .. }))
+        .map(|item| serde_json::to_value(item.id).unwrap())
+        .collect();
+    assert_eq!(ids, messages);
     assert_eq!(written, recorded);
     let tools: Vec<ItemStatus> = (state.items.iter())
         .filter(|item| matches!(item.kind, ItemKind::ToolCall(_)))

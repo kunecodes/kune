@@ -1226,9 +1226,85 @@ fn user_texts(
 }
 
 async fn interrupt(thread_id: protocol::ThreadId, cx: &mut VisualTestContext) {
-    cx.update(|_, cx| Client::local(cx).interrupt(thread_id, cx))
+    cx.update(|_, cx| Client::local(cx).interrupt(thread_id, false, cx))
         .await
         .unwrap();
+}
+
+async fn send_and_wait(
+    text: &str,
+    store: &gpui::Entity<client::ThreadStore>,
+    cx: &mut VisualTestContext,
+) {
+    let before = store.read_with(cx, |store, _| store.items().len());
+    cx.simulate_input(text);
+    cx.simulate_keystrokes("enter");
+    cx.condition(store, move |store, _| {
+        store.items().len() == before + 1 && store.active_turn().is_some()
+    })
+    .await;
+    settle(cx);
+}
+
+fn composer_text(view: &gpui::Entity<ThreadView>, cx: &mut VisualTestContext) -> String {
+    view.read_with(cx, |view, cx| view.composer_text(cx))
+}
+
+#[gpui::test]
+async fn a_message_stopped_before_an_answer_comes_back(cx: &mut TestAppContext) {
+    let setup = setup(FakeHarness::new().silent(), cx).await;
+    let thread = cx
+        .update(|cx| {
+            Client::local(cx).create_thread(
+                setup.project.id,
+                FakeHarness::id(),
+                None,
+                false,
+                Default::default(),
+                cx,
+            )
+        })
+        .await
+        .unwrap();
+    let (view, cx) =
+        cx.add_window_view(|window, cx| ThreadView::new(Client::local(cx), thread.id, window, cx));
+    let store = view.read_with(cx, |view, _| view.store().unwrap().clone());
+    cx.condition(&store, |store, _| !store.is_loading()).await;
+    view.update_in(cx, |view, window, cx| view.focus_composer(window, cx));
+    let idle = |store: &client::ThreadStore| store.active_turn().is_none();
+
+    send_and_wait("First", &store, cx).await;
+    assert_eq!(composer_text(&view, cx), "");
+    cx.dispatch_action(thread_view::Interrupt);
+    cx.condition(&store, move |store, _| idle(store)).await;
+    settle(cx);
+    assert!(user_texts(&store, cx).is_empty());
+    assert_eq!(composer_text(&view, cx), "First");
+
+    // Edited and sent again, it's an ordinary message.
+    send_and_wait(" again", &store, cx).await;
+    assert_eq!(user_texts(&store, cx), ["First again"]);
+
+    // Opened elsewhere, the view only has what the thread says.
+    let (other, cx) =
+        cx.add_window_view(|window, cx| ThreadView::new(Client::local(cx), thread.id, window, cx));
+    settle(cx);
+    other.update_in(cx, |view, window, cx| view.focus_composer(window, cx));
+    cx.dispatch_action(thread_view::Interrupt);
+    cx.condition(&store, move |store, _| idle(store)).await;
+    settle(cx);
+    assert_eq!(composer_text(&other, cx), "First again");
+    assert_eq!(composer_text(&view, cx), "", "only where it was stopped");
+
+    // With another message being written, it stays in the thread.
+    send_and_wait("", &store, cx).await;
+    cx.simulate_input("Next");
+    cx.dispatch_action(thread_view::Interrupt);
+    cx.condition(&store, move |store, _| idle(store)).await;
+    settle(cx);
+    assert_eq!(user_texts(&store, cx), ["First again"]);
+    assert_eq!(composer_text(&other, cx), "Next");
+    setup.host.shutdown().await;
 }
 
 #[gpui::test]

@@ -255,6 +255,40 @@ impl Outgoing {
         blocks
     }
 
+    // A sent message as it would be written. `None` for one with parts a composer can't hold.
+    fn from_content(
+        content: &[ContentBlock],
+        next_attachment: &mut usize,
+        thumbnails: &Thumbnails,
+    ) -> Option<Self> {
+        let mut attachments = Vec::new();
+        for block in content {
+            match block {
+                ContentBlock::Attachment(attachment) => {
+                    let stored = ImageRef::Stored(attachment.path.clone());
+                    attachments.push(Pending {
+                        id: *next_attachment,
+                        name: attachment.name.clone().into(),
+                        size: attachment.size,
+                        preview: (thumbnails.get(&stored))
+                            .and_then(Thumbnail::image)
+                            .cloned(),
+                        bytes: None,
+                        state: PendingState::Ready(attachment.clone()),
+                    });
+                    *next_attachment += 1;
+                }
+                ContentBlock::Image { .. } | ContentBlock::Unknown => return None,
+                _ => {}
+            }
+        }
+        let (text, pills) = timeline::message_pills(content);
+        Some(Self {
+            draft: ui::InputSnapshot::new(text, pills),
+            attachments,
+        })
+    }
+
     // Commands run as a turn of their own, so they never steer.
     fn is_command(&self) -> bool {
         command_menu::leading(self.draft.value().trim_start()).is_some()
@@ -374,6 +408,11 @@ pub struct ThreadView {
     queue_held: bool,
     // Steered into the turn, until the agent takes them in.
     steering: Vec<(ItemId, String)>,
+    // The last message sent from here, as it was written, until the agent answers it.
+    last_sent: Option<(ItemId, Outgoing)>,
+    // A turn being stopped before the agent answered, and its message, which comes back to the
+    // composer if the host withdraws it.
+    taking_back: Option<(TurnId, Outgoing)>,
     error: Option<SharedString>,
     // In the composer, to go with the next message.
     attachments: Vec<Pending>,
@@ -637,6 +676,8 @@ impl ThreadView {
             next_queued: 0,
             queue_held: false,
             steering: Vec::new(),
+            last_sent: None,
+            taking_back: None,
             error: None,
             attachments: Vec::new(),
             next_attachment: 0,
@@ -756,6 +797,7 @@ impl ThreadView {
                 this.prune_answering(cx);
                 this.blocks_stale = true;
                 this.confirm_sent(cx);
+                this.sync_taken_back(cx);
                 this.drain_queue(cx);
                 cx.notify();
             }),
@@ -931,7 +973,12 @@ impl ThreadView {
             ThreadStoreEvent::ItemChanged { index } if self.subagent_call().is_none() => {
                 self.item_changed(*index, cx)
             }
-            ThreadStoreEvent::ItemsInserted { .. } | ThreadStoreEvent::ItemChanged { .. } => {}
+            ThreadStoreEvent::ItemsRemoved { range } if self.subagent_call().is_none() => {
+                self.mark_dirty(range.start)
+            }
+            ThreadStoreEvent::ItemsInserted { .. }
+            | ThreadStoreEvent::ItemChanged { .. }
+            | ThreadStoreEvent::ItemsRemoved { .. } => {}
             ThreadStoreEvent::Subagent { call, change } if Some(*call) == self.subagent_call() => {
                 match change {
                     SubagentChange::ItemsInserted { range } => {
@@ -1325,6 +1372,10 @@ impl ThreadView {
         self.thread_id().is_some() && (!self.queue.is_empty() || self.agent_working(cx))
     }
 
+    pub fn composer_text(&self, cx: &App) -> String {
+        self.composer.read(cx).value().to_string()
+    }
+
     fn has_draft(&self, cx: &App) -> bool {
         !self.attachments.is_empty() || !self.composer.read(cx).value().trim().is_empty()
     }
@@ -1452,7 +1503,7 @@ impl ThreadView {
                     .count();
                 self.enqueue(index, outgoing, true);
                 if self.turn_running(cx) {
-                    self.interrupt_turn(cx);
+                    self.interrupt_turn(false, cx);
                 }
                 self.drain_queue(cx);
                 cx.notify();
@@ -1771,6 +1822,8 @@ impl ThreadView {
         self.sending = false;
         if attempt.steer {
             (self.steering).push((attempt.message_id, attempt.outgoing.preview()));
+        } else {
+            self.last_sent = Some((attempt.message_id, attempt.outgoing));
         }
         if let Some(title) = attempt.title {
             auto_title(self.client.clone(), attempt.thread_id, title, cx);
@@ -2268,19 +2321,95 @@ impl ThreadView {
         Some(lightbox)
     }
 
-    fn interrupt(&mut self, _: &Interrupt, _: &mut Window, cx: &mut Context<Self>) {
+    fn interrupt(&mut self, _: &Interrupt, window: &mut Window, cx: &mut Context<Self>) {
         if self.subagent_call().is_some() || !self.turn_running(cx) {
             cx.propagate();
             return;
         }
-        self.interrupt_turn(cx);
+        self.stop_turn(window, cx);
     }
 
-    fn interrupt_turn(&mut self, cx: &mut Context<Self>) {
+    // Before the agent has answered, the message comes back to the composer, unless another one
+    // is written there or waits to go next.
+    fn stop_turn(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let free = !self.has_draft(cx) && self.queue.is_empty() && self.steering.is_empty();
+        if free && self.taking_back.is_none() {
+            self.taking_back = self.unanswered(cx);
+        }
+        let take_back = free && self.taking_back.is_some();
+        if take_back {
+            self.focus_composer(window, cx);
+        }
+        self.interrupt_turn(take_back, cx);
+    }
+
+    // The running turn and its message, as it was written, if the agent hasn't answered yet.
+    fn unanswered(&mut self, cx: &App) -> Option<(TurnId, Outgoing)> {
+        let store = self.store()?.read(cx);
+        let turn_id = store.active_turn()?.turn_id;
+        let item = store.unanswered(turn_id)?;
+        let outgoing = match self.last_sent.take() {
+            Some((id, outgoing)) if id == item.id => outgoing,
+            _ => {
+                let ItemKind::UserMessage { content } = &item.kind else {
+                    return None;
+                };
+                Outgoing::from_content(content, &mut self.next_attachment, &self.thumbnails)?
+            }
+        };
+        Some((turn_id, outgoing))
+    }
+
+    // The message comes back once its turn is withdrawn. If the turn ended with it still there,
+    // the agent answered in time, or the host is too old to withdraw it.
+    fn sync_taken_back(&mut self, cx: &mut Context<Self>) {
+        let Mode::Thread(opened) = &self.mode else {
+            return;
+        };
+        let store = opened.store.read(cx);
+        if store.is_loading() {
+            return;
+        }
+        let answered = |id: ItemId| {
+            let sent = store.items().iter().rev().find(|item| item.id == id);
+            (sent.and_then(|item| item.turn_id)).is_some_and(|t| store.unanswered(t).is_none())
+        };
+        if (self.last_sent.as_ref()).is_some_and(|(id, _)| answered(*id)) {
+            self.last_sent = None;
+        }
+        let Some((turn_id, _)) = self.taking_back else {
+            return;
+        };
+        let kept = (store.items().iter().rev()).any(|item| item.turn_id == Some(turn_id));
+        let running = (store.active_turn()).is_some_and(|turn| turn.turn_id == turn_id);
+        if kept && running {
+            return;
+        }
+        if let Some((_, outgoing)) = self.taking_back.take().filter(|_| !kept) {
+            self.put_back(outgoing, cx);
+        }
+    }
+
+    // Ahead of anything written meanwhile, whose pills then become their text.
+    fn put_back(&mut self, outgoing: Outgoing, cx: &mut Context<Self>) {
+        let written = self.composer.read(cx).value().trim().to_owned();
+        self.composer.update(cx, |composer, cx| {
+            if written.is_empty() {
+                composer.set_snapshot(outgoing.draft, cx);
+            } else {
+                let text = format!("{}\n\n{written}", outgoing.draft.value().trim());
+                composer.set_text(text.trim_start().to_owned(), cx);
+            }
+        });
+        self.attachments.splice(0..0, outgoing.attachments);
+        cx.notify();
+    }
+
+    fn interrupt_turn(&mut self, take_back: bool, cx: &mut Context<Self>) {
         let Some(thread_id) = self.thread_id() else {
             return;
         };
-        let interrupted = self.client.interrupt(thread_id, cx);
+        let interrupted = self.client.interrupt(thread_id, take_back, cx);
         cx.spawn(async move |_, _| {
             if let Err(err) = interrupted.await {
                 tracing::warn!(%thread_id, "couldn't interrupt the turn: {err}");
@@ -3299,8 +3428,8 @@ impl ThreadView {
         let send = composer::send_button(
             mode,
             frame.control_radius,
-            cx.listener(move |this, _, _, cx| match stop {
-                true => this.interrupt_turn(cx),
+            cx.listener(move |this, _, window, cx| match stop {
+                true => this.stop_turn(window, cx),
                 false => this.send(cx),
             }),
             cx,

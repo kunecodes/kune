@@ -84,7 +84,7 @@ fn golden_client_messages() {
         },
         json!({
             "type": "hello",
-            "version": { "major": 0, "minor": 27 },
+            "version": { "major": 0, "minor": 28 },
             "device_id": ID_1,
             "client_name": "MacBook",
             "client_version": "0.1.0",
@@ -328,7 +328,7 @@ fn golden_host_messages() {
         },
         json!({
             "type": "welcome",
-            "version": { "major": 0, "minor": 27 },
+            "version": { "major": 0, "minor": 28 },
             "host_id": ID_2,
             "host_name": "Studio",
             "host_version": "0.1.0",
@@ -548,6 +548,21 @@ fn golden_host_messages() {
                 "turn_id": ID_3,
                 "text": "Run the tests",
             },
+        }),
+    );
+    golden(
+        HostMessage::ThreadEvent {
+            thread_id: THREAD,
+            seq: Seq(12),
+            event: ThreadEvent::TurnWithdrawn {
+                turn_id: TurnId::from_uuid(uuid(4)),
+            },
+        },
+        json!({
+            "type": "thread_event",
+            "thread_id": ID_1,
+            "seq": 12,
+            "event": { "type": "turn_withdrawn", "turn_id": ID_4 },
         }),
     );
     golden(
@@ -958,6 +973,20 @@ fn snapshots_preserve_interrupted_turns_and_accept_older_snapshots() {
 }
 
 #[test]
+fn an_interrupt_only_says_when_it_takes_the_message_back() {
+    let interrupt = |take_back| Command::Interrupt {
+        thread_id: THREAD,
+        take_back,
+    };
+    let plain = serde_json::to_value(interrupt(false)).unwrap();
+    assert!(plain.get("take_back").is_none());
+    golden(interrupt(false), plain.clone());
+    let mut taking_back = plain;
+    taking_back["take_back"] = json!(true);
+    golden(interrupt(true), taking_back);
+}
+
+#[test]
 fn golden_harness_status() {
     golden(
         HostEvent::HarnessUpdated(HarnessInfo {
@@ -1055,7 +1084,10 @@ fn every_message_round_trips() {
             thread_id: THREAD,
             pinned: true,
         }),
-        request(Command::Interrupt { thread_id: THREAD }),
+        request(Command::Interrupt {
+            thread_id: THREAD,
+            take_back: false,
+        }),
         request(Command::StopThread { thread_id: THREAD }),
         request(Command::ListHarnesses),
         request(Command::GenerateText {

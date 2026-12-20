@@ -25,6 +25,10 @@ pub enum ThreadStoreEvent {
     ItemChanged {
         index: usize,
     },
+    // A turn was withdrawn.
+    ItemsRemoved {
+        range: Range<usize>,
+    },
     Subagent {
         call: ItemId,
         change: SubagentChange,
@@ -94,6 +98,11 @@ impl ThreadStore {
         &self.state.interrupted_turns
     }
 
+    // The turn's message, if it's the last turn and the agent has shown nothing for it yet.
+    pub fn unanswered(&self, turn_id: TurnId) -> Option<&Item> {
+        self.state.unanswered(turn_id)
+    }
+
     pub fn sessions(&self) -> &[Session] {
         &self.state.sessions
     }
@@ -147,6 +156,12 @@ impl ThreadStore {
                 .collect(),
             _ => Vec::new(),
         };
+        let withdrawn = match event {
+            ThreadEvent::TurnWithdrawn { turn_id } => {
+                (self.state.items.iter()).position(|item| item.turn_id == Some(*turn_id))
+            }
+            _ => None,
+        };
         let subagent_len = |store: &Self, call| store.subagent(call).map_or(0, |s| s.items.len());
         let subagent_had = match event {
             ThreadEvent::SubagentItem { call, .. } => subagent_len(self, *call),
@@ -179,6 +194,12 @@ impl ThreadStore {
                     cx.emit(ThreadStoreEvent::ItemsInserted { range });
                 } else {
                     self.emit_changed(item.id, cx);
+                }
+            }
+            ThreadEvent::TurnWithdrawn { .. } => {
+                if let Some(start) = withdrawn {
+                    let range = start..start + len - self.state.items.len();
+                    cx.emit(ThreadStoreEvent::ItemsRemoved { range });
                 }
             }
             ThreadEvent::SessionEnded { .. } => {
@@ -330,6 +351,28 @@ mod tests {
                 ThreadStoreEvent::ItemChanged { index: 1 },
             ]
         );
+    }
+
+    #[gpui::test]
+    fn a_withdrawn_turn_takes_its_items(cx: &mut TestAppContext) {
+        let (store, events) = store(cx);
+        let session = SessionId::generate();
+        let turn_id = TurnId::generate();
+        let asked = Item {
+            turn_id: Some(turn_id),
+            ..message(session, ItemStatus::Completed, "")
+        };
+        let before = message(session, ItemStatus::Completed, "before");
+        snapshot(&store, vec![before.clone(), asked], cx);
+        events.borrow_mut().clear();
+
+        store.update(cx, |store, cx| {
+            store.apply_event(Seq(11), &ThreadEvent::TurnWithdrawn { turn_id }, cx);
+            assert_eq!(store.items(), [before]);
+            store.apply_event(Seq(12), &ThreadEvent::TurnWithdrawn { turn_id }, cx);
+        });
+        let removed = ThreadStoreEvent::ItemsRemoved { range: 1..2 };
+        assert_eq!(*events.borrow(), [removed]);
     }
 
     #[gpui::test]

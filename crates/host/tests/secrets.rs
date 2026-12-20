@@ -184,7 +184,10 @@ async fn declining_or_ending_the_turn_fails_the_call() {
     let call = agent.request();
     let approval = agent.approval().await;
     (agent.client)
-        .ok(Command::Interrupt { thread_id: id })
+        .ok(Command::Interrupt {
+            thread_id: id,
+            take_back: false,
+        })
         .await
         .unwrap();
     assert_eq!(error_text(&call.await.unwrap()), "The user declined.");

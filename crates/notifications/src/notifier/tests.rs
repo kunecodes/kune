@@ -310,6 +310,13 @@ fn stopped_and_continued_turns_say_nothing(cx: &mut TestAppContext) {
     setup.set_status(FIRST, ThreadStatus::Idle, cx);
     setup.settle(cx);
     assert!(setup.take_sounds().is_empty(), "stopped");
+
+    let state = setup.states.get_mut(&setup.threads[FIRST].id).unwrap();
+    state.interrupted_turns = [TurnId::generate()].into();
+    setup.set_status(FIRST, ThreadStatus::Running, cx);
+    setup.set_status(FIRST, ThreadStatus::Idle, cx);
+    setup.settle(cx);
+    assert!(setup.take_sounds().is_empty(), "taken back");
 }
 
 #[gpui::test]

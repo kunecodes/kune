@@ -218,7 +218,15 @@ impl McpBackend {
         if !working(target.status) {
             return Ok(false);
         }
-        match commands::handle(&self.core, Command::Interrupt { thread_id }).await {
+        match commands::handle(
+            &self.core,
+            Command::Interrupt {
+                thread_id,
+                take_back: false,
+            },
+        )
+        .await
+        {
             Ok(_) => Ok(true),
             // Its turn may have ended in the meantime.
             Err(HostError::InvalidState(_))
@@ -696,6 +704,7 @@ mod tests {
         pending(&d.backend, d.caller.id).await;
         let interrupt = Command::Interrupt {
             thread_id: d.caller.id,
+            take_back: false,
         };
         commands::handle(&d.shared, interrupt).await.unwrap();
         assert_eq!(task.await.unwrap().unwrap_err(), "The user declined.");
@@ -899,6 +908,7 @@ mod tests {
 
         let interrupt = Command::Interrupt {
             thread_id: child.id,
+            take_back: false,
         };
         commands::handle(&d.shared, interrupt).await.unwrap();
         Backend::settle(&d.backend, child.id, Duration::from_secs(5)).await;

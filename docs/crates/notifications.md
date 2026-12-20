@@ -25,7 +25,7 @@ A thread on another device has the device's name after its title. Details are cu
 Nothing notifies for:
 
 - A thread on screen: the active tab's, in the active window. A child's approval counts as on screen while its parent is, which [shows it](thread_view.md).
-- A turn the user stopped (`interrupted_turns`), or a session that was stopped under it.
+- A turn the user stopped (`interrupted_turns`), also one withdrawn with its message, or a session that was stopped under it.
 - A turn followed right away by the next one: "finished" and "failed" wait 600 ms (`SETTLE`) for the status to hold, so queued messages only notify after the last.
 - Threads an agent started (`Thread.parent`) finishing or failing; they report to that agent. Their approvals and questions do notify.
 - Archived threads, and whatever state threads are in when a host is first seen (launch).

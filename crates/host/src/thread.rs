@@ -9,7 +9,7 @@ use protocol::{
     Access, Approval, ApprovalDecision, ApprovalId, ContentBlock, EndReason, HarnessId,
     HostMessage, Item, ItemId, ItemKind, ItemStatus, ProjectId, RunConfig, Secret, SecretRequest,
     Seq, Session, SessionId, ThreadDelta, ThreadEvent, ThreadId, ThreadState, ThreadStatus,
-    Timestamp, TurnOutcome,
+    Timestamp, TurnId, TurnOutcome,
 };
 use tokio::{
     sync::{broadcast, mpsc, oneshot},
@@ -40,7 +40,9 @@ pub(crate) enum ThreadCommand {
         steer: bool,
         suggest: bool,
     },
-    Interrupt,
+    Interrupt {
+        take_back: bool,
+    },
     ResolveApproval {
         approval_id: ApprovalId,
         decision: ApprovalDecision,
@@ -183,6 +185,7 @@ impl ThreadHandle {
             session: None,
             turn_requested: false,
             sent: None,
+            take_back: false,
             answered: HashSet::new(),
             asks: HashMap::new(),
             allowed: HashSet::new(),
@@ -314,6 +317,8 @@ struct Owner {
     // The last message passed on to the harness, so a retry of it while its item is still
     // on the way isn't sent twice.
     sent: Option<ItemId>,
+    // The running turn is being stopped, and withdrawn if the agent hasn't answered by then.
+    take_back: bool,
     // Approvals passed on to the harness that it hasn't resolved yet; answering one twice
     // would reach the harness twice.
     answered: HashSet<ApprovalId>,
@@ -471,7 +476,7 @@ impl Owner {
     async fn command(&mut self, command: ThreadCommand) -> Result<(), HostError> {
         if self.stopping.is_some() {
             return match command {
-                ThreadCommand::Interrupt
+                ThreadCommand::Interrupt { .. }
                 | ThreadCommand::SyncAccess
                 | ThreadCommand::Prepare { .. } => Ok(()),
                 _ => Err(HostError::InvalidState("the session is stopping".into())),
@@ -496,6 +501,7 @@ impl Owner {
                 if turn_running && steer && self.session.is_some() {
                     self.send_input(HarnessInput::Steer { id, content })?;
                     self.sent = Some(id);
+                    self.take_back = false;
                     return Ok(());
                 }
                 if turn_running {
@@ -527,11 +533,13 @@ impl Owner {
                 }
                 return Ok(());
             }
-            ThreadCommand::Interrupt => {
+            ThreadCommand::Interrupt { take_back } => {
                 if !turn_running || self.session.is_none() {
                     return Err(HostError::InvalidState("no turn is running".into()));
                 }
-                HarnessInput::Interrupt
+                self.send_input(HarnessInput::Interrupt)?;
+                self.take_back = take_back;
+                return Ok(());
             }
             ThreadCommand::ResolveApproval {
                 approval_id,
@@ -915,10 +923,23 @@ impl Owner {
                 tracing::warn!(thread_id = %self.thread_id, "harness sent a session event; ignored");
             }
             Some(HarnessOutput::Event(event)) => {
-                let turn_over = matches!(event, ThreadEvent::TurnCompleted { .. });
+                let ThreadEvent::TurnCompleted {
+                    turn_id, outcome, ..
+                } = event
+                else {
+                    return self.emit_logged(event).await;
+                };
+                let take_back = std::mem::take(&mut self.take_back);
+                let withdrawn = match outcome {
+                    TurnOutcome::Interrupted if take_back => self.withdraw(turn_id).await,
+                    _ => None,
+                };
                 self.emit_logged(event).await;
-                if turn_over {
-                    self.deny_asks().await;
+                self.deny_asks().await;
+                if let Some(message) = withdrawn
+                    && let Err(error) = self.send_input(HarnessInput::Forget { message })
+                {
+                    tracing::warn!(thread_id = %self.thread_id, %error, "the agent still has a message taken back");
                 }
             }
             Some(HarnessOutput::Delta(delta)) => self.buffer_delta(delta),
@@ -951,6 +972,20 @@ impl Owner {
         }
     }
 
+    // Before the turn's end, so an idle thread never shows it. Gives back its message, unless the
+    // agent has answered.
+    async fn withdraw(&mut self, turn_id: TurnId) -> Option<ItemId> {
+        self.flush();
+        let message = self.state.unanswered(turn_id)?.id;
+        self.emit(ThreadEvent::TurnWithdrawn { turn_id })
+            .await
+            .inspect_err(|error| {
+                tracing::error!(thread_id = %self.thread_id, %error, "couldn't withdraw a turn");
+            })
+            .ok()?;
+        Some(message)
+    }
+
     // One that can't be kept leaves the call as the harness answered it.
     async fn keep_image(&self, mut item: Item, image: GeneratedImage) -> Item {
         let attachments = self.attachments_dir.clone();
@@ -977,6 +1012,7 @@ impl Owner {
         // The reducer drops the session's approvals; their waiters get no answer, a denial.
         self.asks.clear();
         self.allowed.clear();
+        self.take_back = false;
         let event = ThreadEvent::SessionEnded {
             session_id: running.session.id,
             reason,

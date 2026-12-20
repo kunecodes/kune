@@ -409,8 +409,18 @@ impl Client {
         self.request_as(command, cx, ok)
     }
 
-    pub fn interrupt(&self, thread_id: ThreadId, cx: &App) -> Task<Result<(), ClientError>> {
-        self.request_as(Command::Interrupt { thread_id }, cx, ok)
+    // `take_back`: withdraw the turn, its message with it, if the agent hasn't answered yet.
+    pub fn interrupt(
+        &self,
+        thread_id: ThreadId,
+        take_back: bool,
+        cx: &App,
+    ) -> Task<Result<(), ClientError>> {
+        let command = Command::Interrupt {
+            thread_id,
+            take_back,
+        };
+        self.request_as(command, cx, ok)
     }
 
     pub fn stop_thread(&self, thread_id: ThreadId, cx: &App) -> Task<Result<(), ClientError>> {

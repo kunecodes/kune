@@ -1229,22 +1229,49 @@ fn interrupting_before_the_thread_is_ready_ends_the_turn_here() {
 }
 
 #[test]
-fn an_interrupt_waits_for_codex_to_name_the_turn() {
+fn an_interrupt_waits_for_codex_to_start_the_turn() {
     let mut parser = ready();
     parser.send(
         ItemId::generate(),
         vec![ContentBlock::Text { text: "hi".into() }],
     );
     assert!(parser.interrupt().stdin.is_empty());
-    let started = parser.line(&line(
+    let named = parser.line(&line(
         json!({"id": 2, "result": {"turn": {"id": "turn-1"}}}),
     ));
+    assert!(named.stdin.is_empty(), "Codex would refuse it");
+    let started = parser.line(&line(turn_started("turn-1")));
     let interrupt = json(&started.stdin[0]);
     assert_eq!(interrupt["method"], "turn/interrupt");
     assert_eq!(
         interrupt["params"],
         json!({"threadId": "t1", "turnId": "turn-1"})
     );
+}
+
+fn turn_started(id: &str) -> Value {
+    json!({"method": "turn/started", "params": {"threadId": "t1", "turn": {"id": id}}})
+}
+
+#[test]
+fn a_message_taken_back_reverts_its_turn() {
+    let mut parser = ready();
+    let message = ItemId::generate();
+    let hi = || vec![ContentBlock::Text { text: "hi".into() }];
+    parser.send(message, hi());
+    parser.line(&line(turn_started("turn-1")));
+    parser.interrupt();
+    assert!(parser.forget().stdin.is_empty(), "its turn still runs");
+    parser.line(&line(
+        json!({"method": "turn/completed", "params": {"threadId": "t1", "turn": {"id": "turn-1", "status": "interrupted"}}}),
+    ));
+    let forgotten = sent(&parser.forget());
+    assert_eq!(forgotten[0]["method"], "thread/revert");
+    assert_eq!(
+        forgotten[0]["params"],
+        json!({"threadId": "t1", "beforeTurnId": "turn-1"})
+    );
+    assert!(parser.forget().stdin.is_empty(), "once");
 }
 
 #[test]
@@ -1574,6 +1601,7 @@ fn an_interrupt_stops_the_commands_still_running() {
         vec![ContentBlock::Text { text: "hi".into() }],
     );
     parser.line(&line(json!({"id": 2, "result": {"turn": {"id": "u1"}}})));
+    parser.line(&line(turn_started("u1")));
     let command = |id: &str, process: &str| json!({"method": "item/started", "params": {"threadId": "t1", "item": {"type": "commandExecution", "id": id, "command": "sleep 100", "processId": process, "status": "inProgress", "commandActions": []}}});
     parser.line(&line(command("e1", "p1")));
     parser.line(&line(command("e2", "p2")));

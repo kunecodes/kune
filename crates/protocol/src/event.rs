@@ -47,6 +47,11 @@ pub enum ThreadEvent {
         usage: Usage,
         at: Timestamp,
     },
+    // Added in 0.28. The user took its message back before the agent answered (see
+    // `Command::Interrupt`): the turn's items go.
+    TurnWithdrawn {
+        turn_id: TurnId,
+    },
     ItemStarted(Item),
     ItemCompleted(Item),
     ApprovalRequested(Approval),

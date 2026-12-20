@@ -168,6 +168,11 @@ pub enum HarnessInput {
         answers: Vec<Vec<String>>,
     },
     Interrupt,
+    // The last turn's message, which the user took back before the agent answered: the agent
+    // should forget it. Only sent between turns.
+    Forget {
+        message: ItemId,
+    },
     // Applies to the live session, turn or not; only ever one the harness offers.
     SetAccess(Access),
     Stop,

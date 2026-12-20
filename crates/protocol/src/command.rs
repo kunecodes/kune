@@ -84,6 +84,10 @@ pub enum Command {
     },
     Interrupt {
         thread_id: ThreadId,
+        // Added in 0.28. If the agent hasn't answered by the time it stops, the turn is
+        // withdrawn (`TurnWithdrawn`), its message with it.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        take_back: bool,
     },
     StopThread {
         thread_id: ThreadId,

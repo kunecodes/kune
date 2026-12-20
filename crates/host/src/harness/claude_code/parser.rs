@@ -102,7 +102,7 @@ impl Parser {
 
     pub fn send(&mut self, id: ItemId, content: Vec<ContentBlock>) -> Actions {
         let mut actions = Actions::default();
-        actions.stdin.push(wire::user_message(&content));
+        actions.stdin.push(wire::user_message(id, &content));
         let turn_id = self.turn(&mut actions).id;
         let item = Item {
             id,
@@ -212,6 +212,13 @@ impl Parser {
         turn.interrupted = true;
         let request_id = self.request_id();
         actions.stdin.push(wire::interrupt(&request_id));
+        actions
+    }
+
+    pub fn forget(&mut self, message: ItemId) -> Actions {
+        let mut actions = Actions::default();
+        let request_id = self.request_id();
+        actions.stdin.push(wire::rewind(&request_id, message));
         actions
     }
 
@@ -790,6 +797,7 @@ impl Protocol for Parser {
                 answers,
             } => self.resolve(approval_id, decision, answers),
             HarnessInput::Interrupt => self.interrupt(),
+            HarnessInput::Forget { message } => self.forget(message),
             HarnessInput::SetAccess(access) => self.set_access(access),
             HarnessInput::Stop => Actions::default(),
         }

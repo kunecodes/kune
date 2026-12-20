@@ -278,6 +278,34 @@ fn a_suggestion_lasts_until_the_next_turn() {
 }
 
 #[test]
+fn a_turn_is_unanswered_until_the_agent_shows_something() {
+    let mut state = ThreadState::new(THREAD);
+    let asked = |n, turn| {
+        let kind = ItemKind::UserMessage { content: vec![] };
+        item(n, turn, ItemStatus::Completed, kind)
+    };
+    let answer = |text: &str| {
+        let kind = ItemKind::AssistantMessage { text: text.into() };
+        item(3, TURN_2, ItemStatus::InProgress, kind)
+    };
+    assert_eq!(state.unanswered(TURN_1), None);
+    state.items = vec![asked(1, TURN_1), asked(2, TURN_2)];
+    assert_eq!(state.unanswered(TURN_2), Some(&asked(2, TURN_2)));
+    assert_eq!(state.unanswered(TURN_1), None, "not the last turn");
+
+    state.items.push(answer(""));
+    assert_eq!(state.unanswered(TURN_2), Some(&asked(2, TURN_2)));
+    state.items[2] = answer("Hi");
+    assert_eq!(state.unanswered(TURN_2), None);
+    state.items[2] = asked(3, TURN_2);
+    assert_eq!(state.unanswered(TURN_2), None, "two messages");
+
+    let withdrawn = ThreadEvent::TurnWithdrawn { turn_id: TURN_2 };
+    state.apply(Seq(1), &withdrawn).unwrap();
+    assert_eq!(state.items, [asked(1, TURN_1)]);
+}
+
+#[test]
 fn subagents_keep_their_items_apart_until_their_session_ends() {
     let mut state = ThreadState::new(THREAD);
     let mut seq = Seq::ZERO;
