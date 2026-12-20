@@ -262,6 +262,7 @@ mod tests {
             parent: None,
             unread: false,
             muted: false,
+            forked_from: None,
             hidden: None,
             config: Default::default(),
             created_at: Timestamp(1),

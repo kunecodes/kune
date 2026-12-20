@@ -74,7 +74,7 @@ Meanwhile `host/src/providers.rs: load` looks up which agents are installed and 
 ### Sending a message until its answer shows
 
 1. `thread_view/src/thread_view.rs: ThreadView::send` empties the composer (`take_outgoing`). While the agent works, the `follow_up` setting decides between queueing, steering and interrupting.
-2. `try_send`: a draft first becomes a thread (`Client::create_thread`, `become_thread`), then `Client::send_message`. The view picks both IDs, so `retry` can't send twice.
+2. `try_send`: a draft first becomes a thread (`Client::create_thread`, or `fork_thread` if it continues one; then `become_thread`), then `Client::send_message`. The view picks both IDs, so `retry` can't send twice.
 3. `client.rs: request` sends it and waits for the `Response` with its `RequestId`.
 4. `host/src/connection.rs: serve` → `policy.rs: check` → `commands.rs: handle` → `Core::owner` → the thread's `Owner::command` in `host/src/thread.rs`.
 5. `Owner::start_session` takes the agent started while the user typed, or starts one (`warm.rs: take_or_launch` → `Harness::start`). The early start is `ThreadView::prepare` → `PrepareSession` → `warm.rs: prepare`.
@@ -84,6 +84,8 @@ Meanwhile `host/src/providers.rs: load` looks up which agents are installed and 
 9. `ThreadView::on_store_event` marks rows dirty; `sync_blocks` turns items into rows (`blocks.rs: blocks`) and splices the list; `timeline.rs: render_block` draws them.
 
 The reply to `SendMessage` only says the host took it. Everything on screen comes from events.
+
+If the agent wasn't there for all of the conversation, because the thread went to another model or continues another thread, `Owner::hand_off` sends what it missed along with the message: [a handoff](crates/host.md#a-handoff).
 
 ### An approval
 
@@ -128,7 +130,7 @@ In order. The compiler finds most of the matches you miss; the steps it can't fi
 3. Who emits it: the parsers under `host/src/harness/`, or `host/src/thread.rs`.
 4. `client/src/thread_store.rs: apply_event`: which `ThreadStoreEvent` it becomes.
 5. `thread_view/src/blocks.rs` (how it groups), `timeline.rs: render_block` (how it looks), `tools.rs` (a tool call's words). **`ThreadView::row_text`, for copying.**
-6. `mcp/src/tools.rs: entry`, what other agents see of it in `read_thread`.
+6. `mcp/src/tools.rs: entry`, what other agents see of it in `read_thread`, and `host/src/handoff.rs`, what an agent taking over is told of it.
 
 A host event instead: `HostEvent`, `HostState::apply`, `Core::emit`, `client/src/host_store.rs`, then its subscribers in `sidebar`, `workspace`, `notifications` and `project_icon`.
 

@@ -5,6 +5,7 @@ mod config;
 mod connection;
 mod error;
 mod files;
+mod handoff;
 mod harness;
 mod host;
 mod images;

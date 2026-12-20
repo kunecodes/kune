@@ -47,6 +47,7 @@ pub fn session() -> Session {
         harness: HarnessId::CLAUDE_CODE,
         harness_session_id: Some("b2f1c0de".into()),
         model: Some("claude-opus-5-5".into()),
+        picked_model: None,
         started_at: at(0),
         ended_at: None,
         end_reason: None,

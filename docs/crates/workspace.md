@@ -19,7 +19,7 @@ A tab's content is always a `ThreadView` from [`thread_view`](thread_view.md), w
 - the sidebar, through `Sidebar::open_thread`, which first unhides a hidden thread;
 - the palette, in `PaletteView::confirm`;
 - a notification and an archived thread in the settings, both in `AppShell`;
-- the header and bar of a subagent's view, through `ThreadViewEvent::OpenThread` and `on_view_event`.
+- the header and bar of a subagent's view, and the first row of a thread that continues another, through `ThreadViewEvent::OpenThread` and `on_view_event`.
 
 It activates the tab already showing the thread, or one showing a subagent of it (which goes back to the thread), else uses the active tab, or a new one with `new_tab`. `open_subagent` (from `ThreadViewEvent::OpenSubagent`) and `open_draft` work alike. Links in messages go to the browser (in [`markdown`](markdown.md)); no URL opens a thread.
 
@@ -32,6 +32,8 @@ Underneath, `open_tab` adds a tab and `navigate` changes the active one: it push
 3. `on_view_event` calls `changed`, which saves the tabs and, for the active tab, emits `WorkspaceEvent::ActiveTabChanged`, on which the sidebar selects the new row.
 
 `ThreadViewEvent::Moved` (the project picker moved the draft) takes the same path.
+
+**Continuing a thread.** `continue_thread` opens a draft in a new tab and calls `ThreadView::continue_from` on it. It comes from `ThreadViewEvent::Continue` with a turn, or from the sidebar's menu without one, which then loads the thread and takes the last turn that's over.
 
 **History.** `go_back` and `go_forward` call `travel`, which skips locations that no longer exist. A tab keeps two views besides the one shown: `draft`, which may still be sending, and `thread` while it shows one of its subagents, so that going back finds what was typed and queued.
 

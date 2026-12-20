@@ -235,6 +235,19 @@ pub(super) struct ResultLine {
     pub total_cost_usd: Option<f64>,
     #[serde(default)]
     pub model_usage_since_last_result: Option<HashMap<String, ModelUsage>>,
+    #[serde(default)]
+    pub startup_failure_reason: Option<String>,
+    #[serde(default)]
+    pub errors: Vec<Value>,
+}
+
+impl ResultLine {
+    // `--resume` named a conversation Claude doesn't have (any more).
+    pub fn conversation_missing(&self) -> bool {
+        self.startup_failure_reason.as_deref() == Some("resume_target_not_found")
+            || (self.errors.iter().filter_map(Value::as_str))
+                .any(|error| error.starts_with("No conversation found with session ID"))
+    }
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -350,12 +363,21 @@ pub(super) fn questions(input: &Value) -> Vec<Question> {
 
 // Attached images go first, as image blocks Claude sees; every attachment is also listed by
 // path after the text, so Claude can open or reuse it.
-// Claude keeps `id` as the message's own, so `rewind` can name it.
-pub(super) fn user_message(id: ItemId, content: &[ContentBlock]) -> String {
+// Claude keeps `id` as the message's own, so `rewind` can name it. `history` is a block of its
+// own before the rest: a `/name` that starts the next one still runs.
+pub(super) fn user_message(
+    id: ItemId,
+    content: &[ContentBlock],
+    history: Option<String>,
+) -> String {
+    let mut blocks = user_content(content);
+    if let (Some(history), Some(blocks)) = (history, blocks.as_array_mut()) {
+        blocks.insert(0, json!({ "type": "text", "text": history }));
+    }
     json!({
         "type": "user",
         "uuid": id,
-        "message": { "role": "user", "content": user_content(content) },
+        "message": { "role": "user", "content": blocks },
     })
     .to_string()
 }
@@ -517,7 +539,7 @@ mod tests {
             ),
         ];
         let line: Value =
-            serde_json::from_str(&user_message(ItemId::generate(), &content)).unwrap();
+            serde_json::from_str(&user_message(ItemId::generate(), &content, None)).unwrap();
         let blocks = line["message"]["content"].as_array().unwrap();
         assert_eq!(blocks.len(), 3);
         assert_eq!(blocks[0]["type"], "image");
@@ -554,7 +576,7 @@ mod tests {
             },
         ];
         let line: Value =
-            serde_json::from_str(&user_message(ItemId::generate(), &content)).unwrap();
+            serde_json::from_str(&user_message(ItemId::generate(), &content, None)).unwrap();
         let blocks = line["message"]["content"].as_array().unwrap();
         assert_eq!(blocks.len(), 1);
         assert_eq!(blocks[0]["text"], "/review check @src/a.rs now\nthanks");
@@ -570,7 +592,7 @@ mod tests {
             size: 5,
         })];
         let line: Value =
-            serde_json::from_str(&user_message(ItemId::generate(), &content)).unwrap();
+            serde_json::from_str(&user_message(ItemId::generate(), &content, None)).unwrap();
         let blocks = line["message"]["content"].as_array().unwrap();
         assert_eq!(blocks.len(), 1);
         assert_eq!(blocks[0]["text"], "Attached files:\n- /nowhere/gone.png");

@@ -14,6 +14,7 @@ use tokio::sync::broadcast;
 
 use crate::{
     HostError, Store, StoreError,
+    handoff::{Agent, Inherited},
     harness::{AutoCompact, Harness},
     providers::ActiveSignIn,
     secrets::Secrets,
@@ -23,6 +24,26 @@ use crate::{
 };
 
 const EVENT_CAPACITY: usize = 256;
+// How many threads back one continued from another, and so on, is told of.
+const MAX_INHERITED: usize = 8;
+
+// What a thread's next message runs on.
+pub(crate) struct Setup {
+    pub harness_id: HarnessId,
+    pub harness: Option<Arc<dyn Harness>>,
+    // Fitted to the harness.
+    pub config: RunConfig,
+    pub auto_compact: AutoCompact,
+}
+
+impl Setup {
+    pub fn agent(&self) -> Agent {
+        Agent {
+            harness: self.harness_id.clone(),
+            model: self.config.model.clone(),
+        }
+    }
+}
 
 pub(crate) struct Core {
     pub store: Store,
@@ -100,12 +121,48 @@ impl Core {
         }
     }
 
-    pub fn run_config(&self, thread_id: ThreadId) -> Option<RunConfig> {
-        let thread = self.state.threads.iter().find(|t| t.id == thread_id)?;
-        Some(match self.harnesses.get(&thread.harness) {
-            Some(harness) => harness.info().fit(&thread.config),
-            None => thread.config.clone(),
+    pub fn thread(&self, thread_id: ThreadId) -> Option<&Thread> {
+        self.state.threads.iter().find(|t| t.id == thread_id)
+    }
+
+    pub fn setup(&self, thread_id: ThreadId) -> Option<Setup> {
+        let thread = self.thread(thread_id)?;
+        let harness = self.harness(&thread.harness);
+        Some(Setup {
+            config: match &harness {
+                Some(harness) => harness.info().fit(&thread.config),
+                None => thread.config.clone(),
+            },
+            harness,
+            harness_id: thread.harness.clone(),
+            auto_compact: self.auto_compact(&thread.harness),
         })
+    }
+
+    // What a thread made with `ForkThread` continues, as far as it's still there.
+    pub fn inherited(&self, thread_id: ThreadId) -> Result<Option<Inherited>, StoreError> {
+        let mut chain = Vec::new();
+        let mut next = self.thread(thread_id);
+        while let Some(thread) = next
+            && let Some(from) = thread.forked_from
+            && let Some(source) = self.thread(from.thread_id)
+            && chain.len() < MAX_INHERITED
+        {
+            chain.push((thread, from.turn_id, source));
+            next = Some(source);
+        }
+        let mut inherited: Option<Inherited> = None;
+        for (thread, turn, source) in chain.into_iter().rev() {
+            let folder = |thread: &Thread| thread.worktree.as_ref().map(|tree| tree.path.clone());
+            inherited = Some(Inherited::new(
+                inherited.map_or_else(Vec::new, |earlier| earlier.parts),
+                self.store.thread_state(source.id)?,
+                turn,
+                source.harness.clone(),
+                folder(thread) == folder(source),
+            ));
+        }
+        Ok(inherited)
     }
 
     /// Call once the change is in the store, so no client sees what a crash would lose.
@@ -215,6 +272,7 @@ impl Core {
             cwd: project.root.as_path().to_owned(),
             attachments_dir: self.attachments_dir.clone(),
             resume: None,
+            fork: false,
             mcp: self.mcp.clone(),
             suggest,
         })
@@ -245,8 +303,6 @@ impl Core {
         let spec = OwnerSpec {
             thread_id,
             project_id: thread.project_id,
-            harness_id: thread.harness.clone(),
-            harness: self.harnesses.get(&thread.harness).cloned(),
             cwd,
             status: thread.status,
             attachments_dir: self.attachments_dir.clone(),

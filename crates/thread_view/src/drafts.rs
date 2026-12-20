@@ -8,7 +8,7 @@ use std::{
 
 use client::{ProjectRef, ThreadRef};
 use gpui::{App, AppContext, Context, Entity, Global, SharedString, Task};
-use protocol::{ContentBlock, HarnessId, RunConfig, WorktreeBase};
+use protocol::{ContentBlock, ForkedFrom, HarnessId, RunConfig, WorktreeBase};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
@@ -61,6 +61,7 @@ pub(crate) struct Start {
     pub harness: HarnessId,
     pub worktree: Option<WorktreeBase>,
     pub config: RunConfig,
+    pub from: Option<ForkedFrom>,
 }
 
 #[derive(Clone)]
@@ -122,8 +123,12 @@ impl Drafts {
         self.kept.contains_key(&key)
     }
 
+    // `None` for one with nothing written on it, kept only for the thread it continues.
     pub fn summary(&self, id: DraftId) -> Option<DraftSummary> {
         let kept = self.kept.get(&DraftKey::New(id))?;
+        if kept.outgoing.is_empty() {
+            return None;
+        }
         let start = kept.start.as_ref()?;
         let title: String = kept.outgoing.preview().chars().take(TITLE_CHARS).collect();
         Some(DraftSummary {
@@ -218,6 +223,7 @@ impl Drafts {
                     harness: start.harness.clone(),
                     worktree: start.worktree.clone(),
                     config: start.config.clone(),
+                    from: start.from,
                     content,
                 }),
                 (DraftKey::Thread(thread), _) => saved.threads.push(SavedThread {
@@ -270,6 +276,7 @@ impl Drafts {
                 harness: new.harness,
                 worktree: new.worktree,
                 config: new.config,
+                from: new.from,
             });
             (this.kept).insert(DraftKey::New(new.id), Kept { outgoing, start });
         }
@@ -301,6 +308,8 @@ struct SavedNew {
     worktree: Option<WorktreeBase>,
     #[serde(default)]
     config: RunConfig,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    from: Option<ForkedFrom>,
     content: Vec<ContentBlock>,
 }
 
@@ -312,7 +321,7 @@ struct SavedThread {
 
 #[cfg(test)]
 mod tests {
-    use protocol::{Attachment, AttachmentKind, DeviceId, ProjectId, ThreadId};
+    use protocol::{Attachment, AttachmentKind, DeviceId, ProjectId, ThreadId, TurnId};
 
     use super::*;
 
@@ -341,6 +350,10 @@ mod tests {
                 model: Some("opus".into()),
                 ..RunConfig::default()
             },
+            from: Some(ForkedFrom {
+                thread_id: ThreadId::generate(),
+                turn_id: TurnId::generate(),
+            }),
         };
         let written = [
             ContentBlock::Text {

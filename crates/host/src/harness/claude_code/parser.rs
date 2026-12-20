@@ -103,9 +103,14 @@ impl Parser {
         }
     }
 
-    pub fn send(&mut self, id: ItemId, content: Vec<ContentBlock>) -> Actions {
+    pub fn send(
+        &mut self,
+        id: ItemId,
+        content: Vec<ContentBlock>,
+        history: Option<String>,
+    ) -> Actions {
         let mut actions = Actions::default();
-        actions.stdin.push(wire::user_message(id, &content));
+        (actions.stdin).push(wire::user_message(id, &content, history));
         let turn_id = self.turn(&mut actions).id;
         let item = Item {
             id,
@@ -123,7 +128,7 @@ impl Parser {
     // next turn.
     pub fn steer(&mut self, id: ItemId, content: Vec<ContentBlock>) -> Actions {
         if self.turn.is_none() {
-            return self.send(id, content);
+            return self.send(id, content, None);
         }
         let mut actions = Actions::default();
         let sent = wire::user_content(&content);
@@ -572,6 +577,10 @@ impl Parser {
     }
 
     fn result(&mut self, result: ResultLine, actions: &mut Actions) {
+        if result.conversation_missing() {
+            actions.outputs.push(HarnessOutput::Lost);
+            return;
+        }
         let cost_usd = self.turn_cost(&result);
         let Some(turn) = self.turn.take() else {
             return;
@@ -795,7 +804,11 @@ impl Parser {
 impl Protocol for Parser {
     fn input(&mut self, input: HarnessInput) -> Actions {
         match input {
-            HarnessInput::UserMessage { id, content } => self.send(id, content),
+            HarnessInput::UserMessage {
+                id,
+                content,
+                history,
+            } => self.send(id, content, history),
             HarnessInput::Steer { id, content } => self.steer(id, content),
             HarnessInput::ResolveApproval {
                 approval_id,

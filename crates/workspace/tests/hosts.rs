@@ -926,3 +926,71 @@ async fn a_draft_moves_to_another_host_with_what_it_holds(cx: &mut TestAppContex
     });
     setup.shutdown().await;
 }
+
+#[gpui::test]
+async fn a_thread_continues_in_a_draft_of_its_own(cx: &mut TestAppContext) {
+    let setup = setup(TabsState::default(), cx).await;
+    cx.update(|cx| cx.set_reduce_motion(true));
+    let (workspace, cx) = open_workspace(cx);
+    let thread = create_thread(setup.local, cx).await;
+    let continue_it = |cx: &mut VisualTestContext| {
+        workspace.update_in(cx, |workspace, window, cx| {
+            workspace.continue_thread(thread, None, window, cx)
+        });
+    };
+    let client = cx.update(|_, cx| Client::for_host(thread.host, cx).unwrap());
+    let store = cx.update(|_, cx| client.open_thread(thread.thread, cx));
+    cx.condition(&store, |store, _| !store.is_loading()).await;
+    let tabs = locations(&workspace, cx).len();
+    continue_it(cx);
+    cx.run_until_parked();
+    assert_eq!(locations(&workspace, cx).len(), tabs, "nothing said yet");
+
+    workspace.update_in(cx, |workspace, window, cx| {
+        workspace.open_thread(thread, true, window, cx);
+        workspace.focus_active(window, cx);
+    });
+    cx.run_until_parked();
+    cx.simulate_input("Hello");
+    cx.simulate_keystrokes("enter");
+    cx.condition(&store, |store, _| {
+        store.items().len() == 2 && store.active_turn().is_none()
+    })
+    .await;
+    let before = locations(&workspace, cx);
+    continue_it(cx);
+    cx.run_until_parked();
+    let after = locations(&workspace, cx);
+    assert_eq!(after, [&before[..], &[draft(setup.local)]].concat());
+    let continues = |cx: &mut VisualTestContext| {
+        workspace.read_with(cx, |workspace, cx| {
+            !(workspace.active_tab().unwrap().view().read(cx)).is_blank(cx)
+        })
+    };
+    assert!(continues(cx));
+    let drafts = cx.update(|_, cx| Drafts::global(cx));
+    drafts.read_with(cx, |drafts, _| {
+        assert_eq!(drafts.new_threads().count(), 0, "nothing written on it")
+    });
+
+    workspace.update_in(cx, |workspace, window, cx| {
+        workspace.close_active_tab(window, cx);
+        workspace.reopen_tab(window, cx);
+    });
+    cx.run_until_parked();
+    assert_eq!(locations(&workspace, cx), after);
+    assert!(continues(cx), "it still knows what it continues");
+
+    cx.simulate_input("Go on");
+    cx.simulate_keystrokes("enter");
+    let host = client.host_store();
+    cx.condition(&host, |store, _| {
+        let threads = store.threads(setup.local.project).active;
+        (threads.iter()).any(|t| {
+            t.forked_from
+                .is_some_and(|from| from.thread_id == thread.thread)
+        })
+    })
+    .await;
+    setup.shutdown().await;
+}

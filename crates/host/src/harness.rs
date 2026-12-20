@@ -127,6 +127,8 @@ pub struct StartOptions {
     // Other folders the agent may read and write without asking, like the attachments.
     pub add_dirs: Vec<PathBuf>,
     pub resume: Option<String>,
+    // Go on in a copy of the conversation to `resume`, leaving that one as it is.
+    pub fork: bool,
     pub config: RunConfig,
     // Kune's own MCP server, for the agent; valid while the session runs.
     pub mcp: Option<mcp::Endpoint>,
@@ -167,6 +169,9 @@ pub enum HarnessInput {
     UserMessage {
         id: ItemId,
         content: Vec<ContentBlock>,
+        // What the agent missed of the conversation, to read before the message. Not part of the
+        // message's item.
+        history: Option<String>,
     },
     // A message for the running turn, which the agent reads after its next tool call; its item
     // goes in that turn. Only sent while a turn runs.
@@ -206,6 +211,9 @@ pub enum HarnessOutput {
         harness_session_id: Option<String>,
         model: Option<String>,
     },
+    // The conversation it was to resume or copy is gone. The host drops the session and starts
+    // another, so nothing after it matters.
+    Lost,
     /// The last output of a session.
     Exited(EndReason),
 }

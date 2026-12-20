@@ -14,15 +14,15 @@ use gpui::{
 use link_preview::LinkPreview;
 use markdown::{ImageLink, Markdown, MarkdownStyle, render_markdown_in};
 use protocol::{
-    Attachment, Compaction, ContentBlock, HarnessId, Item, ItemId, ItemKind, ItemStatus,
-    SubagentState, Timestamp, ToolCall, ToolKind, TurnId,
+    Attachment, Compaction, ContentBlock, Handoff, HandoffReason, HarnessId, HarnessInfo, Item,
+    ItemId, ItemKind, ItemStatus, SubagentState, Timestamp, ToolCall, ToolKind, TurnId,
 };
 use settings::{Settings, TimeFormat};
 use theme::ActiveTheme;
 use ui::{
     Button, ButtonSize, ButtonVariant, Color, Icon, IconName, IconSize, LabeledDivider, MONOSPACE,
     MarkSpinner, MarkSpinnerMode, Shimmer, Text, TextSelection, TextSize, Tooltip, TooltipExt,
-    keep_press, relative_time,
+    harness_icon, keep_press, relative_time,
 };
 
 use crate::{
@@ -52,13 +52,21 @@ const CARD_HEIGHT: Pixels = px(200.);
 // Calls quicker than this don't say how long they took.
 const SLOW_MS: i64 = 3000;
 const FILES_SHOWN: usize = 3;
+const SOURCE_CHARS: usize = 32;
+const HANDOFF: &str = "Context handoff";
 
 /// What the rows read besides their own item: the thread around them.
 pub(crate) struct Timeline<'a> {
     pub items: &'a [Item],
     // The whole thread's, whichever items these are.
     pub subagents: &'a [SubagentState],
+    /// The one these rows are from; a thread can go to another.
     pub harness: Option<&'a HarnessId>,
+    pub harnesses: &'a [HarnessInfo],
+    /// The title of the thread this one continues, if that's still there.
+    pub source: Option<&'a str>,
+    /// Whether a new thread can go on from an answer.
+    pub continues: bool,
     /// The thread's worktree's branch, once there is one.
     pub branch: Option<&'a str>,
     pub open: &'a Folds,
@@ -155,7 +163,8 @@ pub(crate) fn is_line(block: &Block, items: &[Item], subagents: &[SubagentState]
         Block::Worked { .. }
         | Block::Footer { .. }
         | Block::Interrupted(_)
-        | Block::Worktree(_) => false,
+        | Block::Worktree(_)
+        | Block::Source => false,
     }
 }
 
@@ -177,6 +186,7 @@ pub(crate) fn render_block(
                 ItemKind::ToolCall(call) => tool_call(item, call, markdown, timeline, cx),
                 ItemKind::Error { message } => error_banner(message, cx),
                 ItemKind::Compaction(compaction) => compaction_marker(item, compaction),
+                ItemKind::Handoff(handoff) => handoff_marker(item, handoff, timeline),
                 ItemKind::Unknown => div().into_any_element(),
             }
         }
@@ -206,6 +216,7 @@ pub(crate) fn render_block(
                 .icon_size(IconSize::XSmall),
         ),
         Block::Worktree(_) => worktree_marker(timeline.branch),
+        Block::Source => source_marker(timeline, cx),
         Block::Status(_) => match timeline.status {
             Some(status) => turn_status(status, timeline.elapsed, cx),
             None => div().into_any_element(),
@@ -235,6 +246,92 @@ fn compaction_marker(item: &Item, compaction: &Compaction) -> AnyElement {
         }
     }
     timeline_marker(divider)
+}
+
+fn handoff_marker(item: &Item, handoff: &Handoff, timeline: &Timeline) -> AnyElement {
+    let divider = LabeledDivider::new(format!("handoff-{}", item.id), HANDOFF)
+        .icon(IconName::Transfer)
+        .detail_element(handoff_models(handoff, timeline));
+    let divider = match handoff.reason {
+        HandoffReason::Lost => divider.detail("its session was gone"),
+        _ => divider,
+    };
+    div()
+        .debug_selector(|| "handoff".into())
+        .child(timeline_marker(divider))
+        .into_any_element()
+}
+
+// Whose the conversation was and is now, once if that's the same.
+fn handoff_models(handoff: &Handoff, timeline: &Timeline) -> AnyElement {
+    let from = model_mark(&handoff.from, handoff.from_model.as_deref(), timeline);
+    let to = model_mark(&handoff.to, handoff.to_model.as_deref(), timeline);
+    let moved = (&handoff.from, &handoff.from_model) != (&handoff.to, &handoff.to_model);
+    div()
+        .flex()
+        .items_center()
+        .gap(px(6.))
+        .when(moved, |this| {
+            this.child(from).child(
+                Icon::new(IconName::ArrowRight)
+                    .icon_size(IconSize::XSmall)
+                    .color(Color::Muted),
+            )
+        })
+        .child(to)
+        .into_any_element()
+}
+
+// The model with its harness's mark. The harness's name if it isn't known which it was.
+fn model_mark(harness: &HarnessId, model: Option<&str>, timeline: &Timeline) -> impl IntoElement {
+    let info = timeline.harnesses.iter().find(|info| info.id == *harness);
+    let label = match model {
+        Some(id) => (info.and_then(|info| info.models.iter().find(|model| model.id == id)))
+            .map_or_else(|| id.to_owned(), |model| model.label.clone()),
+        None => info.map_or_else(|| harness.to_string(), |info| info.name.clone()),
+    };
+    div()
+        .flex()
+        .items_center()
+        .gap(px(5.))
+        .children(harness_icon(harness.as_str()).map(|icon| icon.icon_size(IconSize::XSmall)))
+        .child(label)
+}
+
+// A click opens the thread this one continues.
+fn source_marker(timeline: &Timeline, cx: &Context<ThreadView>) -> AnyElement {
+    let from = match timeline.source {
+        Some(title) => format!("from {}", shorten(title, SOURCE_CHARS)),
+        None => "from a deleted thread".to_owned(),
+    };
+    let handoff = timeline.items.iter().find_map(|item| match &item.kind {
+        ItemKind::Handoff(handoff) if handoff.reason == HandoffReason::Forked => Some(handoff),
+        _ => None,
+    });
+    let mut divider = LabeledDivider::new("source", HANDOFF)
+        .icon(IconName::Transfer)
+        .detail(from);
+    if let Some(handoff) = handoff {
+        divider = divider.detail_element(handoff_models(handoff, timeline));
+    }
+    div()
+        .id("source-thread")
+        .debug_selector(|| "source-thread".into())
+        .when(timeline.source.is_some(), |this| {
+            keep_press(this)
+                .cursor_pointer()
+                .hover(|style| style.opacity(0.75))
+                .on_click(cx.listener(|this, _, _, cx| this.open_source(cx)))
+        })
+        .child(timeline_marker(divider))
+        .into_any_element()
+}
+
+fn shorten(text: &str, max: usize) -> String {
+    match text.char_indices().nth(max) {
+        Some((end, _)) => format!("{}…", text[..end].trim_end()),
+        None => text.to_owned(),
+    }
 }
 
 fn worktree_marker(branch: Option<&str>) -> AnyElement {
@@ -289,12 +386,26 @@ fn footer(
         .items_center()
         .gap(px(2.))
         .child(copy)
+        .children((timeline.continues).then(|| continue_button(turn, cx)))
         .child(message_time(at, cx));
     fade_in(
         format!("answer-{turn}-actions"),
         timeline.actions_shown(key),
         actions,
     )
+}
+
+fn continue_button(turn: TurnId, cx: &Context<ThreadView>) -> AnyElement {
+    let button = Button::new(ElementId::Name(format!("continue-{turn}").into()))
+        .icon(IconName::Continue)
+        .size(ButtonSize::Small)
+        .variant(ButtonVariant::Ghost)
+        .with_tooltip(Tooltip::new("Continue in a new thread"))
+        .on_click(cx.listener(move |this, _, _, cx| this.continue_elsewhere(turn, cx)));
+    div()
+        .debug_selector(move || format!("continue-{turn}"))
+        .child(keep_press(button))
+        .into_any_element()
 }
 
 fn message_time(at: Timestamp, cx: &App) -> impl IntoElement {

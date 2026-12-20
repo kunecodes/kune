@@ -17,8 +17,8 @@ use host::{FakeHarness, Host, HostConfig};
 use identity::Identity;
 use protocol::{
     Access, AttachmentKind, ClientMessage, Command, ContentBlock, DEFAULT_THREAD_TITLE, Effort,
-    HarnessId, HostMessage, ItemKind, ItemStatus, Project, RunConfig, Skill, SkillScope, ToolCall,
-    ToolKind,
+    ForkedFrom, HarnessId, HostMessage, ItemKind, ItemStatus, Project, RunConfig, Skill,
+    SkillScope, ToolCall, ToolKind,
 };
 use settings::{DeviceSettings, FollowUp, IdleCompact, Settings, SyncedSettings};
 use tempfile::TempDir;
@@ -108,12 +108,12 @@ async fn setup(harness: FakeHarness, cx: &mut TestAppContext) -> Setup {
 }
 
 async fn setup_with(harness: FakeHarness, cut: Option<Cut>, cx: &mut TestAppContext) -> Setup {
-    setup_in(tempfile::tempdir().unwrap(), harness, cut, cx).await
+    setup_in(tempfile::tempdir().unwrap(), [harness], cut, cx).await
 }
 
 async fn setup_in(
     dir: TempDir,
-    harness: FakeHarness,
+    harnesses: impl IntoIterator<Item = FakeHarness>,
     cut: Option<Cut>,
     cx: &mut TestAppContext,
 ) -> Setup {
@@ -130,7 +130,8 @@ async fn setup_in(
         name: "test host".into(),
         local: true,
     };
-    let config = HostConfig::new(identity, dir.path().join("host.db")).harness(harness);
+    let config = HostConfig::new(identity, dir.path().join("host.db"));
+    let config = (harnesses.into_iter()).fold(config, HostConfig::harness);
     let host = Arc::new(Host::start(config).unwrap());
     cx.update(|cx| {
         settings::init_in_memory(SyncedSettings::default(), DeviceSettings::default(), cx);
@@ -1620,7 +1621,7 @@ async fn shown_images_sit_in_the_timeline_and_open_in_the_viewer(cx: &mut TestAp
     };
     let calls = vec![show("wide.svg", 1200, 400), show("tall.svg", 400, 1440)];
     let harness = FakeHarness::with_reply("Working").calling(calls).holding();
-    let setup = setup_in(dir, harness, None, cx).await;
+    let setup = setup_in(dir, [harness], None, cx).await;
     let (setup, view, store, thread_id, cx) = run_thread(setup, 4, cx).await;
     cx.update(|_, cx| cx.set_reduce_motion(true));
     let tiles: Vec<&str> = store.read_with(cx, |store, _| {
@@ -1677,7 +1678,8 @@ async fn images_in_a_message_show_where_they_are(cx: &mut TestAppContext) {
          ![gone](gone.svg) ![secret](../secret.svg)",
         absolute.display()
     );
-    let setup = setup_in(dir, FakeHarness::with_reply(reply).holding(), None, cx).await;
+    let harness = FakeHarness::with_reply(reply).holding();
+    let setup = setup_in(dir, [harness], None, cx).await;
     let (setup, view, store, _, cx) = run_thread(setup, 2, cx).await;
     cx.update(|_, cx| cx.set_reduce_motion(true));
     cx.condition(&store, |store, _| match &store.items()[1].kind {
@@ -2694,5 +2696,146 @@ async fn a_subagents_row_opens_its_own_timeline(cx: &mut TestAppContext) {
         view.subagent_status(cx) == protocol::ThreadStatus::Idle
     })
     .await;
+    setup.host.shutdown().await;
+}
+
+// A thread titled "Fix the tests" whose one message the fake agent answered, with another agent
+// to go to.
+async fn answered_thread(
+    cx: &mut TestAppContext,
+) -> (
+    Setup,
+    Arc<host::FakeSessions>,
+    gpui::Entity<ThreadView>,
+    &mut VisualTestContext,
+) {
+    let other = FakeHarness::with_reply("Mine now").with_id("other");
+    let sessions = other.sessions();
+    let harnesses = [FakeHarness::with_reply("On it"), other];
+    let setup = setup_in(tempfile::tempdir().unwrap(), harnesses, None, cx).await;
+    cx.update(|cx| cx.set_reduce_motion(true));
+    let project = setup.project.id;
+    let (view, cx) = cx.add_window_view(|window, cx| {
+        let client = Client::local(cx);
+        ThreadView::draft(client, project, FakeHarness::id(), false, window, cx)
+    });
+    view.update_in(cx, |view, window, cx| view.focus_composer(window, cx));
+    cx.simulate_input("Fix the tests");
+    cx.simulate_keystrokes("enter");
+    cx.condition(&view, |view, _| view.thread_id().is_some())
+        .await;
+    answered(&view, 2, cx).await;
+    let host_store = cx.update(|_, cx| Client::local(cx).host_store());
+    let thread = view.read_with(cx, |view, _| view.thread_id().unwrap());
+    cx.condition(&host_store, |store, _| {
+        store.thread(thread).unwrap().title == "Fix the tests"
+    })
+    .await;
+    (setup, sessions, view, cx)
+}
+
+async fn answered(view: &gpui::Entity<ThreadView>, items: usize, cx: &mut VisualTestContext) {
+    let store = view.read_with(cx, |view, _| view.store().unwrap().clone());
+    cx.condition(&store, |store, _| {
+        store.items().len() == items && store.active_turn().is_none()
+    })
+    .await;
+}
+
+#[cfg(debug_assertions)]
+#[gpui::test]
+async fn a_thread_goes_on_with_another_agent(cx: &mut TestAppContext) {
+    let (setup, sessions, view, cx) = answered_thread(cx).await;
+    let host_store = cx.update(|_, cx| Client::local(cx).host_store());
+    let thread = view.read_with(cx, |view, _| view.thread_id().unwrap());
+    let default = cx.update(|_, cx| cx.settings().default_harness.clone());
+
+    let other = HarnessId::new("other");
+    view.update(cx, |view, cx| {
+        view.pick_model(other.clone(), RunConfig::default(), cx)
+    });
+    cx.condition(&host_store, |store, _| {
+        store.thread(thread).unwrap().harness == other
+    })
+    .await;
+    let now = cx.update(|_, cx| cx.settings().default_harness.clone());
+    assert_eq!(now, default, "only drafts pick the default agent");
+    assert!(cx.debug_bounds("handoff").is_none());
+
+    cx.simulate_input("And now?");
+    cx.simulate_keystrokes("enter");
+    answered(&view, 5, cx).await;
+    wait_for_bounds("handoff", cx);
+    let told = sessions.histories()[0].clone().unwrap();
+    assert!(told.contains("Fix the tests") && told.contains("On it"));
+    setup.host.shutdown().await;
+}
+
+#[cfg(debug_assertions)]
+#[gpui::test]
+async fn an_answer_goes_on_in_a_new_thread(cx: &mut TestAppContext) {
+    let (setup, sessions, view, cx) = answered_thread(cx).await;
+    let store = view.read_with(cx, |view, _| view.store().unwrap().clone());
+    let from = ForkedFrom {
+        thread_id: view.read_with(cx, |view, _| view.thread_id().unwrap()),
+        turn_id: store.read_with(cx, |store, _| store.last_finished_turn().unwrap()),
+    };
+    let source = cx.update(|_, cx| Client::local(cx).thread_ref(from.thread_id));
+    let events = Rc::new(RefCell::new(Vec::new()));
+    let listen = |view: &gpui::Entity<ThreadView>, cx: &mut VisualTestContext| {
+        let events = events.clone();
+        cx.update(|_, cx| {
+            cx.subscribe(view, move |_, event: &ThreadViewEvent, _| {
+                events.borrow_mut().push(*event)
+            })
+        })
+    };
+    let _first = listen(&view, cx);
+    let button = format!("continue-{}", from.turn_id).leak();
+    let button = wait_for_bounds(button, cx);
+    cx.simulate_click(button.center(), Default::default());
+    assert_eq!(
+        events.take(),
+        [ThreadViewEvent::Continue(source, from.turn_id)]
+    );
+
+    let project = setup.project.id;
+    let (draft, cx) = cx.add_window_view(|window, cx| {
+        let client = Client::local(cx);
+        ThreadView::draft(client, project, HarnessId::new("none"), true, window, cx)
+    });
+    draft.update_in(cx, |view, window, cx| {
+        view.continue_from(from, cx);
+        assert!(!view.is_blank(cx));
+        view.focus_composer(window, cx);
+    });
+    let remove = wait_for_bounds("source-remove", cx);
+    cx.simulate_click(remove.center(), Default::default());
+    wait_until_gone("source-remove", cx);
+    draft.update(cx, |view, cx| {
+        assert!(view.is_blank(cx));
+        view.continue_from(from, cx);
+        view.pick_model(HarnessId::new("other"), RunConfig::default(), cx);
+    });
+    cx.simulate_input("Now the docs");
+    cx.simulate_keystrokes("enter");
+    cx.condition(&draft, |view, _| view.thread_id().is_some())
+        .await;
+    answered(&draft, 3, cx).await;
+    let host_store = cx.update(|_, cx| Client::local(cx).host_store());
+    let forked = draft.read_with(cx, |view, _| view.thread_id().unwrap());
+    host_store.read_with(cx, |store, _| {
+        let thread = store.thread(forked).unwrap();
+        assert_eq!(thread.forked_from, Some(from));
+        assert_eq!(thread.title, "Fix the tests");
+        assert_eq!(thread.harness, HarnessId::new("other"));
+    });
+    let told = sessions.histories()[0].clone().unwrap();
+    assert!(told.contains("On it"));
+
+    let _second = listen(&draft, cx);
+    let row = wait_for_bounds("source-thread", cx);
+    cx.simulate_click(row.center(), Default::default());
+    assert_eq!(events.take(), [ThreadViewEvent::OpenThread(source)]);
     setup.host.shutdown().await;
 }

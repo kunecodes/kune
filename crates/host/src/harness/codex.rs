@@ -230,7 +230,7 @@ impl Harness for Codex {
         }
 
         let (session, io) = HarnessSession::pair();
-        if let Some(thread_id) = &options.resume {
+        if let Some(thread_id) = options.resume.as_ref().filter(|_| !options.fork) {
             let _ = io.output.try_send(HarnessOutput::SessionInfo {
                 harness_session_id: Some(thread_id.clone()),
                 model: None,
@@ -247,6 +247,7 @@ impl Harness for Codex {
             options.resume,
         )
         .with_add_dirs(add_dirs)
+        .with_fork(options.fork)
         .with_mcp(options.mcp)
         .with_suggest(options.suggest);
         let (started, initialized) = oneshot::channel();
@@ -306,6 +307,7 @@ mod tests {
             cwd: PathBuf::from("/"),
             add_dirs: Vec::new(),
             resume: None,
+            fork: false,
             config: Default::default(),
             mcp: None,
             suggest: false,

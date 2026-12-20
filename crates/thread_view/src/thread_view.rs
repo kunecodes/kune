@@ -27,10 +27,10 @@ use model_picker::ModelPicker;
 use project_picker::ProjectPicker;
 use protocol::{
     Access, Approval, ApprovalDecision, ApprovalId, AttachmentKind, ContentBlock,
-    DEFAULT_THREAD_TITLE, Effort, ErrorCode, FileRoot, HarnessId, HarnessInfo, HostPath, Item,
-    ItemId, ItemKind, ItemStatus, NewSession, ProjectId, RunConfig, SessionId, Skill,
-    SubagentState, Suggestion, ThreadId, ThreadStatus, Timestamp, ToolCall, TurnId, WorktreeBase,
-    WorktreeOptions,
+    DEFAULT_THREAD_TITLE, Effort, ErrorCode, FileRoot, ForkedFrom, HarnessId, HarnessInfo,
+    HostPath, Item, ItemId, ItemKind, ItemStatus, NewSession, ProjectId, RunConfig, SessionId,
+    Skill, SubagentState, Suggestion, Thread, ThreadId, ThreadStatus, Timestamp, ToolCall, TurnId,
+    WorktreeBase, WorktreeOptions,
 };
 use settings::{
     BranchNaming, ChatWidth, FollowUp, IdleCompact, ModelDefaults, SendKey, Settings,
@@ -92,8 +92,10 @@ pub enum ThreadViewEvent {
     // A draft went to another project, maybe on another host.
     Moved,
     OpenSubagent(ThreadRef, ItemId),
-    // From its subagent's view.
+    // The thread of the subagent this view shows, or the one its thread continues.
     OpenThread(ThreadRef),
+    // In a new thread, from the end of the turn.
+    Continue(ThreadRef, TurnId),
 }
 
 #[derive(Clone)]
@@ -106,6 +108,8 @@ struct Draft {
     // What its worktree starts from, if it gets one.
     worktree: Option<WorktreeBase>,
     config: RunConfig,
+    // The thread it goes on from, whose folder it starts in.
+    from: Option<ForkedFrom>,
 }
 
 // What the host was last asked to start early, and when.
@@ -304,6 +308,10 @@ impl Outgoing {
     // Commands run as a turn of their own, so they never steer.
     fn is_command(&self) -> bool {
         commands::leading(self.draft.value().trim_start()).is_some()
+    }
+
+    pub(crate) fn is_empty(&self) -> bool {
+        self.attachments.is_empty() && self.draft.value().trim().is_empty()
     }
 
     pub(crate) fn preview(&self) -> String {
@@ -555,6 +563,7 @@ impl ThreadView {
             harness,
             worktree: worktree.then(|| default_base(cx)),
             config,
+            from: None,
         };
         let drafts = Drafts::global(cx);
         let kept = drafts.read(cx).get(DraftKey::New(id));
@@ -562,6 +571,7 @@ impl ThreadView {
             draft.harness = start.harness;
             draft.worktree = start.worktree;
             draft.config = start.config;
+            draft.from = start.from;
         }
         updates::check(&client, cx);
         let mut this = Self::build(client, Mode::Draft(draft), window, cx);
@@ -760,6 +770,7 @@ impl ThreadView {
             return;
         };
         draft.project_id = project.project;
+        draft.from = None;
         // One picked by name was the other project's.
         draft.worktree = draft.worktree.take().map(|_| base);
         let early = self.prepared.take().map(|_| draft.thread_id);
@@ -775,6 +786,56 @@ impl ThreadView {
         self.prepare(cx);
         cx.emit(ThreadViewEvent::Moved);
         cx.notify();
+    }
+
+    // Makes the draft go on from another thread's turn: with its agent and in its folder, until
+    // something else is picked.
+    pub fn continue_from(&mut self, from: ForkedFrom, cx: &mut Context<Self>) {
+        let host = self.host_store.read(cx);
+        let Some(source) = host.thread(from.thread_id).filter(|_| self.can_move()) else {
+            return;
+        };
+        let (harness, config) = (source.harness.clone(), source.config.clone());
+        if let Mode::Draft(draft) = &mut self.mode {
+            draft.from = Some(from);
+            draft.harness = harness;
+            draft.config = config;
+            draft.worktree = None;
+        }
+        self.source_changed(cx);
+    }
+
+    fn drop_source(&mut self, cx: &mut Context<Self>) {
+        if self.can_move()
+            && let Mode::Draft(draft) = &mut self.mode
+        {
+            draft.from = None;
+            self.source_changed(cx);
+        }
+    }
+
+    fn source_changed(&mut self, cx: &mut Context<Self>) {
+        self.error = None;
+        self.keep_draft(cx);
+        self.prepare(cx);
+        cx.notify();
+    }
+
+    // What the draft or thread continues.
+    fn source(&self, cx: &App) -> Option<ForkedFrom> {
+        match &self.mode {
+            Mode::Draft(draft) => draft.from,
+            Mode::Thread(opened) if opened.subagent.is_some() => None,
+            Mode::Thread(opened) => {
+                (self.host_store.read(cx).thread(opened.thread_id))?.forked_from
+            }
+        }
+    }
+
+    // `None` once that thread is deleted.
+    fn source_thread<'a>(&self, cx: &'a App) -> Option<&'a Thread> {
+        let source = self.source(cx)?;
+        self.host_store.read(cx).thread(source.thread_id)
     }
 
     fn toggle_worktree(&mut self, cx: &mut Context<Self>) {
@@ -817,10 +878,7 @@ impl ThreadView {
             return None;
         };
         let base = draft.worktree.clone()?;
-        let root = FileRoot {
-            project_id: draft.project_id,
-            thread_id: None,
-        };
+        let (root, _) = self.files(cx)?;
         let git = self.client.watch_git(root, cx);
         (git.read(cx).has_commit() != Some(false)).then_some(base)
     }
@@ -830,9 +888,9 @@ impl ThreadView {
         matches!(self.mode, Mode::Draft(_)) && !self.sending && self.unconfirmed.is_none()
     }
 
-    // A new thread nothing was written for yet.
+    // A new thread nothing was written for yet, and that doesn't continue another.
     pub fn is_blank(&self, cx: &App) -> bool {
-        self.can_move() && !self.has_draft(cx)
+        self.can_move() && !self.has_draft(cx) && self.source(cx).is_none()
     }
 
     // The draft's project.
@@ -991,7 +1049,8 @@ impl ThreadView {
         (!arrived).then_some(message)
     }
 
-    // Of the worktree made for this thread, not one it shares with the thread that started it.
+    // Of the worktree made for this thread, not one it shares with the thread that started it or
+    // the one it continues.
     fn worktree_branch<'a>(&self, cx: &'a App) -> Option<&'a str> {
         if self.subagent_call().is_some() {
             return None;
@@ -999,9 +1058,10 @@ impl ThreadView {
         let host = self.host_store.read(cx);
         let thread = host.thread(self.thread_id()?)?;
         let tree = thread.worktree.as_ref()?;
-        let shared = (thread.parent.and_then(|parent| host.thread(parent)))
-            .and_then(|parent| parent.worktree.as_ref())
-            .is_some_and(|parents| parents.path == tree.path);
+        let source = thread.forked_from.map(|from| from.thread_id);
+        let shared = (thread.parent.into_iter().chain(source))
+            .filter_map(|other| host.thread(other)?.worktree.as_ref())
+            .any(|others| others.path == tree.path);
         (!shared).then_some(tree.branch.as_str())
     }
 
@@ -1165,6 +1225,20 @@ impl ThreadView {
         self.mark_dirty(index);
     }
 
+    pub(crate) fn open_source(&mut self, cx: &mut Context<Self>) {
+        if let Some(source) = self.source_thread(cx) {
+            let thread = self.client.thread_ref(source.id);
+            cx.emit(ThreadViewEvent::OpenThread(thread));
+        }
+    }
+
+    pub(crate) fn continue_elsewhere(&mut self, turn: TurnId, cx: &mut Context<Self>) {
+        if let Some(thread_id) = self.thread_id() {
+            let thread = self.client.thread_ref(thread_id);
+            cx.emit(ThreadViewEvent::Continue(thread, turn));
+        }
+    }
+
     // From a subagent's view, back to its thread.
     pub(crate) fn open_thread(&mut self, cx: &mut Context<Self>) {
         if let Some(thread_id) = self.thread_id() {
@@ -1224,6 +1298,9 @@ impl ThreadView {
                 let at = blocks[row].items().end;
                 blocks.insert(row + 1, Block::Worktree(at));
             }
+        }
+        if !blocks.is_empty() && self.source(cx).is_some() {
+            blocks.insert(0, Block::Source);
         }
         // The bar under a subagent's timeline says how it's doing.
         if self.subagent_call().is_some() {
@@ -1388,23 +1465,26 @@ impl ThreadView {
     }
 
     // The folder the thread runs in, on its host: its worktree, or its project's folder. Only
-    // a worktree gets the thread in its root, so a project's threads share one otherwise.
+    // a worktree gets the thread in its root, so a project's threads share one otherwise. A
+    // draft that continues a thread starts in that one's.
     pub fn files(&self, cx: &App) -> Option<(FileRoot, HostPath)> {
         let host = self.host_store.read(cx);
-        let project_id = match &self.mode {
-            Mode::Draft(draft) => draft.project_id,
+        let (project_id, thread) = match &self.mode {
+            Mode::Draft(draft) => (draft.project_id, self.source_thread(cx)),
             Mode::Thread(opened) => {
                 let thread = host.thread(opened.thread_id)?;
-                if let Some(tree) = &thread.worktree {
-                    let root = FileRoot {
-                        project_id: thread.project_id,
-                        thread_id: Some(thread.id),
-                    };
-                    return Some((root, tree.path.clone()));
-                }
-                thread.project_id
+                (thread.project_id, Some(thread))
             }
         };
+        if let Some(thread) = thread
+            && let Some(tree) = &thread.worktree
+        {
+            let root = FileRoot {
+                project_id,
+                thread_id: Some(thread.id),
+            };
+            return Some((root, tree.path.clone()));
+        }
         let root = FileRoot {
             project_id,
             thread_id: None,
@@ -1694,6 +1774,9 @@ impl ThreadView {
             _ => None,
         };
         let worktree = self.draft_worktree(cx);
+        // A thread that continues another starts with its title.
+        let titled =
+            (self.source_thread(cx)).is_some_and(|source| source.title != DEFAULT_THREAD_TITLE);
         let attempt = match &mut self.mode {
             Mode::Draft(current) => {
                 let draft = Draft {
@@ -1707,10 +1790,12 @@ impl ThreadView {
                 Attempt {
                     thread_id: draft.thread_id,
                     message_id: ItemId::generate(),
-                    title: (outgoing.auto_title(&draft.harness)).map(|title| AutoTitle {
-                        branch: draft.worktree.is_some(),
-                        ..title
-                    }),
+                    title: (outgoing.auto_title(&draft.harness))
+                        .filter(|_| !titled)
+                        .map(|title| AutoTitle {
+                            branch: draft.worktree.is_some(),
+                            ..title
+                        }),
                     draft: Some(draft),
                     outgoing,
                     steer: false,
@@ -1731,7 +1816,8 @@ impl ThreadView {
     }
 
     // Has the agent started while the message is still being written: it takes seconds to come
-    // up. Not for a worktree, which only exists once the thread does.
+    // up. Not for a worktree, which only exists once the thread does, nor for one that will copy
+    // another thread's conversation as it starts.
     fn prepare(&mut self, cx: &mut Context<Self>) {
         let wanted = self.client.is_connected()
             && !self.sending
@@ -1745,6 +1831,16 @@ impl ThreadView {
             return;
         }
         let host = self.host_store.read(cx);
+        if let Mode::Draft(draft) = &self.mode
+            && let Some(source) = self.source_thread(cx)
+        {
+            let harness = Self::draft_harness(draft, host);
+            let model = |config: &RunConfig| host.harness(&harness)?.fit(config).model;
+            let copies = source.harness == harness && model(&source.config) == model(&draft.config);
+            if copies || source.worktree.is_some() {
+                return;
+            }
+        }
         let (thread_id, harness, config, project_id) = match &self.mode {
             Mode::Draft(draft) => (
                 draft.thread_id,
@@ -1981,6 +2077,41 @@ impl ThreadView {
     }
 
     // Above the composer, in the shelf: what each says, and steering or removing it.
+    // What a draft continues, with a way out of it.
+    fn source_item(&self, cx: &mut Context<Self>) -> Option<ShelfItem> {
+        if !matches!(self.mode, Mode::Draft(_)) {
+            return None;
+        }
+        self.source(cx)?;
+        let label = match self.source_thread(cx) {
+            Some(source) => format!("Context handoff from {}", source.title),
+            None if self.host_store.read(cx).is_loaded() => {
+                "Context handoff from a deleted thread".to_owned()
+            }
+            None => "Context handoff from another thread".to_owned(),
+        };
+        let item = ShelfItem::new(IconName::Transfer, label);
+        if !self.can_move() {
+            return Some(item);
+        }
+        let remove = Button::new("source-remove")
+            .icon(IconName::WindowClose)
+            .size(ButtonSize::XSmall)
+            .variant(ButtonVariant::Ghost)
+            .on_click(cx.listener(|this, _, window, cx| {
+                this.drop_source(cx);
+                this.focus_composer(window, cx);
+            }))
+            .with_tooltip(Tooltip::new("Start without it").side(ui::Side::Top));
+        Some(
+            item.end(
+                div()
+                    .debug_selector(|| "source-remove".into())
+                    .child(remove),
+            ),
+        )
+    }
+
     fn queue_items(&self, cx: &mut Context<Self>) -> Vec<ShelfItem> {
         let can_steer = self.turn_running(cx) && !self.sending && self.unconfirmed.is_none();
         // Already with the agent, so they can't be taken back.
@@ -2036,20 +2167,34 @@ impl ThreadView {
         cx.notify();
         if let Some(draft) = &attempt.draft {
             let settings = cx.settings();
+            let source = self.source_thread(cx).map(|source| source.title.clone());
             let worktree = (draft.worktree.clone()).map(|base| WorktreeOptions {
                 prefix: settings.branch_prefix(),
-                name: (attempt.title.as_ref()).map(|title| title.fallback.clone()),
+                name: (attempt.title.as_ref())
+                    .map(|title| title.fallback.clone())
+                    .or(source),
                 base,
                 copy: settings.worktree_files(),
             });
-            let created = self.client.create_thread(
-                draft.project_id,
-                draft.harness.clone(),
-                Some(attempt.thread_id),
-                worktree,
-                draft.config.clone(),
-                cx,
-            );
+            let (harness, config) = (draft.harness.clone(), draft.config.clone());
+            let created = match draft.from {
+                Some(from) => (self.client).fork_thread(
+                    attempt.thread_id,
+                    from,
+                    harness,
+                    worktree,
+                    config,
+                    cx,
+                ),
+                None => (self.client).create_thread(
+                    draft.project_id,
+                    harness,
+                    Some(attempt.thread_id),
+                    worktree,
+                    config,
+                    cx,
+                ),
+            };
             if draft.worktree.is_some() {
                 self.show_setup(&attempt, cx);
             }
@@ -2761,10 +2906,12 @@ impl ThreadView {
                 harness: draft.harness.clone(),
                 worktree: draft.worktree.clone(),
                 config: draft.config.clone(),
+                from: draft.from,
             }),
             Mode::Thread(_) => None,
         };
-        let kept = self.has_draft(cx).then(|| Kept {
+        let continues = start.as_ref().is_some_and(|start| start.from.is_some());
+        let kept = (self.has_draft(cx) || continues).then(|| Kept {
             outgoing: Outgoing {
                 draft: self.composer.read(cx).snapshot(),
                 attachments: self.attachments.clone(),
@@ -3328,10 +3475,6 @@ impl ThreadView {
             .on_change(cx.listener(move |this, config: &RunConfig, _, cx| {
                 this.pick_model(id.clone(), config.clone(), cx)
             }));
-        if !matches!(self.mode, Mode::Draft(_)) {
-            return Some(picker);
-        }
-        // A thread keeps its harness; a draft can still switch.
         let harnesses = (self.host_store.read(cx).harnesses().iter())
             .filter(|harness| harness.available)
             .cloned()
@@ -3363,7 +3506,8 @@ impl ThreadView {
 
     // Makes the config's model, effort and fast mode the harness's defaults for new threads. A
     // draft also takes the harness and makes it the default one, even when it only stood in for
-    // a missing one: new drafts look their model up by the default harness.
+    // a missing one: new drafts look their model up by the default harness. A thread's next
+    // message goes to the model, along with what it missed.
     pub fn pick_model(&mut self, harness: HarnessId, config: RunConfig, cx: &mut Context<Self>) {
         let id = harness.to_string();
         let defaults = ModelDefaults {
@@ -3373,7 +3517,7 @@ impl ThreadView {
         };
         let draft = match &mut self.mode {
             Mode::Draft(draft) => {
-                draft.harness = harness;
+                draft.harness = harness.clone();
                 true
             }
             Mode::Thread(_) => false,
@@ -3384,10 +3528,14 @@ impl ThreadView {
             }
             settings.default_models.insert(id, defaults);
         });
-        self.set_config(config, cx);
+        self.configure(Some(harness), config, cx);
     }
 
     fn set_config(&mut self, config: RunConfig, cx: &mut Context<Self>) {
+        self.configure(None, config, cx);
+    }
+
+    fn configure(&mut self, harness: Option<HarnessId>, config: RunConfig, cx: &mut Context<Self>) {
         let thread_id = match &mut self.mode {
             Mode::Draft(draft) => {
                 draft.config = config;
@@ -3398,7 +3546,12 @@ impl ThreadView {
             }
             Mode::Thread(opened) => opened.thread_id,
         };
-        let set = self.client.set_thread_config(thread_id, config, cx);
+        let current = self.host_store.read(cx).thread(thread_id);
+        let other = harness.filter(|id| current.is_some_and(|thread| thread.harness != *id));
+        let set = match other {
+            Some(harness) => (self.client).set_thread_harness(thread_id, harness, config, cx),
+            None => self.client.set_thread_config(thread_id, config, cx),
+        };
         cx.spawn(async move |this, cx| {
             let result = set.await;
             this.update(cx, |this, cx| match result {
@@ -3506,12 +3659,18 @@ impl ThreadView {
         let subagents = store.map_or(&[][..], |store| store.subagents());
         let branch = self.worktree_branch(cx);
         let items = self.items(cx);
-        let harness = (self.thread_id())
-            .and_then(|thread_id| self.host_store.read(cx).thread(thread_id))
-            .map(|thread| &thread.harness);
         let Some(block) = self.blocks.get(ix).filter(|b| b.items().end <= items.len()) else {
             return div().into_any_element();
         };
+        let host = self.host_store.read(cx);
+        let session = (items.get(block.items().start).zip(store))
+            .and_then(|(item, store)| {
+                (store.sessions().iter()).find(|session| session.id == item.session_id)
+            })
+            .map(|session| &session.harness);
+        let harness = session.or_else(|| Some(&host.thread(self.thread_id()?)?.harness));
+        let source = self.source_thread(cx).map(|source| source.title.as_str());
+        let continues = self.subagent_call().is_none();
         let markdown = match block {
             Block::Item(item_ix) => {
                 let item = &items[*item_ix];
@@ -3532,6 +3691,9 @@ impl ThreadView {
             items,
             subagents,
             harness,
+            harnesses: host.harnesses(),
+            source,
+            continues,
             branch,
             open: &self.folds,
             elapsed: cx.settings().show_elapsed_time,
@@ -3792,6 +3954,9 @@ impl ThreadView {
                 .map(|thread| thread.project_id),
         };
         match project_id.and_then(|id| store.project(id)) {
+            Some(project) if self.source(cx).is_some() => {
+                format!("What's next in {}?", project.name)
+            }
             Some(project) => format!("What should we build in {}?", project.name),
             None => "What should we build?".to_owned(),
         }
@@ -3855,7 +4020,10 @@ impl ThreadView {
         let motion = self.arrivals.card(pending, loaded, animate);
         let leaving = matches!(motion, CardMotion::Leaving(_));
         let card = (self.approval_card(leaving, window, cx)).or_else(|| self.compaction_card(cx));
-        let items: Vec<ShelfItem> = self.queue_items(cx).into_iter().chain(card).collect();
+        let items: Vec<ShelfItem> = (self.source_item(cx).into_iter())
+            .chain(self.queue_items(cx))
+            .chain(card)
+            .collect();
         // An approval comes first: the agent waits for it.
         let shown = pending.is_none() && self.menu.read(cx).is_visible();
         let room = self.shelf_top.get() - self.top.get() - MENU_GAP;

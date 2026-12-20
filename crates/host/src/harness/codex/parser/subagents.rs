@@ -105,7 +105,9 @@ impl Child {
                     actions.outputs.push(delta);
                     continue;
                 }
-                HarnessOutput::SessionInfo { .. } | HarnessOutput::Exited(_) => continue,
+                HarnessOutput::SessionInfo { .. }
+                | HarnessOutput::Lost
+                | HarnessOutput::Exited(_) => continue,
             };
             actions.event(match event {
                 ThreadEvent::TurnStarted {

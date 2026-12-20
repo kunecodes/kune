@@ -32,6 +32,8 @@ pub(crate) fn check(caller: Caller, command: &Command) -> Result<(), HostError> 
         | Command::GetProjectIcon { .. }
         | Command::CreateThread { .. }
         | Command::SetThreadConfig { .. }
+        | Command::SetThreadHarness { .. }
+        | Command::ForkThread { .. }
         | Command::RenameThread { .. }
         | Command::ArchiveThread { .. }
         | Command::PinThread { .. }
@@ -70,8 +72,8 @@ pub(crate) fn check(caller: Caller, command: &Command) -> Result<(), HostError> 
 #[cfg(test)]
 mod tests {
     use protocol::{
-        ApprovalDecision, ApprovalId, ErrorCode, FileRoot, HarnessId, HostPath, ItemId, ProjectId,
-        RunConfig, Secret, ThreadId,
+        ApprovalDecision, ApprovalId, ErrorCode, FileRoot, ForkedFrom, HarnessId, HostPath, ItemId,
+        ProjectId, RunConfig, Secret, ThreadId, TurnId,
     };
 
     use super::*;
@@ -110,6 +112,23 @@ mod tests {
             Command::SetThreadConfig {
                 thread_id,
                 config: RunConfig::default(),
+            },
+            Command::SetThreadHarness {
+                thread_id,
+                harness: harness.clone(),
+                config: RunConfig::default(),
+            },
+            Command::ForkThread {
+                thread_id,
+                from: ForkedFrom {
+                    thread_id,
+                    turn_id: TurnId::generate(),
+                },
+                harness: harness.clone(),
+                title: None,
+                config: RunConfig::default(),
+                worktree: false,
+                worktree_options: None,
             },
             Command::RenameThread {
                 thread_id,

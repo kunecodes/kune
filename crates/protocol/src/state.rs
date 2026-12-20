@@ -143,6 +143,11 @@ impl ThreadState {
         }
         match event {
             ThreadEvent::SessionStarted(session) => {
+                // Another model's conversation is another context.
+                let last = self.sessions.last();
+                if last.is_some_and(|last| !last.is_with(&session.harness, session.model_id())) {
+                    self.context = None;
+                }
                 upsert(&mut self.sessions, session.clone(), |s| s.id);
             }
             ThreadEvent::SessionEnded {

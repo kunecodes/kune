@@ -163,15 +163,26 @@ impl Harness for ClaudeCode {
         self.binary.set_path(path);
     }
 
-    // A new session gets the Kune session ID as its `--session-id`; a resumed one keeps its
-    // ID. Either way the ID is reported first, so it's saved before any output.
+    // A new session gets the Kune session ID as its `--session-id`, a copy of another one too; a
+    // resumed one keeps its ID. Either way the ID is reported first, so it's saved before any output.
     fn start(&self, options: StartOptions) -> Result<HarnessSession, HarnessError> {
         let Some(binary) = self.binary() else {
             return Err(Self::not_installed());
         };
-        let (flag, harness_session_id) = match options.resume {
-            Some(id) => ("--resume", id),
-            None => ("--session-id", options.session_id.to_string()),
+        let new_id = options.session_id.to_string();
+        let mut session_args = Vec::new();
+        if let Some(id) = &options.resume {
+            session_args.extend(["--resume", id]);
+        }
+        let harness_session_id = match &options.resume {
+            Some(id) if !options.fork => id.clone(),
+            resume => {
+                if resume.is_some() {
+                    session_args.push("--fork-session");
+                }
+                session_args.extend(["--session-id", &new_id]);
+                new_id.clone()
+            }
         };
         let mcp_config = (options.mcp.as_ref()).and_then(|endpoint| {
             (mcp_config(endpoint))
@@ -196,8 +207,7 @@ impl Harness for ClaudeCode {
                 .arg(format!("--allowedTools=mcp__{}", mcp::NAME));
         }
         command
-            .arg(flag)
-            .arg(&harness_session_id)
+            .args(session_args)
             .current_dir(&options.cwd)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
@@ -299,6 +309,7 @@ mod tests {
             cwd: PathBuf::from("/"),
             add_dirs: Vec::new(),
             resume: None,
+            fork: false,
             config: Default::default(),
             mcp: None,
             suggest: false,

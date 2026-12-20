@@ -416,6 +416,9 @@ pub struct Thread {
     // Added in 0.21. The thread whose agent started this one (Kune's `start_thread` tool).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub parent: Option<ThreadId>,
+    // Added in 0.33. The thread this one continues (`ForkThread`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub forked_from: Option<ForkedFrom>,
     // Added in 0.32. Its agent got done since someone last looked, or the user marked it so.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub unread: bool,
@@ -440,6 +443,13 @@ impl Thread {
             Some(Hidden::Unknown) | None => false,
         }
     }
+}
+
+// Added in 0.33. A thread continued from another knows it up to the end of `turn_id`.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Serialize, Deserialize)]
+pub struct ForkedFrom {
+    pub thread_id: ThreadId,
+    pub turn_id: TurnId,
 }
 
 // Added in 0.32. How long a thread stays hidden.
@@ -513,10 +523,33 @@ pub struct Session {
     pub harness: HarnessId,
     /// The harness's own session ID, e.g. what Claude Code takes for `--resume`.
     pub harness_session_id: Option<String>,
+    // What the harness says it runs.
     pub model: Option<String>,
+    // Added in 0.33. The `ModelInfo::id` it was started with.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub picked_model: Option<String>,
     pub started_at: Timestamp,
     pub ended_at: Option<Timestamp>,
     pub end_reason: Option<EndReason>,
+}
+
+impl Session {
+    // As a `ModelInfo::id`, as far as that's known. The harness may add a variant in brackets.
+    pub fn model_id(&self) -> Option<&str> {
+        let reported = self.model.as_deref();
+        (self.picked_model.as_deref())
+            .or_else(|| reported.map(|model| model.split('[').next().unwrap_or(model)))
+    }
+
+    // Whether the model would find its own words, and its cache, in this session.
+    pub fn is_with(&self, harness: &HarnessId, model: Option<&str>) -> bool {
+        self.harness == *harness && same_model(self.model_id(), model)
+    }
+}
+
+// An unknown one counts as the same.
+pub fn same_model(a: Option<&str>, b: Option<&str>) -> bool {
+    a.zip(b).is_none_or(|(a, b)| a == b)
 }
 
 #[derive(Clone, PartialEq, Eq, Debug, Serialize, Deserialize)]
@@ -713,8 +746,46 @@ pub enum ItemKind {
     // Added in 0.12. In progress while the harness summarizes the conversation to free its
     // context; completed again once the next model call measures what's left.
     Compaction(Compaction),
+    // Added in 0.33. Comes before the message that tells an agent what it missed of the
+    // conversation. Outside any turn.
+    Handoff(Handoff),
     #[serde(other)]
     Unknown,
+}
+
+#[derive(Clone, PartialEq, Eq, Debug, Serialize, Deserialize)]
+pub struct Handoff {
+    pub reason: HandoffReason,
+    // Who had the conversation before; the same as `to` when it stayed with it.
+    pub from: HarnessId,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub from_model: Option<String>,
+    pub to: HarnessId,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub to_model: Option<String>,
+    // The harness copied its own conversation, so nothing had to be retold.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub native: bool,
+    // Messages and tool calls that didn't fit. The agent can look them up.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub omitted: u32,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum HandoffReason {
+    // The thread went to another model, of the same harness or another.
+    Switched,
+    // The thread continues another (`Thread::forked_from`).
+    Forked,
+    // The harness no longer had its conversation.
+    Lost,
+    #[serde(other)]
+    Unknown,
+}
+
+fn is_zero(count: &u32) -> bool {
+    *count == 0
 }
 
 #[derive(Clone, Default, PartialEq, Eq, Debug, Serialize, Deserialize)]

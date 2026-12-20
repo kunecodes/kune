@@ -23,8 +23,8 @@ The wire types shared by hosts, clients and the relay, and the reducer that turn
 
 - Files and git: `HostPath`, `FileRoot`, `DirEntry`, `FileMatch`, `GitHead`, `GitBranch`
 - Harnesses: `HarnessId`, `HarnessInfo`, `HarnessStatus`, `HarnessAccount`, `HarnessActivity`, `ModelInfo`, `Effort`, `Access`, `RunConfig`, `Skill`, `SkillScope`
-- Projects and threads: `Project`, `ProjectIcon`, `Thread`, `ThreadStatus`, `Hidden`, `Worktree`, `WorktreeOptions`, `WorktreeBase`, `NewSession`
-- Timeline: `Session`, `EndReason`, `Item`, `ItemStatus`, `ItemKind`, `ToolCall`, `ToolKind`, `Compaction`, `Subagent`
+- Projects and threads: `Project`, `ProjectIcon`, `Thread`, `ThreadStatus`, `Hidden`, `ForkedFrom`, `Worktree`, `WorktreeOptions`, `WorktreeBase`, `NewSession`
+- Timeline: `Session`, `EndReason`, `Item`, `ItemStatus`, `ItemKind`, `ToolCall`, `ToolKind`, `Compaction`, `Handoff`, `HandoffReason`, `Subagent`
 - Message content: `ContentBlock`, `Attachment`, `AttachmentKind`
 - Approvals: `Approval`, `ApprovalDecision`, `Question`, `QuestionOption`, `SecretRequest`, `Secret`
 - Usage: `TurnOutcome`, `Usage`, `ContextUsage`
@@ -36,7 +36,7 @@ Each gets one `Reply`; the ones without a type below get `Reply::Ok`.
 | Group | Commands |
 | --- | --- |
 | Projects | `CreateProject` → `Project`, `RemoveProject` (deletes its threads), `HideProject` (keeps them), `GetProjectIcon` → `ProjectIcon` |
-| Threads, all → `Thread` | `CreateThread`, `SetThreadConfig`, `RenameThread`, `ArchiveThread`, `PinThread`, `MarkThread`, `MuteThread`, `HideThread`, `RenameWorktreeBranch` |
+| Threads, all → `Thread` | `CreateThread`, `ForkThread` (a thread that continues another), `SetThreadConfig`, `SetThreadHarness`, `RenameThread`, `ArchiveThread`, `PinThread`, `MarkThread`, `MuteThread`, `HideThread`, `RenameWorktreeBranch` |
 | Running | `PrepareSession`, `SendMessage`, `Interrupt`, `StopThread`, `ResolveApproval`, `ProvideSecret` |
 | Harnesses | `ListHarnesses` → `Harnesses`, `ListSkills` → `Skills`, `GenerateText` → `Text`. `RefreshHarnesses`, `SignIn`, `SubmitSignInCode`, `CancelSignIn`, `SignOut`, `UpdateHarness`: what comes of them arrives as `HostEvent::HarnessUpdated` |
 | Attachments | `UploadAttachment` → `Attachment`, `GetAttachment` → `AttachmentData`, `GetImage` → `Image` |
@@ -67,6 +67,7 @@ Each gets one `Reply`; the ones without a type below get `Reply::Ok`.
 
 - `ThreadState::apply` ignores an event it already has and returns a `Gap` when one is missing: resubscribe with `since: state.seq`. An unknown event still moves `seq` on.
 - `apply_delta` drops deltas for items that are finished or not there.
+- `SessionStarted` with another model than the last session's (`Session::is_with`) clears `context`: the new one's is unknown.
 - `SessionEnded` also ends what the session left open: items in progress and running subagents become `Interrupted`, its approvals and the active turn go.
 - `TurnWithdrawn` removes the turn's items. `TurnCompleted` adds its usage and remembers interrupted turns.
 - A suggested prompt is ignored while a turn runs, and the next turn clears it.
@@ -89,10 +90,12 @@ The steps across crates for a command, an event, an item kind or a thread field 
 - Deltas are never stored. The `ItemCompleted` after them has the full content.
 - `HarnessId` is a string and `HostPath` isn't a `PathBuf`: the other side may know more harnesses or run another OS. `HostPath::as_path` is only for the host itself.
 - File commands take paths relative to a `FileRoot`, with `/` between names. With a `thread_id` the root is that thread's worktree.
-- `thread_id` in `CreateThread` and `message_id` in `SendMessage` make retries safe after a lost reply.
+- `thread_id` in `CreateThread` and `ForkThread` and `message_id` in `SendMessage` make retries safe after a lost reply.
 - An `Approval` with `questions` or `secret` isn't asking for permission.
 - `ProvideSecret` is separate from `ResolveApproval` so that the value can't reach a harness or an event. `Secret` leaves it out of `Debug`.
 - `HarnessInfo::fit` makes any `RunConfig` valid for a harness. `RunConfig::needs_restart` says whether a change needs a new process; access applies to a running one.
+- A thread can change harness, so whose an item is comes from its `session_id`, not from `Thread::harness`. A session has one model: `Session::model_id` is comparable to a `ModelInfo::id`, `model` is whatever the harness reported.
+- A `Handoff` item has a turn of its own, before the message it goes with. So a thread's last turn may have nothing said in it.
 - A compaction is one item completed twice, the second time with the tokens left after it.
 - `Thread::hidden` can have run out: read it with `is_hidden`.
 - `MAX_ATTACHMENT` is sized so its base64 fits `MAX_FRAME`.

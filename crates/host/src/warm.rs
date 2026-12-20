@@ -32,6 +32,7 @@ pub(crate) struct LaunchSpec {
     pub cwd: PathBuf,
     pub attachments_dir: PathBuf,
     pub resume: Option<String>,
+    pub fork: bool,
     // Fitted to the harness.
     pub config: RunConfig,
     pub mcp: Option<mcp::Server>,
@@ -69,6 +70,7 @@ impl LaunchSpec {
             cwd: self.cwd.clone(),
             add_dirs: vec![self.attachments_dir.clone()],
             resume: self.resume.clone(),
+            fork: self.fork,
             config: self.config.clone(),
             mcp: grant.as_ref().map(|grant| grant.endpoint().clone()),
             suggest: self.suggest,
@@ -92,6 +94,7 @@ impl LaunchSpec {
             harness_id: self.harness_id.clone(),
             cwd: self.cwd.clone(),
             resume: self.resume.clone(),
+            fork: self.fork,
             config: self.config.clone(),
             suggest: self.suggest,
             auto_compact: self.auto_compact,
@@ -118,6 +121,7 @@ struct Wanted {
     harness_id: HarnessId,
     cwd: PathBuf,
     resume: Option<String>,
+    fork: bool,
     config: RunConfig,
     suggest: bool,
     auto_compact: AutoCompact,
@@ -128,6 +132,7 @@ impl Wanted {
         self.harness_id == other.harness_id
             && self.cwd == other.cwd
             && self.resume == other.resume
+            && self.fork == other.fork
             && self.suggest == other.suggest
             && self.auto_compact == other.auto_compact
             && !self.config.needs_restart(&other.config)
@@ -276,6 +281,7 @@ mod tests {
             cwd: PathBuf::new(),
             attachments_dir: PathBuf::new(),
             resume: None,
+            fork: false,
             config: RunConfig::default(),
             mcp: None,
             suggest: false,

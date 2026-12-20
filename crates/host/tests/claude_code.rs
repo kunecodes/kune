@@ -65,6 +65,9 @@ const IGNORED: &[(&str, Test)] = &[
     ("the_real_cli_answers_and_stops", || {
         Box::pin(the_real_cli_answers_and_stops())
     }),
+    ("the_real_cli_hands_conversations_over", || {
+        Box::pin(the_real_cli_hands_conversations_over())
+    }),
 ];
 
 fn main() -> ExitCode {
@@ -665,4 +668,74 @@ async fn the_real_cli_suggests_a_prompt() {
         }
     }
     panic!("no suggestion in seven turns");
+}
+
+async fn the_real_cli_hands_conversations_over() {
+    let dir = tempfile::tempdir().unwrap();
+    let start = |resume: Option<&str>, fork: bool| {
+        let options = StartOptions {
+            config: RunConfig {
+                model: Some("claude-haiku-5-5".into()),
+                effort: Some(protocol::Effort::Low),
+                ..RunConfig::default()
+            },
+            resume: resume.map(str::to_owned),
+            fork,
+            ..options(dir.path())
+        };
+        ClaudeCode::new(None).start(options).unwrap()
+    };
+    let told = |text: &str, history: &str| HarnessInput::UserMessage {
+        id: protocol::ItemId::generate(),
+        content: vec![protocol::ContentBlock::Text { text: text.into() }],
+        history: (!history.is_empty()).then(|| history.to_owned()),
+    };
+    let ask = "Which word were you asked to remember? Reply with just the word.";
+    let says = |outputs: &[HarnessOutput], word: &str| {
+        outputs.iter().any(|o| {
+            matches!(
+                o,
+                HarnessOutput::Event(ThreadEvent::ItemCompleted(item))
+                    if matches!(&item.kind, ItemKind::AssistantMessage { text } if text.to_lowercase().contains(word))
+            )
+        })
+    };
+    let session_id = |outputs: &[HarnessOutput]| {
+        outputs.iter().find_map(|o| match o {
+            HarnessOutput::SessionInfo {
+                harness_session_id, ..
+            } => harness_session_id.clone(),
+            _ => None,
+        })
+    };
+
+    let mut first = start(None, false);
+    let remember = "Remember the word pelican. Reply with just: ok";
+    first.input.send(told(remember, "")).await.unwrap();
+    let outputs = until(&mut first.output, turn_completed).await;
+    let original = session_id(&outputs).unwrap();
+    first.input.send(HarnessInput::Stop).await.unwrap();
+    until(&mut first.output, exited).await;
+
+    let mut copy = start(Some(&original), true);
+    copy.input.send(told(ask, "")).await.unwrap();
+    let outputs = until(&mut copy.output, turn_completed).await;
+    assert!(says(&outputs, "pelican"), "{outputs:?}");
+    assert_ne!(session_id(&outputs).unwrap(), original);
+    copy.input.send(HarnessInput::Stop).await.unwrap();
+    until(&mut copy.output, exited).await;
+
+    let history = "<earlier_conversation>\nUser: Remember the word walrus.\n\nAssistant: ok\n</earlier_conversation>";
+    let mut other = start(None, false);
+    other.input.send(told(ask, history)).await.unwrap();
+    let outputs = until(&mut other.output, turn_completed).await;
+    assert!(says(&outputs, "walrus"), "{outputs:?}");
+    other.input.send(HarnessInput::Stop).await.unwrap();
+    until(&mut other.output, exited).await;
+
+    for fork in [false, true] {
+        let mut gone = start(Some("0198d1a0-0000-7000-8000-000000000000"), fork);
+        gone.input.send(told(ask, "")).await.unwrap();
+        until(&mut gone.output, |o| matches!(o, HarnessOutput::Lost)).await;
+    }
 }

@@ -1,9 +1,9 @@
 use std::path::{Path, PathBuf};
 
 use protocol::{
-    Command, ContentBlock, DEFAULT_THREAD_TITLE, Effort, HarnessId, Hidden, HostEvent, HostPath,
-    Project, ProjectId, Reply, RunConfig, Thread, ThreadId, ThreadStatus, Timestamp, Worktree,
-    WorktreeOptions,
+    Command, ContentBlock, DEFAULT_THREAD_TITLE, Effort, ForkedFrom, HarnessId, Hidden, HostEvent,
+    HostPath, Project, ProjectId, Reply, RunConfig, Thread, ThreadId, ThreadStatus, Timestamp,
+    Worktree, WorktreeOptions,
 };
 use tokio::task::JoinSet;
 
@@ -48,9 +48,59 @@ pub(crate) async fn handle(core: &Shared, command: Command) -> Result<Reply, Hos
                 },
                 config,
                 parent: None,
+                forked_from: None,
             };
             let thread = create_thread(core, new).await?;
             Ok(Reply::Thread { thread })
+        }
+        Command::ForkThread {
+            thread_id,
+            from,
+            harness,
+            title,
+            config,
+            worktree,
+            worktree_options,
+        } => {
+            let source = fork_source(core, from, harness.clone()).await?;
+            if source.worktree.is_some() {
+                worktrees::ensure(core, source.id).await?;
+            }
+            let checkout = match (worktree, source.worktree) {
+                (true, tree) => Checkout::New {
+                    options: worktree_options,
+                    from: tree.map(|tree| tree.path.as_path().to_owned()),
+                },
+                (false, Some(tree)) => Checkout::Shared(tree),
+                (false, None) => Checkout::Project,
+            };
+            let new = NewThread {
+                thread_id: Some(thread_id),
+                project_id: source.project_id,
+                harness,
+                title: trimmed(title).or(Some(source.title)),
+                checkout,
+                config,
+                parent: None,
+                forked_from: Some(from),
+            };
+            let thread = create_thread(core, new).await?;
+            Ok(Reply::Thread { thread })
+        }
+        Command::SetThreadHarness {
+            thread_id,
+            harness,
+            config,
+        } => {
+            installed(core, harness.clone()).await?;
+            let reply = update_thread(core, thread_id, false, move |t| {
+                replace(&mut t.harness, harness) | replace(&mut t.config, config)
+            })
+            .await?;
+            if let Err(error) = sync_access(core, thread_id).await {
+                tracing::warn!(%thread_id, %error, "couldn't change the session's access");
+            }
+            Ok(reply)
         }
         Command::SetThreadConfig { thread_id, config } => {
             // Not a change to what's in the thread, so it keeps its place in the list.
@@ -569,6 +619,7 @@ pub(crate) struct NewThread {
     pub checkout: Checkout,
     pub config: RunConfig,
     pub parent: Option<ThreadId>,
+    pub forked_from: Option<ForkedFrom>,
 }
 
 // Where a new thread works.
@@ -594,6 +645,7 @@ pub(crate) async fn create_thread(core: &Shared, new: NewThread) -> Result<Threa
         checkout,
         config,
         parent,
+        forked_from,
     } = new;
     let title = trimmed(title).unwrap_or_else(|| DEFAULT_THREAD_TITLE.to_owned());
     let name = title.clone();
@@ -616,6 +668,7 @@ pub(crate) async fn create_thread(core: &Shared, new: NewThread) -> Result<Threa
                 archived: false,
                 pinned_at: None,
                 parent,
+                forked_from,
                 unread: false,
                 muted: false,
                 hidden: None,
@@ -653,6 +706,43 @@ pub(crate) async fn create_thread(core: &Shared, new: NewThread) -> Result<Threa
         worktrees::undo(&project, &tree).await;
     }
     stored
+}
+
+async fn installed(core: &Shared, harness_id: HarnessId) -> Result<(), HostError> {
+    let id = harness_id.clone();
+    let harness = core.with(move |core| core.harness(&id)).await?;
+    match harness.map(|harness| harness.info()) {
+        Some(info) if info.available => Ok(()),
+        Some(info) => Err(HostError::InvalidState(format!(
+            "{} isn’t installed",
+            info.name
+        ))),
+        None => Err(HostError::InvalidState(format!(
+            "harness {harness_id} is not available"
+        ))),
+    }
+}
+
+// The thread to continue, if the turn it's left at is over.
+async fn fork_source(
+    core: &Shared,
+    from: ForkedFrom,
+    harness: HarnessId,
+) -> Result<Thread, HostError> {
+    installed(core, harness).await?;
+    core.with(move |core| {
+        let source = (core.thread(from.thread_id).cloned())
+            .ok_or_else(|| HostError::NotFound(format!("no thread {}", from.thread_id)))?;
+        let state = core.store.thread_state(from.thread_id)?;
+        if !(state.items.iter()).any(|item| item.turn_id == Some(from.turn_id)) {
+            return Err(HostError::NotFound(format!("no turn {}", from.turn_id)));
+        }
+        if (state.active_turn).is_some_and(|turn| turn.turn_id == from.turn_id) {
+            return Err(HostError::InvalidState("that turn is still running".into()));
+        }
+        Ok(source)
+    })
+    .await?
 }
 
 fn created_before(

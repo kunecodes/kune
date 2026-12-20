@@ -38,14 +38,14 @@ In file order, roughly:
 
 - **Types:** `ThreadTarget`, `ThreadViewEvent`, `Draft`, `Opened`, `Attempt` (a message on its way), `Queued`, `Outgoing` (what a send takes out of the composer), `Mode`, `ChatLayout`.
 - **Making a view:** `new`, `subagent`, `draft`, `open_draft`, then `build`, which wires the composer, menu and settings; `observe_host`; `open` subscribes to the thread's store.
-- **A draft's choices:** `move_draft`, `toggle_worktree`, `pick_base`, `draft_worktree`, `set_client` (another host), `project_picker`; further down `draft_harness`, `default_base`.
-- **What it shows:** `target`, `store`, `items`, `active_turn`, `working`, `files`; for subagents `subagent_call`, `shown_subagent`, `subagent_title`, `subagent_status`.
+- **A draft's choices:** `move_draft`, `continue_from`, `drop_source`, `toggle_worktree`, `pick_base`, `draft_worktree`, `set_client` (another host), `project_picker`; further down `draft_harness`, `default_base`.
+- **What it shows:** `target`, `store`, `items`, `active_turn`, `working`, `files`; `source` and `source_thread` (what it continues); for subagents `subagent_call`, `shown_subagent`, `subagent_title`, `subagent_status`.
 - **Store to rows:** `on_store_event`, `mark_dirty`, `sync_blocks`.
 - **Folds and diffs:** `toggle`, `settle`, `shows`, `make_diffs`, `show_whole_diff`, `worked_motion`.
 - **Status, hover, copy:** `update_turn_status`, `hover_row`, `message_key`, `copy`.
 - **State checks:** `turn_running`, `agent_working`, `follows_up`, `has_draft`, `can_send`.
 - **Suggested prompt:** `suggestion`, `take_suggestion`, `dismiss_suggestion`, `sync_placeholder`.
-- **Sending:** `take_outgoing`, `send`, `try_send`, `show_setup`, `become_thread`, `send_unseen`, `sent`, `failed`, `restore`, `confirm_sent`, `retry`, `take_back`; `prepare` starts the agent early.
+- **Sending:** `take_outgoing`, `send`, `try_send`, `show_setup`, `become_thread`, `send_unseen`, `sent`, `failed`, `restore`, `confirm_sent`, `retry`, `take_back`; `continue_elsewhere`; `prepare` starts the agent early.
 - **Queue:** `enqueue`, `drain_queue`, `steer_queued`, `remove_queued`, `queue_items`.
 - **Idle compaction:** `cache_expiry`, `compaction_card`, `compact`.
 - **Attachments:** `pick_files`, `paste`, `drop_files`, `attach_paths`, `attach_image`, `add_pending`, `upload`, `attachment_failed`, `remove_attachment`.
@@ -53,8 +53,8 @@ In file order, roughly:
 - **Stopping:** `interrupt`, `stop_turn`, `unanswered`, `sync_taken_back`, `put_back`, `interrupt_turn`, `stop_session`.
 - **Saved drafts:** `draft_key`, `keep_draft`, `drop_draft`, `clear_draft`, `write_draft`, `load_draft`, `load_previews`.
 - **Approvals:** `answer`, `save_secret`, `send_answer`, `sync_children`, `shown_approval`, `answer_shown`, the question steps (`pick_option`, `next_question`…), `approval_card`.
-- **Menu and config:** `open_menu`, `slash_commands`, `list_skills`; `harness_config`, `access_trigger`, `cycle_access`, `model_picker`, `pick_model`, `set_config`.
-- **Rendering:** `row_text`, `markdown_text`, `render_row`, `header`, `timeline`, `start_screen`, `connection_banner`, `composer_card`, `composer_footer`, `composer_box`, `render`.
+- **Menu and config:** `open_menu`, `slash_commands`, `list_skills`; `harness_config`, `access_trigger`, `cycle_access`, `model_picker`, `pick_model`, `set_config`, `configure`.
+- **Rendering:** `row_text`, `markdown_text`, `render_row`, `header`, `timeline`, `start_screen`, `connection_banner`, `composer_card`, `source_item`, `composer_footer`, `composer_box`, `render`.
 - **Free functions:** `file_pill`, `auto_title`, `generate_title`, `text_generation_model`, `rename`.
 
 ## How it works
@@ -83,6 +83,14 @@ In file order, roughly:
 **Starting early:** while something is being written, `prepare` calls `Client::prepare_session`, as agents take seconds to come up. It repeats, since the host ends a session nothing comes for.
 
 **Stopping:** `stop_turn` before the agent has answered takes the message back. `interrupt_turn` asks the host to withdraw the turn, and `sync_taken_back` waits until it's gone, then `put_back`s the text. Not with something written, queued or steered.
+
+### Context handoffs
+
+In a thread, the model picker lists every harness's models. `configure` calls `Client::set_thread_harness` for another harness's model, `set_thread_config` for one of the same. Either way the next message goes to the new model with what it missed; how it's told is the [host's](host.md#a-handoff). The timeline shows the `ItemKind::Handoff` that comes of it (`handoff_marker`), naming the models with their harness's mark (`handoff_models`).
+
+Timeline rows and the composer's shelf call this a context handoff and mark it with `IconName::Transfer`. The action that starts a new thread is "Continue in a new thread", with `IconName::Continue`.
+
+The button under an answer (`continue_button`) emits `ThreadViewEvent::Continue`, and the [workspace](workspace.md) opens a draft and calls `continue_from`. The draft takes over the source's agent and folder (`Draft::from`, `files`), says what it continues on the shelf (`source_item`), and `try_send` calls `Client::fork_thread` for it. The thread has `Block::Source` as its first row, which opens the source and names the models once its first message has gone out. It keeps the source's title, so there's no auto title.
 
 ### The composer menu
 
@@ -130,7 +138,9 @@ Timeline:
 
 - A delta must re-measure only a row or two. Whatever changes a row's height without changing its block has to call `mark_dirty` or remeasure the list, or the old height stays.
 - `blocks::splice` also redraws a changed block's neighbours, since spacing depends on them.
-- `Block::Worktree` stays under the first message. It isn't an item: `sync_blocks` adds it when the thread has a worktree of its own (`worktree_branch`), so one shared with the thread that started it shows none.
+- A row's agent comes from its item's session, since a thread can change agent: `Timeline::harness` isn't always the thread's.
+- `Block::Source` is added by `sync_blocks` too. The `Handoff` item a continued thread starts with is hidden, as it says the same.
+- `Block::Worktree` stays under the first message. It isn't an item: `sync_blocks` adds it when the thread has a worktree of its own (`worktree_branch`), so one shared with the thread that started it, or the one it continues, shows none.
 - Folded work keeps in view what `stays_in_view` names: steered messages, shown images, subagents at work.
 - A row animates only if its item arrived live. Ones from a snapshot or a replay after reconnecting just show. Nothing moves with reduce motion.
 - One `TextSelection` covers the whole timeline. Controls over it need `keep_press`, or pressing them starts a selection.
@@ -149,7 +159,10 @@ Sending and drafts:
 - Attachments live on the host they went to, so moving a draft to another one uploads them again, read back from the old host if the draft came from disk.
 - Worktrees by default don't apply to a folder without a commit (`draft_worktree`): the thread runs in the folder itself.
 - `prepare` skips a draft that gets a worktree, which isn't there yet. Opening a thread doesn't start its agent either.
-- A picked model, effort, access or harness becomes the default for new drafts. `draft_harness` stands in for one that isn't installed.
+- Nor does it start one for a draft that will copy another thread's conversation (the same model, in the same folder), since an agent started without it would be thrown away.
+- A draft that continues a thread is kept in `Drafts` even with nothing written, or reopening its tab would lose what it continues. `Drafts::summary` leaves it out of lists until something is.
+- Moving a draft to another project drops what it continues.
+- A picked model, effort or access becomes the default for new drafts, and so does a harness picked in a draft, but not one picked in a thread. `draft_harness` stands in for one that isn't installed.
 - Pasted bitmaps become PNG: models don't take BMP.
 - A host never checks its harnesses for updates by itself. Drafts ask it to, at most every `CHECK_EVERY`, as a check runs every CLI.
 

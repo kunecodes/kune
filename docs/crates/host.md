@@ -13,14 +13,15 @@ Paths are under `crates/host/src`.
 - `host.rs`: `Host`: `start`, `connect`, `connect_as`, `shutdown`, and the app's live settings: `set_harness_path`, `set_worktrees`, `set_auto_compact`, `set_compact_idle`.
 - `connection.rs`: `Connection` (the client's pair of channels), `serve` (handshake, requests, subscriptions), `subscribe_host`, `forward_thread`, `watch_files`.
 - `policy.rs`: `Caller` (`Local` or `Remote`) and `check`, what each may do.
-- `commands.rs`: `handle`, one match over every `Command`. Project, thread and folder commands are done here (`create_project`, `create_thread` with its `NewThread` and `Checkout`, `update_thread`, `sync_access`, `browse_folders`, `list_skills`, `generate_text`); the rest goes to the modules below or, through `thread_command`, to the thread's owner.
+- `commands.rs`: `handle`, one match over every `Command`. Project, thread and folder commands are done here (`create_project`, `create_thread` with its `NewThread` and `Checkout`, `fork_source`, `update_thread`, `sync_access`, `browse_folders`, `list_skills`, `generate_text`); the rest goes to the modules below or, through `thread_command`, to the thread's owner.
 - `error.rs`: `HostError`, its `code()`, and `From<HostError> for ProtocolError`, the only place host errors cross into the protocol.
 
 ### State and threads
 
-- `shared.rs`: `Core` (store, `HostState`, event broadcast, harnesses and their statuses, thread owners, warm sessions, settings, MCP server) and `Shared`, the lock around it. `Core::load`, `emit`, `subscribe`, `snapshot`, `owner`, `run_config`, `new_session`, `set_thread_status`, `update_status`.
+- `shared.rs`: `Core` (store, `HostState`, event broadcast, harnesses and their statuses, thread owners, warm sessions, settings, MCP server) and `Shared`, the lock around it. `Core::load`, `emit`, `subscribe`, `snapshot`, `owner`, `setup` (a thread's harness and fitted config), `inherited` (the threads it continues), `new_session`, `set_thread_status`, `update_status`.
 - `store.rs`: `Store`, the SQLite database, and `StoreError`. `store/migrations.rs`: `MIGRATIONS`.
-- `thread.rs`: the thread's owner. `ThreadHandle` is what others hold, `ThreadCommand` what it's told, `Owner` the task: `run` (its loop), `command`, `start_session`, `on_output`, `emit`, `stop`, `end_session`. Kune's own questions: `Ask`, `show_ask`, `answer_ask`, `provide_secret`.
+- `thread.rs`: the thread's owner. `ThreadHandle` is what others hold, `ThreadCommand` what it's told, `Owner` the task: `run` (its loop), `command`, `send_message`, `start_session`, `hand_off`, `conversation`, `conversation_lost`, `on_output`, `emit`, `stop`, `end_session`. Kune's own questions: `Ask`, `show_ask`, `answer_ask`, `provide_secret`.
+- `handoff.rs`: what an agent is told of a conversation it wasn't there for: `missed` finds it, `tell` writes it. `Inherited` is the threads a thread continues, as `Part`s.
 - `warm.rs`: starting sessions. `LaunchSpec::launch`, `take_or_launch`, and `Pool`, the ones started early by `prepare` and `prepare_new`.
 - `subagent.rs`: `cut_output`.
 
@@ -84,16 +85,27 @@ Streams end with the connection. A client that falls behind on the host stream (
 
 1. `commands::handle` checks its attachments, runs `worktrees::ensure`, and hands it to the thread's owner. `Core::owner` starts the owner on first use, from the events in the store.
 2. `Owner::command` decides: a message it already has is answered as done; `steer` goes into the running turn as `HarnessInput::Steer`; any other is refused while a turn runs.
-3. It fits the thread's config to the harness (`Core::run_config`), ends a session that needs a restart, and starts one if there's none (below). Then `send_input(HarnessInput::UserMessage)`.
+3. `Owner::send_message` looks up the thread's harness and fitted config (`Core::setup`), ends a session that needs a restart, and starts one if there's none (below). `hand_off` works out what the agent missed. Then `send_input(HarnessInput::UserMessage)`, with that as its `history`.
 4. In the adapter, `Process::run` passes the input to `Protocol::input` and writes the lines it gives back to the CLI. Each line the CLI prints goes to `Protocol::line`.
 5. The parser's outputs reach `Owner::on_output`. A `HarnessOutput::Event` goes to `Owner::emit`: flush held text, stamp and cut the item, number and store the event, apply it to the `ThreadState`, broadcast. A `Delta` is merged with those before it (`buffer_delta`) and broadcast by `flush`, never stored.
 6. `sync_status` works out the thread's status; `Core::set_thread_status` stores it, sets `unread`, and sends `ThreadUpdated`.
 
 ### A session starting
 
-`Owner::launch_spec` says what's wanted (harness, folder, config, the conversation to resume) and `warm::take_or_launch` takes a waiting session that fits, or launches one: a token from the MCP server, then `Harness::start`. The owner records `SessionStarted`; anything the session already said goes into it or comes right after.
+`Owner::launch_spec` says what's wanted (harness, folder, config, the conversation to resume or copy) and `warm::take_or_launch` takes a waiting session that fits, or launches one: a token from the MCP server, then `Harness::start`. The owner records `SessionStarted`; anything the session already said goes into it or comes right after.
 
 Agents take seconds to come up, so clients send `PrepareSession` while a message is being written. For an existing thread its owner does it (`Owner::prepare`), for a draft `warm::prepare_new`. These sessions live outside the thread's events until used, so an unused one leaves no trace. They're dropped by age and number, by `StopThread`, when the thread is archived or its project hidden or removed, and by a branch switch, since they've read the old branch.
+
+### A handoff
+
+A conversation belongs to one model (`Agent`: a harness and a model). Providers cache per model, so another one would pay to read all of it anew; it gets a session of its own and a handoff instead, within the same harness too. The model changes with `SetThreadConfig` or `SetThreadHarness`, and a thread can continue another from the end of one of its turns (`ForkThread`, `Thread::forked_from`). These only change or create the `Thread`; the work happens at the next message.
+
+1. `Owner::conversation` picks the model's own conversation to go on with: its last one in this thread (`Session::is_with`), or, if nothing has been said here, a copy of the source's (`StartOptions::fork`). `Inherited::native` allows the copy only if the same model had the whole conversation, nothing came after the turn, and the folder is the same, as both CLIs file conversations by folder.
+2. `Owner::hand_off` calls `handoff::missed`: everything after the last thing this conversation's agent made, plus what's inherited if it has nothing yet. So a model that comes back is told only what came since.
+3. `handoff::tell` writes it out within a budget: the newest messages first, then the older ones and tool calls that fit, in order. Nothing is summed up by a model. Gaps name the `read_thread` call that reads them, if the agent has Kune's tools.
+4. `emit_handoff` puts an `ItemKind::Handoff` in the timeline, and the text goes with the message as `HarnessInput::UserMessage::history`, never stored.
+
+If the harness no longer has a conversation it was asked to resume (`HarnessOutput::Lost`), `conversation_lost` withdraws the turn and ends the session, and `resend` sends the same message to a new one, which is told everything.
 
 ### Stopping
 
@@ -132,6 +144,8 @@ It arrives on the same connection as the thread's: from Claude Code as lines wit
 2. `policy::check`, which names every command so a new one doesn't compile until it's decided, and `every_command` in its tests, which the compiler doesn't check.
 3. An arm in `commands::handle`. One for a running thread is a `ThreadCommand`, handled in `Owner::command` (decide what it does while `stopping`, too).
 4. A method on `Client` in `crates/client/src/client.rs`, and a test in `crates/host/tests`.
+
+**What a handoff tells**: `tell`, `user_text` and `tool_text` in `handoff.rs`. A new item kind needs a decision in `conversation` (is it worth telling) and `by_agent` (does it prove the agent was there). `entry` in `crates/mcp/src/tools.rs` is the same thing looked up.
 
 **A field on a stored type** (`Project`, `Thread`, an event or anything in one): `#[serde(default)]` or `Option`, no migration. Fix the literals: for `Thread` that's `commands::create_thread` plus tests here and in other crates.
 
@@ -176,10 +190,14 @@ It arrives on the same connection as the thread's: from Claude Code as lines wit
 
 ### Threads
 
-- The owner is the only writer of its thread's events and lives as long as the thread. Its folder and harness are fixed when it starts.
+- The owner is the only writer of its thread's events and lives as long as the thread. Its folder is fixed when it starts; the harness is looked up for every message.
+- There's no record of what an agent was told. Every message carries all its agent missed, so whatever an agent answered to, it knows everything before. Sending a message without `hand_off` would break that for good.
+- A handoff has a turn of its own, so a message taken back takes it along (`withdraw`), and one whose message came to nothing is reused (`handoff::unused`).
+- Which model a session is with is `Session::picked_model`. Sessions from before it existed go by what the harness reported, and one that's unknown counts as the same model, or a thread would hand over for nothing.
+- Changing the model or harness during a turn leaves that turn, its steers and its approvals with the old agent.
 - Held text is flushed before any event, snapshot or replay, so nothing arrives twice. With an item streaming, subscribers get a snapshot, not a replay, since deltas aren't stored.
 - Input goes to the harness with `try_send`: waiting on it while it waits for us to read would hang both.
-- Sessions stay up between turns. A new model, effort, fast mode, `suggest` or compaction point restarts the session at the next message or `PrepareSession`; access applies live.
+- Sessions stay up between turns. A new effort, fast mode, `suggest` or compaction point restarts the session at the next message or `PrepareSession`, in the same conversation; another model gets [its own](#a-handoff). Access applies live.
 - `take_back` is decided when the turn ends, not when it's asked, so an answer that arrives in between keeps the message.
 - An idle compaction (`compact_idle`) runs shortly before the prompt cache expires, as the whole context would be paid for again after. It's a turn while the thread still counts as idle, so nothing notifies, and the `/compact` nobody sent is left out of the events. One try per expiry, or a failing one would repeat forever.
 - Subagents' output is cut because a thread's snapshot holds all of it and must fit one frame.
@@ -217,6 +235,8 @@ One `claude -p` stream-json process per session.
 - The MCP token goes in a private temp file, never on the command line, where anyone on the machine could read it.
 - `cli::command` removes `CLAUDECODE` from the environment, which is set when Kune itself runs inside Claude Code. Sessions and `generate` don't.
 - A `/name` only runs when it starts the text, so text goes before the list of attachments.
+- A handoff's history is a text block before the message's: one block starting with `/name` still runs the command.
+- `--fork-session` takes the new conversation's ID from `--session-id`. Resuming one that's gone prints a `result` with `startup_failure_reason` `resume_target_not_found`, only once a message was sent.
 - A steered message is echoed (`isReplay`) when Claude takes it in, matched by content; its item waits for that. Steers left at the `result` become the next turn.
 - The context window is only known from the first `result` on. A compaction's `post_tokens` leaves out the system prompt and tools, so the next call's prompt replaces it.
 - It compacts a fixed margin short of its auto-compact window, so the window passed is that much past the point picked.
@@ -235,6 +255,8 @@ One `codex app-server` per session: JSON-RPC lines without the `"jsonrpc"` field
 - Short of full access it runs in the user's own sandbox. On Windows that's another user, so `git` there fails with "dubious ownership"; left alone, since trusting a folder is the user's choice. Full access isn't `never`, which would have Codex refuse MCP elicitations.
 - Auto-compaction can't be turned off, and its limit is capped at 90% of the model's window.
 - It refuses `turn/interrupt` before `turn/started`, and interrupting leaves commands running, so they're terminated too.
+- A handoff's history goes in front of the message's text, or through `thread/inject_items` before a command, which takes no text.
+- Any error to `thread/resume` or `thread/fork` counts as the conversation being gone.
 - The app-server runs no slash commands; `commands.rs` maps `/compact`, `/review` and `/init`.
 - Questions come as async agent messages whose turn doesn't wait, so their approvals outlast the turn and late answers start a new one.
 - Models come from `model/list`, since they differ by plan. Its input count includes cached tokens, so they're subtracted.
@@ -250,7 +272,7 @@ One `codex app-server` per session: JSON-RPC lines without the `"jsonrpc"` field
 ## Tests
 
 - `cargo test -p host`; needs `git` on `PATH`. `cargo test -p host -- --ignored` runs the real CLIs and costs a few tokens.
-- `tests/` drives a real `Host` over `Connection`s, one file per area (`threads.rs`, `approvals.rs`, `warm.rs`, `worktrees.rs`, …), with a `FakeHarness` whose builder picks the script (`holding`, `asking`, `calling`, `delegating`, …) and the `Client` helper in `tests/common/mod.rs`.
+- `tests/` drives a real `Host` over `Connection`s, one file per area (`threads.rs`, `approvals.rs`, `warm.rs`, `worktrees.rs`, `handoff.rs`, …), with a `FakeHarness` whose builder picks the script (`holding`, `asking`, `calling`, `delegating`, …) and the `Client` helper in `tests/common/mod.rs`.
 - `tests/claude_code.rs` and `tests/codex.rs` are their own fake CLIs (`harness = false`): the binary plays the CLI when started as one, replaying a fixture. Add new tests to its `TESTS`; helpers are in `tests/common/fake_cli.rs`.
 - Parser tests (`harness/*/parser/tests.rs`) replay recordings from `tests/fixtures`. Codex's `replay` also checks that every request Kune makes matches the recorded one.
 - `mcp_backend.rs`, `store.rs`, `policy.rs`, `warm.rs` and most small modules have unit tests beside the code.

@@ -1,6 +1,8 @@
 use std::{collections::HashSet, ops::Range};
 
-use protocol::{Item, ItemId, ItemKind, ItemStatus, ToolCall, ToolKind, TurnId};
+use protocol::{
+    Handoff, HandoffReason, Item, ItemId, ItemKind, ItemStatus, ToolCall, ToolKind, TurnId,
+};
 
 use crate::tools;
 
@@ -86,6 +88,8 @@ pub(crate) enum Block {
     Worktree(usize),
     // Under a finished turn's answer: the messages after its last bit of work.
     Footer { turn: TurnId, answer: Range<usize> },
+    // First in a thread that continues another.
+    Source,
 }
 
 impl Block {
@@ -95,6 +99,7 @@ impl Block {
             Block::Run { items, .. } | Block::Worked { items, .. } => items.clone(),
             Block::Status(at) | Block::Interrupted(at) | Block::Worktree(at) => *at..*at,
             Block::Footer { answer, .. } => answer.clone(),
+            Block::Source => 0..0,
         }
     }
 }
@@ -115,6 +120,8 @@ pub(crate) fn blocks(
     let shown = |item: &Item| match &item.kind {
         ItemKind::Reasoning { .. } => reasoning,
         ItemKind::ToolCall(call) => !is_plumbing(call),
+        // `Block::Source` says it.
+        ItemKind::Handoff(Handoff { reason, .. }) => *reason != HandoffReason::Forked,
         _ => true,
     };
     let mut blocks = Vec::new();
@@ -378,6 +385,45 @@ mod tests {
         assert_eq!(
             blocks(&items, None, &HashSet::new(), &HashSet::new(), true),
             expected
+        );
+    }
+
+    #[test]
+    fn a_handoff_is_a_row_of_its_own_between_turns() {
+        let (first, second) = (TurnId::generate(), TurnId::generate());
+        let handoff = |reason| {
+            let kind = ItemKind::Handoff(Handoff {
+                reason,
+                from: protocol::HarnessId::CLAUDE_CODE,
+                from_model: None,
+                to: protocol::HarnessId::CODEX,
+                to_model: None,
+                native: false,
+                omitted: 0,
+            });
+            item(Some(TurnId::generate()), Done, kind)
+        };
+        let items = vec![
+            handoff(HandoffReason::Forked),
+            user(first),
+            answer(first),
+            handoff(HandoffReason::Switched),
+            user(second),
+        ];
+        let rows = blocks(&items, Some(second), &HashSet::new(), &HashSet::new(), true);
+        assert_eq!(
+            rows,
+            [
+                Block::Item(1),
+                Block::Item(2),
+                Block::Footer {
+                    turn: first,
+                    answer: 2..3
+                },
+                Block::Item(3),
+                Block::Item(4),
+                Block::Status(5),
+            ]
         );
     }
 

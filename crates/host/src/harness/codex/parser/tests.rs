@@ -160,19 +160,19 @@ fn replay(fixture: &Fixture) -> Replay {
             match request["method"].as_str().unwrap() {
                 "turn/start" => {
                     let content = content(&request["params"]["input"]);
-                    take(parser.send(ItemId::generate(), content), &mut outputs);
+                    take(parser.send(ItemId::generate(), content, None), &mut outputs);
                 }
                 "thread/compact/start" => {
                     let content = vec![ContentBlock::Text {
                         text: "/compact".into(),
                     }];
-                    take(parser.send(ItemId::generate(), content), &mut outputs);
+                    take(parser.send(ItemId::generate(), content, None), &mut outputs);
                 }
                 "review/start" => {
                     let content = vec![ContentBlock::Text {
                         text: "/review".into(),
                     }];
-                    take(parser.send(ItemId::generate(), content), &mut outputs);
+                    take(parser.send(ItemId::generate(), content, None), &mut outputs);
                 }
                 "turn/interrupt" => take(parser.interrupt(), &mut outputs),
                 _ => {}
@@ -271,7 +271,7 @@ fn labels(outputs: &[HarnessOutput]) -> Vec<String> {
             ItemKind::ToolCall(_) => "tool",
             ItemKind::Error { .. } => "error",
             ItemKind::Compaction(_) => "compaction",
-            ItemKind::Unknown => "unknown",
+            ItemKind::Handoff(_) | ItemKind::Unknown => "unknown",
         }
     }
     let mut labels: Vec<String> = Vec::new();
@@ -291,6 +291,7 @@ fn labels(outputs: &[HarnessOutput]) -> Vec<String> {
                 },
                 if model.is_some() { " model" } else { "" }
             ),
+            HarnessOutput::Lost => "lost".into(),
             HarnessOutput::Exited(reason) => format!("exited {reason:?}"),
             HarnessOutput::GeneratedImage { .. } => "image".into(),
             HarnessOutput::Event(event) => match event {
@@ -858,7 +859,7 @@ fn review_and_init_are_sent_as_codex_runs_them() {
     let text = |text: &str| vec![ContentBlock::Text { text: text.into() }];
     let mut parser = ready();
     let written = parser
-        .send(ItemId::generate(), text("/review the auth code"))
+        .send(ItemId::generate(), text("/review the auth code"), None)
         .stdin;
     let review = json(&written[0]);
     assert_eq!(review["method"], "review/start");
@@ -868,7 +869,7 @@ fn review_and_init_are_sent_as_codex_runs_them() {
     );
 
     let mut parser = ready();
-    let actions = parser.send(ItemId::generate(), text("/init"));
+    let actions = parser.send(ItemId::generate(), text("/init"), None);
     let start = json(&actions.stdin[0]);
     assert_eq!(start["method"], "turn/start");
     let sent = start["params"]["input"][0]["text"].as_str().unwrap();
@@ -1105,6 +1106,7 @@ fn a_message_instead_of_answers_drops_the_questions() {
         vec![ContentBlock::Text {
             text: "never mind".into(),
         }],
+        None,
     );
     assert_eq!(
         labels(&sent.outputs),
@@ -1166,6 +1168,7 @@ fn a_message_waits_for_the_thread() {
     let sent = parser.send(
         ItemId::generate(),
         vec![ContentBlock::Text { text: "hi".into() }],
+        None,
     );
     assert!(sent.stdin.is_empty());
     assert_eq!(labels(&sent.outputs), ["turn_started", "completed user"]);
@@ -1201,6 +1204,7 @@ fn fast_mode_is_the_fast_tier() {
     let sent = parser.send(
         ItemId::generate(),
         vec![ContentBlock::Text { text: "hi".into() }],
+        None,
     );
     let turn = json(&sent.stdin[0]);
     assert_eq!(turn["params"]["serviceTier"], "fast");
@@ -1219,6 +1223,7 @@ fn interrupting_before_the_thread_is_ready_ends_the_turn_here() {
     parser.send(
         ItemId::generate(),
         vec![ContentBlock::Text { text: "hi".into() }],
+        None,
     );
     let interrupted = parser.interrupt();
     assert!(interrupted.stdin.is_empty());
@@ -1234,6 +1239,7 @@ fn an_interrupt_waits_for_codex_to_start_the_turn() {
     parser.send(
         ItemId::generate(),
         vec![ContentBlock::Text { text: "hi".into() }],
+        None,
     );
     assert!(parser.interrupt().stdin.is_empty());
     let named = parser.line(&line(
@@ -1258,7 +1264,7 @@ fn a_message_taken_back_reverts_its_turn() {
     let mut parser = ready();
     let message = ItemId::generate();
     let hi = || vec![ContentBlock::Text { text: "hi".into() }];
-    parser.send(message, hi());
+    parser.send(message, hi(), None);
     parser.line(&line(turn_started("turn-1")));
     parser.interrupt();
     assert!(parser.forget().stdin.is_empty(), "its turn still runs");
@@ -1280,6 +1286,7 @@ fn a_steered_message_waits_for_codex_to_name_the_turn() {
     parser.send(
         ItemId::generate(),
         vec![ContentBlock::Text { text: "hi".into() }],
+        None,
     );
     let steered = parser.steer(
         ItemId::generate(),
@@ -1342,6 +1349,7 @@ fn reasoning_streams_its_summary() {
         .send(
             ItemId::generate(),
             vec![ContentBlock::Text { text: "hi".into() }],
+            None,
         )
         .outputs;
     let lines = [
@@ -1379,6 +1387,7 @@ fn tool_calls_stream_and_close_every_part() {
         .send(
             ItemId::generate(),
             vec![ContentBlock::Text { text: "hi".into() }],
+            None,
         )
         .outputs;
     let exec = |status: &str| json!({"type": "commandExecution", "id": "e1", "command": "bash -lc 'make'", "commandActions": [], "status": status, "aggregatedOutput": null, "exitCode": null});
@@ -1427,6 +1436,7 @@ fn a_rejected_turn_fails_and_a_stale_completion_is_ignored() {
     parser.send(
         ItemId::generate(),
         vec![ContentBlock::Text { text: "hi".into() }],
+        None,
     );
     let refused = parser.line(r#"{"id":2,"error":{"code":-32600,"message":"bad input"}}"#);
     assert_eq!(
@@ -1439,33 +1449,11 @@ fn a_rejected_turn_fails_and_a_stale_completion_is_ignored() {
         vec![ContentBlock::Text {
             text: "again".into(),
         }],
+        None,
     );
     parser.line(&line(json!({"id": 3, "result": {"turn": {"id": "u2"}}})));
     let stale = parser.line(&line(json!({"method": "turn/completed", "params": {"threadId": "t1", "turn": {"id": "u1", "status": "completed"}}})));
     assert!(stale.outputs.is_empty());
-}
-
-#[test]
-fn a_failed_resume_starts_a_new_thread() {
-    let mut parser = Parser::new(
-        SessionId::generate(),
-        PathBuf::from(CWD),
-        RunConfig::default(),
-        Some("gone".into()),
-    );
-    parser.handshake();
-    let resume = parser.line(r#"{"id":0,"result":{}}"#);
-    assert_eq!(json(&resume.stdin[1])["method"], "thread/resume");
-    let started = parser.line(r#"{"id":1,"error":{"code":-32600,"message":"no rollout found"}}"#);
-    assert_eq!(json(&started.stdin[0])["method"], "thread/start");
-    let ready = parser.line(r#"{"id":2,"result":{"thread":{"id":"t2"}}}"#);
-    assert_eq!(
-        ready.outputs,
-        [HarnessOutput::SessionInfo {
-            harness_session_id: Some("t2".into()),
-            model: None,
-        }]
-    );
 }
 
 #[test]
@@ -1520,6 +1508,7 @@ fn full_access_runs_unsandboxed_until_it_is_switched_off() {
     let turn = &sent(&parser.send(
         ItemId::generate(),
         vec![ContentBlock::Text { text: "hi".into() }],
+        None,
     ))[0]["params"];
     assert_eq!(turn["sandboxPolicy"], json!({"type": "dangerFullAccess"}));
 
@@ -1549,6 +1538,7 @@ fn short_of_full_access_is_the_users_own_sandbox() {
     let turn = &sent(&parser.send(
         ItemId::generate(),
         vec![ContentBlock::Text { text: "hi".into() }],
+        None,
     ))[0]["params"];
     assert_eq!(turn["sandboxPolicy"], users);
     assert_eq!(turn["approvalPolicy"], "untrusted");
@@ -1571,6 +1561,7 @@ fn first_turn_sandbox(config: RunConfig, opened: Value) -> Value {
     let turn = sent(&parser.send(
         ItemId::generate(),
         vec![ContentBlock::Text { text: "hi".into() }],
+        None,
     ));
     turn[0]["params"]["sandboxPolicy"].clone()
 }
@@ -1599,6 +1590,7 @@ fn an_interrupt_stops_the_commands_still_running() {
     parser.send(
         ItemId::generate(),
         vec![ContentBlock::Text { text: "hi".into() }],
+        None,
     );
     parser.line(&line(json!({"id": 2, "result": {"turn": {"id": "u1"}}})));
     parser.line(&line(turn_started("u1")));
@@ -1625,6 +1617,7 @@ fn a_retried_final_answer_shows_once() {
         .send(
             ItemId::generate(),
             vec![ContentBlock::Text { text: "hi".into() }],
+            None,
         )
         .outputs;
     let item = |method: &str, id: &str, text: &str| json!({"method": method, "params": {"threadId": "t1", "item": {"type": "agentMessage", "id": id, "text": text, "phase": "final_answer"}}});
@@ -1668,6 +1661,7 @@ fn a_closed_thread_or_a_failed_turn_says_why() {
         parser.send(
             ItemId::generate(),
             vec![ContentBlock::Text { text: "hi".into() }],
+            None,
         );
         let error = json!({"method": "error", "params": {"threadId": "t1", "willRetry": false, "error": {"message": "Gave up", "additionalDetails": "stream closed"}}});
         parser.line(&line(error));
@@ -1751,6 +1745,7 @@ fn running(config: RunConfig) -> Parser {
     parser.send(
         ItemId::generate(),
         vec![ContentBlock::Text { text: "hi".into() }],
+        None,
     );
     parser.line(&line(json!({"id": 2, "result": {"turn": {"id": "u1"}}})));
     parser.line(&line(json!({"method": "item/started", "params": {"threadId": "t1", "item": {"type": "commandExecution", "id": "e1", "command": "bash -lc 'git push'", "status": "inProgress", "commandActions": []}}})));
@@ -1920,7 +1915,7 @@ fn late_failed_and_empty_suggestions_are_dropped() {
     let mut late = suggesting();
     let sample = &sent(&end_turn(&mut late))[0];
     let content = vec![ContentBlock::Text { text: "hi".into() }];
-    late.send(ItemId::generate(), content);
+    late.send(ItemId::generate(), content, None);
     let replied = late.line(&sampled(sample, json!("Run the tests")));
     assert!(replied.outputs.is_empty());
 
@@ -1936,4 +1931,82 @@ fn late_failed_and_empty_suggestions_are_dropped() {
         json!({"code": -32600, "message": "sample source turn must be the latest finished turn"});
     let replied = refused.line(&line(json!({"id": sample["id"], "error": error})));
     assert!(replied.outputs.is_empty() && replied.crash.is_none());
+}
+
+fn said(text: &str) -> Vec<ContentBlock> {
+    vec![ContentBlock::Text { text: text.into() }]
+}
+
+#[test]
+fn history_goes_ahead_of_the_turns_input() {
+    let mut parser = ready();
+    let history = || Some("what came before".to_owned());
+    let sent = parser.send(ItemId::generate(), said("hi"), history());
+    let start = json(&sent.stdin[0]);
+    assert_eq!(start["method"], "turn/start");
+    assert_eq!(start["params"]["input"][0]["text"], "what came before");
+    assert_eq!(start["params"]["input"][1]["text"], "hi");
+
+    let mut parser = ready();
+    let sent = parser.send(ItemId::generate(), said("/compact"), history());
+    let methods: Vec<Value> = (sent.stdin.iter())
+        .map(|line| json(line)["method"].clone())
+        .collect();
+    assert_eq!(methods, ["thread/inject_items", "thread/compact/start"]);
+    let item = &json(&sent.stdin[0])["params"]["items"][0];
+    assert_eq!(item["content"][0]["text"], "what came before");
+}
+
+#[test]
+fn history_waits_for_the_thread_with_its_message() {
+    let mut parser = Parser::new(
+        SessionId::generate(),
+        PathBuf::from(CWD),
+        RunConfig::default(),
+        None,
+    );
+    parser.handshake();
+    let history = Some("what came before".to_owned());
+    let sent = parser.send(ItemId::generate(), said("hi"), history);
+    assert!(sent.stdin.is_empty());
+    parser.line(r#"{"id":0,"result":{}}"#);
+    let ready = parser.line(r#"{"id":1,"result":{"thread":{"id":"t1"},"model":"m"}}"#);
+    let start = json(&ready.stdin[0]);
+    assert_eq!(start["params"]["input"][0]["text"], "what came before");
+    assert_eq!(start["params"]["input"][1]["text"], "hi");
+}
+
+#[test]
+fn a_copy_gets_an_id_of_its_own_and_a_missing_thread_is_lost() {
+    for (fork, method) in [(true, "thread/fork"), (false, "thread/resume")] {
+        let open = || {
+            let mut parser = Parser::new(
+                SessionId::generate(),
+                PathBuf::from(CWD),
+                RunConfig::default(),
+                Some("t0".into()),
+            )
+            .with_fork(fork);
+            parser.handshake();
+            let opened = parser.line(r#"{"id":0,"result":{}}"#);
+            (parser, json(&opened.stdin[1]))
+        };
+        let (mut parser, request) = open();
+        assert_eq!(request["method"], method);
+        assert_eq!(request["params"]["threadId"], "t0");
+        assert_eq!(request["params"]["excludeTurns"], true);
+        let id = if fork { "t1" } else { "t0" };
+        let reply = json!({ "id": 1, "result": { "thread": { "id": id }, "model": "m" } });
+        let info = HarnessOutput::SessionInfo {
+            harness_session_id: fork.then(|| "t1".to_owned()),
+            model: Some("m".into()),
+        };
+        assert_eq!(parser.line(&reply.to_string()).outputs, [info]);
+
+        let (mut parser, _) = open();
+        let refused =
+            parser.line(r#"{"id":1,"error":{"code":-32600,"message":"no rollout found"}}"#);
+        assert_eq!(refused.outputs, [HarnessOutput::Lost]);
+        assert!(refused.stdin.is_empty() && refused.crash.is_none());
+    }
 }

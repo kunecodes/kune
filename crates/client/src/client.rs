@@ -9,9 +9,9 @@ use futures::{
 use gpui::{App, AppContext, AsyncApp, Entity, Image, ImageFormat, Task, WeakEntity};
 use protocol::{
     ApprovalDecision, ApprovalId, Attachment, ClientMessage, Command, ContentBlock, DeviceId,
-    DirEntry, ErrorCode, FileRoot, HarnessId, HarnessInfo, Hidden, HostMessage, HostPath, ItemId,
-    NewSession, Project, ProjectIcon, ProjectId, ProtocolError, ProtocolVersion, Reply, RequestId,
-    RunConfig, Secret, Seq, Skill, Stream, Thread, ThreadId, WorktreeOptions,
+    DirEntry, ErrorCode, FileRoot, ForkedFrom, HarnessId, HarnessInfo, Hidden, HostMessage,
+    HostPath, ItemId, NewSession, Project, ProjectIcon, ProjectId, ProtocolError, ProtocolVersion,
+    Reply, RequestId, RunConfig, Secret, Seq, Skill, Stream, Thread, ThreadId, WorktreeOptions,
 };
 use tokio::sync::mpsc::{self, error::TrySendError};
 
@@ -335,6 +335,43 @@ impl Client {
             config,
             thread_id,
             worktree_options: worktree,
+        };
+        self.request_as(command, cx, thread)
+    }
+
+    // A new thread that knows everything up to the end of `from`'s turn.
+    pub fn fork_thread(
+        &self,
+        thread_id: ThreadId,
+        from: ForkedFrom,
+        harness: HarnessId,
+        worktree: Option<WorktreeOptions>,
+        config: RunConfig,
+        cx: &App,
+    ) -> Task<Result<Thread, ClientError>> {
+        let command = Command::ForkThread {
+            thread_id,
+            from,
+            harness,
+            title: None,
+            config,
+            worktree: worktree.is_some(),
+            worktree_options: worktree,
+        };
+        self.request_as(command, cx, thread)
+    }
+
+    pub fn set_thread_harness(
+        &self,
+        thread_id: ThreadId,
+        harness: HarnessId,
+        config: RunConfig,
+        cx: &App,
+    ) -> Task<Result<Thread, ClientError>> {
+        let command = Command::SetThreadHarness {
+            thread_id,
+            harness,
+            config,
         };
         self.request_as(command, cx, thread)
     }

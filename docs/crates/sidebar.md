@@ -38,7 +38,7 @@ It re-renders when a host's store or status, the drafts, the project icons, the 
 
 Threads drop into the pins, a section or back home (`Target`). Projects reorder within their host.
 
-**Menus.** `row_menu` picks by row: `thread_menu` (with `sections_menu` and `hide_menu`), `draft_menu`, `project_menu`, `host_menu`, `section_menu`, else `view_menu`, which the empty space has too. `quick_actions` are the buttons on a hovered thread.
+**Menus.** `row_menu` picks by row: `thread_menu` (with `sections_menu` and `hide_menu`; "Continue in a new thread" is `Workspace::continue_thread`), `draft_menu`, `project_menu`, `host_menu`, `section_menu`, else `view_menu`, which the empty space has too. `quick_actions` are the buttons on a hovered thread.
 
 **Adding and removing projects.** `add_project_on` uses `add_project` for this device and the `FolderBrowser` for others. `remove_project` deletes the project with its threads, or only hides it (`Client::hide_project`), depending on the setting `delete_threads_with_project`.
 

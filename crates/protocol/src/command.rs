@@ -3,9 +3,9 @@ use serde::{Deserialize, Serialize};
 use crate::{
     ids::{ApprovalId, ItemId, ProjectId, ThreadId},
     model::{
-        ApprovalDecision, Attachment, ContentBlock, DirEntry, FileMatch, FileRoot, GitBranch,
-        GitHead, HarnessId, HarnessInfo, Hidden, HostPath, NewSession, Project, ProjectIcon,
-        RunConfig, Secret, Skill, Thread, WorktreeOptions,
+        ApprovalDecision, Attachment, ContentBlock, DirEntry, FileMatch, FileRoot, ForkedFrom,
+        GitBranch, GitHead, HarnessId, HarnessInfo, Hidden, HostPath, NewSession, Project,
+        ProjectIcon, RunConfig, Secret, Skill, Thread, WorktreeOptions,
     },
 };
 
@@ -51,6 +51,29 @@ pub enum Command {
     SetThreadConfig {
         thread_id: ThreadId,
         config: RunConfig,
+    },
+    // Added in 0.33. Takes effect from the next message, which tells the other harness what it
+    // missed. Not a field on `SetThreadConfig`: an older host would ignore it.
+    SetThreadHarness {
+        thread_id: ThreadId,
+        harness: HarnessId,
+        #[serde(default)]
+        config: RunConfig,
+    },
+    // Added in 0.33. A new thread that continues another from the end of one of its turns, in the
+    // same project. It shares the other's checkout, or gets a worktree that starts from there.
+    ForkThread {
+        // Chosen by the client, so a retry can't create a second one.
+        thread_id: ThreadId,
+        from: ForkedFrom,
+        harness: HarnessId,
+        title: Option<String>,
+        #[serde(default)]
+        config: RunConfig,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        worktree: bool,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        worktree_options: Option<WorktreeOptions>,
     },
     RenameThread {
         thread_id: ThreadId,

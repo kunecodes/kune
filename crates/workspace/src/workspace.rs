@@ -7,7 +7,7 @@ use gpui::{
     Window, div, px,
 };
 use project_icon::ProjectIcons;
-use protocol::{DeviceId, FileRoot, HarnessId, HostPath, ItemId};
+use protocol::{DeviceId, FileRoot, ForkedFrom, HarnessId, HostPath, ItemId, TurnId};
 use settings::{SavedTab, Settings, TabsState};
 use thread_view::{DraftId, DraftKey, Drafts, Kept, ThreadTarget, ThreadView, ThreadViewEvent};
 use ui::{Color, Text, TextSize, Toast, ToastKind};
@@ -225,7 +225,7 @@ impl Workspace {
     // The active tab's draft, once there's something written on it.
     pub fn active_draft(&self, cx: &App) -> Option<DraftId> {
         match self.active_location(cx)? {
-            Location::Draft(_, id) => (self.drafts.read(cx).has(DraftKey::New(id))).then_some(id),
+            Location::Draft(_, id) => (self.drafts.read(cx).summary(id)).map(|draft| draft.id),
             Location::Thread(_) | Location::Subagent(..) => None,
         }
     }
@@ -400,6 +400,57 @@ impl Workspace {
         if view.read(cx).is_blank(cx) {
             view.update(cx, |view, cx| view.write_draft(text, cx));
         }
+    }
+
+    // A draft in a new tab that goes on from the end of `turn`. Without one, from the last turn
+    // that's over.
+    pub fn continue_thread(
+        &mut self,
+        thread: ThreadRef,
+        turn: Option<TurnId>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(client) = Client::for_host(thread.host, cx) else {
+            return;
+        };
+        let Some(turn_id) = turn else {
+            let loaded = client.load_thread(thread.thread, cx);
+            cx.spawn_in(window, async move |this, cx| {
+                let store = match loaded.await {
+                    Ok(store) => store,
+                    Err(err) => {
+                        tracing::warn!(%thread, "couldn't load the thread to continue it: {err}");
+                        return;
+                    }
+                };
+                this.update_in(cx, |this, window, cx| {
+                    let turn = store.read(cx).last_finished_turn();
+                    if turn.is_some() {
+                        this.continue_thread(thread, turn, window, cx);
+                        return;
+                    }
+                    Toast::new(ToastKind::Info, "There's no context to hand off yet").show(cx);
+                })
+                .ok();
+            })
+            .detach();
+            return;
+        };
+        let host = client.host_store();
+        let Some(project_id) = (host.read(cx).thread(thread.thread)).map(|t| t.project_id) else {
+            return;
+        };
+        let to = Location::Draft(client.project_ref(project_id), DraftId::generate());
+        self.open_tab(to, window, cx);
+        let from = ForkedFrom {
+            thread_id: thread.thread,
+            turn_id,
+        };
+        if let Some(tab) = self.active_tab().filter(|tab| tab.location(cx) == to) {
+            (tab.view.clone()).update(cx, |view, cx| view.continue_from(from, cx));
+        }
+        self.focus_active(window, cx);
     }
 
     /// Makes the tab at `ix` active. Focus follows if it was in the workspace, since the old
@@ -647,6 +698,9 @@ impl Workspace {
             }
             ThreadViewEvent::OpenThread(thread) => {
                 return self.open_thread(thread, false, window, cx);
+            }
+            ThreadViewEvent::Continue(thread, turn) => {
+                return self.continue_thread(thread, Some(turn), window, cx);
             }
             ThreadViewEvent::Created { .. } | ThreadViewEvent::Moved => {}
         }

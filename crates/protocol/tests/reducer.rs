@@ -202,6 +202,60 @@ fn ending_a_session_drops_its_pending_approvals_and_turn() {
 }
 
 #[test]
+fn another_model_starts_with_an_unknown_context() {
+    let mut state = ThreadState::new(THREAD);
+    let started = |id, harness, model: &str| {
+        ThreadEvent::SessionStarted(Session {
+            id: SessionId::from_uuid(uuid(id)),
+            harness,
+            picked_model: Some(model.into()),
+            ..session()
+        })
+    };
+    let context = ContextUsage {
+        used_tokens: 100,
+        window_tokens: Some(1000),
+        cached_until: None,
+    };
+    let events = [
+        started(20, HarnessId::CLAUDE_CODE, "opus"),
+        ThreadEvent::ContextUpdated {
+            session_id: SESSION,
+            context,
+        },
+        started(21, HarnessId::CLAUDE_CODE, "opus"),
+    ];
+    for (seq, event) in (1..).map(Seq).zip(&events) {
+        state.apply(seq, event).unwrap();
+    }
+    assert_eq!(state.context, Some(context));
+    for other in [
+        started(22, HarnessId::CODEX, "opus"),
+        started(22, HarnessId::CLAUDE_CODE, "sonnet"),
+    ] {
+        let mut state = state.clone();
+        state.apply(Seq(4), &other).unwrap();
+        assert_eq!(state.context, None);
+    }
+}
+
+#[test]
+fn a_sessions_model_is_the_one_picked_else_the_one_reported() {
+    let with = |picked: Option<&str>, reported: Option<&str>| Session {
+        harness: HarnessId::CLAUDE_CODE,
+        picked_model: picked.map(Into::into),
+        model: reported.map(Into::into),
+        ..session()
+    };
+    let is_with = |session: Session, model| session.is_with(&HarnessId::CLAUDE_CODE, Some(model));
+    assert!(is_with(with(Some("opus"), Some("opus-fallback")), "opus"));
+    assert!(is_with(with(None, Some("opus[1m]")), "opus"));
+    assert!(!is_with(with(None, Some("opus-5")), "opus"));
+    assert!(is_with(with(None, None), "opus"), "unknown");
+    assert!(!with(Some("opus"), None).is_with(&HarnessId::CODEX, Some("opus")));
+}
+
+#[test]
 fn context_updates_keep_the_last_known_window() {
     let mut state = ThreadState::new(THREAD);
     let update = |used_tokens, window_tokens| ThreadEvent::ContextUpdated {
@@ -391,6 +445,7 @@ fn host_state_tracks_projects_and_threads() {
         parent: None,
         unread: false,
         muted: false,
+        forked_from: None,
         hidden: None,
         config: RunConfig::default(),
         created_at: at(1),

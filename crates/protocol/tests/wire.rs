@@ -43,6 +43,7 @@ fn thread() -> Thread {
         archived: false,
         pinned_at: None,
         parent: None,
+        forked_from: None,
         unread: false,
         muted: false,
         hidden: None,
@@ -112,7 +113,7 @@ fn golden_client_messages() {
         },
         json!({
             "type": "hello",
-            "version": { "major": 0, "minor": 32 },
+            "version": { "major": 0, "minor": 33 },
             "device_id": ID_1,
             "client_name": "MacBook",
             "client_version": "0.1.0",
@@ -356,7 +357,7 @@ fn golden_host_messages() {
         },
         json!({
             "type": "welcome",
-            "version": { "major": 0, "minor": 32 },
+            "version": { "major": 0, "minor": 33 },
             "host_id": ID_2,
             "host_name": "Studio",
             "host_version": "0.1.0",
@@ -769,6 +770,99 @@ fn a_thread_names_its_parent_only_when_an_agent_started_it() {
 }
 
 #[test]
+fn golden_handoffs() {
+    let from = ForkedFrom {
+        thread_id: THREAD,
+        turn_id: TurnId::from_uuid(uuid(3)),
+    };
+    let json = serde_json::to_value(thread()).unwrap();
+    assert!(json.get("forked_from").is_none());
+    let forked = Thread {
+        forked_from: Some(from),
+        ..thread()
+    };
+    let json = serde_json::to_value(&forked).unwrap();
+    assert_eq!(
+        json["forked_from"],
+        json!({ "thread_id": ID_1, "turn_id": ID_3 })
+    );
+    assert_eq!(serde_json::from_value::<Thread>(json).unwrap(), forked);
+
+    golden(
+        Command::SetThreadHarness {
+            thread_id: THREAD,
+            harness: HarnessId::CODEX,
+            config: RunConfig::default(),
+        },
+        json!({
+            "type": "set_thread_harness",
+            "thread_id": ID_1,
+            "harness": "codex",
+            "config": { "model": null, "effort": null, "fast_mode": false, "access": null },
+        }),
+    );
+    golden(
+        Command::ForkThread {
+            thread_id: ThreadId::from_uuid(uuid(4)),
+            from,
+            harness: HarnessId::CODEX,
+            title: None,
+            config: RunConfig::default(),
+            worktree: false,
+            worktree_options: None,
+        },
+        json!({
+            "type": "fork_thread",
+            "thread_id": ID_4,
+            "from": { "thread_id": ID_1, "turn_id": ID_3 },
+            "harness": "codex",
+            "title": null,
+            "config": { "model": null, "effort": null, "fast_mode": false, "access": null },
+        }),
+    );
+    let handoff = |reason, models: Option<(&str, &str)>, native, omitted| {
+        ItemKind::Handoff(Handoff {
+            reason,
+            from: HarnessId::CLAUDE_CODE,
+            from_model: models.map(|(from, _)| from.into()),
+            to: HarnessId::CODEX,
+            to_model: models.map(|(_, to)| to.into()),
+            native,
+            omitted,
+        })
+    };
+    golden(
+        handoff(
+            HandoffReason::Switched,
+            Some(("claude-opus-5-5", "gpt-6")),
+            false,
+            0,
+        ),
+        json!({
+            "type": "handoff",
+            "reason": "switched",
+            "from": "claude_code",
+            "from_model": "claude-opus-5-5",
+            "to": "codex",
+            "to_model": "gpt-6",
+        }),
+    );
+    golden(
+        handoff(HandoffReason::Forked, None, true, 4),
+        json!({
+            "type": "handoff",
+            "reason": "forked",
+            "from": "claude_code",
+            "to": "codex",
+            "native": true,
+            "omitted": 4,
+        }),
+    );
+    let newer: HandoffReason = serde_json::from_value(json!("merged")).unwrap();
+    assert_eq!(newer, HandoffReason::Unknown);
+}
+
+#[test]
 fn create_thread_worktree_defaults_to_false() {
     let command: Command = serde_json::from_value(json!({
         "type": "create_thread",
@@ -1178,6 +1272,23 @@ fn every_message_round_trips() {
             thread_id: THREAD,
             config: thread().config,
         }),
+        request(Command::SetThreadHarness {
+            thread_id: THREAD,
+            harness: HarnessId::CODEX,
+            config: thread().config,
+        }),
+        request(Command::ForkThread {
+            thread_id: THREAD,
+            from: ForkedFrom {
+                thread_id: ThreadId::from_uuid(uuid(5)),
+                turn_id: TurnId::from_uuid(uuid(6)),
+            },
+            harness: HarnessId::CODEX,
+            title: Some("New".into()),
+            config: RunConfig::default(),
+            worktree: true,
+            worktree_options: Some(WorktreeOptions::default()),
+        }),
         request(Command::RenameThread {
             thread_id: THREAD,
             title: "Renamed".into(),
@@ -1498,7 +1609,7 @@ fn unknown_variants_decode_instead_of_failing() {
     let command: ClientMessage = serde_json::from_value(json!({
         "type": "request",
         "id": ID_4,
-        "command": { "type": "fork_thread", "thread_id": ID_1 },
+        "command": { "type": "merge_thread", "thread_id": ID_1 },
     }))
     .unwrap();
     assert_eq!(

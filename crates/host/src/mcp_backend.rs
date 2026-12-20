@@ -171,6 +171,7 @@ impl McpBackend {
             checkout,
             config,
             parent: Some(caller.id),
+            forked_from: None,
         };
         let thread =
             (commands::create_thread(&self.core, create).await).map_err(|e| e.to_string())?;
@@ -500,6 +501,7 @@ mod tests {
             parent: None,
             unread: false,
             muted: false,
+            forked_from: None,
             hidden: None,
             config: RunConfig::default(),
             created_at: Timestamp::now(),
@@ -513,6 +515,7 @@ mod tests {
             harness: HarnessId::CODEX,
             harness_session_id: None,
             model: None,
+            picked_model: None,
             started_at: Timestamp::now(),
             ended_at: None,
             end_reason: None,
@@ -606,6 +609,7 @@ mod tests {
             checkout: Checkout::Project,
             config: RunConfig::default(),
             parent: None,
+            forked_from: None,
         };
         let caller = commands::create_thread(&shared, create).await.unwrap();
         backend.send(caller.id, "Go".into()).await.unwrap();
@@ -800,6 +804,7 @@ mod tests {
             checkout: Checkout::Project,
             config: RunConfig::default(),
             parent: None,
+            forked_from: None,
         };
         let users = commands::create_thread(&d.shared, create).await.unwrap();
         d.backend.send(users.id, "Go".into()).await.unwrap();

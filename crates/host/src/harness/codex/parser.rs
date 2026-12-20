@@ -46,15 +46,16 @@ pub(super) struct Parser {
     session_id: SessionId,
     cwd: PathBuf,
     config: RunConfig,
-    // The thread to resume, until Codex has it (or couldn't, and started a new one).
+    // The thread to resume, or with `fork` to go on in a copy of.
     resume: Option<String>,
+    fork: bool,
     next_id: i64,
     requests: HashMap<i64, Request>,
     thread_id: Option<String>,
     reported_thread: Option<String>,
     model: Option<String>,
-    // A message sent before the thread was ready, for once it is.
-    queued: Option<Queued>,
+    // A message sent before the thread was ready, for once it is, with its history.
+    queued: Option<(Queued, Option<String>)>,
     turn: Option<Turn>,
     context: ContextUsage,
     reported: Option<ContextUsage>,
@@ -109,6 +110,7 @@ struct Asked {
 enum Request {
     Initialize,
     StartThread,
+    // Or make a copy of it.
     ResumeThread,
     StartTurn,
     Compact,
@@ -208,6 +210,7 @@ impl Parser {
             config,
             reported_thread: resume.clone(),
             resume,
+            fork: false,
             next_id: 0,
             requests: HashMap::new(),
             thread_id: None,
@@ -237,6 +240,15 @@ impl Parser {
         self
     }
 
+    // The copy has an ID of its own, reported once Codex has made it.
+    pub(super) fn with_fork(mut self, fork: bool) -> Self {
+        if fork {
+            self.fork = true;
+            self.reported_thread = None;
+        }
+        self
+    }
+
     pub(super) fn with_mcp(mut self, mcp: Option<mcp::Endpoint>) -> Self {
         self.mcp = mcp;
         self
@@ -263,7 +275,12 @@ impl Parser {
         actions
     }
 
-    pub(super) fn send(&mut self, id: ItemId, content: Vec<ContentBlock>) -> Actions {
+    pub(super) fn send(
+        &mut self,
+        id: ItemId,
+        content: Vec<ContentBlock>,
+        history: Option<String>,
+    ) -> Actions {
         let mut actions = Actions::default();
         // A message instead of answers says what the user wants.
         for asked in std::mem::take(&mut self.questions) {
@@ -283,8 +300,8 @@ impl Parser {
         };
         actions.event(ThreadEvent::ItemCompleted(item));
         match self.thread_id {
-            Some(_) => self.run(queued, &mut actions),
-            None => self.queued = Some(queued),
+            Some(_) => self.run(queued, history, &mut actions),
+            None => self.queued = Some((queued, history)),
         }
         actions
     }
@@ -293,7 +310,7 @@ impl Parser {
     // aren't run mid-turn). With no turn it's an ordinary message.
     pub(super) fn steer(&mut self, id: ItemId, content: Vec<ContentBlock>) -> Actions {
         let Some(turn_id) = self.turn.as_ref().map(|turn| turn.id) else {
-            return self.send(id, content);
+            return self.send(id, content, None);
         };
         let mut actions = Actions::default();
         for asked in std::mem::take(&mut self.questions) {
@@ -334,9 +351,27 @@ impl Parser {
         }
     }
 
-    fn run(&mut self, queued: Queued, actions: &mut Actions) {
+    // `history` goes ahead of the turn's input. A command has none to put it in, so there it's
+    // added to the thread itself.
+    fn run(&mut self, queued: Queued, history: Option<String>, actions: &mut Actions) {
+        if let (Some(history), Queued::Compact | Queued::Review(_)) = (&history, &queued) {
+            let params = json!({
+                "threadId": self.thread_id,
+                "items": [{
+                    "type": "message",
+                    "role": "user",
+                    "content": [{ "type": "input_text", "text": history }],
+                }],
+            });
+            self.request(Request::Other, "thread/inject_items", params, actions);
+        }
         match queued {
-            Queued::Turn(input) => self.start_turn(input, actions),
+            Queued::Turn(mut input) => {
+                if let Some(history) = history {
+                    input.insert(0, wire::text_input(&history));
+                }
+                self.start_turn(input, actions);
+            }
             Queued::Compact => {
                 let params = json!({ "threadId": self.thread_id });
                 self.request(Request::Compact, "thread/compact/start", params, actions);
@@ -436,9 +471,8 @@ impl Parser {
                 self.open_thread(actions);
             }
             (Request::ResumeThread, Some(error)) => {
-                tracing::warn!(%error, "couldn't resume the codex thread; starting a new one");
-                self.resume = None;
-                self.open_thread(actions);
+                tracing::warn!(%error, "couldn't resume or copy the codex thread");
+                actions.outputs.push(HarnessOutput::Lost);
             }
             (Request::StartThread, Some(error)) => {
                 actions.crash = Some(format!("Codex couldn't start a thread: {error}"));
@@ -497,7 +531,11 @@ impl Parser {
             Some(thread_id) => {
                 params["threadId"] = json!(thread_id);
                 params["excludeTurns"] = json!(true);
-                self.request(Request::ResumeThread, "thread/resume", params, actions);
+                let method = match self.fork {
+                    true => "thread/fork",
+                    false => "thread/resume",
+                };
+                self.request(Request::ResumeThread, method, params, actions);
             }
             None => self.request(Request::StartThread, "thread/start", params, actions),
         }
@@ -523,8 +561,8 @@ impl Parser {
                 model,
             });
         }
-        if let Some(queued) = self.queued.take() {
-            self.run(queued, actions);
+        if let Some((queued, history)) = self.queued.take() {
+            self.run(queued, history, actions);
         }
     }
 
@@ -1377,7 +1415,11 @@ impl Protocol for Parser {
 
     fn input(&mut self, input: HarnessInput) -> Actions {
         match input {
-            HarnessInput::UserMessage { id, content } => self.send(id, content),
+            HarnessInput::UserMessage {
+                id,
+                content,
+                history,
+            } => self.send(id, content, history),
             HarnessInput::Steer { id, content } => self.steer(id, content),
             HarnessInput::Interrupt => self.interrupt(),
             HarnessInput::Forget { .. } => self.forget(),

@@ -1,8 +1,8 @@
 use std::time::Duration;
 
 use protocol::{
-    ContentBlock, Effort, HarnessInfo, HostState, Item, ItemKind, ItemStatus, RunConfig, Thread,
-    ThreadId, ThreadStatus, Timestamp, ToolKind,
+    ContentBlock, Effort, HarnessInfo, HostState, Item, ItemId, ItemKind, ItemStatus, RunConfig,
+    Thread, ThreadId, ThreadStatus, Timestamp, ToolKind,
 };
 use serde::de::DeserializeOwned;
 use serde_json::{Map, Value, json};
@@ -13,6 +13,8 @@ const DEFAULT_READ_LIMIT: usize = 30;
 const MAX_READ_LIMIT: usize = 200;
 // Per message, in characters, so one long answer can't crowd out the rest.
 const MAX_TEXT: usize = 4000;
+// Of one entry read by its ID.
+const MAX_WHOLE: usize = 50_000;
 
 struct Tool {
     name: &'static str,
@@ -43,7 +45,8 @@ const TOOLS: &[Tool] = &[
         name: "read_thread",
         description: "Another Kune thread's latest conversation, oldest first: the user's and the \
             agent's messages, a line per tool call or edited file, and errors. Takes a thread ID \
-            from `list_threads`.",
+            from `list_threads`, or yours. `from` reads on from an entry instead of the latest \
+            ones; `item` gives one entry whole, a tool call with its input and output.",
         input_schema: read_thread_schema,
         read_only: true,
     },
@@ -158,8 +161,16 @@ fn read_thread_schema() -> Value {
                 "minimum": 1,
                 "maximum": MAX_READ_LIMIT,
                 "description": format!(
-                    "How many of the latest entries (messages, tool calls, errors). Default {DEFAULT_READ_LIMIT}."
+                    "How many of the latest entries (messages, tool calls, errors), or of those after `from`. Default {DEFAULT_READ_LIMIT}."
                 ),
+            },
+            "from": {
+                "type": "string",
+                "description": "The ID of the entry to start at, itself included.",
+            },
+            "item": {
+                "type": "string",
+                "description": "The ID of the only entry to read, whole.",
             },
         },
         "required": ["id"],
@@ -453,15 +464,44 @@ async fn read_thread(backend: &dyn Backend, args: &Args<'_>) -> Result<Value, St
         .ok_or_else(|| format!("No thread {thread_id} on this device."))?;
     let events = (backend.thread(thread_id).await)
         .ok_or_else(|| format!("Couldn't read thread {thread_id}."))?;
-    let entries: Vec<Value> = events.items.iter().filter_map(entry).collect();
-    let earlier = entries.len().saturating_sub(limit);
+    let whole: Option<ItemId> = args.optional("item")?;
+    let from: Option<ItemId> = args.optional("from")?;
+    let read: Vec<(ItemId, Value)> = (events.items.iter())
+        .filter_map(|item| {
+            let max = match whole == Some(item.id) {
+                true => MAX_WHOLE,
+                false => MAX_TEXT,
+            };
+            Some((item.id, entry(item, max)?))
+        })
+        .collect();
+    let position = |id: ItemId| {
+        (read.iter().position(|(of, _)| *of == id))
+            .ok_or_else(|| format!("Thread {thread_id} has no entry {id}."))
+    };
+    let range = match (whole, from) {
+        (Some(id), _) => position(id)?..position(id)? + 1,
+        (None, Some(id)) => position(id)?..read.len().min(position(id)? + limit),
+        (None, None) => read.len().saturating_sub(limit)..read.len(),
+    };
+    let mut entries: Vec<Value> = (read[range.clone()].iter())
+        .map(|(_, entry)| entry.clone())
+        .collect();
+    if let Some(id) = whole
+        && let Some(ItemKind::ToolCall(call)) =
+            (events.items.iter().find(|item| item.id == id)).map(|item| &item.kind)
+    {
+        entries[0]["input"] = json!(clip(&call.input.to_string(), MAX_WHOLE));
+        entries[0]["output"] = json!(call.output.as_deref().map(|text| clip(text, MAX_WHOLE)));
+    }
     let mut summary = thread_summary(&state, thread);
     let project = (state.projects.iter()).find(|project| project.id == thread.project_id);
     summary["project"] = json!(project.map(|project| project.name.as_str()));
     Ok(json!({
         "thread": summary,
-        "earlier": earlier,
-        "entries": &entries[earlier..],
+        "earlier": range.start,
+        "later": read.len() - range.end,
+        "entries": entries,
     }))
 }
 
@@ -588,9 +628,9 @@ async fn wait_thread(backend: &dyn Backend, args: &Args<'_>) -> Result<Value, St
             let events = (backend.thread(thread_id).await)
                 .ok_or_else(|| format!("Couldn't read thread {thread_id}."))?;
             let (answer, error) = latest_answer(&events.items);
-            reply["answer"] = json!(answer.map(clip));
+            reply["answer"] = json!(answer.map(|text| clip(text, MAX_TEXT)));
             if let Some(error) = error {
-                reply["error"] = json!(clip(error));
+                reply["error"] = json!(clip(error, MAX_TEXT));
             }
         }
     }
@@ -637,7 +677,7 @@ async fn show_image(
     }
     let caption = args
         .optional::<String>("caption")?
-        .map(|caption| clip(caption.trim()))
+        .map(|caption| clip(caption.trim(), MAX_TEXT))
         .filter(|caption| !caption.is_empty());
     let shown = backend.show_image(origin, path).await?;
     Ok(shown.answer(caption.as_deref()))
@@ -752,14 +792,17 @@ fn thread_summary(state: &HostState, thread: &Thread) -> Value {
     })
 }
 
-// One line of a thread as `read_thread` gives it; reasoning and compactions are left out.
-fn entry(item: &Item) -> Option<Value> {
+// One line of a thread as `read_thread` gives it, its text up to `max` characters; reasoning,
+// compactions and handoffs are left out. `host`'s handoffs point at these by their ID.
+fn entry(item: &Item, max: usize) -> Option<Value> {
     let mut entry = match &item.kind {
         ItemKind::UserMessage { content } => {
-            json!({ "type": "user", "text": clip(&user_text(content)) })
+            json!({ "type": "user", "text": clip(&user_text(content), max) })
         }
-        ItemKind::AssistantMessage { text } => json!({ "type": "assistant", "text": clip(text) }),
-        ItemKind::Error { message } => json!({ "type": "error", "message": clip(message) }),
+        ItemKind::AssistantMessage { text } => {
+            json!({ "type": "assistant", "text": clip(text, max) })
+        }
+        ItemKind::Error { message } => json!({ "type": "error", "message": clip(message, max) }),
         ItemKind::ToolCall(call) => {
             let file = matches!(call.tool, ToolKind::Edit | ToolKind::Write)
                 .then(|| {
@@ -780,8 +823,12 @@ fn entry(item: &Item) -> Option<Value> {
                 }),
             }
         }
-        ItemKind::Reasoning { .. } | ItemKind::Compaction(_) | ItemKind::Unknown => return None,
+        ItemKind::Reasoning { .. }
+        | ItemKind::Compaction(_)
+        | ItemKind::Handoff(_)
+        | ItemKind::Unknown => return None,
     };
+    entry["id"] = json!(item.id);
     if item.status != ItemStatus::Completed {
         entry["status"] = json!(item.status);
     }
@@ -815,8 +862,8 @@ fn user_text(content: &[ContentBlock]) -> String {
     text
 }
 
-fn clip(text: &str) -> String {
-    match text.char_indices().nth(MAX_TEXT) {
+fn clip(text: &str, max: usize) -> String {
+    match text.char_indices().nth(max) {
         Some((end, _)) => format!("{}…", &text[..end]),
         None => text.to_owned(),
     }

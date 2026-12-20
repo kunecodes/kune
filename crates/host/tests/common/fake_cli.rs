@@ -86,6 +86,7 @@ pub fn options(cwd: &Path) -> StartOptions {
         cwd: cwd.to_owned(),
         add_dirs: Vec::new(),
         resume: None,
+        fork: false,
         config: RunConfig::default(),
         mcp: None,
         suggest: false,
@@ -97,6 +98,7 @@ pub fn message(text: &str) -> HarnessInput {
     HarnessInput::UserMessage {
         id: ItemId::generate(),
         content: vec![ContentBlock::Text { text: text.into() }],
+        history: None,
     }
 }
 

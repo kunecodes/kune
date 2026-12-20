@@ -173,7 +173,7 @@ fn replay(fixture: &Fixture, resume: Option<&str>) -> Replay {
         if value["subtype"] == "init" && parser.turn.is_none() {
             let message = take("user", None).expect("a recorded user message");
             let content = serde_json::from_value(message["message"]["content"].clone()).unwrap();
-            let sent = parser.send(ItemId::generate(), content);
+            let sent = parser.send(ItemId::generate(), content, None);
             outputs.extend(sent.outputs);
             written.push((sent.stdin, message));
         }
@@ -247,7 +247,7 @@ fn labels(outputs: &[HarnessOutput]) -> Vec<String> {
             ItemKind::ToolCall(call) => format!("tool {}", call.name),
             ItemKind::Error { .. } => "error".into(),
             ItemKind::Compaction(_) => "compaction".into(),
-            ItemKind::Unknown => "unknown".into(),
+            ItemKind::Handoff(_) | ItemKind::Unknown => "unknown".into(),
         }
     }
     let mut labels: Vec<String> = Vec::new();
@@ -267,6 +267,7 @@ fn labels(outputs: &[HarnessOutput]) -> Vec<String> {
                 },
                 if model.is_some() { " model" } else { "" }
             ),
+            HarnessOutput::Lost => "lost".into(),
             HarnessOutput::Exited(reason) => format!("exited {reason:?}"),
             HarnessOutput::Event(event) => match event {
                 ThreadEvent::TurnStarted { .. } => "turn_started".into(),
@@ -736,7 +737,7 @@ fn interrupts_end_the_turn_as_interrupted() {
 fn a_message_taken_back_is_rewound_by_its_id() {
     let mut parser = Parser::new(SessionId::generate(), None);
     let message = ItemId::generate();
-    let sent = parser.send(message, text_content("hi"));
+    let sent = parser.send(message, text_content("hi"), None);
     assert_eq!(json(&sent.stdin[0])["uuid"], json!(message));
     parser.interrupt();
     parser.line(r#"{"type":"result","subtype":"error_during_execution","is_error":true}"#);
@@ -755,7 +756,9 @@ fn a_message_taken_back_is_rewound_by_its_id() {
 #[test]
 fn interrupt_survives_a_final_assistant_line_and_success_result() {
     let mut parser = Parser::new(SessionId::generate(), None);
-    let mut outputs = parser.send(ItemId::generate(), text_content("hi")).outputs;
+    let mut outputs = parser
+        .send(ItemId::generate(), text_content("hi"), None)
+        .outputs;
     parser.interrupt();
     for line in [
         r#"{"type":"assistant","message":{"id":"m1","content":[{"type":"text","text":"partial"}]}}"#,
@@ -774,7 +777,9 @@ fn interrupt_survives_a_final_assistant_line_and_success_result() {
 #[test]
 fn thinking_gets_an_item_only_with_text_and_cut_off_items_are_interrupted() {
     let mut parser = Parser::new(SessionId::generate(), None);
-    let mut outputs = parser.send(ItemId::generate(), text_content("hi")).outputs;
+    let mut outputs = parser
+        .send(ItemId::generate(), text_content("hi"), None)
+        .outputs;
     let stream = |event: Value| json!({ "type": "stream_event", "event": event }).to_string();
     let block = |index: usize, block: Value| {
         stream(json!({ "type": "content_block_start", "index": index, "content_block": block }))
@@ -962,7 +967,9 @@ const COMPACTING: &str = r#"{"type":"system","subtype":"status","status":"compac
 const DONE: &str = r#"{"type":"result","subtype":"success","is_error":false,"usage":{}}"#;
 
 fn feed(parser: &mut Parser, lines: &[&str]) -> Vec<HarnessOutput> {
-    let mut outputs = parser.send(ItemId::generate(), text_content("go")).outputs;
+    let mut outputs = parser
+        .send(ItemId::generate(), text_content("go"), None)
+        .outputs;
     for line in lines {
         outputs.extend(parser.line(line).outputs);
     }
@@ -1104,7 +1111,7 @@ fn questions_come_as_an_approval_and_answers_go_back_in_the_input() {
 #[test]
 fn answers_are_kept_on_the_question_call() {
     let mut parser = Parser::new(SessionId::generate(), None);
-    parser.send(ItemId::generate(), text_content("ask me"));
+    parser.send(ItemId::generate(), text_content("ask me"), None);
     parser.line(
         r#"{"type":"assistant","message":{"id":"m1","content":[{"type":"tool_use","id":"t1","name":"AskUserQuestion","input":{"questions":[{"question":"Which?","options":[{"label":"A"},{"label":"B"}]}]}}]}}"#,
     );
@@ -1223,4 +1230,56 @@ fn suggestions_that_follow_no_completed_turn_are_dropped() {
     feed(&mut parser, &[DONE]);
     let blank = r#"{"type":"prompt_suggestion","suggestion":" "}"#;
     assert!(parser.line(blank).outputs.is_empty());
+}
+
+#[test]
+fn history_goes_ahead_of_the_message_and_stays_out_of_its_item() {
+    let mut parser = Parser::new(SessionId::generate(), None);
+    let history = Some("what came before".to_owned());
+    let sent = parser.send(ItemId::generate(), text_content("/review"), history);
+    let line: Value = serde_json::from_str(&sent.stdin[0]).unwrap();
+    assert_eq!(
+        line["message"]["content"],
+        json!([
+            { "type": "text", "text": "what came before" },
+            { "type": "text", "text": "/review" },
+        ])
+    );
+    let item = (sent.outputs.iter()).find_map(|output| match output {
+        HarnessOutput::Event(ThreadEvent::ItemCompleted(item)) => Some(&item.kind),
+        _ => None,
+    });
+    let content = text_content("/review");
+    assert_eq!(item, Some(&ItemKind::UserMessage { content }));
+}
+
+#[test]
+fn a_conversation_claude_no_longer_has_is_lost() {
+    // As Claude Code 2.1.353 answers `--resume` with an ID it doesn't know.
+    let result = |extra: Value| {
+        let mut line = json!({
+            "type": "result",
+            "subtype": "error_during_execution",
+            "is_error": true,
+            "num_turns": 0,
+        });
+        for (key, value) in extra.as_object().unwrap() {
+            line[key] = value.clone();
+        }
+        line.to_string()
+    };
+    let gone = "No conversation found with session ID: 0f0e";
+    for (extra, lost) in [
+        (
+            json!({ "startup_failure_reason": "resume_target_not_found" }),
+            true,
+        ),
+        (json!({ "errors": [gone] }), true),
+        (json!({ "errors": ["Overloaded"] }), false),
+    ] {
+        let mut parser = Parser::new(SessionId::generate(), Some("0f0e".into()));
+        parser.send(ItemId::generate(), text_content("hi"), None);
+        let outputs = parser.line(&result(extra)).outputs;
+        assert_eq!(outputs == [HarnessOutput::Lost], lost, "{outputs:?}");
+    }
 }

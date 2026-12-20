@@ -1,8 +1,8 @@
 use std::{sync::Mutex, time::Duration};
 
 use protocol::{
-    ContentBlock, Effort, HarnessId, HostState, Item, ItemKind, ItemStatus, Project, ProjectId,
-    RunConfig, Thread, ThreadStatus, Timestamp, ToolCall, ToolKind, Worktree,
+    ContentBlock, Effort, HarnessId, HostState, Item, ItemId, ItemKind, ItemStatus, Project,
+    ProjectId, RunConfig, Thread, ThreadStatus, Timestamp, ToolCall, ToolKind, Worktree,
 };
 use serde_json::{Value, json};
 use tokio::{
@@ -129,6 +129,7 @@ fn fake() -> (Fake, Origin) {
         parent: None,
         unread: false,
         muted: false,
+        forked_from: None,
         hidden: None,
         config: RunConfig {
             model: Some("haiku".into()),
@@ -355,6 +356,7 @@ fn other_thread(project_id: ProjectId, title: &str, updated_at: i64) -> Thread {
         parent: None,
         unread: false,
         muted: false,
+        forked_from: None,
         hidden: None,
         config: RunConfig::default(),
         created_at: Timestamp(updated_at),
@@ -478,6 +480,10 @@ async fn reading_a_thread() {
             },
         ),
     ];
+    let ids: Vec<ItemId> = events.items.iter().map(|item| item.id).collect();
+    if let ItemKind::ToolCall(call) = &mut events.items[4].kind {
+        call.output = Some("running 3 tests".into());
+    }
     fake.state.threads.push(thread.clone());
     fake.threads.push(events);
 
@@ -493,12 +499,15 @@ async fn reading_a_thread() {
     assert_eq!(entries.len(), 5);
     assert_eq!(
         entries[0],
-        json!({ "type": "user", "text": "look at @src/relay.rs" })
+        json!({ "type": "user", "text": "look at @src/relay.rs", "id": ids[0] })
     );
-    assert_eq!(entries[1], json!({ "type": "assistant", "text": "On it." }));
+    assert_eq!(
+        entries[1],
+        json!({ "type": "assistant", "text": "On it.", "id": ids[2] })
+    );
     assert_eq!(
         entries[2],
-        json!({ "type": "edit", "file": "src/relay.rs" })
+        json!({ "type": "edit", "file": "src/relay.rs", "id": ids[3] })
     );
     assert_eq!(
         entries[3],
@@ -508,6 +517,7 @@ async fn reading_a_thread() {
             "name": "Bash",
             "title": "cargo test",
             "status": "in_progress",
+            "id": ids[4],
         })
     );
     let long = entries[4]["text"].as_str().unwrap();
@@ -524,6 +534,28 @@ async fn reading_a_thread() {
     let read = &result["structuredContent"];
     assert_eq!(read["earlier"], 3);
     assert_eq!(read["entries"][0]["title"], "cargo test");
+
+    let from = json!({ "id": id, "from": ids[2], "limit": 2 });
+    let result = call_tool(&fake, origin, "read_thread", from).await;
+    let read = &result["structuredContent"];
+    assert_eq!(read["earlier"], 1);
+    assert_eq!(read["later"], 2);
+    let got: Vec<&Value> = (read["entries"].as_array().unwrap().iter())
+        .map(|entry| &entry["id"])
+        .collect();
+    assert_eq!(got, [&json!(ids[2]), &json!(ids[3])]);
+
+    let whole = |item| json!({ "id": id, "item": item });
+    let result = call_tool(&fake, origin, "read_thread", whole(ids[5])).await;
+    let read = &result["structuredContent"];
+    assert_eq!(read["entries"].as_array().unwrap().len(), 1);
+    assert_eq!(read["entries"][0]["text"].as_str().unwrap().len(), 5000);
+    let result = call_tool(&fake, origin, "read_thread", whole(ids[4])).await;
+    let call = &result["structuredContent"]["entries"][0];
+    assert_eq!(call["input"], r#"{"command":"cargo test"}"#);
+    assert_eq!(call["output"], "running 3 tests");
+    let result = call_tool(&fake, origin, "read_thread", whole(ids[1])).await;
+    assert_eq!(result["isError"], true, "reasoning isn't an entry");
 
     let result = call_tool(
         &fake,

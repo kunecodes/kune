@@ -9,7 +9,7 @@ Under `crates/mcp/src`:
 - `lib.rs`: what the host implements and passes: the `Backend` trait, `Origin` (the thread and session a token speaks for), `NewThread`, `SecretAsk`, `ShownImage`, `NAME`, `TOOL_TIMEOUT`.
 - `server.rs`: `bind`, `Server::grant`, `Grant`, `Endpoint` (URL and token), `Listener::serve`, and `handle`, which checks each HTTP request.
 - `jsonrpc.rs`: `handle` for `initialize`, `ping`, `tools/list` and `tools/call`; the `VERSIONS` it speaks; `INSTRUCTIONS`, what every agent is told about the tools.
-- `tools.rs`: the `TOOLS` table, each tool's input schema, `call` (dispatch by name), `Args`, and one function per tool. `find_harness` and `find_effort` read what agents write loosely; `entry` is how `read_thread` shows an item.
+- `tools.rs`: the `TOOLS` table, each tool's input schema, `call` (dispatch by name), `Args`, and one function per tool. `find_harness` and `find_effort` read what agents write loosely; `entry` is how `read_thread` shows an item, `clip` cuts it.
 
 Elsewhere: `McpBackend` in `crates/host/src/mcp_backend.rs`; the wording and cards in `crates/thread_view/src/tools.rs`.
 
@@ -33,6 +33,7 @@ A new field in an answer is free: agents read JSON. `thread_view` also reads som
 
 ## Gotchas
 
+- `read_thread` is also how an agent looks up what a [handoff](host.md#a-handoff) left out: `from` starts at an entry, `item` gives one whole. The host's `handoff::tell` writes these arguments out, so they change together. A single `item` still comes in `entries`, which `thread_view` reads.
 - Requests with an `Origin` header or a foreign `Host` are refused: agents send neither, and it keeps browsers and DNS rebinding out.
 - A failing tool answers an `isError` result whose message the agent reads, so say how to fix the call. `Args::required` and `Args::optional` do this.
 - `TOOL_TIMEOUT` is so long because `wait_thread` with `until_done` waits out a whole turn. Both CLIs give up much sooner by default, so the host raises theirs to it.

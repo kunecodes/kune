@@ -21,6 +21,8 @@ use super::{
 };
 
 pub struct FakeHarness {
+    id: HarnessId,
+    forgetful: bool,
     reply: String,
     generated: String,
     hold: bool,
@@ -45,6 +47,8 @@ pub struct FakeSessions {
     // The last one's way into Kune's MCP server.
     mcp: Mutex<Option<mcp::Endpoint>>,
     forgotten: Mutex<Vec<ItemId>>,
+    opened: Mutex<Vec<(Option<String>, bool)>>,
+    histories: Mutex<Vec<Option<String>>>,
 }
 
 // Counts a session until it's dropped, so also when the host's runtime goes.
@@ -76,6 +80,16 @@ impl FakeSessions {
     // The messages they were told to forget.
     pub fn forgotten(&self) -> Vec<ItemId> {
         lock(&self.forgotten).clone()
+    }
+
+    // For each session, the conversation it was to resume and whether in a copy of it.
+    pub fn opened(&self) -> Vec<(Option<String>, bool)> {
+        lock(&self.opened).clone()
+    }
+
+    // The history that came with each message.
+    pub fn histories(&self) -> Vec<Option<String>> {
+        lock(&self.histories).clone()
     }
 
     // Calls one of Kune's tools over HTTP as the last session's agent, and blocks until it
@@ -125,6 +139,8 @@ impl FakeHarness {
 
     pub fn with_reply(reply: impl Into<String>) -> Self {
         Self {
+            id: Self::id(),
+            forgetful: false,
             reply: reply.into(),
             generated: Self::DEFAULT_GENERATED.into(),
             hold: false,
@@ -147,6 +163,18 @@ impl FakeHarness {
 
     pub fn sessions(&self) -> Arc<FakeSessions> {
         self.sessions.clone()
+    }
+
+    // Another harness than `id()`, named like its ID.
+    pub fn with_id(mut self, id: impl Into<String>) -> Self {
+        self.id = HarnessId::new(id.into());
+        self
+    }
+
+    // Has no conversation to resume or copy any more: found out at the first message.
+    pub fn forgetful(mut self) -> Self {
+        self.forgetful = true;
+        self
     }
 
     // What `generate` answers, whatever the prompt.
@@ -226,8 +254,11 @@ impl Default for FakeHarness {
 impl Harness for FakeHarness {
     fn info(&self) -> HarnessInfo {
         HarnessInfo {
-            id: Self::id(),
-            name: Self::NAME.to_owned(),
+            id: self.id.clone(),
+            name: match self.id == Self::id() {
+                true => Self::NAME.to_owned(),
+                false => self.id.to_string(),
+            },
             available: true,
             version: Some(lock(&self.cli.version).clone()),
             models: Vec::new(),
@@ -242,17 +273,19 @@ impl Harness for FakeHarness {
         Box::pin(std::future::ready(Ok(self.skills.clone())))
     }
 
-    // Reports the model it was started with, as Claude Code does.
+    // Reports its conversation's ID and the model it was started with, as Claude Code does.
     fn start(&self, options: StartOptions) -> Result<HarnessSession, HarnessError> {
         let (session, io) = HarnessSession::pair();
-        if let Some(model) = options.config.model {
-            let _ = io.output.try_send(HarnessOutput::SessionInfo {
-                harness_session_id: None,
-                model: Some(model),
-            });
-        }
+        let resumed = options.resume.clone().filter(|_| !options.fork);
+        let _ = io.output.try_send(HarnessOutput::SessionInfo {
+            harness_session_id: Some(resumed.unwrap_or_else(|| options.session_id.to_string())),
+            model: options.config.model,
+        });
+        let lost = self.forgetful && options.resume.is_some();
+        lock(&self.sessions.opened).push((options.resume, options.fork));
         let script = Script {
             session_id: options.session_id,
+            lost,
             reply: self.reply.clone(),
             hold: self.hold,
             silent: self.silent,
@@ -371,6 +404,7 @@ enum Answer {
 
 struct Script {
     session_id: SessionId,
+    lost: bool,
     reply: String,
     hold: bool,
     silent: bool,
@@ -391,9 +425,17 @@ impl Script {
     async fn run(mut self) {
         let end = loop {
             let result = match self.input.recv().await {
-                Some(
-                    HarnessInput::UserMessage { id, content } | HarnessInput::Steer { id, content },
-                ) => self.turn(id, content).await,
+                Some(HarnessInput::UserMessage {
+                    id,
+                    content,
+                    history,
+                }) => {
+                    if !self.lost {
+                        lock(&self.sessions.histories).push(history);
+                    }
+                    self.turn(id, content).await
+                }
+                Some(HarnessInput::Steer { id, content }) => self.turn(id, content).await,
                 Some(HarnessInput::SetAccess(access)) => {
                     self.access = Some(access);
                     Ok(())
@@ -434,6 +476,11 @@ impl Script {
             )
         };
         self.event(ThreadEvent::ItemCompleted(message)).await?;
+
+        if self.lost {
+            self.send(HarnessOutput::Lost).await?;
+            return Err(End::Gone);
+        }
 
         if compacts {
             self.context = None;
@@ -692,6 +739,7 @@ mod tests {
             cwd: std::env::temp_dir(),
             add_dirs: Vec::new(),
             resume: None,
+            fork: false,
             config: Default::default(),
             mcp: None,
             suggest: false,
@@ -718,6 +766,7 @@ mod tests {
                 HarnessOutput::Delta(delta) => {
                     assert!(state.apply_delta(&delta));
                 }
+                HarnessOutput::SessionInfo { .. } => {}
                 other => panic!("unexpected {other:?}"),
             }
         }
@@ -734,6 +783,7 @@ mod tests {
             .send(HarnessInput::UserMessage {
                 id: ItemId::generate(),
                 content: text("hi"),
+                history: None,
             })
             .await
             .unwrap();
@@ -765,6 +815,7 @@ mod tests {
             .send(HarnessInput::UserMessage {
                 id: ItemId::generate(),
                 content: text("again"),
+                history: None,
             })
             .await
             .unwrap();
@@ -791,6 +842,7 @@ mod tests {
             .send(HarnessInput::UserMessage {
                 id: ItemId::generate(),
                 content: text("hi"),
+                history: None,
             })
             .await
             .unwrap();
@@ -803,6 +855,7 @@ mod tests {
             match session.output.recv().await.unwrap() {
                 HarnessOutput::Event(event) => state.apply(state.seq.next(), &event).unwrap(),
                 HarnessOutput::Delta(delta) => assert!(state.apply_delta(&delta)),
+                HarnessOutput::SessionInfo { .. } => {}
                 other => panic!("unexpected {other:?}"),
             }
         }
@@ -818,6 +871,7 @@ mod tests {
             .send(HarnessInput::UserMessage {
                 id: ItemId::generate(),
                 content: text("again"),
+                history: None,
             })
             .await
             .unwrap();
@@ -837,6 +891,7 @@ mod tests {
         let (_, mut session) = start(&FakeHarness::new());
         session.input.send(HarnessInput::Interrupt).await.unwrap();
         session.input.send(HarnessInput::Stop).await.unwrap();
+        session.output.recv().await.expect("its session info");
         assert_eq!(
             session.output.recv().await,
             Some(HarnessOutput::Exited(EndReason::Stopped))
@@ -848,6 +903,7 @@ mod tests {
     async fn dropping_the_input_ends_the_session() {
         let (_, HarnessSession { input, mut output }) = start(&FakeHarness::new());
         drop(input);
+        output.recv().await.expect("its session info");
         assert_eq!(output.recv().await, None);
     }
 

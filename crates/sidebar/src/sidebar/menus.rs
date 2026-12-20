@@ -4,6 +4,7 @@ use protocol::{DeviceId, Hidden, Timestamp};
 use settings::{Settings, SidebarGroupBy, SyncedSettings};
 use thread_view::DraftId;
 use ui::{IconName, Menu, MenuItem};
+use workspace::Workspace;
 
 use super::{Sidebar, online};
 use crate::model::{Group, Row, SectionId, Target};
@@ -121,6 +122,16 @@ impl Sidebar {
                     .on_click(Self::act(cx, move |this, window, cx| {
                         this.new_thread(project, window, cx)
                     })),
+            )
+            .item(
+                item("Continue in a new thread".into(), IconName::Continue).on_click(Self::act(
+                    cx,
+                    move |_, window, cx| {
+                        Workspace::global(cx).update(cx, |workspace, cx| {
+                            workspace.continue_thread(id, None, window, cx)
+                        });
+                    },
+                )),
             )
             .separator()
             .item(

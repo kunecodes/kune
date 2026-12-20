@@ -22,7 +22,7 @@ Transports live elsewhere: `InProcessTransport` in `kune/src/local_host.rs`, `Re
 - `Hosts` has one `Client` per host, this device's own first. `Hosts::add` starts a client's loop and `Hosts::remove` drops it, which ends it.
 - A `Client` owns one `HostStore` (`host_store`), always there, and hands out the rest per target: `open_thread` a `ThreadStore`, `watch_files` a `FileWatch`, `watch_git` a `GitWatch`. Callers of the same target share one entity, subscribed while anyone holds it. Drop it when done.
 - `load_thread` is for one-off reads of a thread that isn't open.
-- Commands are methods named after them (`create_thread`, `send_message`, …) that return a `Task`. State never comes from a reply: wait for the store.
+- Commands are methods named after them (`create_thread`, `fork_thread`, `send_message`, …) that return a `Task`. State never comes from a reply: wait for the store.
 
 ### Connection
 

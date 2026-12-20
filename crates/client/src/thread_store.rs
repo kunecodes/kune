@@ -94,6 +94,15 @@ impl ThreadStore {
         self.state.active_turn
     }
 
+    // With something said or done in it; a handoff has a turn of its own.
+    pub fn last_finished_turn(&self) -> Option<TurnId> {
+        let active = self.active_turn().map(|turn| turn.turn_id);
+        (self.items().iter().rev())
+            .filter(|item| !matches!(item.kind, ItemKind::Handoff(_)))
+            .filter_map(|item| item.turn_id)
+            .find(|turn| Some(*turn) != active)
+    }
+
     pub fn interrupted_turns(&self) -> &HashSet<TurnId> {
         &self.state.interrupted_turns
     }

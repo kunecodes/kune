@@ -35,6 +35,10 @@ pub(super) fn effort(effort: Effort) -> Option<&'static str> {
 // The message as `turn/start` input: one text item as typed (file refs as `@path`, skills as
 // `$name`), then images. Every attachment is also listed by path after the text, so Codex
 // can open or reuse it; attached images are sent as local images too.
+pub(super) fn text_input(text: &str) -> Value {
+    json!({ "type": "text", "text": text, "text_elements": [] })
+}
+
 pub(super) fn user_input(content: &[ContentBlock]) -> Vec<Value> {
     let mut text = String::new();
     let mut separate = false;
@@ -77,7 +81,7 @@ pub(super) fn user_input(content: &[ContentBlock]) -> Vec<Value> {
     }
     let mut input = Vec::new();
     if !text.is_empty() {
-        input.push(json!({ "type": "text", "text": text, "text_elements": [] }));
+        input.push(text_input(&text));
     }
     input.extend(images);
     input
