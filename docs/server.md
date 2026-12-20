@@ -22,6 +22,7 @@ Backend for kune.codes: accounts, desktop sign-in, the device directory, and the
 | `src/relay/registry.ts` | `Registry`: which device has which socket |
 | `src/relay/limits.ts` | `DEFAULT_LIMITS`, `TokenBucket` |
 | `migrations/` | The schema, numbered SQL files |
+| `deploy/` | `kune-deploy` and `kune-server.service`, both installed on the server by hand |
 
 ## Routes
 
@@ -55,6 +56,16 @@ In `server/`: `bun run dev` (reloads), `bun run migrate`, `bun run typecheck`. `
 | `RESEND_API_KEY`, `EMAIL_FROM` | Without the key, sign-in links are printed to the console. |
 
 The sign-in pages read the repo's `assets/` (themes, fonts, icons), so deploy it alongside `server/`.
+
+## Deploying
+
+`.github/workflows/server.yml` tests changes to `server/` and `assets/`. On `main` it then sends both folders over SSH to `kune-deploy`, which unpacks them into `/opt/kune/releases/<time>`, points `/opt/kune/current` there, restarts `kune-server` and checks `/health`. An unhealthy release is switched back. To redeploy, run the workflow on `main` by hand.
+
+- A rollback doesn't undo migrations, so each one has to work with the previous release's code too.
+- The SSH key (`KUNE_DEPLOY_KEY` in GitHub) can only run `kune-deploy`, as a user of the same name that can't read the settings in `/etc/kune-server.env`. Other sites run on that machine: don't give the key more.
+- Changes in `deploy/` reach the server only when copied there: `kune-deploy` to `/usr/local/bin/`, the unit to `/etc/systemd/system/`.
+- Bun's version is set twice: in the workflow, and as `/usr/local/bin/bun` on the server.
+- Caddy serves `api.kune.codes`. Its DNS record bypasses Cloudflare's proxy, since the relay's connections are long-lived.
 
 ## Data
 

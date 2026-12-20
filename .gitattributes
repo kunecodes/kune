@@ -1,0 +1,2 @@
+# Copied to the Linux server as they are, also from a Windows checkout.
+server/deploy/* text eol=lf

@@ -1,0 +1,56 @@
+#!/usr/bin/env bash
+# Installed as /usr/local/bin/kune-deploy, the only command the deploy key can run.
+# Reads a tar.gz of server/ and assets/ from stdin.
+set -euo pipefail
+umask 022
+# A dropped connection mustn't stop a switch halfway.
+trap '' HUP PIPE
+export PATH=/usr/local/bin:/usr/bin:/bin
+
+root=/opt/kune
+current=$root/current
+keep=5
+
+log() { echo "$*" || true; }
+
+switch_to() {
+    ln -sfn "$1" "$current.new" &&
+        mv -T "$current.new" "$current" &&
+        sudo -n /usr/bin/systemctl restart kune-server &&
+        curl -fs -o /dev/null --max-time 5 --retry 20 --retry-delay 1 --retry-connrefused \
+            http://127.0.0.1:8787/health
+}
+
+finish() {
+    local status=$?
+    trap - EXIT
+    if ((status != 0)); then
+        if [[ $(readlink "$current") == "$release" && -n $previous ]]; then
+            log "The new version isn't healthy; going back to ${previous##*/}"
+            switch_to "$previous" || log "The previous version isn't healthy either"
+        fi
+        [[ $(readlink "$current") == "$release" ]] || rm -rf "$release"
+        log "Deploy failed"
+    fi
+    exit "$status"
+}
+
+exec 9>"$root/deploy.lock"
+flock -w 300 9
+
+previous=$(readlink "$current" || true)
+release=$root/releases/$(date -u +%Y%m%dT%H%M%S)
+mkdir "$release"
+trap finish EXIT
+
+tar -xzf - -C "$release" --no-same-owner --no-same-permissions
+cd "$release/server"
+bun install --production --frozen-lockfile --ignore-scripts </dev/null
+
+log "Switching to ${release##*/}"
+switch_to "$release"
+log "Live: ${release##*/}"
+
+# Sorting by name is by age, and a failed release is already gone, so the live one is always kept.
+cd "$root/releases"
+printf '%s\n' * | head -n "-$keep" | xargs -r rm -rf -- || true

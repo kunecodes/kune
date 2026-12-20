@@ -1,0 +1,21 @@
+[Unit]
+Description=Kune server
+After=network-online.target postgresql.service
+Wants=network-online.target
+# A crash-looping release would use up the start limit, and the rollback's restart would be refused.
+StartLimitIntervalSec=0
+
+[Service]
+User=kune
+WorkingDirectory=/opt/kune/current/server
+EnvironmentFile=/etc/kune-server.env
+ExecStart=/usr/local/bin/bun src/index.ts
+Restart=always
+RestartSec=2
+NoNewPrivileges=yes
+ProtectSystem=full
+ProtectHome=yes
+PrivateTmp=yes
+
+[Install]
+WantedBy=multi-user.target

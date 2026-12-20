@@ -1,6 +1,6 @@
 # AGENTS.md
 
-Kune ("together" in Esperanto) is a desktop app for running coding agents (Claude Code, Codex and others) side by side. Rust + GPUI. Default branch: `main`. https://kune.codes
+Kune ("together" in Esperanto) is a desktop app for running coding agents (Claude Code, Codex and others) side by side. Rust + GPUI. Default branch: `dev`. https://kune.codes
 
 ## Crates
 
@@ -75,6 +75,7 @@ Code comments, commit messages and PR descriptions stay brief.
 
 ## Git
 
+- Work goes to `dev`. `main` is what's live: pushing it [deploys the server](docs/server.md#deploying).
 - Never commit unless the user explicitly asks.
 - Conventional Commits with a short subject; a body only when truly needed.
 - Never add a `Co-Authored-By` trailer or any other attribution.
