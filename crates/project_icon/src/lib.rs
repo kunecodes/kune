@@ -4,12 +4,13 @@ use std::collections::HashMap;
 
 use client::{Client, HostStoreEvent, Hosts, ProjectRef};
 use gpui::{
-    App, AppContext, Context, Entity, Global, ImageSource, IntoElement, Pixels, RenderOnce, Styled,
-    StyledImage, Subscription, Task, Window, img, px,
+    AnyElement, App, AppContext, Context, Entity, FontWeight, Global, Hsla, ImageSource,
+    IntoElement, ParentElement, Pixels, RenderOnce, SharedString, Styled, StyledImage,
+    Subscription, Task, TextAlign, Window, canvas, div, img, point, px,
 };
 use protocol::DeviceId;
 use settings::Settings;
-use ui::{Color, Icon, IconName, IconSize};
+use theme::ActiveTheme;
 
 use crate::raster::Raster;
 
@@ -140,7 +141,7 @@ pub fn image(project: ProjectRef, cx: &App) -> Option<ImageSource> {
     icons.icons.get(&project).map(Raster::image)
 }
 
-// A project's icon, or a folder.
+// A project's icon, or the first letter of its name.
 #[derive(IntoElement)]
 pub struct ProjectIcon(ProjectRef);
 
@@ -153,24 +154,73 @@ impl ProjectIcon {
 impl RenderOnce for ProjectIcon {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         prepare(window, cx);
-        mark(image(self.0, cx))
+        let name = Client::for_host(self.0.host, cx)
+            .and_then(|client| {
+                let store = client.host_store().read(cx);
+                Some(store.project(self.0.project)?.name.clone())
+            })
+            .unwrap_or_default();
+        mark(image(self.0, cx), &name, cx)
     }
 }
 
-pub fn mark(image: Option<ImageSource>) -> gpui::AnyElement {
+pub fn mark(image: Option<ImageSource>, name: &str, cx: &App) -> AnyElement {
+    let colors = &cx.theme().colors;
+    let (bg, fg) = (colors.border, colors.muted);
+    let letter = (name.chars())
+        .find(|c| c.is_alphanumeric())
+        .and_then(|c| c.to_uppercase().next());
     match image {
         Some(image) => img(image)
             .flex_none()
             .size(SIZE)
             .rounded(px(3.))
-            .with_fallback(|| folder().into_any_element())
+            .with_fallback(move || letter_box(letter, bg, fg))
             .into_any_element(),
-        None => folder().into_any_element(),
+        None => letter_box(letter, bg, fg),
     }
 }
 
-fn folder() -> Icon {
-    Icon::new(IconName::Folder)
-        .icon_size(IconSize::Small)
-        .color(Color::Muted)
+fn letter_box(letter: Option<char>, bg: Hsla, fg: Hsla) -> AnyElement {
+    div()
+        .flex_none()
+        .size(SIZE)
+        .rounded(px(4.))
+        .bg(bg)
+        .text_color(fg)
+        .text_size(px(9.))
+        .font_weight(FontWeight::SEMIBOLD)
+        .children(letter.map(centered))
+        .into_any_element()
+}
+
+// Layout rounds a text's box to whole pixels, which shows at this size: letters an odd number
+// of pixels wide would sit off center. Painted glyphs can start between pixels.
+fn centered(letter: char) -> impl IntoElement {
+    canvas(
+        |_, _, _| {},
+        move |bounds, _, window, cx| {
+            let style = window.text_style();
+            let size = style.font_size.to_pixels(window.rem_size());
+            let text = SharedString::from(letter.to_string());
+            let run = style.to_run(text.len());
+            let system = window.text_system().clone();
+            let font = system.resolve_font(&run.font);
+            let line = system.shape_line(text, size, &[run], None);
+            let middle = (system.typographic_bounds(font, size, letter))
+                .map_or(line.width() / 2., |ink| ink.center().x);
+            let origin = point(bounds.center().x - middle, bounds.top());
+            if let Err(error) = line.paint(
+                origin,
+                bounds.size.height,
+                TextAlign::Left,
+                None,
+                window,
+                cx,
+            ) {
+                tracing::debug!(%error, "couldn't paint the project's letter");
+            }
+        },
+    )
+    .size_full()
 }

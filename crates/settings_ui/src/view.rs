@@ -1,8 +1,10 @@
+use client::ProjectRef;
 use gpui::{
     AnyElement, AppContext, Context, Entity, Focusable, FontWeight, InteractiveElement,
     IntoElement, ParentElement, Pixels, Render, ScrollHandle, SharedString,
     StatefulInteractiveElement, Styled, Subscription, Window, div, prelude::FluentBuilder, px,
 };
+use project_icon::{ProjectIcon, ProjectIcons};
 use protocol::HarnessId;
 use theme::ActiveTheme;
 use ui::{
@@ -34,6 +36,7 @@ pub(crate) struct SettingsView {
     pub(crate) on_open_thread: Option<OpenThreadHandler>,
     _search_changed: Subscription,
     _host_changed: Subscription,
+    _icons_changed: Subscription,
     _devices_changed: Option<Subscription>,
 }
 
@@ -54,6 +57,8 @@ impl SettingsView {
         });
         let host_store = client::Client::local(cx).host_store();
         let _host_changed = cx.observe(&host_store, |_, _, cx| cx.notify());
+        let icons = ProjectIcons::global(cx);
+        let _icons_changed = cx.observe(&icons, |_, _, cx| cx.notify());
         let _devices_changed = ::devices::Devices::try_global(cx)
             .map(|devices| cx.observe(&devices, |_, _, cx| cx.notify()));
         Self {
@@ -66,6 +71,7 @@ impl SettingsView {
             on_open_thread: None,
             _search_changed,
             _host_changed,
+            _icons_changed,
             _devices_changed,
         }
     }
@@ -332,12 +338,16 @@ fn blocks(items: &[Item], cx: &mut Context<SettingsView>) -> AnyElement {
             continue;
         }
         let start = i;
-        while i < items.len() && !items[i].standalone && items[i].section == item.section {
+        while i < items.len()
+            && !items[i].standalone
+            && items[i].section == item.section
+            && items[i].project == item.project
+        {
             i += 1;
         }
         let heading = heading
             .take()
-            .or_else(|| item.section.clone().map(section_heading));
+            .or_else(|| Some(section_heading(item.section.clone()?, item.project)));
         blocks.push(
             div()
                 .flex()
@@ -381,9 +391,13 @@ fn card(items: &[Item], cx: &mut Context<SettingsView>) -> impl IntoElement {
         .children(children)
 }
 
-fn section_heading(label: SharedString) -> AnyElement {
+fn section_heading(label: SharedString, project: Option<ProjectRef>) -> AnyElement {
     div()
         .px(px(2.))
+        .flex()
+        .items_center()
+        .gap(px(6.))
+        .children(project.map(ProjectIcon::new))
         .child(
             Text::new(label)
                 .size(TextSize::Small)

@@ -5091,8 +5091,8 @@ dependencies = [
  "image",
  "protocol",
  "settings",
+ "theme",
  "tracing",
- "ui",
 ]
 
 [[package]]
@@ -6012,6 +6012,7 @@ dependencies = [
  "model_picker",
  "notifications",
  "paths",
+ "project_icon",
  "protocol",
  "remote",
  "settings",
@@ -8115,6 +8116,7 @@ dependencies = [
  "gpui",
  "host",
  "identity",
+ "project_icon",
  "protocol",
  "settings",
  "tempfile",

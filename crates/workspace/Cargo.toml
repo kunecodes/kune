@@ -7,6 +7,7 @@ edition.workspace = true
 gpui.workspace = true
 tracing.workspace = true
 client = { path = "../client" }
+project_icon = { path = "../project_icon" }
 protocol = { path = "../protocol" }
 settings = { path = "../settings" }
 theme = { path = "../theme" }

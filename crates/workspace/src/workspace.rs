@@ -5,6 +5,7 @@ use gpui::{
     App, AppContext, Context, Entity, EntityId, EventEmitter, FocusHandle, Global,
     InteractiveElement, IntoElement, ParentElement, Render, Styled, Subscription, Window, div, px,
 };
+use project_icon::ProjectIcons;
 use protocol::{DeviceId, FileRoot, HarnessId, HostPath, ItemId};
 use settings::{SavedTab, Settings, TabsState};
 use thread_view::{ThreadTarget, ThreadView, ThreadViewEvent, Unsent};
@@ -103,7 +104,7 @@ pub struct Workspace {
     restored: bool,
     view_subscriptions: HashMap<EntityId, Subscription>,
     host_subscriptions: HashMap<DeviceId, [Subscription; 2]>,
-    _subscriptions: [Subscription; 1],
+    _subscriptions: [Subscription; 2],
 }
 
 impl EventEmitter<WorkspaceEvent> for Workspace {}
@@ -128,9 +129,13 @@ impl Workspace {
 
     fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
         let hosts = Hosts::global(cx);
-        let _subscriptions = [cx.observe_in(&hosts, window, |this, _, window, cx| {
-            this.sync_hosts(window, cx)
-        })];
+        let icons = ProjectIcons::global(cx);
+        let _subscriptions = [
+            cx.observe_in(&hosts, window, |this, _, window, cx| {
+                this.sync_hosts(window, cx)
+            }),
+            cx.observe(&icons, |_, _, cx| cx.notify()),
+        ];
         let mut this = Self {
             tabs: Vec::new(),
             active: None,

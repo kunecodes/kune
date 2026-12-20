@@ -1,11 +1,13 @@
 use std::{collections::HashMap, rc::Rc, time::Duration};
 
+use client::ProjectRef;
 use gpui::{
     AnyElement, App, AppContext, Bounds, Context, Div, Entity, Hsla, InteractiveElement,
     IntoElement, ParentElement, Pixels, Point, Render, RenderOnce, ScrollHandle, SharedString,
     StatefulInteractiveElement, Styled, WeakEntity, Window, canvas, div, ease_out_quint, fill,
     linear_color_stop, linear_gradient, point, prelude::FluentBuilder, px, size,
 };
+use project_icon::ProjectIcon;
 use protocol::{DEFAULT_THREAD_TITLE, HarnessId, ThreadStatus};
 use theme::{ActiveTheme, ThemeColors};
 use thread_view::ThreadStatusIcon;
@@ -61,12 +63,19 @@ impl TabBar {
 }
 
 #[derive(Clone)]
+enum TabIcon {
+    Thread(ThreadStatus, HarnessId),
+    Draft(ProjectRef),
+    Unknown,
+}
+
+#[derive(Clone)]
 struct TabInfo {
     id: TabId,
     ix: usize,
     title: SharedString,
     tooltip: SharedString,
-    status: Option<(ThreadStatus, HarnessId)>,
+    icon: TabIcon,
     // On another device's host.
     remote: bool,
     active: bool,
@@ -80,7 +89,7 @@ struct DraggedTab {
     id: TabId,
     ix: usize,
     title: SharedString,
-    status: Option<(ThreadStatus, HarnessId)>,
+    icon: TabIcon,
     remote: bool,
     width: Pixels,
 }
@@ -88,7 +97,7 @@ struct DraggedTab {
 impl Render for DraggedTab {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let colors = &cx.theme().colors;
-        tab_body(self.title.clone(), self.status.clone(), true, self.remote)
+        tab_body(self.title.clone(), self.icon.clone(), true, self.remote)
             .sans()
             .h(px(TAB_HEIGHT))
             .w(self.width)
@@ -377,7 +386,7 @@ impl RenderOnce for TabBar {
                 SlotKind::Ghost(info) => Some(
                     tab_body(
                         info.title.clone(),
-                        info.status.clone(),
+                        info.icon.clone(),
                         info.active,
                         info.remote,
                     )
@@ -534,9 +543,9 @@ fn tab_list(workspace: &Entity<Workspace>, state: &Entity<TabBarState>) -> impl 
                 |menu, tab| {
                     let workspace = workspace.downgrade();
                     let state = state.clone();
-                    let status = tab.status;
+                    let icon = tab.icon;
                     let item = MenuItem::new(tab.title)
-                        .icon_element(move |_, _| tab_icon(status.clone()))
+                        .icon_element(move |_, _| tab_icon(icon.clone()))
                         .checked(tab.active);
                     menu.item(item.on_click(move |window, cx| {
                         // Scrolls to it even if it's the active tab already.
@@ -586,20 +595,20 @@ fn tab_infos(workspace: &Entity<Workspace>, cx: &App) -> Vec<TabInfo> {
         .map(|(ix, tab)| {
             let client = tab.view().read(cx).client();
             let store = client.host_store().read(cx);
-            let (title, tooltip, status) = match tab.location(cx) {
+            let (title, tooltip, icon) = match tab.location(cx) {
                 Location::Thread(thread) => match store.thread(thread.thread) {
                     Some(thread) => {
                         let title = SharedString::from(thread.title.clone());
                         (
                             title.clone(),
                             title,
-                            Some((store.status(thread), thread.harness.clone())),
+                            TabIcon::Thread(store.status(thread), thread.harness.clone()),
                         )
                     }
                     None => (
                         DEFAULT_THREAD_TITLE.into(),
                         DEFAULT_THREAD_TITLE.into(),
-                        None,
+                        TabIcon::Unknown,
                     ),
                 },
                 Location::Subagent(thread, _) => {
@@ -610,16 +619,21 @@ fn tab_infos(workspace: &Entity<Workspace>, cx: &App) -> Vec<TabInfo> {
                         Some(thread) => format!("{} / {title}", thread.title).into(),
                         None => title.clone(),
                     };
-                    let status =
-                        thread.map(|thread| (view.subagent_status(cx), thread.harness.clone()));
-                    (title, tooltip, status)
+                    let icon = thread.map_or(TabIcon::Unknown, |thread| {
+                        TabIcon::Thread(view.subagent_status(cx), thread.harness.clone())
+                    });
+                    (title, tooltip, icon)
                 }
                 Location::Draft(project) => {
                     let tooltip = match store.project(project.project) {
                         Some(project) => format!("New thread in {}", project.name).into(),
                         None => DEFAULT_THREAD_TITLE.into(),
                     };
-                    (DEFAULT_THREAD_TITLE.into(), tooltip, None)
+                    (
+                        DEFAULT_THREAD_TITLE.into(),
+                        tooltip,
+                        TabIcon::Draft(project),
+                    )
                 }
             };
             let tooltip = match client.is_local() {
@@ -631,7 +645,7 @@ fn tab_infos(workspace: &Entity<Workspace>, cx: &App) -> Vec<TabInfo> {
                 ix,
                 title,
                 tooltip,
-                status,
+                icon,
                 remote: !client.is_local(),
                 active: workspace.active_index() == Some(ix),
                 closable: workspace.can_close(tab.id(), cx),
@@ -680,24 +694,20 @@ fn slot_element(
         })
 }
 
-fn tab_icon(status: Option<(ThreadStatus, HarnessId)>) -> AnyElement {
-    match status {
-        Some((status, harness)) => ThreadStatusIcon::new(status)
+fn tab_icon(icon: TabIcon) -> AnyElement {
+    match icon {
+        TabIcon::Thread(status, harness) => ThreadStatusIcon::new(status)
             .harness(harness)
             .into_any_element(),
-        None => Icon::new(IconName::PenNewSquare)
+        TabIcon::Draft(project) => ProjectIcon::new(project).into_any_element(),
+        TabIcon::Unknown => Icon::new(IconName::PenNewSquare)
             .icon_size(IconSize::Small)
             .color(Color::Muted)
             .into_any_element(),
     }
 }
 
-fn tab_body(
-    title: SharedString,
-    status: Option<(ThreadStatus, HarnessId)>,
-    active: bool,
-    remote: bool,
-) -> Div {
+fn tab_body(title: SharedString, icon: TabIcon, active: bool, remote: bool) -> Div {
     div()
         .flex()
         .items_center()
@@ -705,7 +715,7 @@ fn tab_body(
         .pl(px(8.))
         .pr(px(4.))
         .rounded(px(6.))
-        .child(tab_icon(status))
+        .child(tab_icon(icon))
         .child(
             div().flex_1().min_w_0().child(
                 Text::new(title)
@@ -737,7 +747,7 @@ fn tab_element(
         ix,
         title,
         tooltip,
-        status,
+        icon,
         remote,
         active,
         closable,
@@ -750,13 +760,13 @@ fn tab_element(
         id,
         ix,
         title: title.clone(),
-        status: status.clone(),
+        icon: icon.clone(),
         remote,
         width,
     };
     let hover = colors.hover;
 
-    let tab = tab_body(title, status, active, remote)
+    let tab = tab_body(title, icon, active, remote)
         .id(("tab", key))
         .group(group.clone())
         .debug_selector(|| format!("tab-{ix}"))

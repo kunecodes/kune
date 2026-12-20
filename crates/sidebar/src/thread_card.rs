@@ -32,7 +32,8 @@ fn details(thread: ThreadRef, project_icon: Option<ImageSource>, cx: &App) -> Op
 
     let mut rows = Vec::new();
     if let Some(project) = store.project(thread.project_id) {
-        rows.push((project_icon::mark(project_icon), project.name.clone()));
+        let icon = project_icon::mark(project_icon, &project.name, cx);
+        rows.push((icon, project.name.clone()));
     }
     if let Some(worktree) = &thread.worktree {
         rows.push((

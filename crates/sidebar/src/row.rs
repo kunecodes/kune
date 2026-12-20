@@ -187,28 +187,8 @@ fn signal_mark(signal: Signal, cx: &App) -> AnyElement {
     dot(color, cx).into_any_element()
 }
 
-// The project's icon, or its first letter: in a list of threads from many projects, folders
-// would all look the same.
 pub(crate) fn project_mark(icon: Option<ImageSource>, name: &str, cx: &App) -> AnyElement {
-    if icon.is_some() {
-        return icon_box(project_icon::mark(icon)).into_any_element();
-    }
-    let letter: String = (name.chars())
-        .find(|c| c.is_alphanumeric())
-        .map(|c| c.to_uppercase().collect())
-        .unwrap_or_default();
-    let colors = &cx.theme().colors;
-    icon_box(
-        centered(project_icon::SIZE)
-            .rounded(px(4.))
-            .bg(colors.border)
-            .text_color(colors.muted)
-            .text_size(px(9.))
-            .line_height(px(14.))
-            .font_weight(FontWeight::SEMIBOLD)
-            .child(letter),
-    )
-    .into_any_element()
+    icon_box(project_icon::mark(icon, name, cx)).into_any_element()
 }
 
 pub(crate) fn label(text: SharedString, color: Color) -> AnyElement {

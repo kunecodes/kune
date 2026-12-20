@@ -2,7 +2,7 @@ use std::{path::Path, rc::Rc};
 
 use keymap::Command;
 
-use client::Client;
+use client::{Client, ProjectRef};
 use gpui::{
     AnimationExt, AnyElement, App, Div, FontWeight, InteractiveElement, IntoElement, ParentElement,
     RenderOnce, SharedString, SpringAnimation, SpringConfig, StatefulInteractiveElement, Styled,
@@ -303,6 +303,8 @@ pub(crate) struct Item {
     pub keywords: Vec<SharedString>,
     /// Subheading it's listed under; consecutive items with the same one share it.
     pub section: Option<SharedString>,
+    /// Whose icon goes before the subheading.
+    pub project: Option<ProjectRef>,
     /// Drawn on its own instead of in a card, as the heading of the card after it.
     pub standalone: bool,
     pub row: Rc<dyn Fn(&App) -> AnyElement>,
@@ -330,6 +332,7 @@ impl Item {
             label: label.into(),
             keywords,
             section: None,
+            project: None,
             standalone: false,
             row: Rc::new(row),
         }
@@ -337,6 +340,11 @@ impl Item {
 
     pub fn in_section(mut self, section: Option<impl Into<SharedString>>) -> Self {
         self.section = section.map(Into::into);
+        self
+    }
+
+    pub fn in_project(mut self, project: ProjectRef) -> Self {
+        self.project = Some(project);
         self
     }
 
@@ -704,7 +712,7 @@ pub(crate) fn switch_row(
 fn project_icons_row(cx: &App) -> AnyElement {
     switch_row(
         "Show project icons",
-        "The icon found in each project's folder, in the sidebar",
+        "The icon found in each project's folder, instead of its first letter",
         |settings| settings.show_project_icons,
         |settings, on| settings.show_project_icons = on,
         cx,

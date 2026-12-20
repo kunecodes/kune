@@ -10,4 +10,4 @@ tracing.workspace = true
 client = { path = "../client" }
 protocol = { path = "../protocol" }
 settings = { path = "../settings" }
-ui = { path = "../ui" }
+theme = { path = "../theme" }

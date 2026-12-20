@@ -20,6 +20,7 @@ pub(crate) fn items(open: Option<&OpenThreadHandler>, cx: &App) -> Vec<Item> {
                 true => project.name.clone(),
                 false => format!("{} · {}", project.name, client.host().name),
             };
+            let project_ref = client.project_ref(project.id);
             items.extend(host.threads(project.id).archived.into_iter().map(|found| {
                 let thread = client.thread_ref(found.id);
                 let open = open.cloned();
@@ -30,6 +31,7 @@ pub(crate) fn items(open: Option<&OpenThreadHandler>, cx: &App) -> Vec<Item> {
                     thread_row(thread, open.clone(), cx)
                 })
                 .in_section(Some(section.clone()))
+                .in_project(project_ref)
             }));
         }
     }
