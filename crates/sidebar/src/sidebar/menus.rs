@@ -22,7 +22,7 @@ const SHOW: [Toggle; 3] = [
 const ACTIONS: [Toggle; 3] = [
     ("Pin", |s| &mut s.sidebar_pin_action),
     ("Mark as read", |s| &mut s.sidebar_read_action),
-    ("Archive", |s| &mut s.sidebar_archive_action),
+    ("Mark as done", |s| &mut s.sidebar_done_action),
 ];
 
 const GROUPINGS: [(&str, SidebarGroupBy); 3] = [
@@ -175,7 +175,7 @@ impl Sidebar {
                     }
                     .into(),
                     if unread {
-                        IconName::Check
+                        IconName::LetterOpened
                     } else {
                         IconName::Letter
                     },
@@ -205,8 +205,8 @@ impl Sidebar {
         };
         Some(
             menu.separator().item(
-                item("Archive".into(), IconName::Archive)
-                    .on_click(Self::act(cx, move |this, _, cx| this.archive(id, cx))),
+                item("Mark as done".into(), IconName::Check)
+                    .on_click(Self::act(cx, move |this, _, cx| this.mark_done(id, cx))),
             ),
         )
     }

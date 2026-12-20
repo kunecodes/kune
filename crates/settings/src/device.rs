@@ -23,6 +23,9 @@ pub struct DeviceSettings {
     pub harness_paths: BTreeMap<String, PathBuf>,
     // Where this device keeps new worktrees.
     pub worktree_location: WorktreeLocation,
+    // By thread: when automatic cleanup last had a reason to leave it alone, in Unix ms.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub kept_threads: BTreeMap<String, i64>,
 }
 
 impl DeviceSettings {
@@ -40,6 +43,7 @@ impl Default for DeviceSettings {
             tabs: TabsState::default(),
             harness_paths: BTreeMap::new(),
             worktree_location: WorktreeLocation::default(),
+            kept_threads: BTreeMap::new(),
         }
     }
 }

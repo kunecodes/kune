@@ -1,4 +1,4 @@
-use std::sync::Arc;
+use std::{sync::Arc, time::Instant};
 
 use client::{ClientInfo, Connection, HostInfo as Device, Transport, TransportError};
 use futures::{FutureExt, future::BoxFuture};
@@ -23,8 +23,11 @@ impl Transport for InProcessTransport {
 struct Root(Entity<Sidebar>);
 
 impl Render for Root {
-    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
-        div().w(px(260.)).h(px(700.)).child(self.0.clone())
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        div()
+            .size_full()
+            .child(div().w(px(260.)).h(px(700.)).child(self.0.clone()))
+            .child(ui::toast_layer(cx))
     }
 }
 
@@ -158,6 +161,17 @@ fn bounds(row: Row, cx: &mut VisualTestContext) -> Bounds<Pixels> {
         .unwrap_or_else(|| panic!("{row:?} isn't shown"))
 }
 
+// One of the buttons a thread shows while it's hovered.
+fn click_button(label: &str, id: ThreadRef, cx: &mut VisualTestContext) {
+    let row = bounds(Row::Thread(id), cx).center();
+    cx.simulate_mouse_move(row, None, Modifiers::default());
+    cx.run_until_parked();
+    let selector: &'static str = format!("{label} {id:?}").leak();
+    let button = (cx.debug_bounds(selector)).unwrap_or_else(|| panic!("no {selector}"));
+    cx.simulate_click(button.center(), Modifiers::default());
+    cx.run_until_parked();
+}
+
 fn drag(from: Row, to: Point<Pixels>, cx: &mut VisualTestContext) {
     let start = bounds(from, cx).center();
     cx.simulate_mouse_down(start, MouseButton::Left, Modifiers::default());
@@ -221,10 +235,7 @@ async fn a_rows_buttons_dont_press_the_row(cx: &mut TestAppContext) {
         let bounds = bounds(row, cx);
         point(bounds.right() - px(16.), bounds.center().y)
     };
-    let at = end(Row::Thread(f.threads[1]), cx);
-    cx.simulate_mouse_move(at, None, Modifiers::default());
-    cx.run_until_parked();
-    cx.simulate_click(at, Modifiers::default());
+    click_button("Pin", f.threads[1], cx);
     f.until(cx, |thread| thread.pinned_at.is_some(), 1).await;
     assert_eq!(f.group(Group::Pinned, cx), [f.threads[1]]);
 
@@ -362,11 +373,7 @@ async fn pinning_a_hidden_thread_shows_it_again(cx: &mut TestAppContext) {
             })
         });
         cx.run_until_parked();
-        let row = bounds(Row::Thread(id), cx);
-        let button = point(row.right() - px(16.), row.center().y);
-        cx.simulate_mouse_move(button, None, Modifiers::default());
-        cx.run_until_parked();
-        cx.simulate_click(button, Modifiers::default());
+        click_button("Pin", id, cx);
         f.until(
             cx,
             |thread| thread.hidden.is_none() && thread.pinned_at.is_some(),
@@ -375,6 +382,80 @@ async fn pinning_a_hidden_thread_shows_it_again(cx: &mut TestAppContext) {
         .await;
         assert_eq!(f.group(Group::Pinned, cx), [id]);
     }
+    f.host.shutdown().await;
+}
+
+#[gpui::test]
+async fn marking_a_thread_as_done_can_be_undone(cx: &mut TestAppContext) {
+    let (f, cx) = setup(cx).await;
+    let id = f.threads[1];
+    let before = f.active(cx);
+    click_button("Mark as done", id, cx);
+    f.until(cx, |thread| thread.archived, 1).await;
+    assert_eq!(f.group(Group::Recent, cx).len(), 2);
+    assert_eq!(f.active(cx), before);
+
+    // The toast comes with the host's answer and slides in on real time, not the test clock.
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while f.group(Group::Recent, cx).len() < 3 {
+        assert!(Instant::now() < deadline, "undo didn't bring it back");
+        std::thread::sleep(Duration::from_millis(5));
+        cx.update(|window, _| window.refresh());
+        cx.run_until_parked();
+        if let Some(undo) = cx.debug_bounds("toast-action-0-0") {
+            cx.simulate_click(undo.center(), Modifiers::default());
+            cx.run_until_parked();
+        }
+    }
+    f.host.shutdown().await;
+}
+
+#[gpui::test]
+async fn cleanup_archives_what_has_been_inactive(cx: &mut TestAppContext) {
+    const DAY: i64 = 24 * 60 * 60 * 1000;
+    let (f, cx) = setup(cx).await;
+    let [kept, read, old] = f.threads[..] else {
+        unreachable!()
+    };
+    f.update(cx, |this, _, cx| {
+        this.move_thread(kept, Target::Pinned(0), cx);
+        this.mark(read, true, cx);
+    });
+    f.until(cx, |thread| thread.pinned_at.is_some(), 0).await;
+    f.until(cx, |thread| thread.unread, 1).await;
+
+    let start = Timestamp::now().0;
+    let clean_up = |days: i64, cx: &mut VisualTestContext| {
+        f.update(cx, |this, _, cx| {
+            this.clean_up(Timestamp(start + days * DAY), cx)
+        });
+    };
+    // It notes what it keeps whenever it runs.
+    let ran = |cx: &mut VisualTestContext| {
+        cx.update(|_, cx| !cx.device_settings().kept_threads.is_empty())
+    };
+    clean_up(8, cx);
+    clean_up(8, cx);
+    assert!(!ran(cx), "it's off");
+    cx.update(|_, cx| cx.update_settings(|s| s.auto_cleanup = true));
+    clean_up(8, cx);
+    assert!(!ran(cx), "it was just turned on");
+
+    clean_up(6, cx);
+    assert!(ran(cx));
+    assert_eq!(f.group(Group::Recent, cx), [old]);
+    clean_up(8, cx);
+    f.until(cx, |thread| thread.archived, 2).await;
+    assert_eq!(f.group(Group::Unread, cx), [read]);
+
+    f.update(cx, |this, _, cx| this.mark(read, false, cx));
+    f.until(cx, |thread| !thread.unread, 1).await;
+    clean_up(9, cx);
+    let noted = cx.update(|_, cx| cx.device_settings().kept_threads[&read.to_string()]);
+    assert_eq!(noted, start + 8 * DAY, "counts from when it was read");
+    clean_up(16, cx);
+    f.until(cx, |thread| thread.archived, 1).await;
+    assert_eq!(f.group(Group::Pinned, cx), [kept]);
     f.host.shutdown().await;
 }
 

@@ -1,3 +1,4 @@
+mod cleanup;
 mod menus;
 #[cfg(test)]
 mod tests;
@@ -226,6 +227,8 @@ pub struct Sidebar {
     remove_open: bool,
     browser: Option<(DeviceId, Entity<FolderBrowser>, Subscription)>,
     titling: HashMap<ThreadRef, Task<()>>,
+    // The setting as the last tick saw it.
+    cleanup_after: Option<Duration>,
     host_subscriptions: HashMap<DeviceId, [Subscription; 3]>,
     _tick: Task<()>,
     _subscriptions: [Subscription; 5],
@@ -256,7 +259,11 @@ impl Sidebar {
         let _tick = cx.spawn(async move |this: WeakEntity<Self>, cx| {
             loop {
                 cx.background_executor().timer(TICK).await;
-                if this.update(cx, |_, cx| cx.notify()).is_err() {
+                let ticked = this.update(cx, |this, cx| {
+                    this.clean_up(Timestamp::now(), cx);
+                    cx.notify();
+                });
+                if ticked.is_err() {
                     break;
                 }
             }
@@ -284,6 +291,7 @@ impl Sidebar {
             remove_open: false,
             browser: None,
             titling: HashMap::new(),
+            cleanup_after: None,
             host_subscriptions: HashMap::new(),
             _tick,
             _subscriptions,
@@ -603,14 +611,6 @@ impl Sidebar {
         if let Some(client) = Client::for_host(id.host, cx) {
             let what = if hidden.is_some() { "hide" } else { "show" };
             warn_on_error(id, what, client.hide_thread(id.thread, hidden, cx), cx);
-        }
-    }
-
-    fn archive(&self, id: ThreadRef, cx: &App) {
-        if let Some(client) = Client::for_host(id.host, cx) {
-            let remove_worktree = cx.settings().remove_archived_worktrees;
-            let task = client.archive_thread(id.thread, true, remove_worktree, cx);
-            warn_on_error(id, "archive", task, cx);
         }
     }
 
@@ -1697,12 +1697,14 @@ impl Sidebar {
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
         let settings = cx.settings();
-        let (pin, read, archive) = (
+        let working = matches!(view.signal, Some(Signal::Running | Signal::Waiting));
+        let (pin, read, done) = (
             settings.sidebar_pin_action,
             settings.sidebar_read_action && view.signal == Some(Signal::Unread),
-            settings.sidebar_archive_action,
+            // It would stop the agent.
+            settings.sidebar_done_action && !working,
         );
-        if !pin && !read && !archive {
+        if !pin && !read && !done {
             return None;
         }
         let (pin_label, pin_to) = match self.shows_pinned(&self.thread(id, cx)?, id) {
@@ -1713,7 +1715,7 @@ impl Sidebar {
         let actions: [(bool, IconName, &'static str, Act); 3] = [
             (
                 read,
-                IconName::Check,
+                IconName::LetterOpened,
                 "Mark as read",
                 Box::new(move |this, cx| this.mark(id, false, cx)),
             ),
@@ -1724,10 +1726,10 @@ impl Sidebar {
                 Box::new(move |this, cx| this.move_thread(id, pin_to, cx)),
             ),
             (
-                archive,
-                IconName::Archive,
-                "Archive",
-                Box::new(move |this, cx| this.archive(id, cx)),
+                done,
+                IconName::Check,
+                "Mark as done",
+                Box::new(move |this, cx| this.mark_done(id, cx)),
             ),
         ];
         let buttons =
@@ -1735,6 +1737,7 @@ impl Sidebar {
                 .filter(|(shown, ..)| *shown)
                 .map(|(_, icon, label, act)| {
                     Button::new(row_id(label, Row::Thread(id)))
+                        .debug_selector(|| format!("{label} {id:?}"))
                         .icon(icon)
                         .size(ButtonSize::XSmall)
                         .variant(ButtonVariant::Ghost)

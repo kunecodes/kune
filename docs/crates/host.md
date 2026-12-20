@@ -83,7 +83,7 @@ Streams end with the connection. A client that falls behind on the host stream (
 
 ### A message
 
-1. `commands::handle` checks its attachments, runs `worktrees::ensure`, and hands it to the thread's owner. `Core::owner` starts the owner on first use, from the events in the store.
+1. `commands::handle` checks its attachments, unarchives the thread, runs `worktrees::ensure`, and hands it to the thread's owner. `Core::owner` starts the owner on first use, from the events in the store.
 2. `Owner::command` decides: a message it already has is answered as done; `steer` goes into the running turn as `HarnessInput::Steer`; any other is refused while a turn runs.
 3. `Owner::send_message` looks up the thread's harness and fitted config (`Core::setup`), ends a session that needs a restart, and starts one if there's none (below). `hand_off` works out what the agent missed. Then `send_input(HarnessInput::UserMessage)`, with that as its `history`.
 4. In the adapter, `Process::run` passes the input to `Protocol::input` and writes the lines it gives back to the CLI. Each line the CLI prints goes to `Protocol::line`.

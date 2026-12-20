@@ -204,6 +204,18 @@ impl Category {
                 )
                 .section("General"),
                 Item::new(
+                    "Automatic cleanup",
+                    &["archive", "inactive", "old", "stale", "clean up", "done"],
+                    auto_cleanup_row,
+                )
+                .section("Cleanup"),
+                Item::new(
+                    "Clean up after",
+                    &["archive", "inactive", "days", "automatic", "cleanup"],
+                    cleanup_days_row,
+                )
+                .section("Cleanup"),
+                Item::new(
                     "Send messages with",
                     &[
                         "enter", "ctrl", "cmd", "submit", "newline", "shortcut", "composer",
@@ -828,6 +840,52 @@ fn delete_threads_row(cx: &App) -> AnyElement {
         |settings| settings.delete_threads_with_project,
         |settings, on| settings.delete_threads_with_project = on,
         cx,
+    )
+}
+
+fn auto_cleanup_row(cx: &App) -> AnyElement {
+    switch_row(
+        "Automatic cleanup",
+        "Archives inactive threads, except ones you still need",
+        |settings| settings.auto_cleanup,
+        |settings, on| settings.auto_cleanup = on,
+        cx,
+    )
+}
+
+const CLEANUP_DAYS: [u32; 6] = [1, 3, 7, 14, 30, 90];
+
+// Not disabled while cleanup is off, so it can be set before anything is archived.
+fn cleanup_days_row(cx: &App) -> AnyElement {
+    let current = cx.settings().cleanup_days;
+    let default = SyncedSettings::default().cleanup_days;
+    let mut days = CLEANUP_DAYS.to_vec();
+    // One set in the file that isn't on the list still shows.
+    if !days.contains(&current) {
+        days.push(current);
+        days.sort();
+    }
+    let options = (days.into_iter())
+        .map(|days| match days {
+            1 => SelectOption::new(days, "1 day"),
+            _ => SelectOption::new(days, format!("{days} days")),
+        })
+        .collect();
+
+    setting_row(
+        "Clean up after",
+        "How long a thread has to be inactive",
+        current != default,
+        move |cx| cx.update_settings(|settings| settings.cleanup_days = default),
+        div().w(CONTROL_WIDTH).child(
+            Select::new("settings-cleanup-days", options)
+                .value(Some(current))
+                .full_width(true)
+                .on_change(|days: &u32, _, cx| {
+                    let days = *days;
+                    cx.update_settings(|settings| settings.cleanup_days = days);
+                }),
+        ),
     )
 }
 

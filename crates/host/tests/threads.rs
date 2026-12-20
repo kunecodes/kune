@@ -708,6 +708,20 @@ async fn archiving_a_thread_stops_its_session() {
 }
 
 #[tokio::test]
+async fn a_message_brings_an_archived_thread_back() {
+    let (_dir, host) = fake("Done");
+    let mut client = Client::connect(&host).await;
+    let (_root, thread) = fake_thread(&mut client).await;
+    let archived = client.archive_thread(thread.id, true).await.unwrap();
+    assert!(archived.archived);
+
+    client.send_message(thread.id, "hi").await.unwrap();
+    let state = client.subscribe().await;
+    assert!(!state.threads[0].archived);
+    host.shutdown().await;
+}
+
+#[tokio::test]
 async fn refuses_bad_thread_commands() {
     let (_dir, host) = fake("Done");
     let mut client = Client::connect(&host).await;

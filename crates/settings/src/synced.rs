@@ -1,4 +1,4 @@
-use std::collections::BTreeMap;
+use std::{collections::BTreeMap, time::Duration};
 
 use gpui::{Global, Pixels, px};
 use serde::{Deserialize, Serialize};
@@ -30,6 +30,10 @@ pub struct SyncedSettings {
     pub remove_archived_worktrees: bool,
     // Off, a removed project's threads come back when it's added again.
     pub delete_threads_with_project: bool,
+    // Archive this device's threads once they've been inactive for a while; read both through
+    // `cleanup_after()`.
+    pub auto_cleanup: bool,
+    pub cleanup_days: u32,
     /// Model IDs the model picker lists first.
     pub starred_models: Vec<String>,
     // The access new threads start with, as the protocol spells it (`full_access`); the last
@@ -80,7 +84,7 @@ pub struct SyncedSettings {
     // The buttons on a hovered thread.
     pub sidebar_pin_action: bool,
     pub sidebar_read_action: bool,
-    pub sidebar_archive_action: bool,
+    pub sidebar_done_action: bool,
     // The user's order, as `<host>/<thread>` and `<host>/<project>`. What's missing comes last.
     pub sidebar_pins: Vec<String>,
     pub sidebar_projects: Vec<String>,
@@ -196,6 +200,12 @@ impl SyncedSettings {
             .collect()
     }
 
+    // `None` while it's off.
+    pub fn cleanup_after(&self) -> Option<Duration> {
+        let days = u64::from(self.cleanup_days.max(1));
+        (self.auto_cleanup).then(|| Duration::from_secs(days * 24 * 60 * 60))
+    }
+
     pub const CHAT_FONT_SIZES: std::ops::RangeInclusive<f32> = 10.0..=24.0;
 
     pub const NOTIFICATION_VOLUMES: std::ops::RangeInclusive<f32> = 5.0..=100.0;
@@ -270,6 +280,8 @@ impl Default for SyncedSettings {
             worktree_files: ".env*".into(),
             remove_archived_worktrees: false,
             delete_threads_with_project: false,
+            auto_cleanup: false,
+            cleanup_days: 7,
             starred_models: Vec::new(),
             default_access: None,
             default_models: BTreeMap::new(),
@@ -300,7 +312,7 @@ impl Default for SyncedSettings {
             sidebar_show_count: true,
             sidebar_pin_action: true,
             sidebar_read_action: true,
-            sidebar_archive_action: false,
+            sidebar_done_action: true,
             sidebar_pins: Vec::new(),
             sidebar_projects: Vec::new(),
             sidebar_sections: Vec::new(),

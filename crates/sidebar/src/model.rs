@@ -262,6 +262,17 @@ impl Model {
             .map(|section| section.id)
     }
 
+    // Whether automatic cleanup leaves the thread alone, however old it is.
+    pub fn is_kept(&self, thread: &ThreadInfo) -> bool {
+        let busy = !matches!(thread.status, ThreadStatus::Idle | ThreadStatus::Errored);
+        busy || thread.pinned_at.is_some()
+            || thread.hidden
+            || thread.unread
+            || thread.lingers
+            || thread.draft
+            || self.section_of(thread.id).is_some()
+    }
+
     pub fn rows(&self, view: &View) -> Rows {
         let mut rows = Rows::default();
         let by_id = self.by_id();
@@ -573,6 +584,28 @@ mod tests {
                 (Group::Hidden, vec![2]),
             ]
         );
+    }
+
+    #[test]
+    fn cleanup_keeps_whats_put_somewhere_or_unfinished() {
+        let mut f = Fixture::new(9);
+        let threads = &mut f.model.threads;
+        threads[0].pinned_at = Some(Timestamp(1));
+        threads[1].unread = true;
+        threads[2].draft = true;
+        threads[3].status = ThreadStatus::Running;
+        threads[4].status = ThreadStatus::AwaitingApproval;
+        threads[5].hidden = true;
+        threads[6].status = ThreadStatus::Errored;
+        f.model.sections = vec![Section {
+            id: 1,
+            name: "Release".into(),
+            threads: vec![f.id(7)],
+        }];
+        let cleaned: Vec<usize> = (0..9)
+            .filter(|ix| !f.model.is_kept(&f.model.threads[*ix]))
+            .collect();
+        assert_eq!(cleaned, [6, 8]);
     }
 
     #[test]

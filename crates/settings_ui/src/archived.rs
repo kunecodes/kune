@@ -8,7 +8,7 @@ use crate::{
     categories::{Item, empty_state, row_with_reset},
 };
 
-const KEYWORDS: [&str; 4] = ["archive", "unarchive", "restore", "thread"];
+const KEYWORDS: [&str; 5] = ["archive", "unarchive", "restore", "thread", "done"];
 
 // Every host's archived threads, by project; another host's projects say which host.
 pub(crate) fn items(open: Option<&OpenThreadHandler>, cx: &App) -> Vec<Item> {
@@ -43,7 +43,7 @@ pub(crate) fn items(open: Option<&OpenThreadHandler>, cx: &App) -> Vec<Item> {
         empty_state(
             IconName::Archive,
             "No archived threads",
-            "Threads you archive from the sidebar show up here",
+            "Threads you mark as done, or that get cleaned up, show up here",
             cx,
         )
     })]

@@ -10,6 +10,7 @@ Every host's active threads in one list: pinned, the user's own sections, new th
 - `src/row.rs`: `RowView`, a row as plain data, and how each kind is drawn; `DragPreview`.
 - `src/sidebar.rs`: `Sidebar`, which turns hosts and settings into rows: keys, clicks, renaming, dragging, the dialogs, and `render`.
 - `src/sidebar/menus.rs`: every context menu. `src/sidebar/tests.rs`: tests in a window.
+- `src/sidebar/cleanup.rs`: archiving: `mark_done`, the automatic `clean_up`, and the toast that undoes either.
 - `src/thread_card.rs`: the hover card. `src/folder_browser.rs`: `FolderBrowser`, which picks a project folder on another device.
 
 ## How it works
@@ -40,6 +41,8 @@ Threads drop into the pins, a section or back home (`Target`). Projects reorder 
 
 **Menus.** `row_menu` picks by row: `thread_menu` (with `sections_menu` and `hide_menu`; "Continue in a new thread" is `Workspace::continue_thread`), `draft_menu`, `project_menu`, `host_menu`, `section_menu`, else `view_menu`, which the empty space has too. `quick_actions` are the buttons on a hovered thread.
 
+**Archiving.** "Mark as done" archives the thread (`mark_done`). With `auto_cleanup` on, every tick runs `clean_up`, which archives the threads nothing has happened in for `cleanup_days`. `Model::is_kept` says which stay whatever their age; the one on screen does too. Once the host has answered, both show a toast with Undo. An archived thread is still found by the [command palette](command_palette.md) and listed in the settings, and a message sent to it brings it back (in [`host`](host.md)).
+
 **Adding and removing projects.** `add_project_on` uses `add_project` for this device and the `FolderBrowser` for others. `remove_project` deletes the project with its threads, or only hides it (`Client::hide_project`), depending on the setting `delete_threads_with_project`.
 
 ## Changing things
@@ -61,6 +64,10 @@ Threads drop into the pins, a section or back home (`Target`). Projects reorder 
 - A new section (`NewSection`) is saved only once it has a name.
 - The sidebar is a cached view, so anything new it shows needs an observer in `Sidebar::new` or `sync_hosts`.
 - A row's buttons must sit inside `controls`, or the row takes the press as its own.
+- `clean_up` only touches this device's threads: drafts and sections are kept per device, so another device's can't be known here.
+- Reading or unpinning a thread leaves its `updated_at` alone. `kept_threads` in the device settings notes when `clean_up` last saw a reason to keep each one, and its days count from then, or an old reply would go right after it's read.
+- `clean_up` waits for a setting to last a whole tick, so going through the options archives nothing.
+- A working thread has no "Mark as done" button, since archiving stops its agent; the menu still offers it.
 - An offline host's rows stay readable, but what needs the host is disabled. `online` is always true for this device.
 - `FolderBrowser` joins paths in the host's style: a backslash in one means Windows.
 - "Copy session ID" is the harness's own ID (for `claude --resume`), not Kune's.

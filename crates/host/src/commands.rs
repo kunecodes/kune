@@ -204,6 +204,8 @@ pub(crate) async fn handle(core: &Shared, command: Command) -> Result<Reply, Hos
                 return Err(HostError::InvalidRequest("the message is empty".into()));
             }
             check_attachments(core, &content).await?;
+            // Going on with an archived thread brings it back.
+            update_thread(core, thread_id, false, |t| replace(&mut t.archived, false)).await?;
             worktrees::ensure(core, thread_id).await?;
             let command = ThreadCommand::SendMessage {
                 message_id,
