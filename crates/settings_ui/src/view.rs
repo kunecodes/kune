@@ -164,7 +164,7 @@ impl SettingsView {
             .child(div().pt(px(4.)).flex().flex_col().children(groups))
     }
 
-    fn header(&self, title: SharedString, description: SharedString) -> impl IntoElement {
+    fn header(&self, title: SharedString, results: Option<SharedString>) -> impl IntoElement {
         div()
             .flex_none()
             .flex()
@@ -179,7 +179,7 @@ impl SettingsView {
                     .size(TextSize::XLarge)
                     .weight(FontWeight::SEMIBOLD),
             )
-            .child(Text::new(description).color(Color::Muted))
+            .children(results.map(|results| Text::new(results).color(Color::Muted)))
     }
 
     fn close_button(&self) -> impl IntoElement {
@@ -204,7 +204,8 @@ impl Render for SettingsView {
         let query = raw_query.to_lowercase();
         let searching = !query.is_empty();
 
-        let (title, description, body): (SharedString, SharedString, AnyElement) = if searching {
+        let (title, results, body): (SharedString, Option<SharedString>, AnyElement) = if searching
+        {
             let hits: Vec<_> = Category::all()
                 .map(|category| {
                     let items = category.search(&query, self.on_open_thread.as_ref(), cx);
@@ -213,10 +214,10 @@ impl Render for SettingsView {
                 .filter(|(_, items)| !items.is_empty())
                 .collect();
             let count: usize = hits.iter().map(|(_, items)| items.len()).sum();
-            let description = match count {
-                0 => format!("Nothing matches “{raw_query}”"),
-                1 => format!("1 result for “{raw_query}”"),
-                n => format!("{n} results for “{raw_query}”"),
+            let results = match count {
+                0 => None,
+                1 => Some(format!("1 result for “{raw_query}”").into()),
+                n => Some(format!("{n} results for “{raw_query}”").into()),
             };
             let body = if hits.is_empty() {
                 no_results().into_any_element()
@@ -250,7 +251,7 @@ impl Render for SettingsView {
                     }))
                     .into_any_element()
             };
-            ("Search".into(), description.into(), body)
+            ("Search".into(), results, body)
         } else {
             let tab = (self.category == Category::Providers)
                 .then(|| providers::selected(self.provider.as_ref(), cx))
@@ -259,11 +260,7 @@ impl Render for SettingsView {
                 Some(tab) => providers::tab_items(tab, cx),
                 None => self.category.items(self.on_open_thread.as_ref(), cx),
             };
-            (
-                self.category.label().into(),
-                self.category.description().into(),
-                blocks(&items, cx),
-            )
+            (self.category.label().into(), None, blocks(&items, cx))
         };
         let tabs = (!searching && self.category == Category::Providers)
             .then(|| providers::selected(self.provider.as_ref(), cx))
@@ -291,7 +288,7 @@ impl Render for SettingsView {
             .flex_col()
             .bg(colors.bg)
             .rounded_r(RADIUS)
-            .child(self.header(title, description))
+            .child(self.header(title, results))
             .children(tabs)
             .child(
                 div()
@@ -400,20 +397,6 @@ fn no_results() -> impl IntoElement {
     div()
         .pt(px(80.))
         .flex()
-        .flex_col()
-        .items_center()
-        .gap(px(6.))
-        .child(
-            div().mb(px(8.)).child(
-                Icon::new(IconName::Search)
-                    .icon_size(IconSize::Large)
-                    .color(Color::Muted),
-            ),
-        )
-        .child(Text::new("No settings match").weight(FontWeight::MEDIUM))
-        .child(
-            Text::new("Try another word, like “theme” or “shortcut”")
-                .size(TextSize::Small)
-                .color(Color::Muted),
-        )
+        .justify_center()
+        .child(Text::new("No settings match").color(Color::Muted))
 }

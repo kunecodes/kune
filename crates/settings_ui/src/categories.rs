@@ -110,20 +110,6 @@ impl Category {
         }
     }
 
-    pub fn description(self) -> &'static str {
-        match self {
-            Category::Appearance => "Theme, text and layout",
-            Category::Notifications => "How Kune tells you about threads you aren't looking at",
-            Category::Keyboard => "Shortcuts for every command",
-            Category::Providers => "The coding agents Kune runs, their accounts and versions",
-            Category::Chats => "How threads read and behave",
-            Category::Worktrees => "Threads in a folder and on a branch of their own",
-            Category::Archived => "Threads you've archived from the sidebar",
-            Category::Devices => "Use your other computers from this one, or this one from them",
-            Category::Files => "Where Kune keeps its settings and data",
-        }
-    }
-
     pub fn items(self, open_thread: Option<&OpenThreadHandler>, cx: &App) -> Vec<Item> {
         match self {
             Category::Appearance => vec![
