@@ -16,7 +16,13 @@ pub enum Command {
         root: HostPath,
         name: Option<String>,
     },
+    // Deletes its threads too.
     RemoveProject {
+        project_id: ProjectId,
+    },
+    // Added in 0.30. Removes it but keeps its threads, which come back with `CreateProject` in
+    // the same folder. Not a flag on `RemoveProject`: an older host would ignore it and delete.
+    HideProject {
         project_id: ProjectId,
     },
     /// Added in 0.6.

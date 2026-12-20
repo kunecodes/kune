@@ -314,6 +314,10 @@ impl Client {
         self.request_as(Command::RemoveProject { project_id }, cx, ok)
     }
 
+    pub fn hide_project(&self, project_id: ProjectId, cx: &App) -> Task<Result<(), ClientError>> {
+        self.request_as(Command::HideProject { project_id }, cx, ok)
+    }
+
     pub fn create_thread(
         &self,
         project_id: ProjectId,

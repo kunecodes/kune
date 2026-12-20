@@ -23,4 +23,5 @@ pub(super) const MIGRATIONS: &[&str] = &[
         PRIMARY KEY (thread_id, seq)
     ) STRICT, WITHOUT ROWID;
     "#,
+    "ALTER TABLE projects ADD COLUMN hidden INTEGER NOT NULL DEFAULT 0;",
 ];

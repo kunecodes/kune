@@ -85,13 +85,16 @@ pub(crate) async fn create(
     let folder = config.location.folder(root);
     let taken = git::branch_names(from).await.map_err(refused)?;
     let slug = some_slug(options.name.as_deref().unwrap_or(title));
-    // Folders that are gone included: they come back when their thread is unarchived.
+    // Folders that are gone included: they come back when their thread is unarchived, or its
+    // hidden project added again.
     let used = core
         .with(|core| {
-            let trees = (core.state.threads.iter()).filter_map(|t| t.worktree.as_ref());
-            trees.map(|tree| tree.path.clone()).collect::<Vec<_>>()
+            let hidden = core.store.hidden_threads()?;
+            let trees =
+                (core.state.threads.iter().chain(&hidden)).filter_map(|t| t.worktree.as_ref());
+            Ok::<_, HostError>(trees.map(|tree| tree.path.clone()).collect::<Vec<_>>())
         })
-        .await?;
+        .await??;
     let (branch, path) = (numbered(&slug))
         .map(|name| (format!("{}{name}", options.prefix), folder.join(name)))
         .find(|(branch, path)| {

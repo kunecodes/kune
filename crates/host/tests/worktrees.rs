@@ -361,6 +361,22 @@ async fn removing_a_project_takes_its_clean_worktrees() {
 }
 
 #[tokio::test]
+async fn hiding_a_project_keeps_its_worktrees() {
+    let mut s = setup().await;
+    let thread = s.start(named("fix")).await.unwrap();
+    let project_id = s.project.id;
+    s.client
+        .ok(Command::HideProject { project_id })
+        .await
+        .unwrap();
+    assert!(folder(&thread).exists());
+
+    s.client.create_project(s.root.path()).await.unwrap();
+    assert_eq!(s.client.subscribe().await.threads, [thread]);
+    s.host.shutdown().await;
+}
+
+#[tokio::test]
 async fn new_settings_reach_the_next_worktree() {
     let mut s = setup().await;
     s.host.set_worktrees(WorktreeConfig {

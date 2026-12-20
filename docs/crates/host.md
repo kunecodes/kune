@@ -14,6 +14,7 @@ Owns projects, threads and their harness sessions, and serves [`protocol`](proto
 
 - Rows are protocol types as JSON. Add a real column only for keys, foreign keys or ordering. New fields need `#[serde(default)]` or `Option`, not a migration.
 - Migrations are append-only; never edit a shipped one.
+- A hidden project (`HideProject`) and its threads stay in the store but out of `HostState`; `CreateProject` in the same folder brings them back.
 
 ## Threads
 

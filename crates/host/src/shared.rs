@@ -7,8 +7,8 @@ use std::{
 };
 
 use protocol::{
-    HarnessId, HarnessInfo, HarnessStatus, HostEvent, HostState, NewSession, RunConfig, ThreadId,
-    ThreadStatus, Timestamp,
+    HarnessId, HarnessInfo, HarnessStatus, HostEvent, HostState, NewSession, RunConfig, Thread,
+    ThreadId, ThreadStatus, Timestamp,
 };
 use tokio::sync::broadcast;
 
@@ -44,8 +44,6 @@ pub(crate) struct Core {
 }
 
 impl Core {
-    // No session outlives the host, so a thread still marked running or awaiting approval
-    // is idle now.
     pub fn load(
         store: Store,
         harnesses: Vec<Arc<dyn Harness>>,
@@ -56,15 +54,7 @@ impl Core {
         mcp: Option<mcp::Server>,
     ) -> Result<Self, StoreError> {
         let mut threads = store.threads()?;
-        for thread in &mut threads {
-            if matches!(
-                thread.status,
-                ThreadStatus::Running | ThreadStatus::AwaitingApproval
-            ) {
-                thread.status = ThreadStatus::Idle;
-                store.put_thread(thread)?;
-            }
-        }
+        set_idle(&store, &mut threads)?;
         let state = HostState {
             projects: store.projects()?,
             threads,
@@ -269,6 +259,21 @@ impl Core {
         self.emit(HostEvent::ThreadUpdated(thread));
         Ok(())
     }
+}
+
+// No session outlives the host or a hidden project, so a thread still marked running or awaiting
+// approval is idle now.
+pub(crate) fn set_idle(store: &Store, threads: &mut [Thread]) -> Result<(), StoreError> {
+    for thread in threads {
+        if matches!(
+            thread.status,
+            ThreadStatus::Running | ThreadStatus::AwaitingApproval
+        ) {
+            thread.status = ThreadStatus::Idle;
+            store.put_thread(thread)?;
+        }
+    }
+    Ok(())
 }
 
 #[derive(Clone)]

@@ -28,6 +28,8 @@ pub struct SyncedSettings {
     pub worktree_files: String,
     // Delete a thread's worktree when it's archived, if nothing in it would be lost.
     pub remove_archived_worktrees: bool,
+    // Off, a removed project's threads come back when it's added again.
+    pub delete_threads_with_project: bool,
     /// Model IDs the model picker lists first.
     pub starred_models: Vec<String>,
     // The access new threads start with, as the protocol spells it (`full_access`); the last
@@ -211,6 +213,7 @@ impl Default for SyncedSettings {
             branch_naming: BranchNaming::default(),
             worktree_files: ".env*".into(),
             remove_archived_worktrees: false,
+            delete_threads_with_project: false,
             starred_models: Vec::new(),
             default_access: None,
             default_models: BTreeMap::new(),

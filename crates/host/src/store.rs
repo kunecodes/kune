@@ -2,7 +2,9 @@ mod migrations;
 
 use std::{path::Path, time::Duration};
 
-use protocol::{Gap, Project, ProjectId, Seq, Thread, ThreadEvent, ThreadId, ThreadState};
+use protocol::{
+    Gap, HostPath, Project, ProjectId, Seq, Thread, ThreadEvent, ThreadId, ThreadState,
+};
 use rusqlite::{Connection, OptionalExtension, params};
 use serde::{Serialize, de::DeserializeOwned};
 
@@ -40,7 +42,33 @@ impl Store {
     }
 
     pub fn projects(&self) -> Result<Vec<Project>, StoreError> {
-        self.json_rows("SELECT json FROM projects ORDER BY rowid", [])
+        self.json_rows(
+            "SELECT json FROM projects WHERE NOT hidden ORDER BY rowid",
+            [],
+        )
+    }
+
+    pub fn hidden_project(&self, root: &HostPath) -> Result<Option<Project>, StoreError> {
+        let hidden: Vec<Project> = self.json_rows("SELECT json FROM projects WHERE hidden", [])?;
+        Ok(hidden.into_iter().find(|project| project.root == *root))
+    }
+
+    pub fn hide_project(&self, id: ProjectId) -> Result<(), StoreError> {
+        self.conn.execute(
+            "UPDATE projects SET hidden = 1 WHERE id = ?1",
+            [id.to_string()],
+        )?;
+        Ok(())
+    }
+
+    // Listed last, like a new one.
+    pub fn show_project(&self, id: ProjectId) -> Result<(), StoreError> {
+        self.conn.execute(
+            "UPDATE projects SET hidden = 0, rowid = (SELECT MAX(rowid) + 1 FROM projects)
+             WHERE id = ?1",
+            [id.to_string()],
+        )?;
+        Ok(())
     }
 
     pub fn project(&self, id: ProjectId) -> Result<Option<Project>, StoreError> {
@@ -64,7 +92,19 @@ impl Store {
     }
 
     pub fn threads(&self) -> Result<Vec<Thread>, StoreError> {
-        self.json_rows("SELECT json FROM threads ORDER BY rowid", [])
+        self.threads_where_hidden(false)
+    }
+
+    pub fn hidden_threads(&self) -> Result<Vec<Thread>, StoreError> {
+        self.threads_where_hidden(true)
+    }
+
+    fn threads_where_hidden(&self, hidden: bool) -> Result<Vec<Thread>, StoreError> {
+        self.json_rows(
+            "SELECT threads.json FROM threads JOIN projects ON projects.id = threads.project_id
+             WHERE projects.hidden = ?1 ORDER BY threads.rowid",
+            [hidden],
+        )
     }
 
     pub fn thread(&self, id: ThreadId) -> Result<Option<Thread>, StoreError> {
@@ -263,6 +303,28 @@ mod tests {
         store.put_thread(&kept).unwrap();
         store.delete_project(p.id).unwrap();
         assert_eq!(store.threads().unwrap(), [kept]);
+    }
+
+    #[test]
+    fn a_hidden_project_and_its_threads_come_back_last() {
+        let store = Store::open_in_memory().unwrap();
+        let (p, q) = (project("p"), project("q"));
+        store.put_project(&p).unwrap();
+        store.put_project(&q).unwrap();
+        let (a, b) = (thread(p.id, "a"), thread(q.id, "b"));
+        store.put_thread(&a).unwrap();
+        store.put_thread(&b).unwrap();
+
+        store.hide_project(p.id).unwrap();
+        assert_eq!(store.projects().unwrap(), std::slice::from_ref(&q));
+        assert_eq!(store.threads().unwrap(), std::slice::from_ref(&b));
+        assert_eq!(store.hidden_threads().unwrap(), std::slice::from_ref(&a));
+        assert_eq!(store.hidden_project(&p.root).unwrap(), Some(p.clone()));
+        assert_eq!(store.hidden_project(&q.root).unwrap(), None);
+
+        store.show_project(p.id).unwrap();
+        assert_eq!(store.projects().unwrap(), [q, p]);
+        assert_eq!(store.threads().unwrap(), [a, b]);
     }
 
     fn turn_started(at: i64) -> ThreadEvent {

@@ -430,6 +430,40 @@ async fn removing_a_project_removes_its_threads() {
 }
 
 #[tokio::test]
+async fn a_hidden_project_comes_back_with_its_threads() {
+    let dir = tempfile::tempdir().unwrap();
+    let host = start_in(dir.path());
+    let mut client = Client::connect(&host).await;
+    let (root, project) = project_in_plain_dir(&mut client).await;
+    let thread = client.create_thread(project.id, None).await.unwrap();
+    let hide = |project_id| Command::HideProject { project_id };
+
+    client.subscribe().await;
+    client.ok(hide(project.id)).await.unwrap();
+    let project_id = project.id;
+    assert_eq!(
+        client.event().await,
+        HostEvent::ProjectRemoved { project_id }
+    );
+    let error = client.ok(hide(project.id)).await.unwrap_err();
+    assert_eq!(error.code, ErrorCode::NotFound);
+    let error = client.rename_thread(thread.id, "x").await.unwrap_err();
+    assert_eq!(error.code, ErrorCode::NotFound);
+    host.shutdown().await;
+    drop(host);
+
+    let host = start_in(dir.path());
+    let mut client = Client::connect(&host).await;
+    let state = client.subscribe().await;
+    assert!(state.projects.is_empty() && state.threads.is_empty());
+    let back = client.create_project(root.path()).await.unwrap();
+    assert_eq!(back, project);
+    assert_eq!(client.event().await, HostEvent::ProjectAdded(back));
+    assert_eq!(client.event().await, HostEvent::ThreadCreated(thread));
+    host.shutdown().await;
+}
+
+#[tokio::test]
 async fn project_icons() {
     let (_dir, host) = start();
     let mut client = Client::connect(&host).await;

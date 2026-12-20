@@ -600,7 +600,10 @@ impl Sidebar {
         let Some(client) = Client::for_host(*host, cx) else {
             return;
         };
-        let removed = client.remove_project(project_id, cx);
+        let removed = match cx.settings().delete_threads_with_project {
+            true => client.remove_project(project_id, cx),
+            false => client.hide_project(project_id, cx),
+        };
         cx.spawn(async move |_, _| {
             if let Err(err) = removed.await {
                 tracing::warn!(%project_id, "couldn't remove the project: {err}");
@@ -1189,10 +1192,13 @@ impl Sidebar {
             .open(self.remove_open)
             .width(ModalWidth::Small)
             .title(format!("Remove “{name}”?"))
-            .description(
-                "Its threads are deleted, along with their worktrees, except those with \
-                 uncommitted changes. Branches and the project folder aren't touched.",
-            )
+            .description(match cx.settings().delete_threads_with_project {
+                true => {
+                    "This deletes its threads and worktrees. The project folder, branches and \
+                     worktrees with uncommitted changes are kept."
+                }
+                false => "Its threads come back if you add it again. No files are deleted.",
+            })
             .footer(
                 div()
                     .flex()

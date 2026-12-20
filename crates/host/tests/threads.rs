@@ -738,6 +738,36 @@ async fn removing_the_project_stops_its_threads() {
 }
 
 #[tokio::test]
+async fn hiding_the_project_stops_its_threads_and_keeps_them() {
+    let (_dir, host) = holding("Working");
+    let mut client = Client::connect(&host).await;
+    let (root, thread) = fake_thread(&mut client).await;
+    client.subscribe_thread(thread.id, None).await;
+    let mut state = client.thread_snapshot().await;
+    client.send_message(thread.id, "hi").await.unwrap();
+    client.follow(&mut state, |s| s.active_turn.is_some()).await;
+
+    let project_id = thread.project_id;
+    client
+        .ok(Command::HideProject { project_id })
+        .await
+        .unwrap();
+    // Without the thread events the first one is subscribed to.
+    let mut client = Client::connect(&host).await;
+    client.create_project(root.path()).await.unwrap();
+    let back = client.subscribe().await.threads;
+    assert_eq!(back[0].id, thread.id);
+    assert_eq!(back[0].status, ThreadStatus::Idle);
+
+    client.subscribe_thread(thread.id, None).await;
+    let state = client.thread_snapshot().await;
+    assert!(state.active_turn.is_none());
+    assert!(!state.items.is_empty());
+    assert!(state.sessions.iter().all(|s| s.ended_at.is_some()));
+    host.shutdown().await;
+}
+
+#[tokio::test]
 async fn creating_a_thread_twice_with_its_id_gives_back_the_first() {
     let (_dir, host) = fake("Hi");
     let mut client = Client::connect(&host).await;

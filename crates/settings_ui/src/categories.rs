@@ -40,7 +40,7 @@ const GROUPS: &[Group] = &[
         label: "Agents",
         categories: &[
             Category::Providers,
-            Category::Chats,
+            Category::Threads,
             Category::Worktrees,
             Category::Archived,
         ],
@@ -70,7 +70,7 @@ pub(crate) enum Category {
     Notifications,
     Keyboard,
     Providers,
-    Chats,
+    Threads,
     Worktrees,
     Archived,
     Devices,
@@ -88,7 +88,7 @@ impl Category {
             Category::Notifications => "Notifications",
             Category::Keyboard => "Keyboard",
             Category::Providers => "Providers",
-            Category::Chats => "Chats",
+            Category::Threads => "Threads",
             Category::Worktrees => "Worktrees",
             Category::Archived => "Archived",
             Category::Devices => "Devices",
@@ -102,7 +102,7 @@ impl Category {
             Category::Notifications => IconName::Bell,
             Category::Keyboard => IconName::Keyboard,
             Category::Providers => IconName::Plug,
-            Category::Chats => IconName::ChatRound,
+            Category::Threads => IconName::ChatRound,
             Category::Worktrees => IconName::Worktree,
             Category::Archived => IconName::Archive,
             Category::Devices => IconName::Devices,
@@ -184,7 +184,7 @@ impl Category {
             ],
             Category::Keyboard => keymap::commands(cx).iter().map(shortcut_item).collect(),
             Category::Providers => crate::providers::items(cx),
-            Category::Chats => vec![
+            Category::Threads => vec![
                 Item::new(
                     "Text generation",
                     &["model", "title", "commit", "summary"],
@@ -195,6 +195,12 @@ impl Category {
                     "Generate thread titles",
                     &["auto", "automatic", "title", "name", "rename"],
                     generate_titles_row,
+                )
+                .section("General"),
+                Item::new(
+                    "Delete threads with their project",
+                    &["remove", "project", "keep", "worktree", "clean up"],
+                    delete_threads_row,
                 )
                 .section("General"),
                 Item::new(
@@ -803,6 +809,16 @@ fn generate_titles_row(cx: &App) -> AnyElement {
         "Off, a new thread is named after its first message",
         |settings| settings.generate_titles,
         |settings, on| settings.generate_titles = on,
+        cx,
+    )
+}
+
+fn delete_threads_row(cx: &App) -> AnyElement {
+    switch_row(
+        "Delete threads with their project",
+        "Off, a removed project's threads come back when you add it again",
+        |settings| settings.delete_threads_with_project,
+        |settings, on| settings.delete_threads_with_project = on,
         cx,
     )
 }

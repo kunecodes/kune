@@ -84,7 +84,7 @@ fn golden_client_messages() {
         },
         json!({
             "type": "hello",
-            "version": { "major": 0, "minor": 29 },
+            "version": { "major": 0, "minor": 30 },
             "device_id": ID_1,
             "client_name": "MacBook",
             "client_version": "0.1.0",
@@ -328,7 +328,7 @@ fn golden_host_messages() {
         },
         json!({
             "type": "welcome",
-            "version": { "major": 0, "minor": 29 },
+            "version": { "major": 0, "minor": 30 },
             "host_id": ID_2,
             "host_name": "Studio",
             "host_version": "0.1.0",
@@ -1124,6 +1124,9 @@ fn every_message_round_trips() {
             name: None,
         }),
         request(Command::RemoveProject {
+            project_id: PROJECT,
+        }),
+        request(Command::HideProject {
             project_id: PROJECT,
         }),
         request(Command::GetProjectIcon {

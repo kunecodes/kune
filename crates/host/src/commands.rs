@@ -5,6 +5,7 @@ use protocol::{
     ProjectId, Reply, RunConfig, Thread, ThreadId, ThreadStatus, Timestamp, Worktree,
     WorktreeOptions,
 };
+use tokio::task::JoinSet;
 
 use crate::{
     HostError, attachments,
@@ -13,7 +14,7 @@ use crate::{
     harness::GenerateOptions,
     images, project_icon, providers,
     secrets::MAX_SECRET,
-    shared::{Core, Shared},
+    shared::{Core, Shared, set_idle},
     thread::ThreadCommand,
     warm, worktrees,
 };
@@ -22,6 +23,7 @@ pub(crate) async fn handle(core: &Shared, command: Command) -> Result<Reply, Hos
     match command {
         Command::CreateProject { root, name } => create_project(core, root, name).await,
         Command::RemoveProject { project_id } => remove_project(core, project_id).await,
+        Command::HideProject { project_id } => hide_project(core, project_id).await,
         Command::GetProjectIcon { project_id } => project_icon(core, project_id).await,
         Command::CreateThread {
             project_id,
@@ -346,6 +348,9 @@ async fn create_project(
                 "{root} is already a project"
             )));
         }
+        if let Some(project) = core.store.hidden_project(&root)? {
+            return show_project(core, project);
+        }
         let project = Project {
             id: ProjectId::generate(),
             name,
@@ -357,6 +362,18 @@ async fn create_project(
         Ok(Reply::Project { project })
     })
     .await?
+}
+
+fn show_project(core: &mut Core, project: Project) -> Result<Reply, HostError> {
+    let mut threads = core.store.hidden_threads()?;
+    threads.retain(|thread| thread.project_id == project.id);
+    set_idle(&core.store, &mut threads)?;
+    core.store.show_project(project.id)?;
+    core.emit(HostEvent::ProjectAdded(project.clone()));
+    for thread in threads {
+        core.emit(HostEvent::ThreadCreated(thread));
+    }
+    Ok(Reply::Project { project })
 }
 
 fn browse_folders(path: Option<HostPath>) -> Result<Reply, HostError> {
@@ -436,6 +453,37 @@ async fn remove_project(core: &Shared, project_id: ProjectId) -> Result<Reply, H
         worktrees::remove_all(core, &root, trees).await;
     }
     Ok(reply)
+}
+
+async fn hide_project(core: &Shared, project_id: ProjectId) -> Result<Reply, HostError> {
+    let owners = core
+        .with(move |core| {
+            core.warm.discard_project(project_id);
+            (core.state.threads.iter())
+                .filter(|thread| thread.project_id == project_id)
+                .filter_map(|thread| core.started_owner(thread.id))
+                .collect::<Vec<_>>()
+        })
+        .await?;
+    // At once: each may take all of `stop_grace`.
+    let mut stopping = JoinSet::new();
+    for owner in owners {
+        stopping.spawn(async move { owner.stop().await });
+    }
+    while let Some(stopped) = stopping.join_next().await {
+        if let Ok(Err(error)) = stopped {
+            tracing::warn!(%project_id, %error, "couldn't stop a hidden project's thread");
+        }
+    }
+    core.with(move |core| {
+        if !core.state.projects.iter().any(|p| p.id == project_id) {
+            return Err(HostError::NotFound(format!("no project {project_id}")));
+        }
+        core.store.hide_project(project_id)?;
+        core.emit(HostEvent::ProjectRemoved { project_id });
+        Ok(Reply::Ok)
+    })
+    .await?
 }
 
 async fn delete_project(core: &Shared, project_id: ProjectId) -> Result<Reply, HostError> {
