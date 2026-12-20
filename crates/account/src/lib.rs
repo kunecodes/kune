@@ -85,7 +85,7 @@ pub fn server_url() -> String {
             if cfg!(debug_assertions) {
                 "http://localhost:8787".into()
             } else {
-                "https://kune.codes".into()
+                "https://api.kune.codes".into()
             }
         })
 }

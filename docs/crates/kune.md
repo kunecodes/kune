@@ -33,7 +33,7 @@ Then inside `run`:
 
 - `KUNE_HOME`: the data folder (default `~/.kune`, `~/.kune.dev` in debug builds). It has its own lock, so a second copy can run beside the first.
 - `KUNE_LOG`: the log filter, in `tracing`'s `EnvFilter` syntax.
-- `KUNE_SERVER_URL`: the account server and relay (default `http://localhost:8787` in debug builds, else `https://kune.codes`).
+- `KUNE_SERVER_URL`: the account server and relay (default `http://localhost:8787` in debug builds, else `https://api.kune.codes`).
 - `KUNE_DEBUG_SECOND_HOST`: any value, debug builds only. Adds a second in-process host standing in for another device, kept in `debug-second-host/` under the home. It doesn't follow later settings changes.
 
 ## Scripts

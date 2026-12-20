@@ -28,6 +28,6 @@ The optional Kune account on this device: browser sign-in to the [server](../ser
 - A rejected refresh signs out; a network error keeps the session, so it works offline.
 - A generation counter drops refreshes and sign-ins started before a sign-in or sign-out.
 - `SignIn` and `SignOut` are deliberately not keymap commands.
-- Server: `KUNE_SERVER_URL`, else `localhost:8787` in debug and `https://kune.codes` in release.
+- Server: `KUNE_SERVER_URL`, else `localhost:8787` in debug and `https://api.kune.codes` in release.
 
 `cargo test -p account` covers the API, callback, PKCE and store. The `Account` entity itself has no tests.
