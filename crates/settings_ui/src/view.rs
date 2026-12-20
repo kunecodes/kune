@@ -165,19 +165,26 @@ impl SettingsView {
     fn header(&self, title: SharedString, results: Option<SharedString>) -> impl IntoElement {
         div()
             .flex_none()
+            .h(px(28.))
+            .mt(px(14.))
+            .mb(px(16.))
             .flex()
-            .flex_col()
-            .gap(px(4.))
+            .items_center()
+            .gap(px(6.))
             .px(CONTENT_PADDING)
             .pr(px(64.))
-            .pt(px(28.))
-            .pb(px(20.))
+            .child(Text::new("Settings").size(TextSize::Large).color(Color::Muted))
+            .child(Text::new("/").size(TextSize::Large).color(Color::Muted))
             .child(
                 Text::new(title)
-                    .size(TextSize::XLarge)
-                    .weight(FontWeight::SEMIBOLD),
+                    .size(TextSize::Large)
+                    .weight(FontWeight::MEDIUM),
             )
-            .children(results.map(|results| Text::new(results).color(Color::Muted)))
+            .children(results.map(|results| {
+                div()
+                    .pl(px(6.))
+                    .child(Text::new(results).color(Color::Muted))
+            }))
     }
 
     fn close_button(&self) -> impl IntoElement {
