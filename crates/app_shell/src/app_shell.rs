@@ -1,8 +1,7 @@
 use command_palette::CommandPalette;
 use gpui::{
-    AppContext, Context, Entity, FocusHandle, Focusable, InteractiveElement, IntoElement,
-    MouseButton, NavigationDirection, ParentElement, Render, StyleRefinement, Styled, Subscription,
-    Window, div, px,
+    AppContext, Context, Entity, FocusHandle, InteractiveElement, IntoElement, MouseButton,
+    NavigationDirection, ParentElement, Render, StyleRefinement, Styled, Subscription, Window, div,
 };
 use notifications::{Notifier, NotifierEvent};
 use settings_ui::SettingsModal;
@@ -17,8 +16,13 @@ use crate::{
     ActivateTab6, ActivateTab7, ActivateTab8, AddProject, CONTEXT, Category, CloseTab, GoBack,
     GoForward, NewThread, NextTab, PreviousTab, ReopenTab, ShowThreads, ToggleCommandPalette,
     ToggleFileTree, ToggleLeftSidebar, ToggleRightSidebar, ToggleRightSidebarMaximized,
-    ToggleSettings, approval::approval_dialog, connection::ConnectionToast, rail::rail,
-    top_bar::top_bar, workbench::Workbench,
+    ToggleSettings,
+    approval::approval_dialog,
+    connection::ConnectionToast,
+    layout::Panel,
+    rail::rail,
+    top_bar::top_bar,
+    workbench::{GUTTER, Workbench},
 };
 
 pub struct AppShell {
@@ -56,6 +60,8 @@ impl AppShell {
             cx.observe(&workspace, |_, _, cx| cx.notify()),
             // Who's signed in shows in the rail.
             cx.observe(&account::Account::global(cx), |_, _, cx| cx.notify()),
+            // A narrower window can hide panels.
+            cx.observe_window_bounds(window, Self::keep_focus),
         ];
         // Devices asking to control this one.
         if let Some(devices) = devices::Devices::try_global(cx) {
@@ -197,11 +203,10 @@ impl AppShell {
     fn toggle_left_sidebar(
         &mut self,
         _: &ToggleLeftSidebar,
-        _: &mut Window,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.workbench
-            .update(cx, |workbench, cx| workbench.toggle_left_sidebar(cx));
+        self.toggle_panel(Panel::LeftSidebar, window, cx);
     }
 
     fn toggle_right_sidebar(
@@ -210,13 +215,34 @@ impl AppShell {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let right_sidebar = self.workbench.read(cx).right_sidebar().clone();
-        let had_focus = right_sidebar.focus_handle(cx).contains_focused(window, cx);
+        self.toggle_panel(Panel::RightSidebar, window, cx);
+    }
+
+    fn toggle_file_tree(
+        &mut self,
+        _: &ToggleFileTree,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.toggle_panel(Panel::FileTree, window, cx);
+    }
+
+    fn toggle_panel(&mut self, panel: Panel, window: &mut Window, cx: &mut Context<Self>) {
+        // Asked before the toggle, as closing the file tree drops it.
+        let had_focus = (self.workbench.read(cx)).panel_focused(panel, window, cx);
         self.workbench
-            .update(cx, |workbench, cx| workbench.toggle_right_sidebar(cx));
-        // A focused view leaving the tree leaves nothing focused, and actions then dispatch
-        // above the shell's handlers.
-        if had_focus && !self.workbench.read(cx).right_sidebar_open() {
+            .update(cx, |workbench, cx| workbench.toggle(panel, window, cx));
+        if had_focus && !self.workbench.read(cx).shows(panel, window) {
+            self.focus_workspace(window, cx);
+        } else {
+            self.keep_focus(window, cx);
+        }
+    }
+
+    // A focused view leaving the tree leaves nothing focused, and actions then dispatch above
+    // the shell's handlers.
+    fn keep_focus(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.workbench.read(cx).hides_focus(window, cx) {
             self.focus_workspace(window, cx);
         }
     }
@@ -235,12 +261,13 @@ impl AppShell {
     fn toggle_right_sidebar_maximized(
         &mut self,
         _: &ToggleRightSidebarMaximized,
-        _: &mut Window,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         self.workbench.update(cx, |workbench, cx| {
             workbench.toggle_right_sidebar_maximized(cx)
         });
+        self.keep_focus(window, cx);
     }
 }
 
@@ -283,13 +310,7 @@ impl Render for AppShell {
                 MouseButton::Navigate(NavigationDirection::Forward),
                 cx.listener(|this, _, window, cx| this.go_forward(&GoForward, window, cx)),
             )
-            .on_action(cx.listener(|this, _: &ToggleFileTree, window, cx| {
-                if this.workbench.read(cx).file_search_focused(window, cx) {
-                    this.focus_workspace(window, cx);
-                }
-                this.workbench
-                    .update(cx, |bench, cx| bench.toggle_file_tree(window, cx));
-            }))
+            .on_action(cx.listener(Self::toggle_file_tree))
             .on_action(cx.listener(Self::toggle_left_sidebar))
             .on_action(cx.listener(Self::toggle_right_sidebar))
             .on_action(cx.listener(Self::toggle_right_sidebar_maximized))
@@ -306,10 +327,10 @@ impl Render for AppShell {
             .sans()
             .text_color(colors.text)
             .child(top_bar(
-                workbench.left_sidebar_open(),
-                workbench.right_sidebar_open(),
+                workbench.shows(Panel::LeftSidebar, window),
+                workbench.shows(Panel::RightSidebar, window),
                 workbench.right_sidebar_maximized(),
-                workbench.file_tree_open(),
+                workbench.shows(Panel::FileTree, window),
                 window,
                 cx,
             ))
@@ -324,8 +345,8 @@ impl Render for AppShell {
                             .flex_1()
                             .min_w_0()
                             .h_full()
-                            .pr(px(6.))
-                            .pb(px(6.))
+                            .pr(GUTTER)
+                            .pb(GUTTER)
                             .child(
                                 self.workbench
                                     .clone()

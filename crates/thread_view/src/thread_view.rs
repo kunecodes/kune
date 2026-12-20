@@ -3920,11 +3920,13 @@ impl ThreadView {
                         .flex_col()
                         .gap(px(20.))
                         .child(
-                            div().flex().justify_center().child(
-                                Text::new(heading)
-                                    .size(TextSize::XLarge)
-                                    .weight(FontWeight::MEDIUM),
-                            ),
+                            (div().w_full().text_center())
+                                .debug_selector(|| "start-heading".into())
+                                .child(
+                                    Text::new(heading)
+                                        .size(TextSize::XLarge)
+                                        .weight(FontWeight::MEDIUM),
+                                ),
                         )
                         .child(
                             self.composer_card(window, cx)
@@ -4085,14 +4087,18 @@ impl ThreadView {
         let access = self.access_trigger(px(8.), window, cx);
         div()
             .flex()
+            .flex_wrap()
             .items_center()
+            .justify_end()
             .gap(px(2.))
             .pt(px(4.))
             .px(px(4.))
+            .debug_selector(|| "composer-footer".into())
             .child(
                 div()
                     .flex_1()
-                    .min_w_0()
+                    // Less room than this puts the rest on a row of their own.
+                    .min_w(px(120.))
                     .flex()
                     .children(self.project_picker(cx)),
             )

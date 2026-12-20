@@ -12,7 +12,7 @@ use client::{
     Client, ClientInfo, Connection, ConnectionStatus, HostInfo, Transport, TransportError,
 };
 use futures::{FutureExt, future::BoxFuture};
-use gpui::{ClipboardItem, Image, ImageFormat, TestAppContext, VisualTestContext};
+use gpui::{ClipboardItem, Image, ImageFormat, TestAppContext, VisualTestContext, px, size};
 use host::{FakeHarness, Host, HostConfig};
 use identity::Identity;
 use protocol::{
@@ -861,6 +861,30 @@ async fn a_draft_offers_updates_without_moving_the_composer(cx: &mut TestAppCont
     wait_until_gone("updates", cx);
     assert_eq!(wait_for_bounds("start-composer", cx), composer);
     drop(view);
+    setup.host.shutdown().await;
+}
+
+#[cfg(debug_assertions)]
+#[gpui::test]
+async fn a_narrow_start_screen_wraps(cx: &mut TestAppContext) {
+    let setup = setup(FakeHarness::new(), cx).await;
+    let project_id = setup.project.id;
+    let (_view, cx) = cx.add_window_view(|window, cx| {
+        let client = Client::local(cx);
+        ThreadView::draft(client, project_id, FakeHarness::id(), false, window, cx)
+    });
+    cx.simulate_resize(size(px(900.), px(700.)));
+    let heading = wait_for_bounds("start-heading", cx);
+    let footer = wait_for_bounds("composer-footer", cx);
+
+    cx.simulate_resize(size(px(240.), px(700.)));
+    let narrow = wait_for_bounds("start-heading", cx);
+    assert!(narrow.left() >= px(0.) && narrow.right() <= px(240.));
+    assert!(narrow.size.height > heading.size.height);
+    let narrow = wait_for_bounds("composer-footer", cx);
+    assert!(narrow.size.height > footer.size.height);
+    let picker = wait_for_bounds("project-picker-trigger", cx);
+    assert!(picker.right() <= narrow.right());
     setup.host.shutdown().await;
 }
 

@@ -10,6 +10,7 @@ The window's layout and the actions that work wherever focus is. `AppShell` is t
 - `src/rail.rs`: `rail`: a button per `Category`, and the account menu.
 - `src/category.rs`: `Category`, what the rail switches between. Only `Threads` exists.
 - `src/workbench.rs`: `Workbench`: left sidebar, center, right sidebar and file tree, with their widths and open state.
+- `src/layout.rs`: `Layout::fit`: which of those panels fit in the window, and how wide.
 - `src/right_sidebar.rs`: `RightSidebar`, its tabs, strip and drag and drop. `src/right_sidebar/panel.rs`: `PanelKind`, `mock_content`.
 - `src/file_tree.rs`: `FileTree`, its search, menus and inline edits.
 - `src/connection.rs`: `ConnectionToast`. `src/approval.rs`: `approval_dialog`, for a device asking to pair.
@@ -23,6 +24,8 @@ The sidebar itself is in [`sidebar`](sidebar.md), the center in [`workspace`](wo
 **Opening a thread** always ends in `Workspace::open_thread`. From here: `on_notification` (a notification or its toast, through `NotifierEvent::Activated`), which closes the settings, opens the thread and focuses it.
 
 **State.** `Workbench::save` and `RightSidebar::save` write to `workbench` in `device.json` (`WorkbenchState` in `crates/settings/src/device.rs`). `Workbench::new` and `RightSidebar::new` restore it. A maximized right sidebar takes the center's place, and isn't saved.
+
+**Narrow windows.** The center keeps `CENTER_MIN`. `Workbench::layout` gives `Layout::fit` the open panels: short of room they first shrink toward their `min`, then hide, starting with the one opened longest ago (`Workbench::recent`). A hidden panel is still open: its state and saved width stay, and it comes back when there's room. So what's on screen is `Workbench::shows`, not the open flags; the top bar's buttons and `Workbench::toggle` go by it, and toggling a hidden panel brings it forward, hiding others instead. Dragging one panel saves the others at the widths they're drawn at (`Workbench::resize`).
 
 **Right sidebar.** `open`, `activate`, `close` and `move_tab` change a list of `PanelTab`s, which hold only an ID, a kind and a number. Every kind (Changes, Files, Terminal, Browser) is still a mock: `render` draws `mock_content` for all of them. The real file tree is the separate panel right of it.
 
@@ -44,6 +47,7 @@ Menus: `file_menu` for rows and results, `tree_menu` for the empty space. Add to
 
 - **A shell-wide action**: add it to `actions!` and to the `keymap::register` call in `lib.rs`, then a handler and its `.on_action` in `AppShell::render`. The palette and the Keyboard settings page pick it up. A new group name falls back to a generic icon in the palette (`command_entry` in `crates/command_palette/src/entries.rs`). For a button, dispatch the action and use `tooltip` from `lib.rs`, which shows the current shortcut.
 - **A right sidebar panel**: a `PanelKind` variant, its arms and `PanelKind::ALL`; `DEFAULT_TABS` if it starts open. For real content, replace the `mock_content` call in `RightSidebar::render` with a match on the kind. A panel with state needs an entity kept on its `PanelTab`, made in `push`. To follow the active tab, do as `FileTree` does.
+- **A panel in the workbench**: a `Panel` variant, its arms in `workbench.rs`, its place in `Workbench::recent`, and a `self.panel` call in `Workbench::render`.
 - **A category**: a `Category` variant, its arms and `ALL`, a `Show…` action handled in `AppShell::render`, and its arm in `Workbench::render`. `ShowThreads` isn't a keymap command while it's the only one.
 - **Saved layout state**: a field on `WorkbenchState`, read in `Workbench::new`, written in `Workbench::save`.
 - **A file menu item**: `file_menu`, and `tree_menu` if it makes sense for the root. Wrap the handler in `action`. Hide it behind `local` if it needs this device's disk.
@@ -51,7 +55,9 @@ Menus: `file_menu` for rows and results, `tree_menu` for the empty space. Add to
 
 ## Gotchas
 
-- Something must always have focus, or actions dispatch above `AppShell` and do nothing. `AppShell::new` focuses the shell, and hiding the right sidebar or the file tree while focus is in it (for the tree, in its search) calls `focus_workspace`. Do the same for anything focusable that can leave the window.
+- Something must always have focus, or actions dispatch above `AppShell` and do nothing. `AppShell::new` focuses the shell, and `toggle_panel` and `keep_focus` call `focus_workspace` when the panel with focus goes, closed or hidden by a narrower window. Do the same for anything focusable that can leave the window.
+- Any one panel at its `min` has to fit beside `CENTER_MIN` in the smallest window (`window_min_size` in `crates/kune/src/main.rs`), or opening it there does nothing.
+- `Workbench::layout` works from the window's width, less the rail, `GUTTER` and `BORDERS`. Something new beside the workbench has to come off it too.
 - Render order matters: the palette comes before the settings, so that it hands focus back before they take it. The pairing dialog comes after both, to be drawn over them.
 - The workbench and its panels are cached views, which re-render only on their own notify. Nothing in them may read device settings in render, and what they show from elsewhere has to be observed. `ThreadView` isn't cached: it reads the clock.
 - `Category::id` and `PanelKind::id` are saved; don't rename them.
@@ -59,8 +65,8 @@ Menus: `file_menu` for rows and results, `tree_menu` for the empty space. Add to
 - Top bar buttons need `.occlude()`, or Windows treats them as part of the drag area.
 - Paths in the file tree are relative to its root, with `/` between names. Only `absolute` turns them into the host's style. Reveal and Copy Path exist only for this device: another host's paths mean nothing here.
 - A new name or rename is committed on blur too, so `finish_new` and `finish_rename` take the edit out before they blur the field.
-- Hiding the file tree drops its entity, with its open folders and its watch.
+- Closing the file tree drops its entity, with its open folders and its watch.
 
 ## Tests
 
-`cargo test -p app_shell`: the pure tree functions in `file_tree.rs`, and `ConnectionToast` against a fake transport in `connection.rs`. The layout has none.
+`cargo test -p app_shell`: the pure tree functions in `file_tree.rs`, `Layout::fit` in `layout.rs`, panels hiding and coming back in `workbench.rs`, and `ConnectionToast` against a fake transport in `connection.rs`.

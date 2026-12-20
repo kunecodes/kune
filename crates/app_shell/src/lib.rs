@@ -3,6 +3,7 @@ mod approval;
 mod category;
 mod connection;
 mod file_tree;
+mod layout;
 mod rail;
 mod right_sidebar;
 mod top_bar;

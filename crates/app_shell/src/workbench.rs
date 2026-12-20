@@ -1,17 +1,25 @@
 use gpui::{
-    AppContext, Context, Entity, Focusable, InteractiveElement, IntoElement, MouseButton,
-    ParentElement, Pixels, Render, StyleRefinement, Styled, Window, div, prelude::FluentBuilder,
-    px,
+    AnyElement, App, AppContext, Context, Entity, Focusable, InteractiveElement, IntoElement,
+    MouseButton, ParentElement, Pixels, Render, StyleRefinement, Styled, Window, div,
+    prelude::FluentBuilder, px,
 };
+use platform::TITLE_BAR_HEIGHT;
 use settings::Settings;
 use sidebar::Sidebar;
 use theme::ActiveTheme;
 use ui::{ResizablePanel, Side};
 use workspace::Workspace;
 
-use crate::{Category, RightSidebar, file_tree::FileTree};
+use crate::{
+    Category, RightSidebar,
+    file_tree::FileTree,
+    layout::{Layout, Panel, Wanted},
+};
 
 const RADIUS: Pixels = px(10.);
+pub(crate) const GUTTER: Pixels = px(6.);
+// The shell's border and the workbench's own, on both sides.
+const BORDERS: Pixels = px(4.);
 
 // Cached so a notify in one panel doesn't re-render its siblings. Each sits in a definite-size
 // slot.
@@ -19,6 +27,8 @@ fn fill() -> StyleRefinement {
     StyleRefinement::default().size_full()
 }
 
+// Any one panel at its `min` has to fit beside `CENTER_MIN` in the smallest window (`main.rs`), or
+// opening it there does nothing.
 const LEFT_SIDEBAR: SidebarSize = SidebarSize {
     default: px(256.),
     min: px(180.),
@@ -26,7 +36,7 @@ const LEFT_SIDEBAR: SidebarSize = SidebarSize {
 };
 const RIGHT_SIDEBAR: SidebarSize = SidebarSize {
     default: px(420.),
-    min: px(320.),
+    min: px(300.),
     max: px(960.),
 };
 
@@ -43,6 +53,14 @@ struct SidebarSize {
 }
 
 impl SidebarSize {
+    fn of(panel: Panel) -> &'static Self {
+        match panel {
+            Panel::LeftSidebar => &LEFT_SIDEBAR,
+            Panel::RightSidebar => &RIGHT_SIDEBAR,
+            Panel::FileTree => &FILE_TREE,
+        }
+    }
+
     fn restore(&self, saved: Option<f32>) -> Pixels {
         saved
             .filter(|width| width.is_finite())
@@ -60,6 +78,8 @@ pub struct Workbench {
     right_sidebar_width: Pixels,
     file_tree: Option<Entity<FileTree>>,
     file_tree_width: Pixels,
+    // Last opened first. In a narrow window the last of the open ones hide.
+    recent: [Panel; 3],
     sidebar: Entity<Sidebar>,
     right_sidebar: Entity<RightSidebar>,
 }
@@ -86,6 +106,7 @@ impl Workbench {
             right_sidebar_width: RIGHT_SIDEBAR.restore(saved.right_sidebar_width),
             file_tree,
             file_tree_width: FILE_TREE.restore(saved.file_tree_width),
+            recent: [Panel::LeftSidebar, Panel::FileTree, Panel::RightSidebar],
             sidebar,
             right_sidebar,
         }
@@ -106,56 +127,96 @@ impl Workbench {
         }
     }
 
-    pub fn left_sidebar_open(&self) -> bool {
-        self.left_sidebar_open
+    fn is_open(&self, panel: Panel) -> bool {
+        match panel {
+            Panel::LeftSidebar => self.left_sidebar_open,
+            Panel::RightSidebar => self.right_sidebar_open,
+            Panel::FileTree => self.file_tree.is_some(),
+        }
     }
 
-    pub fn right_sidebar_open(&self) -> bool {
-        self.right_sidebar_open
+    fn width(&mut self, panel: Panel) -> &mut Pixels {
+        match panel {
+            Panel::LeftSidebar => &mut self.left_sidebar_width,
+            Panel::RightSidebar => &mut self.right_sidebar_width,
+            Panel::FileTree => &mut self.file_tree_width,
+        }
+    }
+
+    fn layout(&self, window: &Window) -> Layout {
+        let maximized = self.right_sidebar_maximized();
+        let wanted = (self.recent.into_iter())
+            .filter(|panel| self.is_open(*panel))
+            // It's in the center's place then.
+            .filter(|panel| !(maximized && *panel == Panel::RightSidebar))
+            .map(|panel| Wanted {
+                panel,
+                width: match panel {
+                    Panel::LeftSidebar => self.left_sidebar_width,
+                    Panel::RightSidebar => self.right_sidebar_width,
+                    Panel::FileTree => self.file_tree_width,
+                },
+                min: SidebarSize::of(panel).min,
+            })
+            .collect();
+        let available = window.viewport_size().width - TITLE_BAR_HEIGHT - GUTTER - BORDERS;
+        Layout::fit(available, wanted)
+    }
+
+    /// Whether the panel is on screen: one that's open can be hidden for lack of room.
+    pub(crate) fn shows(&self, panel: Panel, window: &Window) -> bool {
+        (panel == Panel::RightSidebar && self.right_sidebar_maximized())
+            || self.layout(window).width(panel).is_some()
     }
 
     pub fn right_sidebar_maximized(&self) -> bool {
         self.right_sidebar_open && self.right_sidebar_maximized
     }
 
-    pub fn left_sidebar_width(&self) -> Pixels {
-        self.left_sidebar_width
+    pub(crate) fn panel_focused(&self, panel: Panel, window: &Window, cx: &App) -> bool {
+        match panel {
+            Panel::LeftSidebar => (self.sidebar.focus_handle(cx)).contains_focused(window, cx),
+            Panel::RightSidebar => {
+                (self.right_sidebar.focus_handle(cx)).contains_focused(window, cx)
+            }
+            Panel::FileTree => (self.file_tree.as_ref())
+                .is_some_and(|tree| tree.read(cx).contains_focused(window, cx)),
+        }
     }
 
-    pub fn right_sidebar_width(&self) -> Pixels {
-        self.right_sidebar_width
+    /// Whether focus is in a panel that's no longer shown.
+    pub(crate) fn hides_focus(&self, window: &Window, cx: &App) -> bool {
+        (self.recent.into_iter())
+            .any(|panel| self.panel_focused(panel, window, cx) && !self.shows(panel, window))
     }
 
-    pub fn file_tree_open(&self) -> bool {
-        self.file_tree.is_some()
-    }
-
-    pub(super) fn file_search_focused(&self, window: &Window, cx: &gpui::App) -> bool {
-        self.file_tree
-            .as_ref()
-            .is_some_and(|tree| tree.read(cx).search_focused(window, cx))
-    }
-
-    pub fn toggle_file_tree(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.file_tree = self
-            .file_tree
-            .is_none()
-            .then(|| cx.new(|cx| FileTree::new(window, cx)));
+    /// Closes the panel if it's on screen. Otherwise opens it, over others if there's no room.
+    pub(crate) fn toggle(&mut self, panel: Panel, window: &mut Window, cx: &mut Context<Self>) {
+        let open = !self.shows(panel, window);
+        if open {
+            self.bring_forward(panel);
+        }
+        match panel {
+            Panel::LeftSidebar => self.left_sidebar_open = open,
+            Panel::RightSidebar => {
+                self.right_sidebar_open = open;
+                self.right_sidebar_maximized = false;
+            }
+            Panel::FileTree if !open => self.file_tree = None,
+            Panel::FileTree => {
+                (self.file_tree).get_or_insert_with(|| cx.new(|cx| FileTree::new(window, cx)));
+            }
+        }
         self.save(cx);
     }
 
-    pub fn toggle_left_sidebar(&mut self, cx: &mut Context<Self>) {
-        self.left_sidebar_open = !self.left_sidebar_open;
-        self.save(cx);
-    }
-
-    pub fn toggle_right_sidebar(&mut self, cx: &mut Context<Self>) {
-        self.right_sidebar_open = !self.right_sidebar_open;
-        self.right_sidebar_maximized = false;
-        self.save(cx);
+    // Keeps the order of the others.
+    fn bring_forward(&mut self, panel: Panel) {
+        self.recent.sort_by_key(|other| *other != panel);
     }
 
     pub fn toggle_right_sidebar_maximized(&mut self, cx: &mut Context<Self>) {
+        self.bring_forward(Panel::RightSidebar);
         if self.right_sidebar_open {
             self.right_sidebar_maximized = !self.right_sidebar_maximized;
             cx.notify();
@@ -166,14 +227,50 @@ impl Workbench {
         }
     }
 
-    pub fn set_left_sidebar_width(&mut self, width: Pixels, cx: &mut Context<Self>) {
-        self.left_sidebar_width = width.clamp(LEFT_SIDEBAR.min, LEFT_SIDEBAR.max);
+    fn resize(&mut self, panel: Panel, width: Pixels, window: &Window, cx: &mut Context<Self>) {
+        // The others stay as they're drawn. Left at their wider sizes, they'd take up the room
+        // this one gives.
+        for (shown, width) in self.layout(window).panels() {
+            *self.width(*shown) = *width;
+        }
+        let size = SidebarSize::of(panel);
+        *self.width(panel) = width.clamp(size.min, size.max);
         self.save(cx);
     }
 
-    pub fn set_right_sidebar_width(&mut self, width: Pixels, cx: &mut Context<Self>) {
-        self.right_sidebar_width = width.clamp(RIGHT_SIDEBAR.min, RIGHT_SIDEBAR.max);
-        self.save(cx);
+    fn panel(
+        &self,
+        panel: Panel,
+        layout: &Layout,
+        content: AnyElement,
+        cx: &Context<Self>,
+    ) -> Option<ResizablePanel> {
+        let width = layout.width(panel)?;
+        let size = SidebarSize::of(panel);
+        let max = layout.max_width(panel)?.min(size.max);
+        let (id, edge) = match panel {
+            Panel::LeftSidebar => ("left-sidebar", Side::Right),
+            Panel::RightSidebar => ("right-sidebar", Side::Left),
+            Panel::FileTree => ("file-tree", Side::Left),
+        };
+        let this = cx.entity().downgrade();
+        Some(
+            ResizablePanel::new(id, edge)
+                .size(width)
+                .min_size(size.min)
+                .max_size(max)
+                .on_resize(move |width, window, cx| {
+                    this.update(cx, |this, cx| this.resize(panel, width, window, cx))
+                        .ok();
+                })
+                .h_full()
+                .map(|el| match edge {
+                    Side::Right => el.border_r_1(),
+                    _ => el.border_l_1(),
+                })
+                .border_color(cx.theme().colors.border)
+                .child(content),
+        )
     }
 
     fn save(&self, cx: &mut Context<Self>) {
@@ -182,7 +279,7 @@ impl Workbench {
         let (left_width, right_width) = (self.left_sidebar_width, self.right_sidebar_width);
         cx.update_device_settings(|settings| {
             let state = &mut settings.workbench;
-            state.file_tree_open = Some(self.file_tree_open());
+            state.file_tree_open = Some(self.file_tree.is_some());
             state.file_tree_width = Some(self.file_tree_width.as_f32());
             state.category = Some(category);
             state.left_sidebar_open = Some(left_open);
@@ -195,9 +292,9 @@ impl Workbench {
 }
 
 impl Render for Workbench {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let colors = &cx.theme().colors;
-        let this = cx.entity().downgrade();
+        let layout = self.layout(window);
         let (left, center) = match self.category {
             Category::Threads => (
                 self.sidebar.clone().cached(fill()).into_any_element(),
@@ -219,28 +316,13 @@ impl Render for Workbench {
             .border_color(colors.border)
             .rounded(RADIUS)
             .overflow_hidden()
-            .when(self.left_sidebar_open, |el| {
-                let this = this.clone();
-                el.child(
-                    ResizablePanel::new("left-sidebar", Side::Right)
-                        .size(self.left_sidebar_width)
-                        .min_size(LEFT_SIDEBAR.min)
-                        .max_size(LEFT_SIDEBAR.max)
-                        .on_resize(move |width, _, cx| {
-                            this.update(cx, |this, cx| this.set_left_sidebar_width(width, cx))
-                                .ok();
-                        })
-                        .h_full()
-                        .border_r_1()
-                        .border_color(colors.border)
-                        .child(left),
-                )
-            })
+            .children(self.panel(Panel::LeftSidebar, &layout, left, cx))
             .child(
                 div()
                     .flex_1()
                     .min_w_0()
                     .h_full()
+                    .overflow_hidden()
                     // Most of a thread view takes no focus on click, which would leave it in the
                     // right sidebar and send its keys (close tab) there.
                     .when(!maximized, |el| {
@@ -254,41 +336,145 @@ impl Render for Workbench {
                     })
                     .child(center),
             )
-            .when(self.right_sidebar_open && !maximized, |el| {
-                let this = this.clone();
-                el.child(
-                    ResizablePanel::new("right-sidebar", Side::Left)
-                        .size(self.right_sidebar_width)
-                        .min_size(RIGHT_SIDEBAR.min)
-                        .max_size(RIGHT_SIDEBAR.max)
-                        .on_resize(move |width, _, cx| {
-                            this.update(cx, |this, cx| this.set_right_sidebar_width(width, cx))
-                                .ok();
-                        })
-                        .h_full()
-                        .border_l_1()
-                        .border_color(colors.border)
-                        .child(self.right_sidebar.clone().cached(fill())),
-                )
-            })
-            .when_some(self.file_tree.as_ref(), |el, tree| {
-                el.child(
-                    ResizablePanel::new("file-tree", Side::Left)
-                        .size(self.file_tree_width)
-                        .min_size(FILE_TREE.min)
-                        .max_size(FILE_TREE.max)
-                        .on_resize(move |width, _, cx| {
-                            this.update(cx, |this, cx| {
-                                this.file_tree_width = width.clamp(FILE_TREE.min, FILE_TREE.max);
-                                this.save(cx);
-                            })
-                            .ok();
-                        })
-                        .h_full()
-                        .border_l_1()
-                        .border_color(colors.border)
-                        .child(tree.clone().cached(fill())),
-                )
-            })
+            .children(self.panel(
+                Panel::RightSidebar,
+                &layout,
+                self.right_sidebar.clone().cached(fill()).into_any_element(),
+                cx,
+            ))
+            .children(self.file_tree.as_ref().and_then(|tree| {
+                let tree = tree.clone().cached(fill()).into_any_element();
+                self.panel(Panel::FileTree, &layout, tree, cx)
+            }))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use client::{ClientInfo, Connection, HostInfo, Transport, TransportError};
+    use futures::{FutureExt, future::BoxFuture};
+    use gpui::{TestAppContext, VisualTestContext, size};
+    use protocol::DeviceId;
+    use settings::{DeviceSettings, SyncedSettings};
+
+    use super::*;
+
+    struct Unreachable;
+
+    impl Transport for Unreachable {
+        fn connect(&self) -> BoxFuture<'static, Result<Connection, TransportError>> {
+            futures::future::pending().boxed()
+        }
+    }
+
+    fn setup(width: f32, cx: &mut TestAppContext) -> (Entity<Workbench>, &mut VisualTestContext) {
+        cx.update(|cx| {
+            settings::init_in_memory(SyncedSettings::default(), DeviceSettings::default(), cx);
+            cx.set_global(theme::Theme::dark());
+            ui::init(cx);
+            let id = DeviceId::generate();
+            let host = HostInfo {
+                id,
+                name: "test".into(),
+                local: true,
+            };
+            let info = ClientInfo {
+                device_id: id,
+                name: "test".into(),
+                version: "0.0.0".into(),
+            };
+            client::init(host, Unreachable, info, cx);
+        });
+        let (workbench, cx) = cx.add_window_view(|window, cx| {
+            Workspace::init(window, cx);
+            let sidebar = cx.new(|cx| Sidebar::new(Vec::new(), cx));
+            Workbench::new(sidebar, window, cx)
+        });
+        resize_window(width, cx);
+        (workbench, cx)
+    }
+
+    fn resize_window(width: f32, cx: &mut VisualTestContext) {
+        cx.simulate_resize(size(px(width), px(600.)));
+        cx.run_until_parked();
+    }
+
+    fn shown(workbench: &Entity<Workbench>, cx: &mut VisualTestContext) -> Vec<Panel> {
+        workbench.update_in(cx, |workbench, window, _| {
+            [Panel::LeftSidebar, Panel::RightSidebar, Panel::FileTree]
+                .into_iter()
+                .filter(|panel| workbench.shows(*panel, window))
+                .collect()
+        })
+    }
+
+    fn toggle(workbench: &Entity<Workbench>, panel: Panel, cx: &mut VisualTestContext) {
+        workbench.update_in(cx, |workbench, window, cx| {
+            workbench.toggle(panel, window, cx)
+        });
+        cx.run_until_parked();
+    }
+
+    #[gpui::test]
+    fn panels_hidden_for_lack_of_room_come_back(cx: &mut TestAppContext) {
+        use Panel::*;
+        let (workbench, cx) = setup(1400., cx);
+        toggle(&workbench, RightSidebar, cx);
+        assert_eq!(shown(&workbench, cx), [LeftSidebar, RightSidebar, FileTree]);
+        resize_window(1100., cx);
+        assert_eq!(shown(&workbench, cx), [LeftSidebar, RightSidebar]);
+        resize_window(800., cx);
+        assert_eq!(shown(&workbench, cx), [RightSidebar]);
+        resize_window(1400., cx);
+        assert_eq!(shown(&workbench, cx), [LeftSidebar, RightSidebar, FileTree]);
+    }
+
+    #[gpui::test]
+    fn opening_a_panel_makes_room_for_it(cx: &mut TestAppContext) {
+        use Panel::*;
+        let (workbench, cx) = setup(800., cx);
+        assert_eq!(shown(&workbench, cx), [LeftSidebar]);
+        toggle(&workbench, FileTree, cx);
+        assert_eq!(shown(&workbench, cx), [FileTree]);
+        toggle(&workbench, RightSidebar, cx);
+        assert_eq!(shown(&workbench, cx), [RightSidebar]);
+        toggle(&workbench, RightSidebar, cx);
+        assert_eq!(shown(&workbench, cx), [FileTree]);
+        toggle(&workbench, FileTree, cx);
+        assert_eq!(shown(&workbench, cx), [LeftSidebar]);
+    }
+
+    #[gpui::test]
+    fn dragging_a_squeezed_panel_gives_the_center_room(cx: &mut TestAppContext) {
+        use Panel::*;
+        let (workbench, cx) = setup(900., cx);
+        workbench.update_in(cx, |workbench, window, cx| {
+            workbench.left_sidebar_width = px(400.);
+            workbench.file_tree_width = px(400.);
+            let before = workbench.layout(window);
+            let tree = before.width(FileTree);
+            assert!(tree.unwrap() < px(400.));
+            let narrower = before.width(LeftSidebar).unwrap() - px(10.);
+            workbench.resize(LeftSidebar, narrower, window, cx);
+            let after = workbench.layout(window);
+            assert_eq!(after.width(LeftSidebar), Some(narrower));
+            assert_eq!(after.width(FileTree), tree);
+        });
+    }
+
+    #[gpui::test]
+    fn focus_in_a_panel_that_hides_is_noticed(cx: &mut TestAppContext) {
+        let (workbench, cx) = setup(1400., cx);
+        toggle(&workbench, Panel::RightSidebar, cx);
+        workbench.update_in(cx, |workbench, window, cx| {
+            let focus = workbench.sidebar.focus_handle(cx);
+            window.focus(&focus, cx);
+        });
+        cx.run_until_parked();
+        workbench.update_in(cx, |workbench, window, cx| {
+            assert!(!workbench.hides_focus(window, cx));
+            workbench.left_sidebar_open = false;
+            assert!(workbench.hides_focus(window, cx));
+        });
     }
 }

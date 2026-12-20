@@ -311,8 +311,11 @@ impl FileTree {
         self.open.retain(|dir, _| !is_within(dir, path));
     }
 
-    pub(super) fn search_focused(&self, window: &Window, cx: &gpui::App) -> bool {
-        self.input.focus_handle(cx).is_focused(window)
+    pub(super) fn contains_focused(&self, window: &Window, cx: &gpui::App) -> bool {
+        let edits = (self.draft.iter().map(|draft| &draft.input))
+            .chain(self.renaming.iter().map(|rename| &rename.input));
+        (std::iter::once(&self.input).chain(edits))
+            .any(|input| input.focus_handle(cx).contains_focused(window, cx))
     }
 
     fn toggle_hidden(&mut self, cx: &mut Context<Self>) {
