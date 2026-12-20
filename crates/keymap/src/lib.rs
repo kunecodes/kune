@@ -10,6 +10,7 @@ pub struct Command {
     action: Box<dyn Action>,
     label: SharedString,
     description: Option<SharedString>,
+    keywords: Option<SharedString>,
     group: Option<SharedString>,
     default_keys: Option<SharedString>,
     context: Option<SharedString>,
@@ -22,6 +23,7 @@ impl Command {
             action: Box::new(action),
             label: label.into(),
             description: None,
+            keywords: None,
             group: None,
             default_keys: None,
             context: None,
@@ -42,6 +44,12 @@ impl Command {
     /// What it does, shown under the label. Short, no trailing period.
     pub fn description(mut self, description: impl Into<SharedString>) -> Self {
         self.description = Some(description.into());
+        self
+    }
+
+    // Other words people look for it by, separated by spaces. Never shown.
+    pub fn keywords(mut self, keywords: impl Into<SharedString>) -> Self {
+        self.keywords = Some(keywords.into());
         self
     }
 
@@ -79,6 +87,10 @@ impl Command {
 
     pub fn description_text(&self) -> Option<&SharedString> {
         self.description.as_ref()
+    }
+
+    pub fn keywords_text(&self) -> Option<&SharedString> {
+        self.keywords.as_ref()
     }
 
     pub fn group_label(&self) -> Option<&SharedString> {

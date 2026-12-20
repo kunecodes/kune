@@ -3,7 +3,8 @@ use std::collections::{HashMap, HashSet};
 use client::{Client, HostStoreEvent, Hosts, ProjectRef, ThreadRef};
 use gpui::{
     App, AppContext, Context, Entity, EntityId, EventEmitter, FocusHandle, Global,
-    InteractiveElement, IntoElement, ParentElement, Render, Styled, Subscription, Window, div, px,
+    InteractiveElement, IntoElement, ParentElement, Render, SharedString, Styled, Subscription,
+    Window, div, px,
 };
 use project_icon::ProjectIcons;
 use protocol::{DeviceId, FileRoot, HarnessId, HostPath, ItemId};
@@ -381,6 +382,24 @@ impl Workspace {
             None => self.open_tab(to, window, cx),
         }
         self.focus_active(window, cx);
+    }
+
+    pub fn new_thread_with_text(
+        &mut self,
+        project: ProjectRef,
+        text: SharedString,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.new_thread(project, window, cx);
+        let shows_it =
+            |tab: &&Tab| matches!(tab.location(cx), Location::Draft(of, _) if of == project);
+        let Some(view) = (self.active_tab().filter(shows_it)).map(|tab| tab.view.clone()) else {
+            return;
+        };
+        if view.read(cx).is_blank(cx) {
+            view.update(cx, |view, cx| view.write_draft(text, cx));
+        }
     }
 
     /// Makes the tab at `ix` active. Focus follows if it was in the workspace, since the old

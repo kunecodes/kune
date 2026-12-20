@@ -55,28 +55,33 @@ pub fn init(cx: &mut App) {
         cx,
         [
             command("Command palette", ToggleCommandPalette)
-                .description("Searches and runs commands")
+                .description("Finds chats, projects and commands")
                 .group("General")
                 .default_keys("secondary-shift-p")
                 .in_palette(false),
             command("Settings", ToggleSettings)
                 .description("Opens or closes the settings")
+                .keywords("preferences options configuration theme account")
                 .group("General")
                 .default_keys("secondary-,"),
             command("Add project…", AddProject)
                 .description("Adds a folder as a project")
+                .keywords("open import repository directory")
                 .group("Projects")
                 .default_keys("secondary-o"),
             command("New thread", NewThread)
                 .description("Starts a thread in the selected project")
+                .keywords("chat ask create agent")
                 .group("Threads")
                 .default_keys("secondary-t"),
             command("Close tab", CloseTab)
                 .description("Closes the active tab")
+                .keywords("chat")
                 .group("Tabs")
                 .default_keys("secondary-w"),
             command("Reopen closed tab", ReopenTab)
                 .description("Brings back the last closed tab")
+                .keywords("undo restore")
                 .group("Tabs")
                 .default_keys("secondary-shift-t"),
             command("Next tab", NextTab)
@@ -102,26 +107,32 @@ pub fn init(cx: &mut App) {
                 .in_palette(false),
             command("Go back", GoBack)
                 .description("Goes back to what the tab showed before")
+                .keywords("previous history")
                 .group("Tabs")
                 .default_keys("secondary-["),
             command("Go forward", GoForward)
                 .description("Goes forward again after going back")
+                .keywords("history")
                 .group("Tabs")
                 .default_keys("secondary-]"),
             command("Left sidebar", ToggleLeftSidebar)
                 .description("Shows or hides the left sidebar")
+                .keywords("toggle panel chats threads")
                 .group("Workbench")
                 .default_keys("secondary-b"),
             command("File tree", ToggleFileTree)
                 .description("Shows or hides the project file tree")
+                .keywords("toggle explorer browse")
                 .group("Workbench")
                 .default_keys("secondary-shift-e"),
             command("Right sidebar", ToggleRightSidebar)
                 .description("Shows or hides the right sidebar")
+                .keywords("toggle panel")
                 .group("Workbench")
                 .default_keys("secondary-alt-b"),
             command("Maximize right sidebar", ToggleRightSidebarMaximized)
                 .description("Lets the right sidebar fill the center, or puts it back")
+                .keywords("fullscreen expand")
                 .group("Workbench")
                 .default_keys("secondary-alt-shift-b"),
         ],

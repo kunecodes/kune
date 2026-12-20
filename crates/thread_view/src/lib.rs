@@ -57,11 +57,13 @@ pub fn init(cx: &mut App) {
         [
             Command::new("Stop", Interrupt)
                 .description("Stops the running turn")
+                .keywords("cancel interrupt abort")
                 .group("Threads")
                 .default_keys("escape")
                 .context(CONTEXT),
             Command::new("Switch access", CycleAccess)
                 .description("Switches what the agent may do without asking")
+                .keywords("permissions mode approvals plan")
                 .group("Threads")
                 .default_keys("shift-tab")
                 .context(CYCLE_ACCESS_CONTEXT),

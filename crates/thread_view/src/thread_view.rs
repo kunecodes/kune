@@ -2703,6 +2703,13 @@ impl ThreadView {
         cx.notify();
     }
 
+    pub fn write_draft(&mut self, text: SharedString, cx: &mut Context<Self>) {
+        (self.composer).update(cx, |composer, cx| composer.set_text(text, cx));
+        self.keep_draft(cx);
+        self.prepare(cx);
+        cx.notify();
+    }
+
     // Uploads end with the view that started them, so unfinished ones start over.
     pub fn load_draft(&mut self, cx: &mut Context<Self>) {
         let kept = (self.draft_key()).and_then(|key| self.drafts.read(cx).get(key));

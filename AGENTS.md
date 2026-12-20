@@ -14,7 +14,8 @@ App:
 - `sidebar`: hosts, projects and threads
 - `thread_view`: a thread's timeline and composer
 - `settings_ui`: the settings dialog
-- `command_palette`, `model_picker`, `project_picker`: pickers
+- `command_palette`: search over chats, projects and commands
+- `model_picker`, `project_picker`: pickers
 - `notifications`: sounds, toasts and system notifications
 
 Shared UI:

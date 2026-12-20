@@ -338,6 +338,7 @@ impl Render for AppShell {
             .child(
                 CommandPalette::new("command-palette")
                     .open(self.command_palette_open)
+                    .project(self.sidebar.read(cx).selected_project(cx))
                     .on_dismiss({
                         let this = cx.entity().downgrade();
                         move |_, cx| {
