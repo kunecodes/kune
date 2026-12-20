@@ -51,20 +51,27 @@ impl Setup {
     }
 }
 
-fn start_host(dir: &Path) -> (DeviceId, Arc<Host>) {
+fn start_host(dir: &Path, harness: FakeHarness) -> (DeviceId, Arc<Host>) {
     std::fs::create_dir_all(dir).unwrap();
     let identity = Identity::load_or_create_in(dir).unwrap();
     let id = identity.id();
-    let config =
-        HostConfig::new(identity, dir.join("host.db")).harness(FakeHarness::with_reply("Done"));
+    let config = HostConfig::new(identity, dir.join("host.db")).harness(harness);
     (id, Arc::new(Host::start(config).unwrap()))
 }
 
 async fn setup(tabs: TabsState, cx: &mut TestAppContext) -> Setup {
+    setup_with(tabs, || FakeHarness::with_reply("Done"), cx).await
+}
+
+async fn setup_with(
+    tabs: TabsState,
+    harness: impl Fn() -> FakeHarness,
+    cx: &mut TestAppContext,
+) -> Setup {
     cx.executor().allow_parking();
     let dir = tempfile::tempdir().unwrap();
-    let (local_id, local) = start_host(&dir.path().join("local"));
-    let (other_id, other) = start_host(&dir.path().join("other"));
+    let (local_id, local) = start_host(&dir.path().join("local"), harness());
+    let (other_id, other) = start_host(&dir.path().join("other"), harness());
     let info = ClientInfo {
         device_id: local_id,
         name: "test".into(),
@@ -313,6 +320,173 @@ async fn restoring_keeps_known_hosts_tabs(cx: &mut TestAppContext) {
     );
     let active = workspace.read_with(cx, |workspace, _| workspace.active_index());
     assert_eq!(active, Some(0));
+    setup.shutdown().await;
+}
+
+#[gpui::test]
+async fn back_and_forward_go_through_a_subagent(cx: &mut TestAppContext) {
+    let found = ItemKind::AssistantMessage {
+        text: "Found one".into(),
+    };
+    // Held open: a finished turn folds its work, the subagent's row too.
+    let harness = || {
+        FakeHarness::with_reply("Done")
+            .holding()
+            .delegating(vec![found.clone()])
+    };
+    let setup = setup_with(TabsState::default(), harness, cx).await;
+    let (workspace, cx) = open_workspace(cx);
+    let thread = create_thread(setup.other, cx).await;
+    workspace.update_in(cx, |workspace, window, cx| {
+        workspace.open_thread(thread, false, window, cx);
+        workspace.focus_active(window, cx);
+    });
+    cx.simulate_input("Look for it");
+    cx.simulate_keystrokes("enter");
+    let store = workspace.read_with(cx, |workspace, cx| {
+        let view = workspace.tabs()[0].view().read(cx);
+        view.store().unwrap().clone()
+    });
+    cx.condition(&store, |store, _| {
+        (store.subagents().first()).is_some_and(|state| !state.items.is_empty())
+    })
+    .await;
+    cx.run_until_parked();
+    let call = store.read_with(cx, |store, _| store.subagents()[0].subagent.call);
+
+    let row: &'static str = format!("subagent-{call}").leak();
+    let subagent = Location::Subagent(thread, call);
+    let click = |selector: &'static str, cx: &mut VisualTestContext| {
+        let at = bounds(selector, cx).center();
+        cx.simulate_click(at, Modifiers::default());
+        cx.run_until_parked();
+    };
+    let view = |workspace: &Entity<Workspace>, cx: &mut VisualTestContext| {
+        workspace.read_with(cx, |workspace, _| {
+            workspace.active_tab().unwrap().view().entity_id()
+        })
+    };
+    let ways = |workspace: &Entity<Workspace>, cx: &mut VisualTestContext| {
+        workspace.read_with(cx, |workspace, _| {
+            (workspace.can_go_back(), workspace.can_go_forward())
+        })
+    };
+    let thread_view = view(&workspace, cx);
+    let started_back = ways(&workspace, cx).0;
+
+    click(row, cx);
+    assert_eq!(locations(&workspace, cx), [subagent], "in the same tab");
+    assert_eq!(ways(&workspace, cx), (true, false));
+
+    workspace.update_in(cx, |workspace, window, cx| workspace.go_back(window, cx));
+    cx.run_until_parked();
+    assert_eq!(locations(&workspace, cx), [Location::Thread(thread)]);
+    assert_eq!(view(&workspace, cx), thread_view, "as it was left");
+    workspace.update_in(cx, |workspace, window, cx| workspace.go_forward(window, cx));
+    cx.run_until_parked();
+    assert_eq!(locations(&workspace, cx), [subagent]);
+
+    for back in ["subagent-back", "breadcrumb-thread"] {
+        click(back, cx);
+        assert_eq!(locations(&workspace, cx), [Location::Thread(thread)]);
+        assert_eq!(view(&workspace, cx), thread_view);
+        assert_eq!(ways(&workspace, cx), (started_back, true), "a step back");
+        click(row, cx);
+    }
+    // As the sidebar opens it.
+    workspace.update_in(cx, |workspace, window, cx| {
+        workspace.open_thread(thread, false, window, cx)
+    });
+    assert_eq!(view(&workspace, cx), thread_view);
+    cx.run_until_parked();
+    click(row, cx);
+
+    let saved = cx.update(|_, cx| cx.device_settings().tabs.clone());
+    assert_eq!(
+        saved.open,
+        [SavedTab::Subagent {
+            thread_id: thread.thread.to_string(),
+            call_id: call.to_string(),
+            host_id: Some(setup.other.host.to_string()),
+        }]
+    );
+    let (restored, cx) = open_workspace(cx);
+    assert_eq!(locations(&restored, cx), [subagent]);
+    click("subagent-back", cx);
+    assert_eq!(locations(&restored, cx), [Location::Thread(thread)]);
+    restored.update_in(cx, |workspace, window, cx| workspace.go_back(window, cx));
+    assert_eq!(locations(&restored, cx), [subagent]);
+
+    let other = cx.update(|_, cx| Client::for_host(setup.other.host, cx).unwrap());
+    cx.update(|_, cx| other.remove_project(setup.other.project, cx))
+        .await
+        .unwrap();
+    cx.run_until_parked();
+    assert!(
+        !locations(&restored, cx).contains(&subagent),
+        "it goes with its thread"
+    );
+    setup.shutdown().await;
+}
+
+#[gpui::test]
+async fn the_bar_steps_through_a_threads_subagents(cx: &mut TestAppContext) {
+    let harness = || FakeHarness::with_reply("Done").delegating(Vec::new());
+    let setup = setup_with(TabsState::default(), harness, cx).await;
+    let (workspace, cx) = open_workspace(cx);
+    let thread = create_thread(setup.local, cx).await;
+    workspace.update_in(cx, |workspace, window, cx| {
+        workspace.open_thread(thread, false, window, cx);
+        workspace.focus_active(window, cx);
+    });
+    let store = workspace.read_with(cx, |workspace, cx| {
+        let view = workspace.active_tab().unwrap().view().read(cx);
+        view.store().unwrap().clone()
+    });
+    for sent in 1..=2 {
+        cx.simulate_input("Look for it");
+        cx.simulate_keystrokes("enter");
+        cx.condition(&store, |store, _| {
+            store.subagents().len() == sent && store.active_turn().is_none()
+        })
+        .await;
+        cx.run_until_parked();
+        if sent == 1 {
+            let only = store.read_with(cx, |store, _| store.subagents()[0].subagent.call);
+            workspace.update_in(cx, |workspace, window, cx| {
+                workspace.open_subagent(thread, only, window, cx)
+            });
+            cx.run_until_parked();
+            bounds("subagent-bar", cx);
+            assert!(cx.debug_bounds("subagent-next").is_none(), "nowhere to go");
+            workspace.update_in(cx, |workspace, window, cx| {
+                workspace.go_back(window, cx);
+                workspace.focus_active(window, cx);
+            });
+            cx.run_until_parked();
+        }
+    }
+    let [first, second] = store.read_with(cx, |store, _| {
+        [0, 1].map(|ix| Location::Subagent(thread, store.subagents()[ix].subagent.call))
+    });
+    let Location::Subagent(_, call) = first else {
+        unreachable!()
+    };
+    workspace.update_in(cx, |workspace, window, cx| {
+        workspace.open_subagent(thread, call, window, cx)
+    });
+    cx.run_until_parked();
+    for (button, shown) in [
+        ("subagent-previous", first),
+        ("subagent-next", second),
+        ("subagent-next", second),
+        ("subagent-previous", first),
+    ] {
+        let at = bounds(button, cx).center();
+        cx.simulate_click(at, Modifiers::default());
+        cx.run_until_parked();
+        assert_eq!(locations(&workspace, cx), [shown], "{button}");
+    }
     setup.shutdown().await;
 }
 

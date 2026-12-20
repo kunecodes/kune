@@ -7,8 +7,9 @@ use protocol::{
 };
 use serde_json::{Value, json};
 
-use super::wire::{
-    self, Block, BlockDelta, ControlRequest, Line, ResultLine, StreamEvent, UserBlock,
+use super::{
+    subagents::{Subagents, delegates},
+    wire::{self, Block, BlockDelta, ControlRequest, Line, ResultLine, StreamEvent, UserBlock},
 };
 use crate::harness::{
     HarnessInput, HarnessOutput,
@@ -42,6 +43,7 @@ pub(super) struct Parser {
     steers: Vec<Steer>,
     // The last turn, if it ran to its end: what a suggestion follows.
     completed: Option<TurnId>,
+    subagents: Subagents,
 }
 
 struct Steer {
@@ -94,6 +96,7 @@ impl Parser {
             compacted: None,
             steers: Vec::new(),
             completed: None,
+            subagents: Subagents::new(session_id),
         }
     }
 
@@ -236,19 +239,21 @@ impl Parser {
         };
         match parsed {
             Line::System(system) => self.system(system, &mut actions),
-            // Subagent traffic; the Task tool call's result carries what matters.
+            // Subagents' messages come whole (`--forward-subagent-text`).
             Line::StreamEvent {
                 parent_tool_use_id: Some(_),
                 ..
-            }
-            | Line::Assistant {
-                parent_tool_use_id: Some(_),
-                ..
-            }
-            | Line::User {
-                parent_tool_use_id: Some(_),
-                ..
             } => {}
+            Line::Assistant {
+                message,
+                parent_tool_use_id: Some(parent),
+                error,
+            } => (self.subagents).assistant(&parent, message, error.is_some(), &mut actions),
+            Line::User {
+                message,
+                parent_tool_use_id: Some(parent),
+                ..
+            } => (self.subagents).user(&parent, message.blocks(), &mut actions),
             Line::StreamEvent { event, .. } => self.stream(event, &mut actions),
             Line::Assistant { message, error, .. } => {
                 self.assistant(message, error.is_some(), &mut actions)
@@ -300,6 +305,16 @@ impl Parser {
                 self.start_compaction(actions)
             }
             "compact_boundary" => self.finish_compaction(system.compact_metadata, actions),
+            "task_started" => {
+                if let Some(id) = system.tool_use_id {
+                    (self.subagents).started(&id, system.is_backgrounded, actions);
+                }
+            }
+            "task_notification" => {
+                if let (Some(id), Some(status)) = (system.tool_use_id, system.status) {
+                    self.subagents.finished(&id, &status, actions);
+                }
+            }
             _ => {}
         }
     }
@@ -483,14 +498,12 @@ impl Parser {
                 }
                 Block::Thinking { thinking } => ItemKind::Reasoning { text: thinking },
                 Block::ToolUse { id, name, input } => {
-                    let call = ToolCall {
-                        title: tool_title(&name, &input),
-                        tool: tool_kind(&name),
-                        name,
-                        input,
-                        output: None,
-                    };
-                    let item = self.item(turn_id, ItemStatus::InProgress, ItemKind::ToolCall(call));
+                    let call = tool_call(name, input);
+                    let kind = ItemKind::ToolCall(call.clone());
+                    let item = self.item(turn_id, ItemStatus::InProgress, kind);
+                    if delegates(&call) {
+                        (self.subagents).delegated(id.clone(), item.id, &call.input);
+                    }
                     let turn = self.turn.as_mut().expect("started above");
                     turn.tools.insert(id, item.id);
                     turn.open.push(item.clone());
@@ -539,7 +552,9 @@ impl Parser {
             if let ItemKind::ToolCall(call) = &mut item.kind {
                 call.output = Some(content.into_text());
             }
+            let status = item.status;
             actions.event(ThreadEvent::ItemCompleted(item));
+            self.subagents.answered(&tool_use_id, status, actions);
         }
     }
 
@@ -568,6 +583,7 @@ impl Parser {
                 ..item
             }));
         }
+        self.subagents.turn_ended(leftover, actions);
         for pending in self.approvals.drain(..) {
             actions.event(resolved(pending.id, ApprovalDecision::Deny));
         }
@@ -656,7 +672,10 @@ impl Parser {
                 .push(wire::control_error(&request_id, "unsupported by Kune"));
             return;
         };
-        let item_id = tool_use_id.and_then(|id| self.turn.as_ref()?.tools.get(&id).copied());
+        let item_id = tool_use_id.and_then(|id| {
+            let own = self.turn.as_ref().and_then(|turn| turn.tools.get(&id));
+            own.copied().or_else(|| self.subagents.item_id(&id))
+        });
         // Claude asks for every question call, whatever the mode: the answers come back in
         // the reply, as the call's `answers`.
         let questions = match tool_name.as_str() {
@@ -811,6 +830,16 @@ fn session_permissions(suggestions: Vec<Value>) -> Vec<Value> {
             s
         })
         .collect()
+}
+
+pub(super) fn tool_call(name: String, input: Value) -> ToolCall {
+    ToolCall {
+        title: tool_title(&name, &input),
+        tool: tool_kind(&name),
+        name,
+        input,
+        output: None,
+    }
 }
 
 pub(super) fn tool_kind(name: &str) -> ToolKind {

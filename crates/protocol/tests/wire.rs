@@ -84,7 +84,7 @@ fn golden_client_messages() {
         },
         json!({
             "type": "hello",
-            "version": { "major": 0, "minor": 26 },
+            "version": { "major": 0, "minor": 27 },
             "device_id": ID_1,
             "client_name": "MacBook",
             "client_version": "0.1.0",
@@ -328,7 +328,7 @@ fn golden_host_messages() {
         },
         json!({
             "type": "welcome",
-            "version": { "major": 0, "minor": 26 },
+            "version": { "major": 0, "minor": 27 },
             "host_id": ID_2,
             "host_name": "Studio",
             "host_version": "0.1.0",
@@ -547,6 +547,69 @@ fn golden_host_messages() {
                 "type": "prompt_suggested",
                 "turn_id": ID_3,
                 "text": "Run the tests",
+            },
+        }),
+    );
+    golden(
+        HostMessage::ThreadEvent {
+            thread_id: THREAD,
+            seq: Seq(13),
+            event: ThreadEvent::SubagentUpdated(Subagent {
+                call: ItemId::from_uuid(uuid(2)),
+                session_id: SessionId::from_uuid(uuid(3)),
+                turn_id: TurnId::from_uuid(uuid(4)),
+                status: ItemStatus::Completed,
+                started_at: Timestamp(5),
+                completed_at: Some(Timestamp(9)),
+            }),
+        },
+        json!({
+            "type": "thread_event",
+            "thread_id": ID_1,
+            "seq": 13,
+            "event": {
+                "type": "subagent_updated",
+                "call": ID_2,
+                "session_id": ID_3,
+                "turn_id": ID_4,
+                "status": "completed",
+                "started_at": 5,
+                "completed_at": 9,
+            },
+        }),
+    );
+    golden(
+        HostMessage::ThreadEvent {
+            thread_id: THREAD,
+            seq: Seq(14),
+            event: ThreadEvent::SubagentItem {
+                call: ItemId::from_uuid(uuid(2)),
+                item: Item {
+                    id: ItemId::from_uuid(uuid(1)),
+                    session_id: SessionId::from_uuid(uuid(3)),
+                    turn_id: Some(TurnId::from_uuid(uuid(4))),
+                    status: ItemStatus::Completed,
+                    created_at: Timestamp(6),
+                    completed_at: None,
+                    kind: ItemKind::AssistantMessage { text: "Hi".into() },
+                },
+            },
+        },
+        json!({
+            "type": "thread_event",
+            "thread_id": ID_1,
+            "seq": 14,
+            "event": {
+                "type": "subagent_item",
+                "call": ID_2,
+                "item": {
+                    "id": ID_1,
+                    "session_id": ID_3,
+                    "turn_id": ID_4,
+                    "status": "completed",
+                    "created_at": 6,
+                    "kind": { "type": "assistant_message", "text": "Hi" },
+                },
             },
         }),
     );

@@ -6,8 +6,8 @@ use std::sync::{
 use protocol::{
     Access, Approval, ApprovalDecision, ApprovalId, ContentBlock, ContextUsage, EndReason,
     HarnessAccount, HarnessId, HarnessInfo, HarnessStatus, Item, ItemId, ItemKind, ItemStatus,
-    SessionId, Skill, ThreadDelta, ThreadEvent, Timestamp, ToolCall, ToolKind, TurnId, TurnOutcome,
-    Usage,
+    SessionId, Skill, Subagent, ThreadDelta, ThreadEvent, Timestamp, ToolCall, ToolKind, TurnId,
+    TurnOutcome, Usage,
 };
 use serde_json::{Value, json};
 use tokio::sync::{mpsc, oneshot};
@@ -23,6 +23,7 @@ pub struct FakeHarness {
     hold: bool,
     ask: bool,
     calls: Vec<ToolCall>,
+    subagent: Option<Vec<ItemKind>>,
     ignore_stop: bool,
     skills: Vec<Skill>,
     suggestion: Option<String>,
@@ -95,6 +96,7 @@ impl FakeHarness {
     pub const SIGN_IN_URL: &str = "https://kune.codes/sign-in";
     pub const DEFAULT_REPLY: &str = "Done.";
     pub const COMMAND: &str = "touch fake.txt";
+    pub const SUBAGENT: &str = "Look around";
     pub const DENIED: &str = "The user denied this.";
     pub const DEFAULT_GENERATED: &str = "Generated text";
     pub const CONTEXT_WINDOW: u64 = 200_000;
@@ -115,6 +117,7 @@ impl FakeHarness {
             hold: false,
             ask: false,
             calls: Vec::new(),
+            subagent: None,
             ignore_stop: false,
             skills: Vec::new(),
             suggestion: None,
@@ -152,6 +155,13 @@ impl FakeHarness {
     // Turns make these tool calls, completed as they are, before the reply.
     pub fn calling(mut self, calls: Vec<ToolCall>) -> Self {
         self.calls = calls;
+        self
+    }
+
+    // Turns start a subagent before the reply, which does these items and finishes; when
+    // `holding`, it works on until the interrupt.
+    pub fn delegating(mut self, items: Vec<ItemKind>) -> Self {
+        self.subagent = Some(items);
         self
     }
 
@@ -214,6 +224,7 @@ impl Harness for FakeHarness {
             hold: self.hold,
             ask: self.ask,
             calls: self.calls.clone(),
+            subagent: self.subagent.clone(),
             access: options.config.access,
             context_used: 0,
             ignore_stop: self.ignore_stop,
@@ -324,6 +335,7 @@ struct Script {
     hold: bool,
     ask: bool,
     calls: Vec<ToolCall>,
+    subagent: Option<Vec<ItemKind>>,
     access: Option<Access>,
     context_used: u64,
     ignore_stop: bool,
@@ -389,6 +401,11 @@ impl Script {
                 .await?;
         }
 
+        let subagent = match self.subagent.clone() {
+            Some(items) => Some(self.delegate(turn_id, items).await?),
+            None => None,
+        };
+
         let started = self.item(
             turn_id,
             ItemStatus::InProgress,
@@ -407,6 +424,10 @@ impl Script {
         }
         let (status, outcome) = if self.hold {
             self.wait_for_interrupt(turn_id).await?;
+            if let Some(subagent) = subagent {
+                let stopped = subagent.finished(ItemStatus::Interrupted);
+                self.event(ThreadEvent::SubagentUpdated(stopped)).await?;
+            }
             (ItemStatus::Interrupted, TurnOutcome::Interrupted)
         } else {
             (ItemStatus::Completed, TurnOutcome::Completed)
@@ -420,6 +441,30 @@ impl Script {
         };
         self.event(ThreadEvent::ItemCompleted(completed)).await?;
         self.complete(turn_id, outcome).await
+    }
+
+    async fn delegate(&mut self, turn_id: TurnId, items: Vec<ItemKind>) -> Result<Subagent, End> {
+        let call = ToolCall {
+            name: "Agent".into(),
+            title: FakeHarness::SUBAGENT.into(),
+            tool: ToolKind::Task,
+            input: json!({ "description": FakeHarness::SUBAGENT }),
+            output: Some(FakeHarness::DEFAULT_REPLY.into()),
+        };
+        let tool = self.item(turn_id, ItemStatus::Completed, ItemKind::ToolCall(call));
+        let call = tool.id;
+        self.event(ThreadEvent::ItemCompleted(tool)).await?;
+        let subagent = Subagent::new(call, self.session_id, TurnId::generate());
+        self.event(ThreadEvent::SubagentUpdated(subagent)).await?;
+        for kind in items {
+            let item = self.item(subagent.turn_id, ItemStatus::Completed, kind);
+            self.event(ThreadEvent::SubagentItem { call, item }).await?;
+        }
+        if !self.hold {
+            let finished = subagent.finished(ItemStatus::Completed);
+            self.event(ThreadEvent::SubagentUpdated(finished)).await?;
+        }
+        Ok(subagent)
     }
 
     async fn complete(&mut self, turn_id: TurnId, outcome: TurnOutcome) -> Result<(), End> {

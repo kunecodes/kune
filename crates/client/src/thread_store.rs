@@ -2,8 +2,9 @@ use std::{collections::HashSet, ops::Range};
 
 use gpui::{Context, EventEmitter};
 use protocol::{
-    ActiveTurn, Approval, ContextUsage, Item, ItemId, ItemStatus, Seq, Session, Suggestion,
-    ThreadDelta, ThreadEvent, ThreadId, ThreadState, TurnId, Usage,
+    ActiveTurn, Approval, ContextUsage, Item, ItemId, ItemKind, ItemStatus, Seq, Session,
+    SubagentState, Suggestion, ThreadDelta, ThreadEvent, ThreadId, ThreadState, ToolCall, TurnId,
+    Usage,
 };
 
 /// Views of the same thread share one store; the subscription ends when the last drops it.
@@ -24,6 +25,19 @@ pub enum ThreadStoreEvent {
     ItemChanged {
         index: usize,
     },
+    Subagent {
+        call: ItemId,
+        change: SubagentChange,
+    },
+}
+
+// Indexes are into the subagent's own items.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub enum SubagentChange {
+    // It started, finished or started again.
+    Status,
+    ItemsInserted { range: Range<usize> },
+    ItemChanged { index: usize },
 }
 
 impl EventEmitter<ThreadStoreEvent> for ThreadStore {}
@@ -49,6 +63,23 @@ impl ThreadStore {
 
     pub fn items(&self) -> &[Item] {
         &self.state.items
+    }
+
+    pub fn subagents(&self) -> &[SubagentState] {
+        &self.state.subagents
+    }
+
+    pub fn subagent(&self, call: ItemId) -> Option<&SubagentState> {
+        self.state.subagent(call)
+    }
+
+    // The call that started a subagent: the agent's own, or another subagent's.
+    pub fn subagent_call(&self, call: ItemId) -> Option<&ToolCall> {
+        let item = self.state.all_items().find(|item| item.id == call)?;
+        match &item.kind {
+            ItemKind::ToolCall(call) => Some(call),
+            _ => None,
+        }
     }
 
     pub fn pending_approvals(&self) -> &[Approval] {
@@ -116,6 +147,19 @@ impl ThreadStore {
                 .collect(),
             _ => Vec::new(),
         };
+        let subagent_len = |store: &Self, call| store.subagent(call).map_or(0, |s| s.items.len());
+        let subagent_had = match event {
+            ThreadEvent::SubagentItem { call, .. } => subagent_len(self, *call),
+            _ => 0,
+        };
+        let cut_short: Vec<ItemId> = match event {
+            ThreadEvent::SessionEnded { session_id, .. } => (self.state.subagents.iter())
+                .map(|state| state.subagent)
+                .filter(|subagent| subagent.session_id == *session_id && subagent.is_running())
+                .map(|subagent| subagent.call)
+                .collect(),
+            _ => Vec::new(),
+        };
         if let Err(gap) = self.state.apply(seq, event) {
             if self.catching_up {
                 return None;
@@ -141,6 +185,31 @@ impl ThreadStore {
                 for index in interrupted {
                     cx.emit(ThreadStoreEvent::ItemChanged { index });
                 }
+                for call in cut_short {
+                    for index in 0..subagent_len(self, call) {
+                        let change = SubagentChange::ItemChanged { index };
+                        cx.emit(ThreadStoreEvent::Subagent { call, change });
+                    }
+                    let change = SubagentChange::Status;
+                    cx.emit(ThreadStoreEvent::Subagent { call, change });
+                }
+            }
+            ThreadEvent::SubagentUpdated(subagent) => cx.emit(ThreadStoreEvent::Subagent {
+                call: subagent.call,
+                change: SubagentChange::Status,
+            }),
+            ThreadEvent::SubagentItem { call, item } => {
+                let len = subagent_len(self, *call);
+                if len > subagent_had {
+                    let range = subagent_had..len;
+                    let change = SubagentChange::ItemsInserted { range };
+                    cx.emit(ThreadStoreEvent::Subagent {
+                        call: *call,
+                        change,
+                    });
+                } else {
+                    self.emit_changed(item.id, cx);
+                }
             }
             _ => {}
         }
@@ -163,6 +232,16 @@ impl ThreadStore {
     fn emit_changed(&self, item_id: ItemId, cx: &mut Context<Self>) {
         if let Some(index) = self.state.items.iter().rposition(|i| i.id == item_id) {
             cx.emit(ThreadStoreEvent::ItemChanged { index });
+            return;
+        }
+        for state in self.state.subagents.iter().rev() {
+            if let Some(index) = state.items.iter().rposition(|i| i.id == item_id) {
+                cx.emit(ThreadStoreEvent::Subagent {
+                    call: state.subagent.call,
+                    change: SubagentChange::ItemChanged { index },
+                });
+                return;
+            }
         }
     }
 }
@@ -172,7 +251,7 @@ mod tests {
     use std::{cell::RefCell, rc::Rc};
 
     use gpui::{AppContext, Entity, TestAppContext};
-    use protocol::{EndReason, ItemKind, SessionId, Timestamp, ToolCall, ToolKind};
+    use protocol::{EndReason, SessionId, Subagent, Timestamp, ToolKind};
 
     use super::*;
 
@@ -333,6 +412,48 @@ mod tests {
             [
                 ThreadStoreEvent::ItemChanged { index: 0 },
                 ThreadStoreEvent::ItemChanged { index: 3 },
+            ]
+        );
+    }
+
+    #[gpui::test]
+    fn subagent_items_say_whose_they_are(cx: &mut TestAppContext) {
+        let (store, events) = store(cx);
+        let session = SessionId::generate();
+        let call = ItemId::generate();
+        snapshot(&store, vec![], cx);
+        events.borrow_mut().clear();
+
+        let item = message(session, ItemStatus::InProgress, "");
+        let subagent = Subagent::new(call, session, TurnId::generate());
+        store.update(cx, |store, cx| {
+            store.apply_event(Seq(11), &ThreadEvent::SubagentUpdated(subagent), cx);
+            let started = ThreadEvent::SubagentItem {
+                call,
+                item: item.clone(),
+            };
+            store.apply_event(Seq(12), &started, cx);
+            let delta = ThreadDelta::Text {
+                item_id: item.id,
+                text: "Hi".into(),
+            };
+            store.apply_delta(&delta, cx);
+            let ended = ThreadEvent::SessionEnded {
+                session_id: session,
+                reason: EndReason::Stopped,
+                at: Timestamp(0),
+            };
+            store.apply_event(Seq(13), &ended, cx);
+        });
+        let of = |change| ThreadStoreEvent::Subagent { call, change };
+        assert_eq!(
+            *events.borrow(),
+            [
+                of(SubagentChange::Status),
+                of(SubagentChange::ItemsInserted { range: 0..1 }),
+                of(SubagentChange::ItemChanged { index: 0 }),
+                of(SubagentChange::ItemChanged { index: 0 }),
+                of(SubagentChange::Status),
             ]
         );
     }

@@ -95,10 +95,10 @@ impl Rows {
     }
 }
 
-// A draft selects its project.
+// A draft selects its project, a subagent its thread.
 fn active_row(workspace: &Entity<Workspace>, cx: &App) -> Option<Row> {
     match workspace.read(cx).active_location(cx)? {
-        Location::Thread(thread) => Some(Row::Thread(thread)),
+        Location::Thread(thread) | Location::Subagent(thread, _) => Some(Row::Thread(thread)),
         Location::Draft(project) => Some(Row::Project(project)),
     }
 }

@@ -32,6 +32,7 @@ pub(super) fn calls(item: &Value) -> Option<Vec<Call>> {
         "mcpToolCall" => one(mcp(item)),
         "dynamicToolCall" => one(dynamic(item)),
         "collabAgentToolCall" => one(collab(item)),
+        "subAgentActivity" if item["kind"] == "started" => one(subagent(item)),
         "webSearch" => one(web_search(item)),
         "imageView" => {
             let path = str(item, "path");
@@ -258,6 +259,18 @@ fn collab(item: &Value) -> ToolCall {
         }
         _ => tool_call(tool, tool, ToolKind::Other, json!({})),
     }
+}
+
+// All Codex says of it is its path, like `/root/read_magic_word`.
+fn subagent(item: &Value) -> ToolCall {
+    let path = str(item, "agentPath");
+    let name = path.rsplit('/').next().unwrap_or_default();
+    let mut title = name.replace(['_', '-'], " ");
+    if let Some(first) = title.get_mut(..1) {
+        first.make_ascii_uppercase();
+    }
+    let input = json!({ "agent_path": path });
+    tool_call("spawnAgent", &title, ToolKind::Task, input)
 }
 
 fn web_search(item: &Value) -> ToolCall {

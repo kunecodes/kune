@@ -43,6 +43,7 @@ const IMAGE_GENERATION: Fixture = fixture!("image_generation");
 const COMPACT: Fixture = fixture!("compact");
 const QUESTION: Fixture = fixture!("question");
 const REVIEW: Fixture = fixture!("review");
+const SUBAGENT: Fixture = fixture!("subagent");
 
 // The recordings ran here.
 const CWD: &str = "C:\\repo";
@@ -308,12 +309,138 @@ fn labels(outputs: &[HarnessOutput]) -> Vec<String> {
                 ThreadEvent::ContextUpdated { .. } => continue,
                 ThreadEvent::ApprovalRequested(_) => "approval".into(),
                 ThreadEvent::ApprovalResolved { decision, .. } => format!("resolved {decision:?}"),
+                ThreadEvent::SubagentUpdated(subagent) => {
+                    format!("subagent {:?}", subagent.status)
+                }
+                ThreadEvent::SubagentItem { item, .. } => {
+                    format!("subagent {} {:?}", kind(item), item.status)
+                }
                 other => format!("{other:?}"),
             },
         };
         labels.push(label);
     }
     labels
+}
+
+#[test]
+fn a_subagents_thread_is_its_own_timeline() {
+    let replay = assert_events(
+        &SUBAGENT,
+        &[
+            "session_info id model",
+            "turn_started",
+            "completed user",
+            "started assistant",
+            "delta",
+            "completed assistant",
+            "started tool",
+            "subagent InProgress",
+            "completed tool",
+            "started tool",
+            "subagent tool InProgress",
+            "delta",
+            "subagent tool Completed",
+            "subagent assistant InProgress",
+            "delta",
+            "subagent assistant Completed",
+            "subagent Completed",
+            "completed tool",
+            "started assistant",
+            "delta",
+            "completed assistant",
+            "turn_completed Completed",
+        ],
+    );
+    let calls = tool_calls(&replay);
+    assert_eq!(calls[0].0.title, "Read magic word");
+    assert_eq!(calls[0].0.tool, ToolKind::Task);
+    let [subagent] = &replay.state.subagents[..] else {
+        panic!("{:?}", replay.state.subagents);
+    };
+    assert_eq!(subagent.items.len(), 2);
+    assert!(matches!(&subagent.items[1].kind,
+        ItemKind::AssistantMessage { text } if text == "heron"));
+}
+
+fn spawning() -> Parser {
+    let mut parser = running(RunConfig::default());
+    let spawn = json!({
+        "type": "collabAgentToolCall",
+        "id": "c1",
+        "tool": "spawnAgent",
+        "prompt": "Find the bug",
+        "status": "completed",
+        "receiverThreadIds": ["t2"],
+    });
+    let params = json!({ "threadId": "t1", "item": spawn });
+    let spawned = parser.line(&line(json!({ "method": "item/started", "params": params })));
+    assert_eq!(
+        labels(&spawned.outputs),
+        [
+            "started tool",
+            "subagent InProgress",
+            "subagent user Completed"
+        ]
+    );
+    let command = json!({
+        "type": "commandExecution",
+        "id": "e2",
+        "command": "bash -lc 'git push'",
+        "status": "inProgress",
+        "commandActions": [],
+    });
+    let params = json!({ "threadId": "t2", "item": command });
+    parser.line(&line(json!({ "method": "item/started", "params": params })));
+    parser
+}
+
+#[test]
+fn a_subagents_approval_names_its_call_and_outlasts_the_turn() {
+    let mut parser = spawning();
+    let params = json!({ "threadId": "t2", "itemId": "e2", "command": "git push" });
+    let asked = parser.line(&line(
+        json!({ "id": 90, "method": COMMAND_APPROVAL, "params": params }),
+    ));
+    let approval = match &asked.outputs[..] {
+        [HarnessOutput::Event(ThreadEvent::ApprovalRequested(approval))] => approval.clone(),
+        other => panic!("{other:?}"),
+    };
+    assert!(approval.item_id.is_some());
+    assert!(!labels(&end_turn(&mut parser).outputs).contains(&"resolved Deny".to_owned()));
+    let answered = parser.resolve(approval.id, ApprovalDecision::Allow, Vec::new());
+    assert_eq!(sent(&answered)[0]["id"], 90);
+}
+
+#[test]
+fn a_subagent_sent_more_work_starts_again_and_a_closed_one_is_interrupted() {
+    let mut parser = spawning();
+    let mut notify = |method: &str, params: Value| {
+        let actions = parser.line(&line(json!({ "method": method, "params": params })));
+        assert!(actions.stdin.is_empty());
+        labels(&actions.outputs)
+    };
+    let turn = |id: &str, status: &str| json!({ "threadId": "t2", "turn": { "id": id, "status": status } });
+    assert!(notify("turn/started", turn("v1", "inProgress")).is_empty());
+    assert_eq!(
+        notify("turn/completed", turn("v1", "completed")),
+        ["subagent tool Failed", "subagent Completed"]
+    );
+    assert_eq!(
+        notify("turn/started", turn("v2", "inProgress")),
+        ["subagent InProgress"]
+    );
+    assert_eq!(
+        notify("thread/closed", json!({ "threadId": "t2" })),
+        ["subagent Interrupted"]
+    );
+    assert!(
+        notify(
+            "turn/started",
+            json!({ "threadId": "t9", "turn": { "id": "x" } })
+        )
+        .is_empty()
+    );
 }
 
 fn assert_events(fixture: &Fixture, expected: &[&str]) -> Replay {

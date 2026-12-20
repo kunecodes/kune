@@ -53,7 +53,8 @@ pub(super) struct System {
     pub session_id: Option<String>,
     #[serde(default)]
     pub model: Option<String>,
-    // `status` lines: "compacting" while it compacts, then null.
+    // `status` lines: "compacting" while it compacts, then null. `task_notification` lines:
+    // how the task ended.
     #[serde(default)]
     pub status: Option<String>,
     // `compact_boundary` lines.
@@ -66,6 +67,11 @@ pub(super) struct System {
     pub error_status: Option<u64>,
     #[serde(default)]
     pub error: Option<Value>,
+    // `task_*` lines: the call that started the task, a subagent or a background command.
+    #[serde(default)]
+    pub tool_use_id: Option<String>,
+    #[serde(default)]
+    pub is_backgrounded: bool,
 }
 
 #[derive(Debug, Default, Deserialize)]

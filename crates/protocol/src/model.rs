@@ -579,6 +579,44 @@ impl Item {
     }
 }
 
+// An agent a thread's agent started with a tool call, with a timeline of its own.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Serialize, Deserialize)]
+pub struct Subagent {
+    pub call: ItemId,
+    pub session_id: SessionId,
+    // Its items' turn, never one of the thread's. One sent more work starts another.
+    pub turn_id: TurnId,
+    pub status: ItemStatus,
+    pub started_at: Timestamp,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub completed_at: Option<Timestamp>,
+}
+
+impl Subagent {
+    pub fn new(call: ItemId, session_id: SessionId, turn_id: TurnId) -> Self {
+        Self {
+            call,
+            session_id,
+            turn_id,
+            status: ItemStatus::InProgress,
+            started_at: Timestamp::now(),
+            completed_at: None,
+        }
+    }
+
+    pub fn finished(self, status: ItemStatus) -> Self {
+        Self {
+            status,
+            completed_at: Some(Timestamp::now()),
+            ..self
+        }
+    }
+
+    pub fn is_running(&self) -> bool {
+        self.status == ItemStatus::InProgress
+    }
+}
+
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ItemStatus {

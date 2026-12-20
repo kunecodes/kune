@@ -24,7 +24,8 @@ pub use model::{
     FileRoot, GitBranch, GitHead, HarnessAccount, HarnessActivity, HarnessId, HarnessInfo,
     HarnessStatus, HostPath, Item, ItemKind, ItemStatus, MAX_ATTACHMENT, ModelInfo, NewSession,
     Project, ProjectIcon, Question, QuestionOption, RunConfig, Secret, SecretRequest, Session,
-    Skill, SkillScope, Thread, ThreadStatus, ToolCall, ToolKind, TurnOutcome, Usage, Worktree,
+    Skill, SkillScope, Subagent, Thread, ThreadStatus, ToolCall, ToolKind, TurnOutcome, Usage,
+    Worktree,
 };
-pub use state::{ActiveTurn, Gap, HostState, Suggestion, ThreadState};
+pub use state::{ActiveTurn, Gap, HostState, SubagentState, Suggestion, ThreadState};
 pub use version::ProtocolVersion;

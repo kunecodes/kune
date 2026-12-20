@@ -3,6 +3,7 @@ mod generate;
 mod models;
 mod parser;
 mod skills;
+mod subagents;
 mod wire;
 
 use std::{
@@ -44,6 +45,7 @@ const ARGS: &[&str] = &[
     "--allow-dangerously-skip-permissions",
     "--thinking-display",
     "summarized",
+    "--forward-subagent-text",
 ];
 
 pub struct ClaudeCode {

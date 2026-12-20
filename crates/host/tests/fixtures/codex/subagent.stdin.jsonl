@@ -1,0 +1,4 @@
+{"id":0,"method":"initialize","params":{}}
+{"method":"initialized"}
+{"id":1,"method":"thread/start","params":{"cwd":"C:\\repo"}}
+{"id":2,"method":"turn/start","params":{"threadId":"01a290aa-7ad4-7a23-b0c2-80e744801043","input":[{"type":"text","text":"Spawn exactly one subagent to read notes.txt in the current folder and report the magic word. Wait for it to finish, then tell me the word. Do not read the file yourself."}]}}

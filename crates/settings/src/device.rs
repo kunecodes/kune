@@ -105,6 +105,12 @@ pub enum SavedTab {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         host_id: Option<String>,
     },
+    Subagent {
+        thread_id: String,
+        call_id: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        host_id: Option<String>,
+    },
     /// A tab kind from a newer version; skipped when restoring.
     #[serde(other)]
     Unknown,

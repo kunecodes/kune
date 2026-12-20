@@ -23,7 +23,7 @@ The left sidebar: every project from each host's `HostStore` as a collapsible gr
 - `sidebar::init(cx)`: binds the list's keys in the `Sidebar` context. Call once at startup, after `ui::init`.
 - `Sidebar::new(nav, cx)`: an entity; `AppShell` creates it after `Workspace::init` (it reads `Workspace::global`) and the `Workbench` renders it. `nav` is the buttons at the top.
 - `NavItem::new(label, icon, action)`: a nav button. Clicking dispatches the action from the sidebar; the shortcut shown is `keymap::keys_for(action)`, so it follows rebinds. `AppShell` passes "New thread" (`NewThread`), "Search" (`ToggleCommandPalette`) and "Add project" (`AddProject`); the actions live in `app_shell`, which depends on this crate.
-- `.selected_project(cx) -> Option<ProjectRef>`: where a new thread goes. The selected row's project (the selection follows the active tab), or else the first project, this device's first.
+- `.selected_project(cx) -> Option<ProjectRef>`: where a new thread goes. The selected row's project (the selection follows the active tab; a subagent's selects its thread), or else the first project, this device's first.
 - `sidebar::add_project(cx)`: opens the system folder picker (one directory) and calls `Client::create_project` on this device's host. A failure is only logged for now; the project shows up through the `HostStore`. `AppShell`'s `AddProject` action calls it.
 
 ## Rows

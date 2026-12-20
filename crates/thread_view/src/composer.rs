@@ -20,10 +20,10 @@ pub(crate) const FIELD_PADDING: Pixels = px(6.);
 // Added around the field on one row, so its text sits a little off the paperclip.
 pub(crate) const ROW_FIELD_INSET: Pixels = px(2.);
 const FIELD_MIN: Pixels = px(128.);
-const RADIUS_ROW: f32 = 23.;
+pub(crate) const RADIUS_ROW: Pixels = px(23.);
 const RADIUS_TALL: f32 = 14.;
 // Deep enough for the shelf's sides to run behind the composer's corners at any radius.
-pub(crate) const SHELF_TUCK: Pixels = px(RADIUS_ROW);
+pub(crate) const SHELF_TUCK: Pixels = RADIUS_ROW;
 const MORPH: Duration = Duration::from_millis(200);
 const SEND_GAP: Pixels = px(4.);
 
@@ -130,7 +130,7 @@ impl Shape {
             }
         } else {
             Look {
-                radius: px(RADIUS_ROW),
+                radius: RADIUS_ROW,
                 height: ROW,
                 field: point(CONTROL + GAP + ROW_FIELD_INSET, -ROW),
             }

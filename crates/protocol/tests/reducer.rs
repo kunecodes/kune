@@ -278,6 +278,62 @@ fn a_suggestion_lasts_until_the_next_turn() {
 }
 
 #[test]
+fn subagents_keep_their_items_apart_until_their_session_ends() {
+    let mut state = ThreadState::new(THREAD);
+    let mut seq = Seq::ZERO;
+    let mut apply = |state: &mut ThreadState, event: ThreadEvent| {
+        seq = seq.next();
+        state.apply(seq, &event).unwrap();
+    };
+    let message = |n, status, text: &str| {
+        let kind = ItemKind::AssistantMessage { text: text.into() };
+        item(n, TURN_2, status, kind)
+    };
+    let call = item_id(1);
+    let subagent = Subagent {
+        call,
+        session_id: SESSION,
+        turn_id: TURN_2,
+        status: ItemStatus::InProgress,
+        started_at: at(1),
+        completed_at: None,
+    };
+    let of = |call, item| ThreadEvent::SubagentItem { call, item };
+
+    apply(
+        &mut state,
+        of(call, message(2, ItemStatus::Completed, "early")),
+    );
+    assert!(state.subagents.is_empty());
+
+    apply(&mut state, ThreadEvent::SubagentUpdated(subagent));
+    apply(&mut state, of(call, message(3, ItemStatus::InProgress, "")));
+    let delta = ThreadDelta::Text {
+        item_id: item_id(3),
+        text: "Looking".into(),
+    };
+    assert!(state.apply_delta(&delta));
+    assert!(state.items.is_empty());
+    assert_eq!(
+        state.subagent(call).unwrap().items,
+        [message(3, ItemStatus::InProgress, "Looking")]
+    );
+
+    apply(
+        &mut state,
+        ThreadEvent::SessionEnded {
+            session_id: SESSION,
+            reason: EndReason::Stopped,
+            at: at(9),
+        },
+    );
+    let ended = state.subagent(call).unwrap();
+    assert_eq!(ended.subagent.status, ItemStatus::Interrupted);
+    assert_eq!(ended.subagent.completed_at, Some(at(9)));
+    assert_eq!(ended.items[0].status, ItemStatus::Interrupted);
+}
+
+#[test]
 fn unknown_events_still_advance_the_seq() {
     let mut state = ThreadState::new(THREAD);
     state.apply(Seq(1), &ThreadEvent::Unknown).unwrap();

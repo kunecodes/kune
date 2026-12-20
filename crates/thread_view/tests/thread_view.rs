@@ -2019,7 +2019,7 @@ async fn the_project_picker_switches_branches_and_moves_the_draft(cx: &mut TestA
     let target = |cx: &mut VisualTestContext| {
         view.read_with(cx, |view, _| match view.target() {
             thread_view::ThreadTarget::Draft(project) => project.project,
-            thread_view::ThreadTarget::Thread(_) => panic!("still a draft"),
+            _ => panic!("still a draft"),
         })
     };
     assert_eq!(target(cx), setup.project.id);
@@ -2091,5 +2091,91 @@ async fn the_project_picker_switches_branches_and_moves_the_draft(cx: &mut TestA
         cx.debug_bounds("project-picker-card").is_none(),
         "a thread stays where it was started"
     );
+    setup.host.shutdown().await;
+}
+
+#[gpui::test]
+async fn a_subagents_row_opens_its_own_timeline(cx: &mut TestAppContext) {
+    let grep = ItemKind::ToolCall(ToolCall {
+        name: "Grep".into(),
+        title: "TODO".into(),
+        tool: ToolKind::Search,
+        input: serde_json::json!({ "pattern": "TODO" }),
+        output: Some("src/main.rs:1".into()),
+    });
+    let harness = FakeHarness::with_reply("Working")
+        .holding()
+        .delegating(vec![grep, assistant("Found one")]);
+    let (setup, view, store, thread_id, cx) = running_thread(harness, 3, cx).await;
+    let thread = cx.update(|_, cx| Client::local(cx).thread_ref(thread_id));
+    let (call, answer) = store.read_with(cx, |store, _| {
+        let state = &store.subagents()[0];
+        assert!(state.subagent.is_running());
+        (state.subagent.call, state.items[1].id)
+    });
+
+    let events = Rc::new(RefCell::new(Vec::new()));
+    let _subscription = cx.update(|_, cx| {
+        let events = events.clone();
+        cx.subscribe(&view, move |_, event: &ThreadViewEvent, _| {
+            events.borrow_mut().push(*event)
+        })
+    });
+    let row = wait_for_bounds(format!("subagent-{call}").leak(), cx);
+    let answer: &'static str = format!("answer-{answer}").leak();
+    assert!(
+        cx.debug_bounds(answer).is_none(),
+        "what a subagent says isn't the thread's"
+    );
+    assert!(cx.debug_bounds("project-picker-trigger").is_some());
+    cx.simulate_click(row.center(), Default::default());
+    cx.run_until_parked();
+    assert_eq!(
+        *events.borrow(),
+        [ThreadViewEvent::OpenSubagent(thread, call)]
+    );
+
+    let (subagent, cx) = cx.add_window_view(|window, cx| {
+        ThreadView::subagent(Client::local(cx), thread_id, call, window, cx)
+    });
+    let events = Rc::new(RefCell::new(Vec::new()));
+    let _subscription = cx.update(|_, cx| {
+        let events = events.clone();
+        cx.subscribe(&subagent, move |_, event: &ThreadViewEvent, _| {
+            events.borrow_mut().push(*event)
+        })
+    });
+    wait_for_bounds(answer, cx);
+    assert!(
+        cx.debug_bounds("project-picker-trigger").is_none(),
+        "a subagent takes no messages"
+    );
+    subagent.read_with(cx, |view, cx| {
+        assert_eq!(
+            view.target(),
+            thread_view::ThreadTarget::Subagent(thread, call)
+        );
+        assert_eq!(
+            view.subagent_title(cx).as_deref(),
+            Some(FakeHarness::SUBAGENT)
+        );
+        assert_eq!(view.subagent_status(cx), protocol::ThreadStatus::Running);
+    });
+    let breadcrumb = wait_for_bounds("breadcrumb-thread", cx);
+    cx.simulate_click(breadcrumb.center(), Default::default());
+    cx.run_until_parked();
+    assert_eq!(*events.borrow(), [ThreadViewEvent::OpenThread(thread)]);
+
+    subagent.update_in(cx, |view, window, cx| view.focus_composer(window, cx));
+    cx.simulate_input("Hello");
+    cx.simulate_keystrokes("enter");
+    cx.run_until_parked();
+    assert_eq!(user_texts(&store, cx), ["First"]);
+
+    interrupt(thread_id, cx).await;
+    cx.condition(&subagent, |view, cx| {
+        view.subagent_status(cx) == protocol::ThreadStatus::Idle
+    })
+    .await;
     setup.host.shutdown().await;
 }

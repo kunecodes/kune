@@ -10,6 +10,7 @@ mod motion;
 mod questions;
 mod secret;
 mod status;
+mod subagent_bar;
 mod thread_view;
 mod timeline;
 mod title;

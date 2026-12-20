@@ -4,10 +4,10 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     event::{HostEvent, ThreadDelta, ThreadEvent},
-    ids::{Seq, SessionId, ThreadId, Timestamp, TurnId},
+    ids::{ItemId, Seq, SessionId, ThreadId, Timestamp, TurnId},
     model::{
-        Approval, ContextUsage, HarnessInfo, Item, ItemKind, ItemStatus, Project, Session, Thread,
-        TurnOutcome, Usage,
+        Approval, ContextUsage, HarnessInfo, Item, ItemKind, ItemStatus, Project, Session,
+        Subagent, Thread, TurnOutcome, Usage,
     },
 };
 
@@ -70,6 +70,15 @@ pub struct ThreadState {
     // The latest `PromptSuggested`, until the next turn starts. Added in 0.23.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub suggestion: Option<Suggestion>,
+    // Kept apart from `items`, which hold only the calls that started them. Added in 0.27.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub subagents: Vec<SubagentState>,
+}
+
+#[derive(Clone, PartialEq, Debug, Serialize, Deserialize)]
+pub struct SubagentState {
+    pub subagent: Subagent,
+    pub items: Vec<Item>,
 }
 
 #[derive(Clone, PartialEq, Eq, Debug, Serialize, Deserialize)]
@@ -98,7 +107,18 @@ impl ThreadState {
             usage: Usage::default(),
             context: None,
             suggestion: None,
+            subagents: Vec::new(),
         }
+    }
+
+    pub fn subagent(&self, call: ItemId) -> Option<&SubagentState> {
+        (self.subagents.iter()).find(|state| state.subagent.call == call)
+    }
+
+    // Every item, the subagents' too.
+    pub fn all_items(&self) -> impl Iterator<Item = &Item> {
+        let subagents = self.subagents.iter().flat_map(|state| &state.items);
+        self.items.iter().chain(subagents)
     }
 
     /// Ignores duplicates (`seq` at or below the current one) and fails on a skipped `seq`.
@@ -119,9 +139,17 @@ impl ThreadState {
                     session.ended_at = Some(*at);
                     session.end_reason = Some(reason.clone());
                 }
-                for item in &mut self.items {
+                let subagents = self.subagents.iter_mut();
+                let items = subagents.flat_map(|state| &mut state.items);
+                for item in self.items.iter_mut().chain(items) {
                     if item.session_id == *session_id && item.status == ItemStatus::InProgress {
                         item.status = ItemStatus::Interrupted;
+                    }
+                }
+                for SubagentState { subagent, .. } in &mut self.subagents {
+                    if subagent.session_id == *session_id && subagent.is_running() {
+                        subagent.status = ItemStatus::Interrupted;
+                        subagent.completed_at = Some(*at);
                     }
                 }
                 self.pending_approvals
@@ -188,6 +216,21 @@ impl ThreadState {
                     });
                 }
             }
+            ThreadEvent::SubagentUpdated(subagent) => {
+                let call = subagent.call;
+                match find_mut(&mut self.subagents, |s| s.subagent.call == call) {
+                    Some(state) => state.subagent = *subagent,
+                    None => self.subagents.push(SubagentState {
+                        subagent: *subagent,
+                        items: Vec::new(),
+                    }),
+                }
+            }
+            ThreadEvent::SubagentItem { call, item } => {
+                if let Some(state) = find_mut(&mut self.subagents, |s| s.subagent.call == *call) {
+                    upsert(&mut state.items, item.clone(), |i| i.id);
+                }
+            }
             ThreadEvent::Unknown => {}
         }
         Ok(())
@@ -201,7 +244,11 @@ impl ThreadState {
             ThreadDelta::ToolOutput { item_id, chunk } => (item_id, chunk),
             ThreadDelta::Unknown => return false,
         };
-        let Some(item) = find_mut(&mut self.items, |i| i.id == *item_id) else {
+        let is_it = |item: &Item| item.id == *item_id;
+        let found = find_mut(&mut self.items, is_it).or_else(|| {
+            (self.subagents.iter_mut().rev()).find_map(|state| find_mut(&mut state.items, is_it))
+        });
+        let Some(item) = found else {
             return false;
         };
         if item.status != ItemStatus::InProgress {

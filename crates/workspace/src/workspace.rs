@@ -5,7 +5,7 @@ use gpui::{
     App, AppContext, Context, Entity, EntityId, EventEmitter, FocusHandle, Global,
     InteractiveElement, IntoElement, ParentElement, Render, Styled, Subscription, Window, div, px,
 };
-use protocol::{DeviceId, FileRoot, HarnessId, HostPath};
+use protocol::{DeviceId, FileRoot, HarnessId, HostPath, ItemId};
 use settings::{SavedTab, Settings, TabsState};
 use thread_view::{ThreadTarget, ThreadView, ThreadViewEvent};
 use ui::{Color, Text, TextSize};
@@ -17,12 +17,14 @@ const HISTORY_LIMIT: usize = 50;
 pub enum Location {
     Thread(ThreadRef),
     Draft(ProjectRef),
+    // A thread's subagent, by the call that started it.
+    Subagent(ThreadRef, ItemId),
 }
 
 impl Location {
     pub fn host(&self) -> DeviceId {
         match self {
-            Location::Thread(thread) => thread.host,
+            Location::Thread(thread) | Location::Subagent(thread, _) => thread.host,
             Location::Draft(project) => project.host,
         }
     }
@@ -36,6 +38,8 @@ pub struct Tab {
     view: Entity<ThreadView>,
     /// Kept while the tab shows something else, so going back to it keeps what you typed.
     draft: Option<Entity<ThreadView>>,
+    // The thread, kept the same way while the tab shows one of its subagents.
+    thread: Option<Entity<ThreadView>>,
     back: Vec<Location>,
     forward: Vec<Location>,
 }
@@ -67,6 +71,7 @@ fn location_of(view: &Entity<ThreadView>, cx: &App) -> Location {
     match view.read(cx).target() {
         ThreadTarget::Thread(id) => Location::Thread(id),
         ThreadTarget::Draft(id) => Location::Draft(id),
+        ThreadTarget::Subagent(id, call) => Location::Subagent(id, call),
     }
 }
 
@@ -192,7 +197,7 @@ impl Workspace {
     pub fn active_thread(&self, cx: &App) -> Option<ThreadRef> {
         match self.active_location(cx)? {
             Location::Thread(thread) => Some(thread),
-            Location::Draft(_) => None,
+            Location::Draft(_) | Location::Subagent(..) => None,
         }
     }
 
@@ -209,10 +214,10 @@ impl Workspace {
         self.tabs.len() > 1
             || self
                 .tab(id)
-                .is_some_and(|tab| matches!(tab.location(cx), Location::Thread(_)))
+                .is_some_and(|tab| !matches!(tab.location(cx), Location::Draft(_)))
     }
 
-    /// Activates the thread's tab if one is open; otherwise shows it in the active tab, or in
+    /// Activates the thread's tab if one is open, leaving its subagent if it shows one; otherwise shows it in the active tab, or in
     /// a new tab with `new_tab`.
     pub fn open_thread(
         &mut self,
@@ -225,12 +230,40 @@ impl Workspace {
         if Client::for_host(thread.host, cx).is_none() {
             return;
         }
+        let shows_subagent =
+            |tab: &Tab| matches!(tab.location(cx), Location::Subagent(of, _) if of == thread);
         if let Some(ix) = self.index_of(to, cx) {
             self.activate(ix, window, cx);
+        } else if let Some(ix) = (self.active_index())
+            .filter(|ix| shows_subagent(&self.tabs[*ix]))
+            .or_else(|| self.tabs.iter().position(shows_subagent))
+        {
+            self.activate(ix, window, cx);
+            match self.tabs[ix].back.last() == Some(&to) {
+                true => self.go_back(window, cx),
+                false => self.navigate(to, window, cx),
+            }
         } else if new_tab || self.active.is_none() {
             self.open_tab(to, window, cx);
         } else {
             self.navigate(to, window, cx);
+        }
+    }
+
+    // Activates the tab showing the subagent if there is one; otherwise shows it in the active
+    // tab, from where back leads to its thread.
+    pub fn open_subagent(
+        &mut self,
+        thread: ThreadRef,
+        call: ItemId,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let to = Location::Subagent(thread, call);
+        match self.index_of(to, cx) {
+            Some(ix) => self.activate(ix, window, cx),
+            None if self.active.is_none() => self.open_tab(to, window, cx),
+            None => self.navigate(to, window, cx),
         }
     }
 
@@ -389,20 +422,21 @@ impl Workspace {
             id,
             view,
             draft: None,
+            thread: None,
             back: Vec::new(),
             forward: Vec::new(),
         });
         id
     }
 
-    /// Swaps the tab's view for one showing `to`, keeping a draft it leaves.
+    /// Swaps the tab's view for one showing `to`, keeping a draft it leaves, or a thread it
+    /// leaves for one of its subagents.
     fn show(&mut self, ix: usize, to: Location, window: &mut Window, cx: &mut Context<Self>) {
         let follow = self.tabs[ix].has_focus(window, cx);
-        let draft = &mut self.tabs[ix].draft;
-        let kept = draft
-            .as_ref()
-            .is_some_and(|draft| location_of(draft, cx) == to);
-        let view = match draft.take_if(|_| kept) {
+        let tab = &mut self.tabs[ix];
+        let is_it = |view: &mut Entity<ThreadView>| location_of(view, cx) == to;
+        let kept = (tab.draft.take_if(is_it)).or_else(|| tab.thread.take_if(is_it));
+        let view = match kept {
             Some(view) => view,
             None => match self.create_view(to, window, cx) {
                 Some(view) => view,
@@ -410,13 +444,20 @@ impl Workspace {
             },
         };
         let old = std::mem::replace(&mut self.tabs[ix].view, view);
-        match location_of(&old, cx) {
-            Location::Draft(_) => {
-                if let Some(stale) = self.tabs[ix].draft.replace(old) {
-                    self.release(&stale);
-                }
-            }
-            Location::Thread(_) => self.release(&old),
+        let subagent_of = match to {
+            Location::Subagent(thread, _) => Some(Location::Thread(thread)),
+            _ => None,
+        };
+        let from = location_of(&old, cx);
+        let tab = &mut self.tabs[ix];
+        let left = (tab.thread).take_if(|thread| Some(location_of(thread, cx)) != subagent_of);
+        let stale = match from {
+            Location::Draft(_) => tab.draft.replace(old),
+            _ if Some(from) == subagent_of => tab.thread.replace(old),
+            _ => Some(old),
+        };
+        for view in left.into_iter().chain(stale) {
+            self.release(&view);
         }
         if follow {
             self.tabs[ix].focus(window, cx);
@@ -434,6 +475,9 @@ impl Workspace {
             Location::Thread(thread) => {
                 cx.new(|cx| ThreadView::new(client, thread.thread, window, cx))
             }
+            Location::Subagent(thread, call) => {
+                cx.new(|cx| ThreadView::subagent(client, thread.thread, call, window, cx))
+            }
             Location::Draft(project) => {
                 let settings = cx.settings();
                 let harness = HarnessId::new(settings.default_harness.clone());
@@ -443,7 +487,12 @@ impl Workspace {
                 })
             }
         };
-        let subscription = cx.subscribe(&view, Self::on_view_event);
+        let mut subscription = cx.subscribe_in(&view, window, Self::on_view_event);
+        // Its title and status come from the view, for the tab bar.
+        if let Location::Subagent(..) = location {
+            let observing = cx.observe(&view, |_, _, cx| cx.notify());
+            subscription = Subscription::join(subscription, observing);
+        }
         self.view_subscriptions
             .insert(view.entity_id(), subscription);
         Some(view)
@@ -455,10 +504,20 @@ impl Workspace {
 
     fn on_view_event(
         &mut self,
-        view: Entity<ThreadView>,
-        _: &ThreadViewEvent,
+        view: &Entity<ThreadView>,
+        event: &ThreadViewEvent,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        match *event {
+            ThreadViewEvent::OpenSubagent(thread, call) => {
+                return self.open_subagent(thread, call, window, cx);
+            }
+            ThreadViewEvent::OpenThread(thread) => {
+                return self.open_thread(thread, false, window, cx);
+            }
+            ThreadViewEvent::Created { .. } | ThreadViewEvent::Moved => {}
+        }
         let active = self
             .active_tab()
             .is_some_and(|tab| tab.view.entity_id() == view.entity_id());
@@ -527,8 +586,8 @@ impl Workspace {
         self.tabs = kept;
         for tab in closed {
             self.release(&tab.view);
-            if let Some(draft) = &tab.draft {
-                self.release(draft);
+            for kept in tab.draft.iter().chain(&tab.thread) {
+                self.release(kept);
             }
         }
         let changed = next != self.active;
@@ -582,7 +641,7 @@ impl Workspace {
     fn project_of(&self, tab: &Tab, cx: &App) -> Option<ProjectRef> {
         match tab.location(cx) {
             Location::Draft(project) => Some(project),
-            Location::Thread(thread) => {
+            Location::Thread(thread) | Location::Subagent(thread, _) => {
                 let client = tab.view.read(cx).client();
                 let store = client.host_store().read(cx);
                 Some(client.project_ref(store.thread(thread.thread)?.project_id))
@@ -674,6 +733,15 @@ impl Workspace {
                     host_id,
                 } => (host(host_id).zip(project_id.parse().ok()))
                     .map(|(host, project)| Location::Draft(ProjectRef { host, project })),
+                SavedTab::Subagent {
+                    thread_id,
+                    call_id,
+                    host_id,
+                } => (host(host_id).zip(thread_id.parse().ok()))
+                    .zip(call_id.parse().ok())
+                    .map(|((host, thread), call)| {
+                        Location::Subagent(ThreadRef { host, thread }, call)
+                    }),
                 SavedTab::Unknown => None,
             };
             let Some(location) = location else {
@@ -726,6 +794,11 @@ impl Workspace {
                     project_id: project.project.to_string(),
                     host_id: host_id(project.host),
                 },
+                Location::Subagent(thread, call) => SavedTab::Subagent {
+                    thread_id: thread.thread.to_string(),
+                    call_id: call.to_string(),
+                    host_id: host_id(thread.host),
+                },
             })
             .collect();
         let state = TabsState {
@@ -747,7 +820,9 @@ fn exists(location: Location, cx: &App) -> bool {
         return true;
     }
     match location {
-        Location::Thread(thread) => store.thread(thread.thread).is_some(),
+        Location::Thread(thread) | Location::Subagent(thread, _) => {
+            store.thread(thread.thread).is_some()
+        }
         Location::Draft(project) => store.project(project.project).is_some(),
     }
 }

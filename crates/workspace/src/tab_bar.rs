@@ -595,6 +595,18 @@ fn tab_infos(workspace: &Entity<Workspace>, cx: &App) -> Vec<TabInfo> {
                         None,
                     ),
                 },
+                Location::Subagent(thread, _) => {
+                    let view = tab.view().read(cx);
+                    let thread = store.thread(thread.thread);
+                    let title = view.subagent_title(cx).unwrap_or_else(|| "Subagent".into());
+                    let tooltip = match thread {
+                        Some(thread) => format!("{} / {title}", thread.title).into(),
+                        None => title.clone(),
+                    };
+                    let status =
+                        thread.map(|thread| (view.subagent_status(cx), thread.harness.clone()));
+                    (title, tooltip, status)
+                }
                 Location::Draft(project) => {
                     let tooltip = match store.project(project.project) {
                         Some(project) => format!("New thread in {}", project.name).into(),

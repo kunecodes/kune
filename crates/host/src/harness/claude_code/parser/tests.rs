@@ -34,6 +34,8 @@ const INTERRUPT: Fixture = fixture!("interrupt");
 const INTERRUPT_APPROVAL: Fixture = fixture!("interrupt_approval");
 const ERROR: Fixture = fixture!("error");
 const RESUME: Fixture = fixture!("resume");
+const SUBAGENT: Fixture = fixture!("subagent");
+const SUBAGENT_BACKGROUND: Fixture = fixture!("subagent_background");
 
 // A recording replayed through the parser, playing Kune's side from the recorded stdin.
 struct Replay {
@@ -281,6 +283,12 @@ fn labels(outputs: &[HarnessOutput]) -> Vec<String> {
                 }
                 // Checked in `context_follows_each_api_call`.
                 ThreadEvent::ContextUpdated { .. } => continue,
+                ThreadEvent::SubagentUpdated(subagent) => {
+                    format!("subagent {:?}", subagent.status)
+                }
+                ThreadEvent::SubagentItem { item, .. } => {
+                    format!("subagent {} {:?}", kind(item), item.status)
+                }
                 other => format!("{other:?}"),
             },
             HarnessOutput::GeneratedImage { .. } => "image".into(),
@@ -435,6 +443,165 @@ fn each_fixture_produces_the_expected_events() {
     );
 }
 
+#[test]
+fn a_subagent_has_its_own_timeline() {
+    let replay = replay(&SUBAGENT, None);
+    assert_settled(&replay);
+    assert_eq!(
+        labels(&replay.outputs),
+        [
+            &USER_TURN[..],
+            &["session_info id model", "started tool Agent"],
+            &["subagent InProgress", "subagent user Completed"],
+            &["subagent tool Read InProgress"],
+            &["subagent tool Read Completed"],
+            &["subagent assistant Completed", "subagent Completed"],
+            &["completed tool Agent"],
+            &REPLY,
+            &["turn_completed Completed"],
+        ]
+        .concat()
+    );
+    let (item, call) = replay.tool_calls()[0];
+    assert_eq!(call.title, "Find the magic word");
+    let [subagent] = &replay.state.subagents[..] else {
+        panic!("{:?}", replay.state.subagents);
+    };
+    assert_eq!(subagent.subagent.call, item.id);
+    let prompt = call.input["prompt"].as_str().unwrap();
+    assert!(
+        matches!(&subagent.items[0].kind, ItemKind::UserMessage { content }
+            if *content == [ContentBlock::Text { text: prompt.into() }])
+    );
+    let turn_id = Some(subagent.subagent.turn_id);
+    assert!(subagent.items.iter().all(|item| item.turn_id == turn_id));
+    assert!(
+        replay
+            .state
+            .items
+            .iter()
+            .all(|item| item.turn_id != turn_id)
+    );
+}
+
+#[test]
+fn a_background_subagent_works_on_after_its_call() {
+    let replay = replay(&SUBAGENT_BACKGROUND, None);
+    assert_settled(&replay);
+    let labels = labels(&replay.outputs);
+    let at = |label: &str| labels.iter().position(|l| l == label).expect(label);
+    assert!(at("subagent InProgress") < at("completed tool Agent"));
+    assert!(at("completed assistant") < at("subagent tool Read InProgress"));
+    assert!(at("subagent tool Read Completed") < at("subagent reasoning Completed"));
+    assert!(at("subagent assistant Completed") < at("subagent Completed"));
+    let [subagent] = &replay.state.subagents[..] else {
+        panic!("{:?}", replay.state.subagents);
+    };
+    assert_eq!(subagent.items.len(), 4);
+    assert_eq!(replay.assistant_texts().len(), 2);
+}
+
+fn delegating(background: bool) -> Parser {
+    let mut parser = Parser::new(SessionId::generate(), None);
+    let call =
+        json!({ "type": "tool_use", "id": "a", "name": "Agent", "input": { "prompt": "Go" } });
+    parser.line(&message(None, "m1", call));
+    let started = json!({
+        "type": "system",
+        "subtype": "task_started",
+        "tool_use_id": "a",
+        "is_backgrounded": background,
+    });
+    parser.line(&started.to_string());
+    parser
+}
+
+fn message(parent: Option<&str>, id: &str, block: Value) -> String {
+    json!({
+        "type": "assistant",
+        "parent_tool_use_id": parent,
+        "message": { "id": id, "content": [block] },
+    })
+    .to_string()
+}
+
+#[test]
+fn the_turns_end_stops_only_what_it_waited_for() {
+    let result = json!({ "type": "result", "subtype": "error", "is_error": true }).to_string();
+    let call =
+        json!({ "type": "tool_use", "id": "b", "name": "Bash", "input": { "command": "ls" } });
+
+    let mut parser = delegating(false);
+    parser.line(&message(Some("a"), "m2", call.clone()));
+    assert_eq!(
+        labels(&parser.line(&result).outputs),
+        [
+            "completed tool Agent Failed",
+            "subagent tool Bash Failed",
+            "subagent Failed",
+            "turn_completed Failed"
+        ]
+    );
+
+    let mut parser = delegating(true);
+    parser.line(&message(Some("a"), "m2", call));
+    assert_eq!(
+        labels(&parser.line(&result).outputs),
+        ["completed tool Agent Failed", "turn_completed Failed"]
+    );
+    let late = json!({ "type": "text", "text": "done" });
+    let late = parser.line(&message(Some("a"), "m3", late));
+    assert_eq!(labels(&late.outputs), ["subagent assistant Completed"]);
+    let stopped = json!({
+        "type": "system",
+        "subtype": "task_notification",
+        "tool_use_id": "a",
+        "status": "stopped",
+    });
+    assert_eq!(
+        labels(&parser.line(&stopped.to_string()).outputs),
+        ["subagent tool Bash Interrupted", "subagent Interrupted"]
+    );
+}
+
+#[test]
+fn subagents_start_their_own_and_ask_for_their_calls() {
+    let mut parser = delegating(false);
+    let call = json!({ "type": "tool_use", "id": "b", "name": "Agent", "input": {} });
+    let outputs = parser.line(&message(Some("a"), "m2", call)).outputs;
+    let nested = match &outputs[..] {
+        [HarnessOutput::Event(ThreadEvent::SubagentItem { item, .. })] => item.id,
+        other => panic!("{other:?}"),
+    };
+    let call =
+        json!({ "type": "tool_use", "id": "c", "name": "Bash", "input": { "command": "ls" } });
+    let outputs = parser.line(&message(Some("b"), "m3", call)).outputs;
+    let asking = match &outputs[..] {
+        [
+            HarnessOutput::Event(ThreadEvent::SubagentUpdated(subagent)),
+            HarnessOutput::Event(ThreadEvent::SubagentItem { call, item }),
+        ] => {
+            assert_eq!((subagent.call, *call), (nested, nested));
+            item.id
+        }
+        other => panic!("{other:?}"),
+    };
+    let request = json!({
+        "type": "control_request",
+        "request_id": "r",
+        "request": {
+            "subtype": "can_use_tool",
+            "tool_name": "Bash",
+            "input": { "command": "ls" },
+            "tool_use_id": "c",
+        },
+    });
+    let outputs = parser.line(&request.to_string()).outputs;
+    assert!(matches!(&outputs[..],
+        [HarnessOutput::Event(ThreadEvent::ApprovalRequested(approval))]
+            if approval.item_id == Some(asking)));
+}
+
 fn assert_settled(replay: &Replay) {
     assert!(replay.deltas_applied, "a delta missed its item");
     assert!(replay.state.active_turn.is_none());
@@ -447,6 +614,13 @@ fn assert_settled(replay: &Replay) {
             .all(|i| i.status != ItemStatus::InProgress),
         "{:#?}",
         replay.state.items
+    );
+    assert!(
+        replay
+            .state
+            .subagents
+            .iter()
+            .all(|s| !s.subagent.is_running())
     );
 }
 

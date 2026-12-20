@@ -2,11 +2,15 @@ use std::ops::{AddAssign, Range};
 
 use diff::Diff;
 use protocol::{
-    HarnessId, Item, ItemKind, ItemStatus, ThreadStatus, Timestamp, ToolCall, ToolKind,
+    HarnessId, Item, ItemKind, ItemStatus, SubagentState, ThreadStatus, Timestamp, ToolCall,
+    ToolKind,
 };
 use serde_json::Value;
 
 use crate::attachments::ImageRef;
+
+// Characters of a subagent's preview; wider than a row shows.
+const PREVIEW: usize = 300;
 
 /// Lines a call added and removed.
 #[derive(Clone, Copy, Default, PartialEq, Eq, Debug)]
@@ -573,6 +577,56 @@ fn tool_name(name: &str) -> String {
     }
 }
 
+// The last thing a subagent said; while it works, what it does now.
+pub(crate) fn subagent_preview(state: &SubagentState, root: Option<&str>) -> String {
+    let running = state.subagent.is_running();
+    let last = state.items.iter().rev().find_map(|item| match &item.kind {
+        ItemKind::AssistantMessage { text } if !text.trim().is_empty() => Some(plain(text)),
+        ItemKind::Error { message } => Some(plain(message)),
+        ItemKind::Reasoning { .. } if running => Some("Thinking".to_owned()),
+        ItemKind::ToolCall(call) if running => Some(step(call, item.status, root)),
+        _ => None,
+    });
+    last.unwrap_or_else(|| {
+        let text = match state.subagent.status {
+            ItemStatus::InProgress => "Starting",
+            ItemStatus::Completed => "Done",
+            ItemStatus::Failed => "Failed",
+            ItemStatus::Interrupted | ItemStatus::Unknown => "Stopped",
+        };
+        text.to_owned()
+    })
+}
+
+// A call as its row words it, like "Reading main.rs".
+fn step(call: &ToolCall, status: ItemStatus, root: Option<&str>) -> String {
+    let (live, done, target) = match kune_tool(call).or_else(|| codex_step(call)) {
+        Some(wording) => (wording.live, wording.done, wording.target),
+        None => {
+            let (live, done) = verbs(call.tool);
+            let target = match (call.tool, path_of(call)) {
+                (ToolKind::Read | ToolKind::Edit | ToolKind::Write, Some(path)) => {
+                    split_path(&path, root).1
+                }
+                _ => title(call),
+            };
+            (live, done, target)
+        }
+    };
+    let verb = match status {
+        ItemStatus::InProgress => live,
+        _ => done,
+    };
+    plain(&format!("{verb} {target}"))
+}
+
+// On one line, without the markdown that would show as its marks; only as much as a row fits.
+fn plain(text: &str) -> String {
+    let start: String = text.chars().take(PREVIEW).collect();
+    let start = start.replace("**", "").replace('`', "");
+    (start.split_whitespace().collect::<Vec<_>>()).join(" ")
+}
+
 /// What a row's copy button copies, with its tooltip.
 pub(crate) fn copy_text(call: &ToolCall) -> Option<(&'static str, String)> {
     match call.tool {
@@ -889,6 +943,40 @@ mod tests {
             input,
             output: None,
         }
+    }
+
+    #[test]
+    fn a_subagents_preview_is_what_it_does_then_what_it_said() {
+        use protocol::{ItemId, SessionId, Subagent, TurnId};
+
+        let session = SessionId::generate();
+        let subagent = Subagent::new(ItemId::generate(), session, TurnId::generate());
+        let mut state = SubagentState {
+            subagent,
+            items: Vec::new(),
+        };
+        let preview = |state: &SubagentState| subagent_preview(state, Some("/repo"));
+        assert_eq!(preview(&state), "Starting");
+        let add = |state: &mut SubagentState, status, kind| {
+            let item = Item::new(session, Some(subagent.turn_id), status, kind);
+            state.items.push(item);
+        };
+        let text = "**Found** it:\n\n- `main.rs`".into();
+        let said = ItemKind::AssistantMessage { text };
+        add(&mut state, ItemStatus::Completed, said);
+        let read = call(
+            ToolKind::Read,
+            "Read",
+            json!({ "file_path": "/repo/src/main.rs" }),
+        );
+        add(&mut state, ItemStatus::InProgress, ItemKind::ToolCall(read));
+        assert_eq!(preview(&state), "Reading main.rs");
+        state.items[1].status = ItemStatus::Completed;
+        assert_eq!(preview(&state), "Read main.rs");
+        state.subagent = subagent.finished(ItemStatus::Completed);
+        assert_eq!(preview(&state), "Found it: - main.rs");
+        state.items.clear();
+        assert_eq!(preview(&state), "Done");
     }
 
     #[test]

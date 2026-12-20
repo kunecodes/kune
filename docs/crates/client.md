@@ -108,7 +108,7 @@ cx.subscribe(&host_store, |this, _, event, cx| {
 
 - `Client::open_thread(thread_id, cx)` returns the open store for that thread if there is one (the `Client` keeps a `ThreadId → WeakEntity` map), so two views of a thread share it. Otherwise it makes one and, if connected, subscribes with `since: None`.
 - The store's `on_release` sends `Unsubscribe` once the last handle is dropped, so subscriptions follow what's on screen. While disconnected nothing is sent: the next `Welcome` only resubscribes stores that are still open.
-- Read methods: `thread_id()`, `items()`, `pending_approvals()`, `sessions()`, `active_turn()`, `interrupted_turns()` (IDs of turns that ended with an interrupted outcome), `usage()` (summed over completed turns), `context()` (the latest `ContextUsage`, `None` until the harness reports one), `suggestion()` (the agent's guess at the next message, after its last turn), `is_loading()` (true until the first snapshot).
+- Read methods: `thread_id()`, `items()`, `pending_approvals()`, `sessions()`, `active_turn()`, `interrupted_turns()` (IDs of turns that ended with an interrupted outcome), `usage()` (summed over completed turns), `context()` (the latest `ContextUsage`, `None` until the harness reports one), `suggestion()` (the agent's guess at the next message, after its last turn), `is_loading()` (true until the first snapshot), `subagents()` / `subagent(call)` (a `SubagentState`: how it's doing and its own items), `subagent_call(call)` (the `ToolCall` that started it, the thread's or another subagent's).
 - Applies `ThreadSnapshot`, `ThreadEvent` (`ThreadState::apply`) and `ThreadDelta` (`apply_delta`). A `Gap` resubscribes with `since: Some(state.seq)` (the host replaces the old subscription); further gaps are ignored until an event applies or a snapshot arrives, since events still in flight from the old subscription would gap too. Events before the first snapshot are ignored: a snapshot is on its way, and anything earlier is left over from an older subscription.
 - Every change calls `cx.notify()`, including once per delta. Within a read-loop batch (see step 4 of the connection loop) GPUI merges them so observers run once per batch.
 
@@ -119,6 +119,7 @@ cx.subscribe(&host_store, |this, _, event, cx| {
 - `Reset` after a snapshot.
 - `ItemsInserted { range }` when an `ItemStarted`/`ItemCompleted` appends.
 - `ItemChanged { index }` when one replaces an existing item, for each delta that changed an item, and for each in-progress item a `SessionEnded` interrupts.
+- `Subagent { call, change: SubagentChange }` for a subagent: `Status` when it starts, finishes or starts again, or `ItemsInserted { range }` / `ItemChanged { index }` into its own items. The first three are only ever about the thread's.
 
 Indices are found from the end of `items()`, like the reducer, so streaming stays cheap. Changes to approvals, turns, sessions and usage only notify.
 
@@ -127,6 +128,7 @@ cx.subscribe(&store, |this, _, event, cx| match event {
     ThreadStoreEvent::Reset => this.list.reset(count),
     ThreadStoreEvent::ItemsInserted { range } => this.list.splice(range.start..range.start, range.len()),
     ThreadStoreEvent::ItemChanged { index } => this.list.splice(*index..*index + 1, 1),
+    ThreadStoreEvent::Subagent { .. } => {}
 })
 .detach();
 ```
@@ -154,6 +156,7 @@ Unit tests drive the `Client` with a `FakeTransport` that hands out channel pair
   - the splice events for inserts, updates and deltas (none for a finished item)
   - deltas to two streaming items getting their own indices
   - a session ending
+  - a subagent's events naming it, with indices into its own items
   - resubscribing once per gap
 
 Integration tests (`tests/host.rs`) run the `Client` against a real `Host` with a `FakeHarness`, over an in-process transport like the app's:

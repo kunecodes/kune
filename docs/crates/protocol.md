@@ -25,7 +25,7 @@ The common types are re-exported at the crate root.
 - `PublicKey`: raw 32-byte X25519 key. `from_bytes`, `as_bytes`; `Display`, `FromStr` and serde use lowercase hex.
 - `Seq(u64)`: position in a stream. The first event is `Seq(1)`; `Seq::ZERO` means none yet. `next()`.
 - `Timestamp(i64)`: unix millis. `now()`.
-- `ProtocolVersion { major, minor }`, `CURRENT = 0.26`. `is_compatible` only compares majors; `check` returns the `VersionMismatch` error the host puts in `Rejected`.
+- `ProtocolVersion { major, minor }`, `CURRENT = 0.27`. `is_compatible` only compares majors; `check` returns the `VersionMismatch` error the host puts in `Rejected`.
 
 ## Model
 
@@ -42,6 +42,7 @@ The common types are re-exported at the crate root.
 - `ProjectIcon { media_type, data }`: an image file from a project's folder (favicon, logo, app icon); `data` is base64.
 - `Project`, `Thread` (+ `Worktree`, `ThreadStatus`, its `config: RunConfig`, `pinned_at: Option<Timestamp>`: when it was pinned to the top of its project, and `parent: Option<ThreadId>`: the thread whose agent started it with Kune's `start_thread` tool; both left out when `None`), `Session` (+ `EndReason`). `Session::harness_session_id` is the harness's own ID, e.g. Claude's `--resume` ID.
 - `Item { id, session_id, turn_id, status, created_at, completed_at, kind }`: one timeline entry. `completed_at` is set by the host when the item completes (`None` while in progress, for items an ended session cut short, and for items stored before 0.3); it's left out of the JSON when `None`. `Item::new(session_id, turn_id, status, kind)` makes one with a fresh ID, created now. `ItemKind`: `UserMessage { content }`, `AssistantMessage { text }`, `Reasoning { text }`, `ToolCall(ToolCall)`, `Error { message }`, `Compaction(Compaction)`.
+- `Subagent { call, session_id, turn_id, status, started_at, completed_at }`: an agent the thread's agent started with a tool call. `call` is that call's `ItemId` and names the subagent; `turn_id` is the turn of its own items, never one of the thread's, and a subagent sent more work starts another. `Subagent::new(call, session_id, turn_id)`, `.finished(status)`, `.is_running()`.
 - `Compaction { trigger, tokens_before, tokens_after }` (`#[serde(default)]`): the harness summarizing the conversation to free its context. In progress while it runs, completed with `trigger` (`CompactionTrigger`: `Auto`, `Manual`) the context before, and the harness's own count after if it has one; completed again (same ID) with `tokens_after` once the next model call measures it.
 - `ToolCall { name, title, tool: ToolKind, input, output }`. `ToolKind` is the UI category; unknown kinds decode to `Other`.
 - `ContentBlock`: `Text`, `Image { media_type, data }` (base64), `FileRef { path }`, `Attachment(Attachment)`, `Skill { name }` (one of the harness's skills, for it to use; each harness writes it its own way).
@@ -56,7 +57,7 @@ The common types are re-exported at the crate root.
 ## Streams
 
 - **Host stream** (`HostEvent`): the sidebar and the providers. `ProjectAdded`/`Updated`/`Removed`, `ThreadCreated`/`Updated`/`Removed`, `HarnessUpdated(HarnessInfo)`. Updates carry the whole `Project`, `Thread` or `HarnessInfo`. No `Seq`: subscribing gets a `HostSnapshot`, then live events.
-- **Thread stream** (`ThreadEvent`), one per thread and persisted with its `Seq`: `SessionStarted`/`Ended`, `TurnStarted`/`Completed`, `ItemStarted`/`Completed`, `ApprovalRequested`/`Resolved`, `ContextUpdated { session_id, context }` (the harness's report of its context window, whenever it changes; any harness can send it), `PromptSuggested { turn_id, text }` (the agent's guess at the user's next message, after the turn it follows). The `Seq` is per thread, not per session, so one thread's history is one ordered log across harness restarts.
+- **Thread stream** (`ThreadEvent`), one per thread and persisted with its `Seq`: `SessionStarted`/`Ended`, `TurnStarted`/`Completed`, `ItemStarted`/`Completed`, `ApprovalRequested`/`Resolved`, `ContextUpdated { session_id, context }` (the harness's report of its context window, whenever it changes; any harness can send it), `PromptSuggested { turn_id, text }` (the agent's guess at the user's next message, after the turn it follows), `SubagentUpdated(Subagent)` (one started, finished or started again) and `SubagentItem { call, item }` (an item of that subagent, whole, whenever it changes). The `Seq` is per thread, not per session, so one thread's history is one ordered log across harness restarts.
 - **Deltas** (`ThreadDelta`): `Text { item_id, text }` and `ToolOutput { item_id, chunk }`. Ephemeral: no `Seq`, never stored. The `ItemCompleted` that follows has the full content. Hosts merge consecutive deltas for one item (`ThreadDelta::merge`) before sending them, so a client may get fewer, larger deltas than the harness produced.
 
 ## Messages
@@ -90,6 +91,7 @@ Client-chosen IDs (`CreateThread.thread_id`, `SendMessage.message_id`, both opti
 
 ### Version history
 
+- **0.27**: `ThreadEvent::SubagentUpdated` / `SubagentItem`, `Subagent`, `SubagentState`, `ThreadState.subagents` (`#[serde(default)]`, left out when empty). An older client reads the events as `Unknown` and shows only the call; an older host sends none.
 - **0.26**: `ListBranches`, `SwitchBranch`, `CreateBranch`, `Reply::Branches`, `Stream::Git`, `HostMessage::GitHead`. An older host answers the commands `Unsupported` and ignores the subscription, so no branch shows.
 - **0.25**: `Command::GetImage`, `Reply::Image`. An older host answers `Unsupported`, and the image's alt text shows instead.
 - **0.24**: `Command::ProvideSecret`, `Secret`, `SecretRequest`, `Approval.secret` (`#[serde(default)]`, left out when `None`). An older client shows an ordinary approval, which it can only deny.
@@ -126,14 +128,16 @@ Client-chosen IDs (`CreateThread.thread_id`, `SendMessage.message_id`, both opti
 
 ## State and reducer
 
-`HostState { projects, threads, harnesses }` and `ThreadState { thread_id, seq, sessions, items, pending_approvals, active_turn, usage, context, suggestion }` are both the client's model and the snapshots the host sends. The host and clients run the same code:
+`HostState { projects, threads, harnesses }` and `ThreadState { thread_id, seq, sessions, items, pending_approvals, active_turn, usage, context, suggestion, subagents }` are both the client's model and the snapshots the host sends. The host and clients run the same code:
 
 - `HostState::apply(&event)`: applies the event as it is. `harnesses` comes with a snapshot; `HarnessUpdated` replaces one by ID (or adds it at the end).
 - `ThreadState::apply(seq, &event) -> Result<(), Gap>`: `seq <= self.seq` is a duplicate and is ignored; `self.seq + 1` is applied; anything else returns `Gap { expected, got }` and leaves the state alone.
-- `ThreadState::new(thread_id)`, `ThreadState::apply_delta(&delta) -> bool`: appends to the matching item if it's in progress and of the right kind (text to an assistant message or reasoning item, chunks to a tool call's `output`). Deltas for unknown or finished items are dropped.
+- `ThreadState::new(thread_id)`, `ThreadState::apply_delta(&delta) -> bool`: appends to the matching item if it's in progress and of the right kind (text to an assistant message or reasoning item, chunks to a tool call's `output`), the thread's or a subagent's. Deltas for unknown or finished items are dropped.
+- `ThreadState::subagent(call)`; `all_items()`: the thread's items, then every subagent's.
 - Rules:
   - `ItemStarted`/`ItemCompleted` replace the item with the same ID, or append it. Same for sessions, approvals, projects and threads.
-  - `SessionEnded` sets the session's `ended_at` and `end_reason`, marks its in-progress items `Interrupted`, drops its pending approvals, and clears `active_turn` if it belonged to that session.
+  - `SubagentUpdated` adds or replaces the `SubagentState { subagent, items }` of its call. `SubagentItem` upserts into that one's `items`, never the thread's; one for an unknown subagent is dropped.
+  - `SessionEnded` sets the session's `ended_at` and `end_reason`, marks its in-progress items and running subagents `Interrupted`, drops its pending approvals, and clears `active_turn` if it belonged to that session.
   - `TurnCompleted` adds its usage to `usage`, records the turn ID in `interrupted_turns` for an interrupted outcome, and clears `active_turn` if it's the same turn.
   - `ApprovalResolved` removes the approval from `pending_approvals`.
   - `ContextUpdated` replaces `context`, keeping the last known `window_tokens` when the event has none (a harness process that hasn't learned the window yet).

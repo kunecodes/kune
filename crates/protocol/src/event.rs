@@ -4,7 +4,7 @@ use crate::{
     ids::{ApprovalId, ItemId, ProjectId, SessionId, ThreadId, Timestamp, TurnId},
     model::{
         Approval, ApprovalDecision, ContextUsage, EndReason, HarnessInfo, Item, Project, Session,
-        Thread, TurnOutcome, Usage,
+        Subagent, Thread, TurnOutcome, Usage,
     },
 };
 
@@ -64,6 +64,13 @@ pub enum ThreadEvent {
     PromptSuggested {
         turn_id: TurnId,
         text: String,
+    },
+    // Added in 0.27. A subagent started, finished or started again.
+    SubagentUpdated(Subagent),
+    // Added in 0.27. An item of the subagent `call` started, whenever it changes.
+    SubagentItem {
+        call: ItemId,
+        item: Item,
     },
     #[serde(other)]
     Unknown,

@@ -14,8 +14,8 @@ use gpui::{
 use link_preview::LinkPreview;
 use markdown::{ImageLink, Markdown, MarkdownStyle, render_markdown_in};
 use protocol::{
-    Attachment, Compaction, ContentBlock, Item, ItemId, ItemKind, ItemStatus, Timestamp, ToolCall,
-    ToolKind, TurnId,
+    Attachment, Compaction, ContentBlock, HarnessId, Item, ItemId, ItemKind, ItemStatus,
+    SubagentState, Timestamp, ToolCall, ToolKind, TurnId,
 };
 use settings::{Settings, TimeFormat};
 use theme::ActiveTheme;
@@ -39,6 +39,7 @@ use crate::{
 const ROW_HEIGHT: Pixels = px(26.);
 const GLYPH: Pixels = px(14.);
 const GAP: Pixels = px(8.);
+const AVATAR: Pixels = px(28.);
 // Lines up a row's body with the text after its glyph.
 const INDENT: Pixels = px(22.);
 const TEXT: Pixels = px(13.);
@@ -55,6 +56,9 @@ const FILES_SHOWN: usize = 3;
 /// What the rows read besides their own item: the thread around them.
 pub(crate) struct Timeline<'a> {
     pub items: &'a [Item],
+    // The whole thread's, whichever items these are.
+    pub subagents: &'a [SubagentState],
+    pub harness: Option<&'a HarnessId>,
     pub open: &'a Folds,
     // `settings.show_elapsed_time`: how long a turn, its work and its calls took.
     pub elapsed: bool,
@@ -129,12 +133,20 @@ impl Timeline<'_> {
     }
 }
 
+/// The subagent a call started, once it has.
+fn subagent_of(id: ItemId, subagents: &[SubagentState]) -> Option<&SubagentState> {
+    subagents.iter().find(|state| state.subagent.call == id)
+}
+
 /// Rows that are one line: tool calls, folds of them and thoughts sit flush, with no gap.
-pub(crate) fn is_line(block: &Block, items: &[Item]) -> bool {
+pub(crate) fn is_line(block: &Block, items: &[Item], subagents: &[SubagentState]) -> bool {
     match block {
         Block::Run { .. } | Block::Status(_) => true,
         Block::Item(ix) => match items[*ix].kind {
-            ItemKind::ToolCall(_) => tools::shown_image(&items[*ix]).is_none(),
+            ItemKind::ToolCall(_) => {
+                tools::shown_image(&items[*ix]).is_none()
+                    && subagent_of(items[*ix].id, subagents).is_none()
+            }
             ItemKind::Reasoning { .. } => true,
             _ => false,
         },
@@ -332,7 +344,7 @@ fn copy_button(
     keep_press(button).into_any_element()
 }
 
-fn turn_status(status: &TurnStatus, elapsed: bool, cx: &App) -> AnyElement {
+pub(crate) fn turn_status(status: &TurnStatus, elapsed: bool, cx: &App) -> AnyElement {
     let (mode, color, label) = match status.waiting {
         true => (MarkSpinnerMode::Waiting, Color::Warning, "Waiting for you"),
         false => (MarkSpinnerMode::Working, Color::Muted, status.label),
@@ -657,6 +669,9 @@ fn tool_call(
     if let Some(image) = tools::shown_image(item) {
         return attachments::shown_image(item.id, image, timeline.thumbnails, timeline.viewing, cx);
     }
+    if let Some(state) = subagent_of(item.id, timeline.subagents) {
+        return subagent_row(call, state, timeline, cx);
+    }
     let fold = Fold::Tool(item.id);
     let openness = timeline.openness(fold);
     let live = item.status == ItemStatus::InProgress;
@@ -686,6 +701,109 @@ fn tool_call(
         .child(row.render(timeline, cx))
         .children(peek)
         .children(body)
+        .into_any_element()
+}
+
+// The agent's mark with how it's doing, what it was asked, and the last it said or does. A
+// click opens its own timeline.
+fn subagent_row(
+    call: &ToolCall,
+    state: &SubagentState,
+    timeline: &Timeline,
+    cx: &Context<ThreadView>,
+) -> AnyElement {
+    let colors = &cx.theme().colors;
+    let subagent = state.subagent;
+    let id = subagent.call;
+    let group: SharedString = format!("subagent-{id}").into();
+    let awaiting = (state.items.iter()).any(|item| timeline.awaiting.contains(&item.id));
+    let dot = match subagent.status {
+        _ if awaiting => Color::Warning,
+        ItemStatus::InProgress => Color::Accent,
+        ItemStatus::Completed => Color::Success,
+        ItemStatus::Failed => Color::Danger,
+        ItemStatus::Interrupted | ItemStatus::Unknown => Color::Muted,
+    };
+    let avatar = div()
+        .relative()
+        .flex_none()
+        .size(AVATAR)
+        .flex()
+        .items_center()
+        .justify_center()
+        .rounded_full()
+        .bg(colors.raised)
+        .child(status::thread_icon(timeline.harness))
+        .child(
+            div()
+                .absolute()
+                .right(px(-2.))
+                .bottom(px(-2.))
+                .size(px(11.))
+                .rounded_full()
+                .border_2()
+                .border_color(colors.bg)
+                .bg(dot.hsla(cx)),
+        );
+    let preview = match awaiting {
+        true => "Waiting for you".to_owned(),
+        false => tools::subagent_preview(state, timeline.root),
+    };
+    let about = div()
+        .flex_1()
+        .min_w_0()
+        .flex()
+        .flex_col()
+        .child(
+            div()
+                .truncate()
+                .text_size(TEXT)
+                .line_height(px(18.))
+                .font_weight(gpui::FontWeight::MEDIUM)
+                .text_color(colors.text)
+                .child(tools::title(call)),
+        )
+        .child(
+            div()
+                .truncate()
+                .text_size(NOTE)
+                .line_height(px(16.))
+                .text_color(colors.muted)
+                .child(preview),
+        );
+    let took = timeline.elapsed.then(|| {
+        let end = subagent.completed_at.unwrap_or_else(Timestamp::now);
+        div()
+            .flex_none()
+            .text_size(NOTE)
+            .text_color(faint(cx))
+            .child(tools::duration(end.0 - subagent.started_at.0))
+    });
+    let chevron = Icon::new(IconName::ChevronRight)
+        .icon_size(IconSize::XSmall)
+        .text_color(faint(cx))
+        .group_hover(group.clone(), |style| style.text_color(colors.text));
+    keep_press(div().id(ElementId::Name(group.clone())))
+        .debug_selector({
+            let id = group.clone();
+            move || id.to_string()
+        })
+        .group(group)
+        .mx(px(-8.))
+        .px(px(8.))
+        .py(px(5.))
+        .rounded(px(8.))
+        .flex()
+        .items_center()
+        .gap(px(10.))
+        .whitespace_nowrap()
+        .cursor_pointer()
+        .hover(|style| style.bg(colors.hover.opacity(0.6)))
+        .on_click(cx.listener(move |this, _, _, cx| this.open_subagent(id, cx)))
+        .child(avatar)
+        .child(about)
+        .children(took)
+        .child(chevron)
         .into_any_element()
 }
 

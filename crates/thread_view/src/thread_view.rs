@@ -1,13 +1,15 @@
 use std::{
+    borrow::Cow,
     collections::{BTreeMap, HashMap, HashSet},
+    ops::Range,
     path::PathBuf,
     sync::Arc,
     time::{Duration, Instant},
 };
 
 use client::{
-    Client, ClientError, ConnectionStatus, HostStore, ProjectRef, ThreadRef, ThreadStore,
-    ThreadStoreEvent,
+    Client, ClientError, ConnectionStatus, HostStore, ProjectRef, SubagentChange, ThreadRef,
+    ThreadStore, ThreadStoreEvent,
 };
 use diff::Diff;
 use gpui::{
@@ -24,8 +26,8 @@ use project_picker::ProjectPicker;
 use protocol::{
     Access, Approval, ApprovalDecision, ApprovalId, AttachmentKind, ContentBlock,
     DEFAULT_THREAD_TITLE, Effort, ErrorCode, FileRoot, HarnessId, HarnessInfo, HostPath, Item,
-    ItemId, ItemKind, ItemStatus, NewSession, ProjectId, RunConfig, Skill, Suggestion, ThreadId,
-    ThreadStatus, ToolCall, TurnId,
+    ItemId, ItemKind, ItemStatus, NewSession, ProjectId, RunConfig, Skill, SubagentState,
+    Suggestion, ThreadId, ThreadStatus, Timestamp, ToolCall, TurnId,
 };
 use settings::{ChatWidth, FollowUp, ModelDefaults, SendKey, Settings, SyncedSettings};
 use theme::ActiveTheme;
@@ -49,6 +51,7 @@ use crate::{
     motion::{self, Heights, Measured, Motion},
     questions::QuestionForm,
     secret::SecretForm,
+    subagent_bar::subagent_bar,
     timeline::{self, MessageKey, Timeline, TurnStatus},
     title::{clean_generated, conversation_title_prompt, title_from_message, title_prompt},
     tools,
@@ -67,6 +70,8 @@ const PREPARE_AGAIN: Duration = Duration::from_secs(60);
 pub enum ThreadTarget {
     Draft(ProjectRef),
     Thread(ThreadRef),
+    // A thread's subagent, by the call that started it.
+    Subagent(ThreadRef, ItemId),
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -77,6 +82,9 @@ pub enum ThreadViewEvent {
     },
     // A draft went to another project, maybe on another host.
     Moved,
+    OpenSubagent(ThreadRef, ItemId),
+    // From its subagent's view.
+    OpenThread(ThreadRef),
 }
 
 #[derive(Clone)]
@@ -99,6 +107,8 @@ struct Prepared {
 
 struct Opened {
     thread_id: ThreadId,
+    // Set, the view shows this subagent's timeline instead: read-only, without a composer.
+    subagent: Option<ItemId>,
     store: Entity<ThreadStore>,
     _subscriptions: [Subscription; 2],
 }
@@ -421,10 +431,23 @@ impl ThreadView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        let opened = Self::open(&client, thread_id, cx);
+        let opened = Self::open(&client, thread_id, None, cx);
         let mut this = Self::build(client, Mode::Thread(opened), window, cx);
         this.sync_blocks(cx);
         this.sync_children(cx);
+        this
+    }
+
+    pub fn subagent(
+        client: Client,
+        thread_id: ThreadId,
+        call: ItemId,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let opened = Self::open(&client, thread_id, Some(call), cx);
+        let mut this = Self::build(client, Mode::Thread(opened), window, cx);
+        this.sync_blocks(cx);
         this
     }
 
@@ -721,7 +744,12 @@ impl ThreadView {
         }))
     }
 
-    fn open(client: &Client, thread_id: ThreadId, cx: &mut Context<Self>) -> Opened {
+    fn open(
+        client: &Client,
+        thread_id: ThreadId,
+        subagent: Option<ItemId>,
+        cx: &mut Context<Self>,
+    ) -> Opened {
         let store = client.open_thread(thread_id, cx);
         let _subscriptions = [
             cx.observe(&store, |this, _, cx| {
@@ -735,6 +763,7 @@ impl ThreadView {
         ];
         Opened {
             thread_id,
+            subagent,
             store,
             _subscriptions,
         }
@@ -743,7 +772,91 @@ impl ThreadView {
     pub fn target(&self) -> ThreadTarget {
         match &self.mode {
             Mode::Draft(draft) => ThreadTarget::Draft(self.client.project_ref(draft.project_id)),
-            Mode::Thread(opened) => ThreadTarget::Thread(self.client.thread_ref(opened.thread_id)),
+            Mode::Thread(opened) => {
+                let thread = self.client.thread_ref(opened.thread_id);
+                match opened.subagent {
+                    Some(call) => ThreadTarget::Subagent(thread, call),
+                    None => ThreadTarget::Thread(thread),
+                }
+            }
+        }
+    }
+
+    // The call that started the subagent this view shows, if it shows one.
+    fn subagent_call(&self) -> Option<ItemId> {
+        match &self.mode {
+            Mode::Draft(_) => None,
+            Mode::Thread(opened) => opened.subagent,
+        }
+    }
+
+    fn shown_subagent<'a>(&self, cx: &'a App) -> Option<&'a SubagentState> {
+        self.store()?.read(cx).subagent(self.subagent_call()?)
+    }
+
+    // `None` until the thread has loaded.
+    pub fn subagent_title(&self, cx: &App) -> Option<SharedString> {
+        let call = self
+            .store()?
+            .read(cx)
+            .subagent_call(self.subagent_call()?)?;
+        Some(tools::title(call).into())
+    }
+
+    pub fn subagent_status(&self, cx: &App) -> ThreadStatus {
+        match self.shown_subagent(cx).map(|state| state.subagent.status) {
+            Some(ItemStatus::InProgress) if self.waiting(cx) => ThreadStatus::AwaitingApproval,
+            Some(ItemStatus::InProgress) => ThreadStatus::Running,
+            Some(ItemStatus::Failed) => ThreadStatus::Errored,
+            _ => ThreadStatus::Idle,
+        }
+    }
+
+    // What the timeline shows: the thread's items, or its subagent's.
+    fn items<'a>(&self, cx: &'a App) -> &'a [Item] {
+        match (self.store(), self.subagent_call()) {
+            (None, _) => &[],
+            (Some(store), None) => store.read(cx).items(),
+            (Some(_), Some(_)) => (self.shown_subagent(cx)).map_or(&[], |state| &state.items),
+        }
+    }
+
+    // The running turn of what the timeline shows, and since when.
+    fn active_turn(&self, cx: &App) -> Option<(TurnId, Timestamp)> {
+        if self.subagent_call().is_some() {
+            let subagent = self.shown_subagent(cx)?.subagent;
+            return (subagent.is_running()).then_some((subagent.turn_id, subagent.started_at));
+        }
+        let turn = self.store()?.read(cx).active_turn()?;
+        Some((turn.turn_id, turn.started_at))
+    }
+
+    // Whether something the timeline shows waits for the user.
+    fn waiting(&self, cx: &App) -> bool {
+        let Some(store) = self.store() else {
+            return false;
+        };
+        let approvals = store.read(cx).pending_approvals();
+        match self.subagent_call() {
+            None => !approvals.is_empty(),
+            Some(_) => (self.items(cx).iter())
+                .any(|item| approvals.iter().any(|a| a.item_id == Some(item.id))),
+        }
+    }
+
+    // The calls whose subagents still run.
+    fn working(&self, cx: &App) -> HashSet<ItemId> {
+        (self.store().into_iter())
+            .flat_map(|store| store.read(cx).subagents())
+            .filter(|state| state.subagent.is_running())
+            .map(|state| state.subagent.call)
+            .collect()
+    }
+
+    pub(crate) fn open_subagent(&mut self, call: ItemId, cx: &mut Context<Self>) {
+        if let Some(thread_id) = self.thread_id() {
+            let thread = self.client.thread_ref(thread_id);
+            cx.emit(ThreadViewEvent::OpenSubagent(thread, call));
         }
     }
 
@@ -766,7 +879,12 @@ impl ThreadView {
     }
 
     pub fn focus_composer(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        window.focus(&self.composer.focus_handle(cx), cx);
+        // A subagent's view has no composer, but its shortcuts need the focus in it.
+        let handle = match self.subagent_call() {
+            Some(_) => self.focus_handle.clone(),
+            None => self.composer.focus_handle(cx),
+        };
+        window.focus(&handle, cx);
     }
 
     pub fn mention_path(
@@ -776,6 +894,9 @@ impl ThreadView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self.subagent_call().is_some() {
+            return;
+        }
         self.composer.update(cx, |input, cx| {
             let name = path.rsplit('/').next().unwrap_or(path);
             input.insert_pill(
@@ -793,7 +914,7 @@ impl ThreadView {
     // syncs the list once.
     fn on_store_event(
         &mut self,
-        store: Entity<ThreadStore>,
+        _: Entity<ThreadStore>,
         event: &ThreadStoreEvent,
         cx: &mut Context<Self>,
     ) {
@@ -804,20 +925,55 @@ impl ThreadView {
                 self.arrivals.clear();
                 self.reset = true;
             }
-            ThreadStoreEvent::ItemsInserted { range } => {
-                self.mark_dirty(range.start);
-                if !cx.reduce_motion()
-                    && let Some(items) = store.read(cx).items().get(range.clone())
+            ThreadStoreEvent::ItemsInserted { range } if self.subagent_call().is_none() => {
+                self.items_inserted(range.clone(), cx)
+            }
+            ThreadStoreEvent::ItemChanged { index } if self.subagent_call().is_none() => {
+                self.item_changed(*index, cx)
+            }
+            ThreadStoreEvent::ItemsInserted { .. } | ThreadStoreEvent::ItemChanged { .. } => {}
+            ThreadStoreEvent::Subagent { call, change } if Some(*call) == self.subagent_call() => {
+                match change {
+                    SubagentChange::ItemsInserted { range } => {
+                        self.items_inserted(range.clone(), cx)
+                    }
+                    SubagentChange::ItemChanged { index } => self.item_changed(*index, cx),
+                    SubagentChange::Status => {}
+                }
+            }
+            // Its row is taller than the plain call's it takes the place of; nothing else
+            // changes its height.
+            ThreadStoreEvent::Subagent { call, change } => {
+                if *change == SubagentChange::Status
+                    && let Some(index) = self.items(cx).iter().rposition(|i| i.id == *call)
                 {
-                    self.arrivals.inserted(items);
+                    self.mark_dirty(index);
                 }
             }
-            ThreadStoreEvent::ItemChanged { index } => {
-                if let Some(item) = store.read(cx).items().get(*index) {
-                    self.diffs.remove(&item.id);
-                }
-                self.mark_dirty(*index)
-            }
+        }
+    }
+
+    fn items_inserted(&mut self, range: Range<usize>, cx: &App) {
+        self.mark_dirty(range.start);
+        if !cx.reduce_motion()
+            && let Some(items) = self.items(cx).get(range)
+        {
+            self.arrivals.inserted(items);
+        }
+    }
+
+    fn item_changed(&mut self, index: usize, cx: &App) {
+        if let Some(item) = self.items(cx).get(index) {
+            self.diffs.remove(&item.id);
+        }
+        self.mark_dirty(index);
+    }
+
+    // From a subagent's view, back to its thread.
+    pub(crate) fn open_thread(&mut self, cx: &mut Context<Self>) {
+        if let Some(thread_id) = self.thread_id() {
+            let thread = self.client.thread_ref(thread_id);
+            cx.emit(ThreadViewEvent::OpenThread(thread));
         }
     }
 
@@ -833,15 +989,35 @@ impl ThreadView {
             (self.motion.iter()).filter_map(|(fold, motion)| (!motion.opening).then_some(*fold)),
         );
         let reasoning = cx.settings().show_reasoning;
-        let blocks = match self.store() {
+        let mut blocks = match self.store() {
             Some(store) => {
-                let store = store.read(cx);
-                let active = store.active_turn().map(|turn| turn.turn_id);
-                let interrupted = store.interrupted_turns();
-                blocks::blocks(store.items(), active, interrupted, &shown, reasoning)
+                let active = self.active_turn(cx).map(|(turn, _)| turn);
+                let interrupted = match self.subagent_call() {
+                    None => Cow::Borrowed(store.read(cx).interrupted_turns()),
+                    Some(_) => Cow::Owned(
+                        (self.shown_subagent(cx).into_iter())
+                            .map(|state| state.subagent)
+                            .filter(|subagent| subagent.status == ItemStatus::Interrupted)
+                            .map(|subagent| subagent.turn_id)
+                            .collect(),
+                    ),
+                };
+                let working = self.working(cx);
+                blocks::blocks(
+                    self.items(cx),
+                    active,
+                    &interrupted,
+                    &shown,
+                    &working,
+                    reasoning,
+                )
             }
             None => Vec::new(),
         };
+        // The bar under a subagent's timeline says how it's doing.
+        if self.subagent_call().is_some() {
+            blocks.retain(|block| !matches!(block, Block::Status(_)));
+        }
         if std::mem::take(&mut self.reset) {
             self.list.reset(blocks.len());
             self.selection.clear();
@@ -890,10 +1066,10 @@ impl ThreadView {
 
     // For the diffs a row shows that aren't there yet.
     fn make_diffs(&mut self, ix: usize, cx: &mut Context<Self>) {
-        let (Some(store), Some(block)) = (self.store(), self.blocks.get(ix)) else {
+        let Some(block) = self.blocks.get(ix) else {
             return;
         };
-        let missing: Vec<(ItemId, Diff)> = (self.open_diffs(block, store.read(cx).items()))
+        let missing: Vec<(ItemId, Diff)> = (self.open_diffs(block, self.items(cx)))
             .into_iter()
             .filter(|(id, _)| !self.diffs.contains_key(id))
             .map(|(id, call)| (id, tools::diff(call)))
@@ -958,15 +1134,13 @@ impl ThreadView {
     }
 
     fn mark_fold_dirty(&mut self, fold: Fold, cx: &App) {
-        let index = self.store().and_then(|store| {
-            let items = store.read(cx).items();
-            match fold {
-                Fold::Item(id) | Fold::Tool(id) | Fold::More(id) | Fold::Run(id) => {
-                    items.iter().position(|item| item.id == id)
-                }
-                Fold::Turn(turn) => items.iter().position(|item| item.turn_id == Some(turn)),
+        let mut items = self.items(cx).iter();
+        let index = match fold {
+            Fold::Item(id) | Fold::Tool(id) | Fold::More(id) | Fold::Run(id) => {
+                items.position(|item| item.id == id)
             }
-        });
+            Fold::Turn(turn) => items.position(|item| item.turn_id == Some(turn)),
+        };
         if let Some(index) = index {
             self.mark_dirty(index);
         }
@@ -974,14 +1148,16 @@ impl ThreadView {
 
     // The motion of the "Worked for" fold around block `ix`, for its rows.
     // Messages show with the fold closed too, so they don't move with it.
-    fn worked_motion(&self, ix: usize, items: &[Item]) -> Option<Motion> {
+    fn worked_motion(&self, ix: usize, items: &[Item], cx: &App) -> Option<Motion> {
         if !self.motion.keys().any(|fold| matches!(fold, Fold::Turn(_))) {
             return None;
         }
         let block = self.blocks.get(ix)?;
         match block {
             Block::Worked { .. } => return None,
-            Block::Item(item) if blocks::stays_in_view(&items[*item]) => return None,
+            Block::Item(item) if blocks::stays_in_view(&items[*item], &self.working(cx)) => {
+                return None;
+            }
             _ => {}
         }
         let range = block.items();
@@ -1031,21 +1207,29 @@ impl ThreadView {
     }
 
     fn update_turn_status(&mut self, now: Instant, cx: &mut Context<Self>) {
-        let running = self.store().and_then(|store| {
-            let store = store.read(cx);
-            let turn = store.active_turn()?;
-            let items = store.items();
+        let running = self.active_turn(cx).map(|(turn, started_at)| {
+            let items = self.items(cx);
             let live = (items.iter().rev())
-                .take_while(|item| item.turn_id == Some(turn.turn_id))
+                .take_while(|item| item.turn_id == Some(turn))
                 .any(|item| item.status == ItemStatus::InProgress);
             let tail = (items.len(), items.last().map(|item| (item.id, item.status)));
-            let waiting = !store.pending_approvals().is_empty();
-            Some((turn.started_at, tail, waiting, live))
+            (started_at, tail, self.waiting(cx), live)
         });
+        if running.is_none() && self.working(cx).is_empty() {
+            self.ticker = None;
+        } else if self.ticker.is_none() {
+            self.ticker = Some(cx.spawn(async move |this, cx| {
+                loop {
+                    cx.background_executor().timer(Duration::from_secs(1)).await;
+                    if this.update(cx, |_, cx| cx.notify()).is_err() {
+                        break;
+                    }
+                }
+            }));
+        }
         let Some((since, tail, waiting, live)) = running else {
             self.turn_status = None;
             self.idle = None;
-            self.ticker = None;
             return;
         };
         self.idle = match self.idle {
@@ -1059,16 +1243,6 @@ impl ThreadView {
             since,
             waiting,
         });
-        if self.ticker.is_none() {
-            self.ticker = Some(cx.spawn(async move |this, cx| {
-                loop {
-                    cx.background_executor().timer(Duration::from_secs(1)).await;
-                    if this.update(cx, |_, cx| cx.notify()).is_err() {
-                        break;
-                    }
-                }
-            }));
-        }
     }
 
     fn hover_row(&mut self, block: Block, key: MessageKey, over: bool, cx: &mut Context<Self>) {
@@ -1579,7 +1753,7 @@ impl ThreadView {
         thread_id: ThreadId,
         cx: &mut Context<Self>,
     ) {
-        let opened = Self::open(&self.client, thread_id, cx);
+        let opened = Self::open(&self.client, thread_id, None, cx);
         self.markdown.clear();
         self.diffs.clear();
         self.mode = Mode::Thread(opened);
@@ -1896,10 +2070,7 @@ impl ThreadView {
         let Some(Block::Item(item_ix)) = self.blocks.get(ix) else {
             return;
         };
-        let Some(store) = self.store().cloned() else {
-            return;
-        };
-        let Some(item) = store.read(cx).items().get(*item_ix) else {
+        let Some(item) = self.items(cx).get(*item_ix) else {
             return;
         };
         let images = match &item.kind {
@@ -1960,7 +2131,7 @@ impl ThreadView {
         let Some(Block::Item(item_ix)) = self.blocks.get(ix) else {
             return;
         };
-        let item = (self.store()).and_then(|store| store.read(cx).items().get(*item_ix));
+        let item = self.items(cx).get(*item_ix);
         let Some(Item {
             id,
             kind: ItemKind::AssistantMessage { .. },
@@ -2010,10 +2181,7 @@ impl ThreadView {
     // Among every image in the thread, sent or shown by the agent. Files its messages link to
     // are only in it once loaded: they may well be gone by now.
     pub(crate) fn view(&mut self, image: &ImageRef, cx: &mut Context<Self>) {
-        let Some(store) = self.store() else {
-            return;
-        };
-        let shown: Vec<(ImageRef, SharedString)> = (store.read(cx).items().iter())
+        let shown: Vec<(ImageRef, SharedString)> = (self.items(cx).iter())
             .flat_map(item_images)
             .filter(|(image, _)| match (image, self.thumbnails.get(image)) {
                 (ImageRef::Stored(_), thumbnail) => !matches!(thumbnail, Some(Thumbnail::Failed)),
@@ -2101,7 +2269,7 @@ impl ThreadView {
     }
 
     fn interrupt(&mut self, _: &Interrupt, _: &mut Window, cx: &mut Context<Self>) {
-        if !self.turn_running(cx) {
+        if self.subagent_call().is_some() || !self.turn_running(cx) {
             cx.propagate();
             return;
         }
@@ -2181,7 +2349,7 @@ impl ThreadView {
 
     // Keeps a child open while it waits for the user, and only then.
     fn sync_children(&mut self, cx: &mut Context<Self>) {
-        let Some(thread_id) = self.thread_id() else {
+        let Some(thread_id) = self.thread_id().filter(|_| self.subagent_call().is_none()) else {
             self.children.clear();
             return;
         };
@@ -2215,7 +2383,10 @@ impl ThreadView {
     }
 
     fn shown_approval(&self, cx: &App) -> Option<Shown> {
-        let thread_id = self.thread_id()?;
+        // A subagent's are asked on its thread's card.
+        let thread_id = self
+            .thread_id()
+            .filter(|_| self.subagent_call().is_none())?;
         if let Some(approval) = self.store()?.read(cx).pending_approvals().first() {
             return Some(Shown {
                 thread_id,
@@ -2484,8 +2655,12 @@ impl ThreadView {
         Some(self.client.list_skills(harness, project_id, cx))
     }
 
-    // The harness and the config as picked (unfitted); `None` until the harness is known.
+    // The harness and the config as picked (unfitted); `None` until the harness is known, and
+    // for a subagent, which has no say in them.
     fn harness_config(&self, cx: &App) -> Option<(HarnessInfo, RunConfig)> {
+        if self.subagent_call().is_some() {
+            return None;
+        }
         let host = self.host_store.read(cx);
         let (harness, config) = match &self.mode {
             Mode::Draft(draft) => (Self::draft_harness(draft, host), &draft.config),
@@ -2644,7 +2819,8 @@ impl ThreadView {
     }
 
     fn stop_session(&mut self, _: &StopSession, _: &mut Window, cx: &mut Context<Self>) {
-        let Some(thread_id) = self.thread_id().filter(|_| self.session_open(cx)) else {
+        let stoppable = self.subagent_call().is_none() && self.session_open(cx);
+        let Some(thread_id) = self.thread_id().filter(|_| stoppable) else {
             cx.propagate();
             return;
         };
@@ -2660,6 +2836,7 @@ impl ThreadView {
     fn starting(&self, cx: &App) -> bool {
         match &self.mode {
             Mode::Draft(_) => true,
+            Mode::Thread(opened) if opened.subagent.is_some() => false,
             Mode::Thread(opened) => {
                 let store = opened.store.read(cx);
                 store.items().is_empty() && (self.fresh || !store.is_loading())
@@ -2671,7 +2848,7 @@ impl ThreadView {
     // drawn.
     fn row_text(&self, row: usize, cx: &App) -> Option<RowContent> {
         let block = self.blocks.get(row)?;
-        let items = self.store()?.read(cx).items();
+        let items = self.items(cx);
         let diffs: Vec<String> = (self.open_diffs(block, items).into_iter())
             .map(|(id, call)| {
                 let max = (!self.whole_diffs.contains(&id)).then_some(timeline::MAX_LINES);
@@ -2724,7 +2901,10 @@ impl ThreadView {
         };
         let root = self.root(cx);
         let store = entity.read(cx);
-        let items = store.items();
+        let items = self.items(cx);
+        let harness = (self.thread_id())
+            .and_then(|thread_id| self.host_store.read(cx).thread(thread_id))
+            .map(|thread| &thread.harness);
         let Some(block) = self.blocks.get(ix).filter(|b| b.items().end <= items.len()) else {
             return div().into_any_element();
         };
@@ -2745,6 +2925,8 @@ impl ThreadView {
         let now = Instant::now();
         let timeline = Timeline {
             items,
+            subagents: store.subagents(),
+            harness,
             open: &self.folds,
             elapsed: cx.settings().show_elapsed_time,
             awaiting: &awaiting,
@@ -2764,7 +2946,7 @@ impl ThreadView {
         };
         let content = timeline::render_block(block, &timeline, markdown, cx);
 
-        let line = |block: &Block| timeline::is_line(block, items);
+        let line = |block: &Block| timeline::is_line(block, items, store.subagents());
         let between = |above: &Block, below: &Block| match below {
             Block::Footer { .. } => px(4.),
             _ if line(above) && line(below) => px(0.),
@@ -2799,7 +2981,7 @@ impl ThreadView {
             }
             None => row.into_any_element(),
         };
-        match self.worked_motion(ix, items) {
+        match self.worked_motion(ix, items, cx) {
             Some(motion) => {
                 let key = Measured::Row(items[block.items().start].id);
                 motion::reveal(row, key, motion, now, &self.heights)
@@ -2808,8 +2990,16 @@ impl ThreadView {
         }
     }
 
-    fn header(&self, cx: &App) -> Option<Div> {
+    fn header(&self, cx: &Context<Self>) -> Option<Div> {
         let thread = self.host_store.read(cx).thread(self.thread_id()?)?;
+        let title = match self.subagent_call() {
+            Some(_) => self.breadcrumb(thread.title.clone().into(), cx),
+            None => Text::new(thread.title.clone())
+                .size(TextSize::Small)
+                .weight(FontWeight::MEDIUM)
+                .truncate(true)
+                .into_any_element(),
+        };
         Some(
             div()
                 .flex()
@@ -2819,14 +3009,7 @@ impl ThreadView {
                 .px(px(16.))
                 .gap(px(8.))
                 .child(crate::status::thread_icon(Some(&thread.harness)))
-                .child(
-                    div().flex_1().min_w_0().child(
-                        Text::new(thread.title.clone())
-                            .size(TextSize::Small)
-                            .weight(FontWeight::MEDIUM)
-                            .truncate(true),
-                    ),
-                )
+                .child(div().flex_1().min_w_0().child(title))
                 .when(!self.client.is_local(), |this| {
                     this.child(
                         div()
@@ -2849,10 +3032,53 @@ impl ThreadView {
         )
     }
 
+    // The thread a subagent is from, which a click opens, then the subagent.
+    fn breadcrumb(&self, thread: SharedString, cx: &Context<Self>) -> AnyElement {
+        let colors = &cx.theme().colors;
+        let text = colors.text;
+        let thread = div()
+            .id("breadcrumb-thread")
+            .debug_selector(|| "breadcrumb-thread".into())
+            .min_w_0()
+            .truncate()
+            .cursor_pointer()
+            .text_color(colors.muted)
+            .hover(move |style| style.text_color(text))
+            .on_click(cx.listener(|this, _, _, cx| this.open_thread(cx)))
+            .child(thread);
+        let title = self.subagent_title(cx).map(|title| {
+            div()
+                .min_w_0()
+                .truncate()
+                .text_color(text)
+                .font_weight(FontWeight::MEDIUM)
+                .child(title)
+        });
+        div()
+            .flex()
+            .items_center()
+            .gap(px(6.))
+            .text_size(TextSize::Small.px())
+            .child(thread)
+            .child(div().flex_none().text_color(colors.muted).child("/"))
+            .children(title)
+            .into_any_element()
+    }
+
+    fn subagent_bar(&self, cx: &Context<Self>) -> AnyElement {
+        let all = (self.store()).map_or(&[][..], |store| store.read(cx).subagents());
+        let shown = self.shown_subagent(cx).map(|state| state.subagent);
+        let elapsed = cx.settings().show_elapsed_time;
+        subagent_bar(shown, all, self.turn_status.as_ref(), elapsed, cx)
+    }
+
     fn timeline(&self, cx: &mut Context<Self>) -> AnyElement {
         let loading = self.store().is_none_or(|store| store.read(cx).is_loading());
         if loading {
             return centered(Spinner::new().size(IconSize::Large).color(Color::Muted));
+        }
+        if self.subagent_call().is_some() && self.shown_subagent(cx).is_none() {
+            return centered(Text::new("This subagent is gone").color(Color::Muted));
         }
         let away_from_end = self.list.is_scrolled_to_end() == Some(false);
         let rows = list(self.list.clone(), cx.processor(Self::render_row)).size_full();
@@ -3196,13 +3422,21 @@ impl Render for ThreadView {
             .on_action(cx.listener(Self::deny))
             .on_action(cx.listener(Self::on_cycle_access))
             .on_action(cx.listener(Self::accept_suggestion))
-            .on_action(cx.listener(Self::paste))
-            .on_drop(cx.listener(Self::drop_files))
-            .group(DROP_GROUP)
             .relative()
             .size_full()
             .flex()
             .flex_col();
+        if self.subagent_call().is_some() {
+            return root
+                .children(self.header(cx))
+                .child(self.timeline(cx))
+                .child(column(self.subagent_bar(cx), cx).flex_none().pb(px(16.)))
+                .children(self.viewer(cx));
+        }
+        let root = root
+            .on_action(cx.listener(Self::paste))
+            .on_drop(cx.listener(Self::drop_files))
+            .group(DROP_GROUP);
         let root = if self.starting(cx) {
             root.child(self.start_screen(window, cx))
         } else {

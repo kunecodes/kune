@@ -22,6 +22,7 @@ use crate::{
     images,
     secrets::{SecretFile, Secrets},
     shared::Shared,
+    subagent,
     warm::{self, LaunchSpec},
 };
 
@@ -439,7 +440,7 @@ impl Owner {
     // snapshot.
     fn can_replay(&self, since: Seq) -> bool {
         since <= self.state.seq
-            && (self.state.items.iter()).all(|item| item.status != ItemStatus::InProgress)
+            && (self.state.all_items()).all(|item| item.status != ItemStatus::InProgress)
     }
 
     async fn replay(&self, since: Seq) -> Option<Vec<HostMessage>> {
@@ -1029,6 +1030,12 @@ impl Owner {
         self.flush();
         if let ThreadEvent::ItemCompleted(item) = &mut event {
             item.completed_at.get_or_insert_with(Timestamp::now);
+        }
+        if let ThreadEvent::SubagentItem { item, .. } = &mut event {
+            if item.status != ItemStatus::InProgress {
+                item.completed_at.get_or_insert_with(Timestamp::now);
+            }
+            subagent::cut_output(item);
         }
         let thread_id = self.thread_id;
         let seq = self.state.seq.next();

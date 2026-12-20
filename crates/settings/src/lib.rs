@@ -314,6 +314,11 @@ mod tests {
                         project_id: "0193b2c4-0000-7000-8000-000000000002".into(),
                         host_id: Some("0193b2c4-0000-7000-8000-000000000003".into()),
                     },
+                    SavedTab::Subagent {
+                        thread_id: "0193b2c4-0000-7000-8000-000000000001".into(),
+                        call_id: "0193b2c4-0000-7000-8000-000000000004".into(),
+                        host_id: None,
+                    },
                 ],
                 active: Some(0),
             },

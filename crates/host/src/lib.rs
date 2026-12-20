@@ -15,6 +15,7 @@ mod providers;
 mod secrets;
 mod shared;
 mod store;
+mod subagent;
 mod thread;
 mod warm;
 

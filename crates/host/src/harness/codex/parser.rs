@@ -12,6 +12,9 @@ use protocol::{
 use serde_json::{Value, json};
 use tokio::sync::oneshot;
 
+mod subagents;
+
+use self::subagents::Child;
 use super::{
     approvals,
     cli::initialize_params,
@@ -75,6 +78,7 @@ pub(super) struct Parser {
     suggest: bool,
     // The last turn, if it ran to its end: what a suggestion follows.
     completed: Option<TurnId>,
+    children: Vec<Child>,
 }
 
 enum Queued {
@@ -88,6 +92,8 @@ struct Pending {
     // The JSON-RPC ID to answer.
     rpc_id: Value,
     kind: approvals::Kind,
+    // A subagent's, which the turn's end doesn't withdraw.
+    subagent: bool,
 }
 
 struct Asked {
@@ -217,6 +223,7 @@ impl Parser {
             started: None,
             suggest: false,
             completed: None,
+            children: Vec::new(),
         }
     }
 
@@ -630,7 +637,11 @@ impl Parser {
     // since a request left unanswered holds up the turn.
     fn server_request(&mut self, id: &Value, method: &str, params: &Value, actions: &mut Actions) {
         let codex_item = params["itemId"].as_str().unwrap_or_default();
-        let calls = self.calls(codex_item);
+        let child = (params["threadId"].as_str()).and_then(|thread_id| self.child(thread_id));
+        let asking = child.unwrap_or(self);
+        let subagent = child.is_some();
+        let calls = asking.calls(codex_item);
+        let item_id = (asking.turn.as_ref()).and_then(|turn| turn.items.get(codex_item).copied());
         let Some(request) = approvals::request(method, params, self.access(), &calls, &self.cwd)
         else {
             tracing::debug!(method, "refusing a codex request");
@@ -643,7 +654,6 @@ impl Parser {
             actions.stdin.push(wire::response(id, response));
             return;
         }
-        let item_id = (self.turn.as_ref()).and_then(|turn| turn.items.get(codex_item).copied());
         let approval = Approval {
             id: ApprovalId::generate(),
             session_id: self.session_id,
@@ -658,6 +668,7 @@ impl Parser {
             id: approval.id,
             rpc_id: id.clone(),
             kind: request.kind,
+            subagent,
         });
         actions.event(ThreadEvent::ApprovalRequested(approval));
     }
@@ -775,11 +786,15 @@ impl Parser {
         Some(self.approvals.remove(index))
     }
 
-    // Withdrawn by Codex (the turn moved on without it), or every one as the turn ends.
+    // Withdrawn by Codex (the turn moved on without it), or all the turn's as it ends.
     fn drop_approvals(&mut self, rpc_id: Option<&Value>, actions: &mut Actions) {
-        let (dropped, kept) = std::mem::take(&mut self.approvals)
-            .into_iter()
-            .partition(|pending| rpc_id.is_none_or(|id| pending.rpc_id == *id));
+        let (dropped, kept) =
+            std::mem::take(&mut self.approvals)
+                .into_iter()
+                .partition(|pending| match rpc_id {
+                    Some(id) => pending.rpc_id == *id,
+                    None => !pending.subagent,
+                });
         self.approvals = kept;
         for pending in dropped {
             actions.event(resolved(pending.id, ApprovalDecision::Deny));
@@ -787,11 +802,13 @@ impl Parser {
     }
 
     fn notification(&mut self, method: &str, params: &Value, actions: &mut Actions) {
-        // Other threads' (subagents'), and anything before this one's.
+        // Another thread's: a subagent's, or one from before this one. What's asked of the
+        // user is kept here, whoever asked.
         if let Some(thread_id) = params.get("threadId").and_then(Value::as_str)
             && Some(thread_id) != self.thread_id.as_deref()
+            && method != "serverRequest/resolved"
         {
-            return;
+            return self.child_notification(thread_id, method, params, actions);
         }
         match method {
             "turn/started" => {
@@ -864,6 +881,7 @@ impl Parser {
                 let key = part_key(codex_id, call.index);
                 self.open(&key, ItemKind::ToolCall(call.call), actions);
             }
+            self.spawned(item, actions);
             return;
         }
         // Its text only lists the questions, which become a call once it's complete.
@@ -899,6 +917,7 @@ impl Parser {
         if let Some(calls) = tools::calls(item) {
             self.turn(actions).processes.remove(codex_id);
             self.tools_completed(codex_id, calls, actions);
+            self.spawned(item, actions);
             return;
         }
         // Not a final answer, though Codex marks it one.

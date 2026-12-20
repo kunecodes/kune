@@ -13,5 +13,5 @@ pub use files::{FileMatches, FileWatch, FilesChanged};
 pub use git::{Branches, GitWatch};
 pub use host_store::{HostStore, HostStoreEvent, ProjectThreads};
 pub use hosts::{Hosts, ProjectRef, ThreadRef, init};
-pub use thread_store::{ThreadStore, ThreadStoreEvent};
+pub use thread_store::{SubagentChange, ThreadStore, ThreadStoreEvent};
 pub use transport::{Connection, Transport};
