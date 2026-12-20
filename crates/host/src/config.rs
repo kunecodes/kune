@@ -1,9 +1,9 @@
-use std::{path::PathBuf, sync::Arc, time::Duration};
+use std::{collections::HashMap, path::PathBuf, sync::Arc, time::Duration};
 
 use identity::Identity;
-use protocol::WorktreeOptions;
+use protocol::{HarnessId, WorktreeOptions};
 
-use crate::{Harness, WorktreeConfig, WorktreeLocation};
+use crate::{AutoCompact, Harness, WorktreeConfig, WorktreeLocation};
 
 pub struct HostConfig {
     pub identity: Identity,
@@ -16,6 +16,8 @@ pub struct HostConfig {
     // In `worktrees`, next to the database, unless set.
     pub worktrees: WorktreeConfig,
     pub harnesses: Vec<Arc<dyn Harness>>,
+    // A harness without an entry uses its own default.
+    pub auto_compact: HashMap<HarnessId, AutoCompact>,
     // How long a stopped session gets to exit before the host drops it.
     pub stop_grace: Duration,
 }
@@ -45,6 +47,7 @@ impl HostConfig {
             secrets_dir,
             worktrees,
             harnesses: Vec::new(),
+            auto_compact: HashMap::new(),
             stop_grace: Self::STOP_GRACE,
         }
     }
@@ -66,6 +69,11 @@ impl HostConfig {
 
     pub fn worktrees(mut self, worktrees: WorktreeConfig) -> Self {
         self.worktrees = worktrees;
+        self
+    }
+
+    pub fn auto_compact(mut self, auto_compact: HashMap<HarnessId, AutoCompact>) -> Self {
+        self.auto_compact = auto_compact;
         self
     }
 

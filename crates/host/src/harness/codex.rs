@@ -22,8 +22,8 @@ use tokio::sync::oneshot;
 
 use self::{cli::Probe, models::Catalog, parser::Parser};
 use super::{
-    GenerateOptions, Generation, Harness, HarnessCheck, HarnessError, HarnessFuture, HarnessOutput,
-    HarnessSession, SignIn, StartOptions, cli::Binary, process::Process,
+    AutoCompact, GenerateOptions, Generation, Harness, HarnessCheck, HarnessError, HarnessFuture,
+    HarnessOutput, HarnessSession, SignIn, StartOptions, cli::Binary, process::Process,
 };
 
 const ACCESS: [Access; 4] = [
@@ -225,6 +225,9 @@ impl Harness for Codex {
             .arg("app-server")
             .current_dir(&options.cwd)
             .stdin(Stdio::piped());
+        if let AutoCompact::At(tokens) = options.auto_compact {
+            command.args(["-c", &format!("model_auto_compact_token_limit={tokens}")]);
+        }
 
         let (session, io) = HarnessSession::pair();
         if let Some(thread_id) = &options.resume {
@@ -306,6 +309,7 @@ mod tests {
             config: Default::default(),
             mcp: None,
             suggest: false,
+            auto_compact: Default::default(),
         };
         assert!(matches!(
             harness.start(options),

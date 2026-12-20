@@ -8,14 +8,14 @@ use gpui::{
 };
 use model_picker::harness_mark;
 use protocol::{HarnessActivity, HarnessId, HarnessInfo};
-use settings::Settings;
+use settings::{AutoCompact, Settings};
 use theme::ActiveTheme;
 use ui::{
-    Button, ButtonSize, ButtonVariant, Color, Icon, IconName, IconSize, InputSize, Spinner, Text,
-    TextInput, TextInputEvent, TextSize, Tooltip, TooltipExt,
+    Button, ButtonSize, ButtonVariant, Color, Icon, IconName, IconSize, InputSize, Select,
+    SelectOption, Spinner, Text, TextInput, TextInputEvent, TextSize, Tooltip, TooltipExt,
 };
 
-use crate::categories::{Item, ResetDot, display_path, empty_state, row_with_reset};
+use crate::categories::{CONTROL_WIDTH, Item, ResetDot, display_path, empty_state, row_with_reset};
 
 pub(crate) fn refresh(harness: Option<HarnessId>, cx: &App) {
     Client::local(cx)
@@ -175,6 +175,14 @@ fn harness_items(harness: &HarnessInfo, first: bool) -> Vec<Item> {
             &["path", "location", "executable", "install"],
             &id,
             binary_row,
+        ));
+    }
+    if compact_points(&harness.id).is_some() {
+        items.push(item_for(
+            "Auto-compact",
+            &["compaction", "context", "window", "tokens", "summarize"],
+            &id,
+            auto_compact_row,
         ));
     }
     items
@@ -464,6 +472,94 @@ fn binary_row(id: &HarnessId, cx: &App) -> AnyElement {
             .label("Choose…")
             .on_click(move |_, _, cx| choose_binary(id.clone(), cx)),
     )
+}
+
+// In thousands of tokens, up to about what the harness's largest models hold.
+fn compact_points(id: &HarnessId) -> Option<&'static [u32]> {
+    if *id == HarnessId::CLAUDE_CODE {
+        Some(&[100, 150, 200, 300, 400, 500, 750])
+    } else if *id == HarnessId::CODEX {
+        Some(&[100, 150, 200, 300, 400])
+    } else {
+        None
+    }
+}
+
+fn auto_compact_row(id: &HarnessId, cx: &App) -> AnyElement {
+    let points = compact_points(id).unwrap_or_default();
+    let can_turn_off = *id == HarnessId::CLAUDE_CODE;
+    let current = (cx.settings().auto_compact.get(id.as_str()).copied())
+        .filter(|current| can_turn_off || *current != AutoCompact::Never);
+
+    let mut tokens: Vec<u32> = points.iter().map(|point| point * 1000).collect();
+    // One written into settings.json by hand.
+    if let Some(AutoCompact::At(custom)) = current
+        && let Err(at) = tokens.binary_search(&custom)
+    {
+        tokens.insert(at, custom);
+    }
+    let mut options = vec![SelectOption::new(None, "Default")];
+    options.extend((tokens.into_iter()).map(|tokens| {
+        SelectOption::new(
+            Some(AutoCompact::At(tokens)),
+            format!("At {} tokens", token_label(tokens)),
+        )
+    }));
+    if can_turn_off {
+        options.push(SelectOption::new(Some(AutoCompact::Never), "Never"));
+    }
+
+    let description: SharedString = match current {
+        None => "Sums up the conversation when the context is almost full".into(),
+        Some(AutoCompact::At(tokens)) => format!(
+            "Sums up the conversation at {} tokens, or sooner if the model holds less",
+            token_label(tokens)
+        )
+        .into(),
+        Some(AutoCompact::Never) => {
+            "Once the context is full, a thread is stuck until you send /compact".into()
+        }
+    };
+    let key = id.as_str().to_owned();
+    let reset = ResetDot {
+        id: format!("{id}-auto-compact").into(),
+        modified: current.is_some(),
+        on_reset: Rc::new({
+            let key = key.clone();
+            move |cx| set_auto_compact(&key, None, cx)
+        }),
+    };
+    row_with_reset(
+        "Auto-compact".into(),
+        (description, Color::Muted),
+        Some(reset.into_any_element()),
+        div().w(CONTROL_WIDTH).child(
+            Select::new(element_id("auto-compact", id), options)
+                .value(Some(current))
+                .full_width(true)
+                .on_change(move |picked: &Option<AutoCompact>, _, cx| {
+                    set_auto_compact(&key, *picked, cx)
+                }),
+        ),
+    )
+}
+
+fn set_auto_compact(harness: &str, auto_compact: Option<AutoCompact>, cx: &mut App) {
+    cx.update_settings(|settings| match auto_compact {
+        Some(auto_compact) => {
+            (settings.auto_compact).insert(harness.to_owned(), auto_compact);
+        }
+        None => {
+            settings.auto_compact.remove(harness);
+        }
+    });
+}
+
+fn token_label(tokens: u32) -> String {
+    match tokens % 1000 {
+        0 => format!("{}k", tokens / 1000),
+        _ => tokens.to_string(),
+    }
 }
 
 fn choose_binary(id: HarnessId, cx: &mut App) {

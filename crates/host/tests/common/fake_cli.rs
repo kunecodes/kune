@@ -89,6 +89,7 @@ pub fn options(cwd: &Path) -> StartOptions {
         config: RunConfig::default(),
         mcp: None,
         suggest: false,
+        auto_compact: Default::default(),
     }
 }
 

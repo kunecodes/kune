@@ -15,8 +15,8 @@ use std::{
 
 use common::{fake_cli::*, *};
 use host::{
-    Codex, GenerateOptions, Harness, HarnessError, HarnessInput, HarnessOutput, HarnessSession,
-    StartOptions,
+    AutoCompact, Codex, GenerateOptions, Harness, HarnessError, HarnessInput, HarnessOutput,
+    HarnessSession, StartOptions,
 };
 use protocol::{
     Command, EndReason, HarnessAccount, HarnessId, HostEvent, ItemKind, ItemStatus, Reply,
@@ -34,6 +34,9 @@ const TESTS: &[(&str, Test)] = &[
     }),
     ("a_resumed_session_resumes_the_codex_thread", || {
         Box::pin(a_resumed_session_resumes_the_codex_thread())
+    }),
+    ("the_compaction_point_overrides_the_users", || {
+        Box::pin(the_compaction_point_overrides_the_users())
     }),
     ("reports_its_version_and_account", || {
         Box::pin(reports_its_version_and_account())
@@ -81,7 +84,13 @@ fn main() -> ExitCode {
             println!("codex-cli 9.9.9");
             ExitCode::SUCCESS
         }
-        Some("app-server") => fake_app_server(),
+        Some("app-server") => {
+            // Only for sessions: the others run wherever the test does.
+            if std::path::Path::new("behavior").exists() {
+                append(std::path::Path::new("args"), &args.join(" "));
+            }
+            fake_app_server()
+        }
         Some("login") => {
             println!("Starting local login server on http://localhost:1455.");
             println!("If your browser did not open, navigate to this URL to authenticate:\n");
@@ -331,6 +340,29 @@ async fn a_resumed_session_resumes_the_codex_thread() {
     assert_eq!(resume["params"]["threadId"], RECORDED_THREAD);
     assert_eq!(resume["params"]["model"], "gpt-6-luna");
     assert_eq!(resume["params"]["excludeTurns"], true);
+}
+
+async fn the_compaction_point_overrides_the_users() {
+    for (auto_compact, args) in [
+        (AutoCompact::HarnessDefault, "app-server"),
+        (AutoCompact::Never, "app-server"),
+        (
+            AutoCompact::At(200_000),
+            "app-server -c model_auto_compact_token_limit=200000",
+        ),
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        replaying(dir.path(), "resume");
+        let options = StartOptions {
+            resume: Some(RECORDED_THREAD.into()),
+            auto_compact,
+            ..options(dir.path())
+        };
+        let HarnessSession { input, mut output } = fake().start(options).unwrap();
+        drop(input);
+        until(&mut output, exited).await;
+        assert_eq!(read(dir.path(), "args").trim(), args);
+    }
 }
 
 async fn reports_its_version_and_account() {

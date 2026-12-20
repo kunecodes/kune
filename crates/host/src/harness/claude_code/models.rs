@@ -1,5 +1,7 @@
 use protocol::{Access, Effort, ModelInfo, RunConfig};
-use serde_json::{Map, Value};
+use serde_json::{Map, Value, json};
+
+use crate::harness::AutoCompact;
 
 const EFFORTS: &[Effort] = &[
     Effort::Low,
@@ -97,9 +99,14 @@ pub(super) fn permission_mode(access: Option<Access>) -> &'static str {
     }
 }
 
-// The permission mode, then the rest. Fast mode goes in as inline `--settings`, layered over
-// the user's own; anything else unset is left out so theirs stands.
-pub(super) fn config_args(config: &RunConfig) -> Vec<String> {
+// Claude compacts this far short of the window it's given.
+const COMPACT_RESERVE: u32 = 33_000;
+// The windows Claude takes.
+const COMPACT_WINDOWS: (u32, u32) = (100_000, 1_000_000);
+
+// The permission mode, then the rest. Fast mode and compaction go in as inline `--settings`,
+// layered over the user's own; anything else unset is left out so theirs stands.
+pub(super) fn config_args(config: &RunConfig, auto_compact: AutoCompact) -> Vec<String> {
     let mut args = vec![
         "--permission-mode".into(),
         permission_mode(config.access).into(),
@@ -110,9 +117,26 @@ pub(super) fn config_args(config: &RunConfig) -> Vec<String> {
     if let Some(effort) = config.effort.filter(|e| *e != Effort::Unknown) {
         args.extend(["--effort".into(), effort.as_str().into()]);
     }
+    let mut settings = Map::new();
     if config.fast_mode {
-        let mut settings = Map::new();
         settings.insert("fastMode".into(), true.into());
+    }
+    match auto_compact {
+        AutoCompact::HarnessDefault => {}
+        AutoCompact::At(tokens) => {
+            let (min, max) = COMPACT_WINDOWS;
+            let window = tokens.saturating_add(COMPACT_RESERVE).clamp(min, max);
+            settings.insert("autoCompactEnabled".into(), true.into());
+            settings.insert("autoCompactWindow".into(), window.into());
+            // Outranks the setting, so one the user has set would win.
+            let env = json!({ "CLAUDE_CODE_AUTO_COMPACT_WINDOW": window.to_string() });
+            settings.insert("env".into(), env);
+        }
+        AutoCompact::Never => {
+            settings.insert("autoCompactEnabled".into(), false.into());
+        }
+    }
+    if !settings.is_empty() {
         args.extend(["--settings".into(), Value::Object(settings).to_string()]);
     }
     args
@@ -125,7 +149,7 @@ mod tests {
     #[test]
     fn the_config_becomes_flags() {
         assert_eq!(
-            config_args(&RunConfig::default()),
+            config_args(&RunConfig::default(), AutoCompact::HarnessDefault),
             ["--permission-mode", "manual"]
         );
         let config = RunConfig {
@@ -135,7 +159,7 @@ mod tests {
             access: Some(Access::FullAccess),
         };
         assert_eq!(
-            config_args(&config),
+            config_args(&config, AutoCompact::HarnessDefault),
             [
                 "--permission-mode",
                 "bypassPermissions",
@@ -147,6 +171,35 @@ mod tests {
                 r#"{"fastMode":true}"#
             ]
         );
+    }
+
+    #[test]
+    fn compaction_shares_the_settings_with_fast_mode() {
+        let settings = |fast_mode, auto_compact| -> Value {
+            let config = RunConfig {
+                fast_mode,
+                ..RunConfig::default()
+            };
+            let args = config_args(&config, auto_compact);
+            assert_eq!(args.iter().filter(|arg| *arg == "--settings").count(), 1);
+            serde_json::from_str(args.last().unwrap()).unwrap()
+        };
+        assert_eq!(
+            settings(true, AutoCompact::At(300_000)),
+            json!({
+                "fastMode": true,
+                "autoCompactEnabled": true,
+                "autoCompactWindow": 333_000,
+                "env": { "CLAUDE_CODE_AUTO_COMPACT_WINDOW": "333000" },
+            })
+        );
+        assert_eq!(
+            settings(false, AutoCompact::Never),
+            json!({ "autoCompactEnabled": false })
+        );
+        let window = |tokens| settings(false, AutoCompact::At(tokens))["autoCompactWindow"].clone();
+        assert_eq!(window(1), 100_000);
+        assert_eq!(window(u32::MAX), 1_000_000);
     }
 
     #[test]

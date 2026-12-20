@@ -13,7 +13,10 @@ use tokio::{
 
 use crate::{
     HostError,
-    harness::{Harness, HarnessError, HarnessInput, HarnessOutput, HarnessSession, StartOptions},
+    harness::{
+        AutoCompact, Harness, HarnessError, HarnessInput, HarnessOutput, HarnessSession,
+        StartOptions,
+    },
     shared::Shared,
 };
 
@@ -33,12 +36,14 @@ pub(crate) struct LaunchSpec {
     pub config: RunConfig,
     pub mcp: Option<mcp::Server>,
     pub suggest: bool,
+    pub auto_compact: AutoCompact,
 }
 
 pub(crate) struct Launched {
     pub session_id: SessionId,
     pub config: RunConfig,
     pub suggest: bool,
+    pub auto_compact: AutoCompact,
     pub input: mpsc::Sender<HarnessInput>,
     pub output: mpsc::Receiver<HarnessOutput>,
     // What it said while it waited.
@@ -67,11 +72,13 @@ impl LaunchSpec {
             config: self.config.clone(),
             mcp: grant.as_ref().map(|grant| grant.endpoint().clone()),
             suggest: self.suggest,
+            auto_compact: self.auto_compact,
         })?;
         Ok(Launched {
             session_id,
             config: self.config.clone(),
             suggest: self.suggest,
+            auto_compact: self.auto_compact,
             input,
             output,
             said: Vec::new(),
@@ -87,6 +94,7 @@ impl LaunchSpec {
             resume: self.resume.clone(),
             config: self.config.clone(),
             suggest: self.suggest,
+            auto_compact: self.auto_compact,
         }
     }
 }
@@ -112,6 +120,7 @@ struct Wanted {
     resume: Option<String>,
     config: RunConfig,
     suggest: bool,
+    auto_compact: AutoCompact,
 }
 
 impl Wanted {
@@ -120,6 +129,7 @@ impl Wanted {
             && self.cwd == other.cwd
             && self.resume == other.resume
             && self.suggest == other.suggest
+            && self.auto_compact == other.auto_compact
             && !self.config.needs_restart(&other.config)
     }
 }
@@ -269,6 +279,7 @@ mod tests {
             config: RunConfig::default(),
             mcp: None,
             suggest: false,
+            auto_compact: AutoCompact::default(),
         };
         let id = spec.thread_id;
         let mut pool = Pool::default();

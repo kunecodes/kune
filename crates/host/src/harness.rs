@@ -108,6 +108,17 @@ pub struct GenerateOptions {
     pub config: RunConfig,
 }
 
+// When the harness summarizes a conversation by itself.
+#[derive(Clone, Copy, Default, PartialEq, Eq, Debug)]
+pub enum AutoCompact {
+    #[default]
+    HarnessDefault,
+    // Once the context holds this many tokens, or the harness's own point if that's sooner.
+    At(u32),
+    // Codex can't turn it off and keeps its default.
+    Never,
+}
+
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub struct StartOptions {
     pub session_id: SessionId,
@@ -121,6 +132,7 @@ pub struct StartOptions {
     pub mcp: Option<mcp::Endpoint>,
     // Report a guess at the user's next message after each turn (`PromptSuggested`).
     pub suggest: bool,
+    pub auto_compact: AutoCompact,
 }
 
 pub struct HarnessSession {

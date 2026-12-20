@@ -1,5 +1,11 @@
 use std::{
-    cell::RefCell, collections::BTreeSet, rc::Rc, sync::Arc, sync::mpsc, thread, time::Duration,
+    cell::RefCell,
+    collections::{BTreeSet, HashMap},
+    rc::Rc,
+    sync::Arc,
+    sync::mpsc,
+    thread,
+    time::Duration,
 };
 
 use anyhow::Context as _;
@@ -7,7 +13,8 @@ use client::{ClientInfo, Connection, HostInfo, Hosts, Transport, TransportError}
 use futures::{FutureExt, future::BoxFuture};
 use gpui::{App, Global};
 use host::{
-    Caller, ClaudeCode, Codex, FakeHarness, Host, HostConfig, WorktreeConfig, WorktreeLocation,
+    AutoCompact, Caller, ClaudeCode, Codex, FakeHarness, Host, HostConfig, WorktreeConfig,
+    WorktreeLocation,
 };
 use identity::Identity;
 use protocol::{HarnessId, WorktreeBase, WorktreeOptions};
@@ -42,8 +49,9 @@ pub fn init(identity: Identity, cx: &mut App) -> anyhow::Result<()> {
         local: true,
     };
     let device = cx.device_settings();
-    let config =
-        harnesses(HostConfig::new(identity, paths::host_db_file()), cx).worktrees(worktrees(cx));
+    let config = harnesses(HostConfig::new(identity, paths::host_db_file()), cx)
+        .worktrees(worktrees(cx))
+        .auto_compact(auto_compact(cx));
     let mut applied = device.harness_paths.clone();
     let host = Arc::new(Host::start(config).context("failed to start the host")?);
     cx.set_global(LocalHost(host.clone()));
@@ -72,6 +80,15 @@ pub fn init(identity: Identity, cx: &mut App) -> anyhow::Result<()> {
     };
     cx.observe_global::<DeviceSettings>(sync.clone()).detach();
     cx.observe_global::<SyncedSettings>(sync).detach();
+    let mut applied = auto_compact(cx);
+    cx.observe_global::<SyncedSettings>(move |cx| {
+        let wanted = auto_compact(cx);
+        if applied != wanted {
+            cx.global::<LocalHost>().0.set_auto_compact(wanted.clone());
+            applied = wanted;
+        }
+    })
+    .detach();
     client::init(host_info, InProcessTransport(host), info, cx);
     let second = if cfg!(debug_assertions) && std::env::var_os("KUNE_DEBUG_SECOND_HOST").is_some() {
         start_second_host(cx)
@@ -121,6 +138,18 @@ fn worktrees(cx: &App) -> WorktreeConfig {
             copy: settings.worktree_files(),
         },
     }
+}
+
+fn auto_compact(cx: &App) -> HashMap<HarnessId, AutoCompact> {
+    (cx.settings().auto_compact.iter())
+        .map(|(id, auto_compact)| {
+            let auto_compact = match *auto_compact {
+                settings::AutoCompact::At(tokens) => AutoCompact::At(tokens),
+                settings::AutoCompact::Never => AutoCompact::Never,
+            };
+            (HarnessId::new(id.clone()), auto_compact)
+        })
+        .collect()
 }
 
 fn harnesses(mut config: HostConfig, cx: &App) -> HostConfig {

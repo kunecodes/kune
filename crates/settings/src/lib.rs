@@ -12,8 +12,8 @@ pub use device::{
     WorkbenchState, WorktreeLocation,
 };
 pub use synced::{
-    BranchNaming, ChatWidth, FollowUp, ModelDefaults, ModelRef, SendKey, SyncedSettings,
-    TimeFormat, WorktreeStart,
+    AutoCompact, BranchNaming, ChatWidth, FollowUp, ModelDefaults, ModelRef, SendKey,
+    SyncedSettings, TimeFormat, WorktreeStart,
 };
 
 use file::Loaded;
@@ -247,6 +247,20 @@ mod tests {
         assert_eq!(settings.theme, "dark");
         assert_eq!(settings.version, VERSION);
         assert!(writable);
+    }
+
+    #[test]
+    fn compaction_points_round_trip() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("settings.json");
+        let json = r#"{ "auto_compact": { "claude_code": "never", "codex": { "at": 200000 } } }"#;
+        fs::write(&path, json).unwrap();
+        let (settings, writable) = load::<SyncedSettings>(&path);
+        assert!(writable);
+        assert_eq!(settings.auto_compact["claude_code"], AutoCompact::Never);
+        assert_eq!(settings.auto_compact["codex"], AutoCompact::At(200_000));
+        file::save(&path, &settings).unwrap();
+        assert_eq!(load::<SyncedSettings>(&path).0, settings);
     }
 
     #[test]

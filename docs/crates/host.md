@@ -21,7 +21,7 @@ Owns projects, threads and their harness sessions, and serves [`protocol`](proto
 - One owner task per thread (`thread.rs`), alive as long as the thread. It's the only writer of the thread's events; everything goes through its loop.
 - Events are numbered, stored, applied, then broadcast. Deltas are never stored, are merged for 16 ms, and are flushed before any event, snapshot or replay so text never arrives twice. With an item streaming, subscribers get a snapshot, not a replay.
 - Input goes to the harness with `try_send`: waiting on it while it waits for us to read would hang both.
-- Sessions stay up between turns. A new model, effort, fast mode or `suggest` restarts the session on the next message; access applies live.
+- Sessions stay up between turns. A new model, effort, fast mode, `suggest` or compaction point restarts the session on the next message; access applies live.
 - Approvals are resolved by the harness (`ApprovalResolved`), never by the owner, except Kune's own (`Ask`).
 - Retries: a `thread_id` or `message_id` the host already has is answered as done.
 - `Interrupt` with `take_back`: the host decides when the turn ends, not when asked, so an answer that arrives in between keeps the message.
@@ -58,6 +58,7 @@ One `claude -p` stream-json process per session.
 - A `/name` only runs when it starts the text, so text goes before the list of attachments.
 - A steered message is echoed (`isReplay`) when Claude takes it in; its item waits for that. Steers left at the `result` become the next turn.
 - The context window is only known from the first `result` on. `post_tokens` of a compaction leaves out the system prompt and tools, so the next call's prompt replaces it.
+- It compacts 33k tokens short of its auto-compact window, so the window passed is that much past the point picked.
 - The latest version comes from the release channel `claude update` follows (`autoUpdatesChannel`).
 - Suggestions need `CLAUDE_CODE_ENABLE_PROMPT_SUGGESTION=true`, or Claude may leave them out.
 
@@ -69,6 +70,7 @@ One `codex app-server` per session: JSON-RPC lines without the `"jsonrpc"` field
 - Answer every server request (`-32601` if unknown): an unanswered one hangs the turn.
 - Turn settings stick, so every `turn/start` carries all of them; else full access would outlast a switch away.
 - Short of full access it runs in the user's own sandbox. On Windows that's another user, so `git` there fails with "dubious ownership"; left alone on purpose. Full access isn't `never`, which would refuse MCP elicitations.
+- Auto-compaction can't be turned off: the limit is capped at 90% of the model's window.
 - It refuses `turn/interrupt` before `turn/started`, and interrupting leaves commands running, so they're terminated too.
 - The app-server runs no slash commands; `codex/commands.rs` maps `/compact`, `/review` and `/init`.
 - Questions come as async agent messages whose turn doesn't wait, so their approvals outlast the turn and late answers start a new one.

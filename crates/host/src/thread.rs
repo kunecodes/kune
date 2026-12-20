@@ -18,7 +18,7 @@ use tokio::{
 
 use crate::{
     HostError,
-    harness::{GeneratedImage, Harness, HarnessInput, HarnessOutput},
+    harness::{AutoCompact, GeneratedImage, Harness, HarnessInput, HarnessOutput},
     images,
     secrets::{SecretFile, Secrets},
     shared::Shared,
@@ -283,6 +283,7 @@ struct Running {
     // What it was started with; a message for another config restarts it.
     config: RunConfig,
     suggest: bool,
+    auto_compact: AutoCompact,
     input: mpsc::Sender<HarnessInput>,
     output: mpsc::Receiver<HarnessOutput>,
     // The agent's way into Kune's MCP server, revoked with the session.
@@ -292,8 +293,10 @@ struct Running {
 }
 
 impl Running {
-    fn needs_restart(&self, config: &RunConfig, suggest: bool) -> bool {
-        self.suggest != suggest || self.config.needs_restart(config)
+    fn needs_restart(&self, config: &RunConfig, suggest: bool, auto_compact: AutoCompact) -> bool {
+        self.suggest != suggest
+            || self.auto_compact != auto_compact
+            || self.config.needs_restart(config)
     }
 }
 
@@ -507,15 +510,15 @@ impl Owner {
                 if turn_running {
                     return Err(HostError::InvalidState("a turn is already running".into()));
                 }
-                let config = self.run_config().await?;
+                let (config, auto_compact) = self.run_config().await?;
                 if (self.session.as_ref())
-                    .is_some_and(|running| running.needs_restart(&config, suggest))
+                    .is_some_and(|running| running.needs_restart(&config, suggest, auto_compact))
                 {
                     self.end_idle_session().await;
                 }
                 let access = config.access;
                 if self.session.is_none() {
-                    self.start_session(config, suggest).await?;
+                    self.start_session(config, suggest, auto_compact).await?;
                 }
                 self.set_access(access)?;
                 HarnessInput::UserMessage { id, content }
@@ -528,7 +531,7 @@ impl Owner {
             }
             ThreadCommand::SyncAccess => {
                 if self.session.is_some() {
-                    let access = self.run_config().await?.access;
+                    let access = self.run_config().await?.0.access;
                     self.set_access(access)?;
                 }
                 return Ok(());
@@ -801,11 +804,15 @@ impl Owner {
         Ok(())
     }
 
-    async fn run_config(&self) -> Result<RunConfig, HostError> {
+    async fn run_config(&self) -> Result<(RunConfig, AutoCompact), HostError> {
         let thread_id = self.thread_id;
+        let harness_id = self.harness_id.clone();
         (self
             .shared
-            .with(move |core| core.run_config(thread_id))
+            .with(move |core| {
+                let config = core.run_config(thread_id)?;
+                Some((config, core.auto_compact(&harness_id)))
+            })
             .await?)
             .ok_or_else(|| HostError::NotFound(format!("thread {thread_id}")))
     }
@@ -831,19 +838,25 @@ impl Owner {
     // A session up on an old config goes now rather than at the message, unless something in
     // it still waits for the user.
     async fn prepare(&mut self, suggest: bool) -> Result<(), HostError> {
-        let config = self.run_config().await?;
+        let (config, auto_compact) = self.run_config().await?;
         if let Some(running) = &self.session {
-            if !running.needs_restart(&config, suggest) || !self.state.pending_approvals.is_empty()
+            if !running.needs_restart(&config, suggest, auto_compact)
+                || !self.state.pending_approvals.is_empty()
             {
                 return Ok(());
             }
             self.end_idle_session().await;
         }
-        let spec = self.launch_spec(config, suggest)?;
+        let spec = self.launch_spec(config, suggest, auto_compact)?;
         warm::prepare(&self.shared, spec, false).await
     }
 
-    fn launch_spec(&self, config: RunConfig, suggest: bool) -> Result<LaunchSpec, HostError> {
+    fn launch_spec(
+        &self,
+        config: RunConfig,
+        suggest: bool,
+        auto_compact: AutoCompact,
+    ) -> Result<LaunchSpec, HostError> {
         let Some(harness) = self.harness.clone() else {
             return Err(HostError::InvalidState(format!(
                 "harness {} is not available",
@@ -861,11 +874,17 @@ impl Owner {
             config,
             mcp: self.mcp.clone(),
             suggest,
+            auto_compact,
         })
     }
 
-    async fn start_session(&mut self, config: RunConfig, suggest: bool) -> Result<(), HostError> {
-        let spec = self.launch_spec(config, suggest)?;
+    async fn start_session(
+        &mut self,
+        config: RunConfig,
+        suggest: bool,
+        auto_compact: AutoCompact,
+    ) -> Result<(), HostError> {
+        let spec = self.launch_spec(config, suggest, auto_compact)?;
         let (launched, early) = warm::take_or_launch(&self.shared, spec).await?;
         tracing::info!(
             thread_id = %self.thread_id,
@@ -904,6 +923,7 @@ impl Owner {
             session,
             config: launched.config,
             suggest: launched.suggest,
+            auto_compact: launched.auto_compact,
             input: launched.input,
             output,
             _mcp: launched.grant,

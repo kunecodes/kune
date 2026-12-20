@@ -1,9 +1,9 @@
 mod common;
 
-use std::{sync::Arc, time::Duration};
+use std::{collections::HashMap, sync::Arc, time::Duration};
 
 use common::*;
-use host::{FakeHarness, FakeSessions, Host};
+use host::{AutoCompact, FakeHarness, FakeSessions, Host};
 use protocol::{
     Access, Command, EndReason, ErrorCode, ItemStatus, NewSession, ProjectId, RunConfig, ThreadId,
     ThreadState,
@@ -244,6 +244,34 @@ async fn a_running_turn_needs_nothing_prepared() {
     assert_eq!(sessions.started(), 1);
     assert_eq!(sessions.running(), 1);
     host.shutdown().await;
+}
+
+#[tokio::test]
+async fn a_new_compaction_point_reaches_open_threads() {
+    let (_dir, host, sessions) = fake(FakeHarness::new());
+    let mut client = Client::connect(&host).await;
+    let (_root, thread) = fake_thread(&mut client).await;
+    client.subscribe_thread(thread.id, None).await;
+    let mut state = client.thread_snapshot().await;
+    client.send_message(thread.id, "hi").await.unwrap();
+    client.follow(&mut state, turn_done).await;
+    prepare(&mut client, thread.id).await;
+    assert_eq!(sessions.started(), 1, "nothing changed");
+
+    host.set_auto_compact(HashMap::from([(
+        FakeHarness::id(),
+        AutoCompact::At(200_000),
+    )]));
+    for _ in 0..100 {
+        prepare(&mut client, thread.id).await;
+        if sessions.started() == 2 {
+            prepare(&mut client, thread.id).await;
+            assert_eq!(sessions.started(), 2, "the new one fits");
+            return host.shutdown().await;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    panic!("never changed");
 }
 
 #[tokio::test]

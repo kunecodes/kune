@@ -203,7 +203,7 @@ impl Harness for ClaudeCode {
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
             .kill_on_drop(true);
-        command.args(models::config_args(&options.config));
+        command.args(models::config_args(&options.config, options.auto_compact));
         for dir in options.add_dirs.iter().filter(|dir| dir.is_dir()) {
             command.arg("--add-dir").arg(dir);
         }
@@ -302,6 +302,7 @@ mod tests {
             config: Default::default(),
             mcp: None,
             suggest: false,
+            auto_compact: Default::default(),
         };
         assert!(matches!(
             harness.start(options),

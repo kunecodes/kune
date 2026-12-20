@@ -1,4 +1,4 @@
-use std::{path::PathBuf, sync::Arc, sync::Mutex, time::Duration};
+use std::{collections::HashMap, path::PathBuf, sync::Arc, sync::Mutex, time::Duration};
 
 use identity::Identity;
 use protocol::HarnessId;
@@ -8,7 +8,7 @@ use tokio::{
 };
 
 use crate::{
-    Caller, HostConfig, HostError, Store, WorktreeConfig,
+    AutoCompact, Caller, HostConfig, HostError, Store, WorktreeConfig,
     connection::{self, Connection},
     mcp_backend::McpBackend,
     providers,
@@ -42,7 +42,7 @@ impl Host {
                 tracing::warn!(%error, "couldn't start the MCP server; agents go without Kune's tools")
             })
             .ok();
-        let core = Shared::new(Core::load(
+        let mut core = Core::load(
             store,
             config.harnesses,
             config.attachments_dir,
@@ -50,7 +50,9 @@ impl Host {
             config.worktrees,
             config.stop_grace,
             mcp.as_ref().map(|(server, _)| server.clone()),
-        )?);
+        )?;
+        core.auto_compact = config.auto_compact;
+        let core = Shared::new(core);
         let identity = Arc::new(config.identity);
         let runtime = runtime::Builder::new_multi_thread()
             .enable_all()
@@ -122,6 +124,14 @@ impl Host {
         let core = self.core.clone();
         self.runtime.spawn(async move {
             let _ = core.with(move |core| core.worktrees = worktrees).await;
+        });
+    }
+
+    // Open threads follow at their next message.
+    pub fn set_auto_compact(&self, auto_compact: HashMap<HarnessId, AutoCompact>) {
+        let core = self.core.clone();
+        self.runtime.spawn(async move {
+            let _ = (core.with(move |core| core.auto_compact = auto_compact)).await;
         });
     }
 

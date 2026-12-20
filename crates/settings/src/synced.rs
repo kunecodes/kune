@@ -38,6 +38,9 @@ pub struct SyncedSettings {
     // By harness: the model, effort and fast mode its new threads start with; the last ones
     // picked. A harness without an entry uses its own defaults.
     pub default_models: BTreeMap<String, ModelDefaults>,
+    // By harness: when it summarizes a conversation by itself. A harness without an entry uses
+    // its own default.
+    pub auto_compact: BTreeMap<String, AutoCompact>,
     // The model short text (titles, commit messages) is written with. `None` leaves it to
     // whatever asks.
     pub text_generation_model: Option<ModelRef>,
@@ -89,6 +92,14 @@ pub enum FollowUp {
     Steer,
     // Stops the turn and goes once it has.
     Interrupt,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AutoCompact {
+    // In tokens.
+    At(u32),
+    Never,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -217,6 +228,7 @@ impl Default for SyncedSettings {
             starred_models: Vec::new(),
             default_access: None,
             default_models: BTreeMap::new(),
+            auto_compact: BTreeMap::new(),
             text_generation_model: None,
             time_format: TimeFormat::default(),
             chat_width: ChatWidth::default(),

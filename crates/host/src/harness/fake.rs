@@ -654,6 +654,7 @@ mod tests {
             config: Default::default(),
             mcp: None,
             suggest: false,
+            auto_compact: Default::default(),
         };
         let session = harness.start(options.clone()).unwrap();
         (options, session)

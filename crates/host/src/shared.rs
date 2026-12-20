@@ -14,7 +14,7 @@ use tokio::sync::broadcast;
 
 use crate::{
     HostError, Store, StoreError,
-    harness::Harness,
+    harness::{AutoCompact, Harness},
     providers::ActiveSignIn,
     secrets::Secrets,
     thread::{OwnerSpec, ThreadHandle},
@@ -38,6 +38,7 @@ pub(crate) struct Core {
     pub secrets: Secrets,
     pub worktrees: WorktreeConfig,
     pub worktree_lock: WorktreeLock,
+    pub auto_compact: HashMap<HarnessId, AutoCompact>,
     stop_grace: Duration,
     // `None` if it couldn't bind a port; sessions then go without Kune's tools.
     mcp: Option<mcp::Server>,
@@ -73,6 +74,7 @@ impl Core {
             sign_ins: HashMap::new(),
             next_sign_in: 0,
             owners: HashMap::new(),
+            auto_compact: HashMap::new(),
             warm: warm::Pool::default(),
             attachments_dir,
             secrets,
@@ -176,6 +178,10 @@ impl Core {
         self.owners.get(&thread_id).cloned()
     }
 
+    pub fn auto_compact(&self, harness: &HarnessId) -> AutoCompact {
+        self.auto_compact.get(harness).copied().unwrap_or_default()
+    }
+
     // A session for a thread that doesn't exist yet, as `CreateThread` and its first message
     // would start it.
     pub fn new_session(
@@ -191,6 +197,7 @@ impl Core {
             HostError::InvalidState(format!("harness {} is not available", new.harness))
         })?;
         Ok(LaunchSpec {
+            auto_compact: self.auto_compact(&new.harness),
             thread_id,
             project_id: new.project_id,
             harness_id: new.harness,
