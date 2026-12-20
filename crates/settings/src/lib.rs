@@ -16,6 +16,8 @@ pub use synced::{
     SidebarGroupBy, SidebarSection, SyncedSettings, TimeFormat, WorktreeStart,
 };
 
+pub use file::save as save_json;
+
 use file::Loaded;
 
 pub const VERSION: u32 = 1;
@@ -346,6 +348,7 @@ mod tests {
                     },
                     SavedTab::Draft {
                         project_id: "0193b2c4-0000-7000-8000-000000000002".into(),
+                        draft_id: Some("0193b2c4-0000-7000-8000-000000000005".into()),
                         host_id: Some("0193b2c4-0000-7000-8000-000000000003".into()),
                     },
                     SavedTab::Subagent {

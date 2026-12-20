@@ -56,6 +56,11 @@ pub fn device_settings_file() -> &'static Path {
     &PATH
 }
 
+pub fn drafts_file() -> &'static Path {
+    static PATH: LazyLock<PathBuf> = LazyLock::new(|| home_dir().join("drafts.json"));
+    &PATH
+}
+
 pub fn account_file() -> &'static Path {
     static PATH: LazyLock<PathBuf> = LazyLock::new(|| home_dir().join("account.json"));
     &PATH

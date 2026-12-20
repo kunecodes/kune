@@ -72,6 +72,8 @@ pub(crate) struct ThreadView {
     // How far a new status has faded in.
     pub signal_shown: f32,
     pub muted: bool,
+    // Has a message that wasn't sent.
+    pub draft: bool,
     pub remote: bool,
     pub online: bool,
 }
@@ -244,7 +246,12 @@ pub(crate) fn thread_content(
             .child(mark)
             .into_any_element()
     });
-    let time = view.time.clone().map(small);
+    // Takes the time's place, but stays beside a status on a single line.
+    let draft = || small("Draft".into());
+    let time = match view.draft {
+        true => two_lines.then(draft),
+        false => view.time.clone().map(small),
+    };
     let (first, second) = match two_lines {
         true => (signal, time),
         false => (
@@ -262,6 +269,7 @@ pub(crate) fn thread_content(
             .when(two_lines, |this| this.h(ICON))
             .when(view.muted, |this| this.child(mark(IconName::BellOff)))
             .when(view.remote, |this| this.child(mark(IconName::Devices)))
+            .when(view.draft && !two_lines, |this| this.child(draft()))
             .children(first)
             .into_any_element(),
     };

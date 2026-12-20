@@ -20,6 +20,8 @@ One thread, a new thread's draft, or a subagent's read-only timeline, as a works
 ## Composer
 
 - `can_send` is false while disconnected; what's typed stays.
+- Anything unsent is kept in `Drafts` (`drafts.rs`, `drafts.json`, this device only), so call `keep_draft` after changing what the composer holds. A message on its way or queued isn't a draft.
+- Drafts of threads and projects that are gone stay in the file: a hidden project can come back.
 - If a reply is lost, the message isn't put back: the view warns and offers Retry with the same IDs, so it can't be sent twice.
 - Typing starts the agent early (`prepare_session`); opening a thread doesn't, nor does a draft that gets a worktree, which isn't there yet.
 - Worktrees by default don't apply to a folder without a commit: the thread runs in the folder itself.
@@ -29,7 +31,7 @@ One thread, a new thread's draft, or a subagent's read-only timeline, as a works
 - `/` commands are text the harness runs, listed per harness in `command_menu::commands`. `$` skills go as `ContentBlock::Skill`; since `$` is also a dollar sign, escape types it back.
 - Changing shape (one row or two) is animated from computed heights, as the new shape isn't laid out yet on that frame.
 - Pasted bitmaps become PNG: models don't take BMP.
-- Attachments live on the host they went to, so moving a draft to another host uploads them again.
+- Attachments live on the host they went to, so moving a draft to another host uploads them again, read back from the old host if the draft came from disk.
 - `CycleAccess` and `AcceptSuggestion` bind in `ThreadView > TextInput` so they win over the input's own `shift-tab` and `tab`.
 - What's picked (model, effort, access, harness) becomes the default for new drafts.
 

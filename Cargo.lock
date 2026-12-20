@@ -6584,8 +6584,10 @@ dependencies = [
  "link_preview",
  "markdown",
  "model_picker",
+ "paths",
  "project_picker",
  "protocol",
+ "serde",
  "serde_json",
  "settings",
  "tempfile",
@@ -6593,6 +6595,7 @@ dependencies = [
  "tokio",
  "tracing",
  "ui",
+ "uuid",
 ]
 
 [[package]]

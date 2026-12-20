@@ -117,6 +117,9 @@ pub enum SavedTab {
     },
     Draft {
         project_id: String,
+        // Which draft, if it's kept; `None` in tabs saved before they were.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        draft_id: Option<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         host_id: Option<String>,
     },

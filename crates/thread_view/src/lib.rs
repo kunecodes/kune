@@ -5,6 +5,7 @@ mod blocks;
 mod command_menu;
 mod composer;
 mod context;
+mod drafts;
 mod mention_menu;
 mod motion;
 mod questions;
@@ -20,8 +21,9 @@ mod updates;
 use gpui::{App, actions};
 use keymap::Command;
 
+pub use drafts::{DraftId, DraftKey, DraftSummary, Drafts, Kept, init_drafts};
 pub use status::ThreadStatusIcon;
-pub use thread_view::{ThreadTarget, ThreadView, ThreadViewEvent, Unsent, generate_title};
+pub use thread_view::{ThreadTarget, ThreadView, ThreadViewEvent, generate_title};
 
 actions!(
     thread_view,

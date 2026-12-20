@@ -839,6 +839,17 @@ impl Client {
         })
     }
 
+    pub fn attachment(&self, path: HostPath, cx: &App) -> Task<Result<Vec<u8>, ClientError>> {
+        let request = self.request(Command::GetAttachment { path }, cx);
+        cx.spawn(async move |cx| {
+            let Reply::AttachmentData { data, .. } = request.await? else {
+                return Err(ClientError::UnexpectedReply);
+            };
+            let decode = async move { BASE64_STANDARD.decode(data) };
+            (cx.background_spawn(decode).await).map_err(|_| ClientError::UnexpectedReply)
+        })
+    }
+
     // `None` if it's not a format GPUI draws.
     pub fn attachment_image(
         &self,

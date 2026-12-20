@@ -2318,7 +2318,7 @@ async fn the_project_picker_switches_branches_and_moves_the_draft(cx: &mut TestA
     }
     let target = |cx: &mut VisualTestContext| {
         view.read_with(cx, |view, _| match view.target() {
-            thread_view::ThreadTarget::Draft(project) => project.project,
+            thread_view::ThreadTarget::Draft(project, _) => project.project,
             _ => panic!("still a draft"),
         })
     };

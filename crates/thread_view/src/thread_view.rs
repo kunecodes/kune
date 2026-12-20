@@ -50,6 +50,7 @@ use crate::{
     command_menu::{self, CommandMenu, Entry, Kind, MenuEvent, SKILL_ICON},
     composer::{self, SendMode, Shape},
     context,
+    drafts::{DraftId, DraftKey, Drafts, Kept, Start},
     mention_menu::{FilePicked, MentionMenu},
     motion::{self, Heights, Measured, Motion},
     questions::QuestionForm,
@@ -71,7 +72,7 @@ const PREPARE_AGAIN: Duration = Duration::from_secs(60);
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub enum ThreadTarget {
-    Draft(ProjectRef),
+    Draft(ProjectRef, DraftId),
     Thread(ThreadRef),
     // A thread's subagent, by the call that started it.
     Subagent(ThreadRef, ItemId),
@@ -92,6 +93,7 @@ pub enum ThreadViewEvent {
 
 #[derive(Clone)]
 struct Draft {
+    id: DraftId,
     // The thread its next message creates.
     thread_id: ThreadId,
     project_id: ProjectId,
@@ -214,16 +216,14 @@ struct Queued {
 }
 
 // What a send takes out of the composer, and puts back if it fails.
-struct Outgoing {
+#[derive(Clone)]
+pub(crate) struct Outgoing {
     draft: ui::InputSnapshot,
     attachments: Vec<Pending>,
 }
 
-// What a closed tab's composer held, for when it's reopened.
-pub struct Unsent(Outgoing);
-
 impl Outgoing {
-    fn content(&self) -> Vec<ContentBlock> {
+    pub(crate) fn content(&self) -> Vec<ContentBlock> {
         let text = self.draft.value();
         let mut blocks = Vec::new();
         let mut start = text.len() - text.trim_start().len();
@@ -263,7 +263,7 @@ impl Outgoing {
     }
 
     // A sent message as it would be written. `None` for one with parts a composer can't hold.
-    fn from_content(
+    pub(crate) fn from_content(
         content: &[ContentBlock],
         next_attachment: &mut usize,
         thumbnails: &Thumbnails,
@@ -301,7 +301,7 @@ impl Outgoing {
         command_menu::leading(self.draft.value().trim_start()).is_some()
     }
 
-    fn preview(&self) -> String {
+    pub(crate) fn preview(&self) -> String {
         let text = self.draft.value().trim();
         match text.lines().next() {
             Some(line) => line.to_owned(),
@@ -368,6 +368,7 @@ pub struct ThreadView {
     composer: Entity<TextInput>,
     mention_menu: Entity<MentionMenu>,
     command_menu: Entity<CommandMenu>,
+    drafts: Entity<Drafts>,
     shape: Shape,
     access_flip: Flip,
     folds: Folds,
@@ -490,6 +491,7 @@ impl ThreadView {
         let mut this = Self::build(client, Mode::Thread(opened), window, cx);
         this.sync_blocks(cx);
         this.sync_children(cx);
+        this.load_draft(cx);
         this
     }
 
@@ -514,6 +516,20 @@ impl ThreadView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
+        let id = DraftId::generate();
+        Self::open_draft(client, project_id, id, harness, worktree, window, cx)
+    }
+
+    // With what was written on it, if it's kept; `harness` and `worktree` are for a new one.
+    pub fn open_draft(
+        client: Client,
+        project_id: ProjectId,
+        id: DraftId,
+        harness: HarnessId,
+        worktree: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
         let settings = cx.settings();
         let defaults = (settings.default_models.get(harness.as_str()).cloned()).unwrap_or_default();
         let config = RunConfig {
@@ -522,15 +538,25 @@ impl ThreadView {
             fast_mode: defaults.fast_mode,
             access: settings.default_access.as_deref().map(Access::parse),
         };
-        let draft = Draft {
+        let mut draft = Draft {
+            id,
             thread_id: ThreadId::generate(),
             project_id,
             harness,
             worktree: worktree.then(|| default_base(cx)),
             config,
         };
+        let drafts = Drafts::global(cx);
+        let kept = drafts.read(cx).get(DraftKey::New(id));
+        if let Some(start) = kept.and_then(|kept| kept.start.clone()) {
+            draft.harness = start.harness;
+            draft.worktree = start.worktree;
+            draft.config = start.config;
+        }
         updates::check(&client, cx);
-        Self::build(client, Mode::Draft(draft), window, cx)
+        let mut this = Self::build(client, Mode::Draft(draft), window, cx);
+        this.load_draft(cx);
+        this
     }
 
     fn build(client: Client, mode: Mode, window: &mut Window, cx: &mut Context<Self>) -> Self {
@@ -567,6 +593,7 @@ impl ThreadView {
 
         let mention_menu = cx.new(|cx| MentionMenu::new(window, cx));
         let command_menu = cx.new(|cx| CommandMenu::new(window, cx));
+        let drafts = Drafts::global(cx);
         let _subscriptions = vec![
             cx.subscribe_in(
                 &mention_menu,
@@ -640,6 +667,7 @@ impl ThreadView {
                             .update(cx, |input, cx| input.insert_text("$", window, cx)),
                     },
                     TextInputEvent::Changed => {
+                        this.keep_draft(cx);
                         this.prepare(cx);
                         cx.notify()
                     }
@@ -662,6 +690,7 @@ impl ThreadView {
             composer,
             mention_menu,
             command_menu,
+            drafts,
             shape: Shape::default(),
             access_flip: Flip::default(),
             folds: Folds::new(cx.settings().expand_tool_calls),
@@ -738,7 +767,7 @@ impl ThreadView {
     }
 
     pub fn move_draft(&mut self, project: ProjectRef, cx: &mut Context<Self>) {
-        if !self.can_move() || self.target() == ThreadTarget::Draft(project) {
+        if !self.can_move() || self.project() == Some(project) {
             return;
         }
         let Some(client) = Client::for_host(project.host, cx) else {
@@ -760,6 +789,7 @@ impl ThreadView {
             self.set_client(client, cx);
         }
         self.error = None;
+        self.keep_draft(cx);
         self.prepare(cx);
         cx.emit(ThreadViewEvent::Moved);
         cx.notify();
@@ -782,6 +812,7 @@ impl ThreadView {
             self.client.stop_thread(draft.thread_id, cx).detach();
         }
         self.error = None;
+        self.keep_draft(cx);
         self.prepare(cx);
         cx.notify();
     }
@@ -792,6 +823,7 @@ impl ThreadView {
         {
             draft.worktree = Some(WorktreeBase::Branch { name });
             self.error = None;
+            self.keep_draft(cx);
             cx.notify();
         }
     }
@@ -812,8 +844,21 @@ impl ThreadView {
     }
 
     // Not while its thread may be on its way to the host.
-    fn can_move(&self) -> bool {
+    pub fn can_move(&self) -> bool {
         matches!(self.mode, Mode::Draft(_)) && !self.sending && self.unconfirmed.is_none()
+    }
+
+    // A new thread nothing was written for yet.
+    pub fn is_blank(&self, cx: &App) -> bool {
+        self.can_move() && !self.has_draft(cx)
+    }
+
+    // The draft's project.
+    fn project(&self) -> Option<ProjectRef> {
+        match &self.mode {
+            Mode::Draft(draft) => Some(self.client.project_ref(draft.project_id)),
+            Mode::Thread(_) => None,
+        }
     }
 
     // Attachments are on the host they were uploaded to, so they go up again.
@@ -821,17 +866,31 @@ impl ThreadView {
         self.host_store = client.host_store();
         self.status = client.status();
         self._host_subscriptions = Self::observe_host(&self.host_store, &self.status, cx);
-        self.client = client;
+        let from = std::mem::replace(&mut self.client, client);
         updates::check(&self.client, cx);
-        let read: Vec<_> = (self.attachments.iter_mut())
-            .filter_map(|pending| {
-                let bytes = pending.bytes.clone()?;
+        for pending in self.attachments.clone() {
+            let (id, preview) = (pending.id, pending.preview);
+            let bytes = match (pending.bytes, pending.state) {
+                (Some(bytes), _) => Task::ready(Ok(bytes)),
+                // From a draft that was kept: only the old host has the file.
+                (None, PendingState::Ready(attachment)) => {
+                    let read = from.attachment(attachment.path, cx);
+                    cx.spawn(async move |_, _| read.await.map(Arc::new))
+                }
+                _ => continue,
+            };
+            if let Some(pending) = self.attachments.iter_mut().find(|p| p.id == id) {
                 pending.state = PendingState::Uploading;
-                Some((pending.id, bytes, pending.preview.clone()))
+            }
+            cx.spawn(async move |this, cx| {
+                let bytes = bytes.await;
+                this.update(cx, |this, cx| match bytes {
+                    Ok(bytes) => this.upload(id, bytes, preview, cx),
+                    Err(err) => this.attachment_failed(id, err.to_string().into(), cx),
+                })
+                .ok();
             })
-            .collect();
-        for (id, bytes, preview) in read {
-            self.upload(id, bytes, preview, cx);
+            .detach();
         }
     }
 
@@ -898,7 +957,9 @@ impl ThreadView {
 
     pub fn target(&self) -> ThreadTarget {
         match &self.mode {
-            Mode::Draft(draft) => ThreadTarget::Draft(self.client.project_ref(draft.project_id)),
+            Mode::Draft(draft) => {
+                ThreadTarget::Draft(self.client.project_ref(draft.project_id), draft.id)
+            }
             Mode::Thread(opened) => {
                 let thread = self.client.thread_ref(opened.thread_id);
                 match opened.subagent {
@@ -1565,6 +1626,7 @@ impl ThreadView {
         }
         self.composer
             .update(cx, |composer, cx| composer.set_text("", cx));
+        self.keep_draft(cx);
         self.error = None;
         self.list.set_follow_mode(FollowMode::Tail);
         outgoing
@@ -2014,7 +2076,10 @@ impl ThreadView {
         let opened = Self::open(&self.client, thread_id, None, cx);
         self.markdown.clear();
         self.diffs.clear();
+        self.drop_draft(cx);
         self.mode = Mode::Thread(opened);
+        // What was written since is the thread's.
+        self.keep_draft(cx);
         self.reset = true;
         self.sync_blocks(cx);
         self.fresh = true;
@@ -2084,6 +2149,7 @@ impl ThreadView {
         if self.attachments.is_empty() {
             self.attachments = outgoing.attachments;
         }
+        self.keep_draft(cx);
         cx.notify();
     }
 
@@ -2292,6 +2358,7 @@ impl ThreadView {
         }
         pending.bytes = Some(bytes.clone());
         let name = pending.name.to_string();
+        self.keep_draft(cx);
         let host = self.client.host_id();
         let uploaded = (self.client).upload_attachment(name, bytes.as_ref().clone(), cx);
         cx.spawn(async move |this, cx| {
@@ -2302,6 +2369,7 @@ impl ThreadView {
                 Ok(attachment) => {
                     if let Some(pending) = this.attachments.iter_mut().find(|p| p.id == id) {
                         pending.state = PendingState::Ready(attachment);
+                        this.keep_draft(cx);
                         cx.notify();
                     }
                 }
@@ -2323,6 +2391,7 @@ impl ThreadView {
 
     pub(crate) fn remove_attachment(&mut self, id: usize, cx: &mut Context<Self>) {
         self.attachments.retain(|pending| pending.id != id);
+        self.keep_draft(cx);
         cx.notify();
     }
 
@@ -2609,15 +2678,67 @@ impl ThreadView {
             }
         });
         self.attachments.splice(0..0, outgoing.attachments);
+        self.keep_draft(cx);
         cx.notify();
     }
 
-    pub fn take_unsent(&mut self, cx: &mut Context<Self>) -> Option<Unsent> {
-        self.has_draft(cx).then(|| Unsent(self.take_outgoing(cx)))
+    // `None` for a subagent's view, which has no composer.
+    fn draft_key(&self) -> Option<DraftKey> {
+        match &self.mode {
+            Mode::Draft(draft) => Some(DraftKey::New(draft.id)),
+            Mode::Thread(opened) if opened.subagent.is_none() => {
+                let thread = self.client.thread_ref(opened.thread_id);
+                Some(DraftKey::Thread(thread))
+            }
+            Mode::Thread(_) => None,
+        }
+    }
+
+    // Call after anything that changes what the composer holds, or what a draft starts with.
+    fn keep_draft(&mut self, cx: &mut Context<Self>) {
+        let Some(key) = self.draft_key() else {
+            return;
+        };
+        let start = match &self.mode {
+            Mode::Draft(draft) => Some(Start {
+                project: self.client.project_ref(draft.project_id),
+                harness: draft.harness.clone(),
+                worktree: draft.worktree.clone(),
+                config: draft.config.clone(),
+            }),
+            Mode::Thread(_) => None,
+        };
+        let kept = self.has_draft(cx).then(|| Kept {
+            outgoing: Outgoing {
+                draft: self.composer.read(cx).snapshot(),
+                attachments: self.attachments.clone(),
+            },
+            start,
+        });
+        self.drafts
+            .update(cx, |drafts, cx| drafts.set(key, kept, cx));
+    }
+
+    fn drop_draft(&mut self, cx: &mut Context<Self>) {
+        if let Some(key) = self.draft_key() {
+            self.drafts
+                .update(cx, |drafts, cx| drafts.set(key, None, cx));
+        }
+    }
+
+    pub fn clear_draft(&mut self, cx: &mut Context<Self>) {
+        self.attachments.clear();
+        (self.composer).update(cx, |composer, cx| composer.set_text("", cx));
+        self.keep_draft(cx);
+        cx.notify();
     }
 
     // Uploads end with the view that started them, so unfinished ones start over.
-    pub fn put_unsent(&mut self, Unsent(mut outgoing): Unsent, cx: &mut Context<Self>) {
+    pub fn load_draft(&mut self, cx: &mut Context<Self>) {
+        let kept = (self.draft_key()).and_then(|key| self.drafts.read(cx).get(key));
+        let Some(mut outgoing) = kept.map(|kept| kept.outgoing.clone()) else {
+            return;
+        };
         (outgoing.attachments).retain(|pending| {
             matches!(pending.state, PendingState::Ready(_)) || pending.bytes.is_some()
         });
@@ -2632,9 +2753,43 @@ impl ThreadView {
                 unfinished.push((pending.id, bytes, pending.preview.clone()));
             }
         }
-        self.put_back(outgoing, cx);
+        (self.composer).update(cx, |composer, cx| composer.set_snapshot(outgoing.draft, cx));
+        self.attachments = outgoing.attachments;
         for (id, bytes, preview) in unfinished {
             self.upload(id, bytes, preview, cx);
+        }
+        self.load_previews(cx);
+        cx.notify();
+    }
+
+    // Of attachments that come from disk, which only says where the host has them.
+    fn load_previews(&mut self, cx: &mut Context<Self>) {
+        for pending in &self.attachments {
+            let PendingState::Ready(attachment) = &pending.state else {
+                continue;
+            };
+            if pending.preview.is_some() || attachment.kind != AttachmentKind::Image {
+                continue;
+            }
+            let id = pending.id;
+            let loading = self.client.attachment_image(attachment.path.clone(), cx);
+            cx.spawn(async move |this, cx| {
+                let image = match loading.await {
+                    Ok(image) => image,
+                    Err(err) => {
+                        tracing::warn!("couldn't load a draft's image: {err}");
+                        return;
+                    }
+                };
+                this.update(cx, |this, cx| {
+                    if let Some(pending) = this.attachments.iter_mut().find(|p| p.id == id) {
+                        pending.preview = image;
+                        cx.notify();
+                    }
+                })
+                .ok();
+            })
+            .detach();
         }
     }
 
@@ -3152,6 +3307,7 @@ impl ThreadView {
         let thread_id = match &mut self.mode {
             Mode::Draft(draft) => {
                 draft.config = config;
+                self.keep_draft(cx);
                 self.prepare(cx);
                 cx.notify();
                 return;

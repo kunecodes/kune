@@ -2,6 +2,7 @@ use client::{Client, ProjectRef, ThreadRef};
 use gpui::{App, ClipboardItem, Context, Window};
 use protocol::{DeviceId, Hidden, Timestamp};
 use settings::{Settings, SidebarGroupBy, SyncedSettings};
+use thread_view::DraftId;
 use ui::{IconName, Menu, MenuItem};
 
 use super::{Sidebar, online};
@@ -44,6 +45,7 @@ impl Sidebar {
     pub(super) fn row_menu(&self, row: Row, cx: &Context<Self>) -> Menu {
         let menu = match row {
             Row::Thread(id) => self.thread_menu(id, cx),
+            Row::Draft(id) => Some(Self::draft_menu(id, cx)),
             Row::Project(id) => Some(self.project_menu(id, cx)),
             Row::Host(id) => self.host_menu(id, cx),
             Row::Group(Group::Section(id)) => Some(self.section_menu(id, cx)),
@@ -196,6 +198,24 @@ impl Sidebar {
                     .on_click(Self::act(cx, move |this, _, cx| this.archive(id, cx))),
             ),
         )
+    }
+
+    fn draft_menu(id: DraftId, cx: &Context<Self>) -> Menu {
+        Menu::new()
+            .item(
+                MenuItem::new("Open in new tab")
+                    .icon(IconName::OpenNewTab)
+                    .on_click(Self::act(cx, move |this, window, cx| {
+                        this.open_draft(id, true, window, cx)
+                    })),
+            )
+            .separator()
+            .item(
+                MenuItem::new("Discard draft")
+                    .icon(IconName::Trash)
+                    .destructive(true)
+                    .on_click(Self::act(cx, move |this, _, cx| this.discard_draft(id, cx))),
+            )
     }
 
     fn hide_menu(id: ThreadRef, cx: &Context<Self>) -> Menu {

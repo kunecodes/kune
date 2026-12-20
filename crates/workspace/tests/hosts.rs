@@ -16,6 +16,7 @@ use protocol::{ContentBlock, DeviceId, ItemKind, ProjectId};
 use settings::{DeviceSettings, SavedTab, Settings, SyncedSettings, TabsState};
 use tempfile::TempDir;
 use theme::Theme;
+use thread_view::{DraftId, DraftKey, Drafts};
 use workspace::{Location, TabBar, Workspace};
 
 struct InProcessTransport(Arc<Host>);
@@ -30,8 +31,12 @@ impl Transport for InProcessTransport {
 struct Root(Entity<Workspace>);
 
 impl Render for Root {
-    fn render(&mut self, _: &mut Window, _: &mut gpui::Context<Self>) -> impl IntoElement {
-        self.0.clone()
+    fn render(&mut self, _: &mut Window, cx: &mut gpui::Context<Self>) -> impl IntoElement {
+        div()
+            .relative()
+            .size_full()
+            .child(self.0.clone())
+            .child(ui::toast_layer(cx))
     }
 }
 
@@ -168,19 +173,144 @@ fn tab_hosts(workspace: &Entity<Workspace>, cx: &mut VisualTestContext) -> Vec<D
     })
 }
 
+// Any draft in the project, as `locations` gives it.
+fn draft(project: ProjectRef) -> Location {
+    let any = "00000000-0000-0000-0000-000000000000".parse().unwrap();
+    Location::Draft(project, any)
+}
+
 fn locations(workspace: &Entity<Workspace>, cx: &mut VisualTestContext) -> Vec<Location> {
     workspace.read_with(cx, |workspace, cx| {
         (workspace.tabs().iter())
-            .map(|tab| tab.location(cx))
+            .map(|tab| match tab.location(cx) {
+                Location::Draft(project, _) => draft(project),
+                location => location,
+            })
             .collect()
     })
+}
+
+fn active_text(workspace: &Entity<Workspace>, cx: &mut VisualTestContext) -> String {
+    workspace.read_with(cx, |workspace, cx| {
+        let view = workspace.active_tab().unwrap().view().read(cx);
+        view.composer_text(cx)
+    })
+}
+
+#[gpui::test]
+async fn drafts_stay_until_theyre_sent_or_discarded(cx: &mut TestAppContext) {
+    let setup = setup(TabsState::default(), cx).await;
+    cx.update(|cx| cx.set_reduce_motion(true));
+    let (workspace, cx) = open_workspace(cx);
+    let drafts = cx.update(|_, cx| Drafts::global(cx));
+    let titles = |cx: &mut VisualTestContext| -> Vec<String> {
+        drafts.read_with(cx, |drafts, _| {
+            (drafts.new_threads().map(|draft| draft.title.to_string())).collect()
+        })
+    };
+    let new_thread = |project: ProjectRef, cx: &mut VisualTestContext| {
+        workspace.update_in(cx, |workspace, window, cx| {
+            workspace.new_thread(project, window, cx)
+        });
+        cx.run_until_parked();
+    };
+    new_thread(setup.local, cx);
+    assert_eq!(titles(cx), [""; 0], "a blank one isn't kept");
+    cx.simulate_input("First idea");
+    new_thread(setup.local, cx);
+    assert_eq!(active_text(&workspace, cx), "");
+    cx.simulate_input("Second idea");
+    new_thread(setup.other, cx);
+    assert_eq!(locations(&workspace, cx), [draft(setup.other)]);
+    assert_eq!(titles(cx), ["Second idea", "First idea"]);
+
+    let ids: Vec<DraftId> =
+        drafts.read_with(cx, |drafts, _| drafts.new_threads().map(|d| d.id).collect());
+    let open = |id: DraftId, new_tab: bool, cx: &mut VisualTestContext| {
+        workspace.update_in(cx, |workspace, window, cx| {
+            workspace.open_draft(id, new_tab, window, cx);
+            workspace.focus_active(window, cx);
+        });
+        cx.run_until_parked();
+    };
+    open(ids[1], false, cx);
+    assert_eq!(active_text(&workspace, cx), "First idea");
+    open(ids[0], true, cx);
+    cx.simulate_input(", longer");
+    assert_eq!(titles(cx), ["Second idea, longer", "First idea"]);
+
+    // As after a restart: new views, from the saved tabs.
+    let (restored, cx) = open_workspace(cx);
+    assert_eq!(
+        locations(&restored, cx),
+        [draft(setup.local), draft(setup.local)]
+    );
+    assert_eq!(active_text(&restored, cx), "Second idea, longer");
+
+    let discard = |cx: &mut VisualTestContext| {
+        restored.update_in(cx, |workspace, _, cx| workspace.discard_draft(ids[0], cx));
+        draw_frames(cx);
+        assert_eq!(active_text(&restored, cx), "");
+        assert_eq!(titles(cx), ["First idea"]);
+    };
+    discard(cx);
+    let undo = bounds("toast-action-0-0", cx).center();
+    cx.simulate_click(undo, Modifiers::default());
+    cx.run_until_parked();
+    assert_eq!(titles(cx), ["Second idea, longer", "First idea"]);
+    assert_eq!(active_text(&restored, cx), "Second idea, longer");
+    discard(cx);
+
+    restored.update_in(cx, |workspace, window, cx| {
+        workspace.open_draft(ids[1], false, window, cx);
+        workspace.focus_active(window, cx);
+    });
+    cx.run_until_parked();
+    cx.simulate_keystrokes("enter");
+    let store = cx.update(|_, cx| Client::local(cx).host_store());
+    cx.condition(&store, |store, _| store.all_threads().len() == 1)
+        .await;
+    cx.run_until_parked();
+    assert_eq!(titles(cx), [""; 0], "sent");
+    setup.shutdown().await;
+}
+
+#[gpui::test]
+async fn a_threads_unsent_message_outlives_its_tab(cx: &mut TestAppContext) {
+    let setup = setup(TabsState::default(), cx).await;
+    let (workspace, cx) = open_workspace(cx);
+    let thread = create_thread(setup.local, cx).await;
+    let open = |cx: &mut VisualTestContext| {
+        workspace.update_in(cx, |workspace, window, cx| {
+            workspace.open_thread(thread, true, window, cx);
+            workspace.focus_active(window, cx);
+        });
+        cx.run_until_parked();
+    };
+    let has = |cx: &mut VisualTestContext| {
+        cx.update(|_, cx| Drafts::global(cx).read(cx).has(DraftKey::Thread(thread)))
+    };
+    open(cx);
+    cx.simulate_input("And then");
+    assert!(has(cx));
+    workspace.update_in(cx, |workspace, window, cx| {
+        workspace.close_active_tab(window, cx)
+    });
+    cx.run_until_parked();
+    assert_eq!(locations(&workspace, cx), [draft(setup.local)]);
+    open(cx);
+    assert_eq!(active_text(&workspace, cx), "And then");
+    cx.simulate_keystrokes("enter");
+    assert!(!has(cx));
+    assert_eq!(active_text(&workspace, cx), "");
+    setup.shutdown().await;
 }
 
 #[gpui::test]
 async fn a_tab_talks_to_its_own_host(cx: &mut TestAppContext) {
     let setup = setup(TabsState::default(), cx).await;
     let (workspace, cx) = open_workspace(cx);
-    assert_eq!(locations(&workspace, cx), [Location::Draft(setup.local)]);
+    assert_eq!(locations(&workspace, cx), [draft(setup.local)]);
 
     let local_thread = create_thread(setup.local, cx).await;
     workspace.update_in(cx, |workspace, window, cx| {
@@ -251,7 +381,7 @@ async fn a_host_closes_only_its_own_tabs(cx: &mut TestAppContext) {
     assert_eq!(
         locations(&workspace, cx),
         [
-            Location::Draft(setup.local),
+            draft(setup.local),
             Location::Thread(other_thread),
             Location::Thread(local_thread),
         ]
@@ -264,7 +394,7 @@ async fn a_host_closes_only_its_own_tabs(cx: &mut TestAppContext) {
     cx.run_until_parked();
     assert_eq!(
         locations(&workspace, cx),
-        [Location::Draft(setup.local), Location::Thread(local_thread)]
+        [draft(setup.local), Location::Thread(local_thread)]
     );
     setup.shutdown().await;
 }
@@ -286,7 +416,7 @@ async fn removing_a_host_closes_its_tabs(cx: &mut TestAppContext) {
         Hosts::global(cx).update(cx, |hosts, cx| hosts.remove(setup.other.host, cx));
     });
     cx.run_until_parked();
-    assert_eq!(locations(&workspace, cx), [Location::Draft(setup.local)]);
+    assert_eq!(locations(&workspace, cx), [draft(setup.local)]);
     setup.shutdown().await;
 }
 
@@ -299,14 +429,17 @@ async fn restoring_keeps_known_hosts_tabs(cx: &mut TestAppContext) {
         open: vec![
             SavedTab::Draft {
                 project_id: setup.other.project.to_string(),
+                draft_id: None,
                 host_id: Some(setup.other.host.to_string()),
             },
             SavedTab::Draft {
                 project_id: ProjectId::generate().to_string(),
+                draft_id: None,
                 host_id: Some(unknown.to_string()),
             },
             SavedTab::Draft {
                 project_id: setup.local.project.to_string(),
+                draft_id: None,
                 host_id: None,
             },
         ],
@@ -316,7 +449,7 @@ async fn restoring_keeps_known_hosts_tabs(cx: &mut TestAppContext) {
     let (workspace, cx) = open_workspace(cx);
     assert_eq!(
         locations(&workspace, cx),
-        [Location::Draft(setup.other), Location::Draft(setup.local)]
+        [draft(setup.other), draft(setup.local)]
     );
     let active = workspace.read_with(cx, |workspace, _| workspace.active_index());
     assert_eq!(active, Some(0));
@@ -518,7 +651,7 @@ async fn closed_tabs_reopen_where_they_were(cx: &mut TestAppContext) {
         workspace.close_tab(id, window, cx);
     });
     cx.run_until_parked();
-    let blank = Location::Draft(setup.local);
+    let blank = draft(setup.local);
     assert_eq!(locations(&workspace, cx), [blank]);
 
     reopen(cx);
@@ -531,14 +664,17 @@ async fn closed_tabs_reopen_where_they_were(cx: &mut TestAppContext) {
     let threads = [Location::Thread(first), Location::Thread(second)];
     assert_eq!(locations(&workspace, cx), [threads[0], threads[1], blank]);
 
-    // The next one's thread is gone, so the draft is up, and one is open already.
+    // The next one's thread is gone, so the draft is up, beside the blank one.
     let other = cx.update(|_, cx| Client::for_host(setup.other.host, cx).unwrap());
     cx.update(|_, cx| other.remove_project(setup.other.project, cx))
         .await
         .unwrap();
     cx.run_until_parked();
     reopen(cx);
-    assert_eq!(locations(&workspace, cx), [threads[0], threads[1], blank]);
+    assert_eq!(
+        locations(&workspace, cx),
+        [threads[0], threads[1], blank, blank]
+    );
     workspace.read_with(cx, |workspace, cx| {
         let view = workspace.active_tab().unwrap().view().read(cx);
         assert_eq!(view.composer_text(cx), "Not sent yet");
@@ -714,7 +850,7 @@ async fn a_draft_moves_to_another_host_with_what_it_holds(cx: &mut TestAppContex
     let setup = setup(TabsState::default(), cx).await;
     cx.update(|cx| cx.set_reduce_motion(true));
     let (workspace, cx) = open_workspace(cx);
-    assert_eq!(locations(&workspace, cx), [Location::Draft(setup.local)]);
+    assert_eq!(locations(&workspace, cx), [draft(setup.local)]);
     let view = workspace.read_with(cx, |workspace, _| {
         workspace.active_tab().unwrap().view().clone()
     });
@@ -740,13 +876,15 @@ async fn a_draft_moves_to_another_host_with_what_it_holds(cx: &mut TestAppContex
     let device = bounds("project-picker-device-1", cx);
     cx.simulate_click(device.center(), Modifiers::default());
     cx.run_until_parked();
-    assert_eq!(locations(&workspace, cx), [Location::Draft(setup.other)]);
+    assert_eq!(locations(&workspace, cx), [draft(setup.other)]);
     assert_eq!(tab_hosts(&workspace, cx), [setup.other.host]);
     let saved = cx.update(|_, cx| cx.device_settings().tabs.open.clone());
+    let id = workspace.read_with(cx, |workspace, cx| workspace.active_draft(cx));
     assert_eq!(
         saved,
         [SavedTab::Draft {
             project_id: setup.other.project.to_string(),
+            draft_id: id.map(|id| id.to_string()),
             host_id: Some(setup.other.host.to_string()),
         }]
     );

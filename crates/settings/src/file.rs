@@ -29,7 +29,7 @@ pub(crate) fn load<T: DeserializeOwned>(path: &Path) -> Loaded<T> {
 }
 
 /// Atomic: writes `<file>.tmp`, fsyncs, then renames over `path`.
-pub(crate) fn save<T: Serialize>(path: &Path, value: &T) -> io::Result<()> {
+pub fn save<T: Serialize>(path: &Path, value: &T) -> io::Result<()> {
     let mut json = serde_json::to_vec_pretty(value).map_err(io::Error::other)?;
     json.push(b'\n');
     let mut tmp_name = path.file_name().unwrap_or_default().to_owned();

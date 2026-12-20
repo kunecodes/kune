@@ -6,6 +6,7 @@ use std::{
 use client::{ProjectRef, ThreadRef};
 use protocol::{DeviceId, ThreadStatus, Timestamp};
 use settings::SidebarGroupBy;
+use thread_view::DraftId;
 
 const PROJECT_THREADS: usize = 5;
 const RECENT_THREADS: usize = 20;
@@ -16,6 +17,7 @@ pub(crate) type SectionId = i64;
 pub(crate) enum Group {
     Pinned,
     Section(SectionId),
+    Drafts,
     Unread,
     Running,
     Recent,
@@ -38,6 +40,8 @@ pub(crate) enum Row {
     Host(DeviceId),
     Project(ProjectRef),
     Thread(ThreadRef),
+    // A new thread's. One for a thread that's there is a mark on its row.
+    Draft(DraftId),
     More(Place),
 }
 
@@ -60,6 +64,7 @@ pub(crate) struct ThreadInfo {
     pub lingers: bool,
     pub pinned_at: Option<Timestamp>,
     pub hidden: bool,
+    pub draft: bool,
     pub updated_at: Timestamp,
 }
 
@@ -112,6 +117,7 @@ pub(crate) struct Model {
     pub threads: Vec<ThreadInfo>,
     pub pins: Vec<ThreadRef>,
     pub sections: Vec<Section>,
+    pub drafts: Vec<DraftId>,
     pub project_order: Vec<ProjectRef>,
 }
 
@@ -195,6 +201,7 @@ impl Rows {
             let keep = ix < limit
                 || Some(row) == view.active
                 || (!expanded && Some(row) == view.selected)
+                || thread.draft
                 || thread.group() != Group::Recent;
             if !keep {
                 if left_out == 0 && view.selected == Some(more) {
@@ -269,6 +276,21 @@ impl Model {
             let threads = Self::in_section(section, &by_id);
             placed.extend(threads.iter().map(|thread| thread.id));
             rows.group(Group::Section(section.id), &threads, no_limit, view);
+        }
+        if !self.drafts.is_empty() {
+            let (place, header) = (Place::Group(Group::Drafts), Row::Group(Group::Drafts));
+            rows.items.push(Item {
+                place,
+                row: header,
+                count: self.drafts.len(),
+                signal: None,
+                menu: false,
+            });
+            if view.is_open(header) {
+                for id in &self.drafts {
+                    rows.push(place, Row::Draft(*id));
+                }
+            }
         }
 
         let mut recent: Vec<&ThreadInfo> = self.threads.iter().collect();
@@ -443,6 +465,7 @@ mod tests {
                     lingers: false,
                     pinned_at: None,
                     hidden: false,
+                    draft: false,
                     // The first is the latest.
                     updated_at: Timestamp(1000 - ix as i64),
                 })
@@ -550,6 +573,29 @@ mod tests {
                 (Group::Hidden, vec![2]),
             ]
         );
+    }
+
+    #[test]
+    fn drafts_come_after_the_users_groups() {
+        let mut f = Fixture::new(RECENT_THREADS + 2);
+        f.model.threads[0].pinned_at = Some(Timestamp(1));
+        f.model.threads[RECENT_THREADS + 1].draft = true;
+        let drafts = [DraftId::generate(), DraftId::generate()];
+        f.model.drafts = drafts.to_vec();
+        for group_by in [SidebarGroupBy::Status, SidebarGroupBy::Project] {
+            f.group_by = group_by;
+            let items = f.rows().items;
+            let rows: Vec<Row> = items[2..5].iter().map(|item| item.row).collect();
+            let header = Row::Group(Group::Drafts);
+            assert_eq!(rows, [header, Row::Draft(drafts[0]), Row::Draft(drafts[1])]);
+            assert!(items[5].menu, "the view menu stays on the threads");
+            let kept = Row::Thread(f.id(RECENT_THREADS + 1));
+            assert!(items.iter().any(|item| item.row == kept), "past the limit");
+        }
+        f.open.insert(Row::Group(Group::Drafts), false);
+        let items = f.rows().items;
+        assert_eq!(items[2].count, 2);
+        assert!(matches!(items[3].row, Row::Group(_)));
     }
 
     #[test]

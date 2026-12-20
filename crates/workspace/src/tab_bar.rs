@@ -624,7 +624,7 @@ fn tab_infos(workspace: &Entity<Workspace>, cx: &App) -> Vec<TabInfo> {
                     });
                     (title, tooltip, icon)
                 }
-                Location::Draft(project) => {
+                Location::Draft(project, _) => {
                     let tooltip = match store.project(project.project) {
                         Some(project) => format!("New thread in {}", project.name).into(),
                         None => DEFAULT_THREAD_TITLE.into(),

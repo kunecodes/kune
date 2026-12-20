@@ -400,6 +400,70 @@ async fn a_draft_is_at_new_thread_in_its_project(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+async fn written_drafts_get_a_row_and_threads_a_mark(cx: &mut TestAppContext) {
+    let (f, cx) = setup(cx).await;
+    let project = f.projects[1];
+    let drafts = |cx: &mut VisualTestContext| -> Vec<DraftId> {
+        let rows = f.sidebar.read_with(cx, |sidebar, cx| sidebar.rows(cx));
+        (rows.items.iter())
+            .filter_map(|item| match item.row {
+                Row::Draft(id) => Some(id),
+                _ => None,
+            })
+            .collect()
+    };
+    let marked = |cx: &mut VisualTestContext| -> Vec<ThreadRef> {
+        let model = f.sidebar.read_with(cx, |sidebar, cx| sidebar.model(cx));
+        (model.threads.iter().filter(|thread| thread.draft))
+            .map(|thread| thread.id)
+            .collect()
+    };
+    f.update(cx, |this, window, cx| this.new_thread(project, window, cx));
+    assert_eq!(drafts(cx), []);
+    let write = |text: &str, cx: &mut VisualTestContext| {
+        let view = cx.update(|_, cx| {
+            let workspace = Workspace::global(cx);
+            workspace.read(cx).active_tab().unwrap().view().clone()
+        });
+        view.update_in(cx, |view, window, cx| {
+            view.mention_path(text, false, window, cx)
+        });
+        cx.run_until_parked();
+    };
+    write("notes.md", cx);
+    let [id] = drafts(cx)[..] else {
+        panic!("one draft")
+    };
+    f.sidebar.read_with(cx, |this, cx| {
+        assert_eq!(this.selected, Some(Row::Draft(id)));
+        assert!(!this.on_draft(cx));
+        assert_eq!(this.selected_project(cx), Some(project));
+    });
+
+    let thread = f.threads[0];
+    f.update(cx, |this, window, cx| {
+        this.click(Row::Thread(thread), window, cx)
+    });
+    write("todo.md", cx);
+    assert_eq!(marked(cx), [], "its composer is on screen");
+    let row = bounds(Row::Draft(id), cx);
+    cx.simulate_click(row.center(), Modifiers::default());
+    cx.run_until_parked();
+    assert_eq!(f.active(cx), Some(Row::Draft(id)));
+    assert_eq!(marked(cx), [thread]);
+
+    let discard = point(row.right() - px(16.), row.center().y);
+    cx.simulate_mouse_move(discard, None, Modifiers::default());
+    cx.run_until_parked();
+    cx.simulate_click(discard, Modifiers::default());
+    cx.run_until_parked();
+    assert_eq!(drafts(cx), []);
+    f.sidebar
+        .read_with(cx, |this, cx| assert!(this.on_draft(cx), "blank again"));
+    f.host.shutdown().await;
+}
+
+#[gpui::test]
 async fn keys_walk_the_rows(cx: &mut TestAppContext) {
     let (f, cx) = setup(cx).await;
     cx.update(|_, cx| cx.update_settings(|s| s.sidebar_group_by = SidebarGroupBy::Project));
