@@ -154,6 +154,7 @@ Modal::new("file-tree-delete")
 - `on_dismiss` covers the close button, escape and a click outside. Footer buttons close it themselves.
 - It traps tab and gives focus back to where it was.
 - `.bare` hands over the whole panel, scrolling included: `crates/settings_ui/src/lib.rs`, and `crates/command_palette/src/lib.rs` with `.align_top`.
+- A size that follows the window: compute it from `window.viewport_size()` and pass `ModalWidth::Custom` and `.height`, as `SettingsModal` does. Either way it's kept inside the window.
 
 Standard ones: `crates/app_shell/src/file_tree.rs`, `crates/app_shell/src/approval.rs`.
 

@@ -6,13 +6,22 @@ mod worktrees;
 
 use std::{rc::Rc, sync::Arc};
 
-use gpui::{App, ElementId, Global, IntoElement, RenderOnce, Window, actions, px};
+use gpui::{App, ElementId, Global, IntoElement, Pixels, RenderOnce, Window, actions, px};
 use ui::{Modal, ModalWidth};
 
 use categories::Category;
 use view::SettingsView;
 
 actions!(settings_ui, [ShowDeviceSettings]);
+
+// Fractions of the window. The minimums are what the rows were laid out for; `Modal` still
+// keeps the dialog inside a smaller window. The maximums stop it sprawling on big screens.
+const WIDTH: f32 = 0.6;
+const HEIGHT: f32 = 0.75;
+const MIN_WIDTH: Pixels = px(960.);
+const MIN_HEIGHT: Pixels = px(640.);
+const MAX_WIDTH: Pixels = px(1120.);
+const MAX_HEIGHT: Pixels = px(900.);
 
 // The category to show next, asked for from outside the dialog.
 struct Requested(Category);
@@ -72,11 +81,14 @@ impl RenderOnce for SettingsModal {
             }
         });
 
+        let viewport = window.viewport_size();
+        let width = (viewport.width * WIDTH).clamp(MIN_WIDTH, MAX_WIDTH);
+        let height = (viewport.height * HEIGHT).clamp(MIN_HEIGHT, MAX_HEIGHT);
         let modal = Modal::new(self.id)
             .open(self.open)
             .bare(true)
-            .width(ModalWidth::XLarge)
-            .height(px(640.))
+            .width(ModalWidth::Custom(width))
+            .height(height)
             .content(view);
         match self.on_dismiss {
             Some(on_dismiss) => modal.on_dismiss(move |window, cx| on_dismiss(window, cx)),

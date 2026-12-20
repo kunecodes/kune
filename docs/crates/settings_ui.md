@@ -4,7 +4,7 @@ The settings dialog: categories on the left, rows on the right, one search over 
 
 ## Map
 
-- `src/lib.rs`: `SettingsModal`, rendered by `AppShell` with its `settings_open`; `show_devices` and `ShowDeviceSettings`, which open it on Devices.
+- `src/lib.rs`: `SettingsModal`, rendered by `AppShell` with its `settings_open`, sized as a fraction of the window between a minimum and maximum (`WIDTH`, `MIN_WIDTH`, …); `show_devices` and `ShowDeviceSettings`, which open it on Devices.
 - `src/categories.rs`: `GROUPS`, `Category`, `Item`, the shared rows, and the rows of Appearance, Notifications, Keyboard, Threads and Files.
 - `src/view.rs`: `SettingsView`: sidebar, search, and `blocks`, which groups items into cards.
 - `src/providers.rs`: Providers: each agent's status, account, version, binary and compaction. `SignInPanel` for the sign-in's code.

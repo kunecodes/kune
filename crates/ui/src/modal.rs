@@ -34,6 +34,7 @@ pub enum ModalWidth {
     Medium,
     Large,
     XLarge,
+    Custom(Pixels),
 }
 
 impl ModalWidth {
@@ -43,6 +44,7 @@ impl ModalWidth {
             ModalWidth::Medium => px(480.),
             ModalWidth::Large => px(640.),
             ModalWidth::XLarge => px(960.),
+            ModalWidth::Custom(width) => width,
         }
     }
 }
