@@ -23,6 +23,7 @@ Owns projects, threads and their harness sessions, and serves [`protocol`](proto
 - Input goes to the harness with `try_send`: waiting on it while it waits for us to read would hang both.
 - Sessions stay up between turns. A new model, effort, fast mode, `suggest` or compaction point restarts the session on the next message; access applies live.
 - Approvals are resolved by the harness (`ApprovalResolved`), never by the owner, except Kune's own (`Ask`).
+- An idle compaction (`compact_idle`) runs as a turn while the thread still counts as idle, so nothing notifies, and leaves out the `/compact` nobody sent. One try per cache expiry, or a failing one would repeat forever.
 - Retries: a `thread_id` or `message_id` the host already has is answered as done.
 - `Interrupt` with `take_back`: the host decides when the turn ends, not when asked, so an answer that arrives in between keeps the message.
 - `StopThread` replies once the session has ended; one that ignores `Stop` is dropped after `stop_grace`.
@@ -59,6 +60,7 @@ One `claude -p` stream-json process per session.
 - A steered message is echoed (`isReplay`) when Claude takes it in; its item waits for that. Steers left at the `result` become the next turn.
 - The context window is only known from the first `result` on. `post_tokens` of a compaction leaves out the system prompt and tools, so the next call's prompt replaces it.
 - It compacts 33k tokens short of its auto-compact window, so the window passed is that much past the point picked.
+- How long the prompt cache lasts is only in calls that add to it; ones that only read it renew it for as long.
 - The latest version comes from the release channel `claude update` follows (`autoUpdatesChannel`).
 - Suggestions need `CLAUDE_CODE_ENABLE_PROMPT_SUGGESTION=true`, or Claude may leave them out.
 

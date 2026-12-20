@@ -30,8 +30,8 @@ use protocol::{
     Suggestion, ThreadId, ThreadStatus, Timestamp, ToolCall, TurnId, WorktreeBase, WorktreeOptions,
 };
 use settings::{
-    BranchNaming, ChatWidth, FollowUp, ModelDefaults, SendKey, Settings, SyncedSettings,
-    WorktreeStart,
+    BranchNaming, ChatWidth, FollowUp, IdleCompact, ModelDefaults, SendKey, Settings,
+    SyncedSettings, WorktreeStart,
 };
 use theme::ActiveTheme;
 use ui::{
@@ -440,6 +440,10 @@ pub struct ThreadView {
     prompting: (SharedString, Option<SharedString>),
     // The turn whose suggestion the user dismissed, or answered with a message of their own.
     dismissed_suggestion: Option<TurnId>,
+    // The cache expiry that compacting was last offered for, once answered or written past.
+    dismissed_compaction: Option<Timestamp>,
+    // Draws the offer when the cache expires with the thread open.
+    cache_timer: Option<(Timestamp, Task<()>)>,
     chat_layout: ChatLayout,
     focus_handle: FocusHandle,
     _host_subscriptions: [Subscription; 2],
@@ -696,6 +700,8 @@ impl ThreadView {
             fresh: false,
             prompting: (PLACEHOLDER.into(), None),
             dismissed_suggestion: None,
+            dismissed_compaction: None,
+            cache_timer: None,
             chat_layout: ChatLayout::read(cx),
             focus_handle: cx.focus_handle(),
             _host_subscriptions,
@@ -1769,6 +1775,113 @@ impl ThreadView {
         self.try_send(attempt, cx);
     }
 
+    // Of an open thread's context, if it's worth compacting.
+    fn cache_expiry(&self, cx: &App) -> Option<Timestamp> {
+        if self.subagent_call().is_some() {
+            return None;
+        }
+        self.store()?.read(cx).context()?.costly_after()
+    }
+
+    // The thread sat until its context was no longer cached: offers to compact it before going on.
+    fn compaction_card(&mut self, cx: &mut Context<Self>) -> Option<ShelfItem> {
+        let expiry = self.cache_expiry(cx).filter(|expiry| {
+            cx.settings().idle_compact == IdleCompact::OnReturn
+                && self.dismissed_compaction != Some(*expiry)
+        });
+        let Some(expiry) = expiry else {
+            self.cache_timer = None;
+            return None;
+        };
+        let left = expiry.0 - Timestamp::now().0;
+        if left > 0 {
+            if self.cache_timer.as_ref().map(|(at, _)| *at) != Some(expiry) {
+                let timer = cx
+                    .background_executor()
+                    .timer(Duration::from_millis(left as u64));
+                let task = cx.spawn(async move |this, cx| {
+                    timer.await;
+                    this.update(cx, |this, cx| {
+                        this.cache_timer = None;
+                        cx.notify();
+                    })
+                    .ok();
+                });
+                self.cache_timer = Some((expiry, task));
+            }
+            return None;
+        }
+        let store = self.store()?.read(cx);
+        let tokens = context::tokens(store.context()?.used_tokens);
+        let waiting = !store.is_loading()
+            && self.client.is_connected()
+            && !self.sending
+            && self.unconfirmed.is_none()
+            && self.queue.is_empty()
+            && !self.agent_working(cx)
+            && self.shown_approval(cx).is_none();
+        if !waiting {
+            return None;
+        }
+        let dismiss = Button::new("idle-compact-dismiss")
+            .label("Not now")
+            .size(ButtonSize::Small)
+            .variant(ButtonVariant::Ghost)
+            .on_click(cx.listener(move |this, _, window, cx| {
+                this.dismissed_compaction = Some(expiry);
+                this.focus_composer(window, cx);
+                cx.notify();
+            }));
+        let compact = Button::new("idle-compact")
+            .label("Compact")
+            .size(ButtonSize::Small)
+            .variant(ButtonVariant::Accent)
+            .on_click(cx.listener(|this, _, window, cx| {
+                this.focus_composer(window, cx);
+                this.compact(cx);
+            }));
+        let body = format!(
+            "Its {tokens} tokens are no longer cached. Compacting makes the messages after it \
+             cheaper."
+        );
+        Some(
+            ShelfItem::new(IconName::Clock, "Compact this idle thread?")
+                .child(Text::new(body).size(TextSize::Small).color(Color::Muted))
+                .action(
+                    div()
+                        .debug_selector(|| "idle-compact-dismiss".into())
+                        .child(dismiss),
+                )
+                .action(
+                    div()
+                        .debug_selector(|| "idle-compact".into())
+                        .child(compact),
+                ),
+        )
+    }
+
+    // As its own message; what's typed stays in the composer.
+    fn compact(&mut self, cx: &mut Context<Self>) {
+        let Some(thread_id) = self.thread_id().filter(|_| !self.sending) else {
+            return;
+        };
+        let attempt = Attempt {
+            thread_id,
+            message_id: ItemId::generate(),
+            draft: None,
+            outgoing: Outgoing {
+                draft: ui::InputSnapshot::new("/compact", Vec::new()),
+                attachments: Vec::new(),
+            },
+            title: None,
+            steer: false,
+            queued: false,
+        };
+        self.error = None;
+        self.list.set_follow_mode(FollowMode::Tail);
+        self.try_send(attempt, cx);
+    }
+
     // Above the composer, in the shelf: what each says, and steering or removing it.
     fn queue_items(&self, cx: &mut Context<Self>) -> Vec<ShelfItem> {
         let can_steer = self.turn_running(cx) && !self.sending && self.unconfirmed.is_none();
@@ -1860,6 +1973,7 @@ impl ThreadView {
         if let Some(store) = self.store() {
             let suggestion = store.read(cx).suggestion();
             self.dismissed_suggestion = suggestion.map(|suggestion| suggestion.turn_id);
+            self.dismissed_compaction = self.cache_expiry(cx);
         }
         let content = attempt.outgoing.content();
         let sent = (self.client).send_message(
@@ -3425,7 +3539,7 @@ impl ThreadView {
         let animate = !cx.reduce_motion() && self.queue.is_empty() && self.steering.is_empty();
         let motion = self.arrivals.card(pending, loaded, animate);
         let leaving = matches!(motion, CardMotion::Leaving(_));
-        let card = self.approval_card(leaving, window, cx);
+        let card = (self.approval_card(leaving, window, cx)).or_else(|| self.compaction_card(cx));
         let shelf = Shelf::new()
             .tuck(composer::SHELF_TUCK)
             .children(self.queue_items(cx))

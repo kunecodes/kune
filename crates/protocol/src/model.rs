@@ -836,9 +836,21 @@ pub struct ContextUsage {
     pub used_tokens: u64,
     // `None` until the harness knows the model's window.
     pub window_tokens: Option<u64>,
+    // Added in 0.31. When the provider drops its prompt cache of it, after which the next message
+    // pays for all of it again; `None` if the harness doesn't say.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cached_until: Option<Timestamp>,
 }
 
 impl ContextUsage {
+    // Reading less than this again is cheap, so compacting it would mostly lose context.
+    const WORTH_COMPACTING: u64 = 200_000;
+
+    // When the cache of a context worth compacting goes.
+    pub fn costly_after(&self) -> Option<Timestamp> {
+        (self.cached_until).filter(|_| self.used_tokens >= Self::WORTH_COMPACTING)
+    }
+
     // Of the window, 0 to 1; `None` without a window.
     pub fn fraction(&self) -> Option<f32> {
         let window = self.window_tokens.filter(|&window| window > 0)?;
@@ -855,6 +867,7 @@ mod tests {
         let context = |used_tokens, window_tokens| ContextUsage {
             used_tokens,
             window_tokens,
+            cached_until: None,
         };
         assert_eq!(context(50, Some(200)).fraction(), Some(0.25));
         assert_eq!(context(500, Some(200)).fraction(), Some(1.));

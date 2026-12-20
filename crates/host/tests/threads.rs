@@ -5,9 +5,9 @@ use std::time::Duration;
 use common::*;
 use host::{FakeHarness, Harness, Host};
 use protocol::{
-    Command, ContextUsage, EndReason, ErrorCode, HarnessId, HostMessage, ItemKind, ItemStatus,
-    ProjectId, Reply, RunConfig, Seq, Skill, SkillScope, ThreadEvent, ThreadId, ThreadState,
-    ThreadStatus, TurnOutcome,
+    Command, ContextUsage, EndReason, ErrorCode, HarnessId, HostEvent, HostMessage, ItemKind,
+    ItemStatus, ProjectId, Reply, RunConfig, Seq, Skill, SkillScope, ThreadEvent, ThreadId,
+    ThreadState, ThreadStatus, TurnOutcome,
 };
 use tempfile::TempDir;
 
@@ -32,6 +32,78 @@ fn turn_done(state: &ThreadState) -> bool {
 
 fn assistant(text: &str) -> ItemKind {
     ItemKind::AssistantMessage { text: text.into() }
+}
+
+fn compacted(state: &ThreadState) -> bool {
+    (state.items.iter()).any(|item| matches!(item.kind, ItemKind::Compaction(_)))
+}
+
+#[tokio::test]
+async fn a_big_idle_thread_is_compacted_before_its_cache_expires() {
+    let harness = FakeHarness::new().with_context(300_000, Duration::from_secs(60));
+    let (_dir, host) = start_with(|config| config.harness(harness).compact_idle(true));
+    let mut client = Client::connect(&host).await;
+    let mut watcher = Client::connect(&host).await;
+    let (_root, thread) = fake_thread(&mut client).await;
+    watcher.subscribe().await;
+    client.subscribe_thread(thread.id, None).await;
+    let mut state = client.thread_snapshot().await;
+
+    client.send_message(thread.id, "hi").await.unwrap();
+    client
+        .follow(&mut state, |s| compacted(s) && s.active_turn.is_none())
+        .await;
+    let messages = (state.items.iter())
+        .filter(|item| matches!(item.kind, ItemKind::UserMessage { .. }))
+        .count();
+    assert_eq!(messages, 1, "the /compact isn't shown");
+
+    let rename = Command::RenameThread {
+        thread_id: thread.id,
+        title: "marker".into(),
+    };
+    client.thread_request(rename).await.unwrap();
+    let mut statuses = Vec::new();
+    loop {
+        if let HostEvent::ThreadUpdated(thread) = watcher.event().await {
+            if thread.title == "marker" {
+                break;
+            }
+            statuses.push(thread.status);
+        }
+    }
+    assert_eq!(
+        statuses,
+        [ThreadStatus::Running, ThreadStatus::Idle],
+        "only the message's turn, so nothing notifies"
+    );
+    host.shutdown().await;
+}
+
+#[tokio::test]
+async fn other_idle_threads_keep_their_context() {
+    let minute = Duration::from_secs(60);
+    for (tokens, cached_for, compact_idle) in [
+        (300_000, minute, false),
+        (199_999, minute, true),
+        (300_000, Duration::ZERO, true),
+        (300_000, minute * 60, true),
+    ] {
+        let harness = FakeHarness::new().with_context(tokens, cached_for);
+        let (_dir, host) = start_with(|config| config.harness(harness).compact_idle(compact_idle));
+        let mut client = Client::connect(&host).await;
+        let (_root, thread) = fake_thread(&mut client).await;
+        client.subscribe_thread(thread.id, None).await;
+        let mut state = client.thread_snapshot().await;
+        for message in 1..=3 {
+            client.send_message(thread.id, "hi").await.unwrap();
+            client
+                .follow(&mut state, |s| turn_done(s) && s.items.len() >= message * 2)
+                .await;
+        }
+        assert!(!compacted(&state), "{tokens} {cached_for:?} {compact_idle}");
+        host.shutdown().await;
+    }
 }
 
 #[tokio::test]
@@ -89,6 +161,7 @@ async fn a_message_starts_a_session_and_streams_the_turn() {
         Some(ContextUsage {
             used_tokens: FakeHarness::CONTEXT_PER_TURN,
             window_tokens: Some(FakeHarness::CONTEXT_WINDOW),
+            cached_until: None,
         })
     );
 

@@ -22,6 +22,7 @@ One thread, a new thread's draft, or a subagent's read-only timeline, as a works
 - If a reply is lost, the message isn't put back: the view warns and offers Retry with the same IDs, so it can't be sent twice.
 - Typing starts the agent early (`prepare_session`); opening a thread doesn't, nor does a draft that gets a worktree, which isn't there yet.
 - Worktrees by default don't apply to a folder without a commit: the thread runs in the folder itself.
+- The offer to compact an idle thread follows this device's setting, on any host; compacting before the cache expires is up to the host.
 - Stopping before the agent has shown anything takes the message back into the composer (`taking_back`), but not with a draft typed or messages queued.
 - The queue (`settings.follow_up`) lives in the view: closing the tab drops it. Commands can't be steered.
 - `/` commands are text the harness runs, listed per harness in `command_menu::commands`. `$` skills go as `ContentBlock::Skill`; since `$` is also a dollar sign, escape types it back.

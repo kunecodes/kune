@@ -41,6 +41,7 @@ pub struct SyncedSettings {
     // By harness: when it summarizes a conversation by itself. A harness without an entry uses
     // its own default.
     pub auto_compact: BTreeMap<String, AutoCompact>,
+    pub idle_compact: IdleCompact,
     // The model short text (titles, commit messages) is written with. `None` leaves it to
     // whatever asks.
     pub text_generation_model: Option<ModelRef>,
@@ -92,6 +93,18 @@ pub enum FollowUp {
     Steer,
     // Stops the turn and goes once it has.
     Interrupt,
+}
+
+// What happens to a big idle thread as its prompt cache expires.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum IdleCompact {
+    // Offers to compact it once it has.
+    #[default]
+    OnReturn,
+    // The host compacts it just before.
+    BeforeCacheExpires,
+    Never,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -229,6 +242,7 @@ impl Default for SyncedSettings {
             default_access: None,
             default_models: BTreeMap::new(),
             auto_compact: BTreeMap::new(),
+            idle_compact: IdleCompact::default(),
             text_generation_model: None,
             time_format: TimeFormat::default(),
             chat_width: ChatWidth::default(),

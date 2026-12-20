@@ -244,9 +244,31 @@ pub(super) struct TokenUsage {
     pub output_tokens: u64,
     pub cache_read_input_tokens: u64,
     pub cache_creation_input_tokens: u64,
+    pub cache_creation: Option<CacheCreation>,
+}
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(default)]
+pub(super) struct CacheCreation {
+    ephemeral_1h_input_tokens: u64,
+    ephemeral_5m_input_tokens: u64,
 }
 
 impl TokenUsage {
+    // How long what this call cached lasts, in ms: an hour on subscriptions, 5 minutes on API
+    // keys. `None` if it cached nothing new.
+    pub fn cache_ttl(&self) -> Option<i64> {
+        let created = self.cache_creation.as_ref()?;
+        match (
+            created.ephemeral_1h_input_tokens,
+            created.ephemeral_5m_input_tokens,
+        ) {
+            (0, 0) => None,
+            (0, _) => Some(5 * 60_000),
+            _ => Some(60 * 60_000),
+        }
+    }
+
     // Everything the model was sent: the context before its answer.
     pub fn prompt(&self) -> u64 {
         self.input_tokens + self.cache_read_input_tokens + self.cache_creation_input_tokens

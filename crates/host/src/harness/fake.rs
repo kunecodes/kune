@@ -1,6 +1,9 @@
-use std::sync::{
-    Arc, Mutex, MutexGuard,
-    atomic::{AtomicBool, AtomicUsize, Ordering},
+use std::{
+    sync::{
+        Arc, Mutex, MutexGuard,
+        atomic::{AtomicBool, AtomicUsize, Ordering},
+    },
+    time::Duration,
 };
 
 use protocol::{
@@ -28,6 +31,7 @@ pub struct FakeHarness {
     ignore_stop: bool,
     skills: Vec<Skill>,
     suggestion: Option<String>,
+    context: Option<(u64, Duration)>,
     cli: Arc<FakeCli>,
     sessions: Arc<FakeSessions>,
 }
@@ -129,6 +133,7 @@ impl FakeHarness {
             ignore_stop: false,
             skills: Vec::new(),
             suggestion: None,
+            context: None,
             cli: Arc::new(FakeCli {
                 signed_in: AtomicBool::new(true),
                 version: Mutex::new(Self::VERSION.to_owned()),
@@ -182,6 +187,12 @@ impl FakeHarness {
     // What `skills` lists, whatever the root.
     pub fn with_skills(mut self, skills: Vec<Skill>) -> Self {
         self.skills = skills;
+        self
+    }
+
+    // What each turn's context holds and how long it stays cached, until a `/compact`.
+    pub fn with_context(mut self, tokens: u64, cached_for: Duration) -> Self {
+        self.context = Some((tokens, cached_for));
         self
     }
 
@@ -242,6 +253,7 @@ impl Harness for FakeHarness {
             subagent: self.subagent.clone(),
             access: options.config.access,
             context_used: 0,
+            context: self.context,
             ignore_stop: self.ignore_stop,
             suggestion: self.suggestion.clone().filter(|_| options.suggest),
             input: io.input,
@@ -355,6 +367,7 @@ struct Script {
     subagent: Option<Vec<ItemKind>>,
     access: Option<Access>,
     context_used: u64,
+    context: Option<(u64, Duration)>,
     ignore_stop: bool,
     suggestion: Option<String>,
     input: mpsc::Receiver<HarnessInput>,
@@ -398,6 +411,8 @@ impl Script {
             at: Timestamp::now(),
         })
         .await?;
+        let compacts = self.context.is_some()
+            && matches!(&content[..], [ContentBlock::Text { text }] if text == "/compact");
         let message = Item {
             id,
             ..self.item(
@@ -407,6 +422,14 @@ impl Script {
             )
         };
         self.event(ThreadEvent::ItemCompleted(message)).await?;
+
+        if compacts {
+            self.context = None;
+            let kind = ItemKind::Compaction(Default::default());
+            let item = self.item(turn_id, ItemStatus::Completed, kind);
+            self.event(ThreadEvent::ItemCompleted(item)).await?;
+            return self.complete(turn_id, TurnOutcome::Completed).await;
+        }
 
         if self.silent {
             self.wait_for_interrupt(turn_id).await?;
@@ -495,12 +518,18 @@ impl Script {
     }
 
     async fn complete(&mut self, turn_id: TurnId, outcome: TurnOutcome) -> Result<(), End> {
-        self.context_used += FakeHarness::CONTEXT_PER_TURN;
+        self.context_used = match self.context {
+            Some((tokens, _)) => tokens,
+            None => self.context_used + FakeHarness::CONTEXT_PER_TURN,
+        };
+        let cached_until = (self.context)
+            .map(|(_, lasts)| Timestamp(Timestamp::now().0 + lasts.as_millis() as i64));
         self.event(ThreadEvent::ContextUpdated {
             session_id: self.session_id,
             context: ContextUsage {
                 used_tokens: self.context_used,
                 window_tokens: Some(FakeHarness::CONTEXT_WINDOW),
+                cached_until,
             },
         })
         .await?;
@@ -735,6 +764,7 @@ mod tests {
             Some(ContextUsage {
                 used_tokens: FakeHarness::CONTEXT_PER_TURN * 2,
                 window_tokens: Some(FakeHarness::CONTEXT_WINDOW),
+                cached_until: None,
             })
         );
     }

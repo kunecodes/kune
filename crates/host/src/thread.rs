@@ -30,6 +30,9 @@ const LIVE_CAPACITY: usize = 1024;
 // Streamed text is sent in batches: a delta waits up to this long for more of the same item.
 const DELTA_WINDOW: Duration = Duration::from_millis(16);
 const DELTA_CAP: usize = 16 * 1024;
+// How long before its cache expires an idle thread is compacted, in ms: the compaction has to
+// read the context while it's still cached.
+const COMPACT_LEAD: i64 = 2 * 60_000;
 
 #[derive(Debug)]
 pub(crate) enum ThreadCommand {
@@ -193,6 +196,8 @@ impl ThreadHandle {
             stopping: None,
             pending: None,
             mcp: spec.mcp,
+            idle_compaction: None,
+            idle_checked: None,
         };
         tokio::spawn(owner.run(rx));
         Self { thread_id, tx }
@@ -336,6 +341,11 @@ struct Owner {
     stopping: Option<Stopping>,
     pending: Option<Pending>,
     mcp: Option<mcp::Server>,
+    // The message of the idle compaction that's running. Nobody sent it, so it isn't shown, and
+    // the thread still counts as idle: else it would notify that it finished.
+    idle_compaction: Option<ItemId>,
+    // The cache expiry already acted on, so each gets one try.
+    idle_checked: Option<Timestamp>,
 }
 
 // The session was asked to stop and has until `deadline` to exit; then it's dropped.
@@ -356,6 +366,7 @@ enum Next {
     Output(Option<HarnessOutput>),
     Flush,
     StopOverdue,
+    CacheExpiring(Timestamp),
 }
 
 impl Owner {
@@ -363,11 +374,13 @@ impl Owner {
         self.end_stale_sessions().await;
         self.sync_status().await;
         loop {
+            let expiry = self.cache_expiry();
             let next = tokio::select! {
                 msg = rx.recv() => Next::Msg(msg),
                 output = next_output(&mut self.session) => Next::Output(output),
                 () = flush_deadline(&self.pending) => Next::Flush,
                 () = stop_deadline(&self.stopping) => Next::StopOverdue,
+                expiry = cache_expiring(expiry) => Next::CacheExpiring(expiry),
             };
             match next {
                 Next::Msg(Some(Msg::Subscribe { since, reply })) => {
@@ -397,6 +410,7 @@ impl Owner {
                 Next::Msg(None) => break,
                 Next::Output(output) => self.on_output(output).await,
                 Next::Flush => self.flush(),
+                Next::CacheExpiring(expiry) => self.compact_idle(expiry).await,
                 Next::StopOverdue => {
                     tracing::warn!(thread_id = %self.thread_id, "the session didn't stop in time; dropping it");
                     self.end_session(EndReason::Stopped).await;
@@ -406,6 +420,53 @@ impl Owner {
         self.flush();
         if let Some(running) = self.session.take() {
             let _ = running.input.try_send(HarnessInput::Stop);
+        }
+    }
+
+    // Of a thread with nothing going on and a context worth compacting.
+    fn cache_expiry(&self) -> Option<Timestamp> {
+        let idle = self.session.is_some()
+            && self.stopping.is_none()
+            && !self.turn_requested
+            && self.state.active_turn.is_none()
+            && self.current_status() == ThreadStatus::Idle;
+        let expiry = self.state.context.filter(|_| idle)?.costly_after()?;
+        (self.idle_checked != Some(expiry)).then_some(expiry)
+    }
+
+    async fn compact_idle(&mut self, expiry: Timestamp) {
+        self.idle_checked = Some(expiry);
+        // Late if the device slept; what still works in the background reports to the next turn.
+        let subagents = &self.state.subagents;
+        if Timestamp::now() >= expiry
+            || (self.state.all_items()).any(|item| item.status == ItemStatus::InProgress)
+            || (subagents.iter()).any(|s| s.subagent.status == ItemStatus::InProgress)
+        {
+            return;
+        }
+        let thread_id = self.thread_id;
+        let wanted = self.shared.with(move |core| core.compacts_idle(thread_id));
+        if !wanted.await.unwrap_or(false) {
+            return;
+        }
+        // The cache is the running session's; another model's would read it all anew.
+        let Ok((config, _)) = self.run_config().await else {
+            return;
+        };
+        if (self.session.as_ref()).is_none_or(|running| running.config.needs_restart(&config)) {
+            return;
+        }
+        let id = ItemId::generate();
+        let content = vec![ContentBlock::Text {
+            text: "/compact".into(),
+        }];
+        match self.send_input(HarnessInput::UserMessage { id, content }) {
+            Ok(()) => {
+                tracing::info!(%thread_id, "compacting an idle thread");
+                self.idle_compaction = Some(id);
+                self.turn_requested = true;
+            }
+            Err(error) => tracing::warn!(%thread_id, %error, "couldn't compact an idle thread"),
         }
     }
 
@@ -505,6 +566,8 @@ impl Owner {
                     self.send_input(HarnessInput::Steer { id, content })?;
                     self.sent = Some(id);
                     self.take_back = false;
+                    self.idle_compaction = None;
+                    self.sync_status().await;
                     return Ok(());
                 }
                 if turn_running {
@@ -942,6 +1005,8 @@ impl Owner {
             )) => {
                 tracing::warn!(thread_id = %self.thread_id, "harness sent a session event; ignored");
             }
+            Some(HarnessOutput::Event(ThreadEvent::ItemCompleted(item)))
+                if self.idle_compaction == Some(item.id) => {}
             Some(HarnessOutput::Event(event)) => {
                 let ThreadEvent::TurnCompleted {
                     turn_id, outcome, ..
@@ -1109,10 +1174,12 @@ impl Owner {
             }
             ThreadEvent::TurnCompleted { outcome, .. } => {
                 self.turn_requested = false;
-                self.errored = *outcome == TurnOutcome::Failed;
+                let unasked = self.idle_compaction.take().is_some();
+                self.errored = *outcome == TurnOutcome::Failed && !unasked;
             }
             ThreadEvent::SessionEnded { reason, .. } => {
                 self.turn_requested = false;
+                self.idle_compaction = None;
                 self.errored = matches!(reason, EndReason::Crashed { .. });
             }
             _ => {}
@@ -1132,7 +1199,9 @@ impl Owner {
     fn current_status(&self) -> ThreadStatus {
         if !self.state.pending_approvals.is_empty() {
             ThreadStatus::AwaitingApproval
-        } else if self.state.active_turn.is_some() || self.turn_requested {
+        } else if self.idle_compaction.is_none()
+            && (self.state.active_turn.is_some() || self.turn_requested)
+        {
             ThreadStatus::Running
         } else if self.errored {
             ThreadStatus::Errored
@@ -1162,6 +1231,21 @@ async fn flush_deadline(pending: &Option<Pending>) {
     match pending {
         Some(pending) => tokio::time::sleep_until(pending.deadline).await,
         None => std::future::pending().await,
+    }
+}
+
+// Resolves `COMPACT_LEAD` before, or at once if that's past.
+async fn cache_expiring(expiry: Option<Timestamp>) -> Timestamp {
+    let Some(expiry) = expiry else {
+        return std::future::pending().await;
+    };
+    // In steps: the timer may not count the time the device sleeps.
+    loop {
+        let left = expiry.0 - COMPACT_LEAD - Timestamp::now().0;
+        if left <= 0 {
+            return expiry;
+        }
+        tokio::time::sleep(Duration::from_millis(left.min(30_000) as u64)).await;
     }
 }
 

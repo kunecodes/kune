@@ -20,7 +20,7 @@ use protocol::{
     HarnessId, HostMessage, ItemKind, ItemStatus, Project, RunConfig, Skill, SkillScope, ToolCall,
     ToolKind,
 };
-use settings::{DeviceSettings, FollowUp, Settings, SyncedSettings};
+use settings::{DeviceSettings, FollowUp, IdleCompact, Settings, SyncedSettings};
 use tempfile::TempDir;
 use theme::Theme;
 use thread_view::{
@@ -1993,6 +1993,75 @@ async fn suggestions_can_be_turned_off(cx: &mut TestAppContext) {
     store.read_with(cx, |store, _| {
         assert_eq!(store.suggestion(), None, "it isn't asked for either");
     });
+    setup.host.shutdown().await;
+}
+
+// One that answered its first message, its 300k tokens no longer cached.
+#[cfg(debug_assertions)]
+async fn stale_thread(
+    cx: &mut TestAppContext,
+) -> (
+    Setup,
+    gpui::Entity<ThreadView>,
+    gpui::Entity<client::ThreadStore>,
+    &mut VisualTestContext,
+) {
+    let harness = FakeHarness::with_reply("Done").with_context(300_000, Duration::ZERO);
+    let setup = setup(harness, cx).await;
+    let project_id = setup.project.id;
+    let (view, cx) = cx.add_window_view(|window, cx| {
+        let client = Client::local(cx);
+        ThreadView::draft(client, project_id, FakeHarness::id(), false, window, cx)
+    });
+    view.update_in(cx, |view, window, cx| view.focus_composer(window, cx));
+    cx.simulate_input("First");
+    cx.simulate_keystrokes("enter");
+    cx.condition(&view, |view, _| view.thread_id().is_some())
+        .await;
+    let store = view.read_with(cx, |view, _| view.store().unwrap().clone());
+    wait_for_bounds("idle-compact", cx);
+    (setup, view, store, cx)
+}
+
+#[cfg(debug_assertions)]
+#[gpui::test]
+async fn an_idle_thread_is_compacted_from_the_shelf(cx: &mut TestAppContext) {
+    let (setup, view, store, cx) = stale_thread(cx).await;
+    cx.simulate_input("Next");
+    let button = wait_for_bounds("idle-compact", cx);
+    cx.simulate_click(button.center(), Default::default());
+    cx.condition(&store, |store, _| {
+        (store.items().last()).is_some_and(|item| matches!(item.kind, ItemKind::Compaction(_)))
+            && store.active_turn().is_none()
+    })
+    .await;
+    wait_until_gone("idle-compact", cx);
+    assert_eq!(composer_text(&view, cx), "Next", "the draft stays");
+    setup.host.shutdown().await;
+}
+
+#[cfg(debug_assertions)]
+#[gpui::test]
+async fn the_offer_to_compact_can_be_put_off_or_turned_off(cx: &mut TestAppContext) {
+    let (setup, _view, store, cx) = stale_thread(cx).await;
+    let set = |idle_compact, cx: &mut VisualTestContext| {
+        cx.update(|_, cx| cx.update_settings(|settings| settings.idle_compact = idle_compact));
+        cx.run_until_parked();
+    };
+    for other in [IdleCompact::Never, IdleCompact::BeforeCacheExpires] {
+        set(other, cx);
+        assert!(cx.debug_bounds("idle-compact").is_none());
+    }
+    set(IdleCompact::OnReturn, cx);
+    let button = wait_for_bounds("idle-compact-dismiss", cx);
+    cx.simulate_click(button.center(), Default::default());
+    wait_until_gone("idle-compact", cx);
+
+    cx.simulate_input("Again");
+    cx.simulate_keystrokes("enter");
+    cx.condition(&store, |store, _| store.items().len() == 4)
+        .await;
+    wait_for_bounds("idle-compact", cx);
     setup.host.shutdown().await;
 }
 

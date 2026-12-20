@@ -209,6 +209,7 @@ fn context_updates_keep_the_last_known_window() {
         context: ContextUsage {
             used_tokens,
             window_tokens,
+            cached_until: None,
         },
     };
     state.apply(Seq(1), &update(100, None)).unwrap();
@@ -216,7 +217,8 @@ fn context_updates_keep_the_last_known_window() {
         state.context,
         Some(ContextUsage {
             used_tokens: 100,
-            window_tokens: None
+            window_tokens: None,
+            cached_until: None,
         })
     );
     state.apply(Seq(2), &update(200, Some(1000))).unwrap();
@@ -225,7 +227,8 @@ fn context_updates_keep_the_last_known_window() {
         state.context,
         Some(ContextUsage {
             used_tokens: 300,
-            window_tokens: Some(1000)
+            window_tokens: Some(1000),
+            cached_until: None,
         })
     );
 }

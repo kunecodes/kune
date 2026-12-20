@@ -8,14 +8,16 @@ use gpui::{
 };
 use model_picker::harness_mark;
 use protocol::{HarnessActivity, HarnessId, HarnessInfo};
-use settings::{AutoCompact, Settings};
+use settings::{AutoCompact, IdleCompact, Settings};
 use theme::ActiveTheme;
 use ui::{
     Button, ButtonSize, ButtonVariant, Color, Icon, IconName, IconSize, InputSize, Select,
     SelectOption, Spinner, Text, TextInput, TextInputEvent, TextSize, Tooltip, TooltipExt,
 };
 
-use crate::categories::{CONTROL_WIDTH, Item, ResetDot, display_path, empty_state, row_with_reset};
+use crate::categories::{
+    CONTROL_WIDTH, Item, ResetDot, display_path, empty_state, row_with_reset, setting_row,
+};
 
 pub(crate) fn refresh(harness: Option<HarnessId>, cx: &App) {
     Client::local(cx)
@@ -183,6 +185,15 @@ fn harness_items(harness: &HarnessInfo, first: bool) -> Vec<Item> {
             &["compaction", "context", "window", "tokens", "summarize"],
             &id,
             auto_compact_row,
+        ));
+    }
+    // Only Claude Code says how long its cache lasts.
+    if harness.id == HarnessId::CLAUDE_CODE {
+        items.push(item_for(
+            "Compact idle threads",
+            &["compaction", "cache", "return", "away", "tokens"],
+            &id,
+            |_, cx| idle_compact_row(cx),
         ));
     }
     items
@@ -539,6 +550,40 @@ fn auto_compact_row(id: &HarnessId, cx: &App) -> AnyElement {
                 .full_width(true)
                 .on_change(move |picked: &Option<AutoCompact>, _, cx| {
                     set_auto_compact(&key, *picked, cx)
+                }),
+        ),
+    )
+}
+
+fn idle_compact_row(cx: &App) -> AnyElement {
+    let options = vec![
+        SelectOption::new(IdleCompact::OnReturn, "Ask when you return"),
+        SelectOption::new(IdleCompact::BeforeCacheExpires, "Before cache expires"),
+        SelectOption::new(IdleCompact::Never, "Never"),
+    ];
+    let current = cx.settings().idle_compact;
+    let description = match current {
+        IdleCompact::OnReturn => {
+            "Offers it on threads over 200k tokens that Claude no longer has cached"
+        }
+        IdleCompact::BeforeCacheExpires => {
+            "Compacts threads over 200k tokens by itself just before then, which uses tokens \
+             while you're away"
+        }
+        IdleCompact::Never => "Threads keep their whole context however long they sit",
+    };
+    setting_row(
+        "Compact idle threads",
+        description,
+        current != IdleCompact::default(),
+        |cx| cx.update_settings(|settings| settings.idle_compact = IdleCompact::default()),
+        div().w(CONTROL_WIDTH).child(
+            Select::new("settings-idle-compact", options)
+                .value(Some(current))
+                .full_width(true)
+                .on_change(|picked: &IdleCompact, _, cx| {
+                    let picked = *picked;
+                    cx.update_settings(|settings| settings.idle_compact = picked);
                 }),
         ),
     )

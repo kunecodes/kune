@@ -331,13 +331,20 @@ fn context_follows_each_api_call() {
             (26_356, window),
         ]
     );
+    let context = replay.state.context.unwrap();
     assert_eq!(
-        replay.state.context,
-        Some(ContextUsage {
-            used_tokens: 26_356,
-            window_tokens: window,
-        })
+        (context.used_tokens, context.window_tokens),
+        (26_356, window)
     );
+}
+
+#[test]
+fn the_cache_lasts_an_hour_from_the_last_call() {
+    let before = Timestamp::now().0;
+    let context = replay(&APPROVAL, None).state.context.unwrap();
+    let hour = 60 * 60_000;
+    let expected = before + hour..=Timestamp::now().0 + hour;
+    assert!(expected.contains(&context.cached_until.unwrap().0));
 }
 
 const USER_TURN: [&str; 2] = ["turn_started", "completed user"];

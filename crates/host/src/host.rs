@@ -52,6 +52,7 @@ impl Host {
             mcp.as_ref().map(|(server, _)| server.clone()),
         )?;
         core.auto_compact = config.auto_compact;
+        core.compact_idle = config.compact_idle;
         let core = Shared::new(core);
         let identity = Arc::new(config.identity);
         let runtime = runtime::Builder::new_multi_thread()
@@ -132,6 +133,13 @@ impl Host {
         let core = self.core.clone();
         self.runtime.spawn(async move {
             let _ = (core.with(move |core| core.auto_compact = auto_compact)).await;
+        });
+    }
+
+    pub fn set_compact_idle(&self, compact_idle: bool) {
+        let core = self.core.clone();
+        self.runtime.spawn(async move {
+            let _ = (core.with(move |core| core.compact_idle = compact_idle)).await;
         });
     }
 

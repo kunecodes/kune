@@ -18,7 +18,7 @@ use host::{
 };
 use identity::Identity;
 use protocol::{HarnessId, WorktreeBase, WorktreeOptions};
-use settings::{DeviceSettings, Settings as _, SyncedSettings, WorktreeStart};
+use settings::{DeviceSettings, IdleCompact, Settings as _, SyncedSettings, WorktreeStart};
 
 /// GPUI only waits 200 ms for quit handlers; stopping the host can take longer.
 const SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(3);
@@ -51,7 +51,8 @@ pub fn init(identity: Identity, cx: &mut App) -> anyhow::Result<()> {
     let device = cx.device_settings();
     let config = harnesses(HostConfig::new(identity, paths::host_db_file()), cx)
         .worktrees(worktrees(cx))
-        .auto_compact(auto_compact(cx));
+        .auto_compact(auto_compact(cx))
+        .compact_idle(compact_idle(cx));
     let mut applied = device.harness_paths.clone();
     let host = Arc::new(Host::start(config).context("failed to start the host")?);
     cx.set_global(LocalHost(host.clone()));
@@ -80,11 +81,13 @@ pub fn init(identity: Identity, cx: &mut App) -> anyhow::Result<()> {
     };
     cx.observe_global::<DeviceSettings>(sync.clone()).detach();
     cx.observe_global::<SyncedSettings>(sync).detach();
-    let mut applied = auto_compact(cx);
+    let mut applied = (auto_compact(cx), compact_idle(cx));
     cx.observe_global::<SyncedSettings>(move |cx| {
-        let wanted = auto_compact(cx);
+        let wanted = (auto_compact(cx), compact_idle(cx));
         if applied != wanted {
-            cx.global::<LocalHost>().0.set_auto_compact(wanted.clone());
+            let host = &cx.global::<LocalHost>().0;
+            host.set_auto_compact(wanted.0.clone());
+            host.set_compact_idle(wanted.1);
             applied = wanted;
         }
     })
@@ -150,6 +153,10 @@ fn auto_compact(cx: &App) -> HashMap<HarnessId, AutoCompact> {
             (HarnessId::new(id.clone()), auto_compact)
         })
         .collect()
+}
+
+fn compact_idle(cx: &App) -> bool {
+    cx.settings().idle_compact == IdleCompact::BeforeCacheExpires
 }
 
 fn harnesses(mut config: HostConfig, cx: &App) -> HostConfig {

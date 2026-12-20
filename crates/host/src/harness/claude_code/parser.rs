@@ -34,6 +34,8 @@ pub(super) struct Parser {
     // As of the last API call; `reported` is what the host has.
     context: ContextUsage,
     reported: Option<ContextUsage>,
+    // Of the last call that cached something; a call only reading the cache renews it as well.
+    cache_ttl: Option<i64>,
     next_request: u64,
     // The running compaction, one of the turn's open items.
     compacting: Option<ItemId>,
@@ -91,6 +93,7 @@ impl Parser {
             cost_total: None,
             context: ContextUsage::default(),
             reported: None,
+            cache_ttl: None,
             next_request: 0,
             compacting: None,
             compacted: None,
@@ -401,6 +404,9 @@ impl Parser {
                 self.turn(actions).message = Some(message.id);
                 let prompt = message.usage.prompt();
                 if prompt > 0 {
+                    self.cache_ttl = message.usage.cache_ttl().or(self.cache_ttl);
+                    self.context.cached_until =
+                        (self.cache_ttl).map(|ttl| Timestamp(Timestamp::now().0 + ttl));
                     self.context.used_tokens = prompt;
                     self.report_context(actions);
                     self.measure_compaction(prompt, actions);

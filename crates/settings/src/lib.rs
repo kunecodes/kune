@@ -12,7 +12,7 @@ pub use device::{
     WorkbenchState, WorktreeLocation,
 };
 pub use synced::{
-    AutoCompact, BranchNaming, ChatWidth, FollowUp, ModelDefaults, ModelRef, SendKey,
+    AutoCompact, BranchNaming, ChatWidth, FollowUp, IdleCompact, ModelDefaults, ModelRef, SendKey,
     SyncedSettings, TimeFormat, WorktreeStart,
 };
 

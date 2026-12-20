@@ -39,6 +39,7 @@ pub(crate) struct Core {
     pub worktrees: WorktreeConfig,
     pub worktree_lock: WorktreeLock,
     pub auto_compact: HashMap<HarnessId, AutoCompact>,
+    pub compact_idle: bool,
     stop_grace: Duration,
     // `None` if it couldn't bind a port; sessions then go without Kune's tools.
     mcp: Option<mcp::Server>,
@@ -75,6 +76,7 @@ impl Core {
             next_sign_in: 0,
             owners: HashMap::new(),
             auto_compact: HashMap::new(),
+            compact_idle: false,
             warm: warm::Pool::default(),
             attachments_dir,
             secrets,
@@ -180,6 +182,13 @@ impl Core {
 
     pub fn auto_compact(&self, harness: &HarnessId) -> AutoCompact {
         self.auto_compact.get(harness).copied().unwrap_or_default()
+    }
+
+    // Not a thread an agent started: that agent is likely done with it.
+    pub fn compacts_idle(&self, thread_id: ThreadId) -> bool {
+        self.compact_idle
+            && (self.state.threads.iter())
+                .any(|t| t.id == thread_id && !t.archived && t.parent.is_none())
     }
 
     // A session for a thread that doesn't exist yet, as `CreateThread` and its first message

@@ -84,7 +84,7 @@ fn golden_client_messages() {
         },
         json!({
             "type": "hello",
-            "version": { "major": 0, "minor": 30 },
+            "version": { "major": 0, "minor": 31 },
             "device_id": ID_1,
             "client_name": "MacBook",
             "client_version": "0.1.0",
@@ -328,7 +328,7 @@ fn golden_host_messages() {
         },
         json!({
             "type": "welcome",
-            "version": { "major": 0, "minor": 30 },
+            "version": { "major": 0, "minor": 31 },
             "host_id": ID_2,
             "host_name": "Studio",
             "host_version": "0.1.0",
@@ -516,6 +516,7 @@ fn golden_host_messages() {
                 context: ContextUsage {
                     used_tokens: 42_000,
                     window_tokens: Some(200_000),
+                    cached_until: Some(Timestamp(7)),
                 },
             },
         },
@@ -526,7 +527,11 @@ fn golden_host_messages() {
             "event": {
                 "type": "context_updated",
                 "session_id": ID_3,
-                "context": { "used_tokens": 42000, "window_tokens": 200000 },
+                "context": {
+                    "used_tokens": 42000,
+                    "window_tokens": 200000,
+                    "cached_until": 7,
+                },
             },
         }),
     );
