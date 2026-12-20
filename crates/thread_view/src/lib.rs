@@ -21,7 +21,7 @@ use gpui::{App, actions};
 use keymap::Command;
 
 pub use status::ThreadStatusIcon;
-pub use thread_view::{ThreadTarget, ThreadView, ThreadViewEvent, generate_title};
+pub use thread_view::{ThreadTarget, ThreadView, ThreadViewEvent, Unsent, generate_title};
 
 actions!(
     thread_view,

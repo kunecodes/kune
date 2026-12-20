@@ -6,8 +6,8 @@ use ui::{Button, ButtonVariant, IconName, Side, TooltipExt};
 use workspace::{TabBar, Workspace};
 
 use crate::{
-    CloseTab, GoBack, GoForward, NewThread, ToggleFileTree, ToggleLeftSidebar, ToggleRightSidebar,
-    ToggleRightSidebarMaximized, tooltip,
+    CloseTab, GoBack, GoForward, NewThread, ReopenTab, ToggleFileTree, ToggleLeftSidebar,
+    ToggleRightSidebar, ToggleRightSidebarMaximized, tooltip,
 };
 
 pub(crate) fn top_bar(
@@ -76,6 +76,7 @@ pub(crate) fn top_bar(
         .child(
             TabBar::new()
                 .close_keybinding(keymap::keys_for(&CloseTab, cx))
+                .reopen_keybinding(keymap::keys_for(&ReopenTab, cx))
                 .end_slot(
                     button("new-thread", IconName::Plus)
                         .ml(px(2.))

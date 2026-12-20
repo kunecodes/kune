@@ -33,6 +33,7 @@ const EXIT: Duration = Duration::from_millis(140);
 #[derive(IntoElement, Default)]
 pub struct TabBar {
     close_keybinding: Option<SharedString>,
+    reopen_keybinding: Option<SharedString>,
     end_slot: Option<AnyElement>,
 }
 
@@ -44,6 +45,11 @@ impl TabBar {
     /// Shown next to "Close tab" in a tab's context menu.
     pub fn close_keybinding(mut self, keys: Option<SharedString>) -> Self {
         self.close_keybinding = keys;
+        self
+    }
+
+    pub fn reopen_keybinding(mut self, keys: Option<SharedString>) -> Self {
+        self.reopen_keybinding = keys;
         self
     }
 
@@ -363,6 +369,7 @@ impl RenderOnce for TabBar {
                     info.clone(),
                     state.read(cx).width(info.id),
                     &self.close_keybinding,
+                    &self.reopen_keybinding,
                     &entity,
                     &state,
                     &colors,
@@ -720,6 +727,7 @@ fn tab_element(
     info: TabInfo,
     width: Pixels,
     close_keybinding: &Option<SharedString>,
+    reopen_keybinding: &Option<SharedString>,
     workspace: &Entity<Workspace>,
     state: &Entity<TabBarState>,
     colors: &ThemeColors,
@@ -821,10 +829,18 @@ fn tab_element(
 
     let workspace = workspace.downgrade();
     let close_keybinding = close_keybinding.clone();
+    let reopen_keybinding = reopen_keybinding.clone();
     ContextMenu::new(("tab-menu", key))
         .size_full()
         .child(tab)
-        .menu(move |_, _| {
+        .menu(move |_, cx| {
+            let can_reopen = (workspace.upgrade())
+                .is_some_and(|workspace| workspace.read(cx).can_reopen_tab(cx));
+            let reopen = workspace.clone();
+            let mut reopen_item = MenuItem::new("Reopen closed tab").icon(IconName::Reset);
+            if let Some(keys) = reopen_keybinding.clone() {
+                reopen_item = reopen_item.keybinding(keys);
+            }
             let close = workspace.clone();
             let others = workspace.clone();
             let right = workspace.clone();
@@ -855,6 +871,16 @@ fn tab_element(
                                 .update(cx, |workspace, cx| {
                                     workspace.close_tabs_to_right(id, window, cx)
                                 })
+                                .ok();
+                        }),
+                )
+                .separator()
+                .item(
+                    reopen_item
+                        .disabled(!can_reopen)
+                        .on_click(move |window, cx| {
+                            reopen
+                                .update(cx, |workspace, cx| workspace.reopen_tab(window, cx))
                                 .ok();
                         }),
                 )

@@ -15,10 +15,10 @@ use workspace::Workspace;
 use crate::{
     ActivateLastTab, ActivateTab1, ActivateTab2, ActivateTab3, ActivateTab4, ActivateTab5,
     ActivateTab6, ActivateTab7, ActivateTab8, AddProject, CONTEXT, Category, CloseTab, GoBack,
-    GoForward, NewThread, NextTab, PreviousTab, ShowThreads, ToggleCommandPalette, ToggleFileTree,
-    ToggleLeftSidebar, ToggleRightSidebar, ToggleRightSidebarMaximized, ToggleSettings,
-    approval::approval_dialog, connection::ConnectionToast, rail::rail, top_bar::top_bar,
-    workbench::Workbench,
+    GoForward, NewThread, NextTab, PreviousTab, ReopenTab, ShowThreads, ToggleCommandPalette,
+    ToggleFileTree, ToggleLeftSidebar, ToggleRightSidebar, ToggleRightSidebarMaximized,
+    ToggleSettings, approval::approval_dialog, connection::ConnectionToast, rail::rail,
+    top_bar::top_bar, workbench::Workbench,
 };
 
 pub struct AppShell {
@@ -144,6 +144,10 @@ impl AppShell {
         Workspace::global(cx).update(cx, |workspace, cx| workspace.close_active_tab(window, cx));
     }
 
+    fn reopen_tab(&mut self, _: &ReopenTab, window: &mut Window, cx: &mut Context<Self>) {
+        Workspace::global(cx).update(cx, |workspace, cx| workspace.reopen_tab(window, cx));
+    }
+
     fn next_tab(&mut self, _: &NextTab, window: &mut Window, cx: &mut Context<Self>) {
         Workspace::global(cx).update(cx, |workspace, cx| workspace.next_tab(window, cx));
     }
@@ -251,6 +255,7 @@ impl Render for AppShell {
             .on_action(cx.listener(Self::add_project))
             .on_action(cx.listener(Self::new_thread))
             .on_action(cx.listener(Self::close_tab))
+            .on_action(cx.listener(Self::reopen_tab))
             .on_action(cx.listener(Self::next_tab))
             .on_action(cx.listener(Self::previous_tab))
             .on_action(cx.listener(|this, _: &ActivateTab1, w, cx| this.activate_tab(0, w, cx)))

@@ -219,6 +219,9 @@ struct Outgoing {
     attachments: Vec<Pending>,
 }
 
+// What a closed tab's composer held, for when it's reopened.
+pub struct Unsent(Outgoing);
+
 impl Outgoing {
     fn content(&self) -> Vec<ContentBlock> {
         let text = self.draft.value();
@@ -2607,6 +2610,32 @@ impl ThreadView {
         });
         self.attachments.splice(0..0, outgoing.attachments);
         cx.notify();
+    }
+
+    pub fn take_unsent(&mut self, cx: &mut Context<Self>) -> Option<Unsent> {
+        self.has_draft(cx).then(|| Unsent(self.take_outgoing(cx)))
+    }
+
+    // Uploads end with the view that started them, so unfinished ones start over.
+    pub fn put_unsent(&mut self, Unsent(mut outgoing): Unsent, cx: &mut Context<Self>) {
+        (outgoing.attachments).retain(|pending| {
+            matches!(pending.state, PendingState::Ready(_)) || pending.bytes.is_some()
+        });
+        let mut unfinished = Vec::new();
+        for pending in &mut outgoing.attachments {
+            pending.id = self.next_attachment;
+            self.next_attachment += 1;
+            if !matches!(pending.state, PendingState::Ready(_))
+                && let Some(bytes) = pending.bytes.clone()
+            {
+                pending.state = PendingState::Uploading;
+                unfinished.push((pending.id, bytes, pending.preview.clone()));
+            }
+        }
+        self.put_back(outgoing, cx);
+        for (id, bytes, preview) in unfinished {
+            self.upload(id, bytes, preview, cx);
+        }
     }
 
     fn interrupt_turn(&mut self, take_back: bool, cx: &mut Context<Self>) {

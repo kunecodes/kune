@@ -7,10 +7,11 @@ use gpui::{
 };
 use protocol::{DeviceId, FileRoot, HarnessId, HostPath, ItemId};
 use settings::{SavedTab, Settings, TabsState};
-use thread_view::{ThreadTarget, ThreadView, ThreadViewEvent};
+use thread_view::{ThreadTarget, ThreadView, ThreadViewEvent, Unsent};
 use ui::{Color, Text, TextSize};
 
 const HISTORY_LIMIT: usize = 50;
+const CLOSED_LIMIT: usize = 25;
 
 /// What a tab shows.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
@@ -67,6 +68,15 @@ impl Tab {
     }
 }
 
+// Not its view, which would stay subscribed and keep sending its queue.
+struct ClosedTab {
+    location: Location,
+    ix: usize,
+    back: Vec<Location>,
+    forward: Vec<Location>,
+    unsent: Option<Unsent>,
+}
+
 fn location_of(view: &Entity<ThreadView>, cx: &App) -> Location {
     match view.read(cx).target() {
         ThreadTarget::Thread(id) => Location::Thread(id),
@@ -84,6 +94,8 @@ pub enum WorkspaceEvent {
 pub struct Workspace {
     tabs: Vec<Tab>,
     active: Option<TabId>,
+    // Closed by the user, the last one to reopen first.
+    closed: Vec<ClosedTab>,
     next_id: u64,
     focus_handle: FocusHandle,
     /// Saved tabs come back once the local host's threads are known; until then nothing is
@@ -122,6 +134,7 @@ impl Workspace {
         let mut this = Self {
             tabs: Vec::new(),
             active: None,
+            closed: Vec::new(),
             next_id: 0,
             focus_handle: cx.focus_handle(),
             restored: false,
@@ -552,7 +565,72 @@ impl Workspace {
             .into_iter()
             .filter(|id| self.can_close(*id, cx))
             .collect::<HashSet<_>>();
+        self.remember_closed(&closing, cx);
         self.remove_tabs(&closing, window, cx);
+    }
+
+    // From the right, so that reopening goes from the left and every index is right again.
+    fn remember_closed(&mut self, ids: &HashSet<TabId>, cx: &mut Context<Self>) {
+        for (ix, tab) in self.tabs.iter().enumerate().rev() {
+            if !ids.contains(&tab.id) {
+                continue;
+            }
+            let location = tab.location(cx);
+            let unsent = tab.view.update(cx, |view, cx| view.take_unsent(cx));
+            let blank = matches!(location, Location::Draft(_)) && unsent.is_none();
+            if blank && tab.back.is_empty() && tab.forward.is_empty() {
+                continue;
+            }
+            self.closed.push(ClosedTab {
+                location,
+                ix,
+                back: tab.back.clone(),
+                forward: tab.forward.clone(),
+                unsent,
+            });
+        }
+        let excess = self.closed.len().saturating_sub(CLOSED_LIMIT);
+        self.closed.drain(..excess);
+    }
+
+    // One whose thread is open again only has its unsent message to bring back.
+    fn can_reopen(&self, closed: &ClosedTab, cx: &App) -> bool {
+        exists(closed.location, cx)
+            && (closed.unsent.is_some() || self.index_of(closed.location, cx).is_none())
+    }
+
+    pub fn can_reopen_tab(&self, cx: &App) -> bool {
+        self.closed.iter().any(|closed| self.can_reopen(closed, cx))
+    }
+
+    pub fn reopen_tab(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let closed = loop {
+            match self.closed.pop() {
+                Some(closed) if self.can_reopen(&closed, cx) => break closed,
+                Some(_) => {}
+                None => return,
+            }
+        };
+        match self.index_of(closed.location, cx) {
+            Some(ix) => self.activate(ix, window, cx),
+            None => {
+                let Some(view) = self.create_view(closed.location, window, cx) else {
+                    return;
+                };
+                let id = self.push_tab(view);
+                if let Some(mut tab) = self.tabs.pop() {
+                    tab.back = closed.back;
+                    tab.forward = closed.forward;
+                    self.tabs.insert(closed.ix.min(self.tabs.len()), tab);
+                }
+                self.active = Some(id);
+                self.changed(true, cx);
+            }
+        }
+        if let (Some(unsent), Some(tab)) = (closed.unsent, self.active_tab()) {
+            (tab.view).update(cx, |view, cx| view.put_unsent(unsent, cx));
+        }
+        self.focus_active(window, cx);
     }
 
     /// Removes the tabs, dropping their views and with them the threads' subscriptions. When

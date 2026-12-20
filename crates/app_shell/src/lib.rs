@@ -36,6 +36,7 @@ actions!(
         NewThread,
         NextTab,
         PreviousTab,
+        ReopenTab,
         ShowThreads,
         ToggleCommandPalette,
         ToggleLeftSidebar,
@@ -69,11 +70,15 @@ pub fn init(cx: &mut App) {
             command("New thread", NewThread)
                 .description("Starts a thread in the selected project")
                 .group("Threads")
-                .default_keys("secondary-n"),
+                .default_keys("secondary-t"),
             command("Close tab", CloseTab)
                 .description("Closes the active tab")
                 .group("Tabs")
                 .default_keys("secondary-w"),
+            command("Reopen closed tab", ReopenTab)
+                .description("Brings back the last closed tab")
+                .group("Tabs")
+                .default_keys("secondary-shift-t"),
             command("Next tab", NextTab)
                 .description("Switches to the tab on the right")
                 .group("Tabs")

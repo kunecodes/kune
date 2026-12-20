@@ -490,6 +490,72 @@ async fn the_bar_steps_through_a_threads_subagents(cx: &mut TestAppContext) {
     setup.shutdown().await;
 }
 
+#[gpui::test]
+async fn closed_tabs_reopen_where_they_were(cx: &mut TestAppContext) {
+    let setup = setup(TabsState::default(), cx).await;
+    let (workspace, cx) = open_workspace(cx);
+    let first = create_thread(setup.local, cx).await;
+    let second = create_thread(setup.local, cx).await;
+    let gone = create_thread(setup.other, cx).await;
+    workspace.update_in(cx, |workspace, window, cx| {
+        workspace.open_thread(first, false, window, cx);
+        workspace.open_thread(second, true, window, cx);
+        workspace.open_thread(gone, true, window, cx);
+        workspace.new_thread(setup.local, window, cx);
+    });
+    cx.run_until_parked();
+    cx.simulate_input("Not sent yet");
+    let all = locations(&workspace, cx);
+    assert_eq!(all.len(), 4);
+    let reopen = |cx: &mut VisualTestContext| {
+        workspace.update_in(cx, |workspace, window, cx| workspace.reopen_tab(window, cx));
+        cx.run_until_parked();
+    };
+
+    workspace.update_in(cx, |workspace, window, cx| {
+        let id = workspace.tabs()[0].id();
+        workspace.close_tabs_to_right(id, window, cx);
+        workspace.close_tab(id, window, cx);
+    });
+    cx.run_until_parked();
+    let blank = Location::Draft(setup.local);
+    assert_eq!(locations(&workspace, cx), [blank]);
+
+    reopen(cx);
+    assert_eq!(locations(&workspace, cx), [Location::Thread(first), blank]);
+    workspace.read_with(cx, |workspace, _| {
+        assert_eq!(workspace.active_index(), Some(0));
+        assert!(workspace.can_go_back(), "with its history");
+    });
+    reopen(cx);
+    let threads = [Location::Thread(first), Location::Thread(second)];
+    assert_eq!(locations(&workspace, cx), [threads[0], threads[1], blank]);
+
+    // The next one's thread is gone, so the draft is up, and one is open already.
+    let other = cx.update(|_, cx| Client::for_host(setup.other.host, cx).unwrap());
+    cx.update(|_, cx| other.remove_project(setup.other.project, cx))
+        .await
+        .unwrap();
+    cx.run_until_parked();
+    reopen(cx);
+    assert_eq!(locations(&workspace, cx), [threads[0], threads[1], blank]);
+    workspace.read_with(cx, |workspace, cx| {
+        let view = workspace.active_tab().unwrap().view().read(cx);
+        assert_eq!(view.composer_text(cx), "Not sent yet");
+        assert!(!workspace.can_reopen_tab(cx));
+    });
+
+    // A blank draft isn't worth reopening.
+    workspace.update_in(cx, |workspace, window, cx| {
+        workspace.close_tab(workspace.tabs()[0].id(), window, cx);
+        workspace.open_thread(first, true, window, cx);
+    });
+    workspace.read_with(cx, |workspace, cx| {
+        assert!(!workspace.can_reopen_tab(cx), "it's open again")
+    });
+    setup.shutdown().await;
+}
+
 struct Bar(Entity<Workspace>);
 
 impl Render for Bar {
