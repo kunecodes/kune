@@ -3,7 +3,7 @@
 // assets/themes/ is skipped: debug builds reload themes live.
 // Usage: bun scripts/dev.ts
 
-import { copyFileSync, existsSync, statSync, watch } from "node:fs";
+import { copyFileSync, statSync, watch } from "node:fs";
 import { join } from "node:path";
 import type { Subprocess } from "bun";
 import { cargoBuild, writeBundle } from "./bundle";
@@ -16,6 +16,7 @@ const built = join(root, "target", "debug", `kune${ext}`);
 const running = join(root, "target", "debug", `kune-dev${ext}`);
 
 let app: Subprocess | undefined;
+let launched = 0;
 let building = false;
 let pending = false;
 let debounce: Timer | undefined;
@@ -36,16 +37,17 @@ async function cycle() {
   try {
     while (true) {
       pending = false;
-      const before = existsSync(built) ? statSync(built).mtimeMs : 0;
       const build = await cargoBuild(false);
       if (pending) continue;
       if (build.ok) {
-        if (app && statSync(built).mtimeMs === before) break;
+        const builtAt = statSync(built).mtimeMs;
+        if (app && builtAt === launched) break;
         await stop();
         let exe = running;
         if (process.platform === "darwin" && build.icns) exe = writeBundle(true, built, build.icns);
         else await copyWhenUnlocked(built, running);
         app = Bun.spawn([exe], { cwd: root, stdio: ["inherit", "inherit", "inherit"] });
+        launched = builtAt;
         console.log("\n▶ kune running\n");
       } else {
         console.log("\n✗ build failed, keeping the previous app\n");
