@@ -27,14 +27,12 @@ pub(crate) enum Group {
 // group to another leaves one slot and enters another.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub(crate) enum Place {
-    Top,
     Group(Group),
     Project(ProjectRef),
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub(crate) enum Row {
-    Draft(ProjectRef),
     Group(Group),
     // Only while there's more than one host.
     Host(DeviceId),
@@ -112,7 +110,6 @@ pub(crate) enum Target {
 pub(crate) struct Model {
     pub hosts: Vec<HostInfo>,
     pub threads: Vec<ThreadInfo>,
-    pub draft: Option<ProjectRef>,
     pub pins: Vec<ThreadRef>,
     pub sections: Vec<Section>,
     pub project_order: Vec<ProjectRef>,
@@ -266,9 +263,6 @@ impl Model {
         let pinned = self.pinned();
         if !pinned.is_empty() {
             rows.group(Group::Pinned, &pinned, no_limit, view);
-        }
-        if let Some(project) = self.draft {
-            rows.push(Place::Top, Row::Draft(project));
         }
         let mut placed: HashSet<ThreadRef> = HashSet::new();
         for section in &self.sections {

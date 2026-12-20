@@ -29,7 +29,6 @@ pub(crate) enum RowView {
     Host(HostView),
     Project(ProjectView),
     Thread(ThreadView),
-    Draft { project: SharedString },
     More { label: SharedString, nested: bool },
 }
 
@@ -81,7 +80,6 @@ impl RowView {
     pub fn space_above(&self) -> f32 {
         match self {
             RowView::Group(_) => 12.,
-            RowView::Draft { .. } => 8.,
             RowView::Project(_) => 4.,
             RowView::Host(_) | RowView::Thread(_) | RowView::More { .. } => 0.,
         }
@@ -352,25 +350,6 @@ pub(crate) fn project_content(view: &ProjectView, icon: AnyElement, cx: &App) ->
     [icon, name].into_iter().chain(signal).collect()
 }
 
-pub(crate) fn draft_content(project: SharedString, selected: bool) -> Vec<AnyElement> {
-    let icon = Icon::new(IconName::PenNewSquare)
-        .icon_size(IconSize::Small)
-        .color(Color::Muted);
-    let color = match selected {
-        true => Color::Default,
-        false => Color::Muted,
-    };
-    vec![
-        icon_box(icon).into_any_element(),
-        (div().flex_1().min_w_0())
-            .child(label("New thread".into(), color))
-            .into_any_element(),
-        (div().flex_none().max_w(px(90.)))
-            .child(small(project).truncate(true))
-            .into_any_element(),
-    ]
-}
-
 pub(crate) fn more_content(text: SharedString, nested: bool, selected: bool) -> AnyElement {
     let color = match selected {
         true => Color::Default,
@@ -411,7 +390,6 @@ pub(crate) fn still(view: &RowView, cx: &App) -> Div {
             let title = thread_title(thread, false);
             row.children(thread_content(thread, title, None, cx))
         }
-        RowView::Draft { project } => row.children(draft_content(project.clone(), false)),
         RowView::More { label, nested } => row.child(more_content(label.clone(), *nested, false)),
     }
 }

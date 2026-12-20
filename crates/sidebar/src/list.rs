@@ -214,7 +214,6 @@ impl<V: Clone> ListState<V> {
             y += entry.height;
             target = match (entry.key.1, target) {
                 (Row::Thread(id), _) if id == dragged => target,
-                (Row::Draft(_), _) => target,
                 (Row::Thread(_), Target::Pinned(ix)) => Target::Pinned(ix + 1),
                 (Row::Thread(_), Target::Section(id, ix)) => Target::Section(id, ix + 1),
                 (Row::Group(Group::Pinned), _) => Target::Pinned(0),

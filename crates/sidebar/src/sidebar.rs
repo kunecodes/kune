@@ -51,23 +51,27 @@ const SCROLL_EDGE: Pixels = px(28.);
 const PREVIEW_ROWS: usize = 8;
 const ROW_GROUP: &str = "sidebar-row";
 
-// A draft is its project's, a subagent its thread's.
+// A subagent is its thread's. A draft has no row: its place is the nav's "New thread".
 fn active_row(workspace: &Entity<Workspace>, cx: &App) -> Option<Row> {
     match workspace.read(cx).active_location(cx)? {
         Location::Thread(thread) | Location::Subagent(thread, _) => Some(Row::Thread(thread)),
-        Location::Draft(project) => Some(Row::Draft(project)),
+        Location::Draft(_) => None,
     }
 }
 
-// The active tab's draft, or else any tab's.
-fn draft(workspace: &Entity<Workspace>, cx: &App) -> Option<ProjectRef> {
-    let workspace = workspace.read(cx);
-    (workspace.active_location(cx).into_iter())
-        .chain(workspace.tabs().iter().map(|tab| tab.location(cx)))
-        .find_map(|location| match location {
-            Location::Draft(project) => Some(project),
-            _ => None,
-        })
+fn active_project(workspace: &Entity<Workspace>, cx: &App) -> Option<ProjectRef> {
+    match workspace.read(cx).active_location(cx)? {
+        Location::Draft(project) => Some(project),
+        Location::Thread(thread) | Location::Subagent(thread, _) => {
+            let client = Client::for_host(thread.host, cx)?;
+            let project = client
+                .host_store()
+                .read(cx)
+                .thread(thread.thread)?
+                .project_id;
+            Some(client.project_ref(project))
+        }
+    }
 }
 
 fn clients(cx: &App) -> Vec<Client> {
@@ -82,7 +86,7 @@ fn online(client: &Client, cx: &App) -> bool {
 fn host_of(row: Row) -> Option<DeviceId> {
     match row {
         Row::Host(host) => Some(host),
-        Row::Draft(id) | Row::Project(id) | Row::More(Place::Project(id)) => Some(id.host),
+        Row::Project(id) | Row::More(Place::Project(id)) => Some(id.host),
         Row::Thread(id) => Some(id.host),
         Row::Group(_) | Row::More(_) => None,
     }
@@ -119,6 +123,7 @@ pub struct NavItem {
     label: SharedString,
     icon: IconName,
     action: Box<dyn Action>,
+    opens_draft: bool,
 }
 
 impl NavItem {
@@ -127,7 +132,14 @@ impl NavItem {
             label: label.into(),
             icon,
             action: action.boxed_clone(),
+            opens_draft: false,
         }
+    }
+
+    // Highlighted while a draft is on screen.
+    pub fn opens_draft(mut self) -> Self {
+        self.opens_draft = true;
+        self
     }
 }
 
@@ -197,7 +209,6 @@ pub struct Sidebar {
     selected: Option<Row>,
     reveal: Option<Row>,
     hovered: Option<Key>,
-    draft: Option<ProjectRef>,
     lingering: Option<ThreadRef>,
     // What each thread last showed, and since when if it changed on screen.
     signals: HashMap<ThreadRef, (Option<Signal>, Option<Duration>)>,
@@ -214,7 +225,7 @@ pub struct Sidebar {
     titling: HashMap<ThreadRef, Task<()>>,
     host_subscriptions: HashMap<DeviceId, [Subscription; 3]>,
     _tick: Task<()>,
-    _subscriptions: [Subscription; 5],
+    _subscriptions: [Subscription; 4],
 }
 
 impl Sidebar {
@@ -226,21 +237,13 @@ impl Sidebar {
             cx.observe(&Hosts::global(cx), |this, _, cx| this.sync_hosts(cx)),
             cx.observe(&icons, |_, _, cx| cx.notify()),
             cx.observe_global::<SyncedSettings>(|_, cx| cx.notify()),
-            cx.observe(&workspace, |this, workspace, cx| {
-                let draft = draft(&workspace, cx);
-                if this.draft != draft {
-                    this.draft = draft;
-                    cx.notify();
-                }
-            }),
             cx.subscribe(&workspace, |this, workspace, event, cx| match event {
                 WorkspaceEvent::ActiveTabChanged => {
-                    this.draft = draft(&workspace, cx);
                     let active = active_row(&workspace, cx);
                     this.linger(active, cx);
-                    if let Some(row) = active {
-                        this.select(row, cx);
-                    }
+                    this.selected = active;
+                    this.reveal = active;
+                    cx.notify();
                 }
             }),
         ];
@@ -264,7 +267,6 @@ impl Sidebar {
             selected: active_row(&workspace, cx),
             reveal: None,
             hovered: None,
-            draft: draft(&workspace, cx),
             lingering: None,
             signals: HashMap::new(),
             pending_pins: HashMap::new(),
@@ -376,9 +378,7 @@ impl Sidebar {
 
     fn project_at(&self, row: Row, cx: &App) -> Option<ProjectRef> {
         match row {
-            Row::Project(project) | Row::Draft(project) | Row::More(Place::Project(project)) => {
-                Some(project)
-            }
+            Row::Project(project) | Row::More(Place::Project(project)) => Some(project),
             Row::Thread(id) => Some(ProjectRef {
                 host: id.host,
                 project: self.thread(id, cx)?.project_id,
@@ -390,16 +390,19 @@ impl Sidebar {
     /// Where a new thread goes: the selected row's project (the selection follows the active
     /// tab), the active tab's, or else the first, this device's first.
     pub fn selected_project(&self, cx: &App) -> Option<ProjectRef> {
-        (self.selected.into_iter())
-            .chain(active_row(&Workspace::global(cx), cx))
-            .filter_map(|row| self.project_at(row, cx))
-            .find(|project| self.project(*project, cx).is_some())
-            .or_else(|| {
-                clients(cx).iter().find_map(|client| {
-                    let first = client.host_store().read(cx).projects().first()?.id;
-                    Some(client.project_ref(first))
-                })
+        let workspace = Workspace::global(cx);
+        let selected = self.selected.or_else(|| active_row(&workspace, cx));
+        (selected
+            .and_then(|row| self.project_at(row, cx))
+            .into_iter())
+        .chain(active_project(&workspace, cx))
+        .find(|project| self.project(*project, cx).is_some())
+        .or_else(|| {
+            clients(cx).iter().find_map(|client| {
+                let first = client.host_store().read(cx).projects().first()?.id;
+                Some(client.project_ref(first))
             })
+        })
     }
 
     // As saved: without a section that's still being named.
@@ -408,7 +411,6 @@ impl Sidebar {
         let active = active_row(&Workspace::global(cx), cx);
         let settings = cx.settings();
         let mut model = Model {
-            draft: self.draft,
             pins: refs(&settings.sidebar_pins),
             sections: (settings.sidebar_sections.iter())
                 .map(|section| Section {
@@ -630,7 +632,7 @@ impl Sidebar {
     // toggles.
     fn click(&mut self, row: Row, window: &mut Window, cx: &mut Context<Self>) {
         self.selected = match row {
-            Row::Thread(_) | Row::Draft(_) => Some(row),
+            Row::Thread(_) => Some(row),
             _ => active_row(&Workspace::global(cx), cx),
         };
         self.press(row, window, cx);
@@ -639,7 +641,6 @@ impl Sidebar {
     fn press(&mut self, row: Row, window: &mut Window, cx: &mut Context<Self>) {
         match row {
             Row::Thread(id) => self.open_thread(id, false, false, window, cx),
-            Row::Draft(project) => self.new_thread(project, window, cx),
             Row::Group(_) | Row::Host(_) | Row::Project(_) => {
                 let open = self.is_open(row, cx);
                 self.set_open(row, !open, cx);
@@ -1089,9 +1090,6 @@ impl Sidebar {
         cx: &App,
     ) -> Option<RowView> {
         Some(match item.row {
-            Row::Draft(project) => RowView::Draft {
-                project: self.project(project, cx)?.name.into(),
-            },
             Row::Group(group) => {
                 let title = match group {
                     Group::Pinned => "Pinned".into(),
@@ -1342,9 +1340,6 @@ impl Sidebar {
             RowView::Host(view) => self.host_row(base, row, view, selected, cx),
             RowView::Project(view) => self.project_row(base, row, view, selected, cx),
             RowView::Thread(view) => self.thread_row(base, key, view, selected, cx),
-            RowView::Draft { project } => self
-                .clickable(base, row, cx)
-                .children(row::draft_content(project.clone(), selected)),
             RowView::More { label, nested } => self
                 .clickable(base, row, cx)
                 .child(row::more_content(label.clone(), *nested, selected)),
@@ -1625,8 +1620,14 @@ impl Sidebar {
         Some(self.controls(true, buttons).into_any_element())
     }
 
+    fn on_draft(&self, cx: &App) -> bool {
+        let location = Workspace::global(cx).read(cx).active_location(cx);
+        self.selected.is_none() && matches!(location, Some(Location::Draft(_)))
+    }
+
     fn nav(&self, colors: &ThemeColors, cx: &App) -> impl IntoElement {
         let hover = colors.hover;
+        let on_draft = self.on_draft(cx);
         div()
             .flex_none()
             .flex()
@@ -1647,7 +1648,10 @@ impl Sidebar {
                     .px(px(8.))
                     .rounded(px(6.))
                     .cursor_pointer()
-                    .hover(move |style| style.bg(hover.opacity(0.6)))
+                    .map(|this| match on_draft && item.opens_draft {
+                        true => this.bg(hover),
+                        false => this.hover(move |style| style.bg(hover.opacity(0.6))),
+                    })
                     .on_click(move |_, window, cx| window.dispatch_action(action.boxed_clone(), cx))
                     .child(icon_box(
                         Icon::new(item.icon)

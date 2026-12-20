@@ -379,6 +379,27 @@ async fn pinning_a_hidden_thread_shows_it_again(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+async fn a_draft_is_at_new_thread_in_its_project(cx: &mut TestAppContext) {
+    let (f, cx) = setup(cx).await;
+    let other = f.projects[1];
+    let thread = f.threads[0];
+    f.update(cx, |this, window, cx| {
+        this.click(Row::Thread(thread), window, cx)
+    });
+    f.sidebar.read_with(cx, |this, cx| {
+        assert!(!this.on_draft(cx));
+        assert_eq!(this.selected_project(cx), Some(f.projects[0]));
+    });
+    f.update(cx, |this, window, cx| this.new_thread(other, window, cx));
+    f.sidebar.read_with(cx, |this, cx| {
+        assert!(this.on_draft(cx));
+        assert_eq!(this.selected, None);
+        assert_eq!(this.selected_project(cx), Some(other));
+    });
+    f.host.shutdown().await;
+}
+
+#[gpui::test]
 async fn keys_walk_the_rows(cx: &mut TestAppContext) {
     let (f, cx) = setup(cx).await;
     cx.update(|_, cx| cx.update_settings(|s| s.sidebar_group_by = SidebarGroupBy::Project));

@@ -42,7 +42,7 @@ impl AppShell {
         let sidebar = cx.new(|cx| {
             Sidebar::new(
                 vec![
-                    NavItem::new("New thread", IconName::Plus, NewThread),
+                    NavItem::new("New thread", IconName::Plus, NewThread).opens_draft(),
                     NavItem::new("Search", IconName::Search, ToggleCommandPalette),
                     NavItem::new("Add project", IconName::AddFolder, AddProject),
                 ],
