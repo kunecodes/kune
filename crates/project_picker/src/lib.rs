@@ -16,7 +16,7 @@ use gpui::{
     actions, deferred, div, ease_out_quint, prelude::FluentBuilder, px, uniform_list,
 };
 use project_icon::ProjectIcon;
-use protocol::{DeviceId, ErrorCode, FileRoot, GitHead, Project, Timestamp};
+use protocol::{DeviceId, ErrorCode, FileRoot, GitHead, Project, Timestamp, WorktreeBase};
 use theme::ActiveTheme;
 use ui::{
     Align, Anchor, Color, Icon, IconName, IconSize, InputSize, Placement, Popover, Presence,
@@ -24,7 +24,7 @@ use ui::{
     inert, relative_time, slide,
 };
 
-use crate::rows::{BranchRow, branch_rows, matches};
+use crate::rows::{BranchRow, base_name, base_rows, branch_rows, matches};
 
 actions!(
     project_picker,
@@ -32,6 +32,7 @@ actions!(
 );
 
 const CONTEXT: &str = "ProjectPicker";
+const FIND_BRANCH: &str = "Find or create a branch";
 
 const OFFSET: Pixels = px(8.);
 const CHIP: Pixels = px(28.);
@@ -74,14 +75,19 @@ pub fn init(cx: &mut App) {
 
 type OnPick = Rc<dyn Fn(ProjectRef, &mut Window, &mut App)>;
 type OnSwitched = Rc<dyn Fn(&mut App)>;
+type OnToggle = Rc<dyn Fn(&mut App)>;
+type OnBase = Rc<dyn Fn(String, &mut App)>;
 
 #[derive(IntoElement)]
 pub struct ProjectPicker {
     id: ElementId,
     client: Client,
     root: FileRoot,
+    worktree: Option<WorktreeBase>,
     on_pick: Option<OnPick>,
     on_switched: Option<OnSwitched>,
+    on_toggle: Option<OnToggle>,
+    on_base: Option<OnBase>,
 }
 
 impl ProjectPicker {
@@ -90,8 +96,11 @@ impl ProjectPicker {
             id: id.into(),
             client,
             root,
+            worktree: None,
             on_pick: None,
             on_switched: None,
+            on_toggle: None,
+            on_base: None,
         }
     }
 
@@ -100,6 +109,23 @@ impl ProjectPicker {
         handler: impl Fn(ProjectRef, &mut Window, &mut App) + 'static,
     ) -> Self {
         self.on_pick = Some(Rc::new(handler));
+        self
+    }
+
+    // A draft that gets a worktree, and what that starts from. For a folder none can be made of,
+    // it shows the folder itself.
+    pub fn worktree(mut self, base: Option<WorktreeBase>) -> Self {
+        self.worktree = base;
+        self
+    }
+
+    pub fn on_toggle_worktree(mut self, handler: impl Fn(&mut App) + 'static) -> Self {
+        self.on_toggle = Some(Rc::new(handler));
+        self
+    }
+
+    pub fn on_base(mut self, handler: impl Fn(String, &mut App) + 'static) -> Self {
+        self.on_base = Some(Rc::new(handler));
         self
     }
 
@@ -121,18 +147,28 @@ impl RenderOnce for ProjectPicker {
             client: self.client,
             root: self.root,
             project,
+            worktree: self.worktree,
             on_pick: self.on_pick,
             on_switched: self.on_switched,
+            on_toggle: self.on_toggle,
+            on_base: self.on_base,
         });
-        let (open, head, anchor) = state.update(cx, |state, cx| {
+        let (open, shown, anchor) = state.update(cx, |state, cx| {
             state.sync(props.clone(), cx);
             let head = state.head(cx);
-            state.fresh.note(&props, head.as_ref());
-            (state.open, head, state.trigger.clone())
+            let shown = Shown {
+                worktree: state.worktree(cx).is_some(),
+                branch: match state.worktree(cx) {
+                    Some(_) => state.base(cx),
+                    None => head.as_ref().and_then(head_name),
+                },
+            };
+            state.fresh.note(&props, &shown);
+            (state.open, shown, state.trigger.clone())
         });
         let chip = state.update(cx, |state, cx| {
             let enabled = state.enabled(window, cx);
-            chip(&props, head, open, enabled, &state.fresh, anchor, cx)
+            chip(&props, shown, open, enabled, &state.fresh, anchor, cx)
         });
         if props.on_pick.is_none() {
             return chip;
@@ -158,8 +194,11 @@ struct Props {
     client: Client,
     root: FileRoot,
     project: Project,
+    worktree: Option<WorktreeBase>,
     on_pick: Option<OnPick>,
     on_switched: Option<OnSwitched>,
+    on_toggle: Option<OnToggle>,
+    on_base: Option<OnBase>,
 }
 
 impl Props {
@@ -221,18 +260,27 @@ impl<T: PartialEq> Fresh<T> {
     }
 }
 
+// What the chip says besides the project.
+struct Shown {
+    worktree: bool,
+    // For a new worktree, the one it starts from.
+    branch: Option<String>,
+}
+
 #[derive(Default)]
 struct Names {
     device: Fresh<DeviceId>,
     project: Fresh<ProjectRef>,
     branch: Fresh<Option<String>>,
+    worktree: Fresh<bool>,
 }
 
 impl Names {
-    fn note(&mut self, props: &Props, head: Option<&GitHead>) {
+    fn note(&mut self, props: &Props, shown: &Shown) {
         self.device.note(props.client.host_id());
         self.project.note(props.project_ref());
-        self.branch.note(head.and_then(head_name));
+        self.branch.note(shown.branch.clone());
+        self.worktree.note(shown.worktree);
     }
 }
 
@@ -290,7 +338,7 @@ impl State {
             })
         };
         let project_search = search("Find a project");
-        let branch_search = search("Find or create a branch");
+        let branch_search = search(FIND_BRANCH);
         let _searches = [
             cx.subscribe_in(
                 &project_search,
@@ -351,6 +399,16 @@ impl State {
 
     fn sync(&mut self, props: Rc<Props>, cx: &mut Context<Self>) {
         let moved = self.props.as_ref().map(|props| props.target()) != Some(props.target());
+        let was = self.props.as_ref().is_some_and(|p| p.worktree.is_some());
+        if was != props.worktree.is_some() {
+            let placeholder = match was {
+                true => FIND_BRANCH,
+                false => "Start from a branch",
+            };
+            (self.branch_search).update(cx, |search, cx| search.set_placeholder(placeholder, cx));
+            self.reset_branches(cx);
+            self.error = None;
+        }
         self.props = Some(props.clone());
         if props.on_pick.is_none() {
             self.open = false;
@@ -377,6 +435,34 @@ impl State {
 
     fn head(&self, cx: &App) -> Option<GitHead> {
         self.git.as_ref()?.0.read(cx).head().cloned()
+    }
+
+    // Why no worktree can be made; `None` too while that isn't known yet.
+    fn no_worktree(&self, cx: &App) -> Option<&'static str> {
+        let git = self.git.as_ref()?.0.read(cx);
+        if git.has_commit() != Some(false) {
+            return None;
+        }
+        Some(match git.head() {
+            Some(_) => "A worktree needs a commit to start from",
+            None => "Worktrees need a Git repository",
+        })
+    }
+
+    fn worktree(&self, cx: &App) -> Option<&WorktreeBase> {
+        let base = self.props.as_ref()?.worktree.as_ref()?;
+        (self.no_worktree(cx).is_none()).then_some(base)
+    }
+
+    // The branch the new worktree starts from, once that's known.
+    fn base(&self, cx: &App) -> Option<String> {
+        let head = self.git.as_ref()?.0.read(cx).head();
+        let default = match &self.found {
+            Found::Ready(found) => found.default.as_deref(),
+            _ => None,
+        };
+        let head = head.and_then(head_name);
+        base_name(self.worktree(cx)?, head.as_deref(), default).map(str::to_owned)
     }
 
     // How far the chip is from being disabled; it starts where it is.
@@ -513,7 +599,13 @@ impl State {
 
     fn shown_branches(&self, cx: &App) -> Vec<BranchRow> {
         match &self.found {
-            Found::Ready(found) => branch_rows(found, self.branch_search.read(cx).value().trim()),
+            Found::Ready(found) => {
+                let query = self.branch_search.read(cx).value().trim();
+                match self.worktree(cx) {
+                    Some(_) => base_rows(found, self.base(cx).as_deref(), query),
+                    None => branch_rows(found, query),
+                }
+            }
             _ => Vec::new(),
         }
     }
@@ -559,6 +651,12 @@ impl State {
         let Some(props) = self.props.clone().filter(|_| self.switching.is_none()) else {
             return;
         };
+        if self.worktree(cx).is_some() {
+            if let (BranchRow::Branch { branch, .. }, Some(on_base)) = (row, &props.on_base) {
+                on_base(branch.name, cx);
+            }
+            return self.set_open(false, cx);
+        }
         let (client, root) = (&props.client, props.root);
         let request = match &row {
             BranchRow::Branch { current: true, .. } => return self.set_open(false, cx),
@@ -772,7 +870,7 @@ impl State {
                     .flex_col()
                     .child(device)
                     .child(project)
-                    .child(checkout_row(cx))
+                    .child(self.checkout_row(&props, cx))
                     .child(search)
                     .child(branches),
             )
@@ -788,16 +886,10 @@ impl State {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let colors = cx.theme().colors.clone();
-        let (id, role, label, anchor) = match place {
-            Place::Device => (
-                "device",
-                "Device",
-                device_name(&props.client),
-                &self.device_row,
-            ),
+        let (id, label, anchor) = match place {
+            Place::Device => ("device", device_name(&props.client), &self.device_row),
             Place::Project => (
                 "project",
-                "Project",
                 props.project.name.clone().into(),
                 &self.project_row,
             ),
@@ -813,8 +905,7 @@ impl State {
         place_line(
             rail(place != Place::Device, true, icon, colors.border),
             fade_new(name(label), "project-picker-name", times),
-            role,
-            movable,
+            movable.then_some(IconName::ChevronRight),
         )
         .id(id)
         .debug_selector(move || format!("project-picker-place-{id}"))
@@ -828,6 +919,39 @@ impl State {
                     cx.listener(move |this, hovered: &bool, _, cx| this.hover(place, *hovered, cx)),
                 )
                 .on_click(cx.listener(move |this, _, _, cx| this.click_place(place, cx)))
+        })
+        .when_some(locked, |this, why| {
+            this.with_tooltip(Tooltip::new(why).side(Side::Right))
+        })
+        .into_any_element()
+    }
+
+    fn checkout_row(&self, props: &Props, cx: &App) -> AnyElement {
+        let colors = &cx.theme().colors;
+        let (icon, label) = match self.worktree(cx) {
+            Some(_) => (IconName::Worktree, "New worktree"),
+            None => (IconName::Folder, "Local checkout"),
+        };
+        let locked = self.no_worktree(cx);
+        let on_toggle = props.on_toggle.clone().filter(|_| locked.is_none());
+        let movable = on_toggle.is_some();
+        let hover = colors.hover;
+        place_line(
+            rail(true, true, quiet(icon), colors.border),
+            fade_new(
+                name(label),
+                "project-picker-checkout",
+                self.fresh.worktree.times,
+            ),
+            movable.then_some(IconName::ChevronsUpDown),
+        )
+        .id("checkout")
+        .debug_selector(|| "project-picker-place-checkout".into())
+        .text_color(if movable { colors.text } else { colors.muted })
+        .when_some(on_toggle, |this, on_toggle| {
+            this.cursor_pointer()
+                .hover(move |style| style.bg(hover))
+                .on_click(move |_, _, cx| on_toggle(cx))
         })
         .when_some(locked, |this, why| {
             this.with_tooltip(Tooltip::new(why).side(Side::Right))
@@ -1186,7 +1310,8 @@ fn rail(above: bool, below: bool, icon: AnyElement, line: Hsla) -> Div {
         .child(icon)
 }
 
-fn place_line(rail: Div, label: AnyElement, role: &'static str, movable: bool) -> Div {
+// `more` hints at what a click does; nothing, if the place can't be changed.
+fn place_line(rail: Div, label: AnyElement, more: Option<IconName>) -> Div {
     div()
         .flex_none()
         .h(PLACE)
@@ -1198,30 +1323,12 @@ fn place_line(rail: Div, label: AnyElement, role: &'static str, movable: bool) -
         .text_size(TEXT)
         .child(rail)
         .child(label)
-        .child(note(role))
         .child(
-            Icon::new(IconName::ChevronRight)
+            Icon::new(more.unwrap_or(IconName::ChevronRight))
                 .icon_size(IconSize::XSmall)
                 .color(Color::Muted)
-                .when(!movable, |this| this.invisible()),
+                .when(more.is_none(), |this| this.invisible()),
         )
-}
-
-// The only way to work so far; worktrees will be the other.
-fn checkout_row(cx: &App) -> AnyElement {
-    let colors = &cx.theme().colors;
-    let rail = rail(true, true, quiet(IconName::Layers), colors.border);
-    place_line(
-        rail,
-        name("Local checkout").into_any_element(),
-        "Mode",
-        false,
-    )
-    .id("checkout")
-    .debug_selector(|| "project-picker-place-checkout".into())
-    .text_color(colors.muted)
-    .with_tooltip(Tooltip::new("Worktrees aren’t available yet").side(Side::Right))
-    .into_any_element()
 }
 
 // The mouse and the keys move the same highlight, so only one row is ever lit.
@@ -1306,9 +1413,9 @@ fn message(error: ClientError) -> SharedString {
 
 fn chip(
     props: &Props,
-    head: Option<GitHead>,
+    Shown { worktree, branch }: Shown,
     open: bool,
-    shown: f32,
+    enabled_by: f32,
     fresh: &Names,
     anchor: Anchor,
     cx: &App,
@@ -1336,7 +1443,11 @@ fn chip(
             .color(Color::Muted)
     };
     let device = (enabled && !props.client.is_local()).then(|| props.client.host().name.clone());
-    let branch = head.as_ref().and_then(head_name);
+    // A thread's own root is its worktree.
+    let branch_icon = match worktree || props.root.thread_id.is_some() {
+        true => IconName::Worktree,
+        false => IconName::GitBranch,
+    };
     div()
         .id(ID)
         .debug_selector(|| ID.into())
@@ -1351,7 +1462,7 @@ fn chip(
         .text_size(TEXT)
         .text_color(color)
         .whitespace_nowrap()
-        .opacity(0.6 + 0.4 * shown)
+        .opacity(0.6 + 0.4 * enabled_by)
         .when(open, |this| this.bg(hover))
         .map(|this| match enabled {
             true => this
@@ -1373,9 +1484,11 @@ fn chip(
             fresh.project.times,
         ))
         .when_some(branch, |this, branch| {
-            this.child(then())
-                .child(icon(IconName::GitBranch))
-                .child(label(branch, "branch", fresh.branch.times))
+            this.child(then()).child(icon(branch_icon)).child(label(
+                branch,
+                "branch",
+                fresh.branch.times,
+            ))
         })
         .child(anchor.probe())
         .into_any_element()

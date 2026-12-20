@@ -114,6 +114,7 @@ async fn a_drafts_session_is_taken_by_the_thread_it_becomes() {
         worktree: false,
         config: RunConfig::default(),
         thread_id: Some(thread_id),
+        worktree_options: None,
     };
     client.thread_request(create).await.unwrap();
     client.subscribe_thread(thread_id, None).await;

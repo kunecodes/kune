@@ -182,6 +182,7 @@ impl Client {
             worktree: false,
             config: Default::default(),
             thread_id: None,
+            worktree_options: None,
         })
         .await
     }
@@ -206,6 +207,7 @@ impl Client {
         self.thread_request(Command::ArchiveThread {
             thread_id,
             archived,
+            remove_worktree: false,
         })
         .await
     }

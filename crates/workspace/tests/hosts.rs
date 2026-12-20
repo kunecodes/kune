@@ -147,7 +147,7 @@ async fn create_thread(project: ProjectRef, cx: &mut VisualTestContext) -> Threa
                 project.project,
                 FakeHarness::id(),
                 None,
-                false,
+                None,
                 Default::default(),
                 cx,
             )

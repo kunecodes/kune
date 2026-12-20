@@ -38,7 +38,12 @@ const GROUPS: &[Group] = &[
     },
     Group {
         label: "Agents",
-        categories: &[Category::Providers, Category::Chats, Category::Archived],
+        categories: &[
+            Category::Providers,
+            Category::Chats,
+            Category::Worktrees,
+            Category::Archived,
+        ],
         dev_only: false,
     },
     Group {
@@ -66,6 +71,7 @@ pub(crate) enum Category {
     Keyboard,
     Providers,
     Chats,
+    Worktrees,
     Archived,
     Devices,
     Files,
@@ -83,6 +89,7 @@ impl Category {
             Category::Keyboard => "Keyboard",
             Category::Providers => "Providers",
             Category::Chats => "Chats",
+            Category::Worktrees => "Worktrees",
             Category::Archived => "Archived",
             Category::Devices => "Devices",
             Category::Files => "Files",
@@ -96,6 +103,7 @@ impl Category {
             Category::Keyboard => IconName::Keyboard,
             Category::Providers => IconName::Plug,
             Category::Chats => IconName::ChatRound,
+            Category::Worktrees => IconName::Worktree,
             Category::Archived => IconName::Archive,
             Category::Devices => IconName::Devices,
             Category::Files => IconName::Folder,
@@ -109,6 +117,7 @@ impl Category {
             Category::Keyboard => "Shortcuts for every command",
             Category::Providers => "The coding agents Kune runs, their accounts and versions",
             Category::Chats => "How threads read and behave",
+            Category::Worktrees => "Threads in a folder and on a branch of their own",
             Category::Archived => "Threads you've archived from the sidebar",
             Category::Devices => "Use your other computers from this one, or this one from them",
             Category::Files => "Where Kune keeps its settings and data",
@@ -262,6 +271,7 @@ impl Category {
                 )
                 .section("Timeline"),
             ],
+            Category::Worktrees => crate::worktrees::items(),
             Category::Archived => crate::archived::items(open_thread, cx),
             Category::Devices => crate::devices::items(cx),
             Category::Files => vec![
@@ -307,7 +317,11 @@ pub(crate) struct Item {
 }
 
 impl Item {
-    fn new(label: &'static str, keywords: &[&'static str], row: fn(&App) -> AnyElement) -> Self {
+    pub fn new(
+        label: &'static str,
+        keywords: &[&'static str],
+        row: fn(&App) -> AnyElement,
+    ) -> Self {
         Self::build(
             label,
             keywords.iter().map(|&word| word.into()).collect(),
@@ -334,7 +348,7 @@ impl Item {
         self
     }
 
-    fn section(mut self, section: &'static str) -> Self {
+    pub fn section(mut self, section: &'static str) -> Self {
         self.section = Some(section.into());
         self
     }
@@ -361,7 +375,7 @@ fn row(
     )
 }
 
-fn setting_row(
+pub(crate) fn setting_row(
     label: &'static str,
     description: impl Into<SharedString>,
     modified: bool,
@@ -673,7 +687,7 @@ fn chat_font_size_row(cx: &App) -> AnyElement {
     )
 }
 
-fn switch_row(
+pub(crate) fn switch_row(
     label: &'static str,
     description: &'static str,
     get: fn(&SyncedSettings) -> bool,

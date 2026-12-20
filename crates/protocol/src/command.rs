@@ -5,7 +5,7 @@ use crate::{
     model::{
         ApprovalDecision, Attachment, ContentBlock, DirEntry, FileMatch, FileRoot, GitBranch,
         GitHead, HarnessId, HarnessInfo, HostPath, NewSession, Project, ProjectIcon, RunConfig,
-        Secret, Skill, Thread,
+        Secret, Skill, Thread, WorktreeOptions,
     },
 };
 
@@ -37,6 +37,9 @@ pub enum Command {
         // Added in 0.17. Chosen by the client, so a retry can't create a second thread.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         thread_id: Option<ThreadId>,
+        // Added in 0.29. With `worktree`; without them the host uses its own.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        worktree_options: Option<WorktreeOptions>,
     },
     /// Takes effect from the next message; a running session restarts for it then.
     SetThreadConfig {
@@ -50,6 +53,10 @@ pub enum Command {
     ArchiveThread {
         thread_id: ThreadId,
         archived: bool,
+        // Added in 0.29. Archiving: delete the thread's worktree too, unless it has uncommitted
+        // changes. Its branch stays, and so it comes back when the thread is used again.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        remove_worktree: bool,
     },
     // Added in 0.16.
     PinThread {
@@ -218,6 +225,13 @@ pub enum Command {
         root: FileRoot,
         name: String,
     },
+    // Added in 0.29. Names the branch of a thread's worktree after `name`, as `WorktreeOptions`
+    // do. Leaves it alone once it's pushed, or the thread has switched to another.
+    RenameWorktreeBranch {
+        thread_id: ThreadId,
+        prefix: String,
+        name: String,
+    },
     /// A command from a newer client. The host answers `ErrorCode::Unsupported`.
     #[serde(other)]
     Unknown,
@@ -286,6 +300,9 @@ pub enum Reply {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         head: Option<GitHead>,
         branches: Vec<GitBranch>,
+        // Added in 0.29. What `WorktreeBase::Default` starts from: one of `branches`.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        default: Option<String>,
     },
     #[serde(other)]
     Unknown,

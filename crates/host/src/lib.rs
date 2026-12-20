@@ -18,6 +18,7 @@ mod store;
 mod subagent;
 mod thread;
 mod warm;
+mod worktrees;
 
 pub use config::HostConfig;
 pub use connection::Connection;
@@ -30,3 +31,4 @@ pub use harness::{
 pub use host::Host;
 pub use policy::Caller;
 pub use store::{Store, StoreError};
+pub use worktrees::{WorktreeConfig, WorktreeLocation};

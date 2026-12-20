@@ -58,6 +58,7 @@ pub(crate) fn check(caller: Caller, command: &Command) -> Result<(), HostError> 
         | Command::ListBranches { .. }
         | Command::SwitchBranch { .. }
         | Command::CreateBranch { .. }
+        | Command::RenameWorktreeBranch { .. }
         | Command::Unknown => Ok(()),
     }
 }
@@ -99,6 +100,7 @@ mod tests {
                 worktree: false,
                 config: RunConfig::default(),
                 thread_id: None,
+                worktree_options: None,
             },
             Command::SetThreadConfig {
                 thread_id,
@@ -111,6 +113,7 @@ mod tests {
             Command::ArchiveThread {
                 thread_id,
                 archived: true,
+                remove_worktree: false,
             },
             Command::PinThread {
                 thread_id,
@@ -214,6 +217,11 @@ mod tests {
             },
             Command::CreateBranch {
                 root,
+                name: "topic".into(),
+            },
+            Command::RenameWorktreeBranch {
+                thread_id,
+                prefix: "kune/".into(),
                 name: "topic".into(),
             },
             Command::Unknown,

@@ -9,10 +9,11 @@ use serde::de::DeserializeOwned;
 
 pub use device::{
     DeviceSettings, DisplayState, Rect, SavedTab, TabsState, WindowMode, WindowState,
-    WorkbenchState,
+    WorkbenchState, WorktreeLocation,
 };
 pub use synced::{
-    ChatWidth, FollowUp, ModelDefaults, ModelRef, SendKey, SyncedSettings, TimeFormat,
+    BranchNaming, ChatWidth, FollowUp, ModelDefaults, ModelRef, SendKey, SyncedSettings,
+    TimeFormat, WorktreeStart,
 };
 
 use file::Loaded;
@@ -246,6 +247,25 @@ mod tests {
         assert_eq!(settings.theme, "dark");
         assert_eq!(settings.version, VERSION);
         assert!(writable);
+    }
+
+    #[test]
+    fn branch_prefixes_are_ones_git_takes() {
+        let cleaned = |prefix: &str| {
+            let settings = SyncedSettings {
+                branch_prefix: prefix.into(),
+                ..SyncedSettings::default()
+            };
+            settings.branch_prefix()
+        };
+        for prefix in ["kune/", "", "max-", "team/max/", "ä/"] {
+            assert_eq!(cleaned(prefix), prefix);
+        }
+        assert_eq!(cleaned(" my team / "), "my-team-/");
+        assert_eq!(cleaned("/-x//y..z~^:?*[\\/"), "x/y.z/");
+        assert_eq!(cleaned("a.lock/.b/"), "a/b/");
+        assert_eq!(cleaned("a@{b"), "a@b");
+        assert_eq!(cleaned("//"), "");
     }
 
     #[test]

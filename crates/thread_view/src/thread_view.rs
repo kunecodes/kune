@@ -27,9 +27,12 @@ use protocol::{
     Access, Approval, ApprovalDecision, ApprovalId, AttachmentKind, ContentBlock,
     DEFAULT_THREAD_TITLE, Effort, ErrorCode, FileRoot, HarnessId, HarnessInfo, HostPath, Item,
     ItemId, ItemKind, ItemStatus, NewSession, ProjectId, RunConfig, Skill, SubagentState,
-    Suggestion, ThreadId, ThreadStatus, Timestamp, ToolCall, TurnId,
+    Suggestion, ThreadId, ThreadStatus, Timestamp, ToolCall, TurnId, WorktreeBase, WorktreeOptions,
 };
-use settings::{ChatWidth, FollowUp, ModelDefaults, SendKey, Settings, SyncedSettings};
+use settings::{
+    BranchNaming, ChatWidth, FollowUp, ModelDefaults, SendKey, Settings, SyncedSettings,
+    WorktreeStart,
+};
 use theme::ActiveTheme;
 use ui::{
     Button, ButtonSize, ButtonVariant, Color, Icon, IconName, IconSize, InputSize, Lightbox,
@@ -93,7 +96,8 @@ struct Draft {
     thread_id: ThreadId,
     project_id: ProjectId,
     harness: HarnessId,
-    worktree: bool,
+    // What its worktree starts from, if it gets one.
+    worktree: Option<WorktreeBase>,
     config: RunConfig,
 }
 
@@ -321,11 +325,13 @@ impl Outgoing {
             return Some(AutoTitle {
                 fallback: command.title.to_owned(),
                 prompt: None,
+                branch: false,
             });
         }
         Some(AutoTitle {
             fallback: self.title()?,
             prompt: title_prompt(self.draft.value().trim()),
+            branch: false,
         })
     }
 }
@@ -336,6 +342,8 @@ impl Outgoing {
 struct AutoTitle {
     fallback: String,
     prompt: Option<String>,
+    // The thread got a worktree, whose branch can be named after the generated title too.
+    branch: bool,
 }
 
 pub(crate) struct OpenDiff {
@@ -510,7 +518,7 @@ impl ThreadView {
             thread_id: ThreadId::generate(),
             project_id,
             harness,
-            worktree,
+            worktree: worktree.then(|| default_base(cx)),
             config,
         };
         Self::build(client, Mode::Draft(draft), window, cx)
@@ -721,10 +729,13 @@ impl ThreadView {
         let Some(client) = Client::for_host(project.host, cx) else {
             return;
         };
+        let base = default_base(cx);
         let Mode::Draft(draft) = &mut self.mode else {
             return;
         };
         draft.project_id = project.project;
+        // One picked by name was the other project's.
+        draft.worktree = draft.worktree.take().map(|_| base);
         let early = self.prepared.take().map(|_| draft.thread_id);
         if project.host != self.client.host_id() {
             // The agent started early there has nothing coming.
@@ -737,6 +748,52 @@ impl ThreadView {
         self.prepare(cx);
         cx.emit(ThreadViewEvent::Moved);
         cx.notify();
+    }
+
+    fn toggle_worktree(&mut self, cx: &mut Context<Self>) {
+        if !self.can_move() {
+            return;
+        }
+        let base = default_base(cx);
+        let Mode::Draft(draft) = &mut self.mode else {
+            return;
+        };
+        draft.worktree = match draft.worktree {
+            Some(_) => None,
+            None => Some(base),
+        };
+        // The agent started early is in the project's folder.
+        if draft.worktree.is_some() && self.prepared.take().is_some() {
+            self.client.stop_thread(draft.thread_id, cx).detach();
+        }
+        self.error = None;
+        self.prepare(cx);
+        cx.notify();
+    }
+
+    fn pick_base(&mut self, name: String, cx: &mut Context<Self>) {
+        if self.can_move()
+            && let Mode::Draft(draft) = &mut self.mode
+        {
+            draft.worktree = Some(WorktreeBase::Branch { name });
+            self.error = None;
+            cx.notify();
+        }
+    }
+
+    // The draft's, where one can be made: worktrees may be the default, but not every project is
+    // a repository.
+    fn draft_worktree(&self, cx: &mut Context<Self>) -> Option<WorktreeBase> {
+        let Mode::Draft(draft) = &self.mode else {
+            return None;
+        };
+        let base = draft.worktree.clone()?;
+        let root = FileRoot {
+            project_id: draft.project_id,
+            thread_id: None,
+        };
+        let git = self.client.watch_git(root, cx);
+        (git.read(cx).has_commit() != Some(false)).then_some(base)
     }
 
     // Not while its thread may be on its way to the host.
@@ -778,7 +835,19 @@ impl ThreadView {
         if !self.can_move() {
             return Some(picker);
         }
+        let worktree = match &self.mode {
+            Mode::Draft(draft) => draft.worktree.clone(),
+            Mode::Thread(_) => None,
+        };
         let view = cx.entity().downgrade();
+        let (toggled, based) = (view.clone(), view.clone());
+        let picker = (picker.worktree(worktree))
+            .on_toggle_worktree(move |cx| {
+                (toggled.update(cx, |this, cx| this.toggle_worktree(cx))).ok();
+            })
+            .on_base(move |name, cx| {
+                (based.update(cx, |this, cx| this.pick_base(name, cx))).ok();
+            });
         Some(picker.on_pick(move |project, _, cx| {
             view.update(cx, |this, cx| this.move_draft(project, cx))
                 .ok();
@@ -1520,9 +1589,11 @@ impl ThreadView {
             Mode::Thread(opened) if !steer => self.auto_title(opened, &outgoing, cx),
             _ => None,
         };
+        let worktree = self.draft_worktree(cx);
         let attempt = match &mut self.mode {
             Mode::Draft(current) => {
                 let draft = Draft {
+                    worktree,
                     harness: Self::draft_harness(current, self.host_store.read(cx)),
                     ..current.clone()
                 };
@@ -1532,7 +1603,10 @@ impl ThreadView {
                 Attempt {
                     thread_id: draft.thread_id,
                     message_id: ItemId::generate(),
-                    title: outgoing.auto_title(&draft.harness),
+                    title: (outgoing.auto_title(&draft.harness)).map(|title| AutoTitle {
+                        branch: draft.worktree.is_some(),
+                        ..title
+                    }),
                     draft: Some(draft),
                     outgoing,
                     steer: false,
@@ -1563,9 +1637,11 @@ impl ThreadView {
         if !wanted {
             return;
         }
+        if self.draft_worktree(cx).is_some() {
+            return;
+        }
         let host = self.host_store.read(cx);
         let (thread_id, harness, config, project_id) = match &self.mode {
-            Mode::Draft(draft) if draft.worktree => return,
             Mode::Draft(draft) => (
                 draft.thread_id,
                 Self::draft_harness(draft, host),
@@ -1747,11 +1823,18 @@ impl ThreadView {
         self.sending = true;
         cx.notify();
         if let Some(draft) = &attempt.draft {
+            let settings = cx.settings();
+            let worktree = (draft.worktree.clone()).map(|base| WorktreeOptions {
+                prefix: settings.branch_prefix(),
+                name: (attempt.title.as_ref()).map(|title| title.fallback.clone()),
+                base,
+                copy: settings.worktree_files(),
+            });
             let created = self.client.create_thread(
                 draft.project_id,
                 draft.harness.clone(),
                 Some(attempt.thread_id),
-                draft.worktree,
+                worktree,
                 draft.config.clone(),
                 cx,
             );
@@ -3653,9 +3736,20 @@ fn centered(content: impl IntoElement) -> AnyElement {
         .into_any_element()
 }
 
+fn default_base(cx: &App) -> WorktreeBase {
+    match cx.settings().worktree_base {
+        WorktreeStart::CurrentBranch => WorktreeBase::Current,
+        WorktreeStart::DefaultBranch => WorktreeBase::Default,
+    }
+}
+
 // Not tied to the view: closing the tab doesn't stop the title from arriving.
 fn auto_title(client: Client, thread_id: ThreadId, title: AutoTitle, cx: &mut App) {
-    let prompt = title.prompt.filter(|_| cx.settings().generate_titles);
+    let settings = cx.settings();
+    let titles = settings.generate_titles;
+    let prefix = (title.branch && settings.branch_naming == BranchNaming::Title)
+        .then(|| settings.branch_prefix());
+    let prompt = title.prompt.filter(|_| titles || prefix.is_some());
     let generated = (prompt.zip(text_generation_model(&client, cx)))
         .map(|(prompt, (harness, model))| client.generate_text(harness, model, prompt, cx));
     cx.spawn(async move |cx| {
@@ -3669,8 +3763,18 @@ fn auto_title(client: Client, thread_id: ThreadId, title: AutoTitle, cx: &mut Ap
             },
             None => None,
         };
-        let title = generated.unwrap_or(title.fallback);
+        let branch = prefix.zip(generated.clone());
+        let title = generated.filter(|_| titles).unwrap_or(title.fallback);
         cx.update(|cx| {
+            if let Some((prefix, name)) = branch {
+                let renamed = client.rename_worktree_branch(thread_id, prefix, name, cx);
+                cx.spawn(async move |_| {
+                    if let Err(err) = renamed.await {
+                        tracing::warn!(%thread_id, "couldn't name the worktree's branch: {err}");
+                    }
+                })
+                .detach();
+            }
             let host_store = client.host_store();
             let untitled = (host_store.read(cx).thread(thread_id))
                 .is_some_and(|thread| thread.title == DEFAULT_THREAD_TITLE);

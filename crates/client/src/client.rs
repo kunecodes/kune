@@ -11,7 +11,7 @@ use protocol::{
     ApprovalDecision, ApprovalId, Attachment, ClientMessage, Command, ContentBlock, DeviceId,
     DirEntry, ErrorCode, FileRoot, HarnessId, HarnessInfo, HostMessage, HostPath, ItemId,
     NewSession, Project, ProjectIcon, ProjectId, ProtocolError, ProtocolVersion, Reply, RequestId,
-    RunConfig, Secret, Seq, Skill, Stream, Thread, ThreadId,
+    RunConfig, Secret, Seq, Skill, Stream, Thread, ThreadId, WorktreeOptions,
 };
 use tokio::sync::mpsc::{self, error::TrySendError};
 
@@ -319,7 +319,7 @@ impl Client {
         project_id: ProjectId,
         harness: HarnessId,
         thread_id: Option<ThreadId>,
-        worktree: bool,
+        worktree: Option<WorktreeOptions>,
         config: RunConfig,
         cx: &App,
     ) -> Task<Result<Thread, ClientError>> {
@@ -327,9 +327,10 @@ impl Client {
             project_id,
             harness,
             title: None,
-            worktree,
+            worktree: worktree.is_some(),
             config,
             thread_id,
+            worktree_options: worktree,
         };
         self.request_as(command, cx, thread)
     }
@@ -356,11 +357,28 @@ impl Client {
         &self,
         thread_id: ThreadId,
         archived: bool,
+        remove_worktree: bool,
         cx: &App,
     ) -> Task<Result<Thread, ClientError>> {
         let command = Command::ArchiveThread {
             thread_id,
             archived,
+            remove_worktree,
+        };
+        self.request_as(command, cx, thread)
+    }
+
+    pub fn rename_worktree_branch(
+        &self,
+        thread_id: ThreadId,
+        prefix: String,
+        name: String,
+        cx: &App,
+    ) -> Task<Result<Thread, ClientError>> {
+        let command = Command::RenameWorktreeBranch {
+            thread_id,
+            prefix,
+            name,
         };
         self.request_as(command, cx, thread)
     }
@@ -683,7 +701,15 @@ impl Client {
 
     pub fn list_branches(&self, root: FileRoot, cx: &App) -> Task<Result<Branches, ClientError>> {
         self.request_as(Command::ListBranches { root }, cx, |reply| match reply {
-            Reply::Branches { head, branches } => Some(Branches { head, branches }),
+            Reply::Branches {
+                head,
+                branches,
+                default,
+            } => Some(Branches {
+                head,
+                branches,
+                default,
+            }),
             _ => None,
         })
     }

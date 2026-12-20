@@ -7,5 +7,5 @@ Two typed scopes as GPUI globals: `SyncedSettings` (`settings.json`, to be synce
 - New keys need only a `Default`. Removed or unknown keys are dropped on the next save.
 - A file that can't be parsed is never overwritten: defaults apply, and saving is skipped until it's valid.
 - `settings.json` reloads live; `device.json` doesn't, and is saved debounced and on quit.
-- Read `chat_font_size()` and `notification_volume()` through their methods, which clamp.
+- Read `chat_font_size()`, `notification_volume()`, `branch_prefix()` and `worktree_files()` through their methods, which clamp or clean up.
 - Tests use `init_in_memory` (`test-support`).

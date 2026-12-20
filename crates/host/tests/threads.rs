@@ -589,6 +589,7 @@ async fn archiving_a_thread_stops_its_session() {
         .request(Command::ArchiveThread {
             thread_id: thread.id,
             archived: true,
+            remove_worktree: false,
         })
         .await
         .unwrap();
@@ -750,6 +751,7 @@ async fn creating_a_thread_twice_with_its_id_gives_back_the_first() {
         worktree: false,
         config: RunConfig::default(),
         thread_id: Some(thread_id),
+        worktree_options: None,
     };
 
     let first = client

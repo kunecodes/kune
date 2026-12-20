@@ -6074,6 +6074,7 @@ dependencies = [
  "model_picker",
  "project_icon",
  "protocol",
+ "settings",
  "settings_ui",
  "theme",
  "thread_view",

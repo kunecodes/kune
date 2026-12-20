@@ -84,6 +84,7 @@ async fn a_laptop_drives_a_thread_on_the_pc_through_a_dropped_connection() {
             worktree: false,
             config: Default::default(),
             thread_id: None,
+            worktree_options: None,
         })
         .await
     {

@@ -1,13 +1,17 @@
-use std::{collections::BTreeSet, sync::Arc, sync::mpsc, thread, time::Duration};
+use std::{
+    cell::RefCell, collections::BTreeSet, rc::Rc, sync::Arc, sync::mpsc, thread, time::Duration,
+};
 
 use anyhow::Context as _;
 use client::{ClientInfo, Connection, HostInfo, Hosts, Transport, TransportError};
 use futures::{FutureExt, future::BoxFuture};
 use gpui::{App, Global};
-use host::{Caller, ClaudeCode, Codex, FakeHarness, Host, HostConfig};
+use host::{
+    Caller, ClaudeCode, Codex, FakeHarness, Host, HostConfig, WorktreeConfig, WorktreeLocation,
+};
 use identity::Identity;
-use protocol::HarnessId;
-use settings::{DeviceSettings, Settings as _};
+use protocol::{HarnessId, WorktreeBase, WorktreeOptions};
+use settings::{DeviceSettings, Settings as _, SyncedSettings, WorktreeStart};
 
 /// GPUI only waits 200 ms for quit handlers; stopping the host can take longer.
 const SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(3);
@@ -38,7 +42,8 @@ pub fn init(identity: Identity, cx: &mut App) -> anyhow::Result<()> {
         local: true,
     };
     let device = cx.device_settings();
-    let config = harnesses(HostConfig::new(identity, paths::host_db_file()), cx);
+    let config =
+        harnesses(HostConfig::new(identity, paths::host_db_file()), cx).worktrees(worktrees(cx));
     let mut applied = device.harness_paths.clone();
     let host = Arc::new(Host::start(config).context("failed to start the host")?);
     cx.set_global(LocalHost(host.clone()));
@@ -57,6 +62,16 @@ pub fn init(identity: Identity, cx: &mut App) -> anyhow::Result<()> {
         applied = paths.clone();
     })
     .detach();
+    let applied = Rc::new(RefCell::new(worktrees(cx)));
+    let sync = move |cx: &mut App| {
+        let config = worktrees(cx);
+        if *applied.borrow() != config {
+            cx.global::<LocalHost>().0.set_worktrees(config.clone());
+            applied.replace(config);
+        }
+    };
+    cx.observe_global::<DeviceSettings>(sync.clone()).detach();
+    cx.observe_global::<SyncedSettings>(sync).detach();
     client::init(host_info, InProcessTransport(host), info, cx);
     let second = if cfg!(debug_assertions) && std::env::var_os("KUNE_DEBUG_SECOND_HOST").is_some() {
         start_second_host(cx)
@@ -84,6 +99,28 @@ pub fn remote_callers(cx: &App) -> devices::ConnectHost {
         let host::Connection { tx, rx } = host.connect_as(Caller::Remote { device_id });
         remote::Connection { tx, rx }
     })
+}
+
+fn worktrees(cx: &App) -> WorktreeConfig {
+    let settings = cx.settings();
+    WorktreeConfig {
+        location: match &cx.device_settings().worktree_location {
+            settings::WorktreeLocation::DataFolder => {
+                WorktreeLocation::Folder(paths::worktrees_dir().to_owned())
+            }
+            settings::WorktreeLocation::BesideProject => WorktreeLocation::BesideProject,
+            settings::WorktreeLocation::Folder { path } => WorktreeLocation::Folder(path.clone()),
+        },
+        options: WorktreeOptions {
+            prefix: settings.branch_prefix(),
+            name: None,
+            base: match settings.worktree_base {
+                WorktreeStart::CurrentBranch => WorktreeBase::Current,
+                WorktreeStart::DefaultBranch => WorktreeBase::Default,
+            },
+            copy: settings.worktree_files(),
+        },
+    }
 }
 
 fn harnesses(mut config: HostConfig, cx: &App) -> HostConfig {

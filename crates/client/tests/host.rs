@@ -92,7 +92,7 @@ async fn a_message_reaches_the_thread_store(cx: &mut TestAppContext) {
                 setup.project.id,
                 FakeHarness::id(),
                 None,
-                false,
+                None,
                 Default::default(),
                 cx,
             )
@@ -145,7 +145,7 @@ async fn interrupting_and_stopping_a_thread(cx: &mut TestAppContext) {
                 setup.project.id,
                 FakeHarness::id(),
                 None,
-                false,
+                None,
                 Default::default(),
                 cx,
             )

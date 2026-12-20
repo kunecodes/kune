@@ -21,6 +21,8 @@ pub struct DeviceSettings {
     pub tabs: TabsState,
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub harness_paths: BTreeMap<String, PathBuf>,
+    // Where this device keeps new worktrees.
+    pub worktree_location: WorktreeLocation,
 }
 
 impl DeviceSettings {
@@ -37,11 +39,24 @@ impl Default for DeviceSettings {
             workbench: WorkbenchState::default(),
             tabs: TabsState::default(),
             harness_paths: BTreeMap::new(),
+            worktree_location: WorktreeLocation::default(),
         }
     }
 }
 
 impl Global for DeviceSettings {}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum WorktreeLocation {
+    // `paths::worktrees_dir()`.
+    #[default]
+    DataFolder,
+    BesideProject,
+    Folder {
+        path: PathBuf,
+    },
+}
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]

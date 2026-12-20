@@ -311,9 +311,10 @@ async fn create_thread_refusals() {
         worktree: true,
         config: Default::default(),
         thread_id: None,
+        worktree_options: None,
     };
     let error = client.thread_request(worktree).await.unwrap_err();
-    assert_eq!(error.code, ErrorCode::Unsupported);
+    assert_eq!(error.code, ErrorCode::InvalidState, "not a repository");
     assert!(client.subscribe().await.threads.is_empty());
     host.shutdown().await;
 }
@@ -724,7 +725,7 @@ async fn branches_are_listed_created_switched_and_followed() {
         project_id: project.id,
         thread_id: None,
     };
-    let Ok(Reply::Branches { head, branches }) =
+    let Ok(Reply::Branches { head, branches, .. }) =
         client.request(Command::ListBranches { root }).await
     else {
         panic!("expected branches");
@@ -754,7 +755,7 @@ async fn branches_are_listed_created_switched_and_followed() {
         .await
         .unwrap();
     while next_branch(&mut client, root).await.as_deref() != Some("topic") {}
-    let Ok(Reply::Branches { head, branches }) =
+    let Ok(Reply::Branches { head, branches, .. }) =
         client.request(Command::ListBranches { root }).await
     else {
         panic!("expected branches");

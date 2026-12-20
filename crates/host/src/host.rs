@@ -8,7 +8,7 @@ use tokio::{
 };
 
 use crate::{
-    Caller, HostConfig, HostError, Store,
+    Caller, HostConfig, HostError, Store, WorktreeConfig,
     connection::{self, Connection},
     mcp_backend::McpBackend,
     providers,
@@ -47,6 +47,7 @@ impl Host {
             config.harnesses,
             config.attachments_dir,
             secrets,
+            config.worktrees,
             config.stop_grace,
             mcp.as_ref().map(|(server, _)| server.clone()),
         )?);
@@ -113,6 +114,14 @@ impl Host {
             if matches!(found, Ok(Some(_))) {
                 providers::refresh_one(core, harness).await;
             }
+        });
+    }
+
+    // For the worktrees made from now on.
+    pub fn set_worktrees(&self, worktrees: WorktreeConfig) {
+        let core = self.core.clone();
+        self.runtime.spawn(async move {
+            let _ = core.with(move |core| core.worktrees = worktrees).await;
         });
     }
 

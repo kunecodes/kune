@@ -189,7 +189,7 @@ fn start_thread_schema() -> Value {
             },
             "worktree": {
                 "type": "boolean",
-                "description": "Run it in a git worktree of its own, on a new branch. Default false.",
+                "description": "Run it in a git worktree of its own, on a new branch, instead of this thread's folder. Uncommitted changes aren't in it. Default false.",
             },
         },
         "required": ["harness", "prompt"],

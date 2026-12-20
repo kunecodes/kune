@@ -11,7 +11,7 @@ use tokio::sync::broadcast::error::RecvError;
 
 use crate::{
     HostError,
-    commands::{self, NewThread as CreateThread},
+    commands::{self, Checkout, NewThread as CreateThread},
     files, images,
     shared::Shared,
     thread::{Ask, ThreadHandle},
@@ -123,9 +123,6 @@ impl McpBackend {
 
     async fn start(&self, origin: Origin, new: NewThread) -> Result<Thread, String> {
         let (caller, _) = self.delegator(origin).await?;
-        if new.worktree {
-            return Err("Worktrees aren't supported yet: leave out `worktree`.".into());
-        }
         let harness = new.harness.clone();
         let harness_name = (self
             .core
@@ -144,6 +141,9 @@ impl McpBackend {
             let gap = if new.model.is_some() { "\n" } else { "\n\n" };
             detail.push_str(&format!("{gap}Effort: {}", effort.as_str()));
         }
+        if new.worktree {
+            detail.push_str("\n\nIn a new worktree");
+        }
         let ask_title = format!("Start a {harness_name} thread: {title}");
         self.approve(origin, "start_thread", ask_title, Some(detail))
             .await?;
@@ -154,12 +154,21 @@ impl McpBackend {
             access: caller.config.access,
             ..RunConfig::default()
         };
+        // What it's asked about is in the caller's folder, with its uncommitted changes.
+        let checkout = match (new.worktree, caller.worktree) {
+            (true, tree) => Checkout::New {
+                options: None,
+                from: tree.map(|tree| tree.path.as_path().to_owned()),
+            },
+            (false, Some(tree)) => Checkout::Shared(tree),
+            (false, None) => Checkout::Project,
+        };
         let create = CreateThread {
             thread_id: None,
             project_id: caller.project_id,
             harness: new.harness,
             title: Some(title),
-            worktree: false,
+            checkout,
             config,
             parent: Some(caller.id),
         };
@@ -460,7 +469,14 @@ mod tests {
     };
 
     use super::*;
-    use crate::{Store, shared::Core};
+    use crate::{Store, WorktreeConfig, WorktreeLocation, shared::Core};
+
+    fn worktrees(dir: &std::path::Path) -> WorktreeConfig {
+        WorktreeConfig {
+            location: WorktreeLocation::Folder(dir.join("worktrees")),
+            options: protocol::WorktreeOptions::default(),
+        }
+    }
 
     #[tokio::test]
     async fn reading_a_thread_without_starting_it() {
@@ -517,6 +533,7 @@ mod tests {
             Vec::new(),
             dir.path().to_owned(),
             crate::secrets::Secrets::new(dir.path().join("secrets")),
+            worktrees(dir.path()),
             Duration::from_secs(1),
             None,
         )
@@ -570,6 +587,7 @@ mod tests {
             vec![harness],
             dir.path().to_owned(),
             crate::secrets::Secrets::new(secrets.path().join("secrets")),
+            worktrees(dir.path()),
             Duration::from_secs(1),
             None,
         )
@@ -582,7 +600,7 @@ mod tests {
             project_id: project.id,
             harness: fake(),
             title: Some("Ship it".into()),
-            worktree: false,
+            checkout: Checkout::Project,
             config: RunConfig::default(),
             parent: None,
         };
@@ -776,7 +794,7 @@ mod tests {
             project_id: d.caller.project_id,
             harness: fake(),
             title: Some("The user's".into()),
-            worktree: false,
+            checkout: Checkout::Project,
             config: RunConfig::default(),
             parent: None,
         };

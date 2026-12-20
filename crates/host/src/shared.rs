@@ -19,6 +19,7 @@ use crate::{
     secrets::Secrets,
     thread::{OwnerSpec, ThreadHandle},
     warm::{self, LaunchSpec},
+    worktrees::{WorktreeConfig, WorktreeLock},
 };
 
 const EVENT_CAPACITY: usize = 256;
@@ -35,6 +36,8 @@ pub(crate) struct Core {
     pub warm: warm::Pool,
     pub attachments_dir: PathBuf,
     pub secrets: Secrets,
+    pub worktrees: WorktreeConfig,
+    pub worktree_lock: WorktreeLock,
     stop_grace: Duration,
     // `None` if it couldn't bind a port; sessions then go without Kune's tools.
     mcp: Option<mcp::Server>,
@@ -48,6 +51,7 @@ impl Core {
         harnesses: Vec<Arc<dyn Harness>>,
         attachments_dir: PathBuf,
         secrets: Secrets,
+        worktrees: WorktreeConfig,
         stop_grace: Duration,
         mcp: Option<mcp::Server>,
     ) -> Result<Self, StoreError> {
@@ -82,6 +86,8 @@ impl Core {
             warm: warm::Pool::default(),
             attachments_dir,
             secrets,
+            worktrees,
+            worktree_lock: WorktreeLock::default(),
             stop_grace,
             mcp,
         })

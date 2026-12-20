@@ -19,6 +19,15 @@ pub struct SyncedSettings {
     pub default_harness: String,
     /// Whether new threads run in their own git worktree.
     pub default_worktree: bool,
+    pub worktree_base: WorktreeStart,
+    // Goes before the names of worktrees' branches; read it through `branch_prefix()`.
+    pub branch_prefix: String,
+    pub branch_naming: BranchNaming,
+    // Ignored files new worktrees get a copy of, separated by commas; read it through
+    // `worktree_files()`.
+    pub worktree_files: String,
+    // Delete a thread's worktree when it's archived, if nothing in it would be lost.
+    pub remove_archived_worktrees: bool,
     /// Model IDs the model picker lists first.
     pub starred_models: Vec<String>,
     // The access new threads start with, as the protocol spells it (`full_access`); the last
@@ -80,7 +89,55 @@ pub enum FollowUp {
     Interrupt,
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum WorktreeStart {
+    // The one checked out in the project's folder.
+    #[default]
+    CurrentBranch,
+    DefaultBranch,
+}
+
+// What a worktree's branch is named after.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum BranchNaming {
+    // The title the text generation model writes; the first message until it has.
+    #[default]
+    Title,
+    FirstMessage,
+}
+
 impl SyncedSettings {
+    // Without what git refuses in a branch's name.
+    pub fn branch_prefix(&self) -> String {
+        let kept: String = (self.branch_prefix.trim().chars())
+            .map(|c| if c.is_whitespace() { '-' } else { c })
+            .filter(|c| !c.is_control() && !"~^:?*[\\{".contains(*c))
+            .collect();
+        let parts: Vec<&str> = (kept.split('/'))
+            .map(|part| part.trim_start_matches(['.', '-']).trim_end_matches('.'))
+            .map(|part| part.trim_end_matches(".lock"))
+            .filter(|part| !part.is_empty())
+            .collect();
+        let mut prefix = parts.join("/");
+        while prefix.contains("..") {
+            prefix = prefix.replace("..", ".");
+        }
+        if kept.ends_with('/') && !prefix.is_empty() {
+            prefix.push('/');
+        }
+        prefix
+    }
+
+    pub fn worktree_files(&self) -> Vec<String> {
+        (self.worktree_files.split(','))
+            .map(str::trim)
+            .filter(|pattern| !pattern.is_empty())
+            .map(str::to_owned)
+            .collect()
+    }
+
     pub const CHAT_FONT_SIZES: std::ops::RangeInclusive<f32> = 10.0..=24.0;
 
     pub const NOTIFICATION_VOLUMES: std::ops::RangeInclusive<f32> = 5.0..=100.0;
@@ -149,6 +206,11 @@ impl Default for SyncedSettings {
             keybindings: BTreeMap::new(),
             default_harness: "claude_code".into(),
             default_worktree: false,
+            worktree_base: WorktreeStart::default(),
+            branch_prefix: "kune/".into(),
+            branch_naming: BranchNaming::default(),
+            worktree_files: ".env*".into(),
+            remove_archived_worktrees: false,
             starred_models: Vec::new(),
             default_access: None,
             default_models: BTreeMap::new(),

@@ -81,7 +81,7 @@ fn thread_row(thread_id: ThreadRef, open: Option<OpenThreadHandler>, cx: &App) -
                     .label("Unarchive")
                     .on_click(move |_, _, cx| {
                         if let Some(client) = Client::for_host(thread_id.host, cx) {
-                            (client.archive_thread(thread_id.thread, false, cx))
+                            (client.archive_thread(thread_id.thread, false, false, cx))
                                 .detach_and_log_err(cx);
                         }
                     }),

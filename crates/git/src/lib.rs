@@ -1,9 +1,16 @@
+mod worktree;
+
 use std::{
     io,
     path::{Path, PathBuf},
 };
 
 use tokio::process::Command;
+
+pub use worktree::{
+    add_worktree, branch_names, default_branch, delete_branch, forget_worktree, ignored_files,
+    is_clean, is_pushed, rename_branch, restore_worktree, slug,
+};
 
 #[derive(Debug, thiserror::Error)]
 pub enum GitError {
@@ -243,13 +250,13 @@ mod tests {
         assert!(matches!(error, GitError::Failed { .. }));
     }
 
-    async fn git(dir: &Path, args: &[&str]) {
+    pub(crate) async fn git(dir: &Path, args: &[&str]) {
         let identity = ["-c", "user.name=t", "-c", "user.email=t@example.com"];
         run(dir, &[&identity[..], args].concat()).await.unwrap();
     }
 
     // On `main`, with one commit.
-    async fn repo() -> tempfile::TempDir {
+    pub(crate) async fn repo() -> tempfile::TempDir {
         let dir = tempfile::tempdir().unwrap();
         git(dir.path(), &["init", "-q", "-b", "main"]).await;
         git(dir.path(), &["config", "core.autocrlf", "false"]).await;

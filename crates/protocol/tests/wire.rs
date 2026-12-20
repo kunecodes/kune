@@ -84,7 +84,7 @@ fn golden_client_messages() {
         },
         json!({
             "type": "hello",
-            "version": { "major": 0, "minor": 28 },
+            "version": { "major": 0, "minor": 29 },
             "device_id": ID_1,
             "client_name": "MacBook",
             "client_version": "0.1.0",
@@ -328,7 +328,7 @@ fn golden_host_messages() {
         },
         json!({
             "type": "welcome",
-            "version": { "major": 0, "minor": 28 },
+            "version": { "major": 0, "minor": 29 },
             "host_id": ID_2,
             "host_name": "Studio",
             "host_version": "0.1.0",
@@ -699,6 +699,7 @@ fn golden_host_messages() {
                     elsewhere: false,
                 },
             ],
+            default: Some("main".into()),
         },
         json!({
             "type": "branches",
@@ -707,6 +708,7 @@ fn golden_host_messages() {
                 { "name": "main", "updated_at": 1000, "elsewhere": true },
                 { "name": "origin/topic", "remote": true, "updated_at": 0 },
             ],
+            "default": "main",
         }),
     );
     golden(HostMessage::Pong, json!({ "type": "pong" }));
@@ -751,7 +753,73 @@ fn create_thread_worktree_defaults_to_false() {
             worktree: false,
             config: RunConfig::default(),
             thread_id: None,
+            worktree_options: None,
         }
+    );
+}
+
+#[test]
+fn worktree_options() {
+    golden(
+        Command::CreateThread {
+            project_id: PROJECT,
+            harness: HarnessId::CLAUDE_CODE,
+            title: None,
+            worktree: true,
+            config: RunConfig::default(),
+            thread_id: None,
+            worktree_options: Some(WorktreeOptions {
+                prefix: "kune/".into(),
+                name: Some("Fix the build".into()),
+                base: WorktreeBase::Branch {
+                    name: "origin/main".into(),
+                },
+                copy: vec![".env*".into()],
+            }),
+        },
+        json!({
+            "type": "create_thread",
+            "project_id": PROJECT,
+            "harness": "claude_code",
+            "title": null,
+            "worktree": true,
+            "config": { "model": null, "effort": null, "fast_mode": false, "access": null },
+            "worktree_options": {
+                "prefix": "kune/",
+                "name": "Fix the build",
+                "base": { "type": "branch", "name": "origin/main" },
+                "copy": [".env*"],
+            },
+        }),
+    );
+    let options: WorktreeOptions =
+        serde_json::from_value(json!({ "base": { "type": "someday" } })).unwrap();
+    assert_eq!(options.base, WorktreeBase::Unknown);
+    golden(
+        Command::ArchiveThread {
+            thread_id: THREAD,
+            archived: true,
+            remove_worktree: true,
+        },
+        json!({
+            "type": "archive_thread",
+            "thread_id": THREAD,
+            "archived": true,
+            "remove_worktree": true,
+        }),
+    );
+    golden(
+        Command::RenameWorktreeBranch {
+            thread_id: THREAD,
+            prefix: "kune/".into(),
+            name: "Fix the build".into(),
+        },
+        json!({
+            "type": "rename_worktree_branch",
+            "thread_id": THREAD,
+            "prefix": "kune/",
+            "name": "Fix the build",
+        }),
     );
 }
 
@@ -765,6 +833,7 @@ fn client_chosen_ids_are_optional() {
             worktree: false,
             config: RunConfig::default(),
             thread_id: Some(THREAD),
+            worktree_options: None,
         },
         json!({
             "type": "create_thread",
@@ -1067,6 +1136,7 @@ fn every_message_round_trips() {
             worktree: true,
             config: RunConfig::default(),
             thread_id: Some(THREAD),
+            worktree_options: None,
         }),
         request(Command::SetThreadConfig {
             thread_id: THREAD,
@@ -1079,6 +1149,7 @@ fn every_message_round_trips() {
         request(Command::ArchiveThread {
             thread_id: THREAD,
             archived: true,
+            remove_worktree: false,
         }),
         request(Command::PinThread {
             thread_id: THREAD,

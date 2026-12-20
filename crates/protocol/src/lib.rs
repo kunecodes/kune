@@ -25,7 +25,7 @@ pub use model::{
     HarnessStatus, HostPath, Item, ItemKind, ItemStatus, MAX_ATTACHMENT, ModelInfo, NewSession,
     Project, ProjectIcon, Question, QuestionOption, RunConfig, Secret, SecretRequest, Session,
     Skill, SkillScope, Subagent, Thread, ThreadStatus, ToolCall, ToolKind, TurnOutcome, Usage,
-    Worktree,
+    Worktree, WorktreeBase, WorktreeOptions,
 };
 pub use state::{ActiveTurn, Gap, HostState, SubagentState, Suggestion, ThreadState};
 pub use version::ProtocolVersion;

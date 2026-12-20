@@ -2,7 +2,8 @@ use std::path::{Path, PathBuf};
 
 use protocol::{
     Command, ContentBlock, DEFAULT_THREAD_TITLE, Effort, HarnessId, HostEvent, HostPath, Project,
-    ProjectId, Reply, RunConfig, Thread, ThreadId, ThreadStatus, Timestamp,
+    ProjectId, Reply, RunConfig, Thread, ThreadId, ThreadStatus, Timestamp, Worktree,
+    WorktreeOptions,
 };
 
 use crate::{
@@ -12,9 +13,9 @@ use crate::{
     harness::GenerateOptions,
     images, project_icon, providers,
     secrets::MAX_SECRET,
-    shared::Shared,
+    shared::{Core, Shared},
     thread::ThreadCommand,
-    warm,
+    warm, worktrees,
 };
 
 pub(crate) async fn handle(core: &Shared, command: Command) -> Result<Reply, HostError> {
@@ -29,13 +30,20 @@ pub(crate) async fn handle(core: &Shared, command: Command) -> Result<Reply, Hos
             worktree,
             config,
             thread_id,
+            worktree_options,
         } => {
             let new = NewThread {
                 thread_id,
                 project_id,
                 harness,
                 title,
-                worktree,
+                checkout: match worktree {
+                    true => Checkout::New {
+                        options: worktree_options,
+                        from: None,
+                    },
+                    false => Checkout::Project,
+                },
                 config,
                 parent: None,
             };
@@ -61,6 +69,7 @@ pub(crate) async fn handle(core: &Shared, command: Command) -> Result<Reply, Hos
         Command::ArchiveThread {
             thread_id,
             archived,
+            remove_worktree,
         } => {
             let reply = update_thread(core, thread_id, true, move |t| {
                 replace(&mut t.archived, archived)
@@ -68,6 +77,15 @@ pub(crate) async fn handle(core: &Shared, command: Command) -> Result<Reply, Hos
             .await?;
             if archived && let Err(error) = stop_started(core, thread_id).await {
                 tracing::warn!(%thread_id, %error, "couldn't stop an archived thread");
+            }
+            if archived
+                && remove_worktree
+                && let Err(error) = worktrees::remove_archived(core, thread_id).await
+            {
+                tracing::info!(%thread_id, %error, "kept an archived thread's worktree");
+            }
+            if !archived && let Err(error) = worktrees::ensure(core, thread_id).await {
+                tracing::warn!(%thread_id, %error, "couldn't bring a thread's worktree back");
             }
             Ok(reply)
         }
@@ -94,7 +112,10 @@ pub(crate) async fn handle(core: &Shared, command: Command) -> Result<Reply, Hos
                     warm::prepare_new(core, thread_id, new, suggest).await?;
                     Ok(Reply::Ok)
                 }
-                _ => thread_command(core, thread_id, ThreadCommand::Prepare { suggest }).await,
+                _ => {
+                    worktrees::ensure(core, thread_id).await?;
+                    thread_command(core, thread_id, ThreadCommand::Prepare { suggest }).await
+                }
             }
         }
         Command::SendMessage {
@@ -108,6 +129,7 @@ pub(crate) async fn handle(core: &Shared, command: Command) -> Result<Reply, Hos
                 return Err(HostError::InvalidRequest("the message is empty".into()));
             }
             check_attachments(core, &content).await?;
+            worktrees::ensure(core, thread_id).await?;
             let command = ThreadCommand::SendMessage {
                 message_id,
                 content,
@@ -235,6 +257,11 @@ pub(crate) async fn handle(core: &Shared, command: Command) -> Result<Reply, Hos
         Command::CreateBranch { root, name } => {
             branches::switch(core, root, Target::New(name)).await
         }
+        Command::RenameWorktreeBranch {
+            thread_id,
+            prefix,
+            name,
+        } => worktrees::rename(core, thread_id, prefix, name).await,
         Command::Unknown => Err(HostError::Unsupported("unknown command".into())),
     }
 }
@@ -398,6 +425,20 @@ async fn project_root(path: &Path) -> Result<PathBuf, HostError> {
 }
 
 async fn remove_project(core: &Shared, project_id: ProjectId) -> Result<Reply, HostError> {
+    let trees = worktrees::of_project(core, project_id).await?;
+    for thread_id in trees.iter().flat_map(|(_, threads, _)| threads) {
+        if let Err(error) = stop_started(core, *thread_id).await {
+            tracing::warn!(%thread_id, %error, "couldn't stop a removed project's thread");
+        }
+    }
+    let reply = delete_project(core, project_id).await?;
+    if let Some((root, _, trees)) = trees {
+        worktrees::remove_all(core, &root, trees).await;
+    }
+    Ok(reply)
+}
+
+async fn delete_project(core: &Shared, project_id: ProjectId) -> Result<Reply, HostError> {
     core.with(move |core| {
         if !core.state.projects.iter().any(|p| p.id == project_id) {
             return Err(HostError::NotFound(format!("no project {project_id}")));
@@ -454,9 +495,21 @@ pub(crate) struct NewThread {
     pub project_id: ProjectId,
     pub harness: HarnessId,
     pub title: Option<String>,
-    pub worktree: bool,
+    pub checkout: Checkout,
     pub config: RunConfig,
     pub parent: Option<ThreadId>,
+}
+
+// Where a new thread works.
+pub(crate) enum Checkout {
+    Project,
+    // Another thread's worktree.
+    Shared(Worktree),
+    New {
+        options: Option<WorktreeOptions>,
+        // The folder whose branch is the current one; the project's without it.
+        from: Option<PathBuf>,
+    },
 }
 
 // A `thread_id` the host already has was created by an earlier try whose reply got lost: it
@@ -467,50 +520,80 @@ pub(crate) async fn create_thread(core: &Shared, new: NewThread) -> Result<Threa
         project_id,
         harness,
         title,
-        worktree,
+        checkout,
         config,
         parent,
     } = new;
-    if worktree {
-        return Err(HostError::Unsupported(
-            "worktree threads are not implemented yet".into(),
-        ));
-    }
     let title = trimmed(title).unwrap_or_else(|| DEFAULT_THREAD_TITLE.to_owned());
-    core.with(move |core| {
-        if let Some(id) = thread_id
-            && let Some(existing) = core.state.threads.iter().find(|t| t.id == id)
-        {
-            if existing.project_id != project_id {
-                return Err(HostError::InvalidState(format!(
-                    "thread {id} is in another project"
-                )));
+    let name = title.clone();
+    let store = |worktree: Option<Worktree>| {
+        core.with(move |core| {
+            if let Some(existing) = created_before(core, thread_id, project_id)? {
+                return Ok(existing);
             }
-            return Ok(existing.clone());
-        }
-        if !core.state.projects.iter().any(|p| p.id == project_id) {
-            return Err(HostError::NotFound(format!("no project {project_id}")));
-        }
-        let now = Timestamp::now();
-        let thread = Thread {
-            id: thread_id.unwrap_or_else(ThreadId::generate),
-            project_id,
-            title,
-            harness,
-            worktree: None,
-            status: ThreadStatus::Idle,
-            archived: false,
-            pinned_at: None,
-            parent,
-            config,
-            created_at: now,
-            updated_at: now,
-        };
-        core.store.put_thread(&thread)?;
-        core.emit(HostEvent::ThreadCreated(thread.clone()));
-        Ok(thread)
-    })
-    .await?
+            if !core.state.projects.iter().any(|p| p.id == project_id) {
+                return Err(HostError::NotFound(format!("no project {project_id}")));
+            }
+            let now = Timestamp::now();
+            let thread = Thread {
+                id: thread_id.unwrap_or_else(ThreadId::generate),
+                project_id,
+                title,
+                harness,
+                worktree,
+                status: ThreadStatus::Idle,
+                archived: false,
+                pinned_at: None,
+                parent,
+                config,
+                created_at: now,
+                updated_at: now,
+            };
+            core.store.put_thread(&thread)?;
+            core.emit(HostEvent::ThreadCreated(thread.clone()));
+            Ok(thread)
+        })
+    };
+    let (options, from) = match checkout {
+        Checkout::Project => return store(None).await?,
+        Checkout::Shared(tree) => return store(Some(tree)).await?,
+        Checkout::New { options, from } => (options, from),
+    };
+    let _lock = worktrees::lock(core).await?;
+    let found = core.with(move |core| {
+        let existing = created_before(core, thread_id, project_id)?;
+        let project = (core.state.projects.iter())
+            .find(|p| p.id == project_id)
+            .cloned()
+            .ok_or_else(|| HostError::NotFound(format!("no project {project_id}")))?;
+        Ok::<_, HostError>((existing, project))
+    });
+    let (existing, project) = found.await??;
+    if let Some(existing) = existing {
+        return Ok(existing);
+    }
+    let from = from.unwrap_or_else(|| project.root.as_path().to_owned());
+    let tree = worktrees::create(core, &project, &from, options, &name).await?;
+    let stored = store(Some(tree.clone())).await.flatten();
+    if stored.is_err() {
+        worktrees::undo(&project, &tree).await;
+    }
+    stored
+}
+
+fn created_before(
+    core: &Core,
+    thread_id: Option<ThreadId>,
+    project_id: ProjectId,
+) -> Result<Option<Thread>, HostError> {
+    let existing = (core.state.threads.iter()).find(|thread| Some(thread.id) == thread_id);
+    match existing {
+        Some(thread) if thread.project_id != project_id => Err(HostError::InvalidState(format!(
+            "thread {} is in another project",
+            thread.id
+        ))),
+        existing => Ok(existing.cloned()),
+    }
 }
 
 // Short text needs little thinking: low effort, where the model takes it.

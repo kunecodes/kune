@@ -429,6 +429,40 @@ pub struct Worktree {
     pub branch: String,
 }
 
+// Added in 0.29. How to make a thread's worktree.
+#[derive(Clone, PartialEq, Eq, Debug, Default, Serialize, Deserialize)]
+pub struct WorktreeOptions {
+    // Goes before the branch's name as it is: `kune/`.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub prefix: String,
+    // Any text to name the branch after; the thread's title without one. The host makes a name of
+    // it that nothing has yet.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+    #[serde(default)]
+    pub base: WorktreeBase,
+    // Files git ignores to copy from the project's folder: `.env*`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub copy: Vec<String>,
+}
+
+// Added in 0.29. What the new branch starts from.
+#[derive(Clone, PartialEq, Eq, Debug, Default, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum WorktreeBase {
+    // Where the project's folder is now.
+    #[default]
+    Current,
+    // The repository's default branch.
+    Default,
+    // With its remote, for a remote one: `origin/main`.
+    Branch {
+        name: String,
+    },
+    #[serde(other)]
+    Unknown,
+}
+
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ThreadStatus {

@@ -3,6 +3,7 @@ mod categories;
 mod devices;
 mod providers;
 mod view;
+mod worktrees;
 
 use std::{rc::Rc, sync::Arc};
 

@@ -197,7 +197,7 @@ async fn sending_a_message_streams_the_reply_and_titles_the_thread(cx: &mut Test
                 setup.project.id,
                 FakeHarness::id(),
                 None,
-                false,
+                None,
                 Default::default(),
                 cx,
             )
@@ -871,7 +871,7 @@ async fn approvals_are_answered_from_the_view(cx: &mut TestAppContext) {
                 setup.project.id,
                 FakeHarness::id(),
                 None,
-                false,
+                None,
                 Default::default(),
                 cx,
             )
@@ -1175,7 +1175,7 @@ async fn run_thread(
                 setup.project.id,
                 FakeHarness::id(),
                 None,
-                false,
+                None,
                 Default::default(),
                 cx,
             )
@@ -1259,7 +1259,7 @@ async fn a_message_stopped_before_an_answer_comes_back(cx: &mut TestAppContext) 
                 setup.project.id,
                 FakeHarness::id(),
                 None,
-                false,
+                None,
                 Default::default(),
                 cx,
             )
@@ -1621,7 +1621,7 @@ async fn links_show_as_titles_and_copy_as_addresses(cx: &mut TestAppContext) {
             .update(|cx| {
                 let (project, harness) = (setup.project.id, FakeHarness::id());
                 let config = Default::default();
-                Client::local(cx).create_thread(project, harness, None, false, config, cx)
+                Client::local(cx).create_thread(project, harness, None, None, config, cx)
             })
             .await
             .unwrap();
@@ -1776,7 +1776,7 @@ async fn lossy_thread(
                 setup.project.id,
                 FakeHarness::id(),
                 None,
-                false,
+                None,
                 Default::default(),
                 cx,
             )
@@ -2014,22 +2014,142 @@ fn wait_until_gone(selector: &'static str, cx: &mut VisualTestContext) {
 }
 
 #[cfg(debug_assertions)]
+fn git(folder: &std::path::Path, args: &[&str]) {
+    let status = std::process::Command::new("git")
+        .args(["-c", "user.name=t", "-c", "user.email=t@example.com"])
+        .args(args)
+        .current_dir(folder)
+        .status()
+        .unwrap();
+    assert!(status.success(), "{args:?}");
+}
+
+// On `main`, with one commit.
+#[cfg(debug_assertions)]
+fn init_repo(folder: &std::path::Path) {
+    git(folder, &["init", "-q", "-b", "main"]);
+    git(folder, &["commit", "-q", "--allow-empty", "-m", "one"]);
+}
+
+#[cfg(debug_assertions)]
+#[gpui::test]
+async fn a_draft_starts_in_a_worktree_named_after_its_title(cx: &mut TestAppContext) {
+    let harness = FakeHarness::with_reply("Sure").generating("Fix the login");
+    let setup = setup(harness, cx).await;
+    let folder = setup._dir.path().join("project");
+    init_repo(&folder);
+    git(&folder, &["branch", "topic"]);
+    let host_store = cx.update(|cx| {
+        cx.update_settings(|settings| {
+            settings.branch_prefix = "max/".into();
+            settings.text_generation_model = Some(settings::ModelRef {
+                harness: FakeHarness::id().to_string(),
+                model: "any".into(),
+            });
+        });
+        keymap::init(cx);
+        thread_view::init(cx);
+        cx.set_reduce_motion(true);
+        Client::local(cx).host_store()
+    });
+    let project = setup.project.id;
+    let (view, cx) = cx.add_window_view(|window, cx| {
+        ThreadView::draft(
+            Client::local(cx),
+            project,
+            FakeHarness::id(),
+            false,
+            window,
+            cx,
+        )
+    });
+    let root = protocol::FileRoot {
+        project_id: project,
+        thread_id: None,
+    };
+    let git = cx.update(|_, cx| Client::local(cx).watch_git(root, cx));
+    cx.condition(&git, |git, _| git.has_commit() == Some(true))
+        .await;
+    view.update_in(cx, |view, window, cx| view.focus_composer(window, cx));
+    cx.simulate_input("hey the login is broken");
+
+    let chip = wait_for_bounds("project-picker-trigger", cx);
+    cx.simulate_click(chip.center(), Default::default());
+    wait_for_bounds("project-picker-branch-1", cx);
+    let checkout = wait_for_bounds("project-picker-place-checkout", cx);
+    cx.simulate_click(checkout.center(), Default::default());
+    cx.run_until_parked();
+    // Picking what it starts from leaves the project's folder alone.
+    cx.simulate_input("topic");
+    cx.simulate_keystrokes("enter");
+    wait_until_gone("project-picker-card", cx);
+    git.read_with(cx, |git, _| {
+        assert_eq!(git.head().unwrap().branch.as_deref(), Some("main"));
+    });
+
+    cx.simulate_keystrokes("enter");
+    cx.condition(&host_store, |store, _| {
+        let threads = store.threads(project).active;
+        threads.first().is_some_and(|thread| {
+            thread.title == "Fix the login"
+                && (thread.worktree.as_ref()).is_some_and(|tree| tree.branch == "max/fix-the-login")
+        })
+    })
+    .await;
+    let path = host_store.read_with(cx, |store, _| {
+        let thread = store.threads(project).active[0].clone();
+        thread.worktree.unwrap().path
+    });
+    assert!(path.as_path().ends_with("hey-the-login-is-broken"));
+    assert!(path.as_path().join(".git").exists());
+    setup.host.shutdown().await;
+}
+
+#[cfg(debug_assertions)]
+#[gpui::test]
+async fn worktrees_by_default_leave_other_folders_alone(cx: &mut TestAppContext) {
+    let setup = setup(FakeHarness::with_reply("Sure"), cx).await;
+    let project = setup.project.id;
+    let host_store = cx.update(|cx| {
+        keymap::init(cx);
+        thread_view::init(cx);
+        Client::local(cx).host_store()
+    });
+    let (view, cx) = cx.add_window_view(|window, cx| {
+        ThreadView::draft(
+            Client::local(cx),
+            project,
+            FakeHarness::id(),
+            true,
+            window,
+            cx,
+        )
+    });
+    let root = protocol::FileRoot {
+        project_id: project,
+        thread_id: None,
+    };
+    let git = cx.update(|_, cx| Client::local(cx).watch_git(root, cx));
+    cx.condition(&git, |git, _| git.has_commit() == Some(false))
+        .await;
+    view.update_in(cx, |view, window, cx| view.focus_composer(window, cx));
+    cx.simulate_input("Hi");
+    cx.simulate_keystrokes("enter");
+    cx.condition(&host_store, |store, _| {
+        !store.threads(project).active.is_empty()
+    })
+    .await;
+    host_store.read_with(cx, |store, _| {
+        assert_eq!(store.threads(project).active[0].worktree, None);
+    });
+    setup.host.shutdown().await;
+}
+
+#[cfg(debug_assertions)]
 #[gpui::test]
 async fn the_project_picker_switches_branches_and_moves_the_draft(cx: &mut TestAppContext) {
     let setup = setup(FakeHarness::with_reply("Sure"), cx).await;
-    let folder = setup._dir.path().join("project");
-    for args in [
-        &["init", "-q", "-b", "main"][..],
-        &["commit", "-q", "--allow-empty", "-m", "one"],
-    ] {
-        let status = std::process::Command::new("git")
-            .args(["-c", "user.name=t", "-c", "user.email=t@example.com"])
-            .args(args)
-            .current_dir(&folder)
-            .status()
-            .unwrap();
-        assert!(status.success(), "{args:?}");
-    }
+    init_repo(&setup._dir.path().join("project"));
     let other = setup._dir.path().join("second");
     std::fs::create_dir_all(&other).unwrap();
     let other = cx
@@ -2090,8 +2210,11 @@ async fn the_project_picker_switches_branches_and_moves_the_draft(cx: &mut TestA
     wait_for_bounds("project-picker-branch-1", cx);
     let card = cx.debug_bounds("project-picker-card").unwrap();
     let checkout = wait_for_bounds("project-picker-place-checkout", cx);
-    cx.simulate_click(checkout.center(), Default::default());
-    wait_for_bounds("project-picker-branch-1", cx);
+    for _ in 0..2 {
+        cx.simulate_click(checkout.center(), Default::default());
+        wait_for_bounds("project-picker-branch-1", cx);
+        assert_eq!(cx.debug_bounds("project-picker-card"), Some(card));
+    }
     let target = |cx: &mut VisualTestContext| {
         view.read_with(cx, |view, _| match view.target() {
             thread_view::ThreadTarget::Draft(project) => project.project,

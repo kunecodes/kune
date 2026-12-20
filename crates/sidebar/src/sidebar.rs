@@ -14,6 +14,7 @@ use gpui::{
 };
 use project_icon::ProjectIcons;
 use protocol::{DeviceId, Project, Thread, ThreadStatus, Timestamp};
+use settings::Settings;
 
 use theme::{ActiveTheme, ThemeColors};
 use thread_view::ThreadStatusIcon;
@@ -1189,8 +1190,8 @@ impl Sidebar {
             .width(ModalWidth::Small)
             .title(format!("Remove “{name}”?"))
             .description(
-                "Its threads are deleted, along with their worktrees. The project folder \
-                 itself isn't touched.",
+                "Its threads are deleted, along with their worktrees, except those with \
+                 uncommitted changes. Branches and the project folder aren't touched.",
             )
             .footer(
                 div()
@@ -1411,7 +1412,8 @@ fn archive(thread_id: ThreadRef, cx: &mut App) {
     let Some(client) = Client::for_host(thread_id.host, cx) else {
         return;
     };
-    let task = client.archive_thread(thread_id.thread, true, cx);
+    let remove_worktree = cx.settings().remove_archived_worktrees;
+    let task = client.archive_thread(thread_id.thread, true, remove_worktree, cx);
     cx.spawn(async move |_| {
         if let Err(err) = task.await {
             tracing::warn!(%thread_id, "couldn't archive the thread: {err}");

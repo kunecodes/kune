@@ -1,5 +1,5 @@
 use client::Branches;
-use protocol::{GitBranch, Timestamp};
+use protocol::{GitBranch, Timestamp, WorktreeBase};
 
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub(crate) enum BranchRow {
@@ -54,6 +54,36 @@ pub(crate) fn branch_rows(found: &Branches, query: &str) -> Vec<BranchRow> {
         .collect()
 }
 
+// The branch a new worktree starts from; `None` at a commit that's on no branch.
+pub(crate) fn base_name<'a>(
+    base: &'a WorktreeBase,
+    head: Option<&'a str>,
+    default: Option<&'a str>,
+) -> Option<&'a str> {
+    match base {
+        WorktreeBase::Branch { name } => Some(name),
+        WorktreeBase::Default => default,
+        WorktreeBase::Current | WorktreeBase::Unknown => head,
+    }
+}
+
+// For picking what a new worktree starts from, that one first. Any will do, as it gets a branch
+// of its own.
+pub(crate) fn base_rows(found: &Branches, base: Option<&str>, query: &str) -> Vec<BranchRow> {
+    let (picked, others): (Vec<_>, Vec<_>) = (found.branches.iter())
+        .filter(|branch| matches(&branch.name, query))
+        .partition(|branch| Some(branch.name.as_str()) == base);
+    (picked.into_iter().chain(others))
+        .map(|branch| BranchRow::Branch {
+            current: Some(branch.name.as_str()) == base,
+            branch: GitBranch {
+                elsewhere: false,
+                ..branch.clone()
+            },
+        })
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
     use protocol::GitHead;
@@ -76,11 +106,16 @@ mod tests {
                 commit: Some("abc1234".into()),
             }),
             branches,
+            default: None,
         }
     }
 
     fn shown(found: &Branches, query: &str) -> Vec<String> {
-        (branch_rows(found, query).into_iter())
+        names(branch_rows(found, query))
+    }
+
+    fn names(rows: Vec<BranchRow>) -> Vec<String> {
+        (rows.into_iter())
             .map(|row| match row {
                 BranchRow::Branch {
                     branch,
@@ -115,6 +150,26 @@ mod tests {
     }
 
     #[test]
+    fn a_worktree_can_start_from_any_branch() {
+        let mut used = branch("used", false);
+        used.elsewhere = true;
+        let branches = vec![used, branch("main", false), branch("origin/x", true)];
+        let found = found(Some("main"), branches);
+        let rows = base_rows(&found, Some("origin/x"), "");
+        assert!(rows.iter().all(|row| match row {
+            BranchRow::Branch { branch, .. } => !branch.elsewhere,
+            BranchRow::Create(_) => false,
+        }));
+        assert_eq!(names(rows), ["*origin/x", "used", "main"]);
+        assert!(base_rows(&found, None, "new").is_empty());
+
+        let default = Some("origin/main");
+        let name = |base: &WorktreeBase| base_name(base, Some("topic"), default).map(str::to_owned);
+        assert_eq!(name(&WorktreeBase::Current).as_deref(), Some("topic"));
+        assert_eq!(name(&WorktreeBase::Default).as_deref(), default);
+    }
+
+    #[test]
     fn an_unborn_branch_shows_and_a_detached_head_has_none() {
         assert_eq!(shown(&found(Some("main"), Vec::new()), ""), ["*main"]);
         let detached = found(None, vec![branch("main", false)]);
@@ -122,6 +177,7 @@ mod tests {
         let outside = Branches {
             head: None,
             branches: Vec::new(),
+            default: None,
         };
         assert!(branch_rows(&outside, "x").is_empty());
     }

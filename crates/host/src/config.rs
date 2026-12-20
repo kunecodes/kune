@@ -1,8 +1,9 @@
 use std::{path::PathBuf, sync::Arc, time::Duration};
 
 use identity::Identity;
+use protocol::WorktreeOptions;
 
-use crate::Harness;
+use crate::{Harness, WorktreeConfig, WorktreeLocation};
 
 pub struct HostConfig {
     pub identity: Identity,
@@ -12,6 +13,8 @@ pub struct HostConfig {
     // Where the secrets users give their agents are kept while a session runs; next to the
     // database unless set. The host empties it when it starts.
     pub secrets_dir: PathBuf,
+    // In `worktrees`, next to the database, unless set.
+    pub worktrees: WorktreeConfig,
     pub harnesses: Vec<Arc<dyn Harness>>,
     // How long a stopped session gets to exit before the host drops it.
     pub stop_grace: Duration,
@@ -28,11 +31,19 @@ impl HostConfig {
         };
         let attachments_dir = beside("attachments");
         let secrets_dir = beside("secrets");
+        let worktrees = WorktreeConfig {
+            location: WorktreeLocation::Folder(beside("worktrees")),
+            options: WorktreeOptions {
+                prefix: "kune/".into(),
+                ..WorktreeOptions::default()
+            },
+        };
         Self {
             identity,
             db_path,
             attachments_dir,
             secrets_dir,
+            worktrees,
             harnesses: Vec::new(),
             stop_grace: Self::STOP_GRACE,
         }
@@ -50,6 +61,11 @@ impl HostConfig {
 
     pub fn attachments_dir(mut self, dir: impl Into<PathBuf>) -> Self {
         self.attachments_dir = dir.into();
+        self
+    }
+
+    pub fn worktrees(mut self, worktrees: WorktreeConfig) -> Self {
+        self.worktrees = worktrees;
         self
     }
 

@@ -19,12 +19,14 @@ pub(crate) enum Target {
 }
 
 pub(crate) async fn list(root: &Path) -> Result<Reply, HostError> {
-    let (head, found) = match git::branches(root).await {
+    let (found, default) = tokio::join!(git::branches(root), git::default_branch(root));
+    let (head, found) = match found {
         Ok(found) => found,
         Err(git::GitError::Failed { .. }) if git::git_dir(root).await.is_err() => {
             return Ok(Reply::Branches {
                 head: None,
                 branches: Vec::new(),
+                default: None,
             });
         }
         Err(error) => return Err(refused(error)),
@@ -40,6 +42,7 @@ pub(crate) async fn list(root: &Path) -> Result<Reply, HostError> {
     Ok(Reply::Branches {
         head: Some(wire(head)),
         branches,
+        default,
     })
 }
 
@@ -85,7 +88,7 @@ pub(crate) async fn switch(
     Ok(Reply::Ok)
 }
 
-fn refused(error: git::GitError) -> HostError {
+pub(crate) fn refused(error: git::GitError) -> HostError {
     tracing::info!(%error, "git refused");
     match error {
         git::GitError::BranchName(_) => HostError::InvalidRequest(error.message()),

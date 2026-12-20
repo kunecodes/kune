@@ -33,7 +33,15 @@ Owns projects, threads and their harness sessions, and serves [`protocol`](proto
 - Paths are relative to a `FileRoot`; what they lead to, through symlinks too, must stay inside it. Deleting means the host's trash.
 - Branch switches happen in the project folder itself, so every thread in it moves along; refused while one works there.
 - Linux watches each listed folder (inotify); elsewhere one recursive watch.
-- Attachments, shown and generated images are copied into `attachments_dir`; clients can only read files in there. Nothing is cleaned up yet. Worktrees are `Unsupported`.
+- Attachments, shown and generated images are copied into `attachments_dir`; clients can only read files in there. Nothing is cleaned up yet.
+
+## Worktrees
+
+- `worktrees.rs` makes, renames and removes them one at a time, under `worktree_lock`: names are looked up before they're taken, and a retried `CreateThread` must wait for the first.
+- Where they go and the options for threads agents start are host config (`set_worktrees`), so a remote client can't choose a path.
+- Deleting loses ignored files only: one with uncommitted changes, on no branch, or used by another thread stays, and branches always do. It's moved aside first, which fails as a whole on Windows while a program runs in it.
+- A missing folder is brought back from its branch before an agent starts there, at the same path: agents find their sessions by folder. So new ones never get a known thread's path.
+- Renaming a branch leaves the folder's name, since the agent is running in it. Not once it's pushed, or the agent switched away.
 
 ## Harnesses
 
@@ -72,6 +80,7 @@ One `codex app-server` per session: JSON-RPC lines without the `"jsonrpc"` field
 
 `mcp_backend.rs` answers the [`mcp`](mcp.md) tools; each session gets a token, revoked when it ends.
 
+- A thread an agent starts works in its caller's folder, worktree included, unless it gets its own.
 - Delegation goes one level deep: threads an agent started can't start others. It asks on the caller's approval card unless at full access. Agents can only stop threads they started.
 - `show_image` only reads from the thread's folder. On Windows, network paths are refused before the file system sees them (looking signs the user in there). SVGs linking to other images are refused: GPUI would open those paths on the viewer's device.
 - `request_secret` always asks, full access included. The value goes to a file only this user can read and nowhere else: no event, log or database. The session owns the file. Codex's Windows sandbox user can't read it, so such commands run outside the sandbox.
