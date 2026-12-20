@@ -1,17 +1,66 @@
 # app_shell
 
-The window's layout: top bar, rail, and the workbench (left sidebar, center, right sidebar, file tree). Owns the sidebar, the `Notifier` and the dialogs.
+The window's layout and the actions that work wherever focus is. `AppShell` is the root view: it owns the sidebar, the workbench, the `Notifier` and the dialogs, and creates the global [`Workspace`](workspace.md).
 
-- Shell-wide actions (tabs, new thread, back / forward) are handled here so they work wherever focus is. With focus in the right sidebar, `CloseTab` closes its tab instead.
-- The command palette renders before the settings, so it hands focus back before they take it. The pairing dialog renders after both.
-- The workbench and its panels are cached views: they re-render only on their own notify, so nothing in them may read device settings in render. `ThreadView` isn't cached: it reads the clock.
+## Map
+
+- `src/lib.rs`: the shell's actions, and `init`, which registers them as [`keymap`](keymap.md) commands in the `AppShell` context.
+- `src/app_shell.rs`: `AppShell`: an `on_action` handler per action, `on_notification`, and `render`, which stacks top bar, rail, workbench, palette, settings, pairing dialog and toasts.
+- `src/top_bar.rs`: `top_bar`: the title bar with the toggles, back / forward and the workspace's `TabBar`.
+- `src/rail.rs`: `rail`: a button per `Category`, and the account menu.
+- `src/category.rs`: `Category`, what the rail switches between. Only `Threads` exists.
+- `src/workbench.rs`: `Workbench`: left sidebar, center, right sidebar and file tree, with their widths and open state.
+- `src/right_sidebar.rs`: `RightSidebar`, its tabs, strip and drag and drop. `src/right_sidebar/panel.rs`: `PanelKind`, `mock_content`.
+- `src/file_tree.rs`: `FileTree`, its search, menus and inline edits.
+- `src/connection.rs`: `ConnectionToast`. `src/approval.rs`: `approval_dialog`, for a device asking to pair.
+
+The sidebar itself is in [`sidebar`](sidebar.md), the center in [`workspace`](workspace.md) and [`thread_view`](thread_view.md), the settings dialog in [`settings_ui`](settings_ui.md).
+
+## How it works
+
+**Actions.** Buttons and menus dispatch an action; it bubbles from the focused element up to `AppShell`, whose handler calls `Workspace::global`, the `Workbench`, or sets a flag like `settings_open`. A view closer to the focus can take it first: `RightSidebar` handles `CloseTab` for its own tabs. `NewThread` uses `Sidebar::selected_project`. Two handled actions come from other crates: `settings_ui::ShowDeviceSettings` (the sidebar's host menu) and `thread_view::CycleAccess`, passed to the active tab's view when focus is outside it.
+
+**Opening a thread** always ends in `Workspace::open_thread`. From here: `on_notification` (a notification or its toast, through `NotifierEvent::Activated`) and `SettingsModal`'s `on_open_thread` (an archived thread). Both close the settings, open the thread and focus it.
+
+**State.** `Workbench::save` and `RightSidebar::save` write to `workbench` in `device.json` (`WorkbenchState` in `crates/settings/src/device.rs`). `Workbench::new` and `RightSidebar::new` restore it. A maximized right sidebar takes the center's place, and isn't saved.
+
+**Right sidebar.** `open`, `activate`, `close` and `move_tab` change a list of `PanelTab`s, which hold only an ID, a kind and a number. Every kind (Changes, Files, Terminal, Browser) is still a mock: `render` draws `mock_content` for all of them. The real file tree is the separate panel right of it.
+
+**File tree**, for the active tab's worktree or project:
+
+1. `sync` runs on every `Workspace` change. When `Workspace::active_files` gives another host or root, it starts `Client::watch_files` and calls `reset`.
+2. `load` lists a folder (`Client::list_directory`) into `open`, the map of open folders. `rebuild` flattens `open` into `rows`, which `uniform_list` draws with `row`.
+3. The watch's `FilesChanged` goes to `changed`, which re-reads the open folders it touches with `refresh`. A `rescan` re-reads all of them.
+4. New, rename and delete (`start_new`, `start_rename`, `open_delete_dialog`) call the client's `create_entry`, `rename_entry` and `trash_entry` through `run`, which re-reads the folder without waiting for the watcher.
+5. `search` asks the host (`Client::search_files`), and `result` draws the matches instead of rows. Results don't follow file changes.
+
+Menus: `file_menu` for rows and results, `tree_menu` for the empty space. Add to Chat calls `ThreadView::mention_path`. Clicking a file does nothing yet.
+
+**Unreachable devices.** `ConnectionToast::sync` keeps one toast while the active tab is on another device that can't be reached. Closed by the user, it stays closed until that device has connected again. This device's own host shows a banner in the thread view instead.
+
+**Account menu.** `menu` in `rail.rs` follows `AccountState` and dispatches [`account`](account.md)'s actions, which are handled globally, not here.
+
+## Changing things
+
+- **A shell-wide action**: add it to `actions!` and to the `keymap::register` call in `lib.rs`, then a handler and its `.on_action` in `AppShell::render`. The palette and the Keyboard settings page pick it up. A new group name falls back to a generic icon in the palette (`command_entry` in `crates/command_palette/src/entries.rs`). For a button, dispatch the action and use `tooltip` from `lib.rs`, which shows the current shortcut.
+- **A right sidebar panel**: a `PanelKind` variant, its arms and `PanelKind::ALL`; `DEFAULT_TABS` if it starts open. For real content, replace the `mock_content` call in `RightSidebar::render` with a match on the kind. A panel with state needs an entity kept on its `PanelTab`, made in `push`. To follow the active tab, do as `FileTree` does.
+- **A category**: a `Category` variant, its arms and `ALL`, a `Show…` action handled in `AppShell::render`, and its arm in `Workbench::render`. `ShowThreads` isn't a keymap command while it's the only one.
+- **Saved layout state**: a field on `WorkbenchState`, read in `Workbench::new`, written in `Workbench::save`.
+- **A file menu item**: `file_menu`, and `tree_menu` if it makes sense for the root. Wrap the handler in `action`. Hide it behind `local` if it needs this device's disk.
+- **A dialog over everything**: a child in `AppShell::render`, placed by the order below.
+
+## Gotchas
+
+- Something must always have focus, or actions dispatch above `AppShell` and do nothing. `AppShell::new` focuses the shell, and hiding the right sidebar or the file tree while focus is in it (for the tree, in its search) calls `focus_workspace`. Do the same for anything focusable that can leave the window.
+- Render order matters: the palette comes before the settings, so that it hands focus back before they take it. The pairing dialog comes after both, to be drawn over them.
+- The workbench and its panels are cached views, which re-render only on their own notify. Nothing in them may read device settings in render, and what they show from elsewhere has to be observed. `ThreadView` isn't cached: it reads the clock.
 - `Category::id` and `PanelKind::id` are saved; don't rename them.
-- Adding a `Category`: a variant and its arms, `ALL`, a `Show…` action, and its arm in `Workbench::render`.
-- The right sidebar's tabs are mocks so far.
-- Another device that can't be reached shows as a toast here; this device's own host as a banner in the thread view.
+- A click in the center moves focus out of the right sidebar (in `Workbench::render`), or `CloseTab` would keep closing the sidebar's tabs.
+- Top bar buttons need `.occlude()`, or Windows treats them as part of the drag area.
+- Paths in the file tree are relative to its root, with `/` between names. Only `absolute` turns them into the host's style. Reveal and Copy Path exist only for this device: another host's paths mean nothing here.
+- A new name or rename is committed on blur too, so `finish_new` and `finish_rename` take the edit out before they blur the field.
+- Hiding the file tree drops its entity, with its open folders and its watch.
 
-## File tree
+## Tests
 
-- Shows the active tab's worktree or project, always through that host's `Client`, for this device too.
-- Reveal and Copy Path only exist for this device: another host's paths mean nothing here.
-- Follows `watch_files`; a `rescan` re-reads every open folder. Search results don't follow changes.
+`cargo test -p app_shell`: the pure tree functions in `file_tree.rs`, and `ConnectionToast` against a fake transport in `connection.rs`. The layout has none.

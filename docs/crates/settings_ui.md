@@ -1,11 +1,56 @@
 # settings_ui
 
-The settings dialog. Separate from `settings`, which sits below `theme` and `ui` and can't render.
+The settings dialog: categories on the left, rows on the right, one search over all. It edits [`settings`](settings.md), shortcuts, the local host's agents, devices and archived threads. It's apart from `settings`, which sits below `theme` and `ui` and can't render.
 
-- Adding a setting: an `Item` in `Category::items` (`categories.rs`), usually with `setting_row` (has the reset dot) or `switch_row`. Give it search keywords. Neighbours with the same `section` share a card.
-- A new category is a `Category` variant listed in `GROUPS`. `dev_only` groups show in debug builds.
-- Keyboard lists every [`keymap`](keymap.md) command by itself.
-- Providers follows `HarnessUpdated`; what goes wrong comes back as the status's `error`, so request errors are only logged. The binary path and the worktrees' location are device settings, handed to the host by [`kune`](kune.md).
-- Archived covers every host's threads.
-- A paired device the account no longer has keeps its row: Disconnect is its only way out.
-- The dialog's state survives closing; only the search is cleared.
+## Map
+
+- `src/lib.rs`: `SettingsModal`, rendered by `AppShell` with its `settings_open`; `show_devices` and `ShowDeviceSettings`, which open it on Devices.
+- `src/categories.rs`: `GROUPS`, `Category`, `Item`, the shared rows, and the rows of Appearance, Notifications, Keyboard, Threads and Files.
+- `src/view.rs`: `SettingsView`: sidebar, search, and `blocks`, which groups items into cards.
+- `src/providers.rs`: Providers: each agent's status, account, version, binary and compaction. `SignInPanel` for the sign-in's code.
+- `src/worktrees.rs`: Worktrees, and `TextSetting`, a text field saved as it's typed.
+- `src/archived.rs`: Archived, over every host.
+- `src/devices.rs`: Devices: this device's name, pairing, trust, and who may connect.
+
+## How it works
+
+**Items.** `Category::items` builds a list of `Item`s every render: a label, keywords and a closure drawing the row. `SettingsView::blocks` puts neighbours with the same `section` (and project) in one card; a `standalone` item heads the ones after it. The search (`Category::search`) runs over every category and matches its label, the item's label and keywords, not descriptions.
+
+**Opening.** `ToggleSettings` is the shell's. `SettingsView` is kept by `use_keyed_state`, so the category, scroll and provider tab survive closing; `set_open` only clears and focuses the search. `show_devices` leaves a `Requested` global that the view takes when it opens. The sidebar's host menu dispatches `ShowDeviceSettings` for it.
+
+**Providers** acts on `Client::local` only. Opening it calls `refresh`, and the rows follow `HarnessUpdated` through the host's store. What goes wrong comes back as the status's `error`, so failed requests are only logged, except a sign-in code's, which `SignInPanel` shows. The binary's path is the device's `harness_paths`, handed to the host by [`kune`](kune.md).
+
+**Compaction.** `auto_compact_row` offers points that make sense for the agent (`compact_points`), and "Never" only where the CLI can turn it off. `idle_compact_row` is Claude Code's alone: only it says how long its cache lasts.
+
+**Archived** lists `Hosts::global`'s threads. Open goes through `on_open_thread` to the shell, Unarchive through `Client::archive_thread`.
+
+**Devices** shows [`devices`](devices.md)' state: `state` sorts a device into pairing, paired or other. Only one row is edited at a time (`RowEdit`). Accepting a request from another device is the shell's `approval_dialog`, not here.
+
+## Changing things
+
+**A setting's row**, once the field exists ([`settings`](settings.md)):
+
+1. An `Item` in the category's function in `categories.rs` (or `worktrees.rs`, `providers.rs`), beside those in its section. Give it keywords users may search for, since the description isn't searched.
+2. For on / off, `switch_row` with a getter and setter; it knows the default and resets by itself. Else `setting_row` with the control, whether it differs from the default, and the reset. Copy `time_format_row` for a `Select`, `notification_volume_row` for a `Slider`, `text_row` for text.
+3. Nothing for the search or the reset dot.
+
+A device setting isn't in `SyncedSettings`, so it can't use `switch_row`; see `location_row`.
+
+**A category**: a `Category` variant, its arms in `label`, `icon` and `items`, and its place in `GROUPS`. With many rows, give it a file with an `items` function. A `dev_only` group shows in debug builds only.
+
+**A shortcut** appears by itself once registered ([`keymap`](keymap.md)), as does a theme in `theme_row` ([`theme`](theme.md)).
+
+**Something about agents**: `harness_items` in `providers.rs`. The data is the host's `HarnessInfo` ([`protocol`](protocol.md)); see [`host`](host.md) for what fills it.
+
+## Gotchas
+
+- Labels are also element IDs (the reset dot, the switch), so they must be unique across the whole dialog: a search shows several categories at once.
+- Row closures should read settings when they run, not when the item is built.
+- Escape in a row's text field also closes the dialog, since `TextInput` passes it on.
+- A paired device the account no longer has keeps its row (`removed_host_row`): Disconnect is its only way out.
+- `NameForm` is keyed by the name, so a rename made elsewhere replaces what's shown.
+- Changing a device setting doesn't repaint the dialog by itself.
+
+## Tests
+
+`cargo test -p settings_ui`: only the pairing errors' texts, in `devices.rs`. Check the rest in the app.

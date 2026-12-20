@@ -1,43 +1,126 @@
 # protocol
 
-The wire types shared by host, clients and relay. Pure data: no I/O, async or GPUI.
+The wire types shared by hosts, clients and the relay, and the reducer that turns events into state. Pure data: no I/O, async or GPUI.
 
-## Compatibility
+## Map
 
-- Peers with the same major version must understand each other. Bump the minor for every addition.
-- New fields: `#[serde(default)]`, skipped when empty. Every enum a peer receives has an `#[serde(other)] Unknown` (`ToolKind`: `Other`).
-- An older host answers unknown commands `Unsupported`; clients must cope.
-- Enums with data are tagged by `type`. Use struct variants only: a newtype around a tagged enum or a `Vec` fails, and a struct in a newtype variant must never have a field named `type`.
-- `tests/wire.rs` pins the JSON. If it fails, the wire format changed.
+`src/lib.rs` re-exports everything at the root, except the relay's types, which stay in `protocol::relay`.
 
-## Streams
+| File | Holds |
+| --- | --- |
+| `message.rs` | The envelopes: `ClientMessage`, `HostMessage`, `Stream` |
+| `command.rs` | `Command` (what a client asks) and `Reply` |
+| `event.rs` | `HostEvent`, `ThreadEvent`, `ThreadDelta` |
+| `model.rs` | The records the others carry, listed below |
+| `state.rs` | The reducer: `HostState`, `ThreadState`, `SubagentState`, `Gap` |
+| `ids.rs` | UUID IDs (`define_id!`), `PublicKey`, `Seq`, `Timestamp` |
+| `version.rs` | `ProtocolVersion::CURRENT`, `is_compatible`, `check` |
+| `codec.rs` | `encode`, `decode`, `MAX_FRAME`. JSON; framing is the transport's job |
+| `error.rs` | `ProtocolError`, `ErrorCode` |
+| `relay.rs` | Frames, control messages, pairing and close codes, see [Relay](#relay) |
 
-- Host stream: a snapshot, then live events; no `Seq`. A new snapshot can come any time and replaces everything.
-- Thread streams are numbered per thread, not per session. `since` replays from there, or gets a snapshot. On a `Gap`, resubscribe with `since: state.seq`.
-- Deltas are never stored; the `ItemCompleted` after them has the full content.
-- `ThreadState` and `HostState` are both the snapshots and the client's model; host and clients run the same reducer (`state`).
-- Subagents' items live in their own `SubagentState`, never among the thread's.
+`model.rs` by topic:
 
-## Conventions
+- Files and git: `HostPath`, `FileRoot`, `DirEntry`, `FileMatch`, `GitHead`, `GitBranch`
+- Harnesses: `HarnessId`, `HarnessInfo`, `HarnessStatus`, `HarnessAccount`, `HarnessActivity`, `ModelInfo`, `Effort`, `Access`, `RunConfig`, `Skill`, `SkillScope`
+- Projects and threads: `Project`, `ProjectIcon`, `Thread`, `ThreadStatus`, `Hidden`, `Worktree`, `WorktreeOptions`, `WorktreeBase`, `NewSession`
+- Timeline: `Session`, `EndReason`, `Item`, `ItemStatus`, `ItemKind`, `ToolCall`, `ToolKind`, `Compaction`, `Subagent`
+- Message content: `ContentBlock`, `Attachment`, `AttachmentKind`
+- Approvals: `Approval`, `ApprovalDecision`, `Question`, `QuestionOption`, `SecretRequest`, `Secret`
+- Usage: `TurnOutcome`, `Usage`, `ContextUsage`
 
-- `HarnessId` is a string and `HostPath` isn't a `PathBuf`: the other side may know more harnesses or run another OS.
-- File commands take paths relative to a `FileRoot`, with `/` between names.
+### Commands
+
+Each gets one `Reply`; the ones without a type below get `Reply::Ok`.
+
+| Group | Commands |
+| --- | --- |
+| Projects | `CreateProject` → `Project`, `RemoveProject` (deletes its threads), `HideProject` (keeps them), `GetProjectIcon` → `ProjectIcon` |
+| Threads, all → `Thread` | `CreateThread`, `SetThreadConfig`, `RenameThread`, `ArchiveThread`, `PinThread`, `MarkThread`, `MuteThread`, `HideThread`, `RenameWorktreeBranch` |
+| Running | `PrepareSession`, `SendMessage`, `Interrupt`, `StopThread`, `ResolveApproval`, `ProvideSecret` |
+| Harnesses | `ListHarnesses` → `Harnesses`, `ListSkills` → `Skills`, `GenerateText` → `Text`. `RefreshHarnesses`, `SignIn`, `SubmitSignInCode`, `CancelSignIn`, `SignOut`, `UpdateHarness`: what comes of them arrives as `HostEvent::HarnessUpdated` |
+| Attachments | `UploadAttachment` → `Attachment`, `GetAttachment` → `AttachmentData`, `GetImage` → `Image` |
+| Files | `BrowseFolders` → `Folders` (any folder on the host), `ListDirectory` → `Entries`, `SearchFiles` → `FileMatches`, `CreateEntry`, `RenameEntry`, `TrashEntry` |
+| Branches | `ListBranches` → `Branches`, `SwitchBranch`, `CreateBranch` |
+
+### Events
+
+- `HostEvent`: `ProjectAdded`, `ProjectUpdated`, `ProjectRemoved`, `ThreadCreated`, `ThreadUpdated`, `ThreadRemoved`, `HarnessUpdated`. They carry the whole record.
+- `ThreadEvent`, by what they're about:
+  - Sessions: `SessionStarted` (also sent again when more is known about it), `SessionEnded`
+  - Turns: `TurnStarted`, `TurnCompleted`, `TurnWithdrawn` (the message was taken back)
+  - Items: `ItemStarted`, `ItemCompleted`
+  - Approvals: `ApprovalRequested`, `ApprovalResolved`
+  - Subagents: `SubagentUpdated`, `SubagentItem`
+  - Others: `ContextUpdated`, `PromptSuggested`
+- `ThreadDelta`: `Text`, `ToolOutput`. Streamed pieces of an item in progress.
+
+## How it works
+
+**A connection.** `Hello` → `Welcome` or `Rejected`. Then `Request` → `Response` with the same `RequestId`, in any order, and `Subscribe` per `Stream`:
+
+- `Host`: a `HostSnapshot`, then `HostEvent`s. They have no `Seq`. A new snapshot can come any time and replaces everything.
+- `Thread`: a `ThreadSnapshot`, then `ThreadEvent`s and `ThreadDelta`s. Events are numbered per thread, not per session. With `since` the host sends what came after it, or a snapshot if it can't.
+- `Files` and `Git`: `FilesChanged` and `GitHead` for one `FileRoot`.
+
+**The reducer** (`state.rs`). `HostState` and `ThreadState` are the snapshots and also the client's model; host and clients run the same `apply`, so they can't disagree.
+
+- `ThreadState::apply` ignores an event it already has and returns a `Gap` when one is missing: resubscribe with `since: state.seq`. An unknown event still moves `seq` on.
+- `apply_delta` drops deltas for items that are finished or not there.
+- `SessionEnded` also ends what the session left open: items in progress and running subagents become `Interrupted`, its approvals and the active turn go.
+- `TurnWithdrawn` removes the turn's items. `TurnCompleted` adds its usage and remembers interrupted turns.
+- A suggested prompt is ignored while a turn runs, and the next turn clears it.
+- A subagent is named by the `call` that started it. Its items live in its `SubagentState`, never among the thread's. `all_items` goes over both.
+
+## Changing things
+
+The steps across crates for a command, an event, an item kind or a thread field are in [architecture](../architecture.md#to-do-x-touch). In this crate:
+
+- Peers with the same major version must understand each other. Bump the minor in `version.rs` for every addition.
+- A new field: `#[serde(default)]`, skipped when empty. Events, projects and threads are stored as JSON by the host, so this also keeps old databases readable.
+- A new enum that a peer receives: an `#[serde(other)] Unknown` variant (`ToolKind`: `Other`).
+- An enum with data is tagged by `type`. Use struct variants only: a newtype around a tagged enum or a `Vec` fails at runtime, and a struct in a newtype variant must never have a field named `type`.
+- A flag that makes a command do less must be a command of its own. An older host ignores the flag and does the whole thing; that's why `HideProject` isn't an option of `RemoveProject`.
+- Add the new message to `tests/wire.rs`: to a `golden_*` test for its exact JSON and to `every_message_round_trips`.
+
+## Gotchas
+
+- An older host answers an unknown command with `Unsupported`; clients must cope.
+- Deltas are never stored. The `ItemCompleted` after them has the full content.
+- `HarnessId` is a string and `HostPath` isn't a `PathBuf`: the other side may know more harnesses or run another OS. `HostPath::as_path` is only for the host itself.
+- File commands take paths relative to a `FileRoot`, with `/` between names. With a `thread_id` the root is that thread's worktree.
 - `thread_id` in `CreateThread` and `message_id` in `SendMessage` make retries safe after a lost reply.
-- An `Approval` with `questions` or `secret` isn't asking for permission. `Secret` leaves its value out of `Debug`.
-- `HarnessInfo::fit` makes any `RunConfig` valid for a harness.
+- An `Approval` with `questions` or `secret` isn't asking for permission.
+- `ProvideSecret` is separate from `ResolveApproval` so that the value can't reach a harness or an event. `Secret` leaves it out of `Debug`.
+- `HarnessInfo::fit` makes any `RunConfig` valid for a harness. `RunConfig::needs_restart` says whether a change needs a new process; access applies to a running one.
+- A compaction is one item completed twice, the second time with the tokens left after it.
+- `Thread::hidden` can have run out: read it with `is_hidden`.
 - `MAX_ATTACHMENT` is sized so its base64 fits `MAX_FRAME`.
 
 ## Relay
 
-Binary WebSocket messages are `RelayFrame`s, text ones `RelayControl`s. The relay reads only the header ([server](../server.md) parses it too; change both):
+`src/relay.rs`: what devices send each other through the relay, used by [`remote`](remote.md). Binary WebSocket messages are `RelayFrame`s, text ones `RelayControl`s. The relay reads only the header, which `server/src/relay/frames.ts` parses too; change both:
 
 ```text
 version: u8 = 2 | kind: u8 | flags: u8 | reserved: u8 = 0 | peer: [u8; 16] | channel: u64 BE | payload…
 ```
 
+- `FrameKind`: `Handshake`, `Chunk` and `Final` (`split_message` cuts a message into Noise-sized chunks), and `Abort`, an unauthenticated hint that the channel is gone.
 - The sender sets `peer` to the destination; the relay overwrites it with the authenticated sender.
 - A channel is `(peer, channel, initiator)`, so both directions can use one ID.
 - In JSON a `ChannelId` is 16 hex digits: a u64 doesn't survive JavaScript numbers.
-- Noise IK, with the controller as initiator. The prologue binds account, both devices and channel, so a misrouted handshake fails.
+- Noise IK, with the controller as initiator. `prologue` binds account, both devices and channel, so a misrouted handshake fails.
 - IK's first message can be replayed: admit nobody before the initiator's first transport message decrypts.
+- Inside the encrypted channel, before any `ClientMessage`: `GateRequest` (`Open`, `PairingRequest`) and `GateReply` (`Admitted`, `PairingRequired`, `Paired`, `Denied` with a `DenyReason`).
+- `PairingCode::from_handshake_hash` gives both ends of one handshake the same code, and someone in the middle two different ones.
+- `RelayControl`, relay to device: `Ready` (with the account's `DirectoryDevice`s and `RevokedKey`s), `Presence`, `DeviceUpdated`, `DeviceRevoked`, `Undeliverable`, `ChannelReset`, `GoingAway`.
 - A new presence `epoch` means every channel with that device is gone.
+- `close` has the WebSocket close codes; what the server sends them for is in [server](../server.md#relay).
+
+## Tests
+
+`cargo test -p protocol`
+
+- `tests/wire.rs` pins the JSON. If it fails, the wire format changed. `unknown_variants_decode_instead_of_failing` covers the `Unknown`s.
+- `tests/reducer.rs` runs `state.rs` over the scripted session in `tests/common/mod.rs`.
+- `tests/noise.rs`: the handshake, its prologue and the pairing code.

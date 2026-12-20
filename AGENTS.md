@@ -4,7 +4,7 @@ Kune ("together" in Esperanto) is a desktop app for running coding agents (Claud
 
 ## Crates
 
-Crates live in `crates/`, each with a short doc in `docs/crates/<name>.md`: read it before working on that crate.
+Crates live in `crates/`, each with a doc in `docs/crates/<name>.md`: where things are, how they work, what to watch for. Read it before working on that crate, and go from its map to the file instead of searching. For anything that spans crates, start at [docs/architecture.md](docs/architecture.md).
 
 App:
 
@@ -56,16 +56,17 @@ Base: `settings`, `paths`, `logging`.
 
 ## Docs
 
-Agents read these files on every task, so every sentence costs tokens. Don't overexplain.
+A doc's job is to save the next agent from searching: after reading it, they should know which file to open and what not to break.
 
-- Write only what the code can't say: why, invariants, gotchas, quirks of external tools, steps that span crates.
-- Never document signatures, options, defaults, sizes, colors or timings, UI walkthroughs, test lists, dependencies, module tables, version history, or what's done "so far". If the reason for a value isn't obvious, document the reason.
-- One fact per bullet, one or two sentences, said once. Link instead of repeating.
-- A crate doc stays under 50 lines (`host`: 100). An entry above is one line.
-- Most changes need no doc edit. When a documented fact changes, edit or delete its line; don't append. Over the limit, cut something.
-- A new crate gets a doc and an entry above.
+- A crate doc has, as far as they apply: what it's for; **Map** (files and the main types and functions in them); **How it works** (the flows, by function name); **Changing things** (to add or change X, touch these places, other crates included); **Gotchas** (why, invariants, quirks of external tools); **Tests** (where they are, how to run them).
+- Name files, types and functions exactly, so they can be searched for. No line numbers: they go stale.
+- Leave out what one look at the code gives or what changes with every tweak: full signatures, sizes, colors, timings, UI walkthroughs, dependency lists, version history, what's done "so far". If the reason for a value isn't obvious, document the reason.
+- Say things once, in the crate that owns them, and link. Scale with the crate: a small one needs a few lines, `host` a few hundred.
+- When you move, rename or add something a doc names, or change a flow it describes, update the doc in the same change.
+- Don't cut maps, flows or gotchas to make a doc shorter; delete them only when they're wrong.
+- A new crate gets a doc and a one-line entry above.
 
-The same goes for code comments, commit messages and PR descriptions.
+Code comments, commit messages and PR descriptions stay brief.
 
 ## Code style
 

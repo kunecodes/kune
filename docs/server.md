@@ -1,22 +1,64 @@
 # server
 
-Backend for kune.codes: accounts, desktop sign-in, the device directory, and the relay between an account's devices. Bun + Hono on Postgres. Scripts are in `server/package.json`.
+Backend for kune.codes: accounts, desktop sign-in, the device directory, and the relay between an account's devices. Bun + Hono on Postgres. The app's side is [`account`](crates/account.md) (sign-in), [`devices`](crates/devices.md) and [`remote`](crates/remote.md) (relay).
+
+## Map
+
+| File in `server/` | Holds |
+| --- | --- |
+| `src/index.ts` | Entry: config, migrations, relay, app, clean shutdown |
+| `src/app.ts` | `createApp`: mounts the routes. Tests use it too |
+| `src/config.ts` | `loadConfig`: the environment variables |
+| `src/db.ts` | `connect`, `migrate` |
+| `src/tokens.ts` | Random tokens, their hashes, PKCE |
+| `src/email.ts` | `createMailer`, `signInEmail` |
+| `src/auth/web.ts` | `webAuth`: the browser's side of signing in, GitHub and email |
+| `src/auth/api.ts` | `authApi`: tokens, logout, `/api/me`. `requireAuth`, `parseDevice` |
+| `src/auth/accounts.ts` | The queries behind both: `upsertUser`, `completeRequest`, `exchangeCode`, `refresh`, `authenticate`, `revokeKey`, `revokeSession` |
+| `src/auth/pages.ts`, `pages.css` | The HTML pages |
+| `src/devices/api.ts` | `devicesApi`; `activeDevices`, the directory |
+| `src/relay/relay.ts` | `createRelay`: sockets, routing, control messages. `CLOSE` |
+| `src/relay/frames.ts` | `parseHeader`, `stampSender` |
+| `src/relay/registry.ts` | `Registry`: which device has which socket |
+| `src/relay/limits.ts` | `DEFAULT_LIMITS`, `TokenBucket` |
+| `migrations/` | The schema, numbered SQL files |
+
+## Routes
+
+| Route | |
+| --- | --- |
+| `GET /health` | |
+| `GET /auth/desktop` | Where the app sends the browser: checks the request and starts it |
+| `GET /auth/sign-in` | The page with the ways to sign in |
+| `GET /auth/github`, `GET /auth/github/callback` | |
+| `POST /auth/email`, `GET` and `POST /auth/email/verify` | The sign-in link |
+| `POST /api/auth/token` | `authorization_code` (with the device) or `refresh_token` |
+| `POST /api/auth/logout` | |
+| `GET /api/me`, `GET /api/devices` | |
+| `PATCH /api/devices/:id` | The name of any of the account's devices; `accepts_remote` only by the device itself |
+| `DELETE /api/devices/:id` | Any but the device asking |
+| `GET /relay/v1` | The WebSocket |
+
+API errors are `{ error, error_description }`.
 
 ## Running
 
-`server/.env` (gitignored):
+In `server/`: `bun run dev` (reloads), `bun run migrate`, `bun run typecheck`. `server/.env` (gitignored):
 
 | Variable | |
 | --- | --- |
 | `DATABASE_URL` | Required. Locally `kune_dev`. |
 | `TEST_DATABASE_URL` | For `bun run test`, which **wipes it**. Locally `kune_test`. |
 | `PUBLIC_URL` | For OAuth and email links. Default `http://localhost:8787`. |
+| `PORT` | Default `8787`. |
 | `GITHUB_CLIENT_ID`, `GITHUB_CLIENT_SECRET` | Callback `{PUBLIC_URL}/auth/github/callback`. Without them there's no GitHub button. |
 | `RESEND_API_KEY`, `EMAIL_FROM` | Without the key, sign-in links are printed to the console. |
 
-The sign-in pages read the repo's `assets/`, so deploy it alongside `server/`.
+The sign-in pages read the repo's `assets/` (themes, fonts, icons), so deploy it alongside `server/`.
 
 ## Data
+
+Tables: `users`, `identities` (a user's GitHub or email), `devices`, `sessions`, `device_key_revocations`, and for signing in `auth_requests`, `auth_codes`, `email_tokens`. Tokens are stored as hashes.
 
 - Migrations are append-only and run on start.
 - Device IDs aren't secret, so a device is only unique within its account; another account's answers `not_found`.
@@ -26,26 +68,40 @@ The sign-in pages read the repo's `assets/`, so deploy it alongside `server/`.
 
 ## Sign-in
 
-- Authorization code with PKCE; redirects only to a loopback `/callback`.
+`/auth/desktop` stores an `auth_requests` row with the app's PKCE challenge and redirect → the user proves who they are with GitHub or an email link → `completeRequest` makes an `auth_codes` row and redirects to the app → `exchangeCode` trades it for a session, registering the device.
+
+- Redirects go only to a loopback `/callback` (`isLoopbackRedirect`).
+- A verified email address links to the existing user, whichever way they signed in before.
 - `GET /auth/email/verify` only shows a button, since mail scanners follow links; the `POST` signs in.
 - Refresh tokens rotate, and presenting an old one ends the session.
 
 ## Relay
 
-Frame format and control messages: [`protocol`](crates/protocol.md#relay).
+Frame format and control messages: [`protocol`](crates/protocol.md#relay). A change to either needs `frames.ts` or `relay.ts`, `crates/protocol/src/relay.rs`, and the fake relay in `crates/remote/tests/common/`.
+
+On connecting, a device gets `ready` with the account's devices and revoked keys, and the others get `presence`. Binary frames go through the limits, `parseHeader` and `stampSender` (`relay.ts: route`), then to the addressed device's socket; if that's not possible the sender gets `undeliverable`.
+
+The HTTP routes tell the relay what changed (`signedIn`, `deviceChanged`, `deviceRemoved`, `sessionEnded` on `Relay`), and it closes sockets or sends `device_updated` and `device_revoked`.
 
 - It never reads a payload and stores nothing. The registry is in memory, so it runs as one process.
 - It routes only within the sender's account and overwrites `peer` with the sender.
 - `ready` comes first; nothing is routed before it. Epochs only go up, also across restarts.
-- A socket belongs to the session, not the access token, so it outlives the token.
+- A socket belongs to the session, not the access token, so it outlives the token. `revalidate` regularly closes those whose session ended.
 - A full queue (backpressure) resets the channel at both ends instead of blocking.
+- Too many handshakes answer `undeliverable` with `busy`; the socket stays. Too many sockets are refused with HTTP 429.
 
 | Close | Why |
 | --- | --- |
+| `1001` | The server is stopping; `going_away` comes first |
 | `4401` | Signed out, or signed in again |
 | `4403` | Device removed |
 | `4409` | A newer socket for the same device |
 | `4413` | Bad frame |
-| `4429` | Over a limit (`src/relay/limits.ts`) |
+| `4429` | Too many frames or bytes (`src/relay/limits.ts`) |
 
-`test/relay-fixture.ts` runs the real relay for `crates/remote`'s tests.
+## Tests
+
+`bun run test` in `server/`, on `TEST_DATABASE_URL`.
+
+- `test/auth.test.ts`, `test/devices.test.ts`, `test/relay.test.ts`. `test/support.ts: testApp` makes an app on an empty schema, `test/sign-in.ts: signInDevice` a signed-in device.
+- `test/relay-fixture.ts` runs the real relay for `crates/remote`'s tests.

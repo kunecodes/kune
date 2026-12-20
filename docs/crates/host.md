@@ -1,99 +1,256 @@
 # host
 
-Owns projects, threads and their harness sessions, and serves [`protocol`](protocol.md) clients. No GPUI. Runs on its own thread and tokio runtime so it can move into a daemon unchanged. Clients, the in-process app included, only talk to it in protocol messages; what isn't a command (harness paths, identity) can't be reached remotely.
+Owns projects, threads and their harness sessions, and serves [`protocol`](protocol.md) clients. No GPUI. It runs on its own thread and tokio runtime so it can move into a daemon unchanged. Clients, the in-process app included, only talk to it in protocol messages over a `Connection`; what isn't a command (harness paths, worktree settings, the identity) can't be reached remotely. Flows that cross crates are in [architecture](../architecture.md).
 
-## State
+## Map
 
-- `Shared` locks `Core` (store, `HostState`, event broadcast, harnesses, thread owners). It blocks on SQLite, so use `Shared::with`.
-- Order of a change, under the lock: store first, then `Core::emit`. No client may see a change a crash would lose.
-- Harness status is in memory only and checked again after a restart.
-- `unread` is set when a turn ends, except on threads agents started: those report to their agent. Marking, muting and hiding leave `updated_at` alone, or lists would reorder.
-- `policy::check` names every `Command`, so a new one doesn't compile until it's decided for remote callers. Remote may do everything but sign harnesses in: OAuth ends in a browser on the host's machine.
-- `From<HostError> for ProtocolError` is the only place host errors cross into the protocol.
+Paths are under `crates/host/src`.
 
-## Store
+### Host and connections
 
-- Rows are protocol types as JSON. Add a real column only for keys, foreign keys or ordering. New fields need `#[serde(default)]` or `Option`, not a migration.
-- Migrations are append-only; never edit a shipped one.
+- `lib.rs`: the public API, all re-exports.
+- `config.rs`: `HostConfig`, everything the host needs from outside. The app fills it in `crates/kune/src/local_host.rs`; the host never reads the `settings` crate.
+- `host.rs`: `Host`: `start`, `connect`, `connect_as`, `shutdown`, and the app's live settings: `set_harness_path`, `set_worktrees`, `set_auto_compact`, `set_compact_idle`.
+- `connection.rs`: `Connection` (the client's pair of channels), `serve` (handshake, requests, subscriptions), `subscribe_host`, `forward_thread`, `watch_files`.
+- `policy.rs`: `Caller` (`Local` or `Remote`) and `check`, what each may do.
+- `commands.rs`: `handle`, one match over every `Command`. Project, thread and folder commands are done here (`create_project`, `create_thread` with its `NewThread` and `Checkout`, `update_thread`, `sync_access`, `browse_folders`, `list_skills`, `generate_text`); the rest goes to the modules below or, through `thread_command`, to the thread's owner.
+- `error.rs`: `HostError`, its `code()`, and `From<HostError> for ProtocolError`, the only place host errors cross into the protocol.
+
+### State and threads
+
+- `shared.rs`: `Core` (store, `HostState`, event broadcast, harnesses and their statuses, thread owners, warm sessions, settings, MCP server) and `Shared`, the lock around it. `Core::load`, `emit`, `subscribe`, `snapshot`, `owner`, `run_config`, `new_session`, `set_thread_status`, `update_status`.
+- `store.rs`: `Store`, the SQLite database, and `StoreError`. `store/migrations.rs`: `MIGRATIONS`.
+- `thread.rs`: the thread's owner. `ThreadHandle` is what others hold, `ThreadCommand` what it's told, `Owner` the task: `run` (its loop), `command`, `start_session`, `on_output`, `emit`, `stop`, `end_session`. Kune's own questions: `Ask`, `show_ask`, `answer_ask`, `provide_secret`.
+- `warm.rs`: starting sessions. `LaunchSpec::launch`, `take_or_launch`, and `Pool`, the ones started early by `prepare` and `prepare_new`.
+- `subagent.rs`: `cut_output`.
+
+### Folders and files
+
+- `files.rs`: `root` (a `FileRoot` to its folder), the file commands (`list`, `search`, `create`, `rename`, `trash`), and `Watch` for the files stream.
+- `branches.rs`: `list`, `switch` (also creates), and `HeadWatch` for the git stream.
+- `worktrees.rs`: `WorktreeConfig`, `WorktreeLocation`; `create`, `undo`, `ensure`, `remove_archived`, `remove_all`, `rename`.
+- `attachments.rs`: files in `attachments_dir`: `store` (an upload), `keep` (bytes the host has), `read`, `exists`, `media_type`.
+- `images.rs`: `show` (for `show_image`), `keep_generated`, `linked` (an image in an agent's markdown, not copied), and the checks they share.
+- `secrets.rs`: `Secrets` and `SecretFile`, the values users give agents; its `private` module limits the folder to this user, per OS.
+- `project_icon.rs`: `find`, ranked by `NAMES`, then format, then `DIRS`.
+
+### Agents
+
+- `providers.rs`: each harness's CLI for the settings page: `load`, `refresh`, `sign_in`, `submit_code`, `cancel_sign_in`, `sign_out`, `update`.
+- `mcp_backend.rs`: `McpBackend`, the host's side of the [`mcp`](mcp.md) tools.
+- `harness.rs`: the interface to an agent: `Harness`, `StartOptions`, `HarnessSession` and `SessionIo` (the two ends of a session's channels), `HarnessInput`, `HarnessOutput`, `SignIn`, `AutoCompact`, `HarnessError`.
+- `harness/process.rs`: `Process` runs a session's child process and drives a `Protocol`, the adapter's I/O-free parser, whose methods return `Actions` (outputs for the host, lines for stdin, a crash, marks).
+- `harness/cli.rs`: shared by the CLIs: `Binary` (path asked for, path found, version), `CREATE_NO_WINDOW`, `http_get`, `sign_in_page`, `signed_in`, `complaint` (the error worth showing in what a command printed).
+- `harness/questions.rs`: `answer_map`. `harness/suggestion.rs`: `clean`. `harness/timing.rs`: `Timing`, which logs where a session's time goes from the `Mark`s.
+- `harness/fake.rs`: `FakeHarness`, scripted, for tests and debug builds.
+
+### Claude Code: `harness/claude_code.rs`, `harness/claude_code/`
+
+- `claude_code.rs`: `ClaudeCode`, the fixed flags (`ARGS`), `start`, and `mcp_config`.
+- `cli.rs`: one-off commands: `version`, `account`, `sign_in`, `sign_out`, `update`, `latest_version`, `config_dir`.
+- `models.rs`: the curated `catalog`, access levels and their `permission_mode`, and `config_args` (a `RunConfig` as flags).
+- `generate.rs`: `run`, one-off text with no tools and nothing saved.
+- `skills.rs`: `find` reads skills and custom commands from disk.
+- `wire.rs`: the stream-json lines read (`Line`, `System`, `StreamEvent`, `UserBlock`, `ResultLine`, `ControlRequest`) and written (`user_message`, `interrupt`, `rewind`, `set_permission_mode`, `control_success`).
+- `parser.rs`: `Parser`, the session's state. `line` dispatches to `system`, `stream`, `assistant`, `user`, `result`, `control_request`. Tools: `tool_kind`, `tool_title`.
+- `subagents.rs`: `Subagents`, by the tool use ID of the call that started each.
+
+### Codex: `harness/codex.rs`, `harness/codex/`
+
+- `codex.rs`: `Codex`: `start`, the model catalog and the skills cache.
+- `cli.rs`: one-off commands, `Probe` (a short-lived app-server for a few requests), `starting` (the start lock), `initialize_params`.
+- `models.rs`: `Catalog::parse` of `model/list`. `skills.rs`: `parse` of `skills/list`.
+- `generate.rs`: `run`, one turn on an ephemeral thread of a `Probe`.
+- `commands.rs`: `Command::parse`, the slash commands Kune runs for Codex.
+- `wire.rs`: JSON-RPC lines, and `user_input`, a message as Codex takes it.
+- `parser.rs`: `Parser`. Startup: `handshake`, `open_thread`, `thread_ready`. Turns: `send`, `steer`, `run`, `start_turn`, `interrupt`, `finish_turn`. Incoming: `line` dispatches to `reply`, `server_request` and `notification`; items to `item_started`, `item_completed`. Access: `approval_policy`, `sandbox_policy`, `set_access`.
+- `parser/subagents.rs`: `Child`, a subagent's own nested `Parser`; `Child::report` turns its outputs into the subagent's.
+- `tools.rs`: `calls`, a Codex item as `ToolCall`s in Claude Code's shapes.
+- `approvals.rs`: `request` (what's asked, and whether the access allows it outright), `response`, `cancel`.
+- `questions.rs`: questions in agent messages: `asked`, `call`, `reply`.
+
+## How it works
+
+### A command
+
+1. `connection::serve` takes the `Hello`, answers `Welcome` or `Rejected`, then loops over the client's messages and its streams.
+2. Each `Request` runs in its own task, so a slow one doesn't hold up the rest. Replies and the events they cause come in any order.
+3. `policy::check`, then `commands::handle`, then a `Response`. Internal errors are logged with their whole chain.
+4. A change happens in one closure of `Shared::with`, under the lock: write to the store, then `Core::emit`, which applies the event to `HostState`, drops the owners and warm sessions of what's gone, and broadcasts it.
+
+Streams end with the connection. A client that falls behind on the host stream (`subscribe_host`) or a thread's (`forward_thread`) gets a fresh snapshot instead of what it missed.
+
+### A message
+
+1. `commands::handle` checks its attachments, runs `worktrees::ensure`, and hands it to the thread's owner. `Core::owner` starts the owner on first use, from the events in the store.
+2. `Owner::command` decides: a message it already has is answered as done; `steer` goes into the running turn as `HarnessInput::Steer`; any other is refused while a turn runs.
+3. It fits the thread's config to the harness (`Core::run_config`), ends a session that needs a restart, and starts one if there's none (below). Then `send_input(HarnessInput::UserMessage)`.
+4. In the adapter, `Process::run` passes the input to `Protocol::input` and writes the lines it gives back to the CLI. Each line the CLI prints goes to `Protocol::line`.
+5. The parser's outputs reach `Owner::on_output`. A `HarnessOutput::Event` goes to `Owner::emit`: flush held text, stamp and cut the item, number and store the event, apply it to the `ThreadState`, broadcast. A `Delta` is merged with those before it (`buffer_delta`) and broadcast by `flush`, never stored.
+6. `sync_status` works out the thread's status; `Core::set_thread_status` stores it, sets `unread`, and sends `ThreadUpdated`.
+
+### A session starting
+
+`Owner::launch_spec` says what's wanted (harness, folder, config, the conversation to resume) and `warm::take_or_launch` takes a waiting session that fits, or launches one: a token from the MCP server, then `Harness::start`. The owner records `SessionStarted`; anything the session already said goes into it or comes right after.
+
+Agents take seconds to come up, so clients send `PrepareSession` while a message is being written. For an existing thread its owner does it (`Owner::prepare`), for a draft `warm::prepare_new`. These sessions live outside the thread's events until used, so an unused one leaves no trace. They're dropped by age and number, by `StopThread`, when the thread is archived or its project hidden or removed, and by a branch switch, since they've read the old branch.
+
+### Stopping
+
+`Interrupt` ends the turn and keeps the session. `StopThread` ends the session: `Owner::stop` sends `HarnessInput::Stop` and answers once `end_session` has run. `Process` closes stdin, reads what's left and kills the child after a grace, which must stay shorter than `HostConfig::stop_grace`, when the owner drops the session.
+
+With `take_back`, a turn interrupted before the agent answered is undone: `Owner::withdraw` records `TurnWithdrawn` before the `TurnCompleted`, and `HarnessInput::Forget` takes it out of the agent's conversation.
+
+### An approval
+
+- From the agent: the parser keeps the CLI's request and reports `ApprovalRequested`; the status becomes `AwaitingApproval`. `ResolveApproval` goes through `Owner::command` to the parser, which answers the CLI and reports `ApprovalResolved`. The owner never resolves one itself.
+- From Kune (an MCP tool that needs the user): `ThreadHandle::ask` or `ask_secret`, then `Owner::show_ask` puts it on the agent's running `mcp__kune__<tool>` call. The owner answers these itself (`answer_ask`). They're denied if the caller stops waiting or the turn ends.
+- A secret's value (`ProvideSecret`) goes through `provide_secret` to a file the session owns. No event, log or database row has it.
+
+### A subagent's output
+
+It arrives on the same connection as the thread's: from Claude Code as lines with a `parent_tool_use_id` (`Subagents`), from Codex as notifications for another Codex thread, read by a nested `Parser` (`Child`). Both report `SubagentUpdated` and `SubagentItem`, which name the call that started it. `Owner::emit` cuts long tool output with `subagent::cut_output`.
+
+### A worktree
+
+- `CreateThread` with `worktree` is a `Checkout::New`: under `worktrees::lock`, `worktrees::create` picks a branch and folder, runs `git::add_worktree` and copies the ignored files asked for. If the thread can't be stored, `undo`.
+- `ensure` brings a missing one back from its branch before an agent starts there.
+- `remove_archived` (archiving with `remove_worktree`) and `remove_all` (removing a project) delete clean ones.
+
+### An agent starting a thread
+
+`mcp`'s `start_thread` calls `McpBackend::start`: `delegator` checks the depth, `approve` asks on the caller's card unless it has full access, `commands::create_thread` makes the thread with `parent`, the caller's access and (unless it gets its own worktree) the caller's checkout, then `send` is an ordinary `SendMessage`. `settle` follows the host's events until the thread stops working. `message` and `interrupt` are the follow-ups.
+
+### Providers
+
+`Core` keeps a `HarnessStatus` per harness, in memory only. `begin` refuses a second activity; `refresh_one` checks the account and latest version and can be overtaken. `sign_in` answers at once and goes on in `run_sign_in`, whose token tells a stale task from the current sign-in. Every change is a `HarnessUpdated`.
+
+## Changing things
+
+**A new command**
+1. `crates/protocol/src/command.rs`: the `Command`, a `Reply` if none fits; bump the minor version in `version.rs` and pin the JSON in `tests/wire.rs`. If it changes state, maybe an event in `event.rs` and its reducer arm in `state.rs`.
+2. `policy::check`, which names every command so a new one doesn't compile until it's decided, and `every_command` in its tests, which the compiler doesn't check.
+3. An arm in `commands::handle`. One for a running thread is a `ThreadCommand`, handled in `Owner::command` (decide what it does while `stopping`, too).
+4. A method on `Client` in `crates/client/src/client.rs`, and a test in `crates/host/tests`.
+
+**A field on a stored type** (`Project`, `Thread`, an event or anything in one): `#[serde(default)]` or `Option`, no migration. Fix the literals: for `Thread` that's `commands::create_thread` plus tests here and in other crates.
+
+**A migration**: only for a real column (keys, foreign keys, ordering). Append to `MIGRATIONS` and never edit a shipped one; `user_version` counts them and each runs in its own transaction. Add a test in `store.rs`.
+
+**A new harness**
+1. An ID in `HarnessId` (`crates/protocol/src/model.rs`).
+2. `harness/<name>.rs` implementing `Harness`, with a parser implementing `Protocol` if it's a child process; export it in `harness.rs` and `lib.rs`. `Binary`, `Process` and the helpers in `harness/cli.rs` do most of the CLI side. Put every choice its levels, models and efforts need in `info()`, since clients show only that.
+3. `harnesses` in `crates/kune/src/local_host.rs`.
+4. UI by ID: `crates/ui/src/harness_icon.rs`, slash commands in `crates/thread_view/src/commands.rs`, names in its `tools.rs`, `compact_points` in `crates/settings_ui/src/providers.rs`.
+5. Fixtures, parser tests and a fake CLI test like `tests/codex.rs`.
+
+**A new thing harnesses report**
+1. A `ThreadEvent` or `ItemKind` in `protocol`, and its arm in `ThreadState::apply`.
+2. Both parsers, and `Child::report` in `codex/parser/subagents.rs` if a subagent can send it.
+3. `Owner::on_output` or `Owner::emit` only if the host has to act on it. Something too big for an event gets its own `HarnessOutput`, as `GeneratedImage` has.
+4. `FakeHarness`, if host or UI tests need it; `crates/thread_view` to show it.
+
+**A new tool kind**: `ToolKind` in `protocol`; `tool_kind` and `tool_title` for Claude Code; `tools::calls` for Codex, with the input fields Claude Code's tool has; `crates/thread_view/src/tools.rs`, `timeline.rs` and `blocks.rs`; `entry` in `crates/mcp/src/tools.rs`. Only a new name for an existing kind: just the first parser function.
+
+**A new MCP tool**: see [`mcp`](mcp.md#changing-things). Here it's a method of `McpBackend`. One that needs the user's yes calls `approve` with the tool's exact name, or its card won't attach to the call.
+
+**A new setting that restarts sessions**: `Running::needs_restart` and `Wanted::fits` in `warm.rs` have to agree, or a prepared session is wrongly used or never fits.
+
+**A new fixture**
+- Codex: add a scenario to `scripts/record-codex.ts`, run `bun scripts/record-codex.ts <scenario>` (real turns on the signed-in account, with the cheapest model by default), then add a `fixture!` and a test in `codex/parser/tests.rs`. Paths and account details are scrubbed; check anyway. `subagent` isn't in the script, so it can't be recorded again that way.
+- Claude Code: no recorder. Run `claude` with the flags in `ARGS`, save its stdout as `<name>.jsonl` and what was written to it as `<name>.stdin.jsonl`, and scrub them by hand.
+- `replay` in the parser tests plays Kune's side from the recorded stdin, so both files have to come from one session.
+
+## Gotchas
+
+### State and store
+
+- `Shared::with` runs on the blocking pool, since it may touch SQLite. Never hold the lock across an await.
+- Store first, then `emit`: no client may see a change a crash would lose.
+- Rows are protocol types as JSON.
+- No session outlives the host: at start, threads stored as working become idle (`set_idle`), and each owner ends the sessions its log still has open (`end_stale_sessions`).
+- `unread` is set when a turn ends, except on threads agents started: those report to their agent. Marking, muting, pinning, hiding and a new config leave `updated_at` alone, or lists would reorder.
 - A hidden project (`HideProject`) and its threads stay in the store but out of `HostState`; `CreateProject` in the same folder brings them back.
+- Retries: a `thread_id` or `message_id` the host already has is answered as done, since the first reply may have been lost.
+- Remote callers may do everything but sign harnesses in: OAuth ends in a browser on the host's machine.
 
-## Threads
+### Threads
 
-- One owner task per thread (`thread.rs`), alive as long as the thread. It's the only writer of the thread's events; everything goes through its loop.
-- Events are numbered, stored, applied, then broadcast. Deltas are never stored, are merged for 16 ms, and are flushed before any event, snapshot or replay so text never arrives twice. With an item streaming, subscribers get a snapshot, not a replay.
+- The owner is the only writer of its thread's events and lives as long as the thread. Its folder and harness are fixed when it starts.
+- Held text is flushed before any event, snapshot or replay, so nothing arrives twice. With an item streaming, subscribers get a snapshot, not a replay, since deltas aren't stored.
 - Input goes to the harness with `try_send`: waiting on it while it waits for us to read would hang both.
-- Sessions stay up between turns. A new model, effort, fast mode, `suggest` or compaction point restarts the session on the next message; access applies live.
-- Approvals are resolved by the harness (`ApprovalResolved`), never by the owner, except Kune's own (`Ask`).
-- An idle compaction (`compact_idle`) runs as a turn while the thread still counts as idle, so nothing notifies, and leaves out the `/compact` nobody sent. One try per cache expiry, or a failing one would repeat forever.
-- Retries: a `thread_id` or `message_id` the host already has is answered as done.
-- `Interrupt` with `take_back`: the host decides when the turn ends, not when asked, so an answer that arrives in between keeps the message.
-- `StopThread` replies once the session has ended; one that ignores `Stop` is dropped after `stop_grace`.
-- Subagent output is cut to 16 KiB per call: a snapshot holds them all and must fit one frame.
-- Sessions are started early while a message is written (`warm.rs`), since agents take seconds to come up. They live outside the thread's events until used: at most 3, 5 minutes each.
+- Sessions stay up between turns. A new model, effort, fast mode, `suggest` or compaction point restarts the session at the next message or `PrepareSession`; access applies live.
+- `take_back` is decided when the turn ends, not when it's asked, so an answer that arrives in between keeps the message.
+- An idle compaction (`compact_idle`) runs shortly before the prompt cache expires, as the whole context would be paid for again after. It's a turn while the thread still counts as idle, so nothing notifies, and the `/compact` nobody sent is left out of the events. One try per expiry, or a failing one would repeat forever.
+- Subagents' output is cut because a thread's snapshot holds all of it and must fit one frame.
 
-## Files, branches, attachments
+### Files, branches, images
 
 - Paths are relative to a `FileRoot`; what they lead to, through symlinks too, must stay inside it. Deleting means the host's trash.
-- Branch switches happen in the project folder itself, so every thread in it moves along; refused while one works there.
-- Linux watches each listed folder (inotify); elsewhere one recursive watch.
-- Attachments, shown and generated images are copied into `attachments_dir`; clients can only read files in there. Nothing is cleaned up yet.
+- Branch switches happen in the folder itself, so every thread in it moves along; refused while one works there.
+- Linux watches each listed folder (inotify isn't recursive), so `serve` tells the `Watch` what was listed. Elsewhere it's one recursive watch.
+- Attachments, shown and generated images are copied into `attachments_dir`; `GetAttachment` reads nothing else. Nothing cleans it up.
+- On Windows, network paths are refused before the file system sees them: looking at one signs the user in there.
+- SVGs linking to other images are refused: GPUI would open those paths on the viewer's device.
 
-## Worktrees
+### Worktrees
 
-- `worktrees.rs` makes, renames and removes them one at a time, under `worktree_lock`: names are looked up before they're taken, and a retried `CreateThread` must wait for the first.
+- One at a time, under `worktree_lock`: names are looked up before they're taken, and a retried `CreateThread` must wait for the first.
 - Where they go and the options for threads agents start are host config (`set_worktrees`), so a remote client can't choose a path.
-- Deleting loses ignored files only: one with uncommitted changes, on no branch, or used by another thread stays, and branches always do. It's moved aside first, which fails as a whole on Windows while a program runs in it.
-- A missing folder is brought back from its branch before an agent starts there, at the same path: agents find their sessions by folder. So new ones never get a known thread's path.
-- Renaming a branch leaves the folder's name, since the agent is running in it. Not once it's pushed, or the agent switched away.
+- Deleting loses ignored files only. One with uncommitted changes, on no branch, or used by another thread stays, and branches always do. It's moved aside first, which fails as a whole on Windows while a program runs in it.
+- A missing folder comes back at the same path, because agents find their sessions by folder. So a new worktree never gets a path a known thread has, hidden ones included.
+- Renaming a branch leaves the folder's name, since the agent is running in it. Refused once it's pushed or the agent switched away.
 
-## Harnesses
+### All harnesses
 
-`harness.rs` is the interface: sessions over channels, one-off `generate`, and the CLI itself (check, sign in and out, update). Adapters make turn and item IDs and never send session events. `harness/process.rs` drives a child process through an I/O-free `Protocol`. Every command needs `CREATE_NO_WINDOW` and `kill_on_drop`. `harness/timing.rs` logs where a session's time goes.
+- Adapters make turn and item IDs and never send session events; those are the owner's.
+- Every command needs `CREATE_NO_WINDOW` (or a console flashes up) and `kill_on_drop`.
+- An update that failed isn't followed by a check, which would replace its error.
+- TLS uses rustls on `ring`: aws-lc-rs needs CMake and NASM on Windows.
 
 ### Claude Code
 
 One `claude -p` stream-json process per session.
 
-- Undocumented flags: `--permission-prompt-tool stdio` (approvals as `can_use_tool` requests), `--thinking-display summarized` (newer models send empty thinking otherwise), `rewind_conversation` (for `Forget`).
-- `--permission-mode` is always passed, so a user's default can't skip approvals. `AskUserQuestion` asks in every mode, bypass included.
-- The MCP token goes in a private temp file, never on the command line. `CLAUDECODE` is removed from the environment.
+- Undocumented: `--permission-prompt-tool stdio` (approvals arrive as `can_use_tool` requests), `--thinking-display summarized` (newer models send empty thinking otherwise), `rewind_conversation` (for `Forget`, by the item ID sent as the message's `uuid`).
+- `--permission-mode` is always passed, so a user's own default can't skip approvals. `--allow-dangerously-skip-permissions` only lets a session switch to full access later. `AskUserQuestion` asks in every mode, bypass included.
+- The MCP token goes in a private temp file, never on the command line, where anyone on the machine could read it.
+- `cli::command` removes `CLAUDECODE` from the environment, which is set when Kune itself runs inside Claude Code. Sessions and `generate` don't.
 - A `/name` only runs when it starts the text, so text goes before the list of attachments.
-- A steered message is echoed (`isReplay`) when Claude takes it in; its item waits for that. Steers left at the `result` become the next turn.
-- The context window is only known from the first `result` on. `post_tokens` of a compaction leaves out the system prompt and tools, so the next call's prompt replaces it.
-- It compacts 33k tokens short of its auto-compact window, so the window passed is that much past the point picked.
+- A steered message is echoed (`isReplay`) when Claude takes it in, matched by content; its item waits for that. Steers left at the `result` become the next turn.
+- The context window is only known from the first `result` on. A compaction's `post_tokens` leaves out the system prompt and tools, so the next call's prompt replaces it.
+- It compacts a fixed margin short of its auto-compact window, so the window passed is that much past the point picked.
 - How long the prompt cache lasts is only in calls that add to it; ones that only read it renew it for as long.
-- The latest version comes from the release channel `claude update` follows (`autoUpdatesChannel`).
+- Background subagents outlive the turn, so their end comes as a `task_notification`, not with their call's result.
+- The latest version comes from the release channel `claude update` follows (`autoUpdatesChannel`), so both agree.
 - Suggestions need `CLAUDE_CODE_ENABLE_PROMPT_SUGGESTION=true`, or Claude may leave them out.
 
 ### Codex
 
 One `codex app-server` per session: JSON-RPC lines without the `"jsonrpc"` field.
 
-- App-servers starting together race for Codex's SQLite and the loser exits, so every start holds `cli::starting()` until `initialize` is answered.
+- App-servers starting together race for Codex's SQLite and the loser exits, so every start holds `cli::starting` until `initialize` is answered.
 - Answer every server request (`-32601` if unknown): an unanswered one hangs the turn.
 - Turn settings stick, so every `turn/start` carries all of them; else full access would outlast a switch away.
-- Short of full access it runs in the user's own sandbox. On Windows that's another user, so `git` there fails with "dubious ownership"; left alone on purpose. Full access isn't `never`, which would refuse MCP elicitations.
-- Auto-compaction can't be turned off: the limit is capped at 90% of the model's window.
+- Short of full access it runs in the user's own sandbox. On Windows that's another user, so `git` there fails with "dubious ownership"; left alone, since trusting a folder is the user's choice. Full access isn't `never`, which would have Codex refuse MCP elicitations.
+- Auto-compaction can't be turned off, and its limit is capped at 90% of the model's window.
 - It refuses `turn/interrupt` before `turn/started`, and interrupting leaves commands running, so they're terminated too.
-- The app-server runs no slash commands; `codex/commands.rs` maps `/compact`, `/review` and `/init`.
+- The app-server runs no slash commands; `commands.rs` maps `/compact`, `/review` and `/init`.
 - Questions come as async agent messages whose turn doesn't wait, so their approvals outlast the turn and late answers start a new one.
-- Each subagent is a Codex thread on the same connection, with a nested `Parser`.
-- Models come from `model/list` (they differ by plan). Its input count includes cached tokens, so they're subtracted.
+- Models come from `model/list`, since they differ by plan. Its input count includes cached tokens, so they're subtracted.
 - Generated pictures are megabytes: they go to the host as `GeneratedImage`, never in an event.
-- Tool calls take Claude Code's shapes so the timeline reads both the same way.
+- The MCP token goes in the `thread/start` config over stdin, off the command line.
 
-## Kune's MCP server
+### Agents' tools
 
-`mcp_backend.rs` answers the [`mcp`](mcp.md) tools; each session gets a token, revoked when it ends.
-
-- A thread an agent starts works in its caller's folder, worktree included, unless it gets its own.
-- Delegation goes one level deep: threads an agent started can't start others. It asks on the caller's approval card unless at full access. Agents can only stop threads they started.
-- `show_image` only reads from the thread's folder. On Windows, network paths are refused before the file system sees them (looking signs the user in there). SVGs linking to other images are refused: GPUI would open those paths on the viewer's device.
-- `request_secret` always asks, full access included. The value goes to a file only this user can read and nowhere else: no event, log or database. The session owns the file. Codex's Windows sandbox user can't read it, so such commands run outside the sandbox.
+- Delegation goes one level deep (`MAX_DEPTH`): threads an agent started can't start or message others, so agents can't fan out without end. Agents can only stop threads they started.
+- `show_image` only reads from the thread's folder: a remote device may be looking.
+- `request_secret` always asks, full access included. The file is readable by this user only and goes when the session ends. Codex's Windows sandbox user can't read it, so such commands run outside the sandbox. It's refused if the secrets folder is inside the thread's.
 
 ## Tests
 
-- Need `git` on `PATH`. `tests/claude_code.rs` and `tests/codex.rs` are their own fake CLIs (`harness = false`).
-- Parser tests replay recordings in `tests/fixtures`; `scripts/record-codex.ts` makes Codex's.
-- `cargo test -p host -- --ignored` runs the real CLIs and costs a few tokens.
-- TLS uses rustls on `ring`: aws-lc-rs needs CMake and NASM on Windows.
+- `cargo test -p host`; needs `git` on `PATH`. `cargo test -p host -- --ignored` runs the real CLIs and costs a few tokens.
+- `tests/` drives a real `Host` over `Connection`s, one file per area (`threads.rs`, `approvals.rs`, `warm.rs`, `worktrees.rs`, …), with a `FakeHarness` whose builder picks the script (`holding`, `asking`, `calling`, `delegating`, …) and the `Client` helper in `tests/common/mod.rs`.
+- `tests/claude_code.rs` and `tests/codex.rs` are their own fake CLIs (`harness = false`): the binary plays the CLI when started as one, replaying a fixture. Add new tests to its `TESTS`; helpers are in `tests/common/fake_cli.rs`.
+- Parser tests (`harness/*/parser/tests.rs`) replay recordings from `tests/fixtures`. Codex's `replay` also checks that every request Kune makes matches the recorded one.
+- `mcp_backend.rs`, `store.rs`, `policy.rs`, `warm.rs` and most small modules have unit tests beside the code.

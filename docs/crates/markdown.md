@@ -1,11 +1,44 @@
 # markdown
 
-Streaming markdown: `pulldown-cmark` into blocks, tail-only re-parsing, repair of half-written syntax, and a GPUI renderer.
+Agent messages as they stream: `pulldown-cmark` into a small block tree, re-parsing only the tail, repairing half-written syntax, and drawing it with GPUI. Drawn by [`thread_view`](thread_view.md) (`timeline.rs`); [`diff`](diff.md) uses its highlighting.
+
+## Map
+
+- `src/stream.rs`: `Markdown`, one message's state. `set_source` does the incremental work; `web_links` lists links to load previews for; it also keeps the `TextSelection` and each code block's scroll position.
+- `src/lines.rs`: `Scanner` (where finished blocks end), `starts_block`, and the fence helpers `repair.rs` shares.
+- `src/repair.rs`: `repair`, with `scan` (open fence, last paragraph) and `close_inline` (emphasis, code, links).
+- `src/parse.rs`: `parse` and the types (`Block`, `Inline`, `Span`, `Link`, `ImageLink`). `Builder` takes the events, `InlineBuilder` flattens nested styles into disjoint spans and finds bare URLs (`find_url`). `is_file` decides which images are blocks; `windows_path` gets back the backslashes CommonMark reads as escapes. `images` lists them for loading.
+- `src/highlight.rs`: `Token`, `SELECTORS` (syntax scopes to tokens), `find_syntax` (language aliases), `CodeHighlighter` (incremental), `highlight_code` (one-shot), `warm_up`.
+- `src/links.rs`: `titled` puts an icon by each link with a preview and a page's title in place of a bare address, moving spans and links along.
+- `src/render.rs`: `Renderer` draws each block. `render_markdown_in` draws into a selection around more than this message, which is what the timeline uses; `render_markdown` has its own selection and no images or previews. `row_content` gives what an undrawn message copies. `token_style` colors tokens.
+
+## How it works
+
+- **Streaming:** `Markdown::set_source` returns early if nothing changed and starts over if the text isn't a continuation. Otherwise `Scanner::advance` reads the new whole lines; everything before the last block boundary is parsed once into `stable`, and the rest goes through `repair` and `parse` into `tail`.
+- **Boundaries** are lines after a blank one, outside a fence, that can't continue a list (`starts_block`).
+- **Highlighting:** each code block in the tail keeps a `CodeHighlighter` by its number in the message, which holds the parser state after its last whole line.
+- **Tokens** travel through `syntect`'s theme matching as fake colors (`encode`, `decode`), so the most specific selector wins.
+- **Drawing:** `Renderer::inline` runs `titled`, then draws through `TextSelection::text_copying` ([`ui`](ui.md)), so a title copies as its address.
+- **Images:** the caller's `DrawImage` draws each by its number; until it does, the alt text shows.
+
+## Changing things
+
+- A new block: `Block`, `Builder::start` and `end`, `Renderer::block`, and the walks over blocks: `images`, `web_links` in `parse.rs`, `highlight` in `stream.rs`. If its syntax flickers half-written, also `repair`.
+- A new token: `Token`, `TOKENS`, `SELECTORS`, `token_style`, and `SyntaxColors` in [`theme`](theme.md).
+- A language alias: `find_syntax`.
+- Anything in the text that depends on previews must be the same in `row_content` as when drawn.
+
+## Gotchas
 
 - `set_source` is cheap to call every frame. Pass `streaming: false` once the message is final, or the tail stays repaired.
-- `lines::Scanner` finds block boundaries; everything before the last is parsed once. Streaming a message and parsing it at once must give the same blocks (tested).
-- Web and `data:` images are never loaded: that would tell a server whatever an agent put in the URL. They stay links. Images in files are blocks the caller draws.
-- Links with a preview show the page's title, so hovering shows the URL: a title can say anything. Copying a whole title gives the address.
+- Streaming a message and parsing it at once must give the same blocks.
+- Web and `data:` images are never loaded: that would tell a server whatever an agent was talked into putting in the URL. They stay links. Images in headings and table cells are links too.
+- A title can say anything, so hovering a link with a preview shows its URL.
 - Previews change the text's offsets: give `row_content` the previews the message is drawn with, and don't swap them in while text is selected.
-- `web_links` leaves out unfinished blocks while streaming, since a link may be cut off.
-- Highlighting is incremental too. `syntect` and the regex crates are `opt-level = 3` in dev; unoptimized they stall the UI thread.
+- Images are never part of the selection, so offsets don't move when one loads.
+- `web_links` leaves out the tail while streaming, since a link may be cut off.
+- Loading the syntaxes takes a moment, so `thread_view::init` calls `warm_up`. Dependencies are optimized in dev builds (root `Cargo.toml`); without that, highlighting stalls the UI thread.
+
+## Tests
+
+Unit tests in each module but `render.rs`. In `stream.rs`, `streaming_ends_up_the_same_as_parsing_at_once` and `markup_never_shows_while_streaming` feed `DOC` in a character at a time: add new syntax to `DOC`. `cargo test -p markdown`.

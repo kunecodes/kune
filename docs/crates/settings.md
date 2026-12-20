@@ -1,11 +1,53 @@
 # settings
 
-Two typed scopes as GPUI globals: `SyncedSettings` (`settings.json`, to be synced later) and `DeviceSettings` (`device.json`, never synced). Their fields and defaults are in the source.
+The user's settings, as two typed GPUI globals:
 
-- Read with `cx.settings()` / `cx.device_settings()`, change with `cx.update_settings(|s| …)`, react with `cx.observe_global`.
+- `SyncedSettings`, in `settings.json`: preferences, to be synced between devices later. The user may edit the file.
+- `DeviceSettings`, in `device.json`: what only makes sense on this device (window, layout, open tabs, paths). Never synced.
+
+The dialog is [`settings_ui`](settings_ui.md), a crate of its own because `theme` and `ui` depend on this one.
+
+## Map
+
+- `src/lib.rs`: the `Settings` trait on `App` (`settings`, `device_settings`, `update_settings`, `update_device_settings`), `init`, saving, `watch` and `reload_settings`.
+- `src/synced.rs`: `SyncedSettings`, its `Default`, and its enums and structs (`ChatWidth`, `SendKey`, `ModelRef`, …).
+- `src/device.rs`: `DeviceSettings` and its parts: `WindowState`, `WorkbenchState`, `TabsState` and `SavedTab`, `WorktreeLocation`.
+- `src/file.rs`: `load` and the atomic `save`, exported as `save_json` and also used for drafts (`crates/thread_view/src/drafts.rs`).
+
+## How it works
+
+- Both updates take a closure and do nothing if the value didn't change.
+- `update_settings` saves at once and refreshes every window, so a view reading `cx.settings()` in `render` needs nothing more. React outside `render` with `cx.observe_global::<SyncedSettings>`.
+- `update_device_settings` saves debounced, and on quit: it runs on every resize and tab change. It only notifies `observe_global::<DeviceSettings>`, and refreshes no window.
+- `watch` polls `settings.json` and `reload_settings` applies edits live, in release builds too. `device.json` isn't watched.
+- A file that can't be parsed is never overwritten. At startup, defaults apply and changes stay in memory; on a live reload, the last good settings stay. Saving resumes once the file is valid. One bad value, like an enum variant from a newer version, makes the whole file invalid.
+- A deleted `settings.json` means defaults.
+
+**Who reads what**: mostly the crate it's named after. Those that go elsewhere:
+
+- The host doesn't depend on this crate. `crates/kune/src/local_host.rs` passes `harness_paths`, worktree settings, `auto_compact` and `idle_compact` at startup, and observes both globals to pass on changes.
+- `default_harness` and `default_worktree` are used by [`workspace`](workspace.md) for new threads; the models, access and most chat settings by `crates/thread_view/src/thread_view.rs`.
+- The `sidebar_*` keys are set from the sidebar's own menus, and `starred_models` from the model picker, not in the dialog.
+- `window` belongs to [`platform`](platform.md), `workbench` to [`app_shell`](app_shell.md), `tabs` to [`workspace`](workspace.md).
+
+## Changing things
+
+**A synced setting:**
+
+1. A field in `SyncedSettings` and its value in the `Default` impl. No migration: missing keys take the default, unknown ones are dropped on the next save. Enums need `rename_all = "snake_case"`.
+2. A row in the dialog ([`settings_ui`](settings_ui.md)), with search keywords.
+3. The reader: `cx.settings().field`. If the host needs it, pass it through `local_host.rs`: in the `HostConfig` at startup, and a `Host` setter called from its observer.
+
+**A device setting**: the same with `DeviceSettings`. A view showing it must observe the global to follow changes.
+
+## Gotchas
+
 - Keep `SyncedSettings` flat: sync will merge last-write-wins per key.
-- New keys need only a `Default`. Removed or unknown keys are dropped on the next save.
-- A file that can't be parsed is never overwritten: defaults apply, and saving is skipped until it's valid.
-- `settings.json` reloads live; `device.json` doesn't, and is saved debounced and on quit.
-- Read `chat_font_size()`, `notification_volume()`, `branch_prefix()` and `worktree_files()` through their methods, which clamp or clean up.
-- Tests use `init_in_memory` (`test-support`).
+- Read `chat_font_size()`, `notification_volume()`, `branch_prefix()` and `worktree_files()` through their methods, which clamp or clean up what a user may have typed in the file.
+- Renaming a key or an enum variant loses the user's value, or makes their file invalid. Use `serde(alias)`.
+- `SavedTab::Unknown` takes in tab kinds from newer versions, so going back a version doesn't lose `device.json`.
+- `init` must run before anything that reads settings, `theme` included.
+
+## Tests
+
+`cargo test -p settings`, in `src/lib.rs`. Other crates' tests call `init_in_memory` (feature `test-support`), which touches no files.

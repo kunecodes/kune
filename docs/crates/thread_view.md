@@ -1,48 +1,172 @@
 # thread_view
 
-One thread, a new thread's draft, or a subagent's read-only timeline, as a workspace tab: timeline above, composer below.
+What a workspace tab shows: a thread, a new thread's draft, or a subagent's read-only timeline. The timeline is above, the composer below. One entity, `ThreadView`, does all three; [`workspace`](workspace.md) makes and opens them. What happens past the client is in [architecture](../architecture.md).
 
-- The view keeps the `Client` it was made with and sends everything through it, whatever tab is active when a reply comes.
-- A draft doesn't exist on the host until its first message. The same view then becomes the thread and emits `Created`.
-- Drafts have their host check the providers for updates, throttled per host (`updates.rs`): a host never checks by itself.
+## Map
 
-## Timeline
+`src/`, by concern:
 
-- The list's entries are blocks (`blocks.rs`), not items: an item, a folded run of calls, a finished turn's work, or the status row. `render` syncs them once per frame and splices only what changed; keep it so that a delta re-measures a row or two.
-- Anything that changes a row's height without changing its block (settings, widths) must remeasure it.
-- Folded work keeps in view: steered messages, shown images and running subagents.
-- Rows arriving live animate; ones from a snapshot or replay just show. Motion runs on `ui::FrameClock` and never with reduce motion.
-- One `TextSelection` covers the whole timeline. Splicing must remap its rows, and controls over text need `keep_press`.
-- Tool rows read Claude Code's input shapes; Codex's calls are converted by the host. A new Kune MCP tool needs its wording in `tools::kune_tool`.
-- Images linked in markdown are loaded per message, with no copy kept: an agent may redraw the same file later.
-- Link previews that arrive while text is selected wait, since titles change the offsets.
+- `lib.rs`: the actions (`Interrupt`, `CycleAccess`, `AcceptSuggestion`, approvals), `init`, key contexts, exports.
+- `thread_view.rs`: `ThreadView`, its state and all flows ([below](#inside-thread_viewrs)).
 
-## Composer
+Timeline:
 
-- `can_send` is false while disconnected; what's typed stays.
-- Anything unsent is kept in `Drafts` (`drafts.rs`, `drafts.json`, this device only), so call `keep_draft` after changing what the composer holds. A message on its way or queued isn't a draft.
+- `blocks.rs`: `blocks` derives the rows (`Block`) from items, `splice` says which changed. `Fold` and `Folds` are what's open. `run_kind`, `finished_turn`, `stays_in_view` and `is_plumbing` decide what folds or hides.
+- `timeline.rs`: draws a block. `render_block` is the entry, `Timeline` the context it gets. `tool_row` is a call's line, `tool_body` what it opens onto, `Row` any one-line row, `cut_short` the "Show more" of long cards and messages. Messages are `user_message`, `assistant_message`, `reasoning`.
+- `tools.rs`: reads tool calls, without UI. Wording (`verbs`, `kune_tool`, `codex_step`), `title`, `invocation`, `copy_text`, diffs (`edits`, `diff`, `change`), parsers for the Kune tools' answers (`waited`, `listed_threads`, `read_thread`…), `is_denied`, `failure`, `duration`.
+- `motion.rs`: folds opening and closing (`Motion`, `Heights`, `reveal`). `arrival.rs`: new rows and the approval card coming and going (`Arrivals`, `rise`).
+- `subagent_bar.rs`: what a subagent's view has in place of the composer.
+
+Composer:
+
+- `composer.rs`: the box. `Shape` morphs between one row and two; `send_button`, `attach_button`, and the `measure_*` helpers.
+- `composer_menu.rs`: `ComposerMenu`, the list for `@`, `/` and `$`.
+- `commands.rs`: the slash commands per harness (`SlashCommand`, `commands`, `leading`, `leading_for`).
+- `attachments.rs`: `Pending` files, `Thumbnails`, and how files and images draw, in the composer and in messages.
+- `access.rs`: the access trigger. `context.rs`: the context meter. `updates.rs`: checking for and offering harness updates on the start screen.
+- `questions.rs`, `secret.rs`: the approval card's forms (`QuestionForm`, `SecretForm`).
+
+Shared with other crates:
+
+- `drafts.rs`: `Drafts`, every unsent message, saved to `paths::drafts_file`. Also used by [`workspace`](workspace.md) and [`sidebar`](sidebar.md).
+- `title.rs`: title prompts and cleaning up what the model answers. `generate_title` (in `thread_view.rs`) is the sidebar's "Generate new title".
+- `status.rs`: `ThreadStatusIcon`, for tabs, the sidebar and the command palette.
+
+## Inside `thread_view.rs`
+
+In file order, roughly:
+
+- **Types:** `ThreadTarget`, `ThreadViewEvent`, `Draft`, `Opened`, `Attempt` (a message on its way), `Queued`, `Outgoing` (what a send takes out of the composer), `Mode`, `ChatLayout`.
+- **Making a view:** `new`, `subagent`, `draft`, `open_draft`, then `build`, which wires the composer, menu and settings; `observe_host`; `open` subscribes to the thread's store.
+- **A draft's choices:** `move_draft`, `toggle_worktree`, `pick_base`, `draft_worktree`, `set_client` (another host), `project_picker`; further down `draft_harness`, `default_base`.
+- **What it shows:** `target`, `store`, `items`, `active_turn`, `working`, `files`; for subagents `subagent_call`, `shown_subagent`, `subagent_title`, `subagent_status`.
+- **Store to rows:** `on_store_event`, `mark_dirty`, `sync_blocks`.
+- **Folds and diffs:** `toggle`, `settle`, `shows`, `make_diffs`, `show_whole_diff`, `worked_motion`.
+- **Status, hover, copy:** `update_turn_status`, `hover_row`, `message_key`, `copy`.
+- **State checks:** `turn_running`, `agent_working`, `follows_up`, `has_draft`, `can_send`.
+- **Suggested prompt:** `suggestion`, `take_suggestion`, `dismiss_suggestion`, `sync_placeholder`.
+- **Sending:** `take_outgoing`, `send`, `try_send`, `become_thread`, `sent`, `failed`, `restore`, `confirm_sent`, `retry`, `take_back`; `prepare` starts the agent early.
+- **Queue:** `enqueue`, `drain_queue`, `steer_queued`, `remove_queued`, `queue_items`.
+- **Idle compaction:** `cache_expiry`, `compaction_card`, `compact`.
+- **Attachments:** `pick_files`, `paste`, `drop_files`, `attach_paths`, `attach_image`, `add_pending`, `upload`, `attachment_failed`, `remove_attachment`.
+- **Images and links in rows:** `load_thumbnails`, `load_link_previews`, `view_image`, `open_viewer`, `viewer`.
+- **Stopping:** `interrupt`, `stop_turn`, `unanswered`, `sync_taken_back`, `put_back`, `interrupt_turn`, `stop_session`.
+- **Saved drafts:** `draft_key`, `keep_draft`, `drop_draft`, `clear_draft`, `write_draft`, `load_draft`, `load_previews`.
+- **Approvals:** `answer`, `save_secret`, `send_answer`, `sync_children`, `shown_approval`, `answer_shown`, the question steps (`pick_option`, `next_question`…), `approval_card`.
+- **Menu and config:** `open_menu`, `slash_commands`, `list_skills`; `harness_config`, `access_trigger`, `cycle_access`, `model_picker`, `pick_model`, `set_config`.
+- **Rendering:** `row_text`, `markdown_text`, `render_row`, `header`, `timeline`, `start_screen`, `connection_banner`, `composer_card`, `composer_footer`, `composer_box`, `render`.
+- **Free functions:** `file_pill`, `auto_title`, `generate_title`, `text_generation_model`, `rename`.
+
+## How it works
+
+### A store event becomes rows
+
+1. `ThreadStore` ([`client`](client.md)) emits a `ThreadStoreEvent`. `on_store_event` only notes what's dirty: `Reset` clears the parsed markdown and diffs; inserts and changes call `mark_dirty` and start arrivals. A subagent's view listens to that subagent's `SubagentChange`s instead.
+2. The store's observer in `open` sets `blocks_stale`. `render` then calls `sync_blocks` once, however many deltas came since the last frame. Folds, settings and `become_thread` call it directly.
+3. `sync_blocks` runs `blocks::blocks`, then `blocks::splice` against the old ones, then splices the GPUI `ListState` and moves the selection along (`TextSelection::remap_rows`).
+4. The list asks `render_row` for the rows in view. It loads images and previews, makes open diffs, feeds the item's `Markdown`, and calls `timeline::render_block`. Spacing, hover and the arrival motion are added around that.
+
+`row_text` gives what a row copies when it isn't drawn, with the same offsets.
+
+### Sending
+
+1. Enter calls `send`. `take_outgoing` empties the composer into an `Outgoing`, whose `content` is the message's `ContentBlock`s and whose `from_content` reads them back.
+2. While the agent works (`follows_up`), `settings.follow_up` decides. Queue adds it to the queue. Steer sends it into the turn, unless it's a command or others already wait. Interrupt puts it first and stops the turn.
+3. Otherwise it becomes an `Attempt` with its thread and message IDs. From a draft, `try_send` first calls `Client::create_thread` (with `WorktreeOptions` for a worktree); `become_thread` turns the view into the thread and emits `ThreadViewEvent::Created`; then `try_send` runs again for `Client::send_message`.
+4. `sent` starts the auto title and drains the queue. `failed` puts the message back (`restore`), or at the front of the queue, which then waits for the user (`queue_held`).
+
+**A lost reply** (`ClientError::Disconnected` or `Timeout`): the message may have arrived, so it stays in `unconfirmed` and is never resent by itself. `confirm_sent` runs on every host or store change, looking for the thread, then the message. `unconfirmed_notice` offers Retry, with the same IDs so the host can tell it's the same one, or Edit, which takes it back.
+
+**Queue:** `drain_queue` runs on every store, host and connection change, and sends one message once nothing runs or is on its way. `steering` holds steered messages until their items arrive.
+
+**Starting early:** while something is being written, `prepare` calls `Client::prepare_session`, as agents take seconds to come up. It repeats, since the host ends a session nothing comes for.
+
+**Stopping:** `stop_turn` before the agent has answered takes the message back. `interrupt_turn` asks the host to withdraw the turn, and `sync_taken_back` waits until it's gone, then `put_back`s the text. Not with something written, queued or steered.
+
+### The composer menu
+
+The composer's triggers are set in `build`; `TextInputEvent::WordTriggered` calls `open_menu`, which hands `ComposerMenu` its source: the thread's files (`Client::search_files`), `slash_commands`, or `list_skills`. The search is what's typed after the sigil in the composer itself (`ComposerMenu::sync`, `TextInput::typed_since`). Picking emits `Picked`, and `build`'s subscription puts a pill in its place.
+
+When sent, `Outgoing::content` makes an `@` pill a `ContentBlock::FileRef` and a `$` pill a `ContentBlock::Skill`, which each harness writes its own way. A `/` pill stays text, which the harness runs.
+
+`handle_keys` wraps the composer while the menu shows. `step` and `pick_selected` return false with nothing to pick, so the key goes on to the composer and enter sends. Keys pressed while the list loads apply once it's there (`arrived`).
+
+### Attachments
+
+Every way in ends in `add_pending` and `upload`, which sends the bytes to the thread's host. `can_send` waits until all are `PendingState::Ready`. Sent images draw from the host's copy (`ImageRef::Stored`). Images a message links to (`ImageRef::Linked`) are loaded per message.
+
+### Approvals, questions and secrets
+
+`shown_approval` picks one at a time: the thread's own first, then those of threads its agent started. `sync_children` keeps those threads' stores open while they wait. `approval_card` draws it as a plain card, a `QuestionForm` or a `SecretForm`, on the shelf above the composer.
+
+Answers go through `send_answer` with `Client::resolve_approval`, or `Client::provide_secret` for a secret. `answering` keeps the buttons off until the approval is gone (`prune_answering`). The allow actions do nothing for questions and secrets; only denying works on every kind.
+
+### Titles
+
+After a new thread's first message, `auto_title` asks the text generation model (`text_generation_model`) and falls back to the message's first line (`title_from_message`). It only renames a thread still called `DEFAULT_THREAD_TITLE`, so a name given by hand stays, and it isn't tied to the view, so closing the tab doesn't lose it. A worktree's branch starts with the first line's name, so the agent needn't wait, and is renamed after the generated title (`Client::rename_worktree_branch`), even with `settings.generate_titles` off. A message that's just a command uses `SlashCommand::title`.
+
+### Saved drafts
+
+`keep_draft` writes what the composer holds to `Drafts` under `draft_key`: `DraftKey::New` for a new thread, with what it starts with (`Start`), or `DraftKey::Thread`. `new` and `open_draft` read it back with `load_draft`; the workspace calls it too when a discarded draft is restored. `Drafts` notifies only when its list changes, not on every key, and saves after a pause and on quit.
+
+## Changing things
+
+- **A Kune MCP tool's row:** its words in `tools::kune_tool`. To draw its answer, add a parser there and a body in `timeline::tool_body`. If it can open without any output or input, `has_body` must agree. The tool itself is in [`mcp`](mcp.md) (`tools.rs`) and `crates/host/src/mcp_backend.rs`.
+- **Another kind of tool call:** `ToolKind` in [`protocol`](protocol.md), set by the host's harness parsers. Here: `verbs`, `title`, `invocation` and `copy_text` in `tools.rs`, `tool_icon`, `tool_row` and `tool_body` in `timeline.rs`, `run_kind` in `blocks.rs`.
+- **Another item kind:** `ItemKind` in `protocol`, then `render_block`, `is_line`, and `row_text` if it has text to copy.
+- **Another kind of row:** `Block`, `Block::items` and `blocks` in `blocks.rs`; `render_block` and `is_line` in `timeline.rs`; spacing in `render_row`. If hovering it should show a message's actions, `message_key`.
+- **A slash command:** the harness's list in `commands.rs`. The harness runs it as text, so it must already know it.
+- **Another sigil:** a trigger in `build`, `open_menu`, then `Kind` and `Entry` in `composer_menu.rs`, and `message_pills` to draw it in sent messages.
+- **A control in the composer:** beside the send button, in `composer_box` inside the measured controls (`Shape::measure_controls`), or the one-row layout gets its room wrong. Below the box, `composer_footer`. Above it, a `ShelfItem` in `composer_card`.
+- **A setting that changes rows' heights:** add it to `ChatLayout`, which re-derives and remeasures them; then pass it to `blocks` or `Timeline`. The setting itself is in [`settings`](settings.md) and [`settings_ui`](settings_ui.md).
+- **Anything that changes what the composer holds or a draft starts with:** call `keep_draft` after. If the agent would start differently, also `prepare`.
+- **What a draft saves:** `Start` and `SavedNew` in `drafts.rs`, `keep_draft`, `open_draft`. New fields need a serde default, or an old file fails to parse and is set aside with every draft in it.
+- **A shortcut:** an action in `lib.rs`, registered in `init` ([`keymap`](keymap.md)), and an `on_action` in `render`.
+
+## Gotchas
+
+Timeline:
+
+- A delta must re-measure only a row or two. Whatever changes a row's height without changing its block has to call `mark_dirty` or remeasure the list, or the old height stays.
+- `blocks::splice` also redraws a changed block's neighbours, since spacing depends on them.
+- Folded work keeps in view what `stays_in_view` names: steered messages, shown images, subagents at work.
+- A row animates only if its item arrived live. Ones from a snapshot or a replay after reconnecting just show. Nothing moves with reduce motion.
+- One `TextSelection` covers the whole timeline. Controls over it need `keep_press`, or pressing them starts a selection.
+- Link previews that arrive while text is selected wait in `arrived_previews`, since titles change the offsets.
+- Tool calls have Claude Code's input shapes; the host converts Codex's.
+- `KUNE_TOOLS` must match the `mcp` crate's `NAME`, and `DENIALS` the texts the host and Claude Code answer a refusal with.
+- A linked image has no copy kept, as an agent may redraw the same file. That's why they're loaded per message.
+- An old message may have its file mentions as plain `@path` text; `message_pills` still finds them.
+
+Sending and drafts:
+
+- The view keeps the `Client` it was made with and sends everything through it, whatever tab is active when a reply comes. Only moving a draft changes it.
+- A draft doesn't exist on its host until the first message. `send` gives the draft a new thread ID each time, since without a reply the old one may exist.
+- The queue lives in the view: closing the tab drops it. A message on its way or queued isn't a saved draft.
 - Drafts of threads and projects that are gone stay in the file: a hidden project can come back.
-- If a reply is lost, the message isn't put back: the view warns and offers Retry with the same IDs, so it can't be sent twice.
-- Typing starts the agent early (`prepare_session`); opening a thread doesn't, nor does a draft that gets a worktree, which isn't there yet.
-- Worktrees by default don't apply to a folder without a commit: the thread runs in the folder itself.
-- The offer to compact an idle thread follows this device's setting, on any host; compacting before the cache expires is up to the host.
-- Stopping before the agent has shown anything takes the message back into the composer (`taking_back`), but not with a draft typed or messages queued.
-- The queue (`settings.follow_up`) lives in the view: closing the tab drops it. Commands can't be steered.
-- `/` commands are text the harness runs, listed per harness in `commands.rs`. `$` skills go as `ContentBlock::Skill`.
-- `@`, `/` and `$` open `ComposerMenu`, which searches for what's typed after them in the composer itself. With nothing to pick, its keys stay the composer's, so enter sends.
-- The menu draws over the timeline and raises the rest of the shelf, so opening it moves nothing. It hides while an approval waits.
-- Changing shape (one row or two) is animated from computed heights, as the new shape isn't laid out yet on that frame.
+- Attachments live on the host they went to, so moving a draft to another one uploads them again, read back from the old host if the draft came from disk.
+- Worktrees by default don't apply to a folder without a commit (`draft_worktree`): the thread runs in the folder itself.
+- `prepare` skips a draft that gets a worktree, which isn't there yet. Opening a thread doesn't start its agent either.
+- A picked model, effort, access or harness becomes the default for new drafts. `draft_harness` stands in for one that isn't installed.
 - Pasted bitmaps become PNG: models don't take BMP.
-- Attachments live on the host they went to, so moving a draft to another host uploads them again, read back from the old host if the draft came from disk.
-- `CycleAccess` and `AcceptSuggestion` bind in `ThreadView > TextInput` so they win over the input's own `shift-tab` and `tab`.
-- What's picked (model, effort, access, harness) becomes the default for new drafts.
+- A host never checks its harnesses for updates by itself. Drafts ask it to, at most every `CHECK_EVERY`, as a check runs every CLI.
 
-## Approvals
+Composer:
 
-- They show on the composer's shelf, one at a time, with those of threads this agent started: otherwise a `wait_thread` would hang on a tab nobody is looking at.
-- Secrets never go through `resolve_approval`, only `provide_secret`.
-- A subagent's approvals are answered on the thread, not in its own view.
+- `Shape` works out the new layout's height rather than measuring it, as it isn't laid out yet on the frame the change starts. Changes to the box's padding or rows must be made in `Shape::look` too.
+- The menu draws over the timeline and raises the rest of the shelf, so opening it moves nothing. It hides while an approval waits.
+- `CycleAccess` and `AcceptSuggestion` bind in `ThreadView > TextInput`, as deep as the input's own `shift-tab` and `tab`, so they win. [`app_shell`](app_shell.md) sends `CycleAccess` to the active thread when the focus is elsewhere.
+- The offer to compact an idle thread is the app's (`IdleCompact::OnReturn`), on any host. Compacting before the cache expires is up to the host.
 
-## Titles
+Approvals:
 
-A thread still titled `DEFAULT_THREAD_TITLE` is titled by the text generation model after its first message, or from its first line if that fails. It runs on the app, so closing the tab doesn't lose it, and never replaces a name given by hand. A worktree's branch starts with the first line's name, so the agent needn't wait, and is renamed after the generated title.
+- Those of threads the agent started show here too: otherwise a `wait_thread` would hang on a tab nobody is looking at.
+- A subagent's are answered on its thread, not in its own view.
+- A secret never goes through `resolve_approval`, which can only decline it.
+
+## Tests
+
+- Unit tests are in the modules. `blocks.rs` and `tools.rs` have the most; `composer_menu.rs` tests the menu in a window of its own (`Bench`).
+- `tests/thread_view.rs` drives a real view over an in-process host with `FakeHarness` ([`host`](host.md)). `setup` starts it, `setup_with` and `lossy_thread` can lose a request or reply, `busy_thread` and `running_thread` leave a turn running, and `wait_for_bounds` finds an element by its `debug_selector`.
+- `cargo test -p thread_view`. Tests that look for elements need a debug build.
+- Moving drafts across hosts and tabs is tested in `crates/workspace/tests/hosts.rs`.
