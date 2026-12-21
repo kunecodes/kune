@@ -17,6 +17,8 @@ pub struct SyncedSettings {
     pub keybindings: BTreeMap<String, Option<String>>,
     /// The harness new threads run, e.g. `claude_code`.
     pub default_harness: String,
+    // Harnesses turned off: not offered for new threads; their threads still run.
+    pub disabled_harnesses: Vec<String>,
     /// Whether new threads run in their own git worktree.
     pub default_worktree: bool,
     pub worktree_base: WorktreeStart,
@@ -171,6 +173,17 @@ pub enum BranchNaming {
 }
 
 impl SyncedSettings {
+    pub fn harness_enabled(&self, harness: &str) -> bool {
+        !self.disabled_harnesses.iter().any(|id| id == harness)
+    }
+
+    pub fn set_harness_enabled(&mut self, harness: &str, enabled: bool) {
+        self.disabled_harnesses.retain(|id| id != harness);
+        if !enabled {
+            self.disabled_harnesses.push(harness.to_owned());
+        }
+    }
+
     // Without what git refuses in a branch's name.
     pub fn branch_prefix(&self) -> String {
         let kept: String = (self.branch_prefix.trim().chars())
@@ -273,6 +286,7 @@ impl Default for SyncedSettings {
             theme: "dark".into(),
             keybindings: BTreeMap::new(),
             default_harness: "claude_code".into(),
+            disabled_harnesses: Vec::new(),
             default_worktree: false,
             worktree_base: WorktreeStart::default(),
             branch_prefix: "kune/".into(),

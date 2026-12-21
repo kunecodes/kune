@@ -27,6 +27,7 @@ The dialog is [`settings_ui`](settings_ui.md), a crate of its own because `theme
 
 - The host doesn't depend on this crate. `crates/kune/src/local_host.rs` passes `harness_paths`, worktree settings, `auto_compact` and `idle_compact` at startup, and observes both globals to pass on changes.
 - `default_harness` and `default_worktree` are used by [`workspace`](workspace.md) for new threads; the models, access and most chat settings by `crates/thread_view/src/thread_view.rs`.
+- `disabled_harnesses`, read through `harness_enabled`, only hides an agent from the UI's choices (`thread_view`'s pickers, `draft_harness`, text generation, the updates notice). The host never sees it: a turned-off agent's threads still run, and MCP still offers it.
 - The `sidebar_*` keys are set from the sidebar's own menus, and `starred_models` from the model picker, not in the dialog.
 - `auto_cleanup`, `cleanup_days` and the device's `kept_threads` are for the [sidebar](sidebar.md)'s cleanup.
 - `window` belongs to [`platform`](platform.md), `workbench` to [`app_shell`](app_shell.md), `tabs` to [`workspace`](workspace.md).

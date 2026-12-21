@@ -1,3 +1,5 @@
+use std::collections::HashSet;
+
 use gpui::{
     AnyElement, AppContext, Context, Entity, Focusable, FontWeight, InteractiveElement,
     IntoElement, ParentElement, Pixels, Render, ScrollHandle, SharedString,
@@ -21,13 +23,13 @@ const SIDEBAR_WIDTH: Pixels = px(232.);
 const RADIUS: Pixels = px(11.);
 const CONTENT_PADDING: Pixels = px(32.);
 const NAV_ROW_HEIGHT: Pixels = px(32.);
-const CARD_PADDING: Pixels = px(16.);
+pub(crate) const CARD_PADDING: Pixels = px(16.);
 const BLOCK_GAP: Pixels = px(28.);
 
 pub(crate) struct SettingsView {
     search: Entity<TextInput>,
     category: Category,
-    provider: Option<HarnessId>,
+    expanded: HashSet<HarnessId>,
     scroll: ScrollHandle,
     open: bool,
     pub(crate) on_dismiss: Option<DismissHandler>,
@@ -58,7 +60,7 @@ impl SettingsView {
         Self {
             search,
             category: Category::Appearance,
-            provider: None,
+            expanded: HashSet::new(),
             scroll: ScrollHandle::new(),
             open: false,
             on_dismiss: None,
@@ -173,7 +175,11 @@ impl SettingsView {
             .gap(px(6.))
             .px(CONTENT_PADDING)
             .pr(px(64.))
-            .child(Text::new("Settings").size(TextSize::Large).color(Color::Muted))
+            .child(
+                Text::new("Settings")
+                    .size(TextSize::Large)
+                    .color(Color::Muted),
+            )
             .child(Text::new("/").size(TextSize::Large).color(Color::Muted))
             .child(
                 Text::new(title)
@@ -258,30 +264,20 @@ impl Render for SettingsView {
             };
             ("Search".into(), results, body)
         } else {
-            let tab = (self.category == Category::Providers)
-                .then(|| providers::selected(self.provider.as_ref(), cx))
-                .flatten();
-            let items = match &tab {
-                Some(tab) => providers::tab_items(tab, cx),
-                None => self.category.items(cx),
+            let body = match self.category {
+                Category::Providers => {
+                    let toggle = cx.listener(|this, id: &HarnessId, _, cx| {
+                        if !this.expanded.remove(id) {
+                            this.expanded.insert(id.clone());
+                        }
+                        cx.notify();
+                    });
+                    providers::agents(&self.expanded, toggle, cx)
+                }
+                category => blocks(&category.items(cx), cx),
             };
-            (self.category.label().into(), None, blocks(&items, cx))
+            (self.category.label().into(), None, body)
         };
-        let tabs = (!searching && self.category == Category::Providers)
-            .then(|| providers::selected(self.provider.as_ref(), cx))
-            .flatten()
-            .map(|selected| {
-                let select = cx.listener(|this, id: &HarnessId, _, cx| {
-                    this.provider = Some(id.clone());
-                    this.scroll.set_offset(Default::default());
-                    cx.notify();
-                });
-                div()
-                    .flex_none()
-                    .px(CONTENT_PADDING)
-                    .pb(px(20.))
-                    .child(providers::tab_bar(&selected, select, cx))
-            });
 
         let colors = cx.theme().colors.clone();
         let content = div()
@@ -294,7 +290,6 @@ impl Render for SettingsView {
             .bg(colors.bg)
             .rounded_r(RADIUS)
             .child(self.header(title, results))
-            .children(tabs)
             .child(
                 div()
                     .relative()

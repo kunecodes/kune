@@ -10,6 +10,7 @@ use gpui::{
 };
 use model_picker::harness_mark;
 use protocol::{DeviceId, HarnessActivity, HarnessId, HarnessInfo};
+use settings::Settings;
 use theme::ActiveTheme;
 use ui::{Button, ButtonSize, ButtonVariant, Color, IconName, IconPosition, Text, TextSize};
 
@@ -50,7 +51,9 @@ pub(crate) fn updates(
     cx: &App,
 ) -> Option<AnyElement> {
     let store = client.host_store();
+    let settings = cx.settings();
     let outdated: Vec<(&HarnessInfo, &str)> = (store.read(cx).harnesses().iter())
+        .filter(|info| settings.harness_enabled(info.id.as_str()))
         .filter_map(|info| Some((info, info.update_available()?)))
         .collect();
     let updating: Vec<&str> = (outdated.iter())

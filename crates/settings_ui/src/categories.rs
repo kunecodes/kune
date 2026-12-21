@@ -982,14 +982,16 @@ fn follow_up_row(cx: &App) -> AnyElement {
 const TEXT_MODEL_LABEL: &str = "Text generation";
 const TEXT_MODEL_DESCRIPTION: &str = "Writes titles, commit messages and other short text";
 
-// The saved harness while the host still offers it, else the default one.
+// The saved harness while the host still offers it and it's on, else the default one.
 fn text_model_row(cx: &App) -> AnyElement {
     let saved = cx.settings().text_generation_model.clone();
     let host = Client::local(cx).host_store().read(cx);
+    let enabled = |id: &str| cx.settings().harness_enabled(id);
     let harness = (saved.as_ref())
+        .filter(|saved| enabled(&saved.harness))
         .and_then(|saved| host.harness(&HarnessId::new(saved.harness.clone())))
         .or_else(|| host.harness(&HarnessId::new(cx.settings().default_harness.clone())))
-        .filter(|harness| !harness.models.is_empty())
+        .filter(|harness| !harness.models.is_empty() && enabled(harness.id.as_str()))
         .cloned();
     let modified = saved.is_some();
     let reset = |cx: &mut App| cx.update_settings(|settings| settings.text_generation_model = None);
@@ -1011,7 +1013,7 @@ fn text_model_row(cx: &App) -> AnyElement {
     };
     let harness_id = harness.id.clone();
     let harnesses = (host.harnesses().iter())
-        .filter(|harness| harness.available)
+        .filter(|harness| harness.available && cx.settings().harness_enabled(harness.id.as_str()))
         .cloned()
         .collect();
     setting_row(

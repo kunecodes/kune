@@ -1,22 +1,30 @@
-use std::{path::Path, rc::Rc};
+use std::{
+    cell::Cell, collections::HashSet, f32::consts::FRAC_PI_2, path::Path, rc::Rc, time::Duration,
+};
 
 use client::{Client, ClientError};
 use gpui::{
     AnyElement, App, AppContext, Context, Entity, FontWeight, InteractiveElement, IntoElement,
-    ParentElement, PathPromptOptions, RenderOnce, SharedString, StatefulInteractiveElement, Styled,
-    Subscription, TaskExt, Window, div, prelude::FluentBuilder, px,
+    ParentElement, PathPromptOptions, Pixels, RenderOnce, SharedString, StatefulInteractiveElement,
+    Styled, Subscription, TaskExt, Transformation, Window, canvas, div, ease_out_quint,
+    prelude::FluentBuilder, px, radians,
 };
 use model_picker::harness_mark;
 use protocol::{HarnessActivity, HarnessId, HarnessInfo};
 use settings::{AutoCompact, IdleCompact, Settings};
 use theme::ActiveTheme;
 use ui::{
-    Button, ButtonSize, ButtonVariant, Color, Icon, IconName, IconSize, InputSize, Select,
-    SelectOption, Spinner, Text, TextInput, TextInputEvent, TextSize, Tooltip, TooltipExt,
+    Button, ButtonSize, ButtonVariant, Color, Divider, Icon, IconName, IconSize, InputSize,
+    Presence, Select, SelectOption, Spinner, Switch, Text, TextInput, TextInputEvent, TextSize,
+    Tooltip, TooltipExt, inert,
 };
 
-use crate::categories::{
-    CONTROL_WIDTH, Item, ResetDot, display_path, empty_state, row_with_reset, setting_row,
+use crate::{
+    categories::{
+        CONTROL_WIDTH, Item, ROW_MIN_HEIGHT, ResetDot, display_path, empty_state, row_with_reset,
+        setting_row,
+    },
+    view::CARD_PADDING,
 };
 
 pub(crate) fn refresh(harness: Option<HarnessId>, cx: &App) {
@@ -42,100 +50,360 @@ pub(crate) fn items(cx: &App) -> Vec<Item> {
         .collect()
 }
 
-// The tab to show: the one picked while the host still has it, else the first.
-pub(crate) fn selected(picked: Option<&HarnessId>, cx: &App) -> Option<HarnessId> {
-    let host = Client::local(cx).host_store().read(cx);
-    let harnesses = host.harnesses();
-    (harnesses.iter())
-        .find(|harness| Some(&harness.id) == picked)
-        .or(harnesses.first())
-        .map(|harness| harness.id.clone())
-}
-
-pub(crate) fn tab_items(id: &HarnessId, cx: &App) -> Vec<Item> {
-    match harness(id, cx) {
-        Some(harness) => harness_items(&harness, true),
-        None => Vec::new(),
-    }
-}
-
-pub(crate) fn tab_bar(
-    selected: &HarnessId,
-    on_select: impl Fn(&HarnessId, &mut Window, &mut App) + 'static,
+// The Providers page: one card listing every agent, each opening onto its settings.
+pub(crate) fn agents(
+    expanded: &HashSet<HarnessId>,
+    on_toggle: impl Fn(&HarnessId, &mut Window, &mut App) + 'static,
     cx: &App,
 ) -> AnyElement {
     let colors = cx.theme().colors.clone();
-    let on_select = Rc::new(on_select);
     let host = Client::local(cx).host_store().read(cx);
-    let tabs = host.harnesses().iter().map(|info| {
-        let is_selected = info.id == *selected;
-        let color = if is_selected {
-            Color::Default
-        } else {
-            Color::Muted
-        };
-        let hover = colors.hover;
-        let tooltip = match (status(info), &info.version) {
-            (Some((label, _)), Some(version)) => format!("{label} · {version}"),
-            (Some((label, _)), None) => label.to_owned(),
-            (None, _) => "Checking…".to_owned(),
-        };
-        let marker = if busy(info) || info.status.activity == Some(HarnessActivity::Checking) {
-            Some(
-                Spinner::new()
-                    .size(IconSize::XSmall)
-                    .color(Color::Muted)
-                    .into_any_element(),
-            )
-        } else {
-            status(info)
-                .filter(|(_, color)| *color != Color::Muted)
-                .map(|(_, color)| {
-                    (div().size(px(6.)).rounded_full().bg(color.hsla(cx))).into_any_element()
-                })
-        };
-        let id = info.id.clone();
-        let on_select = on_select.clone();
-        div()
-            .id(element_id("tab", &info.id))
-            .h(px(30.))
-            .flex_none()
-            .px(px(12.))
-            .flex()
-            .items_center()
-            .gap(px(8.))
-            .rounded(px(6.))
-            .cursor_pointer()
-            .map(|tab| {
-                if is_selected {
-                    tab.bg(hover)
-                } else {
-                    tab.hover(move |style| style.bg(hover.opacity(0.6)))
-                }
-            })
-            .child(harness_mark(&info.id))
-            .child(
-                Text::new(info.name.clone())
-                    .weight(FontWeight::MEDIUM)
-                    .color(color),
-            )
-            .children(marker)
-            .with_tooltip(Tooltip::new(tooltip))
-            .on_click(move |_, window, cx| on_select(&id, window, cx))
-    });
+    let harnesses = host.harnesses();
+    let checking =
+        (harnesses.iter()).any(|info| info.status.activity == Some(HarnessActivity::Checking));
+    let heading = div()
+        .h(px(24.))
+        .px(px(2.))
+        .flex()
+        .items_center()
+        .justify_between()
+        .child(
+            Text::new("Agents")
+                .size(TextSize::Small)
+                .weight(FontWeight::SEMIBOLD)
+                .color(Color::Muted),
+        )
+        .child(
+            Button::new("settings-refresh-agents")
+                .label("Refresh status")
+                .icon(IconName::Refresh)
+                .variant(ButtonVariant::Ghost)
+                .size(ButtonSize::Small)
+                .loading(checking)
+                .disabled(checking || harnesses.iter().any(busy))
+                .on_click(|_, _, cx| refresh(None, cx)),
+        );
+
+    let on_toggle = Rc::new(on_toggle);
+    let last = harnesses.len().saturating_sub(1);
+    let mut rows = Vec::new();
+    for (i, info) in harnesses.iter().enumerate() {
+        if i > 0 {
+            rows.push(Divider::horizontal().into_any_element());
+        }
+        rows.push(
+            Agent {
+                info: info.clone(),
+                open: expanded.contains(&info.id),
+                first: i == 0,
+                last: i == last,
+                on_toggle: on_toggle.clone(),
+            }
+            .into_any_element(),
+        );
+    }
+    if rows.is_empty() {
+        rows.push(
+            div()
+                .px(CARD_PADDING)
+                .child(empty_state(
+                    IconName::Plug,
+                    "No providers",
+                    "Kune hasn't heard from its host yet",
+                    cx,
+                ))
+                .into_any_element(),
+        );
+    }
+
     div()
         .flex()
+        .flex_col()
+        .gap(px(10.))
+        .child(heading)
         .child(
             div()
                 .flex()
-                .flex_wrap()
-                .gap(px(2.))
-                .p(px(3.))
-                .rounded(px(9.))
+                .flex_col()
+                .rounded(px(10.))
                 .bg(colors.surface)
                 .border_1()
                 .border_color(colors.border)
-                .children(tabs),
+                .children(rows),
+        )
+        .into_any_element()
+}
+
+type OnToggle = Rc<dyn Fn(&HarnessId, &mut Window, &mut App)>;
+
+const CARD_RADIUS: Pixels = px(9.);
+const MARK_SIZE: Pixels = px(20.);
+const MARK_GAP: Pixels = px(12.);
+// As long as a thread's folds take.
+const FOLD: Duration = Duration::from_millis(180);
+
+// An agent's row and the settings it opens onto.
+#[derive(IntoElement)]
+struct Agent {
+    info: HarnessInfo,
+    open: bool,
+    first: bool,
+    last: bool,
+    on_toggle: OnToggle,
+}
+
+struct AgentFold {
+    presence: Presence,
+    // The settings' whole height, from the last frame that drew them.
+    height: Rc<Cell<Pixels>>,
+}
+
+impl RenderOnce for Agent {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let open = self.open;
+        let fold = window.use_keyed_state(element_id("agent-fold", &self.info.id), cx, |_, _| {
+            let mut presence = Presence::with_timing(FOLD, FOLD, |t| ease_out_quint()(t));
+            // One that's already open when the page shows doesn't open again.
+            presence.snap(open);
+            AgentFold {
+                presence,
+                height: Rc::default(),
+            }
+        });
+        let (shown, height) = fold.update(cx, |fold, cx| {
+            (fold.presence.step(open, window, cx), fold.height.clone())
+        });
+        let settings = (open || shown > 0.)
+            .then(|| agent_settings(&self.info, open, shown, height, self.last, cx));
+        div()
+            .flex()
+            .flex_col()
+            .child(agent_row(
+                &self.info,
+                shown,
+                self.first,
+                self.last,
+                self.on_toggle,
+                cx,
+            ))
+            .children(settings)
+    }
+}
+
+fn agent_row(
+    info: &HarnessInfo,
+    shown: f32,
+    first: bool,
+    last: bool,
+    on_toggle: OnToggle,
+    cx: &App,
+) -> AnyElement {
+    let colors = cx.theme().colors.clone();
+    let hover = colors.hover;
+    let enabled = cx.settings().harness_enabled(info.id.as_str());
+    let summary = match enabled {
+        true => summary(info),
+        false => "Disabled".into(),
+    };
+    let checking = info.status.activity == Some(HarnessActivity::Checking);
+    let spinner = busy(info).then(|| Spinner::new().size(IconSize::XSmall).color(Color::Muted));
+    let update = (enabled && info.update_available().is_some()).then(|| {
+        let id = info.id.clone();
+        keep_click(element_id("agent-update-wrap", &info.id)).child(
+            Button::new(element_id("agent-update", &info.id))
+                .label("Update")
+                .icon(IconName::Download)
+                .variant(ButtonVariant::Outline)
+                .size(ButtonSize::Small)
+                .disabled(busy(info))
+                .on_click(move |_, _, cx| {
+                    (Client::local(cx).update_harness(id.clone(), cx)).detach_and_log_err(cx)
+                }),
+        )
+    });
+    let switch = {
+        let key = info.id.as_str().to_owned();
+        keep_click(element_id("agent-switch-wrap", &info.id)).child(
+            Switch::new(element_id("agent-switch", &info.id))
+                .checked(enabled)
+                .on_change(move |on, _, cx| {
+                    cx.update_settings(|settings| settings.set_harness_enabled(&key, on))
+                }),
+        )
+    };
+    let id = info.id.clone();
+    div()
+        .id(element_id("agent", &info.id))
+        .min_h(ROW_MIN_HEIGHT)
+        .px(CARD_PADDING)
+        .py(px(10.))
+        .flex()
+        .items_center()
+        .gap(MARK_GAP)
+        .when(!checking, |row| {
+            row.cursor_pointer()
+                .hover(move |style| style.bg(hover.opacity(0.5)))
+                .on_click(move |_, window, cx| on_toggle(&id, window, cx))
+        })
+        .when(first, |row| row.rounded_t(CARD_RADIUS))
+        .when(last && shown == 0., |row| row.rounded_b(CARD_RADIUS))
+        .child(
+            div()
+                .size(MARK_SIZE)
+                .flex_none()
+                .flex()
+                .items_center()
+                .justify_center()
+                .when(!enabled, |this| this.opacity(0.5))
+                .child(harness_mark(&info.id).icon_size(IconSize::Large)),
+        )
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .flex()
+                .flex_col()
+                .gap(px(3.))
+                .child(
+                    Text::new(info.name.clone())
+                        .weight(FontWeight::MEDIUM)
+                        .color(if enabled {
+                            Color::Default
+                        } else {
+                            Color::Muted
+                        }),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(px(6.))
+                        .children(spinner)
+                        .child(
+                            div().flex_1().min_w_0().child(
+                                Text::new(summary)
+                                    .size(TextSize::Small)
+                                    .color(Color::Muted)
+                                    .truncate(true),
+                            ),
+                        ),
+                ),
+        )
+        .children(update)
+        .child(switch)
+        .child(
+            div().when(checking, |this| this.opacity(0.4)).child(
+                Icon::new(IconName::ChevronRight)
+                    .icon_size(IconSize::Small)
+                    .color(Color::Muted)
+                    .transform(Transformation::rotate(radians(FRAC_PI_2 * shown))),
+            ),
+        )
+        .into_any_element()
+}
+
+// Holds a control inside a clickable row; `ui`'s controls let the click reach the row.
+fn keep_click(id: SharedString) -> gpui::Stateful<gpui::Div> {
+    div()
+        .id(id)
+        .flex_none()
+        .on_click(|_, _, cx| cx.stop_propagation())
+}
+
+// The status, then the version: "Connected · Current 2.1.3", "Update available · 2.1.3 → 2.2.0".
+fn summary(info: &HarnessInfo) -> SharedString {
+    let Some((label, _)) = status(info) else {
+        return "Checking…".into();
+    };
+    let version = match (&info.version, info.update_available()) {
+        _ if !info.available => None,
+        (Some(version), Some(latest)) => Some(format!("{version} → {latest}")),
+        (Some(version), None) if info.status.latest_version.is_some() => {
+            Some(format!("Current {version}"))
+        }
+        (Some(version), None) => Some(version.clone()),
+        (None, _) => None,
+    };
+    let text = match version {
+        Some(version) => format!("{label} · {version}"),
+        None => label.to_owned(),
+    };
+    text.into()
+}
+
+// Cut to `shown` of their height, and laid out whole underneath to measure it.
+fn agent_settings(
+    info: &HarnessInfo,
+    open: bool,
+    shown: f32,
+    height: Rc<Cell<Pixels>>,
+    last: bool,
+    cx: &App,
+) -> AnyElement {
+    let colors = cx.theme().colors.clone();
+    let mut children = Vec::new();
+    if let Some(error) = info.status.error.clone() {
+        children.push(
+            div()
+                .pt(px(12.))
+                .flex()
+                .items_start()
+                .gap(px(6.))
+                .child(
+                    div().pt(px(2.)).child(
+                        Icon::new(IconName::Danger)
+                            .icon_size(IconSize::XSmall)
+                            .color(Color::Danger),
+                    ),
+                )
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .child(Text::new(error).size(TextSize::Small).color(Color::Danger)),
+                )
+                .into_any_element(),
+        );
+    }
+    for (i, item) in settings_items(info).iter().enumerate() {
+        if i > 0 {
+            children.push(Divider::horizontal().into_any_element());
+        }
+        children.push((item.row)(cx));
+    }
+    let border = px(1.);
+    let cut = (shown < 1.).then(|| (height.get() + border) * shown);
+    let measure = canvas(
+        move |bounds, _, _| height.set(bounds.size.height),
+        |_, _, _, _| {},
+    )
+    .absolute()
+    .top_0()
+    .left_0()
+    .size_full();
+    let content = div()
+        .flex()
+        .flex_col()
+        .pl(CARD_PADDING + MARK_SIZE + MARK_GAP)
+        .pr(CARD_PADDING)
+        .children(children);
+    div()
+        .relative()
+        .w_full()
+        .bg(colors.bg.opacity(0.5))
+        .border_t(border)
+        .border_color(colors.border)
+        .when(last, |this| this.rounded_b(CARD_RADIUS))
+        .when_some(cut, |this, cut| this.h(cut).overflow_hidden())
+        .child(
+            div()
+                .relative()
+                .w_full()
+                .when(cut.is_some(), |this| {
+                    this.absolute().top_0().left_0().opacity(shown)
+                })
+                .child(inert(content, !open))
+                .child(measure),
         )
         .into_any_element()
 }
@@ -150,6 +418,13 @@ fn harness_items(harness: &HarnessInfo, first: bool) -> Vec<Item> {
     );
     header.standalone = true;
     let mut items = vec![header];
+    items.extend(settings_items(harness));
+    items
+}
+
+fn settings_items(harness: &HarnessInfo) -> Vec<Item> {
+    let id = harness.id.clone();
+    let mut items = Vec::new();
     items.push(item_for(
         "Account",
         &[
@@ -306,7 +581,7 @@ fn status(info: &HarnessInfo) -> Option<(&'static str, Color)> {
     if info.update_available().is_some() {
         return Some(("Update available", Color::Info));
     }
-    Some(("Ready", Color::Success))
+    Some(("Connected", Color::Success))
 }
 
 fn status_pill(info: &HarnessInfo, cx: &App) -> Option<AnyElement> {

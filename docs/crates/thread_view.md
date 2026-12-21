@@ -162,7 +162,7 @@ Sending and drafts:
 - Nor does it start one for a draft that will copy another thread's conversation (the same model, in the same folder), since an agent started without it would be thrown away.
 - A draft that continues a thread is kept in `Drafts` even with nothing written, or reopening its tab would lose what it continues. `Drafts::summary` leaves it out of lists until something is.
 - Moving a draft to another project drops what it continues.
-- A picked model, effort or access becomes the default for new drafts, and so does a harness picked in a draft, but not one picked in a thread. `draft_harness` stands in for one that isn't installed.
+- A picked model, effort or access becomes the default for new drafts, and so does a harness picked in a draft, but not one picked in a thread. `draft_harness` stands in for one that isn't installed or is turned off.
 - Pasted bitmaps become PNG: models don't take BMP.
 - A host never checks its harnesses for updates by itself. Drafts ask it to, at most every `CHECK_EVERY`, as a check runs every CLI.
 
