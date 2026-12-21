@@ -1446,7 +1446,7 @@ fn chip(
             .icon_size(IconSize::XSmall)
             .color(Color::Muted)
     };
-    let device = (enabled && !props.client.is_local()).then(|| props.client.host().name.clone());
+    let device = (!props.client.is_local()).then(|| props.client.host().name.clone());
     // A thread's own root is its worktree.
     let branch_icon = match worktree || props.root.thread_id.is_some() {
         true => IconName::Worktree,

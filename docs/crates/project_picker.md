@@ -1,6 +1,6 @@
 # project_picker
 
-The composer's chip with a thread's project and branch, and a draft's card to change the device, project, checkout (the folder itself or a new worktree) and branch. Built by `ThreadView::project_picker` in [`thread_view`](thread_view.md), which owns what the picks change.
+The composer's chip with a thread's project and branch, and its device when it's another one, and a draft's card to change the device, project, checkout (the folder itself or a new worktree) and branch. Built by `ThreadView::project_picker` in [`thread_view`](thread_view.md), which owns what the picks change.
 
 ## Map
 

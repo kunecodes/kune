@@ -3831,26 +3831,7 @@ impl ThreadView {
                 .px(px(16.))
                 .gap(px(8.))
                 .child(crate::status::thread_icon(Some(&harness)))
-                .child(div().flex_1().min_w_0().child(title))
-                .when(!self.client.is_local(), |this| {
-                    this.child(
-                        div()
-                            .flex_none()
-                            .flex()
-                            .items_center()
-                            .gap(px(4.))
-                            .child(
-                                Icon::new(IconName::Devices)
-                                    .icon_size(IconSize::XSmall)
-                                    .color(Color::Muted),
-                            )
-                            .child(
-                                Text::new(self.client.host().name.clone())
-                                    .size(TextSize::XSmall)
-                                    .color(Color::Muted),
-                            ),
-                    )
-                }),
+                .child(div().flex_1().min_w_0().child(title)),
         )
     }
 
