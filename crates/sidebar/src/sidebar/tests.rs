@@ -485,7 +485,7 @@ async fn cleanup_archives_what_has_been_inactive(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
-async fn a_draft_is_at_new_thread_in_its_project(cx: &mut TestAppContext) {
+async fn a_blank_draft_selects_no_row_but_its_project(cx: &mut TestAppContext) {
     let (f, cx) = setup(cx).await;
     let other = f.projects[1];
     let thread = f.threads[0];
@@ -493,12 +493,11 @@ async fn a_draft_is_at_new_thread_in_its_project(cx: &mut TestAppContext) {
         this.click(Row::Thread(thread), window, cx)
     });
     f.sidebar.read_with(cx, |this, cx| {
-        assert!(!this.on_draft(cx));
+        assert_eq!(this.selected, Some(Row::Thread(thread)));
         assert_eq!(this.selected_project(cx), Some(f.projects[0]));
     });
     f.update(cx, |this, window, cx| this.new_thread(other, window, cx));
     f.sidebar.read_with(cx, |this, cx| {
-        assert!(this.on_draft(cx));
         assert_eq!(this.selected, None);
         assert_eq!(this.selected_project(cx), Some(other));
     });
@@ -542,7 +541,6 @@ async fn written_drafts_get_a_row_and_threads_a_mark(cx: &mut TestAppContext) {
     };
     f.sidebar.read_with(cx, |this, cx| {
         assert_eq!(this.selected, Some(Row::Draft(id)));
-        assert!(!this.on_draft(cx));
         assert_eq!(this.selected_project(cx), Some(project));
     });
 
@@ -565,7 +563,7 @@ async fn written_drafts_get_a_row_and_threads_a_mark(cx: &mut TestAppContext) {
     cx.run_until_parked();
     assert_eq!(drafts(cx), []);
     f.sidebar
-        .read_with(cx, |this, cx| assert!(this.on_draft(cx), "blank again"));
+        .read_with(cx, |this, _| assert_eq!(this.selected, None, "blank again"));
     f.host.shutdown().await;
 }
 

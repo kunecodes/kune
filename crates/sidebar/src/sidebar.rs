@@ -53,7 +53,7 @@ const SCROLL_EDGE: Pixels = px(28.);
 const PREVIEW_ROWS: usize = 8;
 const ROW_GROUP: &str = "sidebar-row";
 
-// A subagent is its thread's. A blank draft has no row: its place is the nav's "New thread".
+// A subagent is its thread's. A blank draft has no row.
 fn active_row(workspace: &Entity<Workspace>, cx: &App) -> Option<Row> {
     let workspace = workspace.read(cx);
     match workspace.active_location(cx)? {
@@ -126,7 +126,6 @@ pub struct NavItem {
     label: SharedString,
     icon: IconName,
     action: Box<dyn Action>,
-    opens_draft: bool,
 }
 
 impl NavItem {
@@ -135,14 +134,7 @@ impl NavItem {
             label: label.into(),
             icon,
             action: action.boxed_clone(),
-            opens_draft: false,
         }
-    }
-
-    // Highlighted while a blank draft is on screen.
-    pub fn opens_draft(mut self) -> Self {
-        self.opens_draft = true;
-        self
     }
 }
 
@@ -1764,14 +1756,8 @@ impl Sidebar {
         Some(self.controls(true, buttons).into_any_element())
     }
 
-    fn on_draft(&self, cx: &App) -> bool {
-        let location = Workspace::global(cx).read(cx).active_location(cx);
-        self.selected.is_none() && matches!(location, Some(Location::Draft(..)))
-    }
-
     fn nav(&self, colors: &ThemeColors, cx: &App) -> impl IntoElement {
-        let hover = colors.hover;
-        let on_draft = self.on_draft(cx);
+        let (hover, text) = (colors.hover, colors.text);
         div()
             .flex_none()
             .flex()
@@ -1784,6 +1770,7 @@ impl Sidebar {
                 let action = item.action.boxed_clone();
                 div()
                     .id(ElementId::NamedInteger("sidebar-nav".into(), ix as u64))
+                    .group(ROW_GROUP)
                     .h(px(row::ROW))
                     .flex_none()
                     .flex()
@@ -1792,27 +1779,34 @@ impl Sidebar {
                     .px(px(8.))
                     .rounded(px(6.))
                     .cursor_pointer()
-                    .map(|this| match on_draft && item.opens_draft {
-                        true => this.bg(hover),
-                        false => this.hover(move |style| style.bg(hover.opacity(0.6))),
-                    })
+                    .hover(move |style| style.bg(hover.opacity(0.6)))
                     .on_click(move |_, window, cx| window.dispatch_action(action.boxed_clone(), cx))
                     .child(icon_box(
                         Icon::new(item.icon)
                             .icon_size(IconSize::Small)
-                            .color(Color::Muted),
+                            .color(Color::Muted)
+                            .group_hover(ROW_GROUP, move |style| style.text_color(text)),
                     ))
                     .child(
-                        div().flex_1().min_w_0().child(
-                            Text::new(item.label.clone())
-                                .size(TextSize::Small)
-                                .truncate(true),
-                        ),
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .truncate()
+                            .text_size(TextSize::Small.px())
+                            .text_color(colors.muted)
+                            .group_hover(ROW_GROUP, move |style| style.text_color(text))
+                            .child(item.label.clone()),
                     )
                     .children(keymap::keys_for(item.action.as_ref(), cx).map(|keys| {
-                        Text::new(keys_text(&keys))
-                            .size(TextSize::XSmall)
-                            .color(Color::Muted)
+                        div()
+                            .flex_none()
+                            .invisible()
+                            .group_hover(ROW_GROUP, |style| style.visible())
+                            .child(
+                                Text::new(keys_text(&keys))
+                                    .size(TextSize::XSmall)
+                                    .color(Color::Muted),
+                            )
                     }))
             }))
     }
