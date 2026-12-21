@@ -10,7 +10,7 @@ Paths below are relative to `crates/`. Arrows point at what a crate depends on.
 
 ```text
 kune ─► app_shell ─► sidebar, command_palette, notifications ─► workspace ─► thread_view ─► client ─► protocol
- │          └──────► settings_ui ─► client, devices
+ │          └──────► settings_ui ─► account, client, devices
  ├────► devices ─► account, client, identity, remote ─► protocol
  └────► host ─► mcp, identity ─► protocol
           └───► git, file_search (no crates of ours)

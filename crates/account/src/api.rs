@@ -140,6 +140,14 @@ impl Api {
             .map(drop)
     }
 
+    pub fn delete_user(&self, access_token: &str) -> Result<(), AccountError> {
+        let request = self
+            .agent
+            .delete(format!("{}/api/me", self.base))
+            .header("Authorization", format!("Bearer {access_token}"));
+        self.read(request.call()).map(drop)
+    }
+
     // `{ name?, accepts_remote? }`; `accepts_remote` only for this device.
     pub fn update_device(
         &self,

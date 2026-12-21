@@ -57,6 +57,7 @@ pub struct Account {
     generation: u64,
     sign_in: Option<PendingSignIn>,
     refreshing: Option<Shared<Task<Result<String, AccountError>>>>,
+    deleting: bool,
     avatar: Option<Arc<Image>>,
     avatar_url: Option<String>,
     avatar_task: Option<Task<()>>,
@@ -126,6 +127,7 @@ impl Account {
             generation: 0,
             sign_in: None,
             refreshing: None,
+            deleting: false,
             avatar: None,
             avatar_url: None,
             avatar_task: None,
@@ -160,6 +162,10 @@ impl Account {
 
     pub fn error(&self) -> Option<&AccountError> {
         self.error.as_ref()
+    }
+
+    pub fn deleting(&self) -> bool {
+        self.deleting
     }
 
     pub fn server(&self) -> &str {
@@ -254,6 +260,50 @@ impl Account {
             forget(&path);
         })
         .detach();
+    }
+
+    // Deletes the account on the server, which signs out all its devices, then signs out here.
+    pub fn delete(&mut self, cx: &mut Context<Self>) {
+        if self.deleting || !matches!(self.state, AccountState::SignedIn(_)) {
+            return;
+        }
+        self.deleting = true;
+        let generation = self.generation;
+        let api = self.api.clone();
+        let token = self.access_token(cx);
+        cx.spawn(async move |this, cx| {
+            let result = match token.await {
+                Ok(token) => {
+                    cx.background_spawn(async move { api.delete_user(&token) })
+                        .await
+                }
+                Err(error) => Err(error),
+            };
+            this.update(cx, |this, cx| {
+                match &result {
+                    Ok(()) => Toast::new(ToastKind::Success, "Account deleted").show(cx),
+                    Err(error) => {
+                        tracing::warn!(%error, "couldn't delete the account");
+                        Toast::new(ToastKind::Error, "Couldn't delete your account")
+                            .description(error.to_string())
+                            .show(cx)
+                    }
+                };
+                if this.generation != generation {
+                    return;
+                }
+                this.deleting = false;
+                if result.is_ok() {
+                    let path = this.profile_path.clone();
+                    this.reset(cx);
+                    cx.background_spawn(async move { forget(&path) }).detach();
+                }
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+        cx.notify();
     }
 
     pub fn access_token(&mut self, cx: &mut Context<Self>) -> Task<Result<String, AccountError>> {
@@ -442,6 +492,7 @@ impl Account {
         self.generation += 1;
         self.session = None;
         self.refreshing = None;
+        self.deleting = false;
         self.state = AccountState::SignedOut;
         self.error = None;
         self.load_avatar(cx);
@@ -482,7 +533,7 @@ fn forget(path: &std::path::Path) {
     }
 }
 
-// GitHub serves any size; the rail shows it at most 32px on a 2x screen.
+// GitHub serves any size; the app shows it at most 32px on a 2x screen.
 fn avatar_size(url: &str) -> String {
     if url.starts_with("https://avatars.githubusercontent.com/") {
         let separator = if url.contains('?') { '&' } else { '?' };

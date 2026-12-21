@@ -42,7 +42,7 @@ const GROUPS: &[Group] = &[
     },
     Group {
         label: "Account",
-        categories: &[Category::Devices],
+        categories: &[Category::Account, Category::Devices],
         dev_only: false,
     },
     Group {
@@ -66,6 +66,7 @@ pub(crate) enum Category {
     Providers,
     Threads,
     Worktrees,
+    Account,
     Devices,
     Files,
 }
@@ -83,6 +84,7 @@ impl Category {
             Category::Providers => "Providers",
             Category::Threads => "Threads",
             Category::Worktrees => "Worktrees",
+            Category::Account => "Account",
             Category::Devices => "Devices",
             Category::Files => "Files",
         }
@@ -96,6 +98,7 @@ impl Category {
             Category::Providers => IconName::Plug,
             Category::Threads => IconName::ChatRound,
             Category::Worktrees => IconName::Worktree,
+            Category::Account => IconName::User,
             Category::Devices => IconName::Devices,
             Category::Files => IconName::Folder,
         }
@@ -273,6 +276,7 @@ impl Category {
                 .section("Timeline"),
             ],
             Category::Worktrees => crate::worktrees::items(),
+            Category::Account => crate::account::items(cx),
             Category::Devices => crate::devices::items(cx),
             Category::Files => vec![
                 Item::new(

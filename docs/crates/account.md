@@ -13,13 +13,13 @@ The optional Kune account on this device: browser sign-in to the [server](../ser
 | `src/store.rs` | The refresh token in the keychain, and `Profile` in `account.json` |
 | `src/error.rs` | `AccountError`; `is_rejected` means the server said no, not that it was unreachable |
 
-`Account` is read through `state`, `profile` and `avatar`. `devices` uses `access_token`, `update_device` and `remove_device`; the sidebar and settings dispatch the actions.
+`Account` is read through `state`, `profile`, `avatar` and `deleting`. `devices` uses `access_token`, `update_device` and `remove_device`; the rail's account menu dispatches the actions; settings' Account page calls `sign_in`, `sign_out` and `delete`.
 
 ## How it works
 
 - **Sign-in**: `Account::sign_in` → `Callback::bind` → the browser opens `/auth/desktop` → `Callback::wait` gets the code → `Api::exchange_code`, which also registers this device and its public key → `signed_in` stores the session. It waits on a thread of its own, since minutes of waiting would hold up a background executor thread; `cancel_sign_in` ends it.
 - **Tokens**: `access_token` returns the current token or joins the one running `refresh`.
-- **Ending**: `sign_out` tells the server in the background and forgets locally at once (`reset`).
+- **Ending**: `sign_out` tells the server in the background and forgets locally at once (`reset`). `delete` waits for the server first, and only then forgets.
 
 ## Gotchas
 

@@ -5,6 +5,7 @@ edition.workspace = true
 
 [dependencies]
 gpui.workspace = true
+account = { path = "../account" }
 client = { path = "../client" }
 devices = { path = "../devices" }
 keymap = { path = "../keymap" }

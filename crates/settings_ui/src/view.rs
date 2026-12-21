@@ -15,7 +15,7 @@ use ui::{
 use crate::{
     DismissHandler,
     categories::{Category, Item, groups},
-    providers,
+    devices, providers,
 };
 
 const SIDEBAR_WIDTH: Pixels = px(232.);
@@ -35,6 +35,7 @@ pub(crate) struct SettingsView {
     pub(crate) on_dismiss: Option<DismissHandler>,
     _search_changed: Subscription,
     _host_changed: Subscription,
+    _account_changed: Subscription,
     _devices_changed: Option<Subscription>,
 }
 
@@ -55,6 +56,8 @@ impl SettingsView {
         });
         let host_store = client::Client::local(cx).host_store();
         let _host_changed = cx.observe(&host_store, |_, _, cx| cx.notify());
+        let account = ::account::Account::global(cx);
+        let _account_changed = cx.observe(&account, |_, _, cx| cx.notify());
         let _devices_changed = ::devices::Devices::try_global(cx)
             .map(|devices| cx.observe(&devices, |_, _, cx| cx.notify()));
         Self {
@@ -66,6 +69,7 @@ impl SettingsView {
             on_dismiss: None,
             _search_changed,
             _host_changed,
+            _account_changed,
             _devices_changed,
         }
     }
@@ -274,6 +278,8 @@ impl Render for SettingsView {
                     });
                     providers::page(&self.expanded, toggle, cx)
                 }
+                Category::Devices => devices::signed_out_page(cx)
+                    .unwrap_or_else(|| blocks(&self.category.items(cx), cx)),
                 category => blocks(&category.items(cx), cx),
             };
             (self.category.label().into(), None, body)

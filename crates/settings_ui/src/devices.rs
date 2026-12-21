@@ -1,3 +1,4 @@
+use ::account::{Account, AccountState};
 use ::devices::{Devices, Pairing, platform_name};
 use gpui::{
     AnyElement, App, AppContext, Context, ElementId, Entity, Focusable, FontWeight, IntoElement,
@@ -15,6 +16,7 @@ use ui::{
 };
 
 use crate::{
+    account::{cancel_sign_in_button, sign_in_button},
     categories::{CONTROL_WIDTH, Item, empty_state, row_with_reset, setting_layout},
     providers::MARK_GAP,
     view::CARD_PADDING,
@@ -23,6 +25,9 @@ use crate::{
 const THIS_DEVICE: &str = "This device";
 const YOUR_DEVICES: &str = "Your devices";
 const CONTROLLERS: &str = "Can control this device";
+const SIGN_IN: &str = "Sign in to use your other devices";
+const SIGN_IN_WHY: &str =
+    "Work with the projects and threads on your other computers from this one";
 
 pub(crate) fn items(cx: &App) -> Vec<Item> {
     let Some(devices) = Devices::try_global(cx) else {
@@ -35,6 +40,14 @@ pub(crate) fn items(cx: &App) -> Vec<Item> {
             )
         })];
     };
+    if Account::global(cx).read(cx).profile().is_none() {
+        return vec![item(
+            SIGN_IN,
+            None,
+            &["log in", "remote", "connect", "pair", "computer"],
+            sign_in_row,
+        )];
+    }
     let devices = devices.read(cx);
     let this = devices.id();
     let words = keywords(&[
@@ -48,7 +61,6 @@ pub(crate) fn items(cx: &App) -> Vec<Item> {
         "connected",
         "online",
         "offline",
-        "sign in",
     ]);
     let mut items = vec![
         Item::build(devices.name().to_owned(), words, move |_| {
@@ -131,6 +143,65 @@ fn ago(at: Timestamp) -> String {
     relative_time_long(at.0, Timestamp::now().0)
 }
 
+// The title, description and button to sign in with, or to cancel while that's going on.
+fn sign_in_parts(cx: &App) -> (&'static str, &'static str, Button) {
+    match Account::global(cx).read(cx).state() {
+        AccountState::SigningIn => (
+            "Signing in",
+            "Continue in your browser",
+            cancel_sign_in_button("settings-devices-cancel-sign-in"),
+        ),
+        _ => (
+            SIGN_IN,
+            SIGN_IN_WHY,
+            sign_in_button("settings-devices-sign-in"),
+        ),
+    }
+}
+
+// The whole page while signed out. A search shows `sign_in_row` instead.
+pub(crate) fn signed_out_page(cx: &App) -> Option<AnyElement> {
+    if Devices::try_global(cx).is_none() || Account::global(cx).read(cx).profile().is_some() {
+        return None;
+    }
+    let (title, description, button) = sign_in_parts(cx);
+    let page = div()
+        .size_full()
+        .flex()
+        .flex_col()
+        .items_center()
+        .justify_center()
+        .child(
+            Icon::new(IconName::Devices)
+                .size(px(48.))
+                .color(Color::Muted),
+        )
+        .child(
+            div().mt(px(20.)).child(
+                Text::new(title)
+                    .size(TextSize::XLarge)
+                    .weight(FontWeight::SEMIBOLD),
+            ),
+        )
+        .child(
+            div()
+                .mt(px(6.))
+                .child(Text::new(description).color(Color::Muted)),
+        )
+        .child(div().mt(px(20.)).child(button.size(ButtonSize::Large)));
+    Some(page.into_any_element())
+}
+
+fn sign_in_row(cx: &App) -> AnyElement {
+    let (title, description, button) = sign_in_parts(cx);
+    row_with_reset(
+        title.into(),
+        (description.into(), Color::Muted),
+        None,
+        button,
+    )
+}
+
 fn no_other_devices() -> AnyElement {
     div()
         .py(CARD_PADDING)
@@ -200,7 +271,7 @@ fn this_device_row(devices: &Devices, edit: Entity<RowEdit>) -> AnyElement {
     let name = devices.name().to_owned();
     let status = devices.status();
     let (text, color) = match status {
-        None => ("Sign in to use your other devices", Color::Muted),
+        None => ("Couldn't connect to Kune", Color::Warning),
         Some(LinkStatus::Ready) => ("Online", Color::Muted),
         Some(LinkStatus::Connecting { attempt: 0 }) => ("Connecting…", Color::Muted),
         Some(LinkStatus::Connecting { .. }) => ("Can't reach Kune · Retrying…", Color::Warning),
@@ -212,7 +283,7 @@ fn this_device_row(devices: &Devices, edit: Entity<RowEdit>) -> AnyElement {
         Some(LinkStatus::Incompatible) => ("Update Kune to use your devices", Color::Warning),
     };
     let description = format!("{} · {text}", platform_name(std::env::consts::OS));
-    // The account keeps the name, so there's nothing to rename while signed out.
+    // The account keeps the name, so it can't be changed without a link.
     let rename = devices.link_state().is_some().then(|| {
         let name = name.clone();
         Button::new(element_id("rename", id))

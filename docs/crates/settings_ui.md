@@ -1,6 +1,6 @@
 # settings_ui
 
-The settings dialog: categories on the left, rows on the right, one search over all. It edits [`settings`](settings.md), shortcuts, the local host's agents and devices. It's apart from `settings`, which sits below `theme` and `ui` and can't render.
+The settings dialog: categories on the left, rows on the right, one search over all. It edits [`settings`](settings.md), shortcuts, the local host's agents, the account and devices. It's apart from `settings`, which sits below `theme` and `ui` and can't render.
 
 ## Map
 
@@ -9,6 +9,7 @@ The settings dialog: categories on the left, rows on the right, one search over 
 - `src/view.rs`: `SettingsView`: sidebar, search, and `blocks`, which groups items into cards.
 - `src/providers.rs`: Providers: `page`, made of `agents` and `usage` (the "Usage" card under it). `agents`: the "Agents" card listing every `Agent` (`agent_row`, `summary`), each with its on/off switch (`disabled_harnesses`) and expanding, animated by its `AgentFold`, onto its settings (`agent_settings`: account, version, binary, compaction). `SignInPanel` for the sign-in's code.
 - `src/worktrees.rs`: Worktrees, and `TextSetting`, a text field saved as it's typed.
+- `src/account.rs`: Account: who's signed in (`profile_row`), signing in and out, and deleting the account (`DeleteRow`).
 - `src/devices.rs`: Devices: this device's name, pairing, trust, and who may connect.
 
 ## How it works
@@ -23,7 +24,9 @@ The settings dialog: categories on the left, rows on the right, one search over 
 
 **Compaction.** `auto_compact_row` offers points that make sense for the agent (`compact_points`), and "Never" only where the CLI can turn it off. `idle_compact_row` is Claude Code's alone: only it says how long its cache lasts.
 
-**Devices** shows [`devices`](devices.md)' state: `state` sorts a device into pairing, paired or other. Only the rows under "Your devices" have an icon (`other_device_row`), dimmed while the device is offline. `DeviceRow` draws this device too (`this_device_row`, with the link's status in its description), so they share one `RowEdit` and only one row is edited at a time. "Can control this device" shows only once a device is approved. Accepting a request from another device is the shell's `approval_dialog`, not here.
+**Account** follows [`account`](account.md)'s `AccountState`, with its own rows for each state. The name and picture are read-only. `Account` does the work, so closing the dialog doesn't interrupt a deletion.
+
+**Devices** is only a way to sign in without an account: `signed_out_page` replaces the cards, and a search finds `sign_in_row`. Signed in, it shows [`devices`](devices.md)' state: `state` sorts a device into pairing, paired or other. Only the rows under "Your devices" have an icon (`other_device_row`), dimmed while the device is offline. `DeviceRow` draws this device too (`this_device_row`, with the link's status in its description), so they share one `RowEdit` and only one row is edited at a time. "Can control this device" shows only once a device is approved. Accepting a request from another device is the shell's `approval_dialog`, not here.
 
 ## Changing things
 
