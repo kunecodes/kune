@@ -11,7 +11,7 @@ The window's layout and the actions that work wherever focus is. `AppShell` is t
 - `src/category.rs`: `Category`, what the rail switches between. Only `Threads` exists.
 - `src/workbench.rs`: `Workbench`: left sidebar, center, right sidebar and file tree, with their widths and open state.
 - `src/layout.rs`: `Layout::fit`: which of those panels fit in the window, and how wide.
-- `src/right_sidebar.rs`: `RightSidebar`, its tabs, strip and drag and drop. `src/right_sidebar/panel.rs`: `PanelKind`, `mock_content`.
+- `src/right_sidebar.rs`: `RightSidebar`, its tabs, strip and drag and drop. `src/right_sidebar/panel.rs`: `PanelKind`, what a tab can be.
 - `src/file_tree.rs`: `FileTree`, its search, menus and inline edits.
 - `src/welcome.rs`: `Welcome`, the first run's screen: `agent_row` by `Readiness`, `install` (each agent's install command), `folder_row`, `start`.
 - `src/connection.rs`: `ConnectionToast`. `src/approval.rs`: `approval_dialog`, for a device asking to pair.
@@ -28,7 +28,7 @@ The sidebar itself is in [`sidebar`](sidebar.md), the center in [`workspace`](wo
 
 **Narrow windows.** The center keeps `CENTER_MIN`. `Workbench::layout` gives `Layout::fit` the open panels: short of room they first shrink toward their `min`, then hide, starting with the one opened longest ago (`Workbench::recent`). A hidden panel is still open: its state and saved width stay, and it comes back when there's room. So what's on screen is `Workbench::shows`, not the open flags; the top bar's buttons and `Workbench::toggle` go by it, and toggling a hidden panel brings it forward, hiding others instead. Dragging one panel saves the others at the widths they're drawn at (`Workbench::resize`).
 
-**Right sidebar.** `open`, `activate`, `close` and `move_tab` change a list of `PanelTab`s, which hold only an ID, a kind and a number. Every kind (Changes, Files, Terminal, Browser) is still a mock: `render` draws `mock_content` for all of them. The real file tree is the separate panel right of it.
+**Right sidebar.** `open`, `activate`, `close` and `move_tab` change a list of `PanelTab`s, which hold only an ID, a kind and a number. Terminal is the only kind, and `render` draws it empty: there's no terminal behind it yet. `RightSidebar::new` drops saved tabs of a kind that doesn't exist. The file tree is the separate panel right of it.
 
 **File tree**, for the active tab's worktree or project:
 
@@ -58,7 +58,7 @@ The mark (`ui`'s `MarkProgress`) is the progress: its left half is the agent, it
 ## Changing things
 
 - **A shell-wide action**: add it to `actions!` and to the `keymap::register` call in `lib.rs`, then a handler and its `.on_action` in `AppShell::render`. The palette and the Keyboard settings page pick it up. A new group name falls back to a generic icon in the palette (`command_entry` in `crates/command_palette/src/entries.rs`). For a button, dispatch the action and use `tooltip` from `lib.rs`, which shows the current shortcut.
-- **A right sidebar panel**: a `PanelKind` variant, its arms and `PanelKind::ALL`; `DEFAULT_TABS` if it starts open. For real content, replace the `mock_content` call in `RightSidebar::render` with a match on the kind. A panel with state needs an entity kept on its `PanelTab`, made in `push`. To follow the active tab, do as `FileTree` does.
+- **A right sidebar panel**: a `PanelKind` variant, its arms and `PanelKind::ALL`; `DEFAULT_TABS` if it starts open. Its content goes in the match on the kind in `RightSidebar::render`. A panel with state needs an entity kept on its `PanelTab`, made in `push`. To follow the active tab, do as `FileTree` does.
 - **A panel in the workbench**: a `Panel` variant, its arms in `workbench.rs`, its place in `Workbench::recent`, and a `self.panel` call in `Workbench::render`.
 - **A category**: a `Category` variant, its arms and `ALL`, a `Show…` action handled in `AppShell::render`, and its arm in `Workbench::render`. `ShowThreads` isn't a keymap command while it's the only one.
 - **Saved layout state**: a field on `WorkbenchState`, read in `Workbench::new`, written in `Workbench::save`.

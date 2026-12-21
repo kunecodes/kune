@@ -17,7 +17,7 @@ pub use panel::PanelKind;
 use crate::CloseTab;
 
 const CONTEXT: &str = "RightSidebar";
-const DEFAULT_TABS: &[PanelKind] = &[PanelKind::Changes, PanelKind::Files, PanelKind::Terminal];
+const DEFAULT_TABS: &[PanelKind] = &[PanelKind::Terminal];
 const TAB_STRIP_HEIGHT: gpui::Pixels = px(40.);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -79,9 +79,6 @@ impl RightSidebar {
             focus_handle: cx.focus_handle(),
         };
         for (saved_ix, kind) in kinds {
-            if kind.one_tab_only() && this.tabs.iter().any(|tab| tab.kind == kind) {
-                continue;
-            }
             if saved_ix.is_some() && saved_ix == saved_active {
                 this.active = Some(this.tabs.len());
             }
@@ -106,14 +103,8 @@ impl RightSidebar {
     }
 
     pub fn open(&mut self, kind: PanelKind, cx: &mut Context<Self>) {
-        let existing = kind
-            .one_tab_only()
-            .then(|| self.tabs.iter().position(|tab| tab.kind == kind))
-            .flatten();
-        self.active = Some(existing.unwrap_or_else(|| {
-            self.push(kind);
-            self.tabs.len() - 1
-        }));
+        self.push(kind);
+        self.active = Some(self.tabs.len() - 1);
         self.save(cx);
     }
 
@@ -220,7 +211,9 @@ impl Render for RightSidebar {
         let this = cx.entity().downgrade();
         let close_keybinding = keymap::keys_for(&CloseTab, cx);
         let content = match self.active_tab() {
-            Some(tab) => panel::mock_content(tab.kind, tab.title()).into_any_element(),
+            Some(tab) => match tab.kind {
+                PanelKind::Terminal => div().size_full().into_any_element(),
+            },
             None => empty_state(&this).into_any_element(),
         };
 
