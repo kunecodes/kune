@@ -1,7 +1,7 @@
 use gpui::{IntoElement, ParentElement, RenderOnce, Styled, Window, div, px, relative};
 use protocol::{HarnessUsage, Timestamp, UsageForecast, UsageLimit};
 use theme::ActiveTheme;
-use ui::{Color, Text, TextSize};
+use ui::{Color, ProgressRing, Text, TextSize};
 
 const MINUTE: i64 = 60_000;
 const HOUR: i64 = 60 * MINUTE;
@@ -81,7 +81,42 @@ impl RenderOnce for UsageMeters {
     }
 }
 
-pub fn usage_color(limit: &UsageLimit) -> Color {
+// How much is used, and faintly what will be by the reset.
+pub fn usage_ring(limit: &UsageLimit) -> ProgressRing {
+    let fraction = |used: u32| used as f32 / UsageLimit::FULL as f32;
+    ProgressRing::new(fraction(limit.used))
+        .projected(usage_at_reset(limit).map(fraction))
+        .color(usage_color(limit))
+}
+
+// "90% of your weekly limit used", "Weekly limit for Fable used up".
+pub fn usage_headline(limit: &UsageLimit) -> String {
+    let mut name = window_name(limit);
+    if let Some(scope) = &limit.scope {
+        name = format!("{name} for {scope}");
+    }
+    match limit.is_full() {
+        true => format!("{name} used up"),
+        false => {
+            let name = name.replacen(
+                |c: char| c.is_ascii_uppercase(),
+                &name[..1].to_lowercase(),
+                1,
+            );
+            format!("{}% of your {name} used", limit.used / 10)
+        }
+    }
+}
+
+// What comes next: when it runs out, what's left at the reset, or when that is.
+pub fn usage_hint(limit: &UsageLimit, now: Timestamp) -> String {
+    match outlook(limit, now) {
+        Some((text, _)) if !limit.is_full() => text,
+        _ => reset_text(limit, now),
+    }
+}
+
+fn usage_color(limit: &UsageLimit) -> Color {
     let runs_out = matches!(limit.forecast, Some(UsageForecast::RunsOut { .. }));
     match limit.used {
         FULL_AT.. => Color::Danger,
@@ -92,9 +127,17 @@ pub fn usage_color(limit: &UsageLimit) -> Color {
 }
 
 fn label(limit: &UsageLimit) -> String {
+    let name = window_name(limit);
+    match &limit.scope {
+        Some(scope) => format!("{name} · {scope}"),
+        None => name,
+    }
+}
+
+fn window_name(limit: &UsageLimit) -> String {
     const HOUR: u32 = 60;
     const DAY: u32 = 24 * HOUR;
-    let name = match limit.window_minutes {
+    match limit.window_minutes {
         Some(minutes) if minutes == 7 * DAY => "Weekly limit".to_owned(),
         Some(minutes) if minutes == DAY => "Daily limit".to_owned(),
         Some(minutes) if minutes > 0 && minutes % DAY == 0 => {
@@ -105,10 +148,6 @@ fn label(limit: &UsageLimit) -> String {
         }
         Some(minutes) => format!("{minutes}-minute limit"),
         None => "Limit".to_owned(),
-    };
-    match &limit.scope {
-        Some(scope) => format!("{name} · {scope}"),
-        None => name,
     }
 }
 
@@ -121,7 +160,7 @@ fn reset_text(limit: &UsageLimit, now: Timestamp) -> String {
 }
 
 // Per mille, at the pace it's being used.
-pub fn usage_at_reset(limit: &UsageLimit) -> Option<u32> {
+fn usage_at_reset(limit: &UsageLimit) -> Option<u32> {
     match limit.forecast? {
         UsageForecast::Lasts { used } => Some(used),
         UsageForecast::RunsOut { .. } => Some(UsageLimit::FULL),
@@ -204,6 +243,27 @@ mod tests {
         assert_eq!(named(Some(43_200), None), "30-day limit");
         assert_eq!(named(Some(90), None), "90-minute limit");
         assert_eq!(named(None, None), "Limit");
+    }
+
+    #[test]
+    fn the_headline_and_hint_say_what_is_left() {
+        let runs_out = Some(UsageForecast::RunsOut {
+            at: Timestamp(NOW.0 + 30 * MINUTE),
+        });
+        let mut close = limit(909, runs_out);
+        assert_eq!(usage_headline(&close), "90% of your 5-hour limit used");
+        assert_eq!(usage_hint(&close, NOW), "Runs out in about 30m");
+        close.window_minutes = Some(10_080);
+        close.scope = Some("Fable".into());
+        close.forecast = None;
+        assert_eq!(
+            usage_headline(&close),
+            "90% of your weekly limit for Fable used"
+        );
+        assert_eq!(usage_hint(&close, NOW), "Resets in 1h");
+        close.used = UsageLimit::FULL;
+        assert_eq!(usage_headline(&close), "Weekly limit for Fable used up");
+        assert_eq!(usage_hint(&close, NOW), "Resets in 1h");
     }
 
     #[test]

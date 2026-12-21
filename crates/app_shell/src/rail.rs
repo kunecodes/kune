@@ -9,13 +9,14 @@ use gpui::{
 use platform::TITLE_BAR_HEIGHT;
 use protocol::{HarnessId, Timestamp, UsageLimit};
 use settings::Settings;
-use settings_ui::{OpenSettings, UsageMeters, usage_at_reset, usage_color};
+use settings_ui::OpenSettings;
 use theme::ActiveTheme;
 use ui::{
     Align, Avatar, Button, ButtonVariant, Color, DropdownMenu, HoverCard, HoverCardExt, IconName,
-    IconSize, Menu, MenuItem, ProgressRing, Side, Spinner, Text, TextSize, Tooltip, TooltipExt,
-    harness_icon, keys_text,
+    IconSize, Menu, MenuItem, Side, Spinner, Text, TextSize, Tooltip, TooltipExt, harness_icon,
+    keys_text,
 };
+use usage::{UsageMeters, usage_ring};
 
 use crate::{Category, ToggleSettings, tooltip};
 
@@ -67,14 +68,13 @@ fn usage_rings(cx: &App) -> Vec<AnyElement> {
         .filter(|info| settings.harness_enabled(info.id.as_str()))
         .filter_map(|info| {
             let limit = info.status.usage.as_ref()?.tightest(Timestamp::now())?;
-            Some(usage_ring(info.id.clone(), &limit, cx))
+            Some(agent_ring(info.id.clone(), &limit, cx))
         })
         .collect()
 }
 
-fn usage_ring(id: HarnessId, limit: &UsageLimit, cx: &App) -> AnyElement {
+fn agent_ring(id: HarnessId, limit: &UsageLimit, cx: &App) -> AnyElement {
     let colors = &cx.theme().colors;
-    let fraction = |used: u32| used as f32 / UsageLimit::FULL as f32;
     let card = HoverCard::new({
         let id = id.clone();
         move |_, cx| usage_card(&id, cx)
@@ -91,12 +91,11 @@ fn usage_ring(id: HarnessId, limit: &UsageLimit, cx: &App) -> AnyElement {
         .hover(|style| style.bg(colors.hover))
         .active(|style| style.bg(colors.border))
         .child(
-            div().absolute().top(px(3.)).left(px(3.)).child(
-                ProgressRing::new(fraction(limit.used))
-                    .projected(usage_at_reset(limit).map(fraction))
-                    .size(px(22.))
-                    .color(usage_color(limit)),
-            ),
+            div()
+                .absolute()
+                .top(px(3.))
+                .left(px(3.))
+                .child(usage_ring(limit).size(px(22.))),
         )
         .children(harness_icon(id.as_str()).map(|icon| icon.icon_size(IconSize::XSmall)))
         .on_click(move |_, window, cx| {

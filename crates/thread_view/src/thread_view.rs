@@ -61,7 +61,7 @@ use crate::{
     subagent_bar::subagent_bar,
     timeline::{self, MessageKey, Timeline, TurnStatus},
     title::{clean_generated, conversation_title_prompt, title_from_message, title_prompt},
-    tools, updates,
+    tools, updates, usage_notice,
 };
 
 const SIDE_PADDING: Pixels = px(20.);
@@ -2113,6 +2113,39 @@ impl ThreadView {
         )
     }
 
+    // Only informs: messages can still be sent.
+    fn usage_item(&self, cx: &mut Context<Self>) -> Option<ShelfItem> {
+        let (info, config) = self.harness_config(cx)?;
+        let host = self.client.host_id();
+        let limit = usage_notice::limit(host, &info, &config, cx)?;
+        let hint = usage::usage_hint(&limit, Timestamp::now());
+        let item = ShelfItem::with_mark(usage::usage_ring(&limit), usage::usage_headline(&limit));
+        let dismiss = Button::new("usage-dismiss")
+            .icon(IconName::WindowClose)
+            .size(ButtonSize::XSmall)
+            .variant(ButtonVariant::Ghost)
+            .on_click(cx.listener(move |this, _, window, cx| {
+                usage_notice::dismiss(host, info.id.clone(), &limit, cx);
+                this.focus_composer(window, cx);
+            }))
+            .with_tooltip(Tooltip::new("Hide").side(ui::Side::Top));
+        Some(
+            item.end(
+                div()
+                    .flex_none()
+                    .flex()
+                    .items_center()
+                    .gap(px(8.))
+                    .child(Text::new(hint).size(TextSize::Small).color(Color::Muted))
+                    .child(
+                        div()
+                            .debug_selector(|| "usage-dismiss".into())
+                            .child(dismiss),
+                    ),
+            ),
+        )
+    }
+
     fn queue_items(&self, cx: &mut Context<Self>) -> Vec<ShelfItem> {
         let can_steer = self.turn_running(cx) && !self.sending && self.unconfirmed.is_none();
         // Already with the agent, so they can't be taken back.
@@ -4028,12 +4061,17 @@ impl ThreadView {
     fn composer_card(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Div {
         let pending = self.shown_approval(cx).map(|shown| shown.approval.id);
         let loaded = (self.store()).is_some_and(|store| !store.read(cx).is_loading());
-        // The card's motion moves the whole shelf, queued messages too, so they hold it still.
-        let animate = !cx.reduce_motion() && self.queue.is_empty() && self.steering.is_empty();
+        let usage = self.usage_item(cx);
+        // The card's motion moves the whole shelf, so anything else on it holds it still.
+        let animate = !cx.reduce_motion()
+            && self.queue.is_empty()
+            && self.steering.is_empty()
+            && usage.is_none();
         let motion = self.arrivals.card(pending, loaded, animate);
         let leaving = matches!(motion, CardMotion::Leaving(_));
         let card = (self.approval_card(leaving, window, cx)).or_else(|| self.compaction_card(cx));
         let items: Vec<ShelfItem> = (self.source_item(cx).into_iter())
+            .chain(usage)
             .chain(self.queue_items(cx))
             .chain(card)
             .collect();

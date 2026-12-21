@@ -1,7 +1,6 @@
 mod categories;
 mod devices;
 mod providers;
-mod usage;
 mod view;
 mod worktrees;
 
@@ -12,8 +11,6 @@ use ui::{Modal, ModalWidth};
 
 use categories::Category;
 use view::SettingsView;
-
-pub use usage::{UsageMeters, usage_at_reset, usage_color};
 
 actions!(settings_ui, [ShowDeviceSettings, OpenSettings]);
 

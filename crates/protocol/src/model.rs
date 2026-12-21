@@ -227,20 +227,50 @@ impl UsageLimit {
     }
 }
 
-impl HarnessUsage {
-    // The limit to watch at `now`: one that's used up, else the first to run out, else the
-    // fullest. Those for a single model count only when there's no other.
-    pub fn tightest(&self, now: Timestamp) -> Option<UsageLimit> {
-        let rank = |limit: &UsageLimit| {
-            let runs_out = match limit.forecast {
-                Some(UsageForecast::RunsOut { at }) => Some(Reverse(at)),
-                _ => None,
-            };
-            (limit.scope.is_none(), limit.is_full(), runs_out, limit.used)
+impl UsageLimit {
+    // One that's used up, the last to reset, before the first to run out, before the fullest.
+    fn urgency(&self) -> impl Ord + use<> {
+        let resets_at = self.resets_at.filter(|_| self.is_full());
+        let runs_out = match self.forecast {
+            Some(UsageForecast::RunsOut { at }) => Some(Reverse(at)),
+            _ => None,
         };
+        (self.is_full(), resets_at, runs_out, self.used)
+    }
+
+    // The harness gives a scope only by name ("Fable"), which its models' labels and IDs have.
+    fn counts(&self, model: Option<&ModelInfo>) -> bool {
+        let Some(scope) = self.scope.as_ref().map(|scope| scope.to_lowercase()) else {
+            return true;
+        };
+        model.is_some_and(|model| {
+            [&model.label, &model.id]
+                .into_iter()
+                .any(|name| name.to_lowercase().contains(&scope))
+        })
+    }
+}
+
+impl HarnessUsage {
+    // The most pressing limit at `now`. Those for a single model count only when there's no other.
+    pub fn tightest(&self, now: Timestamp) -> Option<UsageLimit> {
         (self.limits.iter())
             .map(|limit| limit.at(now))
-            .max_by_key(rank)
+            .max_by_key(|limit| (limit.scope.is_none(), limit.urgency()))
+    }
+
+    // The most pressing of the `wanted` ones that using `model` counts towards.
+    pub fn tightest_for(
+        &self,
+        model: Option<&ModelInfo>,
+        now: Timestamp,
+        wanted: impl Fn(&UsageLimit) -> bool,
+    ) -> Option<UsageLimit> {
+        (self.limits.iter())
+            .filter(|limit| limit.counts(model))
+            .map(|limit| limit.at(now))
+            .filter(wanted)
+            .max_by_key(UsageLimit::urgency)
     }
 }
 
@@ -1080,6 +1110,28 @@ mod tests {
         });
         assert_eq!(tightest(&limits, 9).as_deref(), Some("full"));
         assert_eq!(tightest(&limits, 10).as_deref(), Some("sooner"));
+
+        let usage = HarnessUsage {
+            checked_at: Timestamp(0),
+            limits,
+        };
+        let model = |id: &str, label: &str| ModelInfo {
+            id: id.into(),
+            label: label.into(),
+            description: None,
+            efforts: Vec::new(),
+            fast_mode: false,
+            default_effort: None,
+        };
+        let tightest = |model: Option<&ModelInfo>| {
+            (usage.tightest_for(model, Timestamp(9), |_| true)).map(|limit| limit.id)
+        };
+        // Both used up: the model's resets last.
+        let fable = model("claude-fable-5-2", "Fable 5.2");
+        assert_eq!(tightest(Some(&fable)).as_deref(), Some("model"));
+        let opus = model("claude-opus-5-5", "Opus 5.5");
+        assert_eq!(tightest(Some(&opus)).as_deref(), Some("full"));
+        assert_eq!(tightest(None).as_deref(), Some("full"));
     }
 
     #[test]

@@ -17,6 +17,7 @@ mod timeline;
 mod title;
 mod tools;
 mod updates;
+mod usage_notice;
 
 use gpui::{App, actions};
 use keymap::Command;

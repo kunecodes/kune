@@ -24,6 +24,7 @@ Shared UI:
 - `theme`, `assets`, `platform`: colors; embedded files; window chrome
 - `markdown`, `diff`: streaming markdown; one file's changes
 - `link_preview`, `project_icon`: linked pages' titles and icons; projects' icons
+- `usage`: how much of an agent's limits is used, drawn and in words
 - `keymap`: rebindable commands
 
 Hosts and agents:

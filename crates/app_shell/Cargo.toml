@@ -21,6 +21,7 @@ sidebar = { path = "../sidebar" }
 theme = { path = "../theme" }
 thread_view = { path = "../thread_view" }
 ui = { path = "../ui" }
+usage = { path = "../usage" }
 workspace = { path = "../workspace" }
 
 [dev-dependencies]

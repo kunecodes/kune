@@ -88,9 +88,14 @@ impl RenderOnce for Shelf {
     }
 }
 
+enum Mark {
+    Icon(IconName),
+    Element(AnyElement),
+}
+
 #[derive(IntoElement)]
 pub struct ShelfItem {
-    icon: IconName,
+    mark: Mark,
     icon_color: Color,
     title: SharedString,
     end: Option<AnyElement>,
@@ -100,8 +105,17 @@ pub struct ShelfItem {
 
 impl ShelfItem {
     pub fn new(icon: IconName, title: impl Into<SharedString>) -> Self {
+        Self::build(Mark::Icon(icon), title)
+    }
+
+    // With something as big as an icon in its place.
+    pub fn with_mark(mark: impl IntoElement, title: impl Into<SharedString>) -> Self {
+        Self::build(Mark::Element(mark.into_any_element()), title)
+    }
+
+    fn build(mark: Mark, title: impl Into<SharedString>) -> Self {
         Self {
-            icon,
+            mark,
             icon_color: Color::Muted,
             title: title.into(),
             end: None,
@@ -134,16 +148,19 @@ impl ParentElement for ShelfItem {
 
 impl RenderOnce for ShelfItem {
     fn render(self, _: &mut Window, _: &mut App) -> impl IntoElement {
+        let mark = match self.mark {
+            Mark::Icon(icon) => Icon::new(icon)
+                .icon_size(IconSize::Small)
+                .color(self.icon_color)
+                .into_any_element(),
+            Mark::Element(mark) => mark,
+        };
         let card = !self.body.is_empty() || !self.actions.is_empty();
         let header = div()
             .flex()
             .items_center()
             .gap(GAP)
-            .child(
-                Icon::new(self.icon)
-                    .icon_size(IconSize::Small)
-                    .color(self.icon_color),
-            )
+            .child(mark)
             .child(
                 div().flex_1().min_w_0().child(
                     Text::new(self.title)

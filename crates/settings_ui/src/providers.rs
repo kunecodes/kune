@@ -18,13 +18,13 @@ use ui::{
     Presence, Select, SelectOption, Spinner, Switch, Text, TextInput, TextInputEvent, TextSize,
     Tooltip, TooltipExt, inert, relative_time_long,
 };
+use usage::UsageMeters;
 
 use crate::{
     categories::{
         CONTROL_WIDTH, Item, ROW_MIN_HEIGHT, ResetDot, display_path, empty_state, row_with_reset,
         setting_row,
     },
-    usage::UsageMeters,
     view::{BLOCK_GAP, CARD_PADDING, section_heading},
 };
 

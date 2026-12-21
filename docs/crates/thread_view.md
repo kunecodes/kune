@@ -24,6 +24,7 @@ Composer:
 - `commands.rs`: the slash commands per harness (`SlashCommand`, `commands`, `leading`, `leading_for`).
 - `attachments.rs`: `Pending` files, `Thumbnails`, and how files and images draw, in the composer and in messages.
 - `access.rs`: the access trigger. `context.rs`: the context meter. `updates.rs`: checking for and offering harness updates on the start screen.
+- `usage_notice.rs`: when the shelf says a limit is nearly used up (`limit`), and dismissing it (`dismiss`).
 - `questions.rs`, `secret.rs`: the approval card's forms (`QuestionForm`, `SecretForm`).
 
 Shared with other crates:
@@ -54,7 +55,7 @@ In file order, roughly:
 - **Saved drafts:** `draft_key`, `keep_draft`, `drop_draft`, `clear_draft`, `write_draft`, `load_draft`, `load_previews`.
 - **Approvals:** `answer`, `save_secret`, `send_answer`, `sync_children`, `shown_approval`, `answer_shown`, the question steps (`pick_option`, `next_question`…), `approval_card`.
 - **Menu and config:** `open_menu`, `slash_commands`, `list_skills`; `harness_config`, `access_trigger`, `cycle_access`, `model_picker`, `pick_model`, `set_config`, `configure`.
-- **Rendering:** `row_text`, `markdown_text`, `render_row`, `header`, `timeline`, `start_screen`, `connection_banner`, `composer_card`, `source_item`, `composer_footer`, `composer_box`, `render`.
+- **Rendering:** `row_text`, `markdown_text`, `render_row`, `header`, `timeline`, `start_screen`, `connection_banner`, `composer_card`, `source_item`, `usage_item`, `composer_footer`, `composer_box`, `render`.
 - **Free functions:** `file_pill`, `auto_title`, `generate_title`, `text_generation_model`, `rename`.
 
 ## How it works
@@ -109,6 +110,12 @@ Every way in ends in `add_pending` and `upload`, which sends the bytes to the th
 `shown_approval` picks one at a time: the thread's own first, then those of threads its agent started. `sync_children` keeps those threads' stores open while they wait. `approval_card` draws it as a plain card, a `QuestionForm` or a `SecretForm`, on the shelf above the composer.
 
 Answers go through `send_answer` with `Client::resolve_approval`, or `Client::provide_secret` for a secret. `answering` keeps the buttons off until the approval is gone (`prune_answering`). The allow actions do nothing for questions and secrets; only denying works on every kind.
+
+### The usage notice
+
+From `CLOSE` on, `usage_item` puts one row on the shelf for the thread's or draft's agent; it only informs. `usage_notice::limit` picks the most pressing of the limits that are close and not dismissed (`HarnessUsage::tightest_for`), so one that isn't close can't hide one that is. A limit for one model counts only when the thread is on that model. The ring and texts are [`usage`](usage.md)'s.
+
+A dismissal is kept per host, harness and limit in the `Dismissed` global, so it holds in every thread until a restart. It ends when the limit reaches the next `Level` or a new window starts.
 
 ### Titles
 

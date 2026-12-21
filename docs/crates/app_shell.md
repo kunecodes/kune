@@ -43,7 +43,7 @@ Menus: `file_menu` for rows and results, `tree_menu` for the empty space. Add to
 
 **Account menu.** `menu` in `rail.rs` follows `AccountState` and dispatches [`account`](account.md)'s actions, which are handled globally, not here.
 
-**Usage rings.** With `show_rail_usage` on, `usage_rings` draws one per enabled agent of this device that has limits, filled to `HarnessUsage::tightest`: the limit that's used up or runs out first. The faint part is what will be used by the reset, as in the bars. Hovering shows all of them (`usage_card`), a click opens the Providers settings, where the Usage section is. The shell re-renders on `HostStoreEvent::HarnessUpdated` for them.
+**Usage rings.** With `show_rail_usage` on, `usage_rings` draws one per enabled agent of this device that has limits, filled to `HarnessUsage::tightest`: the limit that's used up or runs out first. The drawing is [`usage`](usage.md)'s. Hovering shows all of them (`usage_card`), a click opens the Providers settings, where the Usage section is. The shell re-renders on `HostStoreEvent::HarnessUpdated` for them.
 
 ## Changing things
 

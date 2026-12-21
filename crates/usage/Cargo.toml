@@ -1,0 +1,10 @@
+[package]
+name = "usage"
+version = "0.1.0"
+edition.workspace = true
+
+[dependencies]
+gpui.workspace = true
+protocol = { path = "../protocol" }
+theme = { path = "../theme" }
+ui = { path = "../ui" }

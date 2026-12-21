@@ -24,6 +24,7 @@ protocol = { path = "../protocol" }
 settings = { path = "../settings" }
 theme = { path = "../theme" }
 ui = { path = "../ui" }
+usage = { path = "../usage" }
 
 [dev-dependencies]
 futures.workspace = true

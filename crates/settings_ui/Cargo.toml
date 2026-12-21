@@ -17,3 +17,4 @@ settings = { path = "../settings" }
 theme = { path = "../theme" }
 tracing.workspace = true
 ui = { path = "../ui" }
+usage = { path = "../usage" }

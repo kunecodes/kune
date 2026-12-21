@@ -18,7 +18,7 @@ use identity::Identity;
 use protocol::{
     Access, AttachmentKind, ClientMessage, Command, ContentBlock, DEFAULT_THREAD_TITLE, Effort,
     ForkedFrom, HarnessId, HostMessage, ItemKind, ItemStatus, Project, RunConfig, Skill,
-    SkillScope, ToolCall, ToolKind,
+    SkillScope, Timestamp, ToolCall, ToolKind, UsageLimit,
 };
 use settings::{DeviceSettings, FollowUp, IdleCompact, Settings, SyncedSettings};
 use tempfile::TempDir;
@@ -2196,6 +2196,30 @@ async fn the_offer_to_compact_can_be_put_off_or_turned_off(cx: &mut TestAppConte
     cx.condition(&store, |store, _| store.items().len() == 4)
         .await;
     wait_for_bounds("idle-compact", cx);
+    setup.host.shutdown().await;
+}
+
+#[cfg(debug_assertions)]
+#[gpui::test]
+async fn a_nearly_used_up_limit_shows_on_the_shelf_until_dismissed(cx: &mut TestAppContext) {
+    let harness = FakeHarness::new().with_usage(vec![UsageLimit {
+        id: "weekly".into(),
+        used: 920,
+        window_minutes: Some(10_080),
+        scope: None,
+        resets_at: Some(Timestamp(Timestamp::now().0 + 60 * 60 * 1000)),
+        forecast: None,
+    }]);
+    let setup = setup(harness, cx).await;
+    let project_id = setup.project.id;
+    // Opening a draft checks the harnesses.
+    let (_view, cx) = cx.add_window_view(|window, cx| {
+        let client = Client::local(cx);
+        ThreadView::draft(client, project_id, FakeHarness::id(), false, window, cx)
+    });
+    let button = wait_for_bounds("usage-dismiss", cx);
+    cx.simulate_click(button.center(), Default::default());
+    wait_until_gone("usage-dismiss", cx);
     setup.host.shutdown().await;
 }
 
