@@ -517,7 +517,7 @@ async fn a_thread_saves_the_claude_session_and_resumes_it() {
     );
     let args = read(work.path(), "args");
     let runs: Vec<&str> = args.lines().collect();
-    let defaults = "--permission-mode manual --model claude-opus-5-5 --effort high";
+    let defaults = "--permission-mode manual --model claude-opus-5-6 --effort high";
     let add_dir = format!("--add-dir {}", dir.path().join("attachments").display());
     assert!(runs[0].ends_with(&format!("--session-id {id} {defaults} {add_dir}")));
     assert!(runs[1].ends_with(&format!("--resume {id} {defaults} {add_dir}")));

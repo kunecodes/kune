@@ -11,7 +11,7 @@ const EFFORTS: &[Effort] = &[
     Effort::Max,
 ];
 
-pub(super) const DEFAULT_MODEL: &str = "claude-opus-5-5";
+pub(super) const DEFAULT_MODEL: &str = "claude-opus-5-6";
 
 fn model(id: &str, label: &str, description: &str, efforts: &[Effort]) -> ModelInfo {
     ModelInfo {
@@ -35,10 +35,12 @@ fn opus(id: &str, label: &str, description: &str) -> ModelInfo {
 // Curated: the default first, then newest to oldest per family.
 pub(super) fn catalog() -> Vec<ModelInfo> {
     vec![
-        opus(
+        // Its fast mode is on Google Cloud only, not yet on the Claude Platform.
+        model(
             DEFAULT_MODEL,
-            "Opus 5.5",
+            "Opus 5.6",
             "Best for everyday, complex tasks",
+            EFFORTS,
         ),
         model(
             "claude-fable-5-2",
@@ -47,8 +49,8 @@ pub(super) fn catalog() -> Vec<ModelInfo> {
             EFFORTS,
         ),
         model(
-            "claude-sonnet-5-5",
-            "Sonnet 5.5",
+            "claude-sonnet-5-6",
+            "Sonnet 5.6",
             "Most efficient for simpler tasks",
             EFFORTS,
         ),
@@ -62,6 +64,13 @@ pub(super) fn catalog() -> Vec<ModelInfo> {
             "claude-fable-5-1",
             "Fable 5.1",
             "Previous generation Fable",
+            EFFORTS,
+        ),
+        opus("claude-opus-5-5", "Opus 5.5", "Previous generation Opus"),
+        model(
+            "claude-sonnet-5-5",
+            "Sonnet 5.5",
+            "Previous generation Sonnet",
             EFFORTS,
         ),
         opus("claude-opus-5", "Opus 5", "Previous generation Opus"),
@@ -207,7 +216,8 @@ mod tests {
         let models = catalog();
         assert_eq!(models[0].id, DEFAULT_MODEL);
         for model in &models {
-            assert_eq!(model.fast_mode, model.id.starts_with("claude-opus-"));
+            let fast = model.id.starts_with("claude-opus-") && model.id != "claude-opus-5-6";
+            assert_eq!(model.fast_mode, fast, "{}", model.id);
         }
     }
 }
