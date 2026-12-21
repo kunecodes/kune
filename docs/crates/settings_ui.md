@@ -7,7 +7,7 @@ The settings dialog: categories on the left, rows on the right, one search over 
 - `src/lib.rs`: `SettingsModal`, rendered by `AppShell` with its `settings_open`, sized as a fraction of the window between a minimum and maximum (`WIDTH`, `MIN_WIDTH`, …); `show_devices` and `ShowDeviceSettings`, which open it on Devices; `show_usage` and `OpenSettings`, on Providers.
 - `src/categories.rs`: `GROUPS`, `Category`, `Item`, the shared rows, and the rows of Appearance, Notifications, Keyboard, Threads and Files.
 - `src/view.rs`: `SettingsView`: sidebar, search, and `blocks`, which groups items into cards.
-- `src/providers.rs`: Providers: `page`, made of `agents` and `usage` (the "Usage" card under it). `agents`: the "Agents" card listing every `Agent` (`agent_row`, `summary`), each with its on/off switch (`disabled_harnesses`) and expanding, animated by its `AgentFold`, onto its settings (`agent_settings`: account, version, binary, compaction). `SignInPanel` for the sign-in's code.
+- `src/providers.rs`: Providers: `page`, made of `agents` and `usage` (the "Usage" card under it). `agents`: the "Agents" card listing every `Agent` (`agent_row`, `summary`), each with its on/off switch (`disabled_harnesses`) and expanding, animated by its `AgentFold`, onto its settings (`agent_settings`: account, version, binary, compaction). `SignInPanel` for the sign-in's code, also used by the [welcome screen](app_shell.md).
 - `src/worktrees.rs`: Worktrees, and `TextSetting`, a text field saved as it's typed.
 - `src/account.rs`: Account: who's signed in (`profile_row`), signing in and out, and deleting the account (`DeleteRow`).
 - `src/devices.rs`: Devices: this device's name, pairing, trust, and who may connect.

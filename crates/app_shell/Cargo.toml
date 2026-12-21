@@ -11,6 +11,7 @@ tracing.workspace = true
 client = { path = "../client" }
 command_palette = { path = "../command_palette" }
 devices = { path = "../devices" }
+model_picker = { path = "../model_picker" }
 keymap = { path = "../keymap" }
 notifications = { path = "../notifications" }
 platform = { path = "../platform" }

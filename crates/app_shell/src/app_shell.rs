@@ -1,30 +1,48 @@
-use client::{Client, HostStoreEvent};
+use std::time::Duration;
+
+use client::{Client, ConnectionStatus, HostStoreEvent};
 use command_palette::CommandPalette;
 use gpui::{
     AppContext, Context, Entity, FocusHandle, InteractiveElement, IntoElement, MouseButton,
     NavigationDirection, ParentElement, Render, StyleRefinement, Styled, Subscription, Window, div,
+    prelude::FluentBuilder,
 };
 use notifications::{Notifier, NotifierEvent};
+use platform::TitleBar;
+use settings::Settings;
 use settings_ui::SettingsModal;
 use sidebar::{NavItem, Sidebar};
 use theme::ActiveTheme;
 use thread_view::CycleAccess;
-use ui::{IconName, SansFont};
+use ui::{IconName, Presence, SansFont, inert};
 use workspace::Workspace;
 
 use crate::{
     ActivateLastTab, ActivateTab1, ActivateTab2, ActivateTab3, ActivateTab4, ActivateTab5,
     ActivateTab6, ActivateTab7, ActivateTab8, AddProject, CONTEXT, Category, CloseTab, GoBack,
-    GoForward, NewThread, NextTab, PreviousTab, ReopenTab, ShowThreads, ToggleCommandPalette,
-    ToggleFileTree, ToggleLeftSidebar, ToggleRightSidebar, ToggleRightSidebarMaximized,
-    ToggleSettings,
+    GoForward, NewThread, NextTab, PreviousTab, ReopenTab, ShowThreads, ShowWelcome,
+    ToggleCommandPalette, ToggleFileTree, ToggleLeftSidebar, ToggleRightSidebar,
+    ToggleRightSidebarMaximized, ToggleSettings,
     approval::approval_dialog,
     connection::ConnectionToast,
     layout::Panel,
     rail::rail,
     top_bar::top_bar,
+    welcome::{Welcome, WelcomeEvent},
     workbench::{GUTTER, Workbench},
 };
+
+// The first run's screen, over everything but the dialogs.
+struct WelcomeState {
+    // Until the host has said whether there are projects, which decides if it's needed.
+    undecided: bool,
+    open: bool,
+    // Kept until it has faded out.
+    view: Option<(Entity<Welcome>, Subscription)>,
+    presence: Presence,
+}
+
+const WELCOME_FADE: Duration = Duration::from_millis(260);
 
 pub struct AppShell {
     focus_handle: FocusHandle,
@@ -32,6 +50,7 @@ pub struct AppShell {
     workbench: Entity<Workbench>,
     settings_open: bool,
     command_palette_open: bool,
+    welcome: WelcomeState,
     _connection_toast: Entity<ConnectionToast>,
     _notifier: Entity<Notifier>,
     _observers: Vec<Subscription>,
@@ -62,14 +81,20 @@ impl AppShell {
             // Who's signed in shows in the rail.
             cx.observe(&account::Account::global(cx), |_, _, cx| cx.notify()),
             // So does the agents' usage.
-            cx.subscribe(&Client::local(cx).host_store(), |_, _, event, cx| {
-                if matches!(
-                    event,
-                    HostStoreEvent::HarnessUpdated | HostStoreEvent::Snapshot
-                ) {
-                    cx.notify();
-                }
-            }),
+            cx.subscribe_in(
+                &Client::local(cx).host_store(),
+                window,
+                |this, _, event, window, cx| {
+                    if matches!(
+                        event,
+                        HostStoreEvent::HarnessUpdated | HostStoreEvent::Snapshot
+                    ) {
+                        this.decide_welcome(window, cx);
+                        cx.notify();
+                    }
+                },
+            ),
+            cx.observe(&Client::local(cx).status(), |_, _, cx| cx.notify()),
             // A narrower window can hide panels.
             cx.observe_window_bounds(window, Self::keep_focus),
         ];
@@ -79,16 +104,77 @@ impl AppShell {
         }
         let notifier = cx.new(|cx| Notifier::new(&workspace, window, cx));
         observers.push(cx.subscribe_in(&notifier, window, Self::on_notification));
-        Self {
+        let mut this = Self {
             focus_handle,
             sidebar,
             workbench,
             settings_open: false,
             command_palette_open: false,
+            welcome: WelcomeState {
+                undecided: !cx.device_settings().welcomed,
+                open: false,
+                view: None,
+                presence: Presence::with_timing(WELCOME_FADE, WELCOME_FADE, |t| {
+                    1. - (1. - t).powi(3)
+                }),
+            },
             _connection_toast: cx.new(|cx| ConnectionToast::new(&workspace, cx)),
             _notifier: notifier,
             _observers: observers,
+        };
+        this.decide_welcome(window, cx);
+        this
+    }
+
+    // Someone who has projects from before there was a welcome doesn't need one.
+    fn decide_welcome(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let store = Client::local(cx).host_store();
+        if !self.welcome.undecided || !store.read(cx).is_loaded() {
+            return;
         }
+        self.welcome.undecided = false;
+        if store.read(cx).projects().is_empty() {
+            self.open_welcome(window, cx);
+            self.welcome.presence.snap(true);
+        } else {
+            cx.update_device_settings(|settings| settings.welcomed = true);
+        }
+    }
+
+    fn open_welcome(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.welcome.open {
+            return;
+        }
+        let view = cx.new(|cx| Welcome::new(window, cx));
+        let done = cx.subscribe_in(&view, window, Self::on_welcome_done);
+        self.welcome.view = Some((view, done));
+        self.welcome.open = true;
+        // What's under it leaves the tree, focus with it.
+        window.focus(&self.focus_handle, cx);
+        cx.notify();
+    }
+
+    fn on_welcome_done(
+        &mut self,
+        _: &Entity<Welcome>,
+        event: &WelcomeEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let WelcomeEvent::Done(project) = *event;
+        cx.update_device_settings(|settings| settings.welcomed = true);
+        self.welcome.open = false;
+        cx.notify();
+        match project {
+            Some(project) => Workspace::global(cx).update(cx, |workspace, cx| {
+                workspace.new_thread(project, window, cx)
+            }),
+            None => self.focus_workspace(window, cx),
+        }
+    }
+
+    fn show_welcome(&mut self, _: &ShowWelcome, window: &mut Window, cx: &mut Context<Self>) {
+        self.open_welcome(window, cx);
     }
 
     // Shows the notification's thread; for a device asking to pair, its dialog is up already.
@@ -106,6 +192,7 @@ impl AppShell {
         };
         self.settings_open = false;
         self.command_palette_open = false;
+        self.welcome.open = false;
         cx.notify();
         Workspace::global(cx).update(cx, |workspace, cx| {
             workspace.open_thread(thread, false, window, cx);
@@ -293,6 +380,19 @@ impl AppShell {
 
 impl Render for AppShell {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let open = self.welcome.open;
+        let shown = self.welcome.presence.step(open, window, cx);
+        if shown == 0. && !open {
+            self.welcome.view = None;
+        }
+        let welcome = self.welcome.view.as_ref().map(|(view, _)| view.clone());
+        // Blank until it's known which of the two to show, so neither flashes by.
+        let waiting = self.welcome.undecided
+            && !matches!(
+                Client::local(cx).status().read(cx),
+                ConnectionStatus::Disconnected { .. }
+            );
+        let covered = waiting || (welcome.is_some() && shown == 1.);
         let colors = &cx.theme().colors;
         let workbench = self.workbench.read(cx);
 
@@ -337,6 +437,7 @@ impl Render for AppShell {
             .on_action(cx.listener(Self::toggle_settings))
             .on_action(cx.listener(Self::show_device_settings))
             .on_action(cx.listener(Self::open_settings))
+            .on_action(cx.listener(Self::show_welcome))
             .on_action(cx.listener(Self::toggle_command_palette))
             .relative()
             .size_full()
@@ -347,34 +448,44 @@ impl Render for AppShell {
             .border_color(colors.border)
             .sans()
             .text_color(colors.text)
-            .child(top_bar(
-                workbench.shows(Panel::LeftSidebar, window),
-                workbench.shows(Panel::RightSidebar, window),
-                workbench.right_sidebar_maximized(),
-                workbench.shows(Panel::FileTree, window),
-                window,
-                cx,
-            ))
-            .child(
+            .when(waiting, |this| this.child(TitleBar::new()))
+            .when(!covered, |this| {
+                this.child(top_bar(
+                    workbench.shows(Panel::LeftSidebar, window),
+                    workbench.shows(Panel::RightSidebar, window),
+                    workbench.right_sidebar_maximized(),
+                    workbench.shows(Panel::FileTree, window),
+                    window,
+                    cx,
+                ))
+                .child(
+                    div()
+                        .flex_1()
+                        .min_h_0()
+                        .flex()
+                        .child(rail(workbench.category(), cx))
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .h_full()
+                                .pr(GUTTER)
+                                .pb(GUTTER)
+                                .child(
+                                    self.workbench
+                                        .clone()
+                                        .cached(StyleRefinement::default().size_full()),
+                                ),
+                        ),
+                )
+            })
+            .children(welcome.map(|view| {
                 div()
-                    .flex_1()
-                    .min_h_0()
-                    .flex()
-                    .child(rail(workbench.category(), cx))
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .h_full()
-                            .pr(GUTTER)
-                            .pb(GUTTER)
-                            .child(
-                                self.workbench
-                                    .clone()
-                                    .cached(StyleRefinement::default().size_full()),
-                            ),
-                    ),
-            )
+                    .absolute()
+                    .inset_0()
+                    .opacity(shown)
+                    .child(inert(view, !open))
+            }))
             // Before the settings: a command that opens them runs as the palette closes, and the
             // palette has to hand focus back first so the settings return it here, not to it.
             .child(

@@ -225,6 +225,7 @@ dependencies = [
  "futures",
  "gpui",
  "keymap",
+ "model_picker",
  "notifications",
  "platform",
  "protocol",

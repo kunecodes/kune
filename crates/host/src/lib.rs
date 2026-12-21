@@ -13,6 +13,7 @@ mod mcp_backend;
 mod policy;
 mod project_icon;
 mod providers;
+mod recent_folders;
 mod secrets;
 mod shared;
 mod store;
@@ -28,7 +29,7 @@ pub use error::HostError;
 pub use harness::{
     AutoCompact, ClaudeCode, CodeSubmitter, Codex, FakeHarness, FakeSessions, GenerateOptions,
     GeneratedImage, Generation, Harness, HarnessCheck, HarnessError, HarnessFuture, HarnessInput,
-    HarnessOutput, HarnessSession, SessionIo, SignIn, StartOptions,
+    HarnessOutput, HarnessSession, RecentUse, SessionIo, SignIn, StartOptions,
 };
 pub use host::Host;
 pub use policy::Caller;

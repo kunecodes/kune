@@ -4,6 +4,7 @@ mod codex;
 mod fake;
 mod process;
 mod questions;
+mod recent;
 mod suggestion;
 mod timing;
 
@@ -11,7 +12,8 @@ use std::{future::Future, io, path::PathBuf, pin::Pin, sync::Arc};
 
 use protocol::{
     Access, ApprovalDecision, ApprovalId, ContentBlock, EndReason, HarnessAccount, HarnessInfo,
-    Item, ItemId, RunConfig, SessionId, Skill, ThreadDelta, ThreadEvent, ThreadId, UsageLimit,
+    Item, ItemId, RunConfig, SessionId, Skill, ThreadDelta, ThreadEvent, ThreadId, Timestamp,
+    UsageLimit,
 };
 use tokio::sync::mpsc;
 
@@ -55,6 +57,12 @@ pub trait Harness: Send + Sync + 'static {
         Box::pin(std::future::ready(Ok(Vec::new())))
     }
 
+    // Where the CLI was used, by Kune or not, from what it keeps on disk: the last `limit`
+    // folders, in any order.
+    fn recent_folders(&self, _limit: usize) -> HarnessFuture<Vec<RecentUse>> {
+        Box::pin(std::future::ready(Vec::new()))
+    }
+
     /// Resolves once the sign-in page is up.
     fn sign_in(&self) -> HarnessFuture<Result<SignIn, HarnessError>> {
         unsupported(self.info().name, "sign in")
@@ -95,6 +103,12 @@ pub type Generation = HarnessFuture<Result<String, HarnessError>>;
 pub struct HarnessCheck {
     pub account: Option<HarnessAccount>,
     pub error: Option<String>,
+}
+
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub struct RecentUse {
+    pub folder: PathBuf,
+    pub at: Timestamp,
 }
 
 /// Dropping it ends the sign-in.

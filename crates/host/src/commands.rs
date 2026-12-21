@@ -12,7 +12,7 @@ use crate::{
     branches::{self, Target},
     files,
     harness::GenerateOptions,
-    images, project_icon, providers,
+    images, project_icon, providers, recent_folders,
     secrets::MAX_SECRET,
     shared::{Core, Shared, set_idle},
     thread::ThreadCommand,
@@ -286,6 +286,7 @@ pub(crate) async fn handle(core: &Shared, command: Command) -> Result<Reply, Hos
             project_id,
         } => list_skills(core, harness, project_id).await,
         Command::BrowseFolders { path } => blocking(move || browse_folders(path)).await?,
+        Command::ListRecentFolders => recent_folders::list(core).await,
         Command::ListDirectory { root, path } => {
             let root = files::root(core, root).await?;
             blocking(move || files::list(&root, &path)).await?

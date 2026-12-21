@@ -55,6 +55,7 @@ pub(crate) fn check(caller: Caller, command: &Command) -> Result<(), HostError> 
         | Command::UpdateHarness { .. }
         | Command::ListSkills { .. }
         | Command::BrowseFolders { .. }
+        | Command::ListRecentFolders
         | Command::ListDirectory { .. }
         | Command::SearchFiles { .. }
         | Command::CreateEntry { .. }
@@ -218,6 +219,7 @@ mod tests {
                 project_id,
             },
             Command::BrowseFolders { path: None },
+            Command::ListRecentFolders,
             Command::ListDirectory {
                 root,
                 path: String::new(),

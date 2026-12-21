@@ -24,9 +24,9 @@ pub use model::{
     FileRoot, ForkedFrom, GitBranch, GitHead, Handoff, HandoffReason, HarnessAccount,
     HarnessActivity, HarnessId, HarnessInfo, HarnessStatus, HarnessUsage, Hidden, HostPath, Item,
     ItemKind, ItemStatus, MAX_ATTACHMENT, ModelInfo, NewSession, Project, ProjectIcon, Question,
-    QuestionOption, RunConfig, Secret, SecretRequest, Session, Skill, SkillScope, Subagent, Thread,
-    ThreadStatus, ToolCall, ToolKind, TurnOutcome, Usage, UsageForecast, UsageLimit, Worktree,
-    WorktreeBase, WorktreeOptions, same_model,
+    QuestionOption, RecentFolder, RunConfig, Secret, SecretRequest, Session, Skill, SkillScope,
+    Subagent, Thread, ThreadStatus, ToolCall, ToolKind, TurnOutcome, Usage, UsageForecast,
+    UsageLimit, Worktree, WorktreeBase, WorktreeOptions, same_model,
 };
 pub use state::{ActiveTurn, Gap, HostState, SubagentState, Suggestion, ThreadState};
 pub use version::ProtocolVersion;

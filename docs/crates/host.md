@@ -33,6 +33,7 @@ Paths are under `crates/host/src`.
 - `attachments.rs`: files in `attachments_dir`: `store` (an upload), `keep` (bytes the host has), `read`, `exists`, `media_type`.
 - `images.rs`: `show` (for `show_image`), `keep_generated`, `linked` (an image in an agent's markdown, not copied), and the checks they share.
 - `secrets.rs`: `Secrets` and `SecretFile`, the values users give agents; its `private` module limits the folder to this user, per OS.
+- `recent_folders.rs`: `list` and `merge`, folders the agents were used in, as projects to add.
 - `project_icon.rs`: `find`, ranked by `NAMES`, then format, then `DIRS`.
 
 ### Agents
@@ -42,7 +43,8 @@ Paths are under `crates/host/src`.
 - `mcp_backend.rs`: `McpBackend`, the host's side of the [`mcp`](mcp.md) tools.
 - `harness.rs`: the interface to an agent: `Harness`, `StartOptions`, `HarnessSession` and `SessionIo` (the two ends of a session's channels), `HarnessInput`, `HarnessOutput`, `SignIn`, `AutoCompact`, `HarnessError`.
 - `harness/process.rs`: `Process` runs a session's child process and drives a `Protocol`, the adapter's I/O-free parser, whose methods return `Actions` (outputs for the host, lines for stdin, a crash, marks).
-- `harness/cli.rs`: shared by the CLIs: `Binary` (path asked for, path found, version), `CREATE_NO_WINDOW`, `http_get`, `sign_in_page`, `signed_in`, `complaint` (the error worth showing in what a command printed).
+- `harness/cli.rs`: shared by the CLIs: `Binary` (path asked for, path found, version; `find` looks on `PATH`, then in `install_dirs`), `CREATE_NO_WINDOW`, `http_get`, `sign_in_page`, `signed_in`, `complaint` (the error worth showing in what a command printed).
+- `harness/recent.rs`: reading the CLIs' session logs, for each one's own `recent.rs`.
 - `harness/questions.rs`: `answer_map`. `harness/suggestion.rs`: `clean`. `harness/timing.rs`: `Timing`, which logs where a session's time goes from the `Mark`s.
 - `harness/fake.rs`: `FakeHarness`, scripted, for tests and debug builds.
 
@@ -138,6 +140,10 @@ It arrives on the same connection as the thread's: from Claude Code as lines wit
 ### Providers
 
 `Core` keeps a `HarnessStatus` per harness, in memory only. `begin` refuses a second activity; `refresh_one` checks the account and latest version and can be overtaken. `sign_in` answers at once and goes on in `run_sign_in`, whose token tells a stale task from the current sign-in. Every change is a `HarnessUpdated`.
+
+### Recent folders
+
+`ListRecentFolders` → `recent_folders::list` asks each `Harness::recent_folders`, which reads the folder from the CLI's newest session logs (`projects/*/` for Claude Code, `sessions/<year>/<month>/<day>/` for Codex). `merge` turns them into project roots: a folder in a repo becomes the repo, a worktree the main checkout. It leaves out what's a project already, gone, temporary, named by a UUID (made by a tool), the home folder or a drive.
 
 ### Usage and its forecast
 
@@ -238,6 +244,7 @@ Signing out forgets the limits and the samples (`forget`), as the next account's
 - Every command needs `CREATE_NO_WINDOW` (or a console flashes up) and `kill_on_drop`.
 - An update that failed isn't followed by a check, which would replace its error.
 - TLS uses rustls on `ring`: aws-lc-rs needs CMake and NASM on Windows.
+- An installer changes `PATH` only for programs started later, and on macOS an app opened from the Finder never has the shell's. `install_dirs` is why an agent installed while Kune runs is still found.
 
 ### Claude Code
 

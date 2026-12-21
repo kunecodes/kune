@@ -105,6 +105,10 @@ fn golden_client_messages() {
         json!({ "type": "browse_folders" }),
     );
     golden(
+        Command::ListRecentFolders,
+        json!({ "type": "list_recent_folders" }),
+    );
+    golden(
         ClientMessage::Hello {
             version: ProtocolVersion::CURRENT,
             device_id: DeviceId::from_uuid(uuid(1)),
@@ -113,7 +117,7 @@ fn golden_client_messages() {
         },
         json!({
             "type": "hello",
-            "version": { "major": 0, "minor": 34 },
+            "version": { "major": 0, "minor": 35 },
             "device_id": ID_1,
             "client_name": "MacBook",
             "client_version": "0.1.0",
@@ -357,7 +361,7 @@ fn golden_host_messages() {
         },
         json!({
             "type": "welcome",
-            "version": { "major": 0, "minor": 34 },
+            "version": { "major": 0, "minor": 35 },
             "host_id": ID_2,
             "host_name": "Studio",
             "host_version": "0.1.0",
@@ -1392,6 +1396,7 @@ fn every_message_round_trips() {
             harness: HarnessId::CLAUDE_CODE,
             project_id: PROJECT,
         }),
+        request(Command::ListRecentFolders),
         request(Command::BrowseFolders {
             path: Some("C:\\code".into()),
         }),
@@ -1563,6 +1568,13 @@ fn every_message_round_trips() {
             parent: Some("/home".into()),
             folders: vec!["code".into(), "Documents".into()],
             roots: vec!["/".into()],
+        }),
+        response(Reply::RecentFolders {
+            folders: vec![RecentFolder {
+                path: "/home/me/code/kune".into(),
+                used_at: Timestamp(1_700_000_000_000),
+                harnesses: vec![HarnessId::CLAUDE_CODE, HarnessId::CODEX],
+            }],
         }),
         response(Reply::Entries {
             entries: vec![DirEntry {

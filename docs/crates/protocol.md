@@ -23,7 +23,7 @@ The wire types shared by hosts, clients and the relay, and the reducer that turn
 
 - Files and git: `HostPath`, `FileRoot`, `DirEntry`, `FileMatch`, `GitHead`, `GitBranch`
 - Harnesses: `HarnessId`, `HarnessInfo`, `HarnessStatus`, `HarnessAccount`, `HarnessActivity`, `HarnessUsage` with its `UsageLimit`s and `UsageForecast`, `ModelInfo`, `Effort`, `Access`, `RunConfig`, `Skill`, `SkillScope`
-- Projects and threads: `Project`, `ProjectIcon`, `Thread`, `ThreadStatus`, `Hidden`, `ForkedFrom`, `Worktree`, `WorktreeOptions`, `WorktreeBase`, `NewSession`
+- Projects and threads: `Project`, `ProjectIcon`, `RecentFolder`, `Thread`, `ThreadStatus`, `Hidden`, `ForkedFrom`, `Worktree`, `WorktreeOptions`, `WorktreeBase`, `NewSession`
 - Timeline: `Session`, `EndReason`, `Item`, `ItemStatus`, `ItemKind`, `ToolCall`, `ToolKind`, `Compaction`, `Handoff`, `HandoffReason`, `Subagent`
 - Message content: `ContentBlock`, `Attachment`, `AttachmentKind`
 - Approvals: `Approval`, `ApprovalDecision`, `Question`, `QuestionOption`, `SecretRequest`, `Secret`
@@ -40,7 +40,7 @@ Each gets one `Reply`; the ones without a type below get `Reply::Ok`.
 | Running | `PrepareSession`, `SendMessage`, `Interrupt`, `StopThread`, `ResolveApproval`, `ProvideSecret` |
 | Harnesses | `ListHarnesses` → `Harnesses`, `ListSkills` → `Skills`, `GenerateText` → `Text`. `RefreshHarnesses`, `SignIn`, `SubmitSignInCode`, `CancelSignIn`, `SignOut`, `UpdateHarness`: what comes of them arrives as `HostEvent::HarnessUpdated` |
 | Attachments | `UploadAttachment` → `Attachment`, `GetAttachment` → `AttachmentData`, `GetImage` → `Image` |
-| Files | `BrowseFolders` → `Folders` (any folder on the host), `ListDirectory` → `Entries`, `SearchFiles` → `FileMatches`, `CreateEntry`, `RenameEntry`, `TrashEntry` |
+| Files | `BrowseFolders` → `Folders` (any folder on the host), `ListRecentFolders` → `RecentFolders` (where the agents were used), `ListDirectory` → `Entries`, `SearchFiles` → `FileMatches`, `CreateEntry`, `RenameEntry`, `TrashEntry` |
 | Branches | `ListBranches` → `Branches`, `SwitchBranch`, `CreateBranch` |
 
 ### Events

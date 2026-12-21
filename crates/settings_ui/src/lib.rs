@@ -10,6 +10,9 @@ use std::{rc::Rc, sync::Arc};
 use gpui::{App, ElementId, Global, IntoElement, Pixels, RenderOnce, Window, actions, px};
 use ui::{Modal, ModalWidth};
 
+pub use categories::display_path;
+pub use providers::SignInPanel;
+
 use categories::Category;
 use view::SettingsView;
 

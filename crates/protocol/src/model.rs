@@ -504,6 +504,14 @@ pub struct Project {
     pub created_at: Timestamp,
 }
 
+// Added in 0.35. A folder worked in with some harness's CLI, as a project to add.
+#[derive(Clone, PartialEq, Eq, Debug, Serialize, Deserialize)]
+pub struct RecentFolder {
+    pub path: HostPath,
+    pub used_at: Timestamp,
+    pub harnesses: Vec<HarnessId>,
+}
+
 /// An image file found in a project's folder: its favicon, logo or app icon.
 #[derive(Clone, PartialEq, Eq, Debug, Serialize, Deserialize)]
 pub struct ProjectIcon {

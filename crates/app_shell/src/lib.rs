@@ -7,6 +7,7 @@ mod layout;
 mod rail;
 mod right_sidebar;
 mod top_bar;
+mod welcome;
 mod workbench;
 
 use gpui::{Action, App, actions};
@@ -39,6 +40,7 @@ actions!(
         PreviousTab,
         ReopenTab,
         ShowThreads,
+        ShowWelcome,
         ToggleCommandPalette,
         ToggleLeftSidebar,
         ToggleFileTree,
@@ -65,6 +67,10 @@ pub fn init(cx: &mut App) {
                 .keywords("preferences options configuration theme account")
                 .group("General")
                 .default_keys("secondary-,"),
+            command("Welcome screen", ShowWelcome)
+                .description("Sets up agents and projects, as on the first run")
+                .keywords("onboarding start setup install sign in")
+                .group("General"),
             command("Add project…", AddProject)
                 .description("Adds a folder as a project")
                 .keywords("open import repository directory")

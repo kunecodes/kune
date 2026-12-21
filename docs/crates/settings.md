@@ -31,6 +31,7 @@ The dialog is [`settings_ui`](settings_ui.md), a crate of its own because `theme
 - The `sidebar_*` keys are set from the sidebar's own menus, and `starred_models` from the model picker, not in the dialog.
 - `show_rail_usage` is read by [`app_shell`](app_shell.md)'s rail.
 - `auto_cleanup`, `cleanup_days` and the device's `kept_threads` are for the [sidebar](sidebar.md)'s cleanup.
+- `welcomed` (device) keeps [`app_shell`](app_shell.md)'s welcome screen from showing again.
 - `window` belongs to [`platform`](platform.md), `workbench` to [`app_shell`](app_shell.md), `tabs` to [`workspace`](workspace.md).
 
 ## Changing things

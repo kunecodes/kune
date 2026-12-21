@@ -11,7 +11,8 @@ use protocol::{
     ApprovalDecision, ApprovalId, Attachment, ClientMessage, Command, ContentBlock, DeviceId,
     DirEntry, ErrorCode, FileRoot, ForkedFrom, HarnessId, HarnessInfo, Hidden, HostMessage,
     HostPath, ItemId, NewSession, Project, ProjectIcon, ProjectId, ProtocolError, ProtocolVersion,
-    Reply, RequestId, RunConfig, Secret, Seq, Skill, Stream, Thread, ThreadId, WorktreeOptions,
+    RecentFolder, Reply, RequestId, RunConfig, Secret, Seq, Skill, Stream, Thread, ThreadId,
+    WorktreeOptions,
 };
 use tokio::sync::mpsc::{self, error::TrySendError};
 
@@ -647,6 +648,19 @@ impl Client {
                 roots,
             }),
             _ => None,
+        })
+    }
+
+    // Empty from a host too old to look for them.
+    pub fn recent_folders(&self, cx: &App) -> Task<Result<Vec<RecentFolder>, ClientError>> {
+        let request = self.request(Command::ListRecentFolders, cx);
+        cx.spawn(async move |_| match request.await {
+            Ok(Reply::RecentFolders { folders }) => Ok(folders),
+            Ok(_) => Err(ClientError::UnexpectedReply),
+            Err(ClientError::Command(error)) if error.code == ErrorCode::Unsupported => {
+                Ok(Vec::new())
+            }
+            Err(error) => Err(error),
         })
     }
 

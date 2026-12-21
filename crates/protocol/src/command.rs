@@ -5,7 +5,7 @@ use crate::{
     model::{
         ApprovalDecision, Attachment, ContentBlock, DirEntry, FileMatch, FileRoot, ForkedFrom,
         GitBranch, GitHead, HarnessId, HarnessInfo, Hidden, HostPath, NewSession, Project,
-        ProjectIcon, RunConfig, Secret, Skill, Thread, WorktreeOptions,
+        ProjectIcon, RecentFolder, RunConfig, Secret, Skill, Thread, WorktreeOptions,
     },
 };
 
@@ -217,6 +217,9 @@ pub enum Command {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         path: Option<HostPath>,
     },
+    // Added in 0.35. Folders the harnesses' CLIs were used in outside Kune and that aren't projects
+    // yet, the last used first.
+    ListRecentFolders,
     // Added in 0.19, like the file commands after it. A folder's entries, `.git` left out,
     // folders first, then by name ignoring case.
     ListDirectory {
@@ -329,6 +332,9 @@ pub enum Reply {
         // Where the file system starts: its drives on Windows, `/` elsewhere.
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         roots: Vec<HostPath>,
+    },
+    RecentFolders {
+        folders: Vec<RecentFolder>,
     },
     Entries {
         entries: Vec<DirEntry>,

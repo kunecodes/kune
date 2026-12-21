@@ -5,6 +5,7 @@ mod generate;
 mod models;
 mod parser;
 mod questions;
+mod recent;
 mod skills;
 mod tools;
 mod usage;
@@ -26,7 +27,7 @@ use tokio::sync::oneshot;
 use self::{cli::Probe, models::Catalog, parser::Parser};
 use super::{
     AutoCompact, GenerateOptions, Generation, Harness, HarnessCheck, HarnessError, HarnessFuture,
-    HarnessOutput, HarnessSession, SignIn, StartOptions, cli::Binary, process::Process,
+    HarnessOutput, HarnessSession, RecentUse, SignIn, StartOptions, cli::Binary, process::Process,
 };
 
 const ACCESS: [Access; 4] = [
@@ -202,6 +203,14 @@ impl Harness for Codex {
             let binary = binary.ok_or_else(Self::not_installed)?;
             let mut probe = Probe::start(&binary).await.map_err(HarnessError::Failed)?;
             usage::read(&mut probe).await.map_err(HarnessError::Failed)
+        })
+    }
+
+    fn recent_folders(&self, limit: usize) -> HarnessFuture<Vec<RecentUse>> {
+        Box::pin(async move {
+            let find = move || recent::home().map(|home| recent::find(&home, limit));
+            let found = tokio::task::spawn_blocking(find).await;
+            found.ok().flatten().unwrap_or_default()
         })
     }
 

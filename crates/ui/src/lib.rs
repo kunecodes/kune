@@ -46,7 +46,7 @@ pub use hover_card::{HoverCard, HoverCardExt};
 pub use icon::{Icon, IconName, IconSize};
 pub use kbd::{Kbd, KbdSize, KbdVariant, keys_text};
 pub use lightbox::{Lightbox, LightboxImage};
-pub use mark_spinner::{MarkSpinner, MarkSpinnerMode};
+pub use mark_spinner::{MarkProgress, MarkSpinner, MarkSpinnerMode};
 pub use menu::{ContextMenu, DropdownMenu, Menu, MenuItem};
 pub use modal::{Modal, ModalWidth};
 pub use placement::{Align, Anchor, Placement, Side};

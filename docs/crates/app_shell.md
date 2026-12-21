@@ -1,6 +1,6 @@
 # app_shell
 
-The window's layout and the actions that work wherever focus is. `AppShell` is the root view: it owns the sidebar, the workbench, the `Notifier` and the dialogs, and creates the global [`Workspace`](workspace.md).
+The window's layout and the actions that work wherever focus is. `AppShell` is the root view: it owns the sidebar, the workbench, the welcome screen, the `Notifier` and the dialogs, and creates the global [`Workspace`](workspace.md).
 
 ## Map
 
@@ -13,6 +13,7 @@ The window's layout and the actions that work wherever focus is. `AppShell` is t
 - `src/layout.rs`: `Layout::fit`: which of those panels fit in the window, and how wide.
 - `src/right_sidebar.rs`: `RightSidebar`, its tabs, strip and drag and drop. `src/right_sidebar/panel.rs`: `PanelKind`, `mock_content`.
 - `src/file_tree.rs`: `FileTree`, its search, menus and inline edits.
+- `src/welcome.rs`: `Welcome`, the first run's screen: `agent_row` by `Readiness`, `install` (each agent's install command), `folder_row`, `start`.
 - `src/connection.rs`: `ConnectionToast`. `src/approval.rs`: `approval_dialog`, for a device asking to pair.
 
 The sidebar itself is in [`sidebar`](sidebar.md), the center in [`workspace`](workspace.md) and [`thread_view`](thread_view.md), the settings dialog in [`settings_ui`](settings_ui.md).
@@ -43,6 +44,15 @@ Menus: `file_menu` for rows and results, `tree_menu` for the empty space. Add to
 
 **Account menu.** `menu` in `rail.rs` follows `AccountState` and dispatches [`account`](account.md)'s actions, which are handled globally, not here.
 
+**Welcome.** Shown until `welcomed` in `device.json` is set, by finishing it, skipping it, or having projects already.
+
+1. `AppShell::decide_welcome` waits for the local host's first snapshot. Until then the window is blank, so neither the shell nor the welcome flashes by.
+2. `Welcome::new` checks the agents and asks for `Client::recent_folders`, where Claude Code and Codex were used before ([`host`](host.md#recent-folders)). `check_unready` checks the ones that aren't ready again whenever the window becomes active, as the user may be back from installing one.
+3. Picking a folder only marks it. `start` makes the default agent one that's ready (`use_a_ready_agent`), adds the projects, and `open_added` waits until the store has the first.
+4. `WelcomeEvent::Done` → `on_welcome_done` opens a draft in it and fades the screen out.
+
+The mark (`ui`'s `MarkProgress`) is the progress: its left half is the agent, its right half the project. The `ShowWelcome` command ("Welcome screen" in the palette) opens it again. To see it as a new user, start with an empty `KUNE_HOME`.
+
 **Usage rings.** With `show_rail_usage` on, `usage_rings` draws one per enabled agent of this device that has limits, filled to `HarnessUsage::tightest`: the limit that's used up or runs out first. The drawing is [`usage`](usage.md)'s. Hovering shows all of them (`usage_card`), a click opens the Providers settings, where the Usage section is. The shell re-renders on `HostStoreEvent::HarnessUpdated` for them.
 
 ## Changing things
@@ -53,6 +63,7 @@ Menus: `file_menu` for rows and results, `tree_menu` for the empty space. Add to
 - **A category**: a `Category` variant, its arms and `ALL`, a `Show…` action handled in `AppShell::render`, and its arm in `Workbench::render`. `ShowThreads` isn't a keymap command while it's the only one.
 - **Saved layout state**: a field on `WorkbenchState`, read in `Workbench::new`, written in `Workbench::save`.
 - **A file menu item**: `file_menu`, and `tree_menu` if it makes sense for the root. Wrap the handler in `action`. Hide it behind `local` if it needs this device's disk.
+- **An agent on the welcome screen**: it's there by itself if it runs a CLI; its install command and guide go in `install`.
 - **A dialog over everything**: a child in `AppShell::render`, placed by the order below.
 
 ## Gotchas
@@ -61,6 +72,7 @@ Menus: `file_menu` for rows and results, `tree_menu` for the empty space. Add to
 - Any one panel at its `min` has to fit beside `CENTER_MIN` in the smallest window (`window_min_size` in `crates/kune/src/main.rs`), or opening it there does nothing.
 - `Workbench::layout` works from the window's width, less the rail, `GUTTER` and `BORDERS`. Something new beside the workbench has to come off it too.
 - Render order matters: the palette comes before the settings, so that it hands focus back before they take it. The pairing dialog comes after both, to be drawn over them.
+- While the welcome covers the window, the top bar and workbench aren't rendered, so `open_welcome` moves focus to the shell first.
 - The workbench and its panels are cached views, which re-render only on their own notify. Nothing in them may read device settings in render, and what they show from elsewhere has to be observed. `ThreadView` isn't cached: it reads the clock.
 - `Category::id` and `PanelKind::id` are saved; don't rename them.
 - A click in the center moves focus out of the right sidebar (in `Workbench::render`), or `CloseTab` would keep closing the sidebar's tabs.
@@ -71,4 +83,4 @@ Menus: `file_menu` for rows and results, `tree_menu` for the empty space. Add to
 
 ## Tests
 
-`cargo test -p app_shell`: the pure tree functions in `file_tree.rs`, `Layout::fit` in `layout.rs`, panels hiding and coming back in `workbench.rs`, and `ConnectionToast` against a fake transport in `connection.rs`.
+`cargo test -p app_shell`: the pure tree functions in `file_tree.rs`, `Layout::fit` in `layout.rs`, panels hiding and coming back in `workbench.rs`, `ConnectionToast` against a fake transport in `connection.rs`, and what makes an agent ready in `welcome.rs`.

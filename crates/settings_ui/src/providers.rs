@@ -1005,11 +1005,12 @@ fn choose_binary(id: HarnessId, cx: &mut App) {
     .detach();
 }
 
+// How far a sign-in into an agent is: its page, and the field for the code that page shows.
 #[derive(IntoElement)]
-struct SignInPanel {
-    harness: HarnessId,
-    url: Option<String>,
-    takes_code: bool,
+pub struct SignInPanel {
+    pub harness: HarnessId,
+    pub url: Option<String>,
+    pub takes_code: bool,
 }
 
 impl RenderOnce for SignInPanel {

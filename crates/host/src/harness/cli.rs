@@ -98,7 +98,38 @@ impl Binary {
 }
 
 fn find(command: &str, path: Option<&Path>) -> Option<PathBuf> {
-    which::which(path.unwrap_or(Path::new(command))).ok()
+    if let Some(path) = path {
+        return which::which(path).ok();
+    }
+    which::which(command)
+        .ok()
+        .or_else(|| find_in(command, install_dirs()))
+}
+
+fn find_in(command: &str, dirs: Vec<PathBuf>) -> Option<PathBuf> {
+    let dirs = std::env::join_paths(dirs).ok()?;
+    which::which_in_global(command, Some(dirs)).ok()?.next()
+}
+
+// Where the CLIs' installers, Homebrew and npm put them. `PATH` can lack these: an app opened
+// from the Finder doesn't get the shell's, and one that's running keeps the `PATH` from before an
+// installer changed it.
+fn install_dirs() -> Vec<PathBuf> {
+    let mut dirs = Vec::new();
+    if let Some(home) = std::env::home_dir() {
+        dirs.push(home.join(".local/bin"));
+    }
+    if cfg!(windows) {
+        if let Some(local) = std::env::var_os("LOCALAPPDATA") {
+            dirs.push(Path::new(&local).join("Programs/OpenAI/Codex/bin"));
+        }
+        if let Some(roaming) = std::env::var_os("APPDATA") {
+            dirs.push(Path::new(&roaming).join("npm"));
+        }
+    } else {
+        dirs.extend(["/opt/homebrew/bin", "/usr/local/bin"].map(PathBuf::from));
+    }
+    dirs
 }
 
 fn read<T>(lock: &RwLock<T>) -> RwLockReadGuard<'_, T> {
@@ -319,6 +350,26 @@ mod tests {
             sign_in_url(codex).as_deref(),
             Some("https://auth.openai.com/oauth?a=b")
         );
+    }
+
+    #[test]
+    fn finds_a_cli_outside_the_path() {
+        let dir = tempfile::tempdir().unwrap();
+        let name = "kune-test-cli";
+        assert_eq!(find_in(name, vec![dir.path().to_owned()]), None);
+        let file = dir.path().join(match cfg!(windows) {
+            true => format!("{name}.exe"),
+            false => name.to_owned(),
+        });
+        std::fs::write(&file, "").unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        let missing = dir.path().join("missing");
+        let found = find_in(name, vec![missing, dir.path().to_owned()]).unwrap();
+        assert!(found.starts_with(dir.path()), "{found:?}");
     }
 
     #[test]

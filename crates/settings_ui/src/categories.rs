@@ -1183,7 +1183,7 @@ fn data_folder_row(_: &App) -> AnyElement {
     )
 }
 
-pub(crate) fn display_path(path: &Path) -> SharedString {
+pub fn display_path(path: &Path) -> SharedString {
     let home = std::env::home_dir();
     let shown = match home
         .as_deref()

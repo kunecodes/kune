@@ -2,6 +2,7 @@ mod cli;
 mod generate;
 mod models;
 mod parser;
+mod recent;
 mod skills;
 mod subagents;
 mod usage;
@@ -23,7 +24,7 @@ use self::parser::Parser;
 use super::cli::CREATE_NO_WINDOW;
 use super::{
     GenerateOptions, Generation, Harness, HarnessCheck, HarnessError, HarnessFuture, HarnessOutput,
-    HarnessSession, SignIn, StartOptions, cli::Binary, process::Process,
+    HarnessSession, RecentUse, SignIn, StartOptions, cli::Binary, process::Process,
 };
 
 // `--permission-prompt-tool stdio` is undocumented but needed: without it `--permission-prompts
@@ -148,6 +149,14 @@ impl Harness for ClaudeCode {
     fn usage(&self) -> HarnessFuture<Result<Vec<UsageLimit>, HarnessError>> {
         let binary = self.binary();
         Box::pin(async move { usage::read(&binary.ok_or_else(Self::not_installed)?).await })
+    }
+
+    fn recent_folders(&self, limit: usize) -> HarnessFuture<Vec<RecentUse>> {
+        Box::pin(async move {
+            let find = move || cli::config_dir().map(|dir| recent::find(&dir, limit));
+            let found = tokio::task::spawn_blocking(find).await;
+            found.ok().flatten().unwrap_or_default()
+        })
     }
 
     fn sign_in(&self) -> HarnessFuture<Result<SignIn, HarnessError>> {

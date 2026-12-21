@@ -26,6 +26,8 @@ pub struct DeviceSettings {
     // By thread: when automatic cleanup last had a reason to leave it alone, in Unix ms.
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub kept_threads: BTreeMap<String, i64>,
+    // Whether the welcome screen is over: done, skipped, or never needed.
+    pub welcomed: bool,
 }
 
 impl DeviceSettings {
@@ -44,6 +46,7 @@ impl Default for DeviceSettings {
             harness_paths: BTreeMap::new(),
             worktree_location: WorktreeLocation::default(),
             kept_threads: BTreeMap::new(),
+            welcomed: false,
         }
     }
 }
