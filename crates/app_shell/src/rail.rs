@@ -97,7 +97,7 @@ fn agent_ring(id: HarnessId, limit: &UsageLimit, cx: &App) -> AnyElement {
                 .left(px(3.))
                 .child(usage_ring(limit).size(px(22.))),
         )
-        .children(harness_icon(id.as_str()).map(|icon| icon.icon_size(IconSize::XSmall)))
+        .children(harness_icon(id.as_str()).map(|icon| icon.size(px(10.))))
         .on_click(move |_, window, cx| {
             settings_ui::show_usage(cx);
             window.dispatch_action(OpenSettings.boxed_clone(), cx);
