@@ -13,8 +13,9 @@ Backend for kune.codes: accounts, desktop sign-in, the device directory, and the
 | `src/tokens.ts` | Random tokens, their hashes, PKCE |
 | `src/email.ts` | `createMailer`, `signInEmail` |
 | `src/auth/web.ts` | `webAuth`: the browser's side of signing in, GitHub and email |
-| `src/auth/api.ts` | `authApi`: tokens, logout, `/api/me`. `requireAuth`, `parseDevice` |
-| `src/auth/accounts.ts` | The queries behind both: `upsertUser`, `completeRequest`, `exchangeCode`, `refresh`, `authenticate`, `revokeKey`, `revokeSession` |
+| `src/auth/api.ts` | `authApi`: tokens, logout. `requireAuth`, `parseDevice` |
+| `src/auth/me.ts` | `meApi`: `/api/me` |
+| `src/auth/accounts.ts` | The queries behind both: `upsertUser`, `completeRequest`, `exchangeCode`, `refresh`, `authenticate`, `deleteUser`, `revokeKey`, `revokeSession` |
 | `src/auth/pages.ts`, `pages.css` | The HTML pages |
 | `src/devices/api.ts` | `devicesApi`; `activeDevices`, the directory |
 | `src/relay/relay.ts` | `createRelay`: sockets, routing, control messages. `CLOSE` |
@@ -36,6 +37,7 @@ Backend for kune.codes: accounts, desktop sign-in, the device directory, and the
 | `POST /api/auth/token` | `authorization_code` (with the device) or `refresh_token` |
 | `POST /api/auth/logout` | |
 | `GET /api/me`, `GET /api/devices` | |
+| `DELETE /api/me` | Deletes the account |
 | `PATCH /api/devices/:id` | The name of any of the account's devices; `accepts_remote` only by the device itself |
 | `DELETE /api/devices/:id` | Any but the device asking |
 | `GET /relay/v1` | The WebSocket |
@@ -76,6 +78,7 @@ Tables: `users`, `identities` (a user's GitHub or email), `devices`, `sessions`,
 - Replacing or removing a device's key retires it for good (`device_key_revocations`): hosts drop trust in it, so a new identity never inherits the old one's.
 - `accepts_remote` is only a hint for device lists; the device decides whom it admits.
 - A name the user gave a device survives signing in again (`renamed_at`).
+- Deleting a user relies on `on delete cascade`, so a new table about users needs it too. `email_tokens` has only the address; `deleteUser` clears it.
 
 ## Sign-in
 
@@ -92,7 +95,7 @@ Frame format and control messages: [`protocol`](crates/protocol.md#relay). A cha
 
 On connecting, a device gets `ready` with the account's devices and revoked keys, and the others get `presence`. Binary frames go through the limits, `parseHeader` and `stampSender` (`relay.ts: route`), then to the addressed device's socket; if that's not possible the sender gets `undeliverable`.
 
-The HTTP routes tell the relay what changed (`signedIn`, `deviceChanged`, `deviceRemoved`, `sessionEnded` on `Relay`), and it closes sockets or sends `device_updated` and `device_revoked`.
+The HTTP routes tell the relay what changed (`signedIn`, `deviceChanged`, `deviceRemoved`, `sessionEnded`, `accountDeleted` on `Relay`), and it closes sockets or sends `device_updated` and `device_revoked`.
 
 - It never reads a payload and stores nothing. The registry is in memory, so it runs as one process.
 - It routes only within the sender's account and overwrites `peer` with the sender.
@@ -104,7 +107,7 @@ The HTTP routes tell the relay what changed (`signedIn`, `deviceChanged`, `devic
 | Close | Why |
 | --- | --- |
 | `1001` | The server is stopping; `going_away` comes first |
-| `4401` | Signed out, or signed in again |
+| `4401` | Signed out, signed in again, or the account was deleted |
 | `4403` | Device removed |
 | `4409` | A newer socket for the same device |
 | `4413` | Bad frame |
@@ -114,5 +117,5 @@ The HTTP routes tell the relay what changed (`signedIn`, `deviceChanged`, `devic
 
 `bun run test` in `server/`, on `TEST_DATABASE_URL`.
 
-- `test/auth.test.ts`, `test/devices.test.ts`, `test/relay.test.ts`. `test/support.ts: testApp` makes an app on an empty schema, `test/sign-in.ts: signInDevice` a signed-in device.
+- `test/auth.test.ts`, `test/me.test.ts`, `test/devices.test.ts`, `test/relay.test.ts`. `test/support.ts: testApp` makes an app on an empty schema, `test/sign-in.ts: signInDevice` a signed-in device.
 - `test/relay-fixture.ts` runs the real relay for `crates/remote`'s tests.

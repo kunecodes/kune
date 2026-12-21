@@ -39,6 +39,7 @@ export interface Relay {
     deviceRemoved(userId: string, key: RevokedKey): void;
     signedIn(userId: string, deviceId: string, replaced: RevokedKey | null): Promise<void>;
     sessionEnded(sessionId: string): void;
+    accountDeleted(userId: string): void;
     close(): void;
 }
 
@@ -259,6 +260,10 @@ export function createRelay(sql: Db, options: { limits?: Partial<Limits>; revali
             for (const socket of [...registry.all()]) {
                 if (socket.data.sessionId === sessionId) socket.close(CLOSE.signedOut, "signed out");
             }
+        },
+
+        accountDeleted(userId) {
+            for (const socket of [...registry.account(userId)]) socket.close(CLOSE.signedOut, "account deleted");
         },
 
         close() {

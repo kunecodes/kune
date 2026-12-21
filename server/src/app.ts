@@ -1,5 +1,6 @@
 import { Hono } from "hono";
-import { authApi, requireAuth } from "./auth/api.ts";
+import { authApi } from "./auth/api.ts";
+import { meApi } from "./auth/me.ts";
 import { webAuth } from "./auth/web.ts";
 import type { Config } from "./config.ts";
 import type { Db } from "./db.ts";
@@ -13,10 +14,7 @@ export function createApp(sql: Db, config: Config, mailer: Mailer, relay: Relay)
     app.get("/health", (c) => c.json({ ok: true }));
     app.route("/auth", webAuth(sql, config, mailer));
     app.route("/api/auth", authApi(sql, relay));
-    app.get("/api/me", requireAuth(sql), (c) => {
-        const { user, device } = c.get("auth");
-        return c.json({ user, device });
-    });
+    app.route("/api/me", meApi(sql, relay));
     app.route("/api/devices", devicesApi(sql, relay));
     // Bun passes its server as the env; tests that only use `app.request` have none.
     app.get("/relay/v1", (c) => relay.upgrade(c.req.raw, c.env));

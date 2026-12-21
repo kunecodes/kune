@@ -224,6 +224,20 @@ describe("relay", () => {
         laptop.ws.close();
     });
 
+    test("deleting the account closes all its sockets and no others", async () => {
+        const a = await signIn("gone@example.com", A);
+        const b = await signIn("gone@example.com", B);
+        const other = await signIn("stays@example.com", C);
+        const [laptop, pc, stranger] = [await connect(a.token), await connect(b.token), await connect(other.token)];
+
+        const deleted = await app.request("/api/me", { method: "DELETE", headers: { Authorization: `Bearer ${a.token}` } });
+        expect(deleted.status).toBe(204);
+        expect((await laptop.closed).code).toBe(4401);
+        expect((await pc.closed).code).toBe(4401);
+        await quiet(stranger);
+        stranger.ws.close();
+    });
+
     test("revoked keys come with ready, and a replaced key is announced", async () => {
         const a = await signIn("keys@example.com", A);
         await signIn("keys@example.com", B, { public_key: "03".repeat(32) });

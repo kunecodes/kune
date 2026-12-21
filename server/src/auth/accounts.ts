@@ -81,6 +81,14 @@ export async function upsertUser(
     });
 }
 
+// Everything else about the user goes with their row; sign-in emails are only tied to the address.
+export async function deleteUser(sql: Db, user: User): Promise<void> {
+    await sql.begin(async (tx) => {
+        await tx`delete from email_tokens where email = ${user.email}`;
+        await tx`delete from users where id = ${user.id}`;
+    });
+}
+
 export async function completeRequest(sql: Db, requestId: string, userId: string): Promise<string> {
     const [request] = await sql`
         update auth_requests set completed_at = now()
