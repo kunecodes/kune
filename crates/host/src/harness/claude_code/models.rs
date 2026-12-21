@@ -42,12 +42,15 @@ pub(super) fn catalog() -> Vec<ModelInfo> {
             "Best for everyday, complex tasks",
             EFFORTS,
         ),
-        model(
-            "claude-fable-5-2",
-            "Fable 5.2",
-            "Most intelligent model for building agents",
-            EFFORTS,
-        ),
+        ModelInfo {
+            fast_mode: true,
+            ..model(
+                "claude-fable-5-2",
+                "Fable 5.2",
+                "Most intelligent model for building agents",
+                EFFORTS,
+            )
+        },
         model(
             "claude-sonnet-5-6",
             "Sonnet 5.6",
@@ -235,11 +238,15 @@ mod tests {
     }
 
     #[test]
-    fn only_opus_offers_fast_mode() {
+    fn opus_and_the_newest_fable_offer_fast_mode() {
         let models = catalog();
         assert_eq!(models[0].id, DEFAULT_MODEL);
         for model in &models {
-            let fast = model.id.starts_with("claude-opus-") && model.id != "claude-opus-5-6";
+            let fast = match model.id.as_str() {
+                "claude-opus-5-6" => false,
+                "claude-fable-5-2" => true,
+                id => id.starts_with("claude-opus-"),
+            };
             assert_eq!(model.fast_mode, fast, "{}", model.id);
         }
     }
