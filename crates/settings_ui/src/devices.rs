@@ -1,21 +1,24 @@
 use ::devices::{Devices, Pairing, platform_name};
 use gpui::{
     AnyElement, App, AppContext, Context, ElementId, Entity, Focusable, FontWeight, IntoElement,
-    ParentElement, RenderOnce, SharedString, Styled, Subscription, Window, div,
-    prelude::FluentBuilder, px,
+    ParentElement, RenderOnce, SharedString, Styled, Subscription, Window, div, px,
 };
 use protocol::{
     DeviceId, Timestamp,
     relay::{DenyReason, DirectoryDevice},
 };
 use remote::{DialError, LinkStatus, TrustedController};
-use theme::ActiveTheme;
 use ui::{
-    Align, Button, ButtonSize, ButtonVariant, Color, DropdownMenu, IconName, InputSize, Menu,
-    MenuItem, Switch, Text, TextInput, TextInputEvent, relative_time_long,
+    Align, Button, ButtonSize, ButtonVariant, Color, DropdownMenu, Icon, IconName, IconSize,
+    InputSize, Menu, MenuItem, Switch, Text, TextInput, TextInputEvent, TextSize,
+    relative_time_long,
 };
 
-use crate::categories::{CONTROL_WIDTH, Item, empty_state, row_with_reset, setting_layout};
+use crate::{
+    categories::{CONTROL_WIDTH, Item, empty_state, row_with_reset, setting_layout},
+    providers::MARK_GAP,
+    view::CARD_PADDING,
+};
 
 const THIS_DEVICE: &str = "This device";
 const YOUR_DEVICES: &str = "Your devices";
@@ -33,21 +36,30 @@ pub(crate) fn items(cx: &App) -> Vec<Item> {
         })];
     };
     let devices = devices.read(cx);
+    let this = devices.id();
+    let words = keywords(&[
+        "devices",
+        "this device",
+        "name",
+        "rename",
+        "computer",
+        "status",
+        "relay",
+        "connected",
+        "online",
+        "offline",
+        "sign in",
+    ]);
     let mut items = vec![
-        item("Name", Some(THIS_DEVICE), &["rename", "computer"], |_| {
-            NameRow.into_any_element()
-        }),
+        Item::build(devices.name().to_owned(), words, move |_| {
+            DeviceRow { id: this }.into_any_element()
+        })
+        .in_section(Some(THIS_DEVICE)),
         item(
             "Allow other devices to connect",
             Some(THIS_DEVICE),
             &["remote", "access", "control", "incoming", "pair"],
             accept_row,
-        ),
-        item(
-            "Status",
-            Some(THIS_DEVICE),
-            &["relay", "connected", "online", "offline", "sign in"],
-            status_row,
         ),
     ];
 
@@ -56,13 +68,8 @@ pub(crate) fn items(cx: &App) -> Vec<Item> {
         .map(|device| (device.id, device.name.clone()))
         .collect();
     if devices.link_state().is_some() && others.is_empty() {
-        items.push(item("No other devices", Some(YOUR_DEVICES), &[], |cx| {
-            empty_state(
-                IconName::Devices,
-                "No other devices",
-                "Sign in to Kune on another computer to see it here",
-                cx,
-            )
+        items.push(item("No other devices", Some(YOUR_DEVICES), &[], |_| {
+            no_other_devices()
         }));
     }
     items.extend(others.into_iter().map(|(id, name)| {
@@ -88,16 +95,6 @@ pub(crate) fn items(cx: &App) -> Vec<Item> {
     }
 
     let controllers = &devices.trust().controllers;
-    if controllers.is_empty() {
-        items.push(item("No devices yet", Some(CONTROLLERS), &[], |cx| {
-            empty_state(
-                IconName::ShieldCheck,
-                "No devices yet",
-                "Devices you approve can control this one and show up here",
-                cx,
-            )
-        }));
-    }
     items.extend(controllers.iter().map(|controller| {
         let id = controller.device_id;
         let words = keywords(&["revoke", "trusted", "remote", "control", "access"]);
@@ -134,6 +131,49 @@ fn ago(at: Timestamp) -> String {
     relative_time_long(at.0, Timestamp::now().0)
 }
 
+fn no_other_devices() -> AnyElement {
+    div()
+        .py(CARD_PADDING)
+        .flex()
+        .items_center()
+        .gap(MARK_GAP)
+        .child(device_icon(false))
+        .child(
+            Text::new("Sign in to Kune on another computer to see it here")
+                .size(TextSize::Small)
+                .color(Color::Muted),
+        )
+        .into_any_element()
+}
+
+fn device_icon(online: bool) -> Icon {
+    Icon::new(IconName::Devices)
+        .icon_size(IconSize::Large)
+        .color(if online { Color::Default } else { Color::Muted })
+}
+
+// A row under "Your devices", the only ones with an icon.
+fn other_device_row(
+    online: bool,
+    label: impl Into<SharedString>,
+    description: (SharedString, Color),
+    control: impl IntoElement,
+) -> AnyElement {
+    let label = Text::new(label).weight(FontWeight::MEDIUM).truncate(true);
+    div()
+        .flex()
+        .items_center()
+        .gap(MARK_GAP)
+        .child(device_icon(online))
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .child(setting_layout(label, description, control)),
+        )
+        .into_any_element()
+}
+
 fn accept_row(cx: &App) -> AnyElement {
     let Some(devices) = Devices::try_global(cx) else {
         return div().into_any_element();
@@ -155,11 +195,13 @@ fn accept_row(cx: &App) -> AnyElement {
     )
 }
 
-fn status_row(cx: &App) -> AnyElement {
-    let status = Devices::try_global(cx).and_then(|devices| devices.read(cx).status());
+fn this_device_row(devices: &Devices, edit: Entity<RowEdit>) -> AnyElement {
+    let id = devices.id();
+    let name = devices.name().to_owned();
+    let status = devices.status();
     let (text, color) = match status {
         None => ("Sign in to use your other devices", Color::Muted),
-        Some(LinkStatus::Ready) => ("Connected to Kune", Color::Success),
+        Some(LinkStatus::Ready) => ("Online", Color::Muted),
         Some(LinkStatus::Connecting { attempt: 0 }) => ("Connecting…", Color::Muted),
         Some(LinkStatus::Connecting { .. }) => ("Can't reach Kune · Retrying…", Color::Warning),
         Some(LinkStatus::SignedOut) => ("Your session ended · Sign in again", Color::Warning),
@@ -169,81 +211,25 @@ fn status_row(cx: &App) -> AnyElement {
         ),
         Some(LinkStatus::Incompatible) => ("Update Kune to use your devices", Color::Warning),
     };
-    row_with_reset("Status".into(), (text.into(), color), None, div())
+    let description = format!("{} · {text}", platform_name(std::env::consts::OS));
+    // The account keeps the name, so there's nothing to rename while signed out.
+    let rename = devices.link_state().is_some().then(|| {
+        let name = name.clone();
+        Button::new(element_id("rename", id))
+            .label("Rename")
+            .on_click(move |_, window, cx| {
+                edit.update(cx, |edit, cx| edit.rename(id, &name, window, cx))
+            })
+    });
+    row_with_reset(
+        name.into(),
+        (description.into(), color),
+        None,
+        div().children(rename),
+    )
 }
 
-#[derive(IntoElement)]
-struct NameRow;
-
-impl RenderOnce for NameRow {
-    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
-        let Some(devices) = Devices::try_global(cx) else {
-            return div().into_any_element();
-        };
-        let (id, name, signed_in) = {
-            let devices = devices.read(cx);
-            (
-                devices.id(),
-                devices.name().to_owned(),
-                devices.link_state().is_some(),
-            )
-        };
-        let description = format!(
-            "{} · How your other devices see this one",
-            platform_name(std::env::consts::OS)
-        );
-        if !signed_in {
-            return row_with_reset("Name".into(), (description.into(), Color::Muted), None, {
-                Text::new(name.clone()).color(Color::Muted)
-            });
-        }
-        // Keyed by the name, so a rename from elsewhere shows.
-        let form = window.use_keyed_state(
-            SharedString::from(format!("settings-device-name-{name}")),
-            cx,
-            move |window, cx| NameForm::new(id, &name, window, cx),
-        );
-        let input = form.read(cx).input.clone();
-        row_with_reset(
-            "Name".into(),
-            (description.into(), Color::Muted),
-            None,
-            div().w(CONTROL_WIDTH).child(input),
-        )
-    }
-}
-
-// Enter saves; the server tells every device.
-struct NameForm {
-    input: Entity<TextInput>,
-    _submitted: Subscription,
-}
-
-impl NameForm {
-    fn new(device: DeviceId, name: &str, window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let input = cx.new(|cx| {
-            TextInput::new(window, cx)
-                .text(name.to_owned())
-                .size(InputSize::Medium)
-        });
-        let saved = name.to_owned();
-        let _submitted = cx.subscribe(&input, move |form, _, event: &TextInputEvent, cx| {
-            if !matches!(event, TextInputEvent::Submitted) {
-                return;
-            }
-            let name = form.input.read(cx).value().trim().to_owned();
-            if name.is_empty() || name == saved {
-                return;
-            }
-            if let Some(devices) = Devices::try_global(cx) {
-                devices.update(cx, |devices, cx| devices.rename(device, name, cx));
-            }
-        });
-        Self { input, _submitted }
-    }
-}
-
-// What's being done to one of the other devices' rows, if anything.
+// What's being done to one of the devices' rows, if anything.
 #[derive(Default)]
 struct RowEdit {
     renaming: Option<(DeviceId, Entity<TextInput>, Subscription)>,
@@ -261,7 +247,7 @@ impl RowEdit {
         let input = cx.new(|cx| {
             TextInput::new(window, cx)
                 .text(name.to_owned())
-                .size(InputSize::Small)
+                .size(InputSize::Medium)
         });
         let subscription =
             cx.subscribe(
@@ -310,52 +296,32 @@ impl RenderOnce for DeviceRow {
         let Some(devices) = Devices::try_global(cx) else {
             return div().into_any_element();
         };
-        let Some(device) = devices.read(cx).others().find(|d| d.id == id).cloned() else {
-            return div().into_any_element();
-        };
+        // One for every row, so only one is edited at a time.
         let edit = window.use_keyed_state("settings-device-edit", cx, |_, _| RowEdit::default());
-
-        if edit.read(cx).removing == Some(id) {
-            return remove_confirm(&device, devices, edit);
-        }
         let renaming = edit
             .read(cx)
             .renaming
             .as_ref()
             .filter(|(device, ..)| *device == id)
             .map(|(_, input, _)| input.clone());
+        let this = devices.read(cx).id() == id;
         if let Some(input) = renaming {
-            let save = edit.clone();
-            return row_with_reset(
-                "Rename".into(),
-                (
-                    format!("{} · Enter saves", platform_name(&device.platform)).into(),
-                    Color::Muted,
-                ),
-                None,
-                div()
-                    .flex()
-                    .items_center()
-                    .gap(px(8.))
-                    .child(div().w(CONTROL_WIDTH).child(input))
-                    .child(
-                        Button::new(element_id("rename-cancel", id))
-                            .label("Cancel")
-                            .variant(ButtonVariant::Ghost)
-                            .on_click(move |_, _, cx| edit.update(cx, |edit, cx| edit.cancel(cx))),
-                    )
-                    .child(
-                        Button::new(element_id("rename-save", id))
-                            .label("Save")
-                            .variant(ButtonVariant::Accent)
-                            .on_click(move |_, _, cx| save.update(cx, |edit, cx| edit.save(cx))),
-                    ),
-            );
+            return rename_row(id, this, input, edit);
+        }
+        if this {
+            return this_device_row(devices.read(cx), edit);
+        }
+        let Some(device) = devices.read(cx).others().find(|d| d.id == id).cloned() else {
+            return div().into_any_element();
+        };
+        if edit.read(cx).removing == Some(id) {
+            return remove_confirm(&device, devices, edit);
         }
 
         let (description, action) = state(&device, &devices, cx);
-        device_row(
-            &device,
+        other_device_row(
+            device.online,
+            device.name.clone(),
             description,
             div()
                 .flex()
@@ -363,31 +329,40 @@ impl RenderOnce for DeviceRow {
                 .gap(px(4.))
                 .child(action)
                 .child(device_menu(&device, edit)),
-            cx,
         )
     }
 }
 
-fn device_row(
-    device: &DirectoryDevice,
-    (description, color): (SharedString, Color),
-    control: impl IntoElement,
-    cx: &App,
+fn rename_row(
+    id: DeviceId,
+    this: bool,
+    input: Entity<TextInput>,
+    edit: Entity<RowEdit>,
 ) -> AnyElement {
-    let colors = cx.theme().colors.clone();
-    let dot = div()
-        .size(px(7.))
-        .rounded_full()
-        .map(|dot| match device.online {
-            true => dot.bg(Color::Success.hsla(cx)),
-            false => dot.border_1().border_color(colors.muted),
-        });
-    let label = div().flex().items_center().gap(px(8.)).child(dot).child(
-        Text::new(device.name.clone())
-            .weight(FontWeight::MEDIUM)
-            .truncate(true),
-    );
-    setting_layout(label, (description, color), control)
+    let save = edit.clone();
+    let label = "Rename";
+    let description = ("Your other devices see it too".into(), Color::Muted);
+    let control = div()
+        .flex()
+        .items_center()
+        .gap(px(8.))
+        .child(div().w(CONTROL_WIDTH).child(input))
+        .child(
+            Button::new(element_id("rename-cancel", id))
+                .label("Cancel")
+                .variant(ButtonVariant::Ghost)
+                .on_click(move |_, _, cx| edit.update(cx, |edit, cx| edit.cancel(cx))),
+        )
+        .child(
+            Button::new(element_id("rename-save", id))
+                .label("Save")
+                .variant(ButtonVariant::Accent)
+                .on_click(move |_, _, cx| save.update(cx, |edit, cx| edit.save(cx))),
+        );
+    match this {
+        true => row_with_reset(label.into(), description, None, control),
+        false => other_device_row(true, label, description, control),
+    }
 }
 
 // The row's description and its button: pairing, paired, or neither.
@@ -413,12 +388,12 @@ fn state(
 
     match read.pairing(id) {
         Some(Pairing::Waiting { code }) => {
-            let text = match code {
-                Some(code) => format!("Approve on {name} · {code}"),
-                None => format!("Asking {name}…"),
+            let description = match code {
+                Some(code) => (format!("Approve on {name} · {code}").into(), Color::Default),
+                None => (format!("Asking {name}…").into(), Color::Muted),
             };
             return (
-                (text.into(), Color::Info),
+                description,
                 button("cancel", "Cancel", ButtonVariant::Ghost)
                     .on_click(move |_, _, cx| {
                         devices.update(cx, |devices, cx| devices.cancel_pairing(id, cx))
@@ -541,13 +516,13 @@ fn remove_confirm(
 ) -> AnyElement {
     let id = device.id;
     let done = edit.clone();
-    row_with_reset(
-        format!("Remove {} from your account?", device.name).into(),
+    other_device_row(
+        device.online,
+        format!("Remove {} from your account?", device.name),
         (
             "It's signed out, and every device stops trusting it".into(),
             Color::Warning,
         ),
-        None,
         div()
             .flex()
             .items_center()
@@ -577,8 +552,9 @@ fn removed_host_row(id: DeviceId, cx: &App) -> AnyElement {
     let Some(host) = devices.read(cx).trust().host(id).cloned() else {
         return div().into_any_element();
     };
-    row_with_reset(
-        host.name.into(),
+    other_device_row(
+        false,
+        host.name,
         (
             format!(
                 "{} · Removed from your account",
@@ -587,7 +563,6 @@ fn removed_host_row(id: DeviceId, cx: &App) -> AnyElement {
             .into(),
             Color::Warning,
         ),
-        None,
         Button::new(element_id("forget-removed", id))
             .label("Disconnect")
             .on_click(move |_, _, cx| devices.update(cx, |devices, cx| devices.forget(id, cx))),

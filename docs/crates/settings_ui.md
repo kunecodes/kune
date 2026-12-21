@@ -23,7 +23,7 @@ The settings dialog: categories on the left, rows on the right, one search over 
 
 **Compaction.** `auto_compact_row` offers points that make sense for the agent (`compact_points`), and "Never" only where the CLI can turn it off. `idle_compact_row` is Claude Code's alone: only it says how long its cache lasts.
 
-**Devices** shows [`devices`](devices.md)' state: `state` sorts a device into pairing, paired or other. Only one row is edited at a time (`RowEdit`). Accepting a request from another device is the shell's `approval_dialog`, not here.
+**Devices** shows [`devices`](devices.md)' state: `state` sorts a device into pairing, paired or other. Only the rows under "Your devices" have an icon (`other_device_row`), dimmed while the device is offline. `DeviceRow` draws this device too (`this_device_row`, with the link's status in its description), so they share one `RowEdit` and only one row is edited at a time. "Can control this device" shows only once a device is approved. Accepting a request from another device is the shell's `approval_dialog`, not here.
 
 ## Changing things
 
@@ -48,7 +48,6 @@ A device setting isn't in `SyncedSettings`, so it can't use `switch_row`; see `l
 - A control inside a clickable row (`agent_row`'s Update and switch) sits in `keep_click`, which stops propagation, or the click also toggles the row. `ui::Button` doesn't stop it.
 - Escape in a row's text field also closes the dialog, since `TextInput` passes it on.
 - A paired device the account no longer has keeps its row (`removed_host_row`): Disconnect is its only way out.
-- `NameForm` is keyed by the name, so a rename made elsewhere replaces what's shown.
 - Changing a device setting doesn't repaint the dialog by itself.
 
 ## Tests
