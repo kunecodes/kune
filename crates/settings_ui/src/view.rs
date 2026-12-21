@@ -24,7 +24,7 @@ const RADIUS: Pixels = px(11.);
 const CONTENT_PADDING: Pixels = px(32.);
 const NAV_ROW_HEIGHT: Pixels = px(32.);
 pub(crate) const CARD_PADDING: Pixels = px(16.);
-const BLOCK_GAP: Pixels = px(28.);
+pub(crate) const BLOCK_GAP: Pixels = px(28.);
 
 pub(crate) struct SettingsView {
     search: Entity<TextInput>,
@@ -272,7 +272,7 @@ impl Render for SettingsView {
                         }
                         cx.notify();
                     });
-                    providers::agents(&self.expanded, toggle, cx)
+                    providers::page(&self.expanded, toggle, cx)
                 }
                 category => blocks(&category.items(cx), cx),
             };
@@ -381,7 +381,7 @@ fn card(items: &[Item], cx: &mut Context<SettingsView>) -> impl IntoElement {
         .children(children)
 }
 
-fn section_heading(label: SharedString) -> AnyElement {
+pub(crate) fn section_heading(label: SharedString) -> AnyElement {
     div()
         .px(px(2.))
         .child(

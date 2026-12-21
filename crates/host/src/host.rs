@@ -14,6 +14,7 @@ use crate::{
     providers,
     secrets::Secrets,
     shared::{Core, Shared},
+    usage,
 };
 
 const RUNTIME_SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(5);
@@ -62,6 +63,9 @@ impl Host {
             .map_err(HostError::Runtime)?;
         if let Some((_, listener)) = mcp {
             runtime.spawn(listener.serve(McpBackend::new(identity.clone(), core.clone())));
+        }
+        if config.watch_usage {
+            runtime.spawn(usage::watch(core.clone()));
         }
         let handle = runtime.handle().clone();
         let (stop_tx, stop_rx) = oneshot::channel();

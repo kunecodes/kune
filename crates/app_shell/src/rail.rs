@@ -1,18 +1,26 @@
+use std::time::Duration;
+
 use account::{Account, AccountState, CancelSignIn, Profile, SignIn, SignOut};
+use client::Client;
 use gpui::{
     Action, AnyElement, App, Entity, FontWeight, InteractiveElement, IntoElement, ParentElement,
     SharedString, StatefulInteractiveElement, Styled, Window, div, px,
 };
 use platform::TITLE_BAR_HEIGHT;
+use protocol::{HarnessId, Timestamp, UsageLimit};
+use settings::Settings;
+use settings_ui::{OpenSettings, UsageMeters, usage_at_reset, usage_color};
 use theme::ActiveTheme;
 use ui::{
-    Align, Avatar, Button, ButtonVariant, Color, DropdownMenu, IconName, IconSize, Menu, MenuItem,
-    Side, Spinner, Text, TextSize, Tooltip, TooltipExt, keys_text,
+    Align, Avatar, Button, ButtonVariant, Color, DropdownMenu, HoverCard, HoverCardExt, IconName,
+    IconSize, Menu, MenuItem, ProgressRing, Side, Spinner, Text, TextSize, Tooltip, TooltipExt,
+    harness_icon, keys_text,
 };
 
 use crate::{Category, ToggleSettings, tooltip};
 
 const MENU_WIDTH: f32 = 200.;
+const USAGE_CARD_DELAY: Duration = Duration::from_millis(250);
 
 pub(crate) fn rail(active: Category, cx: &App) -> impl IntoElement {
     div()
@@ -37,7 +45,83 @@ pub(crate) fn rail(active: Category, cx: &App) -> impl IntoElement {
                         .map(|&category| category_button(category, category == active, cx)),
                 ),
         )
-        .child(account_menu(cx))
+        .child(
+            div()
+                .flex()
+                .flex_col()
+                .items_center()
+                .gap(px(4.))
+                .children(usage_rings(cx))
+                .child(account_menu(cx)),
+        )
+}
+
+// This device's agents that have limits, each with the one closest to running out.
+fn usage_rings(cx: &App) -> Vec<AnyElement> {
+    let settings = cx.settings();
+    if !settings.show_rail_usage {
+        return Vec::new();
+    }
+    let host = Client::local(cx).host_store().read(cx);
+    (host.harnesses().iter())
+        .filter(|info| settings.harness_enabled(info.id.as_str()))
+        .filter_map(|info| {
+            let limit = info.status.usage.as_ref()?.tightest(Timestamp::now())?;
+            Some(usage_ring(info.id.clone(), &limit, cx))
+        })
+        .collect()
+}
+
+fn usage_ring(id: HarnessId, limit: &UsageLimit, cx: &App) -> AnyElement {
+    let colors = &cx.theme().colors;
+    let fraction = |used: u32| used as f32 / UsageLimit::FULL as f32;
+    let card = HoverCard::new({
+        let id = id.clone();
+        move |_, cx| usage_card(&id, cx)
+    });
+    div()
+        .id(SharedString::from(format!("rail-usage-{id}")))
+        .relative()
+        .size(px(28.))
+        .flex()
+        .items_center()
+        .justify_center()
+        .rounded(px(6.))
+        .cursor_pointer()
+        .hover(|style| style.bg(colors.hover))
+        .active(|style| style.bg(colors.border))
+        .child(
+            div().absolute().top(px(3.)).left(px(3.)).child(
+                ProgressRing::new(fraction(limit.used))
+                    .projected(usage_at_reset(limit).map(fraction))
+                    .size(px(22.))
+                    .color(usage_color(limit)),
+            ),
+        )
+        .children(harness_icon(id.as_str()).map(|icon| icon.icon_size(IconSize::XSmall)))
+        .on_click(move |_, window, cx| {
+            settings_ui::show_usage(cx);
+            window.dispatch_action(OpenSettings.boxed_clone(), cx);
+        })
+        .with_hover_card(card.align(Align::End).delay(USAGE_CARD_DELAY))
+        .into_any_element()
+}
+
+fn usage_card(id: &HarnessId, cx: &App) -> AnyElement {
+    let host = Client::local(cx).host_store().read(cx);
+    let Some((name, usage)) =
+        (host.harness(id)).and_then(|info| Some((info.name.clone(), info.status.usage.clone()?)))
+    else {
+        return div().into_any_element();
+    };
+    div()
+        .p(px(12.))
+        .flex()
+        .flex_col()
+        .gap(px(12.))
+        .child(Text::new(name).weight(FontWeight::MEDIUM))
+        .child(UsageMeters::new(usage))
+        .into_any_element()
 }
 
 fn category_button(category: Category, selected: bool, cx: &App) -> Button {

@@ -3,7 +3,8 @@ mod migrations;
 use std::{path::Path, time::Duration};
 
 use protocol::{
-    Gap, HostPath, Project, ProjectId, Seq, Thread, ThreadEvent, ThreadId, ThreadState,
+    Gap, HarnessId, HostPath, Project, ProjectId, Seq, Thread, ThreadEvent, ThreadId, ThreadState,
+    Timestamp,
 };
 use rusqlite::{Connection, OptionalExtension, params};
 use serde::{Serialize, de::DeserializeOwned};
@@ -22,6 +23,13 @@ pub enum StoreError {
     TooNew { found: usize, supported: usize },
     #[error("stored events of thread {thread_id} skip a seq: {gap}")]
     Gap { thread_id: ThreadId, gap: Gap },
+}
+
+// How much of a harness's limit was used, per mille, at some time.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct UsageSample {
+    pub at: Timestamp,
+    pub used: u32,
 }
 
 pub struct Store {
@@ -165,6 +173,52 @@ impl Store {
         Ok(state)
     }
 
+    pub fn add_usage_sample(
+        &self,
+        harness: &HarnessId,
+        limit: &str,
+        sample: UsageSample,
+    ) -> Result<(), StoreError> {
+        self.conn.execute(
+            "INSERT OR REPLACE INTO usage_samples (harness, limit_id, at, used)
+             VALUES (?1, ?2, ?3, ?4)",
+            params![harness.as_str(), limit, sample.at.0, sample.used],
+        )?;
+        Ok(())
+    }
+
+    // Oldest first.
+    pub fn usage_samples(
+        &self,
+        harness: &HarnessId,
+        limit: &str,
+    ) -> Result<Vec<UsageSample>, StoreError> {
+        let mut stmt = self.conn.prepare_cached(
+            "SELECT at, used FROM usage_samples WHERE harness = ?1 AND limit_id = ?2 ORDER BY at",
+        )?;
+        let rows = stmt.query_map(params![harness.as_str(), limit], |row| {
+            Ok(UsageSample {
+                at: Timestamp(row.get(0)?),
+                used: row.get(1)?,
+            })
+        })?;
+        Ok(rows.collect::<Result<_, _>>()?)
+    }
+
+    pub fn delete_usage_samples(&self, harness: &HarnessId) -> Result<(), StoreError> {
+        self.conn.execute(
+            "DELETE FROM usage_samples WHERE harness = ?1",
+            [harness.as_str()],
+        )?;
+        Ok(())
+    }
+
+    pub fn delete_usage_samples_before(&self, at: Timestamp) -> Result<(), StoreError> {
+        self.conn
+            .execute("DELETE FROM usage_samples WHERE at < ?1", [at.0])?;
+        Ok(())
+    }
+
     pub fn checkpoint(&self) -> Result<(), StoreError> {
         self.conn
             .pragma_update(None, "wal_checkpoint", "TRUNCATE")?;
@@ -236,7 +290,7 @@ fn from_json<T: DeserializeOwned>(json: &str) -> Result<T, StoreError> {
 
 #[cfg(test)]
 mod tests {
-    use protocol::{HarnessId, SessionId, ThreadStatus, Timestamp, TurnId};
+    use protocol::{SessionId, ThreadStatus, TurnId};
 
     use super::*;
 
@@ -418,6 +472,36 @@ mod tests {
             .unwrap();
         store.delete_project(p.id).unwrap();
         assert_eq!(store.thread_events(t.id, Seq::ZERO).unwrap(), []);
+    }
+
+    #[test]
+    fn usage_samples_are_kept_by_limit_and_pruned() {
+        let store = Store::open_in_memory().unwrap();
+        let (claude, codex) = (HarnessId::CLAUDE_CODE, HarnessId::CODEX);
+        let sample = |at, used| UsageSample {
+            at: Timestamp(at),
+            used,
+        };
+        for (harness, limit, at, used) in [
+            (&claude, "session", 2, 20),
+            (&claude, "session", 1, 10),
+            (&claude, "weekly", 1, 5),
+            (&codex, "session", 1, 7),
+        ] {
+            (store.add_usage_sample(harness, limit, sample(at, used))).unwrap();
+        }
+        assert_eq!(
+            store.usage_samples(&claude, "session").unwrap(),
+            [sample(1, 10), sample(2, 20)]
+        );
+        store.delete_usage_samples_before(Timestamp(2)).unwrap();
+        assert_eq!(
+            store.usage_samples(&claude, "session").unwrap(),
+            [sample(2, 20)]
+        );
+        assert_eq!(store.usage_samples(&codex, "session").unwrap(), []);
+        store.delete_usage_samples(&claude).unwrap();
+        assert_eq!(store.usage_samples(&claude, "session").unwrap(), []);
     }
 
     #[test]

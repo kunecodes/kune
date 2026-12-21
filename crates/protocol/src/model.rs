@@ -1,4 +1,4 @@
-use std::{borrow::Cow, fmt, ops::AddAssign, path::Path};
+use std::{borrow::Cow, cmp::Reverse, fmt, ops::AddAssign, path::Path};
 
 use serde::{Deserialize, Serialize};
 
@@ -161,6 +161,87 @@ pub struct HarnessStatus {
     /// What last went wrong checking, signing in or out, or updating.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub error: Option<String>,
+    // Added in 0.34. `None` without a plan that has limits, or until the host has asked.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub usage: Option<HarnessUsage>,
+}
+
+#[derive(Clone, PartialEq, Eq, Debug, Serialize, Deserialize)]
+pub struct HarnessUsage {
+    pub checked_at: Timestamp,
+    pub limits: Vec<UsageLimit>,
+}
+
+// One of the plan's limits, which counts over a window and then starts anew.
+#[derive(Clone, PartialEq, Eq, Debug, Serialize, Deserialize)]
+pub struct UsageLimit {
+    // The harness's own, the same each time.
+    pub id: String,
+    // Per mille; `FULL` is used up.
+    pub used: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub window_minutes: Option<u32>,
+    // The model it's for, when it isn't for all of them.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub scope: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub resets_at: Option<Timestamp>,
+    // `None` when there's too little to go by, or nothing left to use.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub forecast: Option<UsageForecast>,
+}
+
+// Where the limit is heading at the pace it's being used.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum UsageForecast {
+    // Until it resets, with this much used by then, per mille.
+    Lasts {
+        used: u32,
+    },
+    RunsOut {
+        at: Timestamp,
+    },
+    #[serde(other)]
+    Unknown,
+}
+
+impl UsageLimit {
+    pub const FULL: u32 = 1000;
+
+    pub fn is_full(&self) -> bool {
+        self.used >= Self::FULL
+    }
+
+    // As it stands at `now`: one whose window has ended since it was checked is unused again.
+    pub fn at(&self, now: Timestamp) -> Self {
+        match self.resets_at {
+            Some(resets_at) if resets_at <= now => Self {
+                used: 0,
+                resets_at: None,
+                forecast: None,
+                ..self.clone()
+            },
+            _ => self.clone(),
+        }
+    }
+}
+
+impl HarnessUsage {
+    // The limit to watch at `now`: one that's used up, else the first to run out, else the
+    // fullest. Those for a single model count only when there's no other.
+    pub fn tightest(&self, now: Timestamp) -> Option<UsageLimit> {
+        let rank = |limit: &UsageLimit| {
+            let runs_out = match limit.forecast {
+                Some(UsageForecast::RunsOut { at }) => Some(Reverse(at)),
+                _ => None,
+            };
+            (limit.scope.is_none(), limit.is_full(), runs_out, limit.used)
+        };
+        (self.limits.iter())
+            .map(|limit| limit.at(now))
+            .max_by_key(rank)
+    }
 }
 
 /// Labels as the user should read them ("Max 5×", not "max_5x").
@@ -964,6 +1045,42 @@ impl ContextUsage {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_tightest_limit_is_the_one_in_the_way() {
+        let limit = |id: &str, used, scope: Option<&str>, runs_out: Option<i64>| UsageLimit {
+            id: id.into(),
+            used,
+            window_minutes: None,
+            scope: scope.map(Into::into),
+            resets_at: Some(Timestamp(100)),
+            forecast: runs_out.map(|at| UsageForecast::RunsOut { at: Timestamp(at) }),
+        };
+        let tightest = |limits: &[UsageLimit], now| {
+            let usage = HarnessUsage {
+                checked_at: Timestamp(0),
+                limits: limits.to_vec(),
+            };
+            usage.tightest(Timestamp(now)).map(|limit| limit.id)
+        };
+        let mut limits = vec![
+            limit("model", 1000, Some("Fable"), None),
+            limit("low", 100, None, None),
+            limit("high", 800, None, None),
+        ];
+        assert_eq!(tightest(&[], 1), None);
+        assert_eq!(tightest(&limits[..1], 1).as_deref(), Some("model"));
+        assert_eq!(tightest(&limits, 1).as_deref(), Some("high"));
+        limits.push(limit("later", 500, None, Some(90)));
+        limits.push(limit("sooner", 300, None, Some(50)));
+        assert_eq!(tightest(&limits, 1).as_deref(), Some("sooner"));
+        limits.push(UsageLimit {
+            resets_at: Some(Timestamp(10)),
+            ..limit("full", 1000, None, None)
+        });
+        assert_eq!(tightest(&limits, 9).as_deref(), Some("full"));
+        assert_eq!(tightest(&limits, 10).as_deref(), Some("sooner"));
+    }
 
     #[test]
     fn context_fraction() {

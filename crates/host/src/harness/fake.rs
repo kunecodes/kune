@@ -10,7 +10,7 @@ use protocol::{
     Access, Approval, ApprovalDecision, ApprovalId, ContentBlock, ContextUsage, EndReason,
     HarnessAccount, HarnessId, HarnessInfo, HarnessStatus, Item, ItemId, ItemKind, ItemStatus,
     SessionId, Skill, Subagent, ThreadDelta, ThreadEvent, Timestamp, ToolCall, ToolKind, TurnId,
-    TurnOutcome, Usage,
+    TurnOutcome, Usage, UsageLimit,
 };
 use serde_json::{Value, json};
 use tokio::sync::{mpsc, oneshot};
@@ -32,6 +32,7 @@ pub struct FakeHarness {
     subagent: Option<Vec<ItemKind>>,
     ignore_stop: bool,
     fail_updates: bool,
+    usage: Vec<UsageLimit>,
     skills: Vec<Skill>,
     suggestion: Option<String>,
     context: Option<(u64, Duration)>,
@@ -150,6 +151,7 @@ impl FakeHarness {
             subagent: None,
             ignore_stop: false,
             fail_updates: false,
+            usage: Vec::new(),
             skills: Vec::new(),
             suggestion: None,
             context: None,
@@ -230,6 +232,11 @@ impl FakeHarness {
     // What completed turns suggest as the next message, in sessions that ask for it.
     pub fn suggesting(mut self, text: impl Into<String>) -> Self {
         self.suggestion = Some(text.into());
+        self
+    }
+
+    pub fn with_usage(mut self, limits: Vec<UsageLimit>) -> Self {
+        self.usage = limits;
         self
     }
 
@@ -333,6 +340,10 @@ impl Harness for FakeHarness {
         Box::pin(std::future::ready(Ok(Some(
             Self::LATEST_VERSION.to_owned(),
         ))))
+    }
+
+    fn usage(&self) -> HarnessFuture<Result<Vec<UsageLimit>, HarnessError>> {
+        Box::pin(std::future::ready(Ok(self.usage.clone())))
     }
 
     // Signed in once a code is submitted; a blank one is refused.

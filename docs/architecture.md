@@ -50,7 +50,7 @@ All paths come from [`paths`](crates/paths.md). The home folder is `~/.kune` (`~
 | `account.json` | `account/src/store.rs` | Who's signed in |
 | `identity/device.json`, `identity/device.key` | `identity` | Device ID and name; the fallback for the private key |
 | `identity/remote.json` | `remote/src/trust.rs` | Who may control this device, and which hosts it controls |
-| `data/host.db` | `host/src/store.rs` | Projects, threads and every thread event, as JSON rows |
+| `data/host.db` | `host/src/store.rs` | Projects, threads and every thread event, as JSON rows; samples of how much of the agents' limits is used |
 | `data/attachments/`, `data/secrets/`, `data/worktrees/` | `host` | Files sent to agents; secrets handed to them (cleared at start); worktrees by default |
 | `cache/link_previews/` | `link_preview` | Titles and icons of linked pages |
 | `logs/`, `app.lock`, `app.sock` | `logging`; `kune/src/single_instance.rs` | |

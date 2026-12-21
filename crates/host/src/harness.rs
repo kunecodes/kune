@@ -11,7 +11,7 @@ use std::{future::Future, io, path::PathBuf, pin::Pin, sync::Arc};
 
 use protocol::{
     Access, ApprovalDecision, ApprovalId, ContentBlock, EndReason, HarnessAccount, HarnessInfo,
-    Item, ItemId, RunConfig, SessionId, Skill, ThreadDelta, ThreadEvent, ThreadId,
+    Item, ItemId, RunConfig, SessionId, Skill, ThreadDelta, ThreadEvent, ThreadId, UsageLimit,
 };
 use tokio::sync::mpsc;
 
@@ -47,6 +47,12 @@ pub trait Harness: Send + Sync + 'static {
 
     fn latest_version(&self) -> HarnessFuture<Result<Option<String>, HarnessError>> {
         Box::pin(std::future::ready(Ok(None)))
+    }
+
+    // How much of the account's limits is used, without their forecasts, which are the host's to
+    // add. Empty when it has none.
+    fn usage(&self) -> HarnessFuture<Result<Vec<UsageLimit>, HarnessError>> {
+        Box::pin(std::future::ready(Ok(Vec::new())))
     }
 
     /// Resolves once the sign-in page is up.

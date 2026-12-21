@@ -10,13 +10,13 @@ use gpui::{
     prelude::FluentBuilder, px, radians,
 };
 use model_picker::harness_mark;
-use protocol::{HarnessActivity, HarnessId, HarnessInfo};
+use protocol::{HarnessActivity, HarnessId, HarnessInfo, Timestamp};
 use settings::{AutoCompact, IdleCompact, Settings};
 use theme::ActiveTheme;
 use ui::{
     Button, ButtonSize, ButtonVariant, Color, Divider, Icon, IconName, IconSize, InputSize,
     Presence, Select, SelectOption, Spinner, Switch, Text, TextInput, TextInputEvent, TextSize,
-    Tooltip, TooltipExt, inert,
+    Tooltip, TooltipExt, inert, relative_time_long,
 };
 
 use crate::{
@@ -24,7 +24,8 @@ use crate::{
         CONTROL_WIDTH, Item, ROW_MIN_HEIGHT, ResetDot, display_path, empty_state, row_with_reset,
         setting_row,
     },
-    view::CARD_PADDING,
+    usage::UsageMeters,
+    view::{BLOCK_GAP, CARD_PADDING, section_heading},
 };
 
 pub(crate) fn refresh(harness: Option<HarnessId>, cx: &App) {
@@ -45,18 +46,109 @@ pub(crate) fn items(cx: &App) -> Vec<Item> {
             )
         })];
     }
-    (host.harnesses().iter().enumerate())
+    let mut items: Vec<Item> = (host.harnesses().iter().enumerate())
         .flat_map(|(i, harness)| harness_items(harness, i == 0))
-        .collect()
+        .collect();
+    items.extend(with_limits(cx).map(|harness| {
+        let keywords = &[
+            "limit",
+            "quota",
+            "rate",
+            "weekly",
+            "reset",
+            "remaining",
+            "forecast",
+        ];
+        item_for("Usage", keywords, &harness.id, usage_row).section("Usage")
+    }));
+    items
 }
 
-// The Providers page: one card listing every agent, each opening onto its settings.
-pub(crate) fn agents(
+// The Providers page: the agents, then how much of their limits is used.
+pub(crate) fn page(
     expanded: &HashSet<HarnessId>,
     on_toggle: impl Fn(&HarnessId, &mut Window, &mut App) + 'static,
     cx: &App,
 ) -> AnyElement {
-    let colors = cx.theme().colors.clone();
+    div()
+        .flex()
+        .flex_col()
+        .gap(BLOCK_GAP)
+        .child(agents(expanded, on_toggle, cx))
+        .child(usage(cx))
+        .into_any_element()
+}
+
+fn with_limits(cx: &App) -> impl Iterator<Item = &HarnessInfo> {
+    let settings = cx.settings();
+    (Client::local(cx).host_store().read(cx).harnesses().iter())
+        .filter(|info| info.status.usage.is_some() && settings.harness_enabled(info.id.as_str()))
+}
+
+fn usage(cx: &App) -> AnyElement {
+    let mut rows = Vec::new();
+    for info in with_limits(cx) {
+        if !rows.is_empty() {
+            rows.push(Divider::horizontal().into_any_element());
+        }
+        let row = div().px(CARD_PADDING).child(usage_row(&info.id, cx));
+        rows.push(row.into_any_element());
+    }
+    if rows.is_empty() {
+        rows.push(
+            div()
+                .p(CARD_PADDING)
+                .child(
+                    Text::new("Agents signed in with a plan that has limits show them here")
+                        .size(TextSize::Small)
+                        .color(Color::Muted),
+                )
+                .into_any_element(),
+        );
+    }
+    section(section_heading("Usage".into()), rows, cx)
+}
+
+fn usage_row(id: &HarnessId, cx: &App) -> AnyElement {
+    let Some((info, usage)) =
+        harness(id, cx).and_then(|info| info.status.usage.clone().map(|usage| (info, usage)))
+    else {
+        return div().into_any_element();
+    };
+    let checked = relative_time_long(usage.checked_at.0, Timestamp::now().0);
+    div()
+        .py(px(14.))
+        .flex()
+        .flex_col()
+        .gap(px(14.))
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .gap(MARK_GAP)
+                .child(harness_mark(&info.id).icon_size(IconSize::Large))
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .child(Text::new(info.name).weight(FontWeight::MEDIUM)),
+                )
+                .child(
+                    Text::new(format!("Checked {checked}"))
+                        .size(TextSize::XSmall)
+                        .color(Color::Muted),
+                ),
+        )
+        .child(UsageMeters::new(usage))
+        .into_any_element()
+}
+
+// A card listing every agent, each opening onto its settings.
+fn agents(
+    expanded: &HashSet<HarnessId>,
+    on_toggle: impl Fn(&HarnessId, &mut Window, &mut App) + 'static,
+    cx: &App,
+) -> AnyElement {
     let host = Client::local(cx).host_store().read(cx);
     let harnesses = host.harnesses();
     let checking =
@@ -115,7 +207,11 @@ pub(crate) fn agents(
                 .into_any_element(),
         );
     }
+    section(heading, rows, cx)
+}
 
+fn section(heading: impl IntoElement, rows: Vec<AnyElement>, cx: &App) -> AnyElement {
+    let colors = &cx.theme().colors;
     div()
         .flex()
         .flex_col()

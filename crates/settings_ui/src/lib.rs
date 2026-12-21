@@ -1,6 +1,7 @@
 mod categories;
 mod devices;
 mod providers;
+mod usage;
 mod view;
 mod worktrees;
 
@@ -12,7 +13,9 @@ use ui::{Modal, ModalWidth};
 use categories::Category;
 use view::SettingsView;
 
-actions!(settings_ui, [ShowDeviceSettings]);
+pub use usage::{UsageMeters, usage_at_reset, usage_color};
+
+actions!(settings_ui, [ShowDeviceSettings, OpenSettings]);
 
 // Fractions of the window. The minimums are what the rows were laid out for; `Modal` still
 // keeps the dialog inside a smaller window. The maximums stop it sprawling on big screens.
@@ -32,6 +35,11 @@ impl Global for Requested {}
 // it opens it, e.g. on `ShowDeviceSettings`.
 pub fn show_devices(cx: &mut App) {
     cx.set_global(Requested(Category::Devices));
+}
+
+// The same for Providers, which has the agents' usage; `OpenSettings` opens the dialog on it.
+pub fn show_usage(cx: &mut App) {
+    cx.set_global(Requested(Category::Providers));
 }
 
 type DismissHandler = Rc<dyn Fn(&mut Window, &mut App)>;

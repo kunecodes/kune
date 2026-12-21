@@ -22,7 +22,7 @@ The wire types shared by hosts, clients and the relay, and the reducer that turn
 `model.rs` by topic:
 
 - Files and git: `HostPath`, `FileRoot`, `DirEntry`, `FileMatch`, `GitHead`, `GitBranch`
-- Harnesses: `HarnessId`, `HarnessInfo`, `HarnessStatus`, `HarnessAccount`, `HarnessActivity`, `ModelInfo`, `Effort`, `Access`, `RunConfig`, `Skill`, `SkillScope`
+- Harnesses: `HarnessId`, `HarnessInfo`, `HarnessStatus`, `HarnessAccount`, `HarnessActivity`, `HarnessUsage` with its `UsageLimit`s and `UsageForecast`, `ModelInfo`, `Effort`, `Access`, `RunConfig`, `Skill`, `SkillScope`
 - Projects and threads: `Project`, `ProjectIcon`, `Thread`, `ThreadStatus`, `Hidden`, `ForkedFrom`, `Worktree`, `WorktreeOptions`, `WorktreeBase`, `NewSession`
 - Timeline: `Session`, `EndReason`, `Item`, `ItemStatus`, `ItemKind`, `ToolCall`, `ToolKind`, `Compaction`, `Handoff`, `HandoffReason`, `Subagent`
 - Message content: `ContentBlock`, `Attachment`, `AttachmentKind`

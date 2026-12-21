@@ -199,7 +199,7 @@ The scrollbar also eases the mouse wheel, so elements without one scroll in jump
 - `Spinner` (`spinner.rs`): loading in general.
 - `MarkSpinner` (`mark_spinner.rs`): the logo, drawn as `MarkSpinnerMode::Working` or `Waiting`. Use `ThreadStatusIcon` from [`thread_view`](thread_view.md) for a thread's status rather than this.
 - `Shimmer` (`shimmer.rs`): one line of text with a moving highlight. Call site: `crates/thread_view/src/timeline.rs`.
-- `ProgressRing` (`progress_ring.rs`): a fraction. Call site: `crates/thread_view/src/context.rs`.
+- `ProgressRing` (`progress_ring.rs`): a fraction, and with `projected` where it's heading. Call site: `crates/thread_view/src/context.rs`.
 
 ## Motion
 

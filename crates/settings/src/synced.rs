@@ -56,6 +56,8 @@ pub struct SyncedSettings {
     // Of user and assistant messages, in px; read it through `chat_font_size()`.
     pub chat_font_size: f32,
     pub show_project_icons: bool,
+    // How much of each agent's limits is gone.
+    pub show_rail_usage: bool,
     // Off, a new thread is titled from its first message without asking a model.
     pub generate_titles: bool,
     pub send_key: SendKey,
@@ -306,6 +308,7 @@ impl Default for SyncedSettings {
             chat_width: ChatWidth::default(),
             chat_font_size: 14.,
             show_project_icons: true,
+            show_rail_usage: true,
             generate_titles: true,
             send_key: SendKey::default(),
             follow_up: FollowUp::default(),

@@ -4,7 +4,10 @@ use std::time::Duration;
 
 use common::*;
 use host::{FakeHarness, Host};
-use protocol::{Command, ErrorCode, HarnessActivity, HarnessId, HarnessInfo, HostEvent, HostState};
+use protocol::{
+    Command, ErrorCode, HarnessActivity, HarnessId, HarnessInfo, HostEvent, HostState, Timestamp,
+    UsageForecast, UsageLimit,
+};
 use tempfile::TempDir;
 
 fn start_fake() -> (TempDir, Host) {
@@ -90,6 +93,52 @@ async fn refreshing_reports_the_account_and_the_latest_version() {
         })
         .await
         .unwrap();
+}
+
+#[tokio::test]
+async fn refreshing_reports_the_usage_until_signed_out() {
+    const HOUR: i64 = 60 * 60 * 1000;
+    let resets_at = Timestamp(Timestamp::now().0 + HOUR);
+    let limit = UsageLimit {
+        id: "session".into(),
+        used: 900,
+        window_minutes: Some(300),
+        scope: None,
+        resets_at: Some(resets_at),
+        forecast: None,
+    };
+    let (_dir, host) =
+        start_with(|config| config.harness(FakeHarness::new().with_usage(vec![limit.clone()])));
+    let mut client = Client::connect(&host).await;
+    client.subscribe().await;
+    client
+        .ok(Command::RefreshHarnesses { harness: None })
+        .await
+        .unwrap();
+    let info = harness_until(&mut client, |info| info.status.usage.is_some()).await;
+    let [reported] = &info.status.usage.unwrap().limits[..] else {
+        panic!("one limit");
+    };
+    // 90% in four hours: the rest goes in under half an hour.
+    let Some(UsageForecast::RunsOut { at }) = reported.forecast else {
+        panic!("{reported:?}");
+    };
+    assert!(at < resets_at);
+    assert_eq!(
+        UsageLimit {
+            forecast: None,
+            ..reported.clone()
+        },
+        limit
+    );
+
+    client
+        .ok(Command::SignOut {
+            harness: FakeHarness::id(),
+        })
+        .await
+        .unwrap();
+    harness_until(&mut client, |info| info.status.usage.is_none()).await;
 }
 
 #[tokio::test]

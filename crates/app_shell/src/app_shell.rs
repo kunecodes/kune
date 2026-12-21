@@ -1,3 +1,4 @@
+use client::{Client, HostStoreEvent};
 use command_palette::CommandPalette;
 use gpui::{
     AppContext, Context, Entity, FocusHandle, InteractiveElement, IntoElement, MouseButton,
@@ -60,6 +61,15 @@ impl AppShell {
             cx.observe(&workspace, |_, _, cx| cx.notify()),
             // Who's signed in shows in the rail.
             cx.observe(&account::Account::global(cx), |_, _, cx| cx.notify()),
+            // So does the agents' usage.
+            cx.subscribe(&Client::local(cx).host_store(), |_, _, event, cx| {
+                if matches!(
+                    event,
+                    HostStoreEvent::HarnessUpdated | HostStoreEvent::Snapshot
+                ) {
+                    cx.notify();
+                }
+            }),
             // A narrower window can hide panels.
             cx.observe_window_bounds(window, Self::keep_focus),
         ];
@@ -119,6 +129,16 @@ impl AppShell {
         cx: &mut Context<Self>,
     ) {
         settings_ui::show_devices(cx);
+        self.settings_open = true;
+        cx.notify();
+    }
+
+    fn open_settings(
+        &mut self,
+        _: &settings_ui::OpenSettings,
+        _: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         self.settings_open = true;
         cx.notify();
     }
@@ -316,6 +336,7 @@ impl Render for AppShell {
             .on_action(cx.listener(Self::toggle_right_sidebar_maximized))
             .on_action(cx.listener(Self::toggle_settings))
             .on_action(cx.listener(Self::show_device_settings))
+            .on_action(cx.listener(Self::open_settings))
             .on_action(cx.listener(Self::toggle_command_palette))
             .relative()
             .size_full()

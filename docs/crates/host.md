@@ -38,6 +38,7 @@ Paths are under `crates/host/src`.
 ### Agents
 
 - `providers.rs`: each harness's CLI for the settings page: `load`, `refresh`, `sign_in`, `submit_code`, `cancel_sign_in`, `sign_out`, `update`.
+- `usage.rs`: how much of each harness's limits is gone, and whether it will last: `watch`, `due`, `refresh`, `record`, `forecast`, `forget`.
 - `mcp_backend.rs`: `McpBackend`, the host's side of the [`mcp`](mcp.md) tools.
 - `harness.rs`: the interface to an agent: `Harness`, `StartOptions`, `HarnessSession` and `SessionIo` (the two ends of a session's channels), `HarnessInput`, `HarnessOutput`, `SignIn`, `AutoCompact`, `HarnessError`.
 - `harness/process.rs`: `Process` runs a session's child process and drives a `Protocol`, the adapter's I/O-free parser, whose methods return `Actions` (outputs for the host, lines for stdin, a crash, marks).
@@ -52,6 +53,7 @@ Paths are under `crates/host/src`.
 - `models.rs`: the curated `catalog`, access levels and their `permission_mode`, and `config_args` (a `RunConfig` as flags).
 - `generate.rs`: `run`, one-off text with no tools and nothing saved.
 - `skills.rs`: `find` reads skills and custom commands from disk.
+- `usage.rs`: `read` asks a `claude` of its own for the account's limits.
 - `wire.rs`: the stream-json lines read (`Line`, `System`, `StreamEvent`, `UserBlock`, `ResultLine`, `ControlRequest`) and written (`user_message`, `interrupt`, `rewind`, `set_permission_mode`, `control_success`).
 - `parser.rs`: `Parser`, the session's state. `line` dispatches to `system`, `stream`, `assistant`, `user`, `result`, `control_request`. Tools: `tool_kind`, `tool_title`.
 - `subagents.rs`: `Subagents`, by the tool use ID of the call that started each.
@@ -60,7 +62,7 @@ Paths are under `crates/host/src`.
 
 - `codex.rs`: `Codex`: `start`, the model catalog and the skills cache.
 - `cli.rs`: one-off commands, `Probe` (a short-lived app-server for a few requests), `starting` (the start lock), `initialize_params`.
-- `models.rs`: `Catalog::parse` of `model/list`. `skills.rs`: `parse` of `skills/list`.
+- `models.rs`: `Catalog::parse` of `model/list`. `skills.rs`: `parse` of `skills/list`. `usage.rs`: `read`, the limits from `account/rateLimits/read`.
 - `generate.rs`: `run`, one turn on an ephemeral thread of a `Probe`.
 - `commands.rs`: `Command::parse`, the slash commands Kune runs for Codex.
 - `wire.rs`: JSON-RPC lines, and `user_input`, a message as Codex takes it.
@@ -137,6 +139,15 @@ It arrives on the same connection as the thread's: from Claude Code as lines wit
 
 `Core` keeps a `HarnessStatus` per harness, in memory only. `begin` refuses a second activity; `refresh_one` checks the account and latest version and can be overtaken. `sign_in` answers at once and goes on in `run_sign_in`, whose token tells a stale task from the current sign-in. Every change is a `HarnessUpdated`.
 
+### Usage and its forecast
+
+1. `usage::watch` ticks while `HostConfig::watch_usage` is on (the app sets it). `Activity::is_due` picks the harnesses to ask: often while a thread works, once more when it's done or a limit has reset, now and then otherwise, and never one no thread has used for a week. `refresh_one` asks too, whenever the status is refreshed.
+2. `usage::refresh` calls `Harness::usage`, which gives `UsageLimit`s without a forecast. If it fails, what was known stays.
+3. `record` keeps a `UsageSample` per limit in the store, adds each `forecast` and puts it all in `HarnessStatus::usage`.
+4. `forecast` compares how long the rest lasts with the time to the reset, and says when it runs out or how much is used by then. The pace is the mean of the whole window's, known from the first check on, and the recent one from the samples (`recent_pace`), which end at a reset.
+
+Signing out forgets the limits and the samples (`forget`), as the next account's are others.
+
 ## Changing things
 
 **A new command**
@@ -157,6 +168,8 @@ It arrives on the same connection as the thread's: from Claude Code as lines wit
 3. `harnesses` in `crates/kune/src/local_host.rs`.
 4. UI by ID: `crates/ui/src/harness_icon.rs`, slash commands in `crates/thread_view/src/commands.rs`, names in its `tools.rs`, `compact_points` in `crates/settings_ui/src/providers.rs`.
 5. Fixtures, parser tests and a fake CLI test like `tests/codex.rs`.
+
+**How the forecast is made**: `forecast` and `recent_pace` in `usage.rs`, with the constants on top. They're pure, so try a change in the tests there.
 
 **A new thing harnesses report**
 1. A `ThreadEvent` or `ItemKind` in `protocol`, and its arm in `ThreadState::apply`.
@@ -243,6 +256,7 @@ One `claude -p` stream-json process per session.
 - How long the prompt cache lasts is only in calls that add to it; ones that only read it renew it for as long.
 - Background subagents outlive the turn, so their end comes as a `task_notification`, not with their call's result.
 - The latest version comes from the release channel `claude update` follows (`autoUpdatesChannel`), so both agree.
+- The limits come from the undocumented `get_usage` control request, which needs no turn and costs nothing. `skip_behaviors` leaves out an analysis of the user's sessions. The `rate_limit_event`s of a session don't say how much is used.
 - Suggestions need `CLAUDE_CODE_ENABLE_PROMPT_SUGGESTION=true`, or Claude may leave them out.
 
 ### Codex
@@ -260,6 +274,7 @@ One `codex app-server` per session: JSON-RPC lines without the `"jsonrpc"` field
 - The app-server runs no slash commands; `commands.rs` maps `/compact`, `/review` and `/init`.
 - Questions come as async agent messages whose turn doesn't wait, so their approvals outlast the turn and late answers start a new one.
 - Models come from `model/list`, since they differ by plan. Its input count includes cached tokens, so they're subtracted.
+- Which windows its limits have, and which is `primary`, depends on the plan, so a limit's ID has the window's length, not its place.
 - Generated pictures are megabytes: they go to the host as `GeneratedImage`, never in an event.
 - The MCP token goes in the `thread/start` config over stdin, off the command line.
 

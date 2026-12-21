@@ -2818,6 +2818,7 @@ dependencies = [
  "git",
  "identity",
  "imagesize",
+ "jiff 0.2.46",
  "mcp",
  "notify",
  "percent-encoding",

@@ -24,4 +24,13 @@ pub(super) const MIGRATIONS: &[&str] = &[
     ) STRICT, WITHOUT ROWID;
     "#,
     "ALTER TABLE projects ADD COLUMN hidden INTEGER NOT NULL DEFAULT 0;",
+    r#"
+    CREATE TABLE usage_samples (
+        harness TEXT NOT NULL,
+        limit_id TEXT NOT NULL,
+        at INTEGER NOT NULL,
+        used INTEGER NOT NULL,
+        PRIMARY KEY (harness, limit_id, at)
+    ) STRICT, WITHOUT ROWID;
+    "#,
 ];

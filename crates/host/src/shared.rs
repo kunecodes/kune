@@ -53,6 +53,8 @@ pub(crate) struct Core {
     statuses: HashMap<HarnessId, HarnessStatus>,
     pub sign_ins: HashMap<HarnessId, ActiveSignIn>,
     next_sign_in: u64,
+    // When each harness was last asked for its usage, answered or not.
+    pub usage_checks: HashMap<HarnessId, Timestamp>,
     owners: HashMap<ThreadId, ThreadHandle>,
     pub warm: warm::Pool,
     pub attachments_dir: PathBuf,
@@ -95,6 +97,7 @@ impl Core {
             statuses: HashMap::new(),
             sign_ins: HashMap::new(),
             next_sign_in: 0,
+            usage_checks: HashMap::new(),
             owners: HashMap::new(),
             auto_compact: HashMap::new(),
             compact_idle: false,

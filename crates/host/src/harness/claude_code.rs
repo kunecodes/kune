@@ -4,6 +4,7 @@ mod models;
 mod parser;
 mod skills;
 mod subagents;
+mod usage;
 mod wire;
 
 use std::{
@@ -12,7 +13,7 @@ use std::{
     process::Stdio,
 };
 
-use protocol::{HarnessId, HarnessInfo, HarnessStatus, HostPath, Skill};
+use protocol::{HarnessId, HarnessInfo, HarnessStatus, HostPath, Skill, UsageLimit};
 use serde_json::json;
 use tempfile::NamedTempFile;
 use tokio::process::Command;
@@ -142,6 +143,11 @@ impl Harness for ClaudeCode {
             Some(url) => Box::pin(cli::latest_version(url)),
             None => Box::pin(std::future::ready(Ok(None))),
         }
+    }
+
+    fn usage(&self) -> HarnessFuture<Result<Vec<UsageLimit>, HarnessError>> {
+        let binary = self.binary();
+        Box::pin(async move { usage::read(&binary.ok_or_else(Self::not_installed)?).await })
     }
 
     fn sign_in(&self) -> HarnessFuture<Result<SignIn, HarnessError>> {

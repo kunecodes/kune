@@ -52,7 +52,8 @@ pub fn init(identity: Identity, cx: &mut App) -> anyhow::Result<()> {
     let config = harnesses(HostConfig::new(identity, paths::host_db_file()), cx)
         .worktrees(worktrees(cx))
         .auto_compact(auto_compact(cx))
-        .compact_idle(compact_idle(cx));
+        .compact_idle(compact_idle(cx))
+        .watch_usage(true);
     let mut applied = device.harness_paths.clone();
     let host = Arc::new(Host::start(config).context("failed to start the host")?);
     cx.set_global(LocalHost(host.clone()));

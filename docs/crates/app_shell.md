@@ -7,7 +7,7 @@ The window's layout and the actions that work wherever focus is. `AppShell` is t
 - `src/lib.rs`: the shell's actions, and `init`, which registers them as [`keymap`](keymap.md) commands in the `AppShell` context.
 - `src/app_shell.rs`: `AppShell`: an `on_action` handler per action, `on_notification`, and `render`, which stacks top bar, rail, workbench, palette, settings, pairing dialog and toasts.
 - `src/top_bar.rs`: `top_bar`: the title bar with the toggles, back / forward and the workspace's `TabBar`.
-- `src/rail.rs`: `rail`: a button per `Category`, and the account menu.
+- `src/rail.rs`: `rail`: a button per `Category`, the agents' usage (`usage_rings`), and the account menu.
 - `src/category.rs`: `Category`, what the rail switches between. Only `Threads` exists.
 - `src/workbench.rs`: `Workbench`: left sidebar, center, right sidebar and file tree, with their widths and open state.
 - `src/layout.rs`: `Layout::fit`: which of those panels fit in the window, and how wide.
@@ -19,7 +19,7 @@ The sidebar itself is in [`sidebar`](sidebar.md), the center in [`workspace`](wo
 
 ## How it works
 
-**Actions.** Buttons and menus dispatch an action; it bubbles from the focused element up to `AppShell`, whose handler calls `Workspace::global`, the `Workbench`, or sets a flag like `settings_open`. A view closer to the focus can take it first: `RightSidebar` handles `CloseTab` for its own tabs. `NewThread` uses `Sidebar::selected_project`. Two handled actions come from other crates: `settings_ui::ShowDeviceSettings` (the sidebar's host menu) and `thread_view::CycleAccess`, passed to the active tab's view when focus is outside it.
+**Actions.** Buttons and menus dispatch an action; it bubbles from the focused element up to `AppShell`, whose handler calls `Workspace::global`, the `Workbench`, or sets a flag like `settings_open`. A view closer to the focus can take it first: `RightSidebar` handles `CloseTab` for its own tabs. `NewThread` uses `Sidebar::selected_project`. Three handled actions come from other crates: `settings_ui::ShowDeviceSettings` (the sidebar's host menu), `settings_ui::OpenSettings` (a usage ring) and `thread_view::CycleAccess`, passed to the active tab's view when focus is outside it.
 
 **Opening a thread** always ends in `Workspace::open_thread`. From here: `on_notification` (a notification or its toast, through `NotifierEvent::Activated`), which closes the settings, opens the thread and focuses it.
 
@@ -42,6 +42,8 @@ Menus: `file_menu` for rows and results, `tree_menu` for the empty space. Add to
 **Unreachable devices.** `ConnectionToast::sync` keeps one toast while the active tab is on another device that can't be reached. Closed by the user, it stays closed until that device has connected again. This device's own host shows a banner in the thread view instead.
 
 **Account menu.** `menu` in `rail.rs` follows `AccountState` and dispatches [`account`](account.md)'s actions, which are handled globally, not here.
+
+**Usage rings.** With `show_rail_usage` on, `usage_rings` draws one per enabled agent of this device that has limits, filled to `HarnessUsage::tightest`: the limit that's used up or runs out first. The faint part is what will be used by the reset, as in the bars. Hovering shows all of them (`usage_card`), a click opens the Providers settings, where the Usage section is. The shell re-renders on `HostStoreEvent::HarnessUpdated` for them.
 
 ## Changing things
 

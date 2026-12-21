@@ -7,6 +7,7 @@ mod parser;
 mod questions;
 mod skills;
 mod tools;
+mod usage;
 mod wire;
 
 use std::{
@@ -17,7 +18,9 @@ use std::{
     time::{Duration, Instant},
 };
 
-use protocol::{Access, EndReason, HarnessId, HarnessInfo, HarnessStatus, HostPath, Skill};
+use protocol::{
+    Access, EndReason, HarnessId, HarnessInfo, HarnessStatus, HostPath, Skill, UsageLimit,
+};
 use tokio::sync::oneshot;
 
 use self::{cli::Probe, models::Catalog, parser::Parser};
@@ -191,6 +194,15 @@ impl Harness for Codex {
             Some(url) => Box::pin(cli::latest_version(url)),
             None => Box::pin(std::future::ready(Ok(None))),
         }
+    }
+
+    fn usage(&self) -> HarnessFuture<Result<Vec<UsageLimit>, HarnessError>> {
+        let binary = self.binary.found();
+        Box::pin(async move {
+            let binary = binary.ok_or_else(Self::not_installed)?;
+            let mut probe = Probe::start(&binary).await.map_err(HarnessError::Failed)?;
+            usage::read(&mut probe).await.map_err(HarnessError::Failed)
+        })
     }
 
     fn sign_in(&self) -> HarnessFuture<Result<SignIn, HarnessError>> {

@@ -20,6 +20,9 @@ pub struct HostConfig {
     pub auto_compact: HashMap<HarnessId, AutoCompact>,
     // Compact big idle threads by itself, just before their prompt cache expires.
     pub compact_idle: bool,
+    // Ask the agents in use how much of their limits is gone, every few minutes. Off, that's only
+    // when their status is refreshed.
+    pub watch_usage: bool,
     // How long a stopped session gets to exit before the host drops it.
     pub stop_grace: Duration,
 }
@@ -51,6 +54,7 @@ impl HostConfig {
             harnesses: Vec::new(),
             auto_compact: HashMap::new(),
             compact_idle: false,
+            watch_usage: false,
             stop_grace: Self::STOP_GRACE,
         }
     }
@@ -82,6 +86,11 @@ impl HostConfig {
 
     pub fn compact_idle(mut self, compact_idle: bool) -> Self {
         self.compact_idle = compact_idle;
+        self
+    }
+
+    pub fn watch_usage(mut self, watch_usage: bool) -> Self {
+        self.watch_usage = watch_usage;
         self
     }
 

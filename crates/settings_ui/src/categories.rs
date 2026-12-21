@@ -134,6 +134,12 @@ impl Category {
                     project_icons_row,
                 )
                 .section("Sidebar"),
+                Item::new(
+                    "Show usage in the rail",
+                    &["limit", "quota", "rate", "ring", "agent", "account"],
+                    rail_usage_row,
+                )
+                .section("Sidebar"),
             ],
             Category::Notifications => vec![
                 Item::new(
@@ -704,6 +710,16 @@ fn project_icons_row(cx: &App) -> AnyElement {
         "The icon found in each project's folder, instead of its first letter",
         |settings| settings.show_project_icons,
         |settings, on| settings.show_project_icons = on,
+        cx,
+    )
+}
+
+fn rail_usage_row(cx: &App) -> AnyElement {
+    switch_row(
+        "Show usage in the rail",
+        "How much of each agent's limits is gone, above the account button",
+        |settings| settings.show_rail_usage,
+        |settings, on| settings.show_rail_usage = on,
         cx,
     )
 }

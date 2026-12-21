@@ -24,7 +24,7 @@ pub(super) const RELEASES_URL: &str = "https://downloads.claude.ai/claude-code-r
 const CODE_PROMPT: &str = "Paste code here if prompted";
 const INVALID_CODE: &str = "That isn't the whole code. Copy all of it from the page and try again.";
 
-fn command(binary: &Path) -> Command {
+pub(super) fn command(binary: &Path) -> Command {
     let mut command = Command::new(binary);
     command
         .stdin(Stdio::null())

@@ -18,6 +18,7 @@ mod shared;
 mod store;
 mod subagent;
 mod thread;
+mod usage;
 mod warm;
 mod worktrees;
 

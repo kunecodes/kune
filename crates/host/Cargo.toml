@@ -9,6 +9,7 @@ file_search = { path = "../file_search" }
 git = { path = "../git" }
 identity = { path = "../identity" }
 imagesize.workspace = true
+jiff.workspace = true
 mcp = { path = "../mcp" }
 notify.workspace = true
 percent-encoding.workspace = true

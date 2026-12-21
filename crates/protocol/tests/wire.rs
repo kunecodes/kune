@@ -113,7 +113,7 @@ fn golden_client_messages() {
         },
         json!({
             "type": "hello",
-            "version": { "major": 0, "minor": 33 },
+            "version": { "major": 0, "minor": 34 },
             "device_id": ID_1,
             "client_name": "MacBook",
             "client_version": "0.1.0",
@@ -357,7 +357,7 @@ fn golden_host_messages() {
         },
         json!({
             "type": "welcome",
-            "version": { "major": 0, "minor": 33 },
+            "version": { "major": 0, "minor": 34 },
             "host_id": ID_2,
             "host_name": "Studio",
             "host_version": "0.1.0",
@@ -1207,6 +1207,27 @@ fn golden_harness_status() {
                 }),
                 activity: Some(HarnessActivity::Updating),
                 error: None,
+                usage: Some(HarnessUsage {
+                    checked_at: Timestamp(5),
+                    limits: vec![
+                        UsageLimit {
+                            id: "session".into(),
+                            used: 393,
+                            window_minutes: Some(300),
+                            scope: None,
+                            resets_at: Some(Timestamp(9)),
+                            forecast: Some(UsageForecast::RunsOut { at: Timestamp(7) }),
+                        },
+                        UsageLimit {
+                            id: "weekly_scoped:Fable".into(),
+                            used: 0,
+                            window_minutes: None,
+                            scope: Some("Fable".into()),
+                            resets_at: None,
+                            forecast: Some(UsageForecast::Lasts { used: 560 }),
+                        },
+                    ],
+                }),
             },
         }),
         json!({
@@ -1224,6 +1245,24 @@ fn golden_harness_status() {
                 "latest_version": "2.1.347",
                 "account": { "signed_in": true, "email": "a@example.com", "plan": "Max 5×" },
                 "activity": { "type": "updating" },
+                "usage": {
+                    "checked_at": 5,
+                    "limits": [
+                        {
+                            "id": "session",
+                            "used": 393,
+                            "window_minutes": 300,
+                            "resets_at": 9,
+                            "forecast": { "type": "runs_out", "at": 7 },
+                        },
+                        {
+                            "id": "weekly_scoped:Fable",
+                            "used": 0,
+                            "scope": "Fable",
+                            "forecast": { "type": "lasts", "used": 560 },
+                        },
+                    ],
+                },
             },
         }),
     );
@@ -1460,6 +1499,27 @@ fn every_message_round_trips() {
                 takes_code: true,
             }),
             error: Some("Couldn't read the login status.".into()),
+            usage: Some(HarnessUsage {
+                checked_at: Timestamp(1),
+                limits: vec![
+                    UsageLimit {
+                        id: "session".into(),
+                        used: 420,
+                        window_minutes: Some(300),
+                        scope: None,
+                        resets_at: Some(Timestamp(9)),
+                        forecast: Some(UsageForecast::RunsOut { at: Timestamp(5) }),
+                    },
+                    UsageLimit {
+                        id: "weekly:fable".into(),
+                        used: 0,
+                        window_minutes: None,
+                        scope: Some("Fable".into()),
+                        resets_at: None,
+                        forecast: None,
+                    },
+                ],
+            }),
         },
         ..harness.clone()
     };
