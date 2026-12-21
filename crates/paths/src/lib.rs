@@ -71,6 +71,11 @@ pub fn identity_dir() -> &'static Path {
     &PATH
 }
 
+pub fn refresh_token_file() -> &'static Path {
+    static PATH: LazyLock<PathBuf> = LazyLock::new(|| identity_dir().join("refresh-token"));
+    &PATH
+}
+
 pub fn remote_file() -> &'static Path {
     static PATH: LazyLock<PathBuf> = LazyLock::new(|| identity_dir().join("remote.json"));
     &PATH

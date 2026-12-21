@@ -10,6 +10,8 @@ pub enum AccountError {
     Protocol(String),
     #[error("Couldn't use the system keychain: {0}")]
     Keychain(String),
+    #[error("Couldn't use the saved sign-in: {0}")]
+    TokenFile(String),
     #[error("Sign-in failed: {0}")]
     Callback(String),
     #[error("Sign-in timed out")]

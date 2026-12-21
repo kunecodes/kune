@@ -54,10 +54,16 @@ struct DeviceFile {
 }
 
 impl Identity {
-    /// Loads the identity from `paths::identity_dir()` and the OS keychain, generating one on
-    /// first run. Fails instead of regenerating if any part of it is missing or corrupt.
+    /// Loads the identity from `paths::identity_dir()`, generating one on first run. Fails
+    /// instead of regenerating if any part of it is missing or corrupt.
     pub fn load_or_create() -> Result<Self, IdentityError> {
-        Self::open(paths::identity_dir(), Some(&Keychain))
+        // Without an Apple Team ID, macOS asks for the keychain password again after every build.
+        let keys = if cfg!(target_os = "macos") {
+            KeyStore::FileMovedFrom(&Keychain)
+        } else {
+            KeyStore::Vault(&Keychain)
+        };
+        Self::open(paths::identity_dir(), keys)
     }
 
     pub fn id(&self) -> DeviceId {
@@ -80,10 +86,10 @@ impl Identity {
     /// `load_or_create` in `dir` instead of `paths::identity_dir()`, with the key kept in
     /// `device.key` rather than the OS keychain. `dir` must exist.
     pub fn load_or_create_in(dir: &Path) -> Result<Self, IdentityError> {
-        Self::open(dir, None)
+        Self::open(dir, KeyStore::File)
     }
 
-    fn open(dir: &Path, vault: Option<&dyn Vault>) -> Result<Self, IdentityError> {
+    fn open(dir: &Path, keys: KeyStore) -> Result<Self, IdentityError> {
         let device_path = dir.join(DEVICE_FILE);
         let key_path = dir.join(KEY_FILE);
         let key_file = exists(&key_path)?;
@@ -91,7 +97,7 @@ impl Identity {
             if key_file {
                 return Err(IdentityError::Incomplete { path: device_path });
             }
-            return Self::create(&device_path, &key_path, vault);
+            return Self::create(&device_path, &key_path, keys);
         }
 
         let device = fs::read(&device_path).map_err(|source| io_error(&device_path, source))?;
@@ -102,19 +108,32 @@ impl Identity {
                 Zeroizing::new(fs::read(&key_path).map_err(|source| io_error(&key_path, source))?);
             let key =
                 secret(&key, device.public_key).map_err(|reason| corrupt(&key_path, reason))?;
-            if let Some(vault) = vault {
+            if let KeyStore::Vault(vault) = keys {
                 move_to(vault, &key, &key_path);
             }
             key
         } else {
-            let vault = vault.ok_or(IdentityError::Incomplete { path: key_path })?;
+            let (vault, missing) = match keys {
+                KeyStore::File => return Err(IdentityError::Incomplete { path: key_path }),
+                KeyStore::FileMovedFrom(vault) => (
+                    vault,
+                    IdentityError::Incomplete {
+                        path: key_path.clone(),
+                    },
+                ),
+                KeyStore::Vault(vault) => (vault, IdentityError::KeyMissing),
+            };
             let key = vault
                 .get()
                 .map_err(IdentityError::Keychain)?
-                .ok_or(IdentityError::KeyMissing)?;
-            secret(&key, device.public_key).map_err(|reason| {
+                .ok_or(missing)?;
+            let key = secret(&key, device.public_key).map_err(|reason| {
                 IdentityError::Keychain(format!("its device key is corrupt: {reason}"))
-            })?
+            })?;
+            if let KeyStore::FileMovedFrom(vault) = keys {
+                move_from(vault, &key, &key_path);
+            }
+            key
         };
 
         Ok(Self {
@@ -125,11 +144,7 @@ impl Identity {
         })
     }
 
-    fn create(
-        device_path: &Path,
-        key_path: &Path,
-        vault: Option<&dyn Vault>,
-    ) -> Result<Self, IdentityError> {
+    fn create(device_path: &Path, key_path: &Path, keys: KeyStore) -> Result<Self, IdentityError> {
         let mut key = Zeroizing::new([0; 32]);
         SysRng
             .try_fill_bytes(key.as_mut())
@@ -150,13 +165,16 @@ impl Identity {
         let device = serde_json::to_vec_pretty(&device).expect("device file serializes");
 
         // The key goes first so that `device.json` existing means the identity is complete.
-        let stored = vault.is_some_and(|vault| match store(vault, &identity.private_key) {
-            Ok(()) => true,
-            Err(error) => {
-                tracing::warn!(%error, "couldn't keep the device key in the OS keychain; using {KEY_FILE}");
-                false
-            }
-        });
+        let stored = match keys {
+            KeyStore::Vault(vault) => match store(vault, &identity.private_key) {
+                Ok(()) => true,
+                Err(error) => {
+                    tracing::warn!(%error, "couldn't keep the device key in the OS keychain; using {KEY_FILE}");
+                    false
+                }
+            },
+            KeyStore::File | KeyStore::FileMovedFrom(_) => false,
+        };
         if !stored {
             write_atomic(key_path, key.as_ref(), true)?;
         }
@@ -175,10 +193,19 @@ impl fmt::Debug for Identity {
     }
 }
 
+#[derive(Clone, Copy)]
+enum KeyStore<'a> {
+    File,
+    // In `device.key`, but older versions kept it in the vault.
+    FileMovedFrom(&'a dyn Vault),
+    Vault(&'a dyn Vault),
+}
+
 // Where the private key lives instead of `device.key`.
 trait Vault {
     fn get(&self) -> Result<Option<Zeroizing<Vec<u8>>>, String>;
     fn set(&self, key: &[u8]) -> Result<(), String>;
+    fn delete(&self) -> Result<(), String>;
 }
 
 struct Keychain;
@@ -204,6 +231,13 @@ impl Vault for Keychain {
             .set_secret(key)
             .map_err(|error| error.to_string())
     }
+
+    fn delete(&self) -> Result<(), String> {
+        match Self::entry()?.delete_credential() {
+            Ok(()) | Err(keyring::Error::NoEntry) => Ok(()),
+            Err(error) => Err(error.to_string()),
+        }
+    }
 }
 
 // Only a key the vault reads back counts as stored.
@@ -226,6 +260,15 @@ fn move_to(vault: &dyn Vault, key: &StaticSecret, key_path: &Path) {
         Err(error) => {
             tracing::warn!(%error, "couldn't move the device key to the OS keychain; keeping {KEY_FILE}");
         }
+    }
+}
+
+// The vault's copy goes only once the file is written.
+fn move_from(vault: &dyn Vault, key: &StaticSecret, key_path: &Path) {
+    if let Err(error) = write_atomic(key_path, key.as_bytes(), true) {
+        tracing::warn!(%error, "couldn't move the device key out of the OS keychain");
+    } else if let Err(error) = vault.delete() {
+        tracing::warn!(%error, "moved the device key to {KEY_FILE} but couldn't delete it from the OS keychain");
     }
 }
 
@@ -329,6 +372,14 @@ mod tests {
                 return Err("no keychain here".into());
             }
             *self.key.lock().unwrap() = Some(key.to_vec());
+            Ok(())
+        }
+
+        fn delete(&self) -> Result<(), String> {
+            if self.broken {
+                return Err("no keychain here".into());
+            }
+            *self.key.lock().unwrap() = None;
             Ok(())
         }
     }
@@ -446,14 +497,14 @@ mod tests {
     fn a_new_key_goes_to_the_keychain_only() {
         let dir = tempfile::tempdir().unwrap();
         let vault = Memory::default();
-        let created = Identity::open(dir.path(), Some(&vault)).unwrap();
+        let created = Identity::open(dir.path(), KeyStore::Vault(&vault)).unwrap();
         assert!(!dir.path().join(KEY_FILE).exists());
         assert_eq!(
             vault.key.lock().unwrap().as_deref(),
             Some(created.private_key().as_bytes().as_slice())
         );
 
-        let loaded = Identity::open(dir.path(), Some(&vault)).unwrap();
+        let loaded = Identity::open(dir.path(), KeyStore::Vault(&vault)).unwrap();
         assert_eq!(created.id(), loaded.id());
         assert_eq!(
             created.private_key().as_bytes(),
@@ -466,19 +517,19 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let created = create(dir.path());
         let vault = Memory::default();
-        let loaded = Identity::open(dir.path(), Some(&vault)).unwrap();
+        let loaded = Identity::open(dir.path(), KeyStore::Vault(&vault)).unwrap();
         assert_eq!(created.public_key(), loaded.public_key());
         assert!(!dir.path().join(KEY_FILE).exists());
-        let reloaded = Identity::open(dir.path(), Some(&vault)).unwrap();
+        let reloaded = Identity::open(dir.path(), KeyStore::Vault(&vault)).unwrap();
         assert_eq!(created.public_key(), reloaded.public_key());
     }
 
     #[test]
     fn without_a_keychain_the_key_stays_in_its_file() {
         let dir = tempfile::tempdir().unwrap();
-        let created = Identity::open(dir.path(), Some(&broken())).unwrap();
+        let created = Identity::open(dir.path(), KeyStore::Vault(&broken())).unwrap();
         assert!(dir.path().join(KEY_FILE).exists());
-        let loaded = Identity::open(dir.path(), Some(&broken())).unwrap();
+        let loaded = Identity::open(dir.path(), KeyStore::Vault(&broken())).unwrap();
         assert_eq!(created.public_key(), loaded.public_key());
         assert!(dir.path().join(KEY_FILE).exists());
     }
@@ -487,15 +538,48 @@ mod tests {
     fn a_key_missing_from_the_keychain_fails_instead_of_regenerating() {
         let dir = tempfile::tempdir().unwrap();
         let vault = Memory::default();
-        Identity::open(dir.path(), Some(&vault)).unwrap();
+        Identity::open(dir.path(), KeyStore::Vault(&vault)).unwrap();
 
-        let error = Identity::open(dir.path(), Some(&broken())).unwrap_err();
+        let error = Identity::open(dir.path(), KeyStore::Vault(&broken())).unwrap_err();
         assert!(matches!(error, IdentityError::Keychain(_)));
-        let error = Identity::open(dir.path(), Some(&Memory::default())).unwrap_err();
+        let error = Identity::open(dir.path(), KeyStore::Vault(&Memory::default())).unwrap_err();
         assert!(matches!(error, IdentityError::KeyMissing));
         *vault.key.lock().unwrap() = Some(vec![7; 32]);
-        let error = Identity::open(dir.path(), Some(&vault)).unwrap_err();
+        let error = Identity::open(dir.path(), KeyStore::Vault(&vault)).unwrap_err();
         assert!(matches!(error, IdentityError::Keychain(_)));
+        assert!(!dir.path().join(KEY_FILE).exists());
+    }
+
+    #[test]
+    fn a_key_moves_from_the_keychain_to_its_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let vault = Memory::default();
+        let created = Identity::open(dir.path(), KeyStore::Vault(&vault)).unwrap();
+
+        let error = Identity::open(dir.path(), KeyStore::FileMovedFrom(&broken())).unwrap_err();
+        assert!(matches!(error, IdentityError::Keychain(_)));
+
+        let moved = Identity::open(dir.path(), KeyStore::FileMovedFrom(&vault)).unwrap();
+        assert_eq!(created.id(), moved.id());
+        assert_eq!(created.public_key(), moved.public_key());
+        assert!(vault.key.lock().unwrap().is_none());
+
+        // A keychain that fails when touched shows it no longer is.
+        let loaded = Identity::open(dir.path(), KeyStore::FileMovedFrom(&broken())).unwrap();
+        assert_eq!(created.public_key(), loaded.public_key());
+    }
+
+    #[test]
+    fn a_new_key_in_a_file_never_touches_the_keychain() {
+        let dir = tempfile::tempdir().unwrap();
+        let vault = Memory::default();
+        Identity::open(dir.path(), KeyStore::FileMovedFrom(&vault)).unwrap();
+        assert!(dir.path().join(KEY_FILE).exists());
+        assert!(vault.key.lock().unwrap().is_none());
+
+        fs::remove_file(dir.path().join(KEY_FILE)).unwrap();
+        let error = Identity::open(dir.path(), KeyStore::FileMovedFrom(&vault)).unwrap_err();
+        assert!(matches!(error, IdentityError::Incomplete { path } if path.ends_with(KEY_FILE)));
         assert!(!dir.path().join(KEY_FILE).exists());
     }
 }
