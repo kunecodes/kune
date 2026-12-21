@@ -1,13 +1,13 @@
 use std::rc::Rc;
 
 use gpui::{
-    AnyElement, App, AppContext, Context, Entity, IntoElement, ParentElement, PathPromptOptions,
-    RenderOnce, SharedString, Styled, Subscription, Window, div,
+    AnyElement, App, AppContext, Context, Entity, IntoElement, ParentElement, RenderOnce,
+    SharedString, Styled, Subscription, Window, div,
 };
 use settings::{BranchNaming, Settings, SyncedSettings, WorktreeLocation, WorktreeStart};
 use ui::{Select, SelectOption, TextInput, TextInputEvent};
 
-use crate::categories::{CONTROL_WIDTH, Item, display_path, setting_row, switch_row};
+use crate::categories::{CONTROL_WIDTH, Item, choose_path, display_path, setting_row, switch_row};
 
 pub(crate) fn items() -> Vec<Item> {
     vec![
@@ -190,26 +190,9 @@ fn set_location(location: WorktreeLocation, cx: &mut App) {
 }
 
 fn choose_folder(cx: &mut App) {
-    let paths = cx.prompt_for_paths(PathPromptOptions {
-        files: false,
-        directories: true,
-        multiple: false,
-        prompt: Some("Choose".into()),
+    choose_path(true, cx, |path, cx| {
+        set_location(WorktreeLocation::Folder { path }, cx)
     });
-    cx.spawn(async move |cx| {
-        let path = match paths.await {
-            Ok(Ok(Some(paths))) => paths.into_iter().next(),
-            Ok(Err(error)) => {
-                tracing::error!("folder picker failed: {error:#}");
-                None
-            }
-            _ => None,
-        };
-        if let Some(path) = path {
-            cx.update(|cx| set_location(WorktreeLocation::Folder { path }, cx));
-        }
-    })
-    .detach();
 }
 
 fn remove_row(cx: &App) -> AnyElement {

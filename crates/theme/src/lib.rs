@@ -42,11 +42,57 @@ pub struct SyntaxColors {
     pub deleted: Hsla,
 }
 
+// The 16 colors programs in a terminal pick by number.
+#[derive(Clone, Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TerminalColors {
+    pub black: Hsla,
+    pub red: Hsla,
+    pub green: Hsla,
+    pub yellow: Hsla,
+    pub blue: Hsla,
+    pub magenta: Hsla,
+    pub cyan: Hsla,
+    pub white: Hsla,
+    pub bright_black: Hsla,
+    pub bright_red: Hsla,
+    pub bright_green: Hsla,
+    pub bright_yellow: Hsla,
+    pub bright_blue: Hsla,
+    pub bright_magenta: Hsla,
+    pub bright_cyan: Hsla,
+    pub bright_white: Hsla,
+}
+
+impl TerminalColors {
+    pub fn ansi(&self) -> [Hsla; 16] {
+        [
+            self.black,
+            self.red,
+            self.green,
+            self.yellow,
+            self.blue,
+            self.magenta,
+            self.cyan,
+            self.white,
+            self.bright_black,
+            self.bright_red,
+            self.bright_green,
+            self.bright_yellow,
+            self.bright_blue,
+            self.bright_magenta,
+            self.bright_cyan,
+            self.bright_white,
+        ]
+    }
+}
+
 #[derive(Clone, Debug, Deserialize)]
 pub struct Theme {
     pub name: String,
     pub colors: ThemeColors,
     pub syntax: SyntaxColors,
+    pub terminal: TerminalColors,
 }
 
 impl Global for Theme {}

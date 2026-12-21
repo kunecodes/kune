@@ -46,7 +46,8 @@ actions!(
         ToggleFileTree,
         ToggleRightSidebar,
         ToggleRightSidebarMaximized,
-        ToggleSettings
+        ToggleSettings,
+        ToggleTerminal
     ]
 );
 
@@ -54,6 +55,7 @@ const CONTEXT: &str = "AppShell";
 
 /// Call after `keymap::init`.
 pub fn init(cx: &mut App) {
+    terminal::init(cx);
     keymap::register(
         cx,
         [
@@ -142,6 +144,11 @@ pub fn init(cx: &mut App) {
                 .keywords("fullscreen expand")
                 .group("Workbench")
                 .default_keys("secondary-alt-shift-b"),
+            command("Terminal", ToggleTerminal)
+                .description("Goes to the terminal, or hides it")
+                .keywords("toggle shell console command line powershell bash")
+                .group("Workbench")
+                .default_keys("ctrl-`"),
         ],
     );
 }

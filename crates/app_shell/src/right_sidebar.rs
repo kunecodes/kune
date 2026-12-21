@@ -1,16 +1,19 @@
 mod panel;
 
+use client::Client;
 use gpui::{
-    AnyElement, App, AppContext, Context, FocusHandle, Focusable, InteractiveElement, IntoElement,
-    MouseButton, ParentElement, Render, SharedString, StatefulInteractiveElement, Styled,
-    WeakEntity, Window, div, prelude::FluentBuilder, px,
+    AnyElement, App, AppContext, Context, Entity, FocusHandle, Focusable, InteractiveElement,
+    IntoElement, MouseButton, ParentElement, Render, SharedString, StatefulInteractiveElement,
+    Styled, WeakEntity, Window, div, prelude::FluentBuilder, px,
 };
 use settings::Settings;
+use terminal::{TerminalView, TerminalViewEvent};
 use theme::{ActiveTheme, ThemeColors};
 use ui::{
     Button, ButtonSize, ButtonVariant, Color, ContextMenu, DropdownMenu, Icon, IconName, IconSize,
     Menu, MenuItem, SansFont, Side, Text, TextSize, Tooltip, TooltipExt,
 };
+use workspace::Workspace;
 
 pub use panel::PanelKind;
 
@@ -27,6 +30,8 @@ pub struct PanelTab {
     id: PanelTabId,
     kind: PanelKind,
     number: usize,
+    // From when the tab is first shown, so shells only start once they're wanted.
+    terminal: Option<Entity<TerminalView>>,
 }
 
 impl PanelTab {
@@ -38,7 +43,11 @@ impl PanelTab {
         self.kind
     }
 
-    pub fn title(&self) -> SharedString {
+    pub fn title(&self, cx: &App) -> SharedString {
+        let terminal = self.terminal.as_ref();
+        if let Some(title) = terminal.and_then(|terminal| terminal.read(cx).title()) {
+            return title.clone();
+        }
         match self.number {
             1 => self.kind.label().into(),
             n => format!("{} {n}", self.kind.label()).into(),
@@ -87,6 +96,14 @@ impl RightSidebar {
         if this.active.is_none() && !this.tabs.is_empty() {
             this.active = Some(0);
         }
+        // The active tab's folder is where a shell starts.
+        cx.observe(&Workspace::global(cx), |this, workspace, cx| {
+            let waiting = (this.active_tab()).is_some_and(|tab| tab.terminal.is_none());
+            if waiting && workspace.read(cx).is_restored() {
+                cx.notify();
+            }
+        })
+        .detach();
         this
     }
 
@@ -102,25 +119,103 @@ impl RightSidebar {
         self.tabs.get(self.active?)
     }
 
-    pub fn open(&mut self, kind: PanelKind, cx: &mut Context<Self>) {
+    pub fn open(&mut self, kind: PanelKind, window: &mut Window, cx: &mut Context<Self>) {
         self.push(kind);
         self.active = Some(self.tabs.len() - 1);
         self.save(cx);
+        self.focus_active(window, cx);
     }
 
-    pub fn activate(&mut self, id: PanelTabId, cx: &mut Context<Self>) {
+    pub fn activate(&mut self, id: PanelTabId, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(ix) = self.index_of(id)
             && self.active != Some(ix)
         {
             self.active = Some(ix);
             self.save(cx);
         }
+        self.focus_active(window, cx);
     }
 
-    pub fn close(&mut self, id: PanelTabId, cx: &mut Context<Self>) {
+    pub(crate) fn terminal_focused(&self, window: &Window, cx: &App) -> bool {
+        let terminal = self.active_tab().and_then(|tab| tab.terminal.as_ref());
+        terminal.is_some_and(|terminal| terminal.focus_handle(cx).is_focused(window))
+    }
+
+    // Goes to a terminal, a new one if there's none.
+    pub(crate) fn show_terminal(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let is_terminal = |tab: &&PanelTab| tab.kind == PanelKind::Terminal;
+        let active = self.active_tab().filter(is_terminal);
+        match active.or_else(|| self.tabs.iter().find(is_terminal)) {
+            Some(tab) => self.activate(tab.id, window, cx),
+            None => self.open(PanelKind::Terminal, window, cx),
+        }
+    }
+
+    fn focus_active(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let focus = match self.active_terminal(window, cx) {
+            Some(terminal) => terminal.focus_handle(cx),
+            None => self.focus_handle.clone(),
+        };
+        window.focus(&focus, cx);
+    }
+
+    // The active tab's terminal, started in the folder of the workspace's active tab. `None`
+    // while that's still being restored.
+    fn active_terminal(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Option<Entity<TerminalView>> {
+        let tab = self.tabs.get(self.active?)?;
+        if tab.kind != PanelKind::Terminal || tab.terminal.is_some() {
+            return tab.terminal.clone();
+        }
+        let id = tab.id;
+        let workspace = Workspace::global(cx).read(cx);
+        let (client, root) = match workspace.active_files(cx) {
+            Some((client, root, _)) => (client, Some(root)),
+            None if workspace.is_restored() => (Client::local(cx), None),
+            None => return None,
+        };
+        let terminal = cx.new(|cx| TerminalView::new(client, root, window, cx));
+        cx.subscribe_in(
+            &terminal,
+            window,
+            move |this, _, event, window, cx| match event {
+                TerminalViewEvent::TitleChanged => cx.notify(),
+                TerminalViewEvent::Exited | TerminalViewEvent::CloseRequested => {
+                    this.close(id, window, cx)
+                }
+            },
+        )
+        .detach();
+        self.tabs[self.active?].terminal = Some(terminal.clone());
+        Some(terminal)
+    }
+
+    // Runs a change to the tabs, and moves focus along if it was in one of them.
+    fn change_tabs(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+        change: impl FnOnce(&mut Self),
+    ) {
+        let focused = self.focus_handle.contains_focused(window, cx);
+        change(self);
+        self.save(cx);
+        if focused {
+            self.focus_active(window, cx);
+        }
+    }
+
+    pub fn close(&mut self, id: PanelTabId, window: &mut Window, cx: &mut Context<Self>) {
         let Some(ix) = self.index_of(id) else {
             return;
         };
+        self.change_tabs(window, cx, |this| this.remove(ix));
+    }
+
+    fn remove(&mut self, ix: usize) {
         self.tabs.remove(ix);
         self.active = match self.active {
             _ if self.tabs.is_empty() => None,
@@ -128,30 +223,31 @@ impl RightSidebar {
             Some(active) if active == ix => Some(ix.min(self.tabs.len() - 1)),
             active => active,
         };
-        self.save(cx);
     }
 
-    pub fn close_active(&mut self, cx: &mut Context<Self>) {
+    pub fn close_active(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(id) = self.active_tab().map(|tab| tab.id) {
-            self.close(id, cx);
+            self.close(id, window, cx);
         }
     }
 
-    pub fn close_others(&mut self, id: PanelTabId, cx: &mut Context<Self>) {
-        self.tabs.retain(|tab| tab.id == id);
-        self.active = (!self.tabs.is_empty()).then_some(0);
-        self.save(cx);
+    pub fn close_others(&mut self, id: PanelTabId, window: &mut Window, cx: &mut Context<Self>) {
+        self.change_tabs(window, cx, |this| {
+            this.tabs.retain(|tab| tab.id == id);
+            this.active = (!this.tabs.is_empty()).then_some(0);
+        });
     }
 
-    pub fn close_to_right(&mut self, id: PanelTabId, cx: &mut Context<Self>) {
+    pub fn close_to_right(&mut self, id: PanelTabId, window: &mut Window, cx: &mut Context<Self>) {
         let Some(ix) = self.index_of(id) else {
             return;
         };
-        self.tabs.truncate(ix + 1);
-        if self.active.is_some_and(|active| active > ix) {
-            self.active = Some(ix);
-        }
-        self.save(cx);
+        self.change_tabs(window, cx, |this| {
+            this.tabs.truncate(ix + 1);
+            if this.active.is_some_and(|active| active > ix) {
+                this.active = Some(ix);
+            }
+        });
     }
 
     pub fn move_tab(&mut self, id: PanelTabId, to: usize, cx: &mut Context<Self>) {
@@ -186,6 +282,7 @@ impl RightSidebar {
             id: PanelTabId(self.next_id),
             kind,
             number,
+            terminal: None,
         });
         self.next_id += 1;
     }
@@ -206,13 +303,13 @@ impl RightSidebar {
 }
 
 impl Render for RightSidebar {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let terminal = self.active_terminal(window, cx);
         let colors = cx.theme().colors.clone();
         let this = cx.entity().downgrade();
-        let close_keybinding = keymap::keys_for(&CloseTab, cx);
         let content = match self.active_tab() {
             Some(tab) => match tab.kind {
-                PanelKind::Terminal => div().size_full().into_any_element(),
+                PanelKind::Terminal => (div().size_full().children(terminal)).into_any_element(),
             },
             None => empty_state(&this).into_any_element(),
         };
@@ -220,20 +317,20 @@ impl Render for RightSidebar {
         div()
             .key_context(CONTEXT)
             .track_focus(&self.focus_handle)
-            .on_action(cx.listener(|this, _: &CloseTab, _, cx| this.close_active(cx)))
-            // Something inside that took focus on this click (a future terminal) keeps it.
+            .on_action(cx.listener(|this, _: &CloseTab, window, cx| this.close_active(window, cx)))
+            // A terminal that took focus on this click keeps it.
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(|this, _, window, cx| {
                     if !this.focus_handle.contains_focused(window, cx) {
-                        window.focus(&this.focus_handle, cx);
+                        this.focus_active(window, cx);
                     }
                 }),
             )
             .size_full()
             .flex()
             .flex_col()
-            .child(self.tab_strip(&this, close_keybinding, &colors))
+            .child(self.tab_strip(&this, &colors, cx))
             .child(div().flex_1().min_h_0().child(content))
     }
 }
@@ -242,9 +339,9 @@ impl RightSidebar {
     fn tab_strip(
         &self,
         this: &WeakEntity<Self>,
-        close_keybinding: Option<SharedString>,
         colors: &ThemeColors,
-    ) -> impl IntoElement {
+        cx: &App,
+    ) -> impl IntoElement + use<> {
         let len = self.tabs.len();
         let mut tabs: Vec<AnyElement> = Vec::with_capacity(len * 2);
         for (ix, tab) in self.tabs.iter().enumerate() {
@@ -264,12 +361,14 @@ impl RightSidebar {
                     id: tab.id,
                     ix,
                     kind: tab.kind,
-                    title: tab.title(),
+                    title: tab.title(cx),
                     active: self.active == Some(ix),
                     has_right: ix + 1 < len,
                     single: len == 1,
+                    close_keys: match tab.kind {
+                        PanelKind::Terminal => keymap::keys_for(&terminal::Close, cx),
+                    },
                 },
-                &close_keybinding,
                 this,
                 colors,
             ));
@@ -312,13 +411,11 @@ fn new_tab_menu(this: &WeakEntity<RightSidebar>) -> impl IntoElement {
             PanelKind::ALL.iter().fold(Menu::new(), |menu, kind| {
                 let this = this.clone();
                 let kind = *kind;
-                menu.item(
-                    MenuItem::new(kind.label())
-                        .icon(kind.icon())
-                        .on_click(move |_, cx| {
-                            this.update(cx, |this, cx| this.open(kind, cx)).ok();
-                        }),
-                )
+                menu.item(MenuItem::new(kind.label()).icon(kind.icon()).on_click(
+                    move |window, cx| {
+                        this.update(cx, |this, cx| this.open(kind, window, cx)).ok();
+                    },
+                ))
             })
         })
 }
@@ -353,8 +450,8 @@ fn empty_state(this: &WeakEntity<RightSidebar>) -> impl IntoElement {
                     .label(kind.label())
                     .variant(ButtonVariant::Ghost)
                     .size(ButtonSize::Small)
-                    .on_click(move |_, _, cx| {
-                        this.update(cx, |this, cx| this.open(kind, cx)).ok();
+                    .on_click(move |_, window, cx| {
+                        this.update(cx, |this, cx| this.open(kind, window, cx)).ok();
                     })
                 })),
         )
@@ -368,6 +465,7 @@ struct TabInfo {
     active: bool,
     has_right: bool,
     single: bool,
+    close_keys: Option<SharedString>,
 }
 
 #[derive(Clone)]
@@ -444,12 +542,7 @@ fn drop_zone(
         })
 }
 
-fn tab_element(
-    info: TabInfo,
-    close_keybinding: &Option<SharedString>,
-    this: &WeakEntity<RightSidebar>,
-    colors: &ThemeColors,
-) -> AnyElement {
+fn tab_element(info: TabInfo, this: &WeakEntity<RightSidebar>, colors: &ThemeColors) -> AnyElement {
     let TabInfo {
         id,
         ix,
@@ -458,6 +551,7 @@ fn tab_element(
         active,
         has_right,
         single,
+        close_keys,
     } = info;
     let key = id.0;
     let group = SharedString::from(format!("right-tab-{key}"));
@@ -491,15 +585,16 @@ fn tab_element(
         })
         .on_click({
             let this = this.clone();
-            move |_, _, cx| {
-                this.update(cx, |this, cx| this.activate(id, cx)).ok();
+            move |_, window, cx| {
+                this.update(cx, |this, cx| this.activate(id, window, cx))
+                    .ok();
             }
         })
         .on_aux_click({
             let this = this.clone();
-            move |event, _, cx| {
+            move |event, window, cx| {
                 if event.is_middle_click() {
-                    this.update(cx, |this, cx| this.close(id, cx)).ok();
+                    this.update(cx, |this, cx| this.close(id, window, cx)).ok();
                 }
             }
         })
@@ -539,15 +634,14 @@ fn tab_element(
                 })
                 .on_click({
                     let this = this.clone();
-                    move |_, _, cx| {
+                    move |_, window, cx| {
                         cx.stop_propagation();
-                        this.update(cx, |this, cx| this.close(id, cx)).ok();
+                        this.update(cx, |this, cx| this.close(id, window, cx)).ok();
                     }
                 }),
         );
 
     let this = this.clone();
-    let close_keybinding = close_keybinding.clone();
     ContextMenu::new(("right-tab-menu", key))
         .h_full()
         .flex_none()
@@ -558,29 +652,172 @@ fn tab_element(
             let others = this.clone();
             let right = this.clone();
             let mut close_item = MenuItem::new("Close tab").icon(IconName::WindowClose);
-            if let Some(keys) = close_keybinding.clone() {
+            if let Some(keys) = close_keys.clone() {
                 close_item = close_item.keybinding(keys);
             }
             Menu::new()
-                .item(close_item.on_click(move |_, cx| {
-                    close.update(cx, |this, cx| this.close(id, cx)).ok();
+                .item(close_item.on_click(move |window, cx| {
+                    close.update(cx, |this, cx| this.close(id, window, cx)).ok();
                 }))
-                .item(
-                    MenuItem::new("Close other tabs")
-                        .disabled(single)
-                        .on_click(move |_, cx| {
-                            others.update(cx, |this, cx| this.close_others(id, cx)).ok();
-                        }),
-                )
+                .item(MenuItem::new("Close other tabs").disabled(single).on_click(
+                    move |window, cx| {
+                        (others.update(cx, |this, cx| this.close_others(id, window, cx))).ok();
+                    },
+                ))
                 .item(
                     MenuItem::new("Close tabs to the right")
                         .disabled(!has_right)
-                        .on_click(move |_, cx| {
-                            right
-                                .update(cx, |this, cx| this.close_to_right(id, cx))
-                                .ok();
+                        .on_click(move |window, cx| {
+                            (right.update(cx, |this, cx| this.close_to_right(id, window, cx))).ok();
                         }),
                 )
         })
         .into_any_element()
+}
+
+#[cfg(test)]
+mod tests {
+    use client::{ClientInfo, Connection, HostInfo, Transport, TransportError};
+    use futures::{FutureExt, future::BoxFuture};
+    use gpui::{TestAppContext, VisualTestContext, size};
+    use protocol::{ClientMessage, DeviceId, HostMessage, HostState, ProtocolVersion};
+    use settings::{DeviceSettings, SyncedSettings};
+    use tokio::sync::mpsc;
+
+    use super::*;
+
+    struct FakeHost(mpsc::UnboundedSender<mpsc::Receiver<ClientMessage>>);
+
+    impl Transport for FakeHost {
+        fn connect(&self) -> BoxFuture<'static, Result<Connection, TransportError>> {
+            let (tx, received) = mpsc::channel(64);
+            let (host, rx) = mpsc::channel(64);
+            let welcome = HostMessage::Welcome {
+                version: ProtocolVersion::CURRENT,
+                host_id: DeviceId::generate(),
+                host_name: "test".into(),
+                host_version: "0.0.0".into(),
+            };
+            let state = HostState::default();
+            host.try_send(welcome).unwrap();
+            host.try_send(HostMessage::HostSnapshot { state }).unwrap();
+            self.0.send(received).unwrap();
+            // Keeps the connection open.
+            std::mem::forget(host);
+            futures::future::ready(Ok(Connection { tx, rx })).boxed()
+        }
+    }
+
+    struct Shell(Entity<RightSidebar>);
+
+    impl Render for Shell {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            (div().key_context(crate::CONTEXT).size_full()).child(self.0.clone())
+        }
+    }
+
+    type Connections = mpsc::UnboundedReceiver<mpsc::Receiver<ClientMessage>>;
+
+    fn setup(
+        cx: &mut TestAppContext,
+    ) -> (Entity<RightSidebar>, Connections, &mut VisualTestContext) {
+        let (connected, connections) = mpsc::unbounded_channel();
+        cx.update(|cx| {
+            settings::init_in_memory(SyncedSettings::default(), DeviceSettings::default(), cx);
+            cx.set_global(theme::Theme::dark());
+            ui::init(cx);
+            keymap::init(cx);
+            crate::init(cx);
+            let id = DeviceId::generate();
+            let host = HostInfo {
+                id,
+                name: "test".into(),
+                local: true,
+            };
+            let info = ClientInfo {
+                device_id: id,
+                name: "test".into(),
+                version: "0.0.0".into(),
+            };
+            client::init(host, FakeHost(connected), info, cx);
+        });
+        let (shell, cx) = cx.add_window_view(|window, cx| {
+            Workspace::init(window, cx);
+            Shell(cx.new(RightSidebar::new))
+        });
+        cx.simulate_resize(size(px(500.), px(400.)));
+        cx.run_until_parked();
+        let sidebar = shell.read_with(cx, |shell, _| shell.0.clone());
+        (sidebar, connections, cx)
+    }
+
+    #[gpui::test]
+    fn a_shell_starts_once_its_tab_shows(cx: &mut TestAppContext) {
+        let (sidebar, mut connections, cx) = setup(cx);
+        let mut received = connections.try_recv().unwrap();
+        let mut opened = || {
+            let mut opened = 0;
+            while let Ok(message) = received.try_recv() {
+                let opens = matches!(
+                    message,
+                    ClientMessage::Request {
+                        command: protocol::Command::OpenTerminal { .. },
+                        ..
+                    }
+                );
+                opened += usize::from(opens);
+            }
+            opened
+        };
+        assert_eq!(opened(), 1);
+        sidebar.update_in(cx, |sidebar, window, cx| {
+            sidebar.open(PanelKind::Terminal, window, cx);
+            let first = sidebar.tabs[0].id;
+            sidebar.activate(first, window, cx);
+        });
+        cx.run_until_parked();
+        assert_eq!(opened(), 0, "the new tab was never on screen");
+        for expected in [1, 0] {
+            sidebar.update_in(cx, |sidebar, window, cx| {
+                let second = sidebar.tabs[1].id;
+                sidebar.activate(second, window, cx);
+            });
+            cx.run_until_parked();
+            assert_eq!(opened(), expected);
+            sidebar.update_in(cx, |sidebar, window, cx| {
+                let first = sidebar.tabs[0].id;
+                sidebar.activate(first, window, cx);
+            });
+            cx.run_until_parked();
+            assert_eq!(opened(), 0);
+        }
+    }
+
+    #[gpui::test]
+    fn shortcuts_in_a_terminal_are_the_shells(cx: &mut TestAppContext) {
+        let (sidebar, _connections, cx) = setup(cx);
+        sidebar.update_in(cx, |sidebar, window, cx| {
+            sidebar.open(PanelKind::Terminal, window, cx);
+            assert!(sidebar.terminal_focused(window, cx));
+        });
+        cx.run_until_parked();
+        let tabs = |cx: &mut VisualTestContext| sidebar.read_with(cx, |this, _| this.tabs.len());
+        if !cfg!(target_os = "macos") {
+            cx.simulate_keystrokes("ctrl-w");
+            assert_eq!(tabs(cx), 2);
+        }
+        let close = if cfg!(target_os = "macos") {
+            "cmd-w"
+        } else {
+            "ctrl-shift-w"
+        };
+        cx.simulate_keystrokes(close);
+        assert_eq!(tabs(cx), 1);
+        // The terminal that's left takes over, so the same key goes on.
+        sidebar.update_in(cx, |sidebar, window, cx| {
+            assert!(sidebar.terminal_focused(window, cx));
+        });
+        cx.simulate_keystrokes(close);
+        assert_eq!(tabs(cx), 0);
+    }
 }

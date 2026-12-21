@@ -17,6 +17,7 @@ The wire types shared by hosts, clients and the relay, and the reducer that turn
 | `version.rs` | `ProtocolVersion::CURRENT`, `is_compatible`, `check` |
 | `codec.rs` | `encode`, `decode`, `MAX_FRAME`. JSON; framing is the transport's job |
 | `error.rs` | `ProtocolError`, `ErrorCode` |
+| `terminal.rs` | `TerminalSize`, `TerminalData` (base64 in JSON) |
 | `relay.rs` | Frames, control messages, pairing and close codes, see [Relay](#relay) |
 
 `model.rs` by topic:
@@ -42,6 +43,7 @@ Each gets one `Reply`; the ones without a type below get `Reply::Ok`.
 | Attachments | `UploadAttachment` → `Attachment`, `GetAttachment` → `AttachmentData`, `GetImage` → `Image` |
 | Files | `BrowseFolders` → `Folders` (any folder on the host), `ListRecentFolders` → `RecentFolders` (where the agents were used), `ListDirectory` → `Entries`, `SearchFiles` → `FileMatches`, `CreateEntry`, `RenameEntry`, `TrashEntry` |
 | Branches | `ListBranches` → `Branches`, `SwitchBranch`, `CreateBranch` |
+| Terminals | `OpenTerminal`, `CloseTerminal`. What's typed and new sizes aren't commands but `ClientMessage`s, see below |
 
 ### Events
 
@@ -62,6 +64,7 @@ Each gets one `Reply`; the ones without a type below get `Reply::Ok`.
 - `Host`: a `HostSnapshot`, then `HostEvent`s. They have no `Seq`. A new snapshot can come any time and replaces everything.
 - `Thread`: a `ThreadSnapshot`, then `ThreadEvent`s and `ThreadDelta`s. Events are numbered per thread, not per session. With `since` the host sends what came after it, or a snapshot if it can't.
 - `Files` and `Git`: `FilesChanged` and `GitHead` for one `FileRoot`.
+- `Terminal`: `TerminalOutput`, then one `TerminalExited`. The `Seq` of an output is how many bytes the shell has printed up to its end; give the last one as `since` to go on from there. `reset` says older output is gone, so start with an empty screen.
 
 **The reducer** (`state.rs`). `HostState` and `ThreadState` are the snapshots and also the client's model; host and clients run the same `apply`, so they can't disagree.
 
@@ -91,6 +94,8 @@ The steps across crates for a command, an event, an item kind or a thread field 
 - `HarnessId` is a string and `HostPath` isn't a `PathBuf`: the other side may know more harnesses or run another OS. `HostPath::as_path` is only for the host itself.
 - File commands take paths relative to a `FileRoot`, with `/` between names. With a `thread_id` the root is that thread's worktree.
 - `thread_id` in `CreateThread` and `ForkThread` and `message_id` in `SendMessage` make retries safe after a lost reply.
+- `TerminalInput` and `ResizeTerminal` have no reply: requests run side by side on the host, which could mix up what was typed.
+- `TerminalOutput::replay`: a client has had this output before and answered what it asks of a terminal. Don't answer again.
 - An `Approval` with `questions` or `secret` isn't asking for permission.
 - `ProvideSecret` is separate from `ResolveApproval` so that the value can't reach a harness or an event. `Secret` leaves it out of `Debug`.
 - `HarnessInfo::fit` makes any `RunConfig` valid for a harness. `RunConfig::needs_restart` says whether a change needs a new process; access applies to a running one.

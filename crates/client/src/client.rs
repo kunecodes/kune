@@ -11,14 +11,14 @@ use protocol::{
     ApprovalDecision, ApprovalId, Attachment, ClientMessage, Command, ContentBlock, DeviceId,
     DirEntry, ErrorCode, FileRoot, ForkedFrom, HarnessId, HarnessInfo, Hidden, HostMessage,
     HostPath, ItemId, NewSession, Project, ProjectIcon, ProjectId, ProtocolError, ProtocolVersion,
-    RecentFolder, Reply, RequestId, RunConfig, Secret, Seq, Skill, Stream, Thread, ThreadId,
-    WorktreeOptions,
+    RecentFolder, Reply, RequestId, RunConfig, Secret, Seq, Skill, Stream, TerminalId,
+    TerminalSize, Thread, ThreadId, WorktreeOptions,
 };
 use tokio::sync::mpsc::{self, error::TrySendError};
 
 use crate::{
     Branches, ClientError, Connection, FileMatches, FileWatch, FilesChanged, GitWatch, HostStore,
-    Hosts, ProjectRef, Refusal, ThreadRef, ThreadStore, Transport, TransportError,
+    Hosts, ProjectRef, Refusal, Terminal, ThreadRef, ThreadStore, Transport, TransportError,
 };
 
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
@@ -125,6 +125,7 @@ struct State {
     threads: HashMap<ThreadId, WeakEntity<ThreadStore>>,
     files: HashMap<FileRoot, WeakEntity<FileWatch>>,
     git: HashMap<FileRoot, WeakEntity<GitWatch>>,
+    terminals: HashMap<TerminalId, WeakEntity<Terminal>>,
 }
 
 impl Client {
@@ -855,6 +856,64 @@ impl Client {
             .send_if_connected(ClientMessage::Unsubscribe { stream }, cx);
     }
 
+    // A new shell in `root`, the host's home folder without one. It starts once there's a
+    // connection; `TerminalEvent`s say how it goes.
+    pub fn open_terminal(
+        &self,
+        root: Option<FileRoot>,
+        size: TerminalSize,
+        cx: &mut App,
+    ) -> Entity<Terminal> {
+        let id = TerminalId::generate();
+        let terminal = cx.new(|cx| {
+            cx.on_release(|terminal: &mut Terminal, cx| terminal.release(cx))
+                .detach();
+            Terminal::new(id, self.clone(), root, size, cx)
+        });
+        let mut state = self.inner.state.borrow_mut();
+        state.terminals.insert(id, terminal.downgrade());
+        let connected = state.connected;
+        drop(state);
+        if connected {
+            terminal.update(cx, |terminal, cx| terminal.connected(cx));
+        }
+        terminal
+    }
+
+    pub(crate) fn request_terminal(
+        &self,
+        terminal_id: TerminalId,
+        root: Option<FileRoot>,
+        size: TerminalSize,
+        cx: &App,
+    ) -> Task<Result<(), ClientError>> {
+        let command = Command::OpenTerminal {
+            terminal_id,
+            root,
+            size,
+        };
+        self.request_as(command, cx, ok)
+    }
+
+    pub(crate) fn close_terminal(&self, terminal_id: TerminalId, cx: &App) {
+        self.request(Command::CloseTerminal { terminal_id }, cx)
+            .detach();
+    }
+
+    pub(crate) fn forget_terminal(&self, terminal_id: TerminalId) {
+        self.inner.state.borrow_mut().terminals.remove(&terminal_id);
+    }
+
+    pub(crate) fn unsubscribe(&self, stream: Stream, cx: &App) {
+        self.inner
+            .send_if_connected(ClientMessage::Unsubscribe { stream }, cx);
+    }
+
+    pub(crate) fn outbox(&self) -> Option<mpsc::Sender<ClientMessage>> {
+        let state = self.inner.state.borrow();
+        state.outbox.clone().filter(|_| state.connected)
+    }
+
     pub fn project_icon(
         &self,
         project_id: ProjectId,
@@ -1024,6 +1083,18 @@ impl Inner {
             cx.spawn(async move |_| _ = outbox.send(message).await)
                 .detach();
         }
+    }
+
+    fn terminal(&self, id: TerminalId) -> Option<Entity<Terminal>> {
+        let state = self.state.borrow();
+        state.terminals.get(&id).and_then(|weak| weak.upgrade())
+    }
+
+    fn open_terminals(&self) -> Vec<Entity<Terminal>> {
+        let state = self.state.borrow();
+        (state.terminals.values())
+            .filter_map(|weak| weak.upgrade())
+            .collect()
     }
 
     fn file_watch(&self, root: FileRoot) -> Option<Entity<FileWatch>> {
@@ -1305,6 +1376,24 @@ fn apply_run(inner: &Inner, run: Vec<HostMessage>, cx: &mut AsyncApp) -> Vec<(Th
                         watch.update(cx, |watch, cx| watch.set_head(head, cx));
                     }
                 }
+                HostMessage::TerminalOutput {
+                    terminal_id,
+                    seq,
+                    data,
+                    reset,
+                    replay,
+                } => {
+                    if let Some(terminal) = inner.terminal(terminal_id) {
+                        terminal.update(cx, |terminal, cx| {
+                            terminal.output(seq, data.0, reset, replay, cx)
+                        });
+                    }
+                }
+                HostMessage::TerminalExited { terminal_id, code } => {
+                    if let Some(terminal) = inner.terminal(terminal_id) {
+                        terminal.update(cx, |terminal, cx| terminal.exited(code, cx));
+                    }
+                }
                 HostMessage::Pong => {}
                 HostMessage::Unknown => tracing::debug!("unknown message from the host"),
                 HostMessage::Welcome { .. } | HostMessage::Rejected { .. } => {
@@ -1358,6 +1447,9 @@ async fn subscribe_all(
     for watch in inner.open_git_watches() {
         let root = watch.read_with(cx, |watch, _| watch.root());
         subscribe(tx, Stream::Git { root }, None).await?;
+    }
+    for terminal in inner.open_terminals() {
+        terminal.update(cx, |terminal, cx| terminal.connected(cx));
     }
     Ok(())
 }
@@ -2122,5 +2214,137 @@ mod tests {
         assert!(next.rx.try_recv().is_err());
         assert!(matches!(status(cx), ConnectionStatus::Connected { .. }));
         assert!(!store.read_with(cx, |store, _| store.is_loading()));
+    }
+
+    const SIZE: TerminalSize = TerminalSize { cols: 80, rows: 24 };
+
+    type Events = Rc<RefCell<Vec<crate::TerminalEvent>>>;
+
+    fn open_terminal(cx: &mut TestAppContext) -> (Entity<Terminal>, Events) {
+        let events = Events::default();
+        let terminal = cx.update(|cx| {
+            let terminal = Client::local(cx).open_terminal(None, SIZE, cx);
+            let events = events.clone();
+            cx.subscribe(&terminal, move |_, event, _| {
+                events.borrow_mut().push(event.clone())
+            })
+            .detach();
+            terminal
+        });
+        cx.run_until_parked();
+        (terminal, events)
+    }
+
+    fn opening(host: &mut FakeHost) -> (RequestId, TerminalId) {
+        match host.recv() {
+            ClientMessage::Request {
+                id,
+                command: Command::OpenTerminal { terminal_id, .. },
+            } => (id, terminal_id),
+            other => panic!("expected a terminal to open, got {other:?}"),
+        }
+    }
+
+    #[gpui::test]
+    fn a_terminal_survives_reconnecting(cx: &mut TestAppContext) {
+        use crate::TerminalEvent;
+
+        let (transport, mut host) = start(cx);
+        let (terminal, events) = open_terminal(cx);
+        connect(&mut host, cx);
+        let (request, terminal_id) = opening(&mut host);
+        let stream = Stream::Terminal { terminal_id };
+        let size = TerminalSize { cols: 90, rows: 24 };
+        terminal.update(cx, |terminal, _| {
+            terminal.input(b"ls".to_vec());
+            terminal.input(b"\r".to_vec());
+            terminal.resize(size);
+        });
+        cx.run_until_parked();
+        assert!(host.rx.try_recv().is_err());
+
+        host.respond(request, Ok(Reply::Ok));
+        cx.run_until_parked();
+        let subscribe = |since| ClientMessage::Subscribe { stream, since };
+        let resize = ClientMessage::ResizeTerminal { terminal_id, size };
+        assert_eq!(host.recv(), subscribe(None));
+        assert_eq!(host.recv(), resize);
+        let data = protocol::TerminalData(b"ls\r".to_vec());
+        assert_eq!(
+            host.recv(),
+            ClientMessage::TerminalInput { terminal_id, data }
+        );
+
+        host.send(HostMessage::TerminalOutput {
+            terminal_id,
+            seq: Seq(2),
+            data: protocol::TerminalData(b"hi".to_vec()),
+            reset: false,
+            replay: false,
+        });
+        let mut next = transport.push();
+        cx.run_until_parked();
+        drop(host);
+        cx.run_until_parked();
+        cx.executor().advance_clock(MAX_BACKOFF);
+        cx.run_until_parked();
+        connect(&mut next, cx);
+        assert_eq!(next.recv(), subscribe(Some(Seq(2))));
+        assert_eq!(next.recv(), resize);
+
+        next.send(HostMessage::TerminalExited {
+            terminal_id,
+            code: Some(1),
+        });
+        cx.run_until_parked();
+        let output = TerminalEvent::Output {
+            bytes: b"hi".to_vec(),
+            reset: false,
+            replay: false,
+        };
+        let exited = TerminalEvent::Exited { code: Some(1) };
+        assert_eq!(*events.borrow(), [output, exited]);
+
+        drop(terminal);
+        cx.update(|_| {});
+        cx.run_until_parked();
+        assert_eq!(next.recv(), ClientMessage::Unsubscribe { stream });
+        assert!(matches!(
+            next.recv(),
+            ClientMessage::Request { command: Command::CloseTerminal { terminal_id: id }, .. }
+                if id == terminal_id
+        ));
+    }
+
+    #[gpui::test]
+    fn a_terminal_dropped_while_opening_is_closed(cx: &mut TestAppContext) {
+        let (_transport, mut host) = start(cx);
+        connect(&mut host, cx);
+        let (terminal, _events) = open_terminal(cx);
+        let (request, terminal_id) = opening(&mut host);
+        drop(terminal);
+        cx.update(|_| {});
+        cx.run_until_parked();
+        assert!(host.rx.try_recv().is_err());
+        host.respond(request, Ok(Reply::Ok));
+        cx.run_until_parked();
+        assert!(matches!(
+            host.recv(),
+            ClientMessage::Request { command: Command::CloseTerminal { terminal_id: id }, .. }
+                if id == terminal_id
+        ));
+    }
+
+    #[gpui::test]
+    fn a_terminal_that_cannot_open_says_why(cx: &mut TestAppContext) {
+        let (_transport, mut host) = start(cx);
+        connect(&mut host, cx);
+        let (_terminal, events) = open_terminal(cx);
+        let (request, _) = opening(&mut host);
+        let error = ProtocolError::new(ErrorCode::Unsupported, "unknown command");
+        host.respond(request, Err(error.clone()));
+        cx.run_until_parked();
+        let error = ClientError::Command(error);
+        assert_eq!(*events.borrow(), [crate::TerminalEvent::Failed { error }]);
     }
 }

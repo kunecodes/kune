@@ -239,7 +239,7 @@ pub(crate) async fn remove_archived(core: &Shared, thread_id: ThreadId) -> Resul
     if used {
         return Ok(());
     }
-    let branch = remove(&root, &tree).await?;
+    let branch = remove(core, &root, &tree).await?;
     // The agent may have switched to another, which it comes back on.
     record_branch(core, tree.path, branch).await
 }
@@ -274,14 +274,14 @@ pub(crate) async fn remove_all(core: &Shared, root: &Path, trees: Vec<Worktree>)
         if !tree.path.as_path().exists() {
             continue;
         }
-        if let Err(error) = remove(root, &tree).await {
+        if let Err(error) = remove(core, root, &tree).await {
             tracing::info!(path = %tree.path, %error, "kept a removed project's worktree");
         }
     }
 }
 
 // Answers with the branch it was on, which stays.
-async fn remove(root: &Path, tree: &Worktree) -> Result<String, HostError> {
+async fn remove(core: &Shared, root: &Path, tree: &Worktree) -> Result<String, HostError> {
     let path = tree.path.as_path();
     // Commits on no branch would be lost.
     let branch = (git::head(path).await.map_err(refused)?.branch)
@@ -291,6 +291,8 @@ async fn remove(root: &Path, tree: &Worktree) -> Result<String, HostError> {
             "the worktree has uncommitted changes".into(),
         ));
     }
+    let terminals = core.with(|core| core.terminals.clone()).await?;
+    terminals.close_in(path).await;
     delete_folder(root, path).await?;
     tracing::info!(path = %path.display(), %branch, "removed a worktree");
     Ok(branch)

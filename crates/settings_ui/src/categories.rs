@@ -1,12 +1,16 @@
-use std::{path::Path, rc::Rc};
+use std::{
+    path::{Path, PathBuf},
+    rc::Rc,
+};
 
 use keymap::Command;
 
 use client::Client;
 use gpui::{
     AnimationExt, AnyElement, App, Div, FontWeight, InteractiveElement, IntoElement, ParentElement,
-    RenderOnce, SharedString, SpringAnimation, SpringConfig, StatefulInteractiveElement, Styled,
-    Transformation, Window, div, prelude::FluentBuilder, px, radians, size,
+    PathPromptOptions, RenderOnce, SharedString, SpringAnimation, SpringConfig,
+    StatefulInteractiveElement, Styled, Transformation, Window, div, prelude::FluentBuilder, px,
+    radians, size,
 };
 use model_picker::{ModelPicker, TriggerState, harness_mark};
 use protocol::{HarnessId, RunConfig};
@@ -32,6 +36,7 @@ const GROUPS: &[Group] = &[
             Category::Appearance,
             Category::Notifications,
             Category::Keyboard,
+            Category::Terminal,
         ],
         dev_only: false,
     },
@@ -63,6 +68,7 @@ pub(crate) enum Category {
     Appearance,
     Notifications,
     Keyboard,
+    Terminal,
     Providers,
     Threads,
     Worktrees,
@@ -81,6 +87,7 @@ impl Category {
             Category::Appearance => "Appearance",
             Category::Notifications => "Notifications",
             Category::Keyboard => "Keyboard",
+            Category::Terminal => "Terminal",
             Category::Providers => "Providers",
             Category::Threads => "Threads",
             Category::Worktrees => "Worktrees",
@@ -95,6 +102,7 @@ impl Category {
             Category::Appearance => IconName::Palette,
             Category::Notifications => IconName::Bell,
             Category::Keyboard => IconName::Keyboard,
+            Category::Terminal => IconName::ToolShell,
             Category::Providers => IconName::Plug,
             Category::Threads => IconName::ChatRound,
             Category::Worktrees => IconName::Worktree,
@@ -183,6 +191,7 @@ impl Category {
                 .section("When"),
             ],
             Category::Keyboard => keymap::commands(cx).iter().map(shortcut_item).collect(),
+            Category::Terminal => crate::terminal::items(),
             Category::Providers => crate::providers::items(cx),
             Category::Threads => vec![
                 Item::new(
@@ -656,9 +665,27 @@ fn chat_width_row(cx: &App) -> AnyElement {
 const CHAT_FONT_SIZES: [f32; 8] = [12., 13., 14., 15., 16., 17., 18., 20.];
 
 fn chat_font_size_row(cx: &App) -> AnyElement {
-    let current = cx.settings().chat_font_size;
-    let default = SyncedSettings::default().chat_font_size;
-    let mut sizes = CHAT_FONT_SIZES.to_vec();
+    font_size_row(
+        "Chat font size",
+        "The size of messages in a thread",
+        &CHAT_FONT_SIZES,
+        |settings| settings.chat_font_size,
+        |settings, size| settings.chat_font_size = size,
+        cx,
+    )
+}
+
+pub(crate) fn font_size_row(
+    label: &'static str,
+    description: &'static str,
+    sizes: &[f32],
+    get: fn(&SyncedSettings) -> f32,
+    set: fn(&mut SyncedSettings, f32),
+    cx: &App,
+) -> AnyElement {
+    let current = get(cx.settings());
+    let default = get(&SyncedSettings::default());
+    let mut sizes = sizes.to_vec();
     // A size set in the file that isn't on the list still shows.
     if !sizes.contains(&current) {
         sizes.push(current);
@@ -670,18 +697,21 @@ fn chat_font_size_row(cx: &App) -> AnyElement {
         .collect();
 
     setting_row(
-        "Chat font size",
-        "The size of messages in a thread",
+        label,
+        description,
         current != default,
-        move |cx| cx.update_settings(|settings| settings.chat_font_size = default),
+        move |cx| cx.update_settings(|settings| set(settings, default)),
         div().w(CONTROL_WIDTH).child(
-            Select::new("settings-chat-font-size", options)
-                .value(Some(current))
-                .full_width(true)
-                .on_change(|size: &f32, _, cx| {
-                    let size = *size;
-                    cx.update_settings(|settings| settings.chat_font_size = size);
-                }),
+            Select::new(
+                SharedString::from(format!("settings-size-{label}")),
+                options,
+            )
+            .value(Some(current))
+            .full_width(true)
+            .on_change(move |size: &f32, _, cx| {
+                let size = *size;
+                cx.update_settings(|settings| set(settings, size));
+            }),
         ),
     )
 }
@@ -1181,6 +1211,34 @@ fn data_folder_row(_: &App) -> AnyElement {
             .label("Open")
             .on_click(|_, _, cx| cx.open_with_system(paths::home_dir())),
     )
+}
+
+// Asks for a file or folder with the system's dialog.
+pub(crate) fn choose_path(
+    folder: bool,
+    cx: &mut App,
+    on_chosen: impl FnOnce(PathBuf, &mut App) + 'static,
+) {
+    let paths = cx.prompt_for_paths(PathPromptOptions {
+        files: !folder,
+        directories: folder,
+        multiple: false,
+        prompt: Some("Choose".into()),
+    });
+    cx.spawn(async move |cx| {
+        let path = match paths.await {
+            Ok(Ok(Some(paths))) => paths.into_iter().next(),
+            Ok(Err(error)) => {
+                tracing::error!("file picker failed: {error:#}");
+                None
+            }
+            _ => None,
+        };
+        if let Some(path) = path {
+            cx.update(|cx| on_chosen(path, cx));
+        }
+    })
+    .detach();
 }
 
 pub fn display_path(path: &Path) -> SharedString {

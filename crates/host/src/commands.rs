@@ -340,6 +340,26 @@ pub(crate) async fn handle(core: &Shared, command: Command) -> Result<Reply, Hos
             prefix,
             name,
         } => worktrees::rename(core, thread_id, prefix, name).await,
+        Command::OpenTerminal {
+            terminal_id,
+            root,
+            size,
+        } => {
+            let dir = match root {
+                Some(root) => files::root(core, root).await?,
+                None => home_dir()?,
+            };
+            let (terminals, shell) = core
+                .with(|core| (core.terminals.clone(), core.shell.clone()))
+                .await?;
+            blocking(move || terminals.open(terminal_id, shell.as_ref(), &dir, size)).await??;
+            Ok(Reply::Ok)
+        }
+        Command::CloseTerminal { terminal_id } => {
+            let terminals = core.with(|core| core.terminals.clone()).await?;
+            blocking(move || terminals.close(terminal_id)).await?;
+            Ok(Reply::Ok)
+        }
         Command::Unknown => Err(HostError::Unsupported("unknown command".into())),
     }
 }
@@ -452,6 +472,10 @@ fn show_project(core: &mut Core, project: Project) -> Result<Reply, HostError> {
     Ok(Reply::Project { project })
 }
 
+fn home_dir() -> Result<PathBuf, HostError> {
+    std::env::home_dir().ok_or_else(|| HostError::NotFound("the host has no home folder".into()))
+}
+
 fn browse_folders(path: Option<HostPath>) -> Result<Reply, HostError> {
     let dir: PathBuf = match path {
         Some(path) if !path.as_path().is_absolute() => {
@@ -460,8 +484,7 @@ fn browse_folders(path: Option<HostPath>) -> Result<Reply, HostError> {
             )));
         }
         Some(path) => path.as_path().components().collect(),
-        None => std::env::home_dir()
-            .ok_or_else(|| HostError::NotFound("the host has no home folder".into()))?,
+        None => home_dir()?,
     };
     let entries = std::fs::read_dir(&dir)
         .map_err(|error| HostError::NotFound(format!("can't open {}: {error}", dir.display())))?;

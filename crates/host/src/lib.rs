@@ -18,6 +18,7 @@ mod secrets;
 mod shared;
 mod store;
 mod subagent;
+mod terminals;
 mod thread;
 mod usage;
 mod warm;
@@ -34,4 +35,5 @@ pub use harness::{
 pub use host::Host;
 pub use policy::Caller;
 pub use store::{Store, StoreError};
+pub use terminals::Shell;
 pub use worktrees::{WorktreeConfig, WorktreeLocation};

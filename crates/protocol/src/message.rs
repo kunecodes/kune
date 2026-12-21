@@ -4,9 +4,10 @@ use crate::{
     command::{Command, Reply},
     error::ProtocolError,
     event::{HostEvent, ThreadDelta, ThreadEvent},
-    ids::{DeviceId, RequestId, Seq, ThreadId},
+    ids::{DeviceId, RequestId, Seq, TerminalId, ThreadId},
     model::{FileRoot, GitHead},
     state::{HostState, ThreadState},
+    terminal::{TerminalData, TerminalSize},
     version::ProtocolVersion,
 };
 
@@ -33,6 +34,16 @@ pub enum ClientMessage {
     },
     Unsubscribe {
         stream: Stream,
+    },
+    // Added in 0.36. Not `Command`s: requests run side by side on the host, and these have to
+    // arrive in order. Ignored for a terminal that isn't there.
+    TerminalInput {
+        terminal_id: TerminalId,
+        data: TerminalData,
+    },
+    ResizeTerminal {
+        terminal_id: TerminalId,
+        size: TerminalSize,
     },
     Ping,
     #[serde(other)]
@@ -91,6 +102,27 @@ pub enum HostMessage {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         head: Option<GitHead>,
     },
+    // Added in 0.36. `seq` counts the bytes up to the end of `data`; subscribing with it as
+    // `since` goes on from there.
+    TerminalOutput {
+        terminal_id: TerminalId,
+        seq: Seq,
+        data: TerminalData,
+        // Some output before this is lost: start over with an empty screen.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        reset: bool,
+        // Was sent to someone before. What it asks the terminal (where the cursor is, its
+        // colors) has been answered, and answering again would type into the shell.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        replay: bool,
+    },
+    // The shell ended, after all of its output. `None` if the host doesn't have the terminal,
+    // e.g. since it restarted.
+    TerminalExited {
+        terminal_id: TerminalId,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        code: Option<u32>,
+    },
     Pong,
     #[serde(other)]
     Unknown,
@@ -110,6 +142,11 @@ pub enum Stream {
     // Added in 0.26. `GitHead` at once, then whenever it changes.
     Git {
         root: FileRoot,
+    },
+    // Added in 0.36. `TerminalOutput` from `since` on, or all the host still has, then
+    // `TerminalExited`.
+    Terminal {
+        terminal_id: TerminalId,
     },
     #[serde(other)]
     Unknown,

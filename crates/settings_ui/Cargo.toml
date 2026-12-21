@@ -19,3 +19,7 @@ theme = { path = "../theme" }
 tracing.workspace = true
 ui = { path = "../ui" }
 usage = { path = "../usage" }
+
+[target.'cfg(windows)'.dependencies]
+which.workspace = true
+windows-registry.workspace = true

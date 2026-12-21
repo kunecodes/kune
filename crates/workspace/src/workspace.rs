@@ -206,6 +206,11 @@ impl Workspace {
         self.index(self.active?)
     }
 
+    // Whether the tabs from last time are back; until then there are none.
+    pub fn is_restored(&self) -> bool {
+        self.restored
+    }
+
     pub fn active_tab(&self) -> Option<&Tab> {
         self.tabs.get(self.active_index()?)
     }

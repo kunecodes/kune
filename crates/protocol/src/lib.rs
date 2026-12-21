@@ -7,6 +7,7 @@ pub mod message;
 pub mod model;
 pub mod relay;
 pub mod state;
+pub mod terminal;
 pub mod version;
 
 pub use codec::{CodecError, MAX_FRAME, decode, encode};
@@ -14,8 +15,8 @@ pub use command::{Command, Reply};
 pub use error::{ErrorCode, ProtocolError};
 pub use event::{HostEvent, ThreadDelta, ThreadEvent};
 pub use ids::{
-    ApprovalId, DeviceId, ItemId, ProjectId, PublicKey, RequestId, Seq, SessionId, ThreadId,
-    Timestamp, TurnId,
+    ApprovalId, DeviceId, ItemId, ProjectId, PublicKey, RequestId, Seq, SessionId, TerminalId,
+    ThreadId, Timestamp, TurnId,
 };
 pub use message::{ClientMessage, HostMessage, Stream};
 pub use model::{
@@ -29,4 +30,5 @@ pub use model::{
     UsageLimit, Worktree, WorktreeBase, WorktreeOptions, same_model,
 };
 pub use state::{ActiveTurn, Gap, HostState, SubagentState, Suggestion, ThreadState};
+pub use terminal::{TerminalData, TerminalSize};
 pub use version::ProtocolVersion;

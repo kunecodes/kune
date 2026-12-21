@@ -22,7 +22,7 @@ use crate::{
     ActivateTab6, ActivateTab7, ActivateTab8, AddProject, CONTEXT, Category, CloseTab, GoBack,
     GoForward, NewThread, NextTab, PreviousTab, ReopenTab, ShowThreads, ShowWelcome,
     ToggleCommandPalette, ToggleFileTree, ToggleLeftSidebar, ToggleRightSidebar,
-    ToggleRightSidebarMaximized, ToggleSettings,
+    ToggleRightSidebarMaximized, ToggleSettings, ToggleTerminal,
     approval::approval_dialog,
     connection::ConnectionToast,
     layout::Panel,
@@ -334,6 +334,19 @@ impl AppShell {
         self.toggle_panel(Panel::FileTree, window, cx);
     }
 
+    // Hides it only from inside, so the same key gets there from anywhere and back.
+    fn toggle_terminal(&mut self, _: &ToggleTerminal, window: &mut Window, cx: &mut Context<Self>) {
+        let workbench = self.workbench.read(cx);
+        let right_sidebar = workbench.right_sidebar().clone();
+        let shown = workbench.shows(Panel::RightSidebar, window);
+        if !shown || right_sidebar.read(cx).terminal_focused(window, cx) {
+            self.toggle_panel(Panel::RightSidebar, window, cx);
+        }
+        if self.workbench.read(cx).shows(Panel::RightSidebar, window) {
+            right_sidebar.update(cx, |sidebar, cx| sidebar.show_terminal(window, cx));
+        }
+    }
+
     fn toggle_panel(&mut self, panel: Panel, window: &mut Window, cx: &mut Context<Self>) {
         // Asked before the toggle, as closing the file tree drops it.
         let had_focus = (self.workbench.read(cx)).panel_focused(panel, window, cx);
@@ -433,6 +446,7 @@ impl Render for AppShell {
             .on_action(cx.listener(Self::toggle_file_tree))
             .on_action(cx.listener(Self::toggle_left_sidebar))
             .on_action(cx.listener(Self::toggle_right_sidebar))
+            .on_action(cx.listener(Self::toggle_terminal))
             .on_action(cx.listener(Self::toggle_right_sidebar_maximized))
             .on_action(cx.listener(Self::toggle_settings))
             .on_action(cx.listener(Self::show_device_settings))

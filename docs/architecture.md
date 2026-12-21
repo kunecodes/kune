@@ -10,7 +10,8 @@ Paths below are relative to `crates/`. Arrows point at what a crate depends on.
 
 ```text
 kune ─► app_shell ─► sidebar, command_palette, notifications ─► workspace ─► thread_view ─► client ─► protocol
- │          └──────► settings_ui ─► account, client, devices
+ │          ├──────► settings_ui ─► account, client, devices
+ │          └──────► terminal ─► client
  ├────► devices ─► account, client, identity, remote ─► protocol
  └────► host ─► mcp, identity ─► protocol
           └───► git, file_search (no crates of ours)
@@ -33,8 +34,9 @@ kune ─► app_shell ─► sidebar, command_palette, notifications ─► work
 | `kune-host` and its `kune-host-worker` threads | A multi-thread tokio runtime (`host/src/host.rs: run`): one task per connection, one owner task per thread, the harness processes, the MCP listener. |
 | tokio's blocking pool, in the host | SQLite and `Core`, always through `host/src/shared.rs: Shared::with`. |
 | `kune-relay` | A single-thread tokio runtime with the link and its channels (`remote/src/link.rs`), only while signed in. |
+| `terminal-read`, `-write`, `-wait` | Three threads per open terminal (`host/src/terminals.rs`), as each blocks on the shell. |
 | Short-lived threads | The sign-in's loopback listener (`account`), and `kune-host-shutdown` at quit. |
-| Child processes | One agent per session: `claude` or `codex app-server`. |
+| Child processes | One agent per session: `claude` or `codex app-server`. A shell per open terminal. |
 
 `client` uses only tokio's `sync` channels, which need no runtime, so nothing in the UI may assume a tokio runtime is there.
 
@@ -102,6 +104,14 @@ Kune's own tools ask the same way with no harness involved: `host/src/mcp_backen
 3. `connection.rs: forward_thread` → `Shared::owner` starts the thread's owner task if needed (it replays the thread from the store) → `Owner::subscribe` gives a `ThreadSnapshot`, or the events missed since `since`.
 4. `ThreadStore::apply_snapshot` → `ThreadStoreEvent::Reset` → the timeline is rebuilt.
 
+### Typing in a terminal
+
+1. `app_shell/src/right_sidebar.rs: active_terminal` makes a `TerminalView` (`terminal/src/view.rs`), whose first layout calls `Client::open_terminal`.
+2. `client/src/terminal.rs: open` sends `OpenTerminal` → `host/src/terminals.rs: Terminals::open` starts the shell in a PTY. Then it subscribes to `Stream::Terminal`.
+3. A key → `TerminalView::type_in` → `Terminal::input` → `ClientMessage::TerminalInput` → `connection.rs: serve` → `Terminals::input` → the `terminal-write` thread.
+4. The `terminal-read` thread adds what the shell prints to its `Log`; `Terminals::forward` sends it as `TerminalOutput`.
+5. `client.rs: apply_run` → `TerminalEvent::Output` → `Emulator::feed` → the next frame.
+
 ### A remote device connects and sends a command
 
 1. On both devices, `devices/src/lib.rs: sync_account` → `start_link` → `remote/src/link.rs: Link::start` opens a WebSocket to `GET /relay/v1` (`server/src/relay/relay.ts`) while signed in.
@@ -164,7 +174,7 @@ A host event instead: `HostEvent`, `HostState::apply`, `Core::emit`, `client/src
 **A UI command with a shortcut**
 
 1. Its action in the owning crate's `actions!` (`app_shell/src/lib.rs` for the whole window, `thread_view/src/lib.rs` for a thread).
-2. `keymap::register` in that crate's `init`. It shows up in the Keyboard settings and the palette by itself. **Never `cx.bind_keys`**, or it can't be rebound.
+2. `keymap::register` in that crate's `init`. It shows up in the Keyboard settings and the palette by itself. **Never `cx.bind_keys`**, or it can't be rebound. If a terminal should keep the key from its shell, see `SHELL_KEYS` in [`terminal`](crates/terminal.md).
 3. `.on_action` in the view that handles it (`app_shell/src/app_shell.rs`).
 4. Show its keys with `keymap::keys_for`, never as fixed text.
 

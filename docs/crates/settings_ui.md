@@ -5,9 +5,10 @@ The settings dialog: categories on the left, rows on the right, one search over 
 ## Map
 
 - `src/lib.rs`: `SettingsModal`, rendered by `AppShell` with its `settings_open`, sized as a fraction of the window between a minimum and maximum (`WIDTH`, `MIN_WIDTH`, …); `show_devices` and `ShowDeviceSettings`, which open it on Devices; `show_usage` and `OpenSettings`, on Providers.
-- `src/categories.rs`: `GROUPS`, `Category`, `Item`, the shared rows, and the rows of Appearance, Notifications, Keyboard, Threads and Files.
+- `src/categories.rs`: `GROUPS`, `Category`, `Item`, the shared rows, `font_size_row`, `choose_path`, and the rows of Appearance, Notifications, Keyboard, Threads and Files.
 - `src/view.rs`: `SettingsView`: sidebar, search, and `blocks`, which groups items into cards.
 - `src/providers.rs`: Providers: `page`, made of `agents` and `usage` (the "Usage" card under it). `agents`: the "Agents" card listing every `Agent` (`agent_row`, `summary`), each with its on/off switch (`disabled_harnesses`) and expanding, animated by its `AgentFold`, onto its settings (`agent_settings`: account, version, binary, compaction). `SignInPanel` for the sign-in's code, also used by the [welcome screen](app_shell.md).
+- `src/terminal.rs`: Terminal, and `shells`, which finds the ones on this device to choose from.
 - `src/worktrees.rs`: Worktrees, and `TextSetting`, a text field saved as it's typed.
 - `src/account.rs`: Account: who's signed in (`profile_row`), signing in and out, and deleting the account (`DeleteRow`).
 - `src/devices.rs`: Devices: this device's name, pairing, trust, and who may connect.
@@ -24,6 +25,8 @@ The settings dialog: categories on the left, rows on the right, one search over 
 
 **Compaction.** `auto_compact_row` offers points that make sense for the agent (`compact_points`), and "Never" only where the CLI can turn it off. `idle_compact_row` is Claude Code's alone: only it says how long its cache lasts.
 
+**Terminal.** The shell is a device setting (`TerminalShell`), handed to the host by [`kune`](kune.md); the [host](host.md#a-terminal) decides how each is started and what "Automatic" is, which `automatic` only describes. Linux distributions are listed by name, as the default one is often Docker's.
+
 **Account** follows [`account`](account.md)'s `AccountState`, with its own rows for each state. The name and picture are read-only. `Account` does the work, so closing the dialog doesn't interrupt a deletion.
 
 **Devices** is only a way to sign in without an account: `signed_out_page` replaces the cards, and a search finds `sign_in_row`. Signed in, it shows [`devices`](devices.md)' state: `state` sorts a device into pairing, paired or other. Only the rows under "Your devices" have an icon (`other_device_row`), dimmed while the device is offline. `DeviceRow` draws this device too (`this_device_row`, with the link's status in its description), so they share one `RowEdit` and only one row is edited at a time. "Can control this device" shows only once a device is approved. Accepting a request from another device is the shell's `approval_dialog`, not here.
@@ -36,7 +39,7 @@ The settings dialog: categories on the left, rows on the right, one search over 
 2. For on / off, `switch_row` with a getter and setter; it knows the default and resets by itself. Else `setting_row` with the control, whether it differs from the default, and the reset. Copy `time_format_row` for a `Select`, `notification_volume_row` for a `Slider`, `text_row` for text.
 3. Nothing for the search or the reset dot.
 
-A device setting isn't in `SyncedSettings`, so it can't use `switch_row`; see `location_row`.
+A device setting isn't in `SyncedSettings`, so it can't use `switch_row`; see `location_row` and `shell_row`.
 
 **A category**: a `Category` variant, its arms in `label`, `icon` and `items`, and its place in `GROUPS`. With many rows, give it a file with an `items` function. A `dev_only` group shows in debug builds only.
 

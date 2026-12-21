@@ -51,7 +51,7 @@ macro_rules! define_id {
 }
 
 define_id!(
-    DeviceId, ProjectId, ThreadId, SessionId, TurnId, ItemId, ApprovalId, RequestId,
+    DeviceId, ProjectId, ThreadId, SessionId, TurnId, ItemId, ApprovalId, RequestId, TerminalId,
 );
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]

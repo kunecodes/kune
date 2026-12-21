@@ -8,12 +8,12 @@ use gpui::{App, Global, Task};
 use serde::de::DeserializeOwned;
 
 pub use device::{
-    DeviceSettings, DisplayState, Rect, SavedTab, TabsState, WindowMode, WindowState,
-    WorkbenchState, WorktreeLocation,
+    DeviceSettings, DisplayState, Rect, SavedTab, TabsState, TerminalShell, WindowMode,
+    WindowState, WorkbenchState, WorktreeLocation,
 };
 pub use synced::{
     AutoCompact, BranchNaming, ChatWidth, FollowUp, IdleCompact, ModelDefaults, ModelRef, SendKey,
-    SidebarGroupBy, SidebarSection, SyncedSettings, TimeFormat, WorktreeStart,
+    SidebarGroupBy, SidebarSection, SyncedSettings, TerminalCursor, TimeFormat, WorktreeStart,
 };
 
 pub use file::save as save_json;

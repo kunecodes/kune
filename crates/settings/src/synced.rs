@@ -55,6 +55,11 @@ pub struct SyncedSettings {
     pub chat_width: ChatWidth,
     // Of user and assistant messages, in px; read it through `chat_font_size()`.
     pub chat_font_size: f32,
+    // In px; read it through `terminal_font_size()`.
+    pub terminal_font_size: f32,
+    // Programs in a terminal can ask for another cursor.
+    pub terminal_cursor: TerminalCursor,
+    pub terminal_cursor_blink: bool,
     pub show_project_icons: bool,
     // How much of each agent's limits is gone.
     pub show_rail_usage: bool,
@@ -223,6 +228,13 @@ impl SyncedSettings {
 
     pub const CHAT_FONT_SIZES: std::ops::RangeInclusive<f32> = 10.0..=24.0;
 
+    pub const TERMINAL_FONT_SIZES: std::ops::RangeInclusive<f32> = 8.0..=32.0;
+
+    pub fn terminal_font_size(&self) -> Pixels {
+        let (min, max) = Self::TERMINAL_FONT_SIZES.into_inner();
+        px(self.terminal_font_size.clamp(min, max))
+    }
+
     pub const NOTIFICATION_VOLUMES: std::ops::RangeInclusive<f32> = 5.0..=100.0;
 
     pub fn notification_volume(&self) -> f32 {
@@ -255,6 +267,15 @@ impl ChatWidth {
             ChatWidth::Full => None,
         }
     }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TerminalCursor {
+    #[default]
+    Block,
+    Bar,
+    Underline,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -307,6 +328,9 @@ impl Default for SyncedSettings {
             time_format: TimeFormat::default(),
             chat_width: ChatWidth::default(),
             chat_font_size: 14.,
+            terminal_font_size: 13.,
+            terminal_cursor: TerminalCursor::default(),
+            terminal_cursor_blink: true,
             show_project_icons: true,
             show_rail_usage: true,
             generate_titles: true,

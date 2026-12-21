@@ -5,8 +5,8 @@ use std::{
 use client::{Client, ClientError};
 use gpui::{
     AnyElement, App, AppContext, Context, Entity, FontWeight, InteractiveElement, IntoElement,
-    ParentElement, PathPromptOptions, Pixels, RenderOnce, SharedString, StatefulInteractiveElement,
-    Styled, Subscription, TaskExt, Transformation, Window, canvas, div, ease_out_quint,
+    ParentElement, Pixels, RenderOnce, SharedString, StatefulInteractiveElement, Styled,
+    Subscription, TaskExt, Transformation, Window, canvas, div, ease_out_quint,
     prelude::FluentBuilder, px, radians,
 };
 use model_picker::harness_mark;
@@ -22,8 +22,8 @@ use usage::UsageMeters;
 
 use crate::{
     categories::{
-        CONTROL_WIDTH, Item, ROW_MIN_HEIGHT, ResetDot, display_path, empty_state, row_with_reset,
-        setting_row,
+        CONTROL_WIDTH, Item, ROW_MIN_HEIGHT, ResetDot, choose_path, display_path, empty_state,
+        row_with_reset, setting_row,
     },
     view::{BLOCK_GAP, CARD_PADDING, section_heading},
 };
@@ -979,30 +979,11 @@ fn token_label(tokens: u32) -> String {
 }
 
 fn choose_binary(id: HarnessId, cx: &mut App) {
-    let paths = cx.prompt_for_paths(PathPromptOptions {
-        files: true,
-        directories: false,
-        multiple: false,
-        prompt: Some("Choose".into()),
+    choose_path(false, cx, move |path, cx| {
+        cx.update_device_settings(|settings| {
+            settings.harness_paths.insert(id.as_str().to_owned(), path);
+        })
     });
-    cx.spawn(async move |cx| {
-        let path = match paths.await {
-            Ok(Ok(Some(paths))) => paths.into_iter().next(),
-            Ok(Err(error)) => {
-                tracing::error!("file picker failed: {error:#}");
-                None
-            }
-            _ => None,
-        };
-        if let Some(path) = path {
-            cx.update(|cx| {
-                cx.update_device_settings(|settings| {
-                    settings.harness_paths.insert(id.as_str().to_owned(), path);
-                })
-            });
-        }
-    })
-    .detach();
 }
 
 // How far a sign-in into an agent is: its page, and the field for the code that page shows.

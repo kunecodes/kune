@@ -2,6 +2,7 @@ mod account;
 mod categories;
 mod devices;
 mod providers;
+mod terminal;
 mod view;
 mod worktrees;
 

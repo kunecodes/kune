@@ -27,6 +27,7 @@ Paths are under `crates/host/src`.
 
 ### Folders and files
 
+- `terminals.rs`: `Terminals`, the shells open in terminals; `Log`, the output kept for reconnecting; `Shell`, the one to run, and `command`, how each is started and its environment.
 - `files.rs`: `root` (a `FileRoot` to its folder), the file commands (`list`, `search`, `create`, `rename`, `trash`), and `Watch` for the files stream.
 - `branches.rs`: `list`, `switch` (also creates), and `HeadWatch` for the git stream.
 - `worktrees.rs`: `WorktreeConfig`, `WorktreeLocation`; `create`, `undo`, `ensure`, `remove_archived`, `remove_all`, `rename`.
@@ -133,6 +134,12 @@ It arrives on the same connection as the thread's: from Claude Code as lines wit
 - `ensure` brings a missing one back from its branch before an agent starts there.
 - `remove_archived` (archiving with `remove_worktree`) and `remove_all` (removing a project) delete clean ones.
 
+### A terminal
+
+- `Terminals::open` starts the shell from `HostConfig::shell` (`Host::set_shell`), or without one this device's usual (`usual_shell`), in a PTY (`portable-pty`) with three threads: reading its output into the `Log`, writing input and sizes in the order they came, and waiting for it to end.
+- `forward` runs per subscription. `Log::next` picks what a client that has everything up to `since` gets: the rest, or a `reset` and what's left when the log no longer goes back that far. Output that anyone was sent before is marked as a `replay`.
+- It ends with `CloseTerminal`, with the host, or when nobody has watched it for `ABANDONED`: a client that's gone for good can't close it.
+
 ### An agent starting a thread
 
 `mcp`'s `start_thread` calls `McpBackend::start`: `delegator` checks the depth, `approve` asks on the caller's card unless it has full access, `commands::create_thread` makes the thread with `parent`, the caller's access and (unless it gets its own worktree) the caller's checkout, then `send` is an ordinary `SendMessage`. `settle` follows the host's events until the thread stops working. `message` and `interrupt` are the follow-ups.
@@ -229,6 +236,17 @@ Signing out forgets the limits and the samples (`forget`), as the next account's
 - Attachments, shown and generated images are copied into `attachments_dir`; `GetAttachment` reads nothing else. Nothing cleans it up.
 - On Windows, network paths are refused before the file system sees them: looking at one signs the user in there.
 - SVGs linking to other images are refused: GPUI would open those paths on the viewer's device.
+
+### Terminals
+
+- Nothing about them is stored. After a restart a client's terminal is unknown, and `forward` answers `TerminalExited` without a code.
+- ConPTY prints `ESC [ 6 n` first and waits for the answer before it starts anything, so a test that opens a terminal has to answer it.
+- On Windows the output only ends once the console is closed, so `terminal-wait` closes it when the shell ends, then waits for the rest of the output (`DRAIN`).
+- `portable-pty`'s `kill` reports success as an error on Windows.
+- cmd takes what follows a `/` in its own path for options and quits, so `program` rebuilds the path with backslashes.
+- Whether a program is there is checked without following links: those from the Microsoft Store can't be.
+- `CLAUDECODE` is taken out of the shell's environment, or `claude` won't start in it when Kune was started from Claude Code.
+- Removing a worktree first ends the shells started in it (`close_in`), as on Windows they'd block it. One that only `cd`ed there still does.
 
 ### Worktrees
 

@@ -8,7 +8,7 @@ use tokio::{
 };
 
 use crate::{
-    AutoCompact, Caller, HostConfig, HostError, Store, WorktreeConfig,
+    AutoCompact, Caller, HostConfig, HostError, Shell, Store, WorktreeConfig,
     connection::{self, Connection},
     mcp_backend::McpBackend,
     providers,
@@ -54,6 +54,7 @@ impl Host {
         )?;
         core.auto_compact = config.auto_compact;
         core.compact_idle = config.compact_idle;
+        core.shell = config.shell;
         let core = Shared::new(core);
         let identity = Arc::new(config.identity);
         let runtime = runtime::Builder::new_multi_thread()
@@ -147,6 +148,14 @@ impl Host {
         });
     }
 
+    // For the terminals opened from now on.
+    pub fn set_shell(&self, shell: Option<Shell>) {
+        let core = self.core.clone();
+        self.runtime.spawn(async move {
+            let _ = core.with(move |core| core.shell = shell).await;
+        });
+    }
+
     /// Works on any executor. Takes `&self` so a shared host can be stopped; only the first
     /// call waits.
     pub async fn shutdown(&self) {
@@ -183,6 +192,7 @@ fn run(runtime: Runtime, stop: oneshot::Receiver<()>, core: Shared) {
     runtime.block_on(async {
         let _ = stop.await;
     });
+    core.close_terminals();
     runtime.shutdown_timeout(RUNTIME_SHUTDOWN_TIMEOUT);
     core.checkpoint();
     tracing::info!("host stopped");

@@ -1,12 +1,13 @@
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    ids::{ApprovalId, ItemId, ProjectId, ThreadId},
+    ids::{ApprovalId, ItemId, ProjectId, TerminalId, ThreadId},
     model::{
         ApprovalDecision, Attachment, ContentBlock, DirEntry, FileMatch, FileRoot, ForkedFrom,
         GitBranch, GitHead, HarnessId, HarnessInfo, Hidden, HostPath, NewSession, Project,
         ProjectIcon, RecentFolder, RunConfig, Secret, Skill, Thread, WorktreeOptions,
     },
+    terminal::TerminalSize,
 };
 
 #[derive(Clone, PartialEq, Eq, Debug, Serialize, Deserialize)]
@@ -279,6 +280,18 @@ pub enum Command {
         thread_id: ThreadId,
         prefix: String,
         name: String,
+    },
+    // Added in 0.36. Starts a shell in the root, or in the home folder without one. The client
+    // picks the ID, so a retry can't start two. Its output comes from `Stream::Terminal`.
+    OpenTerminal {
+        terminal_id: TerminalId,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        root: Option<FileRoot>,
+        size: TerminalSize,
+    },
+    // Ends the shell and what runs in it, and forgets its output.
+    CloseTerminal {
+        terminal_id: TerminalId,
     },
     /// A command from a newer client. The host answers `ErrorCode::Unsupported`.
     #[serde(other)]

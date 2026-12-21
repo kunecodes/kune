@@ -28,7 +28,7 @@ The sidebar itself is in [`sidebar`](sidebar.md), the center in [`workspace`](wo
 
 **Narrow windows.** The center keeps `CENTER_MIN`. `Workbench::layout` gives `Layout::fit` the open panels: short of room they first shrink toward their `min`, then hide, starting with the one opened longest ago (`Workbench::recent`). A hidden panel is still open: its state and saved width stay, and it comes back when there's room. So what's on screen is `Workbench::shows`, not the open flags; the top bar's buttons and `Workbench::toggle` go by it, and toggling a hidden panel brings it forward, hiding others instead. Dragging one panel saves the others at the widths they're drawn at (`Workbench::resize`).
 
-**Right sidebar.** `open`, `activate`, `close` and `move_tab` change a list of `PanelTab`s, which hold only an ID, a kind and a number. Terminal is the only kind, and `render` draws it empty: there's no terminal behind it yet. `RightSidebar::new` drops saved tabs of a kind that doesn't exist. The file tree is the separate panel right of it.
+**Right sidebar.** `open`, `activate`, `close` and `move_tab` change a list of `PanelTab`s. [Terminal](terminal.md) is the only kind so far. `active_terminal` makes a tab's `TerminalView` when the tab is first shown, in the folder of the workspace's active tab at that time (`Workspace::active_files`), or this device's home folder; it stays there when another tab becomes active. Tabs in the background keep running. Only the kinds of the tabs are saved, so after a restart each gets a new shell. `ToggleTerminal` goes to a terminal, or hides the sidebar from inside one. `RightSidebar::new` drops saved tabs of a kind that doesn't exist. The file tree is the separate panel right of it.
 
 **File tree**, for the active tab's worktree or project:
 
@@ -58,7 +58,7 @@ The mark (`ui`'s `MarkProgress`) is the progress: its left half is the agent, it
 ## Changing things
 
 - **A shell-wide action**: add it to `actions!` and to the `keymap::register` call in `lib.rs`, then a handler and its `.on_action` in `AppShell::render`. The palette and the Keyboard settings page pick it up. A new group name falls back to a generic icon in the palette (`command_entry` in `crates/command_palette/src/entries.rs`). For a button, dispatch the action and use `tooltip` from `lib.rs`, which shows the current shortcut.
-- **A right sidebar panel**: a `PanelKind` variant, its arms and `PanelKind::ALL`; `DEFAULT_TABS` if it starts open. Its content goes in the match on the kind in `RightSidebar::render`. A panel with state needs an entity kept on its `PanelTab`, made in `push`. To follow the active tab, do as `FileTree` does.
+- **A right sidebar panel**: a `PanelKind` variant, its arms and `PanelKind::ALL`; `DEFAULT_TABS` if it starts open. Its content goes in the match on the kind in `RightSidebar::render`. A panel with state needs an entity kept on its `PanelTab`, like `terminal`. Give it focus in `focus_active`. To follow the active tab, do as `FileTree` does.
 - **A panel in the workbench**: a `Panel` variant, its arms in `workbench.rs`, its place in `Workbench::recent`, and a `self.panel` call in `Workbench::render`.
 - **A category**: a `Category` variant, its arms and `ALL`, a `Show…` action handled in `AppShell::render`, and its arm in `Workbench::render`. `ShowThreads` isn't a keymap command while it's the only one.
 - **Saved layout state**: a field on `WorkbenchState`, read in `Workbench::new`, written in `Workbench::save`.
@@ -75,6 +75,8 @@ The mark (`ui`'s `MarkProgress`) is the progress: its left half is the agent, it
 - While the welcome covers the window, the top bar and workbench aren't rendered, so `open_welcome` moves focus to the shell first.
 - The workbench and its panels are cached views, which re-render only on their own notify. Nothing in them may read device settings in render, and what they show from elsewhere has to be observed. `ThreadView` isn't cached: it reads the clock.
 - `Category::id` and `PanelKind::id` are saved; don't rename them.
+- Most of the shell's shortcuts with ctrl don't work inside a terminal, whose shell needs them (`SHELL_KEYS` in [`terminal`](terminal.md)). There `terminal::Close` closes the tab instead of `CloseTab`.
+- `active_terminal` waits for `Workspace::is_restored`: before that no tab is active, and the shell would start in the home folder.
 - A click in the center moves focus out of the right sidebar (in `Workbench::render`), or `CloseTab` would keep closing the sidebar's tabs.
 - Top bar buttons need `.occlude()`, or Windows treats them as part of the drag area.
 - Paths in the file tree are relative to its root, with `/` between names. Only `absolute` turns them into the host's style. Reveal and Copy Path exist only for this device: another host's paths mean nothing here.
@@ -83,4 +85,4 @@ The mark (`ui`'s `MarkProgress`) is the progress: its left half is the agent, it
 
 ## Tests
 
-`cargo test -p app_shell`: the pure tree functions in `file_tree.rs`, `Layout::fit` in `layout.rs`, panels hiding and coming back in `workbench.rs`, `ConnectionToast` against a fake transport in `connection.rs`, and what makes an agent ready in `welcome.rs`.
+`cargo test -p app_shell`: the pure tree functions in `file_tree.rs`, `Layout::fit` in `layout.rs`, panels hiding and coming back in `workbench.rs`, `ConnectionToast` against a fake transport in `connection.rs`, when shells start and who gets the shortcuts in `right_sidebar.rs`, and what makes an agent ready in `welcome.rs`.

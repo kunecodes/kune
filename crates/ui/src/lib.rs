@@ -54,7 +54,7 @@ pub use popover::Popover;
 pub use progress_ring::ProgressRing;
 pub use relative_time::{relative_time, relative_time_long};
 pub use resizable_panel::ResizablePanel;
-pub use scrollbar::{ScrollTarget, Scrollbar, ScrollbarSize};
+pub use scrollbar::{ScrollArea, ScrollTarget, Scrollbar, ScrollbarSize};
 pub use select::{Select, SelectOption};
 pub use selection::{InlineIcon, PaintIcon, RowContent, SelectableText, TextSelection, keep_press};
 pub use shelf::{Shelf, ShelfItem};

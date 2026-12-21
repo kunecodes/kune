@@ -13,6 +13,7 @@ jiff.workspace = true
 mcp = { path = "../mcp" }
 notify.workspace = true
 percent-encoding.workspace = true
+portable-pty.workspace = true
 protocol = { path = "../protocol" }
 rusqlite.workspace = true
 rustls.workspace = true

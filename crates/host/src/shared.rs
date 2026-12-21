@@ -18,6 +18,7 @@ use crate::{
     harness::{AutoCompact, Harness},
     providers::ActiveSignIn,
     secrets::Secrets,
+    terminals::{Shell, Terminals},
     thread::{OwnerSpec, ThreadHandle},
     warm::{self, LaunchSpec},
     worktrees::{WorktreeConfig, WorktreeLock},
@@ -57,6 +58,9 @@ pub(crate) struct Core {
     pub usage_checks: HashMap<HarnessId, Timestamp>,
     owners: HashMap<ThreadId, ThreadHandle>,
     pub warm: warm::Pool,
+    pub terminals: Terminals,
+    // What terminals run; `None` is this device's usual one.
+    pub shell: Option<Shell>,
     pub attachments_dir: PathBuf,
     pub secrets: Secrets,
     pub worktrees: WorktreeConfig,
@@ -102,6 +106,8 @@ impl Core {
             auto_compact: HashMap::new(),
             compact_idle: false,
             warm: warm::Pool::default(),
+            terminals: Terminals::default(),
+            shell: None,
             attachments_dir,
             secrets,
             worktrees,
@@ -391,6 +397,13 @@ impl Shared {
     pub async fn owner(&self, thread_id: ThreadId) -> Result<ThreadHandle, HostError> {
         let shared = self.clone();
         self.with(move |core| core.owner(thread_id, shared)).await?
+    }
+
+    pub fn close_terminals(&self) {
+        let core = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        let terminals = core.terminals.clone();
+        drop(core);
+        terminals.close_all();
     }
 
     /// Skipped if a task that outlived the runtime still holds the lock.

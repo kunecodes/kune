@@ -66,6 +66,8 @@ pub(crate) fn check(caller: Caller, command: &Command) -> Result<(), HostError> 
         | Command::SwitchBranch { .. }
         | Command::CreateBranch { .. }
         | Command::RenameWorktreeBranch { .. }
+        | Command::OpenTerminal { .. }
+        | Command::CloseTerminal { .. }
         | Command::Unknown => Ok(()),
     }
 }
@@ -74,7 +76,7 @@ pub(crate) fn check(caller: Caller, command: &Command) -> Result<(), HostError> 
 mod tests {
     use protocol::{
         ApprovalDecision, ApprovalId, ErrorCode, FileRoot, ForkedFrom, HarnessId, HostPath, ItemId,
-        ProjectId, RunConfig, Secret, ThreadId, TurnId,
+        ProjectId, RunConfig, Secret, TerminalId, TerminalSize, ThreadId, TurnId,
     };
 
     use super::*;
@@ -261,6 +263,14 @@ mod tests {
                 thread_id,
                 prefix: "kune/".into(),
                 name: "topic".into(),
+            },
+            Command::OpenTerminal {
+                terminal_id: TerminalId::generate(),
+                root: None,
+                size: TerminalSize { cols: 80, rows: 24 },
+            },
+            Command::CloseTerminal {
+                terminal_id: TerminalId::generate(),
             },
             Command::Unknown,
         ]

@@ -117,7 +117,7 @@ fn golden_client_messages() {
         },
         json!({
             "type": "hello",
-            "version": { "major": 0, "minor": 35 },
+            "version": { "major": 0, "minor": 36 },
             "device_id": ID_1,
             "client_name": "MacBook",
             "client_version": "0.1.0",
@@ -316,6 +316,44 @@ fn golden_client_messages() {
         Stream::Git { root },
         json!({ "type": "git", "root": { "project_id": ID_2 } }),
     );
+    let terminal_id = TerminalId::from_uuid(uuid(4));
+    let size = TerminalSize { cols: 80, rows: 24 };
+    golden(
+        Command::OpenTerminal {
+            terminal_id,
+            root: Some(root),
+            size,
+        },
+        json!({
+            "type": "open_terminal",
+            "terminal_id": ID_4,
+            "root": { "project_id": ID_2 },
+            "size": { "cols": 80, "rows": 24 },
+        }),
+    );
+    golden(
+        Command::CloseTerminal { terminal_id },
+        json!({ "type": "close_terminal", "terminal_id": ID_4 }),
+    );
+    golden(
+        ClientMessage::TerminalInput {
+            terminal_id,
+            data: TerminalData(b"ls\r".to_vec()),
+        },
+        json!({ "type": "terminal_input", "terminal_id": ID_4, "data": "bHMN" }),
+    );
+    golden(
+        ClientMessage::ResizeTerminal { terminal_id, size },
+        json!({
+            "type": "resize_terminal",
+            "terminal_id": ID_4,
+            "size": { "cols": 80, "rows": 24 },
+        }),
+    );
+    golden(
+        Stream::Terminal { terminal_id },
+        json!({ "type": "terminal", "terminal_id": ID_4 }),
+    );
     golden(
         ClientMessage::Subscribe {
             stream: Stream::Files {
@@ -361,7 +399,7 @@ fn golden_host_messages() {
         },
         json!({
             "type": "welcome",
-            "version": { "major": 0, "minor": 35 },
+            "version": { "major": 0, "minor": 36 },
             "host_id": ID_2,
             "host_name": "Studio",
             "host_version": "0.1.0",
@@ -712,6 +750,30 @@ fn golden_host_messages() {
             "root": { "project_id": ID_2 },
             "head": { "branch": "main", "commit": "de79b5d" },
         }),
+    );
+    let terminal_id = TerminalId::from_uuid(uuid(4));
+    golden(
+        HostMessage::TerminalOutput {
+            terminal_id,
+            seq: Seq(3),
+            data: TerminalData(vec![0xff, 0x1b, b'[']),
+            reset: false,
+            replay: true,
+        },
+        json!({
+            "type": "terminal_output",
+            "terminal_id": ID_4,
+            "seq": 3,
+            "data": "/xtb",
+            "replay": true,
+        }),
+    );
+    golden(
+        HostMessage::TerminalExited {
+            terminal_id,
+            code: Some(1),
+        },
+        json!({ "type": "terminal_exited", "terminal_id": ID_4, "code": 1 }),
     );
     golden(
         HostMessage::GitHead { root, head: None },
@@ -1288,7 +1350,22 @@ fn every_message_round_trips() {
         id: RequestId::from_uuid(uuid(9)),
         command,
     };
+    let terminal_id = TerminalId::from_uuid(uuid(4));
     let client = [
+        request(Command::OpenTerminal {
+            terminal_id,
+            root: None,
+            size: TerminalSize { cols: 80, rows: 24 },
+        }),
+        request(Command::CloseTerminal { terminal_id }),
+        ClientMessage::TerminalInput {
+            terminal_id,
+            data: TerminalData(vec![0, 0xff]),
+        },
+        ClientMessage::ResizeTerminal {
+            terminal_id,
+            size: TerminalSize { cols: 80, rows: 24 },
+        },
         request(Command::CreateProject {
             root: "/code/kune".into(),
             name: None,
@@ -1621,6 +1698,17 @@ fn every_message_round_trips() {
         HostMessage::HostEvent {
             event: HostEvent::HarnessUpdated(checked),
         },
+        HostMessage::TerminalOutput {
+            terminal_id,
+            seq: Seq(2),
+            data: TerminalData(vec![0, 0xff]),
+            reset: true,
+            replay: false,
+        },
+        HostMessage::TerminalExited {
+            terminal_id,
+            code: None,
+        },
         HostMessage::FilesChanged {
             root: FileRoot {
                 project_id: PROJECT,
@@ -1665,7 +1753,7 @@ fn unknown_variants_decode_instead_of_failing() {
     assert_eq!(activity, HarnessActivity::Unknown);
 
     let message: HostMessage =
-        serde_json::from_value(json!({ "type": "terminal_output", "bytes": "AAEC" })).unwrap();
+        serde_json::from_value(json!({ "type": "screen_frame", "bytes": "AAEC" })).unwrap();
     assert_eq!(message, HostMessage::Unknown);
 
     let delta: ThreadDelta =
@@ -1715,7 +1803,7 @@ fn unknown_variants_decode_instead_of_failing() {
     assert_eq!(decision, ApprovalDecision::Unknown);
     let outcome: TurnOutcome = serde_json::from_value(json!("refused")).unwrap();
     assert_eq!(outcome, TurnOutcome::Unknown);
-    let stream: Stream = serde_json::from_value(json!({ "type": "terminal" })).unwrap();
+    let stream: Stream = serde_json::from_value(json!({ "type": "browser" })).unwrap();
     assert_eq!(stream, Stream::Unknown);
 }
 
