@@ -319,13 +319,13 @@ fn context_follows_each_api_call() {
         })
         .collect();
     let window = Some(1_000_000);
-    // Each call's prompt as it starts; at the turn's end the last answer added, with the
-    // window from `result`.
+    // Each call's prompt as it starts; at the turn's end the last answer added. The window is
+    // there from the first call on.
     assert_eq!(
         reported,
         [
-            (23_462, None),
-            (26_061, None),
+            (23_462, window),
+            (26_061, window),
             (26_111, window),
             (26_163, window),
             (26_297, window),
@@ -337,6 +337,18 @@ fn context_follows_each_api_call() {
         (context.used_tokens, context.window_tokens),
         (26_356, window)
     );
+}
+
+#[test]
+fn the_window_claude_reports_outranks_the_known_one() {
+    let mut parser = Parser::new(SessionId::generate(), None);
+    let init = r#"{"type":"system","subtype":"init","model":"claude-opus-5-6"}"#;
+    parser.line(init);
+    assert_eq!(parser.context.window_tokens, Some(1_000_000));
+    let result = r#"{"type":"result","subtype":"success","is_error":false,"usage":{},"model_usage_since_last_result":{"claude-opus-5-6":{"contextWindow":200000}}}"#;
+    feed(&mut parser, &[result]);
+    parser.line(init);
+    assert_eq!(parser.context.window_tokens, Some(200_000));
 }
 
 #[test]

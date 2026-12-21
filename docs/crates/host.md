@@ -276,7 +276,8 @@ One `claude -p` stream-json process per session.
 - A handoff's history is a text block before the message's: one block starting with `/name` still runs the command.
 - `--fork-session` takes the new conversation's ID from `--session-id`. Resuming one that's gone prints a `result` with `startup_failure_reason` `resume_target_not_found`, only once a message was sent.
 - A steered message is echoed (`isReplay`) when Claude takes it in, matched by content; its item waits for that. Steers left at the `result` become the next turn.
-- The context window is only known from the first `result` on. A compaction's `post_tokens` leaves out the system prompt and tools, so the next call's prompt replaces it.
+- Claude only reports the context window in a turn's `result`, so until the first one it comes from `models::context_window`, by the model `init` names. Not from the `get_context_usage` control request: that gives the auto-compact window. A new catalog model with another window goes in there.
+- A compaction's `post_tokens` leaves out the system prompt and tools, so the next call's prompt replaces it.
 - It compacts a fixed margin short of its auto-compact window, so the window passed is that much past the point picked.
 - How long the prompt cache lasts is only in calls that add to it; ones that only read it renew it for as long.
 - Background subagents outlive the turn, so their end comes as a `task_notification`, not with their call's result.

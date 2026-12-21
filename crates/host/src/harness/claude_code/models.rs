@@ -89,6 +89,20 @@ pub(super) fn catalog() -> Vec<ModelInfo> {
     ]
 }
 
+// Claude only says it at a turn's end, which then outranks this. `None` for a model not in the
+// catalog. `model` is as Claude names it, maybe with a date.
+pub(super) fn context_window(model: &str) -> Option<u64> {
+    let known = catalog().into_iter().any(|known| {
+        (model.strip_prefix(known.id.as_str()))
+            .is_some_and(|rest| rest.is_empty() || rest.starts_with("-20"))
+    });
+    known.then_some(if model.starts_with("claude-haiku-4-5") {
+        200_000
+    } else {
+        1_000_000
+    })
+}
+
 // `plan` and `dontAsk` aren't offered.
 pub(super) const ACCESS: &[Access] = &[
     Access::Supervised,
@@ -209,6 +223,15 @@ mod tests {
         let window = |tokens| settings(false, AutoCompact::At(tokens))["autoCompactWindow"].clone();
         assert_eq!(window(1), 100_000);
         assert_eq!(window(u32::MAX), 1_000_000);
+    }
+
+    #[test]
+    fn windows_are_known_for_the_catalog_only() {
+        assert!(catalog().iter().all(|m| context_window(&m.id).is_some()));
+        assert_eq!(context_window(DEFAULT_MODEL), Some(1_000_000));
+        assert_eq!(context_window("claude-haiku-4-5-20251001"), Some(200_000));
+        assert_eq!(context_window("claude-opus-5-60"), None);
+        assert_eq!(context_window("someone-elses"), None);
     }
 
     #[test]

@@ -394,6 +394,9 @@ impl Parser {
     fn init(&mut self, system: wire::System, actions: &mut Actions) {
         let harness_session_id = changed(&mut self.harness_session_id, system.session_id);
         let model = changed(&mut self.model, system.model);
+        if let Some(window) = model.as_deref().and_then(super::models::context_window) {
+            self.context.window_tokens = Some(window);
+        }
         if harness_session_id.is_some() || model.is_some() {
             actions.outputs.push(HarnessOutput::SessionInfo {
                 harness_session_id,
