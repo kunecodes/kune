@@ -42,12 +42,12 @@ const GROUPS: &[Group] = &[
     },
     Group {
         label: "Agents",
-        categories: &[Category::Providers, Category::Threads, Category::Worktrees],
+        categories: &[Category::Providers, Category::Threads],
         dev_only: false,
     },
     Group {
         label: "Workspace",
-        categories: &[Category::Projects],
+        categories: &[Category::Projects, Category::Worktrees],
         dev_only: false,
     },
     Group {
