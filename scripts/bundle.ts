@@ -7,12 +7,14 @@ import { join } from "node:path";
 
 const root = join(import.meta.dir, "..");
 
-export type Build = { ok: boolean; icns?: string };
+// `images`: where crates/kune/build.rs put the app icons.
+export type Build = { ok: boolean; icns?: string; images?: string };
 
 export async function cargoBuild(release: boolean): Promise<Build> {
   const args = ["cargo", "build", "-p", "kune", "--message-format=json-render-diagnostics"];
   if (release) args.push("--release");
-  const proc = Bun.spawn(args, { cwd: root, stdout: "pipe", stderr: "inherit" });
+  // Without `env`, Bun leaves out what was set since the script started.
+  const proc = Bun.spawn(args, { cwd: root, env: process.env, stdout: "pipe", stderr: "inherit" });
   const output = await new Response(proc.stdout).text();
   const ok = (await proc.exited) === 0;
 
@@ -27,7 +29,7 @@ export async function cargoBuild(release: boolean): Promise<Build> {
     }
   }
   const outDir = kune && outDirs.get(kune);
-  return { ok, icns: outDir ? join(outDir, "kune.icns") : undefined };
+  return { ok, icns: outDir ? join(outDir, "kune.icns") : undefined, images: outDir };
 }
 
 // Returns the executable inside the bundle.

@@ -8,6 +8,7 @@ use settings::Settings;
 use updater::{Predecessor, Stand};
 
 mod app_identity;
+mod installed;
 mod local_host;
 mod native;
 mod restart;
@@ -16,6 +17,7 @@ mod single_instance;
 fn main() {
     paths::ensure_dirs().expect("failed to create Kune data directories");
     let _log_guard = logging::init("kune");
+    installed::announce();
     // Started by an update: the lock is the old version's until its window is ours.
     let predecessor = Predecessor::connect();
     let instance = match &predecessor {

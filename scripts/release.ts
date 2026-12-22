@@ -42,12 +42,15 @@ function publicHalf(pem: string): string {
 
 async function pack() {
   // Panic messages name source files; keep this machine's folders and user out of them.
-  process.env.CARGO_ENCODED_RUSTFLAGS = [homedir(), root]
-    .map((folder, i) => `--remap-path-prefix=${folder}=${i ? "kune" : "~"}`)
-    .join("\x1f");
+  const flags = [homedir(), root].map((folder, i) => `--remap-path-prefix=${folder}=${i ? "kune" : "~"}`);
+  // A clean Windows doesn't have the C++ runtime.
+  if (process.platform === "win32") flags.push("-Ctarget-feature=+crt-static");
+  process.env.CARGO_ENCODED_RUSTFLAGS = flags.join("\x1f");
   const build = await cargoBuild(true);
   if (!build.ok) process.exit(1);
   const release = join(root, "target", "release");
+  const binary = readFileSync(join(release, process.platform === "win32" ? "kune.exe" : "kune"));
+  if (binary.includes(homedir())) fail(`the build names ${homedir()}`);
   let payload = process.platform === "win32" ? "kune.exe" : "kune";
   if (process.platform === "darwin") {
     if (!build.icns) fail("no icon");
@@ -68,6 +71,28 @@ async function pack() {
   });
   if (archive.exitCode !== 0) fail("tar");
   console.log(`✓ dist/${version}/${name}`);
+  if (process.platform === "win32") installer(join(release, payload), build.images ?? fail("no icon"));
+}
+
+// Only for the first install; updates use the archive.
+function installer(executable: string, images: string) {
+  const compiler = [process.env.LOCALAPPDATA && join(process.env.LOCALAPPDATA, "Programs"), process.env.ProgramFiles]
+    .map((place) => place && join(place, "Inno Setup 7", "ISCC.exe"))
+    .find((path) => path && existsSync(path));
+  if (!compiler) fail("Inno Setup 7 is missing: winget install JRSoftware.InnoSetup.7");
+  const name = `kune-${version}-${target}-setup`;
+  const defines = {
+    Version: version,
+    FileVersion: version.split(/[-+]/)[0],
+    Architecture: process.arch === "arm64" ? "arm64" : "x64compatible",
+    Executable: executable,
+    Images: images,
+    Output: dist,
+    Name: name,
+  };
+  const args = Object.entries(defines).map(([key, value]) => `/D${key}=${value}`);
+  run(compiler!, "/Qp", ...args, join(root, "scripts", "installer.iss"));
+  console.log(`✓ dist/${version}/${name}.exe`);
 }
 
 function signAll() {

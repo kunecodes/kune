@@ -9,6 +9,7 @@ The app binary: startup, single instance, the in-process host, the main window. 
 - `src/single_instance.rs`: `acquire`, `Primary::serve`, `Message`, `handle`.
 - `src/restart.rs`: restarting into an update: `init` and `hand_over` in the old process, `take_over` in the new one, `Database` (the copy to go back to), `clean_up`.
 - `src/native.rs`: what that needs from Windows about two processes' windows.
+- `src/installed.rs`: for the Windows installer: `announce`, the mutex that tells it Kune is running, and `record_version`, which keeps the version in Windows' list of apps right after updates. Release builds only.
 - `src/app_identity.rs`: the name, ID and icon system notifications come from.
 - `build.rs`: renders the app icons from `assets/logo/` (`logo.dev.svg` in debug builds).
 
@@ -54,6 +55,7 @@ If the new version exits, hangs or shows nothing in time, `hand_over` kills it, 
 
 - `bun scripts/dev.ts`: rebuilds and relaunches on changes in `crates/` and `assets/`, except `assets/themes/`, which debug builds reload live. It runs a copy of the binary so Windows can rebuild while the app is open. A failed build keeps the old app running.
 - `bun scripts/bundle.ts [--dev]`: the macOS app bundle. `dev.ts` uses its `cargoBuild` and, on macOS, its `writeBundle`.
+- `bun scripts/release.ts`: a release's files, the Windows installer included; see [`updater`](updater.md#making-a-release).
 - `cargo run -p kune` works without the scripts, but not while `dev.ts` has the app open: the new process only activates that one and exits.
 
 ## Changing things

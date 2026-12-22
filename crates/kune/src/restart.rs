@@ -15,7 +15,7 @@ use gpui::{App, AppContext as _, AsyncApp, Window, WindowHandle};
 use host::Host;
 use updater::{Baton, Predecessor, Stand, Successor, Swapped, Updater, UpdaterEvent};
 
-use crate::{local_host::LocalHost, native, single_instance};
+use crate::{installed, local_host::LocalHost, native, single_instance};
 
 // Debug and slow machines included; the mark keeps moving meanwhile.
 const START_TIMEOUT: Duration = Duration::from_secs(30);
@@ -248,6 +248,7 @@ pub async fn clean_up(cx: &mut AsyncApp) {
     cx.background_spawn(async move {
         Database::new(paths::host_db_file()).forget();
         clean_up();
+        installed::record_version();
     })
     .await;
 }
