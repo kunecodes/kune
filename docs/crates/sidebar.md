@@ -21,11 +21,13 @@ Every host's threads in one list: pinned, the user's own sections, new threads' 
 3. turns each item into a `RowView` with `row_view`, which looks up names, icons and times;
 4. passes them to `ListState::sync`, which returns the slots to draw, and draws each with `slot` and `row` (`group_row`, `host_row`, `project_row`, `thread_row`, `draft_row`).
 
-It re-renders when a host's store or status, the drafts, the project icons, the synced settings or the active tab change, and on a timer for relative times and threads hidden for a while.
+It re-renders when a host's store or status, the drafts, the project icons, the synced settings, the threads being titled or the active tab change, and on a timer for relative times and threads hidden for a while.
 
 **Opening.** A click on a thread goes through `click` and `press`, enter through `confirm`. Both end in `open_thread`, which unhides the thread and calls `Workspace::open_thread`. Ctrl-click (cmd on macOS) and middle-click open a new tab. Clicks keep focus in the sidebar so its keys work, except on a draft; enter also focuses the composer.
 
 **Selection** follows `WorkspaceEvent::ActiveTabChanged`; only the keys select group, host, project and "Show more" rows. `selected_project` decides where a new thread goes.
+
+**Titles.** A thread in `Titling` ([`thread_view`](thread_view.md)) shimmers, and its new title wipes over the old one (`ui`'s `Wipe`, in `thread_row`). A name the user gives shows at once: `finish_rename` calls `Titling::stop`.
 
 **Saving a change.** `apply` takes a change to the `Model`, compares before and after, and saves the difference: pins through `Client::pin_thread`, the order and sections through `update_settings`. Pinning and moving to a section, from a menu or a button, go through `move_thread`. `pending_pins` holds what was asked until the host's store agrees, so rows don't jump back.
 

@@ -29,6 +29,7 @@ Only `TextInput` is an entity, and `TextSelection` a handle: the view keeps thos
 | Waiting for anything | `Spinner`, `Button::loading` | `MarkSpinner`, which means an agent |
 | An agent working or waiting | `MarkSpinner` | |
 | A line of text for something in progress | `Shimmer` | |
+| A line of text that's being rewritten | `Wipe` | `Shimmer` |
 | A share of something | `ProgressRing` | |
 | A short value that changes in place | `Roll` | |
 | Text the user can select | `TextSelection` | `Text`, which can't be selected |
@@ -208,7 +209,8 @@ The scrollbar also eases the mouse wheel, so elements without one scroll in jump
 - `Spinner` (`spinner.rs`): loading in general.
 - `MarkSpinner` (`mark_spinner.rs`): the logo, drawn as `MarkSpinnerMode::Working` or `Waiting`. Use `ThreadStatusIcon` from [`thread_view`](thread_view.md) for a thread's status rather than this.
 - `MarkLine` (`mark_spinner.rs`): the logo's line itself, at any place and size, for a canvas that draws it with something else (`crates/app_shell/src/transition.rs`). `paint_halves` draws it as two halves that grow and meet in the middle (`crates/app_shell/src/welcome/mark.rs`).
-- `Shimmer` (`shimmer.rs`): one line of text with a moving highlight. Call site: `crates/thread_view/src/timeline.rs`.
+- `Wipe` (`wipe.rs`): a title that shimmers while a new one is on its way (`.live`), which then sweeps over the old one. A change nobody waited for shows at once. Truncates, so its parent needs `min_w_0`. Call site: `thread_row` in `crates/sidebar/src/sidebar.rs`.
+- `Shimmer` (`shimmer.rs`): one line of text with a moving highlight; `.truncate` like `Text`'s. `Line` and `paint_line` in there are for any text painted glyph by glyph. Call site: `crates/thread_view/src/timeline.rs`.
 - `ProgressRing` (`progress_ring.rs`): a fraction, and with `projected` where it's heading. Call site: `crates/thread_view/src/context.rs`.
 
 ## Motion

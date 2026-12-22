@@ -5,7 +5,7 @@ use gpui::{
     Transformation, Window, div, ease_out_quint, prelude::FluentBuilder, px, size,
 };
 
-use crate::Icon;
+use crate::{Icon, animation::running};
 
 const ROLL: Duration = Duration::from_millis(320);
 const SWAP: Duration = Duration::from_millis(220);
@@ -181,14 +181,8 @@ impl<K: Clone + PartialEq + 'static, F: Fn(&K) -> Icon + 'static> RenderOnce for
     }
 }
 
-// `None` once it's over, and always under reduced motion. Draws again until then.
 fn progress(since: Instant, duration: Duration, window: &mut Window, cx: &App) -> Option<f32> {
-    let t = since.elapsed().as_secs_f32() / duration.as_secs_f32();
-    if t >= 1. || cx.reduce_motion() {
-        return None;
-    }
-    window.request_animation_frame();
-    Some(ease_out_quint()(t))
+    running(since, duration, window, cx).map(ease_out_quint())
 }
 
 // Rounded up like GPUI's own text, so nothing shifts when it settles.

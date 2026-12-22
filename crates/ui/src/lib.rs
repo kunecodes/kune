@@ -36,6 +36,7 @@ mod text;
 mod text_input;
 mod toast;
 mod tooltip;
+mod wipe;
 
 pub use animated_height::AnimatedHeight;
 pub use animation::{Presence, ease_out_cubic, inert, slide};
@@ -75,6 +76,7 @@ pub use text::{MONOSPACE, SANS, SansFont, Text, TextSize};
 pub use text_input::{InputSize, InputSnapshot, Paste, Pill, PillIcon, TextInput, TextInputEvent};
 pub use toast::{Toast, ToastId, ToastKind, toast_layer};
 pub use tooltip::{Tooltip, TooltipExt};
+pub use wipe::Wipe;
 
 pub fn init(cx: &mut gpui::App) {
     toast::init(cx);

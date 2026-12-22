@@ -66,6 +66,7 @@ use crate::{
     subagent_bar::subagent_bar,
     timeline::{self, MessageKey, Timeline, TurnStatus},
     title::{clean_generated, conversation_title_prompt, title_from_message, title_prompt},
+    titling::Titling,
     tools, updates, usage_notice,
 };
 
@@ -4790,6 +4791,10 @@ fn auto_title(client: Client, thread_id: ThreadId, title: AutoTitle, cx: &mut Ap
     let prompt = title.prompt.filter(|_| titles || prefix.is_some());
     let generated = (prompt.zip(text_generation_model(&client, cx)))
         .map(|(prompt, (harness, model))| client.generate_text(harness, model, prompt, cx));
+    let thread = client.thread_ref(thread_id);
+    if titles && generated.is_some() {
+        Titling::start(thread, cx);
+    }
     cx.spawn(async move |cx| {
         let generated = match generated {
             Some(generated) => match generated.await {
@@ -4803,7 +4808,7 @@ fn auto_title(client: Client, thread_id: ThreadId, title: AutoTitle, cx: &mut Ap
         };
         let branch = prefix.zip(generated.clone());
         let title = generated.filter(|_| titles).unwrap_or(title.fallback);
-        cx.update(|cx| {
+        let renamed = cx.update(|cx| {
             if let Some((prefix, name)) = branch {
                 let renamed = client.rename_worktree_branch(thread_id, prefix, name, cx);
                 cx.spawn(async move |_| {
@@ -4816,22 +4821,38 @@ fn auto_title(client: Client, thread_id: ThreadId, title: AutoTitle, cx: &mut Ap
             let host_store = client.host_store();
             let untitled = (host_store.read(cx).thread(thread_id))
                 .is_some_and(|thread| thread.title == DEFAULT_THREAD_TITLE);
-            if untitled {
-                rename(&client, thread_id, title, cx);
-            }
+            untitled.then(|| client.rename_thread(thread_id, title, cx))
         });
+        if let Some(renamed) = renamed
+            && let Err(err) = renamed.await
+        {
+            tracing::warn!(%thread_id, "couldn't title the thread: {err}");
+        }
+        cx.update(|cx| Titling::stop(thread, cx));
     })
     .detach();
 }
 
 // Titles the thread anew from its conversation with the text generation model, replacing
-// whatever title it has. Failures are logged; the task ends either way.
-pub fn generate_title(thread: ThreadRef, cx: &mut App) -> Task<()> {
-    let thread_id = thread.thread;
+// whatever title it has. Does nothing while it's already getting one; failures are logged.
+pub fn generate_title(thread: ThreadRef, cx: &mut App) {
+    if Titling::contains(thread, cx) {
+        return;
+    }
     let Some(client) = Client::for_host(thread.host, cx) else {
         tracing::warn!(%thread, "the thread's host is gone");
-        return Task::ready(());
+        return;
     };
+    Titling::start(thread, cx);
+    let titled = retitle(client, thread.thread, cx);
+    cx.spawn(async move |cx| {
+        titled.await;
+        cx.update(|cx| Titling::stop(thread, cx));
+    })
+    .detach();
+}
+
+fn retitle(client: Client, thread_id: ThreadId, cx: &mut App) -> Task<()> {
     let loaded = client.load_thread(thread_id, cx);
     cx.spawn(async move |cx| {
         let store = match loaded.await {
@@ -4886,14 +4907,4 @@ fn text_generation_model(client: &Client, cx: &App) -> Option<(HarnessId, Option
         return Some((harness, Some(saved.model.clone())));
     }
     Some((available(&settings.default_harness)?, None))
-}
-
-fn rename(client: &Client, thread_id: ThreadId, title: String, cx: &mut App) {
-    let renamed = client.rename_thread(thread_id, title, cx);
-    cx.spawn(async move |_| {
-        if let Err(err) = renamed.await {
-            tracing::warn!(%thread_id, "couldn't title the thread: {err}");
-        }
-    })
-    .detach();
 }

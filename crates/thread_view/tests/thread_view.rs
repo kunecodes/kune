@@ -25,6 +25,7 @@ use tempfile::TempDir;
 use theme::Theme;
 use thread_view::{
     AllowApproval, AllowApprovalForSession, CycleAccess, DenyApproval, ThreadView, ThreadViewEvent,
+    Titling,
 };
 
 struct InProcessTransport {
@@ -816,6 +817,10 @@ async fn the_text_generation_model_titles_a_new_thread(cx: &mut TestAppContext) 
             cx,
         )
     });
+    let titling = std::rc::Rc::new(std::cell::Cell::new(0));
+    let changes = titling.clone();
+    let _observed =
+        cx.update(|_, cx| cx.observe_global::<Titling>(move |_| changes.set(changes.get() + 1)));
     view.update_in(cx, |view, window, cx| view.focus_composer(window, cx));
     cx.simulate_input("Add a dark theme");
     cx.simulate_keystrokes("enter");
@@ -829,6 +834,17 @@ async fn the_text_generation_model_titles_a_new_thread(cx: &mut TestAppContext) 
         store.thread(thread.id).unwrap().title == "Dark theme support"
     })
     .await;
+    // Waiting for the title was said once, and taken back.
+    let deadline = std::time::Instant::now() + Duration::from_secs(10);
+    while titling.get() < 2 {
+        assert!(std::time::Instant::now() < deadline, "still titling");
+        std::thread::sleep(Duration::from_millis(5));
+        cx.run_until_parked();
+    }
+    cx.update(|_, cx| {
+        let thread = Client::local(cx).thread_ref(thread.id);
+        assert!(!Titling::contains(thread, cx));
+    });
     setup.host.shutdown().await;
 }
 

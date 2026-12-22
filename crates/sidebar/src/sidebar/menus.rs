@@ -142,9 +142,7 @@ impl Sidebar {
             )
             .item(
                 item("Generate new title".into(), IconName::MagicStick)
-                    .on_click(Self::act(cx, move |this, _, cx| {
-                        this.generate_title(id, cx)
-                    })),
+                    .on_click(move |_, cx| thread_view::generate_title(id, cx)),
             )
             .item(
                 MenuItem::new("Copy session ID")

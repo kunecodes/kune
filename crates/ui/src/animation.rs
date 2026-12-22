@@ -38,6 +38,22 @@ pub(crate) fn slide_in(
     })
 }
 
+// How far along something of that length is. `None` once it's over, and always under reduced
+// motion. Draws again until then.
+pub(crate) fn running(
+    since: Instant,
+    duration: Duration,
+    window: &mut Window,
+    cx: &App,
+) -> Option<f32> {
+    let t = since.elapsed().as_secs_f32() / duration.as_secs_f32();
+    if t >= 1. || cx.reduce_motion() {
+        return None;
+    }
+    window.request_animation_frame();
+    Some(t)
+}
+
 pub fn ease_out_cubic(t: f32) -> f32 {
     1. - (1. - t).powi(3)
 }

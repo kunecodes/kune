@@ -20,6 +20,7 @@ mod subagent_bar;
 mod thread_view;
 mod timeline;
 mod title;
+mod titling;
 mod tools;
 mod updates;
 mod usage_notice;
@@ -30,6 +31,7 @@ use keymap::Command;
 pub use drafts::{DraftId, DraftKey, DraftSummary, Drafts, Kept, flush_drafts, init_drafts};
 pub use status::ThreadStatusIcon;
 pub use thread_view::{ThreadTarget, ThreadView, ThreadViewEvent, generate_title};
+pub use titling::Titling;
 
 actions!(
     thread_view,

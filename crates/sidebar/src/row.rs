@@ -214,16 +214,19 @@ fn small(text: SharedString) -> Text {
     Text::new(text).size(TextSize::XSmall).color(Color::Muted)
 }
 
-pub(crate) fn thread_title(view: &ThreadView, selected: bool) -> AnyElement {
+pub(crate) fn title_color(view: &ThreadView, selected: bool) -> Color {
     let calls = matches!(
         view.signal,
         Some(Signal::Unread | Signal::Waiting | Signal::Failed)
     );
-    let color = match selected || calls {
+    match selected || calls {
         true => Color::Default,
         false => Color::Muted,
-    };
-    let title = label(view.title.clone(), color);
+    }
+}
+
+pub(crate) fn thread_title(view: &ThreadView, selected: bool) -> AnyElement {
+    let title = label(view.title.clone(), title_color(view, selected));
     div().min_w_0().child(title).into_any_element()
 }
 

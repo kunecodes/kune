@@ -33,7 +33,7 @@ Composer:
 Shared with other crates:
 
 - `drafts.rs`: `Drafts`, every unsent message, saved to `paths::drafts_file`. Also used by [`workspace`](workspace.md) and [`sidebar`](sidebar.md).
-- `title.rs`: title prompts and cleaning up what the model answers. `generate_title` (in `thread_view.rs`) is the sidebar's "Generate new title".
+- `title.rs`: title prompts and cleaning up what the model answers. `generate_title` (in `thread_view.rs`) is the sidebar's "Generate new title". `titling.rs`: `Titling`, the threads waiting for a generated title.
 - `status.rs`: `ThreadStatusIcon`, for tabs, the sidebar and the command palette.
 
 ## Inside `thread_view.rs`
@@ -60,7 +60,7 @@ In file order, roughly:
 - **Approvals:** `answer`, `name_secret`, `submit_secret`, `send_answer`, `sync_children`, `shown_approval`, `answer_shown`, the question steps (`pick_option`, `next_question`…), `approval_card`.
 - **Menu and config:** `open_menu`, `slash_commands`, `list_skills`; `harness_config`, `access_trigger`, `cycle_access`, `model_picker`, `pick_model`, `set_config`, `configure`.
 - **Rendering:** `row_text`, `markdown_text`, `render_row`, `header`, `timeline`, `start_screen`, `connection_banner`, `composer_card`, `shelf`, `shelf_rows`, `source_row`, `source_item`, `usage_row`, `usage_item`, `composer_footer`, `composer_box`, `render`.
-- **Free functions:** `file_pill`, `auto_title`, `generate_title`, `text_generation_model`, `rename`.
+- **Free functions:** `file_pill`, `auto_title`, `generate_title`, `text_generation_model`.
 
 ## How it works
 
@@ -142,6 +142,8 @@ A dismissal is kept per host, harness and limit in the `Dismissed` global, so it
 ### Titles
 
 After a new thread's first message, `auto_title` asks the text generation model (`text_generation_model`) and falls back to the message's first line (`title_from_message`). It only renames a thread still called `DEFAULT_THREAD_TITLE`, so a name given by hand stays, and it isn't tied to the view, so closing the tab doesn't lose it. A worktree's branch starts with the first line's name, so the agent needn't wait, and is renamed after the generated title (`Client::rename_worktree_branch`), even with `settings.generate_titles` off. A message that's just a command uses `SlashCommand::title`.
+
+While a title is generated, here or by `generate_title`, its thread is in the global `Titling`, which the [sidebar](sidebar.md) shows.
 
 ### Saved drafts
 

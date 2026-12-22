@@ -22,11 +22,11 @@ use protocol::{DeviceId, Hidden, Project, Thread, ThreadStatus, Timestamp};
 use settings::{Settings, SidebarGroupBy, SidebarSection, SyncedSettings};
 use settings_ui::{FolderBrowser, folder_browser_modal};
 use theme::{ActiveTheme, ThemeColors};
-use thread_view::{DraftId, DraftKey, Drafts};
+use thread_view::{DraftId, DraftKey, Drafts, Titling};
 use ui::{
     Align, Button, ButtonSize, ButtonVariant, Color, ContextMenu, DropdownMenu, Glide,
-    HoverCardExt, Icon, IconName, IconSize, InputSize, Menu, Modal, ModalWidth, Scrollbar, Shimmer,
-    Side, Text, TextInput, TextInputEvent, TextSize, Tooltip, TooltipExt, inert, keys_text,
+    HoverCardExt, Icon, IconName, IconSize, InputSize, Menu, Modal, ModalWidth, Scrollbar, Side,
+    Text, TextInput, TextInputEvent, TextSize, Tooltip, TooltipExt, Wipe, inert, keys_text,
     relative_time,
 };
 use workspace::{Location, Workspace, WorkspaceEvent};
@@ -218,12 +218,11 @@ pub struct Sidebar {
     removing: Option<(DeviceId, Project)>,
     remove_open: bool,
     browser: Option<(DeviceId, Entity<FolderBrowser>, Subscription)>,
-    titling: HashMap<ThreadRef, Task<()>>,
     // The setting as the last tick saw it.
     cleanup_after: Option<Duration>,
     host_subscriptions: HashMap<DeviceId, [Subscription; 3]>,
     _tick: Task<()>,
-    _subscriptions: [Subscription; 5],
+    _subscriptions: [Subscription; 6],
 }
 
 impl Sidebar {
@@ -237,6 +236,7 @@ impl Sidebar {
             cx.observe(&Hosts::global(cx), |this, _, cx| this.sync_hosts(cx)),
             cx.observe(&icons, |_, _, cx| cx.notify()),
             cx.observe_global::<SyncedSettings>(|_, cx| cx.notify()),
+            cx.observe_global::<Titling>(|_, cx| cx.notify()),
             cx.subscribe(&workspace, |this, workspace, event, cx| match event {
                 WorkspaceEvent::ActiveTabChanged => {
                     let active = active_row(&workspace, cx);
@@ -282,7 +282,6 @@ impl Sidebar {
             removing: None,
             remove_open: false,
             browser: None,
-            titling: HashMap::new(),
             cleanup_after: None,
             host_subscriptions: HashMap::new(),
             _tick,
@@ -911,6 +910,7 @@ impl Sidebar {
                 {
                     let task = client.rename_thread(id.thread, title, cx);
                     warn_on_error(id, "rename", task, cx);
+                    Titling::stop(id, cx);
                 }
             }
             Named::Section(id) => {
@@ -948,23 +948,6 @@ impl Sidebar {
         if let Some(thread) = new.and_then(|new| new.thread) {
             self.move_thread(thread, Target::Section(id, 0), cx);
         }
-    }
-
-    fn generate_title(&mut self, thread: ThreadRef, cx: &mut Context<Self>) {
-        if self.titling.contains_key(&thread) {
-            return;
-        }
-        let generated = thread_view::generate_title(thread, cx);
-        let task = cx.spawn(async move |this, cx| {
-            generated.await;
-            this.update(cx, |this, cx| {
-                this.titling.remove(&thread);
-                cx.notify();
-            })
-            .ok();
-        });
-        self.titling.insert(thread, task);
-        cx.notify();
     }
 
     fn rename_input(&self, what: Named) -> Option<Entity<TextInput>> {
@@ -1589,16 +1572,11 @@ impl Sidebar {
             let input = div().flex_1().min_w_0().child(input).into_any_element();
             return base.children(row::thread_content(view, input, None, cx));
         }
-        let title = match self.titling.contains_key(&id) {
-            true => div()
-                .min_w_0()
-                .overflow_hidden()
-                .child(
-                    Shimmer::new(row_id("titling", row), view.title.clone()).size(TextSize::Small),
-                )
-                .into_any_element(),
-            false => row::thread_title(view, selected),
-        };
+        let title = Wipe::new(row_id("title", row), view.title.clone())
+            .size(TextSize::Small)
+            .color(row::title_color(view, selected))
+            .live(Titling::contains(id, cx));
+        let title = div().min_w_0().child(title).into_any_element();
         let hovered = self.hovered == Some(key) && self.drag.is_none() && view.online;
         let actions = hovered.then(|| self.quick_actions(id, view, cx)).flatten();
         let put_away = matches!(place, Place::Group(Group::Hidden | Group::Done));
