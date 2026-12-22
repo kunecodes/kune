@@ -214,7 +214,7 @@ fn golden_client_messages() {
         },
         json!({
             "type": "hello",
-            "version": { "major": 0, "minor": 42 },
+            "version": { "major": 0, "minor": 43 },
             "device_id": ID_1,
             "client_name": "MacBook",
             "client_version": "0.1.0",
@@ -511,7 +511,7 @@ fn golden_host_messages() {
         },
         json!({
             "type": "welcome",
-            "version": { "major": 0, "minor": 42 },
+            "version": { "major": 0, "minor": 43 },
             "host_id": ID_2,
             "host_name": "Studio",
             "host_version": "0.1.0",
@@ -1394,6 +1394,69 @@ fn snapshots_preserve_interrupted_turns_and_accept_older_snapshots() {
 }
 
 #[test]
+fn a_goal_is_updated_checked_and_cleared() {
+    let session_id = SessionId::from_uuid(uuid(3));
+    golden(
+        ThreadEvent::GoalUpdated {
+            session_id,
+            goal: Some(Goal {
+                condition: "The tests pass".into(),
+                started_at: Timestamp(5),
+                checks: 2,
+                reason: Some("One fails".into()),
+            }),
+        },
+        json!({
+            "type": "goal_updated",
+            "session_id": ID_3,
+            "goal": {
+                "condition": "The tests pass",
+                "started_at": 5,
+                "checks": 2,
+                "reason": "One fails",
+            },
+        }),
+    );
+    golden(
+        ThreadEvent::GoalUpdated {
+            session_id,
+            goal: None,
+        },
+        json!({ "type": "goal_updated", "session_id": ID_3 }),
+    );
+    golden(
+        ItemKind::GoalChecked(GoalCheck {
+            verdict: GoalVerdict::Met,
+            reason: Some("All pass".into()),
+            duration_ms: Some(13_411),
+            checks: Some(3),
+        }),
+        json!({
+            "type": "goal_checked",
+            "verdict": "met",
+            "reason": "All pass",
+            "duration_ms": 13411,
+            "checks": 3,
+        }),
+    );
+    golden(
+        ItemKind::GoalChecked(GoalCheck {
+            verdict: GoalVerdict::NotMet,
+            reason: None,
+            duration_ms: None,
+            checks: None,
+        }),
+        json!({ "type": "goal_checked", "verdict": "not_met" }),
+    );
+    let newer: GoalVerdict = serde_json::from_value(json!("postponed")).unwrap();
+    assert_eq!(newer, GoalVerdict::Unknown);
+    golden(
+        Command::ClearGoal { thread_id: THREAD },
+        json!({ "type": "clear_goal", "thread_id": ID_1 }),
+    );
+}
+
+#[test]
 fn a_background_task_is_stopped_by_its_call() {
     golden(
         Command::StopBackground {
@@ -1669,6 +1732,7 @@ fn every_message_round_trips() {
             thread_id: THREAD,
             call: ItemId::from_uuid(uuid(2)),
         }),
+        request(Command::ClearGoal { thread_id: THREAD }),
         request(Command::ListHarnesses),
         request(Command::GenerateText {
             harness: HarnessId::CLAUDE_CODE,

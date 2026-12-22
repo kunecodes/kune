@@ -32,6 +32,7 @@ use crate::{
     blocks::{Block, Fold, Folds, RunKind, is_plumbing},
     context,
     diagrams::{self, Diagrams},
+    goal,
     motion::{self, Heights, Measured, Motion},
     secret::SECRET_ICON,
     status,
@@ -206,6 +207,7 @@ pub(crate) fn render_block(
                 ItemKind::Compaction(compaction) => compaction_marker(item, compaction),
                 ItemKind::Handoff(handoff) => handoff_marker(item, handoff, timeline),
                 ItemKind::BackgroundEnded(ended) => background_marker(item, ended, timeline),
+                ItemKind::GoalChecked(check) => goal::marker(item, check, timeline.elapsed),
                 ItemKind::Unknown => div().into_any_element(),
             }
         }
@@ -403,7 +405,7 @@ fn worktree_marker(branch: Option<&str>) -> AnyElement {
         .into_any_element()
 }
 
-fn timeline_marker(divider: LabeledDivider) -> AnyElement {
+pub(crate) fn timeline_marker(divider: LabeledDivider) -> AnyElement {
     div().py(px(8.)).child(divider).into_any_element()
 }
 

@@ -273,6 +273,7 @@ fn labels(outputs: &[HarnessOutput]) -> Vec<String> {
             ItemKind::Error { .. } => "error",
             ItemKind::Compaction(_) => "compaction",
             ItemKind::BackgroundEnded(_) => "background",
+            ItemKind::GoalChecked(_) => "goal",
             ItemKind::Handoff(_) | ItemKind::Unknown => "unknown",
         }
     }

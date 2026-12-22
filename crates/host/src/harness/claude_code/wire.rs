@@ -5,6 +5,7 @@ use protocol::{Attachment, AttachmentKind, ContentBlock, ItemId, Question, Quest
 use serde::Deserialize;
 use serde_json::{Value, json};
 
+use super::goal;
 use crate::secrets;
 
 #[derive(Debug, Deserialize)]
@@ -23,6 +24,9 @@ pub(super) enum Line {
         // Set when the message is an API error Claude Code turned into a reply.
         #[serde(default)]
         error: Option<Value>,
+        // Set when Claude Code itself answers a command, without the model.
+        #[serde(default)]
+        local_command_source: Option<Value>,
     },
     User {
         message: UserMessage,
@@ -31,6 +35,9 @@ pub(super) enum Line {
         // A message Kune wrote, echoed when Claude takes it in (`--replay-user-messages`).
         #[serde(default, rename = "isReplay")]
         is_replay: bool,
+        // Claude is told to go on, as the goal isn't met yet.
+        #[serde(default)]
+        goal_not_met: bool,
     },
     Result(ResultLine),
     ControlRequest {
@@ -44,8 +51,29 @@ pub(super) enum Line {
     PromptSuggestion {
         suggestion: String,
     },
+    // Never printed: from the session's log, see `goal`.
+    Attachment {
+        attachment: LogAttachment,
+    },
     #[serde(other)]
     Other,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub(super) enum LogAttachment {
+    GoalStatus(goal::Status),
+    #[serde(other)]
+    Other,
+}
+
+impl LogAttachment {
+    pub fn goal(self) -> Option<goal::Status> {
+        match self {
+            Self::GoalStatus(status) => Some(status),
+            Self::Other => None,
+        }
+    }
 }
 
 #[derive(Debug, Deserialize)]
@@ -182,6 +210,10 @@ pub(super) struct UserMessage {
 impl UserMessage {
     pub fn blocks(self) -> Vec<UserBlock> {
         serde_json::from_value(self.content).unwrap_or_default()
+    }
+
+    pub fn text(&self) -> Option<&str> {
+        (self.content.as_str()).or_else(|| self.content[0]["text"].as_str())
     }
 }
 

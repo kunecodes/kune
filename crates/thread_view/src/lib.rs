@@ -10,6 +10,7 @@ mod composer_menu;
 mod context;
 mod diagrams;
 mod drafts;
+mod goal;
 mod motion;
 mod questions;
 mod secret;

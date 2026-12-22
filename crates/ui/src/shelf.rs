@@ -136,6 +136,7 @@ pub struct ShelfItem {
     mark: Mark,
     icon_color: Color,
     title: SharedString,
+    detail: Option<SharedString>,
     end: Option<AnyElement>,
     body: Vec<AnyElement>,
     actions: Vec<AnyElement>,
@@ -158,6 +159,7 @@ impl ShelfItem {
             mark,
             icon_color: Color::Muted,
             title: title.into(),
+            detail: None,
             end: None,
             body: Vec::new(),
             actions: Vec::new(),
@@ -168,6 +170,12 @@ impl ShelfItem {
 
     pub fn icon_color(mut self, color: Color) -> Self {
         self.icon_color = color;
+        self
+    }
+
+    // After a short title, as much of it as fits.
+    pub fn detail(mut self, detail: impl Into<SharedString>) -> Self {
+        self.detail = Some(detail.into());
         self
     }
 
@@ -228,13 +236,28 @@ impl RenderOnce for ShelfItem {
             .gap(GAP)
             .child(mark)
             .child(
-                div().flex_1().min_w_0().opacity(opacity).child(
-                    Text::new(self.title)
-                        .size(TextSize::Small)
-                        .weight(FontWeight::MEDIUM)
-                        .truncate(true),
-                ),
+                div()
+                    .min_w_0()
+                    .map(|title| match self.detail {
+                        Some(_) => title.flex_none(),
+                        None => title.flex_1(),
+                    })
+                    .opacity(opacity)
+                    .child(
+                        Text::new(self.title)
+                            .size(TextSize::Small)
+                            .weight(FontWeight::MEDIUM)
+                            .truncate(true),
+                    ),
             )
+            .children(self.detail.map(|detail| {
+                div().flex_1().min_w_0().opacity(opacity).child(
+                    Text::new(detail)
+                        .size(TextSize::Small)
+                        .color(Color::Muted)
+                        .truncate(true),
+                )
+            }))
             .children(self.end);
         if let Some(Fold {
             id,

@@ -8,9 +8,9 @@ use std::{
 
 use protocol::{
     Access, Approval, ApprovalDecision, ApprovalId, BackgroundEnded, BackgroundTask, ContentBlock,
-    ContextUsage, EndReason, HarnessAccount, HarnessId, HarnessInfo, HarnessStatus, Item, ItemId,
-    ItemKind, ItemStatus, SessionId, Skill, Subagent, ThreadDelta, ThreadEvent, Timestamp,
-    ToolCall, ToolKind, TurnId, TurnOutcome, Usage, UsageLimit,
+    ContextUsage, EndReason, Goal, GoalCheck, GoalVerdict, HarnessAccount, HarnessId, HarnessInfo,
+    HarnessStatus, Item, ItemId, ItemKind, ItemStatus, SessionId, Skill, Subagent, ThreadDelta,
+    ThreadEvent, Timestamp, ToolCall, ToolKind, TurnId, TurnOutcome, Usage, UsageLimit,
 };
 use serde_json::{Value, json};
 use tokio::sync::{mpsc, oneshot};
@@ -127,6 +127,9 @@ impl FakeHarness {
     pub const DEFAULT_REPLY: &str = "Done.";
     pub const COMMAND: &str = "touch fake.txt";
     pub const SUBAGENT: &str = "Look around";
+    // Why a goal isn't met at first. Set with a message that starts with `/goal`, it's met once
+    // the turn is done.
+    pub const NOT_MET: &str = "Not yet";
     pub const DENIED: &str = "The user denied this.";
     pub const DEFAULT_GENERATED: &str = "Generated text";
     pub const CONTEXT_WINDOW: u64 = 200_000;
@@ -476,6 +479,7 @@ impl Script {
                 Some(HarnessInput::StopBackground { call }) => {
                     self.stop_background(None, call).await
                 }
+                Some(HarnessInput::ClearGoal) => self.set_goal(None).await,
                 Some(HarnessInput::Forget { message }) => {
                     lock(&self.sessions.forgotten).push(message);
                     Ok(())
@@ -503,6 +507,10 @@ impl Script {
         .await?;
         let compacts = self.context.is_some()
             && matches!(&content[..], [ContentBlock::Text { text }] if text == "/compact");
+        let condition = match &content[..] {
+            [ContentBlock::Text { text }] => text.strip_prefix("/goal ").map(str::to_owned),
+            _ => None,
+        };
         let message = Item {
             id,
             ..self.item(
@@ -512,6 +520,17 @@ impl Script {
             )
         };
         self.event(ThreadEvent::ItemCompleted(message)).await?;
+        let has_goal = condition.is_some();
+        if let Some(condition) = condition {
+            let goal = Goal {
+                condition,
+                started_at: Timestamp::now(),
+                checks: 1,
+                reason: Some(FakeHarness::NOT_MET.into()),
+            };
+            self.set_goal(Some(goal)).await?;
+            self.check_goal(turn_id, GoalVerdict::NotMet).await?;
+        }
 
         if self.lost {
             self.send(HarnessOutput::Lost).await?;
@@ -600,7 +619,29 @@ impl Script {
             ..started
         };
         self.event(ThreadEvent::ItemCompleted(completed)).await?;
+        if has_goal && outcome == TurnOutcome::Completed {
+            self.set_goal(None).await?;
+            self.check_goal(turn_id, GoalVerdict::Met).await?;
+        }
         self.complete(turn_id, outcome).await
+    }
+
+    async fn set_goal(&mut self, goal: Option<Goal>) -> Result<(), End> {
+        let session_id = self.session_id;
+        self.event(ThreadEvent::GoalUpdated { session_id, goal })
+            .await
+    }
+
+    async fn check_goal(&mut self, turn_id: TurnId, verdict: GoalVerdict) -> Result<(), End> {
+        let not_met = verdict == GoalVerdict::NotMet;
+        let kind = ItemKind::GoalChecked(GoalCheck {
+            verdict,
+            reason: not_met.then(|| FakeHarness::NOT_MET.into()),
+            duration_ms: None,
+            checks: (!not_met).then_some(2),
+        });
+        let item = self.item(turn_id, ItemStatus::Completed, kind);
+        self.event(ThreadEvent::ItemCompleted(item)).await
     }
 
     async fn delegate(&mut self, turn_id: TurnId, items: Vec<ItemKind>) -> Result<Subagent, End> {
@@ -760,6 +801,7 @@ impl Script {
         loop {
             match self.input.recv().await {
                 Some(HarnessInput::Interrupt) => return Ok(()),
+                Some(HarnessInput::ClearGoal) => return self.set_goal(None).await,
                 Some(HarnessInput::StopBackground { call }) => {
                     self.stop_background(Some(turn_id), call).await?
                 }

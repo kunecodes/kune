@@ -20,7 +20,7 @@ Paths are under `crates/host/src`.
 
 - `shared.rs`: `Core` (store, `HostState`, event broadcast, harnesses and their statuses, thread owners, warm sessions, settings, MCP server) and `Shared`, the lock around it. `Core::load`, `emit`, `subscribe`, `snapshot`, `owner`, `setup` (a thread's harness and fitted config), `inherited` (the threads it continues), `new_session`, `set_thread_status`, `update_status`.
 - `store.rs`: `Store`, the SQLite database, and `StoreError`. `store/migrations.rs`: `MIGRATIONS`.
-- `thread.rs`: the thread's owner. `ThreadHandle` is what others hold, `ThreadCommand` what it's told, `Owner` the task: `run` (its loop), `command`, `send_message`, `start_session`, `hand_off`, `conversation`, `conversation_lost`, `on_output`, `emit`, `stop`, `end_session`. Kune's own questions: `Ask`, `show_ask`, `answer_ask`, `provide_secret`.
+- `thread.rs`: the thread's owner. `ThreadHandle` is what others hold, `ThreadCommand` what it's told, `Owner` the task: `run` (its loop), `command`, `send_message`, `start_session`, `hand_off`, `conversation`, `conversation_lost`, `clear_goal`, `on_output`, `emit`, `stop`, `end_session`. Kune's own questions: `Ask`, `show_ask`, `answer_ask`, `provide_secret`.
 - `handoff.rs`: what an agent is told of a conversation it wasn't there for: `missed` finds it, `tell` writes it. `Inherited` is the threads a thread continues, as `Part`s.
 - `warm.rs`: starting sessions. `LaunchSpec::launch`, `take_or_launch`, and `Pool`, the ones started early by `prepare` and `prepare_new`.
 - `subagent.rs`: `cut_output`.
@@ -43,7 +43,7 @@ Paths are under `crates/host/src`.
 - `usage.rs`: how much of each harness's limits is gone, and whether it will last: `watch`, `due`, `refresh`, `record`, `forecast`, `forget`.
 - `mcp_backend.rs`: `McpBackend`, the host's side of the [`mcp`](mcp.md) tools.
 - `harness.rs`: the interface to an agent: `Harness`, `StartOptions`, `HarnessSession` and `SessionIo` (the two ends of a session's channels), `HarnessInput`, `HarnessOutput`, `SignIn`, `AutoCompact`, `HarnessError`.
-- `harness/process.rs`: `Process` runs a session's child process and drives a `Protocol`, the adapter's I/O-free parser, whose methods return `Actions` (outputs for the host, lines for stdin, a crash, marks).
+- `harness/process.rs`: `Process` runs a session's child process and drives a `Protocol`, the adapter's I/O-free parser, whose methods return `Actions` (outputs for the host, lines for stdin, a crash, marks, a `Lookup`). A `Lookup` is how a parser gets something read from elsewhere without doing I/O: `Process` runs it beside the session and hands what it found to `Protocol::looked_up`.
 - `harness/cli.rs`: shared by the CLIs: `Binary` (path asked for, path found, version; `find` looks on `PATH`, then in `install_dirs`), `CREATE_NO_WINDOW`, `http_get`, `sign_in_page`, `signed_in`, `complaint` (the error worth showing in what a command printed).
 - `harness/recent.rs`: reading the CLIs' session logs, for each one's own `recent.rs`.
 - `harness/questions.rs`: `answer_map`. `harness/suggestion.rs`: `clean`. `harness/timing.rs`: `Timing`, which logs where a session's time goes from the `Mark`s.
@@ -60,6 +60,7 @@ Paths are under `crates/host/src`.
 - `wire.rs`: the stream-json lines read (`Line`, `System`, `StreamEvent`, `UserBlock`, `ResultLine`, `ControlRequest`) and written (`user_message`, `interrupt`, `stop_task`, `rewind`, `set_permission_mode`, `control_success`).
 - `parser.rs`: `Parser`, the session's state. `line` dispatches to `system`, `stream`, `assistant`, `user`, `result`, `control_request`. Tools: `tool_kind`, `tool_title`.
 - `subagents.rs`: `Subagents`, by the tool use ID of the call that started each.
+- `goal.rs`: what Claude says about a goal, read from its answers (`said`, `not_met`) and from the session's log (`verdict`, `active`, `Status`).
 
 ### Codex: `harness/codex.rs`, `harness/codex/`
 
@@ -141,6 +142,17 @@ A command or subagent that outlives what started it is reported with `Background
 
 `StopBackground` ends one of them by its call (`HarnessInput::StopBackground`, each parser's `stop_background`): Claude Code takes a `stop_task` control request, for commands and subagents alike. Codex takes `thread/backgroundTerminals/terminate` for a command; a subagent gets a `turn/interrupt` on its own thread, its commands are terminated and its approvals withdrawn (`stop_children`). Nothing is reported until the harness says it ended.
 
+### A goal
+
+Claude Code only so far. A message `/goal <condition>` makes Claude go on, in one turn, until a small model that checks after every answer finds the condition met. The thread has the goal in `ThreadState::goal`.
+
+1. **Set:** Claude's own answer, "Goal set: …", becomes a `GoalUpdated` and isn't shown (`Parser::command_answered`).
+2. **Not met:** Claude prints what it's told to go on with (`goal_not_met`). That's a `GoalUpdated` with one more check, and an `ItemKind::GoalChecked` in the turn.
+3. **Met, or found impossible:** nothing is printed; it's only in the session's log. So with a goal set, `Parser::result` holds the turn's end (`held`) while `goal::verdict` looks there, and `looked_up` puts the verdict into the turn before `release` ends it. `may_have_met_goal` leaves out the ends that can't have a verdict. Any output of a next turn releases it too.
+4. **Resumed or copied:** the conversation still has its goal, which Claude doesn't say, so `Parser::start` looks it up (`goal::active`).
+
+`ClearGoal` goes through `Owner::clear_goal`, which starts a session if there's none, to `Parser::clear_goal`. That sends a `/goal clear` of Kune's own, whose answer and `result` are swallowed (`Clearing`), and interrupts a running turn, since Claude takes no command before its end. If the thread has moved on to another model, the goal is only dropped here.
+
 ### A worktree
 
 - `CreateThread` with `worktree` is a `Checkout::New`: under `worktrees::lock`, `worktrees::create` picks a branch and folder, runs `git::add_worktree` and copies the ignored files asked for. If the thread can't be stored, `undo`.
@@ -211,7 +223,7 @@ Signing out forgets the limits and the samples (`forget`), as the next account's
 
 **A new fixture**
 - Codex: add a scenario to `scripts/record-codex.ts`, run `bun scripts/record-codex.ts <scenario>` (real turns on the signed-in account, with the cheapest model by default), then add a `fixture!` and a test in `codex/parser/tests.rs`. Paths and account details are scrubbed; check anyway. `subagent` isn't in the script, so it can't be recorded again that way.
-- Claude Code: no recorder. Run `claude` with the flags in `ARGS`, save its stdout as `<name>.jsonl` and what was written to it as `<name>.stdin.jsonl`, and scrub them by hand.
+- Claude Code: no recorder. Run `claude` with the flags in `ARGS`, save its stdout as `<name>.jsonl` and what was written to it as `<name>.stdin.jsonl`, and scrub them by hand. `goal.log.jsonl` has the lines about the goal from that session's log.
 - `replay` in the parser tests plays Kune's side from the recorded stdin, so both files have to come from one session.
 
 ## Gotchas
@@ -295,6 +307,9 @@ One `claude -p` stream-json process per session.
 - How long the prompt cache lasts is only in calls that add to it; ones that only read it renew it for as long.
 - Background subagents outlive the turn, so their end comes as a `task_notification`, not with their call's result.
 - Every command and subagent sends `task_started` and `task_notification`, subagents' own ones too, without a `parent_tool_use_id`. A foreground command that runs into its timeout goes on in the background, with `is_backgrounded` set.
+- The goal's check isn't made while background work runs; Claude checks after the turn that work starts. After several checks in a row without a tool use, Claude ends the turn with the goal still set.
+- A goal outlives an interrupt, `--resume`, `--fork-session` and `rewind_conversation`, so `forget` clears the one its message set.
+- The SDK's types have an `active_goal`, but it's never sent.
 - `stop_task` goes by the `task_id`, not the tool use ID, and answers with success even for a task that isn't there. Claude is told the user stopped it and starts a turn.
 - The latest version comes from the release channel `claude update` follows (`autoUpdatesChannel`), so both agree.
 - The limits come from the undocumented `get_usage` control request, which needs no turn and costs nothing. `skip_behaviors` leaves out an analysis of the user's sessions. The `rate_limit_event`s of a session don't say how much is used.

@@ -209,6 +209,8 @@ pub enum HarnessInput {
     StopBackground {
         call: ItemId,
     },
+    // Gives up the conversation's goal, and stops the turn if one runs.
+    ClearGoal,
     // The last turn's message, which the user took back before the agent answered: the agent
     // should forget it. Only sent between turns.
     Forget {

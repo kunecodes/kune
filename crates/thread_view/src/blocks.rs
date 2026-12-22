@@ -134,10 +134,9 @@ pub(crate) fn blocks(
         match turn.filter(|turn| Some(*turn) != active) {
             Some(turn) => {
                 let kept = |item: &Item| stays_in_view(item, working);
-                // Something can end while the answer is written; that goes under the answer.
                 let after = (start..end)
                     .rev()
-                    .take_while(|&ix| matches!(items[ix].kind, ItemKind::BackgroundEnded(_)))
+                    .take_while(|&ix| goes_under(&items[ix]))
                     .last()
                     .filter(|&ix| ix > start)
                     .unwrap_or(end);
@@ -161,6 +160,15 @@ pub(crate) fn blocks(
         blocks.push(Block::Status(items.len()));
     }
     blocks
+}
+
+// Something in the background can end while the answer is written, and a goal is checked right
+// after it; that goes under the answer.
+fn goes_under(item: &Item) -> bool {
+    matches!(
+        item.kind,
+        ItemKind::BackgroundEnded(_) | ItemKind::GoalChecked(_)
+    )
 }
 
 /// Claude Code loading its own tools' definitions, which says nothing about the work.
@@ -686,6 +694,39 @@ mod tests {
                 Block::Footer { turn, answer: 2..3 },
                 Block::Item(3),
                 Block::Item(4),
+            ]
+        );
+    }
+
+    #[test]
+    fn a_goals_checks_fold_with_the_work_but_how_it_ended_stays_under_the_answer() {
+        let turn = TurnId::generate();
+        let checked = |verdict| {
+            let kind = ItemKind::GoalChecked(protocol::GoalCheck {
+                verdict,
+                reason: None,
+                duration_ms: None,
+                checks: None,
+            });
+            item(Some(turn), Done, kind)
+        };
+        let items = vec![
+            user(turn),
+            tool(turn, Read, Done),
+            answer(turn),
+            checked(protocol::GoalVerdict::NotMet),
+            tool(turn, Read, Done),
+            answer(turn),
+            checked(protocol::GoalVerdict::Met),
+        ];
+        assert_eq!(
+            blocks(&items, None, &HashSet::new(), &HashSet::new(), true),
+            [
+                Block::Item(0),
+                Block::Worked { turn, items: 1..5 },
+                Block::Item(5),
+                Block::Footer { turn, answer: 5..6 },
+                Block::Item(6),
             ]
         );
     }

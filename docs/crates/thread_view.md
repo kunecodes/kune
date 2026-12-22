@@ -22,10 +22,11 @@ Composer:
 
 - `composer.rs`: the box. `Shape` morphs between one row and two; `send_button`, `attach_button`, and the `measure_*` helpers.
 - `composer_menu.rs`: `ComposerMenu`, the list for `@`, `/` and `$`.
-- `commands.rs`: the slash commands per harness (`SlashCommand`, `commands`, `leading`, `leading_for`).
+- `commands.rs`: the slash commands per harness (`SlashCommand`, `commands`, `leading`, `leading_for`), and `clears_goal`.
 - `attachments.rs`: `Pending` files, `Thumbnails`, and how files and images draw, in the composer and in messages.
 - `access.rs`: the access trigger. `context.rs`: the context meter. `updates.rs`: checking for and offering harness updates on the start screen.
 - `background.rs`: the shelf's row for what runs in the background (`running`, `item`).
+- `goal.rs`: the shelf's row for the goal (`item`, `Pursuit`), and how its checks draw in the timeline (`marker`).
 - `usage_notice.rs`: when the shelf says a limit is nearly used up (`limit`), and dismissing it (`dismiss`).
 - `questions.rs`, `secret.rs`: the approval card's forms (`QuestionForm`, `SecretForm`). `action.rs`: the details and warning on a card an agent asked for with `request_approval` (`body`).
 - `secret_scan.rs`: `scan` finds keys and passwords in a pasted text. `secret_paste.rs`: the dialog that offers to save them (`SecretPaste`).
@@ -52,6 +53,7 @@ In file order, roughly:
 - **Sending:** `take_outgoing`, `send`, `try_send`, `show_setup`, `become_thread`, `send_unseen`, `sent`, `failed`, `restore`, `confirm_sent`, `retry`, `take_back`; `continue_elsewhere`; `prepare` starts the agent early.
 - **Queue:** `enqueue`, `drain_queue`, `steer_queued`, `remove_queued`, `message_rows`, `message_item`.
 - **Background work:** `background_item`, `toggle_background`, `stop_background`.
+- **The goal:** `goal_row`, `toggle_goal`, `clear_goal`.
 - **Idle compaction:** `cache_expiry`, `compaction_offer`, `compaction_item`, `compact`.
 - **Attachments:** `pick_files`, `paste`, `drop_files`, `attach_paths`, `attach_image`, `add_pending`, `upload`, `attachment_failed`, `remove_attachment`.
 - **Images and links in rows:** `load_thumbnails`, `load_diagrams`, `diagram_drawn`, `load_link_previews`, `view_image`, `view_diagram`, `open_viewer`, `viewer`.
@@ -133,6 +135,12 @@ A `SecretForm` gives the value for the session, or asks for a name first (`name_
 
 `shelf_rows` puts one row on the shelf (`background_item`) while `ThreadStore::background` has anything. It's closed until clicked (`background_open`, per view); open, it lists each task with what a subagent does now, or a described command's own text, and a stop button. A subagent has its harness's icon, and its row opens it (`open_subagent`). A command's output isn't shown: Claude Code only writes it to a file on the host. `update_turn_status` keeps the ticker going for the times while it's open. A task that ends leaves the list, and its marker comes in the timeline.
 
+### The goal
+
+While `ThreadStore::goal` has one, `goal_row` puts it on top of the background work. Its `Pursuit` says whether the agent is at it, waits for something in the background, or stopped with the goal still set, which the next message goes on with. Open, it shows the whole condition and why the last check failed. Setting a goal is an ordinary message; how it's pursued is the [host's](host.md#a-goal).
+
+The row's button and `/goal clear` both call `Client::clear_goal`, which also stops the turn. `send` catches the command (`commands::clears_goal`) because as a follow-up it would wait for a turn that only ends with the goal.
+
 ### The usage notice
 
 From `CLOSE` on, `usage_row` puts one row on the shelf for the thread's or draft's agent; it only informs. `usage_notice::limit` picks the most pressing of the limits that are close and not dismissed (`HarnessUsage::tightest_for`), so one that isn't close can't hide one that is. A limit for one model counts only when the thread is on that model. The ring and texts are [`usage`](usage.md)'s.
@@ -172,7 +180,7 @@ Timeline:
 - A row's agent comes from its item's session, since a thread can change agent: `Timeline::harness` isn't always the thread's.
 - `Block::Source` is added by `sync_blocks` too. The `Handoff` item a continued thread starts with is hidden, as it says the same.
 - `Block::Worktree` stays under the first message. It isn't an item: `sync_blocks` adds it when the thread has a worktree of its own (`worktree_branch`), so one shared with the thread that started it, or the one it continues, shows none.
-- A `BackgroundEnded` item (`background_marker`) that came while the answer was written goes under the turn's footer, or the answer would lose it. One in the middle of the work folds with it.
+- A `BackgroundEnded` item (`background_marker`) that came while the answer was written goes under the turn's footer, or the answer would lose it. One in the middle of the work folds with it. So it is with a goal's verdict (`GoalChecked`, `blocks::goes_under`).
 - Folded work keeps in view what `stays_in_view` names: steered messages, shown images, subagents at work.
 - A row animates only if its item arrived live. Ones from a snapshot or a replay after reconnecting just show. Nothing moves with reduce motion.
 - One `TextSelection` covers the whole timeline. Controls over it need `keep_press`, or pressing them starts a selection.

@@ -249,6 +249,9 @@ pub(crate) async fn handle(core: &Shared, command: Command) -> Result<Reply, Hos
         Command::StopBackground { thread_id, call } => {
             thread_command(core, thread_id, ThreadCommand::StopBackground { call }).await
         }
+        Command::ClearGoal { thread_id } => {
+            thread_command(core, thread_id, ThreadCommand::ClearGoal).await
+        }
         Command::ResolveApproval {
             thread_id,
             approval_id,

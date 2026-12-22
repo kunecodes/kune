@@ -2481,6 +2481,90 @@ async fn background_work_says_when_it_ends(cx: &mut TestAppContext) {
     setup.host.shutdown().await;
 }
 
+// A new thread whose first message set a goal, and whose agent works on it.
+#[cfg(debug_assertions)]
+async fn pursuing_thread(
+    cx: &mut TestAppContext,
+) -> (
+    Setup,
+    gpui::Entity<ThreadView>,
+    gpui::Entity<client::ThreadStore>,
+    &mut VisualTestContext,
+) {
+    let setup = setup(FakeHarness::new().holding(), cx).await;
+    let project_id = setup.project.id;
+    let (view, cx) = cx.add_window_view(|window, cx| {
+        let client = Client::local(cx);
+        ThreadView::draft(client, project_id, FakeHarness::id(), false, window, cx)
+    });
+    cx.update(|_, cx| cx.set_reduce_motion(true));
+    view.update_in(cx, |view, window, cx| view.focus_composer(window, cx));
+    cx.simulate_input("/goal The tests pass");
+    cx.simulate_keystrokes("enter");
+    cx.condition(&view, |view, _| view.thread_id().is_some())
+        .await;
+    let store = view.read_with(cx, |view, _| view.store().unwrap().clone());
+    cx.condition(&store, |store, _| {
+        store.goal().is_some() && store.active_turn().is_some()
+    })
+    .await;
+    (setup, view, store, cx)
+}
+
+#[cfg(debug_assertions)]
+#[gpui::test]
+async fn the_shelf_shows_the_goal_until_its_cleared(cx: &mut TestAppContext) {
+    let (setup, view, store, cx) = pursuing_thread(cx).await;
+    let row = wait_for_bounds("goal", cx);
+    wait_for_bounds("goal-checked", cx);
+    assert!(cx.debug_bounds("goal-body").is_none(), "starts closed");
+
+    cx.simulate_input("Next");
+    cx.simulate_click(row.center(), Default::default());
+    let body = wait_for_bounds("goal-body", cx);
+    assert!(
+        body.size.height > px(30.),
+        "the condition and the last check"
+    );
+    let raised = wait_for_bounds("goal", cx);
+    cx.simulate_click(raised.center(), Default::default());
+    wait_until_gone("goal-body", cx);
+
+    let clear = wait_for_bounds("goal-clear", cx);
+    cx.simulate_click(clear.center(), Default::default());
+    cx.condition(&store, |store, _| {
+        store.goal().is_none() && store.active_turn().is_none()
+    })
+    .await;
+    wait_until_gone("goal", cx);
+    assert!(
+        cx.debug_bounds("goal-body").is_none(),
+        "the button doesn't open it"
+    );
+    assert_eq!(composer_text(&view, cx), "Next");
+    setup.host.shutdown().await;
+}
+
+#[cfg(debug_assertions)]
+#[gpui::test]
+async fn a_goal_is_cleared_from_the_composer_without_waiting_for_the_turn(cx: &mut TestAppContext) {
+    let (setup, view, store, cx) = pursuing_thread(cx).await;
+    cx.simulate_input("/goal clear");
+    cx.simulate_keystrokes("enter");
+    cx.condition(&store, |store, _| {
+        store.goal().is_none() && store.active_turn().is_none()
+    })
+    .await;
+    assert_eq!(composer_text(&view, cx), "");
+    assert_eq!(view.read_with(cx, |view, _| view.queued()), 0);
+    store.read_with(cx, |store, _| {
+        let messages =
+            (store.items().iter()).filter(|item| matches!(item.kind, ItemKind::UserMessage { .. }));
+        assert_eq!(messages.count(), 1, "it isn't a message");
+    });
+    setup.host.shutdown().await;
+}
+
 #[cfg(debug_assertions)]
 #[gpui::test]
 async fn the_shelf_lists_background_work_once_opened(cx: &mut TestAppContext) {

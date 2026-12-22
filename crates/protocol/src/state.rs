@@ -6,8 +6,8 @@ use crate::{
     event::{HostEvent, ThreadDelta, ThreadEvent},
     ids::{ItemId, Seq, SessionId, ThreadId, Timestamp, TurnId},
     model::{
-        Approval, BackgroundTask, ContextUsage, EndReason, HarnessInfo, Item, ItemKind, ItemStatus,
-        Project, Session, Subagent, Thread, TurnOutcome, Usage,
+        Approval, BackgroundTask, ContextUsage, EndReason, Goal, HarnessInfo, Item, ItemKind,
+        ItemStatus, Project, Session, Subagent, Thread, TurnOutcome, Usage,
     },
 };
 
@@ -76,6 +76,9 @@ pub struct ThreadState {
     // What runs in the background now, the oldest first. Added in 0.42.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub background: Vec<BackgroundTask>,
+    // Outlives its session, as it's part of the conversation. Added in 0.43.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub goal: Option<Goal>,
 }
 
 #[derive(Clone, PartialEq, Debug, Serialize, Deserialize)]
@@ -112,6 +115,7 @@ impl ThreadState {
             suggestion: None,
             subagents: Vec::new(),
             background: Vec::new(),
+            goal: None,
         }
     }
 
@@ -151,6 +155,10 @@ impl ThreadState {
                 let last = self.sessions.last();
                 if last.is_some_and(|last| !last.is_with(&session.harness, session.model_id())) {
                     self.context = None;
+                }
+                // The new session says if its conversation still has one.
+                if last.is_none_or(|last| last.id != session.id) {
+                    self.goal = None;
                 }
                 upsert(&mut self.sessions, session.clone(), |s| s.id);
             }
@@ -263,6 +271,7 @@ impl ThreadState {
             ThreadEvent::BackgroundFinished { call } => {
                 self.background.retain(|t| t.call != *call);
             }
+            ThreadEvent::GoalUpdated { goal, .. } => self.goal.clone_from(goal),
             ThreadEvent::Unknown => {}
         }
         Ok(())

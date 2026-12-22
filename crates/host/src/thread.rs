@@ -49,6 +49,7 @@ pub(crate) enum ThreadCommand {
     StopBackground {
         call: ItemId,
     },
+    ClearGoal,
     ResolveApproval {
         approval_id: ApprovalId,
         decision: ApprovalDecision,
@@ -598,6 +599,7 @@ impl Owner {
             return match command {
                 ThreadCommand::Interrupt { .. }
                 | ThreadCommand::StopBackground { .. }
+                | ThreadCommand::ClearGoal
                 | ThreadCommand::SyncAccess
                 | ThreadCommand::Prepare { .. } => Ok(()),
                 _ => Err(HostError::InvalidState("the session is stopping".into())),
@@ -669,6 +671,7 @@ impl Owner {
                 }
                 return Ok(());
             }
+            ThreadCommand::ClearGoal => return self.clear_goal().await,
             ThreadCommand::ResolveApproval {
                 approval_id,
                 decision,
@@ -715,6 +718,27 @@ impl Owner {
         self.send_input(input)?;
         self.answered.insert(approval_id);
         Ok(())
+    }
+
+    // It's part of the harness's conversation, so clearing it takes a session with that.
+    async fn clear_goal(&mut self) -> Result<(), HostError> {
+        if self.state.goal.is_none() {
+            return Ok(());
+        }
+        if self.session.is_none() {
+            let setup = self.setup().await?;
+            let agent = setup.agent();
+            let last = self.state.sessions.last();
+            if !last.is_some_and(|last| last.is_with(&agent.harness, agent.model.as_deref())) {
+                let Some(session_id) = last.map(|last| last.id) else {
+                    return Ok(());
+                };
+                let goal = None;
+                return (self.emit(ThreadEvent::GoalUpdated { session_id, goal })).await;
+            }
+            self.start_session(&setup, false).await?;
+        }
+        self.send_input(HarnessInput::ClearGoal)
     }
 
     async fn send_message(

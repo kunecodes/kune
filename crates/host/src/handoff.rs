@@ -85,7 +85,13 @@ impl Inherited {
                     .take_while(|item| !by_agent(&item.kind))
                     .any(|item| conversation(&item.kind) && !in_it(item));
                 let went_on = (after.iter())
-                    .any(|item| in_it(item) && !matches!(item.kind, ItemKind::BackgroundEnded(_)));
+                    .filter(|item| {
+                        !matches!(
+                            item.kind,
+                            ItemKind::BackgroundEnded(_) | ItemKind::GoalChecked(_)
+                        )
+                    })
+                    .any(in_it);
                 same_dir && !unseen && !went_on
             });
         let agent = last.map_or_else(
@@ -325,6 +331,7 @@ impl Entry {
             | ItemKind::Compaction(_)
             | ItemKind::Handoff(_)
             | ItemKind::BackgroundEnded(_)
+            | ItemKind::GoalChecked(_)
             | ItemKind::Unknown => return None,
         };
         Some(Self {

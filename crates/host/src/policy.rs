@@ -49,6 +49,7 @@ pub(crate) fn check(caller: Caller, command: &Command) -> Result<(), HostError> 
         | Command::Interrupt { .. }
         | Command::StopThread { .. }
         | Command::StopBackground { .. }
+        | Command::ClearGoal { .. }
         | Command::ResolveApproval { .. }
         | Command::ProvideSecret { .. }
         | Command::ProvideSavedSecret { .. }
@@ -203,6 +204,7 @@ mod tests {
                 thread_id,
                 call: ItemId::generate(),
             },
+            Command::ClearGoal { thread_id },
             Command::ResolveApproval {
                 thread_id,
                 approval_id: ApprovalId::generate(),

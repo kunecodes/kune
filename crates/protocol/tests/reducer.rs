@@ -476,6 +476,43 @@ fn background_tasks_run_until_they_finish_or_their_session_ends() {
 }
 
 #[test]
+fn a_goal_outlives_its_session_until_the_next_one_says_otherwise() {
+    let goal = Goal {
+        condition: "The tests pass".into(),
+        started_at: at(1),
+        checks: 1,
+        reason: None,
+    };
+    let updated = |goal| ThreadEvent::GoalUpdated {
+        session_id: SESSION,
+        goal,
+    };
+    let ended = ThreadEvent::SessionEnded {
+        session_id: SESSION,
+        reason: EndReason::Stopped,
+        at: at(9),
+    };
+    let mut state = ThreadState::new(THREAD);
+    let mut apply = |event: &ThreadEvent| {
+        state.apply(state.seq.next(), event).unwrap();
+        state.goal.clone()
+    };
+    let started = session();
+    apply(&ThreadEvent::SessionStarted(started.clone()));
+    assert_eq!(apply(&updated(Some(goal.clone()))), Some(goal.clone()));
+    let known = ThreadEvent::SessionStarted(started.clone());
+    assert_eq!(apply(&known), Some(goal.clone()), "only more about it");
+    assert_eq!(apply(&ended), Some(goal.clone()));
+    let next = Session {
+        id: SessionId::generate(),
+        ..started
+    };
+    assert_eq!(apply(&ThreadEvent::SessionStarted(next)), None);
+    apply(&updated(Some(goal)));
+    assert_eq!(apply(&updated(None)), None);
+}
+
+#[test]
 fn unknown_events_still_advance_the_seq() {
     let mut state = ThreadState::new(THREAD);
     state.apply(Seq(1), &ThreadEvent::Unknown).unwrap();

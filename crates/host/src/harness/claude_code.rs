@@ -1,5 +1,6 @@
 mod cli;
 mod generate;
+mod goal;
 mod models;
 mod parser;
 mod recent;
@@ -245,7 +246,8 @@ impl Harness for ClaudeCode {
             model: None,
         });
         let thread_id = options.thread_id;
-        let parser = Parser::new(options.session_id, Some(harness_session_id));
+        let parser =
+            Parser::new(options.session_id, Some(harness_session_id)).continuing(options.resume);
         tokio::spawn(async move {
             let _mcp_config = mcp_config;
             Process::new("claude", thread_id, child, parser, io)

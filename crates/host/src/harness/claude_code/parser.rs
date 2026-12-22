@@ -2,18 +2,20 @@ use std::collections::{HashMap, HashSet};
 
 use protocol::{
     Access, Approval, ApprovalDecision, ApprovalId, BackgroundEnded, BackgroundTask, Compaction,
-    CompactionTrigger, ContentBlock, ContextUsage, Item, ItemId, ItemKind, ItemStatus, Question,
-    SessionId, ThreadDelta, ThreadEvent, Timestamp, ToolCall, ToolKind, TurnId, TurnOutcome, Usage,
+    CompactionTrigger, ContentBlock, ContextUsage, Goal, GoalCheck, GoalVerdict, Item, ItemId,
+    ItemKind, ItemStatus, Question, SessionId, ThreadDelta, ThreadEvent, Timestamp, ToolCall,
+    ToolKind, TurnId, TurnOutcome, Usage,
 };
 use serde_json::{Value, json};
 
 use super::{
+    goal::{self, Said},
     subagents::{Subagents, delegates, task_status},
     wire::{self, Block, BlockDelta, ControlRequest, Line, ResultLine, StreamEvent, UserBlock},
 };
 use crate::harness::{
     HarnessInput, HarnessOutput,
-    process::{Actions, Protocol},
+    process::{Actions, Lookup, Protocol},
     questions::answer_map,
     suggestion,
     timing::Mark,
@@ -48,6 +50,24 @@ pub(super) struct Parser {
     subagents: Subagents,
     // What the agent itself started in the background, by tool use ID.
     background: HashMap<String, Background>,
+    goal: Option<Goal>,
+    // The message that set it.
+    goal_from: Option<ItemId>,
+    last_message: Option<ItemId>,
+    clearing: Option<Clearing>,
+    // The agent hasn't done anything since the goal was found not to be met.
+    just_checked: bool,
+    // The end of a turn that may have met the goal, until the log says so.
+    held: Option<ResultLine>,
+    // The conversation this one goes on from, which can have a goal already.
+    continues: Option<String>,
+}
+
+// A `/goal clear` of Kune's own: it isn't shown, and its `result` ends no turn.
+#[derive(Clone, Copy, PartialEq)]
+enum Clearing {
+    Sent,
+    Answered,
 }
 
 struct Background {
@@ -110,7 +130,19 @@ impl Parser {
             completed: None,
             subagents: Subagents::new(session_id),
             background: HashMap::new(),
+            goal: None,
+            goal_from: None,
+            last_message: None,
+            clearing: None,
+            just_checked: false,
+            held: None,
+            continues: None,
         }
+    }
+
+    pub fn continuing(mut self, conversation: Option<String>) -> Self {
+        self.continues = conversation;
+        self
     }
 
     pub fn send(
@@ -120,6 +152,7 @@ impl Parser {
         history: Option<String>,
     ) -> Actions {
         let mut actions = Actions::default();
+        self.last_message = Some(id);
         (actions.stdin).push(wire::user_message(id, &content, history));
         let turn_id = self.turn(&mut actions).id;
         let item = Item {
@@ -250,7 +283,147 @@ impl Parser {
         let mut actions = Actions::default();
         let request_id = self.request_id();
         actions.stdin.push(wire::rewind(&request_id, message));
+        // Rewinding keeps the goal.
+        if self.goal.is_some() && self.goal_from == Some(message) {
+            self.drop_goal(&mut actions);
+        }
         actions
+    }
+
+    pub fn clear_goal(&mut self) -> Actions {
+        let mut actions = Actions::default();
+        self.drop_goal(&mut actions);
+        actions
+    }
+
+    // Claude takes no command during a turn, which with a goal could go on for hours, so a running
+    // one is stopped. The command waits for that.
+    fn drop_goal(&mut self, actions: &mut Actions) {
+        if self.clearing.is_some() {
+            return;
+        }
+        self.clearing = Some(Clearing::Sent);
+        let clear = ContentBlock::Text {
+            text: "/goal clear".into(),
+        };
+        (actions.stdin).push(wire::user_message(ItemId::generate(), &[clear], None));
+        if self.turn.as_ref().is_some_and(|turn| !turn.interrupted) {
+            actions.stdin.extend(self.interrupt().stdin);
+        }
+        self.set_goal(None, actions);
+    }
+
+    fn set_goal(&mut self, goal: Option<Goal>, actions: &mut Actions) {
+        self.goal = goal;
+        actions.event(ThreadEvent::GoalUpdated {
+            session_id: self.session_id,
+            goal: self.goal.clone(),
+        });
+    }
+
+    // Claude Code's own answer to a command. Whether it's not for the timeline: the goal shows
+    // by itself.
+    fn command_answered(
+        &mut self,
+        message: &wire::AssistantMessage,
+        actions: &mut Actions,
+    ) -> bool {
+        if self.clearing == Some(Clearing::Sent) {
+            self.clearing = Some(Clearing::Answered);
+            return true;
+        }
+        let Some(Block::Text { text }) = message.content.first() else {
+            return false;
+        };
+        match goal::said(text) {
+            Some(Said::Set(condition)) => {
+                self.goal_from = self.last_message;
+                self.set_goal(Some(new_goal(condition, None)), actions);
+                true
+            }
+            Some(Said::Cleared) => {
+                self.set_goal(None, actions);
+                false
+            }
+            None => false,
+        }
+    }
+
+    fn goal_not_met(&mut self, told: &str, actions: &mut Actions) {
+        if self.clearing.is_some() {
+            return;
+        }
+        let Some((condition, reason)) = goal::not_met(told, self.goal.as_ref()) else {
+            return;
+        };
+        let reason = Some(reason.to_owned()).filter(|reason| !reason.is_empty());
+        let same = (self.goal.take()).filter(|goal| goal.condition == condition);
+        let mut goal = same.unwrap_or_else(|| new_goal(condition, None));
+        goal.checks += 1;
+        self.just_checked = true;
+        goal.reason.clone_from(&reason);
+        self.set_goal(Some(goal), actions);
+        let turn_id = self.turn(actions).id;
+        let kind = ItemKind::GoalChecked(GoalCheck {
+            verdict: GoalVerdict::NotMet,
+            reason,
+            duration_ms: None,
+            checks: None,
+        });
+        let item = self.item(turn_id, ItemStatus::Completed, kind);
+        actions.event(ThreadEvent::ItemCompleted(item));
+    }
+
+    fn goal_status(&mut self, status: goal::Status, actions: &mut Actions) {
+        if self.clearing.is_some() {
+            return;
+        }
+        if !status.is_over() {
+            if self.goal.is_none() {
+                self.set_goal(Some(new_goal(&status.condition, status.reason)), actions);
+            }
+            return;
+        }
+        if self.goal.is_none() {
+            return;
+        }
+        self.set_goal(None, actions);
+        let Some(verdict) = status.verdict() else {
+            return;
+        };
+        let kind = ItemKind::GoalChecked(GoalCheck {
+            verdict,
+            reason: status.reason,
+            duration_ms: status.duration_ms,
+            checks: status.iterations,
+        });
+        let turn_id = self.turn.as_ref().map(|turn| turn.id);
+        let item = Item::new(self.session_id, turn_id, ItemStatus::Completed, kind);
+        actions.event(ThreadEvent::ItemCompleted(item));
+    }
+
+    // Claude skips the check while something runs in the background, and ends the turn right after
+    // one if they keep failing without any work in between.
+    fn may_have_met_goal(&self, result: &ResultLine) -> bool {
+        self.goal.is_some()
+            && !self.just_checked
+            && !result.is_error
+            && self.turn.as_ref().is_some_and(|turn| !turn.interrupted)
+            && !self
+                .background
+                .values()
+                .any(|background| background.running)
+    }
+
+    fn look_up_verdict(&self) -> Option<Lookup> {
+        let conversation = self.harness_session_id.clone()?;
+        Some(Lookup::new(goal::verdict(conversation)))
+    }
+
+    fn release(&mut self, actions: &mut Actions) {
+        if let Some(result) = self.held.take() {
+            self.finish_turn(result, actions);
+        }
     }
 
     pub fn set_access(&mut self, access: Access) -> Actions {
@@ -275,6 +448,14 @@ impl Parser {
                 return actions;
             }
         };
+        let idle = match &parsed {
+            Line::System(system) => system.subtype != "init",
+            Line::Attachment { .. } | Line::Other => true,
+            _ => false,
+        };
+        if !idle {
+            self.release(&mut actions);
+        }
         match parsed {
             Line::System(system) => self.system(*system, &mut actions),
             // Subagents' messages come whole (`--forward-subagent-text`).
@@ -286,6 +467,7 @@ impl Parser {
                 message,
                 parent_tool_use_id: Some(parent),
                 error,
+                ..
             } => (self.subagents).assistant(&parent, message, error.is_some(), &mut actions),
             Line::User {
                 message,
@@ -293,14 +475,27 @@ impl Parser {
                 ..
             } => (self.subagents).user(&parent, message.blocks(), &mut actions),
             Line::StreamEvent { event, .. } => self.stream(event, &mut actions),
-            Line::Assistant { message, error, .. } => {
-                self.assistant(message, error.is_some(), &mut actions)
+            Line::Assistant {
+                message,
+                error,
+                local_command_source,
+                ..
+            } => {
+                let own = local_command_source.is_some();
+                if !own || !self.command_answered(&message, &mut actions) {
+                    self.assistant(message, error.is_some(), &mut actions)
+                }
             }
             Line::User {
                 message,
                 is_replay: true,
                 ..
             } => self.replayed(message.content, &mut actions),
+            Line::User {
+                message,
+                goal_not_met: true,
+                ..
+            } => self.goal_not_met(message.text().unwrap_or_default(), &mut actions),
             Line::User { message, .. } => self.user(message.blocks(), &mut actions),
             Line::Result(result) => self.result(result, &mut actions),
             Line::ControlRequest {
@@ -313,6 +508,11 @@ impl Parser {
                 }
             }
             Line::PromptSuggestion { suggestion } => self.suggested(&suggestion, &mut actions),
+            Line::Attachment { attachment } => {
+                if let Some(status) = attachment.goal() {
+                    self.goal_status(status, &mut actions);
+                }
+            }
             Line::Other => tracing::debug!(line, "skipping claude output"),
         }
         actions
@@ -516,6 +716,7 @@ impl Parser {
         match event {
             StreamEvent::MessageStart { message } => {
                 actions.marks.push(Mark::Responding);
+                self.just_checked = false;
                 self.turn(actions).message = Some(message.id);
                 let prompt = message.usage.prompt();
                 if prompt > 0 {
@@ -691,6 +892,29 @@ impl Parser {
             actions.outputs.push(HarnessOutput::Lost);
             return;
         }
+        if (self
+            .clearing
+            .take_if(|clearing| *clearing == Clearing::Answered))
+        .is_some()
+        {
+            return;
+        }
+        if self.may_have_met_goal(&result) {
+            self.held = Some(result);
+            actions.lookup = self.look_up_verdict();
+            if actions.lookup.is_none() {
+                self.release(actions);
+            }
+            return;
+        }
+        // Some errors end the goal too.
+        if self.goal.is_some() && result.is_error {
+            actions.lookup = self.look_up_verdict();
+        }
+        self.finish_turn(result, actions);
+    }
+
+    fn finish_turn(&mut self, result: ResultLine, actions: &mut Actions) {
         let cost_usd = self.turn_cost(&result);
         let Some(turn) = self.turn.take() else {
             return;
@@ -913,6 +1137,20 @@ impl Parser {
 }
 
 impl Protocol for Parser {
+    fn start(&mut self) -> Actions {
+        let continues = self.continues.take();
+        Actions {
+            lookup: continues.map(|conversation| Lookup::new(goal::active(conversation))),
+            ..Actions::default()
+        }
+    }
+
+    fn looked_up(&mut self, found: Option<String>) -> Actions {
+        let mut actions = found.map_or_else(Actions::default, |line| Parser::line(self, &line));
+        self.release(&mut actions);
+        actions
+    }
+
     fn input(&mut self, input: HarnessInput) -> Actions {
         match input {
             HarnessInput::UserMessage {
@@ -928,6 +1166,7 @@ impl Protocol for Parser {
             } => self.resolve(approval_id, decision, answers),
             HarnessInput::Interrupt => self.interrupt(),
             HarnessInput::StopBackground { call } => self.stop_background(call),
+            HarnessInput::ClearGoal => self.clear_goal(),
             HarnessInput::Forget { message } => self.forget(message),
             HarnessInput::SetAccess(access) => self.set_access(access),
             HarnessInput::Stop => Actions::default(),
@@ -944,6 +1183,15 @@ fn resolved(approval_id: ApprovalId, decision: ApprovalDecision) -> ThreadEvent 
         approval_id,
         decision,
         at: Timestamp::now(),
+    }
+}
+
+fn new_goal(condition: &str, reason: Option<String>) -> Goal {
+    Goal {
+        condition: condition.to_owned(),
+        started_at: Timestamp::now(),
+        checks: 0,
+        reason,
     }
 }
 

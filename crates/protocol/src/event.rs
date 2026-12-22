@@ -3,8 +3,8 @@ use serde::{Deserialize, Serialize};
 use crate::{
     ids::{ApprovalId, ItemId, ProjectId, SessionId, ThreadId, Timestamp, TurnId},
     model::{
-        Approval, ApprovalDecision, BackgroundTask, ContextUsage, EndReason, HarnessInfo, Item,
-        Project, Session, Subagent, Thread, TurnOutcome, Usage,
+        Approval, ApprovalDecision, BackgroundTask, ContextUsage, EndReason, Goal, HarnessInfo,
+        Item, Project, Session, Subagent, Thread, TurnOutcome, Usage,
     },
 };
 
@@ -82,6 +82,12 @@ pub enum ThreadEvent {
     // Added in 0.42. It ended, or the agent waits for it again.
     BackgroundFinished {
         call: ItemId,
+    },
+    // Added in 0.43. The conversation's goal as it is now; without one it's over or was cleared.
+    GoalUpdated {
+        session_id: SessionId,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        goal: Option<Goal>,
     },
     #[serde(other)]
     Unknown,

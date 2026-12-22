@@ -1,5 +1,7 @@
 use std::{
     collections::VecDeque,
+    fmt,
+    pin::Pin,
     process::ExitStatus,
     sync::{Arc, Mutex},
     time::Duration,
@@ -10,7 +12,7 @@ use tokio::{
     io::{AsyncBufReadExt, AsyncWriteExt, BufReader, Lines},
     process::{Child, ChildStderr, ChildStdin, ChildStdout},
     sync::mpsc,
-    task::JoinHandle,
+    task::{JoinHandle, JoinSet},
 };
 
 use super::timing::{Mark, Timing};
@@ -30,6 +32,23 @@ pub(super) struct Actions {
     pub(super) crash: Option<String>,
     // For the log.
     pub(super) marks: Vec<Mark>,
+    pub(super) lookup: Option<Lookup>,
+}
+
+// Something the protocol wants read from elsewhere than the CLI's output, which it gets in
+// `looked_up`. It runs beside everything else and goes with the process.
+pub(super) struct Lookup(Pin<Box<dyn Future<Output = Option<String>> + Send>>);
+
+impl Lookup {
+    pub(super) fn new(found: impl Future<Output = Option<String>> + Send + 'static) -> Self {
+        Self(Box::pin(found))
+    }
+}
+
+impl fmt::Debug for Lookup {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("Lookup")
+    }
 }
 
 impl Actions {
@@ -50,6 +69,10 @@ pub(super) trait Protocol: Send + 'static {
     fn input(&mut self, input: HarnessInput) -> Actions;
 
     fn line(&mut self, line: &str) -> Actions;
+
+    fn looked_up(&mut self, _found: Option<String>) -> Actions {
+        Actions::default()
+    }
 }
 
 // The host stopped listening.
@@ -67,6 +90,7 @@ pub(super) struct Process<P> {
     tail: StderrTail,
     input: mpsc::Receiver<HarnessInput>,
     output: mpsc::Sender<HarnessOutput>,
+    lookups: JoinSet<Option<String>>,
 }
 
 impl<P: Protocol> Process<P> {
@@ -93,6 +117,7 @@ impl<P: Protocol> Process<P> {
             tail,
             input: io.input,
             output: io.output,
+            lookups: JoinSet::new(),
         }
     }
 
@@ -116,6 +141,9 @@ impl<P: Protocol> Process<P> {
                         Ok(Some(line)) => self.protocol.line(&line),
                         Ok(None) | Err(_) => break self.exited().await,
                     },
+                    Some(found) = self.lookups.join_next() => {
+                        self.protocol.looked_up(found.ok().flatten())
+                    }
                 };
                 match self.apply(actions).await {
                     Err(Gone) => return,
@@ -132,6 +160,9 @@ impl<P: Protocol> Process<P> {
         self.timing.note(&actions.marks, &actions.outputs);
         for line in actions.stdin {
             self.write(&line).await;
+        }
+        if let Some(Lookup(found)) = actions.lookup {
+            self.lookups.spawn(found);
         }
         for output in actions.outputs {
             self.output.send(output).await.map_err(|_| Gone)?;

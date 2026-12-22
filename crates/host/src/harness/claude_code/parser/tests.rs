@@ -6,6 +6,8 @@ use super::*;
 struct Fixture {
     stdout: &'static str,
     stdin: &'static str,
+    // The line of the session's log Claude's verdict on a goal is in.
+    log: Option<&'static str>,
 }
 
 macro_rules! fixture {
@@ -23,6 +25,7 @@ macro_rules! fixture {
                 $name,
                 ".stdin.jsonl"
             )),
+            log: None,
         }
     };
 }
@@ -37,6 +40,13 @@ const RESUME: Fixture = fixture!("resume");
 const SUBAGENT: Fixture = fixture!("subagent");
 const SUBAGENT_BACKGROUND: Fixture = fixture!("subagent_background");
 const BACKGROUND_COMMAND: Fixture = fixture!("background_command");
+const GOAL: Fixture = Fixture {
+    log: Some(include_str!(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/tests/fixtures/claude_code/goal.log.jsonl"
+    ))),
+    ..fixture!("goal")
+};
 
 // A recording replayed through the parser, playing Kune's side from the recorded stdin.
 struct Replay {
@@ -193,6 +203,10 @@ fn replay(fixture: &Fixture, resume: Option<&str>) -> Replay {
             _ => None,
         });
         outputs.extend(actions.outputs);
+        if actions.lookup.is_some() {
+            let found = parser.looked_up(fixture.log.map(str::to_owned));
+            outputs.extend(found.outputs);
+        }
         if let Some(approval_id) = requested
             && let Some(response) = take("response", value["request_id"].as_str())
         {
@@ -252,6 +266,7 @@ fn labels(outputs: &[HarnessOutput]) -> Vec<String> {
             ItemKind::Error { .. } => "error".into(),
             ItemKind::Compaction(_) => "compaction".into(),
             ItemKind::BackgroundEnded(_) => "background".into(),
+            ItemKind::GoalChecked(check) => format!("goal {:?}", check.verdict),
             ItemKind::Handoff(_) | ItemKind::Unknown => "unknown".into(),
         }
     }
@@ -292,6 +307,7 @@ fn labels(outputs: &[HarnessOutput]) -> Vec<String> {
                 }
                 // Checked in `context_follows_each_api_call`.
                 ThreadEvent::ContextUpdated { .. } => continue,
+                ThreadEvent::GoalUpdated { .. } => "goal".into(),
                 ThreadEvent::SubagentUpdated(subagent) => {
                     format!("subagent {:?}", subagent.status)
                 }
@@ -657,6 +673,211 @@ fn a_background_task_is_listed_and_stopped_by_its_call() {
     let again = labels(&parser.line(&started(true)).outputs);
     assert!(again.contains(&"background started Agent".to_owned()));
     assert!(parser.stop_background(call).stdin[0].contains("t-b"));
+}
+
+fn goals(outputs: &[HarnessOutput]) -> Vec<Option<&Goal>> {
+    (outputs.iter())
+        .filter_map(|output| match output {
+            HarnessOutput::Event(ThreadEvent::GoalUpdated { goal, .. }) => Some(goal.as_ref()),
+            _ => None,
+        })
+        .collect()
+}
+
+fn checks(outputs: &[HarnessOutput]) -> Vec<(Option<TurnId>, &GoalCheck)> {
+    (outputs.iter())
+        .filter_map(|output| match output {
+            HarnessOutput::Event(ThreadEvent::ItemCompleted(item)) => Some(item),
+            _ => None,
+        })
+        .filter_map(|item| match &item.kind {
+            ItemKind::GoalChecked(check) => Some((item.turn_id, check)),
+            _ => None,
+        })
+        .collect()
+}
+
+#[test]
+fn a_goal_is_followed_until_the_log_says_it_is_met() {
+    let replay = replay(&GOAL, None);
+    assert_eq!(
+        replay.outcomes(),
+        [TurnOutcome::Completed, TurnOutcome::Completed]
+    );
+    let [Some(set), Some(checked), None] = goals(&replay.outputs)[..] else {
+        panic!("{:?}", goals(&replay.outputs));
+    };
+    assert!(
+        set.condition
+            .starts_with("The files one.txt and two.txt exist")
+    );
+    assert_eq!((set.checks, &set.reason), (0, &None));
+    assert_eq!((checked.checks, &checked.condition), (1, &set.condition));
+    let reason = checked.reason.as_deref().unwrap();
+    assert!(reason.starts_with("Only one.txt exists"), "{reason}");
+
+    let [(first, not_met), (last, met)] = checks(&replay.outputs)[..] else {
+        panic!("{:?}", checks(&replay.outputs));
+    };
+    assert_eq!(not_met.verdict, GoalVerdict::NotMet);
+    assert_eq!(not_met.reason.as_deref(), Some(reason));
+    assert_eq!(met.verdict, GoalVerdict::Met);
+    assert_eq!((met.checks, met.duration_ms), (Some(2), Some(13411)));
+    assert!(first.is_some() && first == last, "both in the goal's turn");
+    let texts = replay.assistant_texts();
+    assert!(
+        !texts.iter().any(|text| text.starts_with("Goal set")),
+        "{texts:?}"
+    );
+    assert_eq!(
+        texts.last(),
+        Some(&"No goal set. Usage: `/goal <condition>`")
+    );
+}
+
+fn answered(text: &str) -> String {
+    json!({
+        "type": "assistant",
+        "message": { "id": "c", "content": [{ "type": "text", "text": text }] },
+        "local_command_source": "",
+    })
+    .to_string()
+}
+
+fn ended() -> String {
+    json!({ "type": "result", "subtype": "success" }).to_string()
+}
+
+fn logged(status: Value) -> String {
+    let mut attachment = json!({ "type": "goal_status", "condition": "It works" });
+    (attachment.as_object_mut().unwrap()).extend(status.as_object().unwrap().clone());
+    json!({ "type": "attachment", "attachment": attachment }).to_string()
+}
+
+fn text(text: &str) -> Vec<ContentBlock> {
+    vec![ContentBlock::Text { text: text.into() }]
+}
+
+fn pursuing() -> Parser {
+    let mut parser = Parser::new(SessionId::generate(), Some("a".into()));
+    parser.send(ItemId::generate(), text("/goal It works"), None);
+    let set = parser.line(&answered("Goal set: It works"));
+    assert_eq!(goals(&set.outputs).len(), 1);
+    assert_eq!(labels(&set.outputs), ["goal"], "no message");
+    parser
+}
+
+#[test]
+fn a_turn_ends_once_the_goals_verdict_is_known() {
+    let mut parser = pursuing();
+    let held = parser.line(&ended());
+    assert!(held.lookup.is_some() && held.outputs.is_empty());
+    let failed = logged(json!({ "met": false, "failed": true, "reason": "Can't" }));
+    let found = parser.looked_up(Some(failed));
+    assert_eq!(
+        labels(&found.outputs),
+        [
+            "goal",
+            "completed goal Impossible",
+            "turn_completed Completed"
+        ]
+    );
+
+    // Without one the goal goes on.
+    let mut parser = pursuing();
+    parser.line(&ended());
+    let found = parser.looked_up(None);
+    assert_eq!(labels(&found.outputs), ["turn_completed Completed"]);
+    assert!(parser.goal.is_some());
+
+    // Neither does what comes next wait for it.
+    let mut parser = pursuing();
+    parser.line(&ended());
+    let next = json!({
+        "type": "stream_event",
+        "event": { "type": "message_start", "message": { "id": "m" } },
+    });
+    assert_eq!(
+        labels(&parser.line(&next.to_string()).outputs),
+        ["turn_completed Completed", "turn_started"]
+    );
+}
+
+#[test]
+fn a_turn_that_gave_up_on_its_goal_ends_at_once() {
+    let mut parser = pursuing();
+    let told = json!({
+        "type": "user",
+        "message": { "content": [{
+            "type": "text",
+            "text": "Stop hook feedback:\n[It works]: It doesn't.",
+        }] },
+        "goal_not_met": true,
+    });
+    parser.line(&told.to_string());
+    let end = parser.line(&ended());
+    assert!(end.lookup.is_none());
+    assert_eq!(labels(&end.outputs), ["turn_completed Completed"]);
+    assert_eq!(parser.goal.as_ref().unwrap().checks, 1);
+}
+
+#[test]
+fn clearing_a_goal_stops_its_turn_and_shows_nothing_of_the_command() {
+    let mut parser = pursuing();
+    let cleared = parser.clear_goal();
+    assert_eq!(goals(&cleared.outputs), [None]);
+    let [clear, interrupt] = &cleared.stdin[..] else {
+        panic!("{:?}", cleared.stdin);
+    };
+    assert_eq!(json(clear)["message"]["content"][0]["text"], "/goal clear");
+    assert_eq!(json(interrupt)["request"]["subtype"], "interrupt");
+    assert!(parser.clear_goal().stdin.is_empty(), "already on its way");
+
+    let end = parser.line(&ended());
+    assert_eq!(labels(&end.outputs), ["turn_completed Interrupted"]);
+    // The user's next message is sent before Claude gets to the command.
+    parser.send(ItemId::generate(), text("Next"), None);
+    assert!(
+        parser
+            .line(&answered("Goal cleared: It works"))
+            .outputs
+            .is_empty()
+    );
+    assert!(
+        parser.line(&ended()).outputs.is_empty(),
+        "not the message's"
+    );
+    assert_eq!(
+        labels(&parser.line(&ended()).outputs),
+        ["turn_completed Completed"]
+    );
+}
+
+#[test]
+fn a_goal_goes_with_the_message_that_set_it() {
+    let mut parser = pursuing();
+    let message = parser.last_message.unwrap();
+    parser.interrupt();
+    parser.line(&ended());
+    assert_eq!(parser.forget(ItemId::generate()).stdin.len(), 1);
+    let forgotten = parser.forget(message);
+    assert_eq!(forgotten.stdin.len(), 2);
+    assert_eq!(goals(&forgotten.outputs), [None]);
+}
+
+#[test]
+fn a_resumed_conversation_still_has_its_goal() {
+    let mut fresh = Parser::new(SessionId::generate(), None);
+    assert!(fresh.start().lookup.is_none());
+    let mut parser = Parser::new(SessionId::generate(), None).continuing(Some("a".into()));
+    assert!(parser.start().lookup.is_some());
+    let active = logged(json!({ "met": false, "reason": "One fails" }));
+    let found = parser.looked_up(Some(active));
+    let [Some(goal)] = goals(&found.outputs)[..] else {
+        panic!("{:?}", found.outputs);
+    };
+    assert_eq!(goal.condition, "It works");
+    assert_eq!(goal.reason.as_deref(), Some("One fails"));
 }
 
 fn delegating(background: bool) -> Parser {

@@ -29,7 +29,7 @@ use model_picker::ModelPicker;
 use project_picker::ProjectPicker;
 use protocol::{
     Access, Approval, ApprovalDecision, ApprovalId, AttachmentKind, ContentBlock,
-    DEFAULT_THREAD_TITLE, Effort, ErrorCode, FileRoot, ForkedFrom, HarnessId, HarnessInfo,
+    DEFAULT_THREAD_TITLE, Effort, ErrorCode, FileRoot, ForkedFrom, Goal, HarnessId, HarnessInfo,
     HostPath, Item, ItemId, ItemKind, ItemStatus, NewSession, ProjectId, RunConfig, SessionId,
     Skill, SubagentState, Suggestion, Thread, ThreadId, ThreadStatus, Timestamp, ToolCall, TurnId,
     UsageLimit, WorktreeBase, WorktreeOptions,
@@ -59,6 +59,7 @@ use crate::{
     context,
     diagrams::{self, Diagrams},
     drafts::{DraftId, DraftKey, Drafts, Kept, Start},
+    goal::{self, Pursuit},
     motion::{self, Heights, Measured, Motion},
     questions::QuestionForm,
     secret::{SECRET_ICON, SecretForm, save_error},
@@ -242,6 +243,7 @@ struct Steering {
 enum ShelfKey {
     Source,
     Usage,
+    Goal,
     Background,
     Message(usize),
     // An approval, or the offer to compact.
@@ -253,6 +255,7 @@ impl ShelfKey {
         match self {
             Self::Source => "shelf-source".into(),
             Self::Usage => "shelf-usage".into(),
+            Self::Goal => "shelf-goal".into(),
             Self::Background => "shelf-background".into(),
             Self::Message(id) => ("shelf-message", id).into(),
             Self::Card => "shelf-card".into(),
@@ -271,6 +274,10 @@ enum ShelfRow {
     Usage {
         harness: HarnessId,
         limit: UsageLimit,
+    },
+    Goal {
+        goal: Goal,
+        pursuit: Pursuit,
     },
     Background,
     // Waiting for the agent's turn to end, or steered into it.
@@ -541,6 +548,8 @@ pub struct ThreadView {
     dismissed_suggestion: Option<TurnId>,
     // The cache expiry that compacting was last offered for, once answered or written past.
     dismissed_compaction: Option<Timestamp>,
+    goal_open: bool,
+    goal_fold: Presence,
     background_open: bool,
     background_fold: Presence,
     background_tasks: Rows<ItemId, Running>,
@@ -817,6 +826,8 @@ impl ThreadView {
             prompting: (PLACEHOLDER.into(), None),
             dismissed_suggestion: None,
             dismissed_compaction: None,
+            goal_open: false,
+            goal_fold: Presence::with_timing(SHELF_MOTION, SHELF_MOTION, ease_out_cubic),
             background_open: false,
             background_fold: Presence::with_timing(SHELF_MOTION, SHELF_MOTION, ease_out_cubic),
             background_tasks: Rows::default(),
@@ -1607,6 +1618,11 @@ impl ThreadView {
             .map(|message| message.created_at);
         let listed = self.background_open
             && (self.store()).is_some_and(|store| !store.read(cx).background().is_empty());
+        // Without a turn, only one that waits shows a time.
+        let waits = self.goal_row(cx).is_some_and(
+            |row| matches!(row, ShelfRow::Goal { pursuit, .. } if pursuit == Pursuit::Waiting),
+        );
+        let listed = listed || waits;
         if running.is_none() && starting.is_none() && !listed && self.working(cx).is_empty() {
             self.ticker = None;
         } else if self.ticker.is_none() {
@@ -1831,6 +1847,17 @@ impl ThreadView {
     // turn, or put first in the queue and the turn stopped.
     fn send(&mut self, cx: &mut Context<Self>) {
         if !self.can_send(cx) {
+            return;
+        }
+        // As a message it would wait for the turn, which goes on until the goal is met.
+        let has_goal = (self.store()).is_some_and(|store| store.read(cx).goal().is_some());
+        if has_goal
+            && self.attachments.is_empty()
+            && commands::clears_goal(self.composer.read(cx).value().trim())
+        {
+            self.take_outgoing(cx);
+            self.clear_goal(cx);
+            cx.notify();
             return;
         }
         self.queue_held = false;
@@ -2191,6 +2218,7 @@ impl ThreadView {
             .map(|row| (ShelfKey::Source, row))
             .into_iter())
         .chain(self.usage_row(cx).map(|row| (ShelfKey::Usage, row)))
+        .chain(self.goal_row(cx).map(|row| (ShelfKey::Goal, row)))
         .chain(background.then_some((ShelfKey::Background, ShelfRow::Background)))
         .chain(self.message_rows(cx))
         .chain(card.map(|row| (ShelfKey::Card, row)))
@@ -2213,6 +2241,17 @@ impl ThreadView {
             label,
             removable: self.can_move(),
         })
+    }
+
+    fn goal_row(&self, cx: &App) -> Option<ShelfRow> {
+        let store = self.store()?.read(cx);
+        let goal = store.goal()?.clone();
+        let pursuit = match self.agent_working(cx) {
+            true => Pursuit::Working,
+            false if !store.background().is_empty() => Pursuit::Waiting,
+            false => Pursuit::Paused,
+        };
+        Some(ShelfRow::Goal { goal, pursuit })
     }
 
     // Only informs: messages can still be sent.
@@ -2346,6 +2385,28 @@ impl ThreadView {
                 .children(steer)
                 .child(remove),
         )
+    }
+
+    pub(crate) fn toggle_goal(&mut self, cx: &mut Context<Self>) {
+        self.goal_open = !self.goal_open;
+        cx.notify();
+    }
+
+    pub(crate) fn clear_goal(&mut self, cx: &mut Context<Self>) {
+        let Some(thread_id) = self.thread_id() else {
+            return;
+        };
+        let cleared = self.client.clear_goal(thread_id, cx);
+        cx.spawn(async move |this, cx| {
+            if let Err(err) = cleared.await {
+                this.update(cx, |this, cx| {
+                    this.error = Some(format!("Couldn't clear the goal: {err}").into());
+                    cx.notify();
+                })
+                .ok();
+            }
+        })
+        .detach();
     }
 
     fn background_item(&mut self, window: &mut Window, cx: &mut Context<Self>) -> ShelfItem {
@@ -4356,6 +4417,10 @@ impl ThreadView {
         rows.sync(now, ready, window, cx);
         let find = |key| rows.iter().find(|row| row.key == key);
 
+        if find(ShelfKey::Goal).is_none() {
+            self.goal_open = false;
+            self.goal_fold.snap(false);
+        }
         if find(ShelfKey::Background).is_none() {
             self.background_tasks = Rows::default();
         }
@@ -4381,6 +4446,11 @@ impl ThreadView {
                 ShelfRow::Source { label, removable } => Self::source_item(label, *removable, cx),
                 ShelfRow::Usage { harness, limit } => {
                     self.usage_item(harness.clone(), limit.clone(), cx)
+                }
+                ShelfRow::Goal { goal, pursuit } => {
+                    let shown = self.goal_fold.step(self.goal_open, window, cx);
+                    let elapsed = self.chat_layout.show_elapsed_time;
+                    goal::item(goal, *pursuit, self.goal_open, shown, elapsed, cx)
                 }
                 ShelfRow::Background => self.background_item(window, cx),
                 ShelfRow::Message { preview, buttons } => {

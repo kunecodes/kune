@@ -62,6 +62,9 @@ const IGNORED: &[(&str, Test)] = &[
     ("the_real_cli_suggests_a_prompt", || {
         Box::pin(the_real_cli_suggests_a_prompt())
     }),
+    ("the_real_cli_reaches_and_clears_a_goal", || {
+        Box::pin(the_real_cli_reaches_and_clears_a_goal())
+    }),
     ("the_real_cli_answers_and_stops", || {
         Box::pin(the_real_cli_answers_and_stops())
     }),
@@ -668,6 +671,61 @@ async fn the_real_cli_suggests_a_prompt() {
         }
     }
     panic!("no suggestion in seven turns");
+}
+
+async fn the_real_cli_reaches_and_clears_a_goal() {
+    let dir = tempfile::tempdir().unwrap();
+    let options = StartOptions {
+        config: RunConfig {
+            model: Some("claude-haiku-5-5".into()),
+            ..RunConfig::default()
+        },
+        ..options(dir.path())
+    };
+    let mut session = ClaudeCode::new(None).start(options).unwrap();
+    let goals = |outputs: &[HarnessOutput]| -> Vec<bool> {
+        (outputs.iter())
+            .filter_map(|output| match output {
+                HarnessOutput::Event(ThreadEvent::GoalUpdated { goal, .. }) => Some(goal.is_some()),
+                _ => None,
+            })
+            .collect()
+    };
+    let goal = message("/goal You have said the word banana.");
+    session.input.send(goal).await.unwrap();
+    let outputs = until(&mut session.output, turn_completed).await;
+    assert_eq!(goals(&outputs), [true, false]);
+    assert!(outputs.iter().any(|output| matches!(
+        output,
+        HarnessOutput::Event(ThreadEvent::ItemCompleted(item))
+            if matches!(&item.kind, ItemKind::GoalChecked(check) if check.reason.is_some())
+    )));
+
+    let goal = message("/goal Count to 500, one number per reply, as text and without tools.");
+    session.input.send(goal).await.unwrap();
+    let set = |output: &HarnessOutput| {
+        matches!(
+            output,
+            HarnessOutput::Event(ThreadEvent::GoalUpdated { .. })
+        )
+    };
+    until(&mut session.output, set).await;
+    session.input.send(HarnessInput::ClearGoal).await.unwrap();
+    let outputs = until(&mut session.output, turn_completed).await;
+    assert_eq!(goals(&outputs).last(), Some(&false));
+
+    let next = message("Reply with exactly the word: ok");
+    session.input.send(next).await.unwrap();
+    let outputs = until(&mut session.output, turn_completed).await;
+    assert!(goals(&outputs).is_empty());
+    let said = outputs.iter().any(|output| {
+        matches!(
+            output,
+            HarnessOutput::Event(ThreadEvent::ItemCompleted(item))
+                if matches!(&item.kind, ItemKind::AssistantMessage { text } if text.contains("ok"))
+        )
+    });
+    assert!(said, "{outputs:?}");
 }
 
 async fn the_real_cli_hands_conversations_over() {

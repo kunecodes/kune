@@ -5,9 +5,9 @@ use std::time::Duration;
 use common::*;
 use host::{FakeHarness, Harness, Host};
 use protocol::{
-    Command, ContextUsage, EndReason, ErrorCode, HarnessId, Hidden, HostEvent, HostMessage,
-    ItemKind, ItemStatus, ProjectId, Reply, RunConfig, Seq, Skill, SkillScope, ThreadEvent,
-    ThreadId, ThreadState, ThreadStatus, TurnOutcome,
+    Command, ContextUsage, EndReason, ErrorCode, GoalVerdict, HarnessId, Hidden, HostEvent,
+    HostMessage, ItemKind, ItemStatus, ProjectId, Reply, RunConfig, Seq, Skill, SkillScope,
+    ThreadEvent, ThreadId, ThreadState, ThreadStatus, TurnOutcome,
 };
 use tempfile::TempDir;
 
@@ -507,6 +507,75 @@ fn interrupt(thread_id: ThreadId, take_back: bool) -> Command {
         thread_id,
         take_back,
     }
+}
+
+#[tokio::test]
+async fn a_goal_lasts_until_it_is_met_or_cleared() {
+    let (_dir, host) = start_with(|config| config.harness(FakeHarness::new()));
+    let mut client = Client::connect(&host).await;
+    let (_root, thread) = fake_thread(&mut client).await;
+    client.subscribe_thread(thread.id, None).await;
+    let mut state = client.thread_snapshot().await;
+    let clear = || Command::ClearGoal {
+        thread_id: thread.id,
+    };
+    client.ok(clear()).await.unwrap();
+    assert!(state.sessions.is_empty(), "nothing to clear");
+
+    client
+        .send_message(thread.id, "/goal It works")
+        .await
+        .unwrap();
+    client.follow(&mut state, |s| s.goal.is_some()).await;
+    let done = |s: &ThreadState| !s.items.is_empty() && s.active_turn.is_none();
+    client.follow(&mut state, done).await;
+    assert_eq!(state.goal, None);
+    let verdicts: Vec<_> = (state.items.iter())
+        .filter_map(|item| match &item.kind {
+            ItemKind::GoalChecked(check) => Some(check.verdict),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(verdicts, [GoalVerdict::NotMet, GoalVerdict::Met]);
+}
+
+#[tokio::test]
+async fn clearing_a_goal_stops_its_turn_or_starts_a_session_for_it() {
+    let (_dir, host) = start_with(|config| config.harness(FakeHarness::new().holding()));
+    let mut client = Client::connect(&host).await;
+    let (_root, thread) = fake_thread(&mut client).await;
+    client.subscribe_thread(thread.id, None).await;
+    let mut state = client.thread_snapshot().await;
+    let clear = || Command::ClearGoal {
+        thread_id: thread.id,
+    };
+    let working = |s: &ThreadState| s.goal.is_some() && s.active_turn.is_some();
+
+    client
+        .send_message(thread.id, "/goal It works")
+        .await
+        .unwrap();
+    client.follow(&mut state, working).await;
+    client.ok(clear()).await.unwrap();
+    client.follow(&mut state, |s| s.active_turn.is_none()).await;
+    assert_eq!(state.goal, None);
+
+    // An interrupt keeps it, and so does the session's end.
+    client.send_message(thread.id, "/goal Again").await.unwrap();
+    client.follow(&mut state, working).await;
+    client.ok(interrupt(thread.id, false)).await.unwrap();
+    client.follow(&mut state, |s| s.active_turn.is_none()).await;
+    let stop = Command::StopThread {
+        thread_id: thread.id,
+    };
+    client.ok(stop).await.unwrap();
+    client
+        .follow(&mut state, |s| s.sessions[0].ended_at.is_some())
+        .await;
+    assert_eq!(state.goal.as_ref().unwrap().condition, "Again");
+    client.ok(clear()).await.unwrap();
+    client.follow(&mut state, |s| s.goal.is_none()).await;
+    assert_eq!(state.sessions.len(), 2);
 }
 
 #[tokio::test]

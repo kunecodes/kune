@@ -22,8 +22,17 @@ const COMPACT: SlashCommand = SlashCommand {
     needs_conversation: true,
 };
 
+const GOAL: SlashCommand = SlashCommand {
+    name: "goal",
+    description: "Keep working until what you describe is true",
+    icon: IconName::Target,
+    title: "Goal",
+    needs_conversation: false,
+};
+
 const CLAUDE_CODE: &[SlashCommand] = &[
     COMPACT,
+    GOAL,
     SlashCommand {
         name: "init",
         description: "Write a CLAUDE.md guide for this project",
@@ -104,6 +113,17 @@ pub(crate) fn leading_for(harness: &HarnessId, text: &str) -> Option<(Range<usiz
     Some((0..1 + name.len(), *command))
 }
 
+// A message that gives up the goal, in any of the words Claude Code takes for it.
+pub(crate) fn clears_goal(text: &str) -> bool {
+    let word = (leading(text)).filter(|(_, command)| *command == GOAL);
+    word.is_some_and(|(range, _)| {
+        matches!(
+            text[range.end..].trim().to_lowercase().as_str(),
+            "clear" | "stop" | "off" | "reset" | "none" | "cancel"
+        )
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -117,8 +137,11 @@ mod tests {
         };
         let reviews = ["code-review", "simplify", "security-review"];
         let claude = |conversation| names(HarnessId::CLAUDE_CODE, conversation);
-        assert_eq!(claude(true), [&["compact", "init"][..], &reviews].concat());
-        assert_eq!(claude(false), [&["init"][..], &reviews].concat());
+        assert_eq!(
+            claude(true),
+            [&["compact", "goal", "init"][..], &reviews].concat()
+        );
+        assert_eq!(claude(false), [&["goal", "init"][..], &reviews].concat());
         assert_eq!(names(HarnessId::CODEX, true), ["compact", "init", "review"]);
         assert_eq!(names(HarnessId::CODEX, false), ["init", "review"]);
         assert!(names(HarnessId::RAW_PTY, true).is_empty());
@@ -135,6 +158,16 @@ mod tests {
         assert_eq!(leading("/usr/bin"), None);
         assert_eq!(leading("see /compact"), None);
         assert_eq!(leading("/review auth"), Some((0..7, "review")));
+    }
+
+    #[test]
+    fn a_goal_is_cleared_by_a_word_of_its_own() {
+        assert!(clears_goal("/goal clear"));
+        assert!(clears_goal("/goal  Stop "));
+        assert!(!clears_goal("/goal"));
+        assert!(!clears_goal("/goal clear the build warnings"));
+        assert!(!clears_goal("clear"));
+        assert!(!clears_goal("/compact clear"));
     }
 
     #[test]

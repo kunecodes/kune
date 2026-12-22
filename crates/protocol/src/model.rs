@@ -899,6 +899,8 @@ pub enum ItemKind {
     // Added in 0.41. Something the agent left running in the background came to its end, which
     // the item's status tells. Outside any turn if none was running.
     BackgroundEnded(BackgroundEnded),
+    // Added in 0.43. The thread's goal was checked. Outside any turn if none was running.
+    GoalChecked(GoalCheck),
     #[serde(other)]
     Unknown,
 }
@@ -924,6 +926,43 @@ pub struct BackgroundTask {
     pub label: String,
     pub tool: ToolKind,
     pub started_at: Timestamp,
+}
+
+// Added in 0.43. What the agent works towards, turn after turn, until a check finds it met.
+#[derive(Clone, PartialEq, Eq, Debug, Serialize, Deserialize)]
+pub struct Goal {
+    pub condition: String,
+    pub started_at: Timestamp,
+    // How often it was found not to be met yet.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub checks: u32,
+    // Why, the last time.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
+}
+
+#[derive(Clone, PartialEq, Eq, Debug, Serialize, Deserialize)]
+pub struct GoalCheck {
+    pub verdict: GoalVerdict,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
+    // Of the whole goal, once it's over.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub duration_ms: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub checks: Option<u32>,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum GoalVerdict {
+    // The agent goes on.
+    NotMet,
+    Met,
+    // It can't be met, so the agent gave it up.
+    Impossible,
+    #[serde(other)]
+    Unknown,
 }
 
 #[derive(Clone, PartialEq, Eq, Debug, Serialize, Deserialize)]

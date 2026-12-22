@@ -1566,7 +1566,8 @@ impl Protocol for Parser {
                 decision,
                 answers,
             } => self.resolve(approval_id, decision, answers),
-            HarnessInput::Stop => Actions::default(),
+            // It reports no goals yet.
+            HarnessInput::ClearGoal | HarnessInput::Stop => Actions::default(),
         }
     }
 

@@ -175,6 +175,10 @@ pub enum Command {
         thread_id: ThreadId,
         call: ItemId,
     },
+    // Added in 0.43. Gives up the thread's goal, and stops the turn working on it. Safe to repeat.
+    ClearGoal {
+        thread_id: ThreadId,
+    },
     ResolveApproval {
         thread_id: ThreadId,
         approval_id: ApprovalId,

@@ -537,6 +537,10 @@ impl Client {
         self.request_as(Command::StopBackground { thread_id, call }, cx, ok)
     }
 
+    pub fn clear_goal(&self, thread_id: ThreadId, cx: &App) -> Task<Result<(), ClientError>> {
+        self.request_as(Command::ClearGoal { thread_id }, cx, ok)
+    }
+
     pub fn stop_thread(&self, thread_id: ThreadId, cx: &App) -> Task<Result<(), ClientError>> {
         self.request_as(Command::StopThread { thread_id }, cx, ok)
     }
