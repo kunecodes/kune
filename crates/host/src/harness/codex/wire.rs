@@ -1,6 +1,8 @@
 use protocol::{AttachmentKind, ContentBlock, Effort};
 use serde_json::{Value, json};
 
+use crate::secrets;
+
 // JSON-RPC's "method not found", for server requests Kune doesn't handle.
 pub(super) const METHOD_NOT_FOUND: i64 = -32601;
 
@@ -60,6 +62,7 @@ pub(super) fn user_input(content: &[ContentBlock]) -> Vec<Value> {
             }
             ContentBlock::FileRef { path } => text.push_str(&format!("@{path}")),
             ContentBlock::Skill { name } => text.push_str(&format!("${name}")),
+            ContentBlock::Secret { name, .. } => text.push_str(&format!("@{name}")),
             ContentBlock::Attachment(attachment) => {
                 if attachment.kind == AttachmentKind::Image {
                     let path = attachment.path.to_string();
@@ -78,6 +81,9 @@ pub(super) fn user_input(content: &[ContentBlock]) -> Vec<Value> {
             text.push_str("\n\n");
         }
         text.push_str(&format!("Attached files:\n{}", listed.join("\n")));
+    }
+    if let Some(note) = secrets::note(content) {
+        text.push_str(&format!("\n\n{note}"));
     }
     let mut input = Vec::new();
     if !text.is_empty() {
@@ -128,6 +134,18 @@ mod tests {
                 json!({ "type": "localImage", "path": "/tmp/attachments/shot.png" }),
             ]
         );
+    }
+
+    #[test]
+    fn a_secret_goes_as_its_name_and_where_its_value_is() {
+        let content = [ContentBlock::Secret {
+            name: "TOKEN".into(),
+            path: Some("/data/secret-TOKEN".into()),
+        }];
+        let input = user_input(&content);
+        let text = input[0]["text"].as_str().unwrap();
+        assert!(text.starts_with("@TOKEN\n\nSecrets"), "{text}");
+        assert!(text.contains("- @TOKEN: /data/secret-TOKEN\n"), "{text}");
     }
 
     #[test]

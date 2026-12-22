@@ -32,6 +32,8 @@ pub(crate) fn check(caller: Caller, command: &Command) -> Result<(), HostError> 
         | Command::RenameProject { .. }
         | Command::SetProjectIcon { .. }
         | Command::GetProjectIcon { .. }
+        | Command::SaveSecret { .. }
+        | Command::RemoveSecret { .. }
         | Command::CreateThread { .. }
         | Command::SetThreadConfig { .. }
         | Command::SetThreadHarness { .. }
@@ -48,6 +50,7 @@ pub(crate) fn check(caller: Caller, command: &Command) -> Result<(), HostError> 
         | Command::StopThread { .. }
         | Command::ResolveApproval { .. }
         | Command::ProvideSecret { .. }
+        | Command::ProvideSavedSecret { .. }
         | Command::ListHarnesses
         | Command::UploadAttachment { .. }
         | Command::GetAttachment { .. }
@@ -113,6 +116,16 @@ mod tests {
                 icon: None,
             },
             Command::GetProjectIcon { project_id },
+            Command::SaveSecret {
+                project_id,
+                name: "TOKEN".into(),
+                secret: Secret("s".into()),
+                replace: false,
+            },
+            Command::RemoveSecret {
+                project_id,
+                name: "TOKEN".into(),
+            },
             Command::CreateThread {
                 project_id,
                 harness: harness.clone(),
@@ -195,6 +208,11 @@ mod tests {
                 thread_id,
                 approval_id: ApprovalId::generate(),
                 secret: Secret("s".into()),
+            },
+            Command::ProvideSavedSecret {
+                thread_id,
+                approval_id: ApprovalId::generate(),
+                name: "TOKEN".into(),
             },
             Command::ListHarnesses,
             Command::UploadAttachment {

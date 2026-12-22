@@ -32,6 +32,7 @@ use crate::{
     blocks::{Block, Fold, Folds, RunKind, is_plumbing},
     context,
     motion::{self, Heights, Measured, Motion},
+    secret::SECRET_ICON,
     status,
     thread_view::OpenDiff,
     tools::{self, Change},
@@ -2008,10 +2009,17 @@ pub(crate) fn user_text(content: &[ContentBlock]) -> String {
     message_text(content, |_, _| {})
 }
 
-// `mention` gets each file's (`@`) and skill's (`$`) range in the text.
+#[derive(Clone, Copy)]
+enum Mention {
+    File,
+    Skill,
+    Secret,
+}
+
+// `mention` gets each one's range in the text.
 fn message_text(
     content: &[ContentBlock],
-    mut mention: impl FnMut(std::ops::Range<usize>, char),
+    mut mention: impl FnMut(std::ops::Range<usize>, Mention),
 ) -> String {
     let mut text = String::new();
     let mut separate = false;
@@ -2021,14 +2029,21 @@ fn message_text(
                 let start = text.len();
                 text.push('@');
                 text.push_str(path.as_str());
-                mention(start..text.len(), '@');
+                mention(start..text.len(), Mention::File);
+                separate = false;
+            }
+            ContentBlock::Secret { name, .. } => {
+                let start = text.len();
+                text.push('@');
+                text.push_str(name);
+                mention(start..text.len(), Mention::Secret);
                 separate = false;
             }
             ContentBlock::Skill { name } => {
                 let start = text.len();
                 text.push('$');
                 text.push_str(name);
-                mention(start..text.len(), '$');
+                mention(start..text.len(), Mention::Skill);
                 separate = false;
             }
             ContentBlock::Text { .. } | ContentBlock::Image { .. } => {
@@ -2050,10 +2065,11 @@ fn message_text(
 
 pub(crate) fn message_pills(content: &[ContentBlock]) -> (String, Vec<ui::Pill>) {
     let mut ranges = Vec::new();
-    let mut skills = Vec::new();
-    let text = message_text(content, |range, sigil| match sigil {
-        '$' => skills.push(range),
-        _ => ranges.push(range),
+    let mut named = Vec::new();
+    let text = message_text(content, |range, mention| match mention {
+        Mention::File => ranges.push(range),
+        Mention::Skill => named.push((range, crate::commands::SKILL_ICON)),
+        Mention::Secret => named.push((range, SECRET_ICON)),
     });
     // Older messages stored mentions as plain text with no file boundaries.
     if ranges.is_empty() {
@@ -2076,9 +2092,9 @@ pub(crate) fn message_pills(content: &[ContentBlock]) -> (String, Vec<ui::Pill>)
     }
     let command = crate::commands::leading(&text)
         .map(|(range, command)| ui::Pill::new(range, command.name, command.icon));
-    let skills = skills.into_iter().map(|range| {
+    let named = named.into_iter().map(|(range, icon)| {
         let name = text[range.start + 1..range.end].to_owned();
-        ui::Pill::new(range, name, crate::commands::SKILL_ICON)
+        ui::Pill::new(range, name, icon)
     });
     let files = ranges.into_iter().filter_map(|range| {
         let path = &text[range.start + 1..range.end];
@@ -2092,7 +2108,7 @@ pub(crate) fn message_pills(content: &[ContentBlock]) -> (String, Vec<ui::Pill>)
             assets::file_icon(name, false),
         ))
     });
-    let mut pills: Vec<ui::Pill> = command.into_iter().chain(files).chain(skills).collect();
+    let mut pills: Vec<ui::Pill> = command.into_iter().chain(files).chain(named).collect();
     pills.sort_by_key(|pill| pill.range().start);
     (text, pills)
 }
@@ -2421,6 +2437,23 @@ mod tests {
         assert_eq!(text, "Check @my project/README, then @lib.rs.");
         assert_eq!(user_text(&content), text);
         assert_eq!(pills.len(), 2);
+    }
+
+    #[test]
+    fn a_secret_is_a_pill_with_a_key() {
+        let content = [
+            ContentBlock::Text {
+                text: "Deploy with ".into(),
+            },
+            ContentBlock::Secret {
+                name: "TOKEN".into(),
+                path: Some("/data/secret-TOKEN".into()),
+            },
+        ];
+        let (text, pills) = message_pills(&content);
+        assert_eq!(text, "Deploy with @TOKEN");
+        assert_eq!(pills.len(), 1);
+        assert_eq!(pills[0].icon(), SECRET_ICON.into());
     }
 
     #[test]

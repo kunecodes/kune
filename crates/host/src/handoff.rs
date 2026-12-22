@@ -407,6 +407,7 @@ fn tool_text(call: &ToolCall, status: ItemStatus) -> String {
 fn user_text(content: &[ContentBlock]) -> String {
     let mut text = String::new();
     let mut attached = Vec::new();
+    let mut secrets = Vec::new();
     let mut after_text = false;
     for block in content {
         let is_text = matches!(block, ContentBlock::Text { .. });
@@ -423,6 +424,10 @@ fn user_text(content: &[ContentBlock]) -> String {
             ContentBlock::Skill { name } => {
                 let _ = write!(text, "/{name}");
             }
+            ContentBlock::Secret { name, path } => {
+                let _ = write!(text, "@{name}");
+                secrets.extend(path.as_ref().map(|path| (name.as_str(), path)));
+            }
             ContentBlock::Image { .. } => text.push_str("[image]"),
             ContentBlock::Attachment(attachment) => {
                 attached.push((attachment.name.as_str(), &attachment.path));
@@ -434,6 +439,13 @@ fn user_text(content: &[ContentBlock]) -> String {
     let mut text = text.trim().to_owned();
     for (name, path) in attached {
         let _ = attachment_line(&mut text, name, path);
+    }
+    for (name, path) in secrets {
+        let _ = write!(
+            text,
+            "\n[secret @{name}, its value in the private file {path}: only use it inside \
+             commands, never print it]"
+        );
     }
     text
 }

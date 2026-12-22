@@ -120,7 +120,8 @@ const TOOLS: &[Tool] = &[
             never read the file on its own, and never write the value into the project: anything \
             you print ends up in the transcript. If a sandbox keeps a command from reading the \
             file, ask to run that command outside it. It's one line of text. The file is deleted \
-            when your session ends, so call this again if it's gone. Fails if the user declines \
+            when your session ends, unless the user saved it to the project, so call this again \
+            if it's gone. Fails if the user declines \
             or doesn't answer in time; don't ask again unless they say so.",
         input_schema: request_secret_schema,
         read_only: false,
@@ -851,6 +852,8 @@ fn user_text(content: &[ContentBlock]) -> String {
             }
             ContentBlock::FileRef { path } => text.push_str(&format!("@{path}")),
             ContentBlock::Skill { name } => text.push_str(&format!("[skill: {name}]")),
+            // Not where its value is: that's for the agent it was given to.
+            ContentBlock::Secret { name, .. } => text.push_str(&format!("[secret: {name}]")),
             ContentBlock::Image { .. } => text.push_str("[image]"),
             ContentBlock::Attachment(attachment) => {
                 text.push_str(&format!("[attachment: {}]", attachment.name));

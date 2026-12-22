@@ -19,9 +19,13 @@ use ui::{
 use crate::{
     commands::{SKILL_ICON, SlashCommand},
     composer::SHELF_TUCK,
+    secret::SECRET_ICON,
 };
 
-const TABS: [&str; 2] = ["All", "Files"];
+const TABS: [&str; 3] = ["All", "Files", "Secrets"];
+const ALL: usize = 0;
+const FILES: usize = 1;
+const SECRETS: usize = 2;
 // Typing pauses this long before a search goes to the host; an empty one goes at once.
 const SEARCH_DELAY: Duration = Duration::from_millis(140);
 const RESIZE: Duration = Duration::from_millis(200);
@@ -94,6 +98,7 @@ impl Kind {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum Entry {
     File(String),
+    Secret(String),
     Command(SlashCommand),
     Skill(Skill),
 }
@@ -102,6 +107,7 @@ impl Entry {
     fn name(&self) -> &str {
         match self {
             Entry::File(path) => path.rsplit('/').next().unwrap_or(path),
+            Entry::Secret(name) => name,
             Entry::Command(command) => command.name,
             Entry::Skill(skill) => &skill.name,
         }
@@ -109,7 +115,7 @@ impl Entry {
 
     fn description(&self) -> Option<&str> {
         match self {
-            Entry::File(_) => None,
+            Entry::File(_) | Entry::Secret(_) => None,
             Entry::Command(command) => Some(command.description),
             Entry::Skill(skill) => skill.description.as_deref(),
         }
@@ -119,7 +125,7 @@ impl Entry {
     fn origin(&self) -> Option<&str> {
         match self {
             Entry::File(path) => path.rsplit_once('/').map(|(folder, _)| folder),
-            Entry::Command(_) => None,
+            Entry::Secret(_) | Entry::Command(_) => None,
             Entry::Skill(skill) => match skill.scope {
                 SkillScope::User => Some("Personal"),
                 SkillScope::Project => Some("Project"),
@@ -141,6 +147,19 @@ fn matching(entries: &[Entry], query: &str) -> Vec<Entry> {
         .partition(|entry| entry.name().to_lowercase().starts_with(&query));
     starts.extend(contains);
     starts.into_iter().cloned().collect()
+}
+
+// Only at the start of the name or one of its words: a file is usually what's searched for, and
+// secrets come before those.
+fn matching_secrets(secrets: &[String], query: &str) -> Vec<Entry> {
+    let query = query.to_uppercase();
+    let (mut starts, words): (Vec<_>, Vec<_>) = (secrets.iter())
+        .filter(|name| {
+            name.starts_with(&query) || name.split('_').any(|word| word.starts_with(&query))
+        })
+        .partition(|name| name.starts_with(&query));
+    starts.extend(words);
+    starts.into_iter().cloned().map(Entry::Secret).collect()
 }
 
 // Put `entry` in place of `range`, which is what was typed for it.
@@ -168,6 +187,11 @@ pub(crate) struct ComposerMenu {
     files: Option<(Client, FileRoot)>,
     // Every command or skill; files are searched on the host.
     all: Vec<Entry>,
+    // The names of the project's.
+    secrets: Vec<String>,
+    // The files the last search found, on whichever tab.
+    found: Vec<Entry>,
+    // What's listed; secrets come before files.
     matches: Vec<Entry>,
     load: Load,
     truncated: bool,
@@ -208,6 +232,8 @@ impl ComposerMenu {
             query: String::new(),
             files: None,
             all: Vec::new(),
+            secrets: Vec::new(),
+            found: Vec::new(),
             matches: Vec::new(),
             load: Load::Ready,
             truncated: false,
@@ -228,15 +254,16 @@ impl ComposerMenu {
         &mut self,
         at: usize,
         files: Option<(Client, FileRoot)>,
+        secrets: Vec<String>,
         cx: &mut Context<Self>,
     ) {
         self.open(Kind::Mentions, at);
         self.files = files;
-        if self.files.is_some() {
-            self.search(cx);
-        } else {
+        self.secrets = secrets;
+        if self.files.is_none() {
             self.load = Load::Failed("Project unavailable".into());
         }
+        self.search(cx);
         self.sync(cx);
     }
 
@@ -287,13 +314,15 @@ impl ComposerMenu {
         self.query.clear();
         self.files = None;
         self.all.clear();
+        self.secrets.clear();
+        self.found.clear();
         self.matches.clear();
         self.load = Load::Loading;
         self.truncated = false;
         self.incomplete = false;
         self.fruitless = None;
         self.task = None;
-        self.tab = 0;
+        self.tab = ALL;
         self.rewind();
     }
 
@@ -343,6 +372,9 @@ impl ComposerMenu {
     }
 
     fn called(&self, name: &str) -> Option<Entry> {
+        if self.secrets.iter().any(|secret| secret == name) {
+            return Some(Entry::Secret(name.to_owned()));
+        }
         let mut called = (self.matches.iter()).filter(|entry| entry.is_called(name));
         let entry = called.next()?;
         (called.next().is_none() && !self.truncated).then(|| entry.clone())
@@ -361,13 +393,52 @@ impl ComposerMenu {
         cx.notify();
     }
 
-    fn search(&mut self, cx: &mut Context<Self>) {
-        let Some((client, root)) = self.files.clone() else {
-            return cx.notify();
+    fn show_mentions(&mut self) {
+        self.matches = match self.tab {
+            FILES => Vec::new(),
+            _ => matching_secrets(&self.secrets, &self.query),
         };
-        self.pending_steps = 0;
-        self.pending_pick = false;
+        if self.tab != SECRETS {
+            self.matches.extend(self.found.iter().cloned());
+        }
+    }
+
+    // Secrets are here already, so only the tabs with files wait for the search.
+    fn is_waiting(&self) -> bool {
+        self.task.is_some() && !(self.kind == Kind::Mentions && self.tab == SECRETS)
+    }
+
+    // How many of the listed are secrets, when files can follow them: both get a heading then.
+    fn headed_secrets(&self) -> Option<usize> {
+        let secrets = (self.matches.iter())
+            .take_while(|entry| matches!(entry, Entry::Secret(_)))
+            .count();
+        (self.tab == ALL && secrets > 0).then_some(secrets)
+    }
+
+    // Where an entry is in the list, among the headings.
+    fn line_of(&self, ix: usize) -> usize {
+        match self.headed_secrets() {
+            Some(secrets) if ix >= secrets => ix + 2,
+            Some(_) => ix + 1,
+            None => ix,
+        }
+    }
+
+    fn line_count(&self) -> usize {
+        match self.matches.len() {
+            0 => 0,
+            count => self.line_of(count - 1) + 1,
+        }
+    }
+
+    fn search(&mut self, cx: &mut Context<Self>) {
+        self.show_mentions();
+        self.rewind();
         cx.notify();
+        let Some((client, root)) = self.files.clone() else {
+            return;
+        };
         let query = self.query.clone();
         if (self.fruitless.as_ref()).is_some_and(|fruitless| query.starts_with(fruitless)) {
             self.task = None;
@@ -390,9 +461,15 @@ impl ComposerMenu {
                 this.truncated = found.truncated;
                 this.incomplete = found.incomplete;
                 this.fruitless = (found.matches.is_empty() && !found.incomplete).then_some(query);
-                this.matches = (found.matches.into_iter())
+                this.found = (found.matches.into_iter())
                     .map(|file| Entry::File(file.path))
                     .collect();
+                if this.tab == SECRETS {
+                    this.task = None;
+                    cx.notify();
+                    return;
+                }
+                this.show_mentions();
                 this.arrived(cx);
             })
             .ok();
@@ -415,7 +492,7 @@ impl ComposerMenu {
 
     // Like `pick_selected`, `false` with nothing to do it to: the key is the composer's then.
     fn step(&mut self, direction: isize, cx: &mut Context<Self>) -> bool {
-        if self.task.is_some() {
+        if self.is_waiting() {
             self.pending_steps += direction;
             return true;
         }
@@ -424,14 +501,18 @@ impl ComposerMenu {
             return false;
         }
         self.selected = (self.selected as isize + direction).rem_euclid(count as isize) as usize;
-        self.scroll
-            .scroll_to_item(self.selected, ScrollStrategy::Nearest);
+        // The first one brings its heading along.
+        let line = match self.selected {
+            0 => 0,
+            selected => self.line_of(selected),
+        };
+        self.scroll.scroll_to_item(line, ScrollStrategy::Nearest);
         cx.notify();
         true
     }
 
     fn pick_selected(&mut self, cx: &mut Context<Self>) -> bool {
-        if self.task.is_some() {
+        if self.is_waiting() {
             self.pending_pick = true;
             return true;
         }
@@ -453,8 +534,17 @@ impl ComposerMenu {
     }
 
     fn switch_tab(&mut self, direction: isize, cx: &mut Context<Self>) {
-        self.tab = (self.tab as isize + direction).rem_euclid(TABS.len() as isize) as usize;
-        cx.notify();
+        let tab = (self.tab as isize + direction).rem_euclid(TABS.len() as isize) as usize;
+        self.show_tab(tab, cx);
+    }
+
+    fn show_tab(&mut self, tab: usize, cx: &mut Context<Self>) {
+        if self.tab != tab {
+            self.tab = tab;
+            self.show_mentions();
+            self.rewind();
+            cx.notify();
+        }
     }
 
     // Around the composer while the menu shows.
@@ -487,6 +577,13 @@ impl ComposerMenu {
 
     fn hint(&self) -> Option<SharedString> {
         let noun = self.kind.noun();
+        if self.kind == Kind::Mentions && self.tab == SECRETS {
+            return match (self.secrets.is_empty(), self.matches.is_empty()) {
+                (true, _) => Some("No secrets yet, add them in the project’s settings".into()),
+                (false, true) => Some("No matching secrets".into()),
+                (false, false) => None,
+            };
+        }
         match &self.load {
             Load::Loading if self.kind == Kind::Mentions => Some("Searching…".into()),
             Load::Loading => Some(format!("Loading {noun}…").into()),
@@ -512,7 +609,8 @@ impl ComposerMenu {
     ) -> Option<(Pixels, AnyElement)> {
         let hint = self.hint();
         let mentions = self.kind == Kind::Mentions;
-        let heading = mentions && self.tab == 0 && !self.matches.is_empty();
+        let headed = mentions && self.headed_secrets().is_some();
+        let heading = mentions && self.tab == ALL && !headed && !self.matches.is_empty();
         let mut around = PADDING * 2.;
         if mentions {
             around += BORDER + PADDING * 2. + TAB;
@@ -523,7 +621,7 @@ impl ComposerMenu {
         if heading {
             around += HEADING;
         }
-        let rows = ROW * self.matches.len().min(ROWS) as f32;
+        let rows = ROW * self.line_count().min(ROWS) as f32;
         let list = rows.min((room - BORDER - around).max(ROW));
         let full = around + list;
         let height = (self.height).step(if shown { full } else { px(0.) }, window, cx);
@@ -544,7 +642,7 @@ impl ComposerMenu {
             .p(PADDING)
             .children(hint.map(|hint| line(ROW).child(muted(hint, TextSize::Small))))
             .when(heading, |this| {
-                this.child(line(HEADING).child(muted(TABS[1].into(), TextSize::XSmall)))
+                this.child(line(HEADING).child(muted(TABS[FILES].into(), TextSize::XSmall)))
             })
             .when(!self.matches.is_empty(), |this| {
                 this.child(
@@ -590,15 +688,29 @@ impl ComposerMenu {
     fn list(&self, cx: &Context<Self>) -> impl IntoElement + use<> {
         uniform_list(
             "composer-menu-entries",
-            self.matches.len(),
+            self.line_count(),
             cx.processor(|this, range: Range<usize>, _, cx| {
-                range
-                    .map(|ix| this.row(ix, cx).into_any_element())
-                    .collect()
+                range.map(|line| this.line(line, cx)).collect()
             }),
         )
         .track_scroll(&self.scroll)
         .size_full()
+    }
+
+    fn line(&self, line: usize, cx: &Context<Self>) -> AnyElement {
+        let heading = match self.headed_secrets() {
+            None => return self.row(line, cx).into_any_element(),
+            Some(_) if line == 0 => SECRETS,
+            Some(secrets) if line <= secrets => return self.row(line - 1, cx).into_any_element(),
+            Some(secrets) if line == secrets + 1 => FILES,
+            Some(_) => return self.row(line - 2, cx).into_any_element(),
+        };
+        let label = Text::new(TABS[heading])
+            .size(TextSize::XSmall)
+            .color(Color::Muted);
+        (div().h(ROW).flex().items_center().px(px(8.)))
+            .child(label)
+            .into_any_element()
     }
 
     fn row(&self, ix: usize, cx: &Context<Self>) -> impl IntoElement + use<> {
@@ -611,6 +723,7 @@ impl ComposerMenu {
                     .flex_none();
                 (icon.into_any_element(), entry.name().to_owned())
             }
+            Entry::Secret(name) => (entry_icon(SECRET_ICON), name.clone()),
             Entry::Command(SlashCommand { icon, .. }) => (
                 entry_icon(*icon),
                 format!("{}{}", self.kind.sigil(), entry.name()),
@@ -638,7 +751,7 @@ impl ComposerMenu {
             .rounded(px(8.))
             .cursor_pointer()
             // While a search is on its way, what's shown isn't what a pick would take.
-            .when(self.task.is_none(), |row| {
+            .when(!self.is_waiting(), |row| {
                 row.on_click(cx.listener(move |this, _, _, cx| {
                     this.selected = ix;
                     this.pick_selected(cx);
@@ -671,12 +784,20 @@ impl ComposerMenu {
     fn tabs(&self, cx: &Context<Self>) -> impl IntoElement + use<> {
         let colors = &cx.theme().colors;
         let hover = colors.hover;
-        let count = match self.truncated {
-            true => format!("{}+", self.matches.len()),
-            false => self.matches.len().to_string(),
-        };
+        let files = self.found.len();
+        let secrets = matching_secrets(&self.secrets, &self.query).len();
         let tabs = TABS.into_iter().enumerate().map(|(ix, label)| {
             let active = self.tab == ix;
+            let count = match ix {
+                FILES => files,
+                SECRETS => secrets,
+                _ => files + secrets,
+            };
+            let more = if self.truncated && ix != SECRETS {
+                "+"
+            } else {
+                ""
+            };
             div()
                 .id(label)
                 .flex()
@@ -691,15 +812,14 @@ impl ComposerMenu {
                     false => tab.hover(move |tab| tab.bg(hover.opacity(0.5))),
                 })
                 .on_click(cx.listener(move |this, _, _, cx| {
-                    this.tab = ix;
-                    cx.notify();
+                    this.show_tab(ix, cx);
                 }))
                 .child(Text::new(label).size(TextSize::Small).color(match active {
                     true => Color::Default,
                     false => Color::Muted,
                 }))
                 .child(
-                    Text::new(count.clone())
+                    Text::new(format!("{count}{more}"))
                         .size(TextSize::XSmall)
                         .color(Color::Muted),
                 )
@@ -784,6 +904,7 @@ mod tests {
     #[derive(Default)]
     struct Sources {
         files: Option<(Client, FileRoot)>,
+        secrets: Vec<String>,
         commands: Vec<SlashCommand>,
         skills: Option<Task<Result<Vec<Skill>, ClientError>>>,
     }
@@ -818,7 +939,10 @@ mod tests {
                     TextInputEvent::WordTriggered { trigger, at } => {
                         let sources = &mut this.sources;
                         this.menu.update(cx, |menu, cx| match trigger {
-                            '@' => menu.open_mentions(*at, sources.files.clone(), cx),
+                            '@' => {
+                                let (files, secrets) = (&sources.files, &sources.secrets);
+                                menu.open_mentions(*at, files.clone(), secrets.clone(), cx)
+                            }
                             '/' => menu.open_commands(*at, sources.commands.clone(), cx),
                             _ => menu.open_skills(*at, sources.skills.take().unwrap(), cx),
                         })
@@ -1179,11 +1303,89 @@ mod tests {
         let (bench, cx) = bench(Sources::default(), cx);
         cx.simulate_input("@");
         cx.simulate_input("src");
-        for (keys, expected) in [("tab", "Files"), ("tab", "All"), ("shift-tab", "Files")] {
+        for (keys, expected) in [
+            ("tab", "Files"),
+            ("tab", "Secrets"),
+            ("tab", "All"),
+            ("shift-tab", "Secrets"),
+        ] {
             cx.simulate_keystrokes(keys);
             let tab = bench.read_with(cx, |bench, cx| TABS[bench.menu.read(cx).tab]);
             assert_eq!(tab, expected);
         }
         assert_eq!(text(&bench, cx), "@src");
+    }
+
+    fn secrets(names: &[&str]) -> Vec<String> {
+        names.iter().map(|name| (*name).to_owned()).collect()
+    }
+
+    #[test]
+    fn secrets_match_at_the_start_of_a_word() {
+        let all = secrets(&["DB_URL", "GITHUB_TOKEN", "URL_KEY"]);
+        let names = |query| -> Vec<_> {
+            (matching_secrets(&all, query).iter())
+                .map(|entry| entry.name().to_owned())
+                .collect()
+        };
+        assert_eq!(names("url"), ["URL_KEY", "DB_URL"]);
+        assert_eq!(names("db_u"), ["DB_URL"]);
+        assert_eq!(names("").len(), 3);
+        assert!(names("hub").is_empty());
+    }
+
+    #[gpui::test]
+    async fn secrets_are_listed_before_the_files(cx: &mut TestAppContext) {
+        setup(cx);
+        let project = numbered();
+        let (_host, roots) = host_with(&[project.path()], cx).await;
+        let sources = Sources {
+            secrets: secrets(&["DB_URL", "STRIPE_KEY"]),
+            ..files(&roots[0])
+        };
+        let (bench, cx) = bench(sources, cx);
+        cx.simulate_input("@");
+        searched(&bench, cx).await;
+        assert_eq!(names(&bench, cx).len(), 22);
+        assert_eq!(names(&bench, cx)[..2], ["DB_URL", "STRIPE_KEY"]);
+        let heading = cx.debug_bounds("composer-menu-entry-2").unwrap().top()
+            - cx.debug_bounds("composer-menu-entry-1").unwrap().bottom();
+        assert_eq!(heading, ROW, "the files' heading is between them");
+        let state = |cx: &mut VisualTestContext| {
+            bench.read_with(cx, |bench, cx| {
+                let menu = bench.menu.read(cx);
+                let y = menu.scroll.0.borrow().base_handle.offset().y;
+                (menu.selected, y < px(0.))
+            })
+        };
+        cx.simulate_keystrokes("up");
+        assert_eq!(state(cx), (21, true));
+        let last = cx.debug_bounds("composer-menu-entry-21").unwrap();
+        assert!(last.bottom() <= cx.debug_bounds("composer-menu").unwrap().bottom());
+        cx.simulate_keystrokes("down");
+        assert_eq!(state(cx), (0, false));
+
+        cx.simulate_keystrokes("tab");
+        assert_eq!(names(&bench, cx).len(), 20);
+        cx.simulate_keystrokes("tab");
+        assert_eq!(names(&bench, cx), ["DB_URL", "STRIPE_KEY"]);
+        // Without waiting for the files.
+        cx.simulate_input("str");
+        cx.simulate_keystrokes("enter");
+        assert_eq!(log(&bench, cx), ["STRIPE_KEY 0..4"]);
+    }
+
+    #[gpui::test]
+    fn a_secret_written_out_needs_no_picking(cx: &mut TestAppContext) {
+        setup(cx);
+        let sources = Sources {
+            secrets: secrets(&["DB_URL"]),
+            ..Sources::default()
+        };
+        let (bench, cx) = bench(sources, cx);
+        cx.simulate_input("@");
+        cx.simulate_input("DB_URL");
+        cx.simulate_input(" ");
+        assert_eq!(log(&bench, cx), ["DB_URL 0..8"]);
     }
 }

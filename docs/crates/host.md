@@ -33,7 +33,7 @@ Paths are under `crates/host/src`.
 - `worktrees.rs`: `WorktreeConfig`, `WorktreeLocation`; `create`, `undo`, `ensure`, `remove_archived`, `remove_all`, `rename`.
 - `attachments.rs`: files in `attachments_dir`: `store` (an upload), `keep` (bytes the host has), `read`, `exists`, `media_type`.
 - `images.rs`: `show` (for `show_image`), `keep_generated`, `linked` (an image in an agent's markdown, not copied), and the checks they share.
-- `secrets.rs`: `Secrets` and `SecretFile`, the values users give agents; its `private` module limits the folder to this user, per OS.
+- `secrets.rs`: `Secrets`, the values users give agents: for one session (`store`, a `SecretFile`) or the project's own (`save`, `saved_path`, `remove`). `note` is what an agent is told of the ones a message mentions. The `private` module limits the folders to this user, per OS.
 - `recent_folders.rs`: `list` and `merge`, folders the agents were used in, as projects to add.
 - `project_icon.rs`: `find`, ranked by `NAMES`, then format, then `DIRS`; `check` for a chosen one, which is in the store and wins (`Project::custom_icon`).
 
@@ -122,7 +122,11 @@ With `take_back`, a turn interrupted before the agent answered is undone: `Owner
 
 - From the agent: the parser keeps the CLI's request and reports `ApprovalRequested`; the status becomes `AwaitingApproval`. `ResolveApproval` goes through `Owner::command` to the parser, which answers the CLI and reports `ApprovalResolved`. The owner never resolves one itself.
 - From Kune (an MCP tool that needs the user): `ThreadHandle::ask` or `ask_secret`, then `Owner::show_ask` puts it on the agent's running `mcp__kune__<tool>` call. The owner answers these itself (`answer_ask`). They're denied if the caller stops waiting or the turn ends.
-- A secret's value (`ProvideSecret`) goes through `provide_secret` to a file the session owns. No event, log or database row has it.
+- A secret's value (`ProvideSecret`) goes through `provide_secret` to a file the session owns. No event, log or database row has it. `ProvideSavedSecret` answers with the file of one the project has (`SecretAnswer::Saved`), which outlives the session.
+
+### A project's secrets
+
+`commands::save_secret` writes the file before the name is in `Project::secrets`, and `remove_secret` deletes it before the name goes, so a listed name has a value. `find_secrets` gives a message's `ContentBlock::Secret`s their paths, and refuses the message if the project doesn't have one or its file is gone. `RemoveProject` deletes the project's folder, `HideProject` keeps it.
 
 ### A subagent's output
 
@@ -309,6 +313,8 @@ One `codex app-server` per session: JSON-RPC lines without the `"jsonrpc"` field
 - Delegation goes one level deep (`MAX_DEPTH`): threads an agent started can't start or message others, so agents can't fan out without end. Agents can only stop threads they started.
 - `show_image` only reads from the thread's folder: a remote device may be looking.
 - `request_secret` always asks, full access included. The file is readable by this user only and goes when the session ends. Codex's Windows sandbox user can't read it, so such commands run outside the sandbox. It's refused if the secrets folder is inside the thread's.
+- A project's secrets are plain files that only this user can read, like the session's: agents need to read them from a shell. The path is the same for as long as the name is there, so what an agent was told earlier stays right after a restart or a new value.
+- `handoff.rs` passes the paths on to the next agent, but `read_thread` gives other agents only the names.
 
 ## Tests
 

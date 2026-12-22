@@ -39,7 +39,7 @@ A new field in an answer is free: agents read JSON. `thread_view` also reads som
 - `TOOL_TIMEOUT` is so long because `wait_thread` with `until_done` waits out a whole turn. Both CLIs give up much sooner by default, so the host raises theirs to it.
 - Without `until_done`, `wait_thread` is for agents with other work to do in between, so it answers soon either way.
 - Codex may run a long call in a script that yields, so `wait_thread`'s description tells it to keep waiting. Don't drop that line.
-- `request_secret` answers only a file path. That keeps the value out of the chat by default, but the agent can still read and print the file.
+- `request_secret` answers only a file path. That keeps the value out of the chat by default, but the agent can still read and print the file. The user may save it to the project from the card; the answer looks the same.
 - `ShownImage::answer` is also the output the host gives generated images; the timeline finds the picture in it.
 - `Endpoint` leaves the token out of its `Debug`.
 

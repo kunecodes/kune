@@ -4,7 +4,7 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use protocol::Secret;
+use protocol::{ContentBlock, ProjectId, Secret};
 use uuid::Uuid;
 
 // Longer than any key or token, so a pasted file is refused rather than kept.
@@ -13,7 +13,10 @@ pub(crate) const MAX_SECRET: usize = 64 * 1024;
 // The values users gave their agents, each in a file only this user account can read.
 #[derive(Clone, Debug)]
 pub(crate) struct Secrets {
+    // For one session each.
     dir: PathBuf,
+    // The projects' own, in a folder per project. `Project::secrets` has their names.
+    saved: PathBuf,
 }
 
 // One stored value; dropping it deletes the file.
@@ -37,8 +40,8 @@ impl Drop for SecretFile {
 }
 
 impl Secrets {
-    pub fn new(dir: PathBuf) -> Self {
-        Self { dir }
+    pub fn new(dir: PathBuf, saved: PathBuf) -> Self {
+        Self { dir, saved }
     }
 
     // Deletes what an earlier host left behind.
@@ -50,13 +53,53 @@ impl Secrets {
     }
 
     pub fn is_inside(&self, folder: &Path) -> bool {
-        let Ok(folder) = folder.canonicalize() else {
-            return self.dir.starts_with(folder);
-        };
-        // The folder itself is only made for the first secret.
-        (self.dir.ancestors())
-            .find_map(|dir| dir.canonicalize().ok())
-            .is_some_and(|dir| dir.starts_with(folder))
+        let canonical = folder.canonicalize();
+        [&self.dir, &self.saved].into_iter().any(|dir| {
+            let Ok(folder) = &canonical else {
+                return dir.starts_with(folder);
+            };
+            // The folder itself is only made for the first secret.
+            (dir.ancestors())
+                .find_map(|dir| dir.canonicalize().ok())
+                .is_some_and(|dir| dir.starts_with(folder))
+        })
+    }
+
+    fn project_dir(&self, project_id: ProjectId) -> PathBuf {
+        self.saved.join(project_id.to_string())
+    }
+
+    // The same for as long as the project has a secret by that name, so agents that were told of
+    // it before a restart or a new value still find it. The prefix keeps names like `CON`, which
+    // Windows takes for devices, apart. `name` comes from `protocol::secret_name`.
+    pub fn saved_path(&self, project_id: ProjectId, name: &str) -> PathBuf {
+        self.project_dir(project_id).join(format!("secret-{name}"))
+    }
+
+    // An agent reading an old value meanwhile gets all of it.
+    pub fn save(&self, project_id: ProjectId, name: &str, secret: &Secret) -> io::Result<()> {
+        private::make_dir(&self.saved)?;
+        let dir = self.project_dir(project_id);
+        private::make_dir(&dir)?;
+        let mut file = tempfile::NamedTempFile::new_in(&dir)?;
+        file.write_all(secret.0.as_bytes())?;
+        file.as_file().sync_all()?;
+        file.persist(self.saved_path(project_id, name))?;
+        Ok(())
+    }
+
+    pub fn remove(&self, project_id: ProjectId, name: &str) -> io::Result<()> {
+        match fs::remove_file(self.saved_path(project_id, name)) {
+            Err(error) if error.kind() != io::ErrorKind::NotFound => Err(error),
+            _ => Ok(()),
+        }
+    }
+
+    pub fn remove_project(&self, project_id: ProjectId) -> io::Result<()> {
+        match fs::remove_dir_all(self.project_dir(project_id)) {
+            Err(error) if error.kind() != io::ErrorKind::NotFound => Err(error),
+            _ => Ok(()),
+        }
     }
 
     // The folder is closed to others before anything is written into it.
@@ -72,6 +115,34 @@ impl Secrets {
         open.write_all(secret.0.as_bytes())?;
         Ok(file)
     }
+}
+
+// What an agent is told of the secrets a message mentions, after its text.
+pub(crate) fn note(content: &[ContentBlock]) -> Option<String> {
+    let mut listed: Vec<String> = Vec::new();
+    for block in content {
+        if let ContentBlock::Secret {
+            name,
+            path: Some(path),
+        } = block
+        {
+            let line = format!("- @{name}: {path}");
+            if !listed.contains(&line) {
+                listed.push(line);
+            }
+        }
+    }
+    (!listed.is_empty()).then(|| {
+        format!(
+            "Secrets the user attached, each value in a private file:\n{}\n\
+             Use a file inside commands, with its path in single quotes: \
+             TOKEN=\"$(cat '<path>')\" some-cli login. Never print, log or copy a value, never \
+             read a file on its own, and never write a value into the project: anything you print \
+             ends up in the transcript. If a sandbox keeps a command from reading a file, ask to \
+             run that command outside it.",
+            listed.join("\n")
+        )
+    })
 }
 
 #[cfg(unix)]
@@ -182,10 +253,59 @@ mod tests {
         Secret("sk_test_1".into())
     }
 
+    fn secrets_in(dir: &Path) -> Secrets {
+        Secrets::new(dir.join("secrets"), dir.join("project-secrets"))
+    }
+
+    #[test]
+    fn a_projects_secret_keeps_its_path_and_outlives_the_host() {
+        let dir = tempfile::tempdir().unwrap();
+        let secrets = secrets_in(dir.path());
+        let (project, other) = (ProjectId::generate(), ProjectId::generate());
+        for name in ["TOKEN", "CON"] {
+            secrets.save(project, name, &secret()).unwrap();
+        }
+        secrets.save(other, "TOKEN", &secret()).unwrap();
+        let path = secrets.saved_path(project, "TOKEN");
+        secrets
+            .save(project, "TOKEN", &Secret("sk_test_2".into()))
+            .unwrap();
+        secrets.clear().unwrap();
+        assert_eq!(fs::read_to_string(&path).unwrap(), "sk_test_2");
+        assert_eq!(
+            fs::read_dir(path.parent().unwrap()).unwrap().count(),
+            2,
+            "nothing left of the old value"
+        );
+
+        secrets.remove(project, "TOKEN").unwrap();
+        secrets.remove(project, "TOKEN").unwrap();
+        assert!(!path.exists());
+        secrets.remove_project(project).unwrap();
+        secrets.remove_project(project).unwrap();
+        assert!(!secrets.saved_path(project, "CON").exists());
+        assert!(secrets.saved_path(other, "TOKEN").exists());
+    }
+
+    #[test]
+    fn the_note_lists_each_secret_once() {
+        let mention = |name: &str| ContentBlock::Secret {
+            name: name.into(),
+            path: Some(format!("/data/secret-{name}").into()),
+        };
+        let content = [mention("A"), mention("B"), mention("A")];
+        let note = note(&content).unwrap();
+        assert!(
+            note.contains(":\n- @A: /data/secret-A\n- @B: /data/secret-B\nUse"),
+            "{note}"
+        );
+        assert_eq!(super::note(&[]), None);
+    }
+
     #[test]
     fn a_secret_lives_as_long_as_its_file_is_held() {
         let dir = tempfile::tempdir().unwrap();
-        let secrets = Secrets::new(dir.path().join("secrets"));
+        let secrets = secrets_in(dir.path());
         let file = secrets.store(&secret()).unwrap();
         let other = secrets.store(&secret()).unwrap();
         let path = file.path().to_owned();
@@ -198,7 +318,7 @@ mod tests {
     #[test]
     fn clearing_deletes_what_was_left_behind() {
         let dir = tempfile::tempdir().unwrap();
-        let secrets = Secrets::new(dir.path().join("secrets"));
+        let secrets = secrets_in(dir.path());
         secrets.clear().unwrap();
         std::mem::forget(secrets.store(&secret()).unwrap());
         secrets.clear().unwrap();
@@ -211,10 +331,12 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let project = dir.path().join("project");
         fs::create_dir(&project).unwrap();
-        let secrets = Secrets::new(dir.path().join("secrets"));
+        let secrets = secrets_in(dir.path());
         assert!(!secrets.is_inside(&project));
         assert!(secrets.is_inside(dir.path()));
-        assert!(Secrets::new(project.join("data").join("secrets")).is_inside(&project));
+        assert!(secrets_in(&project.join("data")).is_inside(&project));
+        let split = Secrets::new(dir.path().join("secrets"), project.join("saved"));
+        assert!(split.is_inside(&project));
     }
 
     #[cfg(unix)]
@@ -223,22 +345,32 @@ mod tests {
         use std::os::unix::fs::PermissionsExt;
 
         let dir = tempfile::tempdir().unwrap();
-        let secrets = Secrets::new(dir.path().join("secrets"));
+        let secrets = secrets_in(dir.path());
         let file = secrets.store(&secret()).unwrap();
+        let project = ProjectId::generate();
+        secrets.save(project, "TOKEN", &secret()).unwrap();
         let mode = |path: &Path| fs::metadata(path).unwrap().permissions().mode() & 0o777;
         assert_eq!(mode(&secrets.dir), 0o700);
         assert_eq!(mode(file.path()), 0o600);
+        assert_eq!(mode(&secrets.project_dir(project)), 0o700);
+        assert_eq!(mode(&secrets.saved_path(project, "TOKEN")), 0o600);
     }
 
     #[cfg(windows)]
     #[test]
     fn only_this_user_can_read_it() {
         let dir = tempfile::tempdir().unwrap();
-        let secrets = Secrets::new(dir.path().join("secrets"));
+        let secrets = secrets_in(dir.path());
         let file = secrets.store(&secret()).unwrap();
+        let project = ProjectId::generate();
+        // Twice: a replaced value's file has to be as private.
+        for _ in 0..2 {
+            secrets.save(project, "TOKEN", &secret()).unwrap();
+        }
+        let saved = secrets.saved_path(project, "TOKEN");
         let script = "(Get-Acl -LiteralPath $env:KUNE_PATH).Access | ForEach-Object { \
              $_.IdentityReference.Translate([Security.Principal.SecurityIdentifier]).Value }";
-        for path in [&secrets.dir, file.path()] {
+        for path in [&secrets.dir, file.path(), saved.as_path()] {
             let output = std::process::Command::new("powershell")
                 .args(["-NoProfile", "-Command", script])
                 .env("KUNE_PATH", path)

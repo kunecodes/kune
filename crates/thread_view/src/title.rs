@@ -88,7 +88,7 @@ fn user_text(content: &[ContentBlock]) -> String {
     let parts: Vec<&str> = (content.iter())
         .filter_map(|block| match block {
             ContentBlock::Text { text } => Some(text.trim()),
-            ContentBlock::Skill { name } => Some(name.as_str()),
+            ContentBlock::Skill { name } | ContentBlock::Secret { name, .. } => Some(name.as_str()),
             ContentBlock::Attachment(attachment) => Some(attachment.name.as_str()),
             _ => None,
         })

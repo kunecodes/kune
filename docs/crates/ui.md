@@ -79,7 +79,7 @@ cx.subscribe(&input, |this, input, event: &TextInputEvent, cx| match event {
 - `Submitted` is enter. Multiline inputs need `.submit_on_enter(true)` for it, else enter breaks the line.
 - `Cancelled` is escape, which also goes on to parents: inside a modal or popover it closes that too.
 - `.word_trigger` and `.start_trigger` send `WordTriggered` when their character is typed at a word's or the text's start. The character stays in the text; `typed_since` gives what follows it, and `replace_with_pill` ends it. See `crates/thread_view/src/composer_menu.rs`.
-- A `Pill` is a styled piece of the text that edits as one character. `snapshot` / `set_snapshot` keep text and pills together (drafts); `value` is the text alone.
+- A `Pill` is a styled piece of the text that edits as one character. `snapshot` / `set_snapshot` keep text and pills together (drafts); `value` is the text alone. Pills have no kind of their own: `Pill::icon` tells apart ones that read alike, as the composer does with files and secrets.
 - `set_placeholder_hint` shows a keycap in the placeholder; clicking it sends `HintClicked`.
 - A masked input is always single-line and never copies.
 - To focus one that only just rendered (in a popover or modal), wait a frame: `window.on_next_frame(move |window, cx| window.focus(&focus, cx))`.

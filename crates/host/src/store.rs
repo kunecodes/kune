@@ -325,6 +325,7 @@ mod tests {
             root: format!("/src/{name}").into(),
             created_at: Timestamp(1),
             custom_icon: false,
+            secrets: Vec::new(),
         }
     }
 

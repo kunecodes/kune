@@ -53,7 +53,7 @@ pub(crate) enum ThreadCommand {
     },
     ProvideSecret {
         approval_id: ApprovalId,
-        secret: Secret,
+        secret: SecretAnswer,
     },
     // A message is being written: have a session waiting for it.
     Prepare {
@@ -61,6 +61,13 @@ pub(crate) enum ThreadCommand {
     },
     // The thread's access changed: pass it on to the live session, if there is one.
     SyncAccess,
+}
+
+#[derive(Debug)]
+pub(crate) enum SecretAnswer {
+    Value(Secret),
+    // The file of one the project has.
+    Saved(PathBuf),
 }
 
 // One of Kune's own tools asking the user, on the approval card of the session that called it.
@@ -985,7 +992,7 @@ impl Owner {
     async fn provide_secret(
         &mut self,
         approval_id: ApprovalId,
-        secret: Secret,
+        secret: SecretAnswer,
     ) -> Result<(), HostError> {
         match self.asks.get(&approval_id) {
             Some(Waiter::Secret(reply)) if reply.is_closed() => {
@@ -1004,14 +1011,20 @@ impl Owner {
                 ));
             }
         }
-        let secrets = self.secrets.clone();
-        let file = tokio::task::spawn_blocking(move || secrets.store(&secret))
-            .await
-            .map_err(|_| HostError::Stopped)?
-            .map_err(HostError::Secret)
-            .inspect_err(|error| {
-                tracing::warn!(thread_id = %self.thread_id, error = ?error, "couldn't save a secret");
-            })?;
+        let (path, file) = match secret {
+            SecretAnswer::Saved(path) => (path, None),
+            SecretAnswer::Value(secret) => {
+                let secrets = self.secrets.clone();
+                let file = tokio::task::spawn_blocking(move || secrets.store(&secret))
+                    .await
+                    .map_err(|_| HostError::Stopped)?
+                    .map_err(HostError::Secret)
+                    .inspect_err(|error| {
+                        tracing::warn!(thread_id = %self.thread_id, error = ?error, "couldn't save a secret");
+                    })?;
+                (file.path().to_owned(), Some(file))
+            }
+        };
         self.emit(ThreadEvent::ApprovalResolved {
             approval_id,
             decision: ApprovalDecision::Allow,
@@ -1020,9 +1033,9 @@ impl Owner {
         .await?;
         if let Some(Waiter::Secret(reply)) = self.asks.remove(&approval_id)
             && let Some(running) = &mut self.session
-            && reply.send(file.path().to_owned()).is_ok()
+            && reply.send(path).is_ok()
         {
-            running.secrets.push(file);
+            running.secrets.extend(file);
         }
         Ok(())
     }

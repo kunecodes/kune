@@ -10,6 +10,8 @@ mod drafts;
 mod motion;
 mod questions;
 mod secret;
+mod secret_paste;
+mod secret_scan;
 mod status;
 mod subagent_bar;
 mod thread_view;

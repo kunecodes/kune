@@ -16,7 +16,7 @@ const LEFT: Pixels = px(5.);
 const RIGHT: Pixels = px(7.);
 const LABEL: TextSize = TextSize::Medium;
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PillIcon {
     Image(&'static str),
     Icon(IconName),
@@ -59,6 +59,10 @@ impl Pill {
 
     pub fn range(&self) -> Range<usize> {
         self.range.clone()
+    }
+
+    pub fn icon(&self) -> PillIcon {
+        self.icon
     }
 
     pub(super) fn apply_edit(&mut self, edit: &Range<usize>, len: usize) -> bool {

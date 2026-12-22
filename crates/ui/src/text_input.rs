@@ -243,8 +243,8 @@ impl InputSnapshot {
         }
     }
 
-    pub fn pill_ranges(&self) -> impl Iterator<Item = Range<usize>> + '_ {
-        self.pills.iter().map(|pill| pill.range.clone())
+    pub fn pills(&self) -> &[Pill] {
+        &self.pills
     }
 
     pub fn value(&self) -> &str {

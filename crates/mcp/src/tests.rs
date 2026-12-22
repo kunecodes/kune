@@ -117,6 +117,7 @@ fn fake() -> (Fake, Origin) {
         root: "/src/kune".to_owned().into(),
         created_at: Timestamp::now(),
         custom_icon: false,
+        secrets: Vec::new(),
     };
     let thread = Thread {
         id: ThreadId::generate(),
@@ -375,6 +376,7 @@ async fn listing_the_other_threads() {
         root: "/src/site".to_owned().into(),
         created_at: Timestamp::now(),
         custom_icon: false,
+        secrets: Vec::new(),
     };
     let mut running = other_thread(project_id, "Fix the relay", 1_800_000_000_000);
     running.status = ThreadStatus::AwaitingApproval;

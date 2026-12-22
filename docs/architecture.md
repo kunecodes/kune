@@ -55,6 +55,7 @@ All paths come from [`paths`](crates/paths.md). The home folder is `~/.kune` (`~
 | `identity/remote.json` | `remote/src/trust.rs` | Who may control this device, and which hosts it controls |
 | `data/host.db` | `host/src/store.rs` | Projects, threads and every thread event, as JSON rows; samples of how much of the agents' limits is used |
 | `data/attachments/`, `data/secrets/`, `data/worktrees/` | `host` | Files sent to agents; secrets handed to them (cleared at start); worktrees by default |
+| `data/project-secrets/` | `host` | The projects' saved secrets, a folder per project; their names are in the database |
 | `cache/link_previews/` | `link_preview` | Titles and icons of linked pages |
 | `logs/`, `app.lock`, `app.sock` | `logging`; `kune/src/single_instance.rs` | |
 
@@ -97,6 +98,12 @@ If the agent wasn't there for all of the conversation, because the thread went t
 3. `ThreadView::answer` → `send_answer` → `Client::resolve_approval` → `Owner::command` → `HarnessInput::ResolveApproval` → the adapter answers the CLI and emits `ApprovalResolved`, which removes the card.
 
 Kune's own tools ask the same way with no harness involved: `host/src/mcp_backend.rs: approve` → `ThreadHandle::ask` → `Owner::show_ask`, answered by `answer_ask`. A secret comes back through `ProvideSecret` → `Owner::provide_secret`, so it never reaches the harness or the store.
+
+### A project's secret
+
+1. Saved from the project's settings, a paste into the composer (`ThreadView::catch_secrets`) or a `request_secret` card: `Client::save_secret` → `commands::save_secret` writes the file, then adds the name to `Project::secrets` and emits `ProjectUpdated`. No command gives a value back.
+2. Mentioned with `@`, it's a `ContentBlock::Secret` with only a name. `commands::find_secrets` puts the file's path in as the message arrives, and each harness's `wire.rs` adds `secrets::note`, which tells the agent where it is and how to use it.
+3. On a `request_secret` card, `ProvideSavedSecret` answers with that file.
 
 ### Updating
 

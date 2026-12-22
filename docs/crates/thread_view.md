@@ -26,6 +26,7 @@ Composer:
 - `access.rs`: the access trigger. `context.rs`: the context meter. `updates.rs`: checking for and offering harness updates on the start screen.
 - `usage_notice.rs`: when the shelf says a limit is nearly used up (`limit`), and dismissing it (`dismiss`).
 - `questions.rs`, `secret.rs`: the approval card's forms (`QuestionForm`, `SecretForm`).
+- `secret_scan.rs`: `scan` finds keys and passwords in a pasted text. `secret_paste.rs`: the dialog that offers to save them (`SecretPaste`).
 
 Shared with other crates:
 
@@ -53,7 +54,7 @@ In file order, roughly:
 - **Images and links in rows:** `load_thumbnails`, `load_link_previews`, `view_image`, `open_viewer`, `viewer`.
 - **Stopping:** `interrupt`, `stop_turn`, `unanswered`, `sync_taken_back`, `put_back`, `interrupt_turn`, `stop_session`.
 - **Saved drafts:** `draft_key`, `keep_draft`, `drop_draft`, `clear_draft`, `write_draft`, `load_draft`, `load_previews`.
-- **Approvals:** `answer`, `save_secret`, `send_answer`, `sync_children`, `shown_approval`, `answer_shown`, the question steps (`pick_option`, `next_question`…), `approval_card`.
+- **Approvals:** `answer`, `name_secret`, `submit_secret`, `send_answer`, `sync_children`, `shown_approval`, `answer_shown`, the question steps (`pick_option`, `next_question`…), `approval_card`.
 - **Menu and config:** `open_menu`, `slash_commands`, `list_skills`; `harness_config`, `access_trigger`, `cycle_access`, `model_picker`, `pick_model`, `set_config`, `configure`.
 - **Rendering:** `row_text`, `markdown_text`, `render_row`, `header`, `timeline`, `start_screen`, `connection_banner`, `composer_card`, `source_item`, `usage_item`, `composer_footer`, `composer_box`, `render`.
 - **Free functions:** `file_pill`, `auto_title`, `generate_title`, `text_generation_model`, `rename`.
@@ -95,9 +96,11 @@ The button under an answer (`continue_button`) emits `ThreadViewEvent::Continue`
 
 ### The composer menu
 
-The composer's triggers are set in `build`; `TextInputEvent::WordTriggered` calls `open_menu`, which hands `ComposerMenu` its source: the thread's files (`Client::search_files`), `slash_commands`, or `list_skills`. The search is what's typed after the sigil in the composer itself (`ComposerMenu::sync`, `TextInput::typed_since`). Picking emits `Picked`, and `build`'s subscription puts a pill in its place.
+The composer's triggers are set in `build`; `TextInputEvent::WordTriggered` calls `open_menu`, which hands `ComposerMenu` its source: the thread's files (`Client::search_files`) and its project's secrets, `slash_commands`, or `list_skills`. The search is what's typed after the sigil in the composer itself (`ComposerMenu::sync`, `TextInput::typed_since`). Picking emits `Picked`, and `build`'s subscription puts a pill in its place.
 
-When sent, `Outgoing::content` makes an `@` pill a `ContentBlock::FileRef` and a `$` pill a `ContentBlock::Skill`, which each harness writes its own way. A `/` pill stays text, which the harness runs.
+`@` has a tab each for files and secrets, and one for both (`TABS`). `show_mentions` puts `matches` together from `secrets`, which are there at once, and `found`, the last file search; `is_waiting` is only about the latter. With both in the list, headings are lines of it, so `line_of` maps an entry to its line.
+
+When sent, `Outgoing::content` makes an `@` pill a `ContentBlock::FileRef`, or a `ContentBlock::Secret` if it has the `SECRET_ICON`, and a `$` pill a `ContentBlock::Skill`, which each harness writes its own way. A `/` pill stays text, which the harness runs.
 
 `handle_keys` wraps the composer while the menu shows. `step` and `pick_selected` return false with nothing to pick, so the key goes on to the composer and enter sends. Keys pressed while the list loads apply once it's there (`arrived`).
 
@@ -110,6 +113,12 @@ Every way in ends in `add_pending` and `upload`, which sends the bytes to the th
 `shown_approval` picks one at a time: the thread's own first, then those of threads its agent started. `sync_children` keeps those threads' stores open while they wait. `approval_card` draws it as a plain card, a `QuestionForm` or a `SecretForm`, on the shelf above the composer.
 
 Answers go through `send_answer` with `Client::resolve_approval`, or `Client::provide_secret` for a secret. `answering` keeps the buttons off until the approval is gone (`prune_answering`). The allow actions do nothing for questions and secrets; only denying works on every kind.
+
+A `SecretForm` gives the value for the session, or asks for a name first (`name_secret`) and saves it to the project: `submit_secret` then calls `Client::save_secret` and `Client::provide_saved_secret`.
+
+### Pasting a secret
+
+`catch_secrets` captures the composer's `Paste` before the input gets it. If `scan` finds something, the paste is held back in `secret_paste` and `paste_dialog` asks. Saving calls `Client::save_secret` for each and inserts the text with mentions in their place (`SecretPaste::pieces`); "Paste as text" inserts it as it was. Closing it inserts nothing. `close_paste` wipes the values but keeps the rest, as the dialog is still fading out.
 
 ### The usage notice
 
@@ -185,6 +194,12 @@ Approvals:
 - Those of threads the agent started show here too: otherwise a `wait_thread` would hang on a tab nobody is looking at.
 - A subagent's are answered on its thread, not in its own view.
 - A secret never goes through `resolve_approval`, which can only decline it.
+
+Pasted secrets:
+
+- `scan` would rather miss one than ask about something harmless, since the dialog is in the way of every paste it's wrong about. Known prefixes need a long run of letters and digits after them, and values set by name have to look random. Add a service to `PREFIXES`, the longer prefix first.
+- Test keys in `secret_scan.rs` are put together from parts, so secret scanners leave the repo alone.
+- A key that was held back never reaches the composer, so it isn't in its undo history or in a saved draft.
 
 ## Tests
 

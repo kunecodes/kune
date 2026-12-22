@@ -146,6 +146,7 @@ mod tests {
             root: format!("/repos/{name}").into(),
             created_at: Timestamp(0),
             custom_icon: false,
+            secrets: Vec::new(),
         }
     }
 

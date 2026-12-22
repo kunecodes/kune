@@ -370,6 +370,13 @@ mod tests {
                 path: "src/a file.rs".into(),
             },
             ContentBlock::Text {
+                text: " with ".into(),
+            },
+            ContentBlock::Secret {
+                name: "TOKEN".into(),
+                path: None,
+            },
+            ContentBlock::Text {
                 text: " and\n\nthis".into(),
             },
             ContentBlock::Attachment(Attachment {
@@ -397,7 +404,7 @@ mod tests {
         assert_eq!(new.outgoing.content(), written);
         assert_eq!(
             loaded.summary(id).unwrap().title,
-            "Look at @src/a file.rs and"
+            "Look at @src/a file.rs with @TOKEN and"
         );
         assert!(loaded.has(thread));
 

@@ -129,6 +129,7 @@ fn setup_with(
         root: "/repos/kune".into(),
         created_at: Timestamp(0),
         custom_icon: false,
+        secrets: Vec::new(),
     };
     let first = Thread {
         id: ThreadId::generate(),

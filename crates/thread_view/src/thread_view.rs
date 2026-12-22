@@ -57,7 +57,8 @@ use crate::{
     drafts::{DraftId, DraftKey, Drafts, Kept, Start},
     motion::{self, Heights, Measured, Motion},
     questions::QuestionForm,
-    secret::SecretForm,
+    secret::{SECRET_ICON, SecretForm, save_error},
+    secret_paste::SecretPaste,
     subagent_bar::subagent_bar,
     timeline::{self, MessageKey, Timeline, TurnStatus},
     title::{clean_generated, conversation_title_prompt, title_from_message, title_prompt},
@@ -238,9 +239,14 @@ impl Outgoing {
         let mut blocks = Vec::new();
         let mut start = text.len() - text.trim_start().len();
         // A command's pill goes as its text, which the harness runs.
-        for range in self.draft.pill_ranges() {
+        for pill in self.draft.pills() {
+            let range = pill.range();
             let name = &text[range.start + 1..range.end];
             let block = match &text[range.start..range.start + 1] {
+                "@" if pill.icon() == SECRET_ICON.into() => ContentBlock::Secret {
+                    name: name.into(),
+                    path: None,
+                },
                 "@" => ContentBlock::FileRef { path: name.into() },
                 "$" => ContentBlock::Skill { name: name.into() },
                 _ => continue,
@@ -379,7 +385,7 @@ pub struct ThreadView {
     host_store: Entity<HostStore>,
     status: Entity<ConnectionStatus>,
     list: ListState,
-    composer: Entity<TextInput>,
+    pub(crate) composer: Entity<TextInput>,
     menu: Entity<ComposerMenu>,
     // Where the view and the composer's shelf start, which is the menu's room.
     top: Rc<Cell<Pixels>>,
@@ -421,6 +427,9 @@ pub struct ThreadView {
     questions: Option<QuestionForm>,
     // For the shown approval, when it asks for a secret.
     secret: Option<SecretForm>,
+    // Kept while its modal fades out.
+    pub(crate) secret_paste: Option<SecretPaste>,
+    pub(crate) secret_paste_open: bool,
     // The shown approval, kept to draw its card while it leaves.
     last_approval: Option<Shown>,
     // By ID, so the oldest child's approvals come first.
@@ -623,6 +632,10 @@ impl ThreadView {
                         let (text, name, icon) = file_pill(path, false);
                         input.replace_with_pill(range, &text, name, icon, window, cx);
                     }
+                    Entry::Secret(name) => {
+                        let text = format!("@{name}");
+                        input.replace_with_pill(range, &text, name, SECRET_ICON, window, cx);
+                    }
                     Entry::Command(command) => {
                         let text = format!("/{}", command.name);
                         let (name, icon) = (command.name, command.icon);
@@ -703,6 +716,8 @@ impl ThreadView {
             answering: HashSet::new(),
             questions: None,
             secret: None,
+            secret_paste: None,
+            secret_paste_open: false,
             last_approval: None,
             children: BTreeMap::new(),
             prepared: None,
@@ -3067,7 +3082,30 @@ impl ThreadView {
         });
     }
 
-    pub(crate) fn save_secret(&mut self, cx: &mut Context<Self>) {
+    pub(crate) fn name_secret(
+        &mut self,
+        naming: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let saved = (self.shown_approval(cx))
+            .filter(|_| naming)
+            .and_then(|shown| self.saved_secrets(shown.thread_id, cx))
+            .map(|(_, saved)| saved);
+        if let Some(form) = &mut self.secret {
+            form.set_naming(saved, window, cx);
+            cx.notify();
+        }
+    }
+
+    // The names a thread's project has.
+    fn saved_secrets(&self, thread_id: ThreadId, cx: &App) -> Option<(ProjectId, Vec<String>)> {
+        let host = self.host_store.read(cx);
+        let project = host.project(host.thread(thread_id)?.project_id)?;
+        Some((project.id, project.secrets.clone()))
+    }
+
+    pub(crate) fn submit_secret(&mut self, cx: &mut Context<Self>) {
         let Some((thread_id, form)) = (self.shown_approval(cx))
             .zip(self.secret.as_ref())
             .filter(|(shown, form)| shown.approval.id == form.approval_id)
@@ -3079,8 +3117,25 @@ impl ThreadView {
             return;
         };
         let approval_id = form.approval_id;
+        if !form.is_naming() {
+            self.send_answer(thread_id, approval_id, cx, |client, cx| {
+                client.provide_secret(thread_id, approval_id, secret, cx)
+            });
+            return;
+        }
+        let Some((name, (project_id, _))) = form.name(cx).zip(self.saved_secrets(thread_id, cx))
+        else {
+            return;
+        };
         self.send_answer(thread_id, approval_id, cx, |client, cx| {
-            client.provide_secret(thread_id, approval_id, secret, cx)
+            let client = client.clone();
+            // A name that's taken says so on the card.
+            let save = client.save_secret(project_id, name.clone(), secret, true, cx);
+            cx.spawn(async move |cx| {
+                save.await?;
+                cx.update(|cx| client.provide_saved_secret(thread_id, approval_id, name, cx))
+                    .await
+            })
         });
     }
 
@@ -3102,7 +3157,7 @@ impl ThreadView {
                 if let Err(err) = result {
                     tracing::warn!(%thread_id, %approval_id, "couldn't answer the approval: {err}");
                     this.answering.remove(&approval_id);
-                    this.error = Some(err.to_string().into());
+                    this.error = Some(save_error(&err));
                 }
                 cx.notify();
             })
@@ -3395,7 +3450,11 @@ impl ThreadView {
         match trigger {
             '@' => {
                 let files = (self.files(cx)).map(|(root, _)| (self.client.clone(), root));
-                (self.menu).update(cx, |menu, cx| menu.open_mentions(at, files, cx));
+                let secrets = (files.as_ref())
+                    .and_then(|(_, root)| self.host_store.read(cx).project(root.project_id))
+                    .map(|project| project.secrets.clone())
+                    .unwrap_or_default();
+                (self.menu).update(cx, |menu, cx| menu.open_mentions(at, files, secrets, cx));
             }
             '/' => {
                 let commands = self.slash_commands(cx);
@@ -4199,6 +4258,7 @@ impl ThreadView {
             .top(frame.field_offset.y)
             .w_full()
             .min_w_0()
+            .capture_action(cx.listener(Self::catch_secrets))
             .child(self.composer.clone());
 
         let deck = if frame.tall {
@@ -4317,7 +4377,9 @@ impl Render for ThreadView {
                         .pb(px(16.)),
                 )
         };
-        root.child(drop_overlay(cx)).children(self.viewer(cx))
+        root.child(drop_overlay(cx))
+            .children(self.viewer(cx))
+            .child(self.paste_dialog(cx))
     }
 }
 

@@ -28,6 +28,7 @@ The wire types shared by hosts, clients and the relay, and the reducer that turn
 - Timeline: `Session`, `EndReason`, `Item`, `ItemStatus`, `ItemKind`, `ToolCall`, `ToolKind`, `Compaction`, `Handoff`, `HandoffReason`, `Subagent`
 - Message content: `ContentBlock`, `Attachment`, `AttachmentKind`
 - Approvals: `Approval`, `ApprovalDecision`, `Question`, `QuestionOption`, `SecretRequest`, `Secret`
+- Projects' secrets: `Project::secrets`, `ContentBlock::Secret`, `secret_name`, which turns what was typed into the name it's saved as
 - Usage: `TurnOutcome`, `Usage`, `ContextUsage`
 
 ### Commands
@@ -36,9 +37,9 @@ Each gets one `Reply`; the ones without a type below get `Reply::Ok`.
 
 | Group | Commands |
 | --- | --- |
-| Projects | `CreateProject` → `Project`, `RemoveProject` (deletes its threads), `HideProject` (keeps them), `RenameProject` and `SetProjectIcon` → `Project`, `GetProjectIcon` → `ProjectIcon` |
+| Projects | `CreateProject` → `Project`, `RemoveProject` (deletes its threads), `HideProject` (keeps them), `RenameProject` and `SetProjectIcon` → `Project`, `GetProjectIcon` → `ProjectIcon`, `SaveSecret` and `RemoveSecret` → `Project` |
 | Threads, all → `Thread` | `CreateThread`, `ForkThread` (a thread that continues another), `SetThreadConfig`, `SetThreadHarness`, `RenameThread`, `ArchiveThread`, `PinThread`, `MarkThread`, `MuteThread`, `HideThread`, `RenameWorktreeBranch` |
-| Running | `PrepareSession`, `SendMessage`, `Interrupt`, `StopThread`, `ResolveApproval`, `ProvideSecret` |
+| Running | `PrepareSession`, `SendMessage`, `Interrupt`, `StopThread`, `ResolveApproval`, `ProvideSecret`, `ProvideSavedSecret` |
 | Harnesses | `ListHarnesses` → `Harnesses`, `ListSkills` → `Skills`, `GenerateText` → `Text`. `RefreshHarnesses`, `SignIn`, `SubmitSignInCode`, `CancelSignIn`, `SignOut`, `UpdateHarness`: what comes of them arrives as `HostEvent::HarnessUpdated` |
 | Attachments | `UploadAttachment` → `Attachment`, `GetAttachment` → `AttachmentData`, `GetImage` → `Image` |
 | Files | `BrowseFolders` → `Folders` (any folder on the host), `ListRecentFolders` → `RecentFolders` (where the agents were used), `ListDirectory` → `Entries`, `SearchFiles` → `FileMatches`, `CreateEntry`, `RenameEntry`, `TrashEntry` |
@@ -98,6 +99,7 @@ The steps across crates for a command, an event, an item kind or a thread field 
 - `TerminalOutput::replay`: a client has had this output before and answered what it asks of a terminal. Don't answer again.
 - An `Approval` with `questions` or `secret` isn't asking for permission.
 - `ProvideSecret` is separate from `ResolveApproval` so that the value can't reach a harness or an event. `Secret` leaves it out of `Debug`.
+- Values only go to the host. `Project::secrets` has the names, sorted, and `ContentBlock::Secret::path` is the host's to fill: it ignores one from a client, which could be any file.
 - `HarnessInfo::fit` makes any `RunConfig` valid for a harness. `RunConfig::needs_restart` says whether a change needs a new process; access applies to a running one.
 - A thread can change harness, so whose an item is comes from its `session_id`, not from `Thread::harness`. A session has one model: `Session::model_id` is comparable to a `ModelInfo::id`, `model` is whatever the harness reported.
 - A `Handoff` item has a turn of its own, before the message it goes with. So a thread's last turn may have nothing said in it.

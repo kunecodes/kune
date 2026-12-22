@@ -19,6 +19,7 @@ use crate::{
         row_with_reset,
     },
     folder_browser::{FolderBrowser, OpenBrowser, last_segment, open_browser, open_browser_modal},
+    project_secrets,
     providers::{MARK_GAP, MARK_SIZE},
 };
 
@@ -137,17 +138,17 @@ pub(crate) fn name(project: ProjectRef, cx: &App) -> Option<SharedString> {
     Some(record(project, cx)?.name.into())
 }
 
-fn record(project: ProjectRef, cx: &App) -> Option<Project> {
+pub(crate) fn record(project: ProjectRef, cx: &App) -> Option<Project> {
     let client = Client::for_host(project.host, cx)?;
     let store = client.host_store().read(cx);
     store.project(project.project).cloned()
 }
 
-fn offline(project: ProjectRef, cx: &App) -> bool {
+pub(crate) fn offline(project: ProjectRef, cx: &App) -> bool {
     Client::for_host(project.host, cx).is_none_or(|client| !online(&client, cx))
 }
 
-fn element_id(what: &str, project: ProjectRef) -> ElementId {
+pub(crate) fn element_id(what: &str, project: ProjectRef) -> ElementId {
     ElementId::Name(format!("settings-project-{what}-{project}").into())
 }
 
@@ -241,8 +242,8 @@ fn project_row(id: ProjectRef, cx: &App) -> AnyElement {
 }
 
 // A project's own page.
-pub(crate) fn project_items(id: ProjectRef) -> Vec<Item> {
-    vec![
+pub(crate) fn project_items(id: ProjectRef, cx: &App) -> Vec<Item> {
+    let mut items = vec![
         Item::build("Name", Vec::new(), move |_| {
             NameRow { id }.into_any_element()
         })
@@ -251,10 +252,12 @@ pub(crate) fn project_items(id: ProjectRef) -> Vec<Item> {
             IconRow { id }.into_any_element()
         })
         .section("General"),
-        Item::build("Remove project", Vec::new(), move |_| {
-            RemoveRow { id }.into_any_element()
-        }),
-    ]
+    ];
+    items.extend(project_secrets::items(id, cx));
+    items.push(Item::build("Remove project", Vec::new(), move |_| {
+        RemoveRow { id }.into_any_element()
+    }));
+    items
 }
 
 // Like `setting_row`, for what the project's host keeps.
@@ -286,7 +289,7 @@ fn project_setting(
     )
 }
 
-fn failure(error: ClientError) -> SharedString {
+pub(crate) fn failure(error: ClientError) -> SharedString {
     match error {
         ClientError::Command(error) if error.code == ErrorCode::Unsupported => {
             "Update Kune on that device first".into()

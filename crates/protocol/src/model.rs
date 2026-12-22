@@ -505,6 +505,22 @@ pub struct Project {
     // Added in 0.38. Its icon was set with `SetProjectIcon`, not found in its folder.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub custom_icon: bool,
+    // Added in 0.39. The names of its saved secrets, sorted. The values never leave the host.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub secrets: Vec<String>,
+}
+
+const MAX_SECRET_NAME: usize = 64;
+
+// How a secret's name is kept: `Stripe API key` as `STRIPE_API_KEY`. `None` if nothing is left.
+pub fn secret_name(text: &str) -> Option<String> {
+    let words: Vec<&str> = (text.split(|c: char| !c.is_ascii_alphanumeric()))
+        .filter(|word| !word.is_empty())
+        .collect();
+    let mut name = words.join("_").to_ascii_uppercase();
+    name.truncate(MAX_SECRET_NAME);
+    name.truncate(name.trim_end_matches('_').len());
+    (!name.is_empty()).then_some(name)
 }
 
 // Added in 0.35. A folder worked in with some harness's CLI, as a project to add.
@@ -708,6 +724,13 @@ pub enum ContentBlock {
     // Added in 0.14. One of the harness's skills (`ListSkills`), for it to use.
     Skill {
         name: String,
+    },
+    // Added in 0.39. One of the project's secrets, for the agent to use.
+    Secret {
+        name: String,
+        // The file with the value. The host sets it, whatever the client says.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        path: Option<HostPath>,
     },
     #[serde(other)]
     Unknown,
@@ -970,7 +993,8 @@ pub struct Approval {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub questions: Vec<Question>,
     // Added in 0.24. Set when the agent asks for a key, token or password: `title` says which,
-    // `detail` why. The value goes back in `ProvideSecret`; `ResolveApproval` can only decline.
+    // `detail` why. The value goes back in `ProvideSecret`, or a saved one's name in
+    // `ProvideSavedSecret`; `ResolveApproval` can only decline.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub secret: Option<SecretRequest>,
 }

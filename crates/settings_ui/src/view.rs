@@ -320,7 +320,7 @@ impl Render for SettingsView {
             };
             ("Search".into(), results, body)
         } else if let Some((id, name)) = project {
-            let body = blocks(&projects::project_items(id), cx);
+            let body = blocks(&projects::project_items(id, cx), cx);
             (name, None, body)
         } else {
             let body = match self.category {

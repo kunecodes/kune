@@ -65,6 +65,7 @@ fn project() -> Project {
         root: "C:\\code\\kune".into(),
         created_at: Timestamp(1),
         custom_icon: false,
+        secrets: Vec::new(),
     }
 }
 
@@ -140,6 +141,67 @@ fn golden_client_messages() {
         }),
     );
     golden(
+        Project {
+            secrets: vec!["STRIPE_API_KEY".into()],
+            ..project()
+        },
+        json!({
+            "id": ID_2,
+            "name": "kune",
+            "root": "C:\\code\\kune",
+            "created_at": 1,
+            "secrets": ["STRIPE_API_KEY"],
+        }),
+    );
+    golden(
+        Command::SaveSecret {
+            project_id: PROJECT,
+            name: "STRIPE_API_KEY".into(),
+            secret: Secret("sk_test_1".into()),
+            replace: false,
+        },
+        json!({
+            "type": "save_secret",
+            "project_id": ID_2,
+            "name": "STRIPE_API_KEY",
+            "secret": "sk_test_1",
+        }),
+    );
+    golden(
+        Command::RemoveSecret {
+            project_id: PROJECT,
+            name: "STRIPE_API_KEY".into(),
+        },
+        json!({ "type": "remove_secret", "project_id": ID_2, "name": "STRIPE_API_KEY" }),
+    );
+    golden(
+        Command::ProvideSavedSecret {
+            thread_id: THREAD,
+            approval_id: ApprovalId::from_uuid(uuid(2)),
+            name: "STRIPE_API_KEY".into(),
+        },
+        json!({
+            "type": "provide_saved_secret",
+            "thread_id": ID_1,
+            "approval_id": ID_2,
+            "name": "STRIPE_API_KEY",
+        }),
+    );
+    golden(
+        ContentBlock::Secret {
+            name: "STRIPE_API_KEY".into(),
+            path: None,
+        },
+        json!({ "type": "secret", "name": "STRIPE_API_KEY" }),
+    );
+    golden(
+        ContentBlock::Secret {
+            name: "STRIPE_API_KEY".into(),
+            path: Some("/data/secret".into()),
+        },
+        json!({ "type": "secret", "name": "STRIPE_API_KEY", "path": "/data/secret" }),
+    );
+    golden(
         Command::ListRecentFolders,
         json!({ "type": "list_recent_folders" }),
     );
@@ -152,7 +214,7 @@ fn golden_client_messages() {
         },
         json!({
             "type": "hello",
-            "version": { "major": 0, "minor": 38 },
+            "version": { "major": 0, "minor": 39 },
             "device_id": ID_1,
             "client_name": "MacBook",
             "client_version": "0.1.0",
@@ -409,6 +471,21 @@ fn golden_client_messages() {
 }
 
 #[test]
+fn secret_names_are_upper_case_words() {
+    for (text, name) in [
+        ("Stripe API key", Some("STRIPE_API_KEY")),
+        (" db-password (staging) ", Some("DB_PASSWORD_STAGING")),
+        ("STRIPE_API_KEY", Some("STRIPE_API_KEY")),
+        ("../..", None),
+        ("", None),
+    ] {
+        assert_eq!(protocol::secret_name(text).as_deref(), name, "{text:?}");
+    }
+    let long = protocol::secret_name(&format!("{} b", "a".repeat(63))).unwrap();
+    assert_eq!(long, "A".repeat(63));
+}
+
+#[test]
 fn secrets_stay_out_of_debug_output() {
     let message = ClientMessage::Request {
         id: RequestId::from_uuid(uuid(4)),
@@ -434,7 +511,7 @@ fn golden_host_messages() {
         },
         json!({
             "type": "welcome",
-            "version": { "major": 0, "minor": 38 },
+            "version": { "major": 0, "minor": 39 },
             "host_id": ID_2,
             "host_name": "Studio",
             "host_version": "0.1.0",
@@ -1415,6 +1492,12 @@ fn every_message_round_trips() {
             project_id: PROJECT,
             name: "Kune".into(),
         }),
+        request(Command::SaveSecret {
+            project_id: PROJECT,
+            name: "STRIPE_API_KEY".into(),
+            secret: Secret("sk_test_1".into()),
+            replace: true,
+        }),
         request(Command::SetProjectIcon {
             project_id: PROJECT,
             icon: None,
@@ -1567,7 +1650,11 @@ fn every_message_round_trips() {
                     name: "deploy".into(),
                 },
                 ContentBlock::Text {
-                    text: " to staging".into(),
+                    text: " to staging with ".into(),
+                },
+                ContentBlock::Secret {
+                    name: "DEPLOY_TOKEN".into(),
+                    path: None,
                 },
             ],
             message_id: None,

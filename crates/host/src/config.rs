@@ -13,6 +13,8 @@ pub struct HostConfig {
     // Where the secrets users give their agents are kept while a session runs; next to the
     // database unless set. The host empties it when it starts.
     pub secrets_dir: PathBuf,
+    // Where the projects' saved secrets are; next to the database unless set.
+    pub project_secrets_dir: PathBuf,
     // In `worktrees`, next to the database, unless set.
     pub worktrees: WorktreeConfig,
     pub harnesses: Vec<Arc<dyn Harness>>,
@@ -40,6 +42,7 @@ impl HostConfig {
         };
         let attachments_dir = beside("attachments");
         let secrets_dir = beside("secrets");
+        let project_secrets_dir = beside("project-secrets");
         let worktrees = WorktreeConfig {
             location: WorktreeLocation::Folder(beside("worktrees")),
             options: WorktreeOptions {
@@ -52,6 +55,7 @@ impl HostConfig {
             db_path,
             attachments_dir,
             secrets_dir,
+            project_secrets_dir,
             worktrees,
             harnesses: Vec::new(),
             auto_compact: HashMap::new(),

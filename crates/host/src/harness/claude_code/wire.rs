@@ -5,6 +5,8 @@ use protocol::{Attachment, AttachmentKind, ContentBlock, ItemId, Question, Quest
 use serde::Deserialize;
 use serde_json::{Value, json};
 
+use crate::secrets;
+
 #[derive(Debug, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub(super) enum Line {
@@ -409,6 +411,7 @@ pub(super) fn user_content(content: &[ContentBlock]) -> Value {
             }
             ContentBlock::FileRef { path } => text.push_str(&format!("@{path}")),
             ContentBlock::Skill { name } => text.push_str(&format!("/{name}")),
+            ContentBlock::Secret { name, .. } => text.push_str(&format!("@{name}")),
             ContentBlock::Attachment(attachment) => {
                 let inlined = inline_image(attachment);
                 listed.push(match inlined {
@@ -427,6 +430,9 @@ pub(super) fn user_content(content: &[ContentBlock]) -> Value {
     if !listed.is_empty() {
         let text = format!("Attached files:\n{}", listed.join("\n"));
         blocks.push(json!({ "type": "text", "text": text }));
+    }
+    if let Some(note) = secrets::note(content) {
+        blocks.push(json!({ "type": "text", "text": note }));
     }
     images.extend(blocks);
     Value::Array(images)
@@ -580,6 +586,23 @@ mod tests {
         let blocks = line["message"]["content"].as_array().unwrap();
         assert_eq!(blocks.len(), 1);
         assert_eq!(blocks[0]["text"], "/review check @src/a.rs now\nthanks");
+    }
+
+    #[test]
+    fn a_secret_goes_as_its_name_and_where_its_value_is() {
+        let content = [
+            ContentBlock::Text {
+                text: "/deploy with ".into(),
+            },
+            ContentBlock::Secret {
+                name: "TOKEN".into(),
+                path: Some("/data/secret-TOKEN".into()),
+            },
+        ];
+        let blocks = user_content(&content);
+        assert_eq!(blocks[0]["text"], "/deploy with @TOKEN");
+        let note = blocks[1]["text"].as_str().unwrap();
+        assert!(note.contains("- @TOKEN: /data/secret-TOKEN\n"), "{note}");
     }
 
     #[test]

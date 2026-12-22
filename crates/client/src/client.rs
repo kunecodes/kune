@@ -565,6 +565,50 @@ impl Client {
         self.request_as(command, cx, ok)
     }
 
+    // The same with a secret the project has.
+    pub fn provide_saved_secret(
+        &self,
+        thread_id: ThreadId,
+        approval_id: ApprovalId,
+        name: String,
+        cx: &App,
+    ) -> Task<Result<(), ClientError>> {
+        let command = Command::ProvideSavedSecret {
+            thread_id,
+            approval_id,
+            name,
+        };
+        self.request_as(command, cx, ok)
+    }
+
+    // Without `replace`, a name that's taken is refused.
+    pub fn save_secret(
+        &self,
+        project_id: ProjectId,
+        name: String,
+        secret: Secret,
+        replace: bool,
+        cx: &App,
+    ) -> Task<Result<Project, ClientError>> {
+        let command = Command::SaveSecret {
+            project_id,
+            name,
+            secret,
+            replace,
+        };
+        self.request_as(command, cx, project)
+    }
+
+    pub fn remove_secret(
+        &self,
+        project_id: ProjectId,
+        name: String,
+        cx: &App,
+    ) -> Task<Result<Project, ClientError>> {
+        let command = Command::RemoveSecret { project_id, name };
+        self.request_as(command, cx, project)
+    }
+
     pub fn list_harnesses(&self, cx: &App) -> Task<Result<Vec<HarnessInfo>, ClientError>> {
         self.request_as(Command::ListHarnesses, cx, |reply| match reply {
             Reply::Harnesses { harnesses } => Some(harnesses),
@@ -1769,6 +1813,7 @@ mod tests {
             root: format!("/repos/{name}").into(),
             created_at: protocol::Timestamp(0),
             custom_icon: false,
+            secrets: Vec::new(),
         }
     }
 

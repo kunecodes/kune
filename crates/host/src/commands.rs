@@ -2,8 +2,8 @@ use std::path::{Path, PathBuf};
 
 use protocol::{
     Command, ContentBlock, DEFAULT_THREAD_TITLE, Effort, ForkedFrom, HarnessId, Hidden, HostEvent,
-    HostPath, Project, ProjectIcon, ProjectId, Reply, RunConfig, Thread, ThreadId, ThreadStatus,
-    Timestamp, Worktree, WorktreeOptions,
+    HostPath, Project, ProjectIcon, ProjectId, Reply, RunConfig, Secret, Thread, ThreadId,
+    ThreadStatus, Timestamp, Worktree, WorktreeOptions, secret_name,
 };
 use tokio::task::JoinSet;
 
@@ -15,7 +15,7 @@ use crate::{
     images, project_icon, providers, recent_folders,
     secrets::MAX_SECRET,
     shared::{Core, Shared, set_idle},
-    thread::ThreadCommand,
+    thread::{SecretAnswer, ThreadCommand},
     warm, worktrees,
 };
 
@@ -29,6 +29,13 @@ pub(crate) async fn handle(core: &Shared, command: Command) -> Result<Reply, Hos
             set_project_icon(core, project_id, icon).await
         }
         Command::GetProjectIcon { project_id } => project_icon(core, project_id).await,
+        Command::SaveSecret {
+            project_id,
+            name,
+            secret,
+            replace,
+        } => save_secret(core, project_id, name, secret, replace).await,
+        Command::RemoveSecret { project_id, name } => remove_secret(core, project_id, name).await,
         Command::CreateThread {
             project_id,
             harness,
@@ -199,7 +206,7 @@ pub(crate) async fn handle(core: &Shared, command: Command) -> Result<Reply, Hos
         }
         Command::SendMessage {
             thread_id,
-            content,
+            mut content,
             message_id,
             steer,
             suggest,
@@ -208,6 +215,7 @@ pub(crate) async fn handle(core: &Shared, command: Command) -> Result<Reply, Hos
                 return Err(HostError::InvalidRequest("the message is empty".into()));
             }
             check_attachments(core, &content).await?;
+            find_secrets(core, thread_id, &mut content).await?;
             // Going on with an archived thread brings it back.
             update_thread(core, thread_id, false, |t| replace(&mut t.archived, false)).await?;
             worktrees::ensure(core, thread_id).await?;
@@ -256,15 +264,24 @@ pub(crate) async fn handle(core: &Shared, command: Command) -> Result<Reply, Hos
             approval_id,
             secret,
         } => {
-            if secret.0.trim().is_empty() {
-                return Err(HostError::InvalidRequest("the value is empty".into()));
-            }
-            if secret.0.len() > MAX_SECRET {
-                return Err(HostError::InvalidRequest("the value is too long".into()));
-            }
+            check_secret(&secret)?;
             let command = ThreadCommand::ProvideSecret {
                 approval_id,
-                secret,
+                secret: SecretAnswer::Value(secret),
+            };
+            thread_command(core, thread_id, command).await
+        }
+        Command::ProvideSavedSecret {
+            thread_id,
+            approval_id,
+            name,
+        } => {
+            let path = core
+                .with(move |core| saved_secret(core, thread_id, &name))
+                .await??;
+            let command = ThreadCommand::ProvideSecret {
+                approval_id,
+                secret: SecretAnswer::Saved(path),
             };
             thread_command(core, thread_id, command).await
         }
@@ -396,6 +413,54 @@ async fn check_attachments(core: &Shared, content: &[ContentBlock]) -> Result<()
     }
 }
 
+fn check_secret(secret: &Secret) -> Result<(), HostError> {
+    if secret.0.trim().is_empty() {
+        return Err(HostError::InvalidRequest("the value is empty".into()));
+    }
+    if secret.0.len() > MAX_SECRET {
+        return Err(HostError::InvalidRequest("the value is too long".into()));
+    }
+    Ok(())
+}
+
+// The file with the value, of one the thread's project has.
+fn saved_secret(core: &mut Core, thread_id: ThreadId, name: &str) -> Result<PathBuf, HostError> {
+    let thread = (core.thread(thread_id))
+        .ok_or_else(|| HostError::NotFound(format!("thread {thread_id}")))?;
+    let project = find_project(core, thread.project_id)?;
+    if !project.secrets.iter().any(|saved| saved == name) {
+        return Err(HostError::NotFound(format!(
+            "{} has no secret {name}",
+            project.name
+        )));
+    }
+    let path = core.secrets.saved_path(project.id, name);
+    if !path.is_file() {
+        return Err(HostError::NotFound(format!(
+            "the value of {name} is gone, save it again"
+        )));
+    }
+    Ok(path)
+}
+
+// A path from the client is ignored: it could be any file.
+async fn find_secrets(
+    core: &Shared,
+    thread_id: ThreadId,
+    content: &mut [ContentBlock],
+) -> Result<(), HostError> {
+    for block in content {
+        if let ContentBlock::Secret { name, path } = block {
+            let name = name.clone();
+            let found = core
+                .with(move |core| saved_secret(core, thread_id, &name))
+                .await??;
+            *path = Some(HostPath::from(found.as_path()));
+        }
+    }
+    Ok(())
+}
+
 async fn thread_command(
     core: &Shared,
     thread_id: ThreadId,
@@ -451,6 +516,7 @@ async fn create_project(
             root,
             created_at: Timestamp::now(),
             custom_icon: false,
+            secrets: Vec::new(),
         };
         core.store.put_project(&project)?;
         core.emit(HostEvent::ProjectAdded(project.clone()));
@@ -498,6 +564,63 @@ async fn set_project_icon(
         // Also when one replaces another and the project stays the same: clients load the icon
         // again on this.
         core.emit(HostEvent::ProjectUpdated(project.clone()));
+        Ok(Reply::Project { project })
+    })
+    .await?
+}
+
+// The file first, so a name always has a value.
+async fn save_secret(
+    core: &Shared,
+    project_id: ProjectId,
+    name: String,
+    secret: Secret,
+    replace: bool,
+) -> Result<Reply, HostError> {
+    let name = secret_name(&name)
+        .ok_or_else(|| HostError::InvalidRequest("the name needs letters or digits".into()))?;
+    check_secret(&secret)?;
+    core.with(move |core| {
+        let mut project = find_project(core, project_id)?;
+        let place = project.secrets.binary_search(&name);
+        if place.is_ok() && !replace {
+            return Err(HostError::InvalidState(format!("{name} is already saved")));
+        }
+        if core.secrets.is_inside(project.root.as_path()) {
+            return Err(HostError::InvalidState(
+                "this project's folder contains Kune's own data folder, where secrets are kept"
+                    .into(),
+            ));
+        }
+        (core.secrets.save(project_id, &name, &secret))
+            .map_err(HostError::Secret)
+            .inspect_err(|error| {
+                tracing::warn!(%project_id, error = ?error, "couldn't save a secret");
+            })?;
+        if let Err(place) = place {
+            project.secrets.insert(place, name);
+            core.store.put_project(&project)?;
+            core.emit(HostEvent::ProjectUpdated(project.clone()));
+        }
+        Ok(Reply::Project { project })
+    })
+    .await?
+}
+
+// The file first here too: once the name is gone, so is the value.
+async fn remove_secret(
+    core: &Shared,
+    project_id: ProjectId,
+    name: String,
+) -> Result<Reply, HostError> {
+    core.with(move |core| {
+        let mut project = find_project(core, project_id)?;
+        if let Ok(place) = project.secrets.binary_search(&name) {
+            (core.secrets.remove(project_id, &name)).map_err(HostError::RemoveSecret)?;
+            project.secrets.remove(place);
+            core.store.put_project(&project)?;
+            core.emit(HostEvent::ProjectUpdated(project.clone()));
+        }
         Ok(Reply::Project { project })
     })
     .await?
@@ -641,6 +764,9 @@ async fn delete_project(core: &Shared, project_id: ProjectId) -> Result<Reply, H
             return Err(HostError::NotFound(format!("no project {project_id}")));
         }
         core.store.delete_project(project_id)?;
+        if let Err(error) = core.secrets.remove_project(project_id) {
+            tracing::warn!(%project_id, %error, "couldn't delete a removed project's secrets");
+        }
         core.emit(HostEvent::ProjectRemoved { project_id });
         Ok(Reply::Ok)
     })

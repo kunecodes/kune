@@ -2,6 +2,7 @@ mod account;
 mod categories;
 mod devices;
 mod folder_browser;
+mod project_secrets;
 mod projects;
 mod providers;
 mod terminal;

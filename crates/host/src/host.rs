@@ -34,7 +34,7 @@ impl Host {
         if let Err(error) = std::fs::create_dir_all(&config.attachments_dir) {
             tracing::warn!(%error, "couldn't create the attachments folder");
         }
-        let secrets = Secrets::new(config.secrets_dir);
+        let secrets = Secrets::new(config.secrets_dir, config.project_secrets_dir);
         if let Err(error) = secrets.clear() {
             tracing::warn!(%error, "couldn't delete the secrets left from last time");
         }

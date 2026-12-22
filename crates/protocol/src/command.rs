@@ -40,6 +40,21 @@ pub enum Command {
     GetProjectIcon {
         project_id: ProjectId,
     },
+    // Added in 0.39. `name` goes through `secret_name`. Nothing gives the value back: the host
+    // keeps it in a private file, whose path agents get from a `ContentBlock::Secret`.
+    SaveSecret {
+        project_id: ProjectId,
+        name: String,
+        secret: Secret,
+        // Without it a name that's taken is refused (`InvalidState`).
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        replace: bool,
+    },
+    // Added in 0.39.
+    RemoveSecret {
+        project_id: ProjectId,
+        name: String,
+    },
     CreateThread {
         project_id: ProjectId,
         harness: HarnessId,
@@ -170,6 +185,12 @@ pub enum Command {
         thread_id: ThreadId,
         approval_id: ApprovalId,
         secret: Secret,
+    },
+    // Added in 0.39. Answers such an approval with one of the project's saved secrets.
+    ProvideSavedSecret {
+        thread_id: ThreadId,
+        approval_id: ApprovalId,
+        name: String,
     },
     ListHarnesses,
     /// Added in 0.7. Stores the file on the host for a later `SendMessage`; `data` is base64.

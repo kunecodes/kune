@@ -1078,6 +1078,145 @@ async fn a_secret_is_typed_into_its_card(cx: &mut TestAppContext) {
 }
 
 #[cfg(debug_assertions)]
+fn saved_file(setup: &Setup, name: &str) -> std::path::PathBuf {
+    (setup._dir.path().join("project-secrets"))
+        .join(setup.project.id.to_string())
+        .join(format!("secret-{name}"))
+}
+
+#[cfg(debug_assertions)]
+#[gpui::test]
+async fn a_requested_secret_is_saved_to_the_project(cx: &mut TestAppContext) {
+    let harness = FakeHarness::new().holding();
+    let sessions = harness.sessions();
+    let (setup, _view, store, _, cx) = running_thread(harness, 2, cx).await;
+    cx.update(|_, cx| cx.set_reduce_motion(true));
+    let call = std::thread::spawn(move || {
+        let ask = serde_json::json!({ "label": "Stripe API key", "reason": "For the tests." });
+        sessions.call_tool("request_secret", ask)
+    });
+    cx.condition(&store, |store, _| store.pending_approvals().len() == 1)
+        .await;
+    settle(cx);
+    let field = cx.debug_bounds("secret-field").unwrap();
+    cx.simulate_click(field.center(), Default::default());
+    cx.simulate_input("sk_test_1");
+    assert!(cx.debug_bounds("secret-name").is_none());
+    let keep = cx.debug_bounds("secret-keep").unwrap();
+    cx.simulate_click(keep.center(), Default::default());
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("secret-name").is_some());
+    cx.simulate_keystrokes("enter");
+    cx.condition(&store, |store, _| store.pending_approvals().is_empty())
+        .await;
+    let result = call.join().unwrap();
+    let path = result["structuredContent"]["path"].as_str().unwrap();
+    assert_eq!(
+        std::path::Path::new(path),
+        saved_file(&setup, "STRIPE_API_KEY")
+    );
+    assert_eq!(std::fs::read_to_string(path).unwrap(), "sk_test_1");
+    let host_store = cx.update(|_, cx| Client::local(cx).host_store());
+    let names = host_store.read_with(cx, |store, _| {
+        store.project(setup.project.id).unwrap().secrets.clone()
+    });
+    assert_eq!(names, ["STRIPE_API_KEY"]);
+    setup.host.shutdown().await;
+}
+
+#[cfg(debug_assertions)]
+#[gpui::test]
+async fn a_pasted_key_becomes_a_mention(cx: &mut TestAppContext) {
+    let setup = setup(FakeHarness::with_reply("Sure"), cx).await;
+    cx.update(|cx| {
+        cx.set_reduce_motion(true);
+        keymap::init(cx);
+        thread_view::init(cx);
+    });
+    let (view, cx) = cx.add_window_view(|window, cx| {
+        ThreadView::draft(
+            Client::local(cx),
+            setup.project.id,
+            FakeHarness::id(),
+            false,
+            window,
+            cx,
+        )
+    });
+    view.update_in(cx, |view, window, cx| view.focus_composer(window, cx));
+    let written =
+        |cx: &mut VisualTestContext| view.read_with(cx, |view, cx| view.composer_text(cx));
+    let key = ["sk_", "live_", "51Hx9fKq2mNp8RtVw3Yz"].concat();
+    let text = format!("Charge with {key} please");
+    let paste = |cx: &mut VisualTestContext, text: &str| {
+        cx.write_to_clipboard(ClipboardItem::new_string(text.into()));
+        cx.simulate_keystrokes("secondary-v");
+        cx.run_until_parked();
+    };
+
+    paste(cx, "nothing to hide ");
+    assert_eq!(written(cx), "nothing to hide ");
+    cx.simulate_keystrokes("secondary-a backspace");
+    paste(cx, &text);
+    assert!(cx.debug_bounds("secret-paste").is_some());
+    assert_eq!(written(cx), "");
+    cx.simulate_keystrokes("escape");
+    cx.run_until_parked();
+    assert_eq!(written(cx), "");
+
+    paste(cx, &text);
+    // The test window has no next frame, which is when the name takes the focus.
+    let dialog = cx.debug_bounds("secret-paste").unwrap();
+    let name = dialog.origin + gpui::point(px(20.), px(10.));
+    cx.simulate_click(name, Default::default());
+    cx.simulate_keystrokes("secondary-a");
+    cx.simulate_input("Billing key");
+    cx.simulate_keystrokes("enter");
+    cx.condition(&view, |view, cx| !view.composer_text(cx).is_empty())
+        .await;
+    cx.run_until_parked();
+    assert_eq!(written(cx), "Charge with @BILLING_KEY please");
+    let file = saved_file(&setup, "BILLING_KEY");
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), key);
+
+    let host_store = cx.update(|_, cx| Client::local(cx).host_store());
+    cx.condition(&host_store, |store, _| {
+        !(store.project(setup.project.id).unwrap())
+            .secrets
+            .is_empty()
+    })
+    .await;
+
+    // The focus is back in the composer.
+    cx.simulate_input(" and ");
+    cx.simulate_input("@");
+    cx.simulate_input("bil");
+    cx.simulate_keystrokes("enter");
+    cx.executor().advance_clock(Duration::from_millis(150));
+    settle(cx);
+    assert_eq!(
+        written(cx),
+        "Charge with @BILLING_KEY please and @BILLING_KEY "
+    );
+    cx.simulate_keystrokes("enter");
+    let secret = || ContentBlock::Secret {
+        name: "BILLING_KEY".into(),
+        path: Some(file.as_path().into()),
+    };
+    let text = |text: &str| ContentBlock::Text { text: text.into() };
+    assert_eq!(
+        first_message(&view, cx).await,
+        [
+            text("Charge with "),
+            secret(),
+            text(" please and "),
+            secret()
+        ]
+    );
+    setup.host.shutdown().await;
+}
+
+#[cfg(debug_assertions)]
 #[gpui::test]
 async fn edits_and_writes_open_onto_their_diffs(cx: &mut TestAppContext) {
     let call = |name: &str, tool, input| ToolCall {

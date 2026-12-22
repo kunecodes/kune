@@ -489,6 +489,7 @@ mod tests {
             root: dir.path().into(),
             created_at: Timestamp::now(),
             custom_icon: false,
+            secrets: Vec::new(),
         };
         let thread = Thread {
             id: ThreadId::generate(),
@@ -539,7 +540,10 @@ mod tests {
             store,
             Vec::new(),
             dir.path().to_owned(),
-            crate::secrets::Secrets::new(dir.path().join("secrets")),
+            crate::secrets::Secrets::new(
+                dir.path().join("secrets"),
+                dir.path().join("project-secrets"),
+            ),
             worktrees(dir.path()),
             Duration::from_secs(1),
             None,
@@ -587,6 +591,7 @@ mod tests {
             root: dir.path().into(),
             created_at: Timestamp::now(),
             custom_icon: false,
+            secrets: Vec::new(),
         };
         store.put_project(&project).unwrap();
         let harness: Arc<dyn crate::Harness> = Arc::new(harness);
@@ -594,7 +599,10 @@ mod tests {
             store,
             vec![harness],
             dir.path().to_owned(),
-            crate::secrets::Secrets::new(secrets.path().join("secrets")),
+            crate::secrets::Secrets::new(
+                secrets.path().join("secrets"),
+                secrets.path().join("project-secrets"),
+            ),
             worktrees(dir.path()),
             Duration::from_secs(1),
             None,

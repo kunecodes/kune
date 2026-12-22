@@ -457,6 +457,7 @@ fn host_state_tracks_projects_and_threads() {
         root: "/Users/me/kune".into(),
         created_at: at(0),
         custom_icon: false,
+        secrets: Vec::new(),
     };
     let thread = Thread {
         id: THREAD,
