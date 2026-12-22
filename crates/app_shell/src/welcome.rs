@@ -5,11 +5,11 @@ use std::{cell::Cell, path::PathBuf, rc::Rc, time::Duration};
 use account::{Account, AccountState};
 use client::{Client, ClientError, HostStoreEvent, ProjectRef};
 use gpui::{
-    AnimationExt, AnyElement, App, AppContext, ClipboardItem, Context, DismissEvent, Div, Entity,
-    EventEmitter, ExternalPaths, FocusHandle, FontWeight, InteractiveElement, IntoElement,
-    KeyDownEvent, MouseButton, ParentElement, Pixels, Render, ScrollHandle, SharedString,
-    SpringAnimation, SpringConfig, StatefulInteractiveElement, Styled, Subscription, TaskExt,
-    Window, canvas, div, prelude::FluentBuilder, px,
+    AnimationExt, AnyElement, App, AppContext, Context, DismissEvent, Div, Entity, EventEmitter,
+    ExternalPaths, FocusHandle, FontWeight, InteractiveElement, IntoElement, KeyDownEvent,
+    MouseButton, ParentElement, Pixels, Render, ScrollHandle, SharedString, SpringAnimation,
+    SpringConfig, StatefulInteractiveElement, Styled, Subscription, TaskExt, Window, canvas, div,
+    prelude::FluentBuilder, px,
 };
 use model_picker::harness_mark;
 use platform::{TITLE_BAR_HEIGHT, TitleBar};
@@ -18,8 +18,8 @@ use settings::Settings;
 use settings_ui::{FolderBrowser, SignInPanel, display_path, folder_browser_modal};
 use theme::{ActiveTheme, Theme};
 use ui::{
-    Button, ButtonSize, ButtonVariant, Color, Icon, IconName, IconSize, Presence, Scrollbar,
-    Spinner, Text, TextSize, inert, relative_time,
+    Button, ButtonSize, ButtonVariant, Color, CopyButton, Icon, IconName, IconSize, Presence,
+    Scrollbar, Spinner, Text, TextSize, inert, relative_time,
 };
 
 use mark::{CLEARANCE, Mark, Target};
@@ -106,7 +106,6 @@ pub(crate) struct Welcome {
     // The row the arrow keys are on; the one after the folders is for choosing another.
     cursor: Option<usize>,
     drawer: Option<Drawer>,
-    copied: bool,
     starting: bool,
     // Added, and opened once the host's store has it.
     opening: Option<ProjectId>,
@@ -217,7 +216,6 @@ impl Welcome {
             picked: Vec::new(),
             cursor: None,
             drawer: None,
-            copied: false,
             starting: false,
             opening: None,
             error: None,
@@ -557,7 +555,6 @@ impl Welcome {
     }
 
     fn toggle_drawer(&mut self, harness: &HarnessId, cx: &mut Context<Self>) {
-        self.copied = false;
         match &mut self.drawer {
             Some(drawer) if drawer.harness == *harness => drawer.open = !drawer.open,
             drawer => {
@@ -623,14 +620,10 @@ impl Welcome {
 
     fn install_command(&self, harness: &HarnessId, cx: &mut Context<Self>) -> Option<Div> {
         let (command, guide) = install(harness)?;
-        let copy = Button::new("welcome-copy-command")
-            .label(if self.copied { "Copied" } else { "Copy" })
-            .size(ButtonSize::Small)
-            .on_click(cx.listener(move |this, _, _, cx| {
-                cx.write_to_clipboard(ClipboardItem::new_string(command.into()));
-                this.copied = true;
-                cx.notify();
-            }));
+        let copy = CopyButton::new(SharedString::from(format!("copy-{command}")), command)
+            .labelled(true)
+            .variant(ButtonVariant::Default)
+            .size(ButtonSize::Small);
         let guide = Button::new("welcome-install-guide")
             .label("Guide")
             .variant(ButtonVariant::Ghost)

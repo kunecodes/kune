@@ -15,8 +15,8 @@ use client::{
 };
 use diff::Diff;
 use gpui::{
-    AnyElement, App, AppContext, AsyncApp, ClipboardEntry, ClipboardItem, Context, Div, ElementId,
-    Entity, EventEmitter, ExternalPaths, FocusHandle, Focusable, FollowMode, FontWeight, Image,
+    AnyElement, App, AppContext, AsyncApp, ClipboardEntry, Context, Div, ElementId, Entity,
+    EventEmitter, ExternalPaths, FocusHandle, Focusable, FollowMode, FontWeight, Image,
     InteractiveElement, IntoElement, ListAlignment, ListState, MouseButton, ParentElement,
     PathPromptOptions, Pixels, Render, SharedString, StatefulInteractiveElement, Styled,
     Subscription, Task, Window, div, list, prelude::FluentBuilder, px,
@@ -74,7 +74,6 @@ const MENU_GAP: Pixels = px(8.);
 // How long a running turn sits with nothing live before its status says "Thinking": the gap
 // between one call ending and the next starting would otherwise blink it in and out.
 const IDLE: Duration = Duration::from_secs(2);
-const COPIED: Duration = Duration::from_millis(1500);
 // How often writing on keeps the agent started early waiting; the host ends it after 5 minutes.
 const PLACEHOLDER: &str = "Ask anything";
 const PREPARE_AGAIN: Duration = Duration::from_secs(60);
@@ -1609,21 +1608,13 @@ impl ThreadView {
         }
     }
 
-    pub(crate) fn copy(&mut self, copied: MessageKey, text: String, cx: &mut Context<Self>) {
-        cx.write_to_clipboard(ClipboardItem::new_string(text));
-        self.copied = Some(copied);
+    pub(crate) fn mark_copied(&mut self, key: MessageKey, copied: bool, cx: &mut Context<Self>) {
+        match copied {
+            true => self.copied = Some(key),
+            false if self.copied == Some(key) => self.copied = None,
+            false => return,
+        }
         cx.notify();
-        cx.spawn(async move |this, cx| {
-            cx.background_executor().timer(COPIED).await;
-            this.update(cx, |this, cx| {
-                if this.copied == Some(copied) {
-                    this.copied = None;
-                    cx.notify();
-                }
-            })
-            .ok();
-        })
-        .detach();
     }
 
     fn turn_running(&self, cx: &App) -> bool {

@@ -15,6 +15,7 @@ Only `TextInput` is an entity, and `TextSelection` a handle: the view keeps thos
 
 | Need | Use | Not |
 | --- | --- | --- |
+| Copying a text | `CopyButton` | `Button` |
 | A list of actions | `DropdownMenu`, `ContextMenu` | `Popover`: you'd rebuild keys, highlight and submenus |
 | One value out of a few | `Select` | `DropdownMenu`, unless the trigger isn't a field |
 | Own content by a trigger (search, a form) | `Popover` | `Menu::element`, which is for a small piece inside a menu |
@@ -44,6 +45,8 @@ Only `TextInput` is an entity, and `TextSelection` a handle: the view keeps thos
 ## Controls
 
 **`Button`** (`button.rs`). Without a label it's a square icon button, which needs a tooltip. `ButtonVariant`: `Accent` for the one main action, `Destructive` to confirm a loss, `Ghost` for toolbars. Loading and disabled ones ignore clicks, so the handler needn't check. `.keybinding` shows a key after the label but doesn't bind it. Styles set by the caller win. Call sites: `crates/settings_ui/src/providers.rs`, and `button` in `crates/app_shell/src/top_bar.rs` for icon buttons.
+
+**`CopyButton`** (`copy_button.rs`). Every button that copies a text. It writes the clipboard, turns its icon into a check and says "Copied" for a moment, all by itself; `.labelled` says it in the button instead of a bubble. `.on_change` tells a parent that hides it to keep it shown meanwhile (`mark_copied` in `crates/thread_view/src/thread_view.rs`). It has `keep_press` built in and its clicks don't reach the row under it. Its ID must follow what it copies. Call sites: `code_block` in `crates/markdown/src/render.rs`, `copy_button` in `crates/thread_view/src/timeline.rs`, `install_command` in `crates/app_shell/src/welcome.rs`.
 
 **`Switch`** (`switch.rs`), **`Checkbox`** (`checkbox.rs`). `CheckState::Indeterminate` is for partly on; a click on it gives `toggled()`. `LabelPosition` is shared. Call sites: `switch_row` in `crates/settings_ui/src/categories.rs`, `crates/thread_view/src/questions.rs`.
 

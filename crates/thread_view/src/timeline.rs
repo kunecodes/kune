@@ -6,10 +6,10 @@ use std::{
 
 use diff::DiffView;
 use gpui::{
-    AnimationExt, AnyElement, App, ClipboardItem, Context, ElementId, Hsla, InteractiveElement,
-    IntoElement, ParentElement, Pixels, SharedString, SpringAnimation, SpringConfig,
-    StatefulInteractiveElement, Styled, Transformation, canvas, div, linear_color_stop,
-    linear_gradient, prelude::FluentBuilder, px, radians, relative, transparent_black,
+    AnimationExt, AnyElement, App, Context, ElementId, Hsla, InteractiveElement, IntoElement,
+    ParentElement, Pixels, SharedString, SpringAnimation, SpringConfig, StatefulInteractiveElement,
+    Styled, Transformation, canvas, div, linear_color_stop, linear_gradient,
+    prelude::FluentBuilder, px, radians, relative, transparent_black,
 };
 use link_preview::LinkPreview;
 use markdown::{Embeds, ImageLink, Markdown, MarkdownStyle, render_markdown_in};
@@ -21,9 +21,9 @@ use protocol::{
 use settings::{Settings, TimeFormat};
 use theme::ActiveTheme;
 use ui::{
-    Button, ButtonSize, ButtonVariant, Color, Icon, IconName, IconSize, LabeledDivider, MONOSPACE,
-    MarkSpinner, MarkSpinnerMode, Shimmer, Text, TextSelection, TextSize, Tooltip, TooltipExt,
-    harness_icon, keep_press, relative_time,
+    Button, ButtonSize, ButtonVariant, Color, CopyButton, Icon, IconName, IconSize, LabeledDivider,
+    MONOSPACE, MarkSpinner, MarkSpinnerMode, Shimmer, Text, TextSelection, TextSize, Tooltip,
+    TooltipExt, harness_icon, keep_press, relative_time,
 };
 
 use crate::{
@@ -396,13 +396,7 @@ fn footer(
     let key = MessageKey::Answer(turn);
     let last = answer.last().expect("an answer has messages");
     let at = last.completed_at.unwrap_or(last.created_at);
-    let copy = copy_button(
-        format!("copy-answer-{turn}"),
-        timeline.copied == Some(key),
-        key,
-        answer_text(answer),
-        cx,
-    );
+    let copy = copy_button(format!("copy-answer-{turn}"), key, answer_text(answer), cx);
     let actions = div()
         .ml(px(-5.))
         .flex()
@@ -481,24 +475,10 @@ fn clock(at: Timestamp, now: Timestamp, tz: &jiff::tz::TimeZone, format: TimeFor
     at.strftime(&format!("{date}{time}")).to_string()
 }
 
-fn copy_button(
-    id: String,
-    copied: bool,
-    key: MessageKey,
-    text: String,
-    cx: &Context<ThreadView>,
-) -> AnyElement {
-    let (icon, tooltip) = match copied {
-        true => (IconName::Check, "Copied"),
-        false => (IconName::Copy, "Copy"),
-    };
-    let button = Button::new(ElementId::Name(id.into()))
-        .icon(icon)
+fn copy_button(id: String, key: MessageKey, text: String, cx: &Context<ThreadView>) -> CopyButton {
+    CopyButton::new(ElementId::Name(id.into()), text)
         .size(ButtonSize::Small)
-        .variant(ButtonVariant::Ghost)
-        .with_tooltip(Tooltip::new(tooltip))
-        .on_click(cx.listener(move |this, _, _, cx| this.copy(key, text.clone(), cx)));
-    keep_press(button).into_any_element()
+        .on_change(cx.listener(move |this, copied, _, cx| this.mark_copied(key, *copied, cx)))
 }
 
 pub(crate) fn turn_status(status: &TurnStatus, elapsed: bool, cx: &App) -> AnyElement {
@@ -664,17 +644,11 @@ impl Row {
                 ))
                 .opacity(0.)
                 .group_hover(group.clone(), |style| style.opacity(1.))
-                .child(keep_press(
-                    Button::new(ElementId::Name(format!("{}-copy", self.id).into()))
-                        .icon(IconName::Copy)
-                        .size(ButtonSize::XSmall)
-                        .variant(ButtonVariant::Ghost)
-                        .with_tooltip(Tooltip::new(label))
-                        .on_click(move |_, _, cx| {
-                            cx.stop_propagation();
-                            cx.write_to_clipboard(ClipboardItem::new_string(text.clone()));
-                        }),
-                ))
+                .child(
+                    CopyButton::new(ElementId::Name(format!("{}-copy", self.id).into()), text)
+                        .tooltip(label)
+                        .size(ButtonSize::XSmall),
+                )
         });
 
         div()
@@ -2277,13 +2251,7 @@ fn user_message(
     let (body, toggle) = cut_short(cut, body, timeline, cx);
 
     let key = MessageKey::Message(id);
-    let copy = copy_button(
-        format!("copy-message-{id}"),
-        timeline.copied == Some(key),
-        key,
-        text,
-        cx,
-    );
+    let copy = copy_button(format!("copy-message-{id}"), key, text, cx);
     let actions = div()
         .flex()
         .items_center()

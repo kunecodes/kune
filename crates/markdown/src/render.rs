@@ -1,7 +1,7 @@
 use std::ops::Range;
 
 use gpui::{
-    AnyElement, App, ClipboardItem, Corners, Div, ElementId, FontStyle, FontWeight, HighlightStyle,
+    AnyElement, App, Corners, Div, ElementId, FontStyle, FontWeight, HighlightStyle,
     InteractiveElement, InteractiveText, IntoElement, ParentElement, Pixels, SharedString,
     StatefulInteractiveElement, StrikethroughStyle, Styled, TransformationMatrix, UnderlineStyle,
     div, fill, prelude::FluentBuilder, px, relative,
@@ -9,9 +9,8 @@ use gpui::{
 use link_preview::LinkIcon;
 use theme::{ActiveTheme, SyntaxColors, ThemeColors};
 use ui::{
-    Button, ButtonSize, ButtonVariant, Color, Icon, IconName, IconSize, InlineIcon, MONOSPACE,
-    PaintIcon, RowContent, Scrollbar, ScrollbarSize, Text, TextSelection, TextSize, Tooltip,
-    TooltipExt, keep_press,
+    ButtonSize, Color, CopyButton, Icon, IconName, IconSize, InlineIcon, MONOSPACE, PaintIcon,
+    RowContent, Scrollbar, ScrollbarSize, Text, TextSelection, TextSize, Tooltip, TooltipExt,
 };
 
 use crate::{
@@ -379,9 +378,11 @@ impl Renderer<'_> {
         text: SharedString,
         highlights: &[(Range<usize>, Token)],
     ) -> AnyElement {
-        let copied = text.clone();
         let number = self.code_blocks;
         self.code_blocks += 1;
+        // By its number, as `next_id` moves when a link before it gets its preview.
+        let copy_id = SharedString::from(format!("{}-copy", self.id));
+        let copy = CopyButton::new((copy_id, number), text.clone()).size(ButtonSize::XSmall);
         let diagram = (lang.as_deref().is_some_and(is_diagram))
             .then(|| (self.embeds.diagram)(number, &text))
             .flatten();
@@ -404,16 +405,7 @@ impl Renderer<'_> {
                     .size(TextSize::XSmall)
                     .color(Color::Muted),
             )
-            .child(keep_press(
-                Button::new(self.next_id())
-                    .icon(IconName::Copy)
-                    .size(ButtonSize::XSmall)
-                    .variant(ButtonVariant::Ghost)
-                    .with_tooltip(Tooltip::new("Copy"))
-                    .on_click(move |_, _, cx| {
-                        cx.write_to_clipboard(ClipboardItem::new_string(copied.to_string()))
-                    }),
-            ));
+            .child(copy);
         let frame = div()
             .flex()
             .flex_col()

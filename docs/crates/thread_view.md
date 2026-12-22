@@ -45,7 +45,7 @@ In file order, roughly:
 - **What it shows:** `target`, `store`, `items`, `active_turn`, `working`, `files`; `source` and `source_thread` (what it continues); for subagents `subagent_call`, `shown_subagent`, `subagent_title`, `subagent_status`.
 - **Store to rows:** `on_store_event`, `mark_dirty`, `sync_blocks`.
 - **Folds and diffs:** `toggle`, `settle`, `shows`, `make_diffs`, `show_whole_diff`, `worked_motion`.
-- **Status, hover, copy:** `update_turn_status`, `hover_row`, `message_key`, `copy`.
+- **Status, hover, copy:** `update_turn_status`, `hover_row`, `message_key`, `mark_copied`.
 - **State checks:** `turn_running`, `agent_working`, `follows_up`, `has_draft`, `can_send`.
 - **Suggested prompt:** `suggestion`, `take_suggestion`, `dismiss_suggestion`, `sync_placeholder`.
 - **Sending:** `take_outgoing`, `send`, `try_send`, `show_setup`, `become_thread`, `send_unseen`, `sent`, `failed`, `restore`, `confirm_sent`, `retry`, `take_back`; `continue_elsewhere`; `prepare` starts the agent early.
