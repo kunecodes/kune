@@ -112,6 +112,29 @@ pub fn images<'a>(blocks: impl IntoIterator<Item = &'a Block>) -> Vec<ImageLink>
     found
 }
 
+pub(crate) fn is_diagram(lang: &str) -> bool {
+    lang.eq_ignore_ascii_case("mermaid") || lang.eq_ignore_ascii_case("mmd")
+}
+
+pub(crate) fn diagrams<'a>(blocks: impl IntoIterator<Item = &'a Block>) -> Vec<SharedString> {
+    let mut found = Vec::new();
+    for block in blocks {
+        match block {
+            Block::Code {
+                lang: Some(lang),
+                text,
+                ..
+            } if is_diagram(lang) => found.push(text.clone()),
+            Block::List { items, .. } => {
+                found.extend(items.iter().flat_map(|item| diagrams(&item.blocks)))
+            }
+            Block::Quote(blocks) => found.extend(diagrams(blocks)),
+            _ => {}
+        }
+    }
+    found
+}
+
 // The links to the web in them, without pictures'.
 pub(crate) fn web_links<'a>(blocks: impl IntoIterator<Item = &'a Block>) -> Vec<SharedString> {
     let of = |inline: &Inline| {

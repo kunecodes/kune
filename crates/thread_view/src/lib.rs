@@ -7,6 +7,7 @@ mod commands;
 mod composer;
 mod composer_menu;
 mod context;
+mod diagrams;
 mod drafts;
 mod motion;
 mod questions;

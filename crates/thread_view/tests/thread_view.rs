@@ -3072,3 +3072,39 @@ async fn an_answer_goes_on_in_a_new_thread(cx: &mut TestAppContext) {
     assert_eq!(events.take(), [ThreadViewEvent::OpenThread(source)]);
     setup.host.shutdown().await;
 }
+
+#[gpui::test]
+async fn mermaid_code_shows_as_a_diagram_and_opens_in_the_viewer(cx: &mut TestAppContext) {
+    let reply = "Before\n\n```mermaid\ngraph TD\nA[One] --> B[Two]\n```\n\n\
+        ```mermaid\ngraph TD\nA[oops --> B\n```\n\nAfter";
+    let setup = setup(FakeHarness::with_reply(reply).holding(), cx).await;
+    let (setup, view, store, _, cx) = run_thread(setup, 2, cx).await;
+    cx.update(|_, cx| cx.set_reduce_motion(true));
+    cx.condition(&store, |store, _| match &store.items()[1].kind {
+        ItemKind::AssistantMessage { text } => text.ends_with("After"),
+        _ => false,
+    })
+    .await;
+    let item = store.read_with(cx, |store, _| store.items()[1].id);
+    let diagram = |number: usize| &*format!("diagram-{item}-{number}").leak();
+    let size = wait_for_bounds(diagram(0), cx).size;
+    assert!(size.width > gpui::px(20.) && size.height > gpui::px(20.));
+    settle(cx);
+    assert!(cx.debug_bounds(diagram(1)).is_none(), "it isn't valid");
+
+    let answer: &str = format!("answer-{item}").leak();
+    let top = cx.debug_bounds(answer).unwrap().origin + gpui::point(gpui::px(4.), gpui::px(8.));
+    cx.simulate_click(top, Default::default());
+    cx.simulate_keystrokes(match cfg!(target_os = "macos") {
+        true => "cmd-a cmd-c",
+        false => "ctrl-a ctrl-c",
+    });
+    let copied = cx.read_from_clipboard().and_then(|item| item.text());
+    assert!(copied.unwrap().contains("A[One] --> B[Two]"));
+
+    let center = cx.debug_bounds(diagram(0)).unwrap().center();
+    cx.simulate_click(center, Default::default());
+    cx.run_until_parked();
+    assert_eq!(view.read_with(cx, |view, _| view.viewed_image()), Some(0));
+    setup.host.shutdown().await;
+}

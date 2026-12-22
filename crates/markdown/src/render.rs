@@ -18,7 +18,7 @@ use crate::{
     Markdown,
     highlight::Token,
     links::{self, FindPreview},
-    parse::{Alignment, Block, ImageLink, Inline, InlineStyle, ListItem},
+    parse::{Alignment, Block, ImageLink, Inline, InlineStyle, ListItem, is_diagram},
 };
 
 const LINE_HEIGHT: f32 = 1.55;
@@ -46,6 +46,28 @@ impl Default for MarkdownStyle {
 // loading, or can't be shown.
 pub type DrawImage<'a> = &'a dyn Fn(usize, &ImageLink) -> Option<AnyElement>;
 
+// Draws a mermaid code block, given its number among the code blocks and its source. `None`
+// leaves the code: it's loading, or isn't valid.
+pub type DrawDiagram<'a> = &'a dyn Fn(usize, &SharedString) -> Option<AnyElement>;
+
+// What the caller draws or looks up for what a message refers to.
+#[derive(Clone, Copy)]
+pub struct Embeds<'a> {
+    pub image: DrawImage<'a>,
+    pub diagram: DrawDiagram<'a>,
+    pub preview: FindPreview<'a>,
+}
+
+impl Default for Embeds<'_> {
+    fn default() -> Self {
+        Self {
+            image: &|_, _| None,
+            diagram: &|_, _| None,
+            preview: &|_| None,
+        }
+    }
+}
+
 // Text color comes from the parent, so a muted container gives muted markdown. `id` must be
 // unique among its siblings; links, code blocks' scrolling and copy buttons key off it.
 pub fn render_markdown(
@@ -58,7 +80,7 @@ pub fn render_markdown(
     markdown
         .selection()
         .area(ElementId::NamedInteger(id.clone(), 0), cx, |selection| {
-            render_blocks(markdown, id, style, selection, &|_, _| None, &|_| None, cx)
+            render_blocks(markdown, id, style, selection, Embeds::default(), cx)
         })
         .text_size(style.text_size)
         .line_height(relative(LINE_HEIGHT))
@@ -71,8 +93,7 @@ pub fn render_markdown_in(
     id: impl Into<SharedString>,
     style: MarkdownStyle,
     selection: &TextSelection,
-    draw_image: DrawImage,
-    find_preview: FindPreview,
+    embeds: Embeds,
     cx: &App,
 ) -> AnyElement {
     div()
@@ -83,8 +104,7 @@ pub fn render_markdown_in(
             id.into(),
             style,
             selection,
-            draw_image,
-            find_preview,
+            embeds,
             cx,
         ))
         .into_any_element()
@@ -98,8 +118,10 @@ pub fn row_content(markdown: &Markdown, find_preview: FindPreview, cx: &App) -> 
         "row".into(),
         MarkdownStyle::default(),
         &selection,
-        &|_, _| None,
-        find_preview,
+        Embeds {
+            preview: find_preview,
+            ..Embeds::default()
+        },
         cx,
     );
     RowContent::Texts(selection)
@@ -110,8 +132,7 @@ fn render_blocks(
     id: SharedString,
     style: MarkdownStyle,
     selection: &TextSelection,
-    draw_image: DrawImage,
-    find_preview: FindPreview,
+    embeds: Embeds,
     cx: &App,
 ) -> Div {
     let mut renderer = Renderer {
@@ -120,8 +141,7 @@ fn render_blocks(
         next: 0,
         code_blocks: 0,
         images: 0,
-        draw_image,
-        find_preview,
+        embeds,
         style,
         colors: cx.theme().colors.clone(),
         syntax: cx.theme().syntax.clone(),
@@ -136,8 +156,7 @@ struct Renderer<'a> {
     next: u64,
     code_blocks: usize,
     images: usize,
-    draw_image: DrawImage<'a>,
-    find_preview: FindPreview<'a>,
+    embeds: Embeds<'a>,
     style: MarkdownStyle,
     colors: ThemeColors,
     syntax: SyntaxColors,
@@ -209,7 +228,7 @@ impl Renderer<'_> {
     }
 
     fn inline(&mut self, inline: &Inline, separator: &'static str) -> AnyElement {
-        let titled = links::titled(inline, self.find_preview);
+        let titled = links::titled(inline, self.embeds.preview);
         let has_previews = titled.is_some();
         let shown;
         let (inline, copies, icons) = match titled {
@@ -294,7 +313,7 @@ impl Renderer<'_> {
     fn image(&mut self, image: &ImageLink) -> AnyElement {
         let number = self.images;
         self.images += 1;
-        if let Some(drawn) = (self.draw_image)(number, image) {
+        if let Some(drawn) = (self.embeds.image)(number, image) {
             return drawn;
         }
         let name = match image.alt.is_empty() {
@@ -361,9 +380,15 @@ impl Renderer<'_> {
         highlights: &[(Range<usize>, Token)],
     ) -> AnyElement {
         let copied = text.clone();
+        let number = self.code_blocks;
+        self.code_blocks += 1;
+        let diagram = (lang.as_deref().is_some_and(is_diagram))
+            .then(|| (self.embeds.diagram)(number, &text))
+            .flatten();
         let highlights: Vec<_> = (highlights.iter())
             .map(|(range, token)| (range.clone(), token_style(*token, &self.syntax)))
             .collect();
+        // Added for a diagram too, so selecting across one copies its source and the offsets stay.
         let code = self.selection.text(text, highlights, "\n");
         let header = div()
             .flex()
@@ -389,8 +414,19 @@ impl Renderer<'_> {
                         cx.write_to_clipboard(ClipboardItem::new_string(copied.to_string()))
                     }),
             ));
-        let scroll = self.markdown.code_scroll(self.code_blocks);
-        self.code_blocks += 1;
+        let frame = div()
+            .flex()
+            .flex_col()
+            .rounded(px(8.))
+            .border_1()
+            .border_color(self.colors.border)
+            .bg(self.colors.surface)
+            .overflow_hidden()
+            .child(header);
+        if let Some(diagram) = diagram {
+            return frame.child(diagram).into_any_element();
+        }
+        let scroll = self.markdown.code_scroll(number);
         let body = div()
             .id(self.next_id())
             .flex()
@@ -408,15 +444,7 @@ impl Renderer<'_> {
                     .whitespace_nowrap()
                     .child(code),
             );
-        div()
-            .flex()
-            .flex_col()
-            .rounded(px(8.))
-            .border_1()
-            .border_color(self.colors.border)
-            .bg(self.colors.surface)
-            .overflow_hidden()
-            .child(header)
+        frame
             .child(body)
             .child(Scrollbar::horizontal(&scroll).size(ScrollbarSize::Small))
             .into_any_element()

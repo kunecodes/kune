@@ -15,6 +15,7 @@ Timeline:
 - `timeline.rs`: draws a block. `render_block` is the entry, `Timeline` the context it gets. `tool_row` is a call's line, `tool_body` what it opens onto, `Row` any one-line row, `cut_short` the "Show more" of long cards and messages. Messages are `user_message`, `assistant_message`, `reasoning`.
 - `tools.rs`: reads tool calls, without UI. Wording (`verbs`, `kune_tool`, `codex_step`), `title`, `invocation`, `copy_text`, diffs (`edits`, `diff`, `change`), parsers for the Kune tools' answers (`waited`, `listed_threads`, `read_thread`…), `is_denied`, `failure`, `duration`.
 - `motion.rs`: folds opening and closing (`Motion`, `Heights`, `reveal`). `arrival.rs`: new rows and the approval card coming and going (`Arrivals`, `rise`).
+- `diagrams.rs`: mermaid diagrams in messages, drawn in the background by [`mermaid`](mermaid.md) (`load`, `diagram`).
 - `subagent_bar.rs`: what a subagent's view has in place of the composer.
 
 Composer:
@@ -51,7 +52,7 @@ In file order, roughly:
 - **Queue:** `enqueue`, `drain_queue`, `steer_queued`, `remove_queued`, `queue_items`.
 - **Idle compaction:** `cache_expiry`, `compaction_card`, `compact`.
 - **Attachments:** `pick_files`, `paste`, `drop_files`, `attach_paths`, `attach_image`, `add_pending`, `upload`, `attachment_failed`, `remove_attachment`.
-- **Images and links in rows:** `load_thumbnails`, `load_link_previews`, `view_image`, `open_viewer`, `viewer`.
+- **Images and links in rows:** `load_thumbnails`, `load_diagrams`, `diagram_drawn`, `load_link_previews`, `view_image`, `view_diagram`, `open_viewer`, `viewer`.
 - **Stopping:** `interrupt`, `stop_turn`, `unanswered`, `sync_taken_back`, `put_back`, `interrupt_turn`, `stop_session`.
 - **Saved drafts:** `draft_key`, `keep_draft`, `drop_draft`, `clear_draft`, `write_draft`, `load_draft`, `load_previews`.
 - **Approvals:** `answer`, `name_secret`, `submit_secret`, `send_answer`, `sync_children`, `shown_approval`, `answer_shown`, the question steps (`pick_option`, `next_question`…), `approval_card`.
@@ -66,7 +67,7 @@ In file order, roughly:
 1. `ThreadStore` ([`client`](client.md)) emits a `ThreadStoreEvent`. `on_store_event` only notes what's dirty: `Reset` clears the parsed markdown and diffs; inserts and changes call `mark_dirty` and start arrivals. A subagent's view listens to that subagent's `SubagentChange`s instead.
 2. The store's observer in `open` sets `blocks_stale`. `render` then calls `sync_blocks` once, however many deltas came since the last frame. Folds, settings and `become_thread` call it directly.
 3. `sync_blocks` runs `blocks::blocks`, then `blocks::splice` against the old ones, then splices the GPUI `ListState` and moves the selection along (`TextSelection::remap_rows`).
-4. The list asks `render_row` for the rows in view. It loads images and previews, makes open diffs, feeds the item's `Markdown`, and calls `timeline::render_block`. Spacing, hover and the arrival motion are added around that.
+4. The list asks `render_row` for the rows in view. It loads images, diagrams and previews, makes open diffs, feeds the item's `Markdown`, and calls `timeline::render_block`. Spacing, hover and the arrival motion are added around that.
 
 `row_text` gives what a row copies when it isn't drawn, with the same offsets.
 
@@ -164,6 +165,7 @@ Timeline:
 - Tool calls have Claude Code's input shapes; the host converts Codex's.
 - `KUNE_TOOLS` must match the `mcp` crate's `NAME`, and `DENIALS` the texts the host and Claude Code answer a refusal with.
 - A linked image has no copy kept, as an agent may redraw the same file. That's why they're loaded per message.
+- Diagrams are kept by their source and dropped when the theme changes, since its colors are in them.
 - An old message may have its file mentions as plain `@path` text; `message_pills` still finds them.
 
 Sending and drafts:

@@ -24,6 +24,7 @@ Shared UI:
 - `ui`: components; look here before building one
 - `theme`, `assets`, `platform`: colors; embedded files; window chrome
 - `markdown`, `diff`: streaming markdown; one file's changes
+- `mermaid`: mermaid source to a picture
 - `link_preview`, `project_icon`: linked pages' titles and icons; projects' icons
 - `usage`: how much of an agent's limits is used, drawn and in words
 - `keymap`: rebindable commands

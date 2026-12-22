@@ -42,6 +42,12 @@ impl Assets {
 
 impl AssetSource for Assets {
     fn load(&self, path: &str) -> Result<Option<Cow<'static, [u8]>>> {
+        // The only two fonts GPUI loads for text in SVGs, besides the system's: Zed's own.
+        let path = match path {
+            "fonts/ibm-plex-sans/IBMPlexSans-Regular.ttf" => "fonts/Geist-Regular.ttf",
+            "fonts/lilex/Lilex-Regular.ttf" => "fonts/Geist-SemiBold.ttf",
+            path => path,
+        };
         Ok(Self::get(path).map(|file| file.data))
     }
 

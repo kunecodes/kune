@@ -17,6 +17,7 @@ diff = { path = "../diff" }
 keymap = { path = "../keymap" }
 link_preview = { path = "../link_preview" }
 markdown = { path = "../markdown" }
+mermaid = { path = "../mermaid" }
 model_picker = { path = "../model_picker" }
 paths = { path = "../paths" }
 project_picker = { path = "../project_picker" }

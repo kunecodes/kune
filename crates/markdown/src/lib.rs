@@ -12,6 +12,7 @@ pub use parse::{
     Alignment, Block, ImageLink, Inline, InlineStyle, Link, ListItem, Span, images, parse,
 };
 pub use render::{
-    DrawImage, MarkdownStyle, render_markdown, render_markdown_in, row_content, token_style,
+    DrawDiagram, DrawImage, Embeds, MarkdownStyle, render_markdown, render_markdown_in,
+    row_content, token_style,
 };
 pub use stream::Markdown;

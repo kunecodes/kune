@@ -12,7 +12,7 @@ use gpui::{
     linear_gradient, prelude::FluentBuilder, px, radians, relative, transparent_black,
 };
 use link_preview::LinkPreview;
-use markdown::{ImageLink, Markdown, MarkdownStyle, render_markdown_in};
+use markdown::{Embeds, ImageLink, Markdown, MarkdownStyle, render_markdown_in};
 use protocol::{
     Attachment, Compaction, ContentBlock, EndReason, Handoff, HandoffReason, HarnessId,
     HarnessInfo, Item, ItemId, ItemKind, ItemStatus, Session, SubagentState, Timestamp, ToolCall,
@@ -31,6 +31,7 @@ use crate::{
     attachments::{self, Thumbnails},
     blocks::{Block, Fold, Folds, RunKind, is_plumbing},
     context,
+    diagrams::{self, Diagrams},
     motion::{self, Heights, Measured, Motion},
     secret::SECRET_ICON,
     status,
@@ -86,6 +87,7 @@ pub(crate) struct Timeline<'a> {
     pub hovered: Option<MessageKey>,
     pub selection: &'a TextSelection,
     pub thumbnails: &'a Thumbnails,
+    pub diagrams: &'a Diagrams,
     // `None` with `settings.link_previews` off.
     pub link_previews: Option<&'a HashMap<SharedString, LinkPreview>>,
     /// Of the edits and writes that are open.
@@ -1505,8 +1507,7 @@ fn waited_body(
                     format!("markdown-{id}"),
                     MarkdownStyle::default(),
                     timeline.selection,
-                    &|_, _| None,
-                    &|_| None,
+                    Embeds::default(),
                     cx,
                 ),
                 None => text(answer, colors.text).into_any_element(),
@@ -1993,8 +1994,7 @@ fn reasoning(
                     format!("markdown-{}", item.id),
                     style,
                     timeline.selection,
-                    &|_, _| None,
-                    &|_| None,
+                    Embeds::default(),
                     cx,
                 ))
                 .into_any_element()
@@ -2334,6 +2334,10 @@ fn assistant_message(
         let (thumbnails, viewing) = (timeline.thumbnails, timeline.viewing);
         attachments::linked_image(item.id, number, link, thumbnails, viewing, cx)
     };
+    let draw_diagram = |number: usize, source: &SharedString| {
+        let (drawn, viewing) = (timeline.diagrams, timeline.viewing);
+        diagrams::diagram(item.id, number, source, drawn, viewing, cx)
+    };
     div()
         .debug_selector(|| format!("answer-{}", item.id))
         .flex()
@@ -2348,8 +2352,11 @@ fn assistant_message(
                     text_size: message_font_size(cx),
                 },
                 timeline.selection,
-                &draw_image,
-                &|url| timeline.link_previews?.get(url).cloned(),
+                Embeds {
+                    image: &draw_image,
+                    diagram: &draw_diagram,
+                    preview: &|url| timeline.link_previews?.get(url).cloned(),
+                },
                 cx,
             )
         }))

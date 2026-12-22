@@ -20,6 +20,7 @@ Embeds the icons, file icons, fonts and sounds in `assets/` and serves them as G
 
 ## Gotchas
 
+- GPUI's SVG renderer loads two fonts by Zed's paths; `Assets::load` answers with Geist, for the text in [`mermaid`](mermaid.md) diagrams.
 - Draw file icons with `img`, not `svg`, to keep their colors.
 - The Geist fonts have their `ttfautohint` hinting removed: on Windows it flattens the curves at UI sizes. Remove it again when updating them (no `fpgm` / `cvt ` tables or glyph instructions, `gasp` at 15).
 

@@ -6,7 +6,7 @@ use ui::TextSelection;
 use crate::{
     highlight::CodeHighlighter,
     lines::Scanner,
-    parse::{Block, parse, web_links},
+    parse::{Block, diagrams, parse, web_links},
     repair::repair,
 };
 
@@ -83,6 +83,14 @@ impl Markdown {
         match self.streaming {
             true => web_links(&self.stable),
             false => web_links(self.blocks()),
+        }
+    }
+
+    // The mermaid sources in what's finished.
+    pub fn diagrams(&self) -> Vec<SharedString> {
+        match self.streaming {
+            true => diagrams(&self.stable),
+            false => diagrams(self.blocks()),
         }
     }
 
@@ -236,6 +244,18 @@ mod tests {
             markdown.web_links(),
             ["https://a.dev/long", "https://b.dev"]
         );
+    }
+
+    #[test]
+    fn a_diagram_counts_once_its_finished() {
+        let mut markdown = Markdown::new("```mermaid\ngraph TD\nA-->B\n", true);
+        assert!(markdown.diagrams().is_empty());
+        let source = "```mermaid\ngraph TD\nA-->B\n```\n\n```rust\nfn a() {}\n```\n\n\
+            - in a list\n\n  ```mmd\n  pie\n  ```\n";
+        markdown.set_source(source, true);
+        assert_eq!(markdown.diagrams(), ["graph TD\nA-->B"]);
+        markdown.set_source(source, false);
+        assert_eq!(markdown.diagrams(), ["graph TD\nA-->B", "pie"]);
     }
 
     #[test]

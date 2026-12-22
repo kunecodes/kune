@@ -23,6 +23,7 @@ use gpui::{
 };
 use link_preview::LinkPreview;
 use markdown::Markdown;
+use mermaid::Diagram;
 use model_picker::ModelPicker;
 use project_picker::ProjectPicker;
 use protocol::{
@@ -36,7 +37,7 @@ use settings::{
     BranchNaming, ChatWidth, FollowUp, IdleCompact, ModelDefaults, SendKey, Settings,
     SyncedSettings, WorktreeStart,
 };
-use theme::ActiveTheme;
+use theme::{ActiveTheme, Theme};
 use ui::{
     Button, ButtonSize, ButtonVariant, Color, Icon, IconName, IconSize, InputSize, Lightbox,
     LightboxImage, Paste, RowContent, Scrollbar, Shelf, ShelfItem, Spinner, Text, TextInput,
@@ -55,6 +56,7 @@ use crate::{
     composer::{self, SendMode, Shape},
     composer_menu::{ComposerMenu, Entry, Picked},
     context,
+    diagrams::{self, Diagrams},
     drafts::{DraftId, DraftKey, Drafts, Kept, Start},
     motion::{self, Heights, Measured, Motion},
     questions::QuestionForm,
@@ -457,6 +459,8 @@ pub struct ThreadView {
     next_attachment: usize,
     // Sent images' pictures, fetched from the host as their rows show.
     thumbnails: Thumbnails,
+    // Of the agent's messages, as their rows show.
+    diagrams: Diagrams,
     // Of the links in the agent's messages, by URL, as their rows show.
     link_previews: HashMap<SharedString, LinkPreview>,
     // Waiting for the selection to go: they change the text it's in.
@@ -648,6 +652,10 @@ impl ThreadView {
                     }
                 });
             }),
+            cx.observe_global::<Theme>(|this, cx| {
+                this.diagrams.clear();
+                cx.notify();
+            }),
             cx.observe_global::<SyncedSettings>(|this, cx| {
                 let submit_on_enter = cx.settings().send_key == SendKey::Enter;
                 (this.composer).update(cx, |input, _| input.set_submit_on_enter(submit_on_enter));
@@ -734,6 +742,7 @@ impl ThreadView {
             attachments: Vec::new(),
             next_attachment: 0,
             thumbnails: Thumbnails::default(),
+            diagrams: Diagrams::default(),
             link_previews: HashMap::new(),
             arrived_previews: Vec::new(),
             viewer: None,
@@ -2708,6 +2717,47 @@ impl ThreadView {
     }
 
     // After `load_thumbnails`, which parses the message.
+    fn load_diagrams(&mut self, ix: usize, cx: &mut Context<Self>) {
+        let Some(Block::Item(item_ix)) = self.blocks.get(ix) else {
+            return;
+        };
+        let Some(item) = self.items(cx).get(*item_ix) else {
+            return;
+        };
+        if !matches!(item.kind, ItemKind::AssistantMessage { .. }) {
+            return;
+        }
+        let Some(markdown) = self.markdown.get(&item.id) else {
+            return;
+        };
+        for source in markdown.diagrams() {
+            (self.diagrams.entry(source))
+                .or_insert_with_key(|source| diagrams::load(source.clone(), cx));
+        }
+    }
+
+    pub(crate) fn diagram_drawn(
+        &mut self,
+        source: &SharedString,
+        diagram: Diagram,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(loading) = self.diagrams.get_mut(source) {
+            loading.diagram = Some(diagram);
+            cx.notify();
+        }
+    }
+
+    pub(crate) fn view_diagram(&mut self, source: &SharedString, cx: &mut Context<Self>) {
+        let drawn = self.diagrams.get(source).and_then(|d| d.diagram.as_ref());
+        if let Some(diagram) = drawn {
+            let image = diagram.svg.clone();
+            let name = "Diagram".into();
+            self.open_viewer(vec![ViewerImage::Local { image, name }], 0, cx);
+        }
+    }
+
+    // After `load_thumbnails`, which parses the message.
     fn load_link_previews(&mut self, ix: usize, cx: &mut Context<Self>) {
         if !cx.settings().link_previews || self.selection.has_selection() {
             return;
@@ -3764,6 +3814,7 @@ impl ThreadView {
     fn render_row(&mut self, ix: usize, _: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         self.selection.row(ix);
         self.load_thumbnails(ix, cx);
+        self.load_diagrams(ix, cx);
         self.load_link_previews(ix, cx);
         self.make_diffs(ix, cx);
         let root = self.root(cx);
@@ -3820,6 +3871,7 @@ impl ThreadView {
             hovered: self.hovered.as_ref().map(|(_, key)| *key),
             selection: &self.selection,
             thumbnails: &self.thumbnails,
+            diagrams: &self.diagrams,
             link_previews: (cx.settings().link_previews).then_some(&self.link_previews),
             diffs: &self.diffs,
             whole_diffs: &self.whole_diffs,

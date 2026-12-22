@@ -4,13 +4,13 @@ Agent messages as they stream: `pulldown-cmark` into a small block tree, re-pars
 
 ## Map
 
-- `src/stream.rs`: `Markdown`, one message's state. `set_source` does the incremental work; `web_links` lists links to load previews for; it also keeps the `TextSelection` and each code block's scroll position.
+- `src/stream.rs`: `Markdown`, one message's state. `set_source` does the incremental work; `web_links` lists links to load previews for, `diagrams` the mermaid sources to draw; it also keeps the `TextSelection` and each code block's scroll position.
 - `src/lines.rs`: `Scanner` (where finished blocks end), `starts_block`, and the fence helpers `repair.rs` shares.
 - `src/repair.rs`: `repair`, with `scan` (open fence, last paragraph) and `close_inline` (emphasis, code, links).
-- `src/parse.rs`: `parse` and the types (`Block`, `Inline`, `Span`, `Link`, `ImageLink`). `Builder` takes the events, `InlineBuilder` flattens nested styles into disjoint spans and finds bare URLs (`find_url`). `is_file` decides which images are blocks; `windows_path` gets back the backslashes CommonMark reads as escapes. `images` lists them for loading.
+- `src/parse.rs`: `parse` and the types (`Block`, `Inline`, `Span`, `Link`, `ImageLink`). `Builder` takes the events, `InlineBuilder` flattens nested styles into disjoint spans and finds bare URLs (`find_url`). `is_file` decides which images are blocks; `windows_path` gets back the backslashes CommonMark reads as escapes. `images` lists them for loading. `is_diagram` decides which code blocks are diagrams.
 - `src/highlight.rs`: `Token`, `SELECTORS` (syntax scopes to tokens), `find_syntax` (language aliases), `CodeHighlighter` (incremental), `highlight_code` (one-shot), `warm_up`.
 - `src/links.rs`: `titled` puts an icon by each link with a preview and a page's title in place of a bare address, moving spans and links along.
-- `src/render.rs`: `Renderer` draws each block. `render_markdown_in` draws into a selection around more than this message, which is what the timeline uses; `render_markdown` has its own selection and no images or previews. `row_content` gives what an undrawn message copies. `token_style` colors tokens.
+- `src/render.rs`: `Renderer` draws each block. `render_markdown_in` draws into a selection around more than this message, which is what the timeline uses; `render_markdown` has its own selection and no `Embeds` (images, diagrams, previews: what the caller draws or looks up). `row_content` gives what an undrawn message copies. `token_style` colors tokens.
 
 ## How it works
 
@@ -20,10 +20,11 @@ Agent messages as they stream: `pulldown-cmark` into a small block tree, re-pars
 - **Tokens** travel through `syntect`'s theme matching as fake colors (`encode`, `decode`), so the most specific selector wins.
 - **Drawing:** `Renderer::inline` runs `titled`, then draws through `TextSelection::text_copying` ([`ui`](ui.md)), so a title copies as its address.
 - **Images:** the caller's `DrawImage` draws each by its number; until it does, the alt text shows.
+- **Diagrams:** the caller's `DrawDiagram` draws a mermaid block in the code block's frame; until it does, or if it can't, the code shows.
 
 ## Changing things
 
-- A new block: `Block`, `Builder::start` and `end`, `Renderer::block`, and the walks over blocks: `images`, `web_links` in `parse.rs`, `highlight` in `stream.rs`. If its syntax flickers half-written, also `repair`.
+- A new block: `Block`, `Builder::start` and `end`, `Renderer::block`, and the walks over blocks: `images`, `diagrams`, `web_links` in `parse.rs`, `highlight` in `stream.rs`. If its syntax flickers half-written, also `repair`.
 - A new token: `Token`, `TOKENS`, `SELECTORS`, `token_style`, and `SyntaxColors` in [`theme`](theme.md).
 - A language alias: `find_syntax`.
 - Anything in the text that depends on previews must be the same in `row_content` as when drawn.
@@ -36,7 +37,8 @@ Agent messages as they stream: `pulldown-cmark` into a small block tree, re-pars
 - A title can say anything, so hovering a link with a preview shows its URL.
 - Previews change the text's offsets: give `row_content` the previews the message is drawn with, and don't swap them in while text is selected.
 - Images are never part of the selection, so offsets don't move when one loads.
-- `web_links` leaves out the tail while streaming, since a link may be cut off.
+- `web_links` and `diagrams` leave out the tail while streaming, since a link or a diagram may be cut off.
+- A drawn diagram's source is still added to the selection, so it copies as its code and offsets don't move when it arrives.
 - Loading the syntaxes takes a moment, so `thread_view::init` calls `warm_up`. Dependencies are optimized in dev builds (root `Cargo.toml`); without that, highlighting stalls the UI thread.
 
 ## Tests
