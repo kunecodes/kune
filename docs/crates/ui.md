@@ -160,6 +160,11 @@ Standard ones: `crates/app_shell/src/file_tree.rs`, `crates/app_shell/src/approv
 
 **`Lightbox`** (`lightbox.rs`). Full-window images; the parent keeps the index and whether it's open. A `LightboxImage` without an image yet shows a spinner. Rendered always, like `Modal`. Call site: `crates/thread_view/src/thread_view.rs`.
 
+- It zooms by itself: `State::scrolled`, `pressed` and `dragged` take the wheel, trackpad, double click and drag; the keys and buttons go through `zoom_by`. The parent isn't told, and another picture starts fitted.
+- `lightbox/zoom.rs` has the math. A `View` (zoom and offset) always goes through `Frame`, which keeps the picture in the window and stops at fitted (100%) on the way past it; `Zoom` moves from one to the next.
+- An SVG is decoded once, at a fixed size, so `State::sharpened` draws it again with more pixels as it's zoomed. `raster_scale` limits those, so a very big one still gets soft.
+- The controls lie over a zoomed picture, which may be white: give a new one `CONTROL_FILL`, as `control` does.
+
 **`Toast`** (`toast.rs`).
 
 ```rust
