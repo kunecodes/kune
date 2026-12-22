@@ -14,7 +14,7 @@ Timeline:
 - `blocks.rs`: `blocks` derives the rows (`Block`) from items, `splice` says which changed. `Fold` and `Folds` are what's open. `run_kind`, `finished_turn`, `stays_in_view` and `is_plumbing` decide what folds or hides.
 - `timeline.rs`: draws a block. `render_block` is the entry, `Timeline` the context it gets. `tool_row` is a call's line, `tool_body` what it opens onto, `Row` any one-line row, `cut_short` the "Show more" of long cards and messages. Messages are `user_message`, `assistant_message`, `reasoning`.
 - `tools.rs`: reads tool calls, without UI. Wording (`verbs`, `kune_tool`, `codex_step`), `title`, `invocation`, `copy_text`, diffs (`edits`, `diff`, `change`), parsers for the Kune tools' answers (`waited`, `listed_threads`, `read_thread`…), `is_denied`, `failure`, `duration`.
-- `motion.rs`: folds opening and closing (`Motion`, `Heights`, `reveal`). `arrival.rs`: new rows and the approval card coming and going (`Arrivals`, `rise`).
+- `motion.rs`: folds opening and closing (`Motion`, `Heights`, `reveal`). `arrival.rs`: new rows coming in, and the shelf's card changing what it shows (`Arrivals`, `rise`).
 - `diagrams.rs`: mermaid diagrams in messages, drawn in the background by [`mermaid`](mermaid.md) (`load`, `diagram`).
 - `subagent_bar.rs`: what a subagent's view has in place of the composer.
 
@@ -50,16 +50,16 @@ In file order, roughly:
 - **State checks:** `turn_running`, `agent_working`, `follows_up`, `has_draft`, `can_send`.
 - **Suggested prompt:** `suggestion`, `take_suggestion`, `dismiss_suggestion`, `sync_placeholder`.
 - **Sending:** `take_outgoing`, `send`, `try_send`, `show_setup`, `become_thread`, `send_unseen`, `sent`, `failed`, `restore`, `confirm_sent`, `retry`, `take_back`; `continue_elsewhere`; `prepare` starts the agent early.
-- **Queue:** `enqueue`, `drain_queue`, `steer_queued`, `remove_queued`, `queue_items`.
+- **Queue:** `enqueue`, `drain_queue`, `steer_queued`, `remove_queued`, `message_rows`, `message_item`.
 - **Background work:** `background_item`, `toggle_background`, `stop_background`.
-- **Idle compaction:** `cache_expiry`, `compaction_card`, `compact`.
+- **Idle compaction:** `cache_expiry`, `compaction_offer`, `compaction_item`, `compact`.
 - **Attachments:** `pick_files`, `paste`, `drop_files`, `attach_paths`, `attach_image`, `add_pending`, `upload`, `attachment_failed`, `remove_attachment`.
 - **Images and links in rows:** `load_thumbnails`, `load_diagrams`, `diagram_drawn`, `load_link_previews`, `view_image`, `view_diagram`, `open_viewer`, `viewer`.
 - **Stopping:** `interrupt`, `stop_turn`, `unanswered`, `sync_taken_back`, `put_back`, `interrupt_turn`, `stop_session`.
 - **Saved drafts:** `draft_key`, `keep_draft`, `drop_draft`, `clear_draft`, `write_draft`, `load_draft`, `load_previews`.
 - **Approvals:** `answer`, `name_secret`, `submit_secret`, `send_answer`, `sync_children`, `shown_approval`, `answer_shown`, the question steps (`pick_option`, `next_question`…), `approval_card`.
 - **Menu and config:** `open_menu`, `slash_commands`, `list_skills`; `harness_config`, `access_trigger`, `cycle_access`, `model_picker`, `pick_model`, `set_config`, `configure`.
-- **Rendering:** `row_text`, `markdown_text`, `render_row`, `header`, `timeline`, `start_screen`, `connection_banner`, `composer_card`, `source_item`, `usage_item`, `composer_footer`, `composer_box`, `render`.
+- **Rendering:** `row_text`, `markdown_text`, `render_row`, `header`, `timeline`, `start_screen`, `connection_banner`, `composer_card`, `shelf`, `shelf_rows`, `source_row`, `source_item`, `usage_row`, `usage_item`, `composer_footer`, `composer_box`, `render`.
 - **Free functions:** `file_pill`, `auto_title`, `generate_title`, `text_generation_model`, `rename`.
 
 ## How it works
@@ -83,7 +83,7 @@ In file order, roughly:
 
 **A lost reply** (`ClientError::Disconnected` or `Timeout`): the message may have arrived, so it stays in `unconfirmed` and is never resent by itself. `confirm_sent` runs on every host or store change, looking for the thread, then the message. `unconfirmed_notice` offers Retry, with the same IDs so the host can tell it's the same one, or Edit, which takes it back.
 
-**Queue:** `drain_queue` runs on every store, host and connection change, and sends one message once nothing runs or is on its way. `steering` holds steered messages until their items arrive.
+**Queue:** `drain_queue` runs on every store, host and connection change, and sends one message once nothing runs or is on its way. `steering` holds steered messages until their items arrive; one from the queue is in it from the moment it's sent. A queued message keeps its ID wherever it goes (`Attempt::queued`, `Steering::id`), so its row on the shelf stays the same one.
 
 **Starting early:** while something is being written, `prepare` calls `Client::prepare_session`, as agents take seconds to come up. It repeats, since the host ends a session nothing comes for.
 
@@ -95,7 +95,7 @@ In a thread, the model picker lists every harness's models. `configure` calls `C
 
 Timeline rows and the composer's shelf call this a context handoff and mark it with `IconName::Transfer`. The action that starts a new thread is "Continue in a new thread", with `IconName::Continue`.
 
-The button under an answer (`continue_button`) emits `ThreadViewEvent::Continue`, and the [workspace](workspace.md) opens a draft and calls `continue_from`. The draft takes over the source's agent and folder (`Draft::from`, `files`), says what it continues on the shelf (`source_item`), and `try_send` calls `Client::fork_thread` for it. The thread has `Block::Source` as its first row, which opens the source and names the models once its first message has gone out. It keeps the source's title, so there's no auto title.
+The button under an answer (`continue_button`) emits `ThreadViewEvent::Continue`, and the [workspace](workspace.md) opens a draft and calls `continue_from`. The draft takes over the source's agent and folder (`Draft::from`, `files`), says what it continues on the shelf (`source_row`), and `try_send` calls `Client::fork_thread` for it. The thread has `Block::Source` as its first row, which opens the source and names the models once its first message has gone out. It keeps the source's title, so there's no auto title.
 
 ### The composer menu
 
@@ -111,6 +111,12 @@ When sent, `Outgoing::content` makes an `@` pill a `ContentBlock::FileRef`, or a
 
 Every way in ends in `add_pending` and `upload`, which sends the bytes to the thread's host. `can_send` waits until all are `PendingState::Ready`. Sent images draw from the host's copy (`ImageRef::Stored`). Images a message links to (`ImageRef::Linked`) are loaded per message.
 
+### The shelf
+
+The strip above the composer. Each render, `shelf_rows` lists what's on it now, from the top down: `(ShelfKey, ShelfRow)`, a key and the data to draw it from. `shelf` syncs that into a [`Rows`](ui.md#motion), which keeps rows that are gone until they have slid out, and draws every row in it. Nothing animates until everything has loaded once (`shelf_ready`), so what's there on opening just shows.
+
+An approval and the offer to compact share `ShelfKey::Card`: when one takes over from another, or a question from the one before, the row stays, its body moves to the new height and the content fades in (`Arrivals::card`). Background tasks have a `Rows` of their own in the open list.
+
 ### Approvals, questions and secrets
 
 `shown_approval` picks one at a time: the thread's own first, then those of threads its agent started. `sync_children` keeps those threads' stores open while they wait. `approval_card` draws it as a plain card, a `QuestionForm` or a `SecretForm`, on the shelf above the composer.
@@ -125,11 +131,11 @@ A `SecretForm` gives the value for the session, or asks for a name first (`name_
 
 ### Background work
 
-`background_item` puts one row on the shelf while `ThreadStore::background` has anything. It's closed until clicked (`background_open`, per view); open, it lists each task with what a subagent does now, or a described command's own text, and a stop button. A subagent has its harness's icon, and its row opens it (`open_subagent`). A command's output isn't shown: Claude Code only writes it to a file on the host. `update_turn_status` keeps the ticker going for the times while it's open. A task that ends leaves the list, and its marker comes in the timeline.
+`shelf_rows` puts one row on the shelf (`background_item`) while `ThreadStore::background` has anything. It's closed until clicked (`background_open`, per view); open, it lists each task with what a subagent does now, or a described command's own text, and a stop button. A subagent has its harness's icon, and its row opens it (`open_subagent`). A command's output isn't shown: Claude Code only writes it to a file on the host. `update_turn_status` keeps the ticker going for the times while it's open. A task that ends leaves the list, and its marker comes in the timeline.
 
 ### The usage notice
 
-From `CLOSE` on, `usage_item` puts one row on the shelf for the thread's or draft's agent; it only informs. `usage_notice::limit` picks the most pressing of the limits that are close and not dismissed (`HarnessUsage::tightest_for`), so one that isn't close can't hide one that is. A limit for one model counts only when the thread is on that model. The ring and texts are [`usage`](usage.md)'s.
+From `CLOSE` on, `usage_row` puts one row on the shelf for the thread's or draft's agent; it only informs. `usage_notice::limit` picks the most pressing of the limits that are close and not dismissed (`HarnessUsage::tightest_for`), so one that isn't close can't hide one that is. A limit for one model counts only when the thread is on that model. The ring and texts are [`usage`](usage.md)'s.
 
 A dismissal is kept per host, harness and limit in the `Dismissed` global, so it holds in every thread until a restart. It ends when the limit reaches the next `Level` or a new window starts.
 
@@ -149,7 +155,7 @@ After a new thread's first message, `auto_title` asks the text generation model 
 - **Another kind of row:** `Block`, `Block::items` and `blocks` in `blocks.rs`; `render_block` and `is_line` in `timeline.rs`; spacing in `render_row`. If hovering it should show a message's actions, `message_key`.
 - **A slash command:** the harness's list in `commands.rs`. The harness runs it as text, so it must already know it.
 - **Another sigil:** a trigger in `build`, `open_menu`, then `Kind` and `Entry` in `composer_menu.rs`, and `message_pills` to draw it in sent messages.
-- **A control in the composer:** beside the send button, in `composer_box` inside the measured controls (`Shape::measure_controls`), or the one-row layout gets its room wrong. Below the box, `composer_footer`. Above it, a `ShelfItem` in `composer_card`.
+- **A control in the composer:** beside the send button, in `composer_box` inside the measured controls (`Shape::measure_controls`), or the one-row layout gets its room wrong. Below the box, `composer_footer`. Above it, a `ShelfKey` and a `ShelfRow` in `shelf_rows`, drawn in `shelf`.
 - **A setting that changes rows' heights:** add it to `ChatLayout`, which re-derives and remeasures them; then pass it to `blocks` or `Timeline`. The setting itself is in [`settings`](settings.md) and [`settings_ui`](settings_ui.md).
 - **Anything that changes what the composer holds or a draft starts with:** call `keep_draft` after. If the agent would start differently, also `prepare`.
 - **What a draft saves:** `Start` and `SavedNew` in `drafts.rs`, `keep_draft`, `open_draft`. New fields need a serde default, or an old file fails to parse and is set aside with every draft in it.
@@ -194,6 +200,7 @@ Sending and drafts:
 Composer:
 
 - `Shape` works out the new layout's height rather than measuring it, as it isn't laid out yet on the frame the change starts. Changes to the box's padding or rows must be made in `Shape::look` too.
+- A `ShelfRow` holds all that drawing it needs, because a row that leaves is drawn after what it showed is gone. Background work and approvals are the exceptions, kept in `background_tasks` and `last_approval` until their row is gone.
 - The menu draws over the timeline and raises the rest of the shelf, so opening it moves nothing. It hides while an approval waits.
 - `CycleAccess` and `AcceptSuggestion` bind in `ThreadView > TextInput`, as deep as the input's own `shift-tab` and `tab`, so they win. [`app_shell`](app_shell.md) sends `CycleAccess` to the active thread when the focus is elsewhere.
 - The offer to compact an idle thread is the app's (`IdleCompact::OnReturn`), on any host. Compacting before the cache expires is up to the host.

@@ -19,7 +19,7 @@ use crate::ThreadView;
 pub(crate) struct QuestionForm {
     pub approval_id: ApprovalId,
     questions: Vec<Question>,
-    step: usize,
+    pub step: usize,
     picks: Vec<BTreeSet<usize>>,
     others: Vec<Entity<TextInput>>,
     _subscriptions: Vec<Subscription>,

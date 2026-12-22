@@ -189,7 +189,7 @@ Toast::new(ToastKind::Info, "Draft discarded")
 ## Layout
 
 - `Divider` (`divider.rs`): a line, `horizontal` or `vertical`. `LabeledDivider` has a label in it; `.live` shimmers, `.detail_element` puts an element after the label. Call site: `crates/thread_view/src/timeline.rs`.
-- `Shelf`, `ShelfItem` (`shelf.rs`): the strip above the composer, with rows of icon (or any element that size, `with_mark`), title and actions. Draws nothing without children. `.tuck` reaches behind what follows, which must be opaque; `.joined` sits under another shelf. `ShelfItem::fold` makes the row open and close its body; the caller keeps whether it's open. Call sites: `questions.rs` and `composer_menu.rs` in `crates/thread_view/src/`.
+- `Shelf`, `ShelfItem` (`shelf.rs`): the strip above the composer, with rows of icon (or any element that size, `with_mark`), title and actions. Draws nothing without children. `.tuck` reaches behind what follows, which must be opaque; `.joined` sits under another shelf. `.row` adds one that comes and goes, with how much of it shows from a `Rows`; `.child` adds one that's just there. Every item brings its own divider, and the first one's is cut off, so it doesn't matter which is first mid-motion. `ShelfItem::fold` makes the row open and close its body; the caller animates how much shows (a `Presence`), and gives the body from the frame it starts to open, as its height is measured then. A card's body follows its content's height by itself. Call sites: `ThreadView::shelf` and `composer_menu.rs` in `crates/thread_view/src/`.
 - `ResizablePanel` (`resizable_panel.rs`): a panel with a drag handle on `edge`, the side facing the content. The parent stores the size. Call site: `crates/app_shell/src/workbench.rs`.
 - `Scrollbar` (`scrollbar.rs`): for a `ScrollHandle`, a `ListState`, or a `ScrollArea`, for an element that draws its scrolled content itself and says where it stands. It goes after the scrolled element, in a `relative()` parent that doesn't scroll:
 
@@ -217,6 +217,9 @@ The scrollbar also eases the mouse wheel, so elements without one scroll in jump
 - `Glide` (`glide.rs`): moves its child to its new place when layout changes (reordered rows). Needs an ID that follows the item, not its index. `.animate(false)` while dragging or scrolling. Call sites: `crates/sidebar/src/sidebar.rs`, `crates/workspace/src/tab_bar.rs`.
 - `Roll`, `IconSwap` (`roll.rs`): a word that rolls to its next value, up or down by rank (always up if the rank stays the same, for one that cycles), and an icon that swaps for the next. Both remember by ID what they last showed, so they animate whatever changed it. A `Roll` that can go empty must stay rendered, or it can't roll away; `.lead` is its gap, which goes with it. Call sites: `slim_chip` in `crates/model_picker/src/lib.rs`, `crates/thread_view/src/access.rs`.
 - `FrameClock` (`frame_clock.rs`): a clock that advances a limited step per frame, so a slow frame doesn't skip the motion. Call `tick` once a frame, `now` after. Call sites: `crates/sidebar/src/list.rs`, `crates/thread_view/src/arrival.rs`.
+- `Rows` (`rows.rs`): a list whose rows animate in and out. Keep it in the view's state and `sync` it once per render with the rows there are now, by key; then draw `iter`, each with its `shown`. One that's gone stays in its place with its last value, `leaving`, until it has animated out, so a value must hold all that drawing it needs. Call site: `ThreadView::shelf`.
+- `AnimatedHeight` (`animated_height.rs`): cuts its child to an animated height. `shown` takes a share of the child's height, for what the caller animates; `following` moves to the new height when the content changes. It keeps what it measured under its ID, so the ID must stay the same. Call sites: `shelf.rs`, `crates/thread_view/src/background.rs`.
+- `SHELF_MOTION` with `ease_out_cubic`: everything that changes the shelf's height, so parts that move together stay together.
 - Repeating animations use GPUI's shared clock, so they move in step.
 - Everything must be still under `cx.reduce_motion()`.
 
@@ -272,4 +275,4 @@ Inside: `Segment` is one text of this frame, `State` the range, `Mode` whether i
 
 ## Tests
 
-`cargo test -p ui`. Beside the code, for selection, text input, toasts, placement, menus, keycaps and more. A test that renders needs the theme set first: `cx.set_global(theme::Theme::dark())`. `Presence` runs on real time, not on the test clock.
+`cargo test -p ui`. Beside the code, for selection, text input, toasts, placement, menus, keycaps and more. A test that renders needs the theme set first: `cx.set_global(theme::Theme::dark())`. `Presence`, `Rows` and `AnimatedHeight` run on real time, not on the test clock: a test steps them with `Window::simulate_next_frame`, or sets reduce motion.

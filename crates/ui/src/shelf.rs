@@ -1,13 +1,19 @@
-use std::f32::consts::PI;
+use std::{f32::consts::PI, time::Duration};
 
 use gpui::{
-    AnyElement, App, ClickEvent, Empty, FontWeight, InteractiveElement, IntoElement, ParentElement,
-    Pixels, RenderOnce, SharedString, StatefulInteractiveElement, Styled, Transformation, Window,
-    div, prelude::FluentBuilder, px, radians,
+    AnyElement, App, ClickEvent, ElementId, Empty, FontWeight, InteractiveElement, IntoElement,
+    ParentElement, Pixels, RenderOnce, SharedString, StatefulInteractiveElement, Styled,
+    Transformation, Window, div, prelude::FluentBuilder, px, radians,
 };
 use theme::ActiveTheme;
 
-use crate::{Color, Divider, Icon, IconName, IconSize, Text, TextSize, keep_press};
+use crate::{
+    AnimatedHeight, Color, Divider, Icon, IconName, IconSize, Text, TextSize, inert, keep_press,
+};
+
+// Everything on the shelf that changes its height takes this long, so what moves together stays
+// together. With `ease_out_cubic`.
+pub const SHELF_MOTION: Duration = Duration::from_millis(220);
 
 const RADIUS: Pixels = px(12.);
 const PADDING_X: Pixels = px(12.);
@@ -42,6 +48,22 @@ impl Shelf {
         self
     }
 
+    // One that comes and goes, with how much of it shows (see `Rows`). It slides out from behind
+    // what's under it.
+    pub fn row(
+        mut self,
+        id: impl Into<ElementId>,
+        shown: f32,
+        leaving: bool,
+        item: impl IntoElement,
+    ) -> Self {
+        let row = div()
+            .child(Divider::horizontal())
+            .child(div().opacity(shown).child(item));
+        (self.items).push(inert(AnimatedHeight::shown(id, shown, row), leaving));
+        self
+    }
+
     // Sits right under another shelf, so its top is a divider instead of rounded corners.
     pub fn joined(mut self, joined: bool) -> Self {
         self.joined = joined;
@@ -57,7 +79,13 @@ impl Default for Shelf {
 
 impl ParentElement for Shelf {
     fn extend(&mut self, elements: impl IntoIterator<Item = AnyElement>) {
-        self.items.extend(elements);
+        let rows = (elements.into_iter()).map(|item| {
+            div()
+                .child(Divider::horizontal())
+                .child(item)
+                .into_any_element()
+        });
+        self.items.extend(rows);
     }
 }
 
@@ -67,13 +95,12 @@ impl RenderOnce for Shelf {
             return Empty.into_any_element();
         }
         let colors = &cx.theme().colors;
-        let mut column = div().flex().flex_col();
-        for (ix, item) in self.items.into_iter().enumerate() {
-            if ix > 0 {
-                column = column.child(Divider::horizontal());
-            }
-            column = column.child(item);
-        }
+        // Each has its divider above it. The first one's is cut off under the shelf's own edge,
+        // whichever is first while they come and go.
+        let column = div()
+            .flex_none()
+            .overflow_hidden()
+            .child(div().mt(px(-1.)).flex().flex_col().children(self.items));
         // The tucked part runs on behind whatever is drawn after the shelf, so its sides
         // meet that element's rounded corners without a gap.
         div()
@@ -100,7 +127,7 @@ type ClickHandler = Box<dyn Fn(&ClickEvent, &mut Window, &mut App)>;
 
 struct Fold {
     id: &'static str,
-    open: bool,
+    shown: f32,
     on_toggle: ClickHandler,
 }
 
@@ -113,6 +140,7 @@ pub struct ShelfItem {
     body: Vec<AnyElement>,
     actions: Vec<AnyElement>,
     fold: Option<Fold>,
+    opacity: f32,
 }
 
 impl ShelfItem {
@@ -134,6 +162,7 @@ impl ShelfItem {
             body: Vec::new(),
             actions: Vec::new(),
             fold: None,
+            opacity: 1.,
         }
     }
 
@@ -147,16 +176,24 @@ impl ShelfItem {
         self
     }
 
-    // Its row opens and closes it. The body then goes under a divider, as wide as the row.
+    // Everything on it but its mark, for when it takes over from another item.
+    pub fn opacity(mut self, opacity: f32) -> Self {
+        self.opacity = opacity;
+        self
+    }
+
+    // Its row opens and closes it; `shown` is how much of the body does. The body then goes
+    // under a divider, as wide as the row. Leave it out while closed, but not on the frame it
+    // starts to open: its height is measured then.
     pub fn fold(
         mut self,
         id: &'static str,
-        open: bool,
+        shown: f32,
         on_toggle: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
     ) -> Self {
         self.fold = Some(Fold {
             id,
-            open,
+            shown,
             on_toggle: Box::new(on_toggle),
         });
         self
@@ -184,13 +221,14 @@ impl RenderOnce for ShelfItem {
             Mark::Element(mark) => mark,
         };
         let card = !self.body.is_empty() || !self.actions.is_empty();
+        let opacity = self.opacity;
         let header = div()
             .flex()
             .items_center()
             .gap(GAP)
             .child(mark)
             .child(
-                div().flex_1().min_w_0().child(
+                div().flex_1().min_w_0().opacity(opacity).child(
                     Text::new(self.title)
                         .size(TextSize::Small)
                         .weight(FontWeight::MEDIUM)
@@ -200,14 +238,14 @@ impl RenderOnce for ShelfItem {
             .children(self.end);
         if let Some(Fold {
             id,
-            open,
+            shown,
             on_toggle,
         }) = self.fold
         {
             let chevron = Icon::new(IconName::ChevronDown)
                 .icon_size(IconSize::XSmall)
                 .color(Color::Muted)
-                .transform(Transformation::rotate(radians(if open { PI } else { 0. })));
+                .transform(Transformation::rotate(radians(PI * shown)));
             let header = keep_press(header.id(id))
                 .debug_selector(|| id.into())
                 .px(PADDING_X)
@@ -215,18 +253,22 @@ impl RenderOnce for ShelfItem {
                 .cursor_pointer()
                 .on_click(on_toggle)
                 .child(chevron);
-            let body = (open && !self.body.is_empty()).then(|| {
-                div()
+            let body = (!self.body.is_empty()).then(|| {
+                let body = div()
                     .flex()
                     .flex_col()
+                    .opacity(shown)
                     .child(Divider::horizontal())
-                    .children(self.body)
+                    .children(self.body);
+                AnimatedHeight::shown("shelf-item-fold", shown, body)
             });
             return div().flex().flex_col().child(header).children(body);
         }
         let body = (!self.body.is_empty()).then(|| {
             div()
+                .pt(GAP)
                 .pl(ICON + GAP)
+                .opacity(opacity)
                 .flex()
                 .flex_col()
                 .gap(px(4.))
@@ -234,6 +276,8 @@ impl RenderOnce for ShelfItem {
         });
         let actions = (!self.actions.is_empty()).then(|| {
             div()
+                .pt(GAP)
+                .opacity(opacity)
                 .flex()
                 .justify_end()
                 .gap(px(6.))
@@ -242,11 +286,13 @@ impl RenderOnce for ShelfItem {
         div()
             .flex()
             .flex_col()
-            .gap(GAP)
             .px(PADDING_X)
             .py(if card { px(10.) } else { px(8.) })
             .child(header)
-            .children(body)
+            // From one card to the next, only this changes its height: the buttons hold still.
+            .children(
+                card.then(|| AnimatedHeight::following("shelf-item-body", div().children(body))),
+            )
             .children(actions)
     }
 }

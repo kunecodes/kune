@@ -38,7 +38,7 @@ pub(crate) fn slide_in(
     })
 }
 
-pub(crate) fn ease_out_cubic(t: f32) -> f32 {
+pub fn ease_out_cubic(t: f32) -> f32 {
     1. - (1. - t).powi(3)
 }
 

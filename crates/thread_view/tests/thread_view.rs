@@ -1079,6 +1079,46 @@ async fn a_secret_is_typed_into_its_card(cx: &mut TestAppContext) {
 
 #[cfg(debug_assertions)]
 #[gpui::test]
+async fn cards_change_over_buttons_that_hold_still(cx: &mut TestAppContext) {
+    let harness = FakeHarness::new().holding();
+    let sessions = harness.sessions();
+    let (setup, _view, store, _, cx) = running_thread(harness, 2, cx).await;
+    let ask = |reason: String| {
+        let sessions = sessions.clone();
+        let ask = serde_json::json!({ "title": "Go on?", "reason": reason, "action": "Go on" });
+        std::thread::spawn(move || sessions.call_tool("request_approval", ask))
+    };
+    let first = ask("Short.".into());
+    cx.condition(&store, |store, _| store.pending_approvals().len() == 1)
+        .await;
+    let second = ask("Much longer. ".repeat(22));
+    cx.condition(&store, |store, _| store.pending_approvals().len() == 2)
+        .await;
+    let settled = *tops_until_still("approval-allow", cx).last().unwrap();
+    let height = cx.debug_bounds("composer-shelf").unwrap().size.height;
+
+    let allow = cx.debug_bounds("approval-allow").unwrap();
+    cx.simulate_click(allow.center(), Default::default());
+    cx.condition(&store, |store, _| store.pending_approvals().len() == 1)
+        .await;
+    assert_eq!(tops_until_still("approval-allow", cx), [settled]);
+    let grown = cx.debug_bounds("composer-shelf").unwrap().size.height;
+    assert!(grown > height + px(20.), "{height} {grown}");
+
+    cx.simulate_click(allow.center(), Default::default());
+    cx.condition(&store, |store, _| store.pending_approvals().is_empty())
+        .await;
+    let leaving = tops_until_still("composer-shelf", cx);
+    assert!(leaving.len() > 4, "{leaving:?}");
+    assert!(leaving.is_sorted_by(|a, b| a < b), "{leaving:?}");
+    assert!(cx.debug_bounds("approval-allow").is_none());
+    first.join().unwrap();
+    second.join().unwrap();
+    setup.host.shutdown().await;
+}
+
+#[cfg(debug_assertions)]
+#[gpui::test]
 async fn an_agents_own_request_is_allowed_once(cx: &mut TestAppContext) {
     let harness = FakeHarness::new().holding();
     let sessions = harness.sessions();
@@ -1618,6 +1658,72 @@ async fn the_menu_opens_under_queued_messages(cx: &mut TestAppContext) {
     cx.run_until_parked();
     assert!(cx.debug_bounds("composer-menu").is_none());
     assert_eq!(cx.debug_bounds("queued-0"), Some(before));
+    setup.host.shutdown().await;
+}
+
+// Draws frames until nothing on the shelf moves; the tops `selector` had on the way.
+#[cfg(debug_assertions)]
+fn tops_until_still(selector: &'static str, cx: &mut VisualTestContext) -> Vec<gpui::Pixels> {
+    let mut tops = Vec::new();
+    for _ in 0..80 {
+        std::thread::sleep(Duration::from_millis(5));
+        cx.update(|window, cx| window.simulate_next_frame(cx));
+        cx.run_until_parked();
+        let top = cx.debug_bounds(selector).map(|bounds| bounds.top());
+        if let Some(top) = top.filter(|top| tops.last() != Some(top)) {
+            tops.push(top);
+        }
+    }
+    tops
+}
+
+#[cfg(debug_assertions)]
+#[gpui::test]
+async fn queued_messages_slide_in_and_out(cx: &mut TestAppContext) {
+    let (setup, view, _store, _, cx) = busy_thread(FollowUp::Queue, cx).await;
+    cx.simulate_input("Second");
+    cx.simulate_keystrokes("enter");
+    let alone = *tops_until_still("queued-0", cx).last().unwrap();
+
+    cx.simulate_input("Third");
+    cx.simulate_keystrokes("enter");
+    let rising = tops_until_still("queued-0", cx);
+    assert!(rising.len() > 4, "{rising:?}");
+    assert!(rising.is_sorted_by(|a, b| a > b), "{rising:?}");
+    let last = cx.debug_bounds("queued-1").unwrap();
+    assert_eq!(last.top(), alone);
+
+    let remove = gpui::point(last.right() - gpui::px(8.), last.center().y);
+    cx.simulate_click(remove, Default::default());
+    assert_eq!(view.read_with(cx, |view, _| view.queued()), 1);
+    let sinking = tops_until_still("queued-0", cx);
+    assert!(sinking.len() > 4, "{sinking:?}");
+    assert!(sinking.is_sorted_by(|a, b| a < b), "{sinking:?}");
+    assert_eq!(sinking.last(), Some(&alone));
+    assert!(cx.debug_bounds("queued-1").is_none());
+    setup.host.shutdown().await;
+}
+
+#[cfg(debug_assertions)]
+#[gpui::test]
+async fn a_steered_message_keeps_its_row_until_the_agent_has_it(cx: &mut TestAppContext) {
+    let (setup, view, store, _, cx) = busy_thread(FollowUp::Queue, cx).await;
+    for text in ["Second", "Third"] {
+        cx.simulate_input(text);
+        cx.simulate_keystrokes("enter");
+    }
+    let above = *tops_until_still("queued-0", cx).last().unwrap();
+    let below = wait_for_bounds("queued-1", cx);
+
+    let steer = gpui::point(below.left() + gpui::px(8.), below.center().y);
+    cx.simulate_click(steer, Default::default());
+    assert_eq!(view.read_with(cx, |view, _| view.queued()), 1);
+    cx.condition(&store, |store, _| store.items().len() == 3)
+        .await;
+    let sinking = tops_until_still("queued-0", cx);
+    assert!(sinking.iter().all(|top| *top >= above), "{sinking:?}");
+    assert_eq!(sinking.last(), Some(&below.top()));
+    assert_eq!(user_texts(&store, cx), ["First", "Third"]);
     setup.host.shutdown().await;
 }
 
@@ -2373,6 +2479,7 @@ async fn the_shelf_lists_background_work_once_opened(cx: &mut TestAppContext) {
         .holding()
         .backgrounding("Run the server", call);
     let (setup, view, store, _, cx) = running_thread(harness, 3, cx).await;
+    cx.update(|_, cx| cx.set_reduce_motion(true));
     let row = wait_for_bounds("background-tasks", cx);
     assert!(
         cx.debug_bounds("background-task").is_none(),
@@ -2412,6 +2519,7 @@ async fn a_background_subagents_row_opens_it_but_its_stop_button_doesnt(cx: &mut
         .holding()
         .backgrounding("Look around", call);
     let (setup, view, store, _, cx) = running_thread(harness, 3, cx).await;
+    cx.update(|_, cx| cx.set_reduce_motion(true));
     let call = store.read_with(cx, |store, _| store.background()[0].call);
     let opened = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
     let _subscription = cx.update(|_, cx| {
@@ -2440,6 +2548,7 @@ async fn a_background_subagents_row_opens_it_but_its_stop_button_doesnt(cx: &mut
 #[gpui::test]
 async fn an_idle_thread_is_compacted_from_the_shelf(cx: &mut TestAppContext) {
     let (setup, view, store, cx) = stale_thread(cx).await;
+    cx.update(|_, cx| cx.set_reduce_motion(true));
     cx.simulate_input("Next");
     let button = wait_for_bounds("idle-compact", cx);
     cx.simulate_click(button.center(), Default::default());
@@ -2457,6 +2566,7 @@ async fn an_idle_thread_is_compacted_from_the_shelf(cx: &mut TestAppContext) {
 #[gpui::test]
 async fn the_offer_to_compact_can_be_put_off_or_turned_off(cx: &mut TestAppContext) {
     let (setup, _view, store, cx) = stale_thread(cx).await;
+    cx.update(|_, cx| cx.set_reduce_motion(true));
     let set = |idle_compact, cx: &mut VisualTestContext| {
         cx.update(|_, cx| cx.update_settings(|settings| settings.idle_compact = idle_compact));
         cx.run_until_parked();
@@ -2490,6 +2600,7 @@ async fn a_nearly_used_up_limit_shows_on_the_shelf_until_dismissed(cx: &mut Test
         forecast: None,
     }]);
     let setup = setup(harness, cx).await;
+    cx.update(|cx| cx.set_reduce_motion(true));
     let project_id = setup.project.id;
     // Opening a draft checks the harnesses.
     let (_view, cx) = cx.add_window_view(|window, cx| {

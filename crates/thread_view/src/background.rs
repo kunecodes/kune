@@ -6,8 +6,8 @@ use gpui::{
 use protocol::{BackgroundTask, HarnessId, ItemId, Timestamp, ToolKind};
 use theme::ActiveTheme;
 use ui::{
-    Button, ButtonSize, ButtonVariant, Color, Icon, IconName, IconSize, ShelfItem, Spinner, Text,
-    TextSize, Tooltip, TooltipExt, keep_press,
+    AnimatedHeight, Button, ButtonSize, ButtonVariant, Color, Icon, IconName, IconSize, Rows,
+    ShelfItem, Spinner, Text, TextSize, Tooltip, TooltipExt, inert, keep_press,
 };
 
 use crate::{
@@ -20,6 +20,7 @@ const ROW: Pixels = px(32.);
 // More rows than this scroll.
 const ROWS: f32 = 6.;
 
+#[derive(Clone)]
 pub(crate) struct Running {
     task: BackgroundTask,
     // What a subagent does now; a command with a description, itself.
@@ -27,14 +28,17 @@ pub(crate) struct Running {
     harness: Option<HarnessId>,
 }
 
-pub(crate) fn running(store: &ThreadStore, root: Option<&str>) -> Vec<Running> {
+pub(crate) fn running(store: &ThreadStore, root: Option<&str>) -> Vec<(ItemId, Running)> {
     (store.background().iter())
-        .map(|task| Running {
-            detail: detail(store, task, root).filter(|detail| *detail != task.label),
-            task: task.clone(),
-            harness: (store.sessions().iter())
-                .find(|session| session.id == task.session_id)
-                .map(|session| session.harness.clone()),
+        .map(|task| {
+            let running = Running {
+                detail: detail(store, task, root).filter(|detail| *detail != task.label),
+                task: task.clone(),
+                harness: (store.sessions().iter())
+                    .find(|session| session.id == task.session_id)
+                    .map(|session| session.harness.clone()),
+            };
+            (task.call, running)
         })
         .collect()
 }
@@ -54,23 +58,32 @@ fn detail(store: &ThreadStore, task: &BackgroundTask, root: Option<&str>) -> Opt
 }
 
 pub(crate) fn item(
-    running: Vec<Running>,
+    tasks: &Rows<ItemId, Running>,
     open: bool,
+    // How much of the list does.
+    shown: f32,
     elapsed: bool,
     cx: &mut Context<ThreadView>,
 ) -> ShelfItem {
     let mark = Spinner::new().size(IconSize::Small).color(Color::Muted);
-    let title = format!("{} running in the background", running.len());
+    let running = tasks.iter().filter(|task| !task.leaving).count();
+    let title = format!("{running} running in the background");
     let item = ShelfItem::with_mark(mark, title).fold(
         "background-tasks",
-        open,
+        shown,
         cx.listener(|this, _, _, cx| this.toggle_background(cx)),
     );
-    if !open {
+    if !open && shown == 0. {
         return item;
     }
-    let rows: Vec<_> = (running.into_iter())
-        .map(|running| row(running, elapsed, cx))
+    let rows: Vec<_> = (tasks.iter())
+        .map(|task| {
+            let row = div()
+                .opacity(task.shown)
+                .child(row(task.value.clone(), elapsed, cx));
+            let id = ElementId::Name(format!("background-row-{}", task.key).into());
+            inert(AnimatedHeight::shown(id, task.shown, row), task.leaving)
+        })
         .collect();
     item.child(
         div()

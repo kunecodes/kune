@@ -2,6 +2,7 @@ use std::{
     borrow::Cow,
     cell::Cell,
     collections::{BTreeMap, HashMap, HashSet},
+    mem,
     ops::Range,
     path::PathBuf,
     rc::Rc,
@@ -31,7 +32,7 @@ use protocol::{
     DEFAULT_THREAD_TITLE, Effort, ErrorCode, FileRoot, ForkedFrom, HarnessId, HarnessInfo,
     HostPath, Item, ItemId, ItemKind, ItemStatus, NewSession, ProjectId, RunConfig, SessionId,
     Skill, SubagentState, Suggestion, Thread, ThreadId, ThreadStatus, Timestamp, ToolCall, TurnId,
-    WorktreeBase, WorktreeOptions,
+    UsageLimit, WorktreeBase, WorktreeOptions,
 };
 use settings::{
     BranchNaming, ChatWidth, FollowUp, IdleCompact, ModelDefaults, SendKey, Settings,
@@ -40,16 +41,17 @@ use settings::{
 use theme::{ActiveTheme, Theme};
 use ui::{
     Button, ButtonSize, ButtonVariant, Color, Icon, IconName, IconSize, InputSize, Lightbox,
-    LightboxImage, Paste, RowContent, Scrollbar, Shelf, ShelfItem, Spinner, Text, TextInput,
-    TextInputEvent, TextSelection, TextSize, Tooltip, TooltipExt, keep_press,
+    LightboxImage, Paste, Presence, RowContent, Rows, SHELF_MOTION, Scrollbar, Shelf, ShelfItem,
+    Spinner, Text, TextInput, TextInputEvent, TextSelection, TextSize, Tooltip, TooltipExt,
+    ease_out_cubic, keep_press,
 };
 
 use crate::{
     AcceptSuggestion, AllowApproval, AllowApprovalForSession, CONTEXT, CycleAccess, DenyApproval,
     Interrupt, StopSession, access, action,
-    arrival::{self, Arrivals, CardMotion},
+    arrival::{self, Arrivals},
     attachments::{self, ImageRef, Pending, PendingState, Thumbnail, Thumbnails},
-    background,
+    background::{self, Running},
     blocks::{self, Block, Fold, Folds},
     commands::{self, SKILL_ICON, SlashCommand},
     composer::{self, SendMode, Shape},
@@ -215,8 +217,9 @@ struct Attempt {
     title: Option<AutoTitle>,
     // Into the running turn (see `SendMessage`).
     steer: bool,
-    // Taken from the queue, so it goes back there if the agent turns out to be busy.
-    queued: bool,
+    // Its ID in the queue it was taken from, where it goes back if the agent turns out to be
+    // busy.
+    queued: Option<usize>,
 }
 
 // Sent while the agent works, waiting for its turn to end.
@@ -225,6 +228,64 @@ struct Queued {
     outgoing: Outgoing,
     // Interrupted the turn to go next, ahead of the ones that wait.
     first: bool,
+}
+
+struct Steering {
+    message_id: ItemId,
+    // Of its row on the shelf: the one it had in the queue, if it's from there.
+    id: usize,
+    preview: String,
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum ShelfKey {
+    Source,
+    Usage,
+    Background,
+    Message(usize),
+    // An approval, or the offer to compact.
+    Card,
+}
+
+impl ShelfKey {
+    fn element_id(self) -> ElementId {
+        match self {
+            Self::Source => "shelf-source".into(),
+            Self::Usage => "shelf-usage".into(),
+            Self::Background => "shelf-background".into(),
+            Self::Message(id) => ("shelf-message", id).into(),
+            Self::Card => "shelf-card".into(),
+        }
+    }
+}
+
+// What a row of the shelf is drawn from, all of it here so it can still be once it's gone.
+// Background work and approvals are kept apart, in `background_tasks` and `last_approval`.
+enum ShelfRow {
+    // What a draft continues.
+    Source {
+        label: String,
+        removable: bool,
+    },
+    Usage {
+        harness: HarnessId,
+        limit: UsageLimit,
+    },
+    Background,
+    // Waiting for the agent's turn to end, or steered into it.
+    Message {
+        preview: String,
+        buttons: Option<MessageButtons>,
+    },
+    Approval,
+    Compaction {
+        expiry: Timestamp,
+        tokens: String,
+    },
+}
+
+struct MessageButtons {
+    steer: bool,
 }
 
 // What a send takes out of the composer, and puts back if it fails.
@@ -432,6 +493,9 @@ pub struct ThreadView {
     pub(crate) secret_paste_open: bool,
     // The shown approval, kept to draw its card while it leaves.
     last_approval: Option<Shown>,
+    shelf: Rows<ShelfKey, ShelfRow>,
+    // Off until everything has loaded once, so what's there on opening just shows.
+    shelf_ready: bool,
     // By ID, so the oldest child's approvals come first.
     children: BTreeMap<ThreadId, Child>,
     prepared: Option<Prepared>,
@@ -444,7 +508,7 @@ pub struct ThreadView {
     // A queued message failed: the queue waits for the user.
     queue_held: bool,
     // Steered into the turn, until the agent takes them in.
-    steering: Vec<(ItemId, String)>,
+    steering: Vec<Steering>,
     // The last message sent from here, as it was written, until the agent answers it.
     last_sent: Option<(ItemId, Outgoing)>,
     // A turn being stopped before the agent answered, and its message, which comes back to the
@@ -477,6 +541,8 @@ pub struct ThreadView {
     // The cache expiry that compacting was last offered for, once answered or written past.
     dismissed_compaction: Option<Timestamp>,
     background_open: bool,
+    background_fold: Presence,
+    background_tasks: Rows<ItemId, Running>,
     updates_open: bool,
     // Draws the offer when the cache expires with the thread open.
     cache_timer: Option<(Timestamp, Task<()>)>,
@@ -725,6 +791,8 @@ impl ThreadView {
             secret_paste: None,
             secret_paste_open: false,
             last_approval: None,
+            shelf: Rows::default(),
+            shelf_ready: false,
             children: BTreeMap::new(),
             prepared: None,
             sending: false,
@@ -749,6 +817,8 @@ impl ThreadView {
             dismissed_suggestion: None,
             dismissed_compaction: None,
             background_open: false,
+            background_fold: Presence::with_timing(SHELF_MOTION, SHELF_MOTION, ease_out_cubic),
+            background_tasks: Rows::default(),
             updates_open: false,
             cache_timer: None,
             chat_layout: ChatLayout::read(cx),
@@ -1772,7 +1842,8 @@ impl ThreadView {
                 let index = (self.queue.iter())
                     .take_while(|queued| queued.first)
                     .count();
-                self.enqueue(index, outgoing, true);
+                let id = self.next_queued();
+                self.enqueue(index, id, outgoing, true);
                 if self.turn_running(cx) {
                     self.interrupt_turn(false, cx);
                 }
@@ -1781,7 +1852,8 @@ impl ThreadView {
                 return;
             }
             Some(_) => {
-                self.enqueue(self.queue.len(), outgoing, false);
+                let id = self.next_queued();
+                self.enqueue(self.queue.len(), id, outgoing, false);
                 self.drain_queue(cx);
                 cx.notify();
                 return;
@@ -1817,7 +1889,7 @@ impl ThreadView {
                     draft: Some(draft),
                     outgoing,
                     steer: false,
-                    queued: false,
+                    queued: None,
                 }
             }
             Mode::Thread(opened) => Attempt {
@@ -1827,7 +1899,7 @@ impl ThreadView {
                 draft: None,
                 outgoing,
                 steer,
-                queued: false,
+                queued: None,
             },
         };
         self.try_send(attempt, cx);
@@ -1905,9 +1977,13 @@ impl ThreadView {
         .detach();
     }
 
-    fn enqueue(&mut self, index: usize, outgoing: Outgoing, first: bool) {
+    fn next_queued(&mut self) -> usize {
         let id = self.next_queued;
         self.next_queued += 1;
+        id
+    }
+
+    fn enqueue(&mut self, index: usize, id: usize, outgoing: Outgoing, first: bool) {
         let queued = Queued {
             id,
             outgoing,
@@ -1924,7 +2000,9 @@ impl ThreadView {
         if !self.steering.is_empty() {
             let items = opened.store.read(cx).items();
             let working = self.agent_working(cx);
-            (self.steering).retain(|(id, _)| working && !items.iter().any(|item| item.id == *id));
+            (self.steering).retain(|steering| {
+                working && !items.iter().any(|item| item.id == steering.message_id)
+            });
         }
         let idle = !self.queue_held
             && !opened.store.read(cx).is_loading()
@@ -1944,7 +2022,7 @@ impl ThreadView {
             outgoing: queued.outgoing,
             title: None,
             steer: false,
-            queued: true,
+            queued: Some(queued.id),
         };
         self.list.set_follow_mode(FollowMode::Tail);
         self.try_send(attempt, cx);
@@ -1981,8 +2059,14 @@ impl ThreadView {
             outgoing: queued.outgoing,
             title: None,
             steer: true,
-            queued: true,
+            queued: Some(id),
         };
+        // Already, so its row stays while the message is on its way.
+        self.steering.push(Steering {
+            message_id: attempt.message_id,
+            id,
+            preview: attempt.outgoing.preview(),
+        });
         self.list.set_follow_mode(FollowMode::Tail);
         self.try_send(attempt, cx);
     }
@@ -1996,7 +2080,7 @@ impl ThreadView {
     }
 
     // The thread sat until its context was no longer cached: offers to compact it before going on.
-    fn compaction_card(&mut self, cx: &mut Context<Self>) -> Option<ShelfItem> {
+    fn compaction_offer(&mut self, cx: &mut Context<Self>) -> Option<ShelfRow> {
         let expiry = self.cache_expiry(cx).filter(|expiry| {
             cx.settings().idle_compact == IdleCompact::OnReturn
                 && self.dismissed_compaction != Some(*expiry)
@@ -2032,9 +2116,10 @@ impl ThreadView {
             && self.queue.is_empty()
             && !self.agent_working(cx)
             && self.shown_approval(cx).is_none();
-        if !waiting {
-            return None;
-        }
+        waiting.then_some(ShelfRow::Compaction { expiry, tokens })
+    }
+
+    fn compaction_item(expiry: Timestamp, tokens: &str, cx: &mut Context<Self>) -> ShelfItem {
         let dismiss = Button::new("idle-compact-dismiss")
             .label("Not now")
             .size(ButtonSize::Small)
@@ -2056,20 +2141,18 @@ impl ThreadView {
             "Its {tokens} tokens are no longer cached. Compacting makes the messages after it \
              cheaper."
         );
-        Some(
-            ShelfItem::new(IconName::Clock, "Compact this idle thread?")
-                .child(Text::new(body).size(TextSize::Small).color(Color::Muted))
-                .action(
-                    div()
-                        .debug_selector(|| "idle-compact-dismiss".into())
-                        .child(dismiss),
-                )
-                .action(
-                    div()
-                        .debug_selector(|| "idle-compact".into())
-                        .child(compact),
-                ),
-        )
+        ShelfItem::new(IconName::Clock, "Compact this idle thread?")
+            .child(Text::new(body).size(TextSize::Small).color(Color::Muted))
+            .action(
+                div()
+                    .debug_selector(|| "idle-compact-dismiss".into())
+                    .child(dismiss),
+            )
+            .action(
+                div()
+                    .debug_selector(|| "idle-compact".into())
+                    .child(compact),
+            )
     }
 
     // As its own message; what's typed stays in the composer.
@@ -2087,16 +2170,33 @@ impl ThreadView {
             },
             title: None,
             steer: false,
-            queued: false,
+            queued: None,
         };
         self.error = None;
         self.list.set_follow_mode(FollowMode::Tail);
         self.try_send(attempt, cx);
     }
 
-    // Above the composer, in the shelf: what each says, and steering or removing it.
-    // What a draft continues, with a way out of it.
-    fn source_item(&self, cx: &mut Context<Self>) -> Option<ShelfItem> {
+    // What's on the shelf above the composer, from the top down.
+    fn shelf_rows(&mut self, cx: &mut Context<Self>) -> Vec<(ShelfKey, ShelfRow)> {
+        let card = match self.shown_approval(cx).is_some() {
+            true => Some(ShelfRow::Approval),
+            false => self.compaction_offer(cx),
+        };
+        let background =
+            (self.store()).is_some_and(|store| !store.read(cx).background().is_empty());
+        (self
+            .source_row(cx)
+            .map(|row| (ShelfKey::Source, row))
+            .into_iter())
+        .chain(self.usage_row(cx).map(|row| (ShelfKey::Usage, row)))
+        .chain(background.then_some((ShelfKey::Background, ShelfRow::Background)))
+        .chain(self.message_rows(cx))
+        .chain(card.map(|row| (ShelfKey::Card, row)))
+        .collect()
+    }
+
+    fn source_row(&self, cx: &App) -> Option<ShelfRow> {
         if !matches!(self.mode, Mode::Draft(_)) {
             return None;
         }
@@ -2108,9 +2208,60 @@ impl ThreadView {
             }
             None => "Context handoff from another thread".to_owned(),
         };
-        let item = ShelfItem::new(IconName::Transfer, label);
-        if !self.can_move() {
-            return Some(item);
+        Some(ShelfRow::Source {
+            label,
+            removable: self.can_move(),
+        })
+    }
+
+    // Only informs: messages can still be sent.
+    fn usage_row(&self, cx: &App) -> Option<ShelfRow> {
+        let (info, config) = self.harness_config(cx)?;
+        let limit = usage_notice::limit(self.client.host_id(), &info, &config, cx)?;
+        Some(ShelfRow::Usage {
+            harness: info.id,
+            limit,
+        })
+    }
+
+    fn message_rows(&self, cx: &App) -> Vec<(ShelfKey, ShelfRow)> {
+        let can_steer = self.turn_running(cx) && !self.sending && self.unconfirmed.is_none();
+        let mut rows: Vec<_> = (self.queue.iter())
+            .map(|queued| {
+                let row = ShelfRow::Message {
+                    preview: queued.outgoing.preview(),
+                    buttons: Some(MessageButtons {
+                        steer: can_steer && !queued.outgoing.is_command(),
+                    }),
+                };
+                (ShelfKey::Message(queued.id), row)
+            })
+            .collect();
+        // Already with the agent, so they can't be taken back. One from the queue stays where
+        // it was in it.
+        let place = |key| self.shelf.iter().position(|row| row.key == key);
+        for steering in &self.steering {
+            let key = ShelfKey::Message(steering.id);
+            let index = match place(key) {
+                Some(at) => (rows.iter())
+                    .position(|(other, _)| place(*other).is_none_or(|other| other > at)),
+                None => (rows.iter()).position(|(_, row)| {
+                    matches!(row, ShelfRow::Message { buttons, .. } if buttons.is_some())
+                }),
+            };
+            let row = ShelfRow::Message {
+                preview: steering.preview.clone(),
+                buttons: None,
+            };
+            rows.insert(index.unwrap_or(rows.len()), (key, row));
+        }
+        rows
+    }
+
+    fn source_item(label: &str, removable: bool, cx: &mut Context<Self>) -> ShelfItem {
+        let item = ShelfItem::new(IconName::Transfer, label.to_owned());
+        if !removable {
+            return item;
         }
         let remove = Button::new("source-remove")
             .icon(IconName::WindowClose)
@@ -2121,20 +2272,20 @@ impl ThreadView {
                 this.focus_composer(window, cx);
             }))
             .with_tooltip(Tooltip::new("Start without it").side(ui::Side::Top));
-        Some(
-            item.end(
-                div()
-                    .debug_selector(|| "source-remove".into())
-                    .child(remove),
-            ),
+        item.end(
+            div()
+                .debug_selector(|| "source-remove".into())
+                .child(remove),
         )
     }
 
-    // Only informs: messages can still be sent.
-    fn usage_item(&self, cx: &mut Context<Self>) -> Option<ShelfItem> {
-        let (info, config) = self.harness_config(cx)?;
+    fn usage_item(
+        &self,
+        harness: HarnessId,
+        limit: UsageLimit,
+        cx: &mut Context<Self>,
+    ) -> ShelfItem {
         let host = self.client.host_id();
-        let limit = usage_notice::limit(host, &info, &config, cx)?;
         let hint = usage::usage_hint(&limit, Timestamp::now());
         let item = ShelfItem::with_mark(usage::usage_ring(&limit), usage::usage_headline(&limit));
         let dismiss = Button::new("usage-dismiss")
@@ -2142,36 +2293,74 @@ impl ThreadView {
             .size(ButtonSize::XSmall)
             .variant(ButtonVariant::Ghost)
             .on_click(cx.listener(move |this, _, window, cx| {
-                usage_notice::dismiss(host, info.id.clone(), &limit, cx);
+                usage_notice::dismiss(host, harness.clone(), &limit, cx);
                 this.focus_composer(window, cx);
             }))
             .with_tooltip(Tooltip::new("Hide").side(ui::Side::Top));
-        Some(
-            item.end(
-                div()
-                    .flex_none()
-                    .flex()
-                    .items_center()
-                    .gap(px(8.))
-                    .child(Text::new(hint).size(TextSize::Small).color(Color::Muted))
-                    .child(
-                        div()
-                            .debug_selector(|| "usage-dismiss".into())
-                            .child(dismiss),
-                    ),
-            ),
+        item.end(
+            div()
+                .flex_none()
+                .flex()
+                .items_center()
+                .gap(px(8.))
+                .child(Text::new(hint).size(TextSize::Small).color(Color::Muted))
+                .child(
+                    div()
+                        .debug_selector(|| "usage-dismiss".into())
+                        .child(dismiss),
+                ),
         )
     }
 
-    fn background_item(&self, cx: &mut Context<Self>) -> Option<ShelfItem> {
+    fn message_item(
+        id: usize,
+        preview: &str,
+        buttons: Option<&MessageButtons>,
+        cx: &mut Context<Self>,
+    ) -> ShelfItem {
+        let item = ShelfItem::new(IconName::Clock, preview.to_owned());
+        let Some(MessageButtons { steer }) = buttons else {
+            return item;
+        };
+        let steer = steer.then(|| {
+            Button::new(("queued-steer", id))
+                .icon(IconName::ArrowUp)
+                .size(ButtonSize::XSmall)
+                .variant(ButtonVariant::Ghost)
+                .on_click(cx.listener(move |this, _, _, cx| this.steer_queued(id, cx)))
+                .with_tooltip(Tooltip::new("Send now").side(ui::Side::Top))
+        });
+        let remove = Button::new(("queued-remove", id))
+            .icon(IconName::WindowClose)
+            .size(ButtonSize::XSmall)
+            .variant(ButtonVariant::Ghost)
+            .on_click(cx.listener(move |this, _, _, cx| this.remove_queued(id, cx)))
+            .with_tooltip(Tooltip::new("Remove").side(ui::Side::Top));
+        item.end(
+            div()
+                .debug_selector(|| format!("queued-{id}"))
+                .flex()
+                .items_center()
+                .gap(px(2.))
+                .children(steer)
+                .child(remove),
+        )
+    }
+
+    fn background_item(&mut self, window: &mut Window, cx: &mut Context<Self>) -> ShelfItem {
         let root = self.root(cx);
-        let store = self.store()?.read(cx);
-        let running = background::running(store, root.as_deref());
-        if running.is_empty() {
-            return None;
+        let running = self.store().map_or_else(Vec::new, |store| {
+            background::running(store.read(cx), root.as_deref())
+        });
+        let open = self.background_open;
+        // Once none are left the row itself leaves, with the list as it was.
+        if !running.is_empty() {
+            let animate = open && !self.background_tasks.is_empty();
+            (self.background_tasks).sync(running, animate, window, cx);
         }
+        let shown = self.background_fold.step(open, window, cx);
         let elapsed = self.chat_layout.show_elapsed_time;
-        Some(background::item(running, self.background_open, elapsed, cx))
+        background::item(&self.background_tasks, open, shown, elapsed, cx)
     }
 
     pub(crate) fn toggle_background(&mut self, cx: &mut Context<Self>) {
@@ -2190,40 +2379,6 @@ impl ThreadView {
             }
         })
         .detach();
-    }
-
-    fn queue_items(&self, cx: &mut Context<Self>) -> Vec<ShelfItem> {
-        let can_steer = self.turn_running(cx) && !self.sending && self.unconfirmed.is_none();
-        // Already with the agent, so they can't be taken back.
-        let steering = (self.steering.iter())
-            .map(|(_, preview)| ShelfItem::new(IconName::Clock, preview.clone()));
-        let queued = (self.queue.iter()).map(|queued| {
-            let id = queued.id;
-            let steer = (can_steer && !queued.outgoing.is_command()).then(|| {
-                Button::new(("queued-steer", id))
-                    .icon(IconName::ArrowUp)
-                    .size(ButtonSize::XSmall)
-                    .variant(ButtonVariant::Ghost)
-                    .on_click(cx.listener(move |this, _, _, cx| this.steer_queued(id, cx)))
-                    .with_tooltip(Tooltip::new("Send now").side(ui::Side::Top))
-            });
-            let remove = Button::new(("queued-remove", id))
-                .icon(IconName::WindowClose)
-                .size(ButtonSize::XSmall)
-                .variant(ButtonVariant::Ghost)
-                .on_click(cx.listener(move |this, _, _, cx| this.remove_queued(id, cx)))
-                .with_tooltip(Tooltip::new("Remove").side(ui::Side::Top));
-            ShelfItem::new(IconName::Clock, queued.outgoing.preview()).end(
-                div()
-                    .debug_selector(|| format!("queued-{id}"))
-                    .flex()
-                    .items_center()
-                    .gap(px(2.))
-                    .children(steer)
-                    .child(remove),
-            )
-        });
-        steering.chain(queued).collect()
     }
 
     fn auto_title(&self, opened: &Opened, outgoing: &Outgoing, cx: &App) -> Option<AutoTitle> {
@@ -2375,7 +2530,15 @@ impl ThreadView {
     fn sent(&mut self, attempt: Attempt, cx: &mut Context<Self>) {
         self.sending = false;
         if attempt.steer {
-            (self.steering).push((attempt.message_id, attempt.outgoing.preview()));
+            let message_id = attempt.message_id;
+            if !(self.steering.iter()).any(|steering| steering.message_id == message_id) {
+                let id = attempt.queued.unwrap_or_else(|| self.next_queued());
+                self.steering.push(Steering {
+                    message_id,
+                    id,
+                    preview: attempt.outgoing.preview(),
+                });
+            }
         } else {
             self.last_sent = Some((attempt.message_id, attempt.outgoing));
         }
@@ -2391,6 +2554,7 @@ impl ThreadView {
     // thread has it, and until then can be retried with the same IDs or taken back.
     fn failed(&mut self, err: ClientError, attempt: Attempt, cx: &mut Context<Self>) {
         self.sending = false;
+        (self.steering).retain(|steering| steering.message_id != attempt.message_id);
         if self.setup.take().is_some() {
             self.blocks_stale = true;
         }
@@ -2405,16 +2569,20 @@ impl ThreadView {
         // for this turn instead.
         let busy =
             matches!(&err, ClientError::Command(error) if error.code == ErrorCode::InvalidState);
-        if attempt.queued && !attempt.steer && busy && self.agent_working(cx) {
-            self.enqueue(0, attempt.outgoing, true);
+        if let Some(id) = attempt.queued
+            && !attempt.steer
+            && busy
+            && self.agent_working(cx)
+        {
+            self.enqueue(0, id, attempt.outgoing, true);
             cx.notify();
             return;
         }
         tracing::warn!(target = ?self.target(), "couldn't send the message: {err}");
         // Kept first in the queue, which waits until the user does something about it.
-        if attempt.queued {
+        if let Some(id) = attempt.queued {
             self.error = Some(err.to_string().into());
-            self.enqueue(0, attempt.outgoing, true);
+            self.enqueue(0, id, attempt.outgoing, true);
             self.queue_held = true;
             cx.notify();
             return;
@@ -4175,34 +4343,74 @@ impl ThreadView {
         )
     }
 
+    // Everything on it comes and goes on its own: see `Rows`.
+    fn shelf(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Shelf {
+        let now = self.shelf_rows(cx);
+        let ready = self.shelf_ready;
+        self.shelf_ready |= match self.store() {
+            Some(store) => !store.read(cx).is_loading(),
+            None => self.host_store.read(cx).is_loaded(),
+        };
+        let mut rows = mem::take(&mut self.shelf);
+        rows.sync(now, ready, window, cx);
+        let find = |key| rows.iter().find(|row| row.key == key);
+
+        if find(ShelfKey::Background).is_none() {
+            self.background_tasks = Rows::default();
+        }
+        let card = find(ShelfKey::Card);
+        let asks = card.filter(|card| matches!(card.value, ShelfRow::Approval));
+        let leaving = asks.is_some_and(|card| card.leaving);
+        // Also without one: it lets go of the last one's form.
+        let mut approval = self.approval_card(leaving, window, cx);
+        // One that's leaving goes as it was.
+        let content = card.filter(|card| !card.leaving).map(|_| {
+            let shown = self.last_approval.as_ref().map(|shown| shown.approval.id);
+            let step = self.questions.as_ref().map_or(0, |form| form.step);
+            (shown, step)
+        });
+        let opacity = self.arrivals.card(content, ready && !cx.reduce_motion());
+        if opacity < 1. {
+            window.request_animation_frame();
+        }
+
+        let mut shelf = Shelf::new().tuck(composer::SHELF_TUCK);
+        for row in rows.iter() {
+            let item = match &row.value {
+                ShelfRow::Source { label, removable } => Self::source_item(label, *removable, cx),
+                ShelfRow::Usage { harness, limit } => {
+                    self.usage_item(harness.clone(), limit.clone(), cx)
+                }
+                ShelfRow::Background => self.background_item(window, cx),
+                ShelfRow::Message { preview, buttons } => {
+                    let ShelfKey::Message(id) = row.key else {
+                        continue;
+                    };
+                    Self::message_item(id, preview, buttons.as_ref(), cx)
+                }
+                ShelfRow::Approval => match approval.take() {
+                    Some(item) => item.opacity(opacity),
+                    None => continue,
+                },
+                ShelfRow::Compaction { expiry, tokens } => {
+                    Self::compaction_item(*expiry, tokens, cx).opacity(opacity)
+                }
+            };
+            shelf = shelf.row(row.key.element_id(), row.shown, row.leaving, item);
+        }
+        self.shelf = rows;
+        shelf
+    }
+
     fn composer_card(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Div {
-        let pending = self.shown_approval(cx).map(|shown| shown.approval.id);
-        let loaded = (self.store()).is_some_and(|store| !store.read(cx).is_loading());
-        let usage = self.usage_item(cx);
-        let background = self.background_item(cx);
-        // The card's motion moves the whole shelf, so anything else on it holds it still.
-        let animate = !cx.reduce_motion()
-            && self.queue.is_empty()
-            && self.steering.is_empty()
-            && usage.is_none()
-            && background.is_none();
-        let motion = self.arrivals.card(pending, loaded, animate);
-        let leaving = matches!(motion, CardMotion::Leaving(_));
-        let card = (self.approval_card(leaving, window, cx)).or_else(|| self.compaction_card(cx));
-        let items: Vec<ShelfItem> = (self.source_item(cx).into_iter())
-            .chain(usage)
-            .chain(background)
-            .chain(self.queue_items(cx))
-            .chain(card)
-            .collect();
+        let shelf = self.shelf(window, cx);
         // An approval comes first: the agent waits for it.
-        let shown = pending.is_none() && self.menu.read(cx).is_visible();
+        let shown = self.shown_approval(cx).is_none() && self.menu.read(cx).is_visible();
         let room = self.shelf_top.get() - self.top.get() - MENU_GAP;
         let menu = (self.menu).update(cx, |menu, cx| {
-            menu.shelf(shown, !items.is_empty(), room, window, cx)
+            menu.shelf(shown, !self.shelf.is_empty(), room, window, cx)
         });
         let (raised, menu) = menu.unzip();
-        let shelf = Shelf::new().tuck(composer::SHELF_TUCK).children(items);
         let composer = div()
             .relative()
             .flex()
@@ -4229,8 +4437,11 @@ impl ThreadView {
                     // The menu goes over the timeline, between the composer and what's on the
                     // shelf already, so nothing else moves.
                     .child(
-                        (div().relative().top(-raised.unwrap_or_default()))
-                            .child((self.arrivals).card_frame(shelf, motion, composer::SHELF_TUCK)),
+                        div()
+                            .debug_selector(|| "composer-shelf".into())
+                            .relative()
+                            .top(-raised.unwrap_or_default())
+                            .child(shelf),
                     )
                     .child(composer)
                     .child(self.composer_footer(cx)),

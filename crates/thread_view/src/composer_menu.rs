@@ -8,12 +8,13 @@ use gpui::{
     AnyElement, App, Context, Div, Entity, EventEmitter, Focusable, InteractiveElement,
     IntoElement, KeyBinding, MouseButton, ParentElement, Pixels, ScrollStrategy, SharedString,
     StatefulInteractiveElement, Styled, Subscription, Task, UniformListScrollHandle, Window,
-    actions, div, ease_out_quint, img, prelude::FluentBuilder, px, relative, uniform_list,
+    actions, div, img, prelude::FluentBuilder, px, relative, uniform_list,
 };
 use protocol::{FileRoot, Skill, SkillScope};
 use theme::ActiveTheme;
 use ui::{
-    Color, Icon, IconName, Scrollbar, Shelf, Text, TextInput, TextInputEvent, TextSize, inert,
+    Color, Icon, IconName, SHELF_MOTION, Scrollbar, Shelf, Text, TextInput, TextInputEvent,
+    TextSize, ease_out_cubic, inert,
 };
 
 use crate::{
@@ -28,7 +29,6 @@ const FILES: usize = 1;
 const SECRETS: usize = 2;
 // Typing pauses this long before a search goes to the host; an empty one goes at once.
 const SEARCH_DELAY: Duration = Duration::from_millis(140);
-const RESIZE: Duration = Duration::from_millis(200);
 const ROW: Pixels = px(28.);
 const ROWS: usize = 8;
 const HEADING: Pixels = px(22.);
@@ -878,9 +878,9 @@ impl Resize {
         let Some(since) = self.since else {
             return self.to;
         };
-        let t = now.duration_since(since).as_secs_f32() / RESIZE.as_secs_f32();
+        let t = now.duration_since(since).as_secs_f32() / SHELF_MOTION.as_secs_f32();
         match t < 1. {
-            true => self.from + (self.to - self.from) * ease_out_quint()(t),
+            true => self.from + (self.to - self.from) * ease_out_cubic(t),
             false => self.to,
         }
     }
