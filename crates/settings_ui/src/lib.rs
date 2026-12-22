@@ -1,6 +1,7 @@
 mod account;
 mod categories;
 mod devices;
+mod folder_browser;
 mod projects;
 mod providers;
 mod terminal;
@@ -15,7 +16,8 @@ use gpui::{App, ElementId, Global, IntoElement, Pixels, RenderOnce, Window, acti
 use ui::{Modal, ModalWidth};
 
 pub use categories::display_path;
-pub use projects::{removal_note, remove_project};
+pub use folder_browser::{FolderBrowser, folder_browser_modal};
+pub use projects::{add_project, removal_note, remove_project};
 pub use providers::SignInPanel;
 pub use updates::{UpdateButton, download_fraction, download_size, highlights, threads};
 

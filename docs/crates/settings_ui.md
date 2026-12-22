@@ -8,7 +8,8 @@ The settings dialog: categories on the left, rows on the right, one search over 
 - `src/categories.rs`: `GROUPS`, `Category`, `Item`, the shared rows, `font_size_row`, `choose_path`, and the rows of Appearance, Notifications, Keyboard, Threads and Files.
 - `src/view.rs`: `SettingsView`: sidebar, search, and `blocks`, which groups items into cards.
 - `src/providers.rs`: Providers: `page`, made of `agents` and `usage` (the "Usage" card under it). `agents`: the "Agents" card listing every `Agent` (`agent_row`, `summary`), each with its on/off switch (`disabled_harnesses`) and expanding, animated by its `AgentFold`, onto its settings (`agent_settings`: account, version, binary, compaction). `SignInPanel` for the sign-in's code, also used by the [welcome screen](app_shell.md).
-- `src/projects.rs`: Projects: the list of every host's (`items`, a `project_row` each) and a project's own page (`project_items`). `remove_project` and `removal_note` are also the [sidebar](sidebar.md)'s.
+- `src/projects.rs`: Projects: the list of every host's (`items`, a `project_row` each) and a project's own page (`project_items`). `HostHeading` has each host's "Add project". `add_project` (the system folder picker, for this device), `remove_project` and `removal_note` are also the [sidebar](sidebar.md)'s.
+- `src/folder_browser.rs`: `FolderBrowser`, which picks a project folder on another device, and `folder_browser_modal`; the sidebar's too.
 - `src/terminal.rs`: Terminal, and `shells`, which finds the ones on this device to choose from.
 - `src/worktrees.rs`: Worktrees, and `TextSetting`, a text field saved as it's typed.
 - `src/account.rs`: Account: who's signed in (`profile_row`), signing in and out, and deleting the account (`DeleteRow`).
@@ -61,8 +62,10 @@ A device setting isn't in `SyncedSettings`, so it can't use `switch_row`; see `l
 - Escape in a row's text field also closes the dialog, since `TextInput` passes it on.
 - A paired device the account no longer has keeps its row (`removed_host_row`): Disconnect is its only way out.
 - `SettingsView` observes every host's store and status (`observe_hosts`, again whenever `Hosts` changes) and `ProjectIcons`. Anything else a row shows needs an observer in `SettingsView::new`.
+- A modal opened from the dialog has to be rendered inside it, as `HostHeading` does its folder browser. Side by side, two open modals pull the focus from each other.
+- `FolderBrowser` joins paths in the host's style: a backslash in one means Windows.
 - Changing a device setting doesn't repaint the dialog by itself.
 
 ## Tests
 
-`cargo test -p settings_ui`: only the texts of the pairing errors, in `devices.rs`. Check the rest in the app.
+`cargo test -p settings_ui`: the texts of the pairing errors, in `devices.rs`, and the folder browser's paths. Check the rest in the app.

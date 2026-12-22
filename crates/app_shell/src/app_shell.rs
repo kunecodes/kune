@@ -326,7 +326,7 @@ impl AppShell {
     }
 
     fn add_project(&mut self, _: &AddProject, _: &mut Window, cx: &mut Context<Self>) {
-        sidebar::add_project(cx);
+        settings_ui::add_project(cx);
     }
 
     fn new_thread(&mut self, _: &NewThread, window: &mut Window, cx: &mut Context<Self>) {

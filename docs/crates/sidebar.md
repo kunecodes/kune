@@ -3,14 +3,14 @@
 Every host's threads in one list: pinned, the user's own sections, new threads' drafts, then the rest by status, by project or ungrouped, then hidden ones, and last the done (archived) ones. Opening goes through [`Workspace`](workspace.md), everything else through the `Client` of the row's host.
 ## Map
 
-- `src/lib.rs`: `init` (the list's keys), and `add_project`, the system folder picker for this device.
+- `src/lib.rs`: `init` (the list's keys).
 - `src/model.rs`: which rows show, and what a move does. Pure data: `Model` (hosts, threads, pins, sections, drafts), `View` (what's open, expanded, selected), `Row`, `Group`, `Place`, `Signal`; `Model::rows`, `move_thread`, `move_project`.
 - `src/list.rs`: `ListState`. `sync` animates rows coming and going; `thread_target` and `project_target` find where a drag would drop.
 - `src/row.rs`: `RowView`, a row as plain data, and how each kind is drawn; `DragPreview`.
 - `src/sidebar.rs`: `Sidebar`, which turns hosts and settings into rows: keys, clicks, renaming, dragging, the dialogs, and `render`.
 - `src/sidebar/menus.rs`: every context menu. `src/sidebar/tests.rs`: tests in a window.
 - `src/sidebar/cleanup.rs`: archiving: `mark_done`, the automatic `clean_up`, and the toast that undoes either.
-- `src/thread_card.rs`: the hover card. `src/folder_browser.rs`: `FolderBrowser`, which picks a project folder on another device.
+- `src/thread_card.rs`: the hover card.
 
 ## How it works
 
@@ -42,7 +42,7 @@ Threads drop into the pins, a section or back home (`Target`). Projects reorder 
 
 **Archiving.** "Mark as done" archives the thread (`mark_done`). With `auto_cleanup` on, every tick runs `clean_up`, which archives the threads nothing has happened in for `cleanup_days`. `Model::is_kept` says which stay whatever their age; the one on screen does too. Once the host has answered, both show a toast with Undo. An archived thread goes to the Done group, closed until the user opens it, and the [command palette](command_palette.md) still finds it. Opening one only shows it; `reopen`, or a message sent to it (in [`host`](host.md)), brings it back.
 
-**Adding and removing projects.** `add_project_on` uses `add_project` for this device and the `FolderBrowser` for others. `remove_dialog` confirms a removal; the removal itself and its words are [`settings_ui`](settings_ui.md)'s `remove_project` and `removal_note`, shared with its Projects page.
+**Adding and removing projects.** The work is [`settings_ui`](settings_ui.md)'s, shared with its Projects page. `add_project_on` uses its `add_project` for this device and `FolderBrowser` for others. `remove_dialog` confirms a removal, with `removal_note` and `remove_project`.
 
 ## Changing things
 
@@ -68,7 +68,6 @@ Threads drop into the pins, a section or back home (`Target`). Projects reorder 
 - `clean_up` waits for a setting to last a whole tick, so going through the options archives nothing.
 - A working thread has no "Mark as done" button, since archiving stops its agent; the menu still offers it.
 - An offline host's rows stay readable, but what needs the host is disabled. `online` is always true for this device.
-- `FolderBrowser` joins paths in the host's style: a backslash in one means Windows.
 - "Copy session ID" is the harness's own ID (for `claude --resume`), not Kune's.
 - Failures are only logged, except in the folder browser.
 

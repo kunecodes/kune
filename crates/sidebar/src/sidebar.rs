@@ -20,6 +20,7 @@ use gpui::{
 use project_icon::ProjectIcons;
 use protocol::{DeviceId, Hidden, Project, Thread, ThreadStatus, Timestamp};
 use settings::{Settings, SidebarGroupBy, SidebarSection, SyncedSettings};
+use settings_ui::{FolderBrowser, folder_browser_modal};
 use theme::{ActiveTheme, ThemeColors};
 use thread_view::{DraftId, DraftKey, Drafts};
 use ui::{
@@ -32,7 +33,6 @@ use workspace::{Location, Workspace, WorkspaceEvent};
 
 use crate::{
     CONTEXT, Collapse, Confirm, Expand, SelectNext, SelectPrev,
-    folder_browser::FolderBrowser,
     list::{Entry, Key, ListState, MOTION, Slot, progress},
     model::{
         Group, HostInfo, Item, Model, Place, Row, Rows, Section, SectionId, Signal, Target,
@@ -806,7 +806,7 @@ impl Sidebar {
             return;
         };
         if client.is_local() {
-            crate::add_project(cx);
+            settings_ui::add_project(cx);
             return;
         }
         let browser = cx.new(|cx| FolderBrowser::new(client, window, cx));
@@ -1852,23 +1852,20 @@ impl Sidebar {
     }
 
     fn folder_browser(&self, cx: &mut Context<Self>) -> Option<impl IntoElement + use<>> {
-        let (host, browser, _) = self.browser.as_ref()?;
-        let name = Client::for_host(*host, cx)?.host().name.clone();
+        let (_, browser, _) = self.browser.as_ref()?;
         let this = cx.entity().downgrade();
-        Some(
-            Modal::new("sidebar-folder-browser")
-                .width(ModalWidth::Medium)
-                .title(format!("Add a project on {name}"))
-                .description("Pick a folder on that device.")
-                .content(browser.clone())
-                .on_dismiss(move |_, cx| {
-                    this.update(cx, |this, cx| {
-                        this.browser = None;
-                        cx.notify();
-                    })
-                    .ok();
-                }),
-        )
+        Some(folder_browser_modal(
+            "sidebar-folder-browser",
+            browser.clone(),
+            move |_, cx| {
+                this.update(cx, |this, cx| {
+                    this.browser = None;
+                    cx.notify();
+                })
+                .ok();
+            },
+            cx,
+        ))
     }
 
     fn remove_dialog(&self, cx: &mut Context<Self>) -> impl IntoElement {

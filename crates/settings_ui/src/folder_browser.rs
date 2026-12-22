@@ -1,21 +1,21 @@
 use client::{Client, ClientError, Folders};
 use gpui::{
-    AppContext, Context, DismissEvent, ElementId, Entity, EventEmitter, InteractiveElement,
+    App, AppContext, Context, DismissEvent, ElementId, Entity, EventEmitter, InteractiveElement,
     IntoElement, ParentElement, Render, ScrollHandle, SharedString, StatefulInteractiveElement,
     Styled, Subscription, Task, Window, div, prelude::FluentBuilder, px,
 };
 use protocol::HostPath;
 use theme::ActiveTheme;
 use ui::{
-    Button, ButtonVariant, Color, Icon, IconName, IconSize, InputSize, Scrollbar, Spinner, Text,
-    TextInput, TextInputEvent, TextSize, Tooltip, TooltipExt,
+    Button, ButtonVariant, Color, Icon, IconName, IconSize, InputSize, Modal, ModalWidth,
+    Scrollbar, Spinner, Text, TextInput, TextInputEvent, TextSize, Tooltip, TooltipExt,
 };
 
 const LIST_HEIGHT: gpui::Pixels = px(280.);
 
 // Picks a folder on another device's host, through `BrowseFolders`, and adds it as a project
 // there. The system's folder picker only sees this machine.
-pub(crate) struct FolderBrowser {
+pub struct FolderBrowser {
     client: Client,
     folders: Option<Folders>,
     // Up from a drive on Windows: its drives, picked here like folders.
@@ -31,8 +31,23 @@ pub(crate) struct FolderBrowser {
 
 impl EventEmitter<DismissEvent> for FolderBrowser {}
 
+pub fn folder_browser_modal(
+    id: impl Into<ElementId>,
+    browser: Entity<FolderBrowser>,
+    on_dismiss: impl Fn(&mut Window, &mut App) + 'static,
+    cx: &App,
+) -> Modal {
+    let name = &browser.read(cx).client.host().name;
+    Modal::new(id)
+        .width(ModalWidth::Medium)
+        .title(format!("Add a project on {name}"))
+        .description("Pick a folder on that device.")
+        .content(browser)
+        .on_dismiss(on_dismiss)
+}
+
 impl FolderBrowser {
-    pub(crate) fn new(client: Client, window: &mut Window, cx: &mut Context<Self>) -> Self {
+    pub fn new(client: Client, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let path = cx.new(|cx| {
             TextInput::new(window, cx)
                 .placeholder("Folder on the host")
