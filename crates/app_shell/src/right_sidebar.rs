@@ -11,7 +11,7 @@ use terminal::{TerminalView, TerminalViewEvent};
 use theme::{ActiveTheme, ThemeColors};
 use ui::{
     Button, ButtonSize, ButtonVariant, Color, ContextMenu, DropdownMenu, Icon, IconName, IconSize,
-    Menu, MenuItem, SansFont, Side, Text, TextSize, Tooltip, TooltipExt,
+    Menu, MenuItem, SansFont, Side, Text, TextSize, Tooltip, TooltipExt, keys_text,
 };
 use workspace::Workspace;
 
@@ -653,7 +653,7 @@ fn tab_element(info: TabInfo, this: &WeakEntity<RightSidebar>, colors: &ThemeCol
             let right = this.clone();
             let mut close_item = MenuItem::new("Close tab").icon(IconName::WindowClose);
             if let Some(keys) = close_keys.clone() {
-                close_item = close_item.keybinding(keys);
+                close_item = close_item.keybinding(keys_text(&keys));
             }
             Menu::new()
                 .item(close_item.on_click(move |window, cx| {

@@ -24,7 +24,7 @@ use settings::{Settings, TerminalCursor};
 use theme::ActiveTheme;
 use ui::{
     Button, ButtonSize, ButtonVariant, Color, ContextMenu, Menu, MenuItem, ScrollArea, Scrollbar,
-    Text, TextSize,
+    Text, TextSize, keys_text,
 };
 
 use crate::{
@@ -790,7 +790,7 @@ impl TerminalView {
             let item = |label: &'static str, action: &dyn gpui::Action| {
                 let item = MenuItem::new(label);
                 match keymap::keys_for(action, cx) {
-                    Some(keys) => item.keybinding(keys),
+                    Some(keys) => item.keybinding(keys_text(&keys)),
                     None => item,
                 }
             };
