@@ -40,7 +40,7 @@ use settings::{
 };
 use theme::{ActiveTheme, Theme};
 use ui::{
-    Button, ButtonSize, ButtonVariant, Color, Icon, IconName, IconSize, InputSize, Lightbox,
+    Button, ButtonSize, ButtonVariant, Color, Glide, Icon, IconName, IconSize, InputSize, Lightbox,
     LightboxImage, Paste, Presence, RowContent, Rows, SHELF_MOTION, Scrollbar, Shelf, ShelfItem,
     Spinner, Text, TextInput, TextInputEvent, TextSelection, TextSize, Tooltip, TooltipExt,
     ease_out_cubic, keep_press,
@@ -54,7 +54,7 @@ use crate::{
     background::{self, Running},
     blocks::{self, Block, Fold, Folds},
     commands::{self, SKILL_ICON, SlashCommand},
-    composer::{self, SendMode, Shape},
+    composer::{self, ComposerPlace, SendMode, Shape},
     composer_menu::{ComposerMenu, Entry, Picked},
     context,
     diagrams::{self, Diagrams},
@@ -72,6 +72,8 @@ use crate::{
 };
 
 const SIDE_PADDING: Pixels = px(20.);
+// The composer's way between the middle of the start screen and under the timeline.
+const COMPOSER_GLIDE: Duration = Duration::from_millis(320);
 // Kept between the composer's menu and the top of the view.
 const MENU_GAP: Pixels = px(8.);
 // How long a running turn sits with nothing live before its status says "Thinking": the gap
@@ -465,6 +467,7 @@ pub struct ThreadView {
     shelf_top: Rc<Cell<Pixels>>,
     drafts: Entity<Drafts>,
     shape: Shape,
+    place: ComposerPlace,
     folds: Folds,
     // The list's rows, derived from the store's items; the list holds one entry per block.
     blocks: Vec<Block>,
@@ -781,6 +784,7 @@ impl ThreadView {
             shelf_top: Rc::default(),
             drafts,
             shape: Shape::default(),
+            place: ComposerPlace::default(),
             folds: Folds::new(cx.settings().expand_tool_calls),
             blocks: Vec::new(),
             dirty: None,
@@ -841,6 +845,10 @@ impl ThreadView {
             _host_subscriptions,
             _subscriptions,
         }
+    }
+
+    pub fn share_composer_place(&mut self, place: ComposerPlace) {
+        self.place = place;
     }
 
     fn observe_host(
@@ -4009,6 +4017,11 @@ impl ThreadView {
         .detach();
     }
 
+    fn loading(&self, cx: &App) -> bool {
+        self.setting_up(cx).is_none()
+            && self.store().is_none_or(|store| store.read(cx).is_loading())
+    }
+
     fn starting(&self, cx: &App) -> bool {
         if self.setting_up(cx).is_some() {
             return false;
@@ -4256,9 +4269,7 @@ impl ThreadView {
     }
 
     fn timeline(&self, cx: &mut Context<Self>) -> AnyElement {
-        let loading = self.setting_up(cx).is_none()
-            && self.store().is_none_or(|store| store.read(cx).is_loading());
-        if loading {
+        if self.loading(cx) {
             return centered(Spinner::new().size(IconSize::Large).color(Color::Muted));
         }
         if self.subagent_call().is_some() && self.shown_subagent(cx).is_none() {
@@ -4299,7 +4310,7 @@ impl ThreadView {
             .into_any_element()
     }
 
-    fn start_screen(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+    fn start_screen(&mut self, composer: Glide, cx: &mut Context<Self>) -> AnyElement {
         let heading = self.start_heading(cx);
         let toggle = cx.listener(|this, _, window, cx| {
             this.updates_open = !this.updates_open;
@@ -4329,8 +4340,9 @@ impl ThreadView {
                                 ),
                         )
                         .child(
-                            self.composer_card(window, cx)
-                                .debug_selector(|| "start-composer".into()),
+                            div()
+                                .debug_selector(|| "start-composer".into())
+                                .child(composer),
                         ),
                     cx,
                 )
@@ -4736,6 +4748,7 @@ impl Render for ThreadView {
                 bounds.top()
             }));
         if self.subagent_call().is_some() {
+            self.place.clear();
             return root
                 .children(self.header(cx))
                 .child(self.timeline(cx))
@@ -4746,16 +4759,30 @@ impl Render for ThreadView {
             .on_action(cx.listener(Self::paste))
             .on_drop(cx.listener(Self::drop_files))
             .group(DROP_GROUP);
-        let root = if self.starting(cx) {
-            root.child(self.start_screen(window, cx))
+        let starting = self.starting(cx);
+        let loading = !starting && self.loading(cx);
+        let moved = self.place.go(starting, loading);
+        let moving = moved || self.place.glide.is_moving();
+        let bg = cx.theme().colors.bg;
+        // Opaque on its way, as it passes over the timeline.
+        let card = (self.composer_card(window, cx)).when(moving, |card| card.bg(bg));
+        let composer = Glide::from_place(&self.place.glide, card)
+            .animate(moved)
+            .duration(COMPOSER_GLIDE)
+            .easing(ease_out_cubic);
+        let root = if starting {
+            root.child(self.start_screen(composer, cx))
         } else {
+            let timeline = div()
+                .flex_1()
+                .min_h_0()
+                .flex()
+                .flex_col()
+                .opacity(self.place.timeline_opacity(window, cx))
+                .child(self.timeline(cx));
             root.children(self.header(cx))
-                .child(self.timeline(cx))
-                .child(
-                    column(self.composer_card(window, cx), cx)
-                        .flex_none()
-                        .pb(px(16.)),
-                )
+                .child(timeline)
+                .child(column(composer, cx).flex_none().pb(px(16.)))
         };
         root.child(drop_overlay(cx))
             .children(self.viewer(cx))

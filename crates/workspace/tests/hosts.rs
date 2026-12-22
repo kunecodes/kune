@@ -873,6 +873,62 @@ async fn closed_tabs_reopen_where_they_were(cx: &mut TestAppContext) {
     setup.shutdown().await;
 }
 
+#[gpui::test]
+async fn the_composer_slides_between_tabs(cx: &mut TestAppContext) {
+    let setup = setup(TabsState::default(), cx).await;
+    let (workspace, cx) = open_workspace(cx);
+    let thread = create_thread(setup.local, cx).await;
+    let client = cx.update(|_, cx| Client::for_host(setup.local.host, cx).unwrap());
+    let hello = vec![ContentBlock::Text { text: "Hi".into() }];
+    cx.update(|_, cx| client.send_message(thread.thread, hello, None, false, false, cx))
+        .await
+        .unwrap();
+    let store = cx
+        .update(|_, cx| client.load_thread(thread.thread, cx))
+        .await
+        .unwrap();
+    cx.condition(&store, |store, _| !store.items().is_empty())
+        .await;
+
+    workspace.update_in(cx, |workspace, window, cx| {
+        workspace.new_thread(setup.local, window, cx)
+    });
+    let middle = tops_until_still("composer-footer", cx);
+    assert_eq!(middle.len(), 1, "the first one is just there: {middle:?}");
+
+    workspace.update_in(cx, |workspace, window, cx| {
+        workspace.open_thread(thread, true, window, cx)
+    });
+    let sinking = tops_until_still("composer-footer", cx);
+    assert!(sinking.len() > 4, "{sinking:?}");
+    assert!(sinking.is_sorted_by(|a, b| a < b), "{sinking:?}");
+    assert!(sinking[0] >= middle[0], "{sinking:?}");
+
+    workspace.update_in(cx, |workspace, window, cx| {
+        workspace.activate(0, window, cx)
+    });
+    let rising = tops_until_still("composer-footer", cx);
+    assert!(rising.len() > 4, "{rising:?}");
+    assert!(rising.is_sorted_by(|a, b| a > b), "{rising:?}");
+    assert_eq!(rising.last(), middle.last());
+    setup.shutdown().await;
+}
+
+// Draws frames until the motion is over; the tops `selector` had on the way.
+fn tops_until_still(selector: &'static str, cx: &mut VisualTestContext) -> Vec<Pixels> {
+    let mut tops = Vec::new();
+    for _ in 0..80 {
+        cx.run_until_parked();
+        let top = cx.debug_bounds(selector).map(|bounds| bounds.top());
+        if let Some(top) = top.filter(|top| tops.last() != Some(top)) {
+            tops.push(top);
+        }
+        std::thread::sleep(std::time::Duration::from_millis(5));
+        cx.update(|window, cx| window.simulate_next_frame(cx));
+    }
+    tops
+}
+
 struct Bar(Entity<Workspace>);
 
 impl Render for Bar {

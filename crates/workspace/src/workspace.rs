@@ -9,7 +9,9 @@ use gpui::{
 use project_icon::ProjectIcons;
 use protocol::{DeviceId, FileRoot, ForkedFrom, HarnessId, HostPath, ItemId, TurnId};
 use settings::{SavedTab, Settings, TabsState};
-use thread_view::{DraftId, DraftKey, Drafts, Kept, ThreadTarget, ThreadView, ThreadViewEvent};
+use thread_view::{
+    ComposerPlace, DraftId, DraftKey, Drafts, Kept, ThreadTarget, ThreadView, ThreadViewEvent,
+};
 use ui::{Toast, ToastKind};
 
 use crate::history::{History, Visit};
@@ -106,6 +108,7 @@ pub struct Workspace {
     active: Option<TabId>,
     history: History,
     drafts: Entity<Drafts>,
+    composer_place: ComposerPlace,
     // Closed by the user, the last one to reopen first.
     closed: Vec<ClosedTab>,
     next_id: u64,
@@ -153,6 +156,7 @@ impl Workspace {
             active: None,
             history: History::default(),
             drafts,
+            composer_place: ComposerPlace::default(),
             closed: Vec::new(),
             next_id: 0,
             focus_handle: cx.focus_handle(),
@@ -712,6 +716,8 @@ impl Workspace {
                 })
             }
         };
+        let place = self.composer_place.clone();
+        view.update(cx, |view, _| view.share_composer_place(place));
         let mut subscription = cx.subscribe_in(&view, window, Self::on_view_event);
         // Its title and status come from the view, for the tab bar.
         if let Location::Subagent(..) = location {
@@ -1148,7 +1154,10 @@ impl Render for Workspace {
     fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
         let content = match self.active_tab() {
             Some(tab) => tab.view.clone().into_any_element(),
-            None => div().into_any_element(),
+            None => {
+                self.composer_place.clear();
+                div().into_any_element()
+            }
         };
         div()
             .track_focus(&self.focus_handle)

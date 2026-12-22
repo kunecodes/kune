@@ -24,7 +24,7 @@ A tab's content is always a `ThreadView` from [`thread_view`](thread_view.md), w
 
 It activates the tab already showing the thread, or one showing a subagent of it (which goes back to the thread), else uses the active tab, or a new one with `new_tab`. `open_subagent` (from `ThreadViewEvent::OpenSubagent`) and `open_draft` work alike. Links in messages go to the browser (in [`markdown`](markdown.md)); no URL opens a thread.
 
-Underneath, `open_tab` adds a tab, and `go_to` shows a location in a tab and activates it (`navigate` does that for the active tab, `activate` for what a tab shows already). Both end in `changed`. `show` swaps a tab's view. `create_view` is the only place views are made and subscribed to.
+Underneath, `open_tab` adds a tab, and `go_to` shows a location in a tab and activates it (`navigate` does that for the active tab, `activate` for what a tab shows already). Both end in `changed`. `show` swaps a tab's view. `create_view` is the only place views are made and subscribed to. It gives them all the same `ComposerPlace`, so the composer [slides](thread_view.md#the-composers-place) from one to the next.
 
 **A draft becomes a thread.**
 

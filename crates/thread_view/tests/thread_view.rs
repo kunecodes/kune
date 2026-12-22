@@ -2938,6 +2938,43 @@ async fn a_worktree_that_fails_gives_the_message_back(cx: &mut TestAppContext) {
 
 #[cfg(debug_assertions)]
 #[gpui::test]
+async fn the_composer_glides_down_and_back_up(cx: &mut TestAppContext) {
+    let setup = setup(FakeHarness::with_reply("Sure"), cx).await;
+    let folder = setup._dir.path().join("project");
+    init_repo(&folder);
+    let gate = setup._dir.path().join("gate");
+    let wait = format!(
+        "while [ ! -f '{}' ]; do sleep 0.05; done; exit 1",
+        gate.display().to_string().replace('\\', "/")
+    );
+    on_worktree(&folder, &wait);
+    let (_view, cx) = sent_to_a_worktree(&setup, cx).await;
+    // It was sent with reduce motion on: at the bottom at once.
+    wait_for_bounds("worktree-setup", cx);
+    let bottom = wait_for_bounds("composer-footer", cx).top();
+    cx.update(|_, cx| cx.set_reduce_motion(false));
+
+    std::fs::write(&gate, "").unwrap();
+    wait_for_bounds("start-composer", cx);
+    let rising = tops_until_still("composer-footer", cx);
+    let middle = *rising.last().unwrap();
+    assert!(rising.len() > 4, "{rising:?}");
+    assert!(rising[0] > middle && rising[0] <= bottom, "{rising:?}");
+    assert!(rising.is_sorted_by(|a, b| a > b), "{rising:?}");
+
+    std::fs::remove_file(&gate).unwrap();
+    cx.simulate_keystrokes("enter");
+    wait_for_bounds("worktree-setup", cx);
+    let sinking = tops_until_still("composer-footer", cx);
+    assert!(sinking.len() > 4, "{sinking:?}");
+    assert!(sinking[0] < bottom, "{sinking:?}");
+    assert!(sinking.is_sorted_by(|a, b| a < b), "{sinking:?}");
+    std::fs::write(&gate, "").unwrap();
+    setup.host.shutdown().await;
+}
+
+#[cfg(debug_assertions)]
+#[gpui::test]
 async fn a_tab_closed_while_its_worktree_is_made_still_sends(cx: &mut TestAppContext) {
     let setup = setup(FakeHarness::with_reply("Sure"), cx).await;
     init_repo(&setup._dir.path().join("project"));

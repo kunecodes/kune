@@ -48,7 +48,7 @@ In file order, roughly:
 - **Store to rows:** `on_store_event`, `mark_dirty`, `sync_blocks`.
 - **Folds and diffs:** `toggle`, `settle`, `shows`, `make_diffs`, `show_whole_diff`, `worked_motion`.
 - **Status, hover, copy:** `update_turn_status`, `hover_row`, `message_key`, `mark_copied`.
-- **State checks:** `turn_running`, `agent_working`, `follows_up`, `has_draft`, `can_send`.
+- **State checks:** `turn_running`, `agent_working`, `follows_up`, `has_draft`, `can_send`; further down `loading` and `starting`, whether the start screen shows.
 - **Suggested prompt:** `suggestion`, `take_suggestion`, `dismiss_suggestion`, `sync_placeholder`.
 - **Sending:** `take_outgoing`, `send`, `try_send`, `show_setup`, `become_thread`, `send_unseen`, `sent`, `failed`, `restore`, `confirm_sent`, `retry`, `take_back`; `continue_elsewhere`; `prepare` starts the agent early.
 - **Queue:** `enqueue`, `drain_queue`, `steer_queued`, `remove_queued`, `message_rows`, `message_item`.
@@ -112,6 +112,12 @@ When sent, `Outgoing::content` makes an `@` pill a `ContentBlock::FileRef`, or a
 ### Attachments
 
 Every way in ends in `add_pending` and `upload`, which sends the bytes to the thread's host. `can_send` waits until all are `PendingState::Ready`. Sent images draw from the host's copy (`ImageRef::Stored`). Images a message links to (`ImageRef::Linked`) are loaded per message.
+
+### The composer's place
+
+`render` makes one `composer_card` and gives it to `start_screen`, in the middle, or puts it under the timeline. It's in a [`Glide`](ui.md#motion), so it slides down when the first message shows, and back up when that failed or was taken back.
+
+Where it was last drawn is in a `ComposerPlace` (`composer.rs`), which the [workspace](workspace.md) shares between its views, so it also slides on going from a new thread to a chat and back, in one tab or two. It moves only when it changes places (`ComposerPlace::go`), so resizing the window or going from chat to chat doesn't animate. On the way down it passes over the timeline, which stays hidden until it's nearly there and then fades in (`ComposerPlace::timeline_opacity`). `clear` it when something without a composer shows, as a subagent's view does, or the next one slides in from an old place.
 
 ### The shelf
 

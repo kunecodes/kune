@@ -47,7 +47,7 @@ pub use color::Color;
 pub use copy_button::CopyButton;
 pub use divider::{Divider, LabeledDivider};
 pub use frame_clock::FrameClock;
-pub use glide::Glide;
+pub use glide::{Glide, GlidePlace};
 pub use harness_icon::harness_icon;
 pub use hover_card::{HoverCard, HoverCardExt};
 pub use icon::{Icon, IconName, IconSize};

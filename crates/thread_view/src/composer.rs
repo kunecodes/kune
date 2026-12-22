@@ -1,5 +1,5 @@
 use std::{
-    cell::Cell,
+    cell::{Cell, RefCell},
     rc::Rc,
     time::{Duration, Instant},
 };
@@ -10,7 +10,10 @@ use gpui::{
     ease_out_quint, point, prelude::FluentBuilder, px,
 };
 use theme::ActiveTheme;
-use ui::{Icon, IconName, IconSize, Side, Spinner, TextInput, Tooltip, TooltipExt};
+use ui::{
+    FrameClock, GlidePlace, Icon, IconName, IconSize, Side, Spinner, TextInput, Tooltip,
+    TooltipExt, ease_out_cubic,
+};
 
 use crate::AddFirstProject;
 
@@ -28,6 +31,64 @@ const RADIUS_TALL: f32 = 14.;
 pub(crate) const SHELF_TUCK: Pixels = RADIUS_ROW;
 const MORPH: Duration = Duration::from_millis(200);
 const SEND_GAP: Pixels = px(4.);
+// The timeline fades in once the composer sliding down over it is nearly there.
+const TIMELINE_DELAY: Duration = Duration::from_millis(160);
+const TIMELINE_FADE: Duration = Duration::from_millis(220);
+
+// Where the composer was last drawn. A window's views share one, so it slides from one's to
+// the next's.
+#[derive(Clone, Default)]
+pub struct ComposerPlace {
+    pub(crate) glide: GlidePlace,
+    // On the start screen rather than under the timeline.
+    centered: Rc<Cell<Option<bool>>>,
+    timeline: Rc<RefCell<Fade>>,
+}
+
+#[derive(Default)]
+struct Fade {
+    clock: FrameClock,
+    since: Option<Duration>,
+}
+
+impl ComposerPlace {
+    // For when something without a composer shows: the next one is just there.
+    pub fn clear(&self) {
+        self.glide.clear();
+        self.centered.set(None);
+        self.timeline.borrow_mut().since = None;
+    }
+
+    // Whether it changes places. Until the first thread has loaded it has none.
+    pub(crate) fn go(&self, centered: bool, loading: bool) -> bool {
+        if loading && self.centered.get().is_none() {
+            return false;
+        }
+        let moved = (self.centered.replace(Some(centered))).is_some_and(|was| was != centered);
+        if moved {
+            let mut fade = self.timeline.borrow_mut();
+            let now = fade.clock.tick();
+            fade.since = (!centered).then_some(now);
+        }
+        moved
+    }
+
+    // Draws again until it's all there.
+    pub(crate) fn timeline_opacity(&self, window: &mut Window, cx: &App) -> f32 {
+        let mut fade = self.timeline.borrow_mut();
+        let Some(since) = fade.since else {
+            return 1.;
+        };
+        let shown = (fade.clock.tick() - since).saturating_sub(TIMELINE_DELAY);
+        let t = shown.as_secs_f32() / TIMELINE_FADE.as_secs_f32();
+        if t >= 1. || cx.reduce_motion() {
+            fade.since = None;
+            return 1.;
+        }
+        window.request_animation_frame();
+        ease_out_cubic(t)
+    }
+}
 
 #[derive(Default)]
 pub(crate) struct Shape {
