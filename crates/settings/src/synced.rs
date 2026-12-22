@@ -70,6 +70,8 @@ pub struct SyncedSettings {
     pub follow_up: FollowUp,
     // Show the agent's guess at the next message in the empty composer.
     pub suggest_prompts: bool,
+    // Beside the composer's context ring.
+    pub show_context_percentage: bool,
     pub expand_tool_calls: bool,
     pub show_reasoning: bool,
     pub show_elapsed_time: bool,
@@ -337,6 +339,7 @@ impl Default for SyncedSettings {
             send_key: SendKey::default(),
             follow_up: FollowUp::default(),
             suggest_prompts: true,
+            show_context_percentage: true,
             expand_tool_calls: false,
             show_reasoning: true,
             show_elapsed_time: true,

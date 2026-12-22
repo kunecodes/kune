@@ -4540,9 +4540,10 @@ impl ThreadView {
     }
 
     fn composer_footer(&mut self, cx: &mut Context<Self>) -> Div {
+        let show_percent = cx.settings().show_context_percentage;
         let context = (self.store())
             .and_then(|store| store.read(cx).context())
-            .map(context::meter);
+            .map(|context| context::meter(context, show_percent));
         let picker = self.model_picker(px(8.), cx);
         let access = self.access_trigger(px(8.), cx);
         let add_project = self.lacks_project().then(|| composer::add_project(cx));

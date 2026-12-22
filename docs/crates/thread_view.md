@@ -24,7 +24,7 @@ Composer:
 - `composer_menu.rs`: `ComposerMenu`, the list for `@`, `/` and `$`.
 - `commands.rs`: the slash commands per harness (`SlashCommand`, `commands`, `leading`, `leading_for`), and `clears_goal`.
 - `attachments.rs`: `Pending` files, `Thumbnails`, and how files and images draw, in the composer and in messages.
-- `access.rs`: the access trigger. `context.rs`: the context meter. `updates.rs`: checking for and offering harness updates on the start screen.
+- `access.rs`: the access trigger. `context.rs`: the context meter, a ring with its percentage if `show_context_percentage` is on. `updates.rs`: checking for and offering harness updates on the start screen.
 - `background.rs`: the shelf's row for what runs in the background (`running`, `item`).
 - `goal.rs`: the shelf's row for the goal (`item`, `Pursuit`), and how its checks draw in the timeline (`marker`).
 - `usage_notice.rs`: when the shelf says a limit is nearly used up (`limit`), and dismissing it (`dismiss`).

@@ -277,6 +277,12 @@ impl Category {
                 )
                 .section("Composer"),
                 Item::new(
+                    "Show context percentage",
+                    &["window", "tokens", "usage", "ring", "percent", "full"],
+                    context_percentage_row,
+                )
+                .section("Composer"),
+                Item::new(
                     "Expand tool calls",
                     &["open", "collapse", "fold", "output", "commands", "details"],
                     expand_tool_calls_row,
@@ -954,6 +960,16 @@ fn suggest_prompts_row(cx: &App) -> AnyElement {
         "Tab takes the agent's guess at your next message",
         |settings| settings.suggest_prompts,
         |settings, on| settings.suggest_prompts = on,
+        cx,
+    )
+}
+
+fn context_percentage_row(cx: &App) -> AnyElement {
+    switch_row(
+        "Show context percentage",
+        "How full the context window is, next to its ring",
+        |settings| settings.show_context_percentage,
+        |settings, on| settings.show_context_percentage = on,
         cx,
     )
 }
