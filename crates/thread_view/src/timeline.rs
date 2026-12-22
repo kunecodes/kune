@@ -974,8 +974,7 @@ fn tool_row(item: &Item, call: &ToolCall, timeline: &Timeline) -> Row {
     let kune = tools::kune_tool(call);
     let icon = match &kune {
         Some(_) => IconName::Kune,
-        None if tools::is_generation(call) => IconName::Image,
-        None => tool_icon(call.tool),
+        None => call_icon(call),
     };
     let wording = kune.or_else(|| tools::codex_step(call));
     let (live_verb, done_verb) = match &wording {
@@ -1057,6 +1056,15 @@ fn item_duration(item: &Item) -> Option<i64> {
         _ => item.completed_at?,
     };
     Some(end.0 - item.created_at.0)
+}
+
+fn call_icon(call: &ToolCall) -> IconName {
+    match (call.tool, call.name.as_str()) {
+        (ToolKind::Other, "sleep") => IconName::MoonSleep,
+        (ToolKind::Other, "TaskStop") => IconName::StopCircle,
+        _ if tools::is_generation(call) => IconName::Image,
+        (kind, _) => tool_icon(kind),
+    }
 }
 
 pub(crate) fn tool_icon(kind: ToolKind) -> IconName {
