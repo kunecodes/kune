@@ -1,0 +1,104 @@
+#!/usr/bin/env bun
+// Makes a release's files in dist/<version>/. Doesn't publish anything.
+// Usage:
+//   bun scripts/release.ts pack        builds Kune and packs it for this system
+//   bun scripts/release.ts sign        signs what's in dist/<version>/, once every system's is there
+//   bun scripts/release.ts key <file>  makes a new signing key and prints its public half
+// The signing key is a PEM: $KUNE_UPDATE_KEY, or the file ~/.kune-release/update-key.pem.
+// docs/crates/updater.md says how the files are used.
+
+import { createHash, createPrivateKey, createPublicKey, generateKeyPairSync, sign } from "node:crypto";
+import { existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
+import { homedir } from "node:os";
+import { dirname, join } from "node:path";
+import { cargoBuild, writeBundle } from "./bundle";
+
+const root = join(import.meta.dir, "..");
+const manifest = Bun.TOML.parse(readFileSync(join(root, "crates/kune/Cargo.toml"), "utf8")) as {
+  package: { version: string };
+};
+const version = manifest.package.version;
+const dist = join(root, "dist", version);
+// As in `updater::manifest::target`.
+const os = { win32: "windows", darwin: "macos", linux: "linux" }[process.platform as string];
+const target = `${os}-${{ x64: "x86_64", arm64: "aarch64" }[process.arch as string]}`;
+
+function fail(message: string): never {
+  console.error(`✗ ${message}`);
+  process.exit(1);
+}
+
+function run(...args: string[]) {
+  const env = { ...process.env, COPYFILE_DISABLE: "1" };
+  if (Bun.spawnSync(args, { stdio: ["inherit", "inherit", "inherit"], env }).exitCode !== 0) {
+    fail(args.join(" "));
+  }
+}
+
+function publicHalf(pem: string): string {
+  const der = createPublicKey(createPrivateKey(pem)).export({ type: "spki", format: "der" });
+  return der.subarray(-32).toString("base64");
+}
+
+async function pack() {
+  // Panic messages name source files; keep this machine's folders and user out of them.
+  process.env.CARGO_ENCODED_RUSTFLAGS = [homedir(), root]
+    .map((folder, i) => `--remap-path-prefix=${folder}=${i ? "kune" : "~"}`)
+    .join("\x1f");
+  const build = await cargoBuild(true);
+  if (!build.ok) process.exit(1);
+  const release = join(root, "target", "release");
+  let payload = process.platform === "win32" ? "kune.exe" : "kune";
+  if (process.platform === "darwin") {
+    if (!build.icns) fail("no icon");
+    writeBundle(false, join(release, "kune"), build.icns!);
+    payload = "Kune.app";
+    // Set for a release other Macs can open; that one still needs notarizing.
+    const identity = process.env.KUNE_CODESIGN_IDENTITY ?? "-";
+    const hardened = identity === "-" ? [] : ["--options", "runtime", "--timestamp"];
+    run("codesign", "--force", ...hardened, "--sign", identity, join(release, payload));
+  }
+  mkdirSync(dist, { recursive: true });
+  const name = `kune-${version}-${target}.tar.gz`;
+  // Windows' own tar takes `C:` for a host name in some builds, so give it relative paths.
+  const archive = Bun.spawnSync(["tar", "-czf", `../../dist/${version}/${name}`, payload], {
+    cwd: release,
+    env: { ...process.env, COPYFILE_DISABLE: "1" },
+    stdio: ["inherit", "inherit", "inherit"],
+  });
+  if (archive.exitCode !== 0) fail("tar");
+  console.log(`✓ dist/${version}/${name}`);
+}
+
+function signAll() {
+  const file = join(homedir(), ".kune-release", "update-key.pem");
+  const pem = process.env.KUNE_UPDATE_KEY ?? (existsSync(file) ? readFileSync(file, "utf8") : fail(`no key: ${file}`));
+  const files: Record<string, { name: string; size: number; sha256: string }> = {};
+  for (const name of existsSync(dist) ? readdirSync(dist) : []) {
+    const found = name.match(/^kune-.+-((?:windows|macos|linux)-(?:x86_64|aarch64))\.tar\.gz$/);
+    if (!found) continue;
+    const bytes = readFileSync(join(dist, name));
+    files[found[1]!] = { name, size: bytes.length, sha256: createHash("sha256").update(bytes).digest("hex") };
+  }
+  if (Object.keys(files).length === 0) fail(`nothing packed in dist/${version}`);
+  const json = Buffer.from(JSON.stringify({ version, files }, null, 2));
+  writeFileSync(join(dist, "update.json"), json);
+  writeFileSync(join(dist, "update.json.sig"), sign(null, json, createPrivateKey(pem)).toString("base64"));
+  console.log(`✓ signed ${Object.keys(files).join(", ")} for the public key ${publicHalf(pem)}`);
+}
+
+function key(file: string | undefined) {
+  if (!file) fail("say where to save it");
+  if (existsSync(file!)) fail(`${file} is there already`);
+  const { privateKey } = generateKeyPairSync("ed25519");
+  const pem = privateKey.export({ type: "pkcs8", format: "pem" }) as string;
+  mkdirSync(dirname(file!), { recursive: true });
+  writeFileSync(file!, pem, { mode: 0o600 });
+  console.log(publicHalf(pem));
+}
+
+const [command, argument] = process.argv.slice(2);
+if (command === "pack") await pack();
+else if (command === "sign") signAll();
+else if (command === "key") key(argument);
+else fail("usage: bun scripts/release.ts pack | sign | key <file>");

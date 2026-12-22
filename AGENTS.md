@@ -27,6 +27,7 @@ Shared UI:
 - `link_preview`, `project_icon`: linked pages' titles and icons; projects' icons
 - `usage`: how much of an agent's limits is used, drawn and in words
 - `keymap`: rebindable commands
+- `updater`: finds, checks and installs new versions; the handoff between them
 
 Hosts and agents:
 

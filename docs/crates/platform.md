@@ -8,7 +8,7 @@ Window chrome per platform, since the native title bar is hidden everywhere, and
 - `src/window_controls.rs`: minimize, maximize and close on Windows and Linux.
 - `src/resize_handles.rs`: `resize_handles`, the window's edges on Linux. The last child in `AppShell::render`.
 - `src/window_options.rs`: `window_options`, what `crates/kune/src/main.rs` opens the window with.
-- `src/window_state.rs`: `restore_window_bounds` before opening, `persist_window_state` after. Saved as `window` in `device.json`.
+- `src/window_state.rs`: `restore_window_bounds` before opening, `persist_window_state` after. Saved as `window` in `device.json`; after an update the bounds come from the old process's `window_state`.
 
 ## Gotchas
 

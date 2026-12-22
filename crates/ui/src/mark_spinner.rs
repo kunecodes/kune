@@ -224,17 +224,52 @@ fn mark(color: Hsla, frame: Frame) -> impl IntoElement {
 }
 
 fn paint_span(bounds: Bounds<Pixels>, (from, to): (f32, f32), color: Hsla, window: &mut Window) {
+    let line = MarkLine {
+        center: bounds.center(),
+        scale: bounds.size.width / WIDTH,
+    };
+    line.paint((from, to), color, window);
+}
+
+// The mark's line at any place and size, to draw it in motion with something else.
+#[derive(Clone, Copy, Debug)]
+pub struct MarkLine {
+    pub center: Point<Pixels>,
+    // Of one unit in `assets/logo/logo.svg`.
+    pub scale: Pixels,
+}
+
+impl MarkLine {
+    // Where the straight ends turn into the arcs, as a fraction of the line.
+    pub const LEG: f32 = LEG / LENGTH;
+
+    pub fn stroke(&self) -> Pixels {
+        self.scale * STROKE
+    }
+
+    // From the logo's own coordinates.
+    pub fn place(&self, (x, y): (f32, f32)) -> Point<Pixels> {
+        point(
+            self.center.x + self.scale * (x - CENTER.0),
+            self.center.y + self.scale * (y - CENTER.1),
+        )
+    }
+
+    pub fn at(&self, fraction: f32) -> Point<Pixels> {
+        self.place(locate(fraction * LENGTH))
+    }
+
+    pub fn paint(&self, span: (f32, f32), color: Hsla, window: &mut Window) {
+        paint_line(self, span, color, window);
+    }
+}
+
+fn paint_line(line: &MarkLine, (from, to): (f32, f32), color: Hsla, window: &mut Window) {
     if to - from < 0.001 {
         return;
     }
-    let scale = bounds.size.width / WIDTH;
-    let center = bounds.center();
-    let at = |(x, y): (f32, f32)| -> Point<Pixels> {
-        point(
-            center.x + scale * (x - CENTER.0),
-            center.y + scale * (y - CENTER.1),
-        )
-    };
+    let scale = line.scale;
+    let at = |point| line.place(point);
     let radii = point(scale * RADIUS, scale * RADIUS);
     let mut path = PathBuilder::stroke(scale * STROKE);
     path.move_to(at(locate(from * LENGTH)));

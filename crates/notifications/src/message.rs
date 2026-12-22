@@ -79,7 +79,8 @@ fn stopped(store: &ThreadStore) -> bool {
     let last = last_turn(store);
     let interrupted = (store.interrupted_turns().iter()).any(|turn| Some(*turn) >= last);
     let ended = (store.sessions().last())
-        .is_some_and(|session| session.end_reason == Some(EndReason::Stopped));
+        .and_then(|session| session.end_reason.as_ref())
+        .is_some_and(|reason| matches!(reason, EndReason::Stopped | EndReason::Updated));
     interrupted || ended
 }
 

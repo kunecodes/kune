@@ -8,8 +8,8 @@ use gpui::{App, Global, Task};
 use serde::de::DeserializeOwned;
 
 pub use device::{
-    DeviceSettings, DisplayState, Rect, SavedTab, TabsState, TerminalShell, WindowMode,
-    WindowState, WorkbenchState, WorktreeLocation,
+    DeviceSettings, DisplayState, Rect, SavedTab, TabsState, TerminalShell, UpdateChannel,
+    WindowMode, WindowState, WorkbenchState, WorktreeLocation,
 };
 pub use synced::{
     AutoCompact, BranchNaming, ChatWidth, FollowUp, IdleCompact, ModelDefaults, ModelRef, SendKey,
@@ -93,8 +93,7 @@ pub fn init(cx: &mut App) {
         save: None,
     });
     cx.on_app_quit(|cx| {
-        cx.global_mut::<DeviceStore>().save = None;
-        save_device_settings(cx);
+        flush(cx);
         async {}
     })
     .detach();
@@ -123,6 +122,12 @@ pub fn ensure_settings_file(cx: &App) {
     if !paths::settings_file().exists() {
         save_settings(cx);
     }
+}
+
+// Before another process takes over: writes what's still waiting to be saved.
+pub fn flush(cx: &mut App) {
+    cx.global_mut::<DeviceStore>().save = None;
+    save_device_settings(cx);
 }
 
 struct SyncedStore {

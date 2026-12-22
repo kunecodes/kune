@@ -128,6 +128,10 @@ enum Msg {
     Stop {
         reply: Reply,
     },
+    // Ends the session without waiting for the harness, which goes with the host.
+    StopForUpdate {
+        reply: oneshot::Sender<bool>,
+    },
     State {
         reply: oneshot::Sender<ThreadState>,
     },
@@ -219,6 +223,13 @@ impl ThreadHandle {
         let (reply, rx) = oneshot::channel();
         self.send(Msg::Stop { reply })?;
         rx.await.map_err(|_| self.gone())?
+    }
+
+    // Whether it was working.
+    pub async fn stop_for_update(&self) -> Result<bool, HostError> {
+        let (reply, rx) = oneshot::channel();
+        self.send(Msg::StopForUpdate { reply })?;
+        rx.await.map_err(|_| self.gone())
     }
 
     // Flushed first, so it has the text streamed so far.
@@ -409,6 +420,9 @@ impl Owner {
                     let _ = reply.send(self.command(command).await);
                 }
                 Next::Msg(Some(Msg::Stop { reply })) => self.stop(reply).await,
+                Next::Msg(Some(Msg::StopForUpdate { reply })) => {
+                    let _ = reply.send(self.stop_for_update().await);
+                }
                 Next::Msg(Some(Msg::State { reply })) => {
                     self.flush();
                     let _ = reply.send(self.state.clone());
@@ -1058,6 +1072,32 @@ impl Owner {
         if let Err(mpsc::error::TrySendError::Closed(_)) = sent {
             self.end_session(EndReason::Stopped).await;
         }
+    }
+
+    async fn stop_for_update(&mut self) -> bool {
+        self.flush();
+        let working = matches!(
+            self.current_status(),
+            ThreadStatus::Running | ThreadStatus::AwaitingApproval
+        );
+        if let Some(running) = &self.session {
+            let _ = running.input.try_send(HarnessInput::Stop);
+        }
+        // Streamed text isn't stored until its item is whole, and nobody will finish these.
+        let unfinished = (self.state.items.iter())
+            .filter(|item| item.status == ItemStatus::InProgress)
+            .cloned()
+            .collect::<Vec<_>>();
+        for mut item in unfinished {
+            item.status = ItemStatus::Interrupted;
+            self.emit_logged(ThreadEvent::ItemCompleted(item)).await;
+        }
+        self.end_session(match working {
+            true => EndReason::Updated,
+            false => EndReason::Stopped,
+        })
+        .await;
+        working
     }
 
     // `try_send`: waiting here while the harness waits for us to read its output would hang

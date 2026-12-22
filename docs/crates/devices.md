@@ -14,7 +14,7 @@ Its UI is in `crates/settings_ui/src/devices.rs` and `crates/app_shell/src/appro
 
 ## How it works
 
-- **Link**: `sync_account` follows the `Account`. Signed in, `start_link` starts a `Link` with a `TrustGate`; signed out, `stop_link`. `AccountTokens` lets the link's thread ask the GPUI thread for access tokens.
+- **Link**: `sync_account` follows the `Account`. Signed in, `start_link` starts a `Link` with a `TrustGate`; signed out, `stop_link`. `close` ends it for good, for the next version to take this device's place at the relay. `AccountTokens` lets the link's thread ask the GPUI thread for access tokens.
 - **Hosts**: `sync_hosts` compares the pinned hosts with `Hosts` and adds or removes clients. Each one dials for itself.
 - **Incoming request**: `TrustGate` → `add_request` → `requests` → `approve` or `deny`. A device has one request; a newer one replaces it.
 - **Pairing with a host**: `pair` dials it and shows the code; `paired` pins it, drops that channel, and `sync_hosts` adds a client that dials its own.

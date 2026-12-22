@@ -12,6 +12,7 @@ The settings dialog: categories on the left, rows on the right, one search over 
 - `src/worktrees.rs`: Worktrees, and `TextSetting`, a text field saved as it's typed.
 - `src/account.rs`: Account: who's signed in (`profile_row`), signing in and out, and deleting the account (`DeleteRow`).
 - `src/devices.rs`: Devices: this device's name, pairing, trust, and who may connect.
+- `src/updates.rs`: Updates: the version card, channel and switch. `UpdateButton`, which asks before an update stops threads, is also the rail's ([`app_shell`](app_shell.md)).
 
 ## How it works
 

@@ -18,6 +18,7 @@ settings = { path = "../settings" }
 theme = { path = "../theme" }
 tracing.workspace = true
 ui = { path = "../ui" }
+updater = { path = "../updater" }
 usage = { path = "../usage" }
 
 [target.'cfg(windows)'.dependencies]

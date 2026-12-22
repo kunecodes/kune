@@ -15,6 +15,7 @@ pub(crate) fn top_bar(
     right_open: bool,
     right_maximized: bool,
     tree_open: bool,
+    opacity: f32,
     window: &Window,
     cx: &App,
 ) -> TitleBar {
@@ -24,6 +25,7 @@ pub(crate) fn top_bar(
     let can_go_forward = workspace.can_go_forward(cx);
 
     TitleBar::new()
+        .content_opacity(opacity)
         .child(
             div()
                 .flex_none()

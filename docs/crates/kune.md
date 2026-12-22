@@ -7,6 +7,8 @@ The app binary: startup, single instance, the in-process host, the main window. 
 - `src/main.rs`: `main`, the whole startup sequence and the window options.
 - `src/local_host.rs`: the only place that knows both [`host`](host.md) and [`client`](client.md). `init` starts the `Host` and calls `client::init` over `InProcessTransport`; `remote_callers` lets paired devices into it; `harnesses` registers the agents; `worktrees`, `auto_compact`, `compact_idle` and `shell` turn settings into host config; `start_second_host`, `shutdown`.
 - `src/single_instance.rs`: `acquire`, `Primary::serve`, `Message`, `handle`.
+- `src/restart.rs`: restarting into an update: `init` and `hand_over` in the old process, `take_over` in the new one, `Database` (the copy to go back to), `clean_up`.
+- `src/native.rs`: what that needs from Windows about two processes' windows.
 - `src/app_identity.rs`: the name, ID and icon system notifications come from.
 - `build.rs`: renders the app icons from `assets/logo/` (`logo.dev.svg` in debug builds).
 
@@ -16,7 +18,7 @@ In `main`, before GPUI:
 
 1. `paths::ensure_dirs`: everything below writes there.
 2. `logging::init`. Its guard has to live as long as `main`, or file logs are lost.
-3. `single_instance::acquire`, before anything opens the identity or the database. `None` means another process took the message, so exit.
+3. `Predecessor::connect`, which finds the old version when an update started this process. If there's none, `single_instance::acquire`, before anything opens the identity or the database. `None` means another process took the message, so exit.
 4. `Identity::load_or_create`. It panics on a corrupt or incomplete identity rather than replacing it with a new one.
 
 Then inside `run`:
@@ -26,8 +28,20 @@ Then inside `run`:
 3. `local_host::init`, which sets the `Hosts` global that views and `devices` use. If it fails, the app quits.
 4. `theme`, `ui`, `link_preview`, then `command_palette` and `sidebar`, which bind keys. The palette's bindings must come after `ui::init`'s: at the same depth the later one wins.
 5. `keymap::init`, then `account::init`, then `devices::init`, which needs `Account`, `Hosts` and `remote_callers`. If `devices::init` fails, the app runs without remote access, so use `Devices::try_global`.
-6. `app_shell::init` and `thread_view::init`, which register their commands with [`keymap`](keymap.md). `thread_view::init_drafts` must run before the window opens: `Drafts::global` otherwise makes a store that's never saved.
-7. `open_window`, with `AppShell::new` as the root view.
+6. `updater::init`, before the window: the shell observes it. `app_shell::init` and `thread_view::init`, which register their commands with [`keymap`](keymap.md). `thread_view::init_drafts` must run before the window opens: `Drafts::global` otherwise makes a store that's never saved.
+7. `open_window`, with `AppShell::new` as the root view, or `restart::take_over`, which opens it when the old version says where.
+
+## Restarting into an update
+
+What the two processes tell each other is in [`updater`](updater.md#how-it-works). At `UpdaterEvent::Restart` the new version is in place on disk, and `hand_over` in the old process:
+
+1. Folds the window, and once its contents have faded, saves settings and drafts and closes the relay link.
+2. `Host::stop_threads_for_update`, which marks the working threads, then `Host::shutdown`: two hosts can't share a database. Copies the database.
+3. `pass`: starts the new process, waits for `Ready`, lets the mark finish its lap, tells it where the window is, waits for `Shown`, and quits.
+
+`take_over` in the new process opens its window right over the old one, showing the same frame, says `Shown`, waits for the old process to end, unfolds, takes the lock (`single_instance::take_over`) and deletes what the update left.
+
+If the new version exits, hangs or shows nothing in time, `hand_over` kills it, puts the files and the database back, and does the same `pass` with the version it is itself, whose shell then says what happened. The old process can't just go on: its host is gone.
 
 ## Environment variables
 
@@ -52,6 +66,9 @@ Then inside `run`:
 ## Gotchas
 
 - GPUI waits only 200 ms for quit futures, so the quit handler blocks on `Host::shutdown` instead, up to `SHUTDOWN_TIMEOUT` per host. Past that nothing is lost: open sessions are ended at the next start.
+- After an update there's a moment when the old process has let go of the lock and the new one hasn't taken it.
+- Closing the window during a restart quits both processes. The new version is in place for the next start.
+- On Windows a window without a frame yet is transparent, so the old one shows through until the new one has drawn. The system's animation for opening windows would show the seam, so `native` turns it off.
 - The lock decides who is primary, not the socket: a leftover socket file is stale and gets overwritten. If listening fails the app still runs, but later launches can't reach it.
 - The IDs in `app_identity.rs` and `scripts/bundle.ts` must match.
 - macOS: `gpui_platform` needs `font-kit`, or no text renders. `runtime_shaders` avoids needing Xcode's Metal Toolchain. `bundle.ts` signs ad hoc; distribution still needs a Developer ID and notarization.
@@ -60,4 +77,4 @@ Then inside `run`:
 
 ## Tests
 
-None here; the crates it wires together have their own.
+`cargo test -p kune`: only the database's copy, in `restart.rs`. The crates it wires together have their own.

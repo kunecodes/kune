@@ -15,11 +15,18 @@ const TRAFFIC_LIGHTS_INSET: Pixels = px(84.);
 #[derive(IntoElement, Default)]
 pub struct TitleBar {
     children: Vec<AnyElement>,
+    // Of the children: the window's own buttons always show.
+    faded: f32,
 }
 
 impl TitleBar {
     pub fn new() -> Self {
         Self::default()
+    }
+
+    pub fn content_opacity(mut self, opacity: f32) -> Self {
+        self.faded = 1. - opacity;
+        self
     }
 }
 
@@ -84,7 +91,9 @@ impl RenderOnce for TitleBar {
                     .h_full()
                     .flex()
                     .items_center()
-                    .children(self.children),
+                    .when(self.faded > 0., |this| this.opacity(1. - self.faded))
+                    // Nothing invisible to click on.
+                    .when(self.faded < 1., |this| this.children(self.children)),
             )
             .children(window_controls(window, cx))
     }

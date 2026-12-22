@@ -156,6 +156,30 @@ impl Host {
         });
     }
 
+    // Before a `shutdown` for an update: marks the threads that were working, and says how many.
+    pub async fn stop_threads_for_update(&self) -> usize {
+        let core = self.core.clone();
+        let stopping = self.runtime.spawn(async move {
+            let owners = core
+                .with(|core| {
+                    (core.state.threads.iter())
+                        .filter_map(|thread| core.started_owner(thread.id))
+                        .collect::<Vec<_>>()
+                })
+                .await
+                .unwrap_or_default();
+            let mut stopped = 0;
+            for owner in owners {
+                match owner.stop_for_update().await {
+                    Ok(working) => stopped += usize::from(working),
+                    Err(error) => tracing::warn!(%error, "couldn't stop a thread for the update"),
+                }
+            }
+            stopped
+        });
+        stopping.await.unwrap_or_default()
+    }
+
     /// Works on any executor. Takes `&self` so a shared host can be stopped; only the first
     /// call waits.
     pub async fn shutdown(&self) {
@@ -194,6 +218,6 @@ fn run(runtime: Runtime, stop: oneshot::Receiver<()>, core: Shared) {
     });
     core.close_terminals();
     runtime.shutdown_timeout(RUNTIME_SHUTDOWN_TIMEOUT);
-    core.checkpoint();
+    core.close_store();
     tracing::info!("host stopped");
 }

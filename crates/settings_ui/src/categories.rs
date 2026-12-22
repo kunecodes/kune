@@ -51,6 +51,11 @@ const GROUPS: &[Group] = &[
         dev_only: false,
     },
     Group {
+        label: "Kune",
+        categories: &[Category::Updates],
+        dev_only: false,
+    },
+    Group {
         label: "Developer",
         categories: &[Category::Files],
         dev_only: true,
@@ -74,6 +79,7 @@ pub(crate) enum Category {
     Worktrees,
     Account,
     Devices,
+    Updates,
     Files,
 }
 
@@ -93,6 +99,7 @@ impl Category {
             Category::Worktrees => "Worktrees",
             Category::Account => "Account",
             Category::Devices => "Devices",
+            Category::Updates => "Updates",
             Category::Files => "Files",
         }
     }
@@ -108,6 +115,7 @@ impl Category {
             Category::Worktrees => IconName::Worktree,
             Category::Account => IconName::User,
             Category::Devices => IconName::Devices,
+            Category::Updates => IconName::Refresh,
             Category::Files => IconName::Folder,
         }
     }
@@ -287,6 +295,7 @@ impl Category {
             Category::Worktrees => crate::worktrees::items(),
             Category::Account => crate::account::items(cx),
             Category::Devices => crate::devices::items(cx),
+            Category::Updates => crate::updates::items(),
             Category::Files => vec![
                 Item::new(
                     "Settings file",

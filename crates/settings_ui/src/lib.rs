@@ -3,6 +3,7 @@ mod categories;
 mod devices;
 mod providers;
 mod terminal;
+mod updates;
 mod view;
 mod worktrees;
 
@@ -13,6 +14,7 @@ use ui::{Modal, ModalWidth};
 
 pub use categories::display_path;
 pub use providers::SignInPanel;
+pub use updates::{UpdateButton, download_fraction, download_size, highlights, threads};
 
 use categories::Category;
 use view::SettingsView;

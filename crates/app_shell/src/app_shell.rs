@@ -8,13 +8,14 @@ use gpui::{
     prelude::FluentBuilder,
 };
 use notifications::{Notifier, NotifierEvent};
-use platform::TitleBar;
+use platform::{TITLE_BAR_HEIGHT, TitleBar};
 use settings::Settings;
 use settings_ui::SettingsModal;
 use sidebar::{NavItem, Sidebar};
 use theme::ActiveTheme;
 use thread_view::CycleAccess;
-use ui::{IconName, Presence, SansFont, inert};
+use ui::{IconName, Presence, SansFont, Toast, inert};
+use updater::{Baton, Updater};
 use workspace::Workspace;
 
 use crate::{
@@ -28,6 +29,8 @@ use crate::{
     layout::Panel,
     rail::rail,
     top_bar::top_bar,
+    transition::{Pose, Transition},
+    update,
     welcome::{Welcome, WelcomeEvent},
     workbench::{GUTTER, Workbench},
 };
@@ -51,6 +54,9 @@ pub struct AppShell {
     settings_open: bool,
     command_palette_open: bool,
     welcome: WelcomeState,
+    transition: Option<Transition>,
+    // What the new version says once it has unfolded.
+    arrival: Option<Toast>,
     _connection_toast: Entity<ConnectionToast>,
     _notifier: Entity<Notifier>,
     _observers: Vec<Subscription>,
@@ -102,6 +108,10 @@ impl AppShell {
         if let Some(devices) = devices::Devices::try_global(cx) {
             observers.push(cx.observe(&devices, |_, _, cx| cx.notify()));
         }
+        if let Some(updater) = Updater::try_global(cx) {
+            observers.push(cx.observe(&updater, |_, _, cx| cx.notify()));
+            observers.push(cx.subscribe(&updater, |_, _, event, cx| update::on_event(event, cx)));
+        }
         let notifier = cx.new(|cx| Notifier::new(&workspace, window, cx));
         observers.push(cx.subscribe_in(&notifier, window, Self::on_notification));
         let mut this = Self {
@@ -118,6 +128,8 @@ impl AppShell {
                     1. - (1. - t).powi(3)
                 }),
             },
+            transition: None,
+            arrival: None,
             _connection_toast: cx.new(|cx| ConnectionToast::new(&workspace, cx)),
             _notifier: notifier,
             _observers: observers,
@@ -198,6 +210,79 @@ impl AppShell {
             workspace.open_thread(thread, false, window, cx);
             workspace.focus_active(window, cx);
         });
+    }
+
+    // Folds the app into the mark, for the next version to take over from. It doesn't unfold
+    // again.
+    pub fn fold(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let version = Updater::global(cx).read(cx).current().to_string();
+        let faded = cx.reduce_motion() || self.welcome.open;
+        self.transition = Some(Transition::fold(version.into(), faded));
+        self.settings_open = false;
+        self.command_palette_open = false;
+        window.focus(&self.focus_handle, cx);
+        cx.notify();
+    }
+
+    // How long until the mark stands still, for the next version to be drawn over it.
+    pub fn rest(&mut self) -> Duration {
+        (self.transition.as_mut()).map_or(Duration::ZERO, Transition::rest)
+    }
+
+    // Starts as the version before left off: as the still mark.
+    pub fn arrive(&mut self, baton: &Baton, cx: &mut Context<Self>) {
+        let version = Updater::global(cx).read(cx).current().clone();
+        let to = version.to_string();
+        // After a failed update it's the same version again.
+        self.arrival = Some(match &baton.failed {
+            None => update::success_toast(&version, baton.stopped),
+            Some(failed) => update::failure_toast(
+                format!("{failed} didn't start"),
+                format!("You're still on {version}"),
+            ),
+        });
+        self.transition = Some(Transition::arrive(
+            baton.from.clone().into(),
+            to.into(),
+            cx.reduce_motion(),
+        ));
+        cx.notify();
+    }
+
+    // Unfolds, once the version before has closed its window.
+    pub fn unfold(&mut self, cx: &mut Context<Self>) {
+        if let Some(transition) = &mut self.transition {
+            transition.go();
+            cx.notify();
+        }
+    }
+
+    fn step_transition(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Option<Pose> {
+        let transition = self.transition.as_mut()?;
+        if self.welcome.open {
+            transition.only_fade();
+        }
+        let loaded = !self.welcome.undecided && Workspace::global(cx).read(cx).is_restored();
+        let pose = transition.pose(loaded);
+        if pose.is_some() {
+            window.request_animation_frame();
+            return pose;
+        }
+        self.transition = None;
+        if let Some(toast) = self.arrival.take() {
+            toast.show(cx);
+        }
+        let this = cx.entity().downgrade();
+        window.defer(cx, move |window, cx| {
+            this.update(cx, |this, cx| {
+                if !this.welcome.open {
+                    this.focus_workspace(window, cx);
+                }
+                cx.notify();
+            })
+            .ok();
+        });
+        None
     }
 
     pub fn workbench(&self) -> &Entity<Workbench> {
@@ -393,6 +478,17 @@ impl AppShell {
 
 impl Render for AppShell {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let pose = self.step_transition(window, cx);
+        let staged = (pose.as_ref().filter(|pose| !pose.is_faded()))
+            .map(|pose| [pose.groups[1], pose.groups[2], pose.groups[3]]);
+        // Uncached whenever that changes, so the workbench is never a frame behind the stage.
+        let cached = staged.is_none() && self.workbench.read(cx).staged.is_none();
+        self.workbench
+            .update(cx, |workbench, _| workbench.staged = staged);
+        let edges = pose.as_ref().map_or(1., |pose| pose.groups[0].opacity);
+        let faded = pose.as_ref().filter(|pose| pose.is_faded());
+        let panels = faded.map_or(1., |pose| pose.groups[2].opacity);
+        let busy = pose.is_some();
         let open = self.welcome.open;
         let shown = self.welcome.presence.step(open, window, cx);
         if shown == 0. && !open {
@@ -408,9 +504,12 @@ impl Render for AppShell {
         let covered = waiting || (welcome.is_some() && shown == 1.);
         let colors = &cx.theme().colors;
         let workbench = self.workbench.read(cx);
+        let stage = (self.transition.as_ref().zip(pose))
+            .map(|(transition, pose)| transition.draw(pose, workbench.columns(window)));
 
         div()
-            .key_context(CONTEXT)
+            // Without it no shortcut finds the app while it restarts.
+            .when(!busy, |this| this.key_context(CONTEXT))
             .track_focus(&self.focus_handle)
             .on_action(cx.listener(Self::add_project))
             .on_action(cx.listener(Self::new_thread))
@@ -462,6 +561,7 @@ impl Render for AppShell {
             .border_color(colors.border)
             .sans()
             .text_color(colors.text)
+            .children(stage)
             .when(waiting, |this| this.child(TitleBar::new()))
             .when(!covered, |this| {
                 this.child(top_bar(
@@ -469,6 +569,7 @@ impl Render for AppShell {
                     workbench.shows(Panel::RightSidebar, window),
                     workbench.right_sidebar_maximized(),
                     workbench.shows(Panel::FileTree, window),
+                    edges,
                     window,
                     cx,
                 ))
@@ -477,7 +578,13 @@ impl Render for AppShell {
                         .flex_1()
                         .min_h_0()
                         .flex()
-                        .child(rail(workbench.category(), cx))
+                        .child(
+                            div()
+                                .h_full()
+                                .flex_none()
+                                .opacity(edges)
+                                .child(rail(workbench.category(), cx)),
+                        )
                         .child(
                             div()
                                 .flex_1()
@@ -485,11 +592,13 @@ impl Render for AppShell {
                                 .h_full()
                                 .pr(GUTTER)
                                 .pb(GUTTER)
-                                .child(
-                                    self.workbench
-                                        .clone()
-                                        .cached(StyleRefinement::default().size_full()),
-                                ),
+                                .opacity(panels)
+                                .child(match cached {
+                                    true => (self.workbench.clone())
+                                        .cached(StyleRefinement::default().size_full())
+                                        .into_any_element(),
+                                    false => self.workbench.clone().into_any_element(),
+                                }),
                         ),
                 )
             })
@@ -497,9 +606,21 @@ impl Render for AppShell {
                 div()
                     .absolute()
                     .inset_0()
-                    .opacity(shown)
+                    .opacity(shown * panels)
                     .child(inert(view, !open))
             }))
+            // Nothing can be pressed on the way; the window's own buttons stay.
+            .when(busy, |this| {
+                this.child(
+                    div()
+                        .absolute()
+                        .top(TITLE_BAR_HEIGHT)
+                        .left_0()
+                        .right_0()
+                        .bottom_0()
+                        .occlude(),
+                )
+            })
             // Before the settings: a command that opens them runs as the palette closes, and the
             // palette has to hand focus back first so the settings return it here, not to it.
             .child(
@@ -533,7 +654,7 @@ impl Render for AppShell {
             )
             // After the settings, so it's drawn over them.
             .children(approval_dialog(cx))
-            .child(ui::toast_layer(cx))
+            .when(!busy, |this| this.child(ui::toast_layer(cx)))
             .children(platform::resize_handles(window))
     }
 }

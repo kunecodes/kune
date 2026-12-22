@@ -6,8 +6,8 @@ use crate::{
     event::{HostEvent, ThreadDelta, ThreadEvent},
     ids::{ItemId, Seq, SessionId, ThreadId, Timestamp, TurnId},
     model::{
-        Approval, ContextUsage, HarnessInfo, Item, ItemKind, ItemStatus, Project, Session,
-        Subagent, Thread, TurnOutcome, Usage,
+        Approval, ContextUsage, EndReason, HarnessInfo, Item, ItemKind, ItemStatus, Project,
+        Session, Subagent, Thread, TurnOutcome, Usage,
     },
 };
 
@@ -174,11 +174,9 @@ impl ThreadState {
                 }
                 self.pending_approvals
                     .retain(|a| a.session_id != *session_id);
-                if self
-                    .active_turn
-                    .is_some_and(|turn| turn.session_id == *session_id)
-                {
-                    self.active_turn = None;
+                let turn = (self.active_turn).take_if(|turn| turn.session_id == *session_id);
+                if *reason == EndReason::Updated {
+                    self.interrupted_turns.extend(turn.map(|turn| turn.turn_id));
                 }
             }
             ThreadEvent::TurnStarted {

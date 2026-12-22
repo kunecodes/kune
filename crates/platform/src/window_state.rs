@@ -3,11 +3,13 @@ use std::rc::Rc;
 use gpui::{App, Bounds, Context, DisplayId, PlatformDisplay, Size, Window, WindowBounds, px};
 use settings::{DisplayState, Settings, WindowMode, WindowState};
 
+// Of `state`: the window as it was last left, or as another process has it.
 pub fn restore_window_bounds(
+    state: Option<WindowState>,
     default_size: Size<gpui::Pixels>,
     cx: &App,
 ) -> (WindowBounds, Option<DisplayId>) {
-    let Some(saved) = cx.device_settings().window.clone() else {
+    let Some(saved) = state else {
         return (WindowBounds::centered(None, default_size, cx), None);
     };
 
@@ -52,14 +54,14 @@ pub fn restore_window_bounds(
 
 pub fn persist_window_state<V: 'static>(window: &mut Window, cx: &mut Context<V>) {
     cx.observe_window_bounds(window, |_, window, cx| {
-        if let Some(state) = snapshot(window, cx) {
+        if let Some(state) = window_state(window, cx) {
             cx.update_device_settings(|settings| settings.window = Some(state));
         }
     })
     .detach();
 }
 
-fn snapshot(window: &Window, cx: &App) -> Option<WindowState> {
+pub fn window_state(window: &Window, cx: &App) -> Option<WindowState> {
     let (mode, bounds) = match window.window_bounds() {
         WindowBounds::Windowed(bounds) => (WindowMode::Windowed, bounds),
         WindowBounds::Maximized(bounds) => (WindowMode::Maximized, bounds),

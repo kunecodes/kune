@@ -202,6 +202,30 @@ fn ending_a_session_drops_its_pending_approvals_and_turn() {
 }
 
 #[test]
+fn a_turn_stopped_for_an_update_is_interrupted() {
+    let mut state = ThreadState::new(THREAD);
+    let turn_id = TurnId::from_uuid(uuid(2));
+    let events = [
+        ThreadEvent::SessionStarted(session()),
+        ThreadEvent::TurnStarted {
+            turn_id,
+            session_id: SESSION,
+            at: at(1),
+        },
+        ThreadEvent::SessionEnded {
+            session_id: SESSION,
+            reason: EndReason::Updated,
+            at: at(2),
+        },
+    ];
+    for (seq, event) in (1..).map(Seq).zip(&events) {
+        state.apply(seq, event).unwrap();
+    }
+    assert_eq!(state.active_turn, None);
+    assert!(state.interrupted_turns.contains(&turn_id));
+}
+
+#[test]
 fn another_model_starts_with_an_unknown_context() {
     let mut state = ThreadState::new(THREAD);
     let started = |id, harness, model: &str| {

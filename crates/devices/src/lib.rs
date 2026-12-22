@@ -70,6 +70,7 @@ pub struct Devices {
     connect: ConnectHost,
     slot: LinkSlot,
     link: Option<Running>,
+    closed: bool,
     requests: Vec<Request>,
     next_request: u64,
     pairing: HashMap<DeviceId, Pairing>,
@@ -155,6 +156,7 @@ impl Devices {
             connect,
             slot: LinkSlot::default(),
             link: None,
+            closed: false,
             requests: Vec::new(),
             next_request: 0,
             pairing: HashMap::new(),
@@ -431,6 +433,9 @@ impl Devices {
 
     fn start_link(&mut self, account: Uuid, server: &str, cx: &mut Context<Self>) {
         self.stop_link(cx);
+        if self.closed {
+            return;
+        }
         self.hint_sent = None;
         let connect = self.connect.clone();
         let (gate, mut requests) =
@@ -497,6 +502,12 @@ impl Devices {
             _tasks: vec![tokens, watch_state, watch_requests],
         });
         cx.notify();
+    }
+
+    // Before another process takes this device's place at the relay.
+    pub fn close(&mut self, cx: &mut Context<Self>) {
+        self.closed = true;
+        self.stop_link(cx);
     }
 
     fn stop_link(&mut self, cx: &mut Context<Self>) {

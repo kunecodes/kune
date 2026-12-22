@@ -100,16 +100,23 @@ pub fn init_drafts(cx: &mut App) {
     let drafts = cx.new(|_| Drafts::load(paths::drafts_file()));
     cx.set_global(GlobalDrafts(drafts.clone()));
     cx.on_app_quit(move |cx| {
-        drafts.update(cx, |drafts, _| {
-            drafts.save = None;
-            drafts.save_now();
-        });
+        drafts.update(cx, |drafts, _| drafts.flush());
         async {}
     })
     .detach();
 }
 
+// Before another process takes over: writes what's still waiting to be saved.
+pub fn flush_drafts(cx: &mut App) {
+    Drafts::global(cx).update(cx, |drafts, _| drafts.flush());
+}
+
 impl Drafts {
+    fn flush(&mut self) {
+        self.save = None;
+        self.save_now();
+    }
+
     pub fn global(cx: &mut App) -> Entity<Self> {
         if let Some(drafts) = cx.try_global::<GlobalDrafts>() {
             return drafts.0.clone();

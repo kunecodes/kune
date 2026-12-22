@@ -22,7 +22,7 @@ mod usage_notice;
 use gpui::{App, actions};
 use keymap::Command;
 
-pub use drafts::{DraftId, DraftKey, DraftSummary, Drafts, Kept, init_drafts};
+pub use drafts::{DraftId, DraftKey, DraftSummary, Drafts, Kept, flush_drafts, init_drafts};
 pub use status::ThreadStatusIcon;
 pub use thread_view::{ThreadTarget, ThreadView, ThreadViewEvent, generate_title};
 

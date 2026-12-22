@@ -3734,6 +3734,7 @@ impl ThreadView {
         let timeline = Timeline {
             items,
             subagents,
+            sessions: store.map_or(&[][..], |store| store.sessions()),
             harness,
             harnesses: host.harnesses(),
             source,

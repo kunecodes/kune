@@ -407,13 +407,18 @@ impl Shared {
     }
 
     /// Skipped if a task that outlived the runtime still holds the lock.
-    pub fn checkpoint(&self) {
-        let Ok(core) = self.0.try_lock() else {
-            tracing::warn!("store busy at shutdown, skipping the WAL checkpoint");
+    pub fn close_store(&self) {
+        let Ok(mut core) = self.0.try_lock() else {
+            tracing::warn!("store busy at shutdown, leaving it open");
             return;
         };
         if let Err(error) = core.store.checkpoint() {
             tracing::error!(%error, "failed to checkpoint the store");
+        }
+        // The core outlives the host's thread, and an open file couldn't be replaced on Windows.
+        match Store::open_in_memory() {
+            Ok(empty) => core.store = empty,
+            Err(error) => tracing::error!(%error, "failed to close the store"),
         }
     }
 }

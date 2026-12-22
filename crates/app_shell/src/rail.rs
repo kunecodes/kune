@@ -18,7 +18,7 @@ use ui::{
 };
 use usage::{UsageMeters, usage_ring};
 
-use crate::{Category, ToggleSettings, tooltip};
+use crate::{Category, ToggleSettings, tooltip, update::update_button};
 
 const MENU_WIDTH: f32 = 200.;
 const USAGE_CARD_DELAY: Duration = Duration::from_millis(250);
@@ -52,6 +52,7 @@ pub(crate) fn rail(active: Category, cx: &App) -> impl IntoElement {
                 .flex_col()
                 .items_center()
                 .gap(px(4.))
+                .children(update_button(cx))
                 .children(usage_rings(cx))
                 .child(account_menu(cx)),
         )

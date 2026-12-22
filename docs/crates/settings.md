@@ -18,7 +18,7 @@ The dialog is [`settings_ui`](settings_ui.md), a crate of its own because `theme
 
 - Both updates take a closure and do nothing if the value didn't change.
 - `update_settings` saves at once and refreshes every window, so a view reading `cx.settings()` in `render` needs nothing more. React outside `render` with `cx.observe_global::<SyncedSettings>`.
-- `update_device_settings` saves debounced, and on quit: it runs on every resize and tab change. It only notifies `observe_global::<DeviceSettings>`, and refreshes no window.
+- `update_device_settings` saves debounced, and on quit: it runs on every resize and tab change. `flush` saves at once, before an update's new process reads the file. It only notifies `observe_global::<DeviceSettings>`, and refreshes no window.
 - `watch` polls `settings.json` and `reload_settings` applies edits live, in release builds too. `device.json` isn't watched.
 - A file that can't be parsed is never overwritten. At startup, defaults apply and changes stay in memory; on a live reload, the last good settings stay. Saving resumes once the file is valid. One bad value, like an enum variant from a newer version, makes the whole file invalid.
 - A deleted `settings.json` means defaults.

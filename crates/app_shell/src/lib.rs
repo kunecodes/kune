@@ -7,6 +7,8 @@ mod layout;
 mod rail;
 mod right_sidebar;
 mod top_bar;
+mod transition;
+mod update;
 mod welcome;
 mod workbench;
 
@@ -17,6 +19,7 @@ use ui::Tooltip;
 pub use app_shell::AppShell;
 pub use category::Category;
 pub use right_sidebar::{PanelKind, PanelTab, PanelTabId, RightSidebar};
+pub use transition::COVERED;
 pub use workbench::Workbench;
 
 actions!(

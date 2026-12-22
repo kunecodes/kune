@@ -676,6 +676,8 @@ pub fn same_model(a: Option<&str>, b: Option<&str>) -> bool {
 pub enum EndReason {
     Completed,
     Stopped,
+    // Added in 0.37. Stopped at work, for Kune to restart into an update.
+    Updated,
     Crashed {
         code: Option<i32>,
         message: Option<String>,

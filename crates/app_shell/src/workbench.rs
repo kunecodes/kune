@@ -1,7 +1,7 @@
 use gpui::{
     AnyElement, App, AppContext, Context, Entity, Focusable, InteractiveElement, IntoElement,
     MouseButton, ParentElement, Pixels, Render, StyleRefinement, Styled, Window, div,
-    prelude::FluentBuilder, px,
+    prelude::FluentBuilder, px, transparent_black,
 };
 use platform::TITLE_BAR_HEIGHT;
 use settings::Settings;
@@ -14,9 +14,10 @@ use crate::{
     Category, RightSidebar,
     file_tree::FileTree,
     layout::{Layout, Panel, Wanted},
+    transition::{Columns, Fade},
 };
 
-const RADIUS: Pixels = px(10.);
+pub(crate) const RADIUS: Pixels = px(10.);
 pub(crate) const GUTTER: Pixels = px(6.);
 // The shell's border and the workbench's own, on both sides.
 const BORDERS: Pixels = px(4.);
@@ -82,6 +83,9 @@ pub struct Workbench {
     recent: [Panel; 3],
     sidebar: Entity<Sidebar>,
     right_sidebar: Entity<RightSidebar>,
+    // While a `Transition` draws the panels under it: how far the left, center and right have
+    // come in.
+    pub(crate) staged: Option<[Fade; 3]>,
 }
 
 impl Workbench {
@@ -109,6 +113,28 @@ impl Workbench {
             recent: [Panel::LeftSidebar, Panel::FileTree, Panel::RightSidebar],
             sidebar,
             right_sidebar,
+            staged: None,
+        }
+    }
+
+    // GPUI reuses a cached view by where it was in the frame before, and that's out of date for
+    // the views in one that was itself reused there. Under a cached view it draws them again, but
+    // while it's staged this one isn't cached.
+    fn embed<V: Render>(&self, view: &Entity<V>) -> AnyElement {
+        match self.staged {
+            None => view.clone().cached(fill()).into_any_element(),
+            Some(_) => div().size_full().child(view.clone()).into_any_element(),
+        }
+    }
+
+    pub(crate) fn columns(&self, window: &Window) -> Columns {
+        let layout = self.layout(window);
+        Columns {
+            left: layout.width(Panel::LeftSidebar).unwrap_or_default(),
+            right: [Panel::RightSidebar, Panel::FileTree]
+                .into_iter()
+                .filter_map(|panel| layout.width(panel))
+                .collect(),
         }
     }
 
@@ -268,8 +294,15 @@ impl Workbench {
                     Side::Right => el.border_r_1(),
                     _ => el.border_l_1(),
                 })
-                .border_color(cx.theme().colors.border)
-                .child(content),
+                .border_color(match self.staged {
+                    Some(_) => transparent_black(),
+                    None => cx.theme().colors.border,
+                })
+                .child(match (self.staged, panel) {
+                    (None, _) => content,
+                    (Some([left, ..]), Panel::LeftSidebar) => left.wrap(content),
+                    (Some([.., right]), _) => right.wrap(content),
+                }),
         )
     }
 
@@ -297,23 +330,31 @@ impl Render for Workbench {
         let layout = self.layout(window);
         let (left, center) = match self.category {
             Category::Threads => (
-                self.sidebar.clone().cached(fill()).into_any_element(),
-                Workspace::global(cx).cached(fill()).into_any_element(),
+                self.embed(&self.sidebar),
+                self.embed(&Workspace::global(cx)),
             ),
         };
         let maximized = self.right_sidebar_maximized();
         let center = if maximized {
-            self.right_sidebar.clone().cached(fill()).into_any_element()
+            self.embed(&self.right_sidebar)
         } else {
             center
+        };
+        let center = match self.staged {
+            Some([_, fade, _]) => fade.wrap(center),
+            None => center,
+        };
+        let (bg, border) = match self.staged {
+            Some(_) => (transparent_black(), transparent_black()),
+            None => (colors.bg, colors.border),
         };
 
         div()
             .size_full()
             .flex()
-            .bg(colors.bg)
+            .bg(bg)
             .border_1()
-            .border_color(colors.border)
+            .border_color(border)
             .rounded(RADIUS)
             .overflow_hidden()
             .children(self.panel(Panel::LeftSidebar, &layout, left, cx))
@@ -339,13 +380,14 @@ impl Render for Workbench {
             .children(self.panel(
                 Panel::RightSidebar,
                 &layout,
-                self.right_sidebar.clone().cached(fill()).into_any_element(),
+                self.embed(&self.right_sidebar),
                 cx,
             ))
-            .children(self.file_tree.as_ref().and_then(|tree| {
-                let tree = tree.clone().cached(fill()).into_any_element();
-                self.panel(Panel::FileTree, &layout, tree, cx)
-            }))
+            .children(
+                self.file_tree
+                    .as_ref()
+                    .and_then(|tree| self.panel(Panel::FileTree, &layout, self.embed(tree), cx)),
+            )
     }
 }
 
@@ -476,5 +518,55 @@ mod tests {
             workbench.left_sidebar_open = false;
             assert!(workbench.hides_focus(window, cx));
         });
+    }
+
+    // As the shell does it: over other text, and uncached around a restart.
+    struct Shell {
+        workbench: Entity<Workbench>,
+        lines: usize,
+        cached: bool,
+    }
+
+    impl Render for Shell {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            let workbench = match self.cached {
+                true => self.workbench.clone().cached(fill()).into_any_element(),
+                false => self.workbench.clone().into_any_element(),
+            };
+            div()
+                .size_full()
+                .child(
+                    (div().absolute()).children((0..self.lines).map(|line| format!("line {line}"))),
+                )
+                .child(workbench)
+        }
+    }
+
+    #[gpui::test]
+    fn staging_right_after_the_cached_panels_were_reused(cx: &mut TestAppContext) {
+        let (workbench, _) = setup(1400., cx);
+        let (shell, cx) = cx.add_window_view(|_, _| Shell {
+            workbench,
+            lines: 40,
+            cached: true,
+        });
+        resize_window(1400., cx);
+        let mut draw = |lines, cached, staged| {
+            shell.update(cx, |shell, cx| {
+                (shell.lines, shell.cached) = (lines, cached);
+                shell.workbench.update(cx, |this, _| this.staged = staged);
+                cx.notify();
+            });
+            cx.run_until_parked();
+        };
+        let shown = Fade {
+            opacity: 1.,
+            rise: 0.,
+        };
+        draw(0, true, None);
+        draw(0, false, Some([shown; 3]));
+        draw(0, false, Some([shown; 3]));
+        draw(0, false, None);
+        draw(0, true, None);
     }
 }

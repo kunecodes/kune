@@ -117,7 +117,7 @@ fn golden_client_messages() {
         },
         json!({
             "type": "hello",
-            "version": { "major": 0, "minor": 36 },
+            "version": { "major": 0, "minor": 37 },
             "device_id": ID_1,
             "client_name": "MacBook",
             "client_version": "0.1.0",
@@ -399,7 +399,7 @@ fn golden_host_messages() {
         },
         json!({
             "type": "welcome",
-            "version": { "major": 0, "minor": 36 },
+            "version": { "major": 0, "minor": 37 },
             "host_id": ID_2,
             "host_name": "Studio",
             "host_version": "0.1.0",
@@ -1795,6 +1795,7 @@ fn unknown_variants_decode_instead_of_failing() {
     assert_eq!(status, ThreadStatus::Unknown);
     let status: ItemStatus = serde_json::from_value(json!("queued")).unwrap();
     assert_eq!(status, ItemStatus::Unknown);
+    golden(EndReason::Updated, json!({ "type": "updated" }));
     let reason: EndReason = serde_json::from_value(json!({ "type": "timed_out" })).unwrap();
     assert_eq!(reason, EndReason::Unknown);
     let code: ErrorCode = serde_json::from_value(json!("rate_limited")).unwrap();

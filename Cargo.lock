@@ -262,6 +262,7 @@ dependencies = [
  "tokio",
  "tracing",
  "ui",
+ "updater",
  "usage",
  "workspace",
 ]
@@ -1892,6 +1893,16 @@ dependencies = [
  "libc",
  "thiserror 1.0.69",
  "winapi",
+]
+
+[[package]]
+name = "filetime"
+version = "0.2.30"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "e1255e7a9f1902190d4c10a75f2f7f495d3d3ce13e9ba26e6c48683a0f4dbed7"
+dependencies = [
+ "cfg-if",
+ "libc",
 ]
 
 [[package]]
@@ -3597,6 +3608,7 @@ dependencies = [
  "paths",
  "platform",
  "protocol",
+ "raw-window-handle",
  "remote",
  "resvg",
  "serde",
@@ -3607,7 +3619,9 @@ dependencies = [
  "thread_view",
  "tracing",
  "ui",
+ "updater",
  "windows-registry",
+ "windows-sys 0.61.2",
  "winresource",
 ]
 
@@ -6173,6 +6187,7 @@ dependencies = [
  "theme",
  "tracing",
  "ui",
+ "updater",
  "usage",
  "which",
  "windows-registry",
@@ -6649,6 +6664,16 @@ dependencies = [
  "serde",
  "slotmap",
  "smallvec",
+]
+
+[[package]]
+name = "tar"
+version = "0.4.47"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "371538b942cd836601a670383ddda29bd103594ebfeec5b0aa66e3de8365287c"
+dependencies = [
+ "filetime",
+ "libc",
 ]
 
 [[package]]
@@ -7273,6 +7298,32 @@ name = "untrusted"
 version = "0.9.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "8ecb6da28b8a351d773b68d5825ac39017e680750f980f3a1a85cd8dd28a47c1"
+
+[[package]]
+name = "updater"
+version = "0.1.0"
+dependencies = [
+ "base64 0.23.1",
+ "client",
+ "flate2",
+ "futures",
+ "getrandom 0.4.4",
+ "gpui",
+ "hex",
+ "protocol",
+ "ring",
+ "rustls",
+ "semver",
+ "serde",
+ "serde_json",
+ "settings",
+ "sha2",
+ "tar",
+ "tempfile",
+ "thiserror 2.0.21",
+ "tracing",
+ "ureq",
+]
 
 [[package]]
 name = "ureq"

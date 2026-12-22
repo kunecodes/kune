@@ -879,3 +879,16 @@ async fn shutdown_closes_connections() {
     assert!(client.recv().await.is_none());
     assert!(Client::raw(&host).recv().await.is_none());
 }
+
+// The app that asked for it is still running then, and may have to put a copy back.
+#[tokio::test]
+async fn shutdown_lets_go_of_the_database() {
+    let dir = tempfile::tempdir().unwrap();
+    let host = start_in(dir.path());
+    host.shutdown().await;
+    assert!(!dir.path().join("host.db-wal").exists());
+    let copy = dir.path().join("copy.db");
+    std::fs::copy(dir.path().join("host.db"), &copy).unwrap();
+    std::fs::rename(&copy, dir.path().join("host.db")).unwrap();
+    drop(host);
+}

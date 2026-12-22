@@ -10,7 +10,7 @@ Paths below are relative to `crates/`. Arrows point at what a crate depends on.
 
 ```text
 kune ─► app_shell ─► sidebar, command_palette, notifications ─► workspace ─► thread_view ─► client ─► protocol
- │          ├──────► settings_ui ─► account, client, devices
+ │          ├──────► settings_ui ─► account, client, devices, updater ─► client
  │          └──────► terminal ─► client
  ├────► devices ─► account, client, identity, remote ─► protocol
  └────► host ─► mcp, identity ─► protocol
@@ -35,7 +35,7 @@ kune ─► app_shell ─► sidebar, command_palette, notifications ─► work
 | tokio's blocking pool, in the host | SQLite and `Core`, always through `host/src/shared.rs: Shared::with`. |
 | `kune-relay` | A single-thread tokio runtime with the link and its channels (`remote/src/link.rs`), only while signed in. |
 | `terminal-read`, `-write`, `-wait` | Three threads per open terminal (`host/src/terminals.rs`), as each blocks on the shell. |
-| Short-lived threads | The sign-in's loopback listener (`account`), and `kune-host-shutdown` at quit. |
+| Short-lived threads | The sign-in's loopback listener (`account`), an update's download and handoff (`updater`), and `kune-host-shutdown` at quit. |
 | Child processes | One agent per session: `claude` or `codex app-server`. A shell per open terminal. |
 
 `client` uses only tokio's `sync` channels, which need no runtime, so nothing in the UI may assume a tokio runtime is there.
@@ -97,6 +97,12 @@ If the agent wasn't there for all of the conversation, because the thread went t
 3. `ThreadView::answer` → `send_answer` → `Client::resolve_approval` → `Owner::command` → `HarnessInput::ResolveApproval` → the adapter answers the CLI and emits `ApprovalResolved`, which removes the card.
 
 Kune's own tools ask the same way with no harness involved: `host/src/mcp_backend.rs: approve` → `ThreadHandle::ask` → `Owner::show_ask`, answered by `answer_ask`. A secret comes back through `ProvideSecret` → `Owner::provide_secret`, so it never reaches the harness or the store.
+
+### Updating
+
+1. `updater/src/updater.rs: Updater::check` finds a newer release; `app_shell/src/update.rs: update_button` shows it.
+2. The button → `settings_ui/src/updates.rs: UpdateButton`, which asks if threads are working, → `Updater::update` → download, signature, swap → `UpdaterEvent::Restart`.
+3. `kune/src/restart.rs: hand_over` stops the host and starts the new process, whose `take_over` takes the window. Details in [`kune`](crates/kune.md#restarting-into-an-update).
 
 ### Opening a thread
 

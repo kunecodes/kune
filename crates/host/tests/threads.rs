@@ -380,6 +380,40 @@ async fn a_restart_mid_turn_leaves_the_thread_idle_and_the_turn_interrupted() {
 }
 
 #[tokio::test]
+async fn threads_at_work_are_marked_as_stopped_for_an_update() {
+    let dir = tempfile::tempdir().unwrap();
+    let configure =
+        |config: host::HostConfig| config.harness(FakeHarness::with_reply("Working").holding());
+    let host = start_in_with(dir.path(), configure);
+    let mut client = Client::connect(&host).await;
+    let mut watcher = Client::connect(&host).await;
+    assert_eq!(host.stop_threads_for_update().await, 0);
+    let (_root, thread) = fake_thread(&mut client).await;
+    watcher.subscribe().await;
+    client.send_message(thread.id, "hi").await.unwrap();
+    statuses_until(&mut watcher, thread.id, ThreadStatus::Running).await;
+    client.subscribe_thread(thread.id, None).await;
+    let mut state = client.thread_snapshot().await;
+    let written = |s: &ThreadState| s.items.iter().any(|i| i.kind == assistant("Working"));
+    client.follow(&mut state, written).await;
+    let turn = state.active_turn.unwrap().turn_id;
+    assert_eq!(host.stop_threads_for_update().await, 1);
+    host.shutdown().await;
+
+    let host = start_in_with(dir.path(), configure);
+    let mut client = Client::connect(&host).await;
+    let snapshot = client.subscribe().await;
+    assert_eq!(snapshot.threads[0].status, ThreadStatus::Idle);
+    client.subscribe_thread(thread.id, None).await;
+    let state = client.thread_snapshot().await;
+    assert_eq!(state.sessions[0].end_reason, Some(EndReason::Updated));
+    assert!(state.interrupted_turns.contains(&turn));
+    assert!(written(&state));
+    assert_eq!(state.items[1].status, ItemStatus::Interrupted);
+    host.shutdown().await;
+}
+
+#[tokio::test]
 async fn the_branch_stays_while_an_agent_works_in_the_folder() {
     let (_dir, host) = holding("Working on it");
     let mut client = Client::connect(&host).await;

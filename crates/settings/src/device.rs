@@ -29,6 +29,9 @@ pub struct DeviceSettings {
     pub kept_threads: BTreeMap<String, i64>,
     // Whether the welcome screen is over: done, skipped, or never needed.
     pub welcomed: bool,
+    pub update_channel: UpdateChannel,
+    // Off, new versions are only looked for when asked to.
+    pub check_for_updates: bool,
 }
 
 impl DeviceSettings {
@@ -49,6 +52,8 @@ impl Default for DeviceSettings {
             terminal_shell: TerminalShell::default(),
             kept_threads: BTreeMap::new(),
             welcomed: false,
+            update_channel: UpdateChannel::default(),
+            check_for_updates: true,
         }
     }
 }
@@ -65,6 +70,15 @@ pub enum WorktreeLocation {
     Folder {
         path: PathBuf,
     },
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum UpdateChannel {
+    #[default]
+    Stable,
+    // Stable's versions too, when they're newer.
+    Preview,
 }
 
 // What terminals on this device run.

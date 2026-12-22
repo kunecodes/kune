@@ -14,8 +14,9 @@ use gpui::{
 use link_preview::LinkPreview;
 use markdown::{ImageLink, Markdown, MarkdownStyle, render_markdown_in};
 use protocol::{
-    Attachment, Compaction, ContentBlock, Handoff, HandoffReason, HarnessId, HarnessInfo, Item,
-    ItemId, ItemKind, ItemStatus, SubagentState, Timestamp, ToolCall, ToolKind, TurnId,
+    Attachment, Compaction, ContentBlock, EndReason, Handoff, HandoffReason, HarnessId,
+    HarnessInfo, Item, ItemId, ItemKind, ItemStatus, Session, SubagentState, Timestamp, ToolCall,
+    ToolKind, TurnId,
 };
 use settings::{Settings, TimeFormat};
 use theme::ActiveTheme;
@@ -60,6 +61,7 @@ pub(crate) struct Timeline<'a> {
     pub items: &'a [Item],
     // The whole thread's, whichever items these are.
     pub subagents: &'a [SubagentState],
+    pub sessions: &'a [Session],
     /// The one these rows are from; a thread can go to another.
     pub harness: Option<&'a HarnessId>,
     pub harnesses: &'a [HarnessInfo],
@@ -100,6 +102,18 @@ pub(crate) enum MessageKey {
 }
 
 impl Timeline<'_> {
+    // Whether the turn that ends before `at` is the one its session was updated under.
+    fn stopped_for_update(&self, at: usize) -> bool {
+        let Some(session) = at.checked_sub(1).map(|last| self.items[last].session_id) else {
+            return false;
+        };
+        let updated = |s: &Session| s.id == session && s.end_reason == Some(EndReason::Updated);
+        self.sessions.iter().any(updated)
+            && self.items[at..]
+                .iter()
+                .all(|item| item.session_id != session)
+    }
+
     // Actions show while their message is hovered, and stay while they say "Copied".
     fn actions_shown(&self, key: MessageKey) -> bool {
         self.copied == Some(key) || self.hovered == Some(key)
@@ -210,11 +224,17 @@ pub(crate) fn render_block(
         Block::Footer { turn, answer } => {
             footer(*turn, &timeline.items[answer.clone()], timeline, cx)
         }
-        Block::Interrupted(at) => timeline_marker(
-            LabeledDivider::new(format!("interrupted-{at}"), "Interrupted")
-                .icon(IconName::Stop)
-                .icon_size(IconSize::XSmall),
-        ),
+        Block::Interrupted(at) => {
+            let (label, icon) = match timeline.stopped_for_update(*at) {
+                true => ("Stopped for the update", IconName::Refresh),
+                false => ("Interrupted", IconName::Stop),
+            };
+            timeline_marker(
+                LabeledDivider::new(format!("interrupted-{at}"), label)
+                    .icon(icon)
+                    .icon_size(IconSize::XSmall),
+            )
+        }
         Block::Worktree(_) => worktree_marker(timeline.branch),
         Block::Source => source_marker(timeline, cx),
         Block::Status(_) => match timeline.status {

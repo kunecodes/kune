@@ -37,6 +37,7 @@ pub(crate) struct SettingsView {
     _host_changed: Subscription,
     _account_changed: Subscription,
     _devices_changed: Option<Subscription>,
+    _updater_changed: Option<Subscription>,
 }
 
 impl SettingsView {
@@ -60,6 +61,8 @@ impl SettingsView {
         let _account_changed = cx.observe(&account, |_, _, cx| cx.notify());
         let _devices_changed = ::devices::Devices::try_global(cx)
             .map(|devices| cx.observe(&devices, |_, _, cx| cx.notify()));
+        let _updater_changed = updater::Updater::try_global(cx)
+            .map(|updater| cx.observe(&updater, |_, _, cx| cx.notify()));
         Self {
             search,
             category: Category::Appearance,
@@ -71,6 +74,7 @@ impl SettingsView {
             _host_changed,
             _account_changed,
             _devices_changed,
+            _updater_changed,
         }
     }
 

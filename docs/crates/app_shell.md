@@ -7,7 +7,9 @@ The window's layout and the actions that work wherever focus is. `AppShell` is t
 - `src/lib.rs`: the shell's actions, and `init`, which registers them as [`keymap`](keymap.md) commands in the `AppShell` context.
 - `src/app_shell.rs`: `AppShell`: an `on_action` handler per action, `on_notification`, and `render`, which stacks top bar, rail, workbench, palette, settings, pairing dialog and toasts.
 - `src/top_bar.rs`: `top_bar`: the title bar with the toggles, back / forward and the workspace's `TabBar`.
-- `src/rail.rs`: `rail`: a button per `Category`, the agents' usage (`usage_rings`), and the account menu.
+- `src/rail.rs`: `rail`: a button per `Category`, the update button, the agents' usage (`usage_rings`), and the account menu.
+- `src/update.rs`: `update_button` and its card, and the toasts about updates.
+- `src/transition.rs`: `Transition`: the restart's animation.
 - `src/category.rs`: `Category`, what the rail switches between. Only `Threads` exists.
 - `src/workbench.rs`: `Workbench`: left sidebar, center, right sidebar and file tree, with their widths and open state.
 - `src/layout.rs`: `Layout::fit`: which of those panels fit in the window, and how wide.
@@ -55,8 +57,16 @@ The mark (`ui`'s `MarkProgress`) is the progress: its left half is the agent, it
 
 **Usage rings.** With `show_rail_usage` on, `usage_rings` draws one per enabled agent of this device that has limits, filled to `HarnessUsage::tightest`: the limit that's used up or runs out first. The drawing is [`usage`](usage.md)'s. Hovering shows all of them (`usage_card`), a click opens the Providers settings, where the Usage section is. The shell re-renders on `HostStoreEvent::HarnessUpdated` for them.
 
+**Restarting into an update.** `crates/kune/src/restart.rs` drives it ([`kune`](kune.md)); the shell only draws. The old version's shell folds its panels into the mark (`fold`), which runs laps until the new one is ready and then stands still (`rest`). The new version's starts as the same still mark (`arrive`), and once it's alone (`unfold`) rolls the version's digits, waits for the workspace to be loaded and unfolds.
+
+- `Transition::pose` gives a `Pose` for the time: `folding` and `unfolding` are pure functions. `Transition::draw` paints it on a canvas under the shell's contents, which only fade (`Fade`).
+- `Workbench::columns` says where the panels are, so what folds is what's on screen. With a side closed, parts of the center stand in for it (`slices`).
+- While it runs, `Workbench::staged` makes the workbench's own background and borders transparent, the canvas draws them, and neither the workbench nor the panels in it (`Workbench::embed`) are cached.
+- With reduced motion, or under the welcome screen, the mark and the app only fade.
+
 ## Changing things
 
+- **The restart's animation**: the last frame of `folding` and the first of `unfolding` have to stay the same, also between versions: the old process may be an older release. So the still mark's size, place, color and label shouldn't change.
 - **A shell-wide action**: add it to `actions!` and to the `keymap::register` call in `lib.rs`, then a handler and its `.on_action` in `AppShell::render`. The palette and the Keyboard settings page pick it up. A new group name falls back to a generic icon in the palette (`command_entry` in `crates/command_palette/src/entries.rs`). For a button, dispatch the action and use `tooltip` from `lib.rs`, which shows the current shortcut.
 - **A right sidebar panel**: a `PanelKind` variant, its arms and `PanelKind::ALL`; `DEFAULT_TABS` if it starts open. Its content goes in the match on the kind in `RightSidebar::render`. A panel with state needs an entity kept on its `PanelTab`, like `terminal`. Give it focus in `focus_active`. To follow the active tab, do as `FileTree` does.
 - **A panel in the workbench**: a `Panel` variant, its arms in `workbench.rs`, its place in `Workbench::recent`, and a `self.panel` call in `Workbench::render`.
@@ -71,9 +81,11 @@ The mark (`ui`'s `MarkProgress`) is the progress: its left half is the agent, it
 - Something must always have focus, or actions dispatch above `AppShell` and do nothing. `AppShell::new` focuses the shell, and `toggle_panel` and `keep_focus` call `focus_workspace` when the panel with focus goes, closed or hidden by a narrower window. Do the same for anything focusable that can leave the window.
 - Any one panel at its `min` has to fit beside `CENTER_MIN` in the smallest window (`window_min_size` in `crates/kune/src/main.rs`), or opening it there does nothing.
 - `Workbench::layout` works from the window's width, less the rail, `GUTTER` and `BORDERS`. Something new beside the workbench has to come off it too.
+- During a restart the shell has no key context, so no shortcut works, and an invisible layer takes the clicks below the title bar.
 - Render order matters: the palette comes before the settings, so that it hands focus back before they take it. The pairing dialog comes after both, to be drawn over them.
 - While the welcome covers the window, the top bar and workbench aren't rendered, so `open_welcome` moves focus to the shell first.
 - The workbench and its panels are cached views, which re-render only on their own notify. Nothing in them may read device settings in render, and what they show from elsewhere has to be observed. `ThreadView` isn't cached: it reads the clock.
+- A cached view in a cached one is only safe because GPUI draws the inner one again whenever it draws the outer one. Leave the outer one uncached for a frame and the inner ones have to be too, or GPUI panics (`range start index … out of range` in `reuse_layouts`).
 - `Category::id` and `PanelKind::id` are saved; don't rename them.
 - Most of the shell's shortcuts with ctrl don't work inside a terminal, whose shell needs them (`SHELL_KEYS` in [`terminal`](terminal.md)). There `terminal::Close` closes the tab instead of `CloseTab`.
 - `active_terminal` waits for `Workspace::is_restored`: before that no tab is active, and the shell would start in the home folder.
@@ -85,4 +97,4 @@ The mark (`ui`'s `MarkProgress`) is the progress: its left half is the agent, it
 
 ## Tests
 
-`cargo test -p app_shell`: the pure tree functions in `file_tree.rs`, `Layout::fit` in `layout.rs`, panels hiding and coming back in `workbench.rs`, `ConnectionToast` against a fake transport in `connection.rs`, when shells start and who gets the shortcuts in `right_sidebar.rs`, and what makes an agent ready in `welcome.rs`.
+`cargo test -p app_shell`: the pure tree functions in `file_tree.rs`, `Layout::fit` in `layout.rs`, panels hiding and coming back in `workbench.rs`, `ConnectionToast` against a fake transport in `connection.rs`, when shells start and who gets the shortcuts in `right_sidebar.rs`, what makes an agent ready in `welcome.rs`, and in `transition.rs` that the two versions' frames match and panels never overlap.
