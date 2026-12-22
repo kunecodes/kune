@@ -335,6 +335,7 @@ One `codex app-server` per session: JSON-RPC lines without the `"jsonrpc"` field
 - Answer every server request (`-32601` if unknown): an unanswered one hangs the turn.
 - Turn settings stick, so every `turn/start` carries all of them; else full access would outlast a switch away.
 - Short of full access it runs in the user's own sandbox. On Windows that's another user, so `git` there fails with "dubious ownership"; left alone, since trusting a folder is the user's choice. Full access isn't `never`, which would have Codex refuse MCP elicitations.
+- It asks to use an MCP server's tool with an elicitation whose `_meta.codex_approval_kind` is `mcp_tool_call`; `_meta.persist` in the answer keeps it for the session. Elicitations of the server's own are refused.
 - Auto-compaction can't be turned off, and its limit is capped at 90% of the model's window.
 - It refuses `turn/interrupt` before `turn/started`, and interrupting leaves commands running, so they're terminated too.
 - A command's `item/completed` can come after its turn, or in a later one: don't open a turn for it, as nothing would end that. Codex doesn't say which commands the agent stopped waiting for while the turn still runs, and one that was terminated is `failed` with exit code -1, so `Background::asked` remembers that the user stopped it.
