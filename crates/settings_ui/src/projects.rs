@@ -30,7 +30,7 @@ pub fn remove_project(project: ProjectRef, cx: &App) -> Task<()> {
     })
 }
 
-// What `remove_project` does to the threads and files, to show before it's confirmed.
+// What `remove_project` does to the threads and files, for the sidebar's dialog.
 pub fn removal_note(cx: &App) -> &'static str {
     match cx.settings().delete_threads_with_project {
         true => {
@@ -282,9 +282,12 @@ impl RenderOnce for RemoveRow {
         let offline = Client::for_host(id.host, cx).is_none_or(|client| !online(&client, cx));
 
         if state != Removal::Confirming {
-            let description = match offline {
-                true => "Its device is offline",
-                false => removal_note(cx),
+            let description = if offline {
+                "Its device is offline"
+            } else if cx.settings().delete_threads_with_project {
+                "Removes the project and its threads from Kune. The project folder is kept"
+            } else {
+                "Removes the project from Kune. Your threads and files are kept"
             };
             return row_with_reset(
                 "Remove project".into(),
@@ -302,9 +305,13 @@ impl RenderOnce for RemoveRow {
         }
         let cancel = removal.clone();
         let name = name(id, cx).unwrap_or_default();
+        let note = match cx.settings().delete_threads_with_project {
+            true => "Its threads and worktrees are deleted too. This can't be undone",
+            false => "You can add it back anytime",
+        };
         row_with_reset(
             format!("Remove “{name}”?").into(),
-            (removal_note(cx).into(), Color::Warning),
+            (note.into(), Color::Muted),
             None,
             div()
                 .flex()
