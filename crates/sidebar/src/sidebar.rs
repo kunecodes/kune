@@ -805,10 +805,6 @@ impl Sidebar {
         let Some(client) = Client::for_host(host, cx) else {
             return;
         };
-        if client.is_local() {
-            settings_ui::add_project(cx);
-            return;
-        }
         let browser = cx.new(|cx| FolderBrowser::new(client, window, cx));
         let closed = cx.subscribe(&browser, |this, _, _: &DismissEvent, cx| {
             this.browser = None;
@@ -817,6 +813,12 @@ impl Sidebar {
         self.open.insert(Row::Host(host), true);
         self.browser = Some((host, browser, closed));
         cx.notify();
+    }
+
+    pub fn close_folder_browser(&mut self, cx: &mut Context<Self>) {
+        if self.browser.take().is_some() {
+            cx.notify();
+        }
     }
 
     fn new_thread(&mut self, project: ProjectRef, window: &mut Window, cx: &mut Context<Self>) {

@@ -5,7 +5,7 @@ use settings::{Settings, SyncedSettings, TerminalCursor, TerminalShell};
 use ui::{Select, SelectOption};
 
 use crate::categories::{
-    CONTROL_WIDTH, Item, choose_path, display_path, font_size_row, setting_row, switch_row,
+    CONTROL_WIDTH, Item, choose_file, display_path, font_size_row, setting_row, switch_row,
 };
 
 const FONT_SIZES: [f32; 10] = [10., 11., 12., 13., 14., 15., 16., 18., 20., 24.];
@@ -98,7 +98,7 @@ fn shell_row(cx: &App) -> AnyElement {
                 .full_width(true)
                 .on_change(|choice: &Choice, _, cx| match choice {
                     Choice::Shell(shell) => set_shell(shell.clone(), cx),
-                    Choice::Other => choose_path(false, cx, |path, cx| {
+                    Choice::Other => choose_file(cx, |path, cx| {
                         set_shell(TerminalShell::Program { path }, cx)
                     }),
                 }),

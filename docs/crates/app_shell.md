@@ -22,7 +22,7 @@ The sidebar itself is in [`sidebar`](sidebar.md), the center in [`workspace`](wo
 
 ## How it works
 
-**Actions.** Buttons and menus dispatch an action; it bubbles from the focused element up to `AppShell`, whose handler calls `Workspace::global`, the `Workbench`, or sets a flag like `settings_open`. A view closer to the focus can take it first: `RightSidebar` handles `CloseTab` for its own tabs. `NewThread` uses `Sidebar::selected_project`. Three handled actions come from other crates: `settings_ui::ShowDeviceSettings` (the sidebar's host menu), `settings_ui::OpenSettings` (a usage ring) and `thread_view::CycleAccess`, passed to the active tab's view when focus is outside it.
+**Actions.** Buttons and menus dispatch an action; it bubbles from the focused element up to `AppShell`, whose handler calls `Workspace::global`, the `Workbench`, or sets a flag like `settings_open`. A view closer to the focus can take it first: `RightSidebar` handles `CloseTab` for its own tabs. `NewThread` uses `Sidebar::selected_project`. `AddProject` opens [`settings_ui`](settings_ui.md)'s `FolderBrowser` for this device, closing the settings and the sidebar's own browser first, or is the welcome screen's `choose_folder` while that's up. Three handled actions come from other crates: `settings_ui::ShowDeviceSettings` (the sidebar's host menu), `settings_ui::OpenSettings` (a usage ring) and `thread_view::CycleAccess`, passed to the active tab's view when focus is outside it.
 
 **Opening a thread** always ends in `Workspace::open_thread`. From here: `on_notification` (a notification or its toast, through `NotifierEvent::Activated`), which closes the settings, opens the thread and focuses it.
 
@@ -50,7 +50,7 @@ Menus: `file_menu` for rows and results, `tree_menu` for the empty space. Add to
 
 1. `AppShell::decide_welcome` waits for the local host's first snapshot. Until then the window is blank, so neither the shell nor the welcome flashes by.
 2. `Welcome::new` checks the agents and asks for `Client::recent_folders`, where Claude Code and Codex were used before ([`host`](host.md#recent-folders)). `check_unready` checks the ones that aren't ready again whenever the window becomes active, as the user may be back from installing one.
-3. Picking a folder only marks it. `start` makes the default agent one that's ready (`use_a_ready_agent`), adds the projects, and `open_added` waits until the store has the first.
+3. Picking a folder, a recent one or with `choose_folder`, only marks it. `start` makes the default agent one that's ready (`use_a_ready_agent`), adds the projects, and `open_added` waits until the store has the first.
 4. `WelcomeEvent::Done` → `on_welcome_done` opens a draft in it and fades the screen out.
 
 The mark (`ui`'s `MarkProgress`) is the progress: its left half is the agent, its right half the project. The `ShowWelcome` command ("Welcome screen" in the palette) opens it again. To see it as a new user, start with an empty `KUNE_HOME`.

@@ -1245,15 +1245,11 @@ fn data_folder_row(_: &App) -> AnyElement {
     )
 }
 
-// Asks for a file or folder with the system's dialog.
-pub(crate) fn choose_path(
-    folder: bool,
-    cx: &mut App,
-    on_chosen: impl FnOnce(PathBuf, &mut App) + 'static,
-) {
+// Asks for a file with the system's dialog. Folders are `FolderBrowser`'s.
+pub(crate) fn choose_file(cx: &mut App, on_chosen: impl FnOnce(PathBuf, &mut App) + 'static) {
     let paths = cx.prompt_for_paths(PathPromptOptions {
-        files: !folder,
-        directories: folder,
+        files: true,
+        directories: false,
         multiple: false,
         prompt: Some("Choose".into()),
     });

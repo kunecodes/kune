@@ -42,7 +42,7 @@ Threads drop into the pins, a section or back home (`Target`). Projects reorder 
 
 **Archiving.** "Mark as done" archives the thread (`mark_done`). With `auto_cleanup` on, every tick runs `clean_up`, which archives the threads nothing has happened in for `cleanup_days`. `Model::is_kept` says which stay whatever their age; the one on screen does too. Once the host has answered, both show a toast with Undo. An archived thread goes to the Done group, closed until the user opens it, and the [command palette](command_palette.md) still finds it. Opening one only shows it; `reopen`, or a message sent to it (in [`host`](host.md)), brings it back.
 
-**Adding and removing projects.** The work is [`settings_ui`](settings_ui.md)'s, shared with its Projects page. `add_project_on` uses its `add_project` for this device and `FolderBrowser` for others. `remove_dialog` confirms a removal, with `removal_note` and `remove_project`.
+**Adding and removing projects.** The work is [`settings_ui`](settings_ui.md)'s, shared with its Projects page. `add_project_on` opens its `FolderBrowser`; `close_folder_browser` is for the shell, before it opens its own. `remove_dialog` confirms a removal, with `removal_note` and `remove_project`.
 
 ## Changing things
 

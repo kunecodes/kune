@@ -3,14 +3,14 @@ use std::time::Duration;
 use client::{Client, ConnectionStatus, HostStoreEvent};
 use command_palette::CommandPalette;
 use gpui::{
-    AppContext, Context, Entity, FocusHandle, InteractiveElement, IntoElement, MouseButton,
-    NavigationDirection, ParentElement, Render, StyleRefinement, Styled, Subscription, Window, div,
-    prelude::FluentBuilder,
+    AppContext, Context, DismissEvent, Entity, FocusHandle, InteractiveElement, IntoElement,
+    MouseButton, NavigationDirection, ParentElement, Render, StyleRefinement, Styled, Subscription,
+    Window, div, prelude::FluentBuilder,
 };
 use notifications::{Notifier, NotifierEvent};
 use platform::{TITLE_BAR_HEIGHT, TitleBar};
 use settings::Settings;
-use settings_ui::SettingsModal;
+use settings_ui::{FolderBrowser, SettingsModal, folder_browser_modal};
 use sidebar::{NavItem, Sidebar};
 use theme::ActiveTheme;
 use thread_view::CycleAccess;
@@ -53,6 +53,7 @@ pub struct AppShell {
     workbench: Entity<Workbench>,
     settings_open: bool,
     command_palette_open: bool,
+    folder_browser: Option<(Entity<FolderBrowser>, Subscription)>,
     welcome: WelcomeState,
     transition: Option<Transition>,
     // What the new version says once it has unfolded.
@@ -120,6 +121,7 @@ impl AppShell {
             workbench,
             settings_open: false,
             command_palette_open: false,
+            folder_browser: None,
             welcome: WelcomeState {
                 undecided: !cx.device_settings().welcomed,
                 open: false,
@@ -204,6 +206,7 @@ impl AppShell {
         };
         self.settings_open = false;
         self.command_palette_open = false;
+        self.folder_browser = None;
         self.welcome.open = false;
         cx.notify();
         Workspace::global(cx).update(cx, |workspace, cx| {
@@ -220,6 +223,7 @@ impl AppShell {
         self.transition = Some(Transition::fold(version.into(), faded));
         self.settings_open = false;
         self.command_palette_open = false;
+        self.folder_browser = None;
         window.focus(&self.focus_handle, cx);
         cx.notify();
     }
@@ -291,6 +295,7 @@ impl AppShell {
 
     fn toggle_settings(&mut self, _: &ToggleSettings, _: &mut Window, cx: &mut Context<Self>) {
         self.settings_open = !self.settings_open;
+        self.folder_browser = None;
         cx.notify();
     }
 
@@ -322,11 +327,31 @@ impl AppShell {
         cx: &mut Context<Self>,
     ) {
         self.command_palette_open = !self.command_palette_open;
+        self.folder_browser = None;
         cx.notify();
     }
 
-    fn add_project(&mut self, _: &AddProject, _: &mut Window, cx: &mut Context<Self>) {
-        settings_ui::add_project(cx);
+    fn add_project(&mut self, _: &AddProject, window: &mut Window, cx: &mut Context<Self>) {
+        if self.welcome.open {
+            if let Some((welcome, _)) = &self.welcome.view {
+                welcome.update(cx, |welcome, cx| welcome.choose_folder(window, cx));
+            }
+            return;
+        }
+        if self.folder_browser.is_some() {
+            return;
+        }
+        // Two open modals pull the focus from each other.
+        self.settings_open = false;
+        self.sidebar
+            .update(cx, |sidebar, cx| sidebar.close_folder_browser(cx));
+        let browser = cx.new(|cx| FolderBrowser::new(Client::local(cx), window, cx));
+        let closed = cx.subscribe(&browser, |this, _, _: &DismissEvent, cx| {
+            this.folder_browser = None;
+            cx.notify();
+        });
+        self.folder_browser = Some((browser, closed));
+        cx.notify();
     }
 
     fn new_thread(&mut self, _: &NewThread, window: &mut Window, cx: &mut Context<Self>) {
@@ -652,6 +677,21 @@ impl Render for AppShell {
                         }
                     }),
             )
+            .children(self.folder_browser.as_ref().map(|(browser, _)| {
+                let this = cx.entity().downgrade();
+                folder_browser_modal(
+                    "add-project",
+                    browser.clone(),
+                    move |_, cx| {
+                        this.update(cx, |this, cx| {
+                            this.folder_browser = None;
+                            cx.notify();
+                        })
+                        .ok();
+                    },
+                    cx,
+                )
+            }))
             // After the settings, so it's drawn over them.
             .children(approval_dialog(cx))
             .when(!busy, |this| this.child(ui::toast_layer(cx)))

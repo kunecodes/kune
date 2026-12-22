@@ -1,8 +1,7 @@
 use client::{Client, ConnectionStatus, Hosts, ProjectRef};
 use gpui::{
-    AnyElement, App, AppContext, Context, DismissEvent, ElementId, Entity, FontWeight, IntoElement,
-    ParentElement, PathPromptOptions, RenderOnce, SharedString, Styled, Subscription, Task, Window,
-    div, px,
+    AnyElement, App, AppContext, Context, ElementId, FontWeight, IntoElement, ParentElement,
+    RenderOnce, SharedString, Styled, Task, Window, div, px,
 };
 use project_icon::ProjectIcon;
 use protocol::DeviceId;
@@ -11,38 +10,9 @@ use ui::{Button, ButtonSize, ButtonVariant, Color, Icon, IconName, IconSize, Tex
 
 use crate::{
     categories::{Item, ROW_MIN_HEIGHT, display_path, empty_state, row_with_reset},
-    folder_browser::{FolderBrowser, folder_browser_modal},
+    folder_browser::{FolderBrowser, OpenBrowser, open_browser, open_browser_modal},
     providers::{MARK_GAP, MARK_SIZE},
 };
-
-// Picks a folder on this device with the system's dialog. `FolderBrowser` does it for others.
-pub fn add_project(cx: &mut App) {
-    let paths = cx.prompt_for_paths(PathPromptOptions {
-        files: false,
-        directories: true,
-        multiple: false,
-        prompt: Some("Add project".into()),
-    });
-    cx.spawn(async move |cx| {
-        let path = match paths.await {
-            Ok(Ok(Some(paths))) => paths.into_iter().next(),
-            Ok(Err(err)) => {
-                tracing::error!("folder picker failed: {err:#}");
-                None
-            }
-            _ => None,
-        };
-        let Some(path) = path else {
-            return;
-        };
-        let created =
-            cx.update(|cx| Client::local(cx).create_project(path.as_path().into(), None, cx));
-        if let Err(err) = created.await {
-            tracing::warn!(path = %path.display(), "couldn't add project: {err}");
-        }
-    })
-    .detach();
-}
 
 // Removes the project from its host, with its threads or without, as the setting says.
 pub fn remove_project(project: ProjectRef, cx: &App) -> Task<()> {
@@ -172,25 +142,15 @@ struct HostHeading {
     label: SharedString,
 }
 
-type Browser = Option<(Entity<FolderBrowser>, Subscription)>;
-
 impl RenderOnce for HostHeading {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let host = self.host;
         let id = |what: &str| ElementId::Name(format!("settings-projects-{what}-{host}").into());
         // Inside the dialog: two modals side by side would pull the focus from each other.
-        let browser = window.use_keyed_state(id("browser"), cx, |_, _| Browser::None);
+        let browser = window.use_keyed_state(id("browser"), cx, |_, _| OpenBrowser::None);
         let client = Client::for_host(host, cx);
         let offline = (client.as_ref()).is_none_or(|client| !online(client, cx));
-        let modal = browser.read(cx).as_ref().map(|(folders, _)| {
-            let browser = browser.clone();
-            folder_browser_modal(
-                id("folders"),
-                folders.clone(),
-                move |_, cx| close(&browser, cx),
-                cx,
-            )
-        });
+        let modal = open_browser_modal(id("folders"), &browser, cx);
         div()
             .h(px(24.))
             .px(px(2.))
@@ -214,30 +174,12 @@ impl RenderOnce for HostHeading {
                         let Some(client) = client.clone() else {
                             return;
                         };
-                        if client.is_local() {
-                            return add_project(cx);
-                        }
                         let folders = cx.new(|cx| FolderBrowser::new(client, window, cx));
-                        browser.update(cx, |browser, cx| {
-                            let closed =
-                                cx.subscribe(&folders, |browser, _, _: &DismissEvent, cx| {
-                                    *browser = None;
-                                    cx.notify();
-                                });
-                            *browser = Some((folders, closed));
-                            cx.notify();
-                        });
+                        open_browser(&browser, folders, cx);
                     }),
             )
             .children(modal)
     }
-}
-
-fn close(browser: &Entity<Browser>, cx: &mut App) {
-    browser.update(cx, |browser, cx| {
-        *browser = None;
-        cx.notify();
-    });
 }
 
 fn project_row(id: ProjectRef, cx: &App) -> AnyElement {

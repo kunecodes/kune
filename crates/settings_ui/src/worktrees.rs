@@ -4,10 +4,14 @@ use gpui::{
     AnyElement, App, AppContext, Context, Entity, IntoElement, ParentElement, RenderOnce,
     SharedString, Styled, Subscription, Window, div,
 };
+use protocol::HostPath;
 use settings::{BranchNaming, Settings, SyncedSettings, WorktreeLocation, WorktreeStart};
 use ui::{Select, SelectOption, TextInput, TextInputEvent};
 
-use crate::categories::{CONTROL_WIDTH, Item, choose_path, display_path, setting_row, switch_row};
+use crate::{
+    categories::{CONTROL_WIDTH, Item, display_path, setting_row, switch_row},
+    folder_browser::{FolderBrowser, OpenBrowser, open_browser, open_browser_modal},
+};
 
 pub(crate) fn items() -> Vec<Item> {
     vec![
@@ -154,11 +158,6 @@ enum Place {
 
 // A device setting: paths are this device's.
 fn location_row(cx: &App) -> AnyElement {
-    let options = vec![
-        SelectOption::new(Place::DataFolder, "Kune's folder"),
-        SelectOption::new(Place::BesideProject, "Next to the project"),
-        SelectOption::new(Place::Folder, "Choose a folder…"),
-    ];
     let location = &cx.device_settings().worktree_location;
     let (place, description): (_, SharedString) = match location {
         WorktreeLocation::DataFolder => (Place::DataFolder, display_path(paths::worktrees_dir())),
@@ -172,27 +171,51 @@ fn location_row(cx: &App) -> AnyElement {
         description,
         *location != WorktreeLocation::default(),
         |cx| set_location(WorktreeLocation::default(), cx),
-        div().w(CONTROL_WIDTH).child(
-            Select::new("settings-worktree-location", options)
-                .value(Some(place))
-                .full_width(true)
-                .on_change(|place: &Place, _, cx| match place {
-                    Place::DataFolder => set_location(WorktreeLocation::DataFolder, cx),
-                    Place::BesideProject => set_location(WorktreeLocation::BesideProject, cx),
-                    Place::Folder => choose_folder(cx),
-                }),
-        ),
+        LocationSelect(place),
     )
+}
+
+#[derive(IntoElement)]
+struct LocationSelect(Place);
+
+impl RenderOnce for LocationSelect {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let browser =
+            window.use_keyed_state("settings-worktree-browser", cx, |_, _| OpenBrowser::None);
+        let modal = open_browser_modal("settings-worktree-folders", &browser, cx);
+        let options = vec![
+            SelectOption::new(Place::DataFolder, "Kune's folder"),
+            SelectOption::new(Place::BesideProject, "Next to the project"),
+            SelectOption::new(Place::Folder, "Choose a folder…"),
+        ];
+        div()
+            .w(CONTROL_WIDTH)
+            .child(
+                Select::new("settings-worktree-location", options)
+                    .value(Some(self.0))
+                    .full_width(true)
+                    .on_change(move |place: &Place, window, cx| match place {
+                        Place::DataFolder => set_location(WorktreeLocation::DataFolder, cx),
+                        Place::BesideProject => set_location(WorktreeLocation::BesideProject, cx),
+                        Place::Folder => {
+                            let folders = cx.new(|cx| {
+                                FolderBrowser::choose(false, choose_location, window, cx)
+                            });
+                            open_browser(&browser, folders, cx);
+                        }
+                    }),
+            )
+            .children(modal)
+    }
 }
 
 fn set_location(location: WorktreeLocation, cx: &mut App) {
     cx.update_device_settings(|settings| settings.worktree_location = location);
 }
 
-fn choose_folder(cx: &mut App) {
-    choose_path(true, cx, |path, cx| {
-        set_location(WorktreeLocation::Folder { path }, cx)
-    });
+fn choose_location(path: HostPath, cx: &mut App) {
+    let path = path.as_path().to_path_buf();
+    set_location(WorktreeLocation::Folder { path }, cx);
 }
 
 fn remove_row(cx: &App) -> AnyElement {

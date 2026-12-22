@@ -20,7 +20,7 @@ kune ─► app_shell ─► sidebar, command_palette, notifications ─► work
 - `protocol` depends on no other crate. `host`, `mcp` and `remote` have no GPUI; `identity` and `paths` don't either.
 - Only `kune` depends on both `host` and `client`. `crates/kune/src/local_host.rs` joins them, and joins `host` to `devices`. Other crates use `host` only in tests.
 - `devices` is the GPUI side of `remote`, and the only crate that adds remote hosts to `client`'s `Hosts`.
-- `sidebar` opens `settings_ui`, through an action that `app_shell` handles, and adds and removes projects with its `add_project`, `FolderBrowser` and `remove_project`.
+- `sidebar` opens `settings_ui`, through an action that `app_shell` handles, and adds and removes projects with its `FolderBrowser` and `remove_project`.
 - Shared UI sits under the views: `ui` ─► `theme` ─► `settings` ─► `paths`. `markdown` and `diff` know nothing of threads. `model_picker` doesn't know `client`; `project_picker` and `project_icon` do.
 - `keymap` depends only on `settings`. The crates that own commands register them with it.
 - `server/` shares no code with the crates. It parses the relay frame header and speaks `RelayControl` by hand, see [Relay](crates/protocol.md#relay).

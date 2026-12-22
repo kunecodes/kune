@@ -22,7 +22,7 @@ use usage::UsageMeters;
 
 use crate::{
     categories::{
-        CONTROL_WIDTH, Item, ROW_MIN_HEIGHT, ResetDot, choose_path, display_path, empty_state,
+        CONTROL_WIDTH, Item, ROW_MIN_HEIGHT, ResetDot, choose_file, display_path, empty_state,
         row_with_reset, setting_row,
     },
     view::{BLOCK_GAP, CARD_PADDING, section_heading},
@@ -979,7 +979,7 @@ fn token_label(tokens: u32) -> String {
 }
 
 fn choose_binary(id: HarnessId, cx: &mut App) {
-    choose_path(false, cx, move |path, cx| {
+    choose_file(cx, move |path, cx| {
         cx.update_device_settings(|settings| {
             settings.harness_paths.insert(id.as_str().to_owned(), path);
         })

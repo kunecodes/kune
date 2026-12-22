@@ -1,8 +1,11 @@
+use std::rc::Rc;
+
 use client::{Client, ClientError, Folders};
 use gpui::{
     App, AppContext, Context, DismissEvent, ElementId, Entity, EventEmitter, InteractiveElement,
-    IntoElement, ParentElement, Render, ScrollHandle, SharedString, StatefulInteractiveElement,
-    Styled, Subscription, Task, Window, div, prelude::FluentBuilder, px,
+    IntoElement, ParentElement, PathPromptOptions, Render, ScrollHandle, SharedString,
+    StatefulInteractiveElement, Styled, Subscription, Task, Window, div, prelude::FluentBuilder,
+    px,
 };
 use protocol::HostPath;
 use theme::ActiveTheme;
@@ -13,15 +16,37 @@ use ui::{
 
 const LIST_HEIGHT: gpui::Pixels = px(280.);
 
-// Picks a folder on another device's host, through `BrowseFolders`, and adds it as a project
-// there. The system's folder picker only sees this machine.
+const SYSTEM_PICKER: &str = if cfg!(target_os = "macos") {
+    "Finder"
+} else if cfg!(windows) {
+    "Explorer"
+} else {
+    "Files"
+};
+
+type OnChosen = Rc<dyn Fn(HostPath, &mut App)>;
+
+enum Purpose {
+    AddProject,
+    Choose {
+        // Only the system's picker can choose several at once.
+        several: bool,
+        on_chosen: OnChosen,
+    },
+}
+
+// Picks a folder on a host, through `BrowseFolders`. On this device the system's picker is a
+// button away; it can't see the others.
 pub struct FolderBrowser {
     client: Client,
+    purpose: Purpose,
     folders: Option<Folders>,
     // Up from a drive on Windows: its drives, picked here like folders.
     at_drives: bool,
     loading: bool,
     adding: bool,
+    // The system's picker is open.
+    picking: bool,
     error: Option<SharedString>,
     path: Entity<TextInput>,
     scroll: ScrollHandle,
@@ -37,21 +62,89 @@ pub fn folder_browser_modal(
     on_dismiss: impl Fn(&mut Window, &mut App) + 'static,
     cx: &App,
 ) -> Modal {
-    let name = &browser.read(cx).client.host().name;
+    let FolderBrowser {
+        client, purpose, ..
+    } = browser.read(cx);
+    let title = match purpose {
+        Purpose::AddProject if client.is_local() => "Add a project".to_owned(),
+        Purpose::AddProject => format!("Add a project on {}", client.host().name),
+        Purpose::Choose { .. } => "Choose a folder".to_owned(),
+    };
     Modal::new(id)
         .width(ModalWidth::Medium)
-        .title(format!("Add a project on {name}"))
-        .description("Pick a folder on that device.")
+        .title(title)
         .content(browser)
         .on_dismiss(on_dismiss)
 }
 
+// The browser a row without a view of its own has open, in its keyed state.
+pub(crate) type OpenBrowser = Option<(Entity<FolderBrowser>, Subscription)>;
+
+pub(crate) fn open_browser(
+    slot: &Entity<OpenBrowser>,
+    browser: Entity<FolderBrowser>,
+    cx: &mut App,
+) {
+    slot.update(cx, |slot, cx| {
+        let closed = cx.subscribe(&browser, |slot, _, _: &DismissEvent, cx| {
+            *slot = None;
+            cx.notify();
+        });
+        *slot = Some((browser, closed));
+        cx.notify();
+    });
+}
+
+pub(crate) fn open_browser_modal(
+    id: impl Into<ElementId>,
+    slot: &Entity<OpenBrowser>,
+    cx: &App,
+) -> Option<Modal> {
+    let (browser, _) = slot.read(cx).as_ref()?;
+    let slot = slot.clone();
+    Some(folder_browser_modal(
+        id,
+        browser.clone(),
+        move |_, cx| {
+            slot.update(cx, |slot, cx| {
+                *slot = None;
+                cx.notify();
+            })
+        },
+        cx,
+    ))
+}
+
 impl FolderBrowser {
+    // Adds the folder as a project on the client's host.
     pub fn new(client: Client, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        Self::build(client, Purpose::AddProject, window, cx)
+    }
+
+    // Only hands over the folder, one on this device. With `several`, `on_chosen` runs for each.
+    pub fn choose(
+        several: bool,
+        on_chosen: impl Fn(HostPath, &mut App) + 'static,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let purpose = Purpose::Choose {
+            several,
+            on_chosen: Rc::new(on_chosen),
+        };
+        Self::build(Client::local(cx), purpose, window, cx)
+    }
+
+    fn build(
+        client: Client,
+        purpose: Purpose,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
         let path = cx.new(|cx| {
             TextInput::new(window, cx)
                 .placeholder("Folder on the host")
-                .size(InputSize::Small)
+                .size(InputSize::Medium)
         });
         let _path_submitted = cx.subscribe(&path, |this, input, event: &TextInputEvent, cx| {
             if matches!(event, TextInputEvent::Submitted) {
@@ -63,10 +156,12 @@ impl FolderBrowser {
         });
         let mut this = Self {
             client,
+            purpose,
             folders: None,
             at_drives: false,
             loading: false,
             adding: false,
+            picking: false,
             error: None,
             path,
             scroll: ScrollHandle::new(),
@@ -119,13 +214,64 @@ impl FolderBrowser {
         }
     }
 
-    fn add(&mut self, cx: &mut Context<Self>) {
-        let Some(folders) = self.folders.as_ref().filter(|_| !self.at_drives) else {
+    fn confirm(&mut self, cx: &mut Context<Self>) {
+        if let Some(folders) = self.folders.as_ref().filter(|_| !self.at_drives) {
+            self.finish(vec![folders.path.clone()], cx);
+        }
+    }
+
+    fn pick_with_system(&mut self, cx: &mut Context<Self>) {
+        let (several, prompt) = match &self.purpose {
+            Purpose::AddProject => (false, "Add project"),
+            Purpose::Choose { several, .. } => (*several, "Choose"),
+        };
+        let paths = cx.prompt_for_paths(PathPromptOptions {
+            files: false,
+            directories: true,
+            multiple: several,
+            prompt: Some(prompt.into()),
+        });
+        self.picking = true;
+        self.error = None;
+        cx.spawn(async move |this, cx| {
+            let paths = paths.await;
+            this.update(cx, |this, cx| {
+                this.picking = false;
+                match paths {
+                    Ok(Ok(Some(paths))) => {
+                        let paths = paths.iter().map(|path| HostPath::from(path.as_path()));
+                        this.finish(paths.collect(), cx);
+                    }
+                    Ok(Err(error)) => {
+                        tracing::error!("folder picker failed: {error:#}");
+                        this.error = Some(format!("Couldn't open {SYSTEM_PICKER}").into());
+                    }
+                    _ => {}
+                }
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+        cx.notify();
+    }
+
+    fn finish(&mut self, paths: Vec<HostPath>, cx: &mut Context<Self>) {
+        if let Purpose::Choose { on_chosen, .. } = &self.purpose {
+            let on_chosen = on_chosen.clone();
+            for path in paths {
+                on_chosen(path, cx);
+            }
+            cx.emit(DismissEvent);
+            return;
+        }
+        let Some(path) = paths.into_iter().next() else {
             return;
         };
+        self.loading = false;
         self.adding = true;
         self.error = None;
-        let created = self.client.create_project(folders.path.clone(), None, cx);
+        let created = self.client.create_project(path, None, cx);
         self._request = Some(cx.spawn(async move |this, cx| {
             let result = created.await;
             this.update(cx, |this, cx| {
@@ -213,14 +359,19 @@ impl FolderBrowser {
 impl Render for FolderBrowser {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let up = self.up();
-        let can_add = self.folders.is_some() && !self.at_drives && !self.loading;
+        let can_confirm =
+            self.folders.is_some() && !self.at_drives && !self.loading && !self.picking;
+        let verb = match self.purpose {
+            Purpose::AddProject => "Add",
+            Purpose::Choose { .. } => "Choose",
+        };
         let name = self
             .folders
             .as_ref()
             .filter(|_| !self.at_drives)
             .and_then(|folders| last_segment(&folders.path))
-            .map(|name| format!("Add “{name}”"))
-            .unwrap_or_else(|| "Add".to_owned());
+            .map(|name| format!("{verb} “{name}”"))
+            .unwrap_or_else(|| verb.to_owned());
         div()
             .flex()
             .flex_col()
@@ -242,7 +393,16 @@ impl Render for FolderBrowser {
                                 None => {}
                             })),
                     )
-                    .child(div().flex_1().min_w_0().child(self.path.clone())),
+                    .child(div().flex_1().min_w_0().child(self.path.clone()))
+                    .when(self.client.is_local(), |this| {
+                        this.child(
+                            Button::new("folder-browser-system")
+                                .label(SYSTEM_PICKER)
+                                .variant(ButtonVariant::Outline)
+                                .disabled(self.picking || self.adding)
+                                .on_click(cx.listener(|this, _, _, cx| this.pick_with_system(cx))),
+                        )
+                    }),
             )
             .child(self.list(cx))
             .when_some(self.error.clone(), |this, error| {
@@ -259,12 +419,12 @@ impl Render for FolderBrowser {
                             .on_click(cx.listener(|_, _, _, cx| cx.emit(DismissEvent))),
                     )
                     .child(
-                        Button::new("folder-browser-add")
+                        Button::new("folder-browser-confirm")
                             .label(name)
                             .variant(ButtonVariant::Accent)
                             .loading(self.adding)
-                            .disabled(!can_add)
-                            .on_click(cx.listener(|this, _, _, cx| this.add(cx))),
+                            .disabled(!can_confirm)
+                            .on_click(cx.listener(|this, _, _, cx| this.confirm(cx))),
                     ),
             )
     }

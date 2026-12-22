@@ -3,16 +3,16 @@ use std::time::Duration;
 use account::{Account, AccountState};
 use client::{Client, ClientError, HostStoreEvent, ProjectRef};
 use gpui::{
-    Animation, AnimationExt, AnyElement, App, ClipboardItem, Context, Div, EventEmitter,
-    FontWeight, InteractiveElement, IntoElement, ParentElement, PathPromptOptions, Pixels, Render,
-    ScrollHandle, SharedString, StatefulInteractiveElement, Styled, Subscription, TaskExt, Window,
-    div, prelude::FluentBuilder, px,
+    Animation, AnimationExt, AnyElement, App, AppContext, ClipboardItem, Context, DismissEvent,
+    Div, Entity, EventEmitter, FontWeight, InteractiveElement, IntoElement, ParentElement, Pixels,
+    Render, ScrollHandle, SharedString, StatefulInteractiveElement, Styled, Subscription, TaskExt,
+    Window, div, prelude::FluentBuilder, px,
 };
 use model_picker::harness_mark;
 use platform::TitleBar;
 use protocol::{HarnessActivity, HarnessId, HarnessInfo, HostPath, ProjectId, Timestamp};
 use settings::Settings;
-use settings_ui::{SignInPanel, display_path};
+use settings_ui::{FolderBrowser, SignInPanel, display_path, folder_browser_modal};
 use theme::{ActiveTheme, Theme};
 use ui::{
     Button, ButtonSize, ButtonVariant, Checkbox, Color, Divider, Icon, IconName, IconSize,
@@ -44,6 +44,7 @@ pub(crate) struct Welcome {
     error: Option<SharedString>,
     themes: Vec<(&'static str, Theme)>,
     scroll: ScrollHandle,
+    browser: Option<(Entity<FolderBrowser>, Subscription)>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -117,6 +118,7 @@ impl Welcome {
                 .filter_map(|stem| Some((stem, Theme::builtin(stem)?)))
                 .collect(),
             scroll: ScrollHandle::new(),
+            browser: None,
             _subscriptions,
         }
     }
@@ -130,31 +132,25 @@ impl Welcome {
         cx.notify();
     }
 
-    fn choose_folder(&mut self, cx: &mut Context<Self>) {
-        let paths = cx.prompt_for_paths(PathPromptOptions {
-            files: false,
-            directories: true,
-            multiple: true,
-            prompt: Some("Choose".into()),
-        });
-        cx.spawn(async move |this, cx| {
-            let paths = match paths.await {
-                Ok(Ok(Some(paths))) => paths,
-                Ok(Err(error)) => {
-                    tracing::error!("folder picker failed: {error:#}");
-                    return;
-                }
-                _ => return,
-            };
+    pub(crate) fn choose_folder(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.browser.is_some() {
+            return;
+        }
+        let this = cx.entity().downgrade();
+        let on_chosen = move |path, cx: &mut App| {
             this.update(cx, |this, cx| {
-                for path in paths {
-                    this.pick(HostPath::from(path.as_path()));
-                }
+                this.pick(path);
                 cx.notify();
             })
             .ok();
-        })
-        .detach();
+        };
+        let browser = cx.new(|cx| FolderBrowser::choose(true, on_chosen, window, cx));
+        let closed = cx.subscribe(&browser, |this, _, _: &DismissEvent, cx| {
+            this.browser = None;
+            cx.notify();
+        });
+        self.browser = Some((browser, closed));
+        cx.notify();
     }
 
     fn pick(&mut self, path: HostPath) {
@@ -518,7 +514,7 @@ impl Welcome {
                 .rounded_b(px(9.))
                 .cursor_pointer()
                 .hover(move |style| style.bg(hover))
-                .on_click(cx.listener(|this, _, _, cx| this.choose_folder(cx)))
+                .on_click(cx.listener(|this, _, window, cx| this.choose_folder(window, cx)))
                 .child(Icon::new(IconName::AddFolder).color(Color::Muted))
                 .child(Text::new("Choose a folder…"))
                 .into_any_element(),
@@ -950,6 +946,21 @@ impl Render for Welcome {
                             .child(Scrollbar::vertical(&self.scroll)),
                     ),
             )
+            .children(self.browser.as_ref().map(|(browser, _)| {
+                let this = cx.entity().downgrade();
+                folder_browser_modal(
+                    "welcome-folders",
+                    browser.clone(),
+                    move |_, cx| {
+                        this.update(cx, |this, cx| {
+                            this.browser = None;
+                            cx.notify();
+                        })
+                        .ok();
+                    },
+                    cx,
+                )
+            }))
     }
 }
 
