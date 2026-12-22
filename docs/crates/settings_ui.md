@@ -1,6 +1,6 @@
 # settings_ui
 
-The settings dialog: categories on the left, rows on the right, one search over all. It edits [`settings`](settings.md), shortcuts, the local host's agents, the account and devices. It's apart from `settings`, which sits below `theme` and `ui` and can't render.
+The settings dialog: categories on the left, rows on the right, one search over all. It edits [`settings`](settings.md), shortcuts, the local host's agents, every host's projects, the account and devices. It's apart from `settings`, which sits below `theme` and `ui` and can't render.
 
 ## Map
 
@@ -8,6 +8,7 @@ The settings dialog: categories on the left, rows on the right, one search over 
 - `src/categories.rs`: `GROUPS`, `Category`, `Item`, the shared rows, `font_size_row`, `choose_path`, and the rows of Appearance, Notifications, Keyboard, Threads and Files.
 - `src/view.rs`: `SettingsView`: sidebar, search, and `blocks`, which groups items into cards.
 - `src/providers.rs`: Providers: `page`, made of `agents` and `usage` (the "Usage" card under it). `agents`: the "Agents" card listing every `Agent` (`agent_row`, `summary`), each with its on/off switch (`disabled_harnesses`) and expanding, animated by its `AgentFold`, onto its settings (`agent_settings`: account, version, binary, compaction). `SignInPanel` for the sign-in's code, also used by the [welcome screen](app_shell.md).
+- `src/projects.rs`: Projects: the list of every host's (`items`, a `project_row` each) and a project's own page (`project_items`). `remove_project` and `removal_note` are also the [sidebar](sidebar.md)'s.
 - `src/terminal.rs`: Terminal, and `shells`, which finds the ones on this device to choose from.
 - `src/worktrees.rs`: Worktrees, and `TextSetting`, a text field saved as it's typed.
 - `src/account.rs`: Account: who's signed in (`profile_row`), signing in and out, and deleting the account (`DeleteRow`).
@@ -16,13 +17,15 @@ The settings dialog: categories on the left, rows on the right, one search over 
 
 ## How it works
 
-**Items.** `Category::items` builds a list of `Item`s every render: a label, keywords and a closure drawing the row. `SettingsView::blocks` puts neighbours with the same `section` in one card; a `standalone` item heads the ones after it. The search (`Category::search`) runs over every category and matches its label, the item's label and keywords, not descriptions.
+**Items.** `Category::items` builds a list of `Item`s every render: a label, keywords and a closure drawing the row. `SettingsView::blocks` puts neighbours with the same `section` in one card; a `standalone` item heads the ones after it, and `Item::on_open` makes the whole row a button, styled like `agent_row`. The search (`Category::search`) runs over every category and matches its label, the item's label and keywords, not descriptions.
 
 **Opening.** `ToggleSettings` is the shell's. `SettingsView` is kept by `use_keyed_state`, so the category, scroll and expanded agents survive closing; `set_open` only clears and focuses the search. `show_devices` and `show_usage` leave a `Requested` global that the view takes when it opens. The sidebar's host menu dispatches `ShowDeviceSettings` for it.
 
 **Providers** acts on `Client::local` only. Its page isn't `blocks` of items: `SettingsView` renders `providers::page` with its `expanded` set. Search still goes through `providers::items`, a standalone `header_row` per agent over `settings_items`. Opening it calls `refresh`, and the rows follow `HarnessUpdated` through the host's store. What goes wrong comes back as the status's `error`, so failed requests are only logged, except a sign-in code's, which `SignInPanel` shows. The binary's path is the device's `harness_paths`, handed to the host by [`kune`](kune.md).
 
 **Usage** comes with the agent's status (`HarnessStatus::usage`), forecast included; the [host](host.md#usage-and-its-forecast) works it out. It has its own section under the agents, with a `usage_row` per enabled agent that has limits (`with_limits`), drawn by [`usage`](usage.md)'s `UsageMeters`. Limits are shown as `UsageLimit::at` gives them, so one that has reset since it was checked reads as unused.
+
+**Projects** lists them with a section per host, in the sidebar's order (`sidebar_projects`). A click, from a search too, goes through `show_project` and `Requested` to `SettingsView::project`, whose page replaces the list until it's cleared by `select` or the project is gone. `RemoveRow` asks before removing; an offline host's can't be removed. `remove_project` deletes the threads too (`Client::remove_project`) or keeps them for when the project is added again (`Client::hide_project`), depending on the setting `delete_threads_with_project`. A failure is only logged.
 
 **Compaction.** `auto_compact_row` offers points that make sense for the agent (`compact_points`), and "Never" only where the CLI can turn it off. `idle_compact_row` is Claude Code's alone: only it says how long its cache lasts.
 
@@ -44,6 +47,8 @@ A device setting isn't in `SyncedSettings`, so it can't use `switch_row`; see `l
 
 **A category**: a `Category` variant, its arms in `label`, `icon` and `items`, and its place in `GROUPS`. With many rows, give it a file with an `items` function. A `dev_only` group shows in debug builds only.
 
+**A project's setting**: an `Item` in `project_items` (`projects.rs`), in the "General" section or a new one. The search doesn't cover a project's page, only the list.
+
 **A shortcut** appears by itself once registered ([`keymap`](keymap.md)), as does a theme in `theme_row` ([`theme`](theme.md)).
 
 **Something about agents**: `settings_items` in `providers.rs`; it shows both in an expanded agent and in search. The data is the host's `HarnessInfo` ([`protocol`](protocol.md)); see [`host`](host.md) for what fills it.
@@ -55,6 +60,7 @@ A device setting isn't in `SyncedSettings`, so it can't use `switch_row`; see `l
 - A control inside a clickable row (`agent_row`'s Update and switch) sits in `keep_click`, which stops propagation, or the click also toggles the row. `ui::Button` doesn't stop it.
 - Escape in a row's text field also closes the dialog, since `TextInput` passes it on.
 - A paired device the account no longer has keeps its row (`removed_host_row`): Disconnect is its only way out.
+- `SettingsView` observes every host's store and status (`observe_hosts`, again whenever `Hosts` changes) and `ProjectIcons`. Anything else a row shows needs an observer in `SettingsView::new`.
 - Changing a device setting doesn't repaint the dialog by itself.
 
 ## Tests

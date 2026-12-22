@@ -232,8 +232,8 @@ fn section(heading: impl IntoElement, rows: Vec<AnyElement>, cx: &App) -> AnyEle
 
 type OnToggle = Rc<dyn Fn(&HarnessId, &mut Window, &mut App)>;
 
-const CARD_RADIUS: Pixels = px(9.);
-const MARK_SIZE: Pixels = px(20.);
+pub(crate) const CARD_RADIUS: Pixels = px(9.);
+pub(crate) const MARK_SIZE: Pixels = px(20.);
 pub(crate) const MARK_GAP: Pixels = px(12.);
 // As long as a thread's folds take.
 const FOLD: Duration = Duration::from_millis(180);

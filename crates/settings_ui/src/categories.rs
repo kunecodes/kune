@@ -7,8 +7,8 @@ use keymap::Command;
 
 use client::Client;
 use gpui::{
-    AnimationExt, AnyElement, App, Div, FontWeight, InteractiveElement, IntoElement, ParentElement,
-    PathPromptOptions, RenderOnce, SharedString, SpringAnimation, SpringConfig,
+    AnimationExt, AnyElement, App, Div, ElementId, FontWeight, InteractiveElement, IntoElement,
+    ParentElement, PathPromptOptions, RenderOnce, SharedString, SpringAnimation, SpringConfig,
     StatefulInteractiveElement, Styled, Transformation, Window, div, prelude::FluentBuilder, px,
     radians, size,
 };
@@ -46,6 +46,11 @@ const GROUPS: &[Group] = &[
         dev_only: false,
     },
     Group {
+        label: "Workspace",
+        categories: &[Category::Projects],
+        dev_only: false,
+    },
+    Group {
         label: "Account",
         categories: &[Category::Account, Category::Devices],
         dev_only: false,
@@ -75,6 +80,7 @@ pub(crate) enum Category {
     Keyboard,
     Terminal,
     Providers,
+    Projects,
     Threads,
     Worktrees,
     Account,
@@ -95,6 +101,7 @@ impl Category {
             Category::Keyboard => "Keyboard",
             Category::Terminal => "Terminal",
             Category::Providers => "Providers",
+            Category::Projects => "Projects",
             Category::Threads => "Threads",
             Category::Worktrees => "Worktrees",
             Category::Account => "Account",
@@ -111,6 +118,7 @@ impl Category {
             Category::Keyboard => IconName::Keyboard,
             Category::Terminal => IconName::ToolShell,
             Category::Providers => IconName::Plug,
+            Category::Projects => IconName::Folder,
             Category::Threads => IconName::ChatRound,
             Category::Worktrees => IconName::Worktree,
             Category::Account => IconName::User,
@@ -201,6 +209,7 @@ impl Category {
             Category::Keyboard => keymap::commands(cx).iter().map(shortcut_item).collect(),
             Category::Terminal => crate::terminal::items(),
             Category::Providers => crate::providers::items(cx),
+            Category::Projects => crate::projects::items(cx),
             Category::Threads => vec![
                 Item::new(
                     "Text generation",
@@ -322,6 +331,8 @@ impl Category {
     }
 }
 
+type OnOpen = Rc<dyn Fn(&mut Window, &mut App)>;
+
 pub(crate) struct Item {
     pub label: SharedString,
     /// Extra words search finds it by.
@@ -330,6 +341,8 @@ pub(crate) struct Item {
     pub section: Option<SharedString>,
     /// Drawn on its own instead of in a card, as the heading of the card after it.
     pub standalone: bool,
+    /// Makes the whole row a button, like an agent's in Providers.
+    pub on_open: Option<(ElementId, OnOpen)>,
     pub row: Rc<dyn Fn(&App) -> AnyElement>,
 }
 
@@ -356,6 +369,7 @@ impl Item {
             keywords,
             section: None,
             standalone: false,
+            on_open: None,
             row: Rc::new(row),
         }
     }
@@ -367,6 +381,15 @@ impl Item {
 
     pub fn section(mut self, section: &'static str) -> Self {
         self.section = Some(section.into());
+        self
+    }
+
+    pub fn on_open(
+        mut self,
+        id: ElementId,
+        handler: impl Fn(&mut Window, &mut App) + 'static,
+    ) -> Self {
+        self.on_open = Some((id, Rc::new(handler)));
         self
     }
 

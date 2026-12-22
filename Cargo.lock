@@ -6181,6 +6181,7 @@ dependencies = [
  "model_picker",
  "notifications",
  "paths",
+ "project_icon",
  "protocol",
  "remote",
  "settings",

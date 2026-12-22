@@ -994,20 +994,11 @@ impl Sidebar {
         let Some((host, project)) = self.removing.as_ref() else {
             return;
         };
-        let project_id = project.id;
-        let Some(client) = Client::for_host(*host, cx) else {
-            return;
+        let project = ProjectRef {
+            host: *host,
+            project: project.id,
         };
-        let removed = match cx.settings().delete_threads_with_project {
-            true => client.remove_project(project_id, cx),
-            false => client.hide_project(project_id, cx),
-        };
-        cx.spawn(async move |_, _| {
-            if let Err(err) = removed.await {
-                tracing::warn!(%project_id, "couldn't remove the project: {err}");
-            }
-        })
-        .detach();
+        settings_ui::remove_project(project, cx).detach();
     }
 
     fn start_drag(&mut self, row: Row, grab: Pixels, window: &Window) -> Vec<RowView> {
@@ -1894,13 +1885,7 @@ impl Sidebar {
             .open(self.remove_open)
             .width(ModalWidth::Small)
             .title(format!("Remove “{name}”?"))
-            .description(match cx.settings().delete_threads_with_project {
-                true => {
-                    "This deletes its threads and worktrees. The project folder, branches and \
-                     worktrees with uncommitted changes are kept."
-                }
-                false => "Its threads come back if you add it again. No files are deleted.",
-            })
+            .description(settings_ui::removal_note(cx))
             .footer(
                 div()
                     .flex()
