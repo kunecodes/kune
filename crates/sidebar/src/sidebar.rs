@@ -59,12 +59,14 @@ fn active_row(workspace: &Entity<Workspace>, cx: &App) -> Option<Row> {
     match workspace.active_location(cx)? {
         Location::Thread(thread) | Location::Subagent(thread, _) => Some(Row::Thread(thread)),
         Location::Draft(..) => workspace.active_draft(cx).map(Row::Draft),
+        Location::NoProject(..) => None,
     }
 }
 
 fn active_project(workspace: &Entity<Workspace>, cx: &App) -> Option<ProjectRef> {
     match workspace.read(cx).active_location(cx)? {
         Location::Draft(project, _) => Some(project),
+        Location::NoProject(..) => None,
         Location::Thread(thread) | Location::Subagent(thread, _) => {
             let client = Client::for_host(thread.host, cx)?;
             let project = client

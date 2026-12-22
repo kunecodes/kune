@@ -5,12 +5,14 @@ use std::{
 };
 
 use gpui::{
-    App, Bounds, ClickEvent, ElementId, InteractiveElement, IntoElement, ParentElement, Pixels,
-    Point, SharedString, StatefulInteractiveElement, Styled, Window, canvas, div, ease_out_quint,
-    point, prelude::FluentBuilder, px,
+    Action, App, Bounds, ClickEvent, ElementId, InteractiveElement, IntoElement, ParentElement,
+    Pixels, Point, SharedString, StatefulInteractiveElement, Styled, Window, canvas, div,
+    ease_out_quint, point, prelude::FluentBuilder, px,
 };
 use theme::ActiveTheme;
 use ui::{Icon, IconName, IconSize, Side, Spinner, TextInput, Tooltip, TooltipExt};
+
+use crate::AddFirstProject;
 
 pub(crate) const ROW: Pixels = px(32.);
 pub(crate) const CONTROL: Pixels = px(28.);
@@ -223,9 +225,41 @@ pub(crate) enum SendMode {
         sending: bool,
         label: &'static str,
     },
+    // With why.
+    Blocked(&'static str),
     Stop {
         keys: Option<SharedString>,
     },
+}
+
+// In the project picker's place, looking like its chip.
+pub(crate) fn add_project(cx: &App) -> impl IntoElement + use<> {
+    const ID: &str = "composer-add-project";
+    let colors = &cx.theme().colors;
+    let (hover, text) = (colors.hover, colors.text);
+    div()
+        .id(ID)
+        .debug_selector(|| ID.into())
+        .group(ID)
+        .h(CONTROL)
+        .px(px(6.))
+        .flex()
+        .items_center()
+        .gap(px(6.))
+        .rounded(px(8.))
+        .text_size(px(13.))
+        .text_color(colors.muted)
+        .whitespace_nowrap()
+        .cursor_pointer()
+        .hover(move |style| style.bg(hover).text_color(text))
+        .on_click(|_, window, cx| window.dispatch_action(AddFirstProject.boxed_clone(), cx))
+        .child(
+            Icon::new(IconName::AddFolder)
+                .icon_size(IconSize::Small)
+                .text_color(colors.muted)
+                .group_hover(ID, move |style| style.text_color(text)),
+        )
+        .child("Add project")
 }
 
 pub(crate) fn send_button(
@@ -257,6 +291,13 @@ pub(crate) fn send_button(
             };
             let tooltip = Tooltip::new(label).keybinding("enter");
             ("composer-send".into(), enabled && !sending, icon, tooltip)
+        }
+        SendMode::Blocked(reason) => {
+            let icon = Icon::new(IconName::ArrowUp)
+                .icon_size(IconSize::Medium)
+                .text_color(colors.muted)
+                .into_any_element();
+            ("composer-send".into(), false, icon, Tooltip::new(reason))
         }
         SendMode::Stop { keys } => {
             let icon = Icon::new(IconName::StopFilled)

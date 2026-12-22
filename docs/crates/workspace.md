@@ -13,7 +13,7 @@ A tab's content is always a `ThreadView` from [`thread_view`](thread_view.md), w
 
 ## How it works
 
-**Locations.** `Location` is `Thread`, `Draft` (a project and a `DraftId`) or `Subagent` (a thread and the call that started it), each naming its host. It's never stored on a tab: `location_of` reads it from the view's `target()`, so a view that changes what it shows takes its tab along.
+**Locations.** `Location` is `Thread`, `Draft` (a project and a `DraftId`), `NoProject` (a draft while no host has a project) or `Subagent` (a thread and the call that started it), each naming its host. It's never stored on a tab: `location_of` reads it from the view's `target()`, so a view that changes what it shows takes its tab along.
 
 **Opening.** Everything that opens a thread calls `open_thread`:
 
@@ -61,7 +61,8 @@ Underneath, `open_tab` adds a tab, and `go_to` shows a location in a tab and act
 
 - Change the active tab and its location in one `go_to`, not in two steps: each `changed` is a step in the history.
 - An open tab is a live subscription to its thread. Anything that drops a view must `release` it. `ClosedTab` holds no view: it would stay subscribed and keep sending its queue.
-- There's always a tab while a project exists: `ensure_tab` opens a draft after the last one closes, and `can_close` refuses a lone draft.
+- There's always a tab once `restored`: `ensure_tab` opens a draft after the last one closes, and `can_close` refuses a lone draft.
+- A `NoProject` draft is the only tab while it's there, and isn't saved. `ensure_tab`, which runs on every host event, moves it to the first project that comes (`ThreadView::move_draft`), with what was typed; `new_thread` does the same if it's sooner.
 - A draft has an ID because a project can have many. A written one that "New thread" leaves stays in the sidebar.
 - `view_for` takes a draft's view from the tab that kept it before making another, so there's one of each.
 - `close_missing` checks only the tabs of the host that changed, and `exists` says yes for a host without a snapshot: another host's snapshot says nothing about these tabs.

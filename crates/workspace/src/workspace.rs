@@ -4,13 +4,13 @@ use client::{Client, HostStoreEvent, Hosts, ProjectRef, ThreadRef};
 use gpui::{
     App, AppContext, Context, Entity, EntityId, EventEmitter, FocusHandle, Global,
     InteractiveElement, IntoElement, ParentElement, Render, SharedString, Styled, Subscription,
-    Window, div, px,
+    Window, div,
 };
 use project_icon::ProjectIcons;
 use protocol::{DeviceId, FileRoot, ForkedFrom, HarnessId, HostPath, ItemId, TurnId};
 use settings::{SavedTab, Settings, TabsState};
 use thread_view::{DraftId, DraftKey, Drafts, Kept, ThreadTarget, ThreadView, ThreadViewEvent};
-use ui::{Color, Text, TextSize, Toast, ToastKind};
+use ui::{Toast, ToastKind};
 
 use crate::history::{History, Visit};
 
@@ -21,6 +21,8 @@ const CLOSED_LIMIT: usize = 25;
 pub enum Location {
     Thread(ThreadRef),
     Draft(ProjectRef, DraftId),
+    // The only tab there is while no host has a project. Moves to the first one that comes.
+    NoProject(DeviceId, DraftId),
     // A thread's subagent, by the call that started it.
     Subagent(ThreadRef, ItemId),
 }
@@ -30,13 +32,14 @@ impl Location {
         match self {
             Location::Thread(thread) | Location::Subagent(thread, _) => thread.host,
             Location::Draft(project, _) => project.host,
+            Location::NoProject(host, _) => *host,
         }
     }
 
     fn thread(&self) -> Option<ThreadRef> {
         match self {
             Location::Thread(thread) | Location::Subagent(thread, _) => Some(*thread),
-            Location::Draft(..) => None,
+            Location::Draft(..) | Location::NoProject(..) => None,
         }
     }
 }
@@ -87,6 +90,7 @@ fn location_of(view: &Entity<ThreadView>, cx: &App) -> Location {
     match view.read(cx).target() {
         ThreadTarget::Thread(id) => Location::Thread(id),
         ThreadTarget::Draft(project, id) => Location::Draft(project, id),
+        ThreadTarget::NoProject(host, id) => Location::NoProject(host, id),
         ThreadTarget::Subagent(id, call) => Location::Subagent(id, call),
     }
 }
@@ -230,7 +234,7 @@ impl Workspace {
     pub fn active_thread(&self, cx: &App) -> Option<ThreadRef> {
         match self.active_location(cx)? {
             Location::Thread(thread) => Some(thread),
-            Location::Draft(..) | Location::Subagent(..) => None,
+            Location::Draft(..) | Location::NoProject(..) | Location::Subagent(..) => None,
         }
     }
 
@@ -238,7 +242,7 @@ impl Workspace {
     pub fn active_draft(&self, cx: &App) -> Option<DraftId> {
         match self.active_location(cx)? {
             Location::Draft(_, id) => (self.drafts.read(cx).summary(id)).map(|draft| draft.id),
-            Location::Thread(_) | Location::Subagent(..) => None,
+            Location::NoProject(..) | Location::Thread(_) | Location::Subagent(..) => None,
         }
     }
 
@@ -253,9 +257,12 @@ impl Workspace {
     /// The last tab can't close while it's a draft; that's already the empty state.
     pub fn can_close(&self, id: TabId, cx: &App) -> bool {
         self.tabs.len() > 1
-            || self
-                .tab(id)
-                .is_some_and(|tab| !matches!(tab.location(cx), Location::Draft(..)))
+            || self.tab(id).is_some_and(|tab| {
+                !matches!(
+                    tab.location(cx),
+                    Location::Draft(..) | Location::NoProject(..)
+                )
+            })
     }
 
     /// Activates the thread's tab if one is open, leaving its subagent if it shows one; otherwise shows it in the active tab, or in
@@ -367,6 +374,11 @@ impl Workspace {
     pub fn new_thread(&mut self, project: ProjectRef, window: &mut Window, cx: &mut Context<Self>) {
         let to = Location::Draft(project, DraftId::generate());
         if Client::for_host(project.host, cx).is_none() {
+            return;
+        }
+        if let Some(view) = self.without_project(cx) {
+            view.update(cx, |view, cx| view.move_draft(project, cx));
+            self.focus_active(window, cx);
             return;
         }
         let is_blank = |tab: &Tab| tab.view.read(cx).is_blank(cx);
@@ -687,12 +699,15 @@ impl Workspace {
             Location::Subagent(thread, call) => {
                 cx.new(|cx| ThreadView::subagent(client, thread.thread, call, window, cx))
             }
-            Location::Draft(project, id) => {
+            Location::Draft(_, id) | Location::NoProject(_, id) => {
+                let project = match location {
+                    Location::Draft(project, _) => Some(project.project),
+                    _ => None,
+                };
                 let settings = cx.settings();
                 let harness = HarnessId::new(settings.default_harness.clone());
                 let worktree = settings.default_worktree;
                 cx.new(|cx| {
-                    let project = project.project;
                     ThreadView::open_draft(client, project, id, harness, worktree, window, cx)
                 })
             }
@@ -878,8 +893,14 @@ impl Workspace {
         self.changed(changed, cx);
     }
 
+    fn without_project(&self, cx: &App) -> Option<Entity<ThreadView>> {
+        (self.tabs.iter())
+            .find(|tab| matches!(tab.location(cx), Location::NoProject(..)))
+            .map(|tab| tab.view.clone())
+    }
+
     /// Opens a draft when there are no tabs, for `project` if it still exists or else the
-    /// first project. With no projects there's nothing to open.
+    /// first project. With no projects it has none, and moves to the first that comes.
     // Prefers this device's projects, then the other hosts' in order.
     fn ensure_tab(
         &mut self,
@@ -887,7 +908,8 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if !self.tabs.is_empty() || !self.restored {
+        let waiting = self.without_project(cx);
+        if !self.restored || (waiting.is_none() && !self.tabs.is_empty()) {
             return;
         }
         let id = DraftId::generate();
@@ -898,13 +920,20 @@ impl Workspace {
                 Some(client.project_ref(project))
             })
         };
-        let Some(project) = project
+        let project = project
             .filter(|project| exists(Location::Draft(*project, id), cx))
-            .or_else(first)
-        else {
+            .or_else(first);
+        if let Some(view) = waiting {
+            if let Some(project) = project {
+                view.update(cx, |view, cx| view.move_draft(project, cx));
+            }
             return;
+        }
+        let location = match project {
+            Some(project) => Location::Draft(project, id),
+            None => Location::NoProject(Client::local(cx).host_id(), id),
         };
-        let Some(view) = self.create_view(Location::Draft(project, id), window, cx) else {
+        let Some(view) = self.create_view(location, window, cx) else {
             return;
         };
         self.active = Some(self.push_tab(view));
@@ -914,6 +943,7 @@ impl Workspace {
     fn project_of(&self, tab: &Tab, cx: &App) -> Option<ProjectRef> {
         match tab.location(cx) {
             Location::Draft(project, _) => Some(project),
+            Location::NoProject(..) => None,
             Location::Thread(thread) | Location::Subagent(thread, _) => {
                 let client = tab.view.read(cx).client();
                 let store = client.host_store().read(cx);
@@ -1066,29 +1096,30 @@ impl Workspace {
         }
         let local = Client::local(cx).host_id();
         let host_id = |host: DeviceId| (host != local).then(|| host.to_string());
-        let open = self
+        let open: Vec<SavedTab> = self
             .tabs
             .iter()
-            .map(|tab| match tab.location(cx) {
-                Location::Thread(thread) => SavedTab::Thread {
+            .filter_map(|tab| match tab.location(cx) {
+                Location::Thread(thread) => Some(SavedTab::Thread {
                     thread_id: thread.thread.to_string(),
                     host_id: host_id(thread.host),
-                },
-                Location::Draft(project, id) => SavedTab::Draft {
+                }),
+                Location::Draft(project, id) => Some(SavedTab::Draft {
                     project_id: project.project.to_string(),
                     draft_id: Some(id.to_string()),
                     host_id: host_id(project.host),
-                },
-                Location::Subagent(thread, call) => SavedTab::Subagent {
+                }),
+                Location::Subagent(thread, call) => Some(SavedTab::Subagent {
                     thread_id: thread.thread.to_string(),
                     call_id: call.to_string(),
                     host_id: host_id(thread.host),
-                },
+                }),
+                Location::NoProject(..) => None,
             })
             .collect();
         let state = TabsState {
+            active: self.active_index().filter(|ix| *ix < open.len()),
             open,
-            active: self.active_index(),
         };
         cx.update_device_settings(|settings| settings.tabs = state);
     }
@@ -1109,6 +1140,7 @@ fn exists(location: Location, cx: &App) -> bool {
             store.thread(thread.thread).is_some()
         }
         Location::Draft(project, _) => store.project(project.project).is_some(),
+        Location::NoProject(..) => true,
     }
 }
 
@@ -1116,19 +1148,7 @@ impl Render for Workspace {
     fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
         let content = match self.active_tab() {
             Some(tab) => tab.view.clone().into_any_element(),
-            None if !self.restored => div().into_any_element(),
-            None => div()
-                .size_full()
-                .flex()
-                .items_center()
-                .justify_center()
-                .px(px(24.))
-                .child(
-                    Text::new("Add a project to start a thread")
-                        .size(TextSize::Small)
-                        .color(Color::Muted),
-                )
-                .into_any_element(),
+            None => div().into_any_element(),
         };
         div()
             .track_focus(&self.focus_handle)

@@ -276,6 +276,60 @@ async fn drafts_stay_until_theyre_sent_or_discarded(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+async fn without_projects_a_draft_waits_for_the_first(cx: &mut TestAppContext) {
+    let setup = setup(TabsState::default(), cx).await;
+    cx.update(|cx| cx.set_reduce_motion(true));
+    for project in [setup.local, setup.other] {
+        let client = cx.update(|cx| Client::for_host(project.host, cx).unwrap());
+        cx.update(|cx| client.remove_project(project.project, cx))
+            .await
+            .unwrap();
+        cx.condition(&client.host_store(), |store, _| store.projects().is_empty())
+            .await;
+    }
+    let (workspace, cx) = open_workspace(cx);
+    let tab = |cx: &mut VisualTestContext| {
+        workspace.read_with(cx, |workspace, cx| {
+            let tab = workspace.active_tab().unwrap();
+            (tab.id(), tab.location(cx), tab.view().clone())
+        })
+    };
+    let (id, location, view) = tab(cx);
+    assert!(matches!(location, Location::NoProject(host, _) if host == setup.local.host));
+    workspace.read_with(cx, |workspace, cx| assert!(!workspace.can_close(id, cx)));
+    draw_frames(cx);
+    bounds("composer-add-project", cx);
+
+    workspace.update_in(cx, |workspace, window, cx| {
+        workspace.focus_active(window, cx)
+    });
+    cx.simulate_input("First idea");
+    assert!(!view.read_with(cx, |view, cx| view.can_send(cx)));
+    cx.simulate_keystrokes("enter");
+    assert_eq!(active_text(&workspace, cx), "First idea");
+    let saved = cx.update(|_, cx| cx.device_settings().tabs.clone());
+    assert_eq!(saved, TabsState::default());
+
+    let client = cx.update(|_, cx| Client::for_host(setup.other.host, cx).unwrap());
+    let root = setup._dir.path().join("other-project");
+    let project = cx
+        .update(|_, cx| client.create_project(root.as_path().into(), None, cx))
+        .await
+        .unwrap();
+    let project = client.project_ref(project.id);
+    cx.condition(&view, |view, cx| view.can_send(cx)).await;
+    cx.run_until_parked();
+    assert_eq!(locations(&workspace, cx), [draft(project)]);
+    assert_eq!(tab(cx).2, view);
+    assert_eq!(active_text(&workspace, cx), "First idea");
+    workspace.read_with(cx, |workspace, cx| {
+        assert!(!workspace.can_go_back(cx));
+        assert!(workspace.active_draft(cx).is_some(), "it's kept now");
+    });
+    setup.shutdown().await;
+}
+
+#[gpui::test]
 async fn a_threads_unsent_message_outlives_its_tab(cx: &mut TestAppContext) {
     let setup = setup(TabsState::default(), cx).await;
     let (workspace, cx) = open_workspace(cx);

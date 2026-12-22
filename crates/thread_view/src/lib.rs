@@ -43,7 +43,9 @@ actions!(
         AllowApprovalForSession,
         DenyApproval,
         CycleAccess,
-        AcceptSuggestion
+        AcceptSuggestion,
+        // The app shell opens the folder browser for it.
+        AddFirstProject
     ]
 );
 

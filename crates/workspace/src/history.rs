@@ -52,7 +52,9 @@ impl History {
     // The draft became a thread, or moved to another project.
     pub fn replace_draft(&mut self, draft: DraftId, location: Location) {
         for visit in &mut self.visits {
-            if matches!(visit.location, Location::Draft(_, id) if id == draft) {
+            if let Location::Draft(_, id) | Location::NoProject(_, id) = visit.location
+                && id == draft
+            {
                 visit.location = location;
             }
         }

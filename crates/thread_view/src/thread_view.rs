@@ -29,10 +29,10 @@ use model_picker::ModelPicker;
 use project_picker::ProjectPicker;
 use protocol::{
     Access, Approval, ApprovalDecision, ApprovalId, AttachmentKind, ContentBlock,
-    DEFAULT_THREAD_TITLE, Effort, ErrorCode, FileRoot, ForkedFrom, Goal, HarnessId, HarnessInfo,
-    HostPath, Item, ItemId, ItemKind, ItemStatus, NewSession, ProjectId, RunConfig, SessionId,
-    Skill, SubagentState, Suggestion, Thread, ThreadId, ThreadStatus, Timestamp, ToolCall, TurnId,
-    UsageLimit, WorktreeBase, WorktreeOptions,
+    DEFAULT_THREAD_TITLE, DeviceId, Effort, ErrorCode, FileRoot, ForkedFrom, Goal, HarnessId,
+    HarnessInfo, HostPath, Item, ItemId, ItemKind, ItemStatus, NewSession, ProjectId, RunConfig,
+    SessionId, Skill, SubagentState, Suggestion, Thread, ThreadId, ThreadStatus, Timestamp,
+    ToolCall, TurnId, UsageLimit, WorktreeBase, WorktreeOptions,
 };
 use settings::{
     BranchNaming, ChatWidth, FollowUp, IdleCompact, ModelDefaults, SendKey, Settings,
@@ -84,6 +84,8 @@ const PREPARE_AGAIN: Duration = Duration::from_secs(60);
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub enum ThreadTarget {
     Draft(ProjectRef, DraftId),
+    // A draft while there are no projects; it can't be sent until it's moved to one.
+    NoProject(DeviceId, DraftId),
     Thread(ThreadRef),
     // A thread's subagent, by the call that started it.
     Subagent(ThreadRef, ItemId),
@@ -110,7 +112,8 @@ struct Draft {
     id: DraftId,
     // The thread its next message creates.
     thread_id: ThreadId,
-    project_id: ProjectId,
+    // `None` while there are no projects.
+    project_id: Option<ProjectId>,
     harness: HarnessId,
     // What its worktree starts from, if it gets one.
     worktree: Option<WorktreeBase>,
@@ -624,13 +627,13 @@ impl ThreadView {
         cx: &mut Context<Self>,
     ) -> Self {
         let id = DraftId::generate();
-        Self::open_draft(client, project_id, id, harness, worktree, window, cx)
+        Self::open_draft(client, Some(project_id), id, harness, worktree, window, cx)
     }
 
     // With what was written on it, if it's kept; `harness` and `worktree` are for a new one.
     pub fn open_draft(
         client: Client,
-        project_id: ProjectId,
+        project_id: Option<ProjectId>,
         id: DraftId,
         harness: HarnessId,
         worktree: bool,
@@ -875,7 +878,7 @@ impl ThreadView {
         let Mode::Draft(draft) = &mut self.mode else {
             return;
         };
-        draft.project_id = project.project;
+        draft.project_id = Some(project.project);
         draft.from = None;
         // One picked by name was the other project's.
         draft.worktree = draft.worktree.take().map(|_| base);
@@ -999,10 +1002,14 @@ impl ThreadView {
         self.can_move() && !self.has_draft(cx) && self.source(cx).is_none()
     }
 
+    fn lacks_project(&self) -> bool {
+        matches!(&self.mode, Mode::Draft(draft) if draft.project_id.is_none())
+    }
+
     // The draft's project.
     fn project(&self) -> Option<ProjectRef> {
         match &self.mode {
-            Mode::Draft(draft) => Some(self.client.project_ref(draft.project_id)),
+            Mode::Draft(draft) => Some(self.client.project_ref(draft.project_id?)),
             Mode::Thread(_) => None,
         }
     }
@@ -1106,9 +1113,10 @@ impl ThreadView {
 
     pub fn target(&self) -> ThreadTarget {
         match &self.mode {
-            Mode::Draft(draft) => {
-                ThreadTarget::Draft(self.client.project_ref(draft.project_id), draft.id)
-            }
+            Mode::Draft(draft) => match draft.project_id {
+                Some(project) => ThreadTarget::Draft(self.client.project_ref(project), draft.id),
+                None => ThreadTarget::NoProject(self.client.host_id(), draft.id),
+            },
             Mode::Thread(opened) => {
                 let thread = self.client.thread_ref(opened.thread_id);
                 match opened.subagent {
@@ -1576,7 +1584,7 @@ impl ThreadView {
     pub fn files(&self, cx: &App) -> Option<(FileRoot, HostPath)> {
         let host = self.host_store.read(cx);
         let (project_id, thread) = match &self.mode {
-            Mode::Draft(draft) => (draft.project_id, self.source_thread(cx)),
+            Mode::Draft(draft) => (draft.project_id?, self.source_thread(cx)),
             Mode::Thread(opened) => {
                 let thread = host.thread(opened.thread_id)?;
                 (thread.project_id, Some(thread))
@@ -1748,6 +1756,7 @@ impl ThreadView {
             && !self.sending
             && self.unconfirmed.is_none()
             && attachments_ready
+            && !self.lacks_project()
             && self.has_draft(cx)
     }
 
@@ -1940,6 +1949,7 @@ impl ThreadView {
         let wanted = self.client.is_connected()
             && !self.sending
             && self.unconfirmed.is_none()
+            && !self.lacks_project()
             && self.has_draft(cx)
             && !self.agent_working(cx);
         if !wanted {
@@ -1964,7 +1974,7 @@ impl ThreadView {
                 draft.thread_id,
                 Self::draft_harness(draft, host, cx),
                 draft.config.clone(),
-                Some(draft.project_id),
+                draft.project_id,
             ),
             Mode::Thread(opened) => {
                 let Some(thread) = host.thread(opened.thread_id) else {
@@ -2460,7 +2470,9 @@ impl ThreadView {
     fn try_send(&mut self, mut attempt: Attempt, cx: &mut Context<Self>) {
         self.sending = true;
         cx.notify();
-        if let Some(draft) = &attempt.draft {
+        if let Some(draft) = &attempt.draft
+            && let Some(project_id) = draft.project_id
+        {
             let settings = cx.settings();
             let source = self.source_thread(cx).map(|source| source.title.clone());
             let worktree = (draft.worktree.clone()).map(|base| WorktreeOptions {
@@ -2482,7 +2494,7 @@ impl ThreadView {
                     cx,
                 ),
                 None => (self.client).create_thread(
-                    draft.project_id,
+                    project_id,
                     harness,
                     Some(attempt.thread_id),
                     worktree,
@@ -2505,10 +2517,8 @@ impl ThreadView {
                 };
                 this.update(cx, |this, cx| match result {
                     Ok(thread) => {
-                        if let Some(draft) = attempt.draft.take()
-                            && matches!(this.mode, Mode::Draft(_))
-                        {
-                            this.become_thread(draft.project_id, thread.id, cx);
+                        if attempt.draft.take().is_some() && matches!(this.mode, Mode::Draft(_)) {
+                            this.become_thread(project_id, thread.id, cx);
                         }
                         this.try_send(attempt, cx);
                     }
@@ -2673,9 +2683,10 @@ impl ThreadView {
             return;
         };
         if let Some(draft) = &attempt.draft
+            && let Some(project_id) = draft.project_id
             && self.host_store.read(cx).thread(attempt.thread_id).is_some()
         {
-            let (project_id, thread_id) = (draft.project_id, attempt.thread_id);
+            let thread_id = attempt.thread_id;
             attempt.draft = None;
             if matches!(self.mode, Mode::Draft(_)) {
                 self.become_thread(project_id, thread_id, cx);
@@ -3253,9 +3264,14 @@ impl ThreadView {
         let Some(key) = self.draft_key() else {
             return;
         };
+        // Kept once it has a project to be listed under.
+        if self.lacks_project() {
+            return;
+        }
+        let project = self.project();
         let start = match &self.mode {
-            Mode::Draft(draft) => Some(Start {
-                project: self.client.project_ref(draft.project_id),
+            Mode::Draft(draft) => project.map(|project| Start {
+                project,
                 harness: draft.harness.clone(),
                 worktree: draft.worktree.clone(),
                 config: draft.config.clone(),
@@ -3796,7 +3812,7 @@ impl ThreadView {
     fn list_skills(&self, cx: &App) -> Option<Task<Result<Vec<Skill>, ClientError>>> {
         let host = self.host_store.read(cx);
         let (harness, project_id) = match &self.mode {
-            Mode::Draft(draft) => (Self::draft_harness(draft, host, cx), draft.project_id),
+            Mode::Draft(draft) => (Self::draft_harness(draft, host, cx), draft.project_id?),
             Mode::Thread(opened) => {
                 let thread = host.thread(opened.thread_id)?;
                 (thread.harness.clone(), thread.project_id)
@@ -4339,7 +4355,7 @@ impl ThreadView {
     fn start_heading(&self, cx: &App) -> String {
         let store = self.host_store.read(cx);
         let project_id = match &self.mode {
-            Mode::Draft(draft) => Some(draft.project_id),
+            Mode::Draft(draft) => draft.project_id,
             Mode::Thread(opened) => store
                 .thread(opened.thread_id)
                 .map(|thread| thread.project_id),
@@ -4529,6 +4545,7 @@ impl ThreadView {
             .map(context::meter);
         let picker = self.model_picker(px(8.), cx);
         let access = self.access_trigger(px(8.), cx);
+        let add_project = self.lacks_project().then(|| composer::add_project(cx));
         div()
             .flex()
             .flex_wrap()
@@ -4544,7 +4561,8 @@ impl ThreadView {
                     // Less room than this puts the rest on a row of their own.
                     .min_w(px(120.))
                     .flex()
-                    .children(self.project_picker(cx)),
+                    .children(self.project_picker(cx))
+                    .children(add_project),
             )
             .children(picker)
             .children(access)
@@ -4565,6 +4583,8 @@ impl ThreadView {
             SendMode::Stop {
                 keys: keymap::keys_for(&Interrupt, cx),
             }
+        } else if self.lacks_project() {
+            SendMode::Blocked("Add a project to send")
         } else {
             let label = match self.follows_up(cx).then(|| cx.settings().follow_up) {
                 None => "Send",

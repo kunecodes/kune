@@ -194,6 +194,7 @@ Timeline:
 Sending and drafts:
 
 - The view keeps the `Client` it was made with and sends everything through it, whatever tab is active when a reply comes. Only moving a draft changes it.
+- A draft has no project while there are none (`lacks_project`, `ThreadTarget::NoProject`). It can't be sent, isn't kept in `Drafts` and starts no agent until `move_draft` gives it one. `composer::add_project` stands in for the project picker; its `AddFirstProject` action is [`app_shell`](app_shell.md)'s to handle.
 - A draft doesn't exist on its host until the first message. `send` gives the draft a new thread ID each time, since without a reply the old one may exist.
 - The queue lives in the view: closing the tab drops it. A message on its way or queued isn't a saved draft.
 - Drafts of threads and projects that are gone stay in the file: a hidden project can come back.

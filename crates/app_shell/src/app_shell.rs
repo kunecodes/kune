@@ -13,7 +13,7 @@ use settings::Settings;
 use settings_ui::{FolderBrowser, SettingsModal, folder_browser_modal};
 use sidebar::{NavItem, Sidebar};
 use theme::ActiveTheme;
-use thread_view::CycleAccess;
+use thread_view::{AddFirstProject, CycleAccess};
 use ui::{IconName, Presence, SansFont, Toast, inert};
 use updater::{Baton, Updater};
 use workspace::Workspace;
@@ -372,11 +372,11 @@ impl AppShell {
     }
 
     fn new_thread(&mut self, _: &NewThread, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(project) = self.sidebar.read(cx).selected_project(cx) else {
-            return;
-        };
-        Workspace::global(cx).update(cx, |workspace, cx| {
-            workspace.new_thread(project, window, cx)
+        let project = self.sidebar.read(cx).selected_project(cx);
+        Workspace::global(cx).update(cx, |workspace, cx| match project {
+            Some(project) => workspace.new_thread(project, window, cx),
+            // The draft without one is up already.
+            None => workspace.focus_active(window, cx),
         });
     }
 
@@ -554,6 +554,9 @@ impl Render for AppShell {
             .when(!busy, |this| this.key_context(CONTEXT))
             .track_focus(&self.focus_handle)
             .on_action(cx.listener(Self::add_project))
+            .on_action(cx.listener(|this, _: &AddFirstProject, window, cx| {
+                this.add_project(&AddProject, window, cx)
+            }))
             .on_action(cx.listener(Self::new_thread))
             .on_action(cx.listener(Self::close_tab))
             .on_action(cx.listener(Self::reopen_tab))
