@@ -52,6 +52,7 @@ A macOS app for other people also needs `KUNE_CODESIGN_IDENTITY` and notarizing.
 ## Gotchas
 
 - `release.ts` links the C++ runtime into the Windows build (`crt-static`), because a clean Windows doesn't have it. `CARGO_ENCODED_RUSTFLAGS` overrides flags from cargo's config, so they have to be set there.
+- Inno turns on Windows' RedirectionGuard for Setup, and with `PrivilegesRequired=lowest` the Kune it starts inherits it, as does everything Kune starts, a version it updates to included. It blocks junctions made without administrator rights, so Codex (its `bin` is one) wasn't found until Kune was opened again from the Start menu. Hence `RedirectionGuard=no`.
 - Debug builds don't check or update (`UpdateError::Unsupported`).
 - The staging folder (`.kune-update`) is beside the app because putting a version in place has to be a rename, and to find out before downloading that Kune can't write there. Windows can rename a running executable but not delete it, so the new version deletes the old one (`clean_up`).
 - `Staging` deletes its folder when dropped, `Swapped` doesn't: the running version is in it.

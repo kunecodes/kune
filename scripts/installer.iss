@@ -17,6 +17,8 @@ UninstallDisplayName=Kune
 UninstallDisplayIcon={app}\kune.exe
 ; For this user only: the updater has to be able to write beside the app.
 PrivilegesRequired=lowest
+; The Kune that Setup starts would inherit it, and it blocks junctions: Codex's folder is one.
+RedirectionGuard=no
 DefaultDirName={autopf}\Kune
 DisableDirPage=yes
 DisableProgramGroupPage=yes
