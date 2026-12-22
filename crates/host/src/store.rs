@@ -3,8 +3,8 @@ mod migrations;
 use std::{path::Path, time::Duration};
 
 use protocol::{
-    Gap, HarnessId, HostPath, Project, ProjectId, Seq, Thread, ThreadEvent, ThreadId, ThreadState,
-    Timestamp,
+    Gap, HarnessId, HostPath, Project, ProjectIcon, ProjectId, Seq, Thread, ThreadEvent, ThreadId,
+    ThreadState, Timestamp,
 };
 use rusqlite::{Connection, OptionalExtension, params};
 use serde::{Serialize, de::DeserializeOwned};
@@ -88,6 +88,30 @@ impl Store {
             "INSERT INTO projects (id, json) VALUES (?1, ?2)
              ON CONFLICT (id) DO UPDATE SET json = excluded.json",
             params![project.id.to_string(), to_json(project)?],
+        )?;
+        Ok(())
+    }
+
+    pub fn project_icon(&self, id: ProjectId) -> Result<Option<ProjectIcon>, StoreError> {
+        self.json_row(
+            "SELECT icon FROM projects WHERE id = ?1 AND icon IS NOT NULL",
+            [id.to_string()],
+        )
+    }
+
+    // With the project, which says whether it has one.
+    pub fn put_project_icon(
+        &self,
+        project: &Project,
+        icon: Option<&ProjectIcon>,
+    ) -> Result<(), StoreError> {
+        self.conn.execute(
+            "UPDATE projects SET json = ?2, icon = ?3 WHERE id = ?1",
+            params![
+                project.id.to_string(),
+                to_json(project)?,
+                icon.map(to_json).transpose()?
+            ],
         )?;
         Ok(())
     }
@@ -300,6 +324,7 @@ mod tests {
             name: name.into(),
             root: format!("/src/{name}").into(),
             created_at: Timestamp(1),
+            custom_icon: false,
         }
     }
 
@@ -582,6 +607,28 @@ mod tests {
         a.name = "renamed".into();
         store.put_project(&a).unwrap();
         assert_eq!(store.projects().unwrap(), [a, b]);
+    }
+
+    #[test]
+    fn a_projects_icon_outlives_other_changes() {
+        let store = Store::open_in_memory().unwrap();
+        let mut p = project("p");
+        store.put_project(&p).unwrap();
+        assert_eq!(store.project_icon(p.id).unwrap(), None);
+
+        let icon = ProjectIcon {
+            media_type: "image/png".into(),
+            data: "AA==".into(),
+        };
+        p.custom_icon = true;
+        store.put_project_icon(&p, Some(&icon)).unwrap();
+        p.name = "renamed".into();
+        store.put_project(&p).unwrap();
+        assert_eq!(store.project_icon(p.id).unwrap(), Some(icon));
+        assert_eq!(store.projects().unwrap(), std::slice::from_ref(&p));
+
+        store.put_project_icon(&p, None).unwrap();
+        assert_eq!(store.project_icon(p.id).unwrap(), None);
     }
 
     #[test]

@@ -502,6 +502,9 @@ pub struct Project {
     pub name: String,
     pub root: HostPath,
     pub created_at: Timestamp,
+    // Added in 0.38. Its icon was set with `SetProjectIcon`, not found in its folder.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub custom_icon: bool,
 }
 
 // Added in 0.35. A folder worked in with some harness's CLI, as a project to add.
@@ -512,7 +515,7 @@ pub struct RecentFolder {
     pub harnesses: Vec<HarnessId>,
 }
 
-/// An image file found in a project's folder: its favicon, logo or app icon.
+/// An image file found in a project's folder (its favicon, logo or app icon), or a chosen one.
 #[derive(Clone, PartialEq, Eq, Debug, Serialize, Deserialize)]
 pub struct ProjectIcon {
     pub media_type: String,

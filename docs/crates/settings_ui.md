@@ -8,7 +8,7 @@ The settings dialog: categories on the left, rows on the right, one search over 
 - `src/categories.rs`: `GROUPS`, `Category`, `Item`, the shared rows, `font_size_row`, `choose_file` (the system's dialog), and the rows of Appearance, Notifications, Keyboard, Threads and Files.
 - `src/view.rs`: `SettingsView`: sidebar, search, and `blocks`, which groups items into cards.
 - `src/providers.rs`: Providers: `page`, made of `agents` and `usage` (the "Usage" card under it). `agents`: the "Agents" card listing every `Agent` (`agent_row`, `summary`), each with its on/off switch (`disabled_harnesses`) and expanding, animated by its `AgentFold`, onto its settings (`agent_settings`: account, version, binary, compaction). `SignInPanel` for the sign-in's code, also used by the [welcome screen](app_shell.md).
-- `src/projects.rs`: Projects: the list of every host's (`items`, a `project_row` each) and a project's own page (`project_items`). `HostHeading` has each host's "Add project". `remove_project` is also the [sidebar](sidebar.md)'s, and `removal_note` is for its dialog; `RemoveRow` has shorter words of its own.
+- `src/projects.rs`: Projects: the list of every host's (`items`, a `project_row` each) and a project's own page (`project_items`): `NameRow`, `IconRow`, `RemoveRow`. `HostHeading` has each host's "Add project". `remove_project` is also the [sidebar](sidebar.md)'s, and `removal_note` is for its dialog; `RemoveRow` has shorter words of its own.
 - `src/folder_browser.rs`: `FolderBrowser`, the picker for every folder the app asks for, and `folder_browser_modal`; also the [sidebar](sidebar.md)'s, the [shell](app_shell.md)'s and the welcome screen's. `new` adds the folder as a project on its host, `choose` only hands it over. `pick_with_system` opens the system's picker instead, on this device only, as it can't see the others. `open_browser` and `open_browser_modal` are for rows without a view, which keep it in an `OpenBrowser`.
 - `src/terminal.rs`: Terminal, and `shells`, which finds the ones on this device to choose from.
 - `src/worktrees.rs`: Worktrees, and `TextSetting`, a text field saved as it's typed.
@@ -26,7 +26,7 @@ The settings dialog: categories on the left, rows on the right, one search over 
 
 **Usage** comes with the agent's status (`HarnessStatus::usage`), forecast included; the [host](host.md#usage-and-its-forecast) works it out. It has its own section under the agents, with a `usage_row` per enabled agent that has limits (`with_limits`), drawn by [`usage`](usage.md)'s `UsageMeters`. Limits are shown as `UsageLimit::at` gives them, so one that has reset since it was checked reads as unused.
 
-**Projects** lists them with a section per host, in the sidebar's order (`sidebar_projects`). A click, from a search too, goes through `show_project` and `Requested` to `SettingsView::project`, whose page replaces the list until it's cleared by `select` or the project is gone. `RemoveRow` asks before removing; an offline host's can't be removed. `remove_project` deletes the threads too (`Client::remove_project`) or keeps them for when the project is added again (`Client::hide_project`), depending on the setting `delete_threads_with_project`. A failure is only logged.
+**Projects** lists them with a section per host, in the sidebar's order (`sidebar_projects`). A click, from a search too, goes through `show_project` and `Requested` to `SettingsView::project`, whose page replaces the list until it's cleared by `select` or the project is gone. The name and icon are the host's, so other devices see them too: `NameField` saves on enter or when left (`Client::rename_project`), `IconChange` sends the chosen file as `project_icon::read` shrinks it (`Client::set_project_icon`). `RemoveRow` asks before removing; an offline host's can't be removed. `remove_project` deletes the threads too (`Client::remove_project`) or keeps them for when the project is added again (`Client::hide_project`), depending on the setting `delete_threads_with_project`. A failure is only logged.
 
 **Compaction.** `auto_compact_row` offers points that make sense for the agent (`compact_points`), and "Never" only where the CLI can turn it off. `idle_compact_row` is Claude Code's alone: only it says how long its cache lasts.
 
@@ -48,7 +48,7 @@ A device setting isn't in `SyncedSettings`, so it can't use `switch_row`; see `l
 
 **A category**: a `Category` variant, its arms in `label`, `icon` and `items`, and its place in `GROUPS`. With many rows, give it a file with an `items` function. A `dev_only` group shows in debug builds only.
 
-**A project's setting**: an `Item` in `project_items` (`projects.rs`), in the "General" section or a new one. The search doesn't cover a project's page, only the list.
+**A project's setting**: an `Item` in `project_items` (`projects.rs`), in the "General" section or a new one, drawn with `project_setting` if the host keeps it. The search doesn't cover a project's page, only the list.
 
 **A shortcut** appears by itself once registered ([`keymap`](keymap.md)), as does a theme in `theme_row` ([`theme`](theme.md)).
 

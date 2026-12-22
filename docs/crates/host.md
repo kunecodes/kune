@@ -35,7 +35,7 @@ Paths are under `crates/host/src`.
 - `images.rs`: `show` (for `show_image`), `keep_generated`, `linked` (an image in an agent's markdown, not copied), and the checks they share.
 - `secrets.rs`: `Secrets` and `SecretFile`, the values users give agents; its `private` module limits the folder to this user, per OS.
 - `recent_folders.rs`: `list` and `merge`, folders the agents were used in, as projects to add.
-- `project_icon.rs`: `find`, ranked by `NAMES`, then format, then `DIRS`.
+- `project_icon.rs`: `find`, ranked by `NAMES`, then format, then `DIRS`; `check` for a chosen one, which is in the store and wins (`Project::custom_icon`).
 
 ### Agents
 
@@ -173,7 +173,7 @@ Signing out forgets the limits and the samples (`forget`), as the next account's
 
 **A field on a stored type** (`Project`, `Thread`, an event or anything in one): `#[serde(default)]` or `Option`, no migration. Fix the literals: for `Thread` that's `commands::create_thread` plus tests here and in other crates.
 
-**A migration**: only for a real column (keys, foreign keys, ordering). Append to `MIGRATIONS` and never edit a shipped one; `user_version` counts them and each runs in its own transaction. Add a test in `store.rs`.
+**A migration**: only for a real column: keys, foreign keys, ordering, or something too big for the JSON every client gets (a project's `icon`). Append to `MIGRATIONS` and never edit a shipped one; `user_version` counts them and each runs in its own transaction. Add a test in `store.rs`.
 
 **A new harness**
 1. An ID in `HarnessId` (`crates/protocol/src/model.rs`).

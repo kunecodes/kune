@@ -488,6 +488,7 @@ mod tests {
             name: "kune".into(),
             root: dir.path().into(),
             created_at: Timestamp::now(),
+            custom_icon: false,
         };
         let thread = Thread {
             id: ThreadId::generate(),
@@ -585,6 +586,7 @@ mod tests {
             name: "kune".into(),
             root: dir.path().into(),
             created_at: Timestamp::now(),
+            custom_icon: false,
         };
         store.put_project(&project).unwrap();
         let harness: Arc<dyn crate::Harness> = Arc::new(harness);

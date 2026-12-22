@@ -26,6 +26,16 @@ pub enum Command {
     HideProject {
         project_id: ProjectId,
     },
+    // Added in 0.38. An empty name goes back to the folder's.
+    RenameProject {
+        project_id: ProjectId,
+        name: String,
+    },
+    // Added in 0.38. A small PNG; `None` goes back to the one found in the folder.
+    SetProjectIcon {
+        project_id: ProjectId,
+        icon: Option<ProjectIcon>,
+    },
     /// Added in 0.6.
     GetProjectIcon {
         project_id: ProjectId,

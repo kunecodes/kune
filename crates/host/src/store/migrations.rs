@@ -33,4 +33,5 @@ pub(super) const MIGRATIONS: &[&str] = &[
         PRIMARY KEY (harness, limit_id, at)
     ) STRICT, WITHOUT ROWID;
     "#,
+    "ALTER TABLE projects ADD COLUMN icon TEXT CHECK (icon IS NULL OR json_valid(icon));",
 ];

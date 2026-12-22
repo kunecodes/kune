@@ -29,6 +29,8 @@ pub(crate) fn check(caller: Caller, command: &Command) -> Result<(), HostError> 
         Command::CreateProject { .. }
         | Command::RemoveProject { .. }
         | Command::HideProject { .. }
+        | Command::RenameProject { .. }
+        | Command::SetProjectIcon { .. }
         | Command::GetProjectIcon { .. }
         | Command::CreateThread { .. }
         | Command::SetThreadConfig { .. }
@@ -102,6 +104,14 @@ mod tests {
             },
             Command::RemoveProject { project_id },
             Command::HideProject { project_id },
+            Command::RenameProject {
+                project_id,
+                name: "p".into(),
+            },
+            Command::SetProjectIcon {
+                project_id,
+                icon: None,
+            },
             Command::GetProjectIcon { project_id },
             Command::CreateThread {
                 project_id,

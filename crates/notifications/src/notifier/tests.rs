@@ -128,6 +128,7 @@ fn setup_with(
         name: "kune".into(),
         root: "/repos/kune".into(),
         created_at: Timestamp(0),
+        custom_icon: false,
     };
     let first = Thread {
         id: ThreadId::generate(),

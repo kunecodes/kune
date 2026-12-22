@@ -483,7 +483,7 @@ fn child(path: &HostPath, name: &str) -> HostPath {
     }
 }
 
-fn last_segment(path: &HostPath) -> Option<&str> {
+pub(crate) fn last_segment(path: &HostPath) -> Option<&str> {
     path.as_str()
         .trim_end_matches(['/', '\\'])
         .rsplit(['/', '\\'])

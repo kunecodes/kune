@@ -2,8 +2,8 @@ use std::path::{Path, PathBuf};
 
 use protocol::{
     Command, ContentBlock, DEFAULT_THREAD_TITLE, Effort, ForkedFrom, HarnessId, Hidden, HostEvent,
-    HostPath, Project, ProjectId, Reply, RunConfig, Thread, ThreadId, ThreadStatus, Timestamp,
-    Worktree, WorktreeOptions,
+    HostPath, Project, ProjectIcon, ProjectId, Reply, RunConfig, Thread, ThreadId, ThreadStatus,
+    Timestamp, Worktree, WorktreeOptions,
 };
 use tokio::task::JoinSet;
 
@@ -24,6 +24,10 @@ pub(crate) async fn handle(core: &Shared, command: Command) -> Result<Reply, Hos
         Command::CreateProject { root, name } => create_project(core, root, name).await,
         Command::RemoveProject { project_id } => remove_project(core, project_id).await,
         Command::HideProject { project_id } => hide_project(core, project_id).await,
+        Command::RenameProject { project_id, name } => rename_project(core, project_id, name).await,
+        Command::SetProjectIcon { project_id, icon } => {
+            set_project_icon(core, project_id, icon).await
+        }
         Command::GetProjectIcon { project_id } => project_icon(core, project_id).await,
         Command::CreateThread {
             project_id,
@@ -431,13 +435,7 @@ async fn create_project(
 ) -> Result<Reply, HostError> {
     let root_path = project_root(path.as_path()).await?;
     let root = HostPath::from(root_path.as_path());
-    let name = trimmed(name)
-        .or_else(|| {
-            root_path
-                .file_name()
-                .map(|name| name.to_string_lossy().into_owned())
-        })
-        .unwrap_or_else(|| root.to_string());
+    let name = trimmed(name).unwrap_or_else(|| folder_name(&root));
     core.with(move |core| {
         if core.state.projects.iter().any(|p| p.root == root) {
             return Err(HostError::InvalidState(format!(
@@ -452,12 +450,64 @@ async fn create_project(
             name,
             root,
             created_at: Timestamp::now(),
+            custom_icon: false,
         };
         core.store.put_project(&project)?;
         core.emit(HostEvent::ProjectAdded(project.clone()));
         Ok(Reply::Project { project })
     })
     .await?
+}
+
+fn folder_name(root: &HostPath) -> String {
+    match root.as_path().file_name() {
+        Some(name) => name.to_string_lossy().into_owned(),
+        None => root.to_string(),
+    }
+}
+
+async fn rename_project(
+    core: &Shared,
+    project_id: ProjectId,
+    name: String,
+) -> Result<Reply, HostError> {
+    core.with(move |core| {
+        let mut project = find_project(core, project_id)?;
+        let name = trimmed(Some(name)).unwrap_or_else(|| folder_name(&project.root));
+        if replace(&mut project.name, name) {
+            core.store.put_project(&project)?;
+            core.emit(HostEvent::ProjectUpdated(project.clone()));
+        }
+        Ok(Reply::Project { project })
+    })
+    .await?
+}
+
+async fn set_project_icon(
+    core: &Shared,
+    project_id: ProjectId,
+    icon: Option<ProjectIcon>,
+) -> Result<Reply, HostError> {
+    if let Some(icon) = &icon {
+        project_icon::check(icon)?;
+    }
+    core.with(move |core| {
+        let mut project = find_project(core, project_id)?;
+        project.custom_icon = icon.is_some();
+        core.store.put_project_icon(&project, icon.as_ref())?;
+        // Also when one replaces another and the project stays the same: clients load the icon
+        // again on this.
+        core.emit(HostEvent::ProjectUpdated(project.clone()));
+        Ok(Reply::Project { project })
+    })
+    .await?
+}
+
+fn find_project(core: &Core, project_id: ProjectId) -> Result<Project, HostError> {
+    (core.state.projects.iter())
+        .find(|project| project.id == project_id)
+        .cloned()
+        .ok_or_else(|| HostError::NotFound(format!("no project {project_id}")))
 }
 
 fn show_project(core: &mut Core, project: Project) -> Result<Reply, HostError> {
@@ -598,16 +648,19 @@ async fn delete_project(core: &Shared, project_id: ProjectId) -> Result<Reply, H
 }
 
 async fn project_icon(core: &Shared, project_id: ProjectId) -> Result<Reply, HostError> {
-    let root = core
+    let (root, chosen) = core
         .with(move |core| {
-            core.state
-                .projects
-                .iter()
-                .find(|p| p.id == project_id)
-                .map(|p| p.root.clone())
+            let project = find_project(core, project_id)?;
+            let chosen = match project.custom_icon {
+                true => core.store.project_icon(project_id)?,
+                false => None,
+            };
+            Ok::<_, HostError>((project.root, chosen))
         })
-        .await?
-        .ok_or_else(|| HostError::NotFound(format!("no project {project_id}")))?;
+        .await??;
+    if chosen.is_some() {
+        return Ok(Reply::ProjectIcon { icon: chosen });
+    }
     let icon = tokio::task::spawn_blocking(move || project_icon::find(root.as_path()))
         .await
         .map_err(|_| HostError::Stopped)?;

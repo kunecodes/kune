@@ -36,7 +36,7 @@ Each gets one `Reply`; the ones without a type below get `Reply::Ok`.
 
 | Group | Commands |
 | --- | --- |
-| Projects | `CreateProject` → `Project`, `RemoveProject` (deletes its threads), `HideProject` (keeps them), `GetProjectIcon` → `ProjectIcon` |
+| Projects | `CreateProject` → `Project`, `RemoveProject` (deletes its threads), `HideProject` (keeps them), `RenameProject` and `SetProjectIcon` → `Project`, `GetProjectIcon` → `ProjectIcon` |
 | Threads, all → `Thread` | `CreateThread`, `ForkThread` (a thread that continues another), `SetThreadConfig`, `SetThreadHarness`, `RenameThread`, `ArchiveThread`, `PinThread`, `MarkThread`, `MuteThread`, `HideThread`, `RenameWorktreeBranch` |
 | Running | `PrepareSession`, `SendMessage`, `Interrupt`, `StopThread`, `ResolveApproval`, `ProvideSecret` |
 | Harnesses | `ListHarnesses` → `Harnesses`, `ListSkills` → `Skills`, `GenerateText` → `Text`. `RefreshHarnesses`, `SignIn`, `SubmitSignInCode`, `CancelSignIn`, `SignOut`, `UpdateHarness`: what comes of them arrives as `HostEvent::HarnessUpdated` |

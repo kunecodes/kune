@@ -302,14 +302,31 @@ impl Client {
         name: Option<String>,
         cx: &App,
     ) -> Task<Result<Project, ClientError>> {
-        self.request_as(
-            Command::CreateProject { root, name },
-            cx,
-            |reply| match reply {
-                Reply::Project { project } => Some(project),
-                _ => None,
-            },
-        )
+        self.request_as(Command::CreateProject { root, name }, cx, project)
+    }
+
+    // An empty name goes back to the folder's.
+    pub fn rename_project(
+        &self,
+        project_id: ProjectId,
+        name: String,
+        cx: &App,
+    ) -> Task<Result<Project, ClientError>> {
+        self.request_as(Command::RenameProject { project_id, name }, cx, project)
+    }
+
+    // `None` goes back to the one found in the folder.
+    pub fn set_project_icon(
+        &self,
+        project_id: ProjectId,
+        png: Option<Vec<u8>>,
+        cx: &App,
+    ) -> Task<Result<Project, ClientError>> {
+        let icon = png.map(|png| ProjectIcon {
+            media_type: "image/png".into(),
+            data: BASE64_STANDARD.encode(png),
+        });
+        self.request_as(Command::SetProjectIcon { project_id, icon }, cx, project)
     }
 
     pub fn remove_project(&self, project_id: ProjectId, cx: &App) -> Task<Result<(), ClientError>> {
@@ -1010,6 +1027,13 @@ impl Client {
     ) -> Task<Result<T, ClientError>> {
         let request = self.request(command, cx);
         cx.spawn(async move |_| extract(request.await?).ok_or(ClientError::UnexpectedReply))
+    }
+}
+
+fn project(reply: Reply) -> Option<Project> {
+    match reply {
+        Reply::Project { project } => Some(project),
+        _ => None,
     }
 }
 
@@ -1744,6 +1768,7 @@ mod tests {
             name: name.into(),
             root: format!("/repos/{name}").into(),
             created_at: protocol::Timestamp(0),
+            custom_icon: false,
         }
     }
 

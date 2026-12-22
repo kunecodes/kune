@@ -456,6 +456,7 @@ fn host_state_tracks_projects_and_threads() {
         name: "kune".into(),
         root: "/Users/me/kune".into(),
         created_at: at(0),
+        custom_icon: false,
     };
     let thread = Thread {
         id: THREAD,

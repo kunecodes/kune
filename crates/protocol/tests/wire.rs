@@ -64,6 +64,7 @@ fn project() -> Project {
         name: "kune".into(),
         root: "C:\\code\\kune".into(),
         created_at: Timestamp(1),
+        custom_icon: false,
     }
 }
 
@@ -105,6 +106,40 @@ fn golden_client_messages() {
         json!({ "type": "browse_folders" }),
     );
     golden(
+        Command::RenameProject {
+            project_id: PROJECT,
+            name: "Kune".into(),
+        },
+        json!({ "type": "rename_project", "project_id": ID_2, "name": "Kune" }),
+    );
+    golden(
+        Command::SetProjectIcon {
+            project_id: PROJECT,
+            icon: Some(ProjectIcon {
+                media_type: "image/png".into(),
+                data: "AA==".into(),
+            }),
+        },
+        json!({
+            "type": "set_project_icon",
+            "project_id": ID_2,
+            "icon": { "media_type": "image/png", "data": "AA==" },
+        }),
+    );
+    golden(
+        Project {
+            custom_icon: true,
+            ..project()
+        },
+        json!({
+            "id": ID_2,
+            "name": "kune",
+            "root": "C:\\code\\kune",
+            "created_at": 1,
+            "custom_icon": true,
+        }),
+    );
+    golden(
         Command::ListRecentFolders,
         json!({ "type": "list_recent_folders" }),
     );
@@ -117,7 +152,7 @@ fn golden_client_messages() {
         },
         json!({
             "type": "hello",
-            "version": { "major": 0, "minor": 37 },
+            "version": { "major": 0, "minor": 38 },
             "device_id": ID_1,
             "client_name": "MacBook",
             "client_version": "0.1.0",
@@ -399,7 +434,7 @@ fn golden_host_messages() {
         },
         json!({
             "type": "welcome",
-            "version": { "major": 0, "minor": 37 },
+            "version": { "major": 0, "minor": 38 },
             "host_id": ID_2,
             "host_name": "Studio",
             "host_version": "0.1.0",
@@ -1375,6 +1410,14 @@ fn every_message_round_trips() {
         }),
         request(Command::HideProject {
             project_id: PROJECT,
+        }),
+        request(Command::RenameProject {
+            project_id: PROJECT,
+            name: "Kune".into(),
+        }),
+        request(Command::SetProjectIcon {
+            project_id: PROJECT,
+            icon: None,
         }),
         request(Command::GetProjectIcon {
             project_id: PROJECT,

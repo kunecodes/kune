@@ -6,8 +6,8 @@ use common::*;
 use identity::Identity;
 use protocol::{
     ClientMessage, Command, DEFAULT_THREAD_TITLE, DirEntry, ErrorCode, FileMatch, FileRoot,
-    HarnessId, Hidden, HostEvent, HostMessage, HostPath, HostState, ProjectIcon, ProjectId,
-    ProtocolVersion, Reply, Stream, ThreadId, ThreadState, ThreadStatus, Timestamp,
+    HarnessId, Hidden, HostEvent, HostMessage, HostPath, HostState, Project, ProjectIcon,
+    ProjectId, ProtocolVersion, Reply, Stream, ThreadId, ThreadState, ThreadStatus, Timestamp,
 };
 
 #[tokio::test]
@@ -534,6 +534,97 @@ async fn project_icons() {
         .request(get(ProjectId::generate()))
         .await
         .unwrap_err();
+    assert_eq!(error.code, ErrorCode::NotFound);
+    host.shutdown().await;
+}
+
+#[tokio::test]
+async fn a_chosen_project_icon_replaces_the_found_one() {
+    let dir = tempfile::tempdir().unwrap();
+    let host = start_in(dir.path());
+    let mut client = Client::connect(&host).await;
+    let (root, project) = project_in_plain_dir(&mut client).await;
+    std::fs::write(root.path().join("favicon.svg"), "<svg/>").unwrap();
+    client.subscribe().await;
+    let project_id = project.id;
+    let get = Command::GetProjectIcon { project_id };
+    let set = |icon| Command::SetProjectIcon { project_id, icon };
+    let png = ProjectIcon {
+        media_type: "image/png".into(),
+        data: "iVBORw0KGgo=".into(),
+    };
+
+    let changed = Project {
+        custom_icon: true,
+        ..project.clone()
+    };
+    // The second time too, or clients would keep showing the first icon.
+    for _ in 0..2 {
+        assert_eq!(
+            client.request(set(Some(png.clone()))).await,
+            Ok(Reply::Project {
+                project: changed.clone()
+            })
+        );
+        assert_eq!(
+            client.event().await,
+            HostEvent::ProjectUpdated(changed.clone())
+        );
+    }
+    for (media_type, data) in [("image/svg+xml", "PHN2Zy8+"), ("image/png", "PHN2Zy8+")] {
+        let broken = ProjectIcon {
+            media_type: media_type.into(),
+            data: data.into(),
+        };
+        let error = client.request(set(Some(broken))).await.unwrap_err();
+        assert_eq!(error.code, ErrorCode::InvalidRequest);
+    }
+    host.shutdown().await;
+    drop(host);
+
+    let host = start_in(dir.path());
+    let mut client = Client::connect(&host).await;
+    assert_eq!(client.subscribe().await.projects, [changed]);
+    assert_eq!(
+        client.request(get.clone()).await,
+        Ok(Reply::ProjectIcon { icon: Some(png) })
+    );
+    assert_eq!(
+        client.request(set(None)).await,
+        Ok(Reply::Project { project })
+    );
+    match client.request(get).await {
+        Ok(Reply::ProjectIcon { icon: Some(icon) }) => assert_eq!(icon.data, "PHN2Zy8+"),
+        other => panic!("expected the found icon, got {other:?}"),
+    }
+    host.shutdown().await;
+}
+
+#[tokio::test]
+async fn renaming_a_project() {
+    let (_dir, host) = start();
+    let mut client = Client::connect(&host).await;
+    let (_root, project) = project_in_plain_dir(&mut client).await;
+    client.subscribe().await;
+    let rename = |project_id, name: &str| Command::RenameProject {
+        project_id,
+        name: name.into(),
+    };
+
+    let renamed = Project {
+        name: "My app".into(),
+        ..project.clone()
+    };
+    for (name, expected) in [("  My app ", renamed), (" ", project.clone())] {
+        assert_eq!(
+            client.request(rename(project.id, name)).await,
+            Ok(Reply::Project {
+                project: expected.clone()
+            })
+        );
+        assert_eq!(client.event().await, HostEvent::ProjectUpdated(expected));
+    }
+    let error = (client.request(rename(ProjectId::generate(), "x")).await).unwrap_err();
     assert_eq!(error.code, ErrorCode::NotFound);
     host.shutdown().await;
 }

@@ -14,6 +14,8 @@ use theme::ActiveTheme;
 
 use crate::raster::Raster;
 
+pub use crate::raster::read;
+
 pub const SIZE: Pixels = px(14.);
 
 // The icon found in every project's folder, on every host. Made on first use, after
