@@ -43,7 +43,7 @@ Only `TextInput` is an entity, and `TextSelection` a handle: the view keeps thos
 
 ## Controls
 
-**`Button`** (`button.rs`). Without a label it's a square icon button, which needs a tooltip. `ButtonVariant`: `Accent` for the one main action, `Destructive` to confirm a loss, `Ghost` for toolbars. Loading and disabled ones ignore clicks, so the handler needn't check. Styles set by the caller win. Call sites: `crates/settings_ui/src/providers.rs`, and `button` in `crates/app_shell/src/top_bar.rs` for icon buttons.
+**`Button`** (`button.rs`). Without a label it's a square icon button, which needs a tooltip. `ButtonVariant`: `Accent` for the one main action, `Destructive` to confirm a loss, `Ghost` for toolbars. Loading and disabled ones ignore clicks, so the handler needn't check. `.keybinding` shows a key after the label but doesn't bind it. Styles set by the caller win. Call sites: `crates/settings_ui/src/providers.rs`, and `button` in `crates/app_shell/src/top_bar.rs` for icon buttons.
 
 **`Switch`** (`switch.rs`), **`Checkbox`** (`checkbox.rs`). `CheckState::Indeterminate` is for partly on; a click on it gives `toggled()`. `LabelPosition` is shared. Call sites: `switch_row` in `crates/settings_ui/src/categories.rs`, `crates/thread_view/src/questions.rs`.
 
@@ -198,8 +198,7 @@ The scrollbar also eases the mouse wheel, so elements without one scroll in jump
 
 - `Spinner` (`spinner.rs`): loading in general.
 - `MarkSpinner` (`mark_spinner.rs`): the logo, drawn as `MarkSpinnerMode::Working` or `Waiting`. Use `ThreadStatusIcon` from [`thread_view`](thread_view.md) for a thread's status rather than this.
-- `MarkProgress` (`mark_spinner.rs`): the logo as two halves that grow and meet in the middle. Call site: `crates/app_shell/src/welcome.rs`.
-- `MarkLine` (`mark_spinner.rs`): the logo's line itself, at any place and size, for a canvas that draws it with something else (`crates/app_shell/src/transition.rs`).
+- `MarkLine` (`mark_spinner.rs`): the logo's line itself, at any place and size, for a canvas that draws it with something else (`crates/app_shell/src/transition.rs`). `paint_halves` draws it as two halves that grow and meet in the middle (`crates/app_shell/src/welcome/mark.rs`).
 - `Shimmer` (`shimmer.rs`): one line of text with a moving highlight. Call site: `crates/thread_view/src/timeline.rs`.
 - `ProgressRing` (`progress_ring.rs`): a fraction, and with `projected` where it's heading. Call site: `crates/thread_view/src/context.rs`.
 

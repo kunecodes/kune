@@ -169,9 +169,7 @@ impl RenderOnce for ProjectIcon {
 pub fn mark(image: Option<ImageSource>, name: &str, cx: &App) -> AnyElement {
     let colors = &cx.theme().colors;
     let (bg, fg) = (colors.border, colors.muted);
-    let letter = (name.chars())
-        .find(|c| c.is_alphanumeric())
-        .and_then(|c| c.to_uppercase().next());
+    let letter = initial(name);
     match image {
         Some(image) => img(image)
             .flex_none()
@@ -181,6 +179,17 @@ pub fn mark(image: Option<ImageSource>, name: &str, cx: &App) -> AnyElement {
             .into_any_element(),
         None => letter_box(letter, bg, fg),
     }
+}
+
+// The first letter of a project's name, in the middle of its parent and in its text style.
+pub fn letter(name: &str) -> Option<impl IntoElement + use<>> {
+    initial(name).map(centered)
+}
+
+fn initial(name: &str) -> Option<char> {
+    (name.chars())
+        .find(|c| c.is_alphanumeric())
+        .and_then(|c| c.to_uppercase().next())
 }
 
 fn letter_box(letter: Option<char>, bg: Hsla, fg: Hsla) -> AnyElement {

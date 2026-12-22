@@ -15,6 +15,7 @@ model_picker = { path = "../model_picker" }
 keymap = { path = "../keymap" }
 notifications = { path = "../notifications" }
 platform = { path = "../platform" }
+project_icon = { path = "../project_icon" }
 protocol = { path = "../protocol" }
 settings = { path = "../settings" }
 settings_ui = { path = "../settings_ui" }

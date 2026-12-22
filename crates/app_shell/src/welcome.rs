@@ -1,49 +1,119 @@
-use std::time::Duration;
+mod mark;
+
+use std::{cell::Cell, path::PathBuf, rc::Rc, time::Duration};
 
 use account::{Account, AccountState};
 use client::{Client, ClientError, HostStoreEvent, ProjectRef};
 use gpui::{
-    Animation, AnimationExt, AnyElement, App, AppContext, ClipboardItem, Context, DismissEvent,
-    Div, Entity, EventEmitter, FontWeight, InteractiveElement, IntoElement, ParentElement, Pixels,
-    Render, ScrollHandle, SharedString, StatefulInteractiveElement, Styled, Subscription, TaskExt,
-    Window, div, prelude::FluentBuilder, px,
+    AnimationExt, AnyElement, App, AppContext, ClipboardItem, Context, DismissEvent, Div, Entity,
+    EventEmitter, ExternalPaths, FocusHandle, FontWeight, InteractiveElement, IntoElement,
+    KeyDownEvent, MouseButton, ParentElement, Pixels, Render, ScrollHandle, SharedString,
+    SpringAnimation, SpringConfig, StatefulInteractiveElement, Styled, Subscription, TaskExt,
+    Window, canvas, div, prelude::FluentBuilder, px,
 };
 use model_picker::harness_mark;
-use platform::TitleBar;
+use platform::{TITLE_BAR_HEIGHT, TitleBar};
 use protocol::{HarnessActivity, HarnessId, HarnessInfo, HostPath, ProjectId, Timestamp};
 use settings::Settings;
 use settings_ui::{FolderBrowser, SignInPanel, display_path, folder_browser_modal};
 use theme::{ActiveTheme, Theme};
 use ui::{
-    Button, ButtonSize, ButtonVariant, Checkbox, Color, Divider, Icon, IconName, IconSize,
-    MarkProgress, Scrollbar, Spinner, Text, TextSize, relative_time,
+    Button, ButtonSize, ButtonVariant, Color, Icon, IconName, IconSize, Presence, Scrollbar,
+    Spinner, Text, TextSize, inert, relative_time,
 };
 
-const MAX_WIDTH: Pixels = px(960.);
-const MARK_SIZE: Pixels = px(128.);
+use mark::{CLEARANCE, Mark, Target};
+
+const WIDTH: Pixels = px(460.);
 const CARD_PADDING: Pixels = px(16.);
+const FOOTER: Pixels = px(60.);
+// How far a step comes in from the side.
+const SLIDE: f32 = 20.;
+const DROP_GROUP: &str = "welcome-drop";
 
 pub(crate) enum WelcomeEvent {
     // With the project to start in, unless it was skipped.
     Done(Option<ProjectRef>),
+    // The mark stands still in the middle of the window, for the app to unfold from.
+    Rested,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Debug)]
+enum Phase {
+    // The mark draws itself, then says hello. It goes on by itself, or at any key or click.
+    Blank,
+    Drawing,
+    Hello,
+    Agents,
+    Projects,
+    Leaving,
+}
+
+// Each phase before the first step, and how long the one before it lasts.
+const HELLO: [(Duration, Phase); 3] = [
+    (Duration::from_millis(160), Phase::Drawing),
+    (Duration::from_millis(520), Phase::Hello),
+    (Duration::from_millis(1700), Phase::Agents),
+];
+
+// How much shows of what belongs to a phase, while they take turns.
+struct Shown {
+    hello: Presence,
+    agents: Presence,
+    projects: Presence,
+    footer: Presence,
+}
+
+impl Default for Shown {
+    fn default() -> Self {
+        let fade = || Presence::with_timing(ENTER, EXIT, ease_out);
+        Self {
+            hello: fade(),
+            agents: fade(),
+            projects: fade(),
+            footer: fade(),
+        }
+    }
+}
+
+const ENTER: Duration = Duration::from_millis(380);
+const EXIT: Duration = Duration::from_millis(140);
+
+fn ease_out(t: f32) -> f32 {
+    1. - (1. - t).powi(3)
+}
+
+// An agent's install command, under its row.
+struct Drawer {
+    harness: HarnessId,
+    open: bool,
+    presence: Presence,
+    height: Rc<Cell<Pixels>>,
 }
 
 // The first run: gets an agent ready and adds the first projects. Nothing it's told to add is
 // added before `start`.
 pub(crate) struct Welcome {
+    focus_handle: FocusHandle,
+    phase: Phase,
+    shown: Shown,
+    mark: Mark,
+    rested: bool,
     // The ones chosen by hand, then the recent ones.
     folders: Vec<Folder>,
     looking: bool,
     picked: Vec<HostPath>,
-    // Whose install command shows.
-    installing: Option<HarnessId>,
+    // The row the arrow keys are on; the one after the folders is for choosing another.
+    cursor: Option<usize>,
+    drawer: Option<Drawer>,
     copied: bool,
     starting: bool,
     // Added, and opened once the host's store has it.
     opening: Option<ProjectId>,
     error: Option<SharedString>,
     themes: Vec<(&'static str, Theme)>,
-    scroll: ScrollHandle,
+    agents_scroll: ScrollHandle,
+    projects_scroll: ScrollHandle,
     browser: Option<(Entity<FolderBrowser>, Subscription)>,
     _subscriptions: Vec<Subscription>,
 }
@@ -78,6 +148,7 @@ impl Welcome {
             });
             this.update(cx, |this, cx| {
                 this.looking = false;
+                this.cursor = None;
                 for folder in recent {
                     if !this.folders.iter().any(|known| known.path == folder.path) {
                         this.folders.push(Folder {
@@ -92,6 +163,30 @@ impl Welcome {
             .ok();
         })
         .detach();
+        let phase = match cx.reduce_motion() {
+            true => Phase::Agents,
+            false => Phase::Blank,
+        };
+        if phase == Phase::Blank {
+            cx.spawn(async move |this, cx| {
+                let mut before = Phase::Blank;
+                for (wait, phase) in HELLO {
+                    cx.background_executor().timer(wait).await;
+                    let went_on = this.update(cx, |this, cx| {
+                        let goes_on = this.phase == before;
+                        if goes_on {
+                            this.go(phase, cx);
+                        }
+                        goes_on
+                    });
+                    if !went_on.unwrap_or(false) {
+                        return;
+                    }
+                    before = phase;
+                }
+            })
+            .detach();
+        }
         let _subscriptions = vec![
             cx.subscribe(&client.host_store(), |this, _, _: &HostStoreEvent, cx| {
                 this.open_added(cx);
@@ -104,12 +199,24 @@ impl Welcome {
                     check_unready(cx);
                 }
             }),
+            // A field can go while it has the focus, as the one for a sign-in's code does.
+            cx.on_focus_lost(window, |this, window, cx| {
+                if this.phase != Phase::Leaving {
+                    window.focus(&this.focus_handle, cx);
+                }
+            }),
         ];
         Self {
+            focus_handle: cx.focus_handle(),
+            phase,
+            shown: Shown::default(),
+            mark: Mark::default(),
+            rested: false,
             folders: Vec::new(),
             looking: true,
             picked: Vec::new(),
-            installing: None,
+            cursor: None,
+            drawer: None,
             copied: false,
             starting: false,
             opening: None,
@@ -117,10 +224,86 @@ impl Welcome {
             themes: theme::builtin_names()
                 .filter_map(|stem| Some((stem, Theme::builtin(stem)?)))
                 .collect(),
-            scroll: ScrollHandle::new(),
+            agents_scroll: ScrollHandle::new(),
+            projects_scroll: ScrollHandle::new(),
             browser: None,
             _subscriptions,
         }
+    }
+
+    pub(crate) fn focus(&self, window: &mut Window, cx: &mut App) {
+        window.focus(&self.focus_handle, cx);
+    }
+
+    fn go(&mut self, phase: Phase, cx: &mut Context<Self>) {
+        self.phase = phase;
+        self.cursor = None;
+        self.error = None;
+        cx.notify();
+    }
+
+    fn leave(&mut self, project: Option<ProjectRef>, cx: &mut Context<Self>) {
+        self.go(Phase::Leaving, cx);
+        cx.emit(WelcomeEvent::Done(project));
+    }
+
+    fn key_down(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        // A held enter would run through all of it.
+        if event.is_held
+            || event.keystroke.modifiers.modified()
+            || !self.focus_handle.is_focused(window)
+        {
+            return;
+        }
+        match (self.phase, event.keystroke.key.as_str()) {
+            (Phase::Leaving, _) => return,
+            (phase, _) if phase < Phase::Agents => self.go(Phase::Agents, cx),
+            // Nothing of a step shows yet, so there's nothing to answer.
+            _ if !self.mark.made_room(window.viewport_size().height) => {}
+            (Phase::Agents, "enter") => self.go(Phase::Projects, cx),
+            (Phase::Projects, "enter") => self.start(cx),
+            (Phase::Projects, "escape") if !self.starting => self.go(Phase::Agents, cx),
+            (Phase::Projects, "down") => self.move_cursor(1, cx),
+            (Phase::Projects, "up") => self.move_cursor(-1, cx),
+            (Phase::Projects, "space") if !self.starting => match self.cursor {
+                Some(ix) if ix < self.folders.len() => {
+                    let path = self.folders[ix].path.clone();
+                    self.toggle(&path, cx);
+                }
+                Some(_) => self.choose_folder(window, cx),
+                None => return,
+            },
+            _ => return,
+        }
+        cx.stop_propagation();
+    }
+
+    fn move_cursor(&mut self, by: isize, cx: &mut Context<Self>) {
+        let ix = next_row(self.cursor, by, self.folders.len() + 1);
+        self.cursor = Some(ix);
+        // The one that says it's looking is above the last.
+        let below = self.looking && ix == self.folders.len();
+        self.projects_scroll.scroll_to_item(ix + below as usize);
+        cx.notify();
+    }
+
+    fn drop_folders(&mut self, paths: &ExternalPaths, cx: &mut Context<Self>) {
+        let paths = paths.paths().to_vec();
+        let folders = cx.background_spawn(async move {
+            let folders = paths.into_iter().filter(|path| path.is_dir());
+            folders.collect::<Vec<PathBuf>>()
+        });
+        cx.spawn(async move |this, cx| {
+            let folders = folders.await;
+            this.update(cx, |this, cx| {
+                for folder in folders {
+                    this.pick(HostPath::from(folder.as_path()));
+                }
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
     }
 
     fn toggle(&mut self, path: &HostPath, cx: &mut Context<Self>) {
@@ -167,6 +350,7 @@ impl Welcome {
         if !self.picked.contains(&path) {
             self.picked.push(path);
         }
+        self.cursor = None;
         self.error = None;
     }
 
@@ -180,7 +364,7 @@ impl Welcome {
         if self.picked.is_empty() {
             let project = client.host_store().read(cx).projects().first();
             let project = project.map(|project| client.project_ref(project.id));
-            cx.emit(WelcomeEvent::Done(project));
+            self.leave(project, cx);
             return;
         }
         self.starting = true;
@@ -189,19 +373,14 @@ impl Welcome {
         let picked = self.picked.clone();
         cx.spawn(async move |this, cx| {
             let mut first = None;
+            let mut added = Vec::new();
             let mut error = None;
             for path in picked {
                 let adding = cx.update(|cx| client.create_project(path.clone(), None, cx));
                 match adding.await {
                     Ok(project) => {
                         first.get_or_insert(project.id);
-                        let added = this.update(cx, |this, _| {
-                            this.picked.retain(|picked| *picked != path);
-                            this.folders.retain(|folder| folder.path != path);
-                        });
-                        if added.is_err() {
-                            return;
-                        }
+                        added.push(path);
                     }
                     Err(failed) => {
                         error.get_or_insert(match failed {
@@ -215,6 +394,8 @@ impl Welcome {
                 match error {
                     Some(error) => {
                         this.starting = false;
+                        this.picked.retain(|picked| !added.contains(picked));
+                        this.folders.retain(|folder| !added.contains(&folder.path));
                         this.error = Some(format!("Couldn't add a project: {error}").into());
                     }
                     None => {
@@ -233,12 +414,11 @@ impl Welcome {
         let client = Client::local(cx);
         let added = |id: &ProjectId| client.host_store().read(cx).project(*id).is_some();
         if let Some(id) = self.opening.take_if(|id| added(id)) {
-            cx.emit(WelcomeEvent::Done(Some(client.project_ref(id))));
+            self.leave(Some(client.project_ref(id)), cx);
         }
     }
 
-    // The mark's left half stands for the agent, the right one for the project.
-    fn intro(&self, cx: &mut Context<Self>) -> Div {
+    fn target(&self, cx: &App) -> Target {
         let store = Client::local(cx).host_store();
         let store = store.read(cx);
         let agent = agents(store.harnesses())
@@ -246,117 +426,71 @@ impl Welcome {
             .fold(0., f32::max);
         let has_project = !self.picked.is_empty() || !store.projects().is_empty();
         let project = if has_project { 1. } else { 0. };
-        let hint = match (agent >= 1., has_project) {
-            (_, false) => Some("Pick a project to start."),
-            (false, true) => Some("No agent yet. You can add one later."),
-            (true, true) => None,
+        let (lift, halves) = match self.phase {
+            Phase::Blank => (0., [0., 0.]),
+            Phase::Drawing | Phase::Hello | Phase::Leaving => (0., [1., 1.]),
+            Phase::Agents | Phase::Projects => (1., [agent, project]),
         };
-        let start = match self.picked.len() {
-            0 | 1 => "Start".to_owned(),
-            count => format!("Start with {count} projects"),
-        };
-        div()
-            .flex()
-            .flex_col()
-            .child(MarkProgress::new("welcome-mark", [agent, project]).size(MARK_SIZE))
-            .child(
-                div()
-                    .mt(px(12.))
-                    .text_size(px(28.))
-                    .line_height(px(34.))
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .child("Welcome to Kune"),
-            )
-            .child(
-                div()
-                    .mt(px(10.))
-                    .text_size(px(14.))
-                    .line_height(px(21.))
-                    .text_color(cx.theme().colors.muted)
-                    .child("All your coding agents, side by side."),
-            )
-            .child(
-                div()
-                    .mt(px(24.))
-                    .flex()
-                    .items_center()
-                    .gap(px(8.))
-                    .child(
-                        Button::new("welcome-start")
-                            .label(start)
-                            .variant(ButtonVariant::Accent)
-                            .size(ButtonSize::Large)
-                            .disabled(!has_project)
-                            .loading(self.starting)
-                            .on_click(cx.listener(|this, _, _, cx| this.start(cx))),
-                    )
-                    .child(
-                        Button::new("welcome-skip")
-                            .label("Skip")
-                            .variant(ButtonVariant::Ghost)
-                            .size(ButtonSize::Large)
-                            .disabled(self.starting)
-                            .on_click(cx.listener(|_, _, _, cx| {
-                                cx.emit(WelcomeEvent::Done(None));
-                            })),
-                    ),
-            )
-            // Keeps its line, so the column doesn't move as it goes.
-            .child(
-                div()
-                    .mt(px(12.))
-                    .min_h(px(32.))
-                    .child(match (self.error.clone(), hint) {
-                        (Some(error), _) => {
-                            Text::new(error).size(TextSize::Small).color(Color::Danger)
-                        }
-                        (None, hint) => Text::new(hint.unwrap_or_default())
-                            .size(TextSize::Small)
-                            .color(Color::Muted),
-                    }),
-            )
+        Target {
+            lift,
+            halves,
+            quick: self.phase == Phase::Leaving,
+        }
     }
 
-    fn agents_section(&self, cx: &mut Context<Self>) -> Div {
+    fn agents_step(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Div {
         let store = Client::local(cx).host_store();
         let agents: Vec<HarnessInfo> = agents(store.read(cx).harnesses()).cloned().collect();
-        let mut rows = Vec::new();
-        for info in agents {
-            if !rows.is_empty() {
-                rows.push(Divider::horizontal().into_any_element());
-            }
-            rows.push(self.agent_row(info, cx));
-        }
-        section("Agents", "One is enough", rows, cx)
+        let (title, detail) = headline(&agents);
+        let any_ready = agents
+            .iter()
+            .any(|info| readiness(info) == Readiness::Ready);
+        let rows = (agents.into_iter().enumerate())
+            .map(|(ix, info)| self.agent_row(ix, info, window, cx))
+            .collect();
+        let actions = actions(
+            Button::new("welcome-skip")
+                .label("Skip setup")
+                .on_click(cx.listener(|this, _, _, cx| this.leave(None, cx))),
+            main_button("welcome-continue", any_ready, cx)
+                .label(match any_ready {
+                    true => "Continue",
+                    false => "Continue without an agent",
+                })
+                .on_click(cx.listener(|this, _, _, cx| this.go(Phase::Projects, cx))),
+        );
+        step(window)
+            .child(headings(title, detail.into(), Color::Muted, cx))
+            .child(bench("welcome-agents", &self.agents_scroll, rows, cx))
+            .child(actions)
     }
 
-    fn agent_row(&self, info: HarnessInfo, cx: &mut Context<Self>) -> AnyElement {
+    fn agent_row(
+        &mut self,
+        ix: usize,
+        info: HarnessInfo,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         let readiness = readiness(&info);
         let id = |what: &str| SharedString::from(format!("welcome-{what}-{}", info.id));
         let (summary, summary_color) = summary(&info, readiness);
-        let installing = readiness == Readiness::Missing
-            && self.installing.as_ref() == Some(&info.id)
-            && install(&info.id).is_some();
+        let missing = readiness == Readiness::Missing;
         let harness = info.id.clone();
         let control = match readiness {
             Readiness::Ready => Icon::new(IconName::CheckCircle)
+                .size(px(18.))
                 .color(Color::Success)
                 .into_any_element(),
             Readiness::Checking => Spinner::new().color(Color::Muted).into_any_element(),
             Readiness::Missing if install(&info.id).is_none() => div().into_any_element(),
             Readiness::Missing => Button::new(id("install"))
                 .label("Install")
-                .selected(installing)
-                .on_click(cx.listener(move |this, _, _, cx| {
-                    let open = this.installing.as_ref() == Some(&harness);
-                    this.installing = (!open).then(|| harness.clone());
-                    this.copied = false;
-                    cx.notify();
-                }))
+                .selected((self.drawer.as_ref()).is_some_and(|it| it.open && it.harness == info.id))
+                .on_click(cx.listener(move |this, _, _, cx| this.toggle_drawer(&harness, cx)))
                 .into_any_element(),
             Readiness::SignedOut => Button::new(id("sign-in"))
                 .label("Sign in")
-                .variant(ButtonVariant::Accent)
                 .on_click(move |_, _, cx| {
                     (Client::local(cx).sign_in(harness.clone(), cx)).detach_and_log_err(cx)
                 })
@@ -377,20 +511,29 @@ impl Welcome {
                 .into_any_element(),
         };
         let row = div()
-            .min_h(px(60.))
+            .min_h(px(64.))
             .py(px(10.))
             .flex()
             .items_center()
-            .gap(px(12.))
-            .child(harness_mark(&info.id).icon_size(IconSize::Large))
+            .gap(px(14.))
+            .child(
+                div()
+                    .flex_none()
+                    .when(missing, |this| this.opacity(0.45))
+                    .child(harness_mark(&info.id).size(px(22.))),
+            )
             .child(
                 div()
                     .flex_1()
                     .min_w_0()
                     .flex()
                     .flex_col()
-                    .gap(px(3.))
-                    .child(Text::new(info.name.clone()).weight(FontWeight::MEDIUM))
+                    .gap(px(2.))
+                    .child(
+                        Text::new(info.name.clone())
+                            .size(TextSize::Large)
+                            .weight(FontWeight::MEDIUM),
+                    )
                     .child(
                         Text::new(summary)
                             .size(TextSize::Small)
@@ -398,12 +541,10 @@ impl Welcome {
                     ),
             )
             .child(div().flex_none().child(control));
-        div()
+        bench_row(ix, cx)
             .px(CARD_PADDING)
             .child(row)
-            .when(installing, |this| {
-                this.children(self.install_panel(&info.id, cx))
-            })
+            .children(self.drawer(&info.id, missing, window, cx))
             .map(|this| match info.status.activity {
                 Some(HarnessActivity::SigningIn { url, takes_code }) => this.child(SignInPanel {
                     harness: info.id,
@@ -415,75 +556,130 @@ impl Welcome {
             .into_any_element()
     }
 
-    fn install_panel(&self, harness: &HarnessId, cx: &mut Context<Self>) -> Option<Div> {
-        let (command, guide) = install(harness)?;
-        let colors = &cx.theme().colors;
-        let panel = div()
-            .mb(px(14.))
-            .p(px(14.))
-            .flex()
-            .flex_col()
-            .gap(px(10.))
-            .rounded(px(8.))
-            .bg(colors.bg)
-            .border_1()
-            .border_color(colors.border)
-            .child(
-                Text::new(if cfg!(windows) {
-                    "Run this in PowerShell, then come back here."
-                } else {
-                    "Run this in a terminal, then come back here."
-                })
-                .size(TextSize::Small)
-                .color(Color::Muted),
-            )
-            .child(Text::new(command).size(TextSize::Small).monospace(true));
-        Some(
-            panel.child(
-                div()
-                    .flex()
-                    .gap(px(8.))
-                    .child(
-                        Button::new("welcome-copy-command")
-                            .label(if self.copied {
-                                "Copied"
-                            } else {
-                                "Copy command"
-                            })
-                            .icon(if self.copied {
-                                IconName::Check
-                            } else {
-                                IconName::Copy
-                            })
-                            .variant(ButtonVariant::Outline)
-                            .size(ButtonSize::Small)
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                cx.write_to_clipboard(ClipboardItem::new_string(command.into()));
-                                this.copied = true;
-                                cx.notify();
-                            })),
-                    )
-                    .child(
-                        Button::new("welcome-install-guide")
-                            .label("Open guide")
-                            .icon(IconName::OpenNewTab)
-                            .variant(ButtonVariant::Ghost)
-                            .size(ButtonSize::Small)
-                            .on_click(move |_, _, cx| cx.open_url(guide)),
+    fn toggle_drawer(&mut self, harness: &HarnessId, cx: &mut Context<Self>) {
+        self.copied = false;
+        match &mut self.drawer {
+            Some(drawer) if drawer.harness == *harness => drawer.open = !drawer.open,
+            drawer => {
+                *drawer = Some(Drawer {
+                    harness: harness.clone(),
+                    open: true,
+                    presence: Presence::with_timing(
+                        Duration::from_millis(240),
+                        Duration::from_millis(180),
+                        ease_out,
                     ),
-            ),
+                    height: Rc::default(),
+                });
+            }
+        }
+        cx.notify();
+    }
+
+    // The command is laid out whole and measured, and as much of it shows as has opened.
+    fn drawer(
+        &mut self,
+        harness: &HarnessId,
+        missing: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Option<Div> {
+        let drawer = (self.drawer.as_mut()).filter(|drawer| drawer.harness == *harness)?;
+        let shown = (drawer.presence).step(drawer.open && missing, window, cx);
+        if shown == 0. && !drawer.open {
+            return None;
+        }
+        let height = drawer.height.clone();
+        let content = self.install_command(harness, cx)?;
+        Some(
+            div()
+                .relative()
+                .w_full()
+                .h(height.get() * shown)
+                .overflow_hidden()
+                .child(
+                    div()
+                        .absolute()
+                        .top_0()
+                        .left_0()
+                        .w_full()
+                        .opacity(shown)
+                        .child(content)
+                        .child(
+                            canvas(
+                                move |bounds, window, _| {
+                                    if height.replace(bounds.size.height) != bounds.size.height {
+                                        window.request_animation_frame();
+                                    }
+                                },
+                                |_, _, _, _| {},
+                            )
+                            .absolute()
+                            .inset_0(),
+                        ),
+                ),
         )
     }
 
-    fn projects_section(&self, cx: &mut Context<Self>) -> Div {
-        let mut rows = Vec::new();
-        for (ix, folder) in self.folders.iter().enumerate() {
-            rows.push(self.folder_row(ix, folder, cx));
-            rows.push(Divider::horizontal().into_any_element());
-        }
+    fn install_command(&self, harness: &HarnessId, cx: &mut Context<Self>) -> Option<Div> {
+        let (command, guide) = install(harness)?;
+        let copy = Button::new("welcome-copy-command")
+            .label(if self.copied { "Copied" } else { "Copy" })
+            .size(ButtonSize::Small)
+            .on_click(cx.listener(move |this, _, _, cx| {
+                cx.write_to_clipboard(ClipboardItem::new_string(command.into()));
+                this.copied = true;
+                cx.notify();
+            }));
+        let guide = Button::new("welcome-install-guide")
+            .label("Guide")
+            .variant(ButtonVariant::Ghost)
+            .size(ButtonSize::Small)
+            .on_click(move |_, _, cx| cx.open_url(guide));
+        let hint = match cfg!(windows) {
+            true => "Run this in PowerShell, then come back here",
+            false => "Run this in a terminal, then come back here",
+        };
+        Some(
+            div()
+                .pb(px(14.))
+                .flex()
+                .flex_col()
+                .gap(px(10.))
+                .child(Text::new(hint).size(TextSize::Small).color(Color::Muted))
+                .child(
+                    div()
+                        .p(px(6.))
+                        .pl(px(12.))
+                        .flex()
+                        .items_center()
+                        .gap(px(4.))
+                        .rounded(px(8.))
+                        .bg(cx.theme().colors.raised)
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .mr(px(4.))
+                                .child(Text::new(command).size(TextSize::Small).monospace(true)),
+                        )
+                        .child(guide)
+                        .child(copy.bg(cx.theme().colors.hover)),
+                ),
+        )
+    }
+
+    fn projects_step(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Div {
+        let mut rows: Vec<AnyElement> = (self.folders.iter().enumerate())
+            .map(|(ix, folder)| self.folder_row(ix, folder, cx))
+            .collect();
+        let colors = cx.theme().colors.clone();
+        let bare = rows.is_empty();
+        let ix = rows.len();
+        let on_cursor = self.cursor == Some(ix);
         if self.looking {
             rows.push(
-                div()
+                bench_row(ix, cx)
                     .h(px(48.))
                     .px(CARD_PADDING)
                     .flex()
@@ -497,74 +693,109 @@ impl Welcome {
                     )
                     .into_any_element(),
             );
-            rows.push(Divider::horizontal().into_any_element());
         }
-        let hover = cx.theme().colors.hover.opacity(0.5);
+        let bare = bare && !self.looking;
         rows.push(
-            div()
+            bench_row(rows.len(), cx)
                 .id("welcome-choose-folder")
-                .h(px(48.))
-                .px(CARD_PADDING)
                 .flex()
                 .items_center()
-                .gap(px(12.))
-                .when(self.folders.is_empty() && !self.looking, |row| {
-                    row.rounded_t(px(9.))
+                .map(|row| match bare {
+                    true => (row.h(px(112.)).flex_col().justify_center())
+                        .gap(px(10.))
+                        .rounded_t(px(9.)),
+                    false => row.h(px(46.)).px(CARD_PADDING).gap(px(12.)),
                 })
                 .rounded_b(px(9.))
-                .cursor_pointer()
-                .hover(move |style| style.bg(hover))
-                .on_click(cx.listener(|this, _, window, cx| this.choose_folder(window, cx)))
-                .child(Icon::new(IconName::AddFolder).color(Color::Muted))
-                .child(Text::new("Choose a folder…"))
+                .when(on_cursor, |row| row.bg(colors.hover))
+                .when(!self.starting, |row| {
+                    row.cursor_pointer()
+                        .hover(|style| style.bg(colors.hover.opacity(0.5)))
+                        .on_click(cx.listener(|this, _, window, cx| this.choose_folder(window, cx)))
+                })
+                .child(
+                    Icon::new(IconName::AddFolder)
+                        .size(px(if bare { 22. } else { 18. }))
+                        .color(Color::Muted),
+                )
+                .child(
+                    Text::new(match bare {
+                        true => "Choose a folder, or drop one here",
+                        false => "Choose a folder…",
+                    })
+                    .color(Color::Muted),
+                )
                 .into_any_element(),
         );
         let recent = self.folders.iter().any(|folder| folder.used_at.is_some());
-        let detail = match recent {
-            true => "Where you've used your agents before",
-            false => "The folders your code is in",
+        let (detail, color) = match (&self.error, recent) {
+            (Some(error), _) => (error.clone(), Color::Danger),
+            (None, true) => ("Folders you've used your agents in".into(), Color::Muted),
+            (None, false) => ("The folders your code is in".into(), Color::Muted),
         };
-        section("Projects", detail, rows, cx)
+        let has_projects = !(Client::local(cx).host_store().read(cx).projects()).is_empty();
+        let main = has_projects || !self.picked.is_empty();
+        let actions = actions(
+            Button::new("welcome-back")
+                .label("Back")
+                .disabled(self.starting)
+                .on_click(cx.listener(|this, _, _, cx| this.go(Phase::Agents, cx))),
+            main_button("welcome-start", main, cx)
+                .label(start_label(&self.picked, has_projects))
+                .loading(self.starting)
+                .on_click(cx.listener(|this, _, _, cx| this.start(cx))),
+        );
+        step(window)
+            .child(headings("Pick your projects".into(), detail, color, cx))
+            .child(
+                bench("welcome-projects", &self.projects_scroll, rows, cx)
+                    .group_drag_over::<ExternalPaths>(DROP_GROUP, |style| {
+                        style.border_color(colors.text)
+                    }),
+            )
+            .child(actions)
     }
 
     fn folder_row(&self, ix: usize, folder: &Folder, cx: &mut Context<Self>) -> AnyElement {
-        let hover = cx.theme().colors.hover.opacity(0.5);
+        let colors = cx.theme().colors.clone();
         let path = folder.path.as_path();
-        let name = path.file_name().map_or_else(
-            || folder.path.to_string(),
-            |name| name.to_string_lossy().into_owned(),
-        );
+        let name = folder_name(&folder.path);
+        let picked = self.picked.contains(&folder.path);
         let used = folder.used_at.map(|at| {
             Text::new(relative_time(at.0, Timestamp::now().0))
                 .size(TextSize::XSmall)
                 .color(Color::Muted)
         });
-        let picked = folder.path.clone();
-        div()
-            .id(("welcome-folder", ix))
-            .h(px(52.))
+        let toggled = folder.path.clone();
+        bench_row(ix, cx)
+            // By its path: a folder chosen later goes above the others.
+            .id(SharedString::from(format!(
+                "welcome-folder-{}",
+                folder.path
+            )))
+            .h(px(50.))
             .px(CARD_PADDING)
             .flex()
             .items_center()
             .gap(px(12.))
             .when(ix == 0, |row| row.rounded_t(px(9.)))
+            .when(self.cursor == Some(ix), |row| row.bg(colors.hover))
             .when(!self.starting, |row| {
                 row.cursor_pointer()
-                    .hover(move |style| style.bg(hover))
-                    .on_click(cx.listener(move |this, _, _, cx| this.toggle(&picked, cx)))
+                    .hover(|style| style.bg(colors.hover.opacity(0.5)))
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.cursor = None;
+                        this.toggle(&toggled, cx);
+                    }))
             })
-            // The row takes its clicks.
-            .child(
-                Checkbox::new(("welcome-folder-check", ix))
-                    .checked(self.picked.contains(&folder.path)),
-            )
+            .child(tile(&name, picked, cx))
             .child(
                 div()
                     .flex_1()
                     .min_w_0()
                     .flex()
                     .flex_col()
-                    .gap(px(2.))
+                    .gap(px(1.))
                     .child(Text::new(name).weight(FontWeight::MEDIUM).truncate(true))
                     .child(
                         Text::new(display_path(path))
@@ -582,52 +813,249 @@ impl Welcome {
                     .children((folder.harnesses.iter()).map(|harness| {
                         harness_mark(harness)
                             .icon_size(IconSize::XSmall)
-                            .color(Color::Muted)
+                            .text_color(colors.muted)
                     }))
                     .children(used),
             )
             .into_any_element()
     }
 
-    fn theme_section(&self, cx: &mut Context<Self>) -> Div {
+    fn footer(&self, cx: &App) -> Div {
         let current = cx.settings().theme.clone();
-        let colors = cx.theme().colors.clone();
-        let cards = self.themes.iter().map(|(stem, theme)| {
+        let colors = &cx.theme().colors;
+        let themes = self.themes.iter().map(|(stem, theme)| {
             let stem = *stem;
             let selected = current == stem;
-            let (border, hover) = match selected {
-                true => (colors.text, colors.text),
-                false => (colors.border, colors.muted.opacity(0.6)),
-            };
+            let name = theme.name.strip_prefix("Kune ").unwrap_or(&theme.name);
+            let half = |color| div().h_full().bg(color);
             div()
-                .id(("welcome-theme", stem_id(stem)))
-                .flex_1()
-                .p(px(4.))
+                .id(SharedString::from(format!("welcome-theme-{stem}")))
+                .h(px(28.))
+                .px(px(8.))
                 .flex()
-                .flex_col()
-                .gap(px(6.))
-                .rounded(px(10.))
-                .border_1()
-                .border_color(border)
-                .hover(move |style| style.border_color(hover))
+                .items_center()
+                .gap(px(8.))
+                .rounded(px(6.))
                 .cursor_pointer()
+                .hover(|style| style.bg(colors.hover))
                 .on_click(move |_, _, cx| {
                     cx.update_settings(|settings| settings.theme = stem.to_owned())
                 })
-                .child(theme_preview(theme))
                 .child(
                     div()
-                        .px(px(6.))
-                        .pb(px(4.))
-                        .child(Text::new(theme.name.clone()).size(TextSize::Small)),
+                        .w(px(22.))
+                        .h(px(16.))
+                        .p(px(1.))
+                        .flex()
+                        .rounded(px(4.))
+                        .border_1()
+                        .border_color(match selected {
+                            true => colors.text,
+                            false => colors.muted.opacity(0.5),
+                        })
+                        .child(half(theme.colors.border).w(px(6.)).rounded_l(px(2.)))
+                        .child(half(theme.colors.bg).flex_1().rounded_r(px(2.))),
+                )
+                .child(
+                    Text::new(name.to_owned())
+                        .size(TextSize::Small)
+                        .color(match selected {
+                            true => Color::Default,
+                            false => Color::Muted,
+                        }),
                 )
         });
         div()
+            .absolute()
+            .left_0()
+            .right_0()
+            .bottom_0()
+            .h(FOOTER)
+            .px(px(12.))
             .flex()
-            .flex_col()
-            .gap(px(10.))
-            .child(heading("Theme", ""))
-            .child(div().flex().gap(px(12.)).children(cards))
+            .items_center()
+            .justify_between()
+            .child(div().flex().gap(px(2.)).children(themes))
+            .child(account_line(cx))
+    }
+}
+
+fn folder_name(path: &HostPath) -> String {
+    path.as_path().file_name().map_or_else(
+        || path.to_string(),
+        |name| name.to_string_lossy().into_owned(),
+    )
+}
+
+fn next_row(cursor: Option<usize>, by: isize, rows: usize) -> usize {
+    match cursor {
+        Some(ix) => (ix as isize + by).rem_euclid(rows as isize) as usize,
+        None if by < 0 => rows - 1,
+        None => 0,
+    }
+}
+
+fn start_label(picked: &[HostPath], has_projects: bool) -> String {
+    match picked {
+        [] if has_projects => "Open Kune".into(),
+        [] => "Start without a project".into(),
+        [path] => format!("Open {}", folder_name(path)),
+        paths => format!("Open {} projects", paths.len()),
+    }
+}
+
+fn headline(agents: &[HarnessInfo]) -> (SharedString, &'static str) {
+    let ready: Vec<&HarnessInfo> = (agents.iter())
+        .filter(|info| readiness(info) == Readiness::Ready)
+        .collect();
+    let checking = (agents.iter()).any(|info| readiness(info) == Readiness::Checking);
+    match ready[..] {
+        [] if checking => (
+            "Checking your agents".into(),
+            "Kune runs the ones on your computer",
+        ),
+        [] => (
+            "Set up an agent".into(),
+            "Kune runs the ones on your computer, and one is enough",
+        ),
+        [info] => (
+            format!("{} is ready", info.name).into(),
+            "Add another now, or any time in settings",
+        ),
+        _ => (
+            "Your agents are ready".into(),
+            "Run them side by side, on the same project",
+        ),
+    }
+}
+
+// The project's letter, which turns into a check.
+fn tile(name: &str, picked: bool, cx: &App) -> impl IntoElement {
+    let colors = cx.theme().colors.clone();
+    let letter = project_icon::letter(name);
+    let spring = SpringAnimation::new(SpringConfig::new(900., 60., 1.)).to(picked);
+    div()
+        .flex_none()
+        .relative()
+        .size(px(20.))
+        .rounded(px(5.))
+        .text_size(px(11.))
+        .text_color(colors.muted)
+        .font_weight(FontWeight::SEMIBOLD)
+        .with_spring("tile", spring, move |tile, phase| {
+            let shown = phase.0.clamp(0., 1.);
+            let layer = || div().absolute().inset_0();
+            tile.bg(phase.interpolate_clamped(colors.border, colors.accent))
+                .child(layer().opacity(1. - shown).children(letter))
+                .child(
+                    layer()
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .opacity(shown)
+                        .child(
+                            Icon::new(IconName::Check)
+                                .size(px(16.))
+                                .text_color(colors.accent_fg),
+                        ),
+                )
+        })
+}
+
+// A step's column, below the title bar and the mark.
+fn step(window: &Window) -> Div {
+    let top = mark::raised(window.viewport_size().height) + CLEARANCE;
+    div()
+        .size_full()
+        .pt(px(top) - TITLE_BAR_HEIGHT)
+        .pb(FOOTER)
+        .flex()
+        .flex_col()
+        .items_center()
+}
+
+fn headings(title: SharedString, detail: SharedString, color: Color, cx: &App) -> Div {
+    div()
+        .flex_none()
+        .max_w(WIDTH)
+        .flex()
+        .flex_col()
+        .items_center()
+        .text_center()
+        .child(
+            div()
+                .text_size(px(22.))
+                .line_height(px(28.))
+                .font_weight(FontWeight::SEMIBOLD)
+                .child(title),
+        )
+        .child(
+            div()
+                .mt(px(6.))
+                .text_size(px(14.))
+                .line_height(px(21.))
+                .text_color(color.hsla(cx))
+                .child(detail),
+        )
+}
+
+// The panel a step's rows are in. It scrolls when the window is short.
+fn bench(id: &'static str, scroll: &ScrollHandle, rows: Vec<AnyElement>, cx: &App) -> Div {
+    let colors = &cx.theme().colors;
+    div()
+        .relative()
+        .mt(px(26.))
+        .w(WIDTH)
+        .min_h_0()
+        .flex()
+        .flex_col()
+        .rounded(px(10.))
+        .bg(colors.bg)
+        .border_1()
+        .border_color(colors.border)
+        .child(
+            div()
+                .id(id)
+                .min_h_0()
+                .flex()
+                .flex_col()
+                .overflow_y_scroll()
+                .track_scroll(scroll)
+                .children(rows),
+        )
+        .child(Scrollbar::vertical(scroll))
+}
+
+fn bench_row(ix: usize, cx: &App) -> Div {
+    div().flex_none().w_full().when(ix > 0, |row| {
+        row.border_t_1().border_color(cx.theme().colors.border)
+    })
+}
+
+fn actions(quiet: Button, main: Button) -> Div {
+    div()
+        .flex_none()
+        .mt(px(16.))
+        .w(WIDTH)
+        .flex()
+        .items_center()
+        .justify_between()
+        // Its label lines up with the panel above.
+        .child(
+            quiet
+                .variant(ButtonVariant::Ghost)
+                .size(ButtonSize::Large)
+                .ml(px(-12.)),
+        )
+        .child(main)
+}
+
+// Quieter while it would leave something out.
+fn main_button(id: &'static str, main: bool, cx: &App) -> Button {
+    let button = Button::new(id).size(ButtonSize::Large).keybinding("enter");
+    match main {
+        true => button.variant(ButtonVariant::Accent),
+        false => button.bg(cx.theme().colors.hover),
     }
 }
 
@@ -741,91 +1169,6 @@ fn use_a_ready_agent(cx: &mut App) {
     }
 }
 
-fn stem_id(stem: &'static str) -> usize {
-    (theme::builtin_names())
-        .position(|name| name == stem)
-        .unwrap_or_default()
-}
-
-fn heading(title: &'static str, detail: &'static str) -> Div {
-    div()
-        .px(px(2.))
-        .flex()
-        .items_center()
-        .justify_between()
-        .child(
-            Text::new(title)
-                .size(TextSize::Small)
-                .weight(FontWeight::SEMIBOLD),
-        )
-        .child(Text::new(detail).size(TextSize::Small).color(Color::Muted))
-}
-
-fn section(title: &'static str, detail: &'static str, rows: Vec<AnyElement>, cx: &App) -> Div {
-    let colors = &cx.theme().colors;
-    div()
-        .flex()
-        .flex_col()
-        .gap(px(10.))
-        .child(heading(title, detail))
-        .child(
-            div()
-                .flex()
-                .flex_col()
-                .rounded(px(10.))
-                .bg(colors.surface)
-                .border_1()
-                .border_color(colors.border)
-                .children(rows),
-        )
-}
-
-// The window in small, in the theme's own colors.
-fn theme_preview(theme: &Theme) -> Div {
-    let colors = &theme.colors;
-    let line = |width: f32, color| div().h(px(4.)).w(px(width)).rounded_full().bg(color);
-    let faint = colors.muted.opacity(0.4);
-    div()
-        .h(px(64.))
-        .flex()
-        .gap(px(4.))
-        .p(px(4.))
-        .rounded(px(6.))
-        .bg(colors.surface)
-        .child(
-            div()
-                .w(px(44.))
-                .p(px(5.))
-                .flex()
-                .flex_col()
-                .gap(px(5.))
-                .child(line(28., colors.muted))
-                .child(line(34., faint))
-                .child(line(22., faint)),
-        )
-        .child(
-            div()
-                .flex_1()
-                .p(px(7.))
-                .flex()
-                .flex_col()
-                .gap(px(5.))
-                .rounded(px(4.))
-                .bg(colors.bg)
-                .border_1()
-                .border_color(colors.border)
-                .child(line(64., colors.text))
-                .child(line(88., faint))
-                .child(div().flex_1())
-                .child(
-                    div()
-                        .flex()
-                        .justify_end()
-                        .child(div().h(px(8.)).w(px(18.)).rounded_full().bg(colors.accent)),
-                ),
-        )
-}
-
 fn account_line(cx: &App) -> Div {
     let account = Account::global(cx).read(cx);
     let row = div().flex().flex_wrap().items_center().gap(px(4.));
@@ -855,96 +1198,98 @@ fn account_line(cx: &App) -> Div {
     }
 }
 
-// Fades in, one after the other by `order`.
-fn reveal(content: Div, id: &'static str, order: u32, cx: &App) -> AnyElement {
-    const FADE: f32 = 320.;
-    const STEP: f32 = 70.;
-    if cx.reduce_motion() {
-        return content.into_any_element();
-    }
-    let wait = STEP * order as f32;
-    let total = wait + FADE;
-    let animation = Animation::new(Duration::from_millis(total as u64));
-    content
-        .with_animation(id, animation, move |content, delta| {
-            let t = ((delta * total - wait) / FADE).clamp(0., 1.);
-            let shown = 1. - (1. - t).powi(3);
-            content.relative().top(px(8.) * (1. - shown)).opacity(shown)
-        })
-        .into_any_element()
-}
-
 impl Render for Welcome {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let intro = reveal(self.intro(cx), "welcome-intro", 0, cx);
-        let account = reveal(account_line(cx), "welcome-account-line", 4, cx);
-        let steps = [
-            reveal(self.agents_section(cx), "welcome-agents", 1, cx),
-            reveal(self.projects_section(cx), "welcome-projects", 2, cx),
-            reveal(self.theme_section(cx), "welcome-themes", 3, cx),
-        ];
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let phase = self.phase;
+        let target = self.target(cx);
+        let arrived = self.mark.step(target, window, cx);
+        if arrived && phase == Phase::Leaving && !self.rested {
+            self.rested = true;
+            let this = cx.entity().downgrade();
+            window.defer(cx, move |_, cx| {
+                this.update(cx, |_, cx| cx.emit(WelcomeEvent::Rested)).ok();
+            });
+        }
+        let made_room = self.mark.made_room(window.viewport_size().height);
+        let on = |step: Phase| phase == step && made_room;
+        let in_steps = on(Phase::Agents) || on(Phase::Projects);
+        let hello = (self.shown.hello).step(phase == Phase::Hello, window, cx);
+        let agents = (self.shown.agents).step(on(Phase::Agents), window, cx);
+        let projects = (self.shown.projects).step(on(Phase::Projects), window, cx);
+        let footer = self.shown.footer.step(in_steps, window, cx);
+
+        let turn = |content: Div, shown: f32, from: f32, on: bool| {
+            let slide = match on {
+                true => px(from * (1. - shown)),
+                false => px(0.),
+            };
+            div()
+                .absolute()
+                .top_0()
+                .left(slide)
+                .size_full()
+                .opacity(shown)
+                .child(inert(content, !on))
+        };
+        let agents = (agents > 0.).then(|| {
+            let content = self.agents_step(window, cx);
+            turn(content, agents, -SLIDE, on(Phase::Agents))
+        });
+        let projects = (projects > 0.).then(|| {
+            let content = self.projects_step(window, cx);
+            turn(content, projects, SLIDE, on(Phase::Projects))
+        });
+        let footer = (footer > 0.).then(|| inert(self.footer(cx).opacity(footer), !in_steps));
+        let hello = (hello > 0.).then(|| {
+            div()
+                .absolute()
+                .left_0()
+                .right_0()
+                .top(window.viewport_size().height / 2. + px(68.))
+                .flex()
+                .justify_center()
+                .opacity(hello)
+                .text_size(px(28.))
+                .line_height(px(34.))
+                .font_weight(FontWeight::SEMIBOLD)
+                .child("Welcome to Kune")
+        });
+
         div()
             .id("welcome")
+            .track_focus(&self.focus_handle)
+            .on_key_down(cx.listener(Self::key_down))
+            .when(phase < Phase::Agents, |this| {
+                this.on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(|this, _, _, cx| this.go(Phase::Agents, cx)),
+                )
+            })
             .occlude()
+            .relative()
             .size_full()
             .flex()
             .flex_col()
-            .bg(cx.theme().colors.bg)
+            // The shell's, so the app unfolds over the same color.
+            .bg(cx.theme().colors.surface)
+            .child(self.mark.draw(cx.theme().colors.text))
+            .children(hello)
             .child(TitleBar::new())
             .child(
                 div()
+                    .relative()
                     .flex_1()
                     .min_h_0()
                     .w_full()
-                    .max_w(MAX_WIDTH)
-                    .mx_auto()
-                    .px(px(32.))
-                    .flex()
-                    .gap(px(48.))
-                    .child(
-                        div()
-                            .w(px(280.))
-                            .flex_none()
-                            .h_full()
-                            .pb(px(24.))
-                            .flex()
-                            .flex_col()
-                            .child(
-                                div()
-                                    .flex_1()
-                                    .flex()
-                                    .flex_col()
-                                    .justify_center()
-                                    .child(intro),
-                            )
-                            .child(account),
-                    )
-                    .child(
-                        div()
-                            .relative()
-                            .flex_1()
-                            .min_w_0()
-                            .h_full()
-                            .child(
-                                div()
-                                    .id("welcome-steps")
-                                    .size_full()
-                                    .overflow_y_scroll()
-                                    .track_scroll(&self.scroll)
-                                    .child(
-                                        div()
-                                            .min_h_full()
-                                            .px(px(14.))
-                                            .py(px(24.))
-                                            .flex()
-                                            .flex_col()
-                                            .justify_center()
-                                            .gap(px(28.))
-                                            .children(steps),
-                                    ),
-                            )
-                            .child(Scrollbar::vertical(&self.scroll)),
-                    ),
+                    .group(DROP_GROUP)
+                    .when(phase == Phase::Projects && !self.starting, |this| {
+                        this.on_drop(cx.listener(|this, paths: &ExternalPaths, _, cx| {
+                            this.drop_folders(paths, cx)
+                        }))
+                    })
+                    .children(agents)
+                    .children(projects)
+                    .children(footer),
             )
             .children(self.browser.as_ref().map(|(browser, _)| {
                 let this = cx.entity().downgrade();
@@ -966,6 +1311,8 @@ impl Render for Welcome {
 
 #[cfg(test)]
 mod tests {
+    use std::path::Path;
+
     use protocol::{HarnessAccount, HarnessStatus};
 
     use super::*;
@@ -1037,5 +1384,47 @@ mod tests {
         let (text, color) = summary(&info, readiness(&info));
         assert_eq!(text, "The sign-in timed out.");
         assert_eq!(color, Color::Danger);
+    }
+
+    #[test]
+    fn the_headline_names_the_one_that_is_ready() {
+        let ready = info(
+            true,
+            HarnessStatus {
+                checked: true,
+                account: account(true),
+                ..HarnessStatus::default()
+            },
+        );
+        let missing = info(false, HarnessStatus::default());
+        let checking = info(true, HarnessStatus::default());
+        for (agents, expected) in [
+            (vec![missing.clone()], "Set up an agent"),
+            (
+                vec![missing.clone(), checking.clone()],
+                "Checking your agents",
+            ),
+            (vec![checking, ready.clone()], "Codex is ready"),
+            (vec![ready.clone(), ready], "Your agents are ready"),
+        ] {
+            assert_eq!(headline(&agents).0, expected);
+        }
+    }
+
+    #[test]
+    fn the_button_says_what_opens() {
+        let paths = ["/code/one", "/code/two"].map(|path| HostPath::from(Path::new(path)));
+        assert_eq!(start_label(&[], false), "Start without a project");
+        assert_eq!(start_label(&[], true), "Open Kune");
+        assert_eq!(start_label(&paths[..1], false), "Open one");
+        assert_eq!(start_label(&paths, true), "Open 2 projects");
+    }
+
+    #[test]
+    fn the_arrow_keys_go_around() {
+        assert_eq!(next_row(None, 1, 3), 0);
+        assert_eq!(next_row(None, -1, 3), 2);
+        assert_eq!(next_row(Some(2), 1, 3), 0);
+        assert_eq!(next_row(Some(0), -1, 3), 2);
     }
 }

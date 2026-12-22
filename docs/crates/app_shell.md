@@ -9,13 +9,13 @@ The window's layout and the actions that work wherever focus is. `AppShell` is t
 - `src/top_bar.rs`: `top_bar`: the title bar with the toggles, back / forward and the workspace's `TabBar`.
 - `src/rail.rs`: `rail`: a button per `Category`, the update button, the agents' usage (`usage_rings`), and the account menu.
 - `src/update.rs`: `update_button` and its card, and the toasts about updates.
-- `src/transition.rs`: `Transition`: the restart's animation.
+- `src/transition.rs`: `Transition`: the animation of a restart and of the welcome's end. `still_mark`: where its mark rests.
 - `src/category.rs`: `Category`, what the rail switches between. Only `Threads` exists.
 - `src/workbench.rs`: `Workbench`: left sidebar, center, right sidebar and file tree, with their widths and open state.
 - `src/layout.rs`: `Layout::fit`: which of those panels fit in the window, and how wide.
 - `src/right_sidebar.rs`: `RightSidebar`, its tabs, strip and drag and drop. `src/right_sidebar/panel.rs`: `PanelKind`, what a tab can be.
 - `src/file_tree.rs`: `FileTree`, its search, menus and inline edits.
-- `src/welcome.rs`: `Welcome`, the first run's screen: `agent_row` by `Readiness`, `install` (each agent's install command), `folder_row`, `start`.
+- `src/welcome.rs`: `Welcome`, the first run's screen: its `Phase`s, `agents_step` with an `agent_row` by `Readiness`, `install` (each agent's install command), `projects_step` with its `folder_row`s, `start`. `src/welcome/mark.rs`: `Mark`, which moves and fills on springs.
 - `src/connection.rs`: `ConnectionToast`. `src/approval.rs`: `approval_dialog`, for a device asking to pair.
 
 The sidebar itself is in [`sidebar`](sidebar.md), the center in [`workspace`](workspace.md) and [`thread_view`](thread_view.md), the settings dialog in [`settings_ui`](settings_ui.md).
@@ -48,12 +48,15 @@ Menus: `file_menu` for rows and results, `tree_menu` for the empty space. Add to
 
 **Welcome.** Shown until `welcomed` in `device.json` is set, by finishing it, skipping it, or having projects already.
 
+It goes through the `Phase`s: the mark draws itself and says hello (`HELLO` has the timing; any key or click skips it), then a step for the agents and one for the projects, then `Leaving`. `Shown` crossfades them; the first step waits until the mark is out of its way (`Mark::made_room`).
+
 1. `AppShell::decide_welcome` waits for the local host's first snapshot. Until then the window is blank, so neither the shell nor the welcome flashes by.
 2. `Welcome::new` checks the agents and asks for `Client::recent_folders`, where Claude Code and Codex were used before ([`host`](host.md#recent-folders)). `check_unready` checks the ones that aren't ready again whenever the window becomes active, as the user may be back from installing one.
-3. Picking a folder, a recent one or with `choose_folder`, only marks it. `start` makes the default agent one that's ready (`use_a_ready_agent`), adds the projects, and `open_added` waits until the store has the first.
-4. `WelcomeEvent::Done` → `on_welcome_done` opens a draft in it and fades the screen out.
+3. Picking a folder, a recent one, one from `choose_folder` or one dropped on the step, only marks it. `start` makes the default agent one that's ready (`use_a_ready_agent`), adds the projects, and `open_added` waits until the store has the first.
+4. `leave` → `WelcomeEvent::Done` → `on_welcome_done` opens a draft in it, still covered. The steps fade while the mark goes to the middle of the window.
+5. `WelcomeEvent::Rested`, once it stands still → `Transition::open` takes over from the same frame and unfolds it into the app. With reduced motion the screen just goes.
 
-The mark (`ui`'s `MarkProgress`) is the progress: its left half is the agent, its right half the project. The `ShowWelcome` command ("Welcome screen" in the palette) opens it again. To see it as a new user, start with an empty `KUNE_HOME`.
+The mark is the progress (`Welcome::target`): its left half is the agent, its right half the project. Enter, escape, the arrows and space work while the welcome itself has the focus (`key_down`), so not in a sign-in's field. The `ShowWelcome` command ("Welcome screen" in the palette) opens it again. To see it as a new user, start with an empty `KUNE_HOME`.
 
 **Usage rings.** With `show_rail_usage` on, `usage_rings` draws one per enabled agent of this device that has limits, filled to `HarnessUsage::tightest`: the limit that's used up or runs out first. The drawing is [`usage`](usage.md)'s. Hovering shows all of them (`usage_card`), a click opens the Providers settings, where the Usage section is. The shell re-renders on `HostStoreEvent::HarnessUpdated` for them.
 
@@ -67,6 +70,7 @@ The mark (`ui`'s `MarkProgress`) is the progress: its left half is the agent, it
 ## Changing things
 
 - **The restart's animation**: the last frame of `folding` and the first of `unfolding` have to stay the same, also between versions: the old process may be an older release. So the still mark's size, place, color and label shouldn't change.
+- **A step of the welcome**: a `Phase`, its `Presence` in `Shown`, its content in `Welcome::render`, and its keys in `key_down`. The mark has only two halves, so decide what fills them in `target`.
 - **A shell-wide action**: add it to `actions!` and to the `keymap::register` call in `lib.rs`, then a handler and its `.on_action` in `AppShell::render`. The palette and the Keyboard settings page pick it up. A new group name falls back to a generic icon in the palette (`command_entry` in `crates/command_palette/src/entries.rs`). For a button, dispatch the action and use `tooltip` from `lib.rs`, which shows the current shortcut.
 - **A right sidebar panel**: a `PanelKind` variant, its arms and `PanelKind::ALL`; `DEFAULT_TABS` if it starts open. Its content goes in the match on the kind in `RightSidebar::render`. A panel with state needs an entity kept on its `PanelTab`, like `terminal`. Give it focus in `focus_active`. To follow the active tab, do as `FileTree` does.
 - **A panel in the workbench**: a `Panel` variant, its arms in `workbench.rs`, its place in `Workbench::recent`, and a `self.panel` call in `Workbench::render`.
@@ -83,7 +87,8 @@ The mark (`ui`'s `MarkProgress`) is the progress: its left half is the agent, it
 - `Workbench::layout` works from the window's width, less the rail, `GUTTER` and `BORDERS`. Something new beside the workbench has to come off it too.
 - During a restart the shell has no key context, so no shortcut works, and an invisible layer takes the clicks below the title bar.
 - Render order matters: the palette comes before the settings, so that it hands focus back before they take it. The pairing dialog comes after both, to be drawn over them.
-- While the welcome covers the window, the top bar and workbench aren't rendered, so `open_welcome` moves focus to the shell first.
+- While the welcome covers the window, the top bar and workbench aren't rendered, so `open_welcome` moves the focus to the welcome, and `on_welcome_done` to the shell until the app has unfolded.
+- The welcome has the shell's background (`surface`), and its mark rests at `still_mark`, or the hand over to `Transition` would show.
 - The workbench and its panels are cached views, which re-render only on their own notify. Nothing in them may read device settings in render, and what they show from elsewhere has to be observed. `ThreadView` isn't cached: it reads the clock.
 - A cached view in a cached one is only safe because GPUI draws the inner one again whenever it draws the outer one. Leave the outer one uncached for a frame and the inner ones have to be too, or GPUI panics (`range start index … out of range` in `reuse_layouts`).
 - `Category::id` and `PanelKind::id` are saved; don't rename them.
@@ -97,4 +102,4 @@ The mark (`ui`'s `MarkProgress`) is the progress: its left half is the agent, it
 
 ## Tests
 
-`cargo test -p app_shell`: the pure tree functions in `file_tree.rs`, `Layout::fit` in `layout.rs`, panels hiding and coming back in `workbench.rs`, `ConnectionToast` against a fake transport in `connection.rs`, when shells start and who gets the shortcuts in `right_sidebar.rs`, what makes an agent ready in `welcome.rs`, and in `transition.rs` that the two versions' frames match and panels never overlap.
+`cargo test -p app_shell`: the pure tree functions in `file_tree.rs`, `Layout::fit` in `layout.rs`, panels hiding and coming back in `workbench.rs`, `ConnectionToast` against a fake transport in `connection.rs`, when shells start and who gets the shortcuts in `right_sidebar.rs`, what makes an agent ready and what the steps say in `welcome.rs`, that its mark comes to rest in `welcome/mark.rs`, and in `transition.rs` that the two versions' frames match and panels never overlap.

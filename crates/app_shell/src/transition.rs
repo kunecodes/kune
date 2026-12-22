@@ -11,9 +11,10 @@ use ui::{MarkLine, SANS};
 
 use crate::workbench::{GUTTER, RADIUS};
 
-// The restart into a new version: the panels fold into the mark, the new version draws the same
-// mark in the same place, and unfolds. What's drawn depends only on the time, the window's size
-// and the versions' names, so the two processes' frames match where they meet.
+// The restart into a new version, and the end of the welcome: the panels fold into the mark, the
+// new version draws the same mark in the same place, and unfolds. What's drawn depends only on the
+// time, the window's size and the versions' names, so the two processes' frames match where they
+// meet.
 
 // In ms.
 const FOLD: f32 = 1180.;
@@ -24,6 +25,8 @@ const FADE_IN: f32 = 220.;
 const FADE_OUT: f32 = 260.;
 // For the version under the mark to change before it leaves.
 const HOLD: f32 = 520.;
+// After the welcome, whose mark has only just come to rest.
+const BEAT: f32 = 120.;
 // For the panels' contents to come up; past it the app opens with whatever is there.
 const PATIENCE: f32 = 4000.;
 // Until the old version's contents have faded, and its host can stop unseen.
@@ -84,6 +87,7 @@ pub(crate) struct Transition {
     stage: Stage,
     from: SharedString,
     to: SharedString,
+    hold: f32,
     faded: bool,
 }
 
@@ -118,6 +122,7 @@ impl Transition {
             },
             from: version.clone(),
             to: version,
+            hold: HOLD,
             faded,
         }
     }
@@ -130,7 +135,22 @@ impl Transition {
             },
             from,
             to,
+            hold: HOLD,
             faded,
+        }
+    }
+
+    // Unfolds the welcome's mark into the app, with no version under it.
+    pub fn open() -> Self {
+        Self {
+            stage: Stage::Unfolding {
+                since: Some(Instant::now()),
+                opens: None,
+            },
+            from: SharedString::default(),
+            to: SharedString::default(),
+            hold: BEAT,
+            faded: false,
         }
     }
 
@@ -160,7 +180,7 @@ impl Transition {
             Stage::Folding { since, rest } => Some(folding(ms(since.elapsed()), *rest, self.faded)),
             Stage::Unfolding { since, opens } => {
                 let now = since.map_or(0., |since| ms(since.elapsed()));
-                if opens.is_none() && now >= HOLD && (loaded || now >= PATIENCE) {
+                if opens.is_none() && now >= self.hold && (loaded || now >= PATIENCE) {
                     *opens = Some(now);
                 }
                 let open = opens.map_or(-1., |opens| now - opens);
@@ -402,6 +422,17 @@ fn slices(bench: Bounds<Pixels>, pose: &Pose, columns: &Columns, mark: &MarkLine
     })
 }
 
+// The mark at rest, in the middle of the window.
+pub(crate) fn still_mark(bounds: Bounds<Pixels>) -> MarkLine {
+    MarkLine {
+        center: point(
+            bounds.origin.x + (bounds.size.width / 2.).round(),
+            bounds.origin.y + (bounds.size.height / 2.).round() - px(8.),
+        ),
+        scale: px(SCALE),
+    }
+}
+
 fn blend(a: Hsla, b: Hsla, x: f32) -> Hsla {
     let (a, b) = (Rgba::from(a), Rgba::from(b));
     Rgba {
@@ -422,13 +453,7 @@ fn paint(
     cx: &mut App,
 ) {
     let colors = cx.theme().colors.clone();
-    let mark = MarkLine {
-        center: point(
-            bounds.origin.x + (bounds.size.width / 2.).round(),
-            bounds.origin.y + (bounds.size.height / 2.).round() - px(8.),
-        ),
-        scale: px(SCALE),
-    };
+    let mark = still_mark(bounds);
     paint_label(&mark, pose, versions, colors.muted, window, cx);
 
     if let Some(shown) = pose.faded {

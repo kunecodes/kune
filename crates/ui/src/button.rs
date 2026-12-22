@@ -8,7 +8,9 @@ use gpui::{
 };
 use theme::{ActiveTheme, ThemeColors};
 
-use crate::{Icon, IconName, IconSize, Tooltip, TooltipExt, spinner::spinning_icon};
+use crate::{
+    Icon, IconName, IconSize, Tooltip, TooltipExt, kbd::keys_text, spinner::spinning_icon,
+};
 
 const GROUP: &str = "ui-button";
 
@@ -123,6 +125,7 @@ pub struct Button {
     size: ButtonSize,
     icon: Option<IconName>,
     icon_position: IconPosition,
+    keybinding: Option<SharedString>,
     disabled: bool,
     loading: bool,
     selected: bool,
@@ -139,6 +142,7 @@ impl Button {
             size: ButtonSize::default(),
             icon: None,
             icon_position: IconPosition::default(),
+            keybinding: None,
             disabled: false,
             loading: false,
             selected: false,
@@ -169,6 +173,12 @@ impl Button {
 
     pub fn icon_position(mut self, position: IconPosition) -> Self {
         self.icon_position = position;
+        self
+    }
+
+    /// Shows the key after the label. It doesn't bind it.
+    pub fn keybinding(mut self, keys: &str) -> Self {
+        self.keybinding = Some(keys_text(keys).into());
         self
     }
 
@@ -249,6 +259,19 @@ impl RenderOnce for Button {
             IconPosition::End => (None, icon),
         };
 
+        // Tinted with the label's color, so it reads on every variant.
+        let keybinding = self.keybinding.map(|keys| {
+            div()
+                .ml(px(2.))
+                .mr(px(-4.))
+                .px(px(5.))
+                .rounded(px(4.))
+                .bg(fg.opacity(0.13))
+                .text_size(px(11.))
+                .line_height(px(16.))
+                .child(keys)
+        });
+
         // Styles set by the caller through `Styled` win over the button's own.
         let overrides = mem::take(self.base.style());
         let mut base = self
@@ -287,6 +310,7 @@ impl RenderOnce for Button {
 
         base.children(start_icon)
             .children(self.label)
+            .children(keybinding)
             .children(end_icon)
     }
 }

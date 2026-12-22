@@ -161,10 +161,10 @@ impl AppShell {
         }
         let view = cx.new(|cx| Welcome::new(window, cx));
         let done = cx.subscribe_in(&view, window, Self::on_welcome_done);
-        self.welcome.view = Some((view, done));
+        self.welcome.view = Some((view.clone(), done));
         self.welcome.open = true;
         // What's under it leaves the tree, focus with it.
-        window.focus(&self.focus_handle, cx);
+        view.update(cx, |view, cx| view.focus(window, cx));
         cx.notify();
     }
 
@@ -175,15 +175,32 @@ impl AppShell {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let WelcomeEvent::Done(project) = *event;
-        cx.update_device_settings(|settings| settings.welcomed = true);
-        self.welcome.open = false;
         cx.notify();
-        match project {
-            Some(project) => Workspace::global(cx).update(cx, |workspace, cx| {
+        let project = match *event {
+            WelcomeEvent::Done(project) => project,
+            WelcomeEvent::Rested => {
+                // Its mark stands where the transition's starts. Something else may have closed
+                // it on the way, or an update begun.
+                if self.welcome.open && self.transition.is_none() {
+                    self.welcome.presence.snap(false);
+                    self.transition = Some(Transition::open());
+                }
+                self.welcome.open = false;
+                return;
+            }
+        };
+        cx.update_device_settings(|settings| settings.welcomed = true);
+        if let Some(project) = project {
+            Workspace::global(cx).update(cx, |workspace, cx| {
                 workspace.new_thread(project, window, cx)
-            }),
-            None => self.focus_workspace(window, cx),
+            });
+        }
+        if cx.reduce_motion() {
+            self.welcome.open = false;
+            self.focus_workspace(window, cx);
+        } else {
+            // The workspace isn't drawn until it unfolds, and gets the focus after.
+            window.focus(&self.focus_handle, cx);
         }
     }
 

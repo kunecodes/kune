@@ -4,7 +4,7 @@ A project's icon, or the first letter of its name. The host finds the file (`fin
 
 ## Map
 
-- `src/lib.rs`: `ProjectIcons`, the global cache that follows every host; `ProjectIcon`, the element to use; `image`, `mark` and `prepare` for views that draw it themselves.
+- `src/lib.rs`: `ProjectIcons`, the global cache that follows every host; `ProjectIcon`, the element to use; `image`, `mark` and `prepare` for views that draw it themselves; `letter` for a folder that isn't a project yet.
 - `src/raster.rs`: `Raster`, which scales bitmaps and SVGs to the exact size; `read`, which turns a chosen file into the small PNG the host keeps.
 
 Icons load through `Client::project_icon` each time a host connects and when a project is added or updated. One that fails to load keeps the old icon. So a new favicon shows after a reconnect or restart, and a chosen icon (`Client::set_project_icon`, in [`settings_ui`](settings_ui.md)) at once.

@@ -252,6 +252,7 @@ dependencies = [
  "model_picker",
  "notifications",
  "platform",
+ "project_icon",
  "protocol",
  "settings",
  "settings_ui",

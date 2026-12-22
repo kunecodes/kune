@@ -4,9 +4,8 @@ use std::{
 };
 
 use gpui::{
-    Animation, AnimationExt, App, Bounds, ElementId, Hsla, InteractiveElement, IntoElement,
-    ParentElement, PathBuilder, Pixels, Point, RenderOnce, SpringAnimation, SpringConfig, Styled,
-    Window, canvas, div, point, px,
+    Animation, AnimationExt, App, ElementId, Hsla, IntoElement, ParentElement, PathBuilder, Pixels,
+    Point, RenderOnce, Styled, Window, canvas, div, point, px,
 };
 
 use crate::Color;
@@ -148,59 +147,13 @@ impl RenderOnce for MarkSpinner {
     }
 }
 
-// The mark as two strokes that grow from its ends and meet in the middle, over a faint whole one.
-#[derive(IntoElement)]
-pub struct MarkProgress {
-    id: ElementId,
-    size: Pixels,
-    halves: [f32; 2],
-}
-
-impl MarkProgress {
-    // How much of the left and the right half is drawn, from 0 to 1.
-    pub fn new(id: impl Into<ElementId>, halves: [f32; 2]) -> Self {
-        Self {
-            id: id.into(),
-            size: px(96.),
-            halves,
-        }
-    }
-
-    pub fn size(mut self, size: Pixels) -> Self {
-        self.size = size;
-        self
-    }
-}
-
-impl RenderOnce for MarkProgress {
-    fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
-        let color = Color::Default.hsla(cx);
-        let [left, right] = self.halves;
-        let spring = |to: f32| SpringAnimation::new(SpringConfig::new(60., 15., 1.)).to(to);
-        let root = div().id(self.id).flex_none().size(self.size);
-        if cx.reduce_motion() {
-            return root
-                .child(mark(color, meeting(left, right)))
-                .into_any_element();
-        }
-        // Drawn from nothing when it first shows.
-        root.with_spring("left", spring(left).from(0.), move |root, left| {
-            root.child(div().size_full().with_spring(
-                "right",
-                spring(right).from(0.),
-                move |inner, right| inner.child(mark(color, meeting(left, right))),
-            ))
-        })
-        .into_any_element()
-    }
-}
-
 fn meeting(left: f32, right: f32) -> Frame {
     let (left, right) = (left.clamp(0., 1.) / 2., right.clamp(0., 1.) / 2.);
     Frame {
         track: TRACK_OPACITY,
-        // One stroke once joined, as in `MarkSpinnerMode::frame`.
-        spans: match left + right > 0.999 {
+        // One stroke once joined, as in `MarkSpinnerMode::frame`, and a little before: a spring
+        // is slow to close the last bit, which shows as a seam.
+        spans: match left + right > 0.994 {
             true => [(0., 1.), (0., 0.)],
             false => [(0., left), (1. - right, 1.)],
         },
@@ -212,23 +165,23 @@ fn mark(color: Hsla, frame: Frame) -> impl IntoElement {
     canvas(
         |_, _, _| {},
         move |bounds, _, window, _| {
-            if frame.track > 0. {
-                paint_span(bounds, (0., 1.), color.opacity(frame.track), window);
-            }
-            for span in frame.spans {
-                paint_span(bounds, span, color.opacity(frame.opacity), window);
-            }
+            let line = MarkLine {
+                center: bounds.center(),
+                scale: bounds.size.width / WIDTH,
+            };
+            paint_frame(&line, frame, color, window);
         },
     )
     .size_full()
 }
 
-fn paint_span(bounds: Bounds<Pixels>, (from, to): (f32, f32), color: Hsla, window: &mut Window) {
-    let line = MarkLine {
-        center: bounds.center(),
-        scale: bounds.size.width / WIDTH,
-    };
-    line.paint((from, to), color, window);
+fn paint_frame(line: &MarkLine, frame: Frame, color: Hsla, window: &mut Window) {
+    if frame.track > 0. {
+        line.paint((0., 1.), color.opacity(frame.track), window);
+    }
+    for span in frame.spans {
+        line.paint(span, color.opacity(frame.opacity), window);
+    }
 }
 
 // The mark's line at any place and size, to draw it in motion with something else.
@@ -261,6 +214,12 @@ impl MarkLine {
 
     pub fn paint(&self, span: (f32, f32), color: Hsla, window: &mut Window) {
         paint_line(self, span, color, window);
+    }
+
+    // Two strokes that grow from the ends and meet in the middle, each from 0 to 1, over a
+    // faint whole mark.
+    pub fn paint_halves(&self, [left, right]: [f32; 2], color: Hsla, window: &mut Window) {
+        paint_frame(self, meeting(left, right), color, window);
     }
 }
 
@@ -344,6 +303,7 @@ mod tests {
         assert_eq!(meeting(0., 0.).spans, [(0., 0.), (1., 1.)]);
         assert_eq!(meeting(1., 0.5).spans, [(0., 0.5), (0.75, 1.)]);
         assert_eq!(meeting(1., 1.2).spans, [(0., 1.), (0., 0.)]);
+        assert_eq!(meeting(1., 0.99).spans, [(0., 1.), (0., 0.)]);
     }
 
     #[test]
