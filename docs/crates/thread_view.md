@@ -158,6 +158,7 @@ Timeline:
 - A row's agent comes from its item's session, since a thread can change agent: `Timeline::harness` isn't always the thread's.
 - `Block::Source` is added by `sync_blocks` too. The `Handoff` item a continued thread starts with is hidden, as it says the same.
 - `Block::Worktree` stays under the first message. It isn't an item: `sync_blocks` adds it when the thread has a worktree of its own (`worktree_branch`), so one shared with the thread that started it, or the one it continues, shows none.
+- A `BackgroundEnded` item (`background_marker`) that came while the answer was written goes under the turn's footer, or the answer would lose it. One in the middle of the work folds with it.
 - Folded work keeps in view what `stays_in_view` names: steered messages, shown images, subagents at work.
 - A row animates only if its item arrived live. Ones from a snapshot or a replay after reconnecting just show. Nothing moves with reduce motion.
 - One `TextSelection` covers the whole timeline. Controls over it need `keep_press`, or pressing them starts a selection.

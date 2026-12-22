@@ -25,7 +25,7 @@ The wire types shared by hosts, clients and the relay, and the reducer that turn
 - Files and git: `HostPath`, `FileRoot`, `DirEntry`, `FileMatch`, `GitHead`, `GitBranch`
 - Harnesses: `HarnessId`, `HarnessInfo`, `HarnessStatus`, `HarnessAccount`, `HarnessActivity`, `HarnessUsage` with its `UsageLimit`s and `UsageForecast`, `ModelInfo`, `Effort`, `Access`, `RunConfig`, `Skill`, `SkillScope`
 - Projects and threads: `Project`, `ProjectIcon`, `RecentFolder`, `Thread`, `ThreadStatus`, `Hidden`, `ForkedFrom`, `Worktree`, `WorktreeOptions`, `WorktreeBase`, `NewSession`
-- Timeline: `Session`, `EndReason`, `Item`, `ItemStatus`, `ItemKind`, `ToolCall`, `ToolKind`, `Compaction`, `Handoff`, `HandoffReason`, `Subagent`
+- Timeline: `Session`, `EndReason`, `Item`, `ItemStatus`, `ItemKind`, `ToolCall`, `ToolKind`, `Compaction`, `Handoff`, `HandoffReason`, `BackgroundEnded`, `Subagent`
 - Message content: `ContentBlock`, `Attachment`, `AttachmentKind`
 - Approvals: `Approval`, `ApprovalDecision`, `Question`, `QuestionOption`, `ActionRequest`, `ActionDetail`, `SecretRequest`, `Secret`
 - Projects' secrets: `Project::secrets`, `ContentBlock::Secret`, `secret_name`, which turns what was typed into the name it's saved as
@@ -104,7 +104,8 @@ The steps across crates for a command, an event, an item kind or a thread field 
 - `HarnessInfo::fit` makes any `RunConfig` valid for a harness. `RunConfig::needs_restart` says whether a change needs a new process; access applies to a running one.
 - A thread can change harness, so whose an item is comes from its `session_id`, not from `Thread::harness`. A session has one model: `Session::model_id` is comparable to a `ModelInfo::id`, `model` is whatever the harness reported.
 - A `Handoff` item has a turn of its own, before the message it goes with. So a thread's last turn may have nothing said in it.
-- A compaction is one item completed twice, the second time with the tokens left after it.
+- A compaction is one item completed twice, the second time with the tokens left after it. So is a Codex command that outlived its turn, once it ends.
+- A `BackgroundEnded` item has no turn if none was running.
 - `Thread::hidden` can have run out: read it with `is_hidden`.
 - `MAX_ATTACHMENT` is sized so its base64 fits `MAX_FRAME`.
 

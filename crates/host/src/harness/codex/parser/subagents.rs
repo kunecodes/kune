@@ -7,6 +7,11 @@ use super::*;
 pub(super) struct Child {
     subagent: Subagent,
     parser: Parser,
+    label: String,
+    // The turn that set it to work: it's in the background once that's over.
+    turn: Option<TurnId>,
+    // That turn was interrupted, and it with it.
+    stopped: bool,
 }
 
 impl Parser {
@@ -18,9 +23,12 @@ impl Parser {
         let Some(call) = call else {
             return;
         };
+        let label = (tools::calls(item).into_iter().flatten().next())
+            .map(|call| call.call.title)
+            .unwrap_or_default();
         for thread_id in spawned_threads(item) {
             if self.child(thread_id).is_none() {
-                self.adopt(thread_id, call, item["prompt"].as_str(), actions);
+                self.adopt(thread_id, call, &label, item["prompt"].as_str(), actions);
             }
         }
     }
@@ -29,6 +37,7 @@ impl Parser {
         &mut self,
         thread_id: &str,
         call: ItemId,
+        label: &str,
         prompt: Option<&str>,
         actions: &mut Actions,
     ) {
@@ -47,6 +56,9 @@ impl Parser {
         let mut child = Child {
             subagent: Subagent::new(call, self.session_id, turn_id),
             parser,
+            label: label.to_owned(),
+            turn: self.turn.as_ref().map(|turn| turn.id),
+            stopped: false,
         };
         child.report(own, actions);
         self.children.push(child);
@@ -79,9 +91,13 @@ impl Parser {
         params: &Value,
         actions: &mut Actions,
     ) {
+        let turn = self.turn.as_ref().map(|turn| turn.id);
+        let own_child = (self.children.iter())
+            .any(|child| child.parser.thread_id.as_deref() == Some(thread_id));
         let Some(child) = self.child_mut(thread_id) else {
             return;
         };
+        let worked = child.subagent.is_running();
         let mut own = Actions::default();
         match method {
             "thread/closed" => child
@@ -90,10 +106,42 @@ impl Parser {
             _ => child.parser.notification(method, params, &mut own),
         }
         child.report(own, actions);
+        match (worked, child.subagent.is_running()) {
+            (false, true) => (child.turn, child.stopped) = (turn, false),
+            (true, false)
+                if own_child && !child.stopped && (turn.is_none() || turn != child.turn) =>
+            {
+                let (status, kind) = child.ended();
+                self.report_background(status, kind, actions);
+            }
+            _ => {}
+        }
+    }
+
+    pub(super) fn children_stopped(&mut self, turn: TurnId) {
+        for child in &mut self.children {
+            child.stopped |= child.turn == Some(turn);
+        }
     }
 }
 
 impl Child {
+    fn ended(&self) -> (ItemStatus, ItemKind) {
+        let Subagent {
+            status,
+            started_at,
+            completed_at,
+            ..
+        } = self.subagent;
+        let kind = ItemKind::BackgroundEnded(BackgroundEnded {
+            label: self.label.clone(),
+            tool: ToolKind::Task,
+            exit_code: None,
+            duration_ms: completed_at.and_then(|at| (at.0 - started_at.0).try_into().ok()),
+        });
+        (status, kind)
+    }
+
     fn report(&mut self, own: Actions, actions: &mut Actions) {
         let call = self.subagent.call;
         for output in own.outputs {

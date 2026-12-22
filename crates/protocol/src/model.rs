@@ -896,8 +896,23 @@ pub enum ItemKind {
     // Added in 0.33. Comes before the message that tells an agent what it missed of the
     // conversation. Outside any turn.
     Handoff(Handoff),
+    // Added in 0.41. Something the agent left running in the background came to its end, which
+    // the item's status tells. Outside any turn if none was running.
+    BackgroundEnded(BackgroundEnded),
     #[serde(other)]
     Unknown,
+}
+
+#[derive(Clone, PartialEq, Eq, Debug, Serialize, Deserialize)]
+pub struct BackgroundEnded {
+    // What the agent said it's for, else the command or the subagent's name.
+    pub label: String,
+    // `Shell` for a command, `Task` for a subagent.
+    pub tool: ToolKind,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub exit_code: Option<i32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub duration_ms: Option<u64>,
 }
 
 #[derive(Clone, PartialEq, Eq, Debug, Serialize, Deserialize)]

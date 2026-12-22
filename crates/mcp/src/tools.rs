@@ -924,7 +924,7 @@ fn thread_summary(state: &HostState, thread: &Thread) -> Value {
 }
 
 // One line of a thread as `read_thread` gives it, its text up to `max` characters; reasoning,
-// compactions and handoffs are left out. `host`'s handoffs point at these by their ID.
+// compactions, handoffs and background ends are left out. `host`'s handoffs point at these by their ID.
 fn entry(item: &Item, max: usize) -> Option<Value> {
     let mut entry = match &item.kind {
         ItemKind::UserMessage { content } => {
@@ -957,6 +957,7 @@ fn entry(item: &Item, max: usize) -> Option<Value> {
         ItemKind::Reasoning { .. }
         | ItemKind::Compaction(_)
         | ItemKind::Handoff(_)
+        | ItemKind::BackgroundEnded(_)
         | ItemKind::Unknown => return None,
     };
     entry["id"] = json!(item.id);

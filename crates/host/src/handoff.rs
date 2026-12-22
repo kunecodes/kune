@@ -84,7 +84,9 @@ impl Inherited {
                 let unseen = (items.iter().rev())
                     .take_while(|item| !by_agent(&item.kind))
                     .any(|item| conversation(&item.kind) && !in_it(item));
-                same_dir && !unseen && !after.iter().any(in_it)
+                let went_on = (after.iter())
+                    .any(|item| in_it(item) && !matches!(item.kind, ItemKind::BackgroundEnded(_)));
+                same_dir && !unseen && !went_on
             });
         let agent = last.map_or_else(
             || Agent {
@@ -322,6 +324,7 @@ impl Entry {
             ItemKind::Reasoning { .. }
             | ItemKind::Compaction(_)
             | ItemKind::Handoff(_)
+            | ItemKind::BackgroundEnded(_)
             | ItemKind::Unknown => return None,
         };
         Some(Self {

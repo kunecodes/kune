@@ -214,7 +214,7 @@ fn golden_client_messages() {
         },
         json!({
             "type": "hello",
-            "version": { "major": 0, "minor": 40 },
+            "version": { "major": 0, "minor": 41 },
             "device_id": ID_1,
             "client_name": "MacBook",
             "client_version": "0.1.0",
@@ -511,7 +511,7 @@ fn golden_host_messages() {
         },
         json!({
             "type": "welcome",
-            "version": { "major": 0, "minor": 40 },
+            "version": { "major": 0, "minor": 41 },
             "host_id": ID_2,
             "host_name": "Studio",
             "host_version": "0.1.0",
@@ -1035,6 +1035,30 @@ fn golden_handoffs() {
             "native": true,
             "omitted": 4,
         }),
+    );
+    golden(
+        ItemKind::BackgroundEnded(BackgroundEnded {
+            label: "Run the tests".into(),
+            tool: ToolKind::Shell,
+            exit_code: Some(3),
+            duration_ms: Some(12_144),
+        }),
+        json!({
+            "type": "background_ended",
+            "label": "Run the tests",
+            "tool": "shell",
+            "exit_code": 3,
+            "duration_ms": 12144,
+        }),
+    );
+    golden(
+        ItemKind::BackgroundEnded(BackgroundEnded {
+            label: "Find the bug".into(),
+            tool: ToolKind::Task,
+            exit_code: None,
+            duration_ms: None,
+        }),
+        json!({ "type": "background_ended", "label": "Find the bug", "tool": "task" }),
     );
     let newer: HandoffReason = serde_json::from_value(json!("merged")).unwrap();
     assert_eq!(newer, HandoffReason::Unknown);

@@ -2340,6 +2340,27 @@ async fn stale_thread(
 
 #[cfg(debug_assertions)]
 #[gpui::test]
+async fn background_work_says_when_it_ends(cx: &mut TestAppContext) {
+    let ended = protocol::BackgroundEnded {
+        label: "Run the workspace tests".into(),
+        tool: ToolKind::Shell,
+        exit_code: Some(3),
+        duration_ms: Some(14_000),
+    };
+    let harness = FakeHarness::with_reply("Started")
+        .holding()
+        .leaving(ItemStatus::Failed, ended);
+    let (setup, _view, store, thread_id, cx) = running_thread(harness, 2, cx).await;
+    interrupt(thread_id, cx).await;
+    let marker = wait_for_bounds("background-ended", cx);
+    assert!(marker.size.height > gpui::px(0.));
+    cx.condition(&store, |store, _| store.active_turn().is_none())
+        .await;
+    setup.host.shutdown().await;
+}
+
+#[cfg(debug_assertions)]
+#[gpui::test]
 async fn an_idle_thread_is_compacted_from_the_shelf(cx: &mut TestAppContext) {
     let (setup, view, store, cx) = stale_thread(cx).await;
     cx.simulate_input("Next");

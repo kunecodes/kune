@@ -177,6 +177,16 @@ fn a_fork_inherits_up_to_its_turn() {
         |turn, same_dir| Inherited::new(Vec::new(), chat.0.clone(), turn, CLAUDE, same_dir);
     assert_eq!(inherit(last, true).native.as_deref(), Some("c"));
     assert_eq!(inherit(last, false).native, None, "another folder");
+    let ended = protocol::BackgroundEnded {
+        label: "Run the tests".into(),
+        tool: protocol::ToolKind::Shell,
+        exit_code: None,
+        duration_ms: None,
+    };
+    let mut later = Chat(chat.0.clone());
+    later.item(TurnId::generate(), ItemKind::BackgroundEnded(ended));
+    let inherited = Inherited::new(Vec::new(), later.0, last, CLAUDE, true);
+    assert_eq!(inherited.native.as_deref(), Some("c"), "nobody said more");
     let earlier = inherit(first, true);
     assert_eq!(earlier.native, None, "the conversation went on");
     assert_eq!(earlier.agent.harness, CLAUDE);

@@ -36,6 +36,7 @@ const ERROR: Fixture = fixture!("error");
 const RESUME: Fixture = fixture!("resume");
 const SUBAGENT: Fixture = fixture!("subagent");
 const SUBAGENT_BACKGROUND: Fixture = fixture!("subagent_background");
+const BACKGROUND_COMMAND: Fixture = fixture!("background_command");
 
 // A recording replayed through the parser, playing Kune's side from the recorded stdin.
 struct Replay {
@@ -170,8 +171,11 @@ fn replay(fixture: &Fixture, resume: Option<&str>) -> Replay {
 
     for line in fixture.stdout.lines() {
         let value = json(line);
-        if value["subtype"] == "init" && parser.turn.is_none() {
-            let message = take("user", None).expect("a recorded user message");
+        // With no message left, Claude starts the turn itself.
+        if value["subtype"] == "init"
+            && parser.turn.is_none()
+            && let Some(message) = take("user", None)
+        {
             let content = serde_json::from_value(message["message"]["content"].clone()).unwrap();
             let sent = parser.send(ItemId::generate(), content, None);
             outputs.extend(sent.outputs);
@@ -247,6 +251,7 @@ fn labels(outputs: &[HarnessOutput]) -> Vec<String> {
             ItemKind::ToolCall(call) => format!("tool {}", call.name),
             ItemKind::Error { .. } => "error".into(),
             ItemKind::Compaction(_) => "compaction".into(),
+            ItemKind::BackgroundEnded(_) => "background".into(),
             ItemKind::Handoff(_) | ItemKind::Unknown => "unknown".into(),
         }
     }
@@ -524,6 +529,91 @@ fn a_background_subagent_works_on_after_its_call() {
     assert_eq!(replay.assistant_texts().len(), 2);
 }
 
+fn background_ends(outputs: &[HarnessOutput]) -> Vec<(&Item, &BackgroundEnded)> {
+    (outputs.iter())
+        .filter_map(|output| match output {
+            HarnessOutput::Event(ThreadEvent::ItemCompleted(item)) => match &item.kind {
+                ItemKind::BackgroundEnded(ended) => Some((item, ended)),
+                _ => None,
+            },
+            _ => None,
+        })
+        .collect()
+}
+
+#[test]
+fn background_commands_say_how_they_ended() {
+    let replay = replay(&BACKGROUND_COMMAND, None);
+    assert_settled(&replay);
+    let ended = |label: &str, exit_code, duration_ms| BackgroundEnded {
+        label: label.into(),
+        tool: ToolKind::Shell,
+        exit_code,
+        duration_ms: Some(duration_ms),
+    };
+    let ends = background_ends(&replay.outputs);
+    let ends: Vec<_> = (ends.into_iter())
+        .map(|(item, ended)| (item.turn_id, item.status, ended.clone()))
+        .collect();
+    assert_eq!(
+        ends,
+        [
+            (
+                None,
+                ItemStatus::Completed,
+                ended("Build the app", None, 6131)
+            ),
+            (
+                None,
+                ItemStatus::Failed,
+                ended("Run the tests", Some(3), 12144)
+            ),
+        ]
+    );
+    let labels = labels(&replay.outputs);
+    let at = labels.iter().position(|l| l == "completed background");
+    assert_eq!(labels[at.unwrap() + 1], "turn_started");
+}
+
+#[test]
+fn only_the_agents_own_background_work_is_told_of() {
+    let ended = |id: &str| {
+        json!({
+            "type": "system",
+            "subtype": "task_notification",
+            "tool_use_id": id,
+            "status": "completed",
+            "usage": { "duration_ms": 2000 },
+        })
+        .to_string()
+    };
+    let mut parser = delegating(false);
+    assert!(background_ends(&parser.line(&ended("a")).outputs).is_empty());
+
+    let mut parser = delegating(true);
+    let call =
+        json!({ "type": "tool_use", "id": "b", "name": "Bash", "input": { "command": "ls" } });
+    parser.line(&message(Some("a"), "m2", call));
+    let nested = json!({
+        "type": "system",
+        "subtype": "task_started",
+        "tool_use_id": "b",
+        "task_type": "local_bash",
+        "is_backgrounded": true,
+    });
+    parser.line(&nested.to_string());
+    assert!(background_ends(&parser.line(&ended("b")).outputs).is_empty());
+
+    let outputs = parser.line(&ended("a")).outputs;
+    let [(item, end)] = background_ends(&outputs)[..] else {
+        panic!("{outputs:?}");
+    };
+    assert_eq!(item.turn_id, parser.turn.as_ref().map(|turn| turn.id));
+    assert_eq!((end.tool, end.duration_ms), (ToolKind::Task, Some(2000)));
+    assert_eq!(end.label, "Agent");
+    assert!(background_ends(&parser.line(&ended("a")).outputs).is_empty());
+}
+
 fn delegating(background: bool) -> Parser {
     let mut parser = Parser::new(SessionId::generate(), None);
     let call =
@@ -533,6 +623,7 @@ fn delegating(background: bool) -> Parser {
         "type": "system",
         "subtype": "task_started",
         "tool_use_id": "a",
+        "task_type": "local_agent",
         "is_backgrounded": background,
     });
     parser.line(&started.to_string());
@@ -583,7 +674,11 @@ fn the_turns_end_stops_only_what_it_waited_for() {
     });
     assert_eq!(
         labels(&parser.line(&stopped.to_string()).outputs),
-        ["subagent tool Bash Interrupted", "subagent Interrupted"]
+        [
+            "subagent tool Bash Interrupted",
+            "subagent Interrupted",
+            "completed background Interrupted"
+        ]
     );
 }
 

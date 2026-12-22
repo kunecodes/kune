@@ -44,6 +44,7 @@ const COMPACT: Fixture = fixture!("compact");
 const QUESTION: Fixture = fixture!("question");
 const REVIEW: Fixture = fixture!("review");
 const SUBAGENT: Fixture = fixture!("subagent");
+const BACKGROUND: Fixture = fixture!("background");
 
 // The recordings ran here.
 const CWD: &str = "C:\\repo";
@@ -271,6 +272,7 @@ fn labels(outputs: &[HarnessOutput]) -> Vec<String> {
             ItemKind::ToolCall(_) => "tool",
             ItemKind::Error { .. } => "error",
             ItemKind::Compaction(_) => "compaction",
+            ItemKind::BackgroundEnded(_) => "background",
             ItemKind::Handoff(_) | ItemKind::Unknown => "unknown",
         }
     }
@@ -1608,6 +1610,99 @@ fn an_interrupt_stops_the_commands_still_running() {
         interrupted[1]["params"],
         json!({"threadId": "t1", "processId": "p2"})
     );
+}
+
+fn background_ends(outputs: &[HarnessOutput]) -> Vec<(&Item, &BackgroundEnded)> {
+    (outputs.iter())
+        .filter_map(|output| match output {
+            HarnessOutput::Event(ThreadEvent::ItemCompleted(item)) => match &item.kind {
+                ItemKind::BackgroundEnded(ended) => Some((item, ended)),
+                _ => None,
+            },
+            _ => None,
+        })
+        .collect()
+}
+
+#[test]
+fn commands_that_outlive_their_turn_end_without_another() {
+    let replay = replay(&BACKGROUND);
+    assert_eq!(replay.state.active_turn, None);
+    let labels = labels(&replay.outputs);
+    let turn_end = labels.iter().position(|l| l == "turn_completed Completed");
+    assert_eq!(
+        labels[turn_end.unwrap() + 1..],
+        [
+            "completed tool",
+            "completed background",
+            "completed tool Failed",
+            "completed background Failed",
+        ]
+    );
+    let ends: Vec<_> = (background_ends(&replay.outputs).into_iter())
+        .map(|(item, ended)| (item.turn_id, ended.label.as_str(), ended.exit_code))
+        .collect();
+    assert_eq!(
+        ends,
+        [
+            (None, "sleep 25; echo built", None),
+            (None, "sleep 28; exit 3", Some(3)),
+        ]
+    );
+    let calls = tool_calls(&replay);
+    assert_eq!(calls.len(), 2, "each keeps its row");
+    assert_eq!(calls[0].0.output.as_deref().map(str::trim), Some("built"));
+    assert_eq!(calls[1].1, ItemStatus::Failed);
+}
+
+#[test]
+fn commands_stopped_with_their_turn_end_in_silence() {
+    let mut parser = running(RunConfig::default());
+    let command = |method: &str, status: &str| {
+        line(
+            json!({ "method": method, "params": { "threadId": "t1", "item": {
+            "type": "commandExecution",
+            "id": "e9",
+            "command": "sleep 100",
+            "processId": "p9",
+            "status": status,
+            "commandActions": [],
+        } } }),
+        )
+    };
+    parser.line(&command("item/started", "inProgress"));
+    parser.interrupt();
+    end_turn(&mut parser);
+    let late = parser.line(&command("item/completed", "failed"));
+    assert!(late.outputs.is_empty(), "{:?}", late.outputs);
+}
+
+#[test]
+fn a_subagent_tells_of_its_end_once_its_turn_is_over() {
+    let end = |parser: &mut Parser| {
+        let turn = json!({ "id": "v1", "status": "completed" });
+        let params = json!({ "threadId": "t2", "turn": turn });
+        let ended = json!({ "method": "turn/completed", "params": params });
+        parser.line(&line(ended)).outputs
+    };
+    assert!(background_ends(&end(&mut spawning())).is_empty());
+
+    let mut parser = spawning();
+    end_turn(&mut parser);
+    let outputs = end(&mut parser);
+    let [(item, ended)] = background_ends(&outputs)[..] else {
+        panic!("{outputs:?}");
+    };
+    assert_eq!((item.turn_id, item.status), (None, ItemStatus::Completed));
+    assert_eq!(
+        (ended.label.as_str(), ended.tool),
+        ("Find the bug", ToolKind::Task)
+    );
+
+    let mut parser = spawning();
+    parser.interrupt();
+    end_turn(&mut parser);
+    assert!(background_ends(&end(&mut parser)).is_empty());
 }
 
 #[test]

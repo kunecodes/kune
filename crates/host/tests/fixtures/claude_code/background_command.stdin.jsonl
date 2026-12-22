@@ -1,0 +1,1 @@
+{"type":"user","message":{"role":"user","content":[{"type":"text","text":"Make two Bash tool calls in one message, both with run_in_background true: command `sleep 6; echo built` with description 'Build the app', and command `sleep 12; exit 3` with description 'Run the tests'. Then reply 'started' and end your turn without waiting. When told one finished, reply 'ok'."}]}}

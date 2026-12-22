@@ -134,16 +134,24 @@ pub(crate) fn blocks(
         match turn.filter(|turn| Some(*turn) != active) {
             Some(turn) => {
                 let kept = |item: &Item| stays_in_view(item, working);
-                finished_turn(items, start..end, turn, open, &shown, &kept, &mut blocks);
-                footer(items, start..end, turn, &mut blocks);
-                let last = &items[end - 1];
+                // Something can end while the answer is written; that goes under the answer.
+                let after = (start..end)
+                    .rev()
+                    .take_while(|&ix| matches!(items[ix].kind, ItemKind::BackgroundEnded(_)))
+                    .last()
+                    .filter(|&ix| ix > start)
+                    .unwrap_or(end);
+                finished_turn(items, start..after, turn, open, &shown, &kept, &mut blocks);
+                footer(items, start..after, turn, &mut blocks);
+                let last = &items[after - 1];
                 let stopped = last.status == ItemStatus::Interrupted;
                 let stopped_answer =
                     stopped && matches!(last.kind, ItemKind::AssistantMessage { .. });
                 let stopped_compaction = stopped && matches!(last.kind, ItemKind::Compaction(_));
                 if stopped_answer || (interrupted.contains(&turn) && !stopped_compaction) {
-                    blocks.push(Block::Interrupted(end));
+                    blocks.push(Block::Interrupted(after));
                 }
+                runs(items, after..end, &shown, &mut blocks);
             }
             None => runs(items, start..end, &shown, &mut blocks),
         }
@@ -646,6 +654,38 @@ mod tests {
                 Block::Worked { turn, items: 2..3 },
                 Block::Item(3),
                 Block::Footer { turn, answer: 3..4 },
+            ]
+        );
+    }
+
+    #[test]
+    fn a_background_end_goes_under_the_answer_it_came_during() {
+        let turn = TurnId::generate();
+        let ended = |turn| {
+            let kind = ItemKind::BackgroundEnded(protocol::BackgroundEnded {
+                label: "Run the tests".into(),
+                tool: Shell,
+                exit_code: None,
+                duration_ms: None,
+            });
+            item(turn, Done, kind)
+        };
+        let items = vec![
+            user(turn),
+            tool(turn, Read, Done),
+            answer(turn),
+            ended(Some(turn)),
+            ended(None),
+        ];
+        assert_eq!(
+            blocks(&items, None, &HashSet::new(), &HashSet::new(), true),
+            [
+                Block::Item(0),
+                Block::Worked { turn, items: 1..2 },
+                Block::Item(2),
+                Block::Footer { turn, answer: 2..3 },
+                Block::Item(3),
+                Block::Item(4),
             ]
         );
     }

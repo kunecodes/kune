@@ -58,12 +58,7 @@ impl Subagents {
         }
     }
 
-    pub fn finished(&mut self, tool_use_id: &str, status: &str, actions: &mut Actions) {
-        let status = match status {
-            "completed" => ItemStatus::Completed,
-            "stopped" | "killed" | "cancelled" => ItemStatus::Interrupted,
-            _ => ItemStatus::Failed,
-        };
+    pub fn finished(&mut self, tool_use_id: &str, status: ItemStatus, actions: &mut Actions) {
         if let Some(delegated) = self.calls.get_mut(tool_use_id) {
             delegated.finish(status, actions);
         }
@@ -217,6 +212,15 @@ impl Delegated {
     fn emit(&self, item: Item, actions: &mut Actions) {
         let call = self.call;
         actions.event(ThreadEvent::SubagentItem { call, item });
+    }
+}
+
+// How a task ended, from its `task_notification`.
+pub(super) fn task_status(status: &str) -> ItemStatus {
+    match status {
+        "completed" => ItemStatus::Completed,
+        "stopped" | "killed" | "cancelled" => ItemStatus::Interrupted,
+        _ => ItemStatus::Failed,
     }
 }
 

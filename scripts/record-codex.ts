@@ -305,6 +305,23 @@ const scenarios: Scenario[] = [
     },
   },
   {
+    name: "background",
+    async run({ s, cwd }) {
+      let ended = 0;
+      const both = s.waitFor(
+        (m) => m.method === "item/completed" && m.params.item.type === "commandExecution" && ++ended === 2,
+        "both commands",
+      );
+      const thread = await startThread(s, cwd, { sandbox: "danger-full-access" });
+      await turn(s, thread, [
+        text(
+          "Start two commands with your exec tool, each as its own call with a yield time of 1 second so it keeps running in the background: `sleep 25; echo built` and `sleep 28; exit 3`. Don't wait for them or poll them. Then reply with exactly: started",
+        ),
+      ]);
+      await both;
+    },
+  },
+  {
     name: "compact",
     async run({ s, cwd }) {
       const thread = await startThread(s, cwd);

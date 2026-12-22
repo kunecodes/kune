@@ -5,9 +5,9 @@ use std::{
 };
 
 use protocol::{
-    Access, Approval, ApprovalDecision, ApprovalId, Compaction, CompactionTrigger, ContentBlock,
-    ContextUsage, Item, ItemId, ItemKind, ItemStatus, Question, RunConfig, SessionId, ThreadDelta,
-    ThreadEvent, Timestamp, ToolCall, TurnId, TurnOutcome, Usage,
+    Access, Approval, ApprovalDecision, ApprovalId, BackgroundEnded, Compaction, CompactionTrigger,
+    ContentBlock, ContextUsage, Item, ItemId, ItemKind, ItemStatus, Question, RunConfig, SessionId,
+    ThreadDelta, ThreadEvent, Timestamp, ToolCall, ToolKind, TurnId, TurnOutcome, Usage,
 };
 use serde_json::{Value, json};
 use tokio::sync::oneshot;
@@ -82,6 +82,15 @@ pub(super) struct Parser {
     // Codex's ID of the last turn, if it got one.
     last_turn: Option<String>,
     children: Vec<Child>,
+    // Commands that outlived their turn, by Codex's item ID.
+    background: HashMap<String, Background>,
+}
+
+struct Background {
+    // The call, as its turn's end left it.
+    item: Item,
+    // Its turn was interrupted, and it was stopped with it.
+    stopped: bool,
 }
 
 enum Queued {
@@ -232,6 +241,7 @@ impl Parser {
             completed: None,
             last_turn: None,
             children: Vec::new(),
+            background: HashMap::new(),
         }
     }
 
@@ -971,6 +981,9 @@ impl Parser {
         let Some(codex_id) = item["id"].as_str() else {
             return;
         };
+        if let Some(background) = self.background.remove(codex_id) {
+            return self.background_ended(background, item, actions);
+        }
         if let Some(calls) = tools::calls(item) {
             self.turn(actions).processes.remove(codex_id);
             self.tools_completed(codex_id, calls, actions);
@@ -1023,6 +1036,50 @@ impl Parser {
             _ => return,
         };
         self.complete(codex_id, ItemStatus::Completed, kind, actions);
+    }
+
+    // The command's turn is over, so its call is completed again where it is.
+    fn background_ended(&mut self, background: Background, item: &Value, actions: &mut Actions) {
+        let Background {
+            item: call,
+            stopped,
+        } = background;
+        if stopped {
+            return;
+        }
+        let ended = tools::calls(item).and_then(|calls| calls.into_iter().next());
+        let Some(tools::Call {
+            call: mut ended,
+            status,
+            ..
+        }) = ended
+        else {
+            return;
+        };
+        if let (None, ItemKind::ToolCall(call)) = (&ended.output, &call.kind) {
+            ended.output.clone_from(&call.output);
+        }
+        let command = ended.input["command"].as_str().unwrap_or_default().trim();
+        let kind = ItemKind::BackgroundEnded(BackgroundEnded {
+            label: command.lines().next().unwrap_or(&ended.title).to_owned(),
+            tool: ToolKind::Shell,
+            exit_code: (item["exitCode"].as_i64())
+                .filter(|_| status == ItemStatus::Failed)
+                .and_then(|code| code.try_into().ok()),
+            duration_ms: item["durationMs"].as_u64(),
+        });
+        actions.event(ThreadEvent::ItemCompleted(Item {
+            status,
+            kind: ItemKind::ToolCall(ended),
+            ..call
+        }));
+        self.report_background(status, kind, actions);
+    }
+
+    fn report_background(&self, status: ItemStatus, kind: ItemKind, actions: &mut Actions) {
+        let turn_id = self.turn.as_ref().map(|turn| turn.id);
+        let item = Item::new(self.session_id, turn_id, status, kind);
+        actions.event(ThreadEvent::ItemCompleted(item));
     }
 
     // A call keeps the output it streamed when the item doesn't repeat it. Parts the
@@ -1231,11 +1288,35 @@ impl Parser {
             TurnOutcome::Interrupted => ItemStatus::Interrupted,
             _ => ItemStatus::Failed,
         };
+        let interrupted = outcome == TurnOutcome::Interrupted;
         for item in turn.open {
-            actions.event(ThreadEvent::ItemCompleted(Item {
-                status: leftover,
+            let command = (turn.processes.keys())
+                .find(|codex_id| turn.items.get(*codex_id) == Some(&item.id));
+            let Some(codex_id) = command else {
+                actions.event(ThreadEvent::ItemCompleted(Item {
+                    status: leftover,
+                    ..item
+                }));
+                continue;
+            };
+            let item = Item {
+                status: match outcome {
+                    TurnOutcome::Completed => ItemStatus::Completed,
+                    _ => leftover,
+                },
+                // Kept when it ends, or its turn would seem to have taken as long.
+                completed_at: Some(Timestamp::now()),
                 ..item
-            }));
+            };
+            actions.event(ThreadEvent::ItemCompleted(item.clone()));
+            let background = Background {
+                item,
+                stopped: interrupted,
+            };
+            self.background.insert(codex_id.clone(), background);
+        }
+        if interrupted {
+            self.children_stopped(turn.id);
         }
         if let Some(message) = error.filter(|_| outcome == TurnOutcome::Failed) {
             let kind = ItemKind::Error { message };

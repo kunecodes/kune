@@ -14,9 +14,9 @@ use gpui::{
 use link_preview::LinkPreview;
 use markdown::{Embeds, ImageLink, Markdown, MarkdownStyle, render_markdown_in};
 use protocol::{
-    Attachment, Compaction, ContentBlock, EndReason, Handoff, HandoffReason, HarnessId,
-    HarnessInfo, Item, ItemId, ItemKind, ItemStatus, Session, SubagentState, Timestamp, ToolCall,
-    ToolKind, TurnId,
+    Attachment, BackgroundEnded, Compaction, ContentBlock, EndReason, Handoff, HandoffReason,
+    HarnessId, HarnessInfo, Item, ItemId, ItemKind, ItemStatus, Session, SubagentState, Timestamp,
+    ToolCall, ToolKind, TurnId,
 };
 use settings::{Settings, TimeFormat};
 use theme::ActiveTheme;
@@ -56,6 +56,7 @@ const CARD_HEIGHT: Pixels = px(200.);
 const SLOW_MS: i64 = 3000;
 const FILES_SHOWN: usize = 3;
 const SOURCE_CHARS: usize = 32;
+const BACKGROUND_CHARS: usize = 48;
 const HANDOFF: &str = "Context handoff";
 
 /// What the rows read besides their own item: the thread around them.
@@ -204,6 +205,7 @@ pub(crate) fn render_block(
                 ItemKind::Error { message } => error_banner(message, cx),
                 ItemKind::Compaction(compaction) => compaction_marker(item, compaction),
                 ItemKind::Handoff(handoff) => handoff_marker(item, handoff, timeline),
+                ItemKind::BackgroundEnded(ended) => background_marker(item, ended, timeline),
                 ItemKind::Unknown => div().into_any_element(),
             }
         }
@@ -269,6 +271,33 @@ fn compaction_marker(item: &Item, compaction: &Compaction) -> AnyElement {
         }
     }
     timeline_marker(divider)
+}
+
+fn background_marker(item: &Item, ended: &BackgroundEnded, timeline: &Timeline) -> AnyElement {
+    let label = shorten(&ended.label, BACKGROUND_CHARS);
+    let how = match item.status {
+        ItemStatus::Failed => "failed",
+        ItemStatus::Interrupted => "stopped",
+        _ => "finished",
+    };
+    let mut divider = LabeledDivider::new(
+        format!("background-{}", item.id),
+        format!("{label} {how}").trim_start().to_owned(),
+    )
+    .icon(tool_icon(ended.tool));
+    if item.status == ItemStatus::Failed {
+        divider = divider.icon_color(Color::Danger);
+    }
+    if let Some(code) = ended.exit_code {
+        divider = divider.detail(format!("exit code {code}"));
+    }
+    if let Some(ms) = ended.duration_ms.filter(|_| timeline.elapsed) {
+        divider = divider.detail(tools::duration(ms as i64));
+    }
+    div()
+        .debug_selector(|| "background-ended".into())
+        .child(timeline_marker(divider))
+        .into_any_element()
 }
 
 fn handoff_marker(item: &Item, handoff: &Handoff, timeline: &Timeline) -> AnyElement {

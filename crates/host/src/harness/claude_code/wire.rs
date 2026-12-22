@@ -10,7 +10,7 @@ use crate::secrets;
 #[derive(Debug, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub(super) enum Line {
-    System(System),
+    System(Box<System>),
     StreamEvent {
         event: StreamEvent,
         #[serde(default)]
@@ -74,6 +74,18 @@ pub(super) struct System {
     pub tool_use_id: Option<String>,
     #[serde(default)]
     pub is_backgrounded: bool,
+    #[serde(default)]
+    pub task_type: Option<String>,
+    #[serde(default)]
+    pub description: Option<String>,
+    // How it ended, in words; a failed command's has its exit code.
+    #[serde(default)]
+    pub summary: Option<String>,
+    // A command's; a subagent's is in its `usage`.
+    #[serde(default)]
+    pub duration_ms: Option<u64>,
+    #[serde(default)]
+    pub usage: Value,
 }
 
 #[derive(Debug, Default, Deserialize)]

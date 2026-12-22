@@ -132,6 +132,13 @@ With `take_back`, a turn interrupted before the agent answered is undone: `Owner
 
 It arrives on the same connection as the thread's: from Claude Code as lines with a `parent_tool_use_id` (`Subagents`), from Codex as notifications for another Codex thread, read by a nested `Parser` (`Child`). Both report `SubagentUpdated` and `SubagentItem`, which name the call that started it. `Owner::emit` cuts long tool output with `subagent::cut_output`.
 
+### Background work
+
+A command or subagent that outlives what started it ends with an `ItemKind::BackgroundEnded`, in the running turn or, with none, outside any. Only the thread's own agent's work gets one, not what its subagents start.
+
+- Claude Code: `task_started` with `is_backgrounded` (`Parser::background_started`), then its `task_notification` (`background_ended`). Claude starts a turn by itself right after.
+- Codex: a command still running at its turn's end is completed there and kept in `Parser::background`; its `item/completed` comes after the turn, completes the same call again and adds the end. A subagent's comes from `child_notification`, once the turn that set it to work (`Child::turn`) is over. What an interrupt stopped ends in silence. Codex starts no turn for it.
+
 ### A worktree
 
 - `CreateThread` with `worktree` is a `Checkout::New`: under `worktrees::lock`, `worktrees::create` picks a branch and folder, runs `git::add_worktree` and copies the ignored files asked for. If the thread can't be stored, `undo`.
@@ -285,6 +292,7 @@ One `claude -p` stream-json process per session.
 - It compacts a fixed margin short of its auto-compact window, so the window passed is that much past the point picked.
 - How long the prompt cache lasts is only in calls that add to it; ones that only read it renew it for as long.
 - Background subagents outlive the turn, so their end comes as a `task_notification`, not with their call's result.
+- Every command and subagent sends `task_started` and `task_notification`, subagents' own ones too, without a `parent_tool_use_id`. A foreground command that runs into its timeout goes on in the background, with `is_backgrounded` set.
 - The latest version comes from the release channel `claude update` follows (`autoUpdatesChannel`), so both agree.
 - The limits come from the undocumented `get_usage` control request, which needs no turn and costs nothing. `skip_behaviors` leaves out an analysis of the user's sessions. The `rate_limit_event`s of a session don't say how much is used.
 - Suggestions need `CLAUDE_CODE_ENABLE_PROMPT_SUGGESTION=true`, or Claude may leave them out.
@@ -299,6 +307,7 @@ One `codex app-server` per session: JSON-RPC lines without the `"jsonrpc"` field
 - Short of full access it runs in the user's own sandbox. On Windows that's another user, so `git` there fails with "dubious ownership"; left alone, since trusting a folder is the user's choice. Full access isn't `never`, which would have Codex refuse MCP elicitations.
 - Auto-compaction can't be turned off, and its limit is capped at 90% of the model's window.
 - It refuses `turn/interrupt` before `turn/started`, and interrupting leaves commands running, so they're terminated too.
+- A command's `item/completed` can come after its turn, or in a later one: don't open a turn for it, as nothing would end that. Codex doesn't say which commands the agent stopped waiting for while the turn still runs, and one that was terminated is `failed` with exit code -1.
 - A handoff's history goes in front of the message's text, or through `thread/inject_items` before a command, which takes no text.
 - Any error to `thread/resume` or `thread/fork` counts as the conversation being gone.
 - The app-server runs no slash commands; `commands.rs` maps `/compact`, `/review` and `/init`.

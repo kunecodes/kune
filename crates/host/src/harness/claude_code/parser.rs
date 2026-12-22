@@ -1,14 +1,14 @@
 use std::collections::{HashMap, HashSet};
 
 use protocol::{
-    Access, Approval, ApprovalDecision, ApprovalId, Compaction, CompactionTrigger, ContentBlock,
-    ContextUsage, Item, ItemId, ItemKind, ItemStatus, Question, SessionId, ThreadDelta,
-    ThreadEvent, Timestamp, ToolCall, ToolKind, TurnId, TurnOutcome, Usage,
+    Access, Approval, ApprovalDecision, ApprovalId, BackgroundEnded, Compaction, CompactionTrigger,
+    ContentBlock, ContextUsage, Item, ItemId, ItemKind, ItemStatus, Question, SessionId,
+    ThreadDelta, ThreadEvent, Timestamp, ToolCall, ToolKind, TurnId, TurnOutcome, Usage,
 };
 use serde_json::{Value, json};
 
 use super::{
-    subagents::{Subagents, delegates},
+    subagents::{Subagents, delegates, task_status},
     wire::{self, Block, BlockDelta, ControlRequest, Line, ResultLine, StreamEvent, UserBlock},
 };
 use crate::harness::{
@@ -46,6 +46,14 @@ pub(super) struct Parser {
     // The last turn, if it ran to its end: what a suggestion follows.
     completed: Option<TurnId>,
     subagents: Subagents,
+    // What the agent itself started in the background, by tool use ID.
+    background: HashMap<String, Background>,
+}
+
+struct Background {
+    label: String,
+    tool: ToolKind,
+    running: bool,
 }
 
 struct Steer {
@@ -100,6 +108,7 @@ impl Parser {
             steers: Vec::new(),
             completed: None,
             subagents: Subagents::new(session_id),
+            background: HashMap::new(),
         }
     }
 
@@ -253,7 +262,7 @@ impl Parser {
             }
         };
         match parsed {
-            Line::System(system) => self.system(system, &mut actions),
+            Line::System(system) => self.system(*system, &mut actions),
             // Subagents' messages come whole (`--forward-subagent-text`).
             Line::StreamEvent {
                 parent_tool_use_id: Some(_),
@@ -321,17 +330,75 @@ impl Parser {
             }
             "compact_boundary" => self.finish_compaction(system.compact_metadata, actions),
             "task_started" => {
-                if let Some(id) = system.tool_use_id {
-                    (self.subagents).started(&id, system.is_backgrounded, actions);
+                if let Some(id) = &system.tool_use_id {
+                    (self.subagents).started(id, system.is_backgrounded, actions);
+                    self.background_started(id, &system);
                 }
             }
             "task_notification" => {
-                if let (Some(id), Some(status)) = (system.tool_use_id, system.status) {
-                    self.subagents.finished(&id, &status, actions);
+                if let (Some(id), Some(status)) = (&system.tool_use_id, &system.status) {
+                    let status = task_status(status);
+                    self.subagents.finished(id, status, actions);
+                    self.background_ended(id, status, &system, actions);
                 }
             }
             _ => {}
         }
+    }
+
+    // Subagents' own tasks come the same way, so only calls of the running turn count.
+    fn background_started(&mut self, tool_use_id: &str, system: &wire::System) {
+        if let Some(background) = self.background.get_mut(tool_use_id) {
+            background.running = system.is_backgrounded;
+            return;
+        }
+        let tool = match system.task_type.as_deref() {
+            Some("local_bash") => ToolKind::Shell,
+            Some("local_agent") => ToolKind::Task,
+            _ => return,
+        };
+        let Some(turn) = self.turn.as_ref().filter(|_| system.is_backgrounded) else {
+            return;
+        };
+        let Some(item_id) = turn.tools.get(tool_use_id) else {
+            return;
+        };
+        let title =
+            (turn.open.iter().find(|item| item.id == *item_id)).and_then(|item| match &item.kind {
+                ItemKind::ToolCall(call) => Some(call.title.as_str()),
+                _ => None,
+            });
+        let said = system.description.as_deref().and_then(first_line);
+        let background = Background {
+            label: said.or(title).unwrap_or_default().to_owned(),
+            tool,
+            running: true,
+        };
+        (self.background).insert(tool_use_id.to_owned(), background);
+    }
+
+    fn background_ended(
+        &mut self,
+        tool_use_id: &str,
+        status: ItemStatus,
+        system: &wire::System,
+        actions: &mut Actions,
+    ) {
+        let Some(background) = (self.background.get_mut(tool_use_id)).filter(|b| b.running) else {
+            return;
+        };
+        background.running = false;
+        let kind = ItemKind::BackgroundEnded(BackgroundEnded {
+            label: background.label.clone(),
+            tool: background.tool,
+            exit_code: (system.summary.as_deref())
+                .filter(|_| status == ItemStatus::Failed && background.tool == ToolKind::Shell)
+                .and_then(|summary| summary.rsplit_once("exit code ")?.1.parse().ok()),
+            duration_ms: (system.duration_ms).or_else(|| system.usage["duration_ms"].as_u64()),
+        });
+        let turn_id = self.turn.as_ref().map(|turn| turn.id);
+        let item = Item::new(self.session_id, turn_id, status, kind);
+        actions.event(ThreadEvent::ItemCompleted(item));
     }
 
     fn start_compaction(&mut self, actions: &mut Actions) {
@@ -906,9 +973,12 @@ pub(super) fn tool_title(name: &str, input: &Value) -> String {
     };
     input[field]
         .as_str()
-        .and_then(|value| value.lines().next())
-        .filter(|line| !line.trim().is_empty())
+        .and_then(first_line)
         .map_or_else(|| name.to_owned(), str::to_owned)
+}
+
+fn first_line(text: &str) -> Option<&str> {
+    text.lines().next().filter(|line| !line.trim().is_empty())
 }
 
 #[cfg(test)]

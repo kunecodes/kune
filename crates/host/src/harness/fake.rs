@@ -7,10 +7,10 @@ use std::{
 };
 
 use protocol::{
-    Access, Approval, ApprovalDecision, ApprovalId, ContentBlock, ContextUsage, EndReason,
-    HarnessAccount, HarnessId, HarnessInfo, HarnessStatus, Item, ItemId, ItemKind, ItemStatus,
-    SessionId, Skill, Subagent, ThreadDelta, ThreadEvent, Timestamp, ToolCall, ToolKind, TurnId,
-    TurnOutcome, Usage, UsageLimit,
+    Access, Approval, ApprovalDecision, ApprovalId, BackgroundEnded, ContentBlock, ContextUsage,
+    EndReason, HarnessAccount, HarnessId, HarnessInfo, HarnessStatus, Item, ItemId, ItemKind,
+    ItemStatus, SessionId, Skill, Subagent, ThreadDelta, ThreadEvent, Timestamp, ToolCall,
+    ToolKind, TurnId, TurnOutcome, Usage, UsageLimit,
 };
 use serde_json::{Value, json};
 use tokio::sync::{mpsc, oneshot};
@@ -30,6 +30,7 @@ pub struct FakeHarness {
     ask: bool,
     calls: Vec<ToolCall>,
     subagent: Option<Vec<ItemKind>>,
+    background: Option<(ItemStatus, BackgroundEnded)>,
     ignore_stop: bool,
     fail_updates: bool,
     usage: Vec<UsageLimit>,
@@ -149,6 +150,7 @@ impl FakeHarness {
             ask: false,
             calls: Vec::new(),
             subagent: None,
+            background: None,
             ignore_stop: false,
             fail_updates: false,
             usage: Vec::new(),
@@ -214,6 +216,12 @@ impl FakeHarness {
     // `holding`, it works on until the interrupt.
     pub fn delegating(mut self, items: Vec<ItemKind>) -> Self {
         self.subagent = Some(items);
+        self
+    }
+
+    // Each turn leaves something in the background, which ends like this right after it.
+    pub fn leaving(mut self, status: ItemStatus, ended: BackgroundEnded) -> Self {
+        self.background = Some((status, ended));
         self
     }
 
@@ -299,6 +307,7 @@ impl Harness for FakeHarness {
             ask: self.ask,
             calls: self.calls.clone(),
             subagent: self.subagent.clone(),
+            background: self.background.clone(),
             access: options.config.access,
             context_used: 0,
             context: self.context,
@@ -422,6 +431,7 @@ struct Script {
     ask: bool,
     calls: Vec<ToolCall>,
     subagent: Option<Vec<ItemKind>>,
+    background: Option<(ItemStatus, BackgroundEnded)>,
     access: Option<Access>,
     context_used: u64,
     context: Option<(u64, Duration)>,
@@ -614,6 +624,11 @@ impl Script {
             at: Timestamp::now(),
         })
         .await?;
+        if let Some((status, ended)) = self.background.clone() {
+            let kind = ItemKind::BackgroundEnded(ended);
+            let item = Item::new(self.session_id, None, status, kind);
+            self.event(ThreadEvent::ItemCompleted(item)).await?;
+        }
         match self.suggestion.clone() {
             Some(text) if outcome == TurnOutcome::Completed => {
                 self.event(ThreadEvent::PromptSuggested { turn_id, text })
