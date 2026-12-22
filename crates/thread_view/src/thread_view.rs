@@ -46,9 +46,7 @@ use ui::{
 
 use crate::{
     AcceptSuggestion, AllowApproval, AllowApprovalForSession, CONTEXT, CycleAccess, DenyApproval,
-    Interrupt, StopSession,
-    access::{self, Flip},
-    action,
+    Interrupt, StopSession, access, action,
     arrival::{self, Arrivals, CardMotion},
     attachments::{self, ImageRef, Pending, PendingState, Thumbnail, Thumbnails},
     blocks::{self, Block, Fold, Folds},
@@ -394,7 +392,6 @@ pub struct ThreadView {
     shelf_top: Rc<Cell<Pixels>>,
     drafts: Entity<Drafts>,
     shape: Shape,
-    access_flip: Flip,
     folds: Folds,
     // The list's rows, derived from the store's items; the list holds one entry per block.
     blocks: Vec<Block>,
@@ -703,7 +700,6 @@ impl ThreadView {
             shelf_top: Rc::default(),
             drafts,
             shape: Shape::default(),
-            access_flip: Flip::default(),
             folds: Folds::new(cx.settings().expand_tool_calls),
             blocks: Vec::new(),
             dirty: None,
@@ -3567,21 +3563,15 @@ impl ThreadView {
         Some((host.harness(&harness)?.clone(), config.clone()))
     }
 
-    fn access_trigger(
-        &mut self,
-        radius: Pixels,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> Option<AnyElement> {
+    fn access_trigger(&self, radius: Pixels, cx: &mut Context<Self>) -> Option<AnyElement> {
         let (harness, config) = self.harness_config(cx)?;
         let current = harness.fit(&config).access?;
         let next = access::next(&access::levels(&harness), current);
-        let progress = self.access_flip.progress(current, window, cx);
         let keys = keymap::keys_for(&CycleAccess, cx);
         let on_click = cx.listener(|this, _, _, cx| {
             this.cycle_access(cx);
         });
-        let trigger = access::trigger(current, next, progress, radius, keys, on_click, cx);
+        let trigger = access::trigger(current, next, radius, keys, on_click, cx);
         Some(trigger.into_any_element())
     }
 
@@ -4206,7 +4196,7 @@ impl ThreadView {
                             .child((self.arrivals).card_frame(shelf, motion, composer::SHELF_TUCK)),
                     )
                     .child(composer)
-                    .child(self.composer_footer(window, cx)),
+                    .child(self.composer_footer(cx)),
             )
             .children(self.error.clone().map(|error| {
                 div()
@@ -4216,12 +4206,12 @@ impl ThreadView {
             .children(self.unconfirmed_notice(cx))
     }
 
-    fn composer_footer(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Div {
+    fn composer_footer(&mut self, cx: &mut Context<Self>) -> Div {
         let context = (self.store())
             .and_then(|store| store.read(cx).context())
             .map(context::meter);
         let picker = self.model_picker(px(8.), cx);
-        let access = self.access_trigger(px(8.), window, cx);
+        let access = self.access_trigger(px(8.), cx);
         div()
             .flex()
             .flex_wrap()

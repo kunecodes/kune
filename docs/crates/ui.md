@@ -30,6 +30,7 @@ Only `TextInput` is an entity, and `TextSelection` a handle: the view keeps thos
 | An agent working or waiting | `MarkSpinner` | |
 | A line of text for something in progress | `Shimmer` | |
 | A share of something | `ProgressRing` | |
+| A short value that changes in place | `Roll` | |
 | Text the user can select | `TextSelection` | `Text`, which can't be selected |
 
 ## Text, icons, labels
@@ -214,6 +215,7 @@ The scrollbar also eases the mouse wheel, so elements without one scroll in jump
 
 - `Presence` (`animation.rs`): how far something is shown, for what must animate out too. Keep it in the view's state, call `step` each render, stop rendering at 0. `snap` skips the animation. `slide` offsets a `Placement` by it; `inert` stops a closing element from taking clicks. Call site: `crates/project_picker/src/lib.rs`.
 - `Glide` (`glide.rs`): moves its child to its new place when layout changes (reordered rows). Needs an ID that follows the item, not its index. `.animate(false)` while dragging or scrolling. Call sites: `crates/sidebar/src/sidebar.rs`, `crates/workspace/src/tab_bar.rs`.
+- `Roll`, `IconSwap` (`roll.rs`): a word that rolls to its next value, up or down by rank (always up if the rank stays the same, for one that cycles), and an icon that swaps for the next. Both remember by ID what they last showed, so they animate whatever changed it. A `Roll` that can go empty must stay rendered, or it can't roll away; `.lead` is its gap, which goes with it. Call sites: `slim_chip` in `crates/model_picker/src/lib.rs`, `crates/thread_view/src/access.rs`.
 - `FrameClock` (`frame_clock.rs`): a clock that advances a limited step per frame, so a slow frame doesn't skip the motion. Call `tick` once a frame, `now` after. Call sites: `crates/sidebar/src/list.rs`, `crates/thread_view/src/arrival.rs`.
 - Repeating animations use GPUI's shared clock, so they move in step.
 - Everything must be still under `cx.reduce_motion()`.

@@ -1,17 +1,12 @@
-use std::time::{Duration, Instant};
-
 use gpui::{
     App, ClickEvent, InteractiveElement, IntoElement, ParentElement, Pixels, SharedString,
-    StatefulInteractiveElement, Styled, Window, div, ease_out_quint, prelude::FluentBuilder, px,
+    StatefulInteractiveElement, Styled, Window, div, prelude::FluentBuilder, px,
 };
 use protocol::{Access, HarnessInfo};
 use theme::ActiveTheme;
-use ui::{Icon, IconName, IconSize, Side, Tooltip, TooltipExt};
+use ui::{Icon, IconName, IconSize, IconSwap, Roll, Side, Tooltip, TooltipExt};
 
 use crate::composer::CONTROL;
-
-const FLIP: Duration = Duration::from_millis(220);
-const RISE: Pixels = px(6.);
 
 pub(crate) fn label(access: Access) -> &'static str {
     match access {
@@ -46,41 +41,9 @@ pub(crate) fn next(levels: &[Access], current: Access) -> Option<Access> {
     Some(levels[ix.map_or(0, |ix| (ix + 1) % levels.len())])
 }
 
-// The access last drawn and when it changed, so a new one rises into place whatever changed it.
-#[derive(Default)]
-pub(crate) struct Flip {
-    shown: Option<Access>,
-    since: Option<Instant>,
-}
-
-impl Flip {
-    // 0 when the access just changed, 1 once it has settled.
-    pub(crate) fn progress(&mut self, access: Access, window: &mut Window, cx: &App) -> f32 {
-        let now = Instant::now();
-        if self
-            .shown
-            .replace(access)
-            .is_some_and(|shown| shown != access)
-        {
-            self.since = Some(now);
-        }
-        let Some(since) = self.since.filter(|_| !cx.reduce_motion()) else {
-            return 1.;
-        };
-        let t = now.duration_since(since).as_secs_f32() / FLIP.as_secs_f32();
-        if t >= 1. {
-            self.since = None;
-            return 1.;
-        }
-        window.request_animation_frame();
-        ease_out_quint()(t)
-    }
-}
-
 pub(crate) fn trigger(
     access: Access,
     next: Option<Access>,
-    progress: f32,
     radius: Pixels,
     keys: Option<SharedString>,
     on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
@@ -110,20 +73,22 @@ pub(crate) fn trigger(
         .whitespace_nowrap()
         .child(
             div()
-                .relative()
-                .top(RISE * (1. - progress))
-                .opacity(progress)
                 .flex()
                 .items_center()
                 .gap(px(6.))
                 .group_hover("composer-access", move |style| style.text_color(text))
-                .child(
-                    Icon::new(icon(access))
-                        .icon_size(IconSize::Small)
-                        .text_color(color)
-                        .group_hover("composer-access", move |style| style.text_color(text)),
-                )
-                .child(label(access)),
+                .child(IconSwap::new(
+                    "composer-access-icon",
+                    access,
+                    move |access| {
+                        Icon::new(icon(*access))
+                            .icon_size(IconSize::Small)
+                            .text_color(color)
+                            .group_hover("composer-access", move |style| style.text_color(text))
+                    },
+                ))
+                // One rank for all: it cycles, so it always rolls up.
+                .child(Roll::new("composer-access-label", label(access), 0)),
         )
         .when(next.is_some(), |this| {
             this.cursor_pointer()
