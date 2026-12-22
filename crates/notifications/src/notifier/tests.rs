@@ -91,6 +91,7 @@ impl Setup {
             requested_at: Timestamp(0),
             questions,
             secret: None,
+            action: None,
         }];
     }
 

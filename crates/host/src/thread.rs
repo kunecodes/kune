@@ -5,10 +5,10 @@ use std::{
 };
 
 use protocol::{
-    Access, Approval, ApprovalDecision, ApprovalId, ContentBlock, EndReason, Handoff,
-    HandoffReason, HarnessInfo, HostMessage, Item, ItemId, ItemKind, ItemStatus, ProjectId,
-    RunConfig, Secret, SecretRequest, Seq, Session, SessionId, ThreadDelta, ThreadEvent, ThreadId,
-    ThreadState, ThreadStatus, Timestamp, TurnId, TurnOutcome,
+    Access, ActionRequest, Approval, ApprovalDecision, ApprovalId, ContentBlock, EndReason,
+    Handoff, HandoffReason, HarnessInfo, HostMessage, Item, ItemId, ItemKind, ItemStatus,
+    ProjectId, RunConfig, Secret, SecretRequest, Seq, Session, SessionId, ThreadDelta, ThreadEvent,
+    ThreadId, ThreadState, ThreadStatus, Timestamp, TurnId, TurnOutcome,
 };
 use tokio::{
     sync::{broadcast, mpsc, oneshot},
@@ -78,6 +78,8 @@ pub(crate) struct Ask {
     pub tool: &'static str,
     pub title: String,
     pub detail: Option<String>,
+    // Set for what the agent itself wants a yes to, which is always asked.
+    pub action: Option<ActionRequest>,
 }
 
 #[derive(Debug)]
@@ -914,10 +916,12 @@ impl Owner {
     }
 
     // Only the running session's agent can ask, during one of its turns. Full access, or the
-    // tool allowed for the session, goes ahead without asking.
+    // tool allowed for the session, goes ahead without asking, unless the agent asks by itself.
     async fn ask(&mut self, ask: Ask) -> Result<Asked, HostError> {
         let running = self.asking_session(&ask)?;
-        if running.config.access == Some(Access::FullAccess) || self.allowed.contains(ask.tool) {
+        let allowed =
+            running.config.access == Some(Access::FullAccess) || self.allowed.contains(ask.tool);
+        if allowed && ask.action.is_none() {
             return Ok(Asked::Allowed);
         }
         let (reply, answer) = oneshot::channel();
@@ -977,6 +981,7 @@ impl Owner {
             requested_at: Timestamp::now(),
             questions: Vec::new(),
             secret,
+            action: ask.action,
         };
         let approval_id = approval.id;
         self.asks.insert(approval_id, waiter);

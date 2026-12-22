@@ -5,7 +5,8 @@ mod tools;
 use std::{future::Future, path::PathBuf, pin::Pin, time::Duration};
 
 use protocol::{
-    Attachment, DeviceId, Effort, HarnessId, HostState, SessionId, Thread, ThreadId, ThreadState,
+    ActionRequest, Attachment, DeviceId, Effort, HarnessId, HostState, SessionId, Thread, ThreadId,
+    ThreadState,
 };
 use serde_json::{Value, json};
 
@@ -60,6 +61,9 @@ pub trait Backend: Send + Sync + 'static {
         secret: SecretAsk,
     ) -> McpFuture<Result<PathBuf, String>>;
 
+    // Asks the user before the agent does something, whatever the thread's access.
+    fn request_approval(&self, origin: Origin, ask: ApprovalAsk) -> McpFuture<Result<(), String>>;
+
     // Resolves once the thread's turn is over (not while it waits for the user), or after
     // `timeout`.
     fn settle(&self, thread_id: ThreadId, timeout: Duration) -> McpFuture<()>;
@@ -84,6 +88,14 @@ pub struct SecretAsk {
     pub label: String,
     pub reason: String,
     pub placeholder: Option<String>,
+}
+
+// What a `request_approval` call asks for.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub struct ApprovalAsk {
+    pub title: String,
+    pub reason: String,
+    pub action: ActionRequest,
 }
 
 // The copy a `show_image` call made, and the image's own size in pixels.

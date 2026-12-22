@@ -18,7 +18,9 @@ what's been said and done in one. `list_agents` shows the coding agents installe
 models; `start_thread` hands work to one (a review, part of a task) and `send_message` follows up; \
 `wait_thread` gets the answer (with `until_done`, however long it takes), and `stop_thread` stops one you started. \
 `show_image` shows the person an image file (a screenshot, a plot, an SVG) in your thread. \
-`request_secret` asks them for a key, token or password: use it instead of asking in chat.";
+`request_secret` asks them for a key, token or password: use it instead of asking in chat. \
+`request_approval` asks for their yes before something that can't be undone or that others will \
+see (a deploy, a release, a payment, production data), whatever your permissions.";
 
 // `None` for a notification or a response, which get no reply.
 pub(crate) async fn handle(backend: &dyn Backend, origin: Origin, message: Value) -> Option<Value> {

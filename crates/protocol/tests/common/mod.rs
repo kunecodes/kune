@@ -128,6 +128,7 @@ pub fn fake_session() -> Vec<Step> {
             requested_at: at(3),
             questions: Vec::new(),
             secret: None,
+            action: None,
         })),
         Event(ApprovalResolved {
             approval_id: APPROVAL,

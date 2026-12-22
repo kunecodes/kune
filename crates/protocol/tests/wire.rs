@@ -214,7 +214,7 @@ fn golden_client_messages() {
         },
         json!({
             "type": "hello",
-            "version": { "major": 0, "minor": 39 },
+            "version": { "major": 0, "minor": 40 },
             "device_id": ID_1,
             "client_name": "MacBook",
             "client_version": "0.1.0",
@@ -511,7 +511,7 @@ fn golden_host_messages() {
         },
         json!({
             "type": "welcome",
-            "version": { "major": 0, "minor": 39 },
+            "version": { "major": 0, "minor": 40 },
             "host_id": ID_2,
             "host_name": "Studio",
             "host_version": "0.1.0",
@@ -1454,6 +1454,44 @@ fn golden_harness_status() {
     }))
     .unwrap();
     assert_eq!(info.status, HarnessStatus::default());
+}
+
+#[test]
+fn golden_action_request() {
+    golden(
+        ActionRequest {
+            label: "Drop table".into(),
+            details: vec![
+                ActionDetail {
+                    label: "Rows".into(),
+                    value: "12,408".into(),
+                    code: false,
+                },
+                ActionDetail {
+                    label: "Command".into(),
+                    value: "bun migrate.ts".into(),
+                    code: true,
+                },
+            ],
+            warning: Some("It can't be recovered.".into()),
+        },
+        json!({
+            "label": "Drop table",
+            "details": [
+                { "label": "Rows", "value": "12,408" },
+                { "label": "Command", "value": "bun migrate.ts", "code": true },
+            ],
+            "warning": "It can't be recovered.",
+        }),
+    );
+    golden(
+        ActionRequest {
+            label: "Deploy".into(),
+            details: Vec::new(),
+            warning: None,
+        },
+        json!({ "label": "Deploy" }),
+    );
 }
 
 #[test]

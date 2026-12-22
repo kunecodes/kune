@@ -643,6 +643,7 @@ impl Script {
             requested_at: Timestamp::now(),
             questions: Vec::new(),
             secret: None,
+            action: None,
         };
         let approval_id = approval.id;
         self.event(ThreadEvent::ApprovalRequested(approval)).await?;

@@ -25,7 +25,7 @@ Composer:
 - `attachments.rs`: `Pending` files, `Thumbnails`, and how files and images draw, in the composer and in messages.
 - `access.rs`: the access trigger. `context.rs`: the context meter. `updates.rs`: checking for and offering harness updates on the start screen.
 - `usage_notice.rs`: when the shelf says a limit is nearly used up (`limit`), and dismissing it (`dismiss`).
-- `questions.rs`, `secret.rs`: the approval card's forms (`QuestionForm`, `SecretForm`).
+- `questions.rs`, `secret.rs`: the approval card's forms (`QuestionForm`, `SecretForm`). `action.rs`: the details and warning on a card an agent asked for with `request_approval` (`body`).
 - `secret_scan.rs`: `scan` finds keys and passwords in a pasted text. `secret_paste.rs`: the dialog that offers to save them (`SecretPaste`).
 
 Shared with other crates:
@@ -112,7 +112,7 @@ Every way in ends in `add_pending` and `upload`, which sends the bytes to the th
 
 `shown_approval` picks one at a time: the thread's own first, then those of threads its agent started. `sync_children` keeps those threads' stores open while they wait. `approval_card` draws it as a plain card, a `QuestionForm` or a `SecretForm`, on the shelf above the composer.
 
-Answers go through `send_answer` with `Client::resolve_approval`, or `Client::provide_secret` for a secret. `answering` keeps the buttons off until the approval is gone (`prune_answering`). The allow actions do nothing for questions and secrets; only denying works on every kind.
+Answers go through `send_answer` with `Client::resolve_approval`, or `Client::provide_secret` for a secret. `answering` keeps the buttons off until the approval is gone (`prune_answering`). The allow actions do nothing for questions and secrets; only denying works on every kind. One with an `action` has its own button label and can't be allowed for the session.
 
 A `SecretForm` gives the value for the session, or asks for a name first (`name_secret`) and saves it to the project: `submit_secret` then calls `Client::save_secret` and `Client::provide_saved_secret`.
 

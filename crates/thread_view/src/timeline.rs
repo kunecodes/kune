@@ -1034,6 +1034,9 @@ fn tool_row(item: &Item, call: &ToolCall, timeline: &Timeline) -> Row {
             row.notes.push(Note::Faint(note.into()))
         }
         ItemStatus::Completed if secret => row.notes.push(Note::Faint("saved".into())),
+        ItemStatus::Completed if tools::asks_for_approval(call) => {
+            row.notes.push(Note::Faint("approved".into()))
+        }
         ItemStatus::Failed => row.notes.push(Note::Danger(tools::failure(output).into())),
         ItemStatus::Interrupted => row.notes.push(Note::Faint("stopped".into())),
         _ => {}

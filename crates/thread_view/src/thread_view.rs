@@ -47,6 +47,7 @@ use crate::{
     AcceptSuggestion, AllowApproval, AllowApprovalForSession, CONTEXT, CycleAccess, DenyApproval,
     Interrupt, StopSession,
     access::{self, Flip},
+    action,
     arrival::{self, Arrivals, CardMotion},
     attachments::{self, ImageRef, Pending, PendingState, Thumbnail, Thumbnails},
     blocks::{self, Block, Fold, Folds},
@@ -3241,12 +3242,16 @@ impl ThreadView {
     }
 
     // The card shows the first pending approval; the actions answer that one. Questions take
-    // answers and a secret its value, so only denying (skipping) works on them.
+    // answers and a secret its value, so only denying (skipping) works on them. What an agent
+    // asks for by itself can't be allowed for the session.
     fn answer_shown(&mut self, decision: ApprovalDecision, cx: &mut Context<Self>) {
         let shown = self.shown_approval(cx).filter(|shown| {
             let approval = &shown.approval;
-            (approval.questions.is_empty() && approval.secret.is_none())
-                || decision == ApprovalDecision::Deny
+            match decision {
+                ApprovalDecision::Deny => true,
+                ApprovalDecision::AllowForSession if approval.action.is_some() => false,
+                _ => approval.questions.is_empty() && approval.secret.is_none(),
+            }
         });
         match shown {
             Some(shown) => {
@@ -3395,8 +3400,9 @@ impl ThreadView {
         }
         self.questions = None;
         let id = approval.id;
-        let button = |element_id: &'static str, label: &'static str, decision, variant| {
+        let button = |element_id: &'static str, label: SharedString, decision, variant| {
             Button::new(element_id)
+                .debug_selector(move || element_id.into())
                 .label(label)
                 .size(ButtonSize::Small)
                 .variant(variant)
@@ -3425,21 +3431,24 @@ impl ThreadView {
                     .detail
                     .map(|detail| Text::new(detail).size(TextSize::Small).color(Color::Muted)),
             )
+            .children((approval.action.as_ref()).map(|action| action::body(action, window)))
             .action(button(
                 "approval-deny",
-                "Deny",
+                "Deny".into(),
                 ApprovalDecision::Deny,
                 ButtonVariant::Ghost,
             ))
-            .action(button(
-                "approval-allow-session",
-                "Allow for session",
-                ApprovalDecision::AllowForSession,
-                ButtonVariant::Outline,
-            ))
+            .when(approval.action.is_none(), |this| {
+                this.action(button(
+                    "approval-allow-session",
+                    "Allow for session".into(),
+                    ApprovalDecision::AllowForSession,
+                    ButtonVariant::Outline,
+                ))
+            })
             .action(button(
                 "approval-allow",
-                "Allow",
+                (approval.action).map_or_else(|| "Allow".into(), |action| action.label.into()),
                 ApprovalDecision::Allow,
                 ButtonVariant::Accent,
             ));

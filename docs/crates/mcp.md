@@ -6,7 +6,7 @@ Kune's own MCP server for the agents the [host](host.md) runs: Streamable HTTP o
 
 Under `crates/mcp/src`:
 
-- `lib.rs`: what the host implements and passes: the `Backend` trait, `Origin` (the thread and session a token speaks for), `NewThread`, `SecretAsk`, `ShownImage`, `NAME`, `TOOL_TIMEOUT`.
+- `lib.rs`: what the host implements and passes: the `Backend` trait, `Origin` (the thread and session a token speaks for), `NewThread`, `SecretAsk`, `ApprovalAsk`, `ShownImage`, `NAME`, `TOOL_TIMEOUT`.
 - `server.rs`: `bind`, `Server::grant`, `Grant`, `Endpoint` (URL and token), `Listener::serve`, and `handle`, which checks each HTTP request.
 - `jsonrpc.rs`: `handle` for `initialize`, `ping`, `tools/list` and `tools/call`; the `VERSIONS` it speaks; `INSTRUCTIONS`, what every agent is told about the tools.
 - `tools.rs`: the `TOOLS` table, each tool's input schema, `call` (dispatch by name), `Args`, and one function per tool. `find_harness` and `find_effort` read what agents write loosely; `entry` is how `read_thread` shows an item, `clip` cuts it.
@@ -25,7 +25,7 @@ A new tool:
 
 1. `tools.rs`: an entry in `TOOLS`, its schema, an arm in `call`, the function. The description is what makes agents use it well: say when to, and what to do next. `read_only` becomes MCP's `readOnlyHint`.
 2. Needs the host: a `Backend` method, in `McpBackend` and in the `Fake` of `tests.rs`.
-3. Needs the user's yes: `McpBackend::approve` with the tool's exact name.
+3. Needs the user's yes: `McpBackend::approve` with the tool's exact name. Full access skips it.
 4. `INSTRUCTIONS`, if agents should think of it unprompted.
 5. `kune_tool` in `thread_view`'s `tools.rs`, or it shows under its raw name.
 
@@ -40,6 +40,8 @@ A new field in an answer is free: agents read JSON. `thread_view` also reads som
 - Without `until_done`, `wait_thread` is for agents with other work to do in between, so it answers soon either way.
 - Codex may run a long call in a script that yields, so `wait_thread`'s description tells it to keep waiting. Don't drop that line.
 - `request_secret` answers only a file path. That keeps the value out of the chat by default, but the agent can still read and print the file. The user may save it to the project from the card; the answer looks the same.
+- `request_approval` is voluntary: nothing ties a yes to what the agent does next, so don't let the card promise that. Agents pass through the CLI's own permission prompts as well.
+- `request_approval` refuses what's too long or has line breaks instead of cutting it (`one_line`): the user must see all they say yes to.
 - `ShownImage::answer` is also the output the host gives generated images; the timeline finds the picture in it.
 - `Endpoint` leaves the token out of its `Debug`.
 

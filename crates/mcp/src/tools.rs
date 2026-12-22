@@ -1,13 +1,13 @@
 use std::time::Duration;
 
 use protocol::{
-    ContentBlock, Effort, HarnessInfo, HostState, Item, ItemId, ItemKind, ItemStatus, RunConfig,
-    Thread, ThreadId, ThreadStatus, Timestamp, ToolKind,
+    ActionDetail, ActionRequest, ContentBlock, Effort, HarnessInfo, HostState, Item, ItemId,
+    ItemKind, ItemStatus, RunConfig, Thread, ThreadId, ThreadStatus, Timestamp, ToolKind,
 };
 use serde::de::DeserializeOwned;
 use serde_json::{Map, Value, json};
 
-use crate::{Backend, NewThread, Origin, SecretAsk, TOOL_TIMEOUT};
+use crate::{ApprovalAsk, Backend, NewThread, Origin, SecretAsk, TOOL_TIMEOUT};
 
 const DEFAULT_READ_LIMIT: usize = 30;
 const MAX_READ_LIMIT: usize = 200;
@@ -124,6 +124,21 @@ const TOOLS: &[Tool] = &[
             if it's gone. Fails if the user declines \
             or doesn't answer in time; don't ask again unless they say so.",
         input_schema: request_secret_schema,
+        read_only: false,
+    },
+    Tool {
+        name: "request_approval",
+        description: "Asks the user for a yes before you do something that can't be undone or \
+            that others will see: a deploy, a release, a payment, an email, deleting or changing \
+            production data. They get a card with what you're about to do and a button that does \
+            it, and it asks whatever your permissions are. Call it right before the action, and \
+            put in `details` what they need to decide: where, how much, the exact command. One \
+            call can cover several steps if the details list them all. Don't use it for \
+            ordinary commands and edits, for what the user just told you to do in so many words, \
+            or for questions with more than one answer. A yes covers only what the card says: if \
+            anything changes, ask again. Fails if the user declines or doesn't answer in time: \
+            then don't do it, not in another way either, and don't ask again unless they say so.",
+        input_schema: request_approval_schema,
         read_only: false,
     },
 ];
@@ -289,6 +304,68 @@ fn request_secret_schema() -> Value {
     })
 }
 
+// The card shows all of these whole, so a longer one is refused rather than cut: the user would
+// say yes to something they can't see.
+const MAX_APPROVAL_TITLE: usize = 80;
+const MAX_APPROVAL_TEXT: usize = 300;
+const MAX_APPROVAL_ACTION: usize = 24;
+const MAX_DETAILS: usize = 5;
+const MAX_DETAIL_LABEL: usize = 20;
+
+fn request_approval_schema() -> Value {
+    json!({
+        "type": "object",
+        "properties": {
+            "title": {
+                "type": "string",
+                "maxLength": MAX_APPROVAL_TITLE,
+                "description": "What you want to do, as a question, e.g. \"Drop the sessions table in production?\"",
+            },
+            "reason": {
+                "type": "string",
+                "maxLength": MAX_APPROVAL_TEXT,
+                "description": "Why, in a sentence, e.g. \"Nothing has read it since the move to tokens.\"",
+            },
+            "details": {
+                "type": "array",
+                "maxItems": MAX_DETAILS,
+                "description": "The facts to decide by, most important first. Leave out what the title says.",
+                "items": {
+                    "type": "object",
+                    "properties": {
+                        "label": {
+                            "type": "string",
+                            "maxLength": MAX_DETAIL_LABEL,
+                            "description": "A word or two, e.g. \"Database\".",
+                        },
+                        "value": {
+                            "type": "string",
+                            "maxLength": MAX_APPROVAL_TEXT,
+                            "description": "One line, e.g. \"acme_prod\". A command goes in exactly as you'll run it.",
+                        },
+                        "code": {
+                            "type": "boolean",
+                            "description": "Whether the value is a command, path or ID, shown in a monospace font. Default false.",
+                        },
+                    },
+                    "required": ["label", "value"],
+                },
+            },
+            "warning": {
+                "type": "string",
+                "maxLength": MAX_APPROVAL_TEXT,
+                "description": "What can't be undone, in a sentence, e.g. \"Rows added since yesterday's backup can't be recovered.\" Leave it out if everything can.",
+            },
+            "action": {
+                "type": "string",
+                "maxLength": MAX_APPROVAL_ACTION,
+                "description": "The button that says yes: a verb and what it's done to, e.g. \"Drop table\". Not \"Yes\" or \"Allow\".",
+            },
+        },
+        "required": ["title", "reason", "action"],
+    })
+}
+
 pub(crate) fn list() -> Vec<Value> {
     (TOOLS.iter())
         .map(|tool| {
@@ -326,6 +403,7 @@ pub(crate) async fn call(
             "stop_thread" => stop_thread(backend, origin, &args).await,
             "show_image" => show_image(backend, origin, &args).await,
             "request_secret" => request_secret(backend, origin, &args).await,
+            "request_approval" => request_approval(backend, origin, &args).await,
             other => Err(format!("unknown tool: {other}")),
         },
         Err(message) => Err(message),
@@ -705,6 +783,58 @@ async fn request_secret(
     };
     let path = backend.request_secret(origin, secret).await?;
     Ok(json!({ "path": path.to_string_lossy() }))
+}
+
+async fn request_approval(
+    backend: &dyn Backend,
+    origin: Origin,
+    args: &Args<'_>,
+) -> Result<Value, String> {
+    let details: Vec<ActionDetail> = args.optional("details")?.unwrap_or_default();
+    if details.len() > MAX_DETAILS {
+        return Err(format!(
+            "invalid argument details: at most {MAX_DETAILS}, so keep what matters most"
+        ));
+    }
+    let details = (details.into_iter())
+        .map(|detail| {
+            Ok(ActionDetail {
+                label: one_line("details", &detail.label, MAX_DETAIL_LABEL)?,
+                value: one_line("details", &detail.value, MAX_APPROVAL_TEXT)?,
+                code: detail.code,
+            })
+        })
+        .collect::<Result<_, String>>()?;
+    let warning = (args.optional::<String>("warning")?)
+        .filter(|warning| !warning.trim().is_empty())
+        .map(|warning| one_line("warning", &warning, MAX_APPROVAL_TEXT))
+        .transpose()?;
+    let text = |name: &str, max| one_line(name, &args.required::<String>(name)?, max);
+    let ask = ApprovalAsk {
+        title: text("title", MAX_APPROVAL_TITLE)?,
+        reason: text("reason", MAX_APPROVAL_TEXT)?,
+        action: ActionRequest {
+            label: text("action", MAX_APPROVAL_ACTION)?,
+            details,
+            warning,
+        },
+    };
+    backend.request_approval(origin, ask).await?;
+    Ok(json!({ "approved": true }))
+}
+
+fn one_line(name: &str, text: &str, max: usize) -> Result<String, String> {
+    let text = text.trim();
+    let wrong = if text.is_empty() {
+        "it's empty".to_owned()
+    } else if text.chars().any(char::is_control) {
+        format!("{text:?} must be one line")
+    } else if text.chars().count() > max {
+        format!("{text:?} is longer than {max} characters")
+    } else {
+        return Ok(text.to_owned());
+    };
+    Err(format!("invalid argument {name}: {wrong}"))
 }
 
 // The agent's last message, and the last error, since the user's last message.

@@ -178,6 +178,7 @@ fn ending_a_session_drops_its_pending_approvals_and_turn() {
             requested_at: at(2),
             questions: Vec::new(),
             secret: None,
+            action: None,
         }),
     ];
     for (seq, event) in (1..).map(Seq).zip(&events) {

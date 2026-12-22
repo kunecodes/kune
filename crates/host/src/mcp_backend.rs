@@ -1,7 +1,7 @@
 use std::{path::PathBuf, sync::Arc, time::Duration};
 
 use identity::Identity;
-use mcp::{Backend, Device, McpFuture, NewThread, Origin, SecretAsk, ShownImage};
+use mcp::{ApprovalAsk, Backend, Device, McpFuture, NewThread, Origin, SecretAsk, ShownImage};
 use protocol::{
     ApprovalDecision, Command, ContentBlock, EndReason, FileRoot, HostEvent, HostState, RunConfig,
     SecretRequest, Seq, SessionId, Thread, ThreadEvent, ThreadId, ThreadState, ThreadStatus,
@@ -69,13 +69,18 @@ impl McpBackend {
         title: String,
         detail: Option<String>,
     ) -> Result<(), String> {
-        let owner = (self.core.owner(origin.thread_id).await).map_err(|e| e.to_string())?;
         let ask = Ask {
             session_id: origin.session_id,
             tool,
             title,
             detail,
+            action: None,
         };
+        self.ask(origin, ask).await
+    }
+
+    async fn ask(&self, origin: Origin, ask: Ask) -> Result<(), String> {
+        let owner = (self.core.owner(origin.thread_id).await).map_err(|e| e.to_string())?;
         match tokio::time::timeout(APPROVAL_WAIT, owner.ask(ask)).await {
             Err(_) => Err(NO_ANSWER.into()),
             Ok(Err(error)) => Err(error.to_string()),
@@ -99,6 +104,7 @@ impl McpBackend {
             tool: "request_secret",
             title: clip(&secret.label, TITLE_CHARS),
             detail: Some(clip(&secret.reason, DETAIL_CHARS)),
+            action: None,
         };
         let request = SecretRequest {
             placeholder: secret.placeholder.map(|text| clip(&text, TITLE_CHARS)),
@@ -401,6 +407,18 @@ impl Backend for McpBackend {
     ) -> McpFuture<Result<PathBuf, String>> {
         let this = self.clone();
         Box::pin(async move { this.secret(origin, secret).await })
+    }
+
+    fn request_approval(&self, origin: Origin, ask: ApprovalAsk) -> McpFuture<Result<(), String>> {
+        let this = self.clone();
+        let ask = Ask {
+            session_id: origin.session_id,
+            tool: "request_approval",
+            title: ask.title,
+            detail: Some(ask.reason),
+            action: Some(ask.action),
+        };
+        Box::pin(async move { this.ask(origin, ask).await })
     }
 
     // On the host's events: done when the turn ends, not while it waits for the user.
@@ -781,6 +799,43 @@ mod tests {
             state.pending_approvals.is_empty().then_some(())
         })
         .await;
+    }
+
+    #[tokio::test]
+    async fn an_agents_own_request_always_asks() {
+        let d = delegation().await;
+        let config = RunConfig {
+            access: Some(protocol::Access::FullAccess),
+            ..RunConfig::default()
+        };
+        let command = Command::SetThreadConfig {
+            thread_id: d.caller.id,
+            config,
+        };
+        commands::handle(&d.shared, command).await.unwrap();
+        let action = protocol::ActionRequest {
+            label: "Drop table".into(),
+            details: Vec::new(),
+            warning: Some("It can't be recovered.".into()),
+        };
+        for (decision, expected) in [
+            (ApprovalDecision::AllowForSession, Ok(())),
+            (ApprovalDecision::Allow, Ok(())),
+            (ApprovalDecision::Deny, Err(DECLINED.to_owned())),
+        ] {
+            let ask = ApprovalAsk {
+                title: "Drop the table?".into(),
+                reason: "Nothing reads it.".into(),
+                action: action.clone(),
+            };
+            let task = tokio::spawn(d.backend.request_approval(d.origin, ask));
+            let approval = pending(&d.backend, d.caller.id).await;
+            assert_eq!(approval.title, "Drop the table?");
+            assert_eq!(approval.detail.as_deref(), Some("Nothing reads it."));
+            assert_eq!(approval.action.as_ref(), Some(&action));
+            answer(&d, approval.id, decision).await;
+            assert_eq!(task.await.unwrap(), expected);
+        }
     }
 
     #[tokio::test]

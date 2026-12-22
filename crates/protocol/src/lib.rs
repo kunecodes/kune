@@ -20,14 +20,14 @@ pub use ids::{
 };
 pub use message::{ClientMessage, HostMessage, Stream};
 pub use model::{
-    Access, Approval, ApprovalDecision, Attachment, AttachmentKind, Compaction, CompactionTrigger,
-    ContentBlock, ContextUsage, DEFAULT_THREAD_TITLE, DirEntry, Effort, EndReason, FileMatch,
-    FileRoot, ForkedFrom, GitBranch, GitHead, Handoff, HandoffReason, HarnessAccount,
-    HarnessActivity, HarnessId, HarnessInfo, HarnessStatus, HarnessUsage, Hidden, HostPath, Item,
-    ItemKind, ItemStatus, MAX_ATTACHMENT, ModelInfo, NewSession, Project, ProjectIcon, Question,
-    QuestionOption, RecentFolder, RunConfig, Secret, SecretRequest, Session, Skill, SkillScope,
-    Subagent, Thread, ThreadStatus, ToolCall, ToolKind, TurnOutcome, Usage, UsageForecast,
-    UsageLimit, Worktree, WorktreeBase, WorktreeOptions, same_model, secret_name,
+    Access, ActionDetail, ActionRequest, Approval, ApprovalDecision, Attachment, AttachmentKind,
+    Compaction, CompactionTrigger, ContentBlock, ContextUsage, DEFAULT_THREAD_TITLE, DirEntry,
+    Effort, EndReason, FileMatch, FileRoot, ForkedFrom, GitBranch, GitHead, Handoff, HandoffReason,
+    HarnessAccount, HarnessActivity, HarnessId, HarnessInfo, HarnessStatus, HarnessUsage, Hidden,
+    HostPath, Item, ItemKind, ItemStatus, MAX_ATTACHMENT, ModelInfo, NewSession, Project,
+    ProjectIcon, Question, QuestionOption, RecentFolder, RunConfig, Secret, SecretRequest, Session,
+    Skill, SkillScope, Subagent, Thread, ThreadStatus, ToolCall, ToolKind, TurnOutcome, Usage,
+    UsageForecast, UsageLimit, Worktree, WorktreeBase, WorktreeOptions, same_model, secret_name,
 };
 pub use state::{ActiveTurn, Gap, HostState, SubagentState, Suggestion, ThreadState};
 pub use terminal::{TerminalData, TerminalSize};

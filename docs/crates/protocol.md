@@ -27,7 +27,7 @@ The wire types shared by hosts, clients and the relay, and the reducer that turn
 - Projects and threads: `Project`, `ProjectIcon`, `RecentFolder`, `Thread`, `ThreadStatus`, `Hidden`, `ForkedFrom`, `Worktree`, `WorktreeOptions`, `WorktreeBase`, `NewSession`
 - Timeline: `Session`, `EndReason`, `Item`, `ItemStatus`, `ItemKind`, `ToolCall`, `ToolKind`, `Compaction`, `Handoff`, `HandoffReason`, `Subagent`
 - Message content: `ContentBlock`, `Attachment`, `AttachmentKind`
-- Approvals: `Approval`, `ApprovalDecision`, `Question`, `QuestionOption`, `SecretRequest`, `Secret`
+- Approvals: `Approval`, `ApprovalDecision`, `Question`, `QuestionOption`, `ActionRequest`, `ActionDetail`, `SecretRequest`, `Secret`
 - Projects' secrets: `Project::secrets`, `ContentBlock::Secret`, `secret_name`, which turns what was typed into the name it's saved as
 - Usage: `TurnOutcome`, `Usage`, `ContextUsage`
 
@@ -98,6 +98,7 @@ The steps across crates for a command, an event, an item kind or a thread field 
 - `TerminalInput` and `ResizeTerminal` have no reply: requests run side by side on the host, which could mix up what was typed.
 - `TerminalOutput::replay`: a client has had this output before and answered what it asks of a terminal. Don't answer again.
 - An `Approval` with `questions` or `secret` isn't asking for permission.
+- An `Approval` with `action` is one the agent asks for by itself (`request_approval`). It's answered like any other, but never for the session. A client from before 0.40 shows only its `title` and `detail`.
 - `ProvideSecret` is separate from `ResolveApproval` so that the value can't reach a harness or an event. `Secret` leaves it out of `Debug`.
 - Values only go to the host. `Project::secrets` has the names, sorted, and `ContentBlock::Secret::path` is the host's to fill: it ignores one from a client, which could be any file.
 - `HarnessInfo::fit` makes any `RunConfig` valid for a harness. `RunConfig::needs_restart` says whether a change needs a new process; access applies to a running one.

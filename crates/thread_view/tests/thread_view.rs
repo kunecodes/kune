@@ -1078,6 +1078,48 @@ async fn a_secret_is_typed_into_its_card(cx: &mut TestAppContext) {
 }
 
 #[cfg(debug_assertions)]
+#[gpui::test]
+async fn an_agents_own_request_is_allowed_once(cx: &mut TestAppContext) {
+    let harness = FakeHarness::new().holding();
+    let sessions = harness.sessions();
+    let (setup, _view, store, _, cx) = running_thread(harness, 2, cx).await;
+    cx.update(|_, cx| cx.set_reduce_motion(true));
+    let call = std::thread::spawn(move || {
+        let ask = serde_json::json!({
+            "title": "Drop the sessions table?",
+            "reason": "Nothing reads it.",
+            "details": [
+                { "label": "Rows", "value": "12,408" },
+                { "label": "Command", "value": "bun migrate.ts ".repeat(18), "code": true },
+            ],
+            "warning": "It can't be recovered.",
+            "action": "Drop table",
+        });
+        sessions.call_tool("request_approval", ask)
+    });
+    cx.condition(&store, |store, _| store.pending_approvals().len() == 1)
+        .await;
+    settle(cx);
+    let details = cx.debug_bounds("approval-details").unwrap();
+    let warning = cx.debug_bounds("approval-warning").unwrap();
+    assert!(details.size.height > px(60.), "a long value wraps");
+    assert!(warning.top() >= details.bottom());
+    assert!(cx.debug_bounds("approval-allow-session").is_none());
+    cx.dispatch_action(AllowApprovalForSession);
+    settle(cx);
+    let pending = store.read_with(cx, |store, _| store.pending_approvals().len());
+    assert_eq!(pending, 1, "only once at a time");
+
+    let allow = cx.debug_bounds("approval-allow").unwrap();
+    cx.simulate_click(allow.center(), Default::default());
+    cx.condition(&store, |store, _| store.pending_approvals().is_empty())
+        .await;
+    let result = call.join().unwrap();
+    assert_eq!(result["structuredContent"]["approved"], true, "{result}");
+    setup.host.shutdown().await;
+}
+
+#[cfg(debug_assertions)]
 fn saved_file(setup: &Setup, name: &str) -> std::path::PathBuf {
     (setup._dir.path().join("project-secrets"))
         .join(setup.project.id.to_string())

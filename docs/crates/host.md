@@ -313,6 +313,7 @@ One `codex app-server` per session: JSON-RPC lines without the `"jsonrpc"` field
 - Delegation goes one level deep (`MAX_DEPTH`): threads an agent started can't start or message others, so agents can't fan out without end. Agents can only stop threads they started.
 - `show_image` only reads from the thread's folder: a remote device may be looking.
 - `request_secret` always asks, full access included. The file is readable by this user only and goes when the session ends. Codex's Windows sandbox user can't read it, so such commands run outside the sandbox. It's refused if the secrets folder is inside the thread's.
+- `request_approval` always asks too, and a yes is for that call only: `Owner::ask` lets nothing with an `Ask::action` through on its own, not even after an older client answers "allow for session".
 - A project's secrets are plain files that only this user can read, like the session's: agents need to read them from a shell. The path is the same for as long as the name is there, so what an agent was told earlier stays right after a restart or a new value.
 - `handoff.rs` passes the paths on to the next agent, but `read_thread` gives other agents only the names.
 

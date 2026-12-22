@@ -735,6 +735,7 @@ impl Parser {
             requested_at: Timestamp::now(),
             questions: questions.clone(),
             secret: None,
+            action: None,
         };
         self.approvals.push(PendingApproval {
             id: approval.id,

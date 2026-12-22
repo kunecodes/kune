@@ -21,6 +21,7 @@ struct Fake {
     settled: Mutex<Vec<(ThreadId, Duration)>>,
     stopped: Mutex<Vec<ThreadId>>,
     secrets: Mutex<Vec<SecretAsk>>,
+    approvals: Mutex<Vec<ApprovalAsk>>,
 }
 
 impl Backend for Fake {
@@ -104,6 +105,15 @@ impl Backend for Fake {
         Box::pin(async move { answer })
     }
 
+    fn request_approval(&self, _: Origin, ask: ApprovalAsk) -> McpFuture<Result<(), String>> {
+        let answer = match ask.title.as_str() {
+            "Declined?" => Err("The user declined.".into()),
+            _ => Ok(()),
+        };
+        self.approvals.lock().unwrap().push(ask);
+        Box::pin(async move { answer })
+    }
+
     fn settle(&self, thread_id: ThreadId, timeout: Duration) -> McpFuture<()> {
         self.settled.lock().unwrap().push((thread_id, timeout));
         Box::pin(async {})
@@ -160,6 +170,7 @@ fn fake() -> (Fake, Origin) {
         settled: Mutex::default(),
         stopped: Mutex::default(),
         secrets: Mutex::default(),
+        approvals: Mutex::default(),
     };
     (fake, origin)
 }
@@ -245,7 +256,8 @@ async fn whoami_over_http() {
             "wait_thread",
             "stop_thread",
             "show_image",
-            "request_secret"
+            "request_secret",
+            "request_approval"
         ]
     );
 
@@ -737,6 +749,63 @@ async fn asking_for_a_secret() {
         assert_eq!(result["isError"], true);
         assert_eq!(result["content"][0]["text"], message);
     }
+}
+
+#[tokio::test]
+async fn asking_for_approval() {
+    let (fake, origin) = fake();
+    let ask = json!({
+        "title": " Drop the sessions table?\n",
+        "reason": "Nothing reads it.",
+        "details": [
+            { "label": "Rows", "value": "12,408" },
+            { "label": "Command", "value": "bun migrate.ts", "code": true },
+        ],
+        "warning": " ",
+        "action": "Drop table",
+    });
+    let result = call_tool(&fake, origin, "request_approval", ask).await;
+    assert_eq!(result["isError"], false, "{result}");
+    assert_eq!(result["structuredContent"], json!({ "approved": true }));
+    let asked = fake.approvals.lock().unwrap()[0].clone();
+    assert_eq!(asked.title, "Drop the sessions table?");
+    assert_eq!(asked.action.label, "Drop table");
+    assert_eq!(asked.action.warning, None);
+    let details: Vec<_> = (asked.action.details.iter())
+        .map(|detail| (detail.label.as_str(), detail.value.as_str(), detail.code))
+        .collect();
+    assert_eq!(
+        details,
+        [
+            ("Rows", "12,408", false),
+            ("Command", "bun migrate.ts", true)
+        ]
+    );
+
+    let detail = json!({ "label": "l", "value": "v" });
+    for (change, message) in [
+        (json!({ "action": null }), "missing argument: action"),
+        (
+            json!({ "action": "Drop the whole sessions table" }),
+            "invalid argument action: \"Drop the whole sessions table\" is longer than 24 characters",
+        ),
+        (
+            json!({ "details": [{ "label": "Command", "value": "ls\nrm -rf /" }] }),
+            "invalid argument details: \"ls\\nrm -rf /\" must be one line",
+        ),
+        (
+            json!({ "details": vec![detail; 6] }),
+            "invalid argument details: at most 5, so keep what matters most",
+        ),
+        (json!({ "title": "Declined?" }), "The user declined."),
+    ] {
+        let mut ask = json!({ "title": "t", "reason": "r", "action": "a" });
+        (ask.as_object_mut().unwrap()).extend(change.as_object().unwrap().clone());
+        let result = call_tool(&fake, origin, "request_approval", ask).await;
+        assert_eq!(result["isError"], true);
+        assert_eq!(result["content"][0]["text"], message);
+    }
+    assert_eq!(fake.approvals.lock().unwrap().len(), 2);
 }
 
 #[tokio::test]

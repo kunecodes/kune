@@ -997,6 +997,30 @@ pub struct Approval {
     // `ProvideSavedSecret`; `ResolveApproval` can only decline.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub secret: Option<SecretRequest>,
+    // Added in 0.40. Set when the agent itself asks before doing something: `title` is the
+    // question, `detail` why. A yes is for this once, so there's no allowing it for the session.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub action: Option<ActionRequest>,
+}
+
+#[derive(Clone, PartialEq, Eq, Debug, Serialize, Deserialize)]
+pub struct ActionRequest {
+    // What the button that allows it says, e.g. "Drop table".
+    pub label: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub details: Vec<ActionDetail>,
+    // What can't be undone.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub warning: Option<String>,
+}
+
+#[derive(Clone, PartialEq, Eq, Debug, Serialize, Deserialize)]
+pub struct ActionDetail {
+    pub label: String,
+    pub value: String,
+    // A command, path or ID, for a monospace font.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub code: bool,
 }
 
 #[derive(Clone, Default, PartialEq, Eq, Debug, Serialize, Deserialize)]

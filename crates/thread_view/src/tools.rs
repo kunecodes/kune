@@ -130,6 +130,12 @@ pub(crate) fn kune_tool(call: &ToolCall) -> Option<Wording> {
                 .unwrap_or("a secret")
                 .to_owned(),
         },
+        "request_approval" => Wording {
+            live: "Asking for approval",
+            done: "Asked for approval",
+            target: (call.input.get("title").and_then(Value::as_str))
+                .map_or_else(String::new, |title| title.trim().to_owned()),
+        },
         other => Wording {
             live: "Calling",
             done: "Called",
@@ -801,6 +807,10 @@ pub(crate) fn asks_for_secret(call: &ToolCall) -> bool {
     call.name.strip_prefix(KUNE_TOOLS) == Some("request_secret")
 }
 
+pub(crate) fn asks_for_approval(call: &ToolCall) -> bool {
+    call.name.strip_prefix(KUNE_TOOLS) == Some("request_approval")
+}
+
 const DENIALS: [&str; 4] = [
     "The user denied this.",
     "The user declined.",
@@ -1143,6 +1153,14 @@ mod tests {
         assert_eq!(
             (secret.live, secret.target.as_str()),
             ("Asking for", "Stripe API key")
+        );
+        let input = json!({ "title": "Drop the table?", "reason": "r", "action": "Drop table" });
+        let approval = call(ToolKind::Other, "mcp__kune__request_approval", input);
+        assert!(asks_for_approval(&approval) && !asks_for_secret(&approval));
+        let approval = kune_tool(&approval).unwrap();
+        assert_eq!(
+            (approval.done, approval.target.as_str()),
+            ("Asked for approval", "Drop the table?")
         );
         let later = kune_tool(&call(ToolKind::Other, "mcp__kune__later", json!({}))).unwrap();
         assert_eq!((later.done, later.target.as_str()), ("Called", "later"));
