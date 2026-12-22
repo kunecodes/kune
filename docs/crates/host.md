@@ -71,6 +71,7 @@ Paths are under `crates/host/src`.
 - `commands.rs`: `Command::parse`, the slash commands Kune runs for Codex.
 - `wire.rs`: JSON-RPC lines, and `user_input`, a message as Codex takes it.
 - `parser.rs`: `Parser`. Startup: `handshake`, `open_thread`, `thread_ready`. Turns: `send`, `steer`, `run`, `start_turn`, `interrupt`, `finish_turn`. Incoming: `line` dispatches to `reply`, `server_request` and `notification`; items to `item_started`, `item_completed`. Access: `approval_policy`, `sandbox_policy`, `set_access`.
+- `parser/goal.rs`: `Pursued`, the goal of Codex's thread, and everything the parser does about it.
 - `parser/subagents.rs`: `Child`, a subagent's own nested `Parser`; `Child::report` turns its outputs into the subagent's.
 - `tools.rs`: `calls`, a Codex item as `ToolCall`s in Claude Code's shapes.
 - `approvals.rs`: `request` (what's asked, and whether the access allows it outright), `response`, `cancel`.
@@ -144,14 +145,25 @@ A command or subagent that outlives what started it is reported with `Background
 
 ### A goal
 
-Claude Code only so far. A message `/goal <condition>` makes Claude go on, in one turn, until a small model that checks after every answer finds the condition met. The thread has the goal in `ThreadState::goal`.
+A message `/goal <condition>` makes the agent go on until the condition is met. The thread has the goal in `ThreadState::goal`. It's one turn of Kune's, however long it takes, with an `ItemKind::GoalChecked` each time the agent stopped short of it and one for how it ended. `ClearGoal` goes to the parser through `Owner::clear_goal`, which starts a session if there's none, and stops the running turn too. If the thread has moved on to another model, the goal is only dropped here.
+
+**Claude Code** does it in one turn of its own, where a small model checks after every answer:
 
 1. **Set:** Claude's own answer, "Goal set: …", becomes a `GoalUpdated` and isn't shown (`Parser::command_answered`).
 2. **Not met:** Claude prints what it's told to go on with (`goal_not_met`). That's a `GoalUpdated` with one more check, and an `ItemKind::GoalChecked` in the turn.
 3. **Met, or found impossible:** nothing is printed; it's only in the session's log. So with a goal set, `Parser::result` holds the turn's end (`held`) while `goal::verdict` looks there, and `looked_up` puts the verdict into the turn before `release` ends it. `may_have_met_goal` leaves out the ends that can't have a verdict. Any output of a next turn releases it too.
 4. **Resumed or copied:** the conversation still has its goal, which Claude doesn't say, so `Parser::start` looks it up (`goal::active`).
 
-`ClearGoal` goes through `Owner::clear_goal`, which starts a session if there's none, to `Parser::clear_goal`. That sends a `/goal clear` of Kune's own, whose answer and `result` are swallowed (`Clearing`), and interrupts a running turn, since Claude takes no command before its end. If the thread has moved on to another model, the goal is only dropped here.
+`Parser::clear_goal` sends a `/goal clear` of Kune's own, whose answer and `result` are swallowed (`Clearing`), and interrupts a running turn, since Claude takes no command before its end.
+
+**Codex** has the goal on its thread (`thread/goal/set`, `get`, `clear`) and works on an active one in turn after turn, each started by itself as the last one ends. The agent itself says when it's reached or blocked:
+
+1. **Set:** `set_goal` sends the turn's settings first (`thread/settings/update`), as no `turn/start` carries them. The goal is reported from `thread/goal/updated`.
+2. **Between Codex's turns:** `turn_completed` keeps Kune's turn open while the goal is active (`await_next_turn`, `Turn::between`). The next `turn/started` counts as a check that found it not met (`next_turn_started`); if none comes in time, the turn ends (`no_next_turn`). Steers sent meanwhile wait for it.
+3. **Reached or blocked:** noted in `goal_updated`, told at the turn's end (`report_verdict`), after the answer. A blocked goal stays.
+4. **Outside a turn of Kune's** the goal is never active, or Codex would start working by itself: `rest_goal` pauses it when a turn ends, and `resume_goal` sets it active again once the next message's turn runs. Resuming a thread with an active goal starts a turn at once, even for a session prepared early, so `thread/goal/get` comes before `thread/resume`, and a pause if it's needed.
+
+A copy made with `thread/fork` has no goal.
 
 ### A worktree
 
@@ -328,7 +340,9 @@ One `codex app-server` per session: JSON-RPC lines without the `"jsonrpc"` field
 - A command's `item/completed` can come after its turn, or in a later one: don't open a turn for it, as nothing would end that. Codex doesn't say which commands the agent stopped waiting for while the turn still runs, and one that was terminated is `failed` with exit code -1, so `Background::asked` remembers that the user stopped it.
 - A handoff's history goes in front of the message's text, or through `thread/inject_items` before a command, which takes no text.
 - Any error to `thread/resume` or `thread/fork` counts as the conversation being gone.
-- The app-server runs no slash commands; `commands.rs` maps `/compact`, `/review` and `/init`.
+- The app-server runs no slash commands; `commands.rs` maps `/compact`, `/review`, `/init` and `/goal`.
+- Pausing a goal that's complete brings it back, so look at its status first.
+- A failed turn leaves the goal `blocked` too; its error says why, so no check is shown.
 - Questions come as async agent messages whose turn doesn't wait, so their approvals outlast the turn and late answers start a new one.
 - Models come from `model/list`, since they differ by plan. Its input count includes cached tokens, so they're subtracted.
 - Which windows its limits have, and which is `primary`, depends on the plan, so a limit's ID has the window's length, not its place.

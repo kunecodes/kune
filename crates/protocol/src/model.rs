@@ -961,6 +961,8 @@ pub enum GoalVerdict {
     Met,
     // It can't be met, so the agent gave it up.
     Impossible,
+    // It can't go on without the user. The goal stays.
+    Blocked,
     #[serde(other)]
     Unknown,
 }

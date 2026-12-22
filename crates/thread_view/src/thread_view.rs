@@ -2246,11 +2246,9 @@ impl ThreadView {
     fn goal_row(&self, cx: &App) -> Option<ShelfRow> {
         let store = self.store()?.read(cx);
         let goal = store.goal()?.clone();
-        let pursuit = match self.agent_working(cx) {
-            true => Pursuit::Working,
-            false if !store.background().is_empty() => Pursuit::Waiting,
-            false => Pursuit::Paused,
-        };
+        let harness = store.sessions().last().map(|session| &session.harness);
+        let background = !store.background().is_empty();
+        let pursuit = Pursuit::of(self.agent_working(cx), background, harness);
         Some(ShelfRow::Goal { goal, pursuit })
     }
 

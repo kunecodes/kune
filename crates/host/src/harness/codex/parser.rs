@@ -13,9 +13,10 @@ use protocol::{
 use serde_json::{Value, json};
 use tokio::sync::oneshot;
 
+mod goal;
 mod subagents;
 
-use self::subagents::Child;
+use self::{goal::Pursued, subagents::Child};
 use super::{
     approvals,
     cli::initialize_params,
@@ -85,6 +86,11 @@ pub(super) struct Parser {
     children: Vec<Child>,
     // Commands that outlived their turn, by Codex's item ID.
     background: HashMap<String, Background>,
+    goal: Option<Pursued>,
+    // The message that set it.
+    goal_from: Option<ItemId>,
+    // The goal was cleared, but Codex hasn't said so yet.
+    clearing: bool,
 }
 
 struct Background {
@@ -101,6 +107,8 @@ enum Queued {
     Turn(Vec<Value>),
     Compact,
     Review(Value),
+    Goal(String),
+    ClearGoal,
 }
 
 struct Pending {
@@ -123,12 +131,18 @@ struct Asked {
 enum Request {
     Initialize,
     StartThread,
+    // The goal of the thread to resume.
+    FindGoal,
+    // Before it's resumed.
+    PauseGoal,
     // Or make a copy of it.
     ResumeThread,
     StartTurn,
     Compact,
-    // An answer for the running turn, with its input for a turn of its own if that has ended.
-    Steer(Vec<Value>),
+    SetGoal,
+    ClearGoal,
+    // An answer for Codex's turn, with its input for the next one if that has ended.
+    Steer { turn: String, input: Vec<Value> },
     // The user's likely next message, after this turn.
     Sample(TurnId),
     Other,
@@ -161,6 +175,8 @@ struct Turn {
     held: HashSet<String>,
     // Messages for this turn, waiting for Codex to name it.
     steers: Vec<Vec<Value>>,
+    // The turn of Codex's that ended, while its next one for the goal is awaited.
+    between: Option<String>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -246,6 +262,9 @@ impl Parser {
             last_turn: None,
             children: Vec::new(),
             background: HashMap::new(),
+            goal: None,
+            goal_from: None,
+            clearing: false,
         }
     }
 
@@ -301,6 +320,9 @@ impl Parser {
             actions.event(resolved(asked.id, ApprovalDecision::Deny));
         }
         let queued = queued(&content);
+        if matches!(queued, Queued::Goal(_)) {
+            self.goal_from = Some(id);
+        }
         let turn = self.turn(&mut actions);
         turn.compact = matches!(queued, Queued::Compact);
         let turn_id = turn.id;
@@ -361,14 +383,20 @@ impl Parser {
                 "expectedTurnId": codex_id,
                 "input": input,
             });
-            self.request(Request::Steer(input), "turn/steer", params, actions);
+            let kind = Request::Steer {
+                turn: codex_id.clone(),
+                input,
+            };
+            self.request(kind, "turn/steer", params, actions);
         }
     }
 
     // `history` goes ahead of the turn's input. A command has none to put it in, so there it's
     // added to the thread itself.
     fn run(&mut self, queued: Queued, history: Option<String>, actions: &mut Actions) {
-        if let (Some(history), Queued::Compact | Queued::Review(_)) = (&history, &queued) {
+        if let (Some(history), Queued::Compact | Queued::Review(_) | Queued::Goal(_)) =
+            (&history, &queued)
+        {
             let params = json!({
                 "threadId": self.thread_id,
                 "items": [{
@@ -395,6 +423,8 @@ impl Parser {
                 let params = json!({ "threadId": self.thread_id, "target": target });
                 self.request(Request::StartTurn, "review/start", params, actions);
             }
+            Queued::Goal(objective) => self.set_goal(&objective, actions),
+            Queued::ClearGoal => self.goal_cleared_by_message(actions),
         }
     }
 
@@ -416,8 +446,11 @@ impl Parser {
     }
 
     // Takes the last turn out of the thread. One that never reached Codex isn't in it.
-    pub(super) fn forget(&mut self) -> Actions {
+    pub(super) fn forget(&mut self, message: ItemId) -> Actions {
         let mut actions = Actions::default();
+        if self.goal_from == Some(message) {
+            self.drop_goal(&mut actions);
+        }
         if self.turn.is_none()
             && let (Some(thread_id), Some(turn_id)) = (&self.thread_id, self.last_turn.take())
         {
@@ -475,8 +508,21 @@ impl Parser {
             }
             (Request::Initialize, None) => {
                 actions.stdin.push(wire::notification("initialized"));
-                self.open_thread(actions);
+                match self.resume.clone().filter(|_| !self.fork) {
+                    Some(thread_id) => {
+                        let params = json!({ "threadId": thread_id });
+                        self.request(Request::FindGoal, "thread/goal/get", params, actions);
+                    }
+                    None => self.open_thread(actions),
+                }
             }
+            (Request::FindGoal, _) => match self.resume.clone() {
+                Some(thread_id) if Self::is_pursuing(result) => {
+                    self.pause_goal(Request::PauseGoal, &thread_id, actions);
+                }
+                _ => self.open_thread(actions),
+            },
+            (Request::PauseGoal, _) => self.open_thread(actions),
             (Request::ResumeThread, Some(error)) => {
                 tracing::warn!(%error, "couldn't resume or copy the codex thread");
                 actions.outputs.push(HarnessOutput::Lost);
@@ -487,7 +533,14 @@ impl Parser {
             (Request::StartThread | Request::ResumeThread, None) => {
                 self.thread_ready(result, actions);
             }
-            (Request::StartTurn | Request::Compact, Some(error)) => {
+            (Request::ClearGoal, _) => {
+                self.clearing = false;
+                let between = self.turn.as_ref().and_then(|turn| turn.between.clone());
+                if let Some(ended) = between {
+                    self.no_next_turn(&ended, actions);
+                }
+            }
+            (Request::StartTurn | Request::Compact | Request::SetGoal, Some(error)) => {
                 self.finish_turn(TurnOutcome::Failed, Some(error), actions);
             }
             (Request::StartTurn, None) => {
@@ -498,11 +551,27 @@ impl Parser {
                     turn.codex_id = codex_id.map(str::to_owned);
                 }
                 self.send_steers(actions);
+                self.resume_goal(actions);
             }
             // The turn ended before the answer reached it.
-            (Request::Steer(input), Some(_)) if self.turn.is_none() => {
+            (Request::Steer { input, .. }, Some(_)) if self.turn.is_none() => {
                 self.turn(actions);
                 self.start_turn(input, actions);
+            }
+            // Only Codex's turn did: ours goes on with its next one.
+            (
+                Request::Steer {
+                    turn: codex_id,
+                    input,
+                },
+                Some(_),
+            ) if (self.turn.as_ref())
+                .is_some_and(|turn| turn.codex_id.as_ref() != Some(&codex_id)) =>
+            {
+                if let Some(turn) = &mut self.turn {
+                    turn.steers.push(input);
+                }
+                self.send_steers(actions);
             }
             (Request::Sample(turn_id), None) => {
                 if self.turn.is_none()
@@ -512,10 +581,13 @@ impl Parser {
                     actions.event(ThreadEvent::PromptSuggested { turn_id, text });
                 }
             }
-            (Request::Steer(_) | Request::Sample(_) | Request::Other, Some(error)) => {
+            (Request::Steer { .. } | Request::Sample(_) | Request::Other, Some(error)) => {
                 tracing::debug!(%error, "codex refused a request");
             }
-            (Request::Compact | Request::Steer(_) | Request::Other, None) => {}
+            (
+                Request::Compact | Request::SetGoal | Request::Steer { .. } | Request::Other,
+                None,
+            ) => {}
         }
     }
 
@@ -568,6 +640,7 @@ impl Parser {
                 model,
             });
         }
+        self.send_clear(actions);
         if let Some((queued, history)) = self.queued.take() {
             self.run(queued, history, actions);
         }
@@ -576,21 +649,26 @@ impl Parser {
     // Codex keeps a turn's settings for the turns after it, so each one carries them all (and
     // full access never outlasts a switch away from it).
     fn start_turn(&mut self, input: Vec<Value>, actions: &mut Actions) {
-        let mut params = json!({
-            "threadId": self.thread_id,
-            "input": input,
+        let mut params = self.turn_settings();
+        params["threadId"] = json!(self.thread_id);
+        params["input"] = json!(input);
+        self.request(Request::StartTurn, "turn/start", params, actions);
+    }
+
+    fn turn_settings(&self) -> Value {
+        let mut settings = json!({
             "summary": SUMMARY,
             "serviceTier": self.service_tier(),
             "approvalPolicy": self.approval_policy(),
             "sandboxPolicy": self.sandbox_policy(),
         });
         if let Some(model) = &self.config.model {
-            params["model"] = json!(model);
+            settings["model"] = json!(model);
         }
         if let Some(effort) = self.config.effort.and_then(wire::effort) {
-            params["effort"] = json!(effort);
+            settings["effort"] = json!(effort);
         }
-        self.request(Request::StartTurn, "turn/start", params, actions);
+        settings
     }
 
     // No access, or one Codex doesn't offer, is the most careful.
@@ -862,23 +940,15 @@ impl Parser {
             (None, None) => return,
         };
         let input = wire::user_input(&[ContentBlock::Text { text }]);
-        let Some(thread_id) = self.thread_id.clone() else {
-            return;
-        };
-        match self.turn.as_ref().map(|turn| turn.codex_id.clone()) {
+        match &mut self.turn {
+            Some(turn) => {
+                turn.steers.push(input);
+                self.send_steers(actions);
+            }
             None => {
                 self.turn(actions);
                 self.start_turn(input, actions);
             }
-            Some(Some(turn_id)) => {
-                let params = json!({
-                    "threadId": thread_id,
-                    "expectedTurnId": turn_id,
-                    "input": input,
-                });
-                self.request(Request::Steer(input), "turn/steer", params, actions);
-            }
-            Some(None) => tracing::debug!("no codex turn yet to take the answers"),
         }
     }
 
@@ -914,6 +984,7 @@ impl Parser {
         match method {
             "turn/started" => {
                 let codex_id = params["turn"]["id"].as_str().map(str::to_owned);
+                self.next_turn_started(actions);
                 let turn = self.turn(actions);
                 turn.started = true;
                 if turn.codex_id.is_none() {
@@ -956,6 +1027,8 @@ impl Parser {
                 }
             }
             "thread/tokenUsage/updated" => self.token_usage(&params["tokenUsage"], actions),
+            "thread/goal/updated" => self.goal_updated(&params["goal"], actions),
+            "thread/goal/cleared" => self.forget_goal(actions),
             "turn/completed" => self.turn_completed(&params["turn"], actions),
             "serverRequest/resolved" => self.drop_approvals(Some(&params["requestId"]), actions),
             // Nothing more comes of the turn.
@@ -1305,7 +1378,9 @@ impl Parser {
             return;
         };
         // Another turn's, e.g. one completed twice.
-        if turn.codex_id.is_some() && turn.codex_id.as_deref() != codex_id {
+        if turn.between.is_some()
+            || (turn.codex_id.is_some() && turn.codex_id.as_deref() != codex_id)
+        {
             return;
         }
         let outcome = match codex_turn["status"].as_str() {
@@ -1314,6 +1389,9 @@ impl Parser {
             Some("interrupted") => TurnOutcome::Interrupted,
             _ => TurnOutcome::Failed,
         };
+        if outcome == TurnOutcome::Completed && self.goal.as_ref().is_some_and(Pursued::is_active) {
+            return self.await_next_turn(codex_id, actions);
+        }
         let error = error_message(&codex_turn["error"]).or_else(|| turn.error.clone());
         self.finish_turn(outcome, error, actions);
     }
@@ -1376,6 +1454,7 @@ impl Parser {
             let item = self.item(turn.id, ItemStatus::Completed, kind);
             actions.event(ThreadEvent::ItemCompleted(item));
         }
+        self.report_verdict(turn.id, outcome, actions);
         let used = match (self.total, turn.baseline) {
             (Some(total), Some(baseline)) => total.since(baseline).or(self.last),
             (total, None) => total,
@@ -1387,6 +1466,7 @@ impl Parser {
             usage: used.map(Tokens::usage).unwrap_or_default(),
             at: Timestamp::now(),
         });
+        self.rest_goal(actions);
         self.completed = (outcome == TurnOutcome::Completed).then_some(turn.id);
         self.last_turn.clone_from(&turn.codex_id);
         if let Some(codex_id) = turn.codex_id
@@ -1450,6 +1530,7 @@ impl Parser {
                 finals: Vec::new(),
                 held: HashSet::new(),
                 steers: Vec::new(),
+                between: None,
             });
         }
         self.turn.as_mut().expect("set above")
@@ -1559,20 +1640,28 @@ impl Protocol for Parser {
             HarnessInput::Steer { id, content } => self.steer(id, content),
             HarnessInput::Interrupt => self.interrupt(),
             HarnessInput::StopBackground { call } => self.stop_background(call),
-            HarnessInput::Forget { .. } => self.forget(),
+            HarnessInput::Forget { message } => self.forget(message),
             HarnessInput::SetAccess(access) => self.set_access(access),
             HarnessInput::ResolveApproval {
                 approval_id,
                 decision,
                 answers,
             } => self.resolve(approval_id, decision, answers),
-            // It reports no goals yet.
-            HarnessInput::ClearGoal | HarnessInput::Stop => Actions::default(),
+            HarnessInput::ClearGoal => self.clear_goal(),
+            HarnessInput::Stop => Actions::default(),
         }
     }
 
     fn line(&mut self, line: &str) -> Actions {
         Parser::line(self, line)
+    }
+
+    fn looked_up(&mut self, found: Option<String>) -> Actions {
+        let mut actions = Actions::default();
+        if let Some(ended) = found {
+            self.no_next_turn(&ended, &mut actions);
+        }
+        actions
     }
 }
 
@@ -1617,6 +1706,8 @@ fn queued(content: &[ContentBlock]) -> Queued {
     match command {
         Some(Command::Compact) => Queued::Compact,
         Some(Command::Review(target)) => Queued::Review(target),
+        Some(Command::Goal(objective)) => Queued::Goal(objective),
+        Some(Command::ClearGoal) => Queued::ClearGoal,
         Some(Command::Init(prompt)) => {
             input[0]["text"] = json!(prompt);
             Queued::Turn(input)

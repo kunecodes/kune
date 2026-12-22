@@ -2,7 +2,7 @@ use gpui::{
     AnyElement, Context, InteractiveElement, IntoElement, ParentElement, Pixels,
     StatefulInteractiveElement, Styled, div, px,
 };
-use protocol::{Goal, GoalCheck, GoalVerdict, Item, Timestamp};
+use protocol::{Goal, GoalCheck, GoalVerdict, HarnessId, Item, Timestamp};
 use ui::{
     Button, ButtonSize, ButtonVariant, Color, Icon, IconName, IconSize, LabeledDivider, ShelfItem,
     Text, TextSize, Tooltip, TooltipExt, keep_press,
@@ -22,6 +22,17 @@ pub(crate) enum Pursuit {
     Waiting,
     // Until the next message.
     Paused,
+}
+
+impl Pursuit {
+    pub(crate) fn of(working: bool, background: bool, harness: Option<&HarnessId>) -> Self {
+        match working {
+            true => Self::Working,
+            // Codex starts no turn when background work ends.
+            false if background && harness != Some(&HarnessId::CODEX) => Self::Waiting,
+            false => Self::Paused,
+        }
+    }
 }
 
 fn checks(count: u32) -> String {
@@ -123,6 +134,7 @@ pub(crate) fn marker(item: &Item, check: &GoalCheck, elapsed: bool) -> AnyElemen
             IconName::DangerCircle,
             Color::Danger,
         ),
+        GoalVerdict::Blocked => ("Goal needs your help", IconName::Target, Color::Warning),
         GoalVerdict::Unknown => ("Goal checked", IconName::Target, Color::Muted),
     };
     let mut divider = LabeledDivider::new(format!("goal-{}", item.id), label)
@@ -150,4 +162,18 @@ pub(crate) fn marker(item: &Item, check: &GoalCheck, elapsed: bool) -> AnyElemen
         .child(timeline_marker(divider))
         .children(reason)
         .into_any_element()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_goal_waits_only_for_what_its_agent_goes_on_from() {
+        let of = |working, background, harness| Pursuit::of(working, background, Some(&harness));
+        assert!(of(true, true, HarnessId::CODEX) == Pursuit::Working);
+        assert!(of(false, true, HarnessId::CLAUDE_CODE) == Pursuit::Waiting);
+        assert!(of(false, true, HarnessId::CODEX) == Pursuit::Paused);
+        assert!(of(false, false, HarnessId::CLAUDE_CODE) == Pursuit::Paused);
+    }
 }

@@ -10,6 +10,10 @@ pub(super) enum Command {
     Review(Value),
     // A turn with this prompt instead of the message's text.
     Init(String),
+    // `thread/goal/set`. Empty, it asks what the goal is.
+    Goal(String),
+    // The words Claude Code takes for it, so they mean the same everywhere.
+    ClearGoal,
 }
 
 const INIT_PROMPT: &str = "\
@@ -44,6 +48,10 @@ pub(super) fn parse(text: &str) -> Option<Command> {
             "" => INIT_PROMPT.to_owned(),
             extra => format!("{INIT_PROMPT}\n\nAlso: {extra}"),
         }),
+        "goal" => match args.to_lowercase().as_str() {
+            "clear" | "stop" | "off" | "reset" | "none" | "cancel" => Command::ClearGoal,
+            _ => Command::Goal(args.to_owned()),
+        },
         _ => return None,
     })
 }
@@ -71,8 +79,14 @@ mod tests {
             panic!("not init");
         };
         assert!(prompt.ends_with("\n\nAlso: mention the docs folder"));
+        let goal = |objective: &str| Some(Command::Goal(objective.into()));
+        assert_eq!(parse("/goal The tests pass"), goal("The tests pass"));
+        assert_eq!(parse("/goal"), goal(""));
+        assert_eq!(parse("/goal Clear "), Some(Command::ClearGoal));
+        assert_eq!(parse("/goal clear the cache"), goal("clear the cache"));
         for text in [
             "/compacting",
+            "/goals",
             "/reviewer",
             "see /review",
             "/",

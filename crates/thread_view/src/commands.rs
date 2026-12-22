@@ -65,6 +65,7 @@ const CLAUDE_CODE: &[SlashCommand] = &[
 
 const CODEX: &[SlashCommand] = &[
     COMPACT,
+    GOAL,
     SlashCommand {
         name: "init",
         description: "Write an AGENTS.md guide for this project",
@@ -113,7 +114,7 @@ pub(crate) fn leading_for(harness: &HarnessId, text: &str) -> Option<(Range<usiz
     Some((0..1 + name.len(), *command))
 }
 
-// A message that gives up the goal, in any of the words Claude Code takes for it.
+// A message that gives up the goal, in any of the words the harnesses take for it.
 pub(crate) fn clears_goal(text: &str) -> bool {
     let word = (leading(text)).filter(|(_, command)| *command == GOAL);
     word.is_some_and(|(range, _)| {
@@ -142,8 +143,11 @@ mod tests {
             [&["compact", "goal", "init"][..], &reviews].concat()
         );
         assert_eq!(claude(false), [&["goal", "init"][..], &reviews].concat());
-        assert_eq!(names(HarnessId::CODEX, true), ["compact", "init", "review"]);
-        assert_eq!(names(HarnessId::CODEX, false), ["init", "review"]);
+        assert_eq!(
+            names(HarnessId::CODEX, true),
+            ["compact", "goal", "init", "review"]
+        );
+        assert_eq!(names(HarnessId::CODEX, false), ["goal", "init", "review"]);
         assert!(names(HarnessId::RAW_PTY, true).is_empty());
     }
 

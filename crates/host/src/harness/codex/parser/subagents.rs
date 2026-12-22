@@ -100,6 +100,8 @@ impl Parser {
         let worked = child.subagent.is_running();
         let mut own = Actions::default();
         match method {
+            // The user can neither see nor clear a goal of its own.
+            "thread/goal/updated" | "thread/goal/cleared" => return,
             "thread/closed" => child
                 .parser
                 .finish_turn(TurnOutcome::Interrupted, None, &mut own),

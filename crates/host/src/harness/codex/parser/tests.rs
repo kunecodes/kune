@@ -1,5 +1,6 @@
 use protocol::{
-    Attachment, AttachmentKind, HostPath, Seq, ThreadId, ThreadState, ToolCall, ToolKind,
+    Attachment, AttachmentKind, GoalVerdict, HostPath, Seq, ThreadId, ThreadState, ToolCall,
+    ToolKind,
 };
 
 use super::*;
@@ -45,6 +46,7 @@ const QUESTION: Fixture = fixture!("question");
 const REVIEW: Fixture = fixture!("review");
 const SUBAGENT: Fixture = fixture!("subagent");
 const BACKGROUND: Fixture = fixture!("background");
+const GOAL: Fixture = fixture!("goal");
 
 // The recordings ran here.
 const CWD: &str = "C:\\repo";
@@ -127,7 +129,7 @@ fn recorded_decision(recorded: &[Value], id: &Value) -> Option<ApprovalDecision>
 }
 
 // Feeds the recorded stdout through a parser. Before each reply to a request Kune hasn't
-// made, it plays the user's part the recording did (a message, `/compact`, an interrupt);
+// made, it plays the user's part the recording did (a message, `/compact`, a goal, an interrupt);
 // requests that aren't Kune's are left out. An approval Kune asks for is answered as the
 // recording did; a question with the text the recording steered into the turn. Every request
 // Kune makes must be the recording's with that ID: the same method, thread, turn and folder;
@@ -175,6 +177,15 @@ fn replay(fixture: &Fixture) -> Replay {
                     }];
                     take(parser.send(ItemId::generate(), content, None), &mut outputs);
                 }
+                "thread/settings/update" => {
+                    let objective = (requests(&recorded))
+                        .find(|r| r["method"] == "thread/goal/set" && r["id"].as_i64() > Some(id))
+                        .and_then(|r| r["params"]["objective"].as_str())
+                        .expect("the settings are a goal's");
+                    let content = said(&format!("/goal {objective}"));
+                    take(parser.send(ItemId::generate(), content, None), &mut outputs);
+                }
+                "thread/goal/clear" => take(parser.clear_goal(), &mut outputs),
                 "turn/interrupt" => take(parser.interrupt(), &mut outputs),
                 _ => {}
             }
@@ -225,7 +236,14 @@ fn replay(fixture: &Fixture) -> Replay {
             .find(|r| r["id"] == request["id"])
             .unwrap_or_else(|| panic!("not in the recording: {request}"));
         assert_eq!(request["method"], expected["method"], "{request}");
-        for key in ["threadId", "turnId", "expectedTurnId", "cwd"] {
+        for key in [
+            "threadId",
+            "turnId",
+            "expectedTurnId",
+            "cwd",
+            "objective",
+            "status",
+        ] {
             assert_eq!(request["params"][key], expected["params"][key], "{request}");
         }
         if let Some(text) = expected["params"]["input"][0]["text"].as_str() {
@@ -521,7 +539,7 @@ fn the_thread_gets_kunes_mcp_server() {
         )
         .with_mcp(Some(endpoint.clone()));
         parser.handshake();
-        let actions = parser.line(r#"{"id":0,"result":{}}"#);
+        let actions = opened(&mut parser);
         let open = json(actions.stdin.last().unwrap());
         assert_eq!(
             open["params"]["config"],
@@ -567,7 +585,7 @@ fn a_resumed_thread_keeps_its_id_and_counts_from_where_it_was() {
     let expected: Vec<&str> = expected.iter().map(String::as_str).collect();
     let replay = assert_events(&RESUME, &expected);
     assert_eq!(replay.texts(), ["hello"]);
-    let resume = &replay.written[2];
+    let resume = &replay.written[3];
     assert_eq!(resume["method"], "thread/resume");
     assert_eq!(resume["params"]["excludeTurns"], true);
     let usage = replay.usages()[0];
@@ -1135,6 +1153,15 @@ fn ready() -> Parser {
     parser
 }
 
+// `initialize` answered, and that the thread to resume has no goal.
+fn opened(parser: &mut Parser) -> Actions {
+    let actions = parser.line(r#"{"id":0,"result":{}}"#);
+    match json(actions.stdin.last().unwrap())["method"] == "thread/goal/get" {
+        true => parser.line(r#"{"id":1,"result":{"goal":null}}"#),
+        false => actions,
+    }
+}
+
 fn line(value: Value) -> String {
     value.to_string()
 }
@@ -1205,9 +1232,10 @@ fn fast_mode_is_the_fast_tier() {
         Some("t1".into()),
     );
     parser.handshake();
-    let resume = parser.line(r#"{"id":0,"result":{}}"#);
-    assert_eq!(json(&resume.stdin[1])["params"]["serviceTier"], "fast");
-    parser.line(r#"{"id":1,"result":{"thread":{"id":"t1"}}}"#);
+    let resume = opened(&mut parser);
+    let resume = json(resume.stdin.last().unwrap());
+    assert_eq!(resume["params"]["serviceTier"], "fast");
+    parser.line(r#"{"id":2,"result":{"thread":{"id":"t1"}}}"#);
     let sent = parser.send(
         ItemId::generate(),
         vec![ContentBlock::Text { text: "hi".into() }],
@@ -1274,17 +1302,20 @@ fn a_message_taken_back_reverts_its_turn() {
     parser.send(message, hi(), None);
     parser.line(&line(turn_started("turn-1")));
     parser.interrupt();
-    assert!(parser.forget().stdin.is_empty(), "its turn still runs");
+    assert!(
+        parser.forget(ItemId::generate()).stdin.is_empty(),
+        "its turn still runs"
+    );
     parser.line(&line(
         json!({"method": "turn/completed", "params": {"threadId": "t1", "turn": {"id": "turn-1", "status": "interrupted"}}}),
     ));
-    let forgotten = sent(&parser.forget());
+    let forgotten = sent(&parser.forget(ItemId::generate()));
     assert_eq!(forgotten[0]["method"], "thread/revert");
     assert_eq!(
         forgotten[0]["params"],
         json!({"threadId": "t1", "beforeTurnId": "turn-1"})
     );
-    assert!(parser.forget().stdin.is_empty(), "once");
+    assert!(parser.forget(ItemId::generate()).stdin.is_empty(), "once");
 }
 
 #[test]
@@ -2186,15 +2217,17 @@ fn a_copy_gets_an_id_of_its_own_and_a_missing_thread_is_lost() {
             )
             .with_fork(fork);
             parser.handshake();
-            let opened = parser.line(r#"{"id":0,"result":{}}"#);
-            (parser, json(&opened.stdin[1]))
+            let opened = opened(&mut parser);
+            let request = json(opened.stdin.last().unwrap());
+            (parser, request)
         };
         let (mut parser, request) = open();
         assert_eq!(request["method"], method);
         assert_eq!(request["params"]["threadId"], "t0");
         assert_eq!(request["params"]["excludeTurns"], true);
         let id = if fork { "t1" } else { "t0" };
-        let reply = json!({ "id": 1, "result": { "thread": { "id": id }, "model": "m" } });
+        let rpc_id = &request["id"];
+        let reply = json!({ "id": rpc_id, "result": { "thread": { "id": id }, "model": "m" } });
         let info = HarnessOutput::SessionInfo {
             harness_session_id: fork.then(|| "t1".to_owned()),
             model: Some("m".into()),
@@ -2202,9 +2235,253 @@ fn a_copy_gets_an_id_of_its_own_and_a_missing_thread_is_lost() {
         assert_eq!(parser.line(&reply.to_string()).outputs, [info]);
 
         let (mut parser, _) = open();
-        let refused =
-            parser.line(r#"{"id":1,"error":{"code":-32600,"message":"no rollout found"}}"#);
+        let error = json!({ "code": -32600, "message": "no rollout found" });
+        let refused = parser.line(&line(json!({ "id": rpc_id, "error": error })));
         assert_eq!(refused.outputs, [HarnessOutput::Lost]);
         assert!(refused.stdin.is_empty() && refused.crash.is_none());
     }
+}
+
+fn goal_checks(replay: &Replay) -> Vec<(GoalVerdict, Option<u32>)> {
+    (replay.state.items.iter())
+        .filter_map(|item| match &item.kind {
+            ItemKind::GoalChecked(check) => Some((check.verdict, check.checks)),
+            _ => None,
+        })
+        .collect()
+}
+
+#[test]
+fn a_goal_is_one_turn_until_it_is_reached_or_cleared() {
+    let replay = replay(&GOAL);
+    let turns: Vec<TurnOutcome> = (replay.events())
+        .filter_map(|event| match event {
+            ThreadEvent::TurnCompleted { outcome, .. } => Some(*outcome),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        turns,
+        [
+            TurnOutcome::Completed,
+            TurnOutcome::Interrupted,
+            TurnOutcome::Completed
+        ]
+    );
+    let checks = goal_checks(&replay);
+    let met = (checks
+        .iter()
+        .position(|(verdict, _)| *verdict == GoalVerdict::Met))
+    .unwrap();
+    assert!(met > 0, "{checks:?}");
+    assert_eq!(checks[met].1, Some(met as u32 + 1));
+    let rest = &checks[met + 1..];
+    assert_eq!(rest, [(GoalVerdict::NotMet, None); 2], "until it's cleared");
+    assert_eq!(replay.state.goal, None);
+    assert!(replay.deltas_applied);
+    assert_eq!(replay.texts().last(), Some(&"hello"));
+    let last = labels(&replay.outputs);
+    assert_eq!(last.last().unwrap(), "turn_completed Completed");
+}
+
+fn goal(status: &str) -> String {
+    line(
+        json!({ "method": "thread/goal/updated", "params": { "threadId": "t1", "goal": {
+            "threadId": "t1", "objective": "It works", "status": status, "tokenBudget": null,
+            "tokensUsed": 9, "timeUsedSeconds": 7, "createdAt": 100, "updatedAt": 107,
+        }}}),
+    )
+}
+
+fn turn_ended(id: &str, status: &str) -> String {
+    line(json!({ "method": "turn/completed", "params": {
+        "threadId": "t1", "turn": { "id": id, "status": status, "error": null },
+    }}))
+}
+
+fn methods(actions: &Actions) -> Vec<String> {
+    (sent(actions).iter())
+        .map(|request| request["method"].as_str().unwrap().to_owned())
+        .collect()
+}
+
+// Codex is at its first turn for a goal.
+fn pursuing() -> Parser {
+    let mut parser = ready();
+    let set = parser.send(ItemId::generate(), said("/goal It works"), None);
+    assert_eq!(methods(&set), ["thread/settings/update", "thread/goal/set"]);
+    parser.line(&goal("active"));
+    parser.line(&turn_started("u1").to_string());
+    parser
+}
+
+#[test]
+fn a_goals_turn_ends_when_codex_starts_no_other() {
+    let mut parser = pursuing();
+    let ended = parser.line(&turn_ended("u1", "completed"));
+    assert!(ended.outputs.is_empty() && ended.lookup.is_some());
+    // The wait for an earlier turn's successor doesn't count for a later one.
+    parser.line(&turn_started("u2").to_string());
+    parser.line(&turn_ended("u2", "completed"));
+    let stale = Protocol::looked_up(&mut parser, Some("u1".into()));
+    assert!(stale.outputs.is_empty());
+    let over = Protocol::looked_up(&mut parser, Some("u2".into()));
+    assert_eq!(labels(&over.outputs), ["turn_completed Completed"]);
+    assert_eq!(sent(&over)[0]["params"]["status"], "paused");
+}
+
+#[test]
+fn a_paused_goal_goes_on_with_the_next_message() {
+    let mut parser = pursuing();
+    parser.interrupt();
+    let over = parser.line(&turn_ended("u1", "interrupted"));
+    assert_eq!(labels(&over.outputs), ["turn_completed Interrupted"]);
+    assert_eq!(sent(&over)[0]["params"]["status"], "paused");
+    parser.line(&goal("paused"));
+
+    let next = parser.send(ItemId::generate(), said("go on"), None);
+    assert_eq!(methods(&next), ["turn/start"]);
+    let id = sent(&next)[0]["id"].clone();
+    let started = parser.line(&line(
+        json!({ "id": id, "result": { "turn": { "id": "u2" } } }),
+    ));
+    assert_eq!(methods(&started), ["thread/goal/set"]);
+    assert_eq!(sent(&started)[0]["params"]["status"], "active");
+}
+
+#[test]
+fn a_goal_codex_is_stuck_on_stays_and_a_failed_turn_says_why_itself() {
+    let mut parser = pursuing();
+    parser.line(&goal("blocked"));
+    let over = parser.line(&turn_ended("u1", "completed"));
+    assert_eq!(
+        labels(&over.outputs),
+        ["completed goal", "turn_completed Completed"]
+    );
+    assert!(over.stdin.is_empty(), "it's not active");
+    assert!(parser.goal.is_some());
+
+    let mut parser = pursuing();
+    parser.line(&goal("blocked"));
+    let over = parser.line(&turn_ended("u1", "failed"));
+    assert_eq!(labels(&over.outputs), ["turn_completed Failed"]);
+    assert!(parser.goal.is_some());
+}
+
+#[test]
+fn a_message_between_a_goals_turns_goes_into_the_next() {
+    let mut parser = pursuing();
+    parser.line(&turn_ended("u1", "completed"));
+    let steered = parser.steer(ItemId::generate(), said("faster"));
+    assert!(steered.stdin.is_empty());
+    let next = parser.line(&turn_started("u2").to_string());
+    let steer = &sent(&next)[0];
+    assert_eq!(steer["method"], "turn/steer");
+    assert_eq!(steer["params"]["expectedTurnId"], "u2");
+
+    // One that just missed its turn.
+    parser.line(&turn_ended("u2", "completed"));
+    let refused = json!({ "id": steer["id"], "error": { "code": -32600, "message": "no" } });
+    assert!(parser.line(&line(refused)).stdin.is_empty());
+    let next = parser.line(&turn_started("u3").to_string());
+    assert_eq!(sent(&next)[0]["params"]["expectedTurnId"], "u3");
+
+    // Refused by the turn it was for, it isn't tried again.
+    let id = &sent(&next)[0]["id"];
+    let refused = json!({ "id": id, "error": { "code": -32600, "message": "no" } });
+    assert!(parser.line(&line(refused)).stdin.is_empty());
+
+    // And no turn came.
+    parser.line(&turn_ended("u3", "completed"));
+    parser.steer(ItemId::generate(), said("still there?"));
+    let own = Protocol::looked_up(&mut parser, Some("u3".into()));
+    assert_eq!(methods(&own), ["turn/start"]);
+    assert!(own.outputs.is_empty());
+}
+
+#[test]
+fn clearing_a_goal_stops_its_turn_at_once() {
+    let mut parser = pursuing();
+    let cleared = parser.clear_goal();
+    assert_eq!(methods(&cleared), ["thread/goal/clear", "turn/interrupt"]);
+    assert_eq!(parser.line(&goal("active")).outputs, [], "on its way out");
+
+    let mut parser = pursuing();
+    parser.line(&turn_ended("u1", "completed"));
+    let cleared = parser.clear_goal();
+    let reply = json!({ "id": sent(&cleared)[0]["id"], "result": { "cleared": true } });
+    let over = parser.line(&line(reply));
+    assert_eq!(labels(&over.outputs), ["turn_completed Interrupted"]);
+}
+
+#[test]
+fn a_goal_taken_back_with_its_message_is_cleared() {
+    let mut parser = ready();
+    let id = ItemId::generate();
+    parser.send(id, said("/goal It works"), None);
+    parser.line(&goal("active"));
+    parser.line(&turn_started("u1").to_string());
+    parser.interrupt();
+    parser.line(&turn_ended("u1", "interrupted"));
+    let forgotten = parser.forget(id);
+    assert_eq!(methods(&forgotten), ["thread/goal/clear", "thread/revert"]);
+}
+
+#[test]
+fn goal_commands_without_a_goal_are_answered_here() {
+    for text in ["/goal", "/goal clear"] {
+        let mut parser = ready();
+        let sent = parser.send(ItemId::generate(), said(text), None);
+        assert_eq!(
+            labels(&sent.outputs),
+            [
+                "turn_started",
+                "completed user",
+                "completed assistant",
+                "turn_completed Completed"
+            ]
+        );
+        assert!(!methods(&sent).iter().any(|method| method == "turn/start"));
+    }
+    let mut parser = ready();
+    let set = parser.send(ItemId::generate(), said("/goal It works"), None);
+    let error = json!({ "code": -32600, "message": "goal objective is too long" });
+    let refused = json!({ "id": sent(&set)[1]["id"], "error": error });
+    let refused = parser.line(&line(refused));
+    assert_eq!(
+        labels(&refused.outputs),
+        ["completed error", "turn_completed Failed"]
+    );
+}
+
+#[test]
+fn only_an_active_goal_is_paused_before_its_thread_is_resumed() {
+    let open = |status: &str| {
+        let mut parser = Parser::new(
+            SessionId::generate(),
+            PathBuf::from(CWD),
+            RunConfig::default(),
+            Some("t1".into()),
+        );
+        parser.handshake();
+        parser.line(r#"{"id":0,"result":{}}"#);
+        let found = json!({ "id": 1, "result": { "goal": { "status": status } } });
+        let found = parser.line(&line(found));
+        (parser, found)
+    };
+    // Pausing one that's done would bring it back.
+    assert_eq!(methods(&open("complete").1), ["thread/resume"]);
+
+    let (mut parser, found) = open("active");
+    assert_eq!(methods(&found), ["thread/goal/set"]);
+    assert_eq!(sent(&found)[0]["params"]["status"], "paused");
+    let paused = parser.line(r#"{"id":2,"result":{}}"#);
+    assert_eq!(methods(&paused), ["thread/resume"]);
+
+    // Cleared while it's being resumed.
+    let clearing = parser.clear_goal();
+    assert!(clearing.stdin.is_empty());
+    let resumed = parser.line(r#"{"id":3,"result":{"thread":{"id":"t1"}}}"#);
+    assert_eq!(methods(&resumed), ["thread/goal/clear"]);
+    assert_eq!(parser.line(&goal("paused")).outputs, []);
 }

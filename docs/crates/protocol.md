@@ -110,7 +110,7 @@ The steps across crates for a command, an event, an item kind or a thread field 
 - A `BackgroundEnded` item has no turn if none was running.
 - `ThreadState::background` is what runs now, by the call that started it. The call's own item is usually completed already, so its status doesn't tell.
 - There's no command to set a goal: it's a message, `/goal` and what to reach, so a client needs to know which harness takes it.
-- `Goal::checks` counts the checks that didn't find it met. How a goal ended is only in its `ItemKind::GoalChecked`, not in `GoalUpdated`.
+- `Goal::checks` counts the checks that didn't find it met. How a goal ended is only in its `ItemKind::GoalChecked`, not in `GoalUpdated`. `GoalVerdict::Blocked` doesn't end it.
 - `Thread::hidden` can have run out: read it with `is_hidden`.
 - `MAX_ATTACHMENT` is sized so its base64 fits `MAX_FRAME`.
 

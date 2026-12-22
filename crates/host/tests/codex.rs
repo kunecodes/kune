@@ -19,8 +19,8 @@ use host::{
     HarnessSession, StartOptions,
 };
 use protocol::{
-    Command, EndReason, HarnessAccount, HarnessId, HostEvent, ItemKind, ItemStatus, Reply,
-    RunConfig, Skill, SkillScope, ThreadEvent, ThreadId, ThreadState,
+    Command, EndReason, GoalVerdict, HarnessAccount, HarnessId, HostEvent, ItemKind, ItemStatus,
+    Reply, RunConfig, Skill, SkillScope, ThreadEvent, ThreadId, ThreadState,
 };
 use serde_json::{Value, json};
 
@@ -69,6 +69,9 @@ const TESTS: &[(&str, Test)] = &[
 
 // Costs a few tokens: `cargo test -p host --test codex -- --ignored`.
 const IGNORED: &[(&str, Test)] = &[
+    ("the_real_cli_reaches_and_clears_a_goal", || {
+        Box::pin(the_real_cli_reaches_and_clears_a_goal())
+    }),
     ("the_real_cli_suggests_a_prompt", || {
         Box::pin(the_real_cli_suggests_a_prompt())
     }),
@@ -338,7 +341,8 @@ async fn a_resumed_session_resumes_the_codex_thread() {
     until(&mut output, exited).await;
 
     let written = read_json(dir.path(), "stdin");
-    let resume = &written[2];
+    assert_eq!(written[2]["method"], "thread/goal/get");
+    let resume = &written[3];
     assert_eq!(resume["method"], "thread/resume");
     assert_eq!(resume["params"]["threadId"], RECORDED_THREAD);
     assert_eq!(resume["params"]["model"], "gpt-6-luna");
@@ -639,6 +643,87 @@ async fn the_real_cli_answers_and_stops() {
         outputs.last(),
         Some(&HarnessOutput::Exited(EndReason::Stopped))
     );
+}
+
+async fn the_real_cli_reaches_and_clears_a_goal() {
+    let dir = tempfile::tempdir().unwrap();
+    let config = RunConfig {
+        model: Some("gpt-6-luna".into()),
+        effort: Some(protocol::Effort::Low),
+        ..RunConfig::default()
+    };
+    let start = |resume: Option<String>| {
+        let options = StartOptions {
+            config: config.clone(),
+            resume,
+            ..options(dir.path())
+        };
+        Codex::new(None).start(options).unwrap()
+    };
+    let goals = |outputs: &[HarnessOutput]| -> Vec<bool> {
+        (outputs.iter())
+            .filter_map(|output| match output {
+                HarnessOutput::Event(ThreadEvent::GoalUpdated { goal, .. }) => Some(goal.is_some()),
+                _ => None,
+            })
+            .collect()
+    };
+    let checks = |outputs: &[HarnessOutput]| -> Vec<GoalVerdict> {
+        (outputs.iter())
+            .filter_map(|output| match output {
+                HarnessOutput::Event(ThreadEvent::ItemCompleted(item)) => match &item.kind {
+                    ItemKind::GoalChecked(check) => Some(check.verdict),
+                    _ => None,
+                },
+                _ => None,
+            })
+            .collect()
+    };
+    let goal_checked = |output: &HarnessOutput| {
+        matches!(output, HarnessOutput::Event(ThreadEvent::ItemCompleted(item))
+            if matches!(item.kind, ItemKind::GoalChecked(_)))
+    };
+
+    let mut session = start(None);
+    let goal = message("/goal You have said the word banana. Complete it once you have.");
+    session.input.send(goal).await.unwrap();
+    let outputs = until(&mut session.output, turn_completed).await;
+    assert_eq!(goals(&outputs).first(), Some(&true));
+    assert_eq!(goals(&outputs).last(), Some(&false));
+    assert_eq!(checks(&outputs).last(), Some(&GoalVerdict::Met));
+    let thread = (outputs.iter()).find_map(|output| match output {
+        HarnessOutput::SessionInfo {
+            harness_session_id, ..
+        } => harness_session_id.clone(),
+        _ => None,
+    });
+
+    let count = "/goal Count to 500, one number per turn: end your turn after every number. \
+        No tools but the goal's.";
+    session.input.send(message(count)).await.unwrap();
+    until(&mut session.output, goal_checked).await;
+    session.input.send(HarnessInput::Interrupt).await.unwrap();
+    until(&mut session.output, turn_completed).await;
+    session.input.send(HarnessInput::Stop).await.unwrap();
+    until(&mut session.output, exited).await;
+
+    // Resumed, it waits for a message, then goes on.
+    let mut session = start(thread);
+    let has_goal = |output: &HarnessOutput| matches!(output, HarnessOutput::Event(ThreadEvent::GoalUpdated { goal, .. }) if goal.is_some());
+    until(&mut session.output, has_goal).await;
+    let early = tokio::time::timeout(Duration::from_secs(3), session.output.recv()).await;
+    assert!(early.is_err(), "{early:?}");
+    session.input.send(message("Go on")).await.unwrap();
+    until(&mut session.output, goal_checked).await;
+    session.input.send(HarnessInput::ClearGoal).await.unwrap();
+    let outputs = until(&mut session.output, turn_completed).await;
+    assert_eq!(goals(&outputs).last(), Some(&false));
+
+    let next = message("Reply with exactly the word: hello");
+    session.input.send(next).await.unwrap();
+    let outputs = until(&mut session.output, turn_completed).await;
+    assert!(answered(&outputs, "hello"));
+    assert!(goals(&outputs).is_empty() && checks(&outputs).is_empty());
 }
 
 async fn the_real_cli_suggests_a_prompt() {

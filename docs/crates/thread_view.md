@@ -137,7 +137,7 @@ A `SecretForm` gives the value for the session, or asks for a name first (`name_
 
 ### The goal
 
-While `ThreadStore::goal` has one, `goal_row` puts it on top of the background work. Its `Pursuit` says whether the agent is at it, waits for something in the background, or stopped with the goal still set, which the next message goes on with. Open, it shows the whole condition and why the last check failed. Setting a goal is an ordinary message; how it's pursued is the [host's](host.md#a-goal).
+While `ThreadStore::goal` has one, `goal_row` puts it on top of the background work. Its `Pursuit` says whether the agent is at it, waits for something in the background that it goes on from by itself (not Codex), or stopped with the goal still set, which the next message goes on with. Open, it shows the whole condition and why the last check failed. Setting a goal is an ordinary message; how it's pursued is the [host's](host.md#a-goal).
 
 The row's button and `/goal clear` both call `Client::clear_goal`, which also stops the turn. `send` catches the command (`commands::clears_goal`) because as a follow-up it would wait for a turn that only ends with the goal.
 

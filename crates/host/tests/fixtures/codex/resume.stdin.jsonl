@@ -1,4 +1,5 @@
 {"id":0,"method":"initialize","params":{"clientInfo":{"name":"kune","title":"Kune","version":"0.0.0"},"capabilities":{"experimentalApi":true,"requestAttestation":false}}}
 {"method":"initialized"}
-{"id":1,"method":"thread/resume","params":{"threadId":"01a27f00-3403-7fc2-b7e5-60ed728642f7","cwd":"C:\\repo"}}
-{"id":2,"method":"turn/start","params":{"threadId":"01a27f00-3403-7fc2-b7e5-60ed728642f7","input":[{"type":"text","text":"What was the first word you replied with? One word.","text_elements":[]}],"effort":"low"}}
+{"id":1,"method":"thread/goal/get","params":{"threadId":"01a27f00-3403-7fc2-b7e5-60ed728642f7"}}
+{"id":2,"method":"thread/resume","params":{"threadId":"01a27f00-3403-7fc2-b7e5-60ed728642f7","cwd":"C:\\repo"}}
+{"id":3,"method":"turn/start","params":{"threadId":"01a27f00-3403-7fc2-b7e5-60ed728642f7","input":[{"type":"text","text":"What was the first word you replied with? One word.","text_elements":[]}],"effort":"low"}}

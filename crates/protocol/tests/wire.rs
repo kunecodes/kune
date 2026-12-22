@@ -214,7 +214,7 @@ fn golden_client_messages() {
         },
         json!({
             "type": "hello",
-            "version": { "major": 0, "minor": 43 },
+            "version": { "major": 0, "minor": 44 },
             "device_id": ID_1,
             "client_name": "MacBook",
             "client_version": "0.1.0",
@@ -511,7 +511,7 @@ fn golden_host_messages() {
         },
         json!({
             "type": "welcome",
-            "version": { "major": 0, "minor": 43 },
+            "version": { "major": 0, "minor": 44 },
             "host_id": ID_2,
             "host_name": "Studio",
             "host_version": "0.1.0",
@@ -1448,6 +1448,7 @@ fn a_goal_is_updated_checked_and_cleared() {
         }),
         json!({ "type": "goal_checked", "verdict": "not_met" }),
     );
+    assert_eq!(json!(GoalVerdict::Blocked), json!("blocked"));
     let newer: GoalVerdict = serde_json::from_value(json!("postponed")).unwrap();
     assert_eq!(newer, GoalVerdict::Unknown);
     golden(

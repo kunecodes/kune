@@ -204,6 +204,8 @@ const scenarios: Scenario[] = [
     name: "resume",
     needs: "plain",
     async run({ s, cwd, state }) {
+      // An active goal would go on at once, so Kune looks for one first.
+      await s.request("thread/goal/get", { threadId: state.plainThread });
       const reply = await s.request("thread/resume", { threadId: state.plainThread, cwd });
       if (reply.error) throw new Error(`thread/resume: ${JSON.stringify(reply.error)}`);
       await turn(s, state.plainThread, [text("What was the first word you replied with? One word.")]);
@@ -329,6 +331,30 @@ const scenarios: Scenario[] = [
       const done = s.method("turn/completed");
       const reply = await s.request("thread/compact/start", { threadId: thread });
       if (!reply.error) await done;
+      await sleep(1000);
+    },
+  },
+  {
+    name: "goal",
+    async run({ s, cwd }) {
+      const thread = await startThread(s, cwd);
+      const set = async (objective: string) => {
+        await s.request("thread/settings/update", { threadId: thread, model: MODEL, effort: EFFORT });
+        await s.request("thread/goal/set", { threadId: thread, objective, status: "active", origin: "user" });
+      };
+      const complete = s.waitFor((m) => m.params?.goal?.status === "complete", "the goal");
+      await set("Say apple, end your turn, and say pear in your next one. Reached once both are said. No tools but the goal's.");
+      await complete;
+      await s.method("turn/completed");
+      let turns = 0;
+      const third = s.waitFor((m) => m.method === "turn/started" && ++turns === 3, "three turns");
+      await set("Count to 500, one number per turn: end your turn after every number. No tools but the goal's.");
+      const turnId = (await third).params.turn.id;
+      const done = s.method("turn/completed");
+      await s.request("thread/goal/clear", { threadId: thread, origin: "user" });
+      await s.request("turn/interrupt", { threadId: thread, turnId });
+      await done;
+      await turn(s, thread, [text("Reply with exactly: hello")]);
       await sleep(1000);
     },
   },
