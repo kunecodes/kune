@@ -40,7 +40,7 @@ It re-renders when a host's store or status, the drafts, the project icons, the 
 
 Threads drop into the pins, a section or back home (`Target`). Projects reorder within their host.
 
-**Menus.** `row_menu` picks by row: `thread_menu` (with `sections_menu` and `hide_menu`; "Continue in a new thread" is `Workspace::continue_thread`), `draft_menu`, `project_menu`, `host_menu`, `section_menu`, else `view_menu`, which the empty space has too. `quick_actions` are the buttons on a hovered thread.
+**Menus.** `row_menu` picks by row: `thread_menu` (with `sections_menu` and `hide_menu`; "Continue in a new thread" is `Workspace::continue_thread`), `draft_menu`, `project_menu`, `host_menu`, `section_menu`, else `view_menu`, which the empty space has too; its "New thread" goes to `selected_project`, its "Add project…" to this device. `quick_actions` are the buttons on a hovered thread.
 
 **Archiving.** "Mark as done" archives the thread (`mark_done`). With `auto_cleanup` on, every tick runs `clean_up`, which archives the threads nothing has happened in for `cleanup_days`. `Model::is_kept` says which stay whatever their age; the one on screen does too. Once the host has answered, both show a toast with Undo. An archived thread goes to the Done group, closed until the user opens it, and the [command palette](command_palette.md) still finds it. Opening one only shows it; `reopen`, or a message sent to it (in [`host`](host.md)), brings it back.
 

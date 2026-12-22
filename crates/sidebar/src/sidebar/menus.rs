@@ -80,7 +80,26 @@ impl Sidebar {
         let current = (GROUPINGS.iter())
             .find(|(_, to)| *to == group_by)
             .map_or("", |(label, _)| *label);
+        let project = self.selected_project(cx).filter(|project| {
+            Client::for_host(project.host, cx).is_some_and(|client| online(&client, cx))
+        });
+        let local = Client::local(cx).host_id();
         Menu::new()
+            .item(
+                MenuItem::new("New thread")
+                    .disabled(project.is_none())
+                    .on_click(Self::act(cx, move |this, window, cx| {
+                        if let Some(project) = project {
+                            this.new_thread(project, window, cx)
+                        }
+                    })),
+            )
+            .item(
+                MenuItem::new("Add project…").on_click(Self::act(cx, move |this, window, cx| {
+                    this.add_project_on(local, window, cx)
+                })),
+            )
+            .separator()
             .item(
                 MenuItem::new("Group by")
                     .keybinding(current)
