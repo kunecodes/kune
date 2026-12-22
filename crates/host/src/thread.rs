@@ -46,6 +46,9 @@ pub(crate) enum ThreadCommand {
     Interrupt {
         take_back: bool,
     },
+    StopBackground {
+        call: ItemId,
+    },
     ResolveApproval {
         approval_id: ApprovalId,
         decision: ApprovalDecision,
@@ -594,6 +597,7 @@ impl Owner {
         if self.stopping.is_some() {
             return match command {
                 ThreadCommand::Interrupt { .. }
+                | ThreadCommand::StopBackground { .. }
                 | ThreadCommand::SyncAccess
                 | ThreadCommand::Prepare { .. } => Ok(()),
                 _ => Err(HostError::InvalidState("the session is stopping".into())),
@@ -656,6 +660,13 @@ impl Owner {
                 self.send_input(HarnessInput::Interrupt)?;
                 self.outgoing = None;
                 self.take_back = take_back;
+                return Ok(());
+            }
+            ThreadCommand::StopBackground { call } => {
+                // One that just ended needs no stopping.
+                if (self.state.background.iter()).any(|task| task.call == call) {
+                    self.send_input(HarnessInput::StopBackground { call })?;
+                }
                 return Ok(());
             }
             ThreadCommand::ResolveApproval {

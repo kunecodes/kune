@@ -5,9 +5,10 @@ use std::{
 };
 
 use protocol::{
-    Access, Approval, ApprovalDecision, ApprovalId, BackgroundEnded, Compaction, CompactionTrigger,
-    ContentBlock, ContextUsage, Item, ItemId, ItemKind, ItemStatus, Question, RunConfig, SessionId,
-    ThreadDelta, ThreadEvent, Timestamp, ToolCall, ToolKind, TurnId, TurnOutcome, Usage,
+    Access, Approval, ApprovalDecision, ApprovalId, BackgroundEnded, BackgroundTask, Compaction,
+    CompactionTrigger, ContentBlock, ContextUsage, Item, ItemId, ItemKind, ItemStatus, Question,
+    RunConfig, SessionId, ThreadDelta, ThreadEvent, Timestamp, ToolCall, ToolKind, TurnId,
+    TurnOutcome, Usage,
 };
 use serde_json::{Value, json};
 use tokio::sync::oneshot;
@@ -89,6 +90,9 @@ pub(super) struct Parser {
 struct Background {
     // The call, as its turn's end left it.
     item: Item,
+    process: String,
+    // The user stopped it, which Codex reports as a failure.
+    asked: bool,
     // Its turn was interrupted, and it was stopped with it.
     stopped: bool,
 }
@@ -104,8 +108,8 @@ struct Pending {
     // The JSON-RPC ID to answer.
     rpc_id: Value,
     kind: approvals::Kind,
-    // A subagent's, which the turn's end doesn't withdraw.
-    subagent: bool,
+    // The Codex thread of the subagent that asked; the turn's end doesn't withdraw its.
+    subagent: Option<String>,
 }
 
 struct Asked {
@@ -406,14 +410,7 @@ impl Parser {
             self.finish_turn(TurnOutcome::Interrupted, None, &mut actions);
             return actions;
         }
-        // What the turn waits on is withdrawn, so it can stop.
-        for pending in std::mem::take(&mut self.approvals) {
-            let response = approvals::cancel(&pending.kind);
-            actions
-                .stdin
-                .push(wire::response(&pending.rpc_id, response));
-            actions.event(resolved(pending.id, ApprovalDecision::Deny));
-        }
+        self.withdraw_approvals(|_| true, &mut actions);
         self.send_interrupt(&mut actions);
         actions
     }
@@ -678,22 +675,60 @@ impl Parser {
         let Some(turn) = &mut self.turn else {
             return;
         };
-        let (Some(codex_id), Some(thread_id)) = (&turn.codex_id, &self.thread_id) else {
-            return;
-        };
         if !turn.interrupted || !turn.started || turn.interrupt_sent {
             return;
         }
+        if turn.codex_id.is_none() || self.thread_id.is_none() {
+            return;
+        }
         turn.interrupt_sent = true;
-        let thread_id = thread_id.clone();
-        let params = json!({ "threadId": thread_id, "turnId": codex_id });
-        // Interrupting the turn leaves the commands it started running.
-        let processes: Vec<String> = turn.processes.values().cloned().collect();
-        self.request(Request::Other, "turn/interrupt", params, actions);
-        for process_id in processes {
-            let params = json!({ "threadId": thread_id, "processId": process_id });
-            let method = "thread/backgroundTerminals/terminate";
+        for (method, params) in self.stops() {
             self.request(Request::Other, method, params, actions);
+        }
+    }
+
+    // The requests that stop the running turn. Interrupting it leaves the commands it started
+    // running.
+    fn stops(&self) -> Vec<(&'static str, Value)> {
+        let (Some(turn), Some(thread_id)) = (&self.turn, &self.thread_id) else {
+            return Vec::new();
+        };
+        let Some(codex_id) = &turn.codex_id else {
+            return Vec::new();
+        };
+        let interrupt = json!({ "threadId": thread_id, "turnId": codex_id });
+        let commands = (turn.processes.values()).map(|process| terminate(thread_id, process));
+        std::iter::once(("turn/interrupt", interrupt))
+            .chain(commands)
+            .collect()
+    }
+
+    fn stop_background(&mut self, call: ItemId) -> Actions {
+        let mut actions = Actions::default();
+        let command = (self.background.values_mut())
+            .find(|background| background.item.id == call && !background.stopped);
+        let stops = match (command, &self.thread_id) {
+            (Some(command), Some(thread_id)) => {
+                command.asked = true;
+                vec![terminate(thread_id, &command.process)]
+            }
+            _ => self.stop_children(call, &mut actions),
+        };
+        for (method, params) in stops {
+            self.request(Request::Other, method, params, &mut actions);
+        }
+        actions
+    }
+
+    // Takes back what a turn waits on, so it can stop.
+    fn withdraw_approvals(&mut self, whose: impl Fn(&Pending) -> bool, actions: &mut Actions) {
+        let (withdrawn, kept) =
+            (std::mem::take(&mut self.approvals).into_iter()).partition(|pending| whose(pending));
+        self.approvals = kept;
+        for pending in withdrawn {
+            let response = approvals::cancel(&pending.kind);
+            (actions.stdin).push(wire::response(&pending.rpc_id, response));
+            actions.event(resolved(pending.id, ApprovalDecision::Deny));
         }
     }
 
@@ -703,7 +738,7 @@ impl Parser {
         let codex_item = params["itemId"].as_str().unwrap_or_default();
         let child = (params["threadId"].as_str()).and_then(|thread_id| self.child(thread_id));
         let asking = child.unwrap_or(self);
-        let subagent = child.is_some();
+        let subagent = child.and_then(|child| child.thread_id.clone());
         let calls = asking.calls(codex_item);
         let item_id = (asking.turn.as_ref()).and_then(|turn| turn.items.get(codex_item).copied());
         let Some(request) = approvals::request(method, params, self.access(), &calls, &self.cwd)
@@ -859,7 +894,7 @@ impl Parser {
                 .into_iter()
                 .partition(|pending| match rpc_id {
                     Some(id) => pending.rpc_id == *id,
-                    None => !pending.subagent,
+                    None => pending.subagent.is_none(),
                 });
         self.approvals = kept;
         for pending in dropped {
@@ -1043,10 +1078,13 @@ impl Parser {
         let Background {
             item: call,
             stopped,
+            asked,
+            ..
         } = background;
         if stopped {
             return;
         }
+        actions.event(ThreadEvent::BackgroundFinished { call: call.id });
         let ended = tools::calls(item).and_then(|calls| calls.into_iter().next());
         let Some(tools::Call {
             call: mut ended,
@@ -1056,12 +1094,15 @@ impl Parser {
         else {
             return;
         };
+        let status = match status {
+            ItemStatus::Failed if asked => ItemStatus::Interrupted,
+            status => status,
+        };
         if let (None, ItemKind::ToolCall(call)) = (&ended.output, &call.kind) {
             ended.output.clone_from(&call.output);
         }
-        let command = ended.input["command"].as_str().unwrap_or_default().trim();
         let kind = ItemKind::BackgroundEnded(BackgroundEnded {
-            label: command.lines().next().unwrap_or(&ended.title).to_owned(),
+            label: command_label(&ended),
             tool: ToolKind::Shell,
             exit_code: (item["exitCode"].as_i64())
                 .filter(|_| status == ItemStatus::Failed)
@@ -1290,9 +1331,9 @@ impl Parser {
         };
         let interrupted = outcome == TurnOutcome::Interrupted;
         for item in turn.open {
-            let command = (turn.processes.keys())
-                .find(|codex_id| turn.items.get(*codex_id) == Some(&item.id));
-            let Some(codex_id) = command else {
+            let command = (turn.processes.iter())
+                .find(|(codex_id, _)| turn.items.get(*codex_id) == Some(&item.id));
+            let Some((codex_id, process)) = command else {
                 actions.event(ThreadEvent::ItemCompleted(Item {
                     status: leftover,
                     ..item
@@ -1309,14 +1350,26 @@ impl Parser {
                 ..item
             };
             actions.event(ThreadEvent::ItemCompleted(item.clone()));
+            if let (false, ItemKind::ToolCall(call)) = (interrupted, &item.kind) {
+                actions.event(ThreadEvent::BackgroundStarted(BackgroundTask {
+                    call: item.id,
+                    session_id: self.session_id,
+                    label: command_label(call),
+                    tool: ToolKind::Shell,
+                    started_at: item.created_at,
+                }));
+            }
             let background = Background {
                 item,
+                process: process.clone(),
+                asked: false,
                 stopped: interrupted,
             };
             self.background.insert(codex_id.clone(), background);
         }
-        if interrupted {
-            self.children_stopped(turn.id);
+        match interrupted {
+            true => self.children_stopped(turn.id),
+            false => self.children_left(turn.id, actions),
         }
         if let Some(message) = error.filter(|_| outcome == TurnOutcome::Failed) {
             let kind = ItemKind::Error { message };
@@ -1505,6 +1558,7 @@ impl Protocol for Parser {
             } => self.send(id, content, history),
             HarnessInput::Steer { id, content } => self.steer(id, content),
             HarnessInput::Interrupt => self.interrupt(),
+            HarnessInput::StopBackground { call } => self.stop_background(call),
             HarnessInput::Forget { .. } => self.forget(),
             HarnessInput::SetAccess(access) => self.set_access(access),
             HarnessInput::ResolveApproval {
@@ -1519,6 +1573,16 @@ impl Protocol for Parser {
     fn line(&mut self, line: &str) -> Actions {
         Parser::line(self, line)
     }
+}
+
+fn terminate(thread_id: &str, process: &str) -> (&'static str, Value) {
+    let params = json!({ "threadId": thread_id, "processId": process });
+    ("thread/backgroundTerminals/terminate", params)
+}
+
+fn command_label(call: &ToolCall) -> String {
+    let command = call.input["command"].as_str().unwrap_or_default().trim();
+    command.lines().next().unwrap_or(&call.title).to_owned()
 }
 
 fn resolved(approval_id: ApprovalId, decision: ApprovalDecision) -> ThreadEvent {

@@ -6,8 +6,8 @@ use crate::{
     event::{HostEvent, ThreadDelta, ThreadEvent},
     ids::{ItemId, Seq, SessionId, ThreadId, Timestamp, TurnId},
     model::{
-        Approval, ContextUsage, EndReason, HarnessInfo, Item, ItemKind, ItemStatus, Project,
-        Session, Subagent, Thread, TurnOutcome, Usage,
+        Approval, BackgroundTask, ContextUsage, EndReason, HarnessInfo, Item, ItemKind, ItemStatus,
+        Project, Session, Subagent, Thread, TurnOutcome, Usage,
     },
 };
 
@@ -73,6 +73,9 @@ pub struct ThreadState {
     // Kept apart from `items`, which hold only the calls that started them. Added in 0.27.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub subagents: Vec<SubagentState>,
+    // What runs in the background now, the oldest first. Added in 0.42.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub background: Vec<BackgroundTask>,
 }
 
 #[derive(Clone, PartialEq, Debug, Serialize, Deserialize)]
@@ -108,6 +111,7 @@ impl ThreadState {
             context: None,
             suggestion: None,
             subagents: Vec::new(),
+            background: Vec::new(),
         }
     }
 
@@ -174,6 +178,7 @@ impl ThreadState {
                 }
                 self.pending_approvals
                     .retain(|a| a.session_id != *session_id);
+                self.background.retain(|t| t.session_id != *session_id);
                 let turn = (self.active_turn).take_if(|turn| turn.session_id == *session_id);
                 if *reason == EndReason::Updated {
                     self.interrupted_turns.extend(turn.map(|turn| turn.turn_id));
@@ -251,6 +256,12 @@ impl ThreadState {
                 if let Some(state) = find_mut(&mut self.subagents, |s| s.subagent.call == *call) {
                     upsert(&mut state.items, item.clone(), |i| i.id);
                 }
+            }
+            ThreadEvent::BackgroundStarted(task) => {
+                upsert(&mut self.background, task.clone(), |t| t.call);
+            }
+            ThreadEvent::BackgroundFinished { call } => {
+                self.background.retain(|t| t.call != *call);
             }
             ThreadEvent::Unknown => {}
         }

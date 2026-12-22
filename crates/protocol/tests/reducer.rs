@@ -444,6 +444,38 @@ fn subagents_keep_their_items_apart_until_their_session_ends() {
 }
 
 #[test]
+fn background_tasks_run_until_they_finish_or_their_session_ends() {
+    let task = |n| BackgroundTask {
+        call: item_id(n),
+        session_id: SESSION,
+        label: "Run the server".into(),
+        tool: ToolKind::Shell,
+        started_at: at(1),
+    };
+    let mut state = ThreadState::new(THREAD);
+    let finished = |n| ThreadEvent::BackgroundFinished { call: item_id(n) };
+    let events = [
+        ThreadEvent::BackgroundStarted(task(1)),
+        ThreadEvent::BackgroundStarted(task(2)),
+        ThreadEvent::BackgroundStarted(task(2)),
+        finished(1),
+        finished(1),
+    ];
+    for event in &events {
+        state.apply(state.seq.next(), event).unwrap();
+    }
+    assert_eq!(state.background, [task(2)]);
+
+    let ended = ThreadEvent::SessionEnded {
+        session_id: SESSION,
+        reason: EndReason::Stopped,
+        at: at(9),
+    };
+    state.apply(state.seq.next(), &ended).unwrap();
+    assert!(state.background.is_empty());
+}
+
+#[test]
 fn unknown_events_still_advance_the_seq() {
     let mut state = ThreadState::new(THREAD);
     state.apply(Seq(1), &ThreadEvent::Unknown).unwrap();

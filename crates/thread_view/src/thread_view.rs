@@ -49,6 +49,7 @@ use crate::{
     Interrupt, StopSession, access, action,
     arrival::{self, Arrivals, CardMotion},
     attachments::{self, ImageRef, Pending, PendingState, Thumbnail, Thumbnails},
+    background,
     blocks::{self, Block, Fold, Folds},
     commands::{self, SKILL_ICON, SlashCommand},
     composer::{self, SendMode, Shape},
@@ -475,6 +476,7 @@ pub struct ThreadView {
     dismissed_suggestion: Option<TurnId>,
     // The cache expiry that compacting was last offered for, once answered or written past.
     dismissed_compaction: Option<Timestamp>,
+    background_open: bool,
     updates_open: bool,
     // Draws the offer when the cache expires with the thread open.
     cache_timer: Option<(Timestamp, Task<()>)>,
@@ -746,6 +748,7 @@ impl ThreadView {
             prompting: (PLACEHOLDER.into(), None),
             dismissed_suggestion: None,
             dismissed_compaction: None,
+            background_open: false,
             updates_open: false,
             cache_timer: None,
             chat_layout: ChatLayout::read(cx),
@@ -1531,7 +1534,9 @@ impl ThreadView {
         let starting = (self.setting_up(cx))
             .filter(|_| self.store().is_some())
             .map(|message| message.created_at);
-        if running.is_none() && starting.is_none() && self.working(cx).is_empty() {
+        let listed = self.background_open
+            && (self.store()).is_some_and(|store| !store.read(cx).background().is_empty());
+        if running.is_none() && starting.is_none() && !listed && self.working(cx).is_empty() {
             self.ticker = None;
         } else if self.ticker.is_none() {
             self.ticker = Some(cx.spawn(async move |this, cx| {
@@ -2156,6 +2161,35 @@ impl ThreadView {
                     ),
             ),
         )
+    }
+
+    fn background_item(&self, cx: &mut Context<Self>) -> Option<ShelfItem> {
+        let root = self.root(cx);
+        let store = self.store()?.read(cx);
+        let running = background::running(store, root.as_deref());
+        if running.is_empty() {
+            return None;
+        }
+        let elapsed = self.chat_layout.show_elapsed_time;
+        Some(background::item(running, self.background_open, elapsed, cx))
+    }
+
+    pub(crate) fn toggle_background(&mut self, cx: &mut Context<Self>) {
+        self.background_open = !self.background_open;
+        cx.notify();
+    }
+
+    pub(crate) fn stop_background(&mut self, call: ItemId, cx: &mut Context<Self>) {
+        let Some(thread_id) = self.thread_id() else {
+            return;
+        };
+        let stopped = self.client.stop_background(thread_id, call, cx);
+        cx.spawn(async move |_, _| {
+            if let Err(err) = stopped.await {
+                tracing::warn!(%thread_id, "couldn't stop a background task: {err}");
+            }
+        })
+        .detach();
     }
 
     fn queue_items(&self, cx: &mut Context<Self>) -> Vec<ShelfItem> {
@@ -4145,16 +4179,19 @@ impl ThreadView {
         let pending = self.shown_approval(cx).map(|shown| shown.approval.id);
         let loaded = (self.store()).is_some_and(|store| !store.read(cx).is_loading());
         let usage = self.usage_item(cx);
+        let background = self.background_item(cx);
         // The card's motion moves the whole shelf, so anything else on it holds it still.
         let animate = !cx.reduce_motion()
             && self.queue.is_empty()
             && self.steering.is_empty()
-            && usage.is_none();
+            && usage.is_none()
+            && background.is_none();
         let motion = self.arrivals.card(pending, loaded, animate);
         let leaving = matches!(motion, CardMotion::Leaving(_));
         let card = (self.approval_card(leaving, window, cx)).or_else(|| self.compaction_card(cx));
         let items: Vec<ShelfItem> = (self.source_item(cx).into_iter())
             .chain(usage)
+            .chain(background)
             .chain(self.queue_items(cx))
             .chain(card)
             .collect();

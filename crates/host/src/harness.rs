@@ -205,6 +205,10 @@ pub enum HarnessInput {
         answers: Vec<Vec<String>>,
     },
     Interrupt,
+    // Ends a `BackgroundTask` it reported, by its call.
+    StopBackground {
+        call: ItemId,
+    },
     // The last turn's message, which the user took back before the agent answered: the agent
     // should forget it. Only sent between turns.
     Forget {

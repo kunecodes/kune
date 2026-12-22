@@ -2,9 +2,9 @@ use std::{collections::HashSet, ops::Range};
 
 use gpui::{Context, EventEmitter};
 use protocol::{
-    ActiveTurn, Approval, ContextUsage, Item, ItemId, ItemKind, ItemStatus, Seq, Session,
-    SubagentState, Suggestion, ThreadDelta, ThreadEvent, ThreadId, ThreadState, ToolCall, TurnId,
-    Usage,
+    ActiveTurn, Approval, BackgroundTask, ContextUsage, Item, ItemId, ItemKind, ItemStatus, Seq,
+    Session, SubagentState, Suggestion, ThreadDelta, ThreadEvent, ThreadId, ThreadState, ToolCall,
+    TurnId, Usage,
 };
 
 /// Views of the same thread share one store; the subscription ends when the last drops it.
@@ -71,6 +71,10 @@ impl ThreadStore {
 
     pub fn subagents(&self) -> &[SubagentState] {
         &self.state.subagents
+    }
+
+    pub fn background(&self) -> &[BackgroundTask] {
+        &self.state.background
     }
 
     pub fn subagent(&self, call: ItemId) -> Option<&SubagentState> {

@@ -298,6 +298,10 @@ fn labels(outputs: &[HarnessOutput]) -> Vec<String> {
                 ThreadEvent::SubagentItem { item, .. } => {
                     format!("subagent {} {:?}", kind(item), item.status)
                 }
+                ThreadEvent::BackgroundStarted(task) => {
+                    format!("background started {}", task.label)
+                }
+                ThreadEvent::BackgroundFinished { .. } => "background finished".into(),
                 other => format!("{other:?}"),
             },
             HarnessOutput::GeneratedImage { .. } => "image".into(),
@@ -573,6 +577,11 @@ fn background_commands_say_how_they_ended() {
     let labels = labels(&replay.outputs);
     let at = labels.iter().position(|l| l == "completed background");
     assert_eq!(labels[at.unwrap() + 1], "turn_started");
+    assert_eq!(labels[at.unwrap() - 1], "background finished");
+    for task in ["Build the app", "Run the tests"] {
+        assert!(labels.contains(&format!("background started {task}")));
+    }
+    assert!(replay.state.background.is_empty());
 }
 
 #[test]
@@ -614,6 +623,42 @@ fn only_the_agents_own_background_work_is_told_of() {
     assert!(background_ends(&parser.line(&ended("a")).outputs).is_empty());
 }
 
+#[test]
+fn a_background_task_is_listed_and_stopped_by_its_call() {
+    assert!(delegating(false).background.is_empty());
+
+    let mut parser = delegating(true);
+    let call = parser.turn.as_ref().unwrap().tools["a"];
+    let other = parser.stop_background(ItemId::generate());
+    assert!(other.stdin.is_empty());
+    let [stop] = &parser.stop_background(call).stdin[..] else {
+        panic!("no request");
+    };
+    let stop: Value = serde_json::from_str(stop).unwrap();
+    assert_eq!(
+        stop["request"],
+        json!({ "subtype": "stop_task", "task_id": "t-a" })
+    );
+
+    let started = |background: bool| {
+        json!({
+            "type": "system",
+            "subtype": "task_started",
+            "task_id": "t-b",
+            "tool_use_id": "a",
+            "task_type": "local_agent",
+            "is_backgrounded": background,
+        })
+        .to_string()
+    };
+    let foreground = labels(&parser.line(&started(false)).outputs);
+    assert!(foreground.contains(&"background finished".to_owned()));
+    assert!(parser.stop_background(call).stdin.is_empty());
+    let again = labels(&parser.line(&started(true)).outputs);
+    assert!(again.contains(&"background started Agent".to_owned()));
+    assert!(parser.stop_background(call).stdin[0].contains("t-b"));
+}
+
 fn delegating(background: bool) -> Parser {
     let mut parser = Parser::new(SessionId::generate(), None);
     let call =
@@ -622,6 +667,7 @@ fn delegating(background: bool) -> Parser {
     let started = json!({
         "type": "system",
         "subtype": "task_started",
+        "task_id": "t-a",
         "tool_use_id": "a",
         "task_type": "local_agent",
         "is_backgrounded": background,
@@ -677,6 +723,7 @@ fn the_turns_end_stops_only_what_it_waited_for() {
         [
             "subagent tool Bash Interrupted",
             "subagent Interrupted",
+            "background finished",
             "completed background Interrupted"
         ]
     );

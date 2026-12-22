@@ -318,6 +318,10 @@ fn labels(outputs: &[HarnessOutput]) -> Vec<String> {
                 ThreadEvent::SubagentItem { item, .. } => {
                     format!("subagent {} {:?}", kind(item), item.status)
                 }
+                ThreadEvent::BackgroundStarted(task) => {
+                    format!("background started {}", task.label)
+                }
+                ThreadEvent::BackgroundFinished { .. } => "background finished".into(),
                 other => format!("{other:?}"),
             },
         };
@@ -1633,12 +1637,18 @@ fn commands_that_outlive_their_turn_end_without_another() {
     assert_eq!(
         labels[turn_end.unwrap() + 1..],
         [
+            "background finished",
             "completed tool",
             "completed background",
+            "background finished",
             "completed tool Failed",
             "completed background Failed",
         ]
     );
+    let before = &labels[..turn_end.unwrap()];
+    for command in ["sleep 25; echo built", "sleep 28; exit 3"] {
+        assert!(before.contains(&format!("background started {command}")));
+    }
     let ends: Vec<_> = (background_ends(&replay.outputs).into_iter())
         .map(|(item, ended)| (item.turn_id, ended.label.as_str(), ended.exit_code))
         .collect();
@@ -1653,6 +1663,98 @@ fn commands_that_outlive_their_turn_end_without_another() {
     assert_eq!(calls.len(), 2, "each keeps its row");
     assert_eq!(calls[0].0.output.as_deref().map(str::trim), Some("built"));
     assert_eq!(calls[1].1, ItemStatus::Failed);
+}
+
+#[test]
+fn a_background_command_the_user_stops_is_stopped_not_failed() {
+    let mut parser = running(RunConfig::default());
+    let command = |method: &str, status: &str| {
+        let item = json!({
+            "type": "commandExecution",
+            "id": "e9",
+            "command": "sleep 100",
+            "processId": "p9",
+            "status": status,
+            "exitCode": -1,
+            "commandActions": [],
+        });
+        line(json!({ "method": method, "params": { "threadId": "t1", "item": item } }))
+    };
+    parser.line(&command("item/started", "inProgress"));
+    let call = parser.turn.as_ref().unwrap().items["e9"];
+    assert!(parser.stop_background(call).stdin.is_empty());
+    end_turn(&mut parser);
+    let stop = sent(&parser.stop_background(call));
+    let [stop] = &stop[..] else {
+        panic!("{stop:?}");
+    };
+    assert_eq!(stop["method"], "thread/backgroundTerminals/terminate");
+    assert_eq!(
+        stop["params"],
+        json!({ "threadId": "t1", "processId": "p9" })
+    );
+    let outputs = parser.line(&command("item/completed", "failed")).outputs;
+    assert_eq!(
+        labels(&outputs),
+        [
+            "background finished",
+            "completed tool Interrupted",
+            "completed background Interrupted"
+        ]
+    );
+    let [(_, ended)] = background_ends(&outputs)[..] else {
+        panic!("{outputs:?}");
+    };
+    assert_eq!(ended.exit_code, None);
+}
+
+#[test]
+fn stopping_a_background_subagent_interrupts_its_thread() {
+    let mut parser = spawning();
+    let call = parser.turn.as_ref().unwrap().items["c1"];
+    let started = json!({ "threadId": "t2", "turn": { "id": "v1" } });
+    parser.line(&line(
+        json!({ "method": "turn/started", "params": started }),
+    ));
+    let item = json!({
+        "type": "commandExecution",
+        "id": "e3",
+        "command": "sleep 100",
+        "processId": "p3",
+        "status": "inProgress",
+        "commandActions": [],
+    });
+    let params = json!({ "threadId": "t2", "item": item });
+    parser.line(&line(json!({ "method": "item/started", "params": params })));
+    let asks = json!({
+        "id": 70,
+        "method": "item/commandExecution/requestApproval",
+        "params": { "threadId": "t2", "turnId": "v1", "itemId": "e3", "command": "sleep 100" },
+    });
+    parser.line(&line(asks));
+    assert_eq!(parser.approvals.len(), 1);
+    let left = labels(&end_turn(&mut parser).outputs);
+    assert!(left.contains(&"background started Find the bug".to_owned()));
+
+    let stop = parser.stop_background(call);
+    assert_eq!(labels(&stop.outputs), ["resolved Deny"]);
+    let sent = sent(&stop);
+    assert_eq!(sent[0]["id"], 70, "its approval is taken back");
+    assert_eq!(sent[1]["method"], "turn/interrupt");
+    assert_eq!(
+        sent[1]["params"],
+        json!({ "threadId": "t2", "turnId": "v1" })
+    );
+    assert_eq!(sent[2]["params"]["processId"], "p3");
+
+    let turn = json!({ "id": "v1", "status": "interrupted" });
+    let ended = json!({ "threadId": "t2", "turn": turn });
+    let ended = json!({ "method": "turn/completed", "params": ended });
+    let ended = labels(&parser.line(&line(ended)).outputs);
+    assert_eq!(
+        ended[ended.len() - 2..],
+        ["background finished", "completed background Interrupted"]
+    );
 }
 
 #[test]

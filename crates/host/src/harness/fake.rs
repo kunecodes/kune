@@ -7,10 +7,10 @@ use std::{
 };
 
 use protocol::{
-    Access, Approval, ApprovalDecision, ApprovalId, BackgroundEnded, ContentBlock, ContextUsage,
-    EndReason, HarnessAccount, HarnessId, HarnessInfo, HarnessStatus, Item, ItemId, ItemKind,
-    ItemStatus, SessionId, Skill, Subagent, ThreadDelta, ThreadEvent, Timestamp, ToolCall,
-    ToolKind, TurnId, TurnOutcome, Usage, UsageLimit,
+    Access, Approval, ApprovalDecision, ApprovalId, BackgroundEnded, BackgroundTask, ContentBlock,
+    ContextUsage, EndReason, HarnessAccount, HarnessId, HarnessInfo, HarnessStatus, Item, ItemId,
+    ItemKind, ItemStatus, SessionId, Skill, Subagent, ThreadDelta, ThreadEvent, Timestamp,
+    ToolCall, ToolKind, TurnId, TurnOutcome, Usage, UsageLimit,
 };
 use serde_json::{Value, json};
 use tokio::sync::{mpsc, oneshot};
@@ -31,6 +31,7 @@ pub struct FakeHarness {
     calls: Vec<ToolCall>,
     subagent: Option<Vec<ItemKind>>,
     background: Option<(ItemStatus, BackgroundEnded)>,
+    left: Vec<(String, ToolCall)>,
     ignore_stop: bool,
     fail_updates: bool,
     usage: Vec<UsageLimit>,
@@ -151,6 +152,7 @@ impl FakeHarness {
             calls: Vec::new(),
             subagent: None,
             background: None,
+            left: Vec::new(),
             ignore_stop: false,
             fail_updates: false,
             usage: Vec::new(),
@@ -222,6 +224,12 @@ impl FakeHarness {
     // Each turn leaves something in the background, which ends like this right after it.
     pub fn leaving(mut self, status: ItemStatus, ended: BackgroundEnded) -> Self {
         self.background = Some((status, ended));
+        self
+    }
+
+    // Turns make this call and leave it running in the background, until it's stopped.
+    pub fn backgrounding(mut self, label: impl Into<String>, call: ToolCall) -> Self {
+        self.left.push((label.into(), call));
         self
     }
 
@@ -308,6 +316,8 @@ impl Harness for FakeHarness {
             calls: self.calls.clone(),
             subagent: self.subagent.clone(),
             background: self.background.clone(),
+            left: self.left.clone(),
+            running: Vec::new(),
             access: options.config.access,
             context_used: 0,
             context: self.context,
@@ -432,6 +442,8 @@ struct Script {
     calls: Vec<ToolCall>,
     subagent: Option<Vec<ItemKind>>,
     background: Option<(ItemStatus, BackgroundEnded)>,
+    left: Vec<(String, ToolCall)>,
+    running: Vec<BackgroundTask>,
     access: Option<Access>,
     context_used: u64,
     context: Option<(u64, Duration)>,
@@ -460,6 +472,9 @@ impl Script {
                 Some(HarnessInput::SetAccess(access)) => {
                     self.access = Some(access);
                     Ok(())
+                }
+                Some(HarnessInput::StopBackground { call }) => {
+                    self.stop_background(None, call).await
                 }
                 Some(HarnessInput::Forget { message }) => {
                     lock(&self.sessions.forgotten).push(message);
@@ -529,6 +544,21 @@ impl Script {
             let status = ItemStatus::Completed;
             self.event(ThreadEvent::ItemCompleted(Item { status, ..tool }))
                 .await?;
+        }
+
+        for (label, call) in self.left.clone() {
+            let tool = call.tool;
+            let item = self.item(turn_id, ItemStatus::Completed, ItemKind::ToolCall(call));
+            let task = BackgroundTask {
+                call: item.id,
+                session_id: self.session_id,
+                label,
+                tool,
+                started_at: item.created_at,
+            };
+            self.event(ThreadEvent::ItemCompleted(item)).await?;
+            self.running.push(task.clone());
+            self.event(ThreadEvent::BackgroundStarted(task)).await?;
         }
 
         let subagent = match self.subagent.clone() {
@@ -710,10 +740,29 @@ impl Script {
         Ok(answer)
     }
 
+    async fn stop_background(&mut self, turn: Option<TurnId>, call: ItemId) -> Result<(), End> {
+        let Some(at) = self.running.iter().position(|task| task.call == call) else {
+            return Ok(());
+        };
+        let task = self.running.remove(at);
+        self.event(ThreadEvent::BackgroundFinished { call }).await?;
+        let kind = ItemKind::BackgroundEnded(BackgroundEnded {
+            label: task.label,
+            tool: task.tool,
+            exit_code: None,
+            duration_ms: None,
+        });
+        let item = Item::new(self.session_id, turn, ItemStatus::Interrupted, kind);
+        self.event(ThreadEvent::ItemCompleted(item)).await
+    }
+
     async fn wait_for_interrupt(&mut self, turn_id: TurnId) -> Result<(), End> {
         loop {
             match self.input.recv().await {
                 Some(HarnessInput::Interrupt) => return Ok(()),
+                Some(HarnessInput::StopBackground { call }) => {
+                    self.stop_background(Some(turn_id), call).await?
+                }
                 Some(HarnessInput::Steer { id, content }) => {
                     self.steered(turn_id, id, content).await?
                 }

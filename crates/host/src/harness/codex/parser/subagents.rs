@@ -107,10 +107,17 @@ impl Parser {
         }
         child.report(own, actions);
         match (worked, child.subagent.is_running()) {
-            (false, true) => (child.turn, child.stopped) = (turn, false),
+            (false, true) => {
+                (child.turn, child.stopped) = (turn, false);
+                if own_child && turn.is_none() {
+                    actions.event(child.left());
+                }
+            }
             (true, false)
                 if own_child && !child.stopped && (turn.is_none() || turn != child.turn) =>
             {
+                let call = child.subagent.call;
+                actions.event(ThreadEvent::BackgroundFinished { call });
                 let (status, kind) = child.ended();
                 self.report_background(status, kind, actions);
             }
@@ -123,9 +130,44 @@ impl Parser {
             child.stopped |= child.turn == Some(turn);
         }
     }
+
+    pub(super) fn children_left(&self, turn: TurnId, actions: &mut Actions) {
+        for child in &self.children {
+            if child.turn == Some(turn) && child.subagent.is_running() {
+                actions.event(child.left());
+            }
+        }
+    }
+
+    // Gives back the requests that stop the call's subagents.
+    pub(super) fn stop_children(
+        &mut self,
+        call: ItemId,
+        actions: &mut Actions,
+    ) -> Vec<(&'static str, Value)> {
+        let running = (self.children.iter())
+            .filter(|child| child.subagent.call == call && child.subagent.is_running());
+        let (threads, stops): (Vec<_>, Vec<_>) = running
+            .map(|child| (child.parser.thread_id.clone(), child.parser.stops()))
+            .unzip();
+        let theirs =
+            |pending: &Pending| pending.subagent.is_some() && threads.contains(&pending.subagent);
+        self.withdraw_approvals(theirs, actions);
+        stops.into_iter().flatten().collect()
+    }
 }
 
 impl Child {
+    fn left(&self) -> ThreadEvent {
+        ThreadEvent::BackgroundStarted(BackgroundTask {
+            call: self.subagent.call,
+            session_id: self.subagent.session_id,
+            label: self.label.clone(),
+            tool: ToolKind::Task,
+            started_at: self.subagent.started_at,
+        })
+    }
+
     fn ended(&self) -> (ItemStatus, ItemKind) {
         let Subagent {
             status,

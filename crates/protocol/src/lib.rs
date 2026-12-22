@@ -21,7 +21,7 @@ pub use ids::{
 pub use message::{ClientMessage, HostMessage, Stream};
 pub use model::{
     Access, ActionDetail, ActionRequest, Approval, ApprovalDecision, Attachment, AttachmentKind,
-    BackgroundEnded, Compaction, CompactionTrigger, ContentBlock, ContextUsage,
+    BackgroundEnded, BackgroundTask, Compaction, CompactionTrigger, ContentBlock, ContextUsage,
     DEFAULT_THREAD_TITLE, DirEntry, Effort, EndReason, FileMatch, FileRoot, ForkedFrom, GitBranch,
     GitHead, Handoff, HandoffReason, HarnessAccount, HarnessActivity, HarnessId, HarnessInfo,
     HarnessStatus, HarnessUsage, Hidden, HostPath, Item, ItemKind, ItemStatus, MAX_ATTACHMENT,

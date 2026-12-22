@@ -714,7 +714,7 @@ fn soft(cx: &App) -> gpui::Hsla {
     cx.theme().colors.text.opacity(0.82)
 }
 
-fn faint(cx: &App) -> gpui::Hsla {
+pub(crate) fn faint(cx: &App) -> gpui::Hsla {
     cx.theme().colors.muted.opacity(0.7)
 }
 
@@ -1057,7 +1057,7 @@ fn item_duration(item: &Item) -> Option<i64> {
     Some(end.0 - item.created_at.0)
 }
 
-fn tool_icon(kind: ToolKind) -> IconName {
+pub(crate) fn tool_icon(kind: ToolKind) -> IconName {
     match kind {
         ToolKind::Shell => IconName::ToolShell,
         ToolKind::Read => IconName::ToolRead,

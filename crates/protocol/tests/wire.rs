@@ -214,7 +214,7 @@ fn golden_client_messages() {
         },
         json!({
             "type": "hello",
-            "version": { "major": 0, "minor": 41 },
+            "version": { "major": 0, "minor": 42 },
             "device_id": ID_1,
             "client_name": "MacBook",
             "client_version": "0.1.0",
@@ -511,7 +511,7 @@ fn golden_host_messages() {
         },
         json!({
             "type": "welcome",
-            "version": { "major": 0, "minor": 41 },
+            "version": { "major": 0, "minor": 42 },
             "host_id": ID_2,
             "host_name": "Studio",
             "host_version": "0.1.0",
@@ -780,6 +780,29 @@ fn golden_host_messages() {
                 "completed_at": 9,
             },
         }),
+    );
+    golden(
+        ThreadEvent::BackgroundStarted(BackgroundTask {
+            call: ItemId::from_uuid(uuid(2)),
+            session_id: SessionId::from_uuid(uuid(3)),
+            label: "Run the server".into(),
+            tool: ToolKind::Shell,
+            started_at: Timestamp(5),
+        }),
+        json!({
+            "type": "background_started",
+            "call": ID_2,
+            "session_id": ID_3,
+            "label": "Run the server",
+            "tool": "shell",
+            "started_at": 5,
+        }),
+    );
+    golden(
+        ThreadEvent::BackgroundFinished {
+            call: ItemId::from_uuid(uuid(2)),
+        },
+        json!({ "type": "background_finished", "call": ID_2 }),
     );
     golden(
         HostMessage::ThreadEvent {
@@ -1371,6 +1394,17 @@ fn snapshots_preserve_interrupted_turns_and_accept_older_snapshots() {
 }
 
 #[test]
+fn a_background_task_is_stopped_by_its_call() {
+    golden(
+        Command::StopBackground {
+            thread_id: THREAD,
+            call: ItemId::from_uuid(uuid(2)),
+        },
+        json!({ "type": "stop_background", "thread_id": ID_1, "call": ID_2 }),
+    );
+}
+
+#[test]
 fn an_interrupt_only_says_when_it_takes_the_message_back() {
     let interrupt = |take_back| Command::Interrupt {
         thread_id: THREAD,
@@ -1631,6 +1665,10 @@ fn every_message_round_trips() {
             take_back: false,
         }),
         request(Command::StopThread { thread_id: THREAD }),
+        request(Command::StopBackground {
+            thread_id: THREAD,
+            call: ItemId::from_uuid(uuid(2)),
+        }),
         request(Command::ListHarnesses),
         request(Command::GenerateText {
             harness: HarnessId::CLAUDE_CODE,

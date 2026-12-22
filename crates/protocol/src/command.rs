@@ -170,6 +170,11 @@ pub enum Command {
     StopThread {
         thread_id: ThreadId,
     },
+    // Added in 0.42. Ends one of the thread's background tasks and nothing else. Safe to repeat.
+    StopBackground {
+        thread_id: ThreadId,
+        call: ItemId,
+    },
     ResolveApproval {
         thread_id: ThreadId,
         approval_id: ApprovalId,

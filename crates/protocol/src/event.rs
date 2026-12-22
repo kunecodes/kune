@@ -3,8 +3,8 @@ use serde::{Deserialize, Serialize};
 use crate::{
     ids::{ApprovalId, ItemId, ProjectId, SessionId, ThreadId, Timestamp, TurnId},
     model::{
-        Approval, ApprovalDecision, ContextUsage, EndReason, HarnessInfo, Item, Project, Session,
-        Subagent, Thread, TurnOutcome, Usage,
+        Approval, ApprovalDecision, BackgroundTask, ContextUsage, EndReason, HarnessInfo, Item,
+        Project, Session, Subagent, Thread, TurnOutcome, Usage,
     },
 };
 
@@ -76,6 +76,12 @@ pub enum ThreadEvent {
     SubagentItem {
         call: ItemId,
         item: Item,
+    },
+    // Added in 0.42. What a call started runs on in the background.
+    BackgroundStarted(BackgroundTask),
+    // Added in 0.42. It ended, or the agent waits for it again.
+    BackgroundFinished {
+        call: ItemId,
     },
     #[serde(other)]
     Unknown,

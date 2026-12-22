@@ -1,9 +1,9 @@
 use std::collections::{HashMap, HashSet};
 
 use protocol::{
-    Access, Approval, ApprovalDecision, ApprovalId, BackgroundEnded, Compaction, CompactionTrigger,
-    ContentBlock, ContextUsage, Item, ItemId, ItemKind, ItemStatus, Question, SessionId,
-    ThreadDelta, ThreadEvent, Timestamp, ToolCall, ToolKind, TurnId, TurnOutcome, Usage,
+    Access, Approval, ApprovalDecision, ApprovalId, BackgroundEnded, BackgroundTask, Compaction,
+    CompactionTrigger, ContentBlock, ContextUsage, Item, ItemId, ItemKind, ItemStatus, Question,
+    SessionId, ThreadDelta, ThreadEvent, Timestamp, ToolCall, ToolKind, TurnId, TurnOutcome, Usage,
 };
 use serde_json::{Value, json};
 
@@ -51,8 +51,9 @@ pub(super) struct Parser {
 }
 
 struct Background {
-    label: String,
-    tool: ToolKind,
+    task: BackgroundTask,
+    // Claude's ID for it, to stop it by.
+    task_id: Option<String>,
     running: bool,
 }
 
@@ -232,6 +233,19 @@ impl Parser {
         actions
     }
 
+    // Its `task_notification` then says it was stopped.
+    pub fn stop_background(&mut self, call: ItemId) -> Actions {
+        let mut actions = Actions::default();
+        let task_id = (self.background.values())
+            .find(|background| background.running && background.task.call == call)
+            .and_then(|background| background.task_id.clone());
+        if let Some(task_id) = task_id {
+            let request_id = self.request_id();
+            (actions.stdin).push(wire::stop_task(&request_id, &task_id));
+        }
+        actions
+    }
+
     pub fn forget(&mut self, message: ItemId) -> Actions {
         let mut actions = Actions::default();
         let request_id = self.request_id();
@@ -332,7 +346,7 @@ impl Parser {
             "task_started" => {
                 if let Some(id) = &system.tool_use_id {
                     (self.subagents).started(id, system.is_backgrounded, actions);
-                    self.background_started(id, &system);
+                    self.background_started(id, &system, actions);
                 }
             }
             "task_notification" => {
@@ -347,9 +361,25 @@ impl Parser {
     }
 
     // Subagents' own tasks come the same way, so only calls of the running turn count.
-    fn background_started(&mut self, tool_use_id: &str, system: &wire::System) {
+    fn background_started(
+        &mut self,
+        tool_use_id: &str,
+        system: &wire::System,
+        actions: &mut Actions,
+    ) {
         if let Some(background) = self.background.get_mut(tool_use_id) {
-            background.running = system.is_backgrounded;
+            let ran = std::mem::replace(&mut background.running, system.is_backgrounded);
+            background.task_id.clone_from(&system.task_id);
+            match (ran, background.running) {
+                (false, true) => {
+                    background.task.started_at = Timestamp::now();
+                    actions.event(ThreadEvent::BackgroundStarted(background.task.clone()));
+                }
+                (true, false) => actions.event(ThreadEvent::BackgroundFinished {
+                    call: background.task.call,
+                }),
+                _ => {}
+            }
             return;
         }
         let tool = match system.task_type.as_deref() {
@@ -363,15 +393,23 @@ impl Parser {
         let Some(item_id) = turn.tools.get(tool_use_id) else {
             return;
         };
-        let title =
-            (turn.open.iter().find(|item| item.id == *item_id)).and_then(|item| match &item.kind {
-                ItemKind::ToolCall(call) => Some(call.title.as_str()),
-                _ => None,
-            });
+        let open = turn.open.iter().find(|item| item.id == *item_id);
+        let title = open.and_then(|item| match &item.kind {
+            ItemKind::ToolCall(call) => Some(call.title.as_str()),
+            _ => None,
+        });
         let said = system.description.as_deref().and_then(first_line);
-        let background = Background {
+        let task = BackgroundTask {
+            call: *item_id,
+            session_id: self.session_id,
             label: said.or(title).unwrap_or_default().to_owned(),
             tool,
+            started_at: open.map_or_else(Timestamp::now, |item| item.created_at),
+        };
+        actions.event(ThreadEvent::BackgroundStarted(task.clone()));
+        let background = Background {
+            task,
+            task_id: system.task_id.clone(),
             running: true,
         };
         (self.background).insert(tool_use_id.to_owned(), background);
@@ -388,11 +426,13 @@ impl Parser {
             return;
         };
         background.running = false;
+        let task = background.task.clone();
+        actions.event(ThreadEvent::BackgroundFinished { call: task.call });
         let kind = ItemKind::BackgroundEnded(BackgroundEnded {
-            label: background.label.clone(),
-            tool: background.tool,
+            label: task.label,
+            tool: task.tool,
             exit_code: (system.summary.as_deref())
-                .filter(|_| status == ItemStatus::Failed && background.tool == ToolKind::Shell)
+                .filter(|_| status == ItemStatus::Failed && task.tool == ToolKind::Shell)
                 .and_then(|summary| summary.rsplit_once("exit code ")?.1.parse().ok()),
             duration_ms: (system.duration_ms).or_else(|| system.usage["duration_ms"].as_u64()),
         });
@@ -887,6 +927,7 @@ impl Protocol for Parser {
                 answers,
             } => self.resolve(approval_id, decision, answers),
             HarnessInput::Interrupt => self.interrupt(),
+            HarnessInput::StopBackground { call } => self.stop_background(call),
             HarnessInput::Forget { message } => self.forget(message),
             HarnessInput::SetAccess(access) => self.set_access(access),
             HarnessInput::Stop => Actions::default(),

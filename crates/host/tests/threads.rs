@@ -510,6 +510,60 @@ fn interrupt(thread_id: ThreadId, take_back: bool) -> Command {
 }
 
 #[tokio::test]
+async fn a_background_task_outlives_its_turn_until_stopped() {
+    let call = protocol::ToolCall {
+        name: "Bash".into(),
+        title: "bun dev".into(),
+        tool: protocol::ToolKind::Shell,
+        input: serde_json::json!({ "command": "bun dev" }),
+        output: None,
+    };
+    let harness = FakeHarness::new().backgrounding("Run the server", call);
+    let (_dir, host) = start_with(move |config| config.harness(harness));
+    let mut client = Client::connect(&host).await;
+    let (_root, thread) = fake_thread(&mut client).await;
+    client.subscribe_thread(thread.id, None).await;
+    let mut state = client.thread_snapshot().await;
+    let stop = |call| Command::StopBackground {
+        thread_id: thread.id,
+        call,
+    };
+
+    client.send_message(thread.id, "hi").await.unwrap();
+    let answered = |s: &ThreadState| s.items.len() == 3 && s.active_turn.is_none();
+    client.follow(&mut state, answered).await;
+    let [task] = &state.background[..] else {
+        panic!("{:?}", state.background);
+    };
+    assert_eq!(task.label, "Run the server");
+    let task = task.call;
+    assert_eq!(task, state.items[1].id);
+
+    client.ok(stop(protocol::ItemId::generate())).await.unwrap();
+    client.ok(stop(task)).await.unwrap();
+    client.follow(&mut state, |s| s.items.len() == 4).await;
+    assert!(state.background.is_empty());
+    assert_eq!(state.items[3].status, ItemStatus::Interrupted);
+    client.ok(stop(task)).await.unwrap();
+
+    // What still runs goes with the session.
+    client.send_message(thread.id, "again").await.unwrap();
+    client.follow(&mut state, |s| s.items.len() == 7).await;
+    assert_eq!(state.background.len(), 1);
+    client
+        .ok(Command::StopThread {
+            thread_id: thread.id,
+        })
+        .await
+        .unwrap();
+    client
+        .follow(&mut state, |s| s.sessions[0].ended_at.is_some())
+        .await;
+    assert!(state.background.is_empty());
+    host.shutdown().await;
+}
+
+#[tokio::test]
 async fn a_message_taken_back_before_an_answer_leaves_no_trace() {
     let harness = FakeHarness::new().silent();
     let sessions = harness.sessions();

@@ -2,6 +2,7 @@ mod access;
 mod action;
 mod arrival;
 mod attachments;
+mod background;
 mod blocks;
 mod commands;
 mod composer;

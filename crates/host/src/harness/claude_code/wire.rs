@@ -73,6 +73,8 @@ pub(super) struct System {
     #[serde(default)]
     pub tool_use_id: Option<String>,
     #[serde(default)]
+    pub task_id: Option<String>,
+    #[serde(default)]
     pub is_backgrounded: bool,
     #[serde(default)]
     pub task_type: Option<String>,
@@ -482,6 +484,16 @@ pub(super) fn interrupt(request_id: &str) -> String {
         "type": "control_request",
         "request_id": request_id,
         "request": { "subtype": "interrupt" },
+    })
+    .to_string()
+}
+
+// It answers with success even for a task it doesn't know.
+pub(super) fn stop_task(request_id: &str, task_id: &str) -> String {
+    json!({
+        "type": "control_request",
+        "request_id": request_id,
+        "request": { "subtype": "stop_task", "task_id": task_id },
     })
     .to_string()
 }

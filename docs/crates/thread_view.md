@@ -25,6 +25,7 @@ Composer:
 - `commands.rs`: the slash commands per harness (`SlashCommand`, `commands`, `leading`, `leading_for`).
 - `attachments.rs`: `Pending` files, `Thumbnails`, and how files and images draw, in the composer and in messages.
 - `access.rs`: the access trigger. `context.rs`: the context meter. `updates.rs`: checking for and offering harness updates on the start screen.
+- `background.rs`: the shelf's row for what runs in the background (`running`, `item`).
 - `usage_notice.rs`: when the shelf says a limit is nearly used up (`limit`), and dismissing it (`dismiss`).
 - `questions.rs`, `secret.rs`: the approval card's forms (`QuestionForm`, `SecretForm`). `action.rs`: the details and warning on a card an agent asked for with `request_approval` (`body`).
 - `secret_scan.rs`: `scan` finds keys and passwords in a pasted text. `secret_paste.rs`: the dialog that offers to save them (`SecretPaste`).
@@ -50,6 +51,7 @@ In file order, roughly:
 - **Suggested prompt:** `suggestion`, `take_suggestion`, `dismiss_suggestion`, `sync_placeholder`.
 - **Sending:** `take_outgoing`, `send`, `try_send`, `show_setup`, `become_thread`, `send_unseen`, `sent`, `failed`, `restore`, `confirm_sent`, `retry`, `take_back`; `continue_elsewhere`; `prepare` starts the agent early.
 - **Queue:** `enqueue`, `drain_queue`, `steer_queued`, `remove_queued`, `queue_items`.
+- **Background work:** `background_item`, `toggle_background`, `stop_background`.
 - **Idle compaction:** `cache_expiry`, `compaction_card`, `compact`.
 - **Attachments:** `pick_files`, `paste`, `drop_files`, `attach_paths`, `attach_image`, `add_pending`, `upload`, `attachment_failed`, `remove_attachment`.
 - **Images and links in rows:** `load_thumbnails`, `load_diagrams`, `diagram_drawn`, `load_link_previews`, `view_image`, `view_diagram`, `open_viewer`, `viewer`.
@@ -120,6 +122,10 @@ A `SecretForm` gives the value for the session, or asks for a name first (`name_
 ### Pasting a secret
 
 `catch_secrets` captures the composer's `Paste` before the input gets it. If `scan` finds something, the paste is held back in `secret_paste` and `paste_dialog` asks. Saving calls `Client::save_secret` for each and inserts the text with mentions in their place (`SecretPaste::pieces`); "Paste as text" inserts it as it was. Closing it inserts nothing. `close_paste` wipes the values but keeps the rest, as the dialog is still fading out.
+
+### Background work
+
+`background_item` puts one row on the shelf while `ThreadStore::background` has anything. It's closed until clicked (`background_open`, per view); open, it lists each task with what a subagent does now, or a described command's own text, and a stop button. A subagent has its harness's icon, and its row opens it (`open_subagent`). A command's output isn't shown: Claude Code only writes it to a file on the host. `update_turn_status` keeps the ticker going for the times while it's open. A task that ends leaves the list, and its marker comes in the timeline.
 
 ### The usage notice
 

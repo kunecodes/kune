@@ -25,7 +25,7 @@ The wire types shared by hosts, clients and the relay, and the reducer that turn
 - Files and git: `HostPath`, `FileRoot`, `DirEntry`, `FileMatch`, `GitHead`, `GitBranch`
 - Harnesses: `HarnessId`, `HarnessInfo`, `HarnessStatus`, `HarnessAccount`, `HarnessActivity`, `HarnessUsage` with its `UsageLimit`s and `UsageForecast`, `ModelInfo`, `Effort`, `Access`, `RunConfig`, `Skill`, `SkillScope`
 - Projects and threads: `Project`, `ProjectIcon`, `RecentFolder`, `Thread`, `ThreadStatus`, `Hidden`, `ForkedFrom`, `Worktree`, `WorktreeOptions`, `WorktreeBase`, `NewSession`
-- Timeline: `Session`, `EndReason`, `Item`, `ItemStatus`, `ItemKind`, `ToolCall`, `ToolKind`, `Compaction`, `Handoff`, `HandoffReason`, `BackgroundEnded`, `Subagent`
+- Timeline: `Session`, `EndReason`, `Item`, `ItemStatus`, `ItemKind`, `ToolCall`, `ToolKind`, `Compaction`, `Handoff`, `HandoffReason`, `BackgroundTask`, `BackgroundEnded`, `Subagent`
 - Message content: `ContentBlock`, `Attachment`, `AttachmentKind`
 - Approvals: `Approval`, `ApprovalDecision`, `Question`, `QuestionOption`, `ActionRequest`, `ActionDetail`, `SecretRequest`, `Secret`
 - Projects' secrets: `Project::secrets`, `ContentBlock::Secret`, `secret_name`, which turns what was typed into the name it's saved as
@@ -39,7 +39,7 @@ Each gets one `Reply`; the ones without a type below get `Reply::Ok`.
 | --- | --- |
 | Projects | `CreateProject` → `Project`, `RemoveProject` (deletes its threads), `HideProject` (keeps them), `RenameProject` and `SetProjectIcon` → `Project`, `GetProjectIcon` → `ProjectIcon`, `SaveSecret` and `RemoveSecret` → `Project` |
 | Threads, all → `Thread` | `CreateThread`, `ForkThread` (a thread that continues another), `SetThreadConfig`, `SetThreadHarness`, `RenameThread`, `ArchiveThread`, `PinThread`, `MarkThread`, `MuteThread`, `HideThread`, `RenameWorktreeBranch` |
-| Running | `PrepareSession`, `SendMessage`, `Interrupt`, `StopThread`, `ResolveApproval`, `ProvideSecret`, `ProvideSavedSecret` |
+| Running | `PrepareSession`, `SendMessage`, `Interrupt`, `StopThread`, `StopBackground`, `ResolveApproval`, `ProvideSecret`, `ProvideSavedSecret` |
 | Harnesses | `ListHarnesses` → `Harnesses`, `ListSkills` → `Skills`, `GenerateText` → `Text`. `RefreshHarnesses`, `SignIn`, `SubmitSignInCode`, `CancelSignIn`, `SignOut`, `UpdateHarness`: what comes of them arrives as `HostEvent::HarnessUpdated` |
 | Attachments | `UploadAttachment` → `Attachment`, `GetAttachment` → `AttachmentData`, `GetImage` → `Image` |
 | Files | `BrowseFolders` → `Folders` (any folder on the host), `ListRecentFolders` → `RecentFolders` (where the agents were used), `ListDirectory` → `Entries`, `SearchFiles` → `FileMatches`, `CreateEntry`, `RenameEntry`, `TrashEntry` |
@@ -55,6 +55,7 @@ Each gets one `Reply`; the ones without a type below get `Reply::Ok`.
   - Items: `ItemStarted`, `ItemCompleted`
   - Approvals: `ApprovalRequested`, `ApprovalResolved`
   - Subagents: `SubagentUpdated`, `SubagentItem`
+  - Background work: `BackgroundStarted`, `BackgroundFinished`
   - Others: `ContextUpdated`, `PromptSuggested`
 - `ThreadDelta`: `Text`, `ToolOutput`. Streamed pieces of an item in progress.
 
@@ -72,7 +73,7 @@ Each gets one `Reply`; the ones without a type below get `Reply::Ok`.
 - `ThreadState::apply` ignores an event it already has and returns a `Gap` when one is missing: resubscribe with `since: state.seq`. An unknown event still moves `seq` on.
 - `apply_delta` drops deltas for items that are finished or not there.
 - `SessionStarted` with another model than the last session's (`Session::is_with`) clears `context`: the new one's is unknown.
-- `SessionEnded` also ends what the session left open: items in progress and running subagents become `Interrupted`, its approvals and the active turn go. With `EndReason::Updated` that turn counts as interrupted.
+- `SessionEnded` also ends what the session left open: items in progress and running subagents become `Interrupted`, its approvals, background tasks and the active turn go. With `EndReason::Updated` that turn counts as interrupted.
 - `TurnWithdrawn` removes the turn's items. `TurnCompleted` adds its usage and remembers interrupted turns.
 - A suggested prompt is ignored while a turn runs, and the next turn clears it.
 - A subagent is named by the `call` that started it. Its items live in its `SubagentState`, never among the thread's. `all_items` goes over both.
@@ -106,6 +107,7 @@ The steps across crates for a command, an event, an item kind or a thread field 
 - A `Handoff` item has a turn of its own, before the message it goes with. So a thread's last turn may have nothing said in it.
 - A compaction is one item completed twice, the second time with the tokens left after it. So is a Codex command that outlived its turn, once it ends.
 - A `BackgroundEnded` item has no turn if none was running.
+- `ThreadState::background` is what runs now, by the call that started it. The call's own item is usually completed already, so its status doesn't tell.
 - `Thread::hidden` can have run out: read it with `is_hidden`.
 - `MAX_ATTACHMENT` is sized so its base64 fits `MAX_FRAME`.
 

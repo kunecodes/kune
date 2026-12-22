@@ -189,7 +189,7 @@ Toast::new(ToastKind::Info, "Draft discarded")
 ## Layout
 
 - `Divider` (`divider.rs`): a line, `horizontal` or `vertical`. `LabeledDivider` has a label in it; `.live` shimmers, `.detail_element` puts an element after the label. Call site: `crates/thread_view/src/timeline.rs`.
-- `Shelf`, `ShelfItem` (`shelf.rs`): the strip above the composer, with rows of icon (or any element that size, `with_mark`), title and actions. Draws nothing without children. `.tuck` reaches behind what follows, which must be opaque; `.joined` sits under another shelf. Call sites: `questions.rs` and `composer_menu.rs` in `crates/thread_view/src/`.
+- `Shelf`, `ShelfItem` (`shelf.rs`): the strip above the composer, with rows of icon (or any element that size, `with_mark`), title and actions. Draws nothing without children. `.tuck` reaches behind what follows, which must be opaque; `.joined` sits under another shelf. `ShelfItem::fold` makes the row open and close its body; the caller keeps whether it's open. Call sites: `questions.rs` and `composer_menu.rs` in `crates/thread_view/src/`.
 - `ResizablePanel` (`resizable_panel.rs`): a panel with a drag handle on `edge`, the side facing the content. The parent stores the size. Call site: `crates/app_shell/src/workbench.rs`.
 - `Scrollbar` (`scrollbar.rs`): for a `ScrollHandle`, a `ListState`, or a `ScrollArea`, for an element that draws its scrolled content itself and says where it stands. It goes after the scrolled element, in a `relative()` parent that doesn't scroll:
 

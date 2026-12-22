@@ -1,10 +1,13 @@
+use std::f32::consts::PI;
+
 use gpui::{
-    AnyElement, App, Empty, FontWeight, IntoElement, ParentElement, Pixels, RenderOnce,
-    SharedString, Styled, Window, div, prelude::FluentBuilder, px,
+    AnyElement, App, ClickEvent, Empty, FontWeight, InteractiveElement, IntoElement, ParentElement,
+    Pixels, RenderOnce, SharedString, StatefulInteractiveElement, Styled, Transformation, Window,
+    div, prelude::FluentBuilder, px, radians,
 };
 use theme::ActiveTheme;
 
-use crate::{Color, Divider, Icon, IconName, IconSize, Text, TextSize};
+use crate::{Color, Divider, Icon, IconName, IconSize, Text, TextSize, keep_press};
 
 const RADIUS: Pixels = px(12.);
 const PADDING_X: Pixels = px(12.);
@@ -93,6 +96,14 @@ enum Mark {
     Element(AnyElement),
 }
 
+type ClickHandler = Box<dyn Fn(&ClickEvent, &mut Window, &mut App)>;
+
+struct Fold {
+    id: &'static str,
+    open: bool,
+    on_toggle: ClickHandler,
+}
+
 #[derive(IntoElement)]
 pub struct ShelfItem {
     mark: Mark,
@@ -101,6 +112,7 @@ pub struct ShelfItem {
     end: Option<AnyElement>,
     body: Vec<AnyElement>,
     actions: Vec<AnyElement>,
+    fold: Option<Fold>,
 }
 
 impl ShelfItem {
@@ -121,6 +133,7 @@ impl ShelfItem {
             end: None,
             body: Vec::new(),
             actions: Vec::new(),
+            fold: None,
         }
     }
 
@@ -131,6 +144,21 @@ impl ShelfItem {
 
     pub fn end(mut self, end: impl IntoElement) -> Self {
         self.end = Some(end.into_any_element());
+        self
+    }
+
+    // Its row opens and closes it. The body then goes under a divider, as wide as the row.
+    pub fn fold(
+        mut self,
+        id: &'static str,
+        open: bool,
+        on_toggle: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+    ) -> Self {
+        self.fold = Some(Fold {
+            id,
+            open,
+            on_toggle: Box::new(on_toggle),
+        });
         self
     }
 
@@ -170,6 +198,32 @@ impl RenderOnce for ShelfItem {
                 ),
             )
             .children(self.end);
+        if let Some(Fold {
+            id,
+            open,
+            on_toggle,
+        }) = self.fold
+        {
+            let chevron = Icon::new(IconName::ChevronDown)
+                .icon_size(IconSize::XSmall)
+                .color(Color::Muted)
+                .transform(Transformation::rotate(radians(if open { PI } else { 0. })));
+            let header = keep_press(header.id(id))
+                .debug_selector(|| id.into())
+                .px(PADDING_X)
+                .py(px(8.))
+                .cursor_pointer()
+                .on_click(on_toggle)
+                .child(chevron);
+            let body = (open && !self.body.is_empty()).then(|| {
+                div()
+                    .flex()
+                    .flex_col()
+                    .child(Divider::horizontal())
+                    .children(self.body)
+            });
+            return div().flex().flex_col().child(header).children(body);
+        }
         let body = (!self.body.is_empty()).then(|| {
             div()
                 .pl(ICON + GAP)

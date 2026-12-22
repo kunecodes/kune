@@ -2361,6 +2361,83 @@ async fn background_work_says_when_it_ends(cx: &mut TestAppContext) {
 
 #[cfg(debug_assertions)]
 #[gpui::test]
+async fn the_shelf_lists_background_work_once_opened(cx: &mut TestAppContext) {
+    let call = protocol::ToolCall {
+        name: "Bash".into(),
+        title: "bun dev".into(),
+        tool: ToolKind::Shell,
+        input: serde_json::json!({ "command": "bun dev" }),
+        output: None,
+    };
+    let harness = FakeHarness::with_reply("Started")
+        .holding()
+        .backgrounding("Run the server", call);
+    let (setup, view, store, _, cx) = running_thread(harness, 3, cx).await;
+    let row = wait_for_bounds("background-tasks", cx);
+    assert!(
+        cx.debug_bounds("background-task").is_none(),
+        "starts closed"
+    );
+
+    cx.simulate_input("Next");
+    cx.simulate_click(row.center(), Default::default());
+    let stop = wait_for_bounds("background-stop", cx);
+    let raised = wait_for_bounds("background-tasks", cx);
+    cx.simulate_click(raised.center(), Default::default());
+    wait_until_gone("background-task", cx);
+    cx.simulate_click(row.center(), Default::default());
+    assert_eq!(wait_for_bounds("background-stop", cx), stop);
+
+    cx.simulate_input(" one");
+    assert_eq!(composer_text(&view, cx), "Next one", "it keeps the focus");
+    cx.simulate_click(stop.center(), Default::default());
+    cx.condition(&store, |store, _| store.background().is_empty())
+        .await;
+    wait_until_gone("background-tasks", cx);
+    wait_for_bounds("background-ended", cx);
+    setup.host.shutdown().await;
+}
+
+#[cfg(debug_assertions)]
+#[gpui::test]
+async fn a_background_subagents_row_opens_it_but_its_stop_button_doesnt(cx: &mut TestAppContext) {
+    let call = protocol::ToolCall {
+        name: "Agent".into(),
+        title: "Look around".into(),
+        tool: ToolKind::Task,
+        input: serde_json::json!({ "description": "Look around" }),
+        output: None,
+    };
+    let harness = FakeHarness::with_reply("Started")
+        .holding()
+        .backgrounding("Look around", call);
+    let (setup, view, store, _, cx) = running_thread(harness, 3, cx).await;
+    let call = store.read_with(cx, |store, _| store.background()[0].call);
+    let opened = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+    let _subscription = cx.update(|_, cx| {
+        let opened = opened.clone();
+        cx.subscribe(&view, move |_, event: &ThreadViewEvent, _| {
+            if let ThreadViewEvent::OpenSubagent(_, call) = event {
+                opened.borrow_mut().push(*call);
+            }
+        })
+    });
+    let header = wait_for_bounds("background-tasks", cx);
+    cx.simulate_click(header.center(), Default::default());
+    let row = wait_for_bounds("background-task", cx);
+    cx.simulate_click(row.center(), Default::default());
+    assert_eq!(*opened.borrow(), [call]);
+
+    let stop = wait_for_bounds("background-stop", cx);
+    cx.simulate_click(stop.center(), Default::default());
+    cx.condition(&store, |store, _| store.background().is_empty())
+        .await;
+    assert_eq!(opened.borrow().len(), 1);
+    setup.host.shutdown().await;
+}
+
+#[cfg(debug_assertions)]
+#[gpui::test]
 async fn an_idle_thread_is_compacted_from_the_shelf(cx: &mut TestAppContext) {
     let (setup, view, store, cx) = stale_thread(cx).await;
     cx.simulate_input("Next");

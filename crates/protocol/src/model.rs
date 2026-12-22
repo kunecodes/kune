@@ -915,6 +915,17 @@ pub struct BackgroundEnded {
     pub duration_ms: Option<u64>,
 }
 
+// Added in 0.42. Something the agent left running, by the call that started it.
+#[derive(Clone, PartialEq, Eq, Debug, Serialize, Deserialize)]
+pub struct BackgroundTask {
+    pub call: ItemId,
+    pub session_id: SessionId,
+    // The label and tool of the `BackgroundEnded` it ends with.
+    pub label: String,
+    pub tool: ToolKind,
+    pub started_at: Timestamp,
+}
+
 #[derive(Clone, PartialEq, Eq, Debug, Serialize, Deserialize)]
 pub struct Handoff {
     pub reason: HandoffReason,
