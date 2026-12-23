@@ -1,6 +1,6 @@
 use std::{ops::Range, path::PathBuf, sync::Arc};
 
-use client::{Client, ClientError, FileText, FileWatch, FilesChanged, LinkedImage};
+use client::{Client, ClientError, FilePlace, FileText, FileWatch, FilesChanged, LinkedImage};
 use gpui::{
     AnyElement, App, AppContext, ClipboardItem, Context, Entity, EventEmitter, FocusHandle,
     Focusable, InteractiveElement, IntoElement, ObjectFit, ParentElement, Pixels, Render,
@@ -16,9 +16,10 @@ use ui::{
 };
 
 use crate::{
-    AddToChat, CONTEXT, Find, FindNext, FindPrevious,
+    AddToChat, CONTEXT, Find, FindNext, FindPrevious, TogglePreview,
     change::{changes, moved},
     highlighter::{SyntaxHighlighter, ThemeStyles},
+    preview::{Preview, PreviewEvent},
 };
 
 const ROW: Pixels = px(20.);
@@ -44,6 +45,8 @@ enum Loaded {
 pub enum FileViewEvent {
     // The whole file without lines.
     AddToChat(Option<LineRange>),
+    // A link in a preview was clicked.
+    Open(FilePlace),
 }
 
 impl EventEmitter<FileViewEvent> for FileView {}
@@ -54,6 +57,10 @@ pub struct FileView {
     path: String,
     pub(crate) editor: Entity<EditorState>,
     pub(crate) content: Content,
+    // Of a Markdown file.
+    pub(crate) preview: Option<Entity<Preview>>,
+    // Whether that shows instead of the text.
+    previewing: bool,
     // To go to once there's text.
     line: Option<u32>,
     search: Entity<TextInput>,
@@ -65,7 +72,7 @@ pub struct FileView {
     stale: bool,
     focus_handle: FocusHandle,
     _watch: Entity<FileWatch>,
-    _subscriptions: [Subscription; 3],
+    _subscriptions: Vec<Subscription>,
 }
 
 impl FileView {
@@ -93,7 +100,9 @@ impl FileView {
                 .size(InputSize::Small)
         });
         let watch = client.watch_files(root, cx);
-        let _subscriptions = [
+        let preview = is_markdown(&path)
+            .then(|| cx.new(|cx| Preview::new(client.clone(), root, path.clone(), &watch, cx)));
+        let mut _subscriptions = vec![
             cx.observe(&editor, |this, editor, cx| {
                 // Escape in the editor ends its search.
                 this.searching &= editor.read(cx).search_session().is_active();
@@ -110,12 +119,21 @@ impl FileView {
                 },
             ),
         ];
+        if let Some(preview) = &preview {
+            _subscriptions.push(cx.subscribe(preview, |this, _, event, cx| match event {
+                PreviewEvent::AddToChat => this.add_to_chat(cx),
+                PreviewEvent::Open(place) => cx.emit(FileViewEvent::Open(place.clone())),
+            }));
+        }
         let mut this = Self {
             client,
             root,
             path,
             editor,
             content: Content::Loading,
+            // A line is one of the source.
+            previewing: preview.is_some() && line.is_none(),
+            preview,
             line,
             search,
             searching: false,
@@ -132,6 +150,8 @@ impl FileView {
 
     // Counts from 1.
     pub fn go_to_line(&mut self, line: u32, cx: &mut Context<Self>) {
+        self.previewing = false;
+        cx.notify();
         if !matches!(self.content, Content::Text) {
             self.line = Some(line);
             return;
@@ -183,7 +203,11 @@ impl FileView {
         let focused = self.focus_handle(cx).is_focused(window);
         match loaded {
             Loaded::Text(text) => {
-                self.set_text(&text.replace("\r\n", "\n"), window, cx);
+                let text = text.replace("\r\n", "\n");
+                self.set_text(&text, window, cx);
+                if let Some(preview) = &self.preview {
+                    preview.update(cx, |preview, cx| preview.set_text(text, cx));
+                }
                 self.content = Content::Text;
                 if let Some(line) = self.line.take() {
                     self.go_to_line(line, cx);
@@ -245,7 +269,14 @@ impl FileView {
         if !matches!(self.content, Content::Text) {
             return;
         }
-        let selected = self.editor.read(cx).selected_text().to_string();
+        let selected = match self.shown_preview() {
+            Some(preview) => {
+                let selection = preview.read(cx).selection.clone();
+                self.show_source(cx);
+                selection.selected_text(cx).unwrap_or_default()
+            }
+            None => self.editor.read(cx).selected_text().to_string(),
+        };
         self.searching = true;
         self.search.update(cx, |search, cx| {
             if !selected.is_empty() && !selected.contains('\n') {
@@ -256,6 +287,41 @@ impl FileView {
         self.search_changed(cx);
         window.focus(&self.search.focus_handle(cx), cx);
         cx.notify();
+    }
+
+    // The preview, if that's what shows.
+    pub(crate) fn shown_preview(&self) -> Option<Entity<Preview>> {
+        let shows = self.previewing && matches!(self.content, Content::Text);
+        self.preview.clone().filter(|_| shows)
+    }
+
+    // Both show the same part of the file.
+    pub(crate) fn toggle_preview(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(preview) = &self.preview else {
+            return cx.propagate();
+        };
+        if self.previewing {
+            self.show_source(cx);
+        } else {
+            let line = (-self.editor.read(cx).scroll_offset().y / ROW).max(0.) as usize;
+            preview.update(cx, |preview, cx| preview.show_line(line, cx));
+            self.previewing = true;
+            if self.searching {
+                self.close_search(window, cx);
+            }
+        }
+        window.focus(&self.focus_handle(cx), cx);
+        cx.notify();
+    }
+
+    fn show_source(&mut self, cx: &mut Context<Self>) {
+        if let Some(preview) = &self.preview {
+            let top = ROW * preview.read(cx).top_line() as f32;
+            self.editor.update(cx, |editor, cx| {
+                editor.set_scroll_offset(point(px(0.), -top), cx)
+            });
+        }
+        self.previewing = false;
     }
 
     fn close_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -348,6 +414,9 @@ impl FileView {
         if !matches!(self.content, Content::Text) {
             return None;
         }
+        if let Some(preview) = self.shown_preview() {
+            return preview.read(cx).selected_lines();
+        }
         let editor = self.editor.read(cx);
         let selected = editor.selected_range();
         if selected.is_empty() {
@@ -433,7 +502,10 @@ impl FileView {
                 ),
             )
             .when(matches!(self.content, Content::Text), |el| {
-                el.child(
+                el.when(self.preview.is_some(), |el| {
+                    el.child(self.preview_button(cx))
+                })
+                .child(
                     button("file-find", IconName::Search)
                         .with_tooltip(tooltip)
                         .on_click(cx.listener(|this, _, window, cx| match this.searching {
@@ -449,6 +521,21 @@ impl FileView {
                         .on_click(move |_, _, cx| cx.open_with_system(&path)),
                 )
             })
+    }
+
+    fn preview_button(&self, cx: &Context<Self>) -> impl IntoElement + use<> {
+        let mut tooltip = Tooltip::new(match self.previewing {
+            true => "Show source",
+            false => "Show preview",
+        })
+        .side(Side::Bottom);
+        if let Some(keys) = keymap::keys_for(&TogglePreview, cx) {
+            tooltip = tooltip.keybinding(keys_text(&keys));
+        }
+        button("file-preview", IconName::Eye)
+            .selected(self.previewing)
+            .with_tooltip(tooltip)
+            .on_click(cx.listener(|this, _, window, cx| this.toggle_preview(window, cx)))
     }
 
     fn search_bar(&self, cx: &Context<Self>) -> impl IntoElement + use<> {
@@ -513,6 +600,9 @@ impl FileView {
     }
 
     fn body(&self, cx: &mut Context<Self>) -> AnyElement {
+        if let Some(preview) = self.shown_preview() {
+            return preview.into_any_element();
+        }
         let message = |text: SharedString| {
             div()
                 .size_full()
@@ -570,8 +660,9 @@ impl FileView {
 
 impl Focusable for FileView {
     fn focus_handle(&self, cx: &App) -> FocusHandle {
-        match self.content {
-            Content::Text => self.editor.focus_handle(cx),
+        match (&self.content, self.shown_preview()) {
+            (_, Some(preview)) => preview.focus_handle(cx),
+            (Content::Text, None) => self.editor.focus_handle(cx),
             _ => self.focus_handle.clone(),
         }
     }
@@ -588,6 +679,9 @@ impl Render for FileView {
             .on_action(cx.listener(|this, _: &Find, window, cx| this.find(window, cx)))
             .on_action(cx.listener(|this, _: &FindNext, _, cx| this.go_to_match(true, cx)))
             .on_action(cx.listener(|this, _: &FindPrevious, _, cx| this.go_to_match(false, cx)))
+            .on_action(
+                cx.listener(|this, _: &TogglePreview, window, cx| this.toggle_preview(window, cx)),
+            )
             .size_full()
             .flex()
             .flex_col()
@@ -631,8 +725,13 @@ fn is_image(path: &str) -> bool {
     extension(path).is_some_and(|got| IMAGES.iter().any(|image| got.eq_ignore_ascii_case(image)))
 }
 
+fn is_markdown(path: &str) -> bool {
+    const MARKDOWN: &[&str] = &["md", "markdown", "mdown", "mkd"];
+    extension(path).is_some_and(|got| MARKDOWN.iter().any(|md| got.eq_ignore_ascii_case(md)))
+}
+
 // Whether `changed` is the file or a folder it's in.
-fn holds(changed: &str, path: &str) -> bool {
+pub(crate) fn holds(changed: &str, path: &str) -> bool {
     (path.strip_prefix(changed))
         .is_some_and(|rest| changed.is_empty() || rest.is_empty() || rest.starts_with('/'))
 }

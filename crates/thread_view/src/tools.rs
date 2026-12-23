@@ -1,5 +1,6 @@
 use std::ops::{AddAssign, Range};
 
+use client::under;
 use diff::Diff;
 use protocol::{
     HarnessId, Item, ItemKind, ItemStatus, SubagentState, ThreadStatus, Timestamp, ToolCall,
@@ -886,18 +887,6 @@ pub(crate) fn turn_duration(items: &[Item], work: Range<usize>) -> Option<i64> {
         item.completed_at.unwrap_or(item.created_at).0
     });
     Some(end.max()? - items[first].created_at.0)
-}
-
-// The rest of a path with `/` between names after `root`. `None` if it isn't in it.
-pub(crate) fn under(path: &str, root: &str) -> Option<String> {
-    let root = root.replace('\\', "/");
-    let root = root.trim_end_matches('/');
-    let start = path.get(..root.len())?;
-    // Agents don't always write the drive as the project has it, nor the rest as it's on disk.
-    let windows = root.as_bytes().get(1) == Some(&b':');
-    let same = start == root || (windows && start.eq_ignore_ascii_case(root));
-    let rest = path[root.len()..].strip_prefix('/')?;
-    same.then(|| rest.to_owned())
 }
 
 /// A path as a row shows it: under `root` relative to it, split into its folder (with a

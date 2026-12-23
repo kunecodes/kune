@@ -1,10 +1,11 @@
 # markdown
 
-Agent messages as they stream: `pulldown-cmark` into a small block tree, re-parsing only the tail, repairing half-written syntax, and drawing it with GPUI. Drawn by [`thread_view`](thread_view.md) (`timeline.rs`); [`diff`](diff.md) and [`file_view`](file_view.md) use its highlighting.
+Agent messages as they stream: `pulldown-cmark` into a small block tree, re-parsing only the tail, repairing half-written syntax, and drawing it with GPUI. Drawn by [`thread_view`](thread_view.md) (`timeline.rs`) and, for whole files, [`file_view`](file_view.md) (`preview.rs`); those two and [`diff`](diff.md) use its highlighting.
 
 ## Map
 
 - `src/stream.rs`: `Markdown`, one message's state. `set_source` does the incremental work; `web_links` lists links to load previews for, `diagrams` the mermaid sources to draw, `inline_codes` the code that may name files; it also keeps the `TextSelection` and each code block's scroll position.
+- `src/document.rs`: `parse_document`, a whole file as `Section`s: a top-level block, its lines in the source, and a heading's anchor (`Anchors`, as GitHub names them). `Markdown::from_block` makes one drawable.
 - `src/lines.rs`: `Scanner` (where finished blocks end), `starts_block`, and the fence helpers `repair.rs` shares.
 - `src/repair.rs`: `repair`, with `scan` (open fence, last paragraph) and `close_inline` (emphasis, code, links).
 - `src/parse.rs`: `parse` and the types (`Block`, `Inline`, `Span`, `Link`, `ImageLink`). `Builder` takes the events, `InlineBuilder` flattens nested styles into disjoint spans and finds bare URLs (`find_url`). `is_file` decides which images are blocks; `windows_path` gets back the backslashes CommonMark reads as escapes. `images` lists them for loading. `is_diagram` decides which code blocks are diagrams.
@@ -19,6 +20,7 @@ Agent messages as they stream: `pulldown-cmark` into a small block tree, re-pars
 - **Highlighting:** each code block in the tail keeps a `CodeHighlighter` by its number in the message, which holds the parser state after its last whole line.
 - **Tokens** travel through `syntect`'s theme matching as fake colors (`encode`, `decode`), so the most specific selector wins.
 - **Drawing:** `Renderer::inline` runs `titled`, then draws through `TextSelection::text_copying` ([`ui`](ui.md)), so a title copies as its address.
+- **Files:** `parse_document` reads a file at once, so a link's address (`[a]: b.md`) can be anywhere in it; `Markdown` would lose one in another piece. Front matter becomes a YAML code block, and comments are left out (`Builder::for_document`).
 - **Images:** the caller's `DrawImage` draws each by its number; until it does, the alt text shows.
 - **Diagrams:** the caller's `DrawDiagram` draws a mermaid block in the code block's frame; until it does, or if it can't, the code shows.
 
@@ -32,6 +34,8 @@ Agent messages as they stream: `pulldown-cmark` into a small block tree, re-pars
 ## Gotchas
 
 - `set_source` is cheap to call every frame. Pass `streaming: false` once the message is final, or the tail stays repaired.
+- `take_blocks` tells which blocks a section's lines are for, so `Builder` must push a top-level block by its end event.
+- HTML other than comments and `<br>` shows as its source, in files too.
 - Streaming a message and parsing it at once must give the same blocks.
 - Web and `data:` images are never loaded: that would tell a server whatever an agent was talked into putting in the URL. They stay links. Images in headings and table cells are links too.
 - A title can say anything, so hovering a link with a preview shows its URL.

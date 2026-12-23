@@ -35,6 +35,14 @@ impl Markdown {
         markdown
     }
 
+    // One that's parsed already, such as a `Section`'s. It has no source.
+    pub fn from_block(block: Block) -> Self {
+        Self {
+            stable: vec![block],
+            ..Self::default()
+        }
+    }
+
     pub fn source(&self) -> &str {
         &self.source
     }
@@ -115,7 +123,7 @@ impl Markdown {
     }
 }
 
-fn highlight(
+pub(crate) fn highlight(
     blocks: &mut [Block],
     number: &mut usize,
     highlighters: &mut HashMap<usize, CodeHighlighter>,

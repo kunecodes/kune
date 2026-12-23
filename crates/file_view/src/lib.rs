@@ -1,5 +1,6 @@
 mod change;
 mod highlighter;
+mod preview;
 #[cfg(test)]
 mod tests;
 mod view;
@@ -11,7 +12,10 @@ use gpui_base::{ScrollbarStyles, ScrollbarTheme};
 use keymap::Command;
 use theme::{ActiveTheme, Theme};
 
-actions!(file_view, [AddToChat, Find, FindNext, FindPrevious]);
+actions!(
+    file_view,
+    [AddToChat, Find, FindNext, FindPrevious, TogglePreview]
+);
 
 const CONTEXT: &str = "FileView";
 
@@ -44,6 +48,9 @@ pub fn init(cx: &mut App) {
             command("Add to chat", AddToChat)
                 .description("Adds the selected lines, or the whole file, to your message")
                 .default_keys("secondary-l"),
+            command("Toggle Markdown preview", TogglePreview)
+                .description("Switches a Markdown file between its preview and source")
+                .default_keys("secondary-shift-v"),
         ],
     );
 }

@@ -5,8 +5,8 @@ use client::{
 };
 use futures::{FutureExt, future::BoxFuture};
 use gpui::{
-    App, Entity, Focusable, Modifiers, MouseButton, TestAppContext, VisualTestContext, point, px,
-    size,
+    App, Entity, Focusable, Modifiers, MouseButton, Subscription, TestAppContext,
+    VisualTestContext, point, px, size,
 };
 use host::{Host, HostConfig};
 use identity::Identity;
@@ -157,6 +157,242 @@ fn numbered(rows: std::ops::RangeInclusive<usize>) -> String {
         .collect()
 }
 
+const SECONDARY: &str = if cfg!(target_os = "macos") {
+    "cmd"
+} else {
+    "ctrl"
+};
+
+type Events = Rc<RefCell<Vec<String>>>;
+
+fn events(view: &Entity<FileView>, cx: &mut VisualTestContext) -> (Events, Subscription) {
+    let events = Events::default();
+    let subscription = cx.update(|_, cx| {
+        let events = events.clone();
+        cx.subscribe(view, move |_, event, _| {
+            events.borrow_mut().push(match event {
+                FileViewEvent::AddToChat(None) => "add all".into(),
+                FileViewEvent::AddToChat(Some(lines)) => format!("add {lines}"),
+                FileViewEvent::Open(place) => format!("open {} {:?}", place.path, place.line),
+            })
+        })
+    });
+    (events, subscription)
+}
+
+// The first line of what's at the top of the preview, `None` for the source.
+fn preview_top(view: &FileView, cx: &App) -> Option<usize> {
+    Some(view.shown_preview()?.read(cx).top_line())
+}
+
+fn preview_text(view: &FileView, cx: &App) -> Option<String> {
+    view.shown_preview()?.read(cx).selection.selected_text(cx)
+}
+
+fn sections(numbers: std::ops::RangeInclusive<usize>) -> String {
+    numbers
+        .map(|n| format!("## Part {n}\n\nText {n}\n\n"))
+        .collect()
+}
+
+async fn previewed<'a>(
+    setup: &Setup,
+    path: &str,
+    cx: &'a mut TestAppContext,
+) -> (Entity<FileView>, &'a mut VisualTestContext) {
+    let (view, cx) = open(setup, path, None, cx);
+    wait(&view, cx, |view, cx| {
+        (view.shown_preview()).is_some_and(|preview| preview.read(cx).row_count() > 0)
+    })
+    .await;
+    (view, cx)
+}
+
+#[gpui::test]
+async fn markdown_opens_as_a_preview(cx: &mut TestAppContext) {
+    let setup = setup(cx).await;
+    setup.write("a.md", "# Title\n\nSome *text*.\n");
+    setup.write("a.rs", "// *a*\n");
+    let (view, cx) = previewed(&setup, "a.md", cx).await;
+    assert!(cx.update(|window, cx| view.focus_handle(cx).is_focused(window)));
+    cx.simulate_keystrokes(&format!("{SECONDARY}-a {SECONDARY}-c"));
+    let copied = cx.read_from_clipboard().and_then(|item| item.text());
+    assert_eq!(copied.as_deref(), Some("Title\n\nSome text."));
+
+    cx.simulate_keystrokes(&format!("{SECONDARY}-shift-v"));
+    cx.run_until_parked();
+    assert_eq!(view.read_with(cx, preview_top), None);
+    cx.simulate_keystrokes("shift-end");
+    assert_eq!(view.read_with(cx, selected), "# Title");
+    cx.simulate_keystrokes(&format!("{SECONDARY}-shift-v"));
+    assert_eq!(view.read_with(cx, preview_top), Some(0));
+    assert!(cx.update(|window, cx| view.focus_handle(cx).is_focused(window)));
+
+    // A line is one of the source.
+    view.update(cx, |view, cx| view.go_to_line(3, cx));
+    assert_eq!(view.read_with(cx, preview_top), None);
+    let (view, cx) = open(&setup, "a.md", Some(3), cx);
+    shows("# Title\n\nSome *text*.\n", &view, cx).await;
+    assert_eq!(view.read_with(cx, preview_top), None);
+
+    let (view, cx) = open(&setup, "a.rs", None, cx);
+    shows("// *a*\n", &view, cx).await;
+    cx.simulate_keystrokes(&format!("{SECONDARY}-shift-v"));
+    assert_eq!(view.read_with(cx, preview_top), None);
+}
+
+#[gpui::test]
+async fn preview_and_source_show_the_same_part(cx: &mut TestAppContext) {
+    let setup = setup(cx).await;
+    setup.write("a.md", sections(1..=100));
+    let (view, cx) = previewed(&setup, "a.md", cx).await;
+    let toggle = |cx: &mut VisualTestContext| {
+        view.update_in(cx, |view, window, cx| view.toggle_preview(window, cx));
+        cx.run_until_parked();
+    };
+    let (events, _subscription) = events(&view, cx);
+    let link = |link: &str, cx: &mut VisualTestContext| {
+        let preview = view.read_with(cx, |view, _| view.shown_preview()).unwrap();
+        preview.update(cx, |preview, cx| preview.open_link(link, cx));
+        cx.run_until_parked();
+    };
+    link("#part-50", cx);
+    assert_eq!(view.read_with(cx, preview_top), Some(49 * 4));
+    toggle(cx);
+    assert_eq!(view.read_with(cx, rows).start, 49 * 4);
+    view.update(cx, |view, cx| view.go_to_line(81, cx));
+    cx.run_until_parked();
+    let top = view.read_with(cx, rows).start;
+    toggle(cx);
+    let shown = view.read_with(cx, preview_top).unwrap();
+    assert!((top - 3..=top).contains(&shown), "{top}: {shown}");
+    link("#nowhere", cx);
+    assert_eq!(view.read_with(cx, preview_top), Some(shown));
+
+    cx.simulate_keystrokes("home");
+    assert_eq!(view.read_with(cx, preview_top), Some(0));
+    cx.simulate_keystrokes("pagedown");
+    cx.run_until_parked();
+    let page = view.read_with(cx, preview_top).unwrap();
+    assert!((4..40).contains(&page), "{page}");
+    assert!(events.borrow().is_empty());
+}
+
+#[gpui::test]
+async fn a_preview_keeps_its_place_and_selection_when_the_file_changes(cx: &mut TestAppContext) {
+    let setup = setup(cx).await;
+    setup.write("a.md", sections(1..=100));
+    let (view, cx) = previewed(&setup, "a.md", cx).await;
+    let preview = view.read_with(cx, |view, _| view.shown_preview()).unwrap();
+    preview.update(cx, |preview, cx| preview.open_link("#part-50", cx));
+    cx.run_until_parked();
+    let at = cx.update(|window, _| window.viewport_size()).height / 2.;
+    cx.simulate_mouse_down(point(px(60.), at), MouseButton::Left, Modifiers::default());
+    cx.simulate_mouse_up(point(px(60.), at), MouseButton::Left, Modifiers::default());
+    cx.simulate_event(gpui::MouseDownEvent {
+        button: MouseButton::Left,
+        position: point(px(60.), at),
+        modifiers: Modifiers::default(),
+        click_count: 3,
+        first_mouse: false,
+    });
+    cx.simulate_mouse_up(point(px(60.), at), MouseButton::Left, Modifiers::default());
+    let selected = view.read_with(cx, preview_text).unwrap();
+    let lines = view
+        .read_with(cx, |view, cx| view.selected_lines(cx))
+        .unwrap();
+    assert!(lines.start > 49 * 4, "{lines}");
+
+    setup.write("a.md", format!("New\n\n{}", sections(1..=100)));
+    wait(&view, cx, |view, cx| {
+        preview_top(view, cx) == Some(49 * 4 + 2)
+    })
+    .await;
+    assert_eq!(view.read_with(cx, preview_text), Some(selected));
+    let moved = view
+        .read_with(cx, |view, cx| view.selected_lines(cx))
+        .unwrap();
+    assert_eq!((moved.start, moved.end), (lines.start + 2, lines.end + 2));
+}
+
+#[gpui::test]
+async fn a_preview_adds_its_blocks_lines_to_the_chat(cx: &mut TestAppContext) {
+    let setup = setup(cx).await;
+    setup.write("a.md", "# A\n\nOne\ntwo\n\n- b\n- c\n\n");
+    let (view, cx) = previewed(&setup, "a.md", cx).await;
+    let (events, _subscription) = events(&view, cx);
+    cx.simulate_keystrokes(&format!("{SECONDARY}-l"));
+    cx.simulate_keystrokes(&format!("{SECONDARY}-a {SECONDARY}-l"));
+    assert_eq!(events.take(), ["add all", "add 1-7"]);
+
+    // The last of the menu.
+    cx.update(|_, cx| cx.set_reduce_motion(true));
+    let at = point(px(60.), px(120.));
+    cx.simulate_mouse_down(at, MouseButton::Right, Modifiers::default());
+    cx.run_until_parked();
+    cx.simulate_mouse_up(at, MouseButton::Right, Modifiers::default());
+    cx.simulate_mouse_move(at - point(px(4.), px(20.)), None, Modifiers::default());
+    cx.run_until_parked();
+    cx.simulate_keystrokes("up enter");
+    cx.run_until_parked();
+    assert_eq!(events.take(), ["add 1-7"]);
+}
+
+#[gpui::test]
+async fn finding_in_a_preview_goes_to_the_source(cx: &mut TestAppContext) {
+    let setup = setup(cx).await;
+    setup.write("a.md", "One word\n");
+    let (view, cx) = previewed(&setup, "a.md", cx).await;
+    cx.simulate_keystrokes(&format!("{SECONDARY}-a {SECONDARY}-f"));
+    cx.run_until_parked();
+    assert_eq!(view.read_with(cx, preview_top), None);
+    assert_eq!(view.read_with(cx, found).as_deref(), Some("1/1"));
+    cx.simulate_keystrokes(&format!("{SECONDARY}-shift-v"));
+    assert_eq!(view.read_with(cx, preview_top), Some(0));
+    assert_eq!(view.read_with(cx, found), None);
+}
+
+#[gpui::test]
+async fn links_and_pictures_start_at_the_files_folder(cx: &mut TestAppContext) {
+    let setup = setup(cx).await;
+    let svg = |width: u32| {
+        format!("<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"{width}\" height=\"10\"/>")
+    };
+    setup.write("docs/img/a.svg", svg(20));
+    setup.write(
+        "docs/a.md",
+        "![](img/a.svg)\n\n![](gone.png)\n\n```mermaid\ngraph TD\nA-->B\n```\n",
+    );
+    let (view, cx) = previewed(&setup, "docs/a.md", cx).await;
+    let preview = view.read_with(cx, |view, _| view.shown_preview()).unwrap();
+    let shows = |cx: &App| preview.read(cx).shown_pictures();
+    wait(&view, cx, |_, cx| shows(cx) == [20]).await;
+    wait(&view, cx, |_, cx| preview.read(cx).shown_diagrams() == 1).await;
+    setup.write("docs/img/a.svg", svg(30));
+    wait(&view, cx, |_, cx| shows(cx) == [30]).await;
+
+    let (events, _subscription) = events(&view, cx);
+    for link in [
+        "b.md",
+        "../src/a.rs#L4",
+        "/README.md",
+        "../../out.md",
+        "a.md#top",
+        "a.md:2",
+    ] {
+        preview.update(cx, |preview, cx| preview.open_link(link, cx));
+    }
+    assert_eq!(
+        events.take(),
+        [
+            "open docs/b.md None",
+            "open src/a.rs Some(4)",
+            "open README.md None",
+            "open docs/a.md Some(2)",
+        ]
+    );
+}
+
 #[gpui::test]
 async fn shows_text_and_says_why_it_cant(cx: &mut TestAppContext) {
     let setup = setup(cx).await;
@@ -254,12 +490,7 @@ async fn finds_text(cx: &mut TestAppContext) {
     setup.write("a.rs", numbered(1..=500));
     let (view, cx) = open(&setup, "a.rs", None, cx);
     wait(&view, cx, |view, cx| shown(view, cx).starts_with("let")).await;
-    let secondary = if cfg!(target_os = "macos") {
-        "cmd"
-    } else {
-        "ctrl"
-    };
-    cx.simulate_keystrokes(&format!("{secondary}-f"));
+    cx.simulate_keystrokes(&format!("{SECONDARY}-f"));
     cx.simulate_input("ROW_4");
     let found = |cx: &mut VisualTestContext| view.read_with(cx, found);
     let sees = |row: usize, cx: &mut VisualTestContext| {
@@ -272,7 +503,7 @@ async fn finds_text(cx: &mut TestAppContext) {
     cx.simulate_keystrokes("enter");
     assert_eq!(found(cx).as_deref(), Some("2/111"));
     sees(39, cx);
-    cx.simulate_keystrokes(&format!("{secondary}-shift-g {secondary}-shift-g"));
+    cx.simulate_keystrokes(&format!("{SECONDARY}-shift-g {SECONDARY}-shift-g"));
     assert_eq!(found(cx).as_deref(), Some("111/111"));
     sees(498, cx);
     cx.simulate_keystrokes("escape");
@@ -281,7 +512,7 @@ async fn finds_text(cx: &mut TestAppContext) {
     cx.simulate_keystrokes("x");
     assert!(cx.update(|window, cx| view.focus_handle(cx).is_focused(window)));
 
-    cx.simulate_keystrokes(&format!("{secondary}-f escape"));
+    cx.simulate_keystrokes(&format!("{SECONDARY}-f escape"));
     assert_eq!(found(cx), None);
 }
 
@@ -291,31 +522,18 @@ async fn adds_the_selected_lines_to_the_chat(cx: &mut TestAppContext) {
     setup.write("a.rs", numbered(1..=20));
     let (view, cx) = open(&setup, "a.rs", Some(3), cx);
     wait(&view, cx, |view, cx| shown(view, cx).starts_with("let")).await;
-    let added = Rc::new(RefCell::new(Vec::new()));
-    let _subscription = cx.update(|_, cx| {
-        let added = added.clone();
-        cx.subscribe(&view, move |_, event, _| match event {
-            FileViewEvent::AddToChat(lines) => {
-                (added.borrow_mut()).push(lines.map(|lines| lines.to_string()))
-            }
-        })
-    });
-    let add = if cfg!(target_os = "macos") {
-        "cmd-l"
-    } else {
-        "ctrl-l"
-    };
+    let (events, _subscription) = events(&view, cx);
     let adds = |keys: &str, cx: &mut VisualTestContext| {
         cx.simulate_keystrokes(keys);
-        cx.simulate_keystrokes(add);
-        added.take()
+        cx.simulate_keystrokes(&format!("{SECONDARY}-l"));
+        events.take()
     };
-    assert_eq!(adds("home", cx), [None], "nothing's selected");
-    assert_eq!(adds("shift-right", cx), [Some("3".into())]);
+    assert_eq!(adds("home", cx), ["add all"], "nothing's selected");
+    assert_eq!(adds("shift-right", cx), ["add 3"]);
     // Up to the start of line 5, then into it.
-    assert_eq!(adds("home shift-down shift-down", cx), [Some("3-4".into())]);
-    assert_eq!(adds("shift-right", cx), [Some("3-5".into())]);
-    assert_eq!(adds("left up right shift-up", cx), [Some("1-2".into())]);
+    assert_eq!(adds("home shift-down shift-down", cx), ["add 3-4"]);
+    assert_eq!(adds("shift-right", cx), ["add 3-5"]);
+    assert_eq!(adds("left up right shift-up", cx), ["add 1-2"]);
 }
 
 #[gpui::test]
@@ -325,15 +543,7 @@ async fn the_menu_is_about_the_selection_its_opened_on(cx: &mut TestAppContext) 
     setup.write("a.rs", numbered(1..=20));
     let (view, cx) = open(&setup, "a.rs", None, cx);
     wait(&view, cx, |view, cx| shown(view, cx).starts_with("let")).await;
-    let added = Rc::new(RefCell::new(Vec::new()));
-    let _subscription = cx.update(|_, cx| {
-        let added = added.clone();
-        cx.subscribe(&view, move |_, event, _| match event {
-            FileViewEvent::AddToChat(lines) => {
-                (added.borrow_mut()).push(lines.map(|lines| lines.to_string()))
-            }
-        })
-    });
+    let (events, _subscription) = events(&view, cx);
     let right_click = |row: usize, cx: &mut VisualTestContext| {
         let at = view.read_with(cx, |view, cx| {
             let bounds = view.editor.read(cx).row_bounds(row).unwrap();
@@ -360,7 +570,7 @@ async fn the_menu_is_about_the_selection_its_opened_on(cx: &mut TestAppContext) 
     assert!(highlighted(cx));
     cx.simulate_keystrokes("down down enter");
     cx.run_until_parked();
-    assert_eq!(added.take(), [Some("2-3".into())]);
+    assert_eq!(events.take(), ["add 2-3"]);
     assert!(cx.update(|window, cx| view.focus_handle(cx).is_focused(window)));
 
     right_click(2, cx);
@@ -373,7 +583,7 @@ async fn the_menu_is_about_the_selection_its_opened_on(cx: &mut TestAppContext) 
     right_click(9, cx);
     cx.simulate_keystrokes("down enter");
     cx.run_until_parked();
-    assert_eq!(added.take(), [None]);
+    assert_eq!(events.take(), ["add all"]);
 }
 
 // Edits go through the editor one by one; it and the file have to agree in the end.

@@ -95,11 +95,13 @@ pub enum Block {
     Rule,
 }
 
+pub(crate) const OPTIONS: Options = Options::ENABLE_TABLES
+    .union(Options::ENABLE_STRIKETHROUGH)
+    .union(Options::ENABLE_TASKLISTS);
+
 pub fn parse(source: &str) -> Vec<Block> {
-    let options =
-        Options::ENABLE_TABLES | Options::ENABLE_STRIKETHROUGH | Options::ENABLE_TASKLISTS;
     let mut builder = Builder::default();
-    let events = Parser::new_ext(source, options).into_offset_iter();
+    let events = Parser::new_ext(source, OPTIONS).into_offset_iter();
     for (event, range) in TextMergeWithOffset::new(events) {
         builder.event(event, &source[range]);
     }
@@ -439,7 +441,7 @@ enum Leaf {
 }
 
 #[derive(Default)]
-struct Builder {
+pub(crate) struct Builder {
     blocks: Vec<Block>,
     frames: Vec<Frame>,
     inline: Option<(Leaf, InlineBuilder)>,
@@ -447,11 +449,26 @@ struct Builder {
     implicit: bool,
     code: Option<(Option<SharedString>, String)>,
     html: Option<String>,
+    // Leaves comments out. A message shows them, as what an agent wrote.
+    document: bool,
 }
 
 impl Builder {
+    pub fn for_document() -> Self {
+        Self {
+            document: true,
+            ..Self::default()
+        }
+    }
+
+    // The top-level blocks finished since the last call.
+    pub fn take_blocks(&mut self) -> Vec<Block> {
+        self.flush_implicit();
+        mem::take(&mut self.blocks)
+    }
+
     // `markup` is the event's source: for a start, up to its end.
-    fn event(&mut self, event: Event, markup: &str) {
+    pub fn event(&mut self, event: Event, markup: &str) {
         match event {
             Event::Start(Tag::Image { dest_url, .. }) => {
                 let url = windows_path(markup, &dest_url).unwrap_or(&dest_url);
@@ -473,6 +490,7 @@ impl Builder {
                 Some(block) => block.push_str(&html),
                 None => self.inline().push(&html, false),
             },
+            Event::InlineHtml(html) if self.document && html.starts_with("<!--") => {}
             Event::InlineHtml(html) => {
                 let tag = html.trim().to_ascii_lowercase();
                 let text = if matches!(tag.as_str(), "<br>" | "<br/>" | "<br />") {
@@ -566,7 +584,10 @@ impl Builder {
                 }
             }
             TagEnd::HtmlBlock => {
-                if let Some(html) = self.html.take() {
+                if let Some(mut html) = self.html.take() {
+                    if self.document {
+                        html = without_comments(&html);
+                    }
                     let text = html.trim_end();
                     if !text.is_empty() {
                         self.push_block(Block::Paragraph(Inline {
@@ -683,6 +704,18 @@ impl Builder {
         self.flush_implicit();
         self.blocks
     }
+}
+
+fn without_comments(html: &str) -> String {
+    let mut out = String::new();
+    let mut rest = html;
+    while let Some((before, comment)) = rest.split_once("<!--") {
+        out.push_str(before);
+        // One without an end goes on to the end.
+        rest = comment.split_once("-->").map_or("", |(_, after)| after);
+    }
+    out.push_str(rest);
+    out
 }
 
 fn heading_level(level: HeadingLevel) -> u8 {

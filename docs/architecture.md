@@ -128,7 +128,7 @@ Kune's own tools ask the same way with no harness involved: `host/src/mcp_backen
 
 ### Opening a file
 
-1. A click in the file tree or its search (`app_shell/src/file_tree.rs: open_file`) goes straight to `Workspace::open_file`. A link in a message or a tool row's button goes through `thread_view/src/file_links.rs: FilePlace`, which finds the path in the thread's folder and the line, and `ThreadViewEvent::OpenFile`. Inline code in a message does the same once the host has found [its file](crates/thread_view.md#inline-code-becomes-a-link).
+1. A click in the file tree or its search (`app_shell/src/file_tree.rs: open_file`) goes straight to `Workspace::open_file`. A link in a message or a tool row's button goes through `client/src/file_links.rs: FilePlace`, which finds the path in the thread's folder and the line, and `ThreadViewEvent::OpenFile`. Inline code in a message does the same once the host has found [its file](crates/thread_view.md#inline-code-becomes-a-link). A link in a previewed Markdown file is a `FileViewEvent::Open`, which goes to `RightSidebar::open_file` directly.
 2. `WorkspaceEvent::OpenFile` → `app_shell/src/workbench.rs: Workbench::open_file` shows the right sidebar → `RightSidebar::open_file` goes to the file's tab, or makes one with a `FileView`.
 3. `file_view/src/view.rs: load` → `Client::read_file` → `host/src/files.rs: read`.
 4. The view's `FileWatch` says when the file changes, and it loads again.

@@ -1,14 +1,10 @@
 use std::collections::HashMap;
 
-use client::ClientError;
+use client::{ClientError, CodePath, FilePlace};
 use gpui::{Context, SharedString, Task};
 use protocol::{ErrorCode, FileRoot, ItemKind, ItemStatus, ToolKind};
 
-use crate::{
-    ThreadView,
-    blocks::Block,
-    file_links::{CodePath, FilePlace},
-};
+use crate::{ThreadView, blocks::Block};
 
 // The files that inline code in the agent's messages names. Only the host knows which are there,
 // so code is a link once it has said so.

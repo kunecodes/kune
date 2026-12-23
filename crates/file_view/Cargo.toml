@@ -6,10 +6,12 @@ edition.workspace = true
 [dependencies]
 gpui.workspace = true
 gpui-base.workspace = true
+percent-encoding.workspace = true
 similar.workspace = true
 client = { path = "../client" }
 keymap = { path = "../keymap" }
 markdown = { path = "../markdown" }
+mermaid = { path = "../mermaid" }
 protocol = { path = "../protocol" }
 theme = { path = "../theme" }
 ui = { path = "../ui" }

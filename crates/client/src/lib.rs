@@ -1,5 +1,6 @@
 mod client;
 mod error;
+mod file_links;
 mod files;
 mod git;
 mod host_store;
@@ -10,6 +11,7 @@ mod transport;
 
 pub use client::{Client, ClientInfo, ConnectionStatus, Folders, HostInfo, LinkedImage};
 pub use error::{ClientError, Refusal, TransportError};
+pub use file_links::{CodePath, FilePlace, split_mention, under};
 pub use files::{FileMatches, FileText, FileWatch, FilesChanged};
 pub use git::{Branches, GitWatch};
 pub use host_store::{HostStore, HostStoreEvent, ProjectThreads};

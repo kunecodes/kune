@@ -11,8 +11,8 @@ use std::{
 };
 
 use client::{
-    Client, ClientError, ConnectionStatus, HostStore, ProjectRef, SubagentChange, ThreadRef,
-    ThreadStore, ThreadStoreEvent,
+    Client, ClientError, ConnectionStatus, FilePlace, HostStore, ProjectRef, SubagentChange,
+    ThreadRef, ThreadStore, ThreadStoreEvent, split_mention,
 };
 use diff::Diff;
 use gpui::{
@@ -60,7 +60,6 @@ use crate::{
     context,
     diagrams::{self, Diagrams},
     drafts::{DraftId, DraftKey, Drafts, Kept, Start},
-    file_links::{FilePlace, split_mention},
     goal::{self, Pursuit},
     motion::{self, Heights, Measured, Motion},
     questions::QuestionForm,

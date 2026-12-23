@@ -1,13 +1,14 @@
 # file_view
 
-A file of a project or worktree, read-only: text with highlighting and search, or a picture. `FileView` is a tab in the right sidebar of [`app_shell`](app_shell.md). It reads through [`client`](client.md), so files on another device open the same way.
+A file of a project or worktree, read-only: text with highlighting and search, a Markdown file's preview, or a picture. `FileView` is a tab in the right sidebar of [`app_shell`](app_shell.md). It reads through [`client`](client.md), so files on another device open the same way.
 
 The text engine is `gpui-base`'s `EditorState` and its `Editor` element: a rope, a virtual list of lines, selection, search, and editing, which `set_readonly` turns off. Colors, highlighting and the search bar are ours.
 
 ## Map
 
-- `src/lib.rs`: `init`: the engine's setup (`init_editor`, `style_scrollbars`), and the `AddToChat`, `Find`, `FindNext` and `FindPrevious` commands in the `FileView` context.
-- `src/view.rs`: `FileView`: `load` and `loaded`, `set_text`, `go_to_line`, the search (`find`, `search_changed`, `go_to_match`, `reveal`), `add_to_chat` with `selected_lines`, the right-click `menu`, the `header`, and what's shown (`Content`). `failure` and `not_text` have the messages.
+- `src/lib.rs`: `init`: the engine's setup (`init_editor`, `style_scrollbars`), and the `AddToChat`, `Find`, `FindNext`, `FindPrevious` and `TogglePreview` commands in the `FileView` context.
+- `src/view.rs`: `FileView`: `load` and `loaded`, `set_text`, `go_to_line`, the search (`find`, `search_changed`, `go_to_match`, `reveal`), `add_to_chat` with `selected_lines`, `toggle_preview`, the right-click `menu`, the `header`, and what's shown (`Content`). `failure` and `not_text` have the messages.
+- `src/preview.rs`: `Preview`, a Markdown file as a list with a `Row` for each block: `parsed`, `render_row`, `load_picture`, `draw_diagram`, `open_link`.
 - `src/change.rs`: `changes`, the lines that differ between two texts, and `moved`, where an offset went.
 - `src/highlighter.rs`: `SyntaxHighlighter`, the engine's `InputHighlighter` on top of [`markdown`](markdown.md)'s `LineHighlighter`. `ThemeStyles` gives its tokens their colors.
 
@@ -21,6 +22,14 @@ The text engine is `gpui-base`'s `EditorState` and its `Editor` element: a rope,
 
 **Following the disk.** The view holds a `FileWatch`. A `FilesChanged` with the file, a folder it's in, or `rescan` loads it again. `set_text` replaces only the lines that differ, so the selection, the place in the file and the colors stay. A change during a load sets `stale`, which loads once more after it.
 
+**Preview.** A Markdown file has a `Preview` next to its editor, and `previewing` says which one shows. It starts with the preview, unless it's opened at a line. `shown_preview` is what the rest of `FileView` asks.
+
+- Both get each new text. `Preview::set_text` parses it in the background with `parse_document` ([`markdown`](markdown.md)), and `parsed` replaces only the rows whose blocks changed.
+- Every row knows its lines in the source. Switching goes to the same part (`show_line`, `top_line`), and Add to Chat sends the whole lines of the selected blocks.
+- Finding is the engine's, so `find` goes to the source, with what was selected.
+- `open_link`: `#…` goes to a heading, and a file's address becomes `FileViewEvent::Open`. Links and pictures start at the file's folder, or at the root with a `/` (`FilePlace::of_document_link` in [`client`](client.md)).
+- Pictures and diagrams load once their row is drawn. A picture loads again when its file changes; diagrams are drawn again in a new theme's colors.
+
 **Highlighting.** `Rows` keeps each row's tokens and the state the parser ended it in. An edit marks what has to be read again; `push` stops as soon as a row ends in the same state as before. `update` reads the first rows right away (`parse_now`, which has a time limit) and leaves the rest to the background (`parse_rest`).
 
 **Search.** The engine finds and paints the matches. `reveal` scrolls sideways to one a frame later, as the engine does that only for rows it has laid out.
@@ -31,6 +40,7 @@ The text engine is `gpui-base`'s `EditorState` and its `Editor` element: a rope,
 - **An engine shortcut Kune needs for itself**: `DROPPED`.
 - **Another kind of file**: a `Content` variant, filled in `load`, drawn in `body`.
 - **Which language a file is in**: `language` gives its extension or name to `find_syntax` in `markdown`.
+- **What a Markdown block looks like**: `Renderer` in [`markdown`](markdown.md), which chats use too.
 - **Editing**: the engine can already. Missing are a host command that writes without undoing someone else's change, what `loaded` does with unsaved text, and CRLF: `loaded` turns it into LF, and the engine types LF.
 
 ## Gotchas
@@ -40,9 +50,11 @@ The text engine is `gpui-base`'s `EditorState` and its `Editor` element: a rope,
 - `set_value` forgets the scroll position and the selection, and highlights everything again. It's only for the first text.
 - The engine paints the selection and matches only while the window is active, so screenshots of one in the background lack them.
 - The engine shows the selection only while it has the focus. `menu` lends it the menu's (`set_selection_focus`), or the lines would lose their highlight as it opens.
-- `loaded` drops the task it runs in, so that has to come last.
+- `FileView::loaded` and `Preview::parsed` drop the task they run in, so that has to come last.
 - Lines over `MAX_LINE` aren't highlighted: a minified file would hold a thread for seconds.
 - With no connection, what's shown stays. A reconnect sends `rescan`.
+
+- Pictures on the web are never loaded, as in chats ([why](markdown.md#gotchas)).
 
 ## Tests
 

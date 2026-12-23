@@ -5,6 +5,7 @@ use std::{
     time::Instant,
 };
 
+use client::{FilePlace, split_mention};
 use diff::DiffView;
 use gpui::{
     AnimationExt, AnyElement, App, Context, ElementId, Hsla, InteractiveElement, IntoElement,
@@ -34,7 +35,6 @@ use crate::{
     code_files::CodeFiles,
     context,
     diagrams::{self, Diagrams},
-    file_links::{FilePlace, split_mention},
     goal,
     motion::{self, Heights, Measured, Motion},
     secret::SECRET_ICON,

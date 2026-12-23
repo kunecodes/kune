@@ -240,12 +240,13 @@ self.selection.area("body", cx, |selection| {
 - `text` takes highlights, sorted and disjoint, and the separator copied after it. Add texts in reading order: that's the order they're copied in.
 - `text_copying` copies parts as something else, `text_with_pills` draws pills, `block_break` puts a blank line between blocks.
 - What it returns, `SelectableText`, takes `with_tooltips`, `with_icons` (`InlineIcon`) and `wrap`, for a styled box around the text.
-- The area is a `ContextMenu` with Copy and Select all. Wrap controls inside it in `keep_press`, or pressing them starts a selection.
+- The area is a `ContextMenu` with Copy and Select all. For more in it, call `.menu` on the area with `TextSelection::menu` and your own items.
+- `focus_handle` focuses it without a press, so its shortcuts work. Wrap controls inside it in `keep_press`, or pressing them starts a selection.
 - Only one area per selection: nested content takes the outer `&TextSelection`, as `crates/diff/src/view.rs` does with its `selection` builder.
 
 Over a virtual `list`, rows not drawn have no texts, so give it more:
 
-1. `set_list` with the `ListState`, so dragging past the edge scrolls.
+1. `set_list` with the `ListState`, so dragging past the edge scrolls. `selected_rows` tells which rows the selection is in.
 2. `row(ix)` first thing in each row's render.
 3. `set_row_text` with a function giving an undrawn row's text as `RowContent`. Its offsets must match what the row draws, separators included, or copying is off.
 4. `remap_rows` whenever rows are inserted or removed.

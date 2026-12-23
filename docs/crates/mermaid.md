@@ -1,6 +1,6 @@
 # mermaid
 
-Draws mermaid source as an SVG in the theme's colors, with [merman](https://github.com/Latias94/merman) (pure Rust, no browser). [`markdown`](markdown.md) finds the sources, [`thread_view`](thread_view.md) loads and shows them (`diagrams.rs`).
+Draws mermaid source as an SVG in the theme's colors, with [merman](https://github.com/Latias94/merman) (pure Rust, no browser). [`markdown`](markdown.md) finds the sources, [`thread_view`](thread_view.md) (`diagrams.rs`) and [`file_view`](file_view.md) (`preview.rs`) load and show them.
 
 All in `src/lib.rs`: `render` is the entry, `draw` asks merman and rasterizes, `selection` turns a `Theme` into merman's, `readable` gives filled nodes a text color.
 

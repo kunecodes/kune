@@ -1,3 +1,4 @@
+mod document;
 mod highlight;
 mod lines;
 mod links;
@@ -6,6 +7,7 @@ mod render;
 mod repair;
 mod stream;
 
+pub use document::{Section, parse_document};
 pub use highlight::{LineHighlighter, LineState, Token, highlight_code, warm_up};
 pub use links::FindPreview;
 pub use parse::{

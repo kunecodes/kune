@@ -311,12 +311,25 @@ impl RightSidebar {
             lines: None,
         };
         let view = cx.new(|cx| FileView::new(client, root, path, line, window, cx));
-        cx.subscribe(&view, move |_, _, event, cx| match event {
-            FileViewEvent::AddToChat(lines) => cx.emit(Mention {
-                lines: *lines,
-                ..mention.clone()
-            }),
-        })
+        cx.subscribe_in(
+            &view,
+            window,
+            move |this, _, event, window, cx| match event {
+                FileViewEvent::AddToChat(lines) => cx.emit(Mention {
+                    lines: *lines,
+                    ..mention.clone()
+                }),
+                FileViewEvent::Open(place) => {
+                    let file = OpenFile {
+                        client: mention.client.clone(),
+                        root,
+                        path: place.path.clone(),
+                        line: place.line,
+                    };
+                    this.open_file(file, window, cx);
+                }
+            },
+        )
         .detach();
         file.view = Some(view.clone());
         Some(view)
@@ -1031,6 +1044,37 @@ mod tests {
         };
         cx.simulate_keystrokes(&format!("{secondary}-w"));
         assert_eq!(tabs(&sidebar, cx).0[1..], ["a.rs"]);
+    }
+
+    #[gpui::test]
+    fn a_link_in_a_file_opens_the_other(cx: &mut TestAppContext) {
+        let project = fake_host::project();
+        let root = FileRoot {
+            project_id: project.id,
+            thread_id: None,
+        };
+        let state = HostState {
+            projects: vec![project],
+            ..HostState::default()
+        };
+        let (sidebar, _connections, cx) = setup_with(Some(state), DeviceSettings::default(), cx);
+        open(&sidebar, root, "docs/a.md", cx);
+        let view = sidebar.read_with(cx, |sidebar, _| {
+            let file = sidebar.active_tab().and_then(|tab| tab.file.as_ref());
+            file.and_then(|file| file.view.clone()).unwrap()
+        });
+        view.update(cx, |_, cx| {
+            cx.emit(FileViewEvent::Open(client::FilePlace {
+                path: "src/b.rs".into(),
+                line: Some(4),
+            }))
+        });
+        cx.run_until_parked();
+        let (titles, active) = tabs(&sidebar, cx);
+        assert_eq!(titles[1..], ["a.md", "b.rs"]);
+        assert_eq!(active, Some(2));
+        let file = sidebar.read_with(cx, |sidebar, _| sidebar.active_file().cloned().unwrap());
+        assert_eq!((file.root, file.path.as_str()), (root, "src/b.rs"));
     }
 
     #[gpui::test]

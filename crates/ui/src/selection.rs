@@ -3,7 +3,7 @@ mod shape;
 
 use std::{
     cell::{Cell, RefCell},
-    ops::Range,
+    ops::{Range, RangeInclusive},
     rc::Rc,
     sync::Arc,
     time::{Duration, Instant},
@@ -178,7 +178,8 @@ impl TextSelection {
         cx: &App,
         content: impl FnOnce(&Self) -> E,
     ) -> ContextMenu {
-        let focus = {
+        let focus = self.focus_handle(cx);
+        {
             let mut state = self.0.borrow_mut();
             state.segments.clear();
             state.row = 0;
@@ -186,8 +187,7 @@ impl TextSelection {
             state.pass += 1;
             let colors = &cx.theme().colors;
             state.colors = [colors.info.opacity(0.3), colors.muted.opacity(0.25)];
-            state.focus.get_or_insert_with(|| cx.focus_handle()).clone()
-        };
+        }
         let content = content(self);
         let layout = self.clone();
         let listeners = self.clone();
@@ -335,9 +335,28 @@ impl TextSelection {
         }
     }
 
+    // To focus it without a press, for its shortcuts.
+    pub fn focus_handle(&self, cx: &App) -> FocusHandle {
+        let mut state = self.0.borrow_mut();
+        (state.focus.get_or_insert_with(|| cx.focus_handle())).clone()
+    }
+
     pub fn has_selection(&self) -> bool {
         let state = self.0.borrow();
         state.range.start < state.range.end
+    }
+
+    // The rows the selection has something of.
+    pub fn selected_rows(&self) -> Option<RangeInclusive<usize>> {
+        let Range { start, end } = self.0.borrow().range;
+        if start >= end {
+            return None;
+        }
+        let last = match end.offset {
+            0 => end.row - 1,
+            _ => end.row,
+        };
+        Some(start.row..=last)
     }
 
     pub fn selected_text(&self, cx: &App) -> Option<String> {
@@ -420,7 +439,8 @@ impl TextSelection {
         state.mode = Mode::All;
     }
 
-    fn menu(&self) -> Menu {
+    // What the area's right-click menu has, for one with more in it.
+    pub fn menu(&self) -> Menu {
         let copy = self.clone();
         let all = self.clone();
         Menu::new()
@@ -1251,6 +1271,20 @@ mod tests {
         select(&selection, at(0, 0)..at(0, 5));
         let text = selection.selected_with(|_| None);
         assert_eq!(text.as_deref(), Some("hello"));
+    }
+
+    #[test]
+    fn selected_rows_leave_out_one_its_only_at_the_start_of() {
+        let selection = TextSelection::default();
+        assert_eq!(selection.selected_rows(), None);
+        for (range, rows) in [
+            (at(1, 2)..at(1, 4), 1..=1),
+            (at(1, 2)..at(3, 4), 1..=3),
+            (at(1, 2)..at(3, 0), 1..=2),
+        ] {
+            select(&selection, range);
+            assert_eq!(selection.selected_rows(), Some(rows));
+        }
     }
 
     #[test]

@@ -33,7 +33,6 @@ Composer:
 
 Shared with other crates:
 
-- `file_links.rs`: `FilePlace`, the file and line in the thread's folder that a link (`of_link`) or a tool's path (`of_path`) means. `None` for anything outside, which can't be opened. `CodePath`: what inline code would name if it's a path. `split_mention`: a pill's path and lines.
 - `code_files.rs`: `CodeFiles`, which inline code in the agent's messages names a file that's there ([how](#inline-code-becomes-a-link)).
 - `drafts.rs`: `Drafts`, every unsent message, saved to `paths::drafts_file`. Also used by [`workspace`](workspace.md) and [`sidebar`](sidebar.md).
 - `title.rs`: title prompts and cleaning up what the model answers. `generate_title` (in `thread_view.rs`) is the sidebar's "Generate new title". `titling.rs`: `Titling`, the threads waiting for a generated title.
@@ -157,7 +156,7 @@ A dismissal is kept per host, harness and limit in the `Dismissed` global, so it
 
 ### Inline code becomes a link
 
-1. `render_row` → `load_code_files` takes a message's `Markdown::inline_codes`. `CodePath::of` drops what can't be a path; the rest is only a candidate, and looks like any code until the host answers.
+1. `render_row` → `load_code_files` takes a message's `Markdown::inline_codes`. `CodePath::of` ([`client`](client.md)) drops what can't be a path; the rest is only a candidate, and looks like any code until the host answers.
 2. `ask_for_code_files` → `Client::find_files` → `host/src/files.rs: find`: the file at that path, or the only one in the project whose path ends in it. Missing, a folder or more than one: no link.
 3. `code_files_found` keeps the answers in `known`; `assistant_message` gives them to `markdown` as `Embeds.files`, and a click is `open_code_file` → `ThreadViewEvent::OpenFile`.
 4. `recheck_code_files` raises `round` when a tool call that may change files ends, so what's drawn is asked about again. The old answer shows until the new one is there, or links would flicker.

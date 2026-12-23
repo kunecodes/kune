@@ -1,10 +1,8 @@
 use percent_encoding::percent_decode_str;
 use protocol::LineRange;
 
-use crate::tools;
-
 // A mentioned file's path and lines, from `file_mention` without its `@`.
-pub(crate) fn split_mention(text: &str) -> (&str, Option<LineRange>) {
+pub fn split_mention(text: &str) -> (&str, Option<LineRange>) {
     let split = || {
         let (path, lines) = text.rsplit_once(':')?;
         let (start, end) = lines.split_once('-').unwrap_or((lines, lines));
@@ -21,9 +19,9 @@ pub(crate) fn split_mention(text: &str) -> (&str, Option<LineRange>) {
     split().unwrap_or((text, None))
 }
 
-// A file in the thread's folder. `path` is relative to that, `line` counts from 1.
+// A file in a project's or worktree's folder, the `root` here. `path` is relative to that, `line` counts from 1.
 #[derive(Clone, PartialEq, Eq, Debug)]
-pub(crate) struct FilePlace {
+pub struct FilePlace {
     pub path: String,
     pub line: Option<u32>,
 }
@@ -33,7 +31,7 @@ impl FilePlace {
     pub fn of_path(path: &str, line: Option<u32>, root: &str) -> Option<Self> {
         let path = path.replace('\\', "/");
         let relative = match is_absolute(&path) {
-            true => tools::under(&path, root)?,
+            true => under(&path, root)?,
             false => path,
         };
         let mut names: Vec<&str> = Vec::new();
@@ -55,32 +53,68 @@ impl FilePlace {
     // As agents link to files: `src/a.rs`, `/repo/src/a.rs:42`, `file:///C:/repo/a.rs#L42`, and
     // `/C:/repo/a.rs:42`, which is Codex's.
     pub fn of_link(url: &str, root: &str) -> Option<Self> {
-        let path = match url.strip_prefix("file://") {
-            Some(path) => path.strip_prefix("localhost").unwrap_or(path),
-            None if has_scheme(url) => return None,
-            None => url,
-        };
-        let (path, fragment) = match path.split_once('#') {
-            Some((path, fragment)) => (path, Some(fragment)),
-            None => (path, None),
-        };
-        let path = percent_decode_str(path).decode_utf8().ok()?;
-        let path = path
-            .strip_prefix('/')
-            .filter(|path| has_drive(path))
-            .unwrap_or(&path);
-        let (path, line) = split_line(path);
-        if path.ends_with(['/', '\\']) {
-            return None;
-        }
-        let line = line.or_else(|| leading_number(fragment?.strip_prefix('L')?));
-        Self::of_path(path, line, root)
+        let (path, line) = split_link(url)?;
+        Self::of_path(&path, line, root)
     }
+
+    // As a file links to another, from the folder it's in. `document` is relative to `root`,
+    // which `/docs/a.md` starts at, as on GitHub.
+    pub fn of_document_link(url: &str, document: &str, root: &str) -> Option<Self> {
+        let (path, line) = split_link(url)?;
+        let path = path.replace('\\', "/");
+        let path = match is_absolute(&path) {
+            true => match under(&path, root) {
+                Some(path) => path,
+                None => path.strip_prefix('/')?.to_owned(),
+            },
+            false => match document.rsplit_once('/') {
+                Some((folder, _)) => format!("{folder}/{path}"),
+                None => path,
+            },
+        };
+        Self::of_path(&path, line, root)
+    }
+}
+
+// The path, as it's on disk, and the line.
+fn split_link(url: &str) -> Option<(String, Option<u32>)> {
+    let path = match url.strip_prefix("file://") {
+        Some(path) => path.strip_prefix("localhost").unwrap_or(path),
+        None if has_scheme(url) => return None,
+        None => url,
+    };
+    let (path, fragment) = match path.split_once('#') {
+        Some((path, fragment)) => (path, Some(fragment)),
+        None => (path, None),
+    };
+    let path = percent_decode_str(path).decode_utf8().ok()?;
+    let path = path
+        .strip_prefix('/')
+        .filter(|path| has_drive(path))
+        .unwrap_or(&path);
+    let (path, line) = split_line(path);
+    if path.ends_with(['/', '\\']) {
+        return None;
+    }
+    let line = line.or_else(|| leading_number(fragment?.strip_prefix('L')?));
+    (!path.is_empty()).then(|| (path.to_owned(), line))
+}
+
+// The rest of a path with `/` between names after `root`. `None` if it isn't in it.
+pub fn under(path: &str, root: &str) -> Option<String> {
+    let root = root.replace('\\', "/");
+    let root = root.trim_end_matches('/');
+    let start = path.get(..root.len())?;
+    // Agents don't always write the drive as the project has it, nor the rest as it's on disk.
+    let windows = root.as_bytes().get(1) == Some(&b':');
+    let same = start == root || (windows && start.eq_ignore_ascii_case(root));
+    let rest = path[root.len()..].strip_prefix('/')?;
+    same.then(|| rest.to_owned())
 }
 
 // A path an agent may mean by inline code. That there's such a file isn't known yet.
 #[derive(Clone, PartialEq, Eq, Debug)]
-pub(crate) struct CodePath {
+pub struct CodePath {
     pub path: String,
     pub line: Option<u32>,
     // It says where from, so a file elsewhere whose path ends the same isn't meant.
@@ -200,6 +234,35 @@ mod tests {
         ] {
             check(url, r"C:\repo", Some(("src/a.rs", Some(42))));
         }
+    }
+
+    #[test]
+    fn a_files_links_start_at_its_folder() {
+        for (url, path, line) in [
+            ("b.md", "docs/crates/b.md", None),
+            ("./b.md#usage", "docs/crates/b.md", None),
+            ("../a%20b.md", "docs/a b.md", None),
+            ("../../src/a.rs#L4", "src/a.rs", Some(4)),
+            (r"..\a.md", "docs/a.md", None),
+            ("/src/a.rs:4", "src/a.rs", Some(4)),
+            ("/repo/src/a.rs", "src/a.rs", None),
+            ("file:///repo/src/a.rs", "src/a.rs", None),
+        ] {
+            let place = FilePlace::of_document_link(url, "docs/crates/a.md", "/repo").unwrap();
+            assert_eq!((place.path.as_str(), place.line), (path, line), "{url}");
+        }
+        for url in [
+            "../../../a.md",
+            "C:/a.md",
+            "https://kune.codes",
+            "../",
+            "#usage",
+        ] {
+            let place = FilePlace::of_document_link(url, "docs/crates/a.md", "/repo");
+            assert_eq!(place, None, "{url}");
+        }
+        let place = FilePlace::of_document_link("docs/a.md", "README.md", "/repo").unwrap();
+        assert_eq!(place.path, "docs/a.md");
     }
 
     #[test]
