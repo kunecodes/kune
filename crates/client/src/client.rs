@@ -9,10 +9,10 @@ use futures::{
 use gpui::{App, AppContext, AsyncApp, Entity, Image, ImageFormat, Task, WeakEntity};
 use protocol::{
     ApprovalDecision, ApprovalId, Attachment, ClientMessage, Command, ContentBlock, DeviceId,
-    DirEntry, ErrorCode, FileRoot, ForkedFrom, HarnessId, HarnessInfo, Hidden, HostMessage,
-    HostPath, ItemId, NewSession, Project, ProjectIcon, ProjectId, ProtocolError, ProtocolVersion,
-    RecentFolder, Reply, RequestId, RunConfig, Secret, Seq, Skill, Stream, TerminalId,
-    TerminalSize, Thread, ThreadId, WorktreeOptions,
+    DirEntry, ErrorCode, FileRoot, ForkedFrom, GitChange, HarnessId, HarnessInfo, Hidden,
+    HostMessage, HostPath, ItemId, NewSession, Project, ProjectIcon, ProjectId, ProtocolError,
+    ProtocolVersion, RecentFolder, Reply, RequestId, RunConfig, Secret, Seq, Skill, Stream,
+    TerminalId, TerminalSize, Thread, ThreadId, WorktreeOptions,
 };
 use tokio::sync::mpsc::{self, error::TrySendError};
 
@@ -810,6 +810,24 @@ impl Client {
         self.request_as(command, cx, |reply| match reply {
             Reply::Committed { text } => Some(text),
             _ => None,
+        })
+    }
+
+    // The root's files that differ from the last commit. None from a host that can't say.
+    pub fn list_changes(
+        &self,
+        root: FileRoot,
+        cx: &App,
+    ) -> Task<Result<Vec<GitChange>, ClientError>> {
+        let listed = self.request_as(Command::ListChanges { root }, cx, |reply| match reply {
+            Reply::Changes { changes } => Some(changes),
+            _ => None,
+        });
+        cx.spawn(async move |_| match listed.await {
+            Err(ClientError::Command(error)) if error.code == ErrorCode::Unsupported => {
+                Ok(Vec::new())
+            }
+            listed => listed,
         })
     }
 

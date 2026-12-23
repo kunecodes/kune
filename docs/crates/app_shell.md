@@ -42,7 +42,8 @@ After a restart each terminal gets a new shell, and each file opens again from i
 2. `load` lists a folder (`Client::list_directory`) into `open`, the map of open folders. `rebuild` flattens `open` into `rows`, which `uniform_list` draws with `row`.
 3. The watch's `FilesChanged` goes to `changed`, which re-reads the open folders it touches with `refresh`. A `rescan` re-reads all of them.
 4. New, rename and delete (`start_new`, `start_rename`, `open_delete_dialog`) call the client's `create_entry`, `rename_entry` and `trash_entry` through `run`, which re-reads the folder without waiting for the watcher.
-5. `search` asks the host (`Client::search_files`), and `result` draws the matches instead of rows. Results don't follow file changes.
+5. `load_changes` asks for the files that differ from the last commit (`Client::list_changes`), after any file change and when the `GitWatch` says HEAD moved. `with_folders` adds the folders they're in, and `entry_color` gives the names their colors; an open folder has none, as its files show it.
+6. `search` asks the host (`Client::search_files`), and `result` draws the matches instead of rows. Results don't follow file changes.
 
 The file on screen in the right sidebar is marked (`entry`): `Workbench::viewed_file` says which it is, and the tree reads it in `render`, into `viewed`. It's compared with the tree's host and root, so a worktree's copy isn't marked in the project's tree.
 
@@ -106,6 +107,7 @@ The mark is the progress (`Welcome::target`): its left half is the agent, its ri
 - A click in the center moves focus out of the right sidebar (in `Workbench::render`), or `CloseTab` would keep closing the sidebar's tabs.
 - Top bar buttons need `.occlude()`, or Windows treats them as part of the drag area.
 - Paths in the file tree are relative to its root, with `/` between names. Only `absolute` turns them into the host's style. Open in Default App, Reveal and Copy Path exist only for this device: another host's paths mean nothing here.
+- On Linux only listed folders are watched ([`host`](host.md)), so a change in a folder that was never open colors it with the next change elsewhere, or a refresh.
 - A new name or rename is committed on blur too, so `finish_new` and `finish_rename` take the edit out before they blur the field.
 - Closing the file tree drops its entity, with its open folders and its watch.
 

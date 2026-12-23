@@ -103,6 +103,13 @@ pub struct Branch {
     pub elsewhere: bool,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Status {
+    New,
+    Modified,
+    Deleted,
+}
+
 pub async fn run(cwd: &Path, args: &[&str]) -> Result<String, GitError> {
     let output = run_raw(cwd, args).await?;
     Ok(String::from_utf8_lossy(&output).trim().to_owned())
@@ -163,6 +170,44 @@ pub async fn committed(folder: &Path, name: &str) -> Result<Option<Vec<u8>>, Git
         Err(GitError::Failed { .. }) => Ok(None),
         Err(error) => Err(error),
     }
+}
+
+// What differs from the last commit in `folder`, staged or not, by paths relative to it with `/`
+// between names. The new files git doesn't know yet come last. A repository inside it is one path.
+pub async fn status(folder: &Path) -> Result<Vec<(String, Status)>, GitError> {
+    // Git's paths are relative to the repository, which may start further up.
+    let prefix = run(folder, &["rev-parse", "--show-prefix"]).await?;
+    let args = [
+        // Reading must not take the index's lock from an agent.
+        "--no-optional-locks",
+        "status",
+        "--porcelain=v1",
+        "-z",
+        "--no-renames",
+        "--untracked-files=all",
+        "--",
+        ".",
+    ];
+    let listed = run_raw(folder, &args).await?;
+    Ok((listed.split(|byte| *byte == 0))
+        .filter_map(|entry| changed(&String::from_utf8_lossy(entry), &prefix))
+        .collect())
+}
+
+// An entry is the index's letter, the folder's, a space and the path.
+fn changed(entry: &str, prefix: &str) -> Option<(String, Status)> {
+    let status = match entry.get(..2)? {
+        // Added and gone again.
+        "AD" => return None,
+        "??" => Status::New,
+        // Conflicts have an `A` or a `D` too.
+        "AA" | "AU" | "UA" | "DD" | "DU" | "UD" => Status::Modified,
+        letters if letters.starts_with('A') => Status::New,
+        letters if letters.contains('D') => Status::Deleted,
+        _ => Status::Modified,
+    };
+    let path = entry.get(3..)?.strip_prefix(prefix)?.trim_end_matches('/');
+    (!path.is_empty()).then(|| (path.to_owned(), status))
 }
 
 // The local branches, then the remotes' that have no local one by their name; the latest commit
@@ -417,6 +462,69 @@ mod tests {
 
         let elsewhere = tempfile::tempdir().unwrap();
         assert_eq!(committed(elsewhere.path(), "a.txt").await.unwrap(), None);
+    }
+
+    #[tokio::test]
+    async fn status_is_what_differs_from_the_last_commit() {
+        let dir = repo().await;
+        let path = dir.path();
+        assert_eq!(status(path).await.unwrap(), []);
+        let sub = path.join("a b");
+        std::fs::create_dir_all(sub.join("deep")).unwrap();
+        for name in ["gone.txt", "staged.txt", "same.txt", "old name.txt"] {
+            std::fs::write(sub.join(name), name).unwrap();
+        }
+        std::fs::write(path.join(".gitignore"), "*.log").unwrap();
+        git(path, &["add", "."]).await;
+        git(path, &["commit", "-q", "-m", "two"]).await;
+
+        std::fs::write(path.join("a.txt"), "changed").unwrap();
+        std::fs::remove_file(sub.join("gone.txt")).unwrap();
+        std::fs::write(sub.join("staged.txt"), "changed").unwrap();
+        git(path, &["mv", "a b/old name.txt", "a b/new name.txt"]).await;
+        std::fs::write(sub.join("added.txt"), "added").unwrap();
+        std::fs::write(sub.join("brief.txt"), "brief").unwrap();
+        git(
+            path,
+            &["add", "a b/staged.txt", "a b/added.txt", "a b/brief.txt"],
+        )
+        .await;
+        std::fs::remove_file(sub.join("brief.txt")).unwrap();
+        std::fs::write(sub.join("deep/ä.txt"), "new").unwrap();
+        std::fs::write(sub.join("x.log"), "ignored").unwrap();
+        std::fs::create_dir(sub.join("nested")).unwrap();
+        git(&sub.join("nested"), &["init", "-q"]).await;
+        std::fs::write(sub.join("nested/b.txt"), "b").unwrap();
+
+        let mut found = status(&sub).await.unwrap();
+        found.sort_by(|(a, _), (b, _)| a.cmp(b));
+        let expected = [
+            ("added.txt", Status::New),
+            ("deep/ä.txt", Status::New),
+            ("gone.txt", Status::Deleted),
+            ("nested", Status::New),
+            ("new name.txt", Status::New),
+            ("old name.txt", Status::Deleted),
+            ("staged.txt", Status::Modified),
+        ];
+        assert_eq!(
+            found,
+            expected.map(|(path, status)| (path.to_owned(), status))
+        );
+        let found = status(path).await.unwrap();
+        assert!(found.contains(&("a.txt".into(), Status::Modified)));
+        assert!(found.contains(&("a b/added.txt".into(), Status::New)));
+
+        let elsewhere = tempfile::tempdir().unwrap();
+        assert!(status(elsewhere.path()).await.is_err());
+    }
+
+    #[test]
+    fn conflicts_are_modified() {
+        for letters in ["UU", "AA", "DU", "UD", "AU", "UA", "DD"] {
+            let found = changed(&format!("{letters} a.txt"), "");
+            assert_eq!(found, Some(("a.txt".into(), Status::Modified)), "{letters}");
+        }
     }
 
     #[tokio::test]

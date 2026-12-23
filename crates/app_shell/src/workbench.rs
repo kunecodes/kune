@@ -775,6 +775,95 @@ mod tests {
         assert!(shown("in/.in/3.rs", cx).is_some());
     }
 
+    #[gpui::test]
+    fn the_tree_follows_what_git_says(cx: &mut TestAppContext) {
+        use protocol::{ClientMessage, Command, GitChange, GitStatus, HostMessage, Reply};
+        let project = fake_host::project();
+        let root = protocol::FileRoot {
+            project_id: project.id,
+            thread_id: None,
+        };
+        let state = protocol::HostState {
+            projects: vec![project],
+            ..protocol::HostState::default()
+        };
+        let mut connections = fake_host::init(Some(state), DeviceSettings::default(), cx);
+        let (workbench, cx) = open_window(1400., cx);
+        let mut connection = connections.try_recv().unwrap();
+        cx.update(|window, cx| {
+            let project = client::ProjectRef {
+                host: client::Client::local(cx).host_id(),
+                project: root.project_id,
+            };
+            Workspace::global(cx).update(cx, |workspace, cx| {
+                workspace.new_thread(project, window, cx)
+            });
+        });
+        let host = connection.host.clone();
+        // How often it asked, each time told that `a.rs` is `status`.
+        let mut answer = |status, cx: &mut VisualTestContext| {
+            cx.run_until_parked();
+            let mut asked = 0;
+            while let Ok(message) = connection.received.try_recv() {
+                if let ClientMessage::Request {
+                    id,
+                    command: Command::ListChanges { root: of },
+                } = message
+                {
+                    assert_eq!(of, root);
+                    asked += 1;
+                    let changes = vec![GitChange {
+                        path: "src/a.rs".into(),
+                        status,
+                    }];
+                    let result = Ok(Reply::Changes { changes });
+                    (connection.host)
+                        .try_send(HostMessage::Response { id, result })
+                        .unwrap();
+                    cx.run_until_parked();
+                }
+            }
+            asked
+        };
+        let shown = |cx: &mut VisualTestContext| {
+            workbench.read_with(cx, |workbench, cx| {
+                let tree = workbench.file_tree.as_ref().unwrap().read(cx);
+                assert_eq!(tree.change("src"), tree.change("src/a.rs"));
+                tree.change("src/a.rs")
+            })
+        };
+        let pause = |cx: &mut VisualTestContext| {
+            cx.executor()
+                .advance_clock(std::time::Duration::from_secs(2));
+        };
+        assert_eq!(answer(GitStatus::New, cx), 1);
+        assert_eq!(shown(cx), Some(GitStatus::New));
+
+        for _ in 0..3 {
+            host.try_send(HostMessage::FilesChanged {
+                root,
+                paths: vec!["src/a.rs".into()],
+                rescan: false,
+            })
+            .unwrap();
+            cx.run_until_parked();
+        }
+        assert_eq!(answer(GitStatus::Modified, cx), 0, "it asked just now");
+        pause(cx);
+        assert_eq!(answer(GitStatus::Modified, cx), 1);
+        assert_eq!(shown(cx), Some(GitStatus::Modified));
+        pause(cx);
+        assert_eq!(answer(GitStatus::New, cx), 0, "nothing changed");
+
+        let head = Some(protocol::GitHead {
+            branch: Some("main".into()),
+            commit: Some("abc".into()),
+        });
+        host.try_send(HostMessage::GitHead { root, head }).unwrap();
+        assert_eq!(answer(GitStatus::New, cx), 1);
+        assert_eq!(shown(cx), Some(GitStatus::New));
+    }
+
     // As the shell does it: over other text, and uncached around a restart.
     struct Shell {
         workbench: Entity<Workbench>,

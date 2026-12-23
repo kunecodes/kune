@@ -22,7 +22,7 @@ The wire types shared by hosts, clients and the relay, and the reducer that turn
 
 `model.rs` by topic:
 
-- Files and git: `HostPath`, `FileRoot`, `DirEntry`, `FileMatch`, `GitHead`, `GitBranch`
+- Files and git: `HostPath`, `FileRoot`, `DirEntry`, `FileMatch`, `GitHead`, `GitBranch`, `GitChange`, `GitStatus`
 - Harnesses: `HarnessId`, `HarnessInfo`, `HarnessStatus`, `HarnessAccount`, `HarnessActivity`, `HarnessUsage` with its `UsageLimit`s and `UsageForecast`, `ModelInfo`, `Effort`, `Access`, `RunConfig`, `Skill`, `SkillScope`
 - Projects and threads: `Project`, `ProjectIcon`, `RecentFolder`, `Thread`, `ThreadStatus`, `Hidden`, `ForkedFrom`, `Worktree`, `WorktreeOptions`, `WorktreeBase`, `NewSession`
 - Timeline: `Session`, `EndReason`, `Item`, `ItemStatus`, `ItemKind`, `ToolCall`, `ToolKind`, `Compaction`, `Handoff`, `HandoffReason`, `BackgroundTask`, `BackgroundEnded`, `Goal`, `GoalCheck`, `GoalVerdict`, `Subagent`
@@ -42,7 +42,7 @@ Each gets one `Reply`; the ones without a type below get `Reply::Ok`.
 | Running | `PrepareSession`, `SendMessage`, `Interrupt`, `StopThread`, `StopBackground`, `ClearGoal`, `ResolveApproval`, `ProvideSecret`, `ProvideSavedSecret` |
 | Harnesses | `ListHarnesses` → `Harnesses`, `ListSkills` → `Skills`, `GenerateText` → `Text`. `RefreshHarnesses`, `SignIn`, `SubmitSignInCode`, `CancelSignIn`, `SignOut`, `UpdateHarness`: what comes of them arrives as `HostEvent::HarnessUpdated` |
 | Attachments | `UploadAttachment` → `Attachment`, `GetAttachment` → `AttachmentData`, `GetImage` → `Image` |
-| Files | `BrowseFolders` → `Folders` (any folder on the host), `ListRecentFolders` → `RecentFolders` (where the agents were used), `ListDirectory` → `Entries`, `ReadFile` → `File` (text up to `MAX_FILE_TEXT`), `WriteFile` → `Written` (only over the `version` it was read with), `ReadCommitted` → `Committed` (the same file in the last commit), `SearchFiles` → `FileMatches`, `FindFiles` → `FilesFound` (the files that paths in a text mean, one answer per path), `CreateEntry`, `RenameEntry`, `TrashEntry` |
+| Files | `BrowseFolders` → `Folders` (any folder on the host), `ListRecentFolders` → `RecentFolders` (where the agents were used), `ListDirectory` → `Entries`, `ReadFile` → `File` (text up to `MAX_FILE_TEXT`), `WriteFile` → `Written` (only over the `version` it was read with), `ReadCommitted` → `Committed` (the same file in the last commit), `ListChanges` → `Changes` (the files that differ from it), `SearchFiles` → `FileMatches`, `FindFiles` → `FilesFound` (the files that paths in a text mean, one answer per path), `CreateEntry`, `RenameEntry`, `TrashEntry` |
 | Branches | `ListBranches` → `Branches`, `SwitchBranch`, `CreateBranch` |
 | Terminals | `OpenTerminal`, `CloseTerminal`. What's typed and new sizes aren't commands but `ClientMessage`s, see below |
 

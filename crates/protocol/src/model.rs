@@ -109,6 +109,24 @@ pub struct GitBranch {
     pub elsewhere: bool,
 }
 
+// Added in 0.50. A repository inside the root is one path: its folder's.
+#[derive(Clone, PartialEq, Eq, Debug, Serialize, Deserialize)]
+pub struct GitChange {
+    pub path: String,
+    pub status: GitStatus,
+}
+
+// Added in 0.50. Against the last commit, staged or not. A renamed file is a deleted and a new one.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum GitStatus {
+    New,
+    Modified,
+    Deleted,
+    #[serde(other)]
+    Unknown,
+}
+
 pub const DEFAULT_THREAD_TITLE: &str = "New thread";
 
 /// A string, not an enum, so a newer host can offer harnesses an older client doesn't know.

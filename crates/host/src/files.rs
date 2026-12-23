@@ -9,13 +9,16 @@ use std::{
 
 use base64::{Engine, prelude::BASE64_STANDARD};
 use notify::{EventKind, RecommendedWatcher, RecursiveMode, Watcher, event::ModifyKind};
-use protocol::{DirEntry, FileMatch, FileRoot, HostMessage, MAX_FILE_TEXT, Reply};
+use protocol::{
+    DirEntry, FileMatch, FileRoot, GitChange, GitStatus, HostMessage, MAX_FILE_TEXT, Reply,
+};
 use sha2::{Digest, Sha256};
 use tokio::{sync::mpsc, task::JoinHandle};
 
 use crate::{HostError, shared::Shared};
 
 const WATCH_DEBOUNCE: Duration = Duration::from_millis(100);
+const MAX_CHANGES: usize = 10_000;
 // A project can be a whole home folder.
 const FIND_TIME: Duration = Duration::from_secs(2);
 
@@ -170,6 +173,29 @@ pub(crate) fn write(
 
 fn version(bytes: &[u8]) -> String {
     BASE64_STANDARD.encode(Sha256::digest(bytes))
+}
+
+pub(crate) async fn changes(root: &Path) -> Result<Reply, HostError> {
+    let found = match git::status(root).await {
+        Ok(found) => found,
+        // Most likely it's not in a repository.
+        Err(error @ git::GitError::Failed { .. }) => {
+            tracing::debug!(%error, "couldn't list the changes");
+            Vec::new()
+        }
+        Err(error) => return Err(HostError::InvalidState(error.message())),
+    };
+    let changes = (found.into_iter().take(MAX_CHANGES))
+        .map(|(path, status)| GitChange {
+            path,
+            status: match status {
+                git::Status::New => GitStatus::New,
+                git::Status::Modified => GitStatus::Modified,
+                git::Status::Deleted => GitStatus::Deleted,
+            },
+        })
+        .collect();
+    Ok(Reply::Changes { changes })
 }
 
 pub(crate) async fn committed(root: &Path, path: &str) -> Result<Reply, HostError> {

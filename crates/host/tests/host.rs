@@ -6,8 +6,9 @@ use common::*;
 use identity::Identity;
 use protocol::{
     ClientMessage, Command, DEFAULT_THREAD_TITLE, DirEntry, ErrorCode, FileMatch, FileRoot,
-    HarnessId, Hidden, HostEvent, HostMessage, HostPath, HostState, Project, ProjectIcon,
-    ProjectId, ProtocolVersion, Reply, Stream, ThreadId, ThreadState, ThreadStatus, Timestamp,
+    GitChange, GitStatus, HarnessId, Hidden, HostEvent, HostMessage, HostPath, HostState, Project,
+    ProjectIcon, ProjectId, ProtocolVersion, Reply, Stream, ThreadId, ThreadState, ThreadStatus,
+    Timestamp,
 };
 
 #[tokio::test]
@@ -1111,6 +1112,49 @@ async fn a_commit_changes_what_files_are_compared_with() {
     let text = Some("two\n".to_owned());
     let reply = client.request(read("a.txt")).await;
     assert_eq!(reply, Ok(Reply::Committed { text }));
+    host.shutdown().await;
+}
+
+#[tokio::test]
+async fn changes_are_listed_from_the_roots_folder() {
+    let (_dir, host) = start();
+    let mut client = Client::connect(&host).await;
+    let repository = tempfile::tempdir().unwrap();
+    let folder = repository.path().join("app");
+    std::fs::create_dir(&folder).unwrap();
+    std::fs::write(folder.join("a.txt"), "one").unwrap();
+    std::fs::write(folder.join("b.txt"), "one").unwrap();
+    let project = client.create_project(&folder).await.unwrap();
+    let root = FileRoot {
+        project_id: project.id,
+        thread_id: None,
+    };
+    let list = Command::ListChanges { root };
+    let nothing = Ok(Reply::Changes {
+        changes: Vec::new(),
+    });
+    assert_eq!(client.request(list.clone()).await, nothing);
+
+    git(repository.path(), &["init", "-q", "-b", "main"]);
+    git(repository.path(), &["add", "."]);
+    git(repository.path(), &["commit", "-q", "-m", "one"]);
+    assert_eq!(client.request(list.clone()).await, nothing);
+    std::fs::write(folder.join("a.txt"), "two!").unwrap();
+    std::fs::remove_file(folder.join("b.txt")).unwrap();
+    std::fs::create_dir(folder.join("src")).unwrap();
+    std::fs::write(folder.join("src/c.txt"), "new").unwrap();
+    std::fs::write(repository.path().join("outside.txt"), "new").unwrap();
+    let changes = [
+        ("a.txt", GitStatus::Modified),
+        ("b.txt", GitStatus::Deleted),
+        ("src/c.txt", GitStatus::New),
+    ]
+    .map(|(path, status)| GitChange {
+        path: path.into(),
+        status,
+    })
+    .into();
+    assert_eq!(client.request(list).await, Ok(Reply::Changes { changes }));
     host.shutdown().await;
 }
 

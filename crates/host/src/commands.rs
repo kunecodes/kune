@@ -335,6 +335,10 @@ pub(crate) async fn handle(core: &Shared, command: Command) -> Result<Reply, Hos
             let root = files::root(core, root).await?;
             files::committed(&root, &path).await
         }
+        Command::ListChanges { root } => {
+            let root = files::root(core, root).await?;
+            files::changes(&root).await
+        }
         Command::SearchFiles {
             root,
             query,

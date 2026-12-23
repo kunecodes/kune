@@ -215,7 +215,7 @@ fn golden_client_messages() {
         },
         json!({
             "type": "hello",
-            "version": { "major": 0, "minor": 49 },
+            "version": { "major": 0, "minor": 50 },
             "device_id": ID_1,
             "client_name": "MacBook",
             "client_version": "0.1.0",
@@ -415,6 +415,41 @@ fn golden_client_messages() {
     golden(
         Reply::Committed { text: None },
         json!({ "type": "committed" }),
+    );
+    golden(
+        Command::ListChanges {
+            root: FileRoot {
+                project_id: PROJECT,
+                thread_id: None,
+            },
+        },
+        json!({ "type": "list_changes", "root": { "project_id": ID_2 } }),
+    );
+    golden(
+        Reply::Changes {
+            changes: vec![
+                GitChange {
+                    path: "src/lib.rs".into(),
+                    status: GitStatus::Modified,
+                },
+                GitChange {
+                    path: "new.rs".into(),
+                    status: GitStatus::New,
+                },
+                GitChange {
+                    path: "old.rs".into(),
+                    status: GitStatus::Deleted,
+                },
+            ],
+        },
+        json!({
+            "type": "changes",
+            "changes": [
+                { "path": "src/lib.rs", "status": "modified" },
+                { "path": "new.rs", "status": "new" },
+                { "path": "old.rs", "status": "deleted" },
+            ],
+        }),
     );
     golden(
         Command::FindFiles {
@@ -624,7 +659,7 @@ fn golden_host_messages() {
         },
         json!({
             "type": "welcome",
-            "version": { "major": 0, "minor": 49 },
+            "version": { "major": 0, "minor": 50 },
             "host_id": ID_2,
             "host_name": "Studio",
             "host_version": "0.1.0",
@@ -2068,6 +2103,12 @@ fn every_message_round_trips() {
                 hidden: true,
             }],
         }),
+        response(Reply::Changes {
+            changes: vec![GitChange {
+                path: "src/lib.rs".into(),
+                status: GitStatus::Modified,
+            }],
+        }),
         response(Reply::FileMatches {
             matches: vec![FileMatch {
                 path: "src/lib.rs".into(),
@@ -2173,6 +2214,9 @@ fn unknown_variants_decode_instead_of_failing() {
 
     let tool: ToolKind = serde_json::from_value(json!("browser")).unwrap();
     assert_eq!(tool, ToolKind::Other);
+
+    let status: GitStatus = serde_json::from_value(json!("conflicted")).unwrap();
+    assert_eq!(status, GitStatus::Unknown);
 
     let command: ClientMessage = serde_json::from_value(json!({
         "type": "request",

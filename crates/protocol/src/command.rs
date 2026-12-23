@@ -4,8 +4,8 @@ use crate::{
     ids::{ApprovalId, ItemId, ProjectId, TerminalId, ThreadId},
     model::{
         ApprovalDecision, Attachment, ContentBlock, DirEntry, FileMatch, FileRoot, ForkedFrom,
-        GitBranch, GitHead, HarnessId, HarnessInfo, Hidden, HostPath, NewSession, Project,
-        ProjectIcon, RecentFolder, RunConfig, Secret, Skill, Thread, WorktreeOptions,
+        GitBranch, GitChange, GitHead, HarnessId, HarnessInfo, Hidden, HostPath, NewSession,
+        Project, ProjectIcon, RecentFolder, RunConfig, Secret, Skill, Thread, WorktreeOptions,
     },
     terminal::TerminalSize,
 };
@@ -286,6 +286,10 @@ pub enum Command {
         root: FileRoot,
         path: String,
     },
+    // Added in 0.50. The root's files that differ from the last commit.
+    ListChanges {
+        root: FileRoot,
+    },
     // Files whose relative path has every word of `query`, best first, up to 500.
     SearchFiles {
         root: FileRoot,
@@ -439,6 +443,10 @@ pub enum Reply {
     Committed {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         text: Option<String>,
+    },
+    // Added in 0.50. Empty outside a git repository too. Only the first 10,000.
+    Changes {
+        changes: Vec<GitChange>,
     },
     // One per path asked for, as it's written on disk. `None` if there's no such file, or several.
     FilesFound {

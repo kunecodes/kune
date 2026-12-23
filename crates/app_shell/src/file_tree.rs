@@ -5,14 +5,14 @@ use std::{
     time::Duration,
 };
 
-use client::{Client, ClientError, FileMatches, FileWatch, FilesChanged};
+use client::{Client, ClientError, FileMatches, FileWatch, FilesChanged, GitWatch};
 use gpui::{
     AnyElement, App, AppContext, ClipboardItem, Context, Div, Entity, Focusable, FontWeight,
     InteractiveElement, IntoElement, ParentElement, Render, ScrollStrategy, SharedString, Stateful,
     StatefulInteractiveElement, Styled, Subscription, Task, UniformListScrollHandle, WeakEntity,
     Window, div, img, prelude::FluentBuilder, px, uniform_list,
 };
-use protocol::{DeviceId, DirEntry, FileRoot, HostPath};
+use protocol::{DeviceId, DirEntry, FileRoot, GitChange, GitStatus, HostPath};
 use settings::Settings;
 use theme::ActiveTheme;
 use ui::{
@@ -28,6 +28,9 @@ const MENU_WIDTH: f32 = 210.;
 
 // Typing pauses this long before a search goes to the host; an empty one goes at once.
 const SEARCH_DELAY: Duration = Duration::from_millis(140);
+
+// Files can change all the time, as in a build; git is asked no more often than this.
+const CHANGES_PAUSE: Duration = Duration::from_secs(1);
 
 // Paths in the tree are relative to its root, with `/` between names; "" is the root.
 struct Entry {
@@ -93,7 +96,8 @@ struct Files {
     root: FileRoot,
     path: HostPath,
     _watch: Entity<FileWatch>,
-    _changes: Subscription,
+    _git: Entity<GitWatch>,
+    _events: [Subscription; 2],
 }
 
 impl Files {
@@ -154,6 +158,10 @@ pub(crate) struct FileTree {
     files: Option<Files>,
     open: HashMap<String, Directory>,
     rows: Vec<(usize, Row)>,
+    // What git says of the files, and of the folders for what's in them.
+    changes: HashMap<String, GitStatus>,
+    changes_task: Option<Task<()>>,
+    changes_stale: bool,
     draft: Option<Draft>,
     renaming: Option<Rename>,
     focus_pending: bool,
@@ -214,6 +222,9 @@ impl FileTree {
             files: None,
             open: HashMap::new(),
             rows: Vec::new(),
+            changes: HashMap::new(),
+            changes_task: None,
+            changes_stale: false,
             draft: None,
             renaming: None,
             focus_pending: false,
@@ -243,17 +254,23 @@ impl FileTree {
         }
         self.files = active.map(|(client, root, path)| {
             let watch = client.watch_files(root, cx);
-            let _changes = cx.subscribe(&watch, |this, _, changed: &FilesChanged, cx| {
-                this.changed(changed, cx)
-            });
+            let git = client.watch_git(root, cx);
+            let _events = [
+                cx.subscribe(&watch, |this, _, changed: &FilesChanged, cx| {
+                    this.changed(changed, cx)
+                }),
+                cx.observe(&git, |this, _, cx| this.load_changes(cx)),
+            ];
             Files {
                 client,
                 root,
                 path,
                 _watch: watch,
-                _changes,
+                _git: git,
+                _events,
             }
         });
+        self.changes.clear();
         self.reset(cx);
     }
 
@@ -266,6 +283,8 @@ impl FileTree {
         if self.files.is_some() {
             self.load(String::new(), cx);
         }
+        self.changes_task = None;
+        self.load_changes(cx);
         self.search(cx);
         self.rebuild(cx);
     }
@@ -284,6 +303,47 @@ impl FileTree {
         for dir in dirs {
             self.refresh(dir, cx);
         }
+        self.load_changes(cx);
+    }
+
+    // One at a time. The names keep their colors until the new ones are in.
+    fn load_changes(&mut self, cx: &mut Context<Self>) {
+        self.changes_stale = true;
+        if self.changes_task.is_some() {
+            return;
+        }
+        self.changes_task = Some(cx.spawn(async move |this, cx| {
+            loop {
+                let listed = this.update(cx, |this, cx| {
+                    let files = this.files.as_ref().filter(|_| this.changes_stale);
+                    let listed = files.map(|files| files.client.list_changes(files.root, cx));
+                    this.changes_stale = false;
+                    if listed.is_none() {
+                        this.changes_task = None;
+                    }
+                    listed
+                });
+                let Ok(Some(listed)) = listed else {
+                    return;
+                };
+                match listed.await {
+                    Ok(changes) => {
+                        let changes = with_folders(changes);
+                        let set = this.update(cx, |this, cx| {
+                            if this.changes != changes {
+                                this.changes = changes;
+                                cx.notify();
+                            }
+                        });
+                        if set.is_err() {
+                            return;
+                        }
+                    }
+                    Err(error) => tracing::debug!(%error, "couldn't list the changes"),
+                }
+                cx.background_executor().timer(CHANGES_PAUSE).await;
+            }
+        }));
     }
 
     // Re-reads an open folder, keeping its rows until the new ones are in.
@@ -685,6 +745,11 @@ impl FileTree {
     }
 
     #[cfg(test)]
+    pub(crate) fn change(&self, path: &str) -> Option<GitStatus> {
+        self.changes.get(path).copied()
+    }
+
+    #[cfg(test)]
     pub(crate) fn viewed_path(&self) -> Option<&str> {
         self.viewed.as_deref()
     }
@@ -773,6 +838,8 @@ impl FileTree {
             }
         };
         let expanded = self.open.contains_key(&item.path);
+        // What's changed in an open folder shows on the files themselves.
+        let status = (self.changes.get(&item.path)).filter(|_| !(item.directory && expanded));
         let renaming = self
             .renaming
             .as_ref()
@@ -809,7 +876,7 @@ impl FileTree {
                 None => line.child(
                     div().ml(px(6.)).min_w_0().child(
                         Text::new(item.name.clone())
-                            .color(entry_color(item.hidden))
+                            .color(entry_color(item.hidden, status))
                             .size(TextSize::Small)
                             .truncate(true),
                     ),
@@ -857,7 +924,7 @@ impl FileTree {
                     .flex_col()
                     .child(
                         Text::new(name.to_owned())
-                            .color(entry_color(found.hidden))
+                            .color(entry_color(found.hidden, self.changes.get(&found.path)))
                             .size(TextSize::Small)
                             .truncate(true),
                     )
@@ -883,8 +950,37 @@ impl FileTree {
     }
 }
 
-fn entry_color(hidden: bool) -> Color {
-    if hidden { Color::Muted } else { Color::Default }
+fn entry_color(hidden: bool, status: Option<&GitStatus>) -> Color {
+    match status {
+        Some(GitStatus::New) => Color::Success,
+        Some(GitStatus::Modified) => Color::Info,
+        _ if hidden => Color::Muted,
+        _ => Color::Default,
+    }
+}
+
+// Adds the folders the changes are in: new if all of them are, or else modified.
+fn with_folders(changes: Vec<GitChange>) -> HashMap<String, GitStatus> {
+    let mut found = HashMap::new();
+    for GitChange { path, status } in changes {
+        let of_folder = match status {
+            GitStatus::New => GitStatus::New,
+            _ => GitStatus::Modified,
+        };
+        let mut dir = parent(&path);
+        while let Some(folder) = dir.filter(|dir| !dir.is_empty()) {
+            (found.entry(folder.to_owned()))
+                .and_modify(|status| {
+                    if *status != of_folder {
+                        *status = GitStatus::Modified;
+                    }
+                })
+                .or_insert(of_folder);
+            dir = parent(folder);
+        }
+        found.insert(path, status);
+    }
+    found
 }
 
 fn entry_menu(target: Target, line: Stateful<Div>, cx: &Context<FileTree>) -> AnyElement {
@@ -1472,6 +1568,36 @@ mod tests {
         assert!(stale_children("", &open).is_empty());
         open.insert(String::new(), ready("", &[("kept", true, false)]));
         assert_eq!(stale_children("", &open), ["gone"]);
+    }
+
+    #[test]
+    fn folders_are_colored_by_what_changed_in_them() {
+        let change = |path: &str, status| GitChange {
+            path: path.into(),
+            status,
+        };
+        let found = with_folders(vec![
+            change("a/b/old.rs", GitStatus::Modified),
+            change("gone/x.rs", GitStatus::Deleted),
+            change("a/b/new.rs", GitStatus::New),
+            change("a/c/new.rs", GitStatus::New),
+            change("top.rs", GitStatus::New),
+        ]);
+        let color = |path: &str| entry_color(false, found.get(path));
+        for (path, expected) in [
+            ("a", Color::Info),
+            ("a/b", Color::Info),
+            ("a/b/old.rs", Color::Info),
+            ("a/b/new.rs", Color::Success),
+            ("a/c", Color::Success),
+            ("gone", Color::Info),
+            ("top.rs", Color::Success),
+            ("a/b/same.rs", Color::Default),
+            ("", Color::Default),
+        ] {
+            assert_eq!(color(path), expected, "{path}");
+        }
+        assert_eq!(entry_color(true, None), Color::Muted);
     }
 
     #[test]
