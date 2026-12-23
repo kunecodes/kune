@@ -12,6 +12,7 @@ client = { path = "../client" }
 command_palette = { path = "../command_palette" }
 devices = { path = "../devices" }
 model_picker = { path = "../model_picker" }
+file_view = { path = "../file_view" }
 keymap = { path = "../keymap" }
 notifications = { path = "../notifications" }
 platform = { path = "../platform" }

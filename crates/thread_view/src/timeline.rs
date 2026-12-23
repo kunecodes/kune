@@ -1,6 +1,7 @@
 use std::{
     collections::{HashMap, HashSet},
     f32::consts::{FRAC_PI_2, PI},
+    rc::Rc,
     time::Instant,
 };
 
@@ -12,7 +13,7 @@ use gpui::{
     prelude::FluentBuilder, px, radians, relative, transparent_black,
 };
 use link_preview::LinkPreview;
-use markdown::{Embeds, ImageLink, Markdown, MarkdownStyle, render_markdown_in};
+use markdown::{Embeds, ImageLink, Markdown, MarkdownStyle, OpenLink, render_markdown_in};
 use protocol::{
     Attachment, BackgroundEnded, Compaction, ContentBlock, EndReason, Handoff, HandoffReason,
     HarnessId, HarnessInfo, Item, ItemId, ItemKind, ItemStatus, Session, SubagentState, Timestamp,
@@ -32,6 +33,7 @@ use crate::{
     blocks::{Block, Fold, Folds, RunKind, is_plumbing},
     context,
     diagrams::{self, Diagrams},
+    file_links::FilePlace,
     goal,
     motion::{self, Heights, Measured, Motion},
     secret::SECRET_ICON,
@@ -576,6 +578,7 @@ struct Row {
     // How open it is, and what a click does, for a row that opens.
     toggle: Option<(f32, Fold)>,
     copy: Option<(&'static str, String)>,
+    file: Option<FilePlace>,
 }
 
 impl Row {
@@ -589,6 +592,7 @@ impl Row {
             notes: Vec::new(),
             toggle: None,
             copy: None,
+            file: None,
         }
     }
 
@@ -658,6 +662,19 @@ impl Row {
             .text_color(faint(cx))
             .children(self.notes.into_iter().map(|note| render_note(note, cx)));
 
+        let open_file = self.file.map(|place| {
+            let selector = self.id.replacen("tool", "open", 1);
+            let button = Button::new(ElementId::Name(format!("{}-open", self.id).into()))
+                .icon(IconName::OpenNewTab)
+                .variant(ButtonVariant::Ghost)
+                .size(ButtonSize::XSmall)
+                .with_tooltip(Tooltip::new("Open file"))
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    cx.stop_propagation();
+                    this.open_file(place.clone(), cx);
+                }));
+            div().debug_selector(move || selector).child(button)
+        });
         let copy = self.copy.map(|(label, text)| {
             let bg = colors.bg;
             div()
@@ -675,6 +692,7 @@ impl Row {
                 ))
                 .opacity(0.)
                 .group_hover(group.clone(), |style| style.opacity(1.))
+                .children(open_file)
                 .child(
                     CopyButton::new(ElementId::Name(format!("{}-copy", self.id).into()), text)
                         .tooltip(label)
@@ -710,6 +728,13 @@ impl Row {
             .children(copy)
             .into_any_element()
     }
+}
+
+fn open_link(cx: &Context<ThreadView>) -> OpenLink {
+    let this = cx.entity().downgrade();
+    Rc::new(move |url, _, cx| {
+        this.update(cx, |this, cx| this.open_link(url, cx)).ok();
+    })
 }
 
 fn soft(cx: &App) -> gpui::Hsla {
@@ -999,6 +1024,11 @@ fn tool_row(item: &Item, call: &ToolCall, timeline: &Timeline) -> Row {
         (None, _) => Some(Target::Text(tools::title(call).into())),
     };
     row.copy = tools::copy_text(call);
+    if matches!(call.tool, ToolKind::Read | ToolKind::Edit | ToolKind::Write) {
+        let line = tools::read_start(call);
+        row.file = (path.as_deref().zip(timeline.root))
+            .and_then(|(path, root)| FilePlace::of_path(path, line, root));
+    }
 
     let failed = item.status == ItemStatus::Failed;
     let output = call.output.as_deref();
@@ -1520,7 +1550,10 @@ fn waited_body(
                     format!("markdown-{id}"),
                     MarkdownStyle::default(),
                     timeline.selection,
-                    Embeds::default(),
+                    Embeds {
+                        open: Some(&open_link(cx)),
+                        ..Embeds::default()
+                    },
                     cx,
                 ),
                 None => text(answer, colors.text).into_any_element(),
@@ -2007,7 +2040,10 @@ fn reasoning(
                     format!("markdown-{}", item.id),
                     style,
                     timeline.selection,
-                    Embeds::default(),
+                    Embeds {
+                        open: Some(&open_link(cx)),
+                        ..Embeds::default()
+                    },
                     cx,
                 ))
                 .into_any_element()
@@ -2363,6 +2399,7 @@ fn assistant_message(
                     image: &draw_image,
                     diagram: &draw_diagram,
                     preview: &|url| timeline.link_previews?.get(url).cloned(),
+                    open: Some(&open_link(cx)),
                 },
                 cx,
             )

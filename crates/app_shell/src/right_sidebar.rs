@@ -1,10 +1,11 @@
 mod panel;
 
 use client::Client;
+use file_view::FileView;
 use gpui::{
     AnyElement, App, AppContext, Context, Entity, FocusHandle, Focusable, InteractiveElement,
-    IntoElement, MouseButton, ParentElement, Render, SharedString, StatefulInteractiveElement,
-    Styled, WeakEntity, Window, div, prelude::FluentBuilder, px,
+    IntoElement, MouseButton, ParentElement, Render, ScrollHandle, SharedString,
+    StatefulInteractiveElement, Styled, WeakEntity, Window, div, img, prelude::FluentBuilder, px,
 };
 use settings::Settings;
 use terminal::{TerminalView, TerminalViewEvent};
@@ -13,7 +14,7 @@ use ui::{
     Button, ButtonSize, ButtonVariant, Color, ContextMenu, DropdownMenu, Icon, IconName, IconSize,
     Menu, MenuItem, SansFont, Side, Text, TextSize, Tooltip, TooltipExt, keys_text,
 };
-use workspace::Workspace;
+use workspace::{OpenFile, Workspace};
 
 pub use panel::PanelKind;
 
@@ -32,6 +33,7 @@ pub struct PanelTab {
     number: usize,
     // From when the tab is first shown, so shells only start once they're wanted.
     terminal: Option<Entity<TerminalView>>,
+    file: Option<Entity<FileView>>,
 }
 
 impl PanelTab {
@@ -48,6 +50,9 @@ impl PanelTab {
         if let Some(title) = terminal.and_then(|terminal| terminal.read(cx).title()) {
             return title.clone();
         }
+        if let Some(file) = &self.file {
+            return file.read(cx).name().to_owned().into();
+        }
         match self.number {
             1 => self.kind.label().into(),
             n => format!("{} {n}", self.kind.label()).into(),
@@ -59,6 +64,7 @@ pub struct RightSidebar {
     tabs: Vec<PanelTab>,
     active: Option<usize>,
     next_id: u64,
+    strip_scroll: ScrollHandle,
     focus_handle: FocusHandle,
 }
 
@@ -85,6 +91,7 @@ impl RightSidebar {
             tabs: Vec::new(),
             active: None,
             next_id: 0,
+            strip_scroll: ScrollHandle::new(),
             focus_handle: cx.focus_handle(),
         };
         for (saved_ix, kind) in kinds {
@@ -98,7 +105,8 @@ impl RightSidebar {
         }
         // The active tab's folder is where a shell starts.
         cx.observe(&Workspace::global(cx), |this, workspace, cx| {
-            let waiting = (this.active_tab()).is_some_and(|tab| tab.terminal.is_none());
+            let waiting = (this.active_tab())
+                .is_some_and(|tab| tab.kind == PanelKind::Terminal && tab.terminal.is_none());
             if waiting && workspace.read(cx).is_restored() {
                 cx.notify();
             }
@@ -122,6 +130,33 @@ impl RightSidebar {
     pub fn open(&mut self, kind: PanelKind, window: &mut Window, cx: &mut Context<Self>) {
         self.push(kind);
         self.active = Some(self.tabs.len() - 1);
+        self.save(cx);
+        self.focus_active(window, cx);
+    }
+
+    // Goes to the file's tab if it has one.
+    pub fn open_file(&mut self, file: OpenFile, window: &mut Window, cx: &mut Context<Self>) {
+        let OpenFile {
+            client,
+            root,
+            path,
+            line,
+        } = file;
+        let open = self.tabs.iter().find_map(|tab| {
+            let view = tab.file.as_ref()?;
+            (view.read(cx).shows(&client, root, &path)).then(|| (tab.id, view.clone()))
+        });
+        if let Some((id, view)) = open {
+            if let Some(line) = line {
+                view.update(cx, |view, cx| view.go_to_line(line, cx));
+            }
+            return self.activate(id, window, cx);
+        }
+        let view = cx.new(|cx| FileView::new(client, root, path, line, window, cx));
+        self.push(PanelKind::File);
+        let ix = self.tabs.len() - 1;
+        self.tabs[ix].file = Some(view);
+        self.active = Some(ix);
         self.save(cx);
         self.focus_active(window, cx);
     }
@@ -152,9 +187,15 @@ impl RightSidebar {
     }
 
     fn focus_active(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let focus = match self.active_terminal(window, cx) {
-            Some(terminal) => terminal.focus_handle(cx),
-            None => self.focus_handle.clone(),
+        if let Some(ix) = self.active {
+            // There's a line between any two.
+            self.strip_scroll.scroll_to_item(ix * 2);
+        }
+        let file = self.active_tab().and_then(|tab| tab.file.clone());
+        let focus = match (file, self.active_terminal(window, cx)) {
+            (Some(file), _) => file.focus_handle(cx),
+            (_, Some(terminal)) => terminal.focus_handle(cx),
+            _ => self.focus_handle.clone(),
         };
         window.focus(&focus, cx);
     }
@@ -283,17 +324,18 @@ impl RightSidebar {
             kind,
             number,
             terminal: None,
+            file: None,
         });
         self.next_id += 1;
     }
 
     fn save(&self, cx: &mut Context<Self>) {
-        let ids = self
-            .tabs
-            .iter()
+        let saved = |tab: &&PanelTab| PanelKind::ALL.contains(&tab.kind);
+        let ids = (self.tabs.iter().filter(saved))
             .map(|tab| tab.kind.id().to_owned())
             .collect();
-        let active = self.active;
+        let active = (self.active).filter(|ix| saved(&&self.tabs[*ix]));
+        let active = active.map(|ix| self.tabs[..ix].iter().filter(saved).count());
         cx.update_device_settings(|settings| {
             settings.workbench.right_tabs = Some(ids);
             settings.workbench.right_active_tab = active;
@@ -310,6 +352,9 @@ impl Render for RightSidebar {
         let content = match self.active_tab() {
             Some(tab) => match tab.kind {
                 PanelKind::Terminal => (div().size_full().children(terminal)).into_any_element(),
+                PanelKind::File => {
+                    (div().size_full().children(tab.file.clone())).into_any_element()
+                }
             },
             None => empty_state(&this).into_any_element(),
         };
@@ -367,6 +412,7 @@ impl RightSidebar {
                     single: len == 1,
                     close_keys: match tab.kind {
                         PanelKind::Terminal => keymap::keys_for(&terminal::Close, cx),
+                        PanelKind::File => keymap::keys_for(&CloseTab, cx),
                     },
                 },
                 this,
@@ -392,6 +438,7 @@ impl RightSidebar {
                     .items_center()
                     .gap(px(2.))
                     .overflow_x_scroll()
+                    .track_scroll(&self.strip_scroll)
                     .children(tabs),
             )
             .child(new_tab_menu(this))
@@ -491,16 +538,24 @@ impl Render for DraggedPanelTab {
             .bg(colors.hover)
             .shadow_md()
             .opacity(0.9)
-            .child(
-                Icon::new(self.kind.icon())
-                    .icon_size(IconSize::Small)
-                    .color(Color::Muted),
-            )
+            .child(tab_icon(self.kind, &self.title, Color::Muted))
             .child(
                 Text::new(self.title.clone())
                     .size(TextSize::Small)
                     .truncate(true),
             )
+    }
+}
+
+fn tab_icon(kind: PanelKind, title: &str, color: Color) -> AnyElement {
+    match kind {
+        PanelKind::File => (img(assets::file_icon(title, false)).size(px(16.)))
+            .flex_none()
+            .into_any_element(),
+        _ => Icon::new(kind.icon())
+            .icon_size(IconSize::Small)
+            .color(color)
+            .into_any_element(),
     }
 }
 
@@ -601,11 +656,11 @@ fn tab_element(info: TabInfo, this: &WeakEntity<RightSidebar>, colors: &ThemeCol
         .on_drag(dragged, |dragged, _, _, cx| cx.new(|_| dragged.clone()))
         .child(drop_zone(id, ix, false, this, colors))
         .child(drop_zone(id, ix, true, this, colors))
-        .child(
-            Icon::new(kind.icon())
-                .icon_size(IconSize::Small)
-                .color(if active { Color::Default } else { Color::Muted }),
-        )
+        .child(tab_icon(
+            kind,
+            &title,
+            if active { Color::Default } else { Color::Muted },
+        ))
         .child(
             div().min_w_0().child(
                 Text::new(title)
@@ -791,6 +846,60 @@ mod tests {
             cx.run_until_parked();
             assert_eq!(opened(), 0);
         }
+    }
+
+    #[gpui::test]
+    fn a_file_has_one_tab_and_isnt_saved(cx: &mut TestAppContext) {
+        let (sidebar, _connections, cx) = setup(cx);
+        let root = protocol::FileRoot {
+            project_id: protocol::ProjectId::generate(),
+            thread_id: None,
+        };
+        let open = |path: &str, cx: &mut VisualTestContext| {
+            sidebar.update_in(cx, |sidebar, window, cx| {
+                let file = OpenFile {
+                    client: Client::local(cx),
+                    root,
+                    path: path.into(),
+                    line: Some(3),
+                };
+                sidebar.open_file(file, window, cx);
+            });
+            cx.run_until_parked();
+        };
+        let tabs = |cx: &mut VisualTestContext| {
+            sidebar.read_with(cx, |this, cx| {
+                let titles = this.tabs.iter().map(|tab| tab.title(cx).to_string());
+                (titles.collect::<Vec<_>>(), this.active)
+            })
+        };
+        let saved = |cx: &mut VisualTestContext| {
+            cx.update(|_, cx| {
+                let saved = &cx.device_settings().workbench;
+                (saved.right_tabs.clone().unwrap(), saved.right_active_tab)
+            })
+        };
+        open("src/a.rs", cx);
+        open("b.rs", cx);
+        open("src/a.rs", cx);
+        let (titles, active) = tabs(cx);
+        assert_eq!(titles[1..], ["a.rs", "b.rs"]);
+        assert_eq!(active, Some(1));
+        assert_eq!(saved(cx), (vec!["terminal".to_owned()], None));
+
+        sidebar.update_in(cx, |sidebar, window, cx| {
+            sidebar.open(PanelKind::Terminal, window, cx);
+        });
+        assert_eq!(saved(cx).1, Some(1));
+        open("b.rs", cx);
+        let secondary = if cfg!(target_os = "macos") {
+            "cmd"
+        } else {
+            "ctrl"
+        };
+        cx.simulate_keystrokes(&format!("{secondary}-w"));
+        assert_eq!(tabs(cx).0.len(), 3);
+        assert!(!tabs(cx).0.contains(&"b.rs".to_owned()));
     }
 
     #[gpui::test]

@@ -97,10 +97,23 @@ fn location_of(view: &Entity<ThreadView>, cx: &App) -> Location {
     }
 }
 
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+/// A file to show, beside the tabs.
+#[derive(Clone)]
+pub struct OpenFile {
+    pub client: Client,
+    pub root: FileRoot,
+    /// In the root, with `/` between names.
+    pub path: String,
+    /// To go to, counting from 1.
+    pub line: Option<u32>,
+}
+
+#[derive(Clone)]
 pub enum WorkspaceEvent {
     /// The active tab, or what it shows, changed.
     ActiveTabChanged,
+    /// The workspace doesn't show files itself.
+    OpenFile(OpenFile),
 }
 
 pub struct Workspace {
@@ -229,6 +242,10 @@ impl Workspace {
         let view = self.active_tab()?.view.read(cx);
         let (root, path) = view.files(cx)?;
         Some((view.client().clone(), root, path))
+    }
+
+    pub fn open_file(&mut self, file: OpenFile, cx: &mut Context<Self>) {
+        cx.emit(WorkspaceEvent::OpenFile(file));
     }
 
     pub fn active_location(&self, cx: &App) -> Option<Location> {
@@ -741,6 +758,23 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         match *event {
+            ThreadViewEvent::OpenFile { ref path, line } => {
+                let (client, files) = {
+                    let view = view.read(cx);
+                    (view.client().clone(), view.files(cx))
+                };
+                if let Some((root, _)) = files {
+                    let path = path.clone();
+                    let file = OpenFile {
+                        client,
+                        root,
+                        path,
+                        line,
+                    };
+                    self.open_file(file, cx);
+                }
+                return;
+            }
             ThreadViewEvent::OpenSubagent(thread, call) => {
                 return self.open_subagent(thread, call, window, cx);
             }

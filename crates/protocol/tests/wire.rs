@@ -214,7 +214,7 @@ fn golden_client_messages() {
         },
         json!({
             "type": "hello",
-            "version": { "major": 0, "minor": 44 },
+            "version": { "major": 0, "minor": 45 },
             "device_id": ID_1,
             "client_name": "MacBook",
             "client_version": "0.1.0",
@@ -368,6 +368,34 @@ fn golden_client_messages() {
         }),
     );
     golden(
+        Command::ReadFile {
+            root: FileRoot {
+                project_id: PROJECT,
+                thread_id: None,
+            },
+            path: "src/lib.rs".into(),
+        },
+        json!({
+            "type": "read_file",
+            "root": { "project_id": ID_2 },
+            "path": "src/lib.rs",
+        }),
+    );
+    golden(
+        Reply::File {
+            size: 3,
+            text: Some("hi\n".into()),
+        },
+        json!({ "type": "file", "size": 3, "text": "hi\n" }),
+    );
+    golden(
+        Reply::File {
+            size: 9,
+            text: None,
+        },
+        json!({ "type": "file", "size": 9 }),
+    );
+    golden(
         Command::GetImage {
             root: FileRoot {
                 project_id: PROJECT,
@@ -511,7 +539,7 @@ fn golden_host_messages() {
         },
         json!({
             "type": "welcome",
-            "version": { "major": 0, "minor": 44 },
+            "version": { "major": 0, "minor": 45 },
             "host_id": ID_2,
             "host_name": "Studio",
             "host_version": "0.1.0",

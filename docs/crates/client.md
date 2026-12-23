@@ -10,7 +10,7 @@ The only layer between the GPUI views and the hosts: handshake, reconnects, requ
 | `src/hosts.rs` | `init`, the `Hosts` global, `ThreadRef`, `ProjectRef` |
 | `src/host_store.rs` | `HostStore`: projects, threads, harnesses. `HostStoreEvent`, `ProjectThreads` |
 | `src/thread_store.rs` | `ThreadStore`: one thread's timeline, approvals, usage. `ThreadStoreEvent`, `SubagentChange` |
-| `src/files.rs` | `FileWatch` with its `FilesChanged` event; `FileMatches` |
+| `src/files.rs` | `FileWatch` with its `FilesChanged` event; `FileMatches`; `FileText` |
 | `src/git.rs` | `GitWatch`: the branch checked out in a root; `Branches` |
 | `src/terminal.rs` | `Terminal`: a shell on the host. `TerminalEvent` |
 | `src/transport.rs` | `Transport`, what a host is reached through, and the `Connection` it makes |

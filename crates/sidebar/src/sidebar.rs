@@ -247,6 +247,7 @@ impl Sidebar {
                     this.reveal = active;
                     cx.notify();
                 }
+                WorkspaceEvent::OpenFile(_) => {}
             }),
         ];
         // Relative times go stale, and threads hidden for a while come back.

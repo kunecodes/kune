@@ -791,6 +791,9 @@ impl AttachmentKind {
 // Base64 in one frame (`MAX_FRAME`), with room to spare.
 pub const MAX_ATTACHMENT: u64 = 10 * 1024 * 1024;
 
+// Escaped as JSON it can more than double, and has to fit one frame.
+pub const MAX_FILE_TEXT: u64 = 4 * 1024 * 1024;
+
 #[derive(Clone, PartialEq, Eq, Debug, Serialize, Deserialize)]
 pub struct Item {
     pub id: ItemId,

@@ -28,7 +28,7 @@ Paths are under `crates/host/src`.
 ### Folders and files
 
 - `terminals.rs`: `Terminals`, the shells open in terminals; `Log`, the output kept for reconnecting; `Shell`, the one to run, and `command`, how each is started and its environment.
-- `files.rs`: `root` (a `FileRoot` to its folder), the file commands (`list`, `search`, `create`, `rename`, `trash`), and `Watch` for the files stream.
+- `files.rs`: `root` (a `FileRoot` to its folder), the file commands (`list`, `read`, `search`, `create`, `rename`, `trash`), and `Watch` for the files stream.
 - `branches.rs`: `list`, `switch` (also creates), and `HeadWatch` for the git stream.
 - `worktrees.rs`: `WorktreeConfig`, `WorktreeLocation`; `create`, `undo`, `ensure`, `remove_archived`, `remove_all`, `rename`.
 - `attachments.rs`: files in `attachments_dir`: `store` (an upload), `keep` (bytes the host has), `read`, `exists`, `media_type`.
@@ -269,7 +269,7 @@ Signing out forgets the limits and the samples (`forget`), as the next account's
 
 - Paths are relative to a `FileRoot`; what they lead to, through symlinks too, must stay inside it. Deleting means the host's trash.
 - Branch switches happen in the folder itself, so every thread in it moves along; refused while one works there.
-- Linux watches each listed folder (inotify isn't recursive), so `serve` tells the `Watch` what was listed. Elsewhere it's one recursive watch.
+- Linux watches each listed folder, and the folder of each file that was read (inotify isn't recursive), so `serve` tells the `Watch` about both. Elsewhere it's one recursive watch.
 - Attachments, shown and generated images are copied into `attachments_dir`; `GetAttachment` reads nothing else. Nothing cleans it up.
 - On Windows, network paths are refused before the file system sees them: looking at one signs the user in there.
 - SVGs linking to other images are refused: GPUI would open those paths on the viewer's device.

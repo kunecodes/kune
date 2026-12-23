@@ -17,8 +17,9 @@ use protocol::{
 use tokio::sync::mpsc::{self, error::TrySendError};
 
 use crate::{
-    Branches, ClientError, Connection, FileMatches, FileWatch, FilesChanged, GitWatch, HostStore,
-    Hosts, ProjectRef, Refusal, Terminal, ThreadRef, ThreadStore, Transport, TransportError,
+    Branches, ClientError, Connection, FileMatches, FileText, FileWatch, FilesChanged, GitWatch,
+    HostStore, Hosts, ProjectRef, Refusal, Terminal, ThreadRef, ThreadStore, Transport,
+    TransportError,
 };
 
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
@@ -754,6 +755,18 @@ impl Client {
                 _ => None,
             },
         )
+    }
+
+    pub fn read_file(
+        &self,
+        root: FileRoot,
+        path: String,
+        cx: &App,
+    ) -> Task<Result<FileText, ClientError>> {
+        self.request_as(Command::ReadFile { root, path }, cx, |reply| match reply {
+            Reply::File { size, text } => Some(FileText { size, text }),
+            _ => None,
+        })
     }
 
     pub fn search_files(

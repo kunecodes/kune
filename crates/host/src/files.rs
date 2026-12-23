@@ -1,12 +1,13 @@
 use std::{
     collections::HashSet,
-    fs, io,
+    fs,
+    io::{self, Read},
     path::{Component, Path, PathBuf},
     time::Duration,
 };
 
 use notify::{EventKind, RecommendedWatcher, RecursiveMode, Watcher, event::ModifyKind};
-use protocol::{DirEntry, FileMatch, FileRoot, HostMessage, Reply};
+use protocol::{DirEntry, FileMatch, FileRoot, HostMessage, MAX_FILE_TEXT, Reply};
 use tokio::{sync::mpsc, task::JoinHandle};
 
 use crate::{HostError, shared::Shared};
@@ -61,6 +62,51 @@ pub(crate) fn list(root: &Path, path: &str) -> Result<Reply, HostError> {
     }
     entries.sort_by_cached_key(|entry| (!entry.directory, entry.name.to_lowercase()));
     Ok(Reply::Entries { entries })
+}
+
+pub(crate) fn read(root: &Path, path: &str) -> Result<Reply, HostError> {
+    let file = join(root, path)?;
+    inside(root, &file)?;
+    let failed = |error| io_error(&file, error);
+    let metadata = fs::metadata(&file).map_err(failed)?;
+    if !metadata.is_file() {
+        return Err(HostError::InvalidRequest(format!("{path} is not a file")));
+    }
+    let mut bytes = Vec::new();
+    if metadata.len() <= MAX_FILE_TEXT {
+        // It may be growing.
+        (fs::File::open(&file).map_err(failed)?)
+            .take(MAX_FILE_TEXT + 1)
+            .read_to_end(&mut bytes)
+            .map_err(failed)?;
+    }
+    let size = metadata.len().max(bytes.len() as u64);
+    let text = match size <= MAX_FILE_TEXT {
+        true => decode(&bytes),
+        false => None,
+    };
+    Ok(Reply::File { size, text })
+}
+
+// `None` for what isn't text. Bytes that aren't valid in it become `U+FFFD`.
+fn decode(bytes: &[u8]) -> Option<String> {
+    let utf16 = |bytes: &[u8], unit: fn([u8; 2]) -> u16| {
+        let units: Vec<u16> = (bytes.as_chunks().0.iter())
+            .map(|pair| unit(*pair))
+            .collect();
+        String::from_utf16_lossy(&units)
+    };
+    match bytes {
+        [0xff, 0xfe, rest @ ..] => return Some(utf16(rest, u16::from_le_bytes)),
+        [0xfe, 0xff, rest @ ..] => return Some(utf16(rest, u16::from_be_bytes)),
+        _ => {}
+    }
+    let control = |byte: &&u8| matches!(byte, 0..=8 | 14..=26 | 28..=31);
+    if bytes.contains(&0) || bytes.iter().filter(control).count() > bytes.len() / 10 {
+        return None;
+    }
+    let bytes = bytes.strip_prefix(b"\xef\xbb\xbf").unwrap_or(bytes);
+    Some(String::from_utf8_lossy(bytes).into_owned())
 }
 
 pub(crate) fn search(root: &Path, query: &str, show_hidden: bool) -> Reply {
@@ -292,7 +338,7 @@ impl Changes {
         }
         if matches!(
             event.kind,
-            EventKind::Access(_) | EventKind::Modify(ModifyKind::Data(_) | ModifyKind::Metadata(_))
+            EventKind::Access(_) | EventKind::Modify(ModifyKind::Metadata(_))
         ) {
             return;
         }
@@ -319,6 +365,23 @@ mod tests {
         assert!(!is_name("a/b"));
         assert!(!is_name(".."));
         assert!(is_name(".env"));
+    }
+
+    #[test]
+    fn text_is_told_from_binary() {
+        let text = |bytes: &[u8]| decode(bytes);
+        assert_eq!(text(b"").as_deref(), Some(""));
+        assert_eq!(text(b"\xef\xbb\xbfhi\r\n").as_deref(), Some("hi\r\n"));
+        assert_eq!(text("ä 日本".as_bytes()).as_deref(), Some("ä 日本"));
+        assert_eq!(text(b"caf\xe9").as_deref(), Some("caf\u{fffd}"));
+        assert_eq!(text(b"\xff\xfeh\0i\0").as_deref(), Some("hi"));
+        assert_eq!(text(b"\xfe\xff\0h\0i").as_deref(), Some("hi"));
+        assert_eq!(
+            text(b"\x1b[31mred\x1b[0m").as_deref(),
+            Some("\x1b[31mred\x1b[0m")
+        );
+        assert_eq!(text(b"\x89PNG\r\n\x1a\n\0\0"), None);
+        assert_eq!(text(b"\x01\x02\x03\x04"), None);
     }
 
     #[test]

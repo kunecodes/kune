@@ -15,6 +15,7 @@ futures = "0.3.34"
 gethostname = "1.1.0"
 getrandom = { version = "0.4", features = ["sys_rng"] }
 gpui = "0.3.0"
+gpui-base = "1.1.0"
 gpui_platform = "0.3.0"
 hex = "0.4.3"
 http-body-util = "0.1"

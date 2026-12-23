@@ -58,6 +58,7 @@ const CONTEXT: &str = "AppShell";
 
 /// Call after `keymap::init`.
 pub fn init(cx: &mut App) {
+    file_view::init(cx);
     terminal::init(cx);
     keymap::register(
         cx,

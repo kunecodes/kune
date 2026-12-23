@@ -793,6 +793,49 @@ async fn file_commands_work_inside_the_project_only() {
     host.shutdown().await;
 }
 
+#[tokio::test]
+async fn files_are_read_as_text() {
+    let (_dir, host) = start();
+    let mut client = Client::connect(&host).await;
+    let folder = tempfile::tempdir().unwrap();
+    let project = client.create_project(folder.path()).await.unwrap();
+    let root = FileRoot {
+        project_id: project.id,
+        thread_id: None,
+    };
+    let read = |path: &str| Command::ReadFile {
+        root,
+        path: path.into(),
+    };
+    std::fs::create_dir(folder.path().join("src")).unwrap();
+    std::fs::write(folder.path().join("src/lib.rs"), "fn a() {}\n").unwrap();
+    std::fs::write(folder.path().join("data.bin"), [0, 1, 2]).unwrap();
+    let large = protocol::MAX_FILE_TEXT + 1;
+    let file = std::fs::File::create(folder.path().join("large.txt")).unwrap();
+    file.set_len(large).unwrap();
+    for (path, size, text) in [
+        ("src/lib.rs", 10, Some("fn a() {}\n")),
+        ("data.bin", 3, None),
+        ("large.txt", large, None),
+    ] {
+        let text = text.map(str::to_owned);
+        assert_eq!(
+            client.request(read(path)).await,
+            Ok(Reply::File { size, text }),
+            "{path}"
+        );
+    }
+    for (path, code) in [
+        ("src", ErrorCode::InvalidRequest),
+        ("../secret", ErrorCode::InvalidRequest),
+        ("missing.rs", ErrorCode::NotFound),
+    ] {
+        let error = client.request(read(path)).await.unwrap_err();
+        assert_eq!(error.code, code, "{path}");
+    }
+    host.shutdown().await;
+}
+
 #[cfg(unix)]
 #[tokio::test]
 async fn file_commands_refuse_links_that_lead_outside() {
@@ -858,6 +901,27 @@ async fn watching_files_reports_changes() {
         } = client.next().await
             && got == root
             && paths.iter().any(|path| path == "new.txt")
+        {
+            break;
+        }
+    }
+    // Reading a file is enough to hear when only what's in it changes.
+    std::fs::create_dir(folder.path().join("src")).unwrap();
+    std::fs::write(folder.path().join("src/lib.rs"), "1").unwrap();
+    client
+        .request(Command::ReadFile {
+            root,
+            path: "src/lib.rs".into(),
+        })
+        .await
+        .unwrap();
+    // Past the reports about it being made.
+    let quiet = std::time::Duration::from_millis(500);
+    while tokio::time::timeout(quiet, client.next()).await.is_ok() {}
+    std::fs::write(folder.path().join("src/lib.rs"), "2").unwrap();
+    loop {
+        if let HostMessage::FilesChanged { paths, .. } = client.next().await
+            && paths.iter().any(|path| path == "src/lib.rs")
         {
             break;
         }

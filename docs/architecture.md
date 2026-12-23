@@ -11,7 +11,7 @@ Paths below are relative to `crates/`. Arrows point at what a crate depends on.
 ```text
 kune ─► app_shell ─► sidebar, command_palette, notifications ─► workspace ─► thread_view ─► client ─► protocol
  │          ├──────► settings_ui ─► account, client, devices, project_icon, updater ─► client
- │          └──────► terminal ─► client
+ │          └──────► terminal, file_view ─► client
  ├────► devices ─► account, client, identity, remote ─► protocol
  └────► host ─► mcp, identity ─► protocol
           └───► git, file_search (no crates of ours)
@@ -125,6 +125,13 @@ Kune's own tools ask the same way with no harness involved: `host/src/mcp_backen
 3. A key → `TerminalView::type_in` → `Terminal::input` → `ClientMessage::TerminalInput` → `connection.rs: serve` → `Terminals::input` → the `terminal-write` thread.
 4. The `terminal-read` thread adds what the shell prints to its `Log`; `Terminals::forward` sends it as `TerminalOutput`.
 5. `client.rs: apply_run` → `TerminalEvent::Output` → `Emulator::feed` → the next frame.
+
+### Opening a file
+
+1. A click in the file tree or its search (`app_shell/src/file_tree.rs: open_file`) goes straight to `Workspace::open_file`. A link in a message or a tool row's button goes through `thread_view/src/file_links.rs: FilePlace`, which finds the path in the thread's folder and the line, and `ThreadViewEvent::OpenFile`.
+2. `WorkspaceEvent::OpenFile` → `app_shell/src/workbench.rs: Workbench::open_file` shows the right sidebar → `RightSidebar::open_file` goes to the file's tab, or makes one with a `FileView`.
+3. `file_view/src/view.rs: load` → `Client::read_file` → `host/src/files.rs: read`.
+4. The view's `FileWatch` says when the file changes, and it loads again.
 
 ### A remote device connects and sends a command
 

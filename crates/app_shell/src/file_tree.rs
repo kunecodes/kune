@@ -20,7 +20,7 @@ use ui::{
     Menu, MenuItem, Modal, ModalWidth, Scrollbar, Text, TextInput, TextInputEvent, TextSize,
     Tooltip, TooltipExt,
 };
-use workspace::Workspace;
+use workspace::{OpenFile, Workspace};
 
 const MENU_WIDTH: f32 = 210.;
 
@@ -634,6 +634,19 @@ impl FileTree {
         cx.write_to_clipboard(ClipboardItem::new_string(path.to_owned()));
     }
 
+    fn open_file(&self, path: String, cx: &mut Context<Self>) {
+        let Some(files) = &self.files else {
+            return;
+        };
+        let file = OpenFile {
+            client: files.client.clone(),
+            root: files.root,
+            path,
+            line: None,
+        };
+        Workspace::global(cx).update(cx, |workspace, cx| workspace.open_file(file, cx));
+    }
+
     fn row(&self, index: usize, cx: &Context<Self>) -> AnyElement {
         let (depth, row) = &self.rows[index];
         let colors = &cx.theme().colors;
@@ -686,9 +699,12 @@ impl FileTree {
             .when(renaming.is_none(), |line| {
                 line.cursor_pointer().hover(|s| s.bg(colors.hover))
             })
-            .when(item.directory && renaming.is_none(), |line| {
+            .when(renaming.is_none(), |line| {
                 let item = item.clone();
-                line.on_click(cx.listener(move |this, _, _, cx| this.toggle(&item.path, cx)))
+                line.on_click(cx.listener(move |this, _, _, cx| match item.directory {
+                    true => this.toggle(&item.path, cx),
+                    false => this.open_file(item.path.clone(), cx),
+                }))
             })
             .child(div().w(px(16.)).flex_none().flex().items_center().when(
                 item.directory,
@@ -741,6 +757,10 @@ impl FileTree {
             .gap(px(7.))
             .cursor_pointer()
             .hover(move |style| style.bg(hover))
+            .on_click({
+                let path = found.path.clone();
+                cx.listener(move |this, _, _, cx| this.open_file(path.clone(), cx))
+            })
             .with_tooltip(Tooltip::new(found.path.clone()))
             .child(
                 img(assets::file_icon(name, false))

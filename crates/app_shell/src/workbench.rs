@@ -8,7 +8,7 @@ use settings::Settings;
 use sidebar::Sidebar;
 use theme::ActiveTheme;
 use ui::{ResizablePanel, Side};
-use workspace::Workspace;
+use workspace::{OpenFile, Workspace, WorkspaceEvent};
 
 use crate::{
     Category, RightSidebar,
@@ -92,6 +92,15 @@ impl Workbench {
     /// The sidebars come back from the device settings as they were last left.
     pub fn new(sidebar: Entity<Sidebar>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let right_sidebar = cx.new(RightSidebar::new);
+        cx.subscribe_in(
+            &Workspace::global(cx),
+            window,
+            |this, _, event, window, cx| match event {
+                WorkspaceEvent::OpenFile(file) => this.open_file(file.clone(), window, cx),
+                WorkspaceEvent::ActiveTabChanged => {}
+            },
+        )
+        .detach();
         let file_tree = cx
             .device_settings()
             .workbench
@@ -234,6 +243,13 @@ impl Workbench {
             }
         }
         self.save(cx);
+    }
+
+    fn open_file(&mut self, file: OpenFile, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.shows(Panel::RightSidebar, window) {
+            self.toggle(Panel::RightSidebar, window, cx);
+        }
+        (self.right_sidebar).update(cx, |sidebar, cx| sidebar.open_file(file, window, cx));
     }
 
     // Keeps the order of the others.

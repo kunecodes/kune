@@ -741,6 +741,11 @@ fn questions(call: &ToolCall) -> Option<String> {
 }
 
 /// "L120–236" for a read of part of a file.
+pub(crate) fn read_start(call: &ToolCall) -> Option<u32> {
+    let offset = call.input.get("offset").and_then(Value::as_u64)?;
+    offset.try_into().ok()
+}
+
 pub(crate) fn read_range(call: &ToolCall) -> Option<String> {
     let offset = call.input.get("offset").and_then(Value::as_u64)?;
     Some(match call.input.get("limit").and_then(Value::as_u64) {
@@ -883,19 +888,23 @@ pub(crate) fn turn_duration(items: &[Item], work: Range<usize>) -> Option<i64> {
     Some(end.max()? - items[first].created_at.0)
 }
 
+// The rest of a path with `/` between names after `root`. `None` if it isn't in it.
+pub(crate) fn under(path: &str, root: &str) -> Option<String> {
+    let root = root.replace('\\', "/");
+    let root = root.trim_end_matches('/');
+    let start = path.get(..root.len())?;
+    // Agents don't always write the drive as the project has it, nor the rest as it's on disk.
+    let windows = root.as_bytes().get(1) == Some(&b':');
+    let same = start == root || (windows && start.eq_ignore_ascii_case(root));
+    let rest = path[root.len()..].strip_prefix('/')?;
+    same.then(|| rest.to_owned())
+}
+
 /// A path as a row shows it: under `root` relative to it, split into its folder (with a
 /// trailing slash) and name.
 pub(crate) fn split_path(path: &str, root: Option<&str>) -> (String, String) {
     let path = path.replace('\\', "/");
-    let relative = root
-        .map(|root| root.replace('\\', "/"))
-        .and_then(|root| {
-            let root = root.trim_end_matches('/');
-            path.strip_prefix(root)?
-                .strip_prefix('/')
-                .map(str::to_owned)
-        })
-        .unwrap_or(path);
+    let relative = root.and_then(|root| under(&path, root)).unwrap_or(path);
     match relative.rsplit_once('/') {
         Some((dir, name)) => (format!("{dir}/"), name.to_owned()),
         None => (String::new(), relative),

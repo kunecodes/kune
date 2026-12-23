@@ -59,6 +59,7 @@ use crate::{
     context,
     diagrams::{self, Diagrams},
     drafts::{DraftId, DraftKey, Drafts, Kept, Start},
+    file_links::FilePlace,
     goal::{self, Pursuit},
     motion::{self, Heights, Measured, Motion},
     questions::QuestionForm,
@@ -93,7 +94,7 @@ pub enum ThreadTarget {
     Subagent(ThreadRef, ItemId),
 }
 
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[derive(Clone, PartialEq, Eq, Debug)]
 pub enum ThreadViewEvent {
     Created {
         draft: DraftId,
@@ -107,6 +108,11 @@ pub enum ThreadViewEvent {
     OpenThread(ThreadRef),
     // In a new thread, from the end of the turn.
     Continue(ThreadRef, TurnId),
+    // One in the folder `ThreadView::files` gives, by its path in there. `line` counts from 1.
+    OpenFile {
+        path: String,
+        line: Option<u32>,
+    },
 }
 
 #[derive(Clone)]
@@ -1615,6 +1621,18 @@ impl ThreadView {
     }
 
     // For showing paths relative to it.
+    pub(crate) fn open_file(&mut self, place: FilePlace, cx: &mut Context<Self>) {
+        let FilePlace { path, line } = place;
+        cx.emit(ThreadViewEvent::OpenFile { path, line });
+    }
+
+    pub(crate) fn open_link(&mut self, url: &str, cx: &mut Context<Self>) {
+        let root = self.root(cx);
+        if let Some(place) = root.and_then(|root| FilePlace::of_link(url, &root)) {
+            self.open_file(place, cx);
+        }
+    }
+
     fn root(&self, cx: &App) -> Option<String> {
         self.files(cx).map(|(_, path)| path.to_string())
     }

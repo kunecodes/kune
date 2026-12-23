@@ -9,6 +9,15 @@ pub struct FileMatches {
     pub incomplete: bool,
 }
 
+// From `Client::read_file`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct FileText {
+    // In bytes.
+    pub size: u64,
+    // `None` if it isn't text, or too large to send.
+    pub text: Option<String>,
+}
+
 // From `Client::watch_files`: emits `FilesChanged` whenever the host reports changes, and a
 // `rescan` after every reconnect.
 pub struct FileWatch {

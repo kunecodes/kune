@@ -14,6 +14,7 @@ App:
 - `sidebar`: hosts, projects and threads
 - `thread_view`: a thread's timeline and composer
 - `terminal`: a shell's screen and input
+- `file_view`: a file's text or picture, read-only
 - `settings_ui`: the settings dialog
 - `command_palette`: search over chats, projects and commands
 - `model_picker`, `project_picker`: pickers

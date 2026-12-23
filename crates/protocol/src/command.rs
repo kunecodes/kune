@@ -267,6 +267,11 @@ pub enum Command {
         root: FileRoot,
         path: String,
     },
+    // Added in 0.45. A file inside the root, as text.
+    ReadFile {
+        root: FileRoot,
+        path: String,
+    },
     // Files whose relative path has every word of `query`, best first, up to 500.
     SearchFiles {
         root: FileRoot,
@@ -391,6 +396,13 @@ pub enum Reply {
     },
     Entries {
         entries: Vec<DirEntry>,
+    },
+    File {
+        // In bytes, on the host's disk.
+        size: u64,
+        // `None` if it isn't text or is larger than `MAX_FILE_TEXT`.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        text: Option<String>,
     },
     FileMatches {
         matches: Vec<FileMatch>,

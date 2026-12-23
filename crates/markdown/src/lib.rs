@@ -6,13 +6,13 @@ mod render;
 mod repair;
 mod stream;
 
-pub use highlight::{Token, highlight_code, warm_up};
+pub use highlight::{LineHighlighter, LineState, Token, highlight_code, warm_up};
 pub use links::FindPreview;
 pub use parse::{
     Alignment, Block, ImageLink, Inline, InlineStyle, Link, ListItem, Span, images, parse,
 };
 pub use render::{
-    DrawDiagram, DrawImage, Embeds, MarkdownStyle, render_markdown, render_markdown_in,
+    DrawDiagram, DrawImage, Embeds, MarkdownStyle, OpenLink, render_markdown, render_markdown_in,
     row_content, token_style,
 };
 pub use stream::Markdown;

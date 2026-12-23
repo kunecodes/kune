@@ -103,10 +103,18 @@ pub(crate) async fn serve(peer: Peer, caller: Caller, identity: Arc<Identity>, c
                 let Some(message) = message else { break };
                 match message {
                     ClientMessage::Request { id, command } => {
-                        if let Command::ListDirectory { root, path } = &command
-                            && let Some(watch) = watches.get_mut(root)
-                        {
-                            watch.listed(path);
+                        match &command {
+                            Command::ListDirectory { root, path } => {
+                                if let Some(watch) = watches.get_mut(root) {
+                                    watch.listed(path);
+                                }
+                            }
+                            Command::ReadFile { root, path } => {
+                                if let Some(watch) = watches.get_mut(root) {
+                                    watch.listed(path.rsplit_once('/').map_or("", |(dir, _)| dir));
+                                }
+                            }
+                            _ => {}
                         }
                         let (tx, core) = (tx.clone(), core.clone());
                         tokio::spawn(async move {

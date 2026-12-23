@@ -1,10 +1,10 @@
-use std::ops::Range;
+use std::{ops::Range, rc::Rc};
 
 use gpui::{
     AnyElement, App, Corners, Div, ElementId, FontStyle, FontWeight, HighlightStyle,
     InteractiveElement, InteractiveText, IntoElement, ParentElement, Pixels, SharedString,
     StatefulInteractiveElement, StrikethroughStyle, Styled, TransformationMatrix, UnderlineStyle,
-    div, fill, prelude::FluentBuilder, px, relative,
+    Window, div, fill, prelude::FluentBuilder, px, relative,
 };
 use link_preview::LinkIcon;
 use theme::{ActiveTheme, SyntaxColors, ThemeColors};
@@ -55,7 +55,11 @@ pub struct Embeds<'a> {
     pub image: DrawImage<'a>,
     pub diagram: DrawDiagram<'a>,
     pub preview: FindPreview<'a>,
+    // For a link that isn't a web page's or an email address.
+    pub open: Option<&'a OpenLink>,
 }
+
+pub type OpenLink = Rc<dyn Fn(&str, &mut Window, &mut App)>;
 
 impl Default for Embeds<'_> {
     fn default() -> Self {
@@ -63,6 +67,7 @@ impl Default for Embeds<'_> {
             image: &|_, _| None,
             diagram: &|_, _| None,
             preview: &|_| None,
+            open: None,
         }
     }
 }
@@ -263,6 +268,7 @@ impl Renderer<'_> {
         let urls: Vec<SharedString> = inline.links.iter().map(|link| link.url.clone()).collect();
         let id = self.next_id();
         let selection = self.selection.clone();
+        let open = self.embeds.open.cloned();
         // A title can say anything; this is where it goes.
         if has_previews {
             let addresses = (urls.iter()).map(|url| Tooltip::new(links::shorten(url, MAX_TOOLTIP)));
@@ -270,13 +276,18 @@ impl Renderer<'_> {
             text = text.with_tooltips(self.next_id(), tooltips);
         }
         text.wrap(|text| {
-            InteractiveText::new(id, text).on_click(ranges, move |ix, _, cx| {
+            InteractiveText::new(id, text).on_click(ranges, move |ix, window, cx| {
                 // A drag that starts and ends on the same link selects rather than opens it.
                 if selection.has_selection() {
                     return;
                 }
-                if let Some(url) = urls.get(ix).filter(|url| opens_in_browser(url)) {
+                let Some(url) = urls.get(ix) else {
+                    return;
+                };
+                if opens_in_browser(url) {
                     cx.open_url(url);
+                } else if let Some(open) = &open {
+                    open(url, window, cx);
                 }
             })
         })

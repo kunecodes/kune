@@ -3,20 +3,24 @@ use ui::IconName;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PanelKind {
     Terminal,
+    File,
 }
 
 impl PanelKind {
+    // The ones that open empty: a file's is opened with it, and isn't there after a restart.
     pub const ALL: &[PanelKind] = &[PanelKind::Terminal];
 
     pub fn label(self) -> &'static str {
         match self {
             PanelKind::Terminal => "Terminal",
+            PanelKind::File => "File",
         }
     }
 
     pub fn icon(self) -> IconName {
         match self {
             PanelKind::Terminal => IconName::ToolShell,
+            PanelKind::File => IconName::File,
         }
     }
 
@@ -24,6 +28,7 @@ impl PanelKind {
     pub fn id(self) -> &'static str {
         match self {
             PanelKind::Terminal => "terminal",
+            PanelKind::File => "file",
         }
     }
 

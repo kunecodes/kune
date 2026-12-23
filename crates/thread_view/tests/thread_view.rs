@@ -697,7 +697,7 @@ async fn a_drafts_first_message_creates_the_thread(cx: &mut TestAppContext) {
     let _subscription = cx.update(|_, cx| {
         let created = created.clone();
         cx.subscribe(&view, move |_, event: &ThreadViewEvent, _| {
-            created.borrow_mut().push(*event)
+            created.borrow_mut().push(event.clone())
         })
     });
     let thread_view::ThreadTarget::Draft(_, draft) = view.read_with(cx, |view, _| view.target())
@@ -3216,7 +3216,7 @@ async fn a_subagents_row_opens_its_own_timeline(cx: &mut TestAppContext) {
     let _subscription = cx.update(|_, cx| {
         let events = events.clone();
         cx.subscribe(&view, move |_, event: &ThreadViewEvent, _| {
-            events.borrow_mut().push(*event)
+            events.borrow_mut().push(event.clone())
         })
     });
     let row = wait_for_bounds(format!("subagent-{call}").leak(), cx);
@@ -3240,7 +3240,7 @@ async fn a_subagents_row_opens_its_own_timeline(cx: &mut TestAppContext) {
     let _subscription = cx.update(|_, cx| {
         let events = events.clone();
         cx.subscribe(&subagent, move |_, event: &ThreadViewEvent, _| {
-            events.borrow_mut().push(*event)
+            events.borrow_mut().push(event.clone())
         })
     });
     wait_for_bounds(answer, cx);
@@ -3365,7 +3365,7 @@ async fn an_answer_goes_on_in_a_new_thread(cx: &mut TestAppContext) {
         let events = events.clone();
         cx.update(|_, cx| {
             cx.subscribe(view, move |_, event: &ThreadViewEvent, _| {
-                events.borrow_mut().push(*event)
+                events.borrow_mut().push(event.clone())
             })
         })
     };
@@ -3452,5 +3452,59 @@ async fn mermaid_code_shows_as_a_diagram_and_opens_in_the_viewer(cx: &mut TestAp
     cx.simulate_click(center, Default::default());
     cx.run_until_parked();
     assert_eq!(view.read_with(cx, |view, _| view.viewed_image()), Some(0));
+    setup.host.shutdown().await;
+}
+
+#[cfg(debug_assertions)]
+#[gpui::test]
+async fn files_open_from_links_and_from_the_tools_rows(cx: &mut TestAppContext) {
+    let read = protocol::ToolCall {
+        name: "Read".into(),
+        title: "Read".into(),
+        tool: ToolKind::Read,
+        input: serde_json::json!({ "file_path": "src/b.rs", "offset": 7 }),
+        output: None,
+    };
+    let outside = protocol::ToolCall {
+        input: serde_json::json!({ "file_path": "../b.rs" }),
+        ..read.clone()
+    };
+    let harness = FakeHarness::with_reply("[the file](src/a.rs:42)")
+        .calling(vec![read, outside])
+        .holding();
+    let (setup, view, store, _, cx) = running_thread(harness, 4, cx).await;
+    cx.update(|_, cx| cx.set_reduce_motion(true));
+    let events = Rc::new(RefCell::new(Vec::new()));
+    let _subscription = cx.update(|_, cx| {
+        let events = events.clone();
+        cx.subscribe(&view, move |_, event: &ThreadViewEvent, _| {
+            events.borrow_mut().push(event.clone())
+        })
+    });
+    let ids: Vec<_> = store.read_with(cx, |store, _| {
+        store.items().iter().map(|item| item.id).collect()
+    });
+    let file = |path: &str, line| ThreadViewEvent::OpenFile {
+        path: path.into(),
+        line: Some(line),
+    };
+
+    let answer = wait_for_bounds(format!("answer-{}", ids[3]).leak(), cx);
+    let link = answer.origin + gpui::point(gpui::px(12.), gpui::px(8.));
+    cx.simulate_click(link, Default::default());
+    cx.run_until_parked();
+    assert_eq!(events.take(), [file("src/a.rs", 42)]);
+
+    let run = wait_for_bounds(format!("run-{}", ids[1]).leak(), cx);
+    cx.simulate_click(run.center(), Default::default());
+    cx.run_until_parked();
+    let open = wait_for_bounds(format!("open-{}", ids[1]).leak(), cx);
+    cx.simulate_click(open.center(), Default::default());
+    cx.run_until_parked();
+    assert_eq!(events.take(), [file("src/b.rs", 7)]);
+    assert!(
+        cx.debug_bounds(format!("open-{}", ids[2]).leak()).is_none(),
+        "it's outside of the project"
+    );
     setup.host.shutdown().await;
 }

@@ -33,6 +33,7 @@ Composer:
 
 Shared with other crates:
 
+- `file_links.rs`: `FilePlace`, the file and line in the thread's folder that a link (`of_link`) or a tool's path (`of_path`) means. `None` for anything outside, which can't be opened.
 - `drafts.rs`: `Drafts`, every unsent message, saved to `paths::drafts_file`. Also used by [`workspace`](workspace.md) and [`sidebar`](sidebar.md).
 - `title.rs`: title prompts and cleaning up what the model answers. `generate_title` (in `thread_view.rs`) is the sidebar's "Generate new title". `titling.rs`: `Titling`, the threads waiting for a generated title.
 - `status.rs`: `ThreadStatusIcon`, for tabs, the sidebar and the command palette.

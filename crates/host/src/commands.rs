@@ -318,6 +318,10 @@ pub(crate) async fn handle(core: &Shared, command: Command) -> Result<Reply, Hos
             let root = files::root(core, root).await?;
             blocking(move || files::list(&root, &path)).await?
         }
+        Command::ReadFile { root, path } => {
+            let root = files::root(core, root).await?;
+            blocking(move || files::read(&root, &path)).await?
+        }
         Command::SearchFiles {
             root,
             query,

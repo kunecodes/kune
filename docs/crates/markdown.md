@@ -1,6 +1,6 @@
 # markdown
 
-Agent messages as they stream: `pulldown-cmark` into a small block tree, re-parsing only the tail, repairing half-written syntax, and drawing it with GPUI. Drawn by [`thread_view`](thread_view.md) (`timeline.rs`); [`diff`](diff.md) uses its highlighting.
+Agent messages as they stream: `pulldown-cmark` into a small block tree, re-parsing only the tail, repairing half-written syntax, and drawing it with GPUI. Drawn by [`thread_view`](thread_view.md) (`timeline.rs`); [`diff`](diff.md) and [`file_view`](file_view.md) use its highlighting.
 
 ## Map
 
@@ -8,9 +8,9 @@ Agent messages as they stream: `pulldown-cmark` into a small block tree, re-pars
 - `src/lines.rs`: `Scanner` (where finished blocks end), `starts_block`, and the fence helpers `repair.rs` shares.
 - `src/repair.rs`: `repair`, with `scan` (open fence, last paragraph) and `close_inline` (emphasis, code, links).
 - `src/parse.rs`: `parse` and the types (`Block`, `Inline`, `Span`, `Link`, `ImageLink`). `Builder` takes the events, `InlineBuilder` flattens nested styles into disjoint spans and finds bare URLs (`find_url`). `is_file` decides which images are blocks; `windows_path` gets back the backslashes CommonMark reads as escapes. `images` lists them for loading. `is_diagram` decides which code blocks are diagrams.
-- `src/highlight.rs`: `Token`, `SELECTORS` (syntax scopes to tokens), `find_syntax` (language aliases), `CodeHighlighter` (incremental), `highlight_code` (one-shot), `warm_up`.
+- `src/highlight.rs`: `Token`, `SELECTORS` (syntax scopes to tokens), `find_syntax` (language aliases), `CodeHighlighter` (incremental), `highlight_code` (one-shot), `LineHighlighter` (line by line from a `LineState`, for [`file_view`](file_view.md)), `warm_up`.
 - `src/links.rs`: `titled` puts an icon by each link with a preview and a page's title in place of a bare address, moving spans and links along.
-- `src/render.rs`: `Renderer` draws each block. `render_markdown_in` draws into a selection around more than this message, which is what the timeline uses; `render_markdown` has its own selection and no `Embeds` (images, diagrams, previews: what the caller draws or looks up). `row_content` gives what an undrawn message copies. `token_style` colors tokens.
+- `src/render.rs`: `Renderer` draws each block. `render_markdown_in` draws into a selection around more than this message, which is what the timeline uses; `render_markdown` has its own selection and no `Embeds` (images, diagrams, previews: what the caller draws or looks up; `open`: what a link that isn't the web's does). `row_content` gives what an undrawn message copies. `token_style` colors tokens.
 
 ## How it works
 
