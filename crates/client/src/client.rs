@@ -764,7 +764,37 @@ impl Client {
         cx: &App,
     ) -> Task<Result<FileText, ClientError>> {
         self.request_as(Command::ReadFile { root, path }, cx, |reply| match reply {
-            Reply::File { size, text } => Some(FileText { size, text }),
+            Reply::File {
+                size,
+                text,
+                version,
+            } => Some(FileText {
+                size,
+                text,
+                version,
+            }),
+            _ => None,
+        })
+    }
+
+    // Over the version it was read with, or as a new file without one. The new version, or `None`
+    // if the file isn't that one anymore; nothing is written then.
+    pub fn write_file(
+        &self,
+        root: FileRoot,
+        path: String,
+        text: String,
+        version: Option<String>,
+        cx: &App,
+    ) -> Task<Result<Option<String>, ClientError>> {
+        let command = Command::WriteFile {
+            root,
+            path,
+            text,
+            version,
+        };
+        self.request_as(command, cx, |reply| match reply {
+            Reply::Written { version } => Some(version),
             _ => None,
         })
     }

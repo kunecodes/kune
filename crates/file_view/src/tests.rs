@@ -15,7 +15,7 @@ use settings::{DeviceSettings, SyncedSettings};
 use tempfile::TempDir;
 use theme::Theme;
 
-use crate::{FileView, FileViewEvent, view::Content};
+use crate::{FileView, FileViewEvent, Unsaved, edit::Trouble, view::Content};
 
 struct InProcess(Arc<Host>);
 
@@ -174,6 +174,8 @@ fn events(view: &Entity<FileView>, cx: &mut VisualTestContext) -> (Events, Subsc
                 FileViewEvent::AddToChat(None) => "add all".into(),
                 FileViewEvent::AddToChat(Some(lines)) => format!("add {lines}"),
                 FileViewEvent::Open(place) => format!("open {} {:?}", place.path, place.line),
+                FileViewEvent::Saved => "saved".into(),
+                FileViewEvent::SaveFailed => "not saved".into(),
             })
         })
     });
@@ -595,15 +597,287 @@ async fn goes_to_a_line(cx: &mut TestAppContext) {
     }
 }
 
+// Saving would lose the byte that couldn't be read.
 #[gpui::test]
-async fn is_read_only(cx: &mut TestAppContext) {
+async fn what_isnt_all_text_is_read_only(cx: &mut TestAppContext) {
     let setup = setup(cx).await;
-    setup.write("a.rs", "let a = 1;\n");
+    setup.write("a.rs", b"caf\xe9;\n");
     let (view, cx) = open(&setup, "a.rs", None, cx);
-    shows("let a = 1;\n", &view, cx).await;
+    shows("caf\u{fffd};\n", &view, cx).await;
     cx.write_to_clipboard(gpui::ClipboardItem::new_string("pasted".into()));
     cx.simulate_keystrokes("x enter backspace delete tab ctrl-v ctrl-x ctrl-z");
-    assert_eq!(view.read_with(cx, shown), "let a = 1;\n");
+    assert_eq!(view.read_with(cx, shown), "caf\u{fffd};\n");
+    assert!(!view.read_with(cx, |view, _| view.is_unsaved()));
+}
+
+fn on_disk(setup: &Setup, path: &str) -> String {
+    String::from_utf8(fs::read(setup.folder.path().join(path)).unwrap()).unwrap()
+}
+
+fn save(cx: &mut VisualTestContext) {
+    cx.simulate_keystrokes(&format!("{SECONDARY}-s"));
+}
+
+async fn saved(view: &Entity<FileView>, cx: &mut VisualTestContext) {
+    wait(view, cx, |view, _| !view.is_unsaved() && !view.is_saving()).await;
+}
+
+fn unsaved(view: &Entity<FileView>, cx: &mut VisualTestContext) -> bool {
+    cx.run_until_parked();
+    cx.update(|_, cx| {
+        let unsaved = view.read(cx).is_unsaved();
+        let key = view.read(cx).key.clone();
+        assert_eq!(Unsaved::global(cx).read(cx).has(&key), unsaved);
+        unsaved
+    })
+}
+
+#[gpui::test]
+async fn edits_are_saved(cx: &mut TestAppContext) {
+    let setup = setup(cx).await;
+    setup.write("a.rs", "fn a() {\r\n    b();\r\n}\r\n");
+    commit(&setup);
+    let (view, cx) = open(&setup, "a.rs", Some(2), cx);
+    let (events, _subscription) = events(&view, cx);
+    shows("fn a() {\n    b();\n}\n", &view, cx).await;
+    cx.simulate_keystrokes("end enter");
+    cx.simulate_input("c('x', \"");
+    // Brackets and quotes close by themselves, but not one that may be a lifetime.
+    let text = "fn a() {\n    b();\n    c('x', \"\")\n}\n";
+    assert_eq!(view.read_with(cx, shown), text);
+    assert!(unsaved(&view, cx));
+    assert!(!on_disk(&setup, "a.rs").contains('c'));
+    wait(&view, cx, |view, cx| marked(view, cx) == [(2..2, 2..3)]).await;
+
+    save(cx);
+    saved(&view, cx).await;
+    assert!(!unsaved(&view, cx));
+    assert_eq!(events.take(), ["saved"]);
+    assert_eq!(on_disk(&setup, "a.rs"), text.replace('\n', "\r\n"));
+
+    // Back to what's saved isn't a change. Saving that does nothing.
+    cx.simulate_keystrokes("x");
+    assert!(unsaved(&view, cx));
+    cx.simulate_keystrokes(&format!("{SECONDARY}-z"));
+    assert!(!unsaved(&view, cx));
+    save(cx);
+    assert_eq!(events.take(), ["saved"]);
+    // It can still be undone after that.
+    cx.simulate_keystrokes(&format!("{SECONDARY}-z"));
+    assert!(unsaved(&view, cx));
+    let redo = if cfg!(target_os = "macos") {
+        "cmd-shift-z"
+    } else {
+        "ctrl-shift-z"
+    };
+    cx.simulate_keystrokes(redo);
+    assert!(!unsaved(&view, cx));
+
+    // Saved again while it's being saved.
+    cx.simulate_keystrokes("1");
+    save(cx);
+    cx.simulate_keystrokes("2");
+    save(cx);
+    saved(&view, cx).await;
+    assert_eq!(
+        on_disk(&setup, "a.rs"),
+        view.read_with(cx, shown).replace('\n', "\r\n")
+    );
+    assert!(on_disk(&setup, "a.rs").contains("12"));
+}
+
+#[gpui::test]
+async fn changes_on_disk_come_in_around_the_edits(cx: &mut TestAppContext) {
+    let setup = setup(cx).await;
+    setup.write("a.rs", numbered(1..=9));
+    let (view, cx) = open(&setup, "a.rs", Some(5), cx);
+    shows(&numbered(1..=9), &view, cx).await;
+    cx.simulate_input("mine ");
+    let theirs = format!(
+        "// new\n{}",
+        numbered(1..=9).replace("let row_9 = 9;\n", "")
+    );
+    setup.write("a.rs", &theirs);
+    let both = theirs.replace("let row_5", "mine let row_5");
+    shows(&both, &view, cx).await;
+    assert!(unsaved(&view, cx));
+    // The caret stays where it was.
+    cx.simulate_input("too ");
+    let both = both.replace("mine ", "mine too ");
+    assert_eq!(view.read_with(cx, shown), both);
+
+    // Before the change on the disk is known here.
+    let theirs = theirs.replace("row_1 ", "row_one ");
+    let both = both.replace("row_1 ", "row_one ");
+    cx.run_until_parked();
+    setup.write("a.rs", &theirs);
+    save(cx);
+    saved(&view, cx).await;
+    assert_eq!(on_disk(&setup, "a.rs"), both);
+    assert_eq!(view.read_with(cx, shown), both);
+}
+
+fn clashes(view: &FileView, _: &App) -> bool {
+    matches!(view.trouble, Some(Trouble::Clash(_)))
+}
+
+#[gpui::test]
+async fn a_clash_is_the_users_to_solve(cx: &mut TestAppContext) {
+    let setup = setup(cx).await;
+    setup.write("a.rs", "one\ntwo\nthree\nfour\n");
+    let (view, cx) = open(&setup, "a.rs", None, cx);
+    shows("one\ntwo\nthree\nfour\n", &view, cx).await;
+    let (events, _subscription) = events(&view, cx);
+    cx.simulate_input("my ");
+    setup.write("a.rs", "their one\ntwo\nthree\ntheir four\n");
+    wait(&view, cx, clashes).await;
+    let mine = "my one\ntwo\nthree\nfour\n";
+    assert_eq!(view.read_with(cx, shown), mine);
+    save(cx);
+    cx.run_until_parked();
+    assert_eq!(events.take(), ["not saved"]);
+    assert!(on_disk(&setup, "a.rs").starts_with("their one"));
+
+    // Only where they clash.
+    view.update_in(cx, |view, window, cx| view.keep_mine(window, cx));
+    saved(&view, cx).await;
+    let merged = "my one\ntwo\nthree\ntheir four\n";
+    assert_eq!(on_disk(&setup, "a.rs"), merged);
+    assert_eq!(view.read_with(cx, shown), merged);
+
+    cx.simulate_input("x");
+    setup.write("a.rs", "their one\n");
+    wait(&view, cx, clashes).await;
+    let mine = view.read_with(cx, shown);
+    view.update_in(cx, |view, window, cx| view.take_theirs(window, cx));
+    assert_eq!(view.read_with(cx, shown), "their one\n");
+    assert!(!unsaved(&view, cx));
+    cx.simulate_keystrokes(&format!("{SECONDARY}-z"));
+    assert_eq!(view.read_with(cx, shown), mine);
+    assert!(unsaved(&view, cx));
+
+    // It ends by itself once the disk has what's here.
+    setup.write("a.rs", "their two\n");
+    wait(&view, cx, clashes).await;
+    setup.write("a.rs", &mine);
+    saved(&view, cx).await;
+}
+
+#[gpui::test]
+async fn a_deleted_file_keeps_its_edits(cx: &mut TestAppContext) {
+    let setup = setup(cx).await;
+    setup.write("src/a.rs", "one\n2\n");
+    let (view, cx) = open(&setup, "src/a.rs", None, cx);
+    shows("one\n2\n", &view, cx).await;
+    cx.simulate_input("my ");
+    // Windows keeps the folder while the host's `git` runs in it.
+    let folder = setup.folder.path().join("src");
+    for _ in 0..100 {
+        if fs::remove_dir_all(&folder).is_ok() {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    assert!(!folder.exists());
+    wait(&view, cx, |view, _| {
+        matches!(view.trouble, Some(Trouble::Gone))
+    })
+    .await;
+    assert_eq!(view.read_with(cx, shown), "my one\n2\n");
+    save(cx);
+    saved(&view, cx).await;
+    assert_eq!(on_disk(&setup, "src/a.rs"), "my one\n2\n");
+
+    // Something else is there by the time it's saved.
+    cx.simulate_input("own ");
+    fs::remove_file(setup.folder.path().join("src/a.rs")).unwrap();
+    wait(&view, cx, |view, _| {
+        matches!(view.trouble, Some(Trouble::Gone))
+    })
+    .await;
+    setup.write("src/a.rs", "my one\n2\n3\n");
+    save(cx);
+    saved(&view, cx).await;
+    assert_eq!(on_disk(&setup, "src/a.rs"), "my own one\n2\n3\n");
+
+    // Then a picture, or something like it.
+    cx.simulate_input("x");
+    setup.write("src/a.rs", [0, 1, 2]);
+    save(cx);
+    wait(&view, cx, |view, _| {
+        matches!(view.trouble, Some(Trouble::Failed(_)))
+    })
+    .await;
+    cx.run_until_parked();
+    assert!(unsaved(&view, cx));
+    assert_eq!(on_disk(&setup, "src/a.rs"), "\0\u{1}\u{2}");
+}
+
+#[gpui::test]
+async fn unsaved_edits_wait_for_the_next_view(cx: &mut TestAppContext) {
+    let setup = setup(cx).await;
+    setup.write("a.md", "one\n\ntwo\n");
+    let (view, cx) = open(&setup, "a.md", Some(1), cx);
+    shows("one\n\ntwo\n", &view, cx).await;
+    cx.simulate_input("my ");
+    assert!(unsaved(&view, cx));
+    cx.update(|window, _| window.remove_window());
+    drop(view);
+    setup.write("a.md", "one\n\ntheir two\n");
+
+    let (view, cx) = open(&setup, "a.md", Some(1), cx);
+    assert_eq!(
+        view.read_with(cx, shown),
+        "my one\n\ntwo\n",
+        "before it's read"
+    );
+    save(cx);
+    saved(&view, cx).await;
+    assert_eq!(on_disk(&setup, "a.md"), "my one\n\ntheir two\n");
+
+    // A preview has the edits too.
+    cx.simulate_input("own ");
+    view.update_in(cx, |view, window, cx| view.toggle_preview(window, cx));
+    cx.run_until_parked();
+    cx.simulate_keystrokes(&format!("{SECONDARY}-a"));
+    wait(&view, cx, |view, cx| {
+        preview_text(view, cx).as_deref() == Some("own my one\n\ntheir two")
+    })
+    .await;
+}
+
+#[gpui::test]
+async fn text_is_replaced(cx: &mut TestAppContext) {
+    let setup = setup(cx).await;
+    setup.write("a.rs", numbered(1..=300));
+    let (view, cx) = open(&setup, "a.rs", Some(200), cx);
+    wait(&view, cx, |view, cx| rows(view, cx).contains(&199)).await;
+    let keys = if cfg!(target_os = "macos") {
+        "cmd-alt-f"
+    } else {
+        "ctrl-h"
+    };
+    cx.simulate_keystrokes(keys);
+    cx.simulate_input("row_20");
+    cx.simulate_keystrokes(keys);
+    cx.simulate_input("é");
+    cx.run_until_parked();
+    let first = view.read_with(cx, rows).start;
+    // 20 and 200 to 209.
+    assert_eq!(view.read_with(cx, found).as_deref(), Some("2/11"));
+    cx.simulate_keystrokes("enter");
+    let text = numbered(1..=300).replacen("row_200", "é0", 1);
+    assert_eq!(view.read_with(cx, shown), text);
+    assert_eq!(view.read_with(cx, found).as_deref(), Some("2/10"));
+    view.update_in(cx, |view, window, cx| view.replace_matches(window, cx));
+    cx.run_until_parked();
+    assert_eq!(view.read_with(cx, shown), text.replace("row_20", "é"));
+    let now = view.read_with(cx, rows).start;
+    assert!(now.abs_diff(first) < 15, "{first}: {now}");
+    cx.simulate_keystrokes("escape");
+    // All at once.
+    cx.simulate_keystrokes(&format!("{SECONDARY}-z"));
+    assert_eq!(view.read_with(cx, shown), text);
 }
 
 #[gpui::test]
@@ -630,8 +904,9 @@ async fn finds_text(cx: &mut TestAppContext) {
     sees(498, cx);
     cx.simulate_keystrokes("escape");
     assert_eq!(found(cx), None);
-    // Typing goes to the file again, which ignores it.
+    // Typing goes to the file again.
     cx.simulate_keystrokes("x");
+    assert!(view.read_with(cx, |view, _| view.is_unsaved()));
     assert!(cx.update(|window, cx| view.focus_handle(cx).is_focused(window)));
 
     cx.simulate_keystrokes(&format!("{SECONDARY}-f escape"));
@@ -690,22 +965,37 @@ async fn the_menu_is_about_the_selection_its_opened_on(cx: &mut TestAppContext) 
     cx.simulate_keystrokes("down shift-down shift-down");
     right_click(1, cx);
     assert!(highlighted(cx));
-    cx.simulate_keystrokes("down down enter");
+    cx.simulate_keystrokes("up enter");
     cx.run_until_parked();
     assert_eq!(events.take(), ["add 2-3"]);
     assert!(cx.update(|window, cx| view.focus_handle(cx).is_focused(window)));
 
     right_click(2, cx);
-    cx.simulate_keystrokes("down enter");
+    cx.simulate_keystrokes("down down enter");
     cx.run_until_parked();
     let copied = cx.read_from_clipboard().and_then(|item| item.text());
     assert_eq!(copied.as_deref(), Some("let row_2 = 2;\nlet row_3 = 3;\n"));
 
     // Outside of it, it's gone, and so is what there is to copy.
     right_click(9, cx);
-    cx.simulate_keystrokes("down enter");
+    cx.simulate_keystrokes("up enter");
     cx.run_until_parked();
     assert_eq!(events.take(), ["add all"]);
+
+    cx.simulate_keystrokes("shift-up");
+    right_click(8, cx);
+    cx.simulate_keystrokes("down enter");
+    cx.run_until_parked();
+    assert_eq!(view.read_with(cx, shown).lines().count(), 19, "cut");
+    right_click(0, cx);
+    cx.simulate_keystrokes("down enter");
+    cx.run_until_parked();
+    assert_eq!(view.read_with(cx, shown).lines().count(), 20, "pasted");
+    cx.simulate_keystrokes(&format!("{SECONDARY}-l"));
+    assert_eq!(events.take(), ["add all"]);
+    // What the agent will read.
+    saved(&view, cx).await;
+    assert_eq!(on_disk(&setup, "a.rs"), view.read_with(cx, shown));
 }
 
 // Edits go through the editor one by one; it and the file have to agree in the end.

@@ -12,7 +12,7 @@ The dialog is [`settings_ui`](settings_ui.md), a crate of its own because `theme
 - `src/lib.rs`: the `Settings` trait on `App` (`settings`, `device_settings`, `update_settings`, `update_device_settings`), `init`, saving, `watch` and `reload_settings`.
 - `src/synced.rs`: `SyncedSettings`, its `Default`, and its enums and structs (`ChatWidth`, `SendKey`, `ModelRef`, …).
 - `src/device.rs`: `DeviceSettings` and its parts: `WindowState`, `WorkbenchState` and `SavedFile`, `TabsState` and `SavedTab`, `WorktreeLocation`, `TerminalShell`.
-- `src/file.rs`: `load` and the atomic `save`, exported as `save_json` and also used for drafts (`crates/thread_view/src/drafts.rs`).
+- `src/file.rs`: `load` and the atomic `save`, exported as `save_json` and also used for drafts (`crates/thread_view/src/drafts.rs`) and unsaved edits (`crates/file_view/src/unsaved.rs`).
 
 ## How it works
 

@@ -160,6 +160,10 @@ impl Workbench {
         cx.new(|cx| FileTree::new(&this, window, cx))
     }
 
+    pub(crate) fn file_moved(&mut self, from: &FilePlace, to: &str, cx: &mut Context<Self>) {
+        (self.right_sidebar).update(cx, |sidebar, cx| sidebar.file_moved(from, to, cx));
+    }
+
     // The file on screen in the right sidebar.
     pub(crate) fn viewed_file<'a>(&self, window: &Window, cx: &'a App) -> Option<&'a FilePlace> {
         let file = self.right_sidebar.read(cx).active_file()?;

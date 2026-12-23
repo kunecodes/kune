@@ -609,7 +609,24 @@ impl FileTree {
         let (Some(parent), Some(files)) = (parent(&from).map(str::to_owned), &self.files) else {
             return;
         };
+        let to = match parent.as_str() {
+            "" => name.clone(),
+            parent => format!("{parent}/{name}"),
+        };
+        let place = FilePlace {
+            host: files.client.host_id(),
+            root: files.root,
+            path: from.clone(),
+        };
         let renamed = (files.client).rename_entry(files.root, from, name, cx);
+        let workbench = self.workbench.clone();
+        let renamed = cx.spawn(async move |_, cx| {
+            renamed.await?;
+            workbench
+                .update(cx, |workbench, cx| workbench.file_moved(&place, &to, cx))
+                .ok();
+            Ok(())
+        });
         self.run(parent, renamed, cx);
     }
 

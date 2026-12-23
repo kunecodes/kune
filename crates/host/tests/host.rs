@@ -819,9 +819,19 @@ async fn files_are_read_as_text() {
         ("large.txt", large, None),
     ] {
         let text = text.map(str::to_owned);
+        let reply = client.request(read(path)).await;
+        let Ok(Reply::File { version, .. }) = &reply else {
+            panic!("{reply:?}");
+        };
+        assert_eq!(version.is_some(), text.is_some());
         assert_eq!(
-            client.request(read(path)).await,
-            Ok(Reply::File { size, text }),
+            reply,
+            Ok(Reply::File {
+                size,
+                // The one part that isn't in the table.
+                version: version.clone(),
+                text
+            }),
             "{path}"
         );
     }
@@ -833,6 +843,64 @@ async fn files_are_read_as_text() {
         let error = client.request(read(path)).await.unwrap_err();
         assert_eq!(error.code, code, "{path}");
     }
+    host.shutdown().await;
+}
+
+#[tokio::test]
+async fn files_are_written_over_the_version_they_were_read_with() {
+    let (_dir, host) = start();
+    let mut client = Client::connect(&host).await;
+    let folder = tempfile::tempdir().unwrap();
+    let project = client.create_project(folder.path()).await.unwrap();
+    let root = FileRoot {
+        project_id: project.id,
+        thread_id: None,
+    };
+    let write = |path: &str, text: &str, version: Option<&String>| Command::WriteFile {
+        root,
+        path: path.into(),
+        text: text.into(),
+        version: version.cloned(),
+    };
+    let written = |reply| match reply {
+        Ok(Reply::Written { version }) => version,
+        reply => panic!("{reply:?}"),
+    };
+    let on_disk = || std::fs::read_to_string(folder.path().join("new/a.rs")).unwrap();
+
+    let first = written(client.request(write("new/a.rs", "1\n", None)).await).unwrap();
+    assert_eq!(on_disk(), "1\n");
+    // It's there by now.
+    assert_eq!(
+        written(client.request(write("new/a.rs", "2", None)).await),
+        None
+    );
+    let second = write("new/a.rs", "22\n", Some(&first));
+    let second = written(client.request(second).await).unwrap();
+    assert_eq!(on_disk(), "22\n");
+    // Someone else's change stays.
+    let old = write("new/a.rs", "3\n", Some(&first));
+    assert_eq!(written(client.request(old).await), None);
+    assert_eq!(on_disk(), "22\n");
+    let third = write("new/a.rs", "", Some(&second));
+    assert!(written(client.request(third).await).is_some());
+    assert_eq!(on_disk(), "");
+
+    let large = "x".repeat(protocol::MAX_FILE_TEXT as usize + 1);
+    for (path, text, version, code) in [
+        ("new/a.rs", large.as_str(), Some(&second), None),
+        ("../out.rs", "", None, Some(ErrorCode::InvalidRequest)),
+        ("gone.rs", "", Some(&first), Some(ErrorCode::NotFound)),
+    ] {
+        let reply = client.request(write(path, text, version)).await;
+        match code {
+            Some(code) => assert_eq!(reply.unwrap_err().code, code, "{path}"),
+            None => assert_eq!(written(reply), None),
+        }
+    }
+    let large = client.request(write("large.txt", &large, None)).await;
+    assert_eq!(large.unwrap_err().code, ErrorCode::InvalidRequest);
+    assert!(!folder.path().join("large.txt").exists());
     host.shutdown().await;
 }
 

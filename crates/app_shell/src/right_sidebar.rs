@@ -1,7 +1,7 @@
 mod panel;
 
 use client::Client;
-use file_view::{FileView, FileViewEvent};
+use file_view::{FileKey, FileView, FileViewEvent, Unsaved};
 use gpui::{
     AnyElement, App, AppContext, Context, Entity, EventEmitter, FocusHandle, Focusable,
     InteractiveElement, IntoElement, MouseButton, ParentElement, Render, ScrollHandle,
@@ -14,7 +14,8 @@ use terminal::{TerminalView, TerminalViewEvent};
 use theme::{ActiveTheme, ThemeColors};
 use ui::{
     Button, ButtonSize, ButtonVariant, Color, ContextMenu, DropdownMenu, Icon, IconName, IconSize,
-    Menu, MenuItem, SansFont, Side, Text, TextSize, Tooltip, TooltipExt, keys_text,
+    Menu, MenuItem, Modal, ModalWidth, SansFont, Side, Text, TextSize, Tooltip, TooltipExt,
+    keys_text,
 };
 use workspace::{Mention, OpenFile, Workspace};
 
@@ -68,6 +69,18 @@ impl FilePlace {
         }
     }
 
+    fn key(&self) -> FileKey {
+        FileKey {
+            host: self.host,
+            root: self.root,
+            path: self.path.clone(),
+        }
+    }
+
+    fn from_key(FileKey { host, root, path }: FileKey) -> Self {
+        Self { host, root, path }
+    }
+
     // Whether the file tree shows this project or worktree.
     pub(crate) fn is_in_tree(&self, cx: &App) -> bool {
         let files = Workspace::global(cx).read(cx).active_files(cx);
@@ -110,6 +123,10 @@ impl PanelTab {
         self.kind
     }
 
+    fn is_unsaved(&self, unsaved: &Unsaved) -> bool {
+        (self.file.as_ref()).is_some_and(|file| unsaved.has(&file.place.key()))
+    }
+
     pub fn title(&self, cx: &App) -> SharedString {
         let terminal = self.terminal.as_ref();
         if let Some(title) = terminal.and_then(|terminal| terminal.read(cx).title()) {
@@ -132,6 +149,11 @@ pub struct RightSidebar {
     next_id: u64,
     strip_scroll: ScrollHandle,
     focus_handle: FocusHandle,
+    // Tabs to close whose files aren't saved, asked about one by one.
+    closing: Vec<PanelTabId>,
+    asking: bool,
+    // The dialog's, which it keeps while it fades.
+    asked_about: SharedString,
 }
 
 // From one of its files, for the chat.
@@ -178,6 +200,9 @@ impl RightSidebar {
             next_id: 0,
             strip_scroll: ScrollHandle::new(),
             focus_handle: cx.focus_handle(),
+            closing: Vec::new(),
+            asking: false,
+            asked_about: SharedString::default(),
         };
         for (saved_ix, kind, place) in tabs {
             if saved_ix.is_some() && saved_ix == saved_active {
@@ -201,6 +226,8 @@ impl RightSidebar {
             }
         })
         .detach();
+        let unsaved = Unsaved::global(cx);
+        cx.observe(&unsaved, |_, _, cx| cx.notify()).detach();
         this
     }
 
@@ -274,6 +301,20 @@ impl RightSidebar {
         }
     }
 
+    // Renamed in the file tree. Its tab goes along, or a file in it does.
+    pub(crate) fn file_moved(&mut self, from: &FilePlace, to: &str, cx: &mut Context<Self>) {
+        let from = from.key();
+        for file in self.tabs.iter_mut().filter_map(|tab| tab.file.as_mut()) {
+            if let Some(key) = file.place.key().moved(&from, to) {
+                file.place = FilePlace::from_key(key);
+                // Another opens in its place, with the edits.
+                file.view = None;
+            }
+        }
+        Unsaved::global(cx).update(cx, |unsaved, cx| unsaved.moved(&from, to, cx));
+        self.save(cx);
+    }
+
     pub(crate) fn terminal_focused(&self, window: &Window, cx: &App) -> bool {
         let terminal = self.active_tab().and_then(|tab| tab.terminal.as_ref());
         terminal.is_some_and(|terminal| terminal.focus_handle(cx).is_focused(window))
@@ -312,7 +353,8 @@ impl RightSidebar {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Option<Entity<FileView>> {
-        let file = self.tabs.get_mut(self.active?)?.file.as_mut()?;
+        let tab = self.tabs.get_mut(self.active?)?;
+        let file = tab.file.as_mut()?;
         if file.view.is_some() {
             return file.view.clone();
         }
@@ -322,6 +364,7 @@ impl RightSidebar {
             return None;
         }
         let line = file.line.take();
+        let id = tab.id;
         let mention = Mention {
             client: client.clone(),
             root,
@@ -347,6 +390,8 @@ impl RightSidebar {
                     };
                     this.open_file(file, window, cx);
                 }
+                FileViewEvent::Saved => this.close_saved(id, window, cx),
+                FileViewEvent::SaveFailed => this.keep_open(window, cx),
             },
         )
         .detach();
@@ -404,10 +449,87 @@ impl RightSidebar {
     }
 
     pub fn close(&mut self, id: PanelTabId, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(ix) = self.index_of(id) else {
+        self.close_all(vec![id], window, cx);
+    }
+
+    // Asks about files that aren't saved first.
+    fn close_all(&mut self, ids: Vec<PanelTabId>, window: &mut Window, cx: &mut Context<Self>) {
+        let unsaved = Unsaved::global(cx).read(cx);
+        let (unsaved, saved): (Vec<_>, Vec<_>) = (self.tabs.iter())
+            .filter(|tab| ids.contains(&tab.id))
+            .partition(|tab| tab.is_unsaved(unsaved));
+        let saved: Vec<_> = saved.iter().map(|tab| tab.id).collect();
+        self.closing = unsaved.iter().map(|tab| tab.id).collect();
+        if !saved.is_empty() {
+            self.change_tabs(window, cx, |this| this.remove_all(&saved));
+        }
+        self.close_next(window, cx);
+    }
+
+    fn close_next(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.asking = false;
+        if let Some(id) = self.closing.first().copied() {
+            // It's shown behind the question.
+            self.activate(id, window, cx);
+            let file = self.active_file_view(window, cx);
+            // One that's being saved closes after that.
+            self.asking = !file.is_some_and(|file| file.read(cx).is_saving());
+            if let Some(tab) = self.active_tab() {
+                self.asked_about = tab.title(cx);
+            }
+        }
+        cx.notify();
+    }
+
+    fn save_and_close(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.asking = false;
+        // Or the dialog would give it back to the first file it asked about, which may be gone.
+        self.focus_active(window, cx);
+        match self.active_file_view(window, cx) {
+            Some(file) => file.update(cx, |file, cx| file.save(window, cx)),
+            None => self.closing.clear(),
+        }
+        cx.notify();
+    }
+
+    fn close_saved(&mut self, id: PanelTabId, window: &mut Window, cx: &mut Context<Self>) {
+        if self.closing.first() == Some(&id) {
+            self.closing.remove(0);
+            self.change_tabs(window, cx, |this| this.remove_all(&[id]));
+            self.close_next(window, cx);
+        }
+    }
+
+    fn discard_and_close(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(id) = self.closing.first().copied() else {
             return;
         };
-        self.change_tabs(window, cx, |this| this.remove(ix));
+        let key = (self.tabs.iter().find(|tab| tab.id == id))
+            .and_then(|tab| Some(tab.file.as_ref()?.place.key()));
+        self.close_saved(id, window, cx);
+        // Once its view is gone, which would keep them.
+        if let Some(key) = key {
+            cx.defer(move |cx| {
+                Unsaved::global(cx).update(cx, |unsaved, cx| unsaved.discard(&key, cx));
+            });
+        }
+    }
+
+    fn keep_open(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.closing.clear();
+        if self.asking {
+            self.asking = false;
+            self.focus_active(window, cx);
+        }
+        cx.notify();
+    }
+
+    fn remove_all(&mut self, ids: &[PanelTabId]) {
+        for id in ids {
+            if let Some(ix) = self.index_of(*id) {
+                self.remove(ix);
+            }
+        }
     }
 
     fn remove(&mut self, ix: usize) {
@@ -446,22 +568,21 @@ impl RightSidebar {
     }
 
     pub fn close_others(&mut self, id: PanelTabId, window: &mut Window, cx: &mut Context<Self>) {
-        self.change_tabs(window, cx, |this| {
-            this.tabs.retain(|tab| tab.id == id);
-            this.active = (!this.tabs.is_empty()).then_some(0);
-        });
+        let others = self.tabs.iter().map(|tab| tab.id);
+        let others = others.filter(|other| *other != id).collect();
+        self.activate(id, window, cx);
+        self.close_all(others, window, cx);
     }
 
     pub fn close_to_right(&mut self, id: PanelTabId, window: &mut Window, cx: &mut Context<Self>) {
         let Some(ix) = self.index_of(id) else {
             return;
         };
-        self.change_tabs(window, cx, |this| {
-            this.tabs.truncate(ix + 1);
-            if this.active.is_some_and(|active| active > ix) {
-                this.active = Some(ix);
-            }
-        });
+        let right = self.tabs[ix + 1..].iter().map(|tab| tab.id).collect();
+        if self.active.is_some_and(|active| active > ix) {
+            self.activate(id, window, cx);
+        }
+        self.close_all(right, window, cx);
     }
 
     pub fn move_tab(&mut self, id: PanelTabId, to: usize, cx: &mut Context<Self>) {
@@ -554,16 +675,58 @@ impl Render for RightSidebar {
             .flex_col()
             .child(self.tab_strip(&this, &colors, cx))
             .child(div().flex_1().min_h_0().child(content))
+            .child(self.close_dialog(cx))
     }
 }
 
 impl RightSidebar {
+    fn close_dialog(&self, cx: &Context<Self>) -> impl IntoElement + use<> {
+        let this = cx.entity().downgrade();
+        Modal::new("file-close")
+            .open(self.asking)
+            .width(ModalWidth::Small)
+            .title(format!("Save “{}”?", self.asked_about))
+            .description("Your changes will be lost if you don’t save them.")
+            .footer(
+                div()
+                    .flex()
+                    .gap(px(8.))
+                    .child(
+                        Button::new("file-close-cancel")
+                            .label("Cancel")
+                            .variant(ButtonVariant::Ghost)
+                            .on_click(
+                                cx.listener(|this, _, window, cx| this.keep_open(window, cx)),
+                            ),
+                    )
+                    .child(
+                        Button::new("file-close-discard")
+                            .label("Don’t save")
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.discard_and_close(window, cx)
+                            })),
+                    )
+                    .child(
+                        Button::new("file-close-save")
+                            .label("Save")
+                            .variant(ButtonVariant::Accent)
+                            .on_click(
+                                cx.listener(|this, _, window, cx| this.save_and_close(window, cx)),
+                            ),
+                    ),
+            )
+            .on_dismiss(move |window, cx| {
+                this.update(cx, |this, cx| this.keep_open(window, cx)).ok();
+            })
+    }
+
     fn tab_strip(
         &self,
         this: &WeakEntity<Self>,
         colors: &ThemeColors,
-        cx: &App,
+        cx: &mut App,
     ) -> impl IntoElement + use<> {
+        let unsaved = Unsaved::global(cx).read(cx);
         let len = self.tabs.len();
         let mut tabs: Vec<AnyElement> = Vec::with_capacity(len * 2);
         for (ix, tab) in self.tabs.iter().enumerate() {
@@ -586,6 +749,7 @@ impl RightSidebar {
                     title: tab.title(cx),
                     place: tab.file.as_ref().map(|file| file.place.clone()),
                     active: self.active == Some(ix),
+                    unsaved: tab.is_unsaved(unsaved),
                     has_right: ix + 1 < len,
                     single: len == 1,
                     close_keys: match tab.kind {
@@ -689,6 +853,7 @@ struct TabInfo {
     title: SharedString,
     place: Option<FilePlace>,
     active: bool,
+    unsaved: bool,
     has_right: bool,
     single: bool,
     close_keys: Option<SharedString>,
@@ -784,6 +949,7 @@ fn tab_element(info: TabInfo, this: &WeakEntity<RightSidebar>, colors: &ThemeCol
         title,
         place,
         active,
+        unsaved,
         has_right,
         single,
         close_keys,
@@ -798,6 +964,7 @@ fn tab_element(info: TabInfo, this: &WeakEntity<RightSidebar>, colors: &ThemeCol
     };
     let hover = colors.hover;
     let close_hover = colors.border;
+    let unsaved_dot = colors.text.opacity(0.7);
 
     let tab = div()
         .id(("right-tab", key))
@@ -859,14 +1026,32 @@ fn tab_element(info: TabInfo, this: &WeakEntity<RightSidebar>, colors: &ThemeCol
                 .justify_center()
                 .rounded(px(4.))
                 .hover(move |style| style.bg(close_hover))
-                .child(
-                    Icon::new(IconName::WindowClose)
-                        .icon_size(IconSize::XSmall)
-                        .color(Color::Muted),
-                )
-                .when(!active, |el| {
-                    el.invisible().group_hover(group, |style| style.visible())
+                .relative()
+                // Until the tab is pointed at, when it's the button again.
+                .when(unsaved, |el| {
+                    let dot = div().size(px(7.)).rounded_full().bg(unsaved_dot);
+                    el.child(
+                        (div()
+                            .absolute()
+                            .inset_0()
+                            .flex()
+                            .items_center()
+                            .justify_center())
+                        .group_hover(group.clone(), |style| style.invisible())
+                        .child(dot),
+                    )
                 })
+                .child(
+                    div()
+                        .when(!active || unsaved, |el| {
+                            el.invisible().group_hover(group, |style| style.visible())
+                        })
+                        .child(
+                            Icon::new(IconName::WindowClose)
+                                .icon_size(IconSize::XSmall)
+                                .color(Color::Muted),
+                        ),
+                )
                 .on_click({
                     let this = this.clone();
                     move |_, window, cx| {
@@ -926,11 +1111,11 @@ fn tab_element(info: TabInfo, this: &WeakEntity<RightSidebar>, colors: &ThemeCol
 #[cfg(test)]
 mod tests {
     use gpui::{TestAppContext, VisualTestContext, size};
-    use protocol::{ClientMessage, HostMessage, HostState, ProjectId, ThreadId};
+    use protocol::{ClientMessage, HostMessage, HostState, ProjectId, Reply, ThreadId};
     use settings::DeviceSettings;
 
     use super::*;
-    use crate::fake_host::{self, Connections};
+    use crate::fake_host::{self, Connections, FakeConnection};
 
     struct Shell(Entity<RightSidebar>);
 
@@ -1110,6 +1295,169 @@ mod tests {
         assert_eq!(active, Some(2));
         let file = sidebar.read_with(cx, |sidebar, _| sidebar.active_file().cloned().unwrap());
         assert_eq!((file.root, file.path.as_str()), (root, "src/b.rs"));
+    }
+
+    // Reads get "a\n", and writes what `write` says.
+    fn answer(connection: &mut FakeConnection, write: Option<Option<&str>>) -> usize {
+        let mut written = 0;
+        while let Ok(message) = connection.received.try_recv() {
+            let ClientMessage::Request { id, command } = message else {
+                continue;
+            };
+            let version = Some("1".to_owned());
+            let reply = match command {
+                protocol::Command::ReadFile { .. } => Reply::File {
+                    size: 2,
+                    text: Some("a\n".into()),
+                    version,
+                },
+                protocol::Command::WriteFile { .. } => {
+                    written += 1;
+                    let Some(version) = write else { continue };
+                    Reply::Written {
+                        version: version.map(str::to_owned),
+                    }
+                }
+                _ => continue,
+            };
+            let result = Ok(reply);
+            (connection.host)
+                .try_send(HostMessage::Response { id, result })
+                .unwrap();
+        }
+        written
+    }
+
+    #[gpui::test]
+    fn closing_an_unsaved_file_asks_first(cx: &mut TestAppContext) {
+        let project = fake_host::project();
+        let root = FileRoot {
+            project_id: project.id,
+            thread_id: None,
+        };
+        let state = HostState {
+            projects: vec![project],
+            ..HostState::default()
+        };
+        let (sidebar, mut connections, cx) = setup_with(Some(state), DeviceSettings::default(), cx);
+        let mut connection = connections.try_recv().unwrap();
+        let mut edit = |path: &str, cx: &mut VisualTestContext| {
+            open(&sidebar, root, path, cx);
+            answer(&mut connection, None);
+            cx.run_until_parked();
+            cx.simulate_input("x");
+            cx.run_until_parked();
+        };
+        for path in ["a.rs", "b.rs", "c.rs"] {
+            edit(path, cx);
+        }
+        open(&sidebar, root, "same.rs", cx);
+        let asked = |cx: &mut VisualTestContext| {
+            cx.run_until_parked();
+            sidebar.read_with(cx, |this, _| {
+                this.asking.then(|| this.asked_about.to_string())
+            })
+        };
+        let unsaved = |path: &str, cx: &mut VisualTestContext| {
+            let key = FileKey {
+                host: cx.update(|_, cx| Client::local(cx).host_id()),
+                root,
+                path: path.into(),
+            };
+            cx.update(|_, cx| Unsaved::global(cx).read(cx).has(&key))
+        };
+        let close = if cfg!(target_os = "macos") {
+            "cmd-w"
+        } else {
+            "ctrl-w"
+        };
+
+        cx.simulate_keystrokes(close);
+        assert_eq!(tabs(&sidebar, cx).0[1..], ["a.rs", "b.rs", "c.rs"]);
+        assert_eq!(asked(cx), None);
+        cx.simulate_keystrokes(close);
+        assert_eq!(asked(cx).as_deref(), Some("c.rs"));
+        cx.simulate_keystrokes("escape");
+        assert_eq!(asked(cx), None);
+        assert_eq!(tabs(&sidebar, cx).0.len(), 4);
+
+        // The others one after another, those with nothing to lose at once.
+        sidebar.update_in(cx, |sidebar, window, cx| {
+            let last = sidebar.tabs[3].id;
+            sidebar.close_others(last, window, cx);
+        });
+        assert_eq!(asked(cx).as_deref(), Some("a.rs"));
+        assert_eq!(tabs(&sidebar, cx).0, ["a.rs", "b.rs", "c.rs"]);
+        sidebar.update_in(cx, |sidebar, window, cx| {
+            sidebar.discard_and_close(window, cx)
+        });
+        assert_eq!(asked(cx).as_deref(), Some("b.rs"));
+        assert!(!unsaved("a.rs", cx));
+
+        sidebar.update_in(cx, |sidebar, window, cx| sidebar.save_and_close(window, cx));
+        cx.run_until_parked();
+        assert_eq!(tabs(&sidebar, cx).0, ["b.rs", "c.rs"], "it's not saved yet");
+        assert_eq!(answer(&mut connection, Some(Some("2"))), 1);
+        assert_eq!(asked(cx), None);
+        assert_eq!(tabs(&sidebar, cx), (vec!["c.rs".into()], Some(0)));
+        assert!(!unsaved("b.rs", cx));
+
+        // One that's already being saved needs no question.
+        let save = if cfg!(target_os = "macos") {
+            "cmd-s"
+        } else {
+            "ctrl-s"
+        };
+        cx.simulate_keystrokes(&format!("{save} {close}"));
+        assert_eq!(asked(cx), None);
+        assert!(unsaved("c.rs", cx));
+        assert_eq!(answer(&mut connection, Some(Some("2"))), 1);
+        cx.run_until_parked();
+        assert!(tabs(&sidebar, cx).0.is_empty());
+        assert!(!unsaved("c.rs", cx));
+    }
+
+    #[gpui::test]
+    fn a_renamed_files_tab_and_edits_go_along(cx: &mut TestAppContext) {
+        let project = fake_host::project();
+        let root = FileRoot {
+            project_id: project.id,
+            thread_id: None,
+        };
+        let state = HostState {
+            projects: vec![project],
+            ..HostState::default()
+        };
+        let (sidebar, mut connections, cx) = setup_with(Some(state), DeviceSettings::default(), cx);
+        let mut connection = connections.try_recv().unwrap();
+        open(&sidebar, root, "src2/b.rs", cx);
+        open(&sidebar, root, "src/a.rs", cx);
+        answer(&mut connection, None);
+        cx.run_until_parked();
+        cx.simulate_input("x");
+        sidebar.update(cx, |sidebar, cx| {
+            let from = FilePlace {
+                path: "src".into(),
+                ..sidebar.active_file().cloned().unwrap()
+            };
+            sidebar.file_moved(&from, "lib", cx);
+        });
+        cx.run_until_parked();
+        cx.update(|_, cx| {
+            let unsaved = Unsaved::global(cx).read(cx);
+            let sidebar = sidebar.read(cx);
+            let files = sidebar.tabs.iter().filter_map(|tab| {
+                let path = tab.file.as_ref()?.place.path.as_str();
+                Some((path, tab.is_unsaved(unsaved)))
+            });
+            assert_eq!(
+                files.collect::<Vec<_>>(),
+                [("src2/b.rs", false), ("lib/a.rs", true)]
+            );
+            let saved = &cx.device_settings().workbench.right_files;
+            assert_eq!(saved[1].path, "lib/a.rs");
+        });
+        assert_eq!(shown(&sidebar, cx), [true, true]);
     }
 
     #[gpui::test]

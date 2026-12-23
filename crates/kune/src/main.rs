@@ -75,6 +75,7 @@ fn main() {
             app_shell::init(cx);
             thread_view::init(cx);
             thread_view::init_drafts(cx);
+            file_view::init_unsaved(cx);
             match predecessor {
                 Some(predecessor) => restart::take_over(predecessor, cx),
                 None => {

@@ -49,6 +49,7 @@ All paths come from [`paths`](crates/paths.md). The home folder is `~/.kune` (`~
 | `settings.json` | `settings`: `SyncedSettings` | Preferences that would follow the account |
 | `device.json` | `settings`: `DeviceSettings` | This device's window, tabs, layout, CLI paths |
 | `drafts.json` | `thread_view/src/drafts.rs` | Unsent messages |
+| `unsaved.json` | `file_view/src/unsaved.rs` | Edits to files that aren't saved |
 | `account.json` | `account/src/store.rs` | Who's signed in |
 | `identity/device.json`, `identity/device.key` | `identity` | Device ID and name; the private key on macOS, elsewhere only its fallback |
 | `identity/refresh-token` | `account/src/store.rs` | The account's refresh token, on macOS only |
@@ -132,6 +133,12 @@ Kune's own tools ask the same way with no harness involved: `host/src/mcp_backen
 2. `WorkspaceEvent::OpenFile` → `app_shell/src/workbench.rs: Workbench::open_file` shows the right sidebar → `RightSidebar::open_file` goes to the file's tab, or makes one with a `FileView`.
 3. `file_view/src/view.rs: load` → `Client::read_file` → `host/src/files.rs: read`.
 4. The view's `FileWatch` says when the file changes, and it loads again.
+
+### Saving a file
+
+1. `file_view/src/edit.rs: save` → `Client::write_file` with the version the file was read with → `host/src/files.rs: write`, which writes only over that version.
+2. If the file is another by now, nothing is written: the view loads it, merges the two and saves again, or asks. [How it merges](crates/file_view.md#how-it-works).
+3. `FileViewEvent::Saved` or `SaveFailed` tells `RightSidebar`, which may be waiting to close the tab.
 
 ### Adding a file to the chat
 

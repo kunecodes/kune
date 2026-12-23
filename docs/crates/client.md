@@ -10,7 +10,7 @@ The only layer between the GPUI views and the hosts: handshake, reconnects, requ
 | `src/hosts.rs` | `init`, the `Hosts` global, `ThreadRef`, `ProjectRef` |
 | `src/host_store.rs` | `HostStore`: projects, threads, harnesses. `HostStoreEvent`, `ProjectThreads` |
 | `src/thread_store.rs` | `ThreadStore`: one thread's timeline, approvals, usage. `ThreadStoreEvent`, `SubagentChange` |
-| `src/files.rs` | `FileWatch` with its `FilesChanged` event; `FileMatches`; `FileText` |
+| `src/files.rs` | `FileWatch` with its `FilesChanged` event; `FileMatches`; `FileText`, whose `version` is what `write_file` needs |
 | `src/file_links.rs` | `FilePlace`, the file and line in a root that a link in a message (`of_link`), one in a file (`of_document_link`) or a tool's path (`of_path`) means. `None` for anything outside, which can't be opened. `CodePath`: what inline code would name if it's a path. `split_mention`: a pill's path and lines. `under`: a path relative to a root |
 | `src/git.rs` | `GitWatch`: the branch checked out in a root; `Branches` |
 | `src/terminal.rs` | `Terminal`: a shell on the host. `TerminalEvent` |

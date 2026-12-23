@@ -47,6 +47,7 @@ async fn hand_over(window: WindowHandle<AppShell>, swapped: Swapped, cx: &mut As
     let host = cx.update(|cx| {
         settings::flush(cx);
         thread_view::flush_drafts(cx);
+        file_view::flush_unsaved(cx);
         if let Some(devices) = devices::Devices::try_global(cx) {
             devices.update(cx, |devices, cx| devices.close(cx));
         }

@@ -215,7 +215,7 @@ fn golden_client_messages() {
         },
         json!({
             "type": "hello",
-            "version": { "major": 0, "minor": 48 },
+            "version": { "major": 0, "minor": 49 },
             "device_id": ID_1,
             "client_name": "MacBook",
             "client_version": "0.1.0",
@@ -440,15 +440,45 @@ fn golden_client_messages() {
         Reply::File {
             size: 3,
             text: Some("hi\n".into()),
+            version: Some("v1".into()),
         },
-        json!({ "type": "file", "size": 3, "text": "hi\n" }),
+        json!({ "type": "file", "size": 3, "text": "hi\n", "version": "v1" }),
     );
     golden(
         Reply::File {
             size: 9,
             text: None,
+            version: None,
         },
         json!({ "type": "file", "size": 9 }),
+    );
+    golden(
+        Command::WriteFile {
+            root: FileRoot {
+                project_id: PROJECT,
+                thread_id: None,
+            },
+            path: "src/lib.rs".into(),
+            text: "hi\n".into(),
+            version: Some("v1".into()),
+        },
+        json!({
+            "type": "write_file",
+            "root": { "project_id": ID_2 },
+            "path": "src/lib.rs",
+            "text": "hi\n",
+            "version": "v1",
+        }),
+    );
+    golden(
+        Reply::Written {
+            version: Some("v2".into()),
+        },
+        json!({ "type": "written", "version": "v2" }),
+    );
+    golden(
+        Reply::Written { version: None },
+        json!({ "type": "written" }),
     );
     golden(
         Command::GetImage {
@@ -594,7 +624,7 @@ fn golden_host_messages() {
         },
         json!({
             "type": "welcome",
-            "version": { "major": 0, "minor": 48 },
+            "version": { "major": 0, "minor": 49 },
             "host_id": ID_2,
             "host_name": "Studio",
             "host_version": "0.1.0",

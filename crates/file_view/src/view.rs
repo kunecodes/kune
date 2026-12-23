@@ -2,12 +2,14 @@ use std::{ops::Range, path::PathBuf, sync::Arc};
 
 use client::{Client, ClientError, FilePlace, FileText, FileWatch, FilesChanged, LinkedImage};
 use gpui::{
-    AnyElement, App, AppContext, ClipboardItem, Context, Entity, EventEmitter, FocusHandle,
+    Action, AnyElement, App, AppContext, ClipboardItem, Context, Entity, EventEmitter, FocusHandle,
     Focusable, InteractiveElement, IntoElement, ObjectFit, ParentElement, Pixels, Render,
     SharedString, Styled, StyledImage, Subscription, Task, Window, div, img, point,
     prelude::FluentBuilder, px,
 };
-use gpui_base::input::{DiagnosticColors, Editor, EditorState, InputEditorStyle, RopeExt};
+use gpui_base::input::{
+    Cut, DiagnosticColors, Editor, EditorState, InputEditorStyle, InputEvent, Paste, RopeExt,
+};
 use protocol::{ErrorCode, FileRoot, LineRange, MAX_FILE_TEXT};
 use theme::ActiveTheme;
 use ui::{
@@ -16,8 +18,9 @@ use ui::{
 };
 
 use crate::{
-    AddToChat, CONTEXT, Find, FindNext, FindPrevious, TogglePreview,
+    AddToChat, CONTEXT, FileKey, Find, FindNext, FindPrevious, Replace, Save, TogglePreview,
     change::{changes, moved},
+    edit::{OnDisk, Trouble},
     gutter::Marks,
     highlighter::{SyntaxHighlighter, ThemeStyles},
     preview::{Preview, PreviewEvent},
@@ -38,7 +41,7 @@ pub(crate) enum Content {
 }
 
 enum Loaded {
-    Text(String),
+    Text(OnDisk),
     Image(LinkedImage),
     Failed(ClientError),
     NotText { size: u64 },
@@ -49,30 +52,43 @@ pub enum FileViewEvent {
     AddToChat(Option<LineRange>),
     // A link in a preview was clicked.
     Open(FilePlace),
+    // How each `FileView::save` ends.
+    Saved,
+    SaveFailed,
 }
 
 impl EventEmitter<FileViewEvent> for FileView {}
 
 pub struct FileView {
-    client: Client,
-    root: FileRoot,
-    path: String,
+    pub(crate) client: Client,
+    pub(crate) key: FileKey,
     pub(crate) editor: Entity<EditorState>,
     pub(crate) marks: Entity<Marks>,
     pub(crate) content: Content,
     // Of a Markdown file.
     pub(crate) preview: Option<Entity<Preview>>,
     // Whether that shows instead of the text.
-    previewing: bool,
+    pub(crate) previewing: bool,
+    // It gets edits once it shows.
+    pub(crate) preview_behind: bool,
+    pub(crate) on_disk: Option<OnDisk>,
+    pub(crate) unsaved: bool,
+    pub(crate) trouble: Option<Trouble>,
+    pub(crate) saving: Option<Task<()>>,
+    // Asked for during a save, and once what's on the disk is known.
+    pub(crate) save_again: bool,
+    pub(crate) save_once_loaded: bool,
     // To go to once there's text.
     line: Option<u32>,
     search: Entity<TextInput>,
     pub(crate) searching: bool,
+    replacement: Entity<TextInput>,
+    replacing: bool,
     // A match that may still be out of view sideways.
     reveal: Option<Range<usize>>,
-    loading: Option<Task<()>>,
-    // It changed while it was being loaded.
-    stale: bool,
+    pub(crate) loading: Option<Task<()>>,
+    // It changed while it was being loaded or saved.
+    pub(crate) stale: bool,
     focus_handle: FocusHandle,
     _watch: Entity<FileWatch>,
     _subscriptions: Vec<Subscription>,
@@ -102,6 +118,11 @@ impl FileView {
                 .placeholder("Find")
                 .size(InputSize::Small)
         });
+        let replacement = cx.new(|cx| {
+            TextInput::new(window, cx)
+                .placeholder("Replace with")
+                .size(InputSize::Small)
+        });
         let marks = cx.new(|cx| Marks::new(client.clone(), root, path.clone(), editor.clone(), cx));
         let scrollbars = scrollbar::renderer(&editor, &marks);
         editor.update(cx, |editor, _| {
@@ -116,12 +137,22 @@ impl FileView {
                 this.searching &= editor.read(cx).search_session().is_active();
                 cx.notify();
             }),
+            cx.subscribe(&editor, |this, _, event, cx| {
+                if let InputEvent::Change = event {
+                    this.edited(cx);
+                }
+            }),
             cx.subscribe(&search, Self::on_search_event),
+            cx.subscribe_in(&replacement, window, |this, _, event, window, cx| {
+                if let TextInputEvent::Submitted = event {
+                    this.replace_match(window, cx);
+                }
+            }),
             cx.subscribe_in(
                 &watch,
                 window,
                 |this, _, event: &FilesChanged, window, cx| {
-                    if event.rescan || event.paths.iter().any(|path| holds(path, &this.path)) {
+                    if event.rescan || event.paths.iter().any(|path| holds(path, &this.key.path)) {
                         this.load(window, cx);
                     }
                     if event.rescan {
@@ -131,24 +162,39 @@ impl FileView {
             ),
         ];
         if let Some(preview) = &preview {
-            _subscriptions.push(cx.subscribe(preview, |this, _, event, cx| match event {
-                PreviewEvent::AddToChat => this.add_to_chat(cx),
-                PreviewEvent::Open(place) => cx.emit(FileViewEvent::Open(place.clone())),
-            }));
+            let subscription =
+                cx.subscribe_in(preview, window, |this, _, event, window, cx| match event {
+                    PreviewEvent::AddToChat => this.add_to_chat(window, cx),
+                    PreviewEvent::Open(place) => cx.emit(FileViewEvent::Open(place.clone())),
+                });
+            _subscriptions.push(subscription);
         }
-        let mut this = Self {
-            client,
+        let key = FileKey {
+            host: client.host_id(),
             root,
             path,
+        };
+        let mut this = Self {
+            client,
+            key,
             editor,
             marks,
             content: Content::Loading,
             // A line is one of the source.
             previewing: preview.is_some() && line.is_none(),
             preview,
-            line,
+            preview_behind: false,
+            on_disk: None,
+            unsaved: false,
+            trouble: None,
+            saving: None,
+            save_again: false,
+            save_once_loaded: false,
+            line: None,
             search,
             searching: false,
+            replacement,
+            replacing: false,
             reveal: None,
             loading: None,
             stale: false,
@@ -156,6 +202,10 @@ impl FileView {
             _watch: watch,
             _subscriptions,
         };
+        this.restore_unsaved(window, cx);
+        if let Some(line) = line {
+            this.go_to_line(line, cx);
+        }
         this.load(window, cx);
         this
     }
@@ -179,22 +229,26 @@ impl FileView {
         });
     }
 
-    fn load(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.loading.is_some() {
+    pub(crate) fn load(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.loading.is_some() || self.saving.is_some() {
             self.stale = true;
             return;
         }
         self.stale = false;
-        let read = self.client.read_file(self.root, self.path.clone(), cx);
+        let read = (self.client).read_file(self.key.root, self.key.path.clone(), cx);
         self.loading = Some(cx.spawn_in(window, async move |this, cx| {
             let loaded = match read.await {
                 Ok(FileText {
-                    text: Some(text), ..
-                }) => Loaded::Text(text),
-                Ok(FileText { size, text: None }) => {
+                    text: Some(text),
+                    version,
+                    ..
+                }) => Loaded::Text(OnDisk::new(text, version)),
+                Ok(FileText {
+                    size, text: None, ..
+                }) => {
                     let image = this.update(cx, |this, cx| {
-                        is_image(&this.path)
-                            .then(|| (this.client).linked_image(this.root, this.path.clone(), cx))
+                        let FileKey { root, path, .. } = &this.key;
+                        is_image(path).then(|| (this.client).linked_image(*root, path.clone(), cx))
                     });
                     match image {
                         Ok(Some(image)) => match image.await {
@@ -214,24 +268,36 @@ impl FileView {
     fn loaded(&mut self, loaded: Loaded, window: &mut Window, cx: &mut Context<Self>) {
         let focused = self.focus_handle(cx).is_focused(window);
         match loaded {
-            Loaded::Text(text) => {
-                let text = text.replace("\r\n", "\n");
-                self.set_text(&text, window, cx);
-                self.marks.update(cx, |marks, cx| marks.text_changed(cx));
-                if let Some(preview) = &self.preview {
-                    preview.update(cx, |preview, cx| preview.set_text(text, cx));
-                }
+            Loaded::Text(disk) => {
+                self.disk_changed(disk, window, cx);
                 self.content = Content::Text;
                 if let Some(line) = self.line.take() {
                     self.go_to_line(line, cx);
                 }
+            }
+            Loaded::Failed(ClientError::Command(error))
+                if self.unsaved && error.code == ErrorCode::NotFound =>
+            {
+                self.trouble = Some(Trouble::Gone);
+            }
+            Loaded::Image(_) | Loaded::NotText { .. } if self.unsaved => {
+                self.trouble = Some(Trouble::Failed("the file isn't text anymore".into()));
             }
             Loaded::Image(image) => self.content = Content::Image(image),
             Loaded::NotText { size } => self.content = Content::NotText(size),
             // Out of reach for now; what's shown is still the best there is. A reconnect loads it
             // again.
             Loaded::Failed(ClientError::Disconnected | ClientError::Timeout)
-                if matches!(self.content, Content::Text | Content::Image(_)) => {}
+                if matches!(self.content, Content::Text | Content::Image(_)) =>
+            {
+                if self.save_once_loaded {
+                    let why = "not connected to this device".into();
+                    self.trouble = Some(Trouble::Failed(why));
+                }
+            }
+            Loaded::Failed(error) if self.unsaved => {
+                self.trouble = Some(Trouble::Failed(failure(error)));
+            }
             Loaded::Failed(error) => self.content = Content::Failed(failure(error)),
         }
         if focused {
@@ -240,19 +306,16 @@ impl FileView {
         cx.notify();
         // The last thing here: it drops the task this runs in.
         self.loading = None;
-        if self.stale {
-            self.load(window, cx);
+        match self.stale {
+            true => self.load(window, cx),
+            false => self.save_after_load(window, cx),
         }
     }
 
     // Only what differs is replaced, so the place in it, the selection and the colors stay.
-    fn set_text(&mut self, text: &str, window: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn set_text(&mut self, text: &str, window: &mut Window, cx: &mut Context<Self>) {
         self.editor.update(cx, |editor, cx| {
             let old = editor.text().to_string();
-            if old.is_empty() {
-                editor.set_value(text.to_owned(), window, cx);
-                return;
-            }
             let changes = changes(&old, text);
             if changes.is_empty() {
                 return;
@@ -264,6 +327,7 @@ impl FileView {
             let first = first.min(editor.text().lines_len() - 1);
             let first_start = moved(&changes, editor.text().line_start_offset(first));
 
+            editor.begin_undo_group();
             // From the last on, so the ones before stay where they are.
             for change in changes.iter().rev() {
                 editor.set_selected_range(change.old.clone(), cx);
@@ -272,6 +336,7 @@ impl FileView {
 
             let selection = moved(&changes, selection.start)..moved(&changes, selection.end);
             editor.set_selected_range_with_direction(selection, reversed, cx);
+            editor.end_undo_group();
             let row = editor.text().offset_to_point(first_start).row;
             scroll.y -= ROW * (row as f32 - first as f32);
             editor.set_scroll_offset(scroll, cx);
@@ -317,6 +382,8 @@ impl FileView {
             self.show_source(cx);
         } else {
             let line = (-self.editor.read(cx).scroll_offset().y / ROW).max(0.) as usize;
+            let preview = preview.clone();
+            self.update_preview(cx);
             preview.update(cx, |preview, cx| preview.show_line(line, cx));
             self.previewing = true;
             if self.searching {
@@ -337,8 +404,48 @@ impl FileView {
         self.previewing = false;
     }
 
+    fn is_editable(&self, cx: &App) -> bool {
+        self.editor.read(cx).is_editable()
+    }
+
+    fn find_and_replace(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.searching && self.replacing {
+            return window.focus(&self.replacement.focus_handle(cx), cx);
+        }
+        self.replacing = true;
+        self.find(window, cx);
+    }
+
+    fn replace_match(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let replacement = self.replacement.read(cx).value().clone();
+        self.editor.update(cx, |editor, cx| {
+            editor.replace_current_search_match(&replacement, window, cx);
+        });
+        let matcher = &self.editor.read(cx).search_session().matcher;
+        let next = matcher.matched_ranges();
+        self.reveal = next.get(matcher.current_match_index()).cloned();
+        cx.notify();
+    }
+
+    // The engine's own would go to the top of the file.
+    pub(crate) fn replace_matches(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let replacement = self.replacement.read(cx).value().clone();
+        let editor = self.editor.read(cx);
+        let matches = editor.search_session().matcher.matched_ranges();
+        if matches.is_empty() || !editor.is_editable() {
+            return;
+        }
+        let mut text = editor.text().to_string();
+        for range in matches.iter().rev() {
+            text.replace_range(range.clone(), &replacement);
+        }
+        self.set_text(&text, window, cx);
+        cx.notify();
+    }
+
     fn close_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.searching = false;
+        self.replacing = false;
         self.editor.update(cx, |editor, cx| editor.close_search(cx));
         window.focus(&self.focus_handle(cx), cx);
         cx.notify();
@@ -415,9 +522,9 @@ impl FileView {
             return None;
         }
         let store = self.client.host_store();
-        let folder = store.read(cx).folder(self.root)?.as_path().to_owned();
+        let folder = store.read(cx).folder(self.key.root)?.as_path().to_owned();
         Some(
-            self.path
+            (self.key.path)
                 .split('/')
                 .fold(folder, |path, name| path.join(name)),
         )
@@ -448,9 +555,13 @@ impl FileView {
         })
     }
 
-    fn add_to_chat(&mut self, cx: &mut Context<Self>) {
+    // The agent reads the file from the disk, so what's there has to be what's seen here.
+    fn add_to_chat(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if !matches!(self.content, Content::Loading | Content::Failed(_)) {
             cx.emit(FileViewEvent::AddToChat(self.selected_lines(cx)));
+            if self.unsaved {
+                self.save(window, cx);
+            }
         }
     }
 
@@ -470,22 +581,44 @@ impl FileView {
         let this = cx.entity().downgrade();
         let mut add = MenuItem::new(label)
             .icon(IconName::ChatRound)
-            .on_click(move |_, cx| {
-                this.update(cx, |this, cx| this.add_to_chat(cx)).ok();
+            .on_click(move |window, cx| {
+                this.update(cx, |this, cx| this.add_to_chat(window, cx))
+                    .ok();
             });
         if let Some(keys) = keymap::keys_for(&AddToChat, cx) {
             add = add.keybinding(keys_text(&keys));
         }
+        let editable = self.is_editable(cx);
+        // The engine's own, as with the shortcut.
+        let editing = |label: &'static str, keys: &str, action: &dyn Action| {
+            let (editor, action) = (self.editor.clone(), action.boxed_clone());
+            MenuItem::new(label)
+                .keybinding(keys_text(keys))
+                .on_click(move |window, cx| {
+                    let focus = editor.focus_handle(cx);
+                    window.focus(&focus, cx);
+                    focus.dispatch_action(action.as_ref(), window, cx);
+                })
+        };
         Menu::new()
+            .when(editable, |menu| {
+                menu.item(editing("Cut", "secondary-x", &Cut).disabled(selected.is_empty()))
+            })
             .item(
                 MenuItem::new("Copy")
-                    .icon(IconName::Copy)
                     .keybinding(keys_text("secondary-c"))
                     .disabled(selected.is_empty())
-                    .on_click(move |_, cx| {
-                        cx.write_to_clipboard(ClipboardItem::new_string(selected.clone()))
+                    .on_click({
+                        let selected = selected.clone();
+                        move |_, cx| {
+                            cx.write_to_clipboard(ClipboardItem::new_string(selected.clone()))
+                        }
                     }),
             )
+            .when(editable, |menu| {
+                menu.item(editing("Paste", "secondary-v", &Paste))
+            })
+            .separator()
             .item(add)
     }
 
@@ -508,14 +641,20 @@ impl FileView {
             .pr(px(6.))
             .child(
                 div().flex_1().min_w_0().pr(px(6.)).child(
-                    Text::new(self.path.clone())
+                    Text::new(self.key.path.clone())
                         .size(TextSize::Small)
                         .color(Color::Muted)
                         .truncate(true),
                 ),
             )
             .when(matches!(self.content, Content::Text), |el| {
-                el.when(self.preview.is_some(), |el| {
+                el.when(!self.is_editable(cx), |el| {
+                    let text = Text::new("Read-only")
+                        .size(TextSize::Small)
+                        .color(Color::Muted);
+                    el.child(div().flex_none().px(px(6.)).child(text))
+                })
+                .when(self.preview.is_some(), |el| {
                     el.child(self.preview_button(cx))
                 })
                 .child(
@@ -559,14 +698,22 @@ impl FileView {
             false => matcher.label(),
         };
         let none = matcher.is_empty();
-        div()
-            .flex_none()
-            .flex()
-            .items_center()
-            .gap(px(2.))
-            .pl(px(12.))
-            .pr(px(6.))
-            .pb(px(6.))
+        let row = || {
+            div()
+                .flex_none()
+                .flex()
+                .items_center()
+                .gap(px(2.))
+                .pl(px(12.))
+                .pr(px(6.))
+                .pb(px(6.))
+        };
+        let editable = editor.is_editable();
+        let mut replace = Tooltip::new("Replace").side(Side::Bottom);
+        if let Some(keys) = keymap::keys_for(&Replace, cx) {
+            replace = replace.keybinding(keys_text(&keys));
+        }
+        let find = row()
             .child(div().flex_1().min_w_0().child(self.search.clone()))
             .child(
                 div()
@@ -584,10 +731,48 @@ impl FileView {
                     .disabled(none)
                     .on_click(cx.listener(|this, _, _, cx| this.go_to_match(true, cx))),
             )
+            .when(editable, |el| {
+                el.child(
+                    button("file-replace", IconName::Pen)
+                        .selected(self.replacing)
+                        .with_tooltip(replace)
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            this.replacing = !this.replacing;
+                            let input = match this.replacing {
+                                true => &this.replacement,
+                                false => &this.search,
+                            };
+                            window.focus(&input.focus_handle(cx), cx);
+                            cx.notify();
+                        })),
+                )
+            })
             .child(
                 button("file-find-close", IconName::WindowClose)
                     .on_click(cx.listener(|this, _, window, cx| this.close_search(window, cx))),
-            )
+            );
+        let action = |id: &'static str, label: &'static str| {
+            Button::new(id)
+                .label(label)
+                .variant(ButtonVariant::Ghost)
+                .size(ButtonSize::XSmall)
+                .disabled(none)
+        };
+        div()
+            .flex_none()
+            .child(find)
+            .when(self.replacing && editable, |el| {
+                el.child(
+                    row()
+                        .child(div().flex_1().min_w_0().child(self.replacement.clone()))
+                        .child(action("file-replace-one", "Replace").on_click(
+                            cx.listener(|this, _, window, cx| this.replace_match(window, cx)),
+                        ))
+                        .child(action("file-replace-all", "All").on_click(
+                            cx.listener(|this, _, window, cx| this.replace_matches(window, cx)),
+                        )),
+                )
+            })
     }
 
     fn editor_style(&self, cx: &App) -> InputEditorStyle {
@@ -693,7 +878,11 @@ impl Render for FileView {
         div()
             .key_context(CONTEXT)
             .track_focus(&self.focus_handle)
-            .on_action(cx.listener(|this, _: &AddToChat, _, cx| this.add_to_chat(cx)))
+            .on_action(cx.listener(|this, _: &AddToChat, window, cx| this.add_to_chat(window, cx)))
+            .on_action(cx.listener(|this, _: &Save, window, cx| this.save(window, cx)))
+            .on_action(
+                cx.listener(|this, _: &Replace, window, cx| this.find_and_replace(window, cx)),
+            )
             .on_action(cx.listener(|this, _: &Find, window, cx| this.find(window, cx)))
             .on_action(cx.listener(|this, _: &FindNext, _, cx| this.go_to_match(true, cx)))
             .on_action(cx.listener(|this, _: &FindPrevious, _, cx| this.go_to_match(false, cx)))
@@ -704,6 +893,7 @@ impl Render for FileView {
             .flex()
             .flex_col()
             .child(self.header(cx))
+            .children(self.trouble_bar(cx))
             .when(searching, |el| {
                 el.on_key_down(cx.listener(|this, event: &gpui::KeyDownEvent, window, cx| {
                     if event.keystroke.key == "escape" {
@@ -734,7 +924,7 @@ fn extension(path: &str) -> Option<&str> {
 }
 
 // `Makefile` and `.bashrc` are known by their names.
-fn language(path: &str) -> &str {
+pub(crate) fn language(path: &str) -> &str {
     extension(path).unwrap_or(name(path))
 }
 

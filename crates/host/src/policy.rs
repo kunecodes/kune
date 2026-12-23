@@ -66,6 +66,7 @@ pub(crate) fn check(caller: Caller, command: &Command) -> Result<(), HostError> 
         | Command::ListDirectory { .. }
         | Command::ReadFile { .. }
         | Command::ReadCommitted { .. }
+        | Command::WriteFile { .. }
         | Command::SearchFiles { .. }
         | Command::FindFiles { .. }
         | Command::CreateEntry { .. }
@@ -271,6 +272,12 @@ mod tests {
             Command::ReadCommitted {
                 root,
                 path: "lib.rs".into(),
+            },
+            Command::WriteFile {
+                root,
+                path: "lib.rs".into(),
+                text: String::new(),
+                version: None,
             },
             Command::SearchFiles {
                 root,

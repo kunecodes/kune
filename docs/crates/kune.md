@@ -29,14 +29,14 @@ Then inside `run`:
 3. `local_host::init`, which sets the `Hosts` global that views and `devices` use. If it fails, the app quits.
 4. `theme`, `ui`, `link_preview`, then `command_palette` and `sidebar`, which bind keys. The palette's bindings must come after `ui::init`'s: at the same depth the later one wins.
 5. `keymap::init`, then `account::init`, then `devices::init`, which needs `Account`, `Hosts` and `remote_callers`. If `devices::init` fails, the app runs without remote access, so use `Devices::try_global`.
-6. `updater::init`, before the window: the shell observes it. `app_shell::init` and `thread_view::init`, which register their commands with [`keymap`](keymap.md). `thread_view::init_drafts` must run before the window opens: `Drafts::global` otherwise makes a store that's never saved.
+6. `updater::init`, before the window: the shell observes it. `app_shell::init` and `thread_view::init`, which register their commands with [`keymap`](keymap.md). `thread_view::init_drafts` and `file_view::init_unsaved` must run before the window opens: `Drafts::global` and `Unsaved::global` otherwise make a store that's never saved.
 7. `open_window`, with `AppShell::new` as the root view, or `restart::take_over`, which opens it when the old version says where.
 
 ## Restarting into an update
 
 What the two processes tell each other is in [`updater`](updater.md#how-it-works). At `UpdaterEvent::Restart` the new version is in place on disk, and `hand_over` in the old process:
 
-1. Folds the window, and once its contents have faded, saves settings and drafts and closes the relay link.
+1. Folds the window, and once its contents have faded, saves settings, drafts and unsaved edits and closes the relay link.
 2. `Host::stop_threads_for_update`, which marks the working threads, then `Host::shutdown`: two hosts can't share a database. Copies the database.
 3. `pass`: starts the new process, waits for `Ready`, lets the mark finish its lap, tells it where the window is, waits for `Shown`, and quits.
 

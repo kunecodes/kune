@@ -17,6 +17,7 @@ assets = { path = "../assets" }
 client = { path = "../client" }
 command_palette = { path = "../command_palette" }
 devices = { path = "../devices" }
+file_view = { path = "../file_view" }
 host = { path = "../host" }
 identity = { path = "../identity" }
 keymap = { path = "../keymap" }

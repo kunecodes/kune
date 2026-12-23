@@ -272,6 +272,15 @@ pub enum Command {
         root: FileRoot,
         path: String,
     },
+    // Added in 0.49. Writes the file's text, in the encoding it has, but only over `version`, which
+    // `File` or `Written` came with. Without one it's a new file, and its folders are made too.
+    WriteFile {
+        root: FileRoot,
+        path: String,
+        text: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        version: Option<String>,
+    },
     // Added in 0.48. The same file as git has it in the last commit.
     ReadCommitted {
         root: FileRoot,
@@ -414,6 +423,16 @@ pub enum Reply {
         // `None` if it isn't text or is larger than `MAX_FILE_TEXT`.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         text: Option<String>,
+        // Added in 0.49. What's on the disk now, to write over it. `None` if that can't be done:
+        // it's write-protected, or not all of it is valid text, which writing would lose.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        version: Option<String>,
+    },
+    // Added in 0.49. The version there is now, or `None` if nothing was written: it's another
+    // file by now than the one the client had.
+    Written {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        version: Option<String>,
     },
     // `None` if there's nothing to compare the file with: it isn't in the last commit or not in
     // git at all, or what's there isn't text or too large.

@@ -16,6 +16,8 @@ pub struct FileText {
     pub size: u64,
     // `None` if it isn't text, or too large to send.
     pub text: Option<String>,
+    // What `Client::write_file` writes over, `None` if it can't.
+    pub version: Option<String>,
 }
 
 // From `Client::watch_files`: emits `FilesChanged` whenever the host reports changes, and a

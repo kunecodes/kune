@@ -1,13 +1,16 @@
 use std::{
     collections::HashSet,
     fs,
-    io::{self, Read},
+    io::{self, Read, Seek, Write},
     path::{Component, Path, PathBuf},
+    sync::{Mutex, PoisonError},
     time::{Duration, Instant},
 };
 
+use base64::{Engine, prelude::BASE64_STANDARD};
 use notify::{EventKind, RecommendedWatcher, RecursiveMode, Watcher, event::ModifyKind};
 use protocol::{DirEntry, FileMatch, FileRoot, HostMessage, MAX_FILE_TEXT, Reply};
+use sha2::{Digest, Sha256};
 use tokio::{sync::mpsc, task::JoinHandle};
 
 use crate::{HostError, shared::Shared};
@@ -87,7 +90,86 @@ pub(crate) fn read(root: &Path, path: &str) -> Result<Reply, HostError> {
         true => decode(&bytes),
         false => None,
     };
-    Ok(Reply::File { size, text })
+    let version = (text.as_ref())
+        .filter(|_| !metadata.permissions().readonly())
+        .filter(|text| Encoding::of(&bytes).encode(text) == bytes)
+        .map(|_| version(&bytes));
+    Ok(Reply::File {
+        size,
+        text,
+        version,
+    })
+}
+
+pub(crate) fn write(
+    root: &Path,
+    path: &str,
+    text: &str,
+    over: Option<&str>,
+) -> Result<Reply, HostError> {
+    // Two clients with the same version can't both write over it.
+    static WRITING: Mutex<()> = Mutex::new(());
+    let _writing = WRITING.lock().unwrap_or_else(PoisonError::into_inner);
+
+    let changed = Ok(Reply::Written { version: None });
+    let encoded = |encoding: Encoding| {
+        let bytes = encoding.encode(text);
+        if bytes.len() as u64 > MAX_FILE_TEXT {
+            return Err(HostError::InvalidRequest(
+                "the file would be too large".into(),
+            ));
+        }
+        if decode(&bytes).as_deref() != Some(text) {
+            return Err(HostError::InvalidRequest(
+                "the file wouldn't be text anymore".into(),
+            ));
+        }
+        Ok(bytes)
+    };
+    let (target, mut file, old, new) = match over {
+        Some(over) => {
+            let target = join(root, path)?;
+            inside(root, &target)?;
+            let failed = |error| io_error(&target, error);
+            // Written in place, so its permissions and links to it stay.
+            let mut file = (fs::OpenOptions::new().read(true).write(true))
+                .open(&target)
+                .map_err(failed)?;
+            let mut old = Vec::new();
+            (&mut file)
+                .take(MAX_FILE_TEXT + 1)
+                .read_to_end(&mut old)
+                .map_err(failed)?;
+            if version(&old) != over {
+                return changed;
+            }
+            let new = encoded(Encoding::of(&old))?;
+            (target, file, old, new)
+        }
+        None => {
+            let target = new_entry(root, path)?;
+            let new = encoded(Encoding::Utf8)?;
+            match create_file(&target) {
+                Ok(file) => (target, file, Vec::new(), new),
+                Err(error) if error.kind() == io::ErrorKind::AlreadyExists => return changed,
+                Err(error) => return Err(io_error(&target, error)),
+            }
+        }
+    };
+    if new != old {
+        file.rewind()
+            .and_then(|()| file.write_all(&new))
+            .and_then(|()| file.set_len(new.len() as u64))
+            .and_then(|()| file.sync_data())
+            .map_err(|error| io_error(&target, error))?;
+    }
+    Ok(Reply::Written {
+        version: Some(version(&new)),
+    })
+}
+
+fn version(bytes: &[u8]) -> String {
+    BASE64_STANDARD.encode(Sha256::digest(bytes))
 }
 
 pub(crate) async fn committed(root: &Path, path: &str) -> Result<Reply, HostError> {
@@ -119,24 +201,63 @@ pub(crate) async fn committed(root: &Path, path: &str) -> Result<Reply, HostErro
     Ok(Reply::Committed { text })
 }
 
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Encoding {
+    Utf8,
+    Utf8WithBom,
+    Utf16Le,
+    Utf16Be,
+}
+
+impl Encoding {
+    fn of(bytes: &[u8]) -> Self {
+        match bytes {
+            [0xff, 0xfe, ..] => Self::Utf16Le,
+            [0xfe, 0xff, ..] => Self::Utf16Be,
+            [0xef, 0xbb, 0xbf, ..] => Self::Utf8WithBom,
+            _ => Self::Utf8,
+        }
+    }
+
+    fn bom(self) -> &'static [u8] {
+        match self {
+            Self::Utf8 => b"",
+            Self::Utf8WithBom => b"\xef\xbb\xbf",
+            Self::Utf16Le => b"\xff\xfe",
+            Self::Utf16Be => b"\xfe\xff",
+        }
+    }
+
+    fn encode(self, text: &str) -> Vec<u8> {
+        let mut bytes = self.bom().to_vec();
+        match self {
+            Self::Utf8 | Self::Utf8WithBom => bytes.extend(text.as_bytes()),
+            Self::Utf16Le => bytes.extend(text.encode_utf16().flat_map(u16::to_le_bytes)),
+            Self::Utf16Be => bytes.extend(text.encode_utf16().flat_map(u16::to_be_bytes)),
+        }
+        bytes
+    }
+}
+
 // `None` for what isn't text. Bytes that aren't valid in it become `U+FFFD`.
 fn decode(bytes: &[u8]) -> Option<String> {
-    let utf16 = |bytes: &[u8], unit: fn([u8; 2]) -> u16| {
+    let encoding = Encoding::of(bytes);
+    let bytes = &bytes[encoding.bom().len()..];
+    let utf16 = |unit: fn([u8; 2]) -> u16| {
         let units: Vec<u16> = (bytes.as_chunks().0.iter())
             .map(|pair| unit(*pair))
             .collect();
-        String::from_utf16_lossy(&units)
+        Some(String::from_utf16_lossy(&units))
     };
-    match bytes {
-        [0xff, 0xfe, rest @ ..] => return Some(utf16(rest, u16::from_le_bytes)),
-        [0xfe, 0xff, rest @ ..] => return Some(utf16(rest, u16::from_be_bytes)),
-        _ => {}
+    match encoding {
+        Encoding::Utf16Le => return utf16(u16::from_le_bytes),
+        Encoding::Utf16Be => return utf16(u16::from_be_bytes),
+        Encoding::Utf8 | Encoding::Utf8WithBom => {}
     }
     let control = |byte: &&u8| matches!(byte, 0..=8 | 14..=26 | 28..=31);
     if bytes.contains(&0) || bytes.iter().filter(control).count() > bytes.len() / 10 {
         return None;
     }
-    let bytes = bytes.strip_prefix(b"\xef\xbb\xbf").unwrap_or(bytes);
     Some(String::from_utf8_lossy(bytes).into_owned())
 }
 
@@ -185,24 +306,26 @@ fn file_at(root: &Path, path: &str) -> Option<String> {
     })
 }
 
-pub(crate) fn create(root: &Path, path: &str, directory: bool) -> Result<Reply, HostError> {
+// One that may not be there yet, nor the folders it's in.
+fn new_entry(root: &Path, path: &str) -> Result<PathBuf, HostError> {
     let target = entry(root, path)?;
     let existing = (target.ancestors())
         .find(|dir| fs::symlink_metadata(dir).is_ok())
         .unwrap_or(root);
     inside(root, existing)?;
+    Ok(target)
+}
+
+fn create_file(target: &Path) -> io::Result<fs::File> {
+    target.parent().map_or(Ok(()), fs::create_dir_all)?;
+    (fs::OpenOptions::new().write(true).create_new(true)).open(target)
+}
+
+pub(crate) fn create(root: &Path, path: &str, directory: bool) -> Result<Reply, HostError> {
+    let target = new_entry(root, path)?;
     let made = match directory {
         true => fs::create_dir_all(&target),
-        false => target
-            .parent()
-            .map_or(Ok(()), fs::create_dir_all)
-            .and_then(|()| {
-                fs::OpenOptions::new()
-                    .write(true)
-                    .create_new(true)
-                    .open(&target)
-                    .map(drop)
-            }),
+        false => create_file(&target).map(drop),
     };
     made.map_err(|error| io_error(&target, error))?;
     Ok(Reply::Ok)
@@ -443,6 +566,42 @@ mod tests {
         );
         assert_eq!(text(b"\x89PNG\r\n\x1a\n\0\0"), None);
         assert_eq!(text(b"\x01\x02\x03\x04"), None);
+    }
+
+    #[test]
+    fn writing_keeps_the_encoding() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let file = root.join("a.txt");
+        let state = || match read(root, "a.txt").unwrap() {
+            Reply::File { text, version, .. } => (text.unwrap(), version),
+            reply => panic!("{reply:?}"),
+        };
+        for (old, new) in [
+            (&b"a\r\n"[..], &b"\xc3\xa4b\r\n"[..]),
+            (b"", b"\xc3\xa4b\r\n"),
+            (b"\xef\xbb\xbfa longer one", b"\xef\xbb\xbf\xc3\xa4b\r\n"),
+            (b"\xff\xfea\0", b"\xff\xfe\xe4\0b\0\r\0\n\0"),
+            (b"\xfe\xff\0a", b"\xfe\xff\0\xe4\0b\0\r\0\n"),
+        ] {
+            fs::write(&file, old).unwrap();
+            let (_, over) = state();
+            let written = write(root, "a.txt", "äb\r\n", over.as_deref()).unwrap();
+            assert_eq!(fs::read(&file).unwrap(), new);
+            let (text, version) = state();
+            assert_eq!(text, "äb\r\n");
+            assert!(version.is_some());
+            assert_eq!(written, Reply::Written { version });
+        }
+        // Writing these would lose what couldn't be read.
+        for bytes in [&b"caf\xe9"[..], b"\xff\xfea", b"\xff\xfe\x00\xd8"] {
+            fs::write(&file, bytes).unwrap();
+            assert_eq!(state().1, None);
+        }
+        fs::write(&file, "a").unwrap();
+        let (_, over) = state();
+        assert!(write(root, "a.txt", "\0", over.as_deref()).is_err());
+        assert_eq!(fs::read(&file).unwrap(), b"a");
     }
 
     #[test]

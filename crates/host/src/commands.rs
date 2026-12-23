@@ -322,6 +322,15 @@ pub(crate) async fn handle(core: &Shared, command: Command) -> Result<Reply, Hos
             let root = files::root(core, root).await?;
             blocking(move || files::read(&root, &path)).await?
         }
+        Command::WriteFile {
+            root,
+            path,
+            text,
+            version,
+        } => {
+            let root = files::root(core, root).await?;
+            blocking(move || files::write(&root, &path, &text, version.as_deref())).await?
+        }
         Command::ReadCommitted { root, path } => {
             let root = files::root(core, root).await?;
             files::committed(&root, &path).await

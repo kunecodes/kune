@@ -1,4 +1,4 @@
-use std::ops::Range;
+use std::{ops::Range, time::Duration};
 
 use client::{Client, ClientError, GitWatch};
 use diff::{Change, Diff, DiffView, changes};
@@ -12,7 +12,7 @@ use protocol::FileRoot;
 use theme::{ActiveTheme, Theme};
 use ui::{Align, Popover, ScrollMark, Side, TextSelection};
 
-use crate::view::ROW;
+use crate::{endings::to_lf, view::ROW};
 
 // To click on; what's drawn is narrower.
 const STRIP: Pixels = px(10.);
@@ -21,6 +21,8 @@ const BOUNDARY: Pixels = px(12.);
 const MAX_WIDTH: Pixels = px(640.);
 const MAX_HEIGHT: Pixels = px(320.);
 const MAX_LINES: usize = 200;
+// While typing.
+const COMPARE_DELAY: Duration = Duration::from_millis(100);
 
 struct Compared {
     committed: String,
@@ -99,7 +101,7 @@ impl Marks {
         let read = (self.client).read_committed(self.root, self.path.clone(), cx);
         self.reading = Some(cx.spawn(async move |this, cx| {
             let committed = match read.await {
-                Ok(text) => text.map(|text| text.replace("\r\n", "\n")),
+                Ok(text) => text.map(|text| to_lf(&text).into_owned()),
                 Err(ClientError::Disconnected | ClientError::Timeout) => return,
                 // A host from before it could tell.
                 Err(_) => None,
@@ -127,15 +129,24 @@ impl Marks {
             self.comparing = None;
             return self.set_compared(None, cx);
         };
-        let text = self.editor.read(cx).text().to_string();
-        let compared = cx.background_spawn(async move {
-            Compared {
-                changes: changes(&committed, &text),
-                committed,
-                text,
-            }
-        });
+        let delay =
+            (self.compared.is_some()).then(|| cx.background_executor().timer(COMPARE_DELAY));
         self.comparing = Some(cx.spawn(async move |this, cx| {
+            if let Some(delay) = delay {
+                delay.await;
+            }
+            let Ok(text) = this.read_with(cx, |this, cx| this.editor.read(cx).text().clone())
+            else {
+                return;
+            };
+            let compared = cx.background_spawn(async move {
+                let text = to_lf(&text.to_string()).into_owned();
+                Compared {
+                    changes: changes(&committed, &text),
+                    committed,
+                    text,
+                }
+            });
             let compared = compared.await;
             this.update(cx, |this, cx| this.set_compared(Some(compared), cx))
                 .ok();

@@ -61,6 +61,11 @@ pub fn drafts_file() -> &'static Path {
     &PATH
 }
 
+pub fn unsaved_file() -> &'static Path {
+    static PATH: LazyLock<PathBuf> = LazyLock::new(|| home_dir().join("unsaved.json"));
+    &PATH
+}
+
 pub fn account_file() -> &'static Path {
     static PATH: LazyLock<PathBuf> = LazyLock::new(|| home_dir().join("account.json"));
     &PATH
