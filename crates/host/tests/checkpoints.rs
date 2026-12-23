@@ -1,0 +1,156 @@
+mod common;
+
+use std::{path::Path, process, time::Duration};
+
+use common::*;
+use host::{FakeHarness, Host};
+use protocol::{Command, Project, Thread, ThreadEvent, ThreadState, TurnId};
+use tempfile::TempDir;
+
+struct Setup {
+    _dir: TempDir,
+    root: TempDir,
+    host: Host,
+    client: Client,
+    project: Project,
+    thread: Thread,
+    state: ThreadState,
+}
+
+async fn setup(harness: FakeHarness) -> Setup {
+    let (_dir, host) = start_with(|config| config.harness(harness));
+    let mut client = Client::connect(&host).await;
+    let root = git_repo();
+    let project = client.create_project(root.path()).await.unwrap();
+    let thread = (client.create_thread_with(project.id, FakeHarness::id(), None))
+        .await
+        .unwrap();
+    client.subscribe_thread(thread.id, None).await;
+    let state = client.thread_snapshot().await;
+    Setup {
+        _dir,
+        root,
+        host,
+        client,
+        project,
+        thread,
+        state,
+    }
+}
+
+fn git(dir: &Path, args: &[&str]) -> String {
+    let output = process::Command::new("git")
+        .args(args)
+        .current_dir(dir)
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{args:?}");
+    String::from_utf8(output.stdout).unwrap().trim().to_owned()
+}
+
+impl Setup {
+    fn write(&self, name: &str, text: &str) {
+        std::fs::write(self.root.path().join(name), text).unwrap();
+    }
+
+    async fn send(&mut self) -> TurnId {
+        let sent = self.client.send_message(self.thread.id, "hi").await;
+        sent.unwrap();
+        let running = |state: &ThreadState| state.active_turn.is_some();
+        self.client.follow(&mut self.state, running).await;
+        self.state.active_turn.unwrap().turn_id
+    }
+
+    // The turn has ended for the client by then.
+    async fn ended(&mut self) -> Vec<ThreadEvent> {
+        let over = |state: &ThreadState| state.active_turn.is_none();
+        self.client.follow(&mut self.state, over).await
+    }
+
+    async fn interrupt(&mut self, take_back: bool) {
+        let command = Command::Interrupt {
+            thread_id: self.thread.id,
+            take_back,
+        };
+        self.client.ok(command).await.unwrap();
+        self.ended().await;
+    }
+
+    fn all(&self) -> Vec<String> {
+        let args = [
+            "for-each-ref",
+            "--format=%(refname)",
+            "refs/kune/checkpoints",
+        ];
+        let refs = git(self.root.path(), &args);
+        refs.lines().map(str::to_owned).collect()
+    }
+
+    fn name(&self, turn: TurnId, which: &str) -> String {
+        format!("refs/kune/checkpoints/{}/{turn}/{which}", self.thread.id)
+    }
+
+    fn changed(&self, from: &str, to: &str) -> String {
+        let args = ["diff-tree", "-r", "--name-status", from, to];
+        git(self.root.path(), &args).replace('\t', " ")
+    }
+
+    // Its start is kept just after the client hears of it.
+    async fn started(&self, turn: TurnId) {
+        let start = self.name(turn, "start");
+        tokio::time::timeout(TIMEOUT, async {
+            while !self.all().contains(&start) {
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        })
+        .await
+        .expect("no checkpoint");
+    }
+}
+
+#[tokio::test]
+async fn turns_have_the_files_from_before_and_after_them() {
+    let mut s = setup(FakeHarness::new().holding()).await;
+    s.write("a.txt", "one");
+    s.write("b.txt", "one");
+    let first = s.send().await;
+    s.started(first).await;
+    s.write("a.txt", "agent");
+    s.write("new.txt", "agent");
+    s.interrupt(false).await;
+    let (start, end) = (s.name(first, "start"), s.name(first, "end"));
+    assert_eq!(s.changed(&start, &end), "M a.txt\nA new.txt");
+
+    s.write("b.txt", "user");
+    let second = s.send().await;
+    s.started(second).await;
+    std::fs::remove_file(s.root.path().join("new.txt")).unwrap();
+    let stop = Command::StopThread {
+        thread_id: s.thread.id,
+    };
+    s.client.ok(stop).await.unwrap();
+    s.ended().await;
+    let (start, last) = (s.name(second, "start"), s.name(second, "end"));
+    assert_eq!(s.changed(&end, &start), "M b.txt", "the user's own");
+    assert_eq!(s.changed(&start, &last), "D new.txt", "stopped, not ended");
+    assert_eq!(git(s.root.path(), &["ls-files"]), "", "nothing is staged");
+
+    let project_id = s.project.id;
+    s.client
+        .ok(Command::RemoveProject { project_id })
+        .await
+        .unwrap();
+    assert!(s.all().is_empty());
+    s.host.shutdown().await;
+}
+
+#[tokio::test]
+async fn a_message_taken_back_leaves_none() {
+    let mut s = setup(FakeHarness::new().silent()).await;
+    let turn = s.send().await;
+    s.started(turn).await;
+    s.interrupt(true).await;
+    assert!(s.state.items.is_empty());
+    assert!(s.all().is_empty());
+    s.host.shutdown().await;
+}

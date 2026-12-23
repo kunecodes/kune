@@ -30,6 +30,7 @@ Paths are under `crates/host/src`.
 - `terminals.rs`: `Terminals`, the shells open in terminals; `Log`, the output kept for reconnecting; `Shell`, the one to run, and `command`, how each is started and its environment.
 - `files.rs`: `root` (a `FileRoot` to its folder), the file commands (`list`, `read`, `write`, `committed`, `changes`, `search`, `find`, `create`, `rename`, `trash`), and `Watch` for the files stream.
 - `branches.rs`: `list`, `switch` (also creates), and `HeadWatch` for the git stream. It watches `HEAD.lock` too: a commit doesn't change HEAD itself.
+- `checkpoints.rs`: `Checkpoints`, a thread's files before and after each turn; `remove`, for a removed project's.
 - `history.rs`: a repository's `repository`, `commits`, `details` of one, and a `file` before and after it, each with its limit. A folder that's in no repository is no error for `repository`.
 - `worktrees.rs`: `WorktreeConfig`, `WorktreeLocation`; `create`, `undo`, `ensure`, `remove_archived`, `remove_all`, `rename`.
 - `attachments.rs`: files in `attachments_dir`: `store` (an upload), `keep` (bytes the host has), `read`, `exists`, `media_type`.
@@ -93,7 +94,7 @@ Streams end with the connection. A client that falls behind on the host stream (
 
 1. `commands::handle` checks its attachments, unarchives the thread, runs `worktrees::ensure`, and hands it to the thread's owner. `Core::owner` starts the owner on first use, from the events in the store.
 2. `Owner::command` decides: a message it already has is answered as done; `steer` goes into the running turn as `HarnessInput::Steer`; any other is refused while a turn runs.
-3. `Owner::send_message` looks up the thread's harness and fitted config (`Core::setup`), ends a session that needs a restart, and starts one if there's none (below). `hand_off` works out what the agent missed. Then `send_input(HarnessInput::UserMessage)`, with that as its `history`.
+3. `Owner::send_message` looks up the thread's harness and fitted config (`Core::setup`), ends a session that needs a restart, and starts one if there's none (below). `hand_off` works out what the agent missed. Then a [checkpoint](#a-checkpoint), and `send_input(HarnessInput::UserMessage)`, with that as its `history`.
 4. In the adapter, `Process::run` passes the input to `Protocol::input` and writes the lines it gives back to the CLI. Each line the CLI prints goes to `Protocol::line`.
 5. The parser's outputs reach `Owner::on_output`. A `HarnessOutput::Event` goes to `Owner::emit`: flush held text, stamp and cut the item, number and store the event, apply it to the `ThreadState`, broadcast. A `Delta` is merged with those before it (`buffer_delta`) and broadcast by `flush`, never stored.
 6. `sync_status` works out the thread's status; `Core::set_thread_status` stores it, sets `unread`, and sends `ThreadUpdated`.
@@ -120,6 +121,14 @@ If the harness no longer has a conversation it was asked to resume (`HarnessOutp
 `Interrupt` ends the turn and keeps the session. Before an update, `Host::stop_threads_for_update` ends every session without waiting for its harness, the working ones as `EndReason::Updated`, after storing what their unfinished items have so far. `Host::shutdown` closes the store too (`Shared::close_store`): the app outlives its host then, and may have to put a copy of the database back. `StopThread` ends the session: `Owner::stop` sends `HarnessInput::Stop` and answers once `end_session` has run. `Process` closes stdin, reads what's left and kills the child after a grace, which must stay shorter than `HostConfig::stop_grace`, when the owner drops the session.
 
 With `take_back`, a turn interrupted before the agent answered is undone: `Owner::withdraw` records `TurnWithdrawn` before the `TurnCompleted`, and `HarnessInput::Forget` takes it out of the agent's conversation.
+
+### A checkpoint
+
+Every turn in a git repository has two trees in it: `refs/kune/checkpoints/<thread ID>/<turn ID>/start` and `…/end`. What changed in the turn is `git diff-tree -r <start> <end>`; between a turn's end and the next one's start it was someone else. The refs are the only record: no event or database row has them, and the protocol doesn't know them yet.
+
+1. `send_message` takes one right before the message goes out (`before_message`), and `on_output` keeps it as the start once `TurnStarted` names the turn (`start`). A turn the agent starts by itself gets one taken then.
+2. `TurnCompleted` takes the end (`end`) before the event goes out, so a client that sees a turn end finds both. A session that ends during a turn does the same in `end_session`.
+3. `forget` drops a withdrawn turn's. `RemoveProject` drops those of all its threads.
 
 ### An approval
 
@@ -287,6 +296,14 @@ Signing out forgets the limits and the samples (`forget`), as the next account's
 - `CLAUDECODE` is taken out of the shell's environment, or `claude` won't start in it when Kune was started from Claude Code.
 - Removing a worktree first ends the shells started in it (`close_in`), as on Windows they'd block it. One that only `cd`ed there still does. `delete_folder` tries for a moment before giving up, as `HeadWatch` runs git there right after a commit.
 
+### Checkpoints
+
+- A turn can have none (no repository, git failed) or only a start (the host crashed), so look before using them.
+- They're of the whole folder: threads working in the same one at the same time have each other's changes in theirs. So does a turn with what background work did meanwhile, while what that does between turns is in none.
+- The owner waits for them, so a message can't overtake one, but only for `LIMIT`. After that the thread gets no more until the host restarts, or every message would wait that long.
+- What's left out of them is in [`git`](git.md#gotchas). Worktrees share their repository's refs, so a thread's outlive its worktree.
+- An idle compaction's turn has none.
+
 ### Worktrees
 
 - One at a time, under `worktree_lock`: names are looked up before they're taken, and a retried `CreateThread` must wait for the first.
@@ -364,7 +381,7 @@ One `codex app-server` per session: JSON-RPC lines without the `"jsonrpc"` field
 ## Tests
 
 - `cargo test -p host`; needs `git` on `PATH`. `cargo test -p host -- --ignored` runs the real CLIs and costs a few tokens.
-- `tests/` drives a real `Host` over `Connection`s, one file per area (`threads.rs`, `approvals.rs`, `warm.rs`, `worktrees.rs`, `handoff.rs`, …), with a `FakeHarness` whose builder picks the script (`holding`, `asking`, `calling`, `delegating`, …) and the `Client` helper in `tests/common/mod.rs`.
+- `tests/` drives a real `Host` over `Connection`s, one file per area (`threads.rs`, `checkpoints.rs`, `approvals.rs`, `warm.rs`, `worktrees.rs`, `handoff.rs`, …), with a `FakeHarness` whose builder picks the script (`holding`, `asking`, `calling`, `delegating`, …) and the `Client` helper in `tests/common/mod.rs`.
 - `tests/claude_code.rs` and `tests/codex.rs` are their own fake CLIs (`harness = false`): the binary plays the CLI when started as one, replaying a fixture. Add new tests to its `TESTS`; helpers are in `tests/common/fake_cli.rs`.
 - Parser tests (`harness/*/parser/tests.rs`) replay recordings from `tests/fixtures`. Codex's `replay` also checks that every request Kune makes matches the recorded one.
 - `mcp_backend.rs`, `store.rs`, `policy.rs`, `warm.rs` and most small modules have unit tests beside the code.

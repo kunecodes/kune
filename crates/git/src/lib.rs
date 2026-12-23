@@ -1,17 +1,20 @@
 mod log;
+mod snapshot;
 mod worktree;
 
 use std::{
     io,
     path::{Path, PathBuf},
+    process::Stdio,
 };
 
-use tokio::process::Command;
+use tokio::{io::AsyncWriteExt, process::Command};
 
 pub use log::{
     Commit, CommitFile, Ref, RefKind, Repository, Tips, commit, file_in_commit, log, repository,
     search_log,
 };
+pub use snapshot::{drop_snapshots, keep_snapshot, snapshot};
 pub use worktree::{
     add_worktree, branch_names, default_branch, delete_branch, forget_worktree, ignored_files,
     is_clean, is_pushed, rename_branch, restore_worktree, slug,
@@ -27,6 +30,8 @@ pub enum GitError {
     BranchName(String),
     #[error("{0:?} isn't a commit's ID")]
     CommitId(String),
+    #[error("couldn't make a copy of the index")]
+    Index(#[source] io::Error),
 }
 
 impl GitError {
@@ -127,6 +132,16 @@ pub async fn run(cwd: &Path, args: &[&str]) -> Result<String, GitError> {
 }
 
 async fn run_raw(cwd: &Path, args: &[&str]) -> Result<Vec<u8>, GitError> {
+    run_with(cwd, args, None, &[]).await
+}
+
+// With another index than the folder's own, and `input` on stdin.
+async fn run_with(
+    cwd: &Path,
+    args: &[&str],
+    index: Option<&Path>,
+    input: &[u8],
+) -> Result<Vec<u8>, GitError> {
     let mut command = Command::new("git");
     command.args(args).current_dir(cwd).kill_on_drop(true);
     // There's no terminal to ask on.
@@ -136,7 +151,26 @@ async fn run_raw(cwd: &Path, args: &[&str]) -> Result<Vec<u8>, GitError> {
     // Without this, a GUI app spawning git flashes a console window.
     #[cfg(windows)]
     command.creation_flags(0x0800_0000);
-    let output = command.output().await.map_err(GitError::Spawn)?;
+    if let Some(index) = index {
+        command.env("GIT_INDEX_FILE", index);
+    }
+    let output = if input.is_empty() {
+        command.output().await
+    } else {
+        command.stdin(Stdio::piped());
+        command.stdout(Stdio::piped()).stderr(Stdio::piped());
+        let mut child = command.spawn().map_err(GitError::Spawn)?;
+        let stdin = child.stdin.take();
+        let write = async move {
+            if let Some(mut stdin) = stdin {
+                // Fails if git gave up early, which its status tells.
+                let _ = stdin.write_all(input).await;
+                let _ = stdin.shutdown().await;
+            }
+        };
+        tokio::join!(child.wait_with_output(), write).0
+    };
+    let output = output.map_err(GitError::Spawn)?;
     if !output.status.success() {
         return Err(GitError::Failed {
             args: args.join(" "),

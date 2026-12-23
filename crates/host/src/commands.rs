@@ -10,7 +10,7 @@ use tokio::task::JoinSet;
 use crate::{
     HostError, attachments,
     branches::{self, Target},
-    files,
+    checkpoints, files,
     harness::GenerateOptions,
     history, images, project_icon, providers, recent_folders,
     secrets::MAX_SECRET,
@@ -773,6 +773,7 @@ async fn project_root(path: &Path) -> Result<PathBuf, HostError> {
 
 async fn remove_project(core: &Shared, project_id: ProjectId) -> Result<Reply, HostError> {
     let trees = worktrees::of_project(core, project_id).await?;
+    let checkpoints = checkpoints::of_project(core, project_id).await?;
     for thread_id in trees.iter().flat_map(|(_, threads, _)| threads) {
         if let Err(error) = stop_started(core, *thread_id).await {
             tracing::warn!(%thread_id, %error, "couldn't stop a removed project's thread");
@@ -781,6 +782,9 @@ async fn remove_project(core: &Shared, project_id: ProjectId) -> Result<Reply, H
     let reply = delete_project(core, project_id).await?;
     if let Some((root, _, trees)) = trees {
         worktrees::remove_all(core, &root, trees).await;
+    }
+    if let Some((root, threads)) = checkpoints {
+        checkpoints::remove(&root, &threads).await;
     }
     Ok(reply)
 }

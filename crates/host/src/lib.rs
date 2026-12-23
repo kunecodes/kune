@@ -1,5 +1,6 @@
 mod attachments;
 mod branches;
+mod checkpoints;
 mod commands;
 mod config;
 mod connection;

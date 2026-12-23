@@ -4,9 +4,6 @@ version = "0.1.0"
 edition.workspace = true
 
 [dependencies]
-thiserror.workspace = true
-tokio = { workspace = true, features = ["process"] }
-
-[dev-dependencies]
 tempfile.workspace = true
-tokio = { workspace = true, features = ["macros", "rt"] }
+thiserror.workspace = true
+tokio = { workspace = true, features = ["io-util", "macros", "process", "rt"] }

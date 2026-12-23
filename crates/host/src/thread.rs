@@ -17,6 +17,7 @@ use tokio::{
 
 use crate::{
     HostError,
+    checkpoints::Checkpoints,
     handoff::{self, Agent, Inherited},
     harness::{AutoCompact, GeneratedImage, HarnessInput, HarnessOutput},
     images,
@@ -190,6 +191,7 @@ impl ThreadHandle {
         let owner = Owner {
             thread_id,
             project_id: spec.project_id,
+            checkpoints: Checkpoints::new(thread_id, spec.cwd.clone()),
             cwd: spec.cwd,
             attachments_dir: spec.attachments_dir,
             secrets: spec.secrets,
@@ -349,6 +351,7 @@ struct Owner {
     thread_id: ThreadId,
     project_id: ProjectId,
     cwd: PathBuf,
+    checkpoints: Checkpoints,
     attachments_dir: PathBuf,
     secrets: Secrets,
     shared: Shared,
@@ -768,6 +771,7 @@ impl Owner {
             suggest,
             steers: Vec::new(),
         });
+        self.checkpoints.before_message().await;
         self.send_input(HarnessInput::UserMessage {
             id,
             content,
@@ -885,6 +889,7 @@ impl Owner {
             let turn_id = turn.turn_id;
             self.emit_logged(ThreadEvent::TurnWithdrawn { turn_id })
                 .await;
+            self.checkpoints.forget().await;
         }
         self.end_session(EndReason::Stopped).await;
     }
@@ -1346,6 +1351,13 @@ impl Owner {
             }
             Some(HarnessOutput::Event(ThreadEvent::ItemCompleted(item)))
                 if self.idle_compaction == Some(item.id) => {}
+            Some(HarnessOutput::Event(event @ ThreadEvent::TurnStarted { turn_id, .. })) => {
+                self.emit_logged(event).await;
+                // Nobody sent the message of an idle compaction, and it changes no files.
+                if self.idle_compaction.is_none() {
+                    self.checkpoints.start(turn_id).await;
+                }
+            }
             Some(HarnessOutput::Event(event)) => {
                 let ThreadEvent::TurnCompleted {
                     turn_id, outcome, ..
@@ -1358,6 +1370,11 @@ impl Owner {
                     TurnOutcome::Interrupted if take_back => self.withdraw(turn_id).await,
                     _ => None,
                 };
+                // Before the event, so whoever sees the turn end finds both.
+                match withdrawn {
+                    Some(_) => self.checkpoints.forget().await,
+                    None => self.checkpoints.end().await,
+                }
                 self.emit_logged(event).await;
                 self.deny_asks().await;
                 if let Some(message) = withdrawn
@@ -1452,6 +1469,7 @@ impl Owner {
         if !self.resending {
             self.outgoing = None;
         }
+        self.checkpoints.end().await;
         let event = ThreadEvent::SessionEnded {
             session_id: running.session.id,
             reason,
