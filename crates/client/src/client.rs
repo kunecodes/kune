@@ -769,6 +769,21 @@ impl Client {
         })
     }
 
+    // The files that paths in a text mean, one for each path; see `Command::FindFiles`.
+    pub fn find_files(
+        &self,
+        root: FileRoot,
+        paths: Vec<String>,
+        cx: &App,
+    ) -> Task<Result<Vec<Option<String>>, ClientError>> {
+        let asked = paths.len();
+        let command = Command::FindFiles { root, paths };
+        self.request_as(command, cx, move |reply| match reply {
+            Reply::FilesFound { paths } if paths.len() == asked => Some(paths),
+            _ => None,
+        })
+    }
+
     pub fn search_files(
         &self,
         root: FileRoot,

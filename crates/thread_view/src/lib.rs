@@ -4,6 +4,7 @@ mod arrival;
 mod attachments;
 mod background;
 mod blocks;
+mod code_files;
 mod commands;
 mod composer;
 mod composer_menu;

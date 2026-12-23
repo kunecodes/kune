@@ -59,17 +59,60 @@ impl FilePlace {
     }
 }
 
+// A path an agent may mean by inline code. That there's such a file isn't known yet.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub(crate) struct CodePath {
+    pub path: String,
+    pub line: Option<u32>,
+    // It says where from, so a file elsewhere whose path ends the same isn't meant.
+    pub exact: bool,
+}
+
+impl CodePath {
+    pub fn of(code: &str, root: &str) -> Option<Self> {
+        const NEVER: &[char] = &['*', '?', '<', '>', '|', '"', '`'];
+        if code.len() > 500
+            || code.contains(NEVER)
+            || code.contains(|c: char| c.is_whitespace() || c.is_control())
+            || code.contains("://")
+        {
+            return None;
+        }
+        let (path, fragment) = match code.split_once("#L") {
+            Some((path, line)) => (path, Some(line)),
+            None => (code, None),
+        };
+        let (path, line) = split_line(path);
+        let line = line.or_else(|| leading_number(fragment?));
+        // `std::fs`, `key:value`; and on Windows `a.rs:x` is a hidden part of `a.rs`.
+        let rest = if has_drive(path) { &path[2..] } else { path };
+        if rest.contains(':') || path.ends_with(['/', '\\']) {
+            return None;
+        }
+        // Words, versions and commands (`build`, `1.0`) aren't files, even with one of that name
+        // around. `Makefile` and `LICENSE` are.
+        let is_file_name =
+            path.contains(['.', '/', '\\']) || path.starts_with(|c: char| c.is_uppercase());
+        if !is_file_name || !path.contains(char::is_alphabetic) {
+            return None;
+        }
+        let exact = is_absolute(path) || path.starts_with('.') && path.contains(['/', '\\']);
+        let FilePlace { path, line } = FilePlace::of_path(path, line, root)?;
+        Some(Self { path, line, exact })
+    }
+}
+
 fn leading_number(text: &str) -> Option<u32> {
     let end = text.find(|c: char| !c.is_ascii_digit());
     text[..end.unwrap_or(text.len())].parse().ok()
 }
 
-// `a.rs:42`, `a.rs:42:7` and `a.rs:42-50` are all at line 42.
+// `a.rs:42`, `a.rs:42:7`, `a.rs:42-50` and `a.rs:42,50` are all at line 42.
 fn split_line(path: &str) -> (&str, Option<u32>) {
     let from = path.rfind(['/', '\\']).map_or(0, |at| at + 1);
     let is_place = |rest: &str| {
         rest.starts_with(|c: char| c.is_ascii_digit())
-            && (rest.chars()).all(|c| c.is_ascii_digit() || matches!(c, ':' | '-'))
+            && (rest.chars()).all(|c| c.is_ascii_digit() || matches!(c, ':' | '-' | '–' | ','))
     };
     match path[from..].split_once(':') {
         Some((name, rest)) if !name.is_empty() && is_place(rest) => {
@@ -137,6 +180,65 @@ mod tests {
             "file:///c%3A/repo/src/a.rs#L42",
         ] {
             check(url, r"C:\repo", Some(("src/a.rs", Some(42))));
+        }
+    }
+
+    #[test]
+    fn code_can_name_a_file() {
+        for (code, path, line, exact) in [
+            ("src/a.rs", "src/a.rs", None, false),
+            ("src/a.rs:42", "src/a.rs", Some(42), false),
+            ("a.rs:42-50", "a.rs", Some(42), false),
+            ("a.rs#L42-L50", "a.rs", Some(42), false),
+            (r"src\a.rs", "src/a.rs", None, false),
+            ("Makefile", "Makefile", None, false),
+            (".gitignore", ".gitignore", None, false),
+            (
+                "app/[id]/(shop)/page.tsx",
+                "app/[id]/(shop)/page.tsx",
+                None,
+                false,
+            ),
+            ("c#/a.cs", "c#/a.cs", None, false),
+            ("./a.rs", "a.rs", None, true),
+            (".github/a.yml", ".github/a.yml", None, true),
+            ("/repo/src/a.rs:7", "src/a.rs", Some(7), true),
+        ] {
+            let expected = CodePath {
+                path: path.into(),
+                line,
+                exact,
+            };
+            assert_eq!(CodePath::of(code, "/repo"), Some(expected), "{code}");
+        }
+        let windows = CodePath::of(r"C:\repo\src\a.rs:7", r"C:\repo").unwrap();
+        assert_eq!((windows.path.as_str(), windows.line), ("src/a.rs", Some(7)));
+        assert!(windows.exact);
+    }
+
+    #[test]
+    fn other_code_never_does() {
+        for code in [
+            "",
+            "build",
+            "dev",
+            "1.0.3",
+            "42",
+            "...",
+            "/",
+            "src/",
+            "std::fs",
+            "a.rs:main",
+            "key:value",
+            "src/*.rs",
+            "cargo test",
+            "Vec<String>",
+            "https://kune.codes/a.rs",
+            "../a.rs",
+            "/etc/hosts",
+            "a.rs\nb.rs",
+        ] {
+            assert_eq!(CodePath::of(code, "/repo"), None, "{code}");
         }
     }
 

@@ -836,6 +836,51 @@ async fn files_are_read_as_text() {
     host.shutdown().await;
 }
 
+#[tokio::test]
+async fn paths_in_a_text_lead_to_files_that_are_there() {
+    let (_dir, host) = start();
+    let mut client = Client::connect(&host).await;
+    let folder = tempfile::tempdir().unwrap();
+    let project = client.create_project(folder.path()).await.unwrap();
+    for path in [
+        "Cargo.toml",
+        "a/Cargo.toml",
+        "a/src/view.rs",
+        "a/src/lib.rs",
+        "b/src/lib.rs",
+    ] {
+        let path = folder.path().join(path);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, "").unwrap();
+    }
+    let asked = [
+        ("a/src/view.rs", Some("a/src/view.rs")),
+        // The one from the root wins, others need to be the only one.
+        ("Cargo.toml", Some("Cargo.toml")),
+        ("view.rs", Some("a/src/view.rs")),
+        ("src/view.rs", Some("a/src/view.rs")),
+        ("lib.rs", None),
+        ("src/lib.rs", None),
+        ("a/src", None),
+        ("gone.rs", None),
+        ("../view.rs", None),
+        ("", None),
+    ];
+    let find = Command::FindFiles {
+        root: FileRoot {
+            project_id: project.id,
+            thread_id: None,
+        },
+        paths: asked.iter().map(|(path, _)| (*path).to_owned()).collect(),
+    };
+    let paths = asked
+        .iter()
+        .map(|(_, found)| found.map(str::to_owned))
+        .collect();
+    assert_eq!(client.request(find).await, Ok(Reply::FilesFound { paths }));
+    host.shutdown().await;
+}
+
 #[cfg(unix)]
 #[tokio::test]
 async fn file_commands_refuse_links_that_lead_outside() {

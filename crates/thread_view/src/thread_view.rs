@@ -53,6 +53,7 @@ use crate::{
     attachments::{self, ImageRef, Pending, PendingState, Thumbnail, Thumbnails},
     background::{self, Running},
     blocks::{self, Block, Fold, Folds},
+    code_files::CodeFiles,
     commands::{self, SKILL_ICON, SlashCommand},
     composer::{self, ComposerPlace, SendMode, Shape},
     composer_menu::{ComposerMenu, Entry, Picked},
@@ -476,7 +477,7 @@ pub struct ThreadView {
     place: ComposerPlace,
     folds: Folds,
     // The list's rows, derived from the store's items; the list holds one entry per block.
-    blocks: Vec<Block>,
+    pub(crate) blocks: Vec<Block>,
     // The first item whose row must re-render at the next sync, and whether the store reset.
     dirty: Option<usize>,
     reset: bool,
@@ -496,7 +497,7 @@ pub struct ThreadView {
     // messages' rows and its footer's, so leaving one row only clears what that row set.
     hovered: Option<(Block, MessageKey)>,
     // Parsed when a row renders, so deltas between frames cost one parse.
-    markdown: HashMap<ItemId, Markdown>,
+    pub(crate) markdown: HashMap<ItemId, Markdown>,
     // Of edits and writes, worked out when their row first shows open.
     diffs: HashMap<ItemId, OpenDiff>,
     whole_diffs: HashSet<ItemId>,
@@ -544,6 +545,7 @@ pub struct ThreadView {
     diagrams: Diagrams,
     // Of the links in the agent's messages, by URL, as their rows show.
     link_previews: HashMap<SharedString, LinkPreview>,
+    pub(crate) code_files: CodeFiles,
     // Waiting for the selection to go: they change the text it's in.
     arrived_previews: Vec<(SharedString, LinkPreview)>,
     // Kept after closing, with `open` false, so it can animate out.
@@ -832,6 +834,7 @@ impl ThreadView {
             thumbnails: Thumbnails::default(),
             diagrams: Diagrams::default(),
             link_previews: HashMap::new(),
+            code_files: CodeFiles::default(),
             arrived_previews: Vec::new(),
             viewer: None,
             fresh: false,
@@ -1194,7 +1197,7 @@ impl ThreadView {
     }
 
     // What the timeline shows: the thread's items, or its subagent's.
-    fn items<'a>(&self, cx: &'a App) -> &'a [Item] {
+    pub(crate) fn items<'a>(&self, cx: &'a App) -> &'a [Item] {
         if let Some(message) = self.setting_up(cx) {
             return std::slice::from_ref(message);
         }
@@ -1301,6 +1304,7 @@ impl ThreadView {
                 self.markdown.clear();
                 self.diffs.clear();
                 self.arrivals.clear();
+                self.recheck_all_code_files();
                 self.reset = true;
             }
             ThreadStoreEvent::ItemsInserted { range } if self.subagent_call().is_none() => {
@@ -1327,6 +1331,9 @@ impl ThreadView {
             // Its row is taller than the plain call's it takes the place of; nothing else
             // changes its height.
             ThreadStoreEvent::Subagent { call, change } => {
+                if *change == SubagentChange::Status {
+                    self.recheck_all_code_files();
+                }
                 if *change == SubagentChange::Status
                     && let Some(index) = self.items(cx).iter().rposition(|i| i.id == *call)
                 {
@@ -1336,8 +1343,11 @@ impl ThreadView {
         }
     }
 
-    fn items_inserted(&mut self, range: Range<usize>, cx: &App) {
+    fn items_inserted(&mut self, range: Range<usize>, cx: &Context<Self>) {
         self.mark_dirty(range.start);
+        for index in range.clone() {
+            self.recheck_code_files(index, cx);
+        }
         if !cx.reduce_motion()
             && let Some(items) = self.items(cx).get(range)
         {
@@ -1346,7 +1356,8 @@ impl ThreadView {
         }
     }
 
-    fn item_changed(&mut self, index: usize, cx: &App) {
+    fn item_changed(&mut self, index: usize, cx: &Context<Self>) {
+        self.recheck_code_files(index, cx);
         if let Some(item) = self.items(cx).get(index) {
             self.diffs.remove(&item.id);
         }
@@ -4106,6 +4117,7 @@ impl ThreadView {
         self.load_thumbnails(ix, cx);
         self.load_diagrams(ix, cx);
         self.load_link_previews(ix, cx);
+        self.load_code_files(ix, cx);
         self.make_diffs(ix, cx);
         let root = self.root(cx);
         let store = self.store().map(|store| store.read(cx));
@@ -4162,6 +4174,7 @@ impl ThreadView {
             selection: &self.selection,
             thumbnails: &self.thumbnails,
             diagrams: &self.diagrams,
+            code_files: &self.code_files,
             link_previews: (cx.settings().link_previews).then_some(&self.link_previews),
             diffs: &self.diffs,
             whole_diffs: &self.whole_diffs,

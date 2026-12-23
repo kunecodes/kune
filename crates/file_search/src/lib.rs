@@ -1,5 +1,5 @@
 use std::{
-    collections::BinaryHeap,
+    collections::{BinaryHeap, HashMap},
     path::{Path, PathBuf},
 };
 
@@ -91,6 +91,65 @@ pub fn find(root: &Path, query: &str, show_hidden: bool, cancelled: impl Fn() ->
     }
 }
 
+// For each of `ends`, the only file whose path is it or ends in it, a whole name at a time and
+// with the same case. `None` for several, and for all if cancelled: there may be more.
+pub fn find_ending(
+    root: &Path,
+    ends: &[&str],
+    cancelled: impl Fn() -> bool,
+) -> Vec<Option<PathBuf>> {
+    let mut by_name: HashMap<&str, Vec<usize>> = HashMap::new();
+    for (ix, end) in ends.iter().enumerate() {
+        let name = end.rsplit('/').next().unwrap_or(end);
+        by_name.entry(name).or_default().push(ix);
+    }
+    let mut found: Vec<Vec<PathBuf>> = vec![Vec::new(); ends.len()];
+    // Tools keep whole copies of a repository in hidden folders.
+    let walker = ignore::WalkBuilder::new(root)
+        .hidden(false)
+        .require_git(false)
+        .git_global(false)
+        .filter_entry(|entry| {
+            entry.depth() == 0
+                || !entry.file_type().is_some_and(|kind| kind.is_dir())
+                || !is_hidden(entry.file_name(), || entry.metadata().ok())
+        })
+        .build();
+    for entry in walker {
+        if cancelled() {
+            return vec![None; ends.len()];
+        }
+        let Ok(entry) = entry else {
+            continue;
+        };
+        let wanted = entry
+            .file_name()
+            .to_str()
+            .and_then(|name| by_name.get(name));
+        let Some(wanted) = wanted else {
+            continue;
+        };
+        if !entry.file_type().is_some_and(|kind| kind.is_file()) {
+            continue;
+        }
+        let Ok(path) = entry.path().strip_prefix(root) else {
+            continue;
+        };
+        for ix in wanted {
+            // `Path` compares whole names.
+            if path.ends_with(ends[*ix]) && found[*ix].len() < 2 {
+                found[*ix].push(path.to_owned());
+            }
+        }
+    }
+    (found.into_iter())
+        .map(|mut paths| match paths.len() {
+            1 => paths.pop(),
+            _ => None,
+        })
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -108,6 +167,46 @@ mod tests {
         assert!(matches.truncated);
         assert_eq!(matches.paths.len(), LIMIT);
         assert_eq!(matches.paths[0], Path::new("index"));
+    }
+
+    #[test]
+    fn only_a_single_file_answers_to_an_ending() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path();
+        for path in [
+            "a/src/lib.rs",
+            "b/src/lib.rs",
+            "b/src/view.rs",
+            "b/src/preview.rs",
+            "target/view.rs",
+            ".worktrees/x/b/src/view.rs",
+            "b/.env",
+        ] {
+            let path = root.join(path);
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            fs::write(path, "").unwrap();
+        }
+        fs::write(root.join(".gitignore"), "/target\n").unwrap();
+        let find = |end| find_ending(root, &[end], || false).remove(0);
+        assert_eq!(find("view.rs").as_deref(), Some(Path::new("b/src/view.rs")));
+        assert_eq!(
+            find("a/src/lib.rs").as_deref(),
+            Some(Path::new("a/src/lib.rs"))
+        );
+        assert_eq!(find(".env").as_deref(), Some(Path::new("b/.env")));
+        for end in [
+            "lib.rs",
+            "src/lib.rs",
+            "iew.rs",
+            "rc/view.rs",
+            "View.rs",
+            "src",
+            "",
+            "x.rs",
+        ] {
+            assert_eq!(find(end), None, "{end}");
+        }
+        assert_eq!(find_ending(root, &["view.rs"], || true), [None]);
     }
 
     #[test]

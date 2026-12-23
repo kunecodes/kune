@@ -45,6 +45,15 @@ pub struct Inline {
     pub links: Vec<Link>,
 }
 
+impl Inline {
+    // By their span.
+    pub(crate) fn codes(&self) -> impl Iterator<Item = (usize, &str)> {
+        (self.spans.iter().enumerate())
+            .filter(|(_, span)| span.style.code && !span.style.link)
+            .map(|(ix, span)| (ix, &self.text[span.range.clone()]))
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Alignment {
     None,
@@ -137,26 +146,35 @@ pub(crate) fn diagrams<'a>(blocks: impl IntoIterator<Item = &'a Block>) -> Vec<S
 
 // The links to the web in them, without pictures'.
 pub(crate) fn web_links<'a>(blocks: impl IntoIterator<Item = &'a Block>) -> Vec<SharedString> {
-    let of = |inline: &Inline| {
-        (inline.links.iter())
-            .filter(|link| !link.image)
-            .map(|link| link.url.clone())
-            .filter(|url| url.starts_with("https://") || url.starts_with("http://"))
-            .collect::<Vec<_>>()
-    };
+    (inlines(blocks).into_iter())
+        .flat_map(|inline| &inline.links)
+        .filter(|link| !link.image)
+        .map(|link| link.url.clone())
+        .filter(|url| url.starts_with("https://") || url.starts_with("http://"))
+        .collect()
+}
+
+// Inline code that isn't a link already.
+pub(crate) fn inline_codes<'a>(blocks: impl IntoIterator<Item = &'a Block>) -> Vec<SharedString> {
+    (inlines(blocks).into_iter())
+        .flat_map(|inline| inline.codes().map(|(_, code)| code.to_owned().into()))
+        .collect()
+}
+
+fn inlines<'a>(blocks: impl IntoIterator<Item = &'a Block>) -> Vec<&'a Inline> {
     let mut found = Vec::new();
     for block in blocks {
         match block {
             Block::Paragraph(inline)
             | Block::Heading {
                 content: inline, ..
-            } => found.extend(of(inline)),
+            } => found.push(inline),
             Block::List { items, .. } => {
-                found.extend(items.iter().flat_map(|item| web_links(&item.blocks)))
+                found.extend(items.iter().flat_map(|item| inlines(&item.blocks)))
             }
-            Block::Quote(blocks) => found.extend(web_links(blocks)),
+            Block::Quote(blocks) => found.extend(inlines(blocks)),
             Block::Table { head, rows, .. } => {
-                found.extend(head.iter().chain(rows.iter().flatten()).flat_map(of))
+                found.extend(head.iter().chain(rows.iter().flatten()))
             }
             Block::Code { .. } | Block::Image(_) | Block::Rule => {}
         }

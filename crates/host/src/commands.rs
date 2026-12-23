@@ -330,6 +330,10 @@ pub(crate) async fn handle(core: &Shared, command: Command) -> Result<Reply, Hos
             let root = files::root(core, root).await?;
             blocking(move || files::search(&root, &query, show_hidden)).await
         }
+        Command::FindFiles { root, paths } => {
+            let root = files::root(core, root).await?;
+            blocking(move || files::find(&root, &paths)).await
+        }
         Command::CreateEntry {
             root,
             path,

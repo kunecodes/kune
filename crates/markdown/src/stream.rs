@@ -6,7 +6,7 @@ use ui::TextSelection;
 use crate::{
     highlight::CodeHighlighter,
     lines::Scanner,
-    parse::{Block, diagrams, parse, web_links},
+    parse::{Block, diagrams, inline_codes, parse, web_links},
     repair::repair,
 };
 
@@ -83,6 +83,14 @@ impl Markdown {
         match self.streaming {
             true => web_links(&self.stable),
             false => web_links(self.blocks()),
+        }
+    }
+
+    // In what's finished, as `web_links`.
+    pub fn inline_codes(&self) -> Vec<SharedString> {
+        match self.streaming {
+            true => inline_codes(&self.stable),
+            false => inline_codes(self.blocks()),
         }
     }
 
@@ -185,6 +193,16 @@ mod tests {
             }
         }
         assert_eq!(plain, parse(DOC));
+    }
+
+    #[test]
+    fn inline_codes_are_the_finished_ones_outside_links() {
+        let source = "See `a.rs` and [`b.rs`](x).\n\n- **`c.rs`**\n\n```\nd.rs\n```\n\nThen `e.rs`";
+        assert_eq!(
+            Markdown::new(source, false).inline_codes(),
+            ["a.rs", "c.rs", "e.rs"]
+        );
+        assert_eq!(Markdown::new(source, true).inline_codes(), ["a.rs", "c.rs"]);
     }
 
     fn inline_texts(blocks: &[Block], out: &mut Vec<String>) {

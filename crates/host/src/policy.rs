@@ -66,6 +66,7 @@ pub(crate) fn check(caller: Caller, command: &Command) -> Result<(), HostError> 
         | Command::ListDirectory { .. }
         | Command::ReadFile { .. }
         | Command::SearchFiles { .. }
+        | Command::FindFiles { .. }
         | Command::CreateEntry { .. }
         | Command::RenameEntry { .. }
         | Command::TrashEntry { .. }
@@ -270,6 +271,10 @@ mod tests {
                 root,
                 query: "lib".into(),
                 show_hidden: false,
+            },
+            Command::FindFiles {
+                root,
+                paths: vec!["lib.rs".into()],
             },
             Command::CreateEntry {
                 root,

@@ -33,7 +33,8 @@ Composer:
 
 Shared with other crates:
 
-- `file_links.rs`: `FilePlace`, the file and line in the thread's folder that a link (`of_link`) or a tool's path (`of_path`) means. `None` for anything outside, which can't be opened.
+- `file_links.rs`: `FilePlace`, the file and line in the thread's folder that a link (`of_link`) or a tool's path (`of_path`) means. `None` for anything outside, which can't be opened. `CodePath`: what inline code would name if it's a path.
+- `code_files.rs`: `CodeFiles`, which inline code in the agent's messages names a file that's there ([how](#inline-code-becomes-a-link)).
 - `drafts.rs`: `Drafts`, every unsent message, saved to `paths::drafts_file`. Also used by [`workspace`](workspace.md) and [`sidebar`](sidebar.md).
 - `title.rs`: title prompts and cleaning up what the model answers. `generate_title` (in `thread_view.rs`) is the sidebar's "Generate new title". `titling.rs`: `Titling`, the threads waiting for a generated title.
 - `status.rs`: `ThreadStatusIcon`, for tabs, the sidebar and the command palette.
@@ -57,7 +58,7 @@ In file order, roughly:
 - **The goal:** `goal_row`, `toggle_goal`, `clear_goal`.
 - **Idle compaction:** `cache_expiry`, `compaction_offer`, `compaction_item`, `compact`.
 - **Attachments:** `pick_files`, `paste`, `drop_files`, `attach_paths`, `attach_image`, `add_pending`, `upload`, `attachment_failed`, `remove_attachment`.
-- **Images and links in rows:** `load_thumbnails`, `load_diagrams`, `diagram_drawn`, `load_link_previews`, `view_image`, `view_diagram`, `open_viewer`, `viewer`.
+- **Images and links in rows:** `load_thumbnails`, `load_diagrams`, `diagram_drawn`, `load_link_previews`, `load_code_files` (in `code_files.rs`), `view_image`, `view_diagram`, `open_viewer`, `viewer`.
 - **Stopping:** `interrupt`, `stop_turn`, `unanswered`, `sync_taken_back`, `put_back`, `interrupt_turn`, `stop_session`.
 - **Saved drafts:** `draft_key`, `keep_draft`, `drop_draft`, `clear_draft`, `write_draft`, `load_draft`, `load_previews`.
 - **Approvals:** `answer`, `name_secret`, `submit_secret`, `send_answer`, `sync_children`, `shown_approval`, `answer_shown`, the question steps (`pick_option`, `next_question`…), `approval_card`.
@@ -154,6 +155,13 @@ From `CLOSE` on, `usage_row` puts one row on the shelf for the thread's or draft
 
 A dismissal is kept per host, harness and limit in the `Dismissed` global, so it holds in every thread until a restart. It ends when the limit reaches the next `Level` or a new window starts.
 
+### Inline code becomes a link
+
+1. `render_row` → `load_code_files` takes a message's `Markdown::inline_codes`. `CodePath::of` drops what can't be a path; the rest is only a candidate, and looks like any code until the host answers.
+2. `ask_for_code_files` → `Client::find_files` → `host/src/files.rs: find`: the file at that path, or the only one in the project whose path ends in it. Missing, a folder or more than one: no link.
+3. `code_files_found` keeps the answers in `known`; `assistant_message` gives them to `markdown` as `Embeds.files`, and a click is `open_code_file` → `ThreadViewEvent::OpenFile`.
+4. `recheck_code_files` raises `round` when a tool call that may change files ends, so what's drawn is asked about again. The old answer shows until the new one is there, or links would flicker.
+
 ### Titles
 
 After a new thread's first message, `auto_title` asks the text generation model (`text_generation_model`) and falls back to the message's first line (`title_from_message`). It only renames a thread still called `DEFAULT_THREAD_TITLE`, so a name given by hand stays, and it isn't tied to the view, so closing the tab doesn't lose it. A worktree's branch starts with the first line's name, so the agent needn't wait, and is renamed after the generated title (`Client::rename_worktree_branch`), even with `settings.generate_titles` off. A message that's just a command uses `SlashCommand::title`.
@@ -234,6 +242,9 @@ Pasted secrets:
 - `scan` would rather miss one than ask about something harmless, since the dialog is in the way of every paste it's wrong about. Known prefixes need a long run of letters and digits after them, and values set by name have to look random. Add a service to `PREFIXES`, the longer prefix first.
 - Test keys in `secret_scan.rs` are put together from parts, so secret scanners leave the repo alone.
 - A key that was held back never reaches the composer, so it isn't in its undo history or in a saved draft.
+
+- Inline code is never a link by its looks: `CodePath` only decides what to ask about. An `exact` path (absolute, or from `./`) must not lead to another file that ends the same.
+- An older host answers `FindFiles` with `Unsupported`; its chats show no such links.
 
 ## Tests
 

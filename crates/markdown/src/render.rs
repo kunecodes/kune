@@ -57,6 +57,15 @@ pub struct Embeds<'a> {
     pub preview: FindPreview<'a>,
     // For a link that isn't a web page's or an email address.
     pub open: Option<&'a OpenLink>,
+    pub files: Option<CodeFiles<'a>>,
+}
+
+// Inline code that names a file is a link to it.
+#[derive(Clone, Copy)]
+pub struct CodeFiles<'a> {
+    // Where the code leads, for its tooltip. `None` leaves it as code.
+    pub find: &'a dyn Fn(&str) -> Option<SharedString>,
+    pub open: &'a OpenLink,
 }
 
 pub type OpenLink = Rc<dyn Fn(&str, &mut Window, &mut App)>;
@@ -68,6 +77,7 @@ impl Default for Embeds<'_> {
             diagram: &|_, _| None,
             preview: &|_| None,
             open: None,
+            files: None,
         }
     }
 }
@@ -242,8 +252,18 @@ impl Renderer<'_> {
             }
             None => (inline, Vec::new(), Vec::new()),
         };
-        let highlights: Vec<_> = (inline.spans.iter())
-            .map(|span| (span.range.clone(), self.highlight(span.style)))
+        let files: Vec<(usize, SharedString)> = match self.embeds.files {
+            Some(files) => (inline.codes())
+                .filter_map(|(span, code)| Some((span, (files.find)(code)?)))
+                .collect(),
+            None => Vec::new(),
+        };
+        let highlights: Vec<_> = (inline.spans.iter().enumerate())
+            .map(|(ix, span)| {
+                let mut style = span.style;
+                style.link |= files.iter().any(|(file, _)| *file == ix);
+                (span.range.clone(), self.highlight(style))
+            })
             .collect();
         let monospace: Vec<_> = (inline.spans.iter())
             .filter(|span| span.style.code)
@@ -261,18 +281,29 @@ impl Renderer<'_> {
         if !monospace.is_empty() {
             text = text.with_font_family_overrides(monospace);
         }
-        if inline.links.is_empty() {
+        if inline.links.is_empty() && files.is_empty() {
             return text.into_any_element();
         }
-        let ranges: Vec<_> = inline.links.iter().map(|link| link.range.clone()).collect();
+        let mut ranges: Vec<_> = inline.links.iter().map(|link| link.range.clone()).collect();
         let urls: Vec<SharedString> = inline.links.iter().map(|link| link.url.clone()).collect();
         let id = self.next_id();
         let selection = self.selection.clone();
         let open = self.embeds.open.cloned();
+        let mut tooltips = Vec::new();
         // A title can say anything; this is where it goes.
         if has_previews {
             let addresses = (urls.iter()).map(|url| Tooltip::new(links::shorten(url, MAX_TOOLTIP)));
-            let tooltips = ranges.iter().cloned().zip(addresses).collect();
+            tooltips.extend(ranges.iter().cloned().zip(addresses));
+        }
+        let open_file = self.embeds.files.map(|files| files.open.clone());
+        let mut codes: Vec<SharedString> = Vec::new();
+        for (span, leads_to) in files {
+            let range = inline.spans[span].range.clone();
+            codes.push(inline.text[range.clone()].to_owned().into());
+            tooltips.push((range.clone(), Tooltip::new(leads_to)));
+            ranges.push(range);
+        }
+        if !tooltips.is_empty() {
             text = text.with_tooltips(self.next_id(), tooltips);
         }
         text.wrap(|text| {
@@ -282,6 +313,9 @@ impl Renderer<'_> {
                     return;
                 }
                 let Some(url) = urls.get(ix) else {
+                    if let (Some(code), Some(open)) = (codes.get(ix - urls.len()), &open_file) {
+                        open(code, window, cx);
+                    }
                     return;
                 };
                 if opens_in_browser(url) {

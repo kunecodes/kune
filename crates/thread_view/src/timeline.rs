@@ -31,6 +31,7 @@ use crate::{
     ThreadStatusIcon, ThreadView,
     attachments::{self, Thumbnails},
     blocks::{Block, Fold, Folds, RunKind, is_plumbing},
+    code_files::CodeFiles,
     context,
     diagrams::{self, Diagrams},
     file_links::FilePlace,
@@ -92,6 +93,7 @@ pub(crate) struct Timeline<'a> {
     pub selection: &'a TextSelection,
     pub thumbnails: &'a Thumbnails,
     pub diagrams: &'a Diagrams,
+    pub code_files: &'a CodeFiles,
     // `None` with `settings.link_previews` off.
     pub link_previews: Option<&'a HashMap<SharedString, LinkPreview>>,
     /// Of the edits and writes that are open.
@@ -734,6 +736,14 @@ fn open_link(cx: &Context<ThreadView>) -> OpenLink {
     let this = cx.entity().downgrade();
     Rc::new(move |url, _, cx| {
         this.update(cx, |this, cx| this.open_link(url, cx)).ok();
+    })
+}
+
+fn open_code_file(cx: &Context<ThreadView>) -> OpenLink {
+    let this = cx.entity().downgrade();
+    Rc::new(move |code, _, cx| {
+        this.update(cx, |this, cx| this.open_code_file(code, cx))
+            .ok();
     })
 }
 
@@ -2400,6 +2410,10 @@ fn assistant_message(
                     diagram: &draw_diagram,
                     preview: &|url| timeline.link_previews?.get(url).cloned(),
                     open: Some(&open_link(cx)),
+                    files: Some(markdown::CodeFiles {
+                        find: &|code| timeline.code_files.find(code),
+                        open: &open_code_file(cx),
+                    }),
                 },
                 cx,
             )

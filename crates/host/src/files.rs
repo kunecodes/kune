@@ -3,7 +3,7 @@ use std::{
     fs,
     io::{self, Read},
     path::{Component, Path, PathBuf},
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 use notify::{EventKind, RecommendedWatcher, RecursiveMode, Watcher, event::ModifyKind};
@@ -13,6 +13,8 @@ use tokio::{sync::mpsc, task::JoinHandle};
 use crate::{HostError, shared::Shared};
 
 const WATCH_DEBOUNCE: Duration = Duration::from_millis(100);
+// A project can be a whole home folder.
+const FIND_TIME: Duration = Duration::from_secs(2);
 
 // inotify needs a watch per folder, so on Linux only listed folders are watched. Elsewhere one
 // recursive watch on the root is cheap and holds no handles on the subfolders.
@@ -122,6 +124,36 @@ pub(crate) fn search(root: &Path, query: &str, show_hidden: bool) -> Reply {
         truncated: found.truncated,
         incomplete: found.incomplete,
     }
+}
+
+// Which files the paths mean. A guess is worse than none here, so it's only what's certain.
+pub(crate) fn find(root: &Path, paths: &[String]) -> Reply {
+    let mut found: Vec<_> = paths.iter().map(|path| file_at(root, path)).collect();
+    let missing: Vec<usize> = (0..paths.len()).filter(|ix| found[*ix].is_none()).collect();
+    if !missing.is_empty() {
+        let ends: Vec<&str> = missing.iter().map(|ix| paths[*ix].as_str()).collect();
+        let deadline = Instant::now() + FIND_TIME;
+        let ending = file_search::find_ending(root, &ends, || Instant::now() > deadline);
+        for (ix, path) in missing.into_iter().zip(ending) {
+            found[ix] = path.as_deref().map(relative);
+        }
+    }
+    Reply::FilesFound { paths: found }
+}
+
+fn file_at(root: &Path, path: &str) -> Option<String> {
+    let file = join(root, path).ok()?;
+    if !fs::metadata(&file).ok()?.is_file() {
+        return None;
+    }
+    let real = file.canonicalize().ok()?;
+    let real = relative(real.strip_prefix(root.canonicalize().ok()?).ok()?);
+    // The disk may not care about case, but whoever compares paths does. Through a link inside
+    // the root it's another path altogether.
+    Some(match real.eq_ignore_ascii_case(path) {
+        true => real,
+        false => path.to_owned(),
+    })
 }
 
 pub(crate) fn create(root: &Path, path: &str, directory: bool) -> Result<Reply, HostError> {

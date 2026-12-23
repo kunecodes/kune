@@ -278,6 +278,12 @@ pub enum Command {
         query: String,
         show_hidden: bool,
     },
+    // Added in 0.46. The files that paths in a text mean: from the root, or if there's none, the
+    // only one whose path ends in it.
+    FindFiles {
+        root: FileRoot,
+        paths: Vec<String>,
+    },
     // `path` may name folders that don't exist yet; they're made too. Never overwrites.
     CreateEntry {
         root: FileRoot,
@@ -403,6 +409,10 @@ pub enum Reply {
         // `None` if it isn't text or is larger than `MAX_FILE_TEXT`.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         text: Option<String>,
+    },
+    // One per path asked for, as it's written on disk. `None` if there's no such file, or several.
+    FilesFound {
+        paths: Vec<Option<String>>,
     },
     FileMatches {
         matches: Vec<FileMatch>,

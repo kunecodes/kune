@@ -3508,3 +3508,90 @@ async fn files_open_from_links_and_from_the_tools_rows(cx: &mut TestAppContext) 
     );
     setup.host.shutdown().await;
 }
+
+#[cfg(debug_assertions)]
+#[gpui::test]
+async fn code_is_a_link_only_once_its_file_is_there(cx: &mut TestAppContext) {
+    let write = protocol::ToolCall {
+        name: "Write".into(),
+        title: "Write".into(),
+        tool: ToolKind::Write,
+        input: serde_json::json!({ "file_path": "later.rs", "content": "" }),
+        output: None,
+    };
+    let harness = FakeHarness::with_reply("`view.rs:3`\n\n`later.rs`\n\n`lib.rs`\n\n`build`")
+        .calling(vec![write]);
+    let setup = setup(harness, cx).await;
+    cx.update(|cx| cx.set_reduce_motion(true));
+    let folder = setup.project.root.as_path().to_owned();
+    for path in ["a/view.rs", "a/lib.rs", "b/lib.rs", "build"] {
+        let path = folder.join(path);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, "").unwrap();
+    }
+    let project = setup.project.id;
+    let (view, cx) = cx.add_window_view(|window, cx| {
+        let client = Client::local(cx);
+        ThreadView::draft(client, project, FakeHarness::id(), false, window, cx)
+    });
+    cx.simulate_resize(gpui::size(gpui::px(900.), gpui::px(1400.)));
+    let events = Rc::new(RefCell::new(Vec::new()));
+    let _subscription = cx.update(|_, cx| {
+        let events = events.clone();
+        cx.subscribe(&view, move |_, event: &ThreadViewEvent, _| {
+            if let ThreadViewEvent::OpenFile { .. } = event {
+                events.borrow_mut().push(event.clone())
+            }
+        })
+    });
+    let say = |text: &str, cx: &mut VisualTestContext| {
+        view.update_in(cx, |view, window, cx| view.focus_composer(window, cx));
+        cx.simulate_input(text);
+        cx.simulate_keystrokes("enter");
+    };
+    say("First", cx);
+    cx.condition(&view, |view, _| view.thread_id().is_some())
+        .await;
+    answered(&view, 3, cx).await;
+    let answer = view.read_with(cx, |view, cx| view.store().unwrap().read(cx).items()[2].id);
+    let answer: &'static str = format!("answer-{answer}").leak();
+    // Each code is a paragraph of its own.
+    let click = |line: usize, cx: &mut VisualTestContext| {
+        cx.update(|window, _| window.refresh());
+        cx.run_until_parked();
+        let origin = cx.debug_bounds(answer).unwrap().origin;
+        let at = origin + gpui::point(gpui::px(12.), gpui::px(10. + 30. * line as f32));
+        cx.simulate_click(at, Default::default());
+        cx.run_until_parked();
+        events.take()
+    };
+    let opens = |line: usize, cx: &mut VisualTestContext| {
+        let start = std::time::Instant::now();
+        while start.elapsed() < std::time::Duration::from_secs(20) {
+            let opened = click(line, cx);
+            if !opened.is_empty() {
+                return opened;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        panic!("line {line} never became a link");
+    };
+    let file = |path: &str, line| ThreadViewEvent::OpenFile {
+        path: path.into(),
+        line,
+    };
+
+    assert_eq!(opens(0, cx), [file("a/view.rs", Some(3))]);
+    // Asked about together with the first: not there, two of them, and just a word.
+    for line in 1..=3 {
+        assert_eq!(click(line, cx), []);
+    }
+
+    std::fs::write(folder.join("later.rs"), "").unwrap();
+    std::fs::remove_file(folder.join("a/view.rs")).unwrap();
+    say("Second", cx);
+    answered(&view, 6, cx).await;
+    assert_eq!(opens(1, cx), [file("later.rs", None)]);
+    assert_eq!(click(0, cx), [], "it's gone");
+    setup.host.shutdown().await;
+}
