@@ -283,7 +283,7 @@ Signing out forgets the limits and the samples (`forget`), as the next account's
 - cmd takes what follows a `/` in its own path for options and quits, so `program` rebuilds the path with backslashes.
 - Whether a program is there is checked without following links: those from the Microsoft Store can't be.
 - `CLAUDECODE` is taken out of the shell's environment, or `claude` won't start in it when Kune was started from Claude Code.
-- Removing a worktree first ends the shells started in it (`close_in`), as on Windows they'd block it. One that only `cd`ed there still does.
+- Removing a worktree first ends the shells started in it (`close_in`), as on Windows they'd block it. One that only `cd`ed there still does. `delete_folder` tries for a moment before giving up, as `HeadWatch` runs git there right after a commit.
 
 ### Worktrees
 

@@ -2,6 +2,7 @@ use std::{
     fs, io,
     path::{Path, PathBuf},
     sync::Arc,
+    time::Duration,
 };
 
 use protocol::{
@@ -11,6 +12,9 @@ use protocol::{
 use tokio::sync::{Mutex, OwnedMutexGuard};
 
 use crate::{HostError, branches::refused, shared::Shared};
+
+const MOVE_TRIES: usize = 20;
+const MOVE_RETRY: Duration = Duration::from_millis(50);
 
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub struct WorktreeConfig {
@@ -304,7 +308,16 @@ async fn delete_folder(root: &Path, path: &Path) -> Result<(), HostError> {
     let name = path.file_name().unwrap_or_default().to_string_lossy();
     let doomed = path.with_file_name(format!(".{name}.removing"));
     let _ = fs::remove_dir_all(&doomed);
-    fs::rename(path, &doomed).map_err(|error| {
+    // Our own git may be in it for a moment, as `HeadWatch` looks after a commit.
+    let mut moved = fs::rename(path, &doomed);
+    for _ in 1..MOVE_TRIES {
+        if moved.is_ok() {
+            break;
+        }
+        tokio::time::sleep(MOVE_RETRY).await;
+        moved = fs::rename(path, &doomed);
+    }
+    moved.map_err(|error| {
         HostError::InvalidState(format!("{} is in use: {error}", path.display()))
     })?;
     if let Err(error) = git::forget_worktree(root, path).await {
