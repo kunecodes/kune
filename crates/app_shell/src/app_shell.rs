@@ -21,8 +21,8 @@ use workspace::Workspace;
 use crate::{
     ActivateLastTab, ActivateTab1, ActivateTab2, ActivateTab3, ActivateTab4, ActivateTab5,
     ActivateTab6, ActivateTab7, ActivateTab8, AddProject, CONTEXT, Category, CloseTab, GoBack,
-    GoForward, NewThread, NextTab, PreviousTab, ReopenTab, ShowThreads, ShowWelcome,
-    ToggleCommandPalette, ToggleFileTree, ToggleLeftSidebar, ToggleRightSidebar,
+    GoForward, NewThread, NextTab, PanelKind, PreviousTab, ReopenTab, ShowThreads, ShowWelcome,
+    ToggleCommandPalette, ToggleFileTree, ToggleHistory, ToggleLeftSidebar, ToggleRightSidebar,
     ToggleRightSidebarMaximized, ToggleSettings, ToggleTerminal,
     approval::approval_dialog,
     connection::ConnectionToast,
@@ -461,16 +461,24 @@ impl AppShell {
         self.toggle_panel(Panel::FileTree, window, cx);
     }
 
-    // Hides it only from inside, so the same key gets there from anywhere and back.
     fn toggle_terminal(&mut self, _: &ToggleTerminal, window: &mut Window, cx: &mut Context<Self>) {
+        self.toggle_tab(PanelKind::Terminal, window, cx);
+    }
+
+    fn toggle_history(&mut self, _: &ToggleHistory, window: &mut Window, cx: &mut Context<Self>) {
+        self.toggle_tab(PanelKind::History, window, cx);
+    }
+
+    // Hides it only from inside, so the same key gets there from anywhere and back.
+    fn toggle_tab(&mut self, kind: PanelKind, window: &mut Window, cx: &mut Context<Self>) {
         let workbench = self.workbench.read(cx);
         let right_sidebar = workbench.right_sidebar().clone();
         let shown = workbench.shows(Panel::RightSidebar, window);
-        if !shown || right_sidebar.read(cx).terminal_focused(window, cx) {
+        if !shown || right_sidebar.read(cx).is_focused(kind, window, cx) {
             self.toggle_panel(Panel::RightSidebar, window, cx);
         }
         if self.workbench.read(cx).shows(Panel::RightSidebar, window) {
-            right_sidebar.update(cx, |sidebar, cx| sidebar.show_terminal(window, cx));
+            right_sidebar.update(cx, |sidebar, cx| sidebar.show(kind, window, cx));
         }
     }
 
@@ -591,6 +599,7 @@ impl Render for AppShell {
             .on_action(cx.listener(Self::toggle_left_sidebar))
             .on_action(cx.listener(Self::toggle_right_sidebar))
             .on_action(cx.listener(Self::toggle_terminal))
+            .on_action(cx.listener(Self::toggle_history))
             .on_action(cx.listener(Self::toggle_right_sidebar_maximized))
             .on_action(cx.listener(Self::toggle_settings))
             .on_action(cx.listener(Self::show_device_settings))

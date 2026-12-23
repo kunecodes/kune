@@ -248,6 +248,7 @@ dependencies = [
  "devices",
  "file_view",
  "futures",
+ "git_history",
  "gpui",
  "keymap",
  "model_picker",
@@ -2364,6 +2365,30 @@ dependencies = [
  "tempfile",
  "thiserror 2.0.21",
  "tokio",
+]
+
+[[package]]
+name = "git_history"
+version = "0.1.0"
+dependencies = [
+ "assets",
+ "client",
+ "diff",
+ "futures",
+ "gpui",
+ "host",
+ "identity",
+ "keymap",
+ "percent-encoding",
+ "project_icon",
+ "protocol",
+ "settings",
+ "tempfile",
+ "theme",
+ "thread_view",
+ "tracing",
+ "ui",
+ "workspace",
 ]
 
 [[package]]

@@ -465,12 +465,7 @@ fn message_time(at: Timestamp, cx: &App) -> impl IntoElement {
         .flex_none()
         .text_size(NOTE)
         .text_color(faint(cx))
-        .child(clock(
-            at,
-            Timestamp::now(),
-            &jiff::tz::TimeZone::system(),
-            cx.settings().time_format,
-        ))
+        .child(clock(at, Timestamp::now(), cx.settings().time_format))
 }
 
 // Fades in and out on a critically damped spring, the `ui` toggles' (about 150ms).
@@ -486,8 +481,12 @@ fn fade_in(id: String, shown: bool, content: impl IntoElement) -> AnyElement {
         .into_any_element()
 }
 
-// A message's time: "14:32" today, "Dec 14, 14:32" this year, "Dec 14 2025, 14:32" before.
-fn clock(at: Timestamp, now: Timestamp, tz: &jiff::tz::TimeZone, format: TimeFormat) -> String {
+// "14:32" today, "Dec 14, 14:32" this year, "Dec 14 2025, 14:32" before.
+pub fn clock(at: Timestamp, now: Timestamp, format: TimeFormat) -> String {
+    clock_in(&jiff::tz::TimeZone::system(), at, now, format)
+}
+
+fn clock_in(tz: &jiff::tz::TimeZone, at: Timestamp, now: Timestamp, format: TimeFormat) -> String {
     let zoned = |at: Timestamp| {
         jiff::Timestamp::from_millisecond(at.0)
             .ok()
@@ -2464,7 +2463,7 @@ mod tests {
     fn clock_adds_the_date_only_when_it_is_not_today() {
         let at = |s: &str| Timestamp(s.parse::<jiff::Timestamp>().unwrap().as_millisecond());
         let now = at("2026-12-16T18:00:00Z");
-        let clock = |s: &str, format| clock(at(s), now, &jiff::tz::TimeZone::UTC, format);
+        let clock = |s: &str, format| clock_in(&jiff::tz::TimeZone::UTC, at(s), now, format);
         let (h24, h12) = (TimeFormat::TwentyFourHour, TimeFormat::TwelveHour);
         assert_eq!(clock("2026-12-16T09:05:00Z", h24), "09:05");
         assert_eq!(clock("2026-12-16T09:05:00Z", h12), "9:05 AM");

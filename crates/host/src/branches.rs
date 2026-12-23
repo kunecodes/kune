@@ -91,12 +91,14 @@ pub(crate) async fn switch(
 pub(crate) fn refused(error: git::GitError) -> HostError {
     tracing::info!(%error, "git refused");
     match error {
-        git::GitError::BranchName(_) => HostError::InvalidRequest(error.message()),
+        git::GitError::BranchName(_) | git::GitError::CommitId(_) => {
+            HostError::InvalidRequest(error.message())
+        }
         _ => HostError::InvalidState(error.message()),
     }
 }
 
-fn wire(head: git::Head) -> GitHead {
+pub(crate) fn wire(head: git::Head) -> GitHead {
     GitHead {
         branch: head.branch,
         commit: head.commit,

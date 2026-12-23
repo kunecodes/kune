@@ -1,3 +1,4 @@
+mod log;
 mod worktree;
 
 use std::{
@@ -7,6 +8,10 @@ use std::{
 
 use tokio::process::Command;
 
+pub use log::{
+    Commit, CommitFile, Ref, RefKind, Repository, Tips, commit, file_in_commit, log, repository,
+    search_log,
+};
 pub use worktree::{
     add_worktree, branch_names, default_branch, delete_branch, forget_worktree, ignored_files,
     is_clean, is_pushed, rename_branch, restore_worktree, slug,
@@ -20,6 +25,8 @@ pub enum GitError {
     Failed { args: String, stderr: String },
     #[error("{0:?} isn't a branch name")]
     BranchName(String),
+    #[error("{0:?} isn't a commit's ID")]
+    CommitId(String),
 }
 
 impl GitError {
@@ -47,7 +54,7 @@ impl GitError {
 }
 
 fn known(stderr: &str) -> Option<&'static str> {
-    const KNOWN: [(&str, &str); 12] = [
+    const KNOWN: [(&str, &str); 13] = [
         (
             "local changes to the following files would be overwritten",
             "Commit or stash your changes first",
@@ -66,6 +73,10 @@ fn known(stderr: &str) -> Option<&'static str> {
         ("while reverting", "Finish the revert first"),
         ("index.lock", "Git is busy in this folder, try again"),
         ("invalid reference", "That branch doesn’t exist anymore"),
+        (
+            "Needed a single revision",
+            "That branch doesn’t exist anymore",
+        ),
         (
             "already used by worktree",
             "That branch is open in another worktree",

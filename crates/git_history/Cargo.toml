@@ -1,0 +1,28 @@
+[package]
+name = "git_history"
+version = "0.1.0"
+edition.workspace = true
+
+[dependencies]
+futures.workspace = true
+gpui.workspace = true
+percent-encoding.workspace = true
+tracing.workspace = true
+assets = { path = "../assets" }
+client = { path = "../client" }
+diff = { path = "../diff" }
+project_icon = { path = "../project_icon" }
+protocol = { path = "../protocol" }
+settings = { path = "../settings" }
+theme = { path = "../theme" }
+thread_view = { path = "../thread_view" }
+ui = { path = "../ui" }
+workspace = { path = "../workspace" }
+
+[dev-dependencies]
+gpui = { workspace = true, features = ["test-support"] }
+host = { path = "../host" }
+identity = { path = "../identity" }
+keymap = { path = "../keymap" }
+settings = { path = "../settings", features = ["test-support"] }
+tempfile.workspace = true

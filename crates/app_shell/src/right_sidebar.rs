@@ -2,6 +2,7 @@ mod panel;
 
 use client::Client;
 use file_view::{FileKey, FileView, FileViewEvent, Unsaved};
+use git_history::{Ask, HistoryEvent, HistoryView};
 use gpui::{
     AnyElement, App, AppContext, Context, Entity, EventEmitter, FocusHandle, Focusable,
     InteractiveElement, IntoElement, MouseButton, ParentElement, Render, ScrollHandle,
@@ -112,6 +113,8 @@ pub struct PanelTab {
     // From when the tab is first shown, so shells only start once they're wanted.
     terminal: Option<Entity<TerminalView>>,
     file: Option<FileTab>,
+    // Also from when it's first shown.
+    history: Option<Entity<HistoryView>>,
 }
 
 impl PanelTab {
@@ -159,6 +162,9 @@ pub struct RightSidebar {
 // From one of its files, for the chat.
 impl EventEmitter<Mention> for RightSidebar {}
 
+// About a commit, for a new chat.
+impl EventEmitter<Ask> for RightSidebar {}
+
 // For the file tree to show.
 pub(crate) struct RevealInTree(pub FilePlace);
 
@@ -184,7 +190,7 @@ impl RightSidebar {
                             let place = FilePlace::restore(files.next()?, cx);
                             Some(place.filter(|place| place.exists(cx))?)
                         }
-                        PanelKind::Terminal => None,
+                        PanelKind::Terminal | PanelKind::History => None,
                     };
                     Some((Some(ix), kind, place))
                 })
@@ -219,7 +225,7 @@ impl RightSidebar {
             this.drop_gone_files(cx);
             let waiting = this.active_tab().is_some_and(|tab| match &tab.file {
                 Some(file) => file.view.is_none(),
-                None => tab.terminal.is_none(),
+                None => tab.kind == PanelKind::Terminal && tab.terminal.is_none(),
             });
             if waiting && workspace.read(cx).is_restored() {
                 cx.notify();
@@ -315,18 +321,26 @@ impl RightSidebar {
         self.save(cx);
     }
 
-    pub(crate) fn terminal_focused(&self, window: &Window, cx: &App) -> bool {
-        let terminal = self.active_tab().and_then(|tab| tab.terminal.as_ref());
-        terminal.is_some_and(|terminal| terminal.focus_handle(cx).is_focused(window))
+    // Whether the focus is in a tab of this kind.
+    pub(crate) fn is_focused(&self, kind: PanelKind, window: &Window, cx: &App) -> bool {
+        let Some(tab) = self.active_tab().filter(|tab| tab.kind == kind) else {
+            return false;
+        };
+        let focus = match (&tab.terminal, &tab.history) {
+            (Some(terminal), _) => terminal.focus_handle(cx),
+            (_, Some(history)) => history.focus_handle(cx),
+            _ => return false,
+        };
+        focus.contains_focused(window, cx)
     }
 
-    // Goes to a terminal, a new one if there's none.
-    pub(crate) fn show_terminal(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let is_terminal = |tab: &&PanelTab| tab.kind == PanelKind::Terminal;
-        let active = self.active_tab().filter(is_terminal);
-        match active.or_else(|| self.tabs.iter().find(is_terminal)) {
+    // Goes to a tab of this kind, a new one if there's none.
+    pub(crate) fn show(&mut self, kind: PanelKind, window: &mut Window, cx: &mut Context<Self>) {
+        let is_one = |tab: &&PanelTab| tab.kind == kind;
+        let active = self.active_tab().filter(is_one);
+        match active.or_else(|| self.tabs.iter().find(is_one)) {
             Some(tab) => self.activate(tab.id, window, cx),
-            None => self.open(PanelKind::Terminal, window, cx),
+            None => self.open(kind, window, cx),
         }
     }
 
@@ -335,13 +349,14 @@ impl RightSidebar {
             // There's a line between any two.
             self.strip_scroll.scroll_to_item(ix * 2);
         }
-        let focus = match (
-            self.active_file_view(window, cx),
-            self.active_terminal(window, cx),
-        ) {
-            (Some(file), _) => file.focus_handle(cx),
-            (_, Some(terminal)) => terminal.focus_handle(cx),
-            _ => self.focus_handle.clone(),
+        let focus = if let Some(file) = self.active_file_view(window, cx) {
+            file.focus_handle(cx)
+        } else if let Some(terminal) = self.active_terminal(window, cx) {
+            terminal.focus_handle(cx)
+        } else if let Some(history) = self.active_history(window, cx) {
+            history.focus_handle(cx)
+        } else {
+            self.focus_handle.clone()
         };
         window.focus(&focus, cx);
     }
@@ -431,6 +446,25 @@ impl RightSidebar {
         .detach();
         self.tabs[self.active?].terminal = Some(terminal.clone());
         Some(terminal)
+    }
+
+    fn active_history(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Option<Entity<HistoryView>> {
+        let tab = self.tabs.get_mut(self.active?)?;
+        if tab.kind != PanelKind::History || tab.history.is_some() {
+            return tab.history.clone();
+        }
+        let history = cx.new(|cx| HistoryView::new(window, cx));
+        cx.subscribe(&history, |_, _, event, cx| match event {
+            HistoryEvent::AddToChat(mention) => cx.emit(mention.clone()),
+            HistoryEvent::Ask(ask) => cx.emit(ask.clone()),
+        })
+        .detach();
+        tab.history = Some(history.clone());
+        Some(history)
     }
 
     // Runs a change to the tabs, and moves focus along if it was in one of them.
@@ -623,6 +657,7 @@ impl RightSidebar {
                 line: None,
                 view: None,
             }),
+            history: None,
         });
         self.next_id += 1;
     }
@@ -647,12 +682,14 @@ impl Render for RightSidebar {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let terminal = self.active_terminal(window, cx);
         let file = self.active_file_view(window, cx);
+        let history = self.active_history(window, cx);
         let colors = cx.theme().colors.clone();
         let this = cx.entity().downgrade();
         let content = match self.active_tab() {
             Some(tab) => match tab.kind {
                 PanelKind::Terminal => (div().size_full().children(terminal)).into_any_element(),
                 PanelKind::File => (div().size_full().children(file)).into_any_element(),
+                PanelKind::History => (div().size_full().children(history)).into_any_element(),
             },
             None => empty_state(&this).into_any_element(),
         };
@@ -754,7 +791,7 @@ impl RightSidebar {
                     single: len == 1,
                     close_keys: match tab.kind {
                         PanelKind::Terminal => keymap::keys_for(&terminal::Close, cx),
-                        PanelKind::File => keymap::keys_for(&CloseTab, cx),
+                        _ => keymap::keys_for(&CloseTab, cx),
                     },
                 },
                 this,
@@ -1548,7 +1585,7 @@ mod tests {
         let (sidebar, _connections, cx) = setup(cx);
         sidebar.update_in(cx, |sidebar, window, cx| {
             sidebar.open(PanelKind::Terminal, window, cx);
-            assert!(sidebar.terminal_focused(window, cx));
+            assert!(sidebar.is_focused(PanelKind::Terminal, window, cx));
         });
         cx.run_until_parked();
         let tabs = |cx: &mut VisualTestContext| sidebar.read_with(cx, |this, _| this.tabs.len());
@@ -1565,9 +1602,42 @@ mod tests {
         assert_eq!(tabs(cx), 1);
         // The terminal that's left takes over, so the same key goes on.
         sidebar.update_in(cx, |sidebar, window, cx| {
-            assert!(sidebar.terminal_focused(window, cx));
+            assert!(sidebar.is_focused(PanelKind::Terminal, window, cx));
         });
         cx.simulate_keystrokes(close);
         assert_eq!(tabs(cx), 0);
+    }
+
+    #[gpui::test]
+    fn the_history_is_one_tab_that_comes_back(cx: &mut TestAppContext) {
+        let settings = saved_tabs(&["terminal", "history"], Vec::new(), 0);
+        let (sidebar, _connections, cx) = setup_with(Some(HostState::default()), settings, cx);
+        assert_eq!(tabs(&sidebar, cx).0[1..], ["History"]);
+        let made = |cx: &mut VisualTestContext| {
+            sidebar.read_with(cx, |this, _| this.tabs[1].history.clone())
+        };
+        assert!(made(cx).is_none(), "it was never on screen");
+        sidebar.update_in(cx, |sidebar, window, cx| {
+            sidebar.show(PanelKind::History, window, cx);
+        });
+        cx.run_until_parked();
+        assert_eq!(tabs(&sidebar, cx).1, Some(1));
+        let focused = |cx: &mut VisualTestContext| {
+            sidebar.update_in(cx, |sidebar, window, cx| {
+                sidebar.is_focused(PanelKind::History, window, cx)
+            })
+        };
+        assert!(focused(cx));
+
+        let mut asked = cx.events::<Ask, _>(&sidebar);
+        let project = cx.update(|_, cx| Client::local(cx).project_ref(ProjectId::generate()));
+        made(cx).unwrap().update(cx, |_, cx| {
+            cx.emit(HistoryEvent::Ask(Ask {
+                project,
+                text: "why".into(),
+            }))
+        });
+        cx.run_until_parked();
+        assert_eq!(asked.try_recv().unwrap().text, "why");
     }
 }

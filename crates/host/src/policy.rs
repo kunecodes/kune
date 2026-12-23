@@ -67,6 +67,10 @@ pub(crate) fn check(caller: Caller, command: &Command) -> Result<(), HostError> 
         | Command::ReadFile { .. }
         | Command::ReadCommitted { .. }
         | Command::ListChanges { .. }
+        | Command::GetRepository { .. }
+        | Command::ListCommits { .. }
+        | Command::GetCommit { .. }
+        | Command::ReadCommitFile { .. }
         | Command::WriteFile { .. }
         | Command::SearchFiles { .. }
         | Command::FindFiles { .. }
@@ -87,8 +91,8 @@ pub(crate) fn check(caller: Caller, command: &Command) -> Result<(), HostError> 
 #[cfg(test)]
 mod tests {
     use protocol::{
-        ApprovalDecision, ApprovalId, ErrorCode, FileRoot, ForkedFrom, HarnessId, HostPath, ItemId,
-        ProjectId, RunConfig, Secret, TerminalId, TerminalSize, ThreadId, TurnId,
+        ApprovalDecision, ApprovalId, ErrorCode, FileRoot, ForkedFrom, GitTips, HarnessId,
+        HostPath, ItemId, ProjectId, RunConfig, Secret, TerminalId, TerminalSize, ThreadId, TurnId,
     };
 
     use super::*;
@@ -275,6 +279,24 @@ mod tests {
                 path: "lib.rs".into(),
             },
             Command::ListChanges { root },
+            Command::GetRepository { root },
+            Command::ListCommits {
+                root,
+                tips: GitTips::All,
+                query: None,
+                skip: 0,
+                limit: 10,
+            },
+            Command::GetCommit {
+                root,
+                id: "1be0242".into(),
+            },
+            Command::ReadCommitFile {
+                root,
+                id: "1be0242".into(),
+                path: "lib.rs".into(),
+                from: None,
+            },
             Command::WriteFile {
                 root,
                 path: "lib.rs".into(),

@@ -127,6 +127,104 @@ pub enum GitStatus {
     Unknown,
 }
 
+// Added in 0.51. The repository a root is in.
+#[derive(Clone, PartialEq, Eq, Debug, Serialize, Deserialize)]
+pub struct GitRepository {
+    pub head: GitHead,
+    // The root's path in it, ending in `/`, or empty at its top.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub prefix: String,
+    // Its page on the web: `https://github.com/owner/name`. `None` if no remote is on a server.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub url: Option<String>,
+    // How far the branch is from the one it tracks, if there is one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub upstream: Option<GitUpstream>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_commit: Option<GitCommit>,
+    // Commits in each of the last weeks, this one last.
+    pub weeks: Vec<u32>,
+}
+
+// Added in 0.51.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Serialize, Deserialize)]
+pub struct GitUpstream {
+    pub ahead: u32,
+    pub behind: u32,
+}
+
+// Added in 0.51.
+#[derive(Clone, PartialEq, Eq, Debug, Serialize, Deserialize)]
+pub struct GitCommit {
+    pub id: String,
+    pub parents: Vec<String>,
+    pub author: String,
+    pub authored_at: Timestamp,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub refs: Vec<GitRef>,
+    // Its message's first line.
+    pub subject: String,
+    // The repository has remote branches, but none has this commit.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub unpushed: bool,
+}
+
+// Added in 0.51. A branch or a tag that's at a commit.
+#[derive(Clone, PartialEq, Eq, Debug, Serialize, Deserialize)]
+pub struct GitRef {
+    // With its remote, for a remote one: `origin/main`.
+    pub name: String,
+    pub kind: GitRefKind,
+}
+
+// Added in 0.51.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum GitRefKind {
+    Branch,
+    Remote,
+    Tag,
+    #[serde(other)]
+    Unknown,
+}
+
+// Added in 0.51. Paths are from the repository's top, which may be above the root.
+#[derive(Clone, PartialEq, Eq, Debug, Serialize, Deserialize)]
+pub struct GitCommitFile {
+    pub path: String,
+    // Its path before, if the commit renamed it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub from: Option<String>,
+    pub status: GitStatus,
+    // `None` if it isn't text.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub lines: Option<GitLines>,
+}
+
+// Added in 0.51.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Serialize, Deserialize)]
+pub struct GitLines {
+    pub added: u32,
+    pub removed: u32,
+}
+
+// Added in 0.51. Which commits to list: these and all before them.
+#[derive(Clone, PartialEq, Eq, Debug, Default, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum GitTips {
+    // Where the root is now.
+    #[default]
+    Head,
+    // With its remote, for a remote one: `origin/main`.
+    Branch {
+        name: String,
+    },
+    // Every branch, the remotes' too.
+    All,
+    #[serde(other)]
+    Unknown,
+}
+
 pub const DEFAULT_THREAD_TITLE: &str = "New thread";
 
 /// A string, not an enum, so a newer host can offer harnesses an older client doesn't know.

@@ -7,9 +7,10 @@ Runs the `git` CLI for the [host](host.md). Takes folders; knows nothing of the 
 Under `crates/git/src`:
 
 - `lib.rs`: `run` (every command goes through it), `GitError` with `message()` and its `known` phrases, and branches: `toplevel`, `git_dir`, `head`, `branches`, `switch`, `track`, `create`. `committed`: a file as it is in the last commit. `status`: what differs from it, as a `Status` per path.
+- `log.rs`: history, read only. `repository`: HEAD, the remote's page (`remote_url`), how far it is from its upstream, and commits per week. `log` a page of commits from some `Tips`, `search_log`, `commit` (its message and files), `file_in_commit` (a file before and after it).
 - `worktree.rs`: `slug`, `default_branch`, `add_worktree`, `restore_worktree`, `forget_worktree`, `is_clean`, `is_pushed`, `rename_branch`, `delete_branch`, `ignored_files`.
 
-Used by the host's `branches.rs` (branch commands, the git stream), `files.rs`, `worktrees.rs`, and `commands.rs` (a project's root).
+Used by the host's `branches.rs` (branch commands, the git stream), `files.rs`, `history.rs`, `worktrees.rs`, and `commands.rs` (a project's root).
 
 ## Changing things
 
@@ -23,6 +24,11 @@ Used by the host's `branches.rs` (branch commands, the git stream), `files.rs`, 
 - `status` runs often and in the background, so it takes no locks: an agent's `git add` would fail on them.
 - `head` asks for the full ref: the short one is ambiguous when a tag has the branch's name.
 - `switch` doesn't guess: a name that's only on a remote is `track`'s.
+- A commit's ID goes through `checked_id`, which takes only hex: git would read other text as a flag or a range.
+- `log` runs with `--no-show-signature` and `--decorate=full`, as the user's config may change both, and `-z`, since names and subjects can have anything else in them.
+- `mark_unpushed` passes the commits' IDs in parts (`IDS_AT_ONCE`), or a long list wouldn't fit in a command line on Windows. Without remote branches nothing counts as unpushed.
+- `page` leaves out the user and password a remote's address can have: it's sent to other devices and opened in the browser.
+- A branch is looked up by its full ref, as a tag may have its name.
 - New worktrees don't track what they start from, or a push would go there.
 - `default_branch` is the remote's version unless the local one has commits of its own.
 - `forget_worktree` takes one folder rather than `prune`, which would forget the user's own missing ones too.
@@ -31,4 +37,4 @@ Used by the host's `branches.rs` (branch commands, the git stream), `files.rs`, 
 
 ## Tests
 
-`cargo test -p git`: unit tests in both files on temporary repositories (`repo`, `git` helpers in `lib.rs`). Needs `git` on `PATH`.
+`cargo test -p git`: unit tests in each file on temporary repositories (`repo`, `git` helpers in `lib.rs`). Needs `git` on `PATH`.

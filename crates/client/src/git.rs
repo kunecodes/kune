@@ -1,5 +1,5 @@
 use gpui::Context;
-use protocol::{FileRoot, GitBranch, GitHead};
+use protocol::{FileRoot, GitBranch, GitCommit, GitCommitFile, GitHead};
 
 // From `Client::list_branches`.
 #[derive(Clone, PartialEq, Eq, Debug)]
@@ -9,6 +9,21 @@ pub struct Branches {
     pub branches: Vec<GitBranch>,
     // The repository's default one. `None` from a host that doesn't say.
     pub default: Option<String>,
+}
+
+// From `Client::list_commits`.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub struct Commits {
+    pub commits: Vec<GitCommit>,
+    pub more: bool,
+}
+
+// From `Client::commit_details`. `more`: not all of its files are here.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub struct CommitDetails {
+    pub message: String,
+    pub files: Vec<GitCommitFile>,
+    pub more: bool,
 }
 
 // From `Client::watch_git`: where the root's HEAD is, kept current by the host. Notifies when it

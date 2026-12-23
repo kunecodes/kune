@@ -11,6 +11,7 @@ Paths below are relative to `crates/`. Arrows point at what a crate depends on.
 ```text
 kune ─► app_shell ─► sidebar, command_palette, notifications ─► workspace ─► thread_view ─► client ─► protocol
  │          ├──────► settings_ui ─► account, client, devices, project_icon, updater ─► client
+ │          ├──────► git_history ─► workspace, project_icon ─► client
  │          └──────► terminal, file_view ─► client
  ├────► devices ─► account, client, identity, remote ─► protocol
  └────► host ─► mcp, identity ─► protocol
@@ -139,6 +140,12 @@ Kune's own tools ask the same way with no harness involved: `host/src/mcp_backen
 1. `file_view/src/edit.rs: save` → `Client::write_file` with the version the file was read with → `host/src/files.rs: write`, which writes only over that version.
 2. If the file is another by now, nothing is written: the view loads it, merges the two and saves again, or asks. [How it merges](crates/file_view.md#how-it-works).
 3. `FileViewEvent::Saved` or `SaveFailed` tells `RightSidebar`, which may be waiting to close the tab.
+
+### Looking at a repository's history
+
+1. The History tab (`app_shell/src/right_sidebar.rs: active_history`) is a `HistoryView`, which follows the active tab's folder or shows a picked project.
+2. `git_history/src/view.rs: load` → `Client::repository`, `list_branches` and `list_commits` → `host/src/history.rs` → `git/src/log.rs`, which runs `git log`.
+3. A click on a commit → `git_history/src/details.rs: open_commit` → `Client::commit_details`, and a click on a file in it → `Client::read_commit_file`, both sides of its diff.
 
 ### Adding a file to the chat
 

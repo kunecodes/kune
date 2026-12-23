@@ -6,9 +6,9 @@ use common::*;
 use identity::Identity;
 use protocol::{
     ClientMessage, Command, DEFAULT_THREAD_TITLE, DirEntry, ErrorCode, FileMatch, FileRoot,
-    GitChange, GitStatus, HarnessId, Hidden, HostEvent, HostMessage, HostPath, HostState, Project,
-    ProjectIcon, ProjectId, ProtocolVersion, Reply, Stream, ThreadId, ThreadState, ThreadStatus,
-    Timestamp,
+    GitChange, GitStatus, GitTips, GitUpstream, HarnessId, Hidden, HostEvent, HostMessage,
+    HostPath, HostState, Project, ProjectIcon, ProjectId, ProtocolVersion, Reply, Stream, ThreadId,
+    ThreadState, ThreadStatus, Timestamp,
 };
 
 #[tokio::test]
@@ -1155,6 +1155,121 @@ async fn changes_are_listed_from_the_roots_folder() {
     })
     .into();
     assert_eq!(client.request(list).await, Ok(Reply::Changes { changes }));
+    host.shutdown().await;
+}
+
+#[tokio::test]
+async fn a_repositorys_history_is_read_from_a_folder_in_it() {
+    let (_dir, host) = start();
+    let mut client = Client::connect(&host).await;
+    let repository = tempfile::tempdir().unwrap();
+    let folder = repository.path().join("app");
+    std::fs::create_dir(&folder).unwrap();
+    std::fs::write(folder.join("a.txt"), "one\n").unwrap();
+    let project = client.create_project(&folder).await.unwrap();
+    let root = FileRoot {
+        project_id: project.id,
+        thread_id: None,
+    };
+    let get = Command::GetRepository { root };
+    let outside = Reply::Repository { repository: None };
+    assert_eq!(client.request(get.clone()).await, Ok(outside));
+
+    git(repository.path(), &["init", "-q", "-b", "main"]);
+    git(repository.path(), &["config", "core.autocrlf", "false"]);
+    let list = |query: Option<&str>, skip, limit| Command::ListCommits {
+        root,
+        tips: GitTips::Head,
+        query: query.map(str::to_owned),
+        skip,
+        limit,
+    };
+    let none = Reply::Commits {
+        commits: Vec::new(),
+        more: false,
+    };
+    assert_eq!(client.request(list(None, 0, 9)).await, Ok(none));
+    git(repository.path(), &["add", "."]);
+    git(repository.path(), &["commit", "-q", "-m", "first"]);
+    std::fs::write(folder.join("a.txt"), "two\n").unwrap();
+    std::fs::write(folder.join("a.bin"), [0, 1]).unwrap();
+    git(repository.path(), &["add", "."]);
+    git(
+        repository.path(),
+        &["commit", "-q", "-m", "second", "-m", "why"],
+    );
+    let remote = "https://me:secret@github.com/a/b.git";
+    git(repository.path(), &["remote", "add", "origin", remote]);
+    let at = ["update-ref", "refs/remotes/origin/main", "HEAD~1"];
+    git(repository.path(), &at);
+    git(repository.path(), &["branch", "-q", "-u", "origin/main"]);
+
+    let Ok(Reply::Repository {
+        repository: Some(found),
+    }) = client.request(get).await
+    else {
+        panic!("no repository");
+    };
+    assert_eq!(found.head.branch.as_deref(), Some("main"));
+    assert_eq!(found.prefix, "app/");
+    assert_eq!(found.url.as_deref(), Some("https://github.com/a/b"));
+    let upstream = GitUpstream {
+        ahead: 1,
+        behind: 0,
+    };
+    assert_eq!(found.upstream, Some(upstream));
+    let last = found.last_commit.unwrap();
+    assert_eq!((last.subject.as_str(), last.unpushed), ("second", true));
+
+    for (command, expected, expected_more) in [
+        (list(None, 0, 9), &["second", "first"][..], false),
+        (list(None, 0, 1), &["second"], true),
+        (list(None, 1, 1), &["first"], false),
+        (list(Some(" WHY "), 0, 9), &["second"], false),
+    ] {
+        let Ok(Reply::Commits { commits, more }) = client.request(command).await else {
+            panic!("no commits");
+        };
+        let subjects: Vec<&str> = commits.iter().map(|c| c.subject.as_str()).collect();
+        assert_eq!((&subjects[..], more), (expected, expected_more));
+    }
+
+    let id = last.id;
+    let get = Command::GetCommit {
+        root,
+        id: id.clone(),
+    };
+    let Ok(Reply::Commit { message, files, .. }) = client.request(get).await else {
+        panic!("no commit");
+    };
+    assert_eq!(message, "second\n\nwhy");
+    let paths: Vec<&str> = files.iter().map(|file| file.path.as_str()).collect();
+    assert_eq!(paths, ["app/a.bin", "app/a.txt"]);
+    let mut read = async |path: &str| {
+        let command = Command::ReadCommitFile {
+            root,
+            id: id.clone(),
+            path: path.into(),
+            from: None,
+        };
+        client.request(command).await
+    };
+    let text = Reply::CommitFile {
+        old: Some("one\n".into()),
+        new: Some("two\n".into()),
+    };
+    assert_eq!(read("app/a.txt").await, Ok(text));
+    let binary = Reply::CommitFile {
+        old: None,
+        new: None,
+    };
+    assert_eq!(read("app/a.bin").await, Ok(binary));
+    let get = Command::GetCommit {
+        root,
+        id: "--all".into(),
+    };
+    let refused = client.request(get).await.unwrap_err();
+    assert_eq!(refused.code, ErrorCode::InvalidRequest);
     host.shutdown().await;
 }
 

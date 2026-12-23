@@ -36,6 +36,7 @@ Shared with other crates:
 - `code_files.rs`: `CodeFiles`, which inline code in the agent's messages names a file that's there ([how](#inline-code-becomes-a-link)).
 - `drafts.rs`: `Drafts`, every unsent message, saved to `paths::drafts_file`. Also used by [`workspace`](workspace.md) and [`sidebar`](sidebar.md).
 - `title.rs`: title prompts and cleaning up what the model answers. `generate_title` (in `thread_view.rs`) is the sidebar's "Generate new title". `titling.rs`: `Titling`, the threads waiting for a generated title.
+- `clock` in `timeline.rs`: a time of day, with the date if it isn't today.
 - `status.rs`: `ThreadStatusIcon`, for tabs, the sidebar and the command palette.
 
 ## Inside `thread_view.rs`

@@ -95,6 +95,33 @@ fn golden_thread_marks() {
     assert_eq!(newer, Hidden::Unknown);
 }
 
+fn git_commit() -> GitCommit {
+    GitCommit {
+        id: "1be0242246d71b5ecc98126d9b881b39436080c4".into(),
+        parents: vec!["a59e4d2".into()],
+        author: "Ada".into(),
+        authored_at: Timestamp(1_700_000_000_000),
+        refs: vec![GitRef {
+            name: "origin/main".into(),
+            kind: GitRefKind::Remote,
+        }],
+        subject: "Fix it".into(),
+        unpushed: true,
+    }
+}
+
+fn git_commit_json() -> serde_json::Value {
+    json!({
+        "id": "1be0242246d71b5ecc98126d9b881b39436080c4",
+        "parents": ["a59e4d2"],
+        "author": "Ada",
+        "authored_at": 1_700_000_000_000i64,
+        "refs": [{ "name": "origin/main", "kind": "remote" }],
+        "subject": "Fix it",
+        "unpushed": true,
+    })
+}
+
 #[test]
 fn golden_client_messages() {
     golden(
@@ -215,7 +242,7 @@ fn golden_client_messages() {
         },
         json!({
             "type": "hello",
-            "version": { "major": 0, "minor": 50 },
+            "version": { "major": 0, "minor": 51 },
             "device_id": ID_1,
             "client_name": "MacBook",
             "client_version": "0.1.0",
@@ -452,6 +479,149 @@ fn golden_client_messages() {
         }),
     );
     golden(
+        Command::GetRepository {
+            root: FileRoot {
+                project_id: PROJECT,
+                thread_id: None,
+            },
+        },
+        json!({ "type": "get_repository", "root": { "project_id": ID_2 } }),
+    );
+    golden(
+        Command::ListCommits {
+            root: FileRoot {
+                project_id: PROJECT,
+                thread_id: None,
+            },
+            tips: GitTips::Branch {
+                name: "origin/main".into(),
+            },
+            query: Some("fix".into()),
+            skip: 100,
+            limit: 50,
+        },
+        json!({
+            "type": "list_commits",
+            "root": { "project_id": ID_2 },
+            "tips": { "type": "branch", "name": "origin/main" },
+            "query": "fix",
+            "skip": 100,
+            "limit": 50,
+        }),
+    );
+    golden(
+        Command::GetCommit {
+            root: FileRoot {
+                project_id: PROJECT,
+                thread_id: None,
+            },
+            id: "1be0242".into(),
+        },
+        json!({ "type": "get_commit", "root": { "project_id": ID_2 }, "id": "1be0242" }),
+    );
+    golden(
+        Command::ReadCommitFile {
+            root: FileRoot {
+                project_id: PROJECT,
+                thread_id: None,
+            },
+            id: "1be0242".into(),
+            path: "new.rs".into(),
+            from: Some("old.rs".into()),
+        },
+        json!({
+            "type": "read_commit_file",
+            "root": { "project_id": ID_2 },
+            "id": "1be0242",
+            "path": "new.rs",
+            "from": "old.rs",
+        }),
+    );
+    golden(
+        Reply::Repository { repository: None },
+        json!({ "type": "repository" }),
+    );
+    golden(
+        Reply::Repository {
+            repository: Some(Box::new(GitRepository {
+                head: GitHead {
+                    branch: Some("main".into()),
+                    commit: Some("1be0242".into()),
+                },
+                prefix: "app/".into(),
+                url: Some("https://github.com/a/b".into()),
+                upstream: Some(GitUpstream {
+                    ahead: 2,
+                    behind: 1,
+                }),
+                last_commit: Some(git_commit()),
+                weeks: vec![0, 3],
+            })),
+        },
+        json!({
+            "type": "repository",
+            "repository": {
+                "head": { "branch": "main", "commit": "1be0242" },
+                "prefix": "app/",
+                "url": "https://github.com/a/b",
+                "upstream": { "ahead": 2, "behind": 1 },
+                "last_commit": git_commit_json(),
+                "weeks": [0, 3],
+            },
+        }),
+    );
+    golden(
+        Reply::Commits {
+            commits: vec![git_commit()],
+            more: true,
+        },
+        json!({ "type": "commits", "commits": [git_commit_json()], "more": true }),
+    );
+    golden(
+        Reply::Commit {
+            message: "Fix it\n\nFor good".into(),
+            files: vec![
+                GitCommitFile {
+                    path: "new.rs".into(),
+                    from: Some("old.rs".into()),
+                    status: GitStatus::Modified,
+                    lines: Some(GitLines {
+                        added: 3,
+                        removed: 1,
+                    }),
+                },
+                GitCommitFile {
+                    path: "a.png".into(),
+                    from: None,
+                    status: GitStatus::New,
+                    lines: None,
+                },
+            ],
+            more: false,
+        },
+        json!({
+            "type": "commit",
+            "message": "Fix it\n\nFor good",
+            "files": [
+                {
+                    "path": "new.rs",
+                    "from": "old.rs",
+                    "status": "modified",
+                    "lines": { "added": 3, "removed": 1 },
+                },
+                { "path": "a.png", "status": "new" },
+            ],
+            "more": false,
+        }),
+    );
+    golden(
+        Reply::CommitFile {
+            old: None,
+            new: Some("text".into()),
+        },
+        json!({ "type": "commit_file", "new": "text" }),
+    );
+    golden(
         Command::FindFiles {
             root: FileRoot {
                 project_id: PROJECT,
@@ -659,7 +829,7 @@ fn golden_host_messages() {
         },
         json!({
             "type": "welcome",
-            "version": { "major": 0, "minor": 50 },
+            "version": { "major": 0, "minor": 51 },
             "host_id": ID_2,
             "host_name": "Studio",
             "host_version": "0.1.0",
@@ -2217,6 +2387,10 @@ fn unknown_variants_decode_instead_of_failing() {
 
     let status: GitStatus = serde_json::from_value(json!("conflicted")).unwrap();
     assert_eq!(status, GitStatus::Unknown);
+    let kind: GitRefKind = serde_json::from_value(json!("note")).unwrap();
+    assert_eq!(kind, GitRefKind::Unknown);
+    let tips: GitTips = serde_json::from_value(json!({ "type": "tag", "name": "v1" })).unwrap();
+    assert_eq!(tips, GitTips::Unknown);
 
     let command: ClientMessage = serde_json::from_value(json!({
         "type": "request",

@@ -1,3 +1,4 @@
+use git_history::Ask;
 use gpui::{
     AnyElement, App, AppContext, Context, Entity, Focusable, InteractiveElement, IntoElement,
     MouseButton, ParentElement, Pixels, Render, StyleRefinement, Styled, Window, div,
@@ -114,6 +115,15 @@ impl Workbench {
                     .update(cx, |workspace, cx| workspace.mention(file, window, cx));
             },
         )
+        .detach();
+        cx.subscribe_in(&right_sidebar, window, |this, _, ask: &Ask, window, cx| {
+            if this.right_sidebar_maximized() {
+                this.toggle_right_sidebar_maximized(cx);
+            }
+            Workspace::global(cx).update(cx, |workspace, cx| {
+                workspace.new_thread_with_text(ask.project, ask.text.clone(), window, cx)
+            });
+        })
         .detach();
         cx.subscribe_in(
             &right_sidebar,

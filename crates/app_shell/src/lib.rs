@@ -49,6 +49,7 @@ actions!(
         ToggleCommandPalette,
         ToggleLeftSidebar,
         ToggleFileTree,
+        ToggleHistory,
         ToggleRightSidebar,
         ToggleRightSidebarMaximized,
         ToggleSettings,
@@ -155,6 +156,11 @@ pub fn init(cx: &mut App) {
                 .keywords("toggle shell console command line powershell bash")
                 .group("Workbench")
                 .default_keys("ctrl-`"),
+            command("Git history", ToggleHistory)
+                .description("Goes to the project’s commits, or hides them")
+                .keywords("toggle log commits branches github graph changes repository")
+                .group("Workbench")
+                .default_keys("secondary-shift-h"),
         ],
     );
 }

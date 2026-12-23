@@ -1,4 +1,6 @@
-use std::{cell::RefCell, collections::HashMap, pin::pin, rc::Rc, sync::Arc, time::Duration};
+use std::{
+    cell::RefCell, collections::HashMap, ops::Range, pin::pin, rc::Rc, sync::Arc, time::Duration,
+};
 
 use base64::prelude::{BASE64_STANDARD, Engine as _};
 use futures::{
@@ -9,17 +11,18 @@ use futures::{
 use gpui::{App, AppContext, AsyncApp, Entity, Image, ImageFormat, Task, WeakEntity};
 use protocol::{
     ApprovalDecision, ApprovalId, Attachment, ClientMessage, Command, ContentBlock, DeviceId,
-    DirEntry, ErrorCode, FileRoot, ForkedFrom, GitChange, HarnessId, HarnessInfo, Hidden,
-    HostMessage, HostPath, ItemId, NewSession, Project, ProjectIcon, ProjectId, ProtocolError,
-    ProtocolVersion, RecentFolder, Reply, RequestId, RunConfig, Secret, Seq, Skill, Stream,
-    TerminalId, TerminalSize, Thread, ThreadId, WorktreeOptions,
+    DirEntry, ErrorCode, FileRoot, ForkedFrom, GitChange, GitCommitFile, GitRepository, GitTips,
+    HarnessId, HarnessInfo, Hidden, HostMessage, HostPath, ItemId, NewSession, Project,
+    ProjectIcon, ProjectId, ProtocolError, ProtocolVersion, RecentFolder, Reply, RequestId,
+    RunConfig, Secret, Seq, Skill, Stream, TerminalId, TerminalSize, Thread, ThreadId,
+    WorktreeOptions,
 };
 use tokio::sync::mpsc::{self, error::TrySendError};
 
 use crate::{
-    Branches, ClientError, Connection, FileMatches, FileText, FileWatch, FilesChanged, GitWatch,
-    HostStore, Hosts, ProjectRef, Refusal, Terminal, ThreadRef, ThreadStore, Transport,
-    TransportError,
+    Branches, ClientError, CommitDetails, Commits, Connection, FileMatches, FileText, FileWatch,
+    FilesChanged, GitWatch, HostStore, Hosts, ProjectRef, Refusal, Terminal, ThreadRef,
+    ThreadStore, Transport, TransportError,
 };
 
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
@@ -828,6 +831,80 @@ impl Client {
                 Ok(Vec::new())
             }
             listed => listed,
+        })
+    }
+
+    // `None` when the root isn't in a git repository.
+    pub fn repository(
+        &self,
+        root: FileRoot,
+        cx: &App,
+    ) -> Task<Result<Option<GitRepository>, ClientError>> {
+        self.request_as(Command::GetRepository { root }, cx, |reply| match reply {
+            Reply::Repository { repository } => Some(repository.map(|found| *found)),
+            _ => None,
+        })
+    }
+
+    // With `query` only the ones it finds, see `Command::ListCommits`.
+    pub fn list_commits(
+        &self,
+        root: FileRoot,
+        tips: GitTips,
+        query: Option<String>,
+        page: Range<u32>,
+        cx: &App,
+    ) -> Task<Result<Commits, ClientError>> {
+        let command = Command::ListCommits {
+            root,
+            tips,
+            query,
+            skip: page.start,
+            limit: page.end.saturating_sub(page.start),
+        };
+        self.request_as(command, cx, |reply| match reply {
+            Reply::Commits { commits, more } => Some(Commits { commits, more }),
+            _ => None,
+        })
+    }
+
+    pub fn commit_details(
+        &self,
+        root: FileRoot,
+        id: String,
+        cx: &App,
+    ) -> Task<Result<CommitDetails, ClientError>> {
+        self.request_as(Command::GetCommit { root, id }, cx, |reply| match reply {
+            Reply::Commit {
+                message,
+                files,
+                more,
+            } => Some(CommitDetails {
+                message,
+                files,
+                more,
+            }),
+            _ => None,
+        })
+    }
+
+    // The file's text before and after the commit; see `Reply::CommitFile`.
+    pub fn read_commit_file(
+        &self,
+        root: FileRoot,
+        id: String,
+        file: &GitCommitFile,
+        cx: &App,
+    ) -> Task<Result<[Option<String>; 2], ClientError>> {
+        let command = Command::ReadCommitFile {
+            root,
+            id,
+            path: file.path.clone(),
+            from: file.from.clone(),
+        };
+        self.request_as(command, cx, |reply| match reply {
+            Reply::CommitFile { old, new } => Some([old, new]),
+            _ => None,
         })
     }
 

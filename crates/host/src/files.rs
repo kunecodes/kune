@@ -188,14 +188,18 @@ pub(crate) async fn changes(root: &Path) -> Result<Reply, HostError> {
     let changes = (found.into_iter().take(MAX_CHANGES))
         .map(|(path, status)| GitChange {
             path,
-            status: match status {
-                git::Status::New => GitStatus::New,
-                git::Status::Modified => GitStatus::Modified,
-                git::Status::Deleted => GitStatus::Deleted,
-            },
+            status: self::status(status),
         })
         .collect();
     Ok(Reply::Changes { changes })
+}
+
+pub(crate) fn status(status: git::Status) -> GitStatus {
+    match status {
+        git::Status::New => GitStatus::New,
+        git::Status::Modified => GitStatus::Modified,
+        git::Status::Deleted => GitStatus::Deleted,
+    }
 }
 
 pub(crate) async fn committed(root: &Path, path: &str) -> Result<Reply, HostError> {
@@ -218,13 +222,19 @@ pub(crate) async fn committed(root: &Path, path: &str) -> Result<Reply, HostErro
             return nothing;
         }
     };
+    Ok(Reply::Committed {
+        text: committed_text(&bytes),
+    })
+}
+
+// `None` for what isn't text or too large.
+pub(crate) fn committed_text(bytes: &[u8]) -> Option<String> {
     // Git LFS keeps the file elsewhere.
     let elsewhere = bytes.starts_with(b"version https://git-lfs.github.com/spec/");
-    let text = match elsewhere || bytes.len() as u64 > MAX_FILE_TEXT {
+    match elsewhere || bytes.len() as u64 > MAX_FILE_TEXT {
         true => None,
-        false => decode(&bytes),
-    };
-    Ok(Reply::Committed { text })
+        false => decode(bytes),
+    }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]

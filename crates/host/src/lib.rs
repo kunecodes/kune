@@ -7,6 +7,7 @@ mod error;
 mod files;
 mod handoff;
 mod harness;
+mod history;
 mod host;
 mod images;
 mod mcp_backend;

@@ -4,8 +4,9 @@ use crate::{
     ids::{ApprovalId, ItemId, ProjectId, TerminalId, ThreadId},
     model::{
         ApprovalDecision, Attachment, ContentBlock, DirEntry, FileMatch, FileRoot, ForkedFrom,
-        GitBranch, GitChange, GitHead, HarnessId, HarnessInfo, Hidden, HostPath, NewSession,
-        Project, ProjectIcon, RecentFolder, RunConfig, Secret, Skill, Thread, WorktreeOptions,
+        GitBranch, GitChange, GitCommit, GitCommitFile, GitHead, GitRepository, GitTips, HarnessId,
+        HarnessInfo, Hidden, HostPath, NewSession, Project, ProjectIcon, RecentFolder, RunConfig,
+        Secret, Skill, Thread, WorktreeOptions,
     },
     terminal::TerminalSize,
 };
@@ -290,6 +291,34 @@ pub enum Command {
     ListChanges {
         root: FileRoot,
     },
+    // Added in 0.51.
+    GetRepository {
+        root: FileRoot,
+    },
+    // Added in 0.51. Children before their parents, up to 1,000. With `query`, the ones whose
+    // message, author or ID has it, the latest first, up to 200 and without `skip`.
+    ListCommits {
+        root: FileRoot,
+        tips: GitTips,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        query: Option<String>,
+        #[serde(default)]
+        skip: u32,
+        limit: u32,
+    },
+    // Added in 0.51.
+    GetCommit {
+        root: FileRoot,
+        id: String,
+    },
+    // Added in 0.51. A file as a `GitCommitFile` has it, before and after the commit.
+    ReadCommitFile {
+        root: FileRoot,
+        id: String,
+        path: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        from: Option<String>,
+    },
     // Files whose relative path has every word of `query`, best first, up to 500.
     SearchFiles {
         root: FileRoot,
@@ -447,6 +476,31 @@ pub enum Reply {
     // Added in 0.50. Empty outside a git repository too. Only the first 10,000.
     Changes {
         changes: Vec<GitChange>,
+    },
+    // Added in 0.51. `None` when the root isn't in a git repository.
+    Repository {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        repository: Option<Box<GitRepository>>,
+    },
+    // Added in 0.51.
+    Commits {
+        commits: Vec<GitCommit>,
+        // There are more than these.
+        more: bool,
+    },
+    // Added in 0.51. A merge's files are what it changed on the branch it was made on.
+    Commit {
+        message: String,
+        // Only the first 2,000.
+        files: Vec<GitCommitFile>,
+        more: bool,
+    },
+    // Added in 0.51. `None` where there's no such file, or what's there isn't text or too large.
+    CommitFile {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        old: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        new: Option<String>,
     },
     // One per path asked for, as it's written on disk. `None` if there's no such file, or several.
     FilesFound {

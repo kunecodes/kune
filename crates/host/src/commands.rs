@@ -12,7 +12,7 @@ use crate::{
     branches::{self, Target},
     files,
     harness::GenerateOptions,
-    images, project_icon, providers, recent_folders,
+    history, images, project_icon, providers, recent_folders,
     secrets::MAX_SECRET,
     shared::{Core, Shared, set_idle},
     thread::{SecretAnswer, ThreadCommand},
@@ -338,6 +338,33 @@ pub(crate) async fn handle(core: &Shared, command: Command) -> Result<Reply, Hos
         Command::ListChanges { root } => {
             let root = files::root(core, root).await?;
             files::changes(&root).await
+        }
+        Command::GetRepository { root } => {
+            let root = files::root(core, root).await?;
+            history::repository(&root).await
+        }
+        Command::ListCommits {
+            root,
+            tips,
+            query,
+            skip,
+            limit,
+        } => {
+            let root = files::root(core, root).await?;
+            history::commits(&root, &tips, query.as_deref(), skip, limit).await
+        }
+        Command::GetCommit { root, id } => {
+            let root = files::root(core, root).await?;
+            history::details(&root, &id).await
+        }
+        Command::ReadCommitFile {
+            root,
+            id,
+            path,
+            from,
+        } => {
+            let root = files::root(core, root).await?;
+            history::file(&root, &id, &path, from.as_deref()).await
         }
         Command::SearchFiles {
             root,
