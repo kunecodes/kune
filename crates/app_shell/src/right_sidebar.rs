@@ -68,6 +68,12 @@ impl FilePlace {
         }
     }
 
+    // Whether the file tree shows this project or worktree.
+    pub(crate) fn is_in_tree(&self, cx: &App) -> bool {
+        let files = Workspace::global(cx).read(cx).active_files(cx);
+        files.is_some_and(|(client, root, _)| (client.host_id(), root) == (self.host, self.root))
+    }
+
     // Whether the device, the project and the worktree are still there. A host that hasn't
     // sent its projects yet may still have it.
     fn exists(&self, cx: &App) -> bool {
@@ -130,6 +136,11 @@ pub struct RightSidebar {
 
 // From one of its files, for the chat.
 impl EventEmitter<Mention> for RightSidebar {}
+
+// For the file tree to show.
+pub(crate) struct RevealInTree(pub FilePlace);
+
+impl EventEmitter<RevealInTree> for RightSidebar {}
 
 impl Focusable for RightSidebar {
     fn focus_handle(&self, _: &App) -> FocusHandle {
@@ -253,6 +264,14 @@ impl RightSidebar {
             self.save(cx);
         }
         self.focus_active(window, cx);
+    }
+
+    // The tree marks the file on screen, so it goes to the tab too.
+    fn reveal_in_tree(&mut self, id: PanelTabId, window: &mut Window, cx: &mut Context<Self>) {
+        self.activate(id, window, cx);
+        if let Some(place) = self.active_file().cloned() {
+            cx.emit(RevealInTree(place));
+        }
     }
 
     pub(crate) fn terminal_focused(&self, window: &Window, cx: &App) -> bool {
@@ -565,6 +584,7 @@ impl RightSidebar {
                     ix,
                     kind: tab.kind,
                     title: tab.title(cx),
+                    place: tab.file.as_ref().map(|file| file.place.clone()),
                     active: self.active == Some(ix),
                     has_right: ix + 1 < len,
                     single: len == 1,
@@ -667,6 +687,7 @@ struct TabInfo {
     ix: usize,
     kind: PanelKind,
     title: SharedString,
+    place: Option<FilePlace>,
     active: bool,
     has_right: bool,
     single: bool,
@@ -761,6 +782,7 @@ fn tab_element(info: TabInfo, this: &WeakEntity<RightSidebar>, colors: &ThemeCol
         ix,
         kind,
         title,
+        place,
         active,
         has_right,
         single,
@@ -860,8 +882,9 @@ fn tab_element(info: TabInfo, this: &WeakEntity<RightSidebar>, colors: &ThemeCol
         .flex_none()
         .max_w(px(160.))
         .child(tab)
-        .menu(move |_, _| {
+        .menu(move |_, cx| {
             let close = this.clone();
+            let reveal = this.clone();
             let others = this.clone();
             let right = this.clone();
             let mut close_item = MenuItem::new("Close tab").icon(IconName::WindowClose);
@@ -884,6 +907,18 @@ fn tab_element(info: TabInfo, this: &WeakEntity<RightSidebar>, colors: &ThemeCol
                             (right.update(cx, |this, cx| this.close_to_right(id, window, cx))).ok();
                         }),
                 )
+                .when_some(place.as_ref(), |menu, place| {
+                    menu.separator().item(
+                        MenuItem::new("Reveal in file tree")
+                            .icon(IconName::FolderTree)
+                            .disabled(!place.is_in_tree(cx))
+                            .on_click(move |window, cx| {
+                                reveal
+                                    .update(cx, |this, cx| this.reveal_in_tree(id, window, cx))
+                                    .ok();
+                            }),
+                    )
+                })
         })
         .into_any_element()
 }

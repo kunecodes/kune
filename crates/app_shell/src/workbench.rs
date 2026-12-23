@@ -14,7 +14,7 @@ use crate::{
     Category, RightSidebar,
     file_tree::FileTree,
     layout::{Layout, Panel, Wanted},
-    right_sidebar::FilePlace,
+    right_sidebar::{FilePlace, RevealInTree},
     transition::{Columns, Fade},
 };
 
@@ -112,6 +112,19 @@ impl Workbench {
                 }
                 Workspace::global(cx)
                     .update(cx, |workspace, cx| workspace.mention(file, window, cx));
+            },
+        )
+        .detach();
+        cx.subscribe_in(
+            &right_sidebar,
+            window,
+            |this, _, RevealInTree(place), window, cx| {
+                if !this.shows(Panel::FileTree, window) {
+                    this.toggle(Panel::FileTree, window, cx);
+                }
+                if let Some(tree) = &this.file_tree {
+                    tree.update(cx, |tree, cx| tree.reveal(place, window, cx));
+                }
             },
         )
         .detach();
@@ -661,6 +674,101 @@ mod tests {
         sidebar.update_in(cx, |sidebar, window, cx| sidebar.close_active(window, cx));
         cx.run_until_parked();
         assert_eq!(viewed(cx).as_deref(), Some("b.rs"));
+    }
+
+    #[gpui::test]
+    fn a_files_tab_leads_to_it_in_the_tree(cx: &mut TestAppContext) {
+        let project = fake_host::project();
+        let root = protocol::FileRoot {
+            project_id: project.id,
+            thread_id: None,
+        };
+        let state = protocol::HostState {
+            projects: vec![project],
+            ..protocol::HostState::default()
+        };
+        let mut connections = fake_host::init(Some(state), DeviceSettings::default(), cx);
+        let (workbench, cx) = open_window(1400., cx);
+        let mut connection = connections.try_recv().unwrap();
+        let mut list = |cx: &mut VisualTestContext| {
+            cx.run_until_parked();
+            while let Ok(message) = connection.received.try_recv() {
+                let protocol::ClientMessage::Request {
+                    id,
+                    command: protocol::Command::ListDirectory { path, .. },
+                } = message
+                else {
+                    continue;
+                };
+                let entry = |name: String, directory| protocol::DirEntry {
+                    hidden: name.starts_with('.'),
+                    name,
+                    directory,
+                };
+                let mut entries: Vec<_> =
+                    (0..50).map(|n| entry(format!("{n}.rs"), false)).collect();
+                if path.split('/').count() < 3 {
+                    entries.push(entry("in".into(), true));
+                    entries.push(entry(".in".into(), true));
+                }
+                let result = Ok(protocol::Reply::Entries { entries });
+                (connection.host)
+                    .try_send(protocol::HostMessage::Response { id, result })
+                    .unwrap();
+                cx.run_until_parked();
+            }
+        };
+        cx.update(|window, cx| {
+            let project = client::ProjectRef {
+                host: client::Client::local(cx).host_id(),
+                project: root.project_id,
+            };
+            Workspace::global(cx).update(cx, |workspace, cx| {
+                workspace.new_thread(project, window, cx)
+            });
+        });
+        let reveal = |root, path: &str, cx: &mut VisualTestContext| {
+            let place = FilePlace {
+                host: cx.update(|_, cx| client::Client::local(cx).host_id()),
+                root,
+                path: path.into(),
+            };
+            let in_tree = cx.update(|_, cx| place.is_in_tree(cx));
+            let sidebar = workbench.read_with(cx, |workbench, _| workbench.right_sidebar.clone());
+            sidebar.update(cx, |_, cx| cx.emit(RevealInTree(place)));
+            in_tree
+        };
+        // The row it's in, if it's in view.
+        let shown = |path: &str, cx: &mut VisualTestContext| {
+            workbench.read_with(cx, |workbench, cx| {
+                let (paths, scrolled) = workbench.file_tree.as_ref()?.read(cx).shown_paths();
+                let row = paths.iter().position(|shown| *shown == path)?;
+                let top = px(26.) * row as f32 - scrolled;
+                (top >= px(0.) && top < px(500.)).then_some(row)
+            })
+        };
+
+        toggle(&workbench, Panel::FileTree, cx);
+        assert_eq!(shown("0.rs", cx), None);
+        assert!(reveal(root, "in/in/40.rs", cx));
+        list(cx);
+        assert_eq!(shown("in/in/40.rs", cx), Some(50 + 1 + 50 + 1 + 40));
+
+        assert!(reveal(root, "gone/a.rs", cx));
+        list(cx);
+        assert!(shown("in/in/40.rs", cx).is_some(), "it stays where it is");
+
+        reveal(root, "in/.in/3.rs", cx);
+        list(cx);
+        assert!(shown("in/.in/3.rs", cx).is_some(), "hidden files show then");
+
+        let elsewhere = protocol::FileRoot {
+            project_id: protocol::ProjectId::generate(),
+            ..root
+        };
+        assert!(!reveal(elsewhere, "0.rs", cx));
+        list(cx);
+        assert!(shown("in/.in/3.rs", cx).is_some());
     }
 
     // As the shell does it: over other text, and uncached around a restart.

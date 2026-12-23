@@ -22,7 +22,7 @@ use ui::{
 };
 use workspace::{Mention, OpenFile, Workspace};
 
-use crate::Workbench;
+use crate::{Workbench, right_sidebar::FilePlace};
 
 const MENU_WIDTH: f32 = 210.;
 
@@ -163,6 +163,8 @@ pub(crate) struct FileTree {
     workbench: WeakEntity<Workbench>,
     // The file on screen in the right sidebar, if it's one of this root's.
     viewed: Option<String>,
+    // To scroll to once the folders it's in are loaded.
+    revealing: Option<String>,
     scroll: UniformListScrollHandle,
     input: Entity<TextInput>,
     search_task: Option<Task<()>>,
@@ -220,6 +222,7 @@ impl FileTree {
             menu_path: None,
             workbench: workbench.downgrade(),
             viewed: None,
+            revealing: None,
             scroll: UniformListScrollHandle::new(),
             input,
             search_task: None,
@@ -257,6 +260,7 @@ impl FileTree {
     fn reset(&mut self, cx: &mut Context<Self>) {
         self.draft = None;
         self.renaming = None;
+        self.revealing = None;
         self.open.clear();
         self.scroll = UniformListScrollHandle::new();
         if self.files.is_some() {
@@ -380,6 +384,7 @@ impl FileTree {
     }
 
     fn toggle(&mut self, path: &str, cx: &mut Context<Self>) {
+        self.revealing = None;
         if self.open.contains_key(path) {
             self.close(path);
         } else {
@@ -407,7 +412,44 @@ impl FileTree {
                 }
             }
         }
+        self.scroll_to_revealed(cx);
         cx.notify();
+    }
+
+    pub(crate) fn reveal(
+        &mut self,
+        place: &FilePlace,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if (self.files.as_ref()).is_none_or(|files| files.key() != (place.host, place.root)) {
+            return;
+        }
+        self.cancel_edits(window, cx);
+        self.show_in_tree(parent(&place.path).unwrap_or_default(), cx);
+        self.revealing = Some(place.path.clone());
+        self.rebuild(cx);
+    }
+
+    fn scroll_to_revealed(&mut self, cx: &mut Context<Self>) {
+        let Some(path) = &self.revealing else {
+            return;
+        };
+        let found = find(path, &self.open);
+        if matches!(found, Found::Loading) {
+            return;
+        }
+        let Some(path) = self.revealing.take() else {
+            return;
+        };
+        if matches!(found, Found::Hidden) && !self.show_hidden {
+            self.toggle_hidden(cx);
+        }
+        let row = (self.rows.iter())
+            .position(|(_, row)| matches!(row, Row::Item(item) if item.path == path));
+        if let Some(row) = row {
+            self.scroll.scroll_to_item(row, ScrollStrategy::Center);
+        }
     }
 
     fn start_new(
@@ -611,6 +653,18 @@ impl FileTree {
         let file = workbench.read(cx).viewed_file(window, cx)?;
         let key = self.files.as_ref()?.key();
         (key == (file.host, file.root)).then(|| file.path.clone())
+    }
+
+    // The rows' paths and how far it's scrolled.
+    #[cfg(test)]
+    pub(crate) fn shown_paths(&self) -> (Vec<&str>, gpui::Pixels) {
+        let paths = (self.rows.iter())
+            .filter_map(|(_, row)| match row {
+                Row::Item(item) => Some(item.path.as_str()),
+                _ => None,
+            })
+            .collect();
+        (paths, -self.scroll.0.borrow().base_handle.offset().y)
     }
 
     #[cfg(test)]
@@ -1002,6 +1056,36 @@ fn stale_children(dir: &str, open: &HashMap<String, Directory>) -> Vec<String> {
         })
         .cloned()
         .collect()
+}
+
+enum Found {
+    // A folder it's in still is.
+    Loading,
+    // Or in a hidden folder.
+    Hidden,
+    Shown,
+    Gone,
+}
+
+fn find(path: &str, open: &HashMap<String, Directory>) -> Found {
+    let mut dir = String::new();
+    let mut hidden = false;
+    for name in path.split('/') {
+        let items = match open.get(&dir) {
+            Some(Directory::Loading { .. }) => return Found::Loading,
+            Some(Directory::Ready(items)) => items,
+            Some(Directory::Failed) | None => return Found::Gone,
+        };
+        dir = join(&dir, name);
+        let Some(item) = items.iter().find(|item| item.path == dir) else {
+            return Found::Gone;
+        };
+        hidden |= item.hidden;
+    }
+    match hidden {
+        true => Found::Hidden,
+        false => Found::Shown,
+    }
 }
 
 fn flatten(

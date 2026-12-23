@@ -44,6 +44,8 @@ After a restart each terminal gets a new shell, and each file opens again from i
 
 The file on screen in the right sidebar is marked (`entry`): `Workbench::viewed_file` says which it is, and the tree reads it in `render`, into `viewed`. It's compared with the tree's host and root, so a worktree's copy isn't marked in the project's tree.
 
+"Reveal in file tree" in a file tab's menu is a `RevealInTree`: `Workbench` opens the tree if it's not on screen, and `reveal` opens the folders down to the file. `scroll_to_revealed` runs with each `rebuild` until they're loaded, and shows hidden files if it's one. The item is disabled for a file of another project or worktree than the tree's (`FilePlace::is_in_tree`).
+
 Menus: `file_menu` for rows and results, `tree_menu` for the empty space. Add to Chat calls `Workspace::mention`: [the way from there](../architecture.md#adding-a-file-to-the-chat). Clicking a file opens it in the right sidebar: [the way there](../architecture.md#opening-a-file).
 
 **Unreachable devices.** `ConnectionToast::sync` keeps one toast while the active tab is on another device that can't be reached. Closed by the user, it stays closed until that device has connected again. This device's own host shows a banner in the thread view instead.
@@ -107,4 +109,4 @@ The mark is the progress (`Welcome::target`): its left half is the agent, its ri
 
 ## Tests
 
-`cargo test -p app_shell`: the pure tree functions in `file_tree.rs`, `Layout::fit` in `layout.rs`, panels hiding and coming back and which file the tree marks in `workbench.rs`, `ConnectionToast` against a fake transport in `connection.rs`, when shells start, who gets the shortcuts that a file has one tab and which come back after a restart in `right_sidebar.rs`, what makes an agent ready and what the steps say in `welcome.rs`, that its mark comes to rest in `welcome/mark.rs`, and in `transition.rs` that the two versions' frames match and panels never overlap. `fake_host.rs` is a local host for them that connects, has the state it's given and answers nothing.
+`cargo test -p app_shell`: the pure tree functions in `file_tree.rs`, `Layout::fit` in `layout.rs`, panels hiding and coming back and which file the tree marks and reveals in `workbench.rs`, `ConnectionToast` against a fake transport in `connection.rs`, when shells start, who gets the shortcuts that a file has one tab and which come back after a restart in `right_sidebar.rs`, what makes an agent ready and what the steps say in `welcome.rs`, that its mark comes to rest in `welcome/mark.rs`, and in `transition.rs` that the two versions' frames match and panels never overlap. `fake_host.rs` is a local host for them that connects, has the state it's given and answers nothing.
