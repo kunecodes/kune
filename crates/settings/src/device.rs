@@ -118,6 +118,9 @@ pub struct WorkbenchState {
     pub file_tree_show_hidden: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub right_tabs: Option<Vec<String>>,
+    // One for each `"file"` in `right_tabs`, which older versions only read as strings.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub right_files: Vec<SavedFile>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub right_active_tab: Option<usize>,
 }
@@ -126,6 +129,19 @@ impl WorkbenchState {
     fn is_empty(&self) -> bool {
         *self == Self::default()
     }
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct SavedFile {
+    // `None` for this device's own host.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub host_id: Option<String>,
+    pub project_id: String,
+    // Whose worktree it's in, if not the project's folder.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub thread_id: Option<String>,
+    pub path: String,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]

@@ -130,14 +130,6 @@ impl FileView {
         this
     }
 
-    pub fn shows(&self, client: &Client, root: FileRoot, path: &str) -> bool {
-        self.client.host_id() == client.host_id() && self.root == root && self.path == path
-    }
-
-    pub fn name(&self) -> &str {
-        name(&self.path)
-    }
-
     // Counts from 1.
     pub fn go_to_line(&mut self, line: u32, cx: &mut Context<Self>) {
         if !matches!(self.content, Content::Text) {

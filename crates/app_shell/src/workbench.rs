@@ -14,6 +14,7 @@ use crate::{
     Category, RightSidebar,
     file_tree::FileTree,
     layout::{Layout, Panel, Wanted},
+    right_sidebar::FilePlace,
     transition::{Columns, Fade},
 };
 
@@ -114,12 +115,14 @@ impl Workbench {
             },
         )
         .detach();
+        // Which file it shows is the file tree's to know too.
+        cx.observe(&right_sidebar, |_, _, cx| cx.notify()).detach();
         let file_tree = cx
             .device_settings()
             .workbench
             .file_tree_open
             .unwrap_or(true)
-            .then(|| cx.new(|cx| FileTree::new(window, cx)));
+            .then(|| Self::new_file_tree(window, cx));
         let saved = &cx.device_settings().workbench;
         Self {
             category: (saved.category.as_deref())
@@ -137,6 +140,17 @@ impl Workbench {
             right_sidebar,
             staged: None,
         }
+    }
+
+    fn new_file_tree(window: &mut Window, cx: &mut Context<Self>) -> Entity<FileTree> {
+        let this = cx.entity();
+        cx.new(|cx| FileTree::new(&this, window, cx))
+    }
+
+    // The file on screen in the right sidebar.
+    pub(crate) fn viewed_file<'a>(&self, window: &Window, cx: &'a App) -> Option<&'a FilePlace> {
+        let file = self.right_sidebar.read(cx).active_file()?;
+        self.shows(Panel::RightSidebar, window).then_some(file)
     }
 
     // GPUI reuses a cached view by where it was in the frame before, and that's out of date for
@@ -252,7 +266,7 @@ impl Workbench {
             }
             Panel::FileTree if !open => self.file_tree = None,
             Panel::FileTree => {
-                (self.file_tree).get_or_insert_with(|| cx.new(|cx| FileTree::new(window, cx)));
+                (self.file_tree).get_or_insert_with(|| Self::new_file_tree(window, cx));
             }
         }
         self.save(cx);
@@ -429,6 +443,7 @@ mod tests {
     use settings::{DeviceSettings, SyncedSettings};
 
     use super::*;
+    use crate::fake_host;
 
     struct Unreachable;
 
@@ -456,6 +471,13 @@ mod tests {
             };
             client::init(host, Unreachable, info, cx);
         });
+        open_window(width, cx)
+    }
+
+    fn open_window(
+        width: f32,
+        cx: &mut TestAppContext,
+    ) -> (Entity<Workbench>, &mut VisualTestContext) {
         let (workbench, cx) = cx.add_window_view(|window, cx| {
             Workspace::init(window, cx);
             let sidebar = cx.new(|cx| Sidebar::new(Vec::new(), cx));
@@ -572,6 +594,73 @@ mod tests {
         cx.run_until_parked();
         assert!(!workbench.read_with(cx, |workbench, _| workbench.right_sidebar_maximized()));
         assert!(shown(&workbench, cx).contains(&Panel::RightSidebar));
+    }
+
+    #[gpui::test]
+    fn the_tree_knows_the_file_on_screen(cx: &mut TestAppContext) {
+        let project = fake_host::project();
+        let root = protocol::FileRoot {
+            project_id: project.id,
+            thread_id: None,
+        };
+        let state = protocol::HostState {
+            projects: vec![project],
+            ..protocol::HostState::default()
+        };
+        let _connections = fake_host::init(Some(state), DeviceSettings::default(), cx);
+        let (workbench, cx) = open_window(1400., cx);
+        let open = |root, path: &str, cx: &mut VisualTestContext| {
+            cx.update(|_, cx| {
+                let file = OpenFile {
+                    client: client::Client::local(cx),
+                    root,
+                    path: path.into(),
+                    line: None,
+                };
+                Workspace::global(cx).update(cx, |workspace, cx| workspace.open_file(file, cx));
+            });
+            cx.run_until_parked();
+        };
+        let viewed = |cx: &mut VisualTestContext| {
+            workbench.read_with(cx, |workbench, cx| {
+                let tree = workbench.file_tree.as_ref().unwrap().read(cx);
+                tree.viewed_path().map(str::to_owned)
+            })
+        };
+        cx.update(|window, cx| {
+            let project = client::ProjectRef {
+                host: client::Client::local(cx).host_id(),
+                project: root.project_id,
+            };
+            Workspace::global(cx).update(cx, |workspace, cx| {
+                workspace.new_thread(project, window, cx)
+            });
+        });
+        cx.run_until_parked();
+        assert_eq!(viewed(cx), None);
+        open(root, "src/a.rs", cx);
+        assert_eq!(viewed(cx).as_deref(), Some("src/a.rs"));
+        open(root, "b.rs", cx);
+        assert_eq!(viewed(cx).as_deref(), Some("b.rs"));
+
+        toggle(&workbench, Panel::RightSidebar, cx);
+        assert_eq!(viewed(cx), None, "it's not on screen");
+        toggle(&workbench, Panel::RightSidebar, cx);
+        assert_eq!(viewed(cx).as_deref(), Some("b.rs"));
+        toggle(&workbench, Panel::FileTree, cx);
+        toggle(&workbench, Panel::FileTree, cx);
+        assert_eq!(viewed(cx).as_deref(), Some("b.rs"));
+
+        let elsewhere = protocol::FileRoot {
+            project_id: protocol::ProjectId::generate(),
+            ..root
+        };
+        open(elsewhere, "b.rs", cx);
+        assert_eq!(viewed(cx), None, "it's another project's");
+        let sidebar = workbench.read_with(cx, |workbench, _| workbench.right_sidebar.clone());
+        sidebar.update_in(cx, |sidebar, window, cx| sidebar.close_active(window, cx));
+        cx.run_until_parked();
+        assert_eq!(viewed(cx).as_deref(), Some("b.rs"));
     }
 
     // As the shell does it: over other text, and uncached around a restart.

@@ -8,8 +8,8 @@ use gpui::{App, Global, Task};
 use serde::de::DeserializeOwned;
 
 pub use device::{
-    DeviceSettings, DisplayState, Rect, SavedTab, TabsState, TerminalShell, UpdateChannel,
-    WindowMode, WindowState, WorkbenchState, WorktreeLocation,
+    DeviceSettings, DisplayState, Rect, SavedFile, SavedTab, TabsState, TerminalShell,
+    UpdateChannel, WindowMode, WindowState, WorkbenchState, WorktreeLocation,
 };
 pub use synced::{
     AutoCompact, BranchNaming, ChatWidth, FollowUp, IdleCompact, ModelDefaults, ModelRef, SendKey,
@@ -343,6 +343,13 @@ mod tests {
             workbench: WorkbenchState {
                 left_sidebar_open: Some(false),
                 left_sidebar_width: Some(300.0),
+                right_tabs: Some(vec!["terminal".into(), "file".into()]),
+                right_files: vec![SavedFile {
+                    host_id: None,
+                    project_id: "0193b2c4-0000-7000-8000-000000000002".into(),
+                    thread_id: Some("0193b2c4-0000-7000-8000-000000000001".into()),
+                    path: "src/lib.rs".into(),
+                }],
                 ..WorkbenchState::default()
             },
             tabs: TabsState {

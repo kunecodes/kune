@@ -2,6 +2,8 @@ mod app_shell;
 mod approval;
 mod category;
 mod connection;
+#[cfg(test)]
+mod fake_host;
 mod file_tree;
 mod layout;
 mod rail;

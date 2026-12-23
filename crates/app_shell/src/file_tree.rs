@@ -22,6 +22,8 @@ use ui::{
 };
 use workspace::{Mention, OpenFile, Workspace};
 
+use crate::Workbench;
+
 const MENU_WIDTH: f32 = 210.;
 
 // Typing pauses this long before a search goes to the host; an empty one goes at once.
@@ -158,6 +160,9 @@ pub(crate) struct FileTree {
     deleting: Option<Target>,
     delete_open: bool,
     menu_path: Option<String>,
+    workbench: WeakEntity<Workbench>,
+    // The file on screen in the right sidebar, if it's one of this root's.
+    viewed: Option<String>,
     scroll: UniformListScrollHandle,
     input: Entity<TextInput>,
     search_task: Option<Task<()>>,
@@ -166,7 +171,11 @@ pub(crate) struct FileTree {
 }
 
 impl FileTree {
-    pub(crate) fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
+    pub(crate) fn new(
+        workbench: &Entity<Workbench>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
         let input = cx.new(|cx| {
             TextInput::new(window, cx)
                 .placeholder("Search files…")
@@ -192,6 +201,8 @@ impl FileTree {
             cx.notify();
         })
         .detach();
+        // For `viewed`: which file it is, and whether it's on screen.
+        cx.observe(workbench, |_, _, cx| cx.notify()).detach();
         let mut tree = Self {
             show_hidden: cx
                 .device_settings()
@@ -207,6 +218,8 @@ impl FileTree {
             deleting: None,
             delete_open: false,
             menu_path: None,
+            workbench: workbench.downgrade(),
+            viewed: None,
             scroll: UniformListScrollHandle::new(),
             input,
             search_task: None,
@@ -593,6 +606,18 @@ impl FileTree {
         self.run(parent, trashed, cx);
     }
 
+    fn viewed(&self, window: &Window, cx: &App) -> Option<String> {
+        let workbench = self.workbench.upgrade()?;
+        let file = workbench.read(cx).viewed_file(window, cx)?;
+        let key = self.files.as_ref()?.key();
+        (key == (file.host, file.root)).then(|| file.path.clone())
+    }
+
+    #[cfg(test)]
+    pub(crate) fn viewed_path(&self) -> Option<&str> {
+        self.viewed.as_deref()
+    }
+
     fn local(&self) -> bool {
         self.files
             .as_ref()
@@ -723,8 +748,7 @@ impl FileTree {
             path: item.path.clone(),
             directory: item.directory,
         };
-        let menu_open = self.menu_path.as_ref() == Some(&target.path);
-        entry_menu(target, line, menu_open, cx)
+        self.entry(target, line, cx)
     }
 
     fn result(&self, index: usize, cx: &Context<Self>) -> AnyElement {
@@ -777,8 +801,14 @@ impl FileTree {
             path: found.path.clone(),
             directory: false,
         };
-        let menu_open = self.menu_path.as_ref() == Some(&target.path);
-        entry_menu(target, line, menu_open, cx)
+        self.entry(target, line, cx)
+    }
+
+    fn entry(&self, target: Target, line: Stateful<Div>, cx: &Context<Self>) -> AnyElement {
+        let path = Some(&target.path);
+        let marked = self.menu_path.as_ref() == path || self.viewed.as_ref() == path;
+        let line = line.when(marked, |line| line.bg(cx.theme().colors.hover));
+        entry_menu(target, line, cx)
     }
 }
 
@@ -786,15 +816,9 @@ fn entry_color(hidden: bool) -> Color {
     if hidden { Color::Muted } else { Color::Default }
 }
 
-fn entry_menu(
-    target: Target,
-    line: Stateful<Div>,
-    menu_open: bool,
-    cx: &Context<FileTree>,
-) -> AnyElement {
+fn entry_menu(target: Target, line: Stateful<Div>, cx: &Context<FileTree>) -> AnyElement {
     let this = cx.entity().downgrade();
     let path = target.path.clone();
-    let line = line.when(menu_open, |line| line.bg(cx.theme().colors.hover));
     let opened = this.clone();
     ContextMenu::new(SharedString::from(format!("file-menu:{}", target.path)))
         .w_full()
@@ -1010,6 +1034,7 @@ fn flatten(
 
 impl Render for FileTree {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.viewed = self.viewed(window, cx);
         // The field's row may only exist once its folder has loaded.
         if self.focus_pending
             && let Some((index, input)) = self.editing_row()

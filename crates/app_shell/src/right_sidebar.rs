@@ -8,7 +8,8 @@ use gpui::{
     SharedString, StatefulInteractiveElement, Styled, WeakEntity, Window, div, img,
     prelude::FluentBuilder, px,
 };
-use settings::Settings;
+use protocol::{DeviceId, FileRoot};
+use settings::{SavedFile, Settings};
 use terminal::{TerminalView, TerminalViewEvent};
 use theme::{ActiveTheme, ThemeColors};
 use ui::{
@@ -28,13 +29,70 @@ const TAB_STRIP_HEIGHT: gpui::Pixels = px(40.);
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct PanelTabId(u64);
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct FilePlace {
+    pub host: DeviceId,
+    pub root: FileRoot,
+    // In the root, with `/` between names.
+    pub path: String,
+}
+
+impl FilePlace {
+    fn restore(saved: &SavedFile, cx: &App) -> Option<Self> {
+        let host = match &saved.host_id {
+            Some(id) => id.parse().ok()?,
+            None => Client::local(cx).host_id(),
+        };
+        let thread_id = match &saved.thread_id {
+            Some(id) => Some(id.parse().ok()?),
+            None => None,
+        };
+        let root = FileRoot {
+            project_id: saved.project_id.parse().ok()?,
+            thread_id,
+        };
+        (!saved.path.is_empty()).then(|| Self {
+            host,
+            root,
+            path: saved.path.clone(),
+        })
+    }
+
+    fn save(&self, cx: &App) -> SavedFile {
+        let local = Client::local(cx).host_id();
+        SavedFile {
+            host_id: (self.host != local).then(|| self.host.to_string()),
+            project_id: self.root.project_id.to_string(),
+            thread_id: self.root.thread_id.map(|id| id.to_string()),
+            path: self.path.clone(),
+        }
+    }
+
+    // Whether the device, the project and the worktree are still there. A host that hasn't
+    // sent its projects yet may still have it.
+    fn exists(&self, cx: &App) -> bool {
+        Client::for_host(self.host, cx).is_some_and(|client| {
+            let store = client.host_store().read(cx);
+            !store.is_loaded() || store.folder(self.root).is_some()
+        })
+    }
+}
+
+struct FileTab {
+    place: FilePlace,
+    // To go to once it's shown.
+    line: Option<u32>,
+    // From when the tab is first shown.
+    view: Option<Entity<FileView>>,
+}
+
 pub struct PanelTab {
     id: PanelTabId,
     kind: PanelKind,
     number: usize,
     // From when the tab is first shown, so shells only start once they're wanted.
     terminal: Option<Entity<TerminalView>>,
-    file: Option<Entity<FileView>>,
+    file: Option<FileTab>,
 }
 
 impl PanelTab {
@@ -52,7 +110,8 @@ impl PanelTab {
             return title.clone();
         }
         if let Some(file) = &self.file {
-            return file.read(cx).name().to_owned().into();
+            let path = &file.place.path;
+            return path.rsplit('/').next().unwrap_or(path).to_owned().into();
         }
         match self.number {
             1 => self.kind.label().into(),
@@ -82,13 +141,24 @@ impl RightSidebar {
     pub fn new(cx: &mut Context<Self>) -> Self {
         let saved = &cx.device_settings().workbench;
         let saved_active = saved.right_active_tab;
-        let kinds: Vec<(Option<usize>, PanelKind)> = match &saved.right_tabs {
-            Some(ids) => ids
-                .iter()
-                .enumerate()
-                .filter_map(|(ix, id)| Some((Some(ix), PanelKind::from_id(id)?)))
+        let mut files = saved.right_files.iter();
+        let tabs: Vec<(Option<usize>, PanelKind, Option<FilePlace>)> = match &saved.right_tabs {
+            Some(ids) => (ids.iter().enumerate())
+                .filter_map(|(ix, id)| {
+                    let kind = PanelKind::from_id(id)?;
+                    let place = match kind {
+                        PanelKind::File => {
+                            let place = FilePlace::restore(files.next()?, cx);
+                            Some(place.filter(|place| place.exists(cx))?)
+                        }
+                        PanelKind::Terminal => None,
+                    };
+                    Some((Some(ix), kind, place))
+                })
                 .collect(),
-            None => DEFAULT_TABS.iter().map(|kind| (None, *kind)).collect(),
+            None => (DEFAULT_TABS.iter())
+                .map(|kind| (None, *kind, None))
+                .collect(),
         };
 
         let mut this = Self {
@@ -98,19 +168,23 @@ impl RightSidebar {
             strip_scroll: ScrollHandle::new(),
             focus_handle: cx.focus_handle(),
         };
-        for (saved_ix, kind) in kinds {
+        for (saved_ix, kind, place) in tabs {
             if saved_ix.is_some() && saved_ix == saved_active {
                 this.active = Some(this.tabs.len());
             }
-            this.push(kind);
+            this.push(kind, place);
         }
         if this.active.is_none() && !this.tabs.is_empty() {
             this.active = Some(0);
         }
-        // The active tab's folder is where a shell starts.
+        // The active tab's folder is where a shell starts. It also notifies when a host's
+        // projects come in.
         cx.observe(&Workspace::global(cx), |this, workspace, cx| {
-            let waiting = (this.active_tab())
-                .is_some_and(|tab| tab.kind == PanelKind::Terminal && tab.terminal.is_none());
+            this.drop_gone_files(cx);
+            let waiting = this.active_tab().is_some_and(|tab| match &tab.file {
+                Some(file) => file.view.is_none(),
+                None => tab.terminal.is_none(),
+            });
             if waiting && workspace.read(cx).is_restored() {
                 cx.notify();
             }
@@ -132,10 +206,15 @@ impl RightSidebar {
     }
 
     pub fn open(&mut self, kind: PanelKind, window: &mut Window, cx: &mut Context<Self>) {
-        self.push(kind);
+        self.push(kind, None);
         self.active = Some(self.tabs.len() - 1);
         self.save(cx);
         self.focus_active(window, cx);
+    }
+
+    // What the active tab shows, if that's a file.
+    pub(crate) fn active_file(&self) -> Option<&FilePlace> {
+        Some(&self.active_tab()?.file.as_ref()?.place)
     }
 
     // Goes to the file's tab if it has one.
@@ -146,37 +225,24 @@ impl RightSidebar {
             path,
             line,
         } = file;
-        let open = self.tabs.iter().find_map(|tab| {
-            let view = tab.file.as_ref()?;
-            (view.read(cx).shows(&client, root, &path)).then(|| (tab.id, view.clone()))
-        });
-        if let Some((id, view)) = open {
-            if let Some(line) = line {
-                view.update(cx, |view, cx| view.go_to_line(line, cx));
-            }
-            return self.activate(id, window, cx);
-        }
-        let mention = Mention {
-            client: client.clone(),
+        let place = FilePlace {
+            host: client.host_id(),
             root,
-            path: path.clone(),
-            directory: false,
-            lines: None,
+            path,
         };
-        let view = cx.new(|cx| FileView::new(client, root, path, line, window, cx));
-        cx.subscribe(&view, move |_, _, event, cx| match event {
-            FileViewEvent::AddToChat(lines) => cx.emit(Mention {
-                lines: *lines,
-                ..mention.clone()
-            }),
-        })
-        .detach();
-        self.push(PanelKind::File);
-        let ix = self.tabs.len() - 1;
-        self.tabs[ix].file = Some(view);
-        self.active = Some(ix);
-        self.save(cx);
-        self.focus_active(window, cx);
+        let open = (self.tabs.iter())
+            .position(|tab| (tab.file.as_ref()).is_some_and(|file| file.place == place));
+        let ix = open.unwrap_or_else(|| {
+            self.push(PanelKind::File, Some(place));
+            self.tabs.len() - 1
+        });
+        if let (Some(line), Some(file)) = (line, &mut self.tabs[ix].file) {
+            match &file.view {
+                Some(view) => view.update(cx, |view, cx| view.go_to_line(line, cx)),
+                None => file.line = Some(line),
+            }
+        }
+        self.activate(self.tabs[ix].id, window, cx);
     }
 
     pub fn activate(&mut self, id: PanelTabId, window: &mut Window, cx: &mut Context<Self>) {
@@ -209,13 +275,51 @@ impl RightSidebar {
             // There's a line between any two.
             self.strip_scroll.scroll_to_item(ix * 2);
         }
-        let file = self.active_tab().and_then(|tab| tab.file.clone());
-        let focus = match (file, self.active_terminal(window, cx)) {
+        let focus = match (
+            self.active_file_view(window, cx),
+            self.active_terminal(window, cx),
+        ) {
             (Some(file), _) => file.focus_handle(cx),
             (_, Some(terminal)) => terminal.focus_handle(cx),
             _ => self.focus_handle.clone(),
         };
         window.focus(&focus, cx);
+    }
+
+    // The active tab's file, read from when it's first shown. `None` while this device's own
+    // host is still starting; another that can't be reached is the view's to tell.
+    fn active_file_view(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Option<Entity<FileView>> {
+        let file = self.tabs.get_mut(self.active?)?.file.as_mut()?;
+        if file.view.is_some() {
+            return file.view.clone();
+        }
+        let FilePlace { host, root, path } = file.place.clone();
+        let client = Client::for_host(host, cx)?;
+        if client.is_local() && !client.host_store().read(cx).is_loaded() {
+            return None;
+        }
+        let line = file.line.take();
+        let mention = Mention {
+            client: client.clone(),
+            root,
+            path: path.clone(),
+            directory: false,
+            lines: None,
+        };
+        let view = cx.new(|cx| FileView::new(client, root, path, line, window, cx));
+        cx.subscribe(&view, move |_, _, event, cx| match event {
+            FileViewEvent::AddToChat(lines) => cx.emit(Mention {
+                lines: *lines,
+                ..mention.clone()
+            }),
+        })
+        .detach();
+        file.view = Some(view.clone());
+        Some(view)
     }
 
     // The active tab's terminal, started in the folder of the workspace's active tab. `None`
@@ -284,6 +388,25 @@ impl RightSidebar {
         };
     }
 
+    // Only ones that haven't been shown yet: what's on screen stays.
+    fn drop_gone_files(&mut self, cx: &mut Context<Self>) {
+        let gone = |tab: &PanelTab| {
+            (tab.file.as_ref()).is_some_and(|file| file.view.is_none() && !file.place.exists(cx))
+        };
+        let gone: Vec<PanelTabId> = (self.tabs.iter().filter(|tab| gone(tab)))
+            .map(|tab| tab.id)
+            .collect();
+        if gone.is_empty() {
+            return;
+        }
+        for id in gone {
+            if let Some(ix) = self.index_of(id) {
+                self.remove(ix);
+            }
+        }
+        self.save(cx);
+    }
+
     pub fn close_active(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(id) = self.active_tab().map(|tab| tab.id) {
             self.close(id, window, cx);
@@ -328,7 +451,7 @@ impl RightSidebar {
         self.tabs.iter().position(|tab| tab.id == id)
     }
 
-    fn push(&mut self, kind: PanelKind) {
+    fn push(&mut self, kind: PanelKind, place: Option<FilePlace>) {
         let number = (1..)
             .find(|n| {
                 !self
@@ -342,21 +465,26 @@ impl RightSidebar {
             kind,
             number,
             terminal: None,
-            file: None,
+            file: place.map(|place| FileTab {
+                place,
+                line: None,
+                view: None,
+            }),
         });
         self.next_id += 1;
     }
 
     fn save(&self, cx: &mut Context<Self>) {
-        let saved = |tab: &&PanelTab| PanelKind::ALL.contains(&tab.kind);
-        let ids = (self.tabs.iter().filter(saved))
+        let ids = (self.tabs.iter())
             .map(|tab| tab.kind.id().to_owned())
             .collect();
-        let active = (self.active).filter(|ix| saved(&&self.tabs[*ix]));
-        let active = active.map(|ix| self.tabs[..ix].iter().filter(saved).count());
+        let files = (self.tabs.iter())
+            .filter_map(|tab| Some(tab.file.as_ref()?.place.save(cx)))
+            .collect();
         cx.update_device_settings(|settings| {
             settings.workbench.right_tabs = Some(ids);
-            settings.workbench.right_active_tab = active;
+            settings.workbench.right_files = files;
+            settings.workbench.right_active_tab = self.active;
         });
         cx.notify();
     }
@@ -365,14 +493,13 @@ impl RightSidebar {
 impl Render for RightSidebar {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let terminal = self.active_terminal(window, cx);
+        let file = self.active_file_view(window, cx);
         let colors = cx.theme().colors.clone();
         let this = cx.entity().downgrade();
         let content = match self.active_tab() {
             Some(tab) => match tab.kind {
                 PanelKind::Terminal => (div().size_full().children(terminal)).into_any_element(),
-                PanelKind::File => {
-                    (div().size_full().children(tab.file.clone())).into_any_element()
-                }
+                PanelKind::File => (div().size_full().children(file)).into_any_element(),
             },
             None => empty_state(&this).into_any_element(),
         };
@@ -750,36 +877,12 @@ fn tab_element(info: TabInfo, this: &WeakEntity<RightSidebar>, colors: &ThemeCol
 
 #[cfg(test)]
 mod tests {
-    use client::{ClientInfo, Connection, HostInfo, Transport, TransportError};
-    use futures::{FutureExt, future::BoxFuture};
     use gpui::{TestAppContext, VisualTestContext, size};
-    use protocol::{ClientMessage, DeviceId, HostMessage, HostState, ProtocolVersion};
-    use settings::{DeviceSettings, SyncedSettings};
-    use tokio::sync::mpsc;
+    use protocol::{ClientMessage, HostMessage, HostState, ProjectId, ThreadId};
+    use settings::DeviceSettings;
 
     use super::*;
-
-    struct FakeHost(mpsc::UnboundedSender<mpsc::Receiver<ClientMessage>>);
-
-    impl Transport for FakeHost {
-        fn connect(&self) -> BoxFuture<'static, Result<Connection, TransportError>> {
-            let (tx, received) = mpsc::channel(64);
-            let (host, rx) = mpsc::channel(64);
-            let welcome = HostMessage::Welcome {
-                version: ProtocolVersion::CURRENT,
-                host_id: DeviceId::generate(),
-                host_name: "test".into(),
-                host_version: "0.0.0".into(),
-            };
-            let state = HostState::default();
-            host.try_send(welcome).unwrap();
-            host.try_send(HostMessage::HostSnapshot { state }).unwrap();
-            self.0.send(received).unwrap();
-            // Keeps the connection open.
-            std::mem::forget(host);
-            futures::future::ready(Ok(Connection { tx, rx })).boxed()
-        }
-    }
+    use crate::fake_host::{self, Connections};
 
     struct Shell(Entity<RightSidebar>);
 
@@ -789,31 +892,18 @@ mod tests {
         }
     }
 
-    type Connections = mpsc::UnboundedReceiver<mpsc::Receiver<ClientMessage>>;
-
     fn setup(
         cx: &mut TestAppContext,
     ) -> (Entity<RightSidebar>, Connections, &mut VisualTestContext) {
-        let (connected, connections) = mpsc::unbounded_channel();
-        cx.update(|cx| {
-            settings::init_in_memory(SyncedSettings::default(), DeviceSettings::default(), cx);
-            cx.set_global(theme::Theme::dark());
-            ui::init(cx);
-            keymap::init(cx);
-            crate::init(cx);
-            let id = DeviceId::generate();
-            let host = HostInfo {
-                id,
-                name: "test".into(),
-                local: true,
-            };
-            let info = ClientInfo {
-                device_id: id,
-                name: "test".into(),
-                version: "0.0.0".into(),
-            };
-            client::init(host, FakeHost(connected), info, cx);
-        });
+        setup_with(Some(HostState::default()), DeviceSettings::default(), cx)
+    }
+
+    fn setup_with(
+        state: Option<HostState>,
+        settings: DeviceSettings,
+        cx: &mut TestAppContext,
+    ) -> (Entity<RightSidebar>, Connections, &mut VisualTestContext) {
+        let connections = fake_host::init(state, settings, cx);
         let (shell, cx) = cx.add_window_view(|window, cx| {
             Workspace::init(window, cx);
             Shell(cx.new(RightSidebar::new))
@@ -827,10 +917,10 @@ mod tests {
     #[gpui::test]
     fn a_shell_starts_once_its_tab_shows(cx: &mut TestAppContext) {
         let (sidebar, mut connections, cx) = setup(cx);
-        let mut received = connections.try_recv().unwrap();
+        let mut connection = connections.try_recv().unwrap();
         let mut opened = || {
             let mut opened = 0;
-            while let Ok(message) = received.try_recv() {
+            while let Ok(message) = connection.received.try_recv() {
                 let opens = matches!(
                     message,
                     ClientMessage::Request {
@@ -866,58 +956,164 @@ mod tests {
         }
     }
 
+    fn open(
+        sidebar: &Entity<RightSidebar>,
+        root: FileRoot,
+        path: &str,
+        cx: &mut VisualTestContext,
+    ) {
+        sidebar.update_in(cx, |sidebar, window, cx| {
+            let file = OpenFile {
+                client: Client::local(cx),
+                root,
+                path: path.into(),
+                line: Some(3),
+            };
+            sidebar.open_file(file, window, cx);
+        });
+        cx.run_until_parked();
+    }
+
+    fn tabs(
+        sidebar: &Entity<RightSidebar>,
+        cx: &VisualTestContext,
+    ) -> (Vec<String>, Option<usize>) {
+        sidebar.read_with(cx, |this, cx| {
+            let titles = this.tabs.iter().map(|tab| tab.title(cx).to_string());
+            (titles.collect(), this.active)
+        })
+    }
+
+    // Which files have been read.
+    fn shown(sidebar: &Entity<RightSidebar>, cx: &VisualTestContext) -> Vec<bool> {
+        sidebar.read_with(cx, |this, _| {
+            let files = this.tabs.iter().filter_map(|tab| tab.file.as_ref());
+            files.map(|file| file.view.is_some()).collect()
+        })
+    }
+
+    fn saved_file(root: FileRoot, path: &str) -> SavedFile {
+        SavedFile {
+            host_id: None,
+            project_id: root.project_id.to_string(),
+            thread_id: root.thread_id.map(|id| id.to_string()),
+            path: path.into(),
+        }
+    }
+
+    fn saved_tabs(ids: &[&str], files: Vec<SavedFile>, active: usize) -> DeviceSettings {
+        let mut settings = DeviceSettings::default();
+        settings.workbench.right_tabs = Some(ids.iter().map(|id| (*id).to_owned()).collect());
+        settings.workbench.right_files = files;
+        settings.workbench.right_active_tab = Some(active);
+        settings
+    }
+
     #[gpui::test]
-    fn a_file_has_one_tab_and_isnt_saved(cx: &mut TestAppContext) {
+    fn a_file_has_one_tab(cx: &mut TestAppContext) {
         let (sidebar, _connections, cx) = setup(cx);
-        let root = protocol::FileRoot {
-            project_id: protocol::ProjectId::generate(),
+        let root = FileRoot {
+            project_id: ProjectId::generate(),
             thread_id: None,
         };
-        let open = |path: &str, cx: &mut VisualTestContext| {
-            sidebar.update_in(cx, |sidebar, window, cx| {
-                let file = OpenFile {
-                    client: Client::local(cx),
-                    root,
-                    path: path.into(),
-                    line: Some(3),
-                };
-                sidebar.open_file(file, window, cx);
-            });
-            cx.run_until_parked();
-        };
-        let tabs = |cx: &mut VisualTestContext| {
-            sidebar.read_with(cx, |this, cx| {
-                let titles = this.tabs.iter().map(|tab| tab.title(cx).to_string());
-                (titles.collect::<Vec<_>>(), this.active)
-            })
-        };
-        let saved = |cx: &mut VisualTestContext| {
-            cx.update(|_, cx| {
-                let saved = &cx.device_settings().workbench;
-                (saved.right_tabs.clone().unwrap(), saved.right_active_tab)
-            })
-        };
-        open("src/a.rs", cx);
-        open("b.rs", cx);
-        open("src/a.rs", cx);
-        let (titles, active) = tabs(cx);
+        open(&sidebar, root, "src/a.rs", cx);
+        open(&sidebar, root, "b.rs", cx);
+        open(&sidebar, root, "src/a.rs", cx);
+        let (titles, active) = tabs(&sidebar, cx);
         assert_eq!(titles[1..], ["a.rs", "b.rs"]);
         assert_eq!(active, Some(1));
-        assert_eq!(saved(cx), (vec!["terminal".to_owned()], None));
 
-        sidebar.update_in(cx, |sidebar, window, cx| {
-            sidebar.open(PanelKind::Terminal, window, cx);
-        });
-        assert_eq!(saved(cx).1, Some(1));
-        open("b.rs", cx);
+        open(&sidebar, root, "b.rs", cx);
         let secondary = if cfg!(target_os = "macos") {
             "cmd"
         } else {
             "ctrl"
         };
         cx.simulate_keystrokes(&format!("{secondary}-w"));
-        assert_eq!(tabs(cx).0.len(), 3);
-        assert!(!tabs(cx).0.contains(&"b.rs".to_owned()));
+        assert_eq!(tabs(&sidebar, cx).0[1..], ["a.rs"]);
+    }
+
+    #[gpui::test]
+    fn files_come_back_after_a_restart(cx: &mut TestAppContext) {
+        let project = fake_host::project();
+        let root = FileRoot {
+            project_id: project.id,
+            thread_id: None,
+        };
+        let state = HostState {
+            projects: vec![project],
+            ..HostState::default()
+        };
+        let (sidebar, _connections, cx) = setup_with(Some(state), DeviceSettings::default(), cx);
+        open(&sidebar, root, "src/a.rs", cx);
+        sidebar.update_in(cx, |sidebar, window, cx| {
+            sidebar.open(PanelKind::Terminal, window, cx);
+        });
+        open(&sidebar, root, "b.rs", cx);
+        cx.update(|_, cx| {
+            let saved = &cx.device_settings().workbench;
+            let ids = saved.right_tabs.clone().unwrap();
+            assert_eq!(ids, ["terminal", "file", "terminal", "file"]);
+            let files = [saved_file(root, "src/a.rs"), saved_file(root, "b.rs")];
+            assert_eq!(saved.right_files, files);
+            assert_eq!(saved.right_active_tab, Some(3));
+        });
+
+        let again = cx.update(|_, cx| cx.new(RightSidebar::new));
+        let titles = ["Terminal", "a.rs", "Terminal 2", "b.rs"].map(str::to_owned);
+        assert_eq!(tabs(&again, cx), (titles.to_vec(), Some(3)));
+        assert_eq!(shown(&again, cx), [false, false]);
+        again.update_in(cx, |sidebar, window, cx| sidebar.focus_active(window, cx));
+        assert_eq!(shown(&again, cx), [false, true]);
+        open(&again, root, "src/a.rs", cx);
+        assert_eq!(tabs(&again, cx).0.len(), 4);
+        assert_eq!(shown(&again, cx), [true, true]);
+    }
+
+    #[gpui::test]
+    fn saved_files_wait_for_the_host(cx: &mut TestAppContext) {
+        let project = fake_host::project();
+        let root = FileRoot {
+            project_id: project.id,
+            thread_id: None,
+        };
+        let worktree = FileRoot {
+            thread_id: Some(ThreadId::generate()),
+            ..root
+        };
+        let elsewhere = SavedFile {
+            host_id: Some(DeviceId::generate().to_string()),
+            ..saved_file(root, "elsewhere.rs")
+        };
+        let files = vec![
+            saved_file(worktree, "gone.rs"),
+            elsewhere,
+            SavedFile::default(),
+            saved_file(root, "a.rs"),
+        ];
+        let ids = ["file", "newer", "file", "file", "file", "terminal", "file"];
+        let settings = saved_tabs(&ids, files, 4);
+        let (sidebar, mut connections, cx) = setup_with(None, settings, cx);
+        let titles = ["gone.rs", "a.rs", "Terminal"].map(str::to_owned);
+        assert_eq!(tabs(&sidebar, cx), (titles.to_vec(), Some(1)));
+        assert_eq!(shown(&sidebar, cx), [false, false]);
+
+        let state = HostState {
+            projects: vec![project],
+            ..HostState::default()
+        };
+        let connection = connections.try_recv().unwrap();
+        (connection.host)
+            .try_send(HostMessage::HostSnapshot { state })
+            .unwrap();
+        cx.run_until_parked();
+        assert_eq!(tabs(&sidebar, cx), (titles[1..].to_vec(), Some(0)));
+        assert_eq!(shown(&sidebar, cx), [true]);
+        cx.update(|_, cx| {
+            let saved = &cx.device_settings().workbench;
+            assert_eq!(saved.right_files, [saved_file(root, "a.rs")]);
+            assert_eq!(saved.right_active_tab, Some(0));
+        });
     }
 
     #[gpui::test]

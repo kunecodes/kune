@@ -7,7 +7,7 @@ pub enum PanelKind {
 }
 
 impl PanelKind {
-    // The ones that open empty: a file's is opened with it, and isn't there after a restart.
+    // The ones that open empty: a file's is opened with it.
     pub const ALL: &[PanelKind] = &[PanelKind::Terminal];
 
     pub fn label(self) -> &'static str {
@@ -33,6 +33,8 @@ impl PanelKind {
     }
 
     pub fn from_id(id: &str) -> Option<Self> {
-        Self::ALL.iter().copied().find(|kind| kind.id() == id)
+        [PanelKind::Terminal, PanelKind::File]
+            .into_iter()
+            .find(|kind| kind.id() == id)
     }
 }
