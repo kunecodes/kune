@@ -12,12 +12,12 @@ use gpui::{
 };
 use host::{FakeHarness, Host, HostConfig};
 use identity::Identity;
-use protocol::{ContentBlock, DeviceId, ItemKind, ProjectId};
+use protocol::{ContentBlock, DeviceId, FileRoot, ItemKind, LineRange, ProjectId};
 use settings::{DeviceSettings, SavedTab, Settings, SyncedSettings, TabsState};
 use tempfile::TempDir;
 use theme::Theme;
 use thread_view::{DraftId, DraftKey, Drafts};
-use workspace::{Location, TabBar, Workspace};
+use workspace::{Location, Mention, TabBar, Workspace};
 
 struct InProcessTransport(Arc<Host>);
 
@@ -1229,5 +1229,76 @@ async fn a_thread_continues_in_a_draft_of_its_own(cx: &mut TestAppContext) {
         })
     })
     .await;
+    setup.shutdown().await;
+}
+
+#[gpui::test]
+async fn files_go_into_the_chat_by_where_they_are(cx: &mut TestAppContext) {
+    let setup = setup(TabsState::default(), cx).await;
+    let (workspace, cx) = open_workspace(cx);
+    let client = cx.update(|_, cx| Client::local(cx));
+    let elsewhere = setup._dir.path().join("elsewhere");
+    std::fs::create_dir_all(&elsewhere).unwrap();
+    let elsewhere = cx
+        .update(|_, cx| client.create_project(elsewhere.as_path().into(), None, cx))
+        .await
+        .unwrap();
+    let store = client.host_store();
+    cx.condition(&store, |store, _| store.project(elsewhere.id).is_some())
+        .await;
+    let thread = create_thread(setup.local, cx).await;
+    workspace.update_in(cx, |workspace, window, cx| {
+        workspace.open_thread(thread, false, window, cx);
+        workspace.focus_active(window, cx);
+    });
+    cx.run_until_parked();
+    let mention = |project: ProjectRef, cx: &mut VisualTestContext| {
+        workspace.update_in(cx, |workspace, window, cx| {
+            let file = Mention {
+                client: Client::for_host(project.host, cx).unwrap(),
+                root: FileRoot {
+                    project_id: project.project,
+                    thread_id: None,
+                },
+                path: "src/a.rs".into(),
+                directory: false,
+                lines: Some(LineRange { start: 4, end: 9 }),
+            };
+            workspace.mention(&file, window, cx);
+        });
+        cx.run_until_parked();
+    };
+
+    cx.simulate_input("Look at");
+    mention(setup.local, cx);
+    assert_eq!(active_text(&workspace, cx), "Look at @src/a.rs:4-9 ");
+    // The caret is after it, with no second space.
+    mention(client.project_ref(elsewhere.id), cx);
+    let path = elsewhere.root.join("src/a.rs");
+    let text = format!("Look at @src/a.rs:4-9 @{path}:4-9 ");
+    assert_eq!(active_text(&workspace, cx), text);
+    mention(setup.other, cx);
+    assert_eq!(active_text(&workspace, cx), text, "it's on another device");
+
+    cx.simulate_keystrokes("enter");
+    let store = workspace.read_with(cx, |workspace, cx| {
+        let view = workspace.active_tab().unwrap().view().read(cx);
+        view.store().unwrap().clone()
+    });
+    cx.condition(&store, |store, _| !store.items().is_empty())
+        .await;
+    let sent = store.read_with(cx, |store, _| store.items()[0].kind.clone());
+    let lines = Some(LineRange { start: 4, end: 9 });
+    let file = |path: &str| ContentBlock::FileRef {
+        path: path.into(),
+        lines,
+    };
+    let text = |text: &str| ContentBlock::Text { text: text.into() };
+    assert_eq!(
+        sent,
+        ItemKind::UserMessage {
+            content: vec![text("Look at "), file("src/a.rs"), text(" "), file(&path)],
+        }
+    );
     setup.shutdown().await;
 }

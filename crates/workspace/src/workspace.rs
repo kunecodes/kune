@@ -7,7 +7,7 @@ use gpui::{
     Window, div,
 };
 use project_icon::ProjectIcons;
-use protocol::{DeviceId, FileRoot, ForkedFrom, HarnessId, HostPath, ItemId, TurnId};
+use protocol::{DeviceId, FileRoot, ForkedFrom, HarnessId, HostPath, ItemId, LineRange, TurnId};
 use settings::{SavedTab, Settings, TabsState};
 use thread_view::{
     ComposerPlace, DraftId, DraftKey, Drafts, Kept, ThreadTarget, ThreadView, ThreadViewEvent,
@@ -106,6 +106,17 @@ pub struct OpenFile {
     pub path: String,
     /// To go to, counting from 1.
     pub line: Option<u32>,
+}
+
+/// A file or folder for the agent to look at.
+#[derive(Clone)]
+pub struct Mention {
+    pub client: Client,
+    pub root: FileRoot,
+    /// In the root, with `/` between names.
+    pub path: String,
+    pub directory: bool,
+    pub lines: Option<LineRange>,
 }
 
 #[derive(Clone)]
@@ -246,6 +257,37 @@ impl Workspace {
 
     pub fn open_file(&mut self, file: OpenFile, cx: &mut Context<Self>) {
         cx.emit(WorkspaceEvent::OpenFile(file));
+    }
+
+    /// Puts it in the active tab's message.
+    pub fn mention(&self, file: &Mention, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(view) = self.active_tab().map(|tab| tab.view.clone()) else {
+            return;
+        };
+        let shown = view.read(cx);
+        let refused = if matches!(shown.target(), ThreadTarget::Subagent(..)) {
+            Some("Subagents don't take messages")
+        } else if shown.client().host_id() != file.client.host_id() {
+            Some("This file is on another device than the chat")
+        } else {
+            None
+        };
+        if let Some(message) = refused {
+            Toast::new(ToastKind::Info, message).show(cx);
+            return;
+        }
+        let store = file.client.host_store();
+        let Some(folder) = store.read(cx).folder(file.root) else {
+            return;
+        };
+        // The agent would look for a path from another folder in its own.
+        let path = match shown.files(cx) {
+            Some((_, own)) if own == *folder => file.path.clone(),
+            _ => folder.join(&file.path),
+        };
+        view.update(cx, |view, cx| {
+            view.mention_path(&path, file.directory, file.lines, window, cx)
+        });
     }
 
     pub fn active_location(&self, cx: &App) -> Option<Location> {

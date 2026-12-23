@@ -26,7 +26,7 @@ The wire types shared by hosts, clients and the relay, and the reducer that turn
 - Harnesses: `HarnessId`, `HarnessInfo`, `HarnessStatus`, `HarnessAccount`, `HarnessActivity`, `HarnessUsage` with its `UsageLimit`s and `UsageForecast`, `ModelInfo`, `Effort`, `Access`, `RunConfig`, `Skill`, `SkillScope`
 - Projects and threads: `Project`, `ProjectIcon`, `RecentFolder`, `Thread`, `ThreadStatus`, `Hidden`, `ForkedFrom`, `Worktree`, `WorktreeOptions`, `WorktreeBase`, `NewSession`
 - Timeline: `Session`, `EndReason`, `Item`, `ItemStatus`, `ItemKind`, `ToolCall`, `ToolKind`, `Compaction`, `Handoff`, `HandoffReason`, `BackgroundTask`, `BackgroundEnded`, `Goal`, `GoalCheck`, `GoalVerdict`, `Subagent`
-- Message content: `ContentBlock`, `Attachment`, `AttachmentKind`
+- Message content: `ContentBlock`, `Attachment`, `AttachmentKind`, `LineRange`, `file_mention` (a file as it's shown and as most agents take it)
 - Approvals: `Approval`, `ApprovalDecision`, `Question`, `QuestionOption`, `ActionRequest`, `ActionDetail`, `SecretRequest`, `Secret`
 - Projects' secrets: `Project::secrets`, `ContentBlock::Secret`, `secret_name`, which turns what was typed into the name it's saved as
 - Usage: `TurnOutcome`, `Usage`, `ContextUsage`

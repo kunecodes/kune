@@ -455,7 +455,12 @@ pub(super) fn user_content(content: &[ContentBlock]) -> Value {
             ContentBlock::Image { media_type, data } => {
                 images.push(image_block(media_type, data));
             }
-            ContentBlock::FileRef { path } => text.push_str(&format!("@{path}")),
+            // The only way it takes lines: with `:40-52` it doesn't find the file.
+            ContentBlock::FileRef {
+                path,
+                lines: Some(lines),
+            } => text.push_str(&format!("@{path}#L{lines}")),
+            ContentBlock::FileRef { path, lines: None } => text.push_str(&format!("@{path}")),
             ContentBlock::Skill { name } => text.push_str(&format!("/{name}")),
             ContentBlock::Secret { name, .. } => text.push_str(&format!("@{name}")),
             ContentBlock::Attachment(attachment) => {
@@ -568,7 +573,7 @@ pub(super) fn control_error(request_id: &str, error: &str) -> String {
 
 #[cfg(test)]
 mod tests {
-    use protocol::HostPath;
+    use protocol::{HostPath, LineRange};
 
     use super::*;
 
@@ -629,6 +634,14 @@ mod tests {
             },
             ContentBlock::FileRef {
                 path: HostPath::from("src/a.rs"),
+                lines: None,
+            },
+            ContentBlock::Text {
+                text: " and ".into(),
+            },
+            ContentBlock::FileRef {
+                path: HostPath::from("b.rs"),
+                lines: Some(LineRange { start: 40, end: 52 }),
             },
             ContentBlock::Text {
                 text: " now".into(),
@@ -641,7 +654,10 @@ mod tests {
             serde_json::from_str(&user_message(ItemId::generate(), &content, None)).unwrap();
         let blocks = line["message"]["content"].as_array().unwrap();
         assert_eq!(blocks.len(), 1);
-        assert_eq!(blocks[0]["text"], "/review check @src/a.rs now\nthanks");
+        assert_eq!(
+            blocks[0]["text"],
+            "/review check @src/a.rs and @b.rs#L40-52 now\nthanks"
+        );
     }
 
     #[test]

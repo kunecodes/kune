@@ -2,20 +2,21 @@ use std::{ops::Range, path::PathBuf, sync::Arc};
 
 use client::{Client, ClientError, FileText, FileWatch, FilesChanged, LinkedImage};
 use gpui::{
-    AnyElement, App, AppContext, Context, Entity, FocusHandle, Focusable, InteractiveElement,
-    IntoElement, ObjectFit, ParentElement, Pixels, Render, SharedString, Styled, StyledImage,
-    Subscription, Task, Window, div, img, point, prelude::FluentBuilder, px,
+    AnyElement, App, AppContext, ClipboardItem, Context, Entity, EventEmitter, FocusHandle,
+    Focusable, InteractiveElement, IntoElement, ObjectFit, ParentElement, Pixels, Render,
+    SharedString, Styled, StyledImage, Subscription, Task, Window, div, img, point,
+    prelude::FluentBuilder, px,
 };
 use gpui_base::input::{DiagnosticColors, Editor, EditorState, InputEditorStyle, RopeExt};
-use protocol::{ErrorCode, FileRoot, MAX_FILE_TEXT};
+use protocol::{ErrorCode, FileRoot, LineRange, MAX_FILE_TEXT};
 use theme::ActiveTheme;
 use ui::{
-    Button, ButtonSize, ButtonVariant, Color, IconName, InputSize, MONOSPACE, Side, Text,
-    TextInput, TextInputEvent, TextSize, Tooltip, TooltipExt, keys_text,
+    Button, ButtonSize, ButtonVariant, Color, ContextMenu, IconName, InputSize, MONOSPACE, Menu,
+    MenuItem, Side, Text, TextInput, TextInputEvent, TextSize, Tooltip, TooltipExt, keys_text,
 };
 
 use crate::{
-    CONTEXT, Find, FindNext, FindPrevious,
+    AddToChat, CONTEXT, Find, FindNext, FindPrevious,
     change::{changes, moved},
     highlighter::{SyntaxHighlighter, ThemeStyles},
 };
@@ -39,6 +40,13 @@ enum Loaded {
     Failed(ClientError),
     NotText { size: u64 },
 }
+
+pub enum FileViewEvent {
+    // The whole file without lines.
+    AddToChat(Option<LineRange>),
+}
+
+impl EventEmitter<FileViewEvent> for FileView {}
 
 pub struct FileView {
     client: Client,
@@ -344,6 +352,69 @@ impl FileView {
         )
     }
 
+    pub(crate) fn selected_lines(&self, cx: &App) -> Option<LineRange> {
+        if !matches!(self.content, Content::Text) {
+            return None;
+        }
+        let editor = self.editor.read(cx);
+        let selected = editor.selected_range();
+        if selected.is_empty() {
+            return None;
+        }
+        let start = editor.text().offset_to_point(selected.start).row;
+        let end = editor.text().offset_to_point(selected.end);
+        // Selected up to a line's start, it's not one of them.
+        let end = match end.column {
+            0 => end.row - 1,
+            _ => end.row,
+        };
+        Some(LineRange {
+            start: start as u32 + 1,
+            end: end as u32 + 1,
+        })
+    }
+
+    fn add_to_chat(&mut self, cx: &mut Context<Self>) {
+        if !matches!(self.content, Content::Loading | Content::Failed(_)) {
+            cx.emit(FileViewEvent::AddToChat(self.selected_lines(cx)));
+        }
+    }
+
+    // The editor puts the caret where it's clicked, unless that's in the selection.
+    fn menu(&mut self, window: &Window, cx: &mut Context<Self>) -> Menu {
+        // The menu has the focus, and the selection would only show with the editor's.
+        self.editor.update(cx, |editor, cx| {
+            if !editor.has_selection_focus(window, cx) {
+                editor.set_selection_focus(window.focused(cx), cx);
+            }
+        });
+        let selected = self.editor.read(cx).selected_text().to_string();
+        let label = match selected.is_empty() {
+            true => "Add File to Chat",
+            false => "Add to Chat",
+        };
+        let this = cx.entity().downgrade();
+        let mut add = MenuItem::new(label)
+            .icon(IconName::ChatRound)
+            .on_click(move |_, cx| {
+                this.update(cx, |this, cx| this.add_to_chat(cx)).ok();
+            });
+        if let Some(keys) = keymap::keys_for(&AddToChat, cx) {
+            add = add.keybinding(keys_text(&keys));
+        }
+        Menu::new()
+            .item(
+                MenuItem::new("Copy")
+                    .icon(IconName::Copy)
+                    .keybinding(keys_text("secondary-c"))
+                    .disabled(selected.is_empty())
+                    .on_click(move |_, cx| {
+                        cx.write_to_clipboard(ClipboardItem::new_string(selected.clone()))
+                    }),
+            )
+            .item(add)
+    }
+
     fn header(&self, cx: &Context<Self>) -> impl IntoElement + use<> {
         let mut tooltip = Tooltip::new("Find").side(Side::Bottom);
         if let Some(keys) = keymap::keys_for(&Find, cx) {
@@ -484,7 +555,8 @@ impl FileView {
                 let style = self.editor_style(cx);
                 self.editor
                     .update(cx, |editor, _| editor.set_editor_style(style));
-                div()
+                let this = cx.entity();
+                let editor = div()
                     .size_full()
                     // Long line numbers reach the editor's edge.
                     .pl(px(6.))
@@ -492,7 +564,12 @@ impl FileView {
                     .text_size(TextSize::Small.px())
                     .line_height(ROW)
                     .text_color(cx.theme().colors.text)
-                    .child(Editor::new(&self.editor))
+                    .child(Editor::new(&self.editor));
+                // Around the code's font, or the menu would have it too.
+                ContextMenu::new("file-menu")
+                    .menu(move |window, cx| this.update(cx, |this, cx| this.menu(window, cx)))
+                    .size_full()
+                    .child(editor)
                     .into_any_element()
             }
         }
@@ -515,6 +592,7 @@ impl Render for FileView {
         div()
             .key_context(CONTEXT)
             .track_focus(&self.focus_handle)
+            .on_action(cx.listener(|this, _: &AddToChat, _, cx| this.add_to_chat(cx)))
             .on_action(cx.listener(|this, _: &Find, window, cx| this.find(window, cx)))
             .on_action(cx.listener(|this, _: &FindNext, _, cx| this.go_to_match(true, cx)))
             .on_action(cx.listener(|this, _: &FindPrevious, _, cx| this.go_to_match(false, cx)))

@@ -24,7 +24,7 @@ A tab's content is always a `ThreadView` from [`thread_view`](thread_view.md), w
 
 It activates the tab already showing the thread, or one showing a subagent of it (which goes back to the thread), else uses the active tab, or a new one with `new_tab`. `open_subagent` (from `ThreadViewEvent::OpenSubagent`) and `open_draft` work alike. Links in messages go to the browser (in [`markdown`](markdown.md)) or open a file; no URL opens a thread.
 
-`open_file` only emits `WorkspaceEvent::OpenFile`: files show in the right sidebar, which this crate doesn't know. See [Opening a file](../architecture.md#opening-a-file).
+`open_file` only emits `WorkspaceEvent::OpenFile`: files show in the right sidebar, which this crate doesn't know. See [Opening a file](../architecture.md#opening-a-file). `mention` puts a file in the active tab's message, or says with a toast why it can't.
 
 Underneath, `open_tab` adds a tab, and `go_to` shows a location in a tab and activates it (`navigate` does that for the active tab, `activate` for what a tab shows already). Both end in `changed`. `show` swaps a tab's view. `create_view` is the only place views are made and subscribed to. It gives them all the same `ComposerPlace`, so the composer [slides](thread_view.md#the-composers-place) from one to the next.
 
@@ -54,7 +54,7 @@ Underneath, `open_tab` adds a tab, and `go_to` shows a location in a tab and act
   3. its title and icon in `tab_infos` and `TabIcon`;
   4. `active_row` and `active_project` in `crates/sidebar/src/sidebar.rs`, so the sidebar knows what to select.
 
-  If it isn't a `ThreadView`, `Tab::view` has to become an enum first. Outside this crate, the file tree's `add_to_chat` and `AppShell::cycle_access` use it.
+  If it isn't a `ThreadView`, `Tab::view` has to become an enum first. Outside this crate, `AppShell::cycle_access` uses it.
 - **A new way to open a thread**: call `open_thread`, then `focus_active` if the user should type next.
 - **Something a thread's view asks of the workspace**: a `ThreadViewEvent` variant and its arm in `on_view_event`.
 - **A tab menu item**: `tab_element`.

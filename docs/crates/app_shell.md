@@ -40,7 +40,7 @@ The sidebar itself is in [`sidebar`](sidebar.md), the center in [`workspace`](wo
 4. New, rename and delete (`start_new`, `start_rename`, `open_delete_dialog`) call the client's `create_entry`, `rename_entry` and `trash_entry` through `run`, which re-reads the folder without waiting for the watcher.
 5. `search` asks the host (`Client::search_files`), and `result` draws the matches instead of rows. Results don't follow file changes.
 
-Menus: `file_menu` for rows and results, `tree_menu` for the empty space. Add to Chat calls `ThreadView::mention_path`. Clicking a file opens it in the right sidebar: [the way there](../architecture.md#opening-a-file).
+Menus: `file_menu` for rows and results, `tree_menu` for the empty space. Add to Chat calls `Workspace::mention`: [the way from there](../architecture.md#adding-a-file-to-the-chat). Clicking a file opens it in the right sidebar: [the way there](../architecture.md#opening-a-file).
 
 **Unreachable devices.** `ConnectionToast::sync` keeps one toast while the active tab is on another device that can't be reached. Closed by the user, it stays closed until that device has connected again. This device's own host shows a banner in the thread view instead.
 

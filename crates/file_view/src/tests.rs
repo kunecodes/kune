@@ -1,10 +1,13 @@
-use std::{fs, path::Path, sync::Arc, time::Duration};
+use std::{cell::RefCell, fs, path::Path, rc::Rc, sync::Arc, time::Duration};
 
 use client::{
     Client, ClientInfo, Connection, ConnectionStatus, HostInfo, Transport, TransportError,
 };
 use futures::{FutureExt, future::BoxFuture};
-use gpui::{App, Entity, Focusable, TestAppContext, VisualTestContext, px, size};
+use gpui::{
+    App, Entity, Focusable, Modifiers, MouseButton, TestAppContext, VisualTestContext, point, px,
+    size,
+};
 use host::{Host, HostConfig};
 use identity::Identity;
 use protocol::FileRoot;
@@ -12,7 +15,7 @@ use settings::{DeviceSettings, SyncedSettings};
 use tempfile::TempDir;
 use theme::Theme;
 
-use crate::{FileView, view::Content};
+use crate::{FileView, FileViewEvent, view::Content};
 
 struct InProcess(Arc<Host>);
 
@@ -282,6 +285,97 @@ async fn finds_text(cx: &mut TestAppContext) {
     assert_eq!(found(cx), None);
 }
 
+#[gpui::test]
+async fn adds_the_selected_lines_to_the_chat(cx: &mut TestAppContext) {
+    let setup = setup(cx).await;
+    setup.write("a.rs", numbered(1..=20));
+    let (view, cx) = open(&setup, "a.rs", Some(3), cx);
+    wait(&view, cx, |view, cx| shown(view, cx).starts_with("let")).await;
+    let added = Rc::new(RefCell::new(Vec::new()));
+    let _subscription = cx.update(|_, cx| {
+        let added = added.clone();
+        cx.subscribe(&view, move |_, event, _| match event {
+            FileViewEvent::AddToChat(lines) => {
+                (added.borrow_mut()).push(lines.map(|lines| lines.to_string()))
+            }
+        })
+    });
+    let add = if cfg!(target_os = "macos") {
+        "cmd-l"
+    } else {
+        "ctrl-l"
+    };
+    let adds = |keys: &str, cx: &mut VisualTestContext| {
+        cx.simulate_keystrokes(keys);
+        cx.simulate_keystrokes(add);
+        added.take()
+    };
+    assert_eq!(adds("home", cx), [None], "nothing's selected");
+    assert_eq!(adds("shift-right", cx), [Some("3".into())]);
+    // Up to the start of line 5, then into it.
+    assert_eq!(adds("home shift-down shift-down", cx), [Some("3-4".into())]);
+    assert_eq!(adds("shift-right", cx), [Some("3-5".into())]);
+    assert_eq!(adds("left up right shift-up", cx), [Some("1-2".into())]);
+}
+
+#[gpui::test]
+async fn the_menu_is_about_the_selection_its_opened_on(cx: &mut TestAppContext) {
+    let setup = setup(cx).await;
+    cx.update(|cx| cx.set_reduce_motion(true));
+    setup.write("a.rs", numbered(1..=20));
+    let (view, cx) = open(&setup, "a.rs", None, cx);
+    wait(&view, cx, |view, cx| shown(view, cx).starts_with("let")).await;
+    let added = Rc::new(RefCell::new(Vec::new()));
+    let _subscription = cx.update(|_, cx| {
+        let added = added.clone();
+        cx.subscribe(&view, move |_, event, _| match event {
+            FileViewEvent::AddToChat(lines) => {
+                (added.borrow_mut()).push(lines.map(|lines| lines.to_string()))
+            }
+        })
+    });
+    let right_click = |row: usize, cx: &mut VisualTestContext| {
+        let at = view.read_with(cx, |view, cx| {
+            let bounds = view.editor.read(cx).row_bounds(row).unwrap();
+            bounds.origin + point(px(12.), bounds.size.height / 2.)
+        });
+        cx.simulate_mouse_down(at, MouseButton::Right, Modifiers::default());
+        cx.run_until_parked();
+        cx.simulate_mouse_up(at, MouseButton::Right, Modifiers::default());
+        // Not onto the menu, where it would pick an item.
+        cx.simulate_mouse_move(at - point(px(4.), px(20.)), None, Modifiers::default());
+        cx.run_until_parked();
+    };
+    let highlighted = |cx: &mut VisualTestContext| {
+        cx.update(|window, cx| {
+            view.read(cx)
+                .editor
+                .read(cx)
+                .has_selection_focus(window, cx)
+        })
+    };
+
+    cx.simulate_keystrokes("down shift-down shift-down");
+    right_click(1, cx);
+    assert!(highlighted(cx));
+    cx.simulate_keystrokes("down down enter");
+    cx.run_until_parked();
+    assert_eq!(added.take(), [Some("2-3".into())]);
+    assert!(cx.update(|window, cx| view.focus_handle(cx).is_focused(window)));
+
+    right_click(2, cx);
+    cx.simulate_keystrokes("down enter");
+    cx.run_until_parked();
+    let copied = cx.read_from_clipboard().and_then(|item| item.text());
+    assert_eq!(copied.as_deref(), Some("let row_2 = 2;\nlet row_3 = 3;\n"));
+
+    // Outside of it, it's gone, and so is what there is to copy.
+    right_click(9, cx);
+    cx.simulate_keystrokes("down enter");
+    cx.run_until_parked();
+    assert_eq!(added.take(), [None]);
+}
+
 // Edits go through the editor one by one; it and the file have to agree in the end.
 #[gpui::test]
 async fn takes_several_changes_at_once(cx: &mut TestAppContext) {
@@ -300,14 +394,19 @@ async fn takes_several_changes_at_once(cx: &mut TestAppContext) {
 
 #[gpui::test]
 fn only_the_editors_shortcuts_are_added(cx: &mut TestAppContext) {
-    let bindings = |cx: &mut TestAppContext| -> Vec<(String, String)> {
+    let bindings = |cx: &mut TestAppContext| -> Vec<(String, String, String)> {
         cx.update(|cx| {
             let keymap = cx.key_bindings();
             let keymap = keymap.borrow();
             let bindings = keymap.bindings().map(|binding| {
                 let keys = binding.keystrokes().iter();
                 let keys: Vec<_> = keys.map(|key| format!("{key:?}")).collect();
-                (binding.action().name().to_owned(), keys.join(" "))
+                let context = binding.predicate().map(|context| context.to_string());
+                (
+                    binding.action().name().to_owned(),
+                    keys.join(" "),
+                    context.unwrap_or_default(),
+                )
             });
             bindings.collect()
         })
@@ -323,10 +422,11 @@ fn only_the_editors_shortcuts_are_added(cx: &mut TestAppContext) {
     let after = bindings(cx);
     assert_eq!(after[..before.len()], before);
     let added = &after[before.len()..];
-    assert!(added.iter().any(|(name, _)| name == "input::Copy"));
-    for (name, _) in added {
-        let ours = name.starts_with("file_view::");
-        assert!(ours || name.starts_with("input::"), "{name}");
+    for expected in ["input::Copy", "ui::SelectRight"] {
+        assert!(added.iter().any(|(name, ..)| name == expected));
+    }
+    for (name, _, context) in added {
+        assert!(["FileView", "Input"].contains(&context.as_str()), "{name}");
         assert!(!crate::DROPPED.contains(&name.as_str()), "{name}");
     }
 }

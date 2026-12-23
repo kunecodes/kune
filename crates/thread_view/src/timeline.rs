@@ -17,7 +17,7 @@ use markdown::{Embeds, ImageLink, Markdown, MarkdownStyle, OpenLink, render_mark
 use protocol::{
     Attachment, BackgroundEnded, Compaction, ContentBlock, EndReason, Handoff, HandoffReason,
     HarnessId, HarnessInfo, Item, ItemId, ItemKind, ItemStatus, Session, SubagentState, Timestamp,
-    ToolCall, ToolKind, TurnId,
+    ToolCall, ToolKind, TurnId, file_mention,
 };
 use settings::{Settings, TimeFormat};
 use theme::ActiveTheme;
@@ -34,7 +34,7 @@ use crate::{
     code_files::CodeFiles,
     context,
     diagrams::{self, Diagrams},
-    file_links::FilePlace,
+    file_links::{FilePlace, split_mention},
     goal,
     motion::{self, Heights, Measured, Motion},
     secret::SECRET_ICON,
@@ -2087,10 +2087,9 @@ fn message_text(
     let mut separate = false;
     for block in content {
         match block {
-            ContentBlock::FileRef { path } => {
+            ContentBlock::FileRef { path, lines } => {
                 let start = text.len();
-                text.push('@');
-                text.push_str(path.as_str());
+                text.push_str(&file_mention(path.as_str(), *lines));
                 mention(start..text.len(), Mention::File);
                 separate = false;
             }
@@ -2167,7 +2166,7 @@ pub(crate) fn message_pills(content: &[ContentBlock]) -> (String, Vec<ui::Pill>)
         Some(ui::Pill::new(
             range,
             name.to_owned(),
-            assets::file_icon(name, false),
+            assets::file_icon(split_mention(name).0, false),
         ))
     });
     let mut pills: Vec<ui::Pill> = command.into_iter().chain(files).chain(named).collect();
@@ -2457,6 +2456,8 @@ fn error_banner(message: &str, cx: &App) -> AnyElement {
 
 #[cfg(test)]
 mod tests {
+    use protocol::LineRange;
+
     use super::*;
 
     #[test]
@@ -2492,17 +2493,19 @@ mod tests {
             },
             ContentBlock::FileRef {
                 path: "my project/README".into(),
+                lines: None,
             },
             ContentBlock::Text {
                 text: ", then ".into(),
             },
             ContentBlock::FileRef {
                 path: "lib.rs".into(),
+                lines: Some(LineRange { start: 4, end: 9 }),
             },
             ContentBlock::Text { text: ".".into() },
         ];
         let (text, pills) = message_pills(&content);
-        assert_eq!(text, "Check @my project/README, then @lib.rs.");
+        assert_eq!(text, "Check @my project/README, then @lib.rs:4-9.");
         assert_eq!(user_text(&content), text);
         assert_eq!(pills.len(), 2);
     }
@@ -2550,6 +2553,7 @@ mod tests {
             },
             ContentBlock::FileRef {
                 path: "a.rs".into(),
+                lines: None,
             },
         ];
         let (text, pills) = message_pills(&content);

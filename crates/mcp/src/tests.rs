@@ -457,6 +457,7 @@ async fn reading_a_thread() {
                     },
                     ContentBlock::FileRef {
                         path: "src/relay.rs".to_owned().into(),
+                        lines: None,
                     },
                 ],
             },

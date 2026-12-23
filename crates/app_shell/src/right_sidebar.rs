@@ -1,11 +1,12 @@
 mod panel;
 
 use client::Client;
-use file_view::FileView;
+use file_view::{FileView, FileViewEvent};
 use gpui::{
-    AnyElement, App, AppContext, Context, Entity, FocusHandle, Focusable, InteractiveElement,
-    IntoElement, MouseButton, ParentElement, Render, ScrollHandle, SharedString,
-    StatefulInteractiveElement, Styled, WeakEntity, Window, div, img, prelude::FluentBuilder, px,
+    AnyElement, App, AppContext, Context, Entity, EventEmitter, FocusHandle, Focusable,
+    InteractiveElement, IntoElement, MouseButton, ParentElement, Render, ScrollHandle,
+    SharedString, StatefulInteractiveElement, Styled, WeakEntity, Window, div, img,
+    prelude::FluentBuilder, px,
 };
 use settings::Settings;
 use terminal::{TerminalView, TerminalViewEvent};
@@ -14,7 +15,7 @@ use ui::{
     Button, ButtonSize, ButtonVariant, Color, ContextMenu, DropdownMenu, Icon, IconName, IconSize,
     Menu, MenuItem, SansFont, Side, Text, TextSize, Tooltip, TooltipExt, keys_text,
 };
-use workspace::{OpenFile, Workspace};
+use workspace::{Mention, OpenFile, Workspace};
 
 pub use panel::PanelKind;
 
@@ -67,6 +68,9 @@ pub struct RightSidebar {
     strip_scroll: ScrollHandle,
     focus_handle: FocusHandle,
 }
+
+// From one of its files, for the chat.
+impl EventEmitter<Mention> for RightSidebar {}
 
 impl Focusable for RightSidebar {
     fn focus_handle(&self, _: &App) -> FocusHandle {
@@ -152,7 +156,21 @@ impl RightSidebar {
             }
             return self.activate(id, window, cx);
         }
+        let mention = Mention {
+            client: client.clone(),
+            root,
+            path: path.clone(),
+            directory: false,
+            lines: None,
+        };
         let view = cx.new(|cx| FileView::new(client, root, path, line, window, cx));
+        cx.subscribe(&view, move |_, _, event, cx| match event {
+            FileViewEvent::AddToChat(lines) => cx.emit(Mention {
+                lines: *lines,
+                ..mention.clone()
+            }),
+        })
+        .detach();
         self.push(PanelKind::File);
         let ix = self.tabs.len() - 1;
         self.tabs[ix].file = Some(view);

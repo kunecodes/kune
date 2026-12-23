@@ -1,6 +1,25 @@
 use percent_encoding::percent_decode_str;
+use protocol::LineRange;
 
 use crate::tools;
+
+// A mentioned file's path and lines, from `file_mention` without its `@`.
+pub(crate) fn split_mention(text: &str) -> (&str, Option<LineRange>) {
+    let split = || {
+        let (path, lines) = text.rsplit_once(':')?;
+        let (start, end) = lines.split_once('-').unwrap_or((lines, lines));
+        let number = |digits: &str| {
+            let plain = digits.bytes().all(|b| b.is_ascii_digit());
+            digits.parse().ok().filter(|_| plain)
+        };
+        let lines = LineRange {
+            start: number(start)?,
+            end: number(end)?,
+        };
+        (!path.is_empty()).then_some((path, Some(lines)))
+    };
+    split().unwrap_or((text, None))
+}
 
 // A file in the thread's folder. `path` is relative to that, `line` counts from 1.
 #[derive(Clone, PartialEq, Eq, Debug)]
@@ -180,6 +199,20 @@ mod tests {
             "file:///c%3A/repo/src/a.rs#L42",
         ] {
             check(url, r"C:\repo", Some(("src/a.rs", Some(42))));
+        }
+    }
+
+    #[test]
+    fn mentions_split_into_path_and_lines() {
+        for lines in [None, Some((4, 4)), Some((40, 52))] {
+            let lines = lines.map(|(start, end)| LineRange { start, end });
+            for path in ["src/a file.rs", r"C:\code\a.rs", "/a/b"] {
+                let text = protocol::file_mention(path, lines);
+                assert_eq!(split_mention(&text[1..]), (path, lines));
+            }
+        }
+        for text in ["a:b", "a.rs:", "a.rs:4-", "a.rs:+4", ":4", "C:/4"] {
+            assert_eq!(split_mention(text), (text, None));
         }
     }
 

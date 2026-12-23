@@ -1,4 +1,4 @@
-use protocol::{AttachmentKind, ContentBlock, Effort};
+use protocol::{AttachmentKind, ContentBlock, Effort, file_mention};
 use serde_json::{Value, json};
 
 use crate::secrets;
@@ -60,7 +60,9 @@ pub(super) fn user_input(content: &[ContentBlock]) -> Vec<Value> {
                 let url = format!("data:{media_type};base64,{data}");
                 images.push(json!({ "type": "image", "url": url }));
             }
-            ContentBlock::FileRef { path } => text.push_str(&format!("@{path}")),
+            ContentBlock::FileRef { path, lines } => {
+                text.push_str(&file_mention(path.as_str(), *lines));
+            }
             ContentBlock::Skill { name } => text.push_str(&format!("${name}")),
             ContentBlock::Secret { name, .. } => text.push_str(&format!("@{name}")),
             ContentBlock::Attachment(attachment) => {
@@ -95,7 +97,7 @@ pub(super) fn user_input(content: &[ContentBlock]) -> Vec<Value> {
 
 #[cfg(test)]
 mod tests {
-    use protocol::{Attachment, HostPath};
+    use protocol::{Attachment, HostPath, LineRange};
 
     use super::*;
 
@@ -119,6 +121,7 @@ mod tests {
             },
             ContentBlock::FileRef {
                 path: HostPath::from("src/main.rs".to_owned()),
+                lines: Some(LineRange { start: 40, end: 52 }),
             },
             attachment(AttachmentKind::Image, "shot.png"),
             attachment(AttachmentKind::File, "notes.txt"),
@@ -128,7 +131,7 @@ mod tests {
             [
                 json!({
                     "type": "text",
-                    "text": "$review this, see @src/main.rs\n\nAttached files:\n- /tmp/attachments/shot.png (image, shown above)\n- /tmp/attachments/notes.txt",
+                    "text": "$review this, see @src/main.rs:40-52\n\nAttached files:\n- /tmp/attachments/shot.png (image, shown above)\n- /tmp/attachments/notes.txt",
                     "text_elements": [],
                 }),
                 json!({ "type": "localImage", "path": "/tmp/attachments/shot.png" }),

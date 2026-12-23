@@ -20,7 +20,7 @@ use ui::{
     Menu, MenuItem, Modal, ModalWidth, Scrollbar, Text, TextInput, TextInputEvent, TextSize,
     Tooltip, TooltipExt,
 };
-use workspace::{OpenFile, Workspace};
+use workspace::{Mention, OpenFile, Workspace};
 
 const MENU_WIDTH: f32 = 210.;
 
@@ -145,20 +145,6 @@ fn is_within(path: &str, dir: &str) -> bool {
         || path
             .strip_prefix(dir)
             .is_some_and(|rest| rest.starts_with('/'))
-}
-
-// `relative` under `root`, in the host's style: a backslash in the root means Windows.
-fn absolute(root: &HostPath, relative: &str) -> String {
-    let root = root.as_str();
-    let separator = if root.contains('\\') { "\\" } else { "/" };
-    match relative {
-        "" => root.to_owned(),
-        relative => format!(
-            "{}{separator}{}",
-            root.trim_end_matches(['/', '\\']),
-            relative.replace('/', separator)
-        ),
-    }
 }
 
 pub(crate) struct FileTree {
@@ -614,20 +600,21 @@ impl FileTree {
     }
 
     fn absolute(&self, path: &str) -> Option<String> {
-        Some(absolute(&self.files.as_ref()?.path, path))
+        Some(self.files.as_ref()?.path.join(path))
     }
 
     fn add_to_chat(&self, target: &Target, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(view) = Workspace::global(cx)
-            .read(cx)
-            .active_tab()
-            .map(|tab| tab.view().clone())
-        else {
+        let Some(files) = &self.files else {
             return;
         };
-        view.update(cx, |view, cx| {
-            view.mention_path(&target.path, target.directory, window, cx)
-        });
+        let file = Mention {
+            client: files.client.clone(),
+            root: files.root,
+            path: target.path.clone(),
+            directory: target.directory,
+            lines: None,
+        };
+        Workspace::global(cx).update(cx, |workspace, cx| workspace.mention(&file, window, cx));
     }
 
     fn copy_path(&self, path: &str, cx: &mut Context<Self>) {
@@ -1372,14 +1359,5 @@ mod tests {
         assert!(is_within("src/lib.rs", "src"));
         assert!(!is_within("srcs/lib.rs", "src"));
         assert!(is_within("anything", ""));
-        assert_eq!(
-            absolute(&HostPath::from(r"C:\code\kune"), "src/lib.rs"),
-            r"C:\code\kune\src\lib.rs"
-        );
-        assert_eq!(
-            absolute(&HostPath::from("/home/me/kune/"), "src/lib.rs"),
-            "/home/me/kune/src/lib.rs"
-        );
-        assert_eq!(absolute(&HostPath::from("/home/me"), ""), "/home/me");
     }
 }

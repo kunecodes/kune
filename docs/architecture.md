@@ -133,6 +133,13 @@ Kune's own tools ask the same way with no harness involved: `host/src/mcp_backen
 3. `file_view/src/view.rs: load` → `Client::read_file` → `host/src/files.rs: read`.
 4. The view's `FileWatch` says when the file changes, and it loads again.
 
+### Adding a file to the chat
+
+1. The file viewer's right-click menu or shortcut emits `FileViewEvent::AddToChat` with the selected lines → `RightSidebar` passes it on as a `Mention` → `app_shell/src/workbench.rs` makes room for the chat if the sidebar is maximized → `Workspace::mention`. The file tree's Add to Chat calls that directly.
+2. `Workspace::mention` refuses files of another device. A file of another project or worktree goes in by its whole path, as the agent looks for others in its own folder.
+3. `ThreadView::mention_path` puts a pill in the composer, and sending makes it a `ContentBlock::FileRef`.
+4. Each harness's `wire.rs` writes that its own way. Claude Code reads `@src/a.rs#L40-52` itself, and finds nothing for `@src/a.rs:40-52`.
+
 ### A remote device connects and sends a command
 
 1. On both devices, `devices/src/lib.rs: sync_account` → `start_link` → `remote/src/link.rs: Link::start` opens a WebSocket to `GET /relay/v1` (`server/src/relay/relay.ts`) while signed in.

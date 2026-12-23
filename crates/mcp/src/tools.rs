@@ -3,6 +3,7 @@ use std::time::Duration;
 use protocol::{
     ActionDetail, ActionRequest, ContentBlock, Effort, HarnessInfo, HostState, Item, ItemId,
     ItemKind, ItemStatus, RunConfig, Thread, ThreadId, ThreadStatus, Timestamp, ToolKind,
+    file_mention,
 };
 use serde::de::DeserializeOwned;
 use serde_json::{Map, Value, json};
@@ -982,7 +983,9 @@ fn user_text(content: &[ContentBlock]) -> String {
                 separate = true;
                 continue;
             }
-            ContentBlock::FileRef { path } => text.push_str(&format!("@{path}")),
+            ContentBlock::FileRef { path, lines } => {
+                text.push_str(&file_mention(path.as_str(), *lines));
+            }
             ContentBlock::Skill { name } => text.push_str(&format!("[skill: {name}]")),
             // Not where its value is: that's for the agent it was given to.
             ContentBlock::Secret { name, .. } => text.push_str(&format!("[secret: {name}]")),

@@ -4,14 +4,14 @@ mod highlighter;
 mod tests;
 mod view;
 
-pub use view::FileView;
+pub use view::{FileView, FileViewEvent};
 
-use gpui::{App, KeyBinding, actions, px};
+use gpui::{App, KeyBinding, KeyBindingContextPredicate, actions, px};
 use gpui_base::{ScrollbarStyles, ScrollbarTheme};
 use keymap::Command;
 use theme::{ActiveTheme, Theme};
 
-actions!(file_view, [Find, FindNext, FindPrevious]);
+actions!(file_view, [AddToChat, Find, FindNext, FindPrevious]);
 
 const CONTEXT: &str = "FileView";
 
@@ -41,6 +41,9 @@ pub fn init(cx: &mut App) {
             command("Find previous", FindPrevious)
                 .description("Goes to the match before in the open file")
                 .default_keys("secondary-shift-g"),
+            command("Add to chat", AddToChat)
+                .description("Adds the selected lines, or the whole file, to your message")
+                .default_keys("secondary-l"),
         ],
     );
 }
@@ -53,7 +56,7 @@ fn command(label: &'static str, action: impl gpui::Action) -> Command {
 }
 
 // gpui-base binds keys for all of its components, some in contexts Kune's own use too
-// (`Popover`). Only the editor's are kept.
+// (`Popover`). Only the editor's are kept, by their context: it shares some actions with others.
 fn init_editor(cx: &mut App) {
     let bindings = |cx: &App| -> Vec<KeyBinding> {
         let keymap = cx.key_bindings();
@@ -63,9 +66,12 @@ fn init_editor(cx: &mut App) {
     let mut kept = bindings(cx);
     cx.clear_key_bindings();
     gpui_base::init(cx);
+    let editor = KeyBindingContextPredicate::Identifier("Input".into());
     kept.extend(bindings(cx).into_iter().filter(|binding| {
-        let name = binding.action().name();
-        name.starts_with("input::") && !DROPPED.contains(&name)
+        binding
+            .predicate()
+            .is_some_and(|context| *context == editor)
+            && !DROPPED.contains(&binding.action().name())
     }));
     cx.clear_key_bindings();
     cx.bind_keys(kept);

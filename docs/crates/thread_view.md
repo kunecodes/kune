@@ -33,7 +33,7 @@ Composer:
 
 Shared with other crates:
 
-- `file_links.rs`: `FilePlace`, the file and line in the thread's folder that a link (`of_link`) or a tool's path (`of_path`) means. `None` for anything outside, which can't be opened. `CodePath`: what inline code would name if it's a path.
+- `file_links.rs`: `FilePlace`, the file and line in the thread's folder that a link (`of_link`) or a tool's path (`of_path`) means. `None` for anything outside, which can't be opened. `CodePath`: what inline code would name if it's a path. `split_mention`: a pill's path and lines.
 - `code_files.rs`: `CodeFiles`, which inline code in the agent's messages names a file that's there ([how](#inline-code-becomes-a-link)).
 - `drafts.rs`: `Drafts`, every unsent message, saved to `paths::drafts_file`. Also used by [`workspace`](workspace.md) and [`sidebar`](sidebar.md).
 - `title.rs`: title prompts and cleaning up what the model answers. `generate_title` (in `thread_view.rs`) is the sidebar's "Generate new title". `titling.rs`: `Titling`, the threads waiting for a generated title.
@@ -107,7 +107,7 @@ The composer's triggers are set in `build`; `TextInputEvent::WordTriggered` call
 
 `@` has a tab each for files and secrets, and one for both (`TABS`). `show_mentions` puts `matches` together from `secrets`, which are there at once, and `found`, the last file search; `is_waiting` is only about the latter. With both in the list, headings are lines of it, so `line_of` maps an entry to its line.
 
-When sent, `Outgoing::content` makes an `@` pill a `ContentBlock::FileRef`, or a `ContentBlock::Secret` if it has the `SECRET_ICON`, and a `$` pill a `ContentBlock::Skill`, which each harness writes its own way. A `/` pill stays text, which the harness runs.
+When sent, `Outgoing::content` makes an `@` pill a `ContentBlock::FileRef` (with `lines` for `@src/a.rs:40-52`, which `mention_path` puts in for the file viewer), or a `ContentBlock::Secret` if it has the `SECRET_ICON`, and a `$` pill a `ContentBlock::Skill`, which each harness writes its own way. A `/` pill stays text, which the harness runs.
 
 `handle_keys` wraps the composer while the menu shows. `step` and `pick_selected` return false with nothing to pick, so the key goes on to the composer and enter sends. Keys pressed while the list loads apply once it's there (`arrived`).
 

@@ -298,7 +298,8 @@ async fn clicking_a_file_inserts_that_row_and_refocuses_the_draft(cx: &mut TestA
                     text: "Review ".into()
                 },
                 ContentBlock::FileRef {
-                    path: "src/b file.rs".into()
+                    path: "src/b file.rs".into(),
+                    lines: None,
                 },
                 ContentBlock::Text {
                     text: " today".into()
@@ -448,11 +449,13 @@ async fn arrows_and_enter_insert_a_mention_at_the_caret(cx: &mut TestAppContext)
                     text: "Review ".into()
                 },
                 ContentBlock::FileRef {
-                    path: "src/c.rs".into()
+                    path: "src/c.rs".into(),
+                    lines: None,
                 },
                 ContentBlock::Text { text: " ".into() },
                 ContentBlock::FileRef {
-                    path: "src/b.rs".into()
+                    path: "src/b.rs".into(),
+                    lines: None,
                 },
                 ContentBlock::Text {
                     text: " now".into()

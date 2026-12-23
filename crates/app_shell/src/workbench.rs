@@ -8,7 +8,7 @@ use settings::Settings;
 use sidebar::Sidebar;
 use theme::ActiveTheme;
 use ui::{ResizablePanel, Side};
-use workspace::{OpenFile, Workspace, WorkspaceEvent};
+use workspace::{Mention, OpenFile, Workspace, WorkspaceEvent};
 
 use crate::{
     Category, RightSidebar,
@@ -98,6 +98,19 @@ impl Workbench {
             |this, _, event, window, cx| match event {
                 WorkspaceEvent::OpenFile(file) => this.open_file(file.clone(), window, cx),
                 WorkspaceEvent::ActiveTabChanged => {}
+            },
+        )
+        .detach();
+        cx.subscribe_in(
+            &right_sidebar,
+            window,
+            |this, _, file: &Mention, window, cx| {
+                // The chat is under it.
+                if this.right_sidebar_maximized() {
+                    this.toggle_right_sidebar_maximized(cx);
+                }
+                Workspace::global(cx)
+                    .update(cx, |workspace, cx| workspace.mention(file, window, cx));
             },
         )
         .detach();
@@ -534,6 +547,31 @@ mod tests {
             workbench.left_sidebar_open = false;
             assert!(workbench.hides_focus(window, cx));
         });
+    }
+
+    #[gpui::test]
+    fn adding_a_file_to_the_chat_shows_the_chat(cx: &mut TestAppContext) {
+        let (workbench, cx) = setup(1400., cx);
+        let sidebar = workbench.update(cx, |workbench, cx| {
+            workbench.toggle_right_sidebar_maximized(cx);
+            assert!(workbench.right_sidebar_maximized());
+            workbench.right_sidebar.clone()
+        });
+        sidebar.update(cx, |_, cx| {
+            cx.emit(Mention {
+                client: client::Client::local(cx),
+                root: protocol::FileRoot {
+                    project_id: protocol::ProjectId::generate(),
+                    thread_id: None,
+                },
+                path: "a.rs".into(),
+                directory: false,
+                lines: None,
+            })
+        });
+        cx.run_until_parked();
+        assert!(!workbench.read_with(cx, |workbench, _| workbench.right_sidebar_maximized()));
+        assert!(shown(&workbench, cx).contains(&Panel::RightSidebar));
     }
 
     // As the shell does it: over other text, and uncached around a restart.

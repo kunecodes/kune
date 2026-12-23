@@ -6,8 +6,8 @@ The text engine is `gpui-base`'s `EditorState` and its `Editor` element: a rope,
 
 ## Map
 
-- `src/lib.rs`: `init`: the engine's setup (`init_editor`, `style_scrollbars`), and the `Find`, `FindNext` and `FindPrevious` commands in the `FileView` context.
-- `src/view.rs`: `FileView`: `load` and `loaded`, `set_text`, `go_to_line`, the search (`find`, `search_changed`, `go_to_match`, `reveal`), the `header`, and what's shown (`Content`). `failure` and `not_text` have the messages.
+- `src/lib.rs`: `init`: the engine's setup (`init_editor`, `style_scrollbars`), and the `AddToChat`, `Find`, `FindNext` and `FindPrevious` commands in the `FileView` context.
+- `src/view.rs`: `FileView`: `load` and `loaded`, `set_text`, `go_to_line`, the search (`find`, `search_changed`, `go_to_match`, `reveal`), `add_to_chat` with `selected_lines`, the right-click `menu`, the `header`, and what's shown (`Content`). `failure` and `not_text` have the messages.
 - `src/change.rs`: `changes`, the lines that differ between two texts, and `moved`, where an offset went.
 - `src/highlighter.rs`: `SyntaxHighlighter`, the engine's `InputHighlighter` on top of [`markdown`](markdown.md)'s `LineHighlighter`. `ThemeStyles` gives its tokens their colors.
 
@@ -16,6 +16,8 @@ The text engine is `gpui-base`'s `EditorState` and its `Editor` element: a rope,
 **Loading.** `load` → `Client::read_file` → `loaded`. If there's no text and the name is an image's, it asks `Client::linked_image`. The way from a click to here is [Opening a file](../architecture.md#opening-a-file).
 
 **Opening it elsewhere.** The header's button hands `local_path` to the system. It's only there for files on this device (`HostStore::folder` has the root), and also for those that can't be shown here.
+
+**Adding to the chat.** `add_to_chat` emits `FileViewEvent::AddToChat` with the selected lines, or none for the whole file. What happens then is [Adding a file to the chat](../architecture.md#adding-a-file-to-the-chat).
 
 **Following the disk.** The view holds a `FileWatch`. A `FilesChanged` with the file, a folder it's in, or `rescan` loads it again. `set_text` replaces only the lines that differ, so the selection, the place in the file and the colors stay. A change during a load sets `stale`, which loads once more after it.
 
@@ -33,10 +35,11 @@ The text engine is `gpui-base`'s `EditorState` and its `Editor` element: a rope,
 
 ## Gotchas
 
-- `gpui_base::init` binds keys for all of its components, in contexts Kune has too (`Popover`). `init_editor` keeps only the editor's, whose context is `Input`. Nothing else may call `gpui_base::init`.
+- `gpui_base::init` binds keys for all of its components, in contexts Kune has too (`Popover`). `init_editor` keeps only the editor's, whose context is `Input`. Going by the actions' names would lose some: selecting with the arrows is `ui::SelectLeft` and so on. Nothing else may call `gpui_base::init`.
 - `text_bounds` moves with the scroll. The part in view is `input_bounds`, less `text_origin_offset` for the line numbers.
 - `set_value` forgets the scroll position and the selection, and highlights everything again. It's only for the first text.
 - The engine paints the selection and matches only while the window is active, so screenshots of one in the background lack them.
+- The engine shows the selection only while it has the focus. `menu` lends it the menu's (`set_selection_focus`), or the lines would lose their highlight as it opens.
 - `loaded` drops the task it runs in, so that has to come last.
 - Lines over `MAX_LINE` aren't highlighted: a minified file would hold a thread for seconds.
 - With no connection, what's shown stays. A reconnect sends `rescan`.

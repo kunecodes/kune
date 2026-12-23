@@ -107,6 +107,11 @@ impl TextInput {
         range
     }
 
+    // What's before the caret, or the selection that's typed over.
+    pub fn text_before(&self) -> &str {
+        &self.content[..self.selected_range.start]
+    }
+
     pub fn insert_pill(
         &mut self,
         text: &str,

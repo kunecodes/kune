@@ -14,6 +14,20 @@ impl HostPath {
         &self.0
     }
 
+    /// `relative` has `/` between names; the result is written as the host writes it.
+    pub fn join(&self, relative: &str) -> String {
+        let root = self.as_str();
+        let separator = if root.contains('\\') { "\\" } else { "/" };
+        match relative {
+            "" => root.to_owned(),
+            relative => format!(
+                "{}{separator}{}",
+                root.trim_end_matches(['/', '\\']),
+                relative.replace('/', separator)
+            ),
+        }
+    }
+
     /// The path as a native one. Only meaningful on the host itself.
     pub fn as_path(&self) -> &Path {
         Path::new(&self.0)
@@ -718,6 +732,9 @@ pub enum ContentBlock {
     },
     FileRef {
         path: HostPath,
+        // Added in 0.47. The part that's meant, if it's not the whole file.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        lines: Option<LineRange>,
     },
     /// Added in 0.7.
     Attachment(Attachment),
@@ -734,6 +751,30 @@ pub enum ContentBlock {
     },
     #[serde(other)]
     Unknown,
+}
+
+// Counts from 1, with both ends in it.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, Serialize, Deserialize)]
+pub struct LineRange {
+    pub start: u32,
+    pub end: u32,
+}
+
+impl fmt::Display for LineRange {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self.start == self.end {
+            true => write!(f, "{}", self.start),
+            false => write!(f, "{}-{}", self.start, self.end),
+        }
+    }
+}
+
+// As it's shown, and as most agents take it: `@src/a.rs:40-52`.
+pub fn file_mention(path: &str, lines: Option<LineRange>) -> String {
+    match lines {
+        Some(lines) => format!("@{path}:{lines}"),
+        None => format!("@{path}"),
+    }
 }
 
 // Added in 0.14. Something the harness does on request, from its own files.
@@ -1206,6 +1247,20 @@ impl ContextUsage {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn paths_join_as_their_host_writes_them() {
+        let join = |root: &str, relative| HostPath::from(root).join(relative);
+        assert_eq!(
+            join(r"C:\code\kune", "src/lib.rs"),
+            r"C:\code\kune\src\lib.rs"
+        );
+        assert_eq!(
+            join("/home/me/kune/", "src/lib.rs"),
+            "/home/me/kune/src/lib.rs"
+        );
+        assert_eq!(join("/home/me", ""), "/home/me");
+    }
 
     #[test]
     fn the_tightest_limit_is_the_one_in_the_way() {

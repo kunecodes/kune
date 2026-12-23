@@ -6,7 +6,7 @@ use std::{collections::HashSet, fmt::Write};
 
 use protocol::{
     ContentBlock, HarnessId, HostPath, Item, ItemId, ItemKind, ItemStatus, Session, SessionId,
-    ThreadId, ThreadState, ToolCall, ToolKind, same_model,
+    ThreadId, ThreadState, ToolCall, ToolKind, file_mention, same_model,
 };
 
 // In bytes, so about a quarter of it in tokens.
@@ -428,8 +428,8 @@ fn user_text(content: &[ContentBlock]) -> String {
                 }
                 text.push_str(part);
             }
-            ContentBlock::FileRef { path } => {
-                let _ = write!(text, "@{path}");
+            ContentBlock::FileRef { path, lines } => {
+                text.push_str(&file_mention(path.as_str(), *lines));
             }
             ContentBlock::Skill { name } => {
                 let _ = write!(text, "/{name}");

@@ -328,7 +328,7 @@ struct SavedThread {
 
 #[cfg(test)]
 mod tests {
-    use protocol::{Attachment, AttachmentKind, DeviceId, ProjectId, ThreadId, TurnId};
+    use protocol::{Attachment, AttachmentKind, DeviceId, LineRange, ProjectId, ThreadId, TurnId};
 
     use super::*;
 
@@ -368,6 +368,7 @@ mod tests {
             },
             ContentBlock::FileRef {
                 path: "src/a file.rs".into(),
+                lines: Some(LineRange { start: 4, end: 4 }),
             },
             ContentBlock::Text {
                 text: " with ".into(),
@@ -404,7 +405,7 @@ mod tests {
         assert_eq!(new.outgoing.content(), written);
         assert_eq!(
             loaded.summary(id).unwrap().title,
-            "Look at @src/a file.rs with @TOKEN and"
+            "Look at @src/a file.rs:4 with @TOKEN and"
         );
         assert!(loaded.has(thread));
 

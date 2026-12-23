@@ -5,6 +5,7 @@ mod common;
 
 use common::*;
 use protocol::{
+    LineRange,
     relay::{
         ChannelId, DenyReason, DirectoryDevice, GateReply, GateRequest, RelayControl, RevokedKey,
         UndeliverableReason,
@@ -214,7 +215,7 @@ fn golden_client_messages() {
         },
         json!({
             "type": "hello",
-            "version": { "major": 0, "minor": 46 },
+            "version": { "major": 0, "minor": 47 },
             "device_id": ID_1,
             "client_name": "MacBook",
             "client_version": "0.1.0",
@@ -235,6 +236,11 @@ fn golden_client_messages() {
                     },
                     ContentBlock::FileRef {
                         path: "src/main.rs".into(),
+                        lines: None,
+                    },
+                    ContentBlock::FileRef {
+                        path: "a.rs".into(),
+                        lines: Some(LineRange { start: 40, end: 52 }),
                     },
                     ContentBlock::Attachment(Attachment {
                         kind: AttachmentKind::Image,
@@ -259,6 +265,11 @@ fn golden_client_messages() {
                     { "type": "text", "text": "Look" },
                     { "type": "image", "media_type": "image/png", "data": "iVBORw0K" },
                     { "type": "file_ref", "path": "src/main.rs" },
+                    {
+                        "type": "file_ref",
+                        "path": "a.rs",
+                        "lines": { "start": 40, "end": 52 },
+                    },
                     {
                         "type": "attachment",
                         "kind": "image",
@@ -559,7 +570,7 @@ fn golden_host_messages() {
         },
         json!({
             "type": "welcome",
-            "version": { "major": 0, "minor": 46 },
+            "version": { "major": 0, "minor": 47 },
             "host_id": ID_2,
             "host_name": "Studio",
             "host_version": "0.1.0",

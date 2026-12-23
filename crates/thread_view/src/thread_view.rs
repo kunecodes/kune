@@ -30,9 +30,9 @@ use project_picker::ProjectPicker;
 use protocol::{
     Access, Approval, ApprovalDecision, ApprovalId, AttachmentKind, ContentBlock,
     DEFAULT_THREAD_TITLE, DeviceId, Effort, ErrorCode, FileRoot, ForkedFrom, Goal, HarnessId,
-    HarnessInfo, HostPath, Item, ItemId, ItemKind, ItemStatus, NewSession, ProjectId, RunConfig,
-    SessionId, Skill, SubagentState, Suggestion, Thread, ThreadId, ThreadStatus, Timestamp,
-    ToolCall, TurnId, UsageLimit, WorktreeBase, WorktreeOptions,
+    HarnessInfo, HostPath, Item, ItemId, ItemKind, ItemStatus, LineRange, NewSession, ProjectId,
+    RunConfig, SessionId, Skill, SubagentState, Suggestion, Thread, ThreadId, ThreadStatus,
+    Timestamp, ToolCall, TurnId, UsageLimit, WorktreeBase, WorktreeOptions, file_mention,
 };
 use settings::{
     BranchNaming, ChatWidth, FollowUp, IdleCompact, ModelDefaults, SendKey, Settings,
@@ -60,7 +60,7 @@ use crate::{
     context,
     diagrams::{self, Diagrams},
     drafts::{DraftId, DraftKey, Drafts, Kept, Start},
-    file_links::FilePlace,
+    file_links::{FilePlace, split_mention},
     goal::{self, Pursuit},
     motion::{self, Heights, Measured, Motion},
     questions::QuestionForm,
@@ -329,7 +329,13 @@ impl Outgoing {
                     name: name.into(),
                     path: None,
                 },
-                "@" => ContentBlock::FileRef { path: name.into() },
+                "@" => {
+                    let (path, lines) = split_mention(name);
+                    ContentBlock::FileRef {
+                        path: path.into(),
+                        lines,
+                    }
+                }
                 "$" => ContentBlock::Skill { name: name.into() },
                 _ => continue,
             };
@@ -722,8 +728,8 @@ impl ThreadView {
                 let range = picked.range.clone();
                 this.composer.update(cx, |input, cx| match &picked.entry {
                     Entry::File(path) => {
-                        let (text, name, icon) = file_pill(path, false);
-                        input.replace_with_pill(range, &text, name, icon, window, cx);
+                        let (text, name, icon) = file_pill(path, false, None);
+                        input.replace_with_pill(range, &text, &name, icon, window, cx);
                     }
                     Entry::Secret(name) => {
                         let text = format!("@{name}");
@@ -1274,10 +1280,12 @@ impl ThreadView {
         window.focus(&handle, cx);
     }
 
+    // `path` is from the thread's folder, or absolute.
     pub fn mention_path(
         &mut self,
         path: &str,
         directory: bool,
+        lines: Option<LineRange>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -1285,8 +1293,13 @@ impl ThreadView {
             return;
         }
         self.composer.update(cx, |input, cx| {
-            let (text, name, icon) = file_pill(path, directory);
-            input.insert_pill(&text, name, icon, window, cx);
+            // Agents only see a mention where a word starts.
+            let before = input.text_before();
+            if !before.is_empty() && !before.ends_with(char::is_whitespace) {
+                input.insert_text(" ", window, cx);
+            }
+            let (text, name, icon) = file_pill(path, directory, lines);
+            input.insert_pill(&text, &name, icon, window, cx);
         });
         self.focus_composer(window, cx);
     }
@@ -4867,9 +4880,18 @@ fn drop_overlay(cx: &App) -> impl IntoElement {
 }
 
 // A mentioned file's text, label and icon.
-fn file_pill(path: &str, directory: bool) -> (String, &str, &'static str) {
-    let name = path.rsplit('/').next().unwrap_or(path);
-    (format!("@{path}"), name, assets::file_icon(name, directory))
+fn file_pill(
+    path: &str,
+    directory: bool,
+    lines: Option<LineRange>,
+) -> (String, String, &'static str) {
+    let name = path.rsplit(['/', '\\']).next().unwrap_or(path);
+    let label = match lines {
+        Some(lines) => format!("{name}:{lines}"),
+        None => name.to_owned(),
+    };
+    let icon = assets::file_icon(name, directory);
+    (file_mention(path, lines), label, icon)
 }
 
 fn column(content: impl IntoElement, cx: &App) -> Div {

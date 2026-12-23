@@ -531,7 +531,7 @@ async fn written_drafts_get_a_row_and_threads_a_mark(cx: &mut TestAppContext) {
             workspace.read(cx).active_tab().unwrap().view().clone()
         });
         view.update_in(cx, |view, window, cx| {
-            view.mention_path(text, false, window, cx)
+            view.mention_path(text, false, None, window, cx)
         });
         cx.run_until_parked();
     };

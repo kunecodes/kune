@@ -239,6 +239,7 @@ fn work_is_told_by_what_it_did() {
         },
         ContentBlock::FileRef {
             path: "src/a.rs".into(),
+            lines: None,
         },
         ContentBlock::Attachment(file),
     ];
