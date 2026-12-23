@@ -160,6 +160,34 @@ pub fn line_changes(old: &str, new: &str) -> (usize, usize) {
         })
 }
 
+/// Lines, from 0, that were replaced by others. Either side can be empty: lines only added or only
+/// removed.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub struct Change {
+    pub old: Range<usize>,
+    pub new: Range<usize>,
+}
+
+/// Where the two differ, first to last. Blocking: up to `TIMEOUT`.
+pub fn changes(old: &str, new: &str) -> Vec<Change> {
+    let (old, new) = (terminated(old), terminated(new));
+    let mut changes: Vec<Change> = Vec::new();
+    for op in by_line(&old, &new).ops() {
+        if matches!(op, DiffOp::Equal { .. }) {
+            continue;
+        }
+        let (old, new) = (op.old_range(), op.new_range());
+        match changes.last_mut() {
+            Some(last) if last.old.end == old.start && last.new.end == new.start => {
+                last.old.end = old.end;
+                last.new.end = new.end;
+            }
+            _ => changes.push(Change { old, new }),
+        }
+    }
+    changes
+}
+
 fn by_line<'a>(old: &'a str, new: &'a str) -> TextDiff<'a, 'a, str> {
     TextDiff::configure()
         .algorithm(Algorithm::Patience)
@@ -419,6 +447,23 @@ mod tests {
                 format!("{number}{sign}{}", line.text)
             })
             .collect()
+    }
+
+    #[test]
+    fn changes_are_the_lines_that_differ() {
+        for (old, new, expected) in [
+            ("a\nb\n", "a\nb\n", vec![]),
+            ("a", "a\n", vec![]),
+            ("a\nb\nc\n", "a\nx\ny\nc\n", vec![(1..2, 1..3)]),
+            ("a\nb\nc\n", "a\nc\nd\n", vec![(1..2, 1..1), (3..3, 2..3)]),
+            ("", "a\n", vec![(0..0, 0..1)]),
+            ("a\nb", "", vec![(0..2, 0..0)]),
+        ] {
+            let found: Vec<_> = (changes(old, new).into_iter())
+                .map(|change| (change.old, change.new))
+                .collect();
+            assert_eq!(found, expected, "{old:?} to {new:?}");
+        }
     }
 
     #[test]

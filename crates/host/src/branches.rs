@@ -103,7 +103,7 @@ fn wire(head: git::Head) -> GitHead {
     }
 }
 
-// A connection's watch on one root's HEAD, sending `GitHead` until dropped.
+// A connection's watch on one root's HEAD, and the commit it's at, sending `GitHead` until dropped.
 pub(crate) struct HeadWatch(JoinHandle<()>);
 
 impl Drop for HeadWatch {
@@ -169,7 +169,9 @@ fn watch_entry(
                 !matches!(event.kind, EventKind::Access(_))
                     && (event.need_rescan()
                         || (event.paths.iter())
-                            .any(|path| path.file_name().is_some_and(|file| file == name)))
+                            .filter_map(|path| path.file_name())
+                            // A commit leaves HEAD as it is, on its branch, but locks it.
+                            .any(|file| file == name || file == "HEAD.lock"))
             }
             Err(_) => true,
         };

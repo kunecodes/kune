@@ -272,6 +272,11 @@ pub enum Command {
         root: FileRoot,
         path: String,
     },
+    // Added in 0.48. The same file as git has it in the last commit.
+    ReadCommitted {
+        root: FileRoot,
+        path: String,
+    },
     // Files whose relative path has every word of `query`, best first, up to 500.
     SearchFiles {
         root: FileRoot,
@@ -407,6 +412,12 @@ pub enum Reply {
         // In bytes, on the host's disk.
         size: u64,
         // `None` if it isn't text or is larger than `MAX_FILE_TEXT`.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        text: Option<String>,
+    },
+    // `None` if there's nothing to compare the file with: it isn't in the last commit or not in
+    // git at all, or what's there isn't text or too large.
+    Committed {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         text: Option<String>,
     },

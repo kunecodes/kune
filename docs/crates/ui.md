@@ -192,7 +192,7 @@ Toast::new(ToastKind::Info, "Draft discarded")
 - `Divider` (`divider.rs`): a line, `horizontal` or `vertical`. `LabeledDivider` has a label in it; `.live` shimmers, `.detail_element` puts an element after the label. Call site: `crates/thread_view/src/timeline.rs`.
 - `Shelf`, `ShelfItem` (`shelf.rs`): the strip above the composer, with rows of icon (or any element that size, `with_mark`), title, `detail` (muted, cut to what fits after a short title) and actions. Draws nothing without children. `.tuck` reaches behind what follows, which must be opaque; `.joined` sits under another shelf. `.row` adds one that comes and goes, with how much of it shows from a `Rows`; `.child` adds one that's just there. Every item brings its own divider, and the first one's is cut off, so it doesn't matter which is first mid-motion. `ShelfItem::fold` makes the row open and close its body; the caller animates how much shows (a `Presence`), and gives the body from the frame it starts to open, as its height is measured then. A card's body follows its content's height by itself. Call sites: `ThreadView::shelf` and `composer_menu.rs` in `crates/thread_view/src/`.
 - `ResizablePanel` (`resizable_panel.rs`): a panel with a drag handle on `edge`, the side facing the content. The parent stores the size. Call site: `crates/app_shell/src/workbench.rs`.
-- `Scrollbar` (`scrollbar.rs`): for a `ScrollHandle`, a `ListState`, or a `ScrollArea`, for an element that draws its scrolled content itself and says where it stands. It goes after the scrolled element, in a `relative()` parent that doesn't scroll:
+- `Scrollbar` (`scrollbar.rs`): for a `ScrollHandle`, a `ListState`, a `ScrollArea`, for an element that draws its scrolled content itself and says where it stands, or anything `Scrolled` (`ScrollTarget::Other`). `.marks` shows places in the content on it. It goes after the scrolled element, in a `relative()` parent that doesn't scroll:
 
 ```rust
 div().relative()
@@ -200,7 +200,7 @@ div().relative()
     .child(Scrollbar::vertical(&self.scroll))
 ```
 
-Call sites: `crates/settings_ui/src/view.rs`, `crates/thread_view/src/thread_view.rs` (a `list`), `crates/terminal/src/view.rs` (a `ScrollArea`).
+Call sites: `crates/settings_ui/src/view.rs`, `crates/thread_view/src/thread_view.rs` (a `list`), `crates/terminal/src/view.rs` (a `ScrollArea`), `crates/file_view/src/scrollbar.rs` (`Scrolled`, with marks).
 
 The scrollbar also eases the mouse wheel, so elements without one scroll in jumps. GPUI scrolls at once; `Smooth` takes that jump back after the event and plays it over the next frames (`tick_smooth`). Trackpads, reduce motion and a `ScrollArea` skip this. A list is compared by its top item, since its pixel offsets shift as rows are measured. A `ScrollHandle` has no identity, so the state is keyed by axis and position.
 

@@ -18,11 +18,13 @@ use ui::{
 use crate::{
     AddToChat, CONTEXT, Find, FindNext, FindPrevious, TogglePreview,
     change::{changes, moved},
+    gutter::Marks,
     highlighter::{SyntaxHighlighter, ThemeStyles},
     preview::{Preview, PreviewEvent},
+    scrollbar,
 };
 
-const ROW: Pixels = px(20.);
+pub(crate) const ROW: Pixels = px(20.);
 // Between a match and the edge it was scrolled in from.
 const MARGIN: Pixels = px(40.);
 
@@ -56,6 +58,7 @@ pub struct FileView {
     root: FileRoot,
     path: String,
     pub(crate) editor: Entity<EditorState>,
+    pub(crate) marks: Entity<Marks>,
     pub(crate) content: Content,
     // Of a Markdown file.
     pub(crate) preview: Option<Entity<Preview>>,
@@ -99,6 +102,11 @@ impl FileView {
                 .placeholder("Find")
                 .size(InputSize::Small)
         });
+        let marks = cx.new(|cx| Marks::new(client.clone(), root, path.clone(), editor.clone(), cx));
+        let scrollbars = scrollbar::renderer(&editor, &marks);
+        editor.update(cx, |editor, _| {
+            editor.set_scrollbar_renderer(Some(scrollbars))
+        });
         let watch = client.watch_files(root, cx);
         let preview = is_markdown(&path)
             .then(|| cx.new(|cx| Preview::new(client.clone(), root, path.clone(), &watch, cx)));
@@ -116,6 +124,9 @@ impl FileView {
                     if event.rescan || event.paths.iter().any(|path| holds(path, &this.path)) {
                         this.load(window, cx);
                     }
+                    if event.rescan {
+                        this.marks.update(cx, |marks, cx| marks.read(cx));
+                    }
                 },
             ),
         ];
@@ -130,6 +141,7 @@ impl FileView {
             root,
             path,
             editor,
+            marks,
             content: Content::Loading,
             // A line is one of the source.
             previewing: preview.is_some() && line.is_none(),
@@ -205,6 +217,7 @@ impl FileView {
             Loaded::Text(text) => {
                 let text = text.replace("\r\n", "\n");
                 self.set_text(&text, window, cx);
+                self.marks.update(cx, |marks, cx| marks.text_changed(cx));
                 if let Some(preview) = &self.preview {
                     preview.update(cx, |preview, cx| preview.set_text(text, cx));
                 }
@@ -640,18 +653,23 @@ impl FileView {
                 let this = cx.entity();
                 let editor = div()
                     .size_full()
-                    // Long line numbers reach the editor's edge.
-                    .pl(px(6.))
+                    // The marks reach the editor's edge.
+                    .pl(px(2.))
                     .font_family(MONOSPACE)
                     .text_size(TextSize::Small.px())
                     .line_height(ROW)
                     .text_color(cx.theme().colors.text)
                     .child(Editor::new(&self.editor));
                 // Around the code's font, or the menu would have it too.
-                ContextMenu::new("file-menu")
+                let editor = ContextMenu::new("file-menu")
                     .menu(move |window, cx| this.update(cx, |this, cx| this.menu(window, cx)))
                     .size_full()
+                    .child(editor);
+                div()
+                    .size_full()
+                    .relative()
                     .child(editor)
+                    .child(self.marks.clone())
                     .into_any_element()
             }
         }

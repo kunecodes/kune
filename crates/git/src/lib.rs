@@ -104,6 +104,11 @@ pub struct Branch {
 }
 
 pub async fn run(cwd: &Path, args: &[&str]) -> Result<String, GitError> {
+    let output = run_raw(cwd, args).await?;
+    Ok(String::from_utf8_lossy(&output).trim().to_owned())
+}
+
+async fn run_raw(cwd: &Path, args: &[&str]) -> Result<Vec<u8>, GitError> {
     let mut command = Command::new("git");
     command.args(args).current_dir(cwd).kill_on_drop(true);
     // There's no terminal to ask on.
@@ -120,7 +125,7 @@ pub async fn run(cwd: &Path, args: &[&str]) -> Result<String, GitError> {
             stderr: String::from_utf8_lossy(&output.stderr).trim().to_owned(),
         });
     }
-    Ok(String::from_utf8_lossy(&output.stdout).trim().to_owned())
+    Ok(output.stdout)
 }
 
 /// Fails with `Failed` if `path` isn't inside a work tree.
@@ -147,6 +152,16 @@ pub async fn head(path: &Path) -> Result<Head, GitError> {
             branch,
             commit: commit.ok(),
         }),
+    }
+}
+
+// The file `name` in `folder` as it is in the last commit. `None` if it isn't in it, there's none
+// yet, or the folder isn't in a repository.
+pub async fn committed(folder: &Path, name: &str) -> Result<Option<Vec<u8>>, GitError> {
+    match run_raw(folder, &["cat-file", "blob", &format!("HEAD:./{name}")]).await {
+        Ok(bytes) => Ok(Some(bytes)),
+        Err(GitError::Failed { .. }) => Ok(None),
+        Err(error) => Err(error),
     }
 }
 
@@ -383,6 +398,25 @@ mod tests {
             told(switch(path, "other").await),
             "Resolve the conflicts first"
         );
+    }
+
+    #[tokio::test]
+    async fn committed_files_are_as_in_the_last_commit() {
+        let dir = repo().await;
+        let folder = dir.path().join("a b");
+        std::fs::create_dir(&folder).unwrap();
+        std::fs::write(folder.join("ä.txt"), "two \r\n\n").unwrap();
+        assert_eq!(committed(&folder, "ä.txt").await.unwrap(), None);
+        git(dir.path(), &["add", "."]).await;
+        assert_eq!(committed(&folder, "ä.txt").await.unwrap(), None);
+        git(dir.path(), &["commit", "-q", "-m", "two"]).await;
+        std::fs::write(folder.join("ä.txt"), "three").unwrap();
+        let bytes = committed(&folder, "ä.txt").await.unwrap();
+        assert_eq!(bytes.as_deref(), Some(&b"two \r\n\n"[..]));
+        assert_eq!(committed(dir.path(), "a b").await.unwrap(), None);
+
+        let elsewhere = tempfile::tempdir().unwrap();
+        assert_eq!(committed(elsewhere.path(), "a.txt").await.unwrap(), None);
     }
 
     #[tokio::test]

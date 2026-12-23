@@ -1,16 +1,16 @@
 mod change;
+mod gutter;
 mod highlighter;
 mod preview;
+mod scrollbar;
 #[cfg(test)]
 mod tests;
 mod view;
 
 pub use view::{FileView, FileViewEvent};
 
-use gpui::{App, KeyBinding, KeyBindingContextPredicate, actions, px};
-use gpui_base::{ScrollbarStyles, ScrollbarTheme};
+use gpui::{App, KeyBinding, KeyBindingContextPredicate, actions};
 use keymap::Command;
-use theme::{ActiveTheme, Theme};
 
 actions!(
     file_view,
@@ -31,8 +31,6 @@ const DROPPED: &[&str] = &[
 /// Call after `keymap::init`.
 pub fn init(cx: &mut App) {
     init_editor(cx);
-    style_scrollbars(cx);
-    cx.observe_global::<Theme>(style_scrollbars).detach();
     keymap::register(
         cx,
         [
@@ -82,21 +80,4 @@ fn init_editor(cx: &mut App) {
     }));
     cx.clear_key_bindings();
     cx.bind_keys(kept);
-}
-
-// As `ui::Scrollbar` draws them.
-fn style_scrollbars(cx: &mut App) {
-    let muted = cx.theme().colors.muted;
-    let thumb = |opacity: f32, width: f32| {
-        move |thumb: gpui_base::ScrollbarThumbStyle| {
-            (thumb.bg(muted.opacity(opacity)))
-                .width(px(width))
-                .radius(px(width / 2.))
-        }
-    };
-    let styles = ScrollbarStyles::default()
-        .thumb(thumb(0.35, 6.))
-        .thumb_hover(thumb(0.55, 6.))
-        .thumb_active(thumb(0.7, 6.));
-    gpui_base::Theme::global_mut(cx).scrollbar = ScrollbarTheme::new().with_styles(styles);
 }

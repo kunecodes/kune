@@ -6,9 +6,11 @@ The text engine is `gpui-base`'s `EditorState` and its `Editor` element: a rope,
 
 ## Map
 
-- `src/lib.rs`: `init`: the engine's setup (`init_editor`, `style_scrollbars`), and the `AddToChat`, `Find`, `FindNext`, `FindPrevious` and `TogglePreview` commands in the `FileView` context.
+- `src/lib.rs`: `init`: the engine's setup (`init_editor`), and the `AddToChat`, `Find`, `FindNext`, `FindPrevious` and `TogglePreview` commands in the `FileView` context.
 - `src/view.rs`: `FileView`: `load` and `loaded`, `set_text`, `go_to_line`, the search (`find`, `search_changed`, `go_to_match`, `reveal`), `add_to_chat` with `selected_lines`, `toggle_preview`, the right-click `menu`, the `header`, and what's shown (`Content`). `failure` and `not_text` have the messages.
 - `src/preview.rs`: `Preview`, a Markdown file as a list with a `Row` for each block: `parsed`, `render_row`, `load_picture`, `draw_diagram`, `open_link`.
+- `src/gutter.rs`: `Marks`, the lines that differ from the last commit: `read`, `compare`, `mark`, the clickable `strips`, and `peek` with its popover.
+- `src/scrollbar.rs`: `renderer`, which puts [`ui`](ui.md)'s `Scrollbar`s in place of the engine's.
 - `src/change.rs`: `changes`, the lines that differ between two texts, and `moved`, where an offset went.
 - `src/highlighter.rs`: `SyntaxHighlighter`, the engine's `InputHighlighter` on top of [`markdown`](markdown.md)'s `LineHighlighter`. `ThemeStyles` gives its tokens their colors.
 
@@ -30,6 +32,13 @@ The text engine is `gpui-base`'s `EditorState` and its `Editor` element: a rope,
 - `open_link`: `#…` goes to a heading, and a file's address becomes `FileViewEvent::Open`. Links and pictures start at the file's folder, or at the root with a `/` (`FilePlace::of_document_link` in [`client`](client.md)).
 - Pictures and diagrams load once their row is drawn. A picture loads again when its file changes; diagrams are drawn again in a new theme's colors.
 
+**Changes since the last commit.** `Marks` is a view over the editor.
+
+- `read` gets the committed text (`Client::read_committed`) at first and again when the `GitWatch` says HEAD moved. `FileView` calls `text_changed` after each load. Either one runs `compare` in the background.
+- `mark` gives the engine a bar in the gutter for each change, which it moves along with edits until the next `compare`. `scroll_marks` has them for the scrollbar.
+- A click on a change with old lines opens `peek`: the old ones over the new ones, as a [`diff`](diff.md). Lines that are only new have nothing to show.
+- There are no marks for a file that isn't in the last commit, nor from a host that doesn't know the command.
+
 **Highlighting.** `Rows` keeps each row's tokens and the state the parser ended it in. An edit marks what has to be read again; `push` stops as soon as a row ends in the same state as before. `update` reads the first rows right away (`parse_now`, which has a time limit) and leaves the rest to the background (`parse_rest`).
 
 **Search.** The engine finds and paints the matches. `reveal` scrolls sideways to one a frame later, as the engine does that only for rows it has laid out.
@@ -50,6 +59,9 @@ The text engine is `gpui-base`'s `EditorState` and its `Editor` element: a rope,
 - `set_value` forgets the scroll position and the selection, and highlights everything again. It's only for the first text.
 - The engine paints the selection and matches only while the window is active, so screenshots of one in the background lack them.
 - The engine shows the selection only while it has the focus. `menu` lends it the menu's (`set_selection_focus`), or the lines would lose their highlight as it opens.
+- The engine applies a scroll while it's laid out, and nothing renders again after that. So `Marks::render` makes its strips in a `canvas`, after the editor.
+- The engine's `EditorScrollbarContext` leaves out the line numbers and counts its margin on the right twice. `scrollbar.rs` makes up for both, or the wheel would jump over the numbers and the thumb stop short of the end.
+- The committed file is read from the repository its folder is in, but only the root's HEAD is watched: a commit in a repository inside the project shows once the file is opened again.
 - `FileView::loaded` and `Preview::parsed` drop the task they run in, so that has to come last.
 - Lines over `MAX_LINE` aren't highlighted: a minified file would hold a thread for seconds.
 - With no connection, what's shown stays. A reconnect sends `rescan`.
@@ -58,4 +70,4 @@ The text engine is `gpui-base`'s `EditorState` and its `Editor` element: a rope,
 
 ## Tests
 
-`cargo test -p file_view`: `src/tests.rs` opens files of a real `Host` and changes them on disk; `highlighter.rs` compares random edits with highlighting from scratch.
+`cargo test -p file_view`: `src/tests.rs` opens files of a real `Host` and changes them on disk, some in a git repository; `highlighter.rs` compares random edits with highlighting from scratch.

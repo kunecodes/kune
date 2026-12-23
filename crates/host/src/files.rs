@@ -90,6 +90,35 @@ pub(crate) fn read(root: &Path, path: &str) -> Result<Reply, HostError> {
     Ok(Reply::File { size, text })
 }
 
+pub(crate) async fn committed(root: &Path, path: &str) -> Result<Reply, HostError> {
+    let file = join(root, path)?;
+    let nothing = Ok(Reply::Committed { text: None });
+    let (Some(folder), Some(name)) = (file.parent(), file.file_name()) else {
+        return nothing;
+    };
+    inside(root, folder)?;
+    // Git has where a link leads, not what's there.
+    if file.is_symlink() {
+        return nothing;
+    }
+    // From its own folder, which may be in a repository inside the project's.
+    let bytes = match git::committed(folder, &name.to_string_lossy()).await {
+        Ok(Some(bytes)) => bytes,
+        Ok(None) => return nothing,
+        Err(error) => {
+            tracing::debug!(%error, "couldn't read a committed file");
+            return nothing;
+        }
+    };
+    // Git LFS keeps the file elsewhere.
+    let elsewhere = bytes.starts_with(b"version https://git-lfs.github.com/spec/");
+    let text = match elsewhere || bytes.len() as u64 > MAX_FILE_TEXT {
+        true => None,
+        false => decode(&bytes),
+    };
+    Ok(Reply::Committed { text })
+}
+
 // `None` for what isn't text. Bytes that aren't valid in it become `U+FFFD`.
 fn decode(bytes: &[u8]) -> Option<String> {
     let utf16 = |bytes: &[u8], unit: fn([u8; 2]) -> u16| {

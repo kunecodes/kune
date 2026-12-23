@@ -8,6 +8,7 @@ One file's changes: worked out with `similar`, highlighted, and drawn as a singl
   - `Diff`, made by `Diff::between` (two whole files), `Diff::snippets` (an edit call's replaced pieces) or `Diff::created` (a new file). It holds `Hunk`s of `Line`s.
   - `hunks` groups changed lines with their context; `edited` pairs each removed line with the added one most like it, and `compare` finds the words that changed between them.
   - `Highlighting`, `Highlights`: syntax colors to work out on another thread.
+  - `changes`: only which lines differ, for the marks in [`file_view`](file_view.md).
   - `line_changes` and `differs`: the counts, and whether there's anything to show, without making a `Diff`. Rows use them on every render.
 - `src/view.rs`: `DiffView`, the builder. `DiffView::body` draws the gutter and the code as two columns; `highlights` merges token colors and changed words into disjoint ranges, which `TextSelection` needs.
 
@@ -19,7 +20,7 @@ One file's changes: worked out with `similar`, highlighted, and drawn as a singl
 
 ## Changing things
 
-- How lines are matched or counted: `by_line`, which both `hunks` and `line_changes` use, so a row's counts agree with its diff (tested).
+- How lines are matched or counted: `by_line`, which `hunks`, `changes` and `line_changes` all use, so a row's counts agree with its diff (tested).
 - What a tool call's diff is made from: `edits` and `diff` in `crates/thread_view/src/tools.rs`.
 - Colors: `syntax.inserted` and `syntax.deleted` in [`theme`](theme.md).
 

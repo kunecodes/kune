@@ -1,12 +1,13 @@
 use std::{
     cell::{Cell, RefCell},
+    ops::Range,
     rc::Rc,
     time::{Duration, Instant},
 };
 
 use gpui::{
     App, Bounds, CursorStyle, DispatchPhase, Element, ElementId, EntityId, GlobalElementId, Hitbox,
-    HitboxBehavior, InspectorElementId, LayoutId, ListOffset, ListState, MouseButton,
+    HitboxBehavior, Hsla, InspectorElementId, LayoutId, ListOffset, ListState, MouseButton,
     MouseDownEvent, MouseExitEvent, MouseMoveEvent, MouseUpEvent, Pixels, Point, Position,
     ScrollEvent, ScrollHandle, ScrollSource, Size, Style, Task, Window, fill, point, px, size,
 };
@@ -14,6 +15,8 @@ use theme::ActiveTheme;
 
 const INSET: Pixels = px(2.);
 const MIN_THUMB: Pixels = px(24.);
+const MARK: Pixels = px(2.);
+const MIN_MARK: Pixels = px(4.);
 const HIDE_DELAY: Duration = Duration::from_millis(1000);
 const FADE: Duration = Duration::from_millis(150);
 const MAX_FRAME: Duration = Duration::from_millis(32);
@@ -95,6 +98,22 @@ pub enum ScrollTarget {
     Handle(ScrollHandle),
     List(ListState),
     Area(ScrollArea),
+    Other(Rc<dyn Scrolled>),
+}
+
+// Something else that scrolls, with offsets as a `ScrollHandle` has them.
+pub trait Scrolled {
+    fn bounds(&self) -> Bounds<Pixels>;
+    fn max_offset(&self) -> Point<Pixels>;
+    fn offset(&self) -> Point<Pixels>;
+    fn set_offset(&self, offset: Point<Pixels>);
+}
+
+// Something to find in the content, from where to where in it: 0 is its start and 1 its end.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ScrollMark {
+    pub range: Range<f32>,
+    pub color: Hsla,
 }
 
 // For an element that scrolls and draws its content itself, with its end as the fixed point:
@@ -157,6 +176,7 @@ impl ScrollTarget {
             ScrollTarget::Handle(handle) => handle.bounds(),
             ScrollTarget::List(list) => list.viewport_bounds(),
             ScrollTarget::Area(area) => area.0.get().bounds,
+            ScrollTarget::Other(other) => other.bounds(),
         }
     }
 
@@ -165,6 +185,7 @@ impl ScrollTarget {
             ScrollTarget::Handle(handle) => handle.max_offset(),
             ScrollTarget::List(list) => list.max_offset_for_scrollbar(),
             ScrollTarget::Area(area) => point(px(0.), area.0.get().max),
+            ScrollTarget::Other(other) => other.max_offset(),
         }
     }
 
@@ -181,6 +202,7 @@ impl ScrollTarget {
                 let area = area.0.get();
                 point(px(0.), area.from_end - area.max)
             }
+            ScrollTarget::Other(other) => other.offset(),
         }
     }
 
@@ -193,6 +215,7 @@ impl ScrollTarget {
                 state.from_end = state.max + offset.y;
                 area.0.set(state);
             }
+            ScrollTarget::Other(other) => other.set_offset(offset),
         }
     }
 
@@ -209,6 +232,7 @@ impl ScrollTarget {
             ScrollTarget::Handle(handle) => Mark::Offset(axis.of_point(handle.offset())),
             ScrollTarget::List(list) => Mark::List(list.logical_scroll_top()),
             ScrollTarget::Area(area) => Mark::Offset(area.from_end()),
+            ScrollTarget::Other(other) => Mark::Offset(axis.of_point(other.offset())),
         }
     }
 
@@ -240,6 +264,7 @@ pub struct Scrollbar {
     axis: Axis,
     auto_hide: bool,
     size: ScrollbarSize,
+    marks: Vec<ScrollMark>,
 }
 
 impl Scrollbar {
@@ -264,6 +289,7 @@ impl Scrollbar {
             axis,
             auto_hide: true,
             size: ScrollbarSize::default(),
+            marks: Vec::new(),
         }
     }
 
@@ -277,6 +303,12 @@ impl Scrollbar {
 
     pub fn size(mut self, size: ScrollbarSize) -> Self {
         self.size = size;
+        self
+    }
+
+    // In the content's order. They come and go with the scrollbar.
+    pub fn marks(mut self, marks: Vec<ScrollMark>) -> Self {
+        self.marks = marks;
         self
     }
 
@@ -358,6 +390,41 @@ impl Geometry {
             0.
         };
         self.axis.set_offset(target, -self.max * fraction);
+    }
+
+    // In the middle of the track. Ones of a color that would touch become one.
+    fn marks(&self, marks: &[ScrollMark]) -> Vec<(Bounds<Pixels>, Hsla)> {
+        let track_len = self.axis.of_size(self.track.size) - INSET * 2.;
+        let mut placed: Vec<(Range<Pixels>, Hsla)> = Vec::new();
+        for mark in marks {
+            let length = (track_len * (mark.range.end - mark.range.start)).max(MIN_MARK);
+            let start = (track_len * mark.range.start)
+                .min(track_len - length)
+                .max(px(0.));
+            let end = start + length;
+            match placed.last_mut() {
+                Some((last, color)) if *color == mark.color && start <= last.end + px(1.) => {
+                    last.end = last.end.max(end);
+                }
+                _ => placed.push((start..end, mark.color)),
+            }
+        }
+        let bounds = |range: Range<Pixels>| {
+            let (start, length) = (INSET + range.start, range.end - range.start);
+            match self.axis {
+                Axis::Vertical => Bounds::new(
+                    point(self.track.center().x - MARK / 2., self.track.top() + start),
+                    size(MARK, length),
+                ),
+                Axis::Horizontal => Bounds::new(
+                    point(self.track.left() + start, self.track.center().y - MARK / 2.),
+                    size(length, MARK),
+                ),
+            }
+        };
+        (placed.into_iter())
+            .map(|(range, color)| (bounds(range), color))
+            .collect()
     }
 }
 
@@ -651,6 +718,9 @@ impl Element for Scrollbar {
             window.paint_quad(
                 fill(geometry.thumb, colors.muted.opacity(opacity * fade)).corner_radii(radius),
             );
+            for (bounds, color) in geometry.marks(&self.marks) {
+                window.paint_quad(fill(bounds, color.opacity(fade)).corner_radii(MARK / 2.));
+            }
         }
         window.set_cursor_style(CursorStyle::Arrow, &hitbox);
 
@@ -787,5 +857,52 @@ impl Element for Scrollbar {
                 cx.notify(view);
             }
         });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use gpui::{blue, red};
+
+    use super::*;
+
+    #[test]
+    fn marks_stay_visible_and_in_the_track() {
+        let track = Bounds::new(point(px(90.), px(0.)), size(px(10.), px(104.)));
+        let geometry = Geometry {
+            axis: Axis::Vertical,
+            viewport: Bounds::new(point(px(0.), px(0.)), size(px(100.), px(104.))),
+            track,
+            thumb: track,
+            travel: px(0.),
+            max: px(1000.),
+        };
+        let placed = |marks: &[(Range<f32>, Hsla)]| -> Vec<(f32, f32)> {
+            let marks: Vec<_> = (marks.iter().cloned())
+                .map(|(range, color)| ScrollMark { range, color })
+                .collect();
+            (geometry.marks(&marks).iter())
+                .map(|(bounds, _)| {
+                    assert_eq!(bounds.center().x, px(95.));
+                    let round = |length: Pixels| f32::from(length).round();
+                    (round(bounds.top()), round(bounds.size.height))
+                })
+                .collect()
+        };
+        assert_eq!(placed(&[(0.1..0.3, red())]), [(12., 20.)]);
+        assert_eq!(
+            placed(&[(0.5..0.5, red())]),
+            [(52., 4.)],
+            "nothing is a dot"
+        );
+        assert_eq!(
+            placed(&[(1.0..1.0, red())]),
+            [(98., 4.)],
+            "not past the end"
+        );
+        let near = [(0.1..0.2, red()), (0.2..0.3, red())];
+        assert_eq!(placed(&near), [(12., 20.)]);
+        let other = [(0.1..0.2, red()), (0.2..0.3, blue())];
+        assert_eq!(placed(&other).len(), 2);
     }
 }

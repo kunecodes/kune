@@ -984,6 +984,68 @@ fn git(dir: &std::path::Path, args: &[&str]) {
     assert!(status.success(), "{args:?}");
 }
 
+#[tokio::test]
+async fn a_commit_changes_what_files_are_compared_with() {
+    let (_dir, host) = start();
+    let mut client = Client::connect(&host).await;
+    let folder = tempfile::tempdir().unwrap();
+    git(folder.path(), &["init", "-q", "-b", "main"]);
+    git(folder.path(), &["config", "core.autocrlf", "false"]);
+    let nested = folder.path().join("nested");
+    std::fs::create_dir(&nested).unwrap();
+    git(&nested, &["init", "-q", "-b", "main"]);
+    std::fs::write(nested.join("b.txt"), "b").unwrap();
+    git(&nested, &["add", "."]);
+    git(&nested, &["commit", "-q", "-m", "b"]);
+    std::fs::write(folder.path().join("a.txt"), "one\n").unwrap();
+    std::fs::write(folder.path().join("a.bin"), [0, 1]).unwrap();
+    git(folder.path(), &["add", "a.txt", "a.bin"]);
+    git(folder.path(), &["commit", "-q", "-m", "one"]);
+    let project = client.create_project(folder.path()).await.unwrap();
+    let root = FileRoot {
+        project_id: project.id,
+        thread_id: None,
+    };
+    let read = |path: &str| Command::ReadCommitted {
+        root,
+        path: path.into(),
+    };
+    client
+        .send(ClientMessage::Subscribe {
+            stream: Stream::Git { root },
+            since: None,
+        })
+        .await;
+    assert_eq!(
+        next_branch(&mut client, root).await.as_deref(),
+        Some("main")
+    );
+    std::fs::write(folder.path().join("a.txt"), "two\n").unwrap();
+    std::fs::write(folder.path().join("new.txt"), "new\n").unwrap();
+    for (path, text) in [
+        ("a.txt", Some("one\n")),
+        ("nested/b.txt", Some("b")),
+        ("new.txt", None),
+        ("a.bin", None),
+    ] {
+        let text = text.map(str::to_owned);
+        let reply = client.request(read(path)).await;
+        assert_eq!(reply, Ok(Reply::Committed { text }), "{path}");
+    }
+    let outside = client.request(read("../a.txt")).await.unwrap_err();
+    assert_eq!(outside.code, ErrorCode::InvalidRequest);
+
+    // The branch is the same, and so is the file that says so.
+    git(folder.path(), &["commit", "-q", "-a", "-m", "two"]);
+    let within = std::time::Duration::from_secs(10);
+    let told = tokio::time::timeout(within, next_branch(&mut client, root)).await;
+    assert_eq!(told.unwrap().as_deref(), Some("main"));
+    let text = Some("two\n".to_owned());
+    let reply = client.request(read("a.txt")).await;
+    assert_eq!(reply, Ok(Reply::Committed { text }));
+    host.shutdown().await;
+}
+
 async fn next_branch(client: &mut Client, root: FileRoot) -> Option<String> {
     loop {
         if let HostMessage::GitHead { root: got, head } = client.next().await {

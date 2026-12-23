@@ -63,7 +63,7 @@ pub use relative_time::{relative_time, relative_time_long};
 pub use resizable_panel::ResizablePanel;
 pub use roll::{IconSwap, Roll};
 pub use rows::{Row, Rows};
-pub use scrollbar::{ScrollArea, ScrollTarget, Scrollbar, ScrollbarSize};
+pub use scrollbar::{ScrollArea, ScrollMark, ScrollTarget, Scrollbar, ScrollbarSize, Scrolled};
 pub use select::{Select, SelectOption};
 pub use selection::{InlineIcon, PaintIcon, RowContent, SelectableText, TextSelection, keep_press};
 pub use shelf::{SHELF_MOTION, Shelf, ShelfItem};

@@ -28,8 +28,8 @@ Paths are under `crates/host/src`.
 ### Folders and files
 
 - `terminals.rs`: `Terminals`, the shells open in terminals; `Log`, the output kept for reconnecting; `Shell`, the one to run, and `command`, how each is started and its environment.
-- `files.rs`: `root` (a `FileRoot` to its folder), the file commands (`list`, `read`, `search`, `find`, `create`, `rename`, `trash`), and `Watch` for the files stream.
-- `branches.rs`: `list`, `switch` (also creates), and `HeadWatch` for the git stream.
+- `files.rs`: `root` (a `FileRoot` to its folder), the file commands (`list`, `read`, `committed`, `search`, `find`, `create`, `rename`, `trash`), and `Watch` for the files stream.
+- `branches.rs`: `list`, `switch` (also creates), and `HeadWatch` for the git stream. It watches `HEAD.lock` too: a commit doesn't change HEAD itself.
 - `worktrees.rs`: `WorktreeConfig`, `WorktreeLocation`; `create`, `undo`, `ensure`, `remove_archived`, `remove_all`, `rename`.
 - `attachments.rs`: files in `attachments_dir`: `store` (an upload), `keep` (bytes the host has), `read`, `exists`, `media_type`.
 - `images.rs`: `show` (for `show_image`), `keep_generated`, `linked` (an image in an agent's markdown, not copied), and the checks they share.

@@ -9,6 +9,7 @@ gpui-base.workspace = true
 percent-encoding.workspace = true
 similar.workspace = true
 client = { path = "../client" }
+diff = { path = "../diff" }
 keymap = { path = "../keymap" }
 markdown = { path = "../markdown" }
 mermaid = { path = "../mermaid" }

@@ -769,6 +769,20 @@ impl Client {
         })
     }
 
+    // As it is in the last commit, `None` without one to compare with; see `Reply::Committed`.
+    pub fn read_committed(
+        &self,
+        root: FileRoot,
+        path: String,
+        cx: &App,
+    ) -> Task<Result<Option<String>, ClientError>> {
+        let command = Command::ReadCommitted { root, path };
+        self.request_as(command, cx, |reply| match reply {
+            Reply::Committed { text } => Some(text),
+            _ => None,
+        })
+    }
+
     // The files that paths in a text mean, one for each path; see `Command::FindFiles`.
     pub fn find_files(
         &self,

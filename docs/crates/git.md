@@ -6,10 +6,10 @@ Runs the `git` CLI for the [host](host.md). Takes folders; knows nothing of the 
 
 Under `crates/git/src`:
 
-- `lib.rs`: `run` (every command goes through it), `GitError` with `message()` and its `known` phrases, and branches: `toplevel`, `git_dir`, `head`, `branches`, `switch`, `track`, `create`.
+- `lib.rs`: `run` (every command goes through it), `GitError` with `message()` and its `known` phrases, and branches: `toplevel`, `git_dir`, `head`, `branches`, `switch`, `track`, `create`. `committed`: a file as it is in the last commit.
 - `worktree.rs`: `slug`, `default_branch`, `add_worktree`, `restore_worktree`, `forget_worktree`, `is_clean`, `is_pushed`, `rename_branch`, `delete_branch`, `ignored_files`.
 
-Used by the host's `branches.rs` (branch commands, the git stream), `worktrees.rs`, and `commands.rs` (a project's root).
+Used by the host's `branches.rs` (branch commands, the git stream), `files.rs`, `worktrees.rs`, and `commands.rs` (a project's root).
 
 ## Changing things
 
