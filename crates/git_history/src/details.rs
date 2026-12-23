@@ -203,13 +203,17 @@ impl HistoryView {
             .child(
                 DropdownMenu::new("history-commit-menu")
                     .align(ui::Align::End)
-                    .trigger(
-                        Button::new("history-commit-menu-trigger")
+                    .trigger_with(|open| {
+                        let button = Button::new("history-commit-menu-trigger")
                             .icon(IconName::MenuDots)
                             .size(ButtonSize::Small)
-                            .variant(ButtonVariant::Ghost)
-                            .with_tooltip(Tooltip::new("More")),
-                    )
+                            .variant(ButtonVariant::Ghost);
+                        // It would be over the menu.
+                        match open {
+                            true => button.into_any_element(),
+                            false => button.with_tooltip(Tooltip::new("More")).into_any_element(),
+                        }
+                    })
                     .menu(move |_, cx| commit_items(&this, &commit, cx)),
             );
         let body = match &details.loaded {
@@ -365,10 +369,7 @@ impl HistoryView {
             GitStatus::Deleted => Color::Danger,
             _ => Color::Default,
         };
-        let path = match &file.from {
-            Some(from) => format!("{from} → {}", file.path),
-            None => file.path.clone(),
-        };
+        let renamed = (file.from.as_ref()).map(|from| format!("{from} → {}", file.path));
         let row = div()
             .id(("history-file", ix))
             .debug_selector(|| format!("file-{ix}"))
@@ -383,7 +384,9 @@ impl HistoryView {
             .cursor_pointer()
             .hover(move |style| style.bg(hover))
             .when(marked, |row| row.bg(hover))
-            .with_tooltip(Tooltip::new(path))
+            .when_some(renamed.filter(|_| !marked), |row, renamed| {
+                row.with_tooltip(Tooltip::new(renamed))
+            })
             .on_click(cx.listener(move |this, _, _, cx| this.toggle_file(ix, cx)))
             .child(
                 Icon::new(match open {

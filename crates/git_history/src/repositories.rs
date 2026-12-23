@@ -89,7 +89,7 @@ impl HistoryView {
                     .track_scroll(&self.overview_scroll)
                     .flex()
                     .flex_col()
-                    .px(px(5.))
+                    .px(px(8.))
                     .py(px(6.))
                     .children(rows),
             )
@@ -126,7 +126,7 @@ impl HistoryView {
             .debug_selector(|| format!("repository-{}", project.project))
             .flex_none()
             .w_full()
-            .px(px(10.))
+            .px(px(6.))
             .py(px(9.))
             .flex()
             .items_center()
@@ -163,6 +163,8 @@ impl HistoryView {
                     )
                     .child(
                         div()
+                            // Under the name, past the icon.
+                            .pl(px(21.))
                             .flex()
                             .items_center()
                             .gap(px(6.))

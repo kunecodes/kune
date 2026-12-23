@@ -5,7 +5,9 @@ use protocol::GitCommit;
 use theme::Theme;
 
 const LANE: f32 = 12.;
-const EDGE: f32 = 12.;
+// Puts the first lane under the header's icons, and the text after a single one under its names.
+const EDGE: f32 = 13.;
+const AFTER: f32 = 7.;
 const DOT: f32 = 4.;
 const STROKE: Pixels = px(1.5);
 // Further ones are drawn on top of each other, or they'd leave no room for the text.
@@ -107,7 +109,7 @@ pub(crate) fn width(rows: &[Row]) -> Pixels {
         .flat_map(|row| (row.lines.iter().map(|line| line.lane)).chain([row.lane]))
         .max()
         .map_or(1, |lane| lane + 1);
-    px(EDGE * 2. + LANE * (lanes.min(MAX_LANES) - 1) as f32)
+    px(EDGE + AFTER + LANE * (lanes.min(MAX_LANES) - 1) as f32)
 }
 
 pub(crate) fn color(ix: usize, theme: &Theme) -> Hsla {
@@ -244,7 +246,7 @@ mod tests {
         assert_eq!(rows[1].lines.len(), 2);
         assert_eq!(rows[2].lines.len(), 1);
         assert_eq!(lanes(&rows[2], LineKind::Child), [0]);
-        assert_eq!(width(&rows), px(EDGE * 2.));
+        assert_eq!(width(&rows), px(EDGE + AFTER));
     }
 
     #[test]
@@ -261,7 +263,7 @@ mod tests {
         assert_eq!(rows[3].color, rows[0].color);
         assert_eq!(lanes(&rows[3], LineKind::Child), [0, 1]);
         assert_eq!(rows[4].lane, 0, "a lane is used again");
-        assert_eq!(width(&rows), px(EDGE * 2. + LANE));
+        assert_eq!(width(&rows), px(EDGE + AFTER + LANE));
     }
 
     #[test]
@@ -294,6 +296,6 @@ mod tests {
         let tips: Vec<&str> = tips.iter().map(String::as_str).collect();
         let rows = drawn(&tips);
         assert_eq!(rows[39].lane, 39);
-        assert_eq!(width(&rows), px(EDGE * 2. + LANE * 5.));
+        assert_eq!(width(&rows), px(EDGE + AFTER + LANE * 5.));
     }
 }

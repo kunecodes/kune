@@ -827,12 +827,17 @@ impl RightSidebar {
 fn new_tab_menu(this: &WeakEntity<RightSidebar>) -> impl IntoElement {
     let this = this.clone();
     DropdownMenu::new("right-sidebar-new-tab")
-        .trigger(
-            Button::new("right-sidebar-new-tab-trigger")
+        .trigger_with(|open| {
+            let button = Button::new("right-sidebar-new-tab-trigger")
                 .icon(IconName::Plus)
-                .variant(ButtonVariant::Ghost)
-                .with_tooltip(Tooltip::new("New tab").side(Side::Bottom)),
-        )
+                .variant(ButtonVariant::Ghost);
+            // It would be over the menu.
+            match open {
+                true => button.into_any_element(),
+                false => (button.with_tooltip(Tooltip::new("New tab").side(Side::Bottom)))
+                    .into_any_element(),
+            }
+        })
         .menu(move |_, _| {
             PanelKind::ALL.iter().fold(Menu::new(), |menu, kind| {
                 let this = this.clone();

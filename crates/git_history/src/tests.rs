@@ -1,4 +1,4 @@
-use std::{fs, path::Path, sync::Arc, time::Duration};
+use std::{cell::Cell, fs, path::Path, rc::Rc, sync::Arc, time::Duration};
 
 use client::{
     Client, ClientInfo, Connection, ConnectionStatus, HostInfo, ProjectRef, Transport,
@@ -188,6 +188,31 @@ async fn commits_are_listed_searched_and_by_branch(cx: &mut TestAppContext) {
         listed(view).is_some_and(|listed| listed.len() == 3)
     })
     .await;
+}
+
+#[gpui::test]
+async fn the_pickers_light_up_under_the_pointer(cx: &mut TestAppContext) {
+    let (setup, cx) = setup(two_branches, cx).await;
+    lists(&setup, &["second", "first"], cx).await;
+    wait(&setup, cx, |view| {
+        !view.repository.as_ref().unwrap().is_loading()
+    })
+    .await;
+    let drawn = Rc::new(Cell::new(0));
+    let _drawn = cx.update(|_, cx| {
+        let drawn = drawn.clone();
+        cx.observe(&setup.view, move |_, _| drawn.set(drawn.get() + 1))
+    });
+    let move_to = |at, cx: &mut VisualTestContext| {
+        cx.simulate_mouse_move(at, None, Modifiers::default());
+        cx.run_until_parked();
+        drawn.take()
+    };
+    for picker in ["project-picker", "branch-picker"] {
+        move_to(point(px(1.), px(1.)), cx);
+        let bounds = cx.debug_bounds(picker).expect(picker);
+        assert!(move_to(bounds.center(), cx) > 0, "{picker}");
+    }
 }
 
 #[gpui::test]

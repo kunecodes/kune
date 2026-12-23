@@ -59,7 +59,7 @@ impl HistoryView {
             .items_center()
             .gap(px(6.))
             .px(px(8.))
-            .pt(px(6.))
+            .py(px(6.))
             .child(self.branch_menu(repository, cx))
             .child(div().flex_1().min_w_0().child(self.input.clone()));
         let body = (div().size_full().flex().flex_col())
@@ -121,7 +121,7 @@ impl HistoryView {
         };
         let hover = cx.theme().colors.hover;
         DropdownMenu::new("history-repository")
-            .trigger_with(move |open| picker(icon, label, px(170.), open, hover))
+            .trigger_with(move |open| picker("project-picker", icon, label, px(170.), open, hover))
             .menu(move |_, cx| repository_items(&this, cx))
     }
 
@@ -145,7 +145,7 @@ impl HistoryView {
             .into_any_element();
         let hover = cx.theme().colors.hover;
         DropdownMenu::new("history-branch")
-            .trigger_with(move |open| picker(icon, label, px(130.), open, hover))
+            .trigger_with(move |open| picker("branch-picker", icon, label, px(130.), open, hover))
             .menu(move |_, cx| branch_items(&this, cx))
     }
 
@@ -174,12 +174,12 @@ impl HistoryView {
             }),
         )
         .track_scroll(scroll)
-        .size_full();
+        .size_full()
+        .px(px(8.))
+        .pb(px(6.));
         div()
             .relative()
             .size_full()
-            .px(px(5.))
-            .py(px(6.))
             .child(rows)
             .child(Scrollbar::vertical(&scroll.0.borrow().base_handle))
     }
@@ -209,7 +209,7 @@ impl HistoryView {
             .items_center()
             .gap(px(6.))
             .pr(px(8.))
-            .when(searching, |line| line.pl(px(8.)))
+            .when(searching, |line| line.pl(px(6.)))
             .rounded(px(6.))
             .cursor_pointer()
             .hover(move |style| style.bg(hover))
@@ -220,11 +220,15 @@ impl HistoryView {
             })
             // What was found has gaps that no line can cross.
             .when(!searching, |line| {
-                line.child(div().flex_none().h_full().w(log.width).child(graph::draw(
-                    &log.rows[ix],
-                    hollow,
-                    theme,
-                )))
+                line.child(
+                    div()
+                        .id(("graph", ix))
+                        .flex_none()
+                        .h_full()
+                        .w(log.width)
+                        .when(commit.unpushed, |graph| graph.with_tooltip(not_pushed()))
+                        .child(graph::draw(&log.rows[ix], hollow, theme)),
+                )
             })
             .child(
                 div()
@@ -263,7 +267,10 @@ impl HistoryView {
                             )
                             .child(muted("·"))
                             .child(muted(short(&commit.id).to_owned()))
-                            .when(commit.unpushed, |line| line.child(unpushed_mark(ix))),
+                            // Without a graph there's no hollow dot to say it.
+                            .when(searching && commit.unpushed, |line| {
+                                line.child(unpushed_mark(ix))
+                            }),
                     ),
             );
         commit_menu(line, commit, cx)
@@ -314,11 +321,15 @@ pub(crate) fn project_name(project: ProjectRef, cx: &App) -> Option<SharedString
     Some(store.project(project.project)?.name.clone().into())
 }
 
+fn not_pushed() -> Tooltip {
+    Tooltip::new("Not pushed yet")
+}
+
 fn unpushed_mark(ix: usize) -> impl IntoElement {
     div()
         .id(("unpushed", ix))
         .flex_none()
-        .with_tooltip(Tooltip::new("Not pushed yet"))
+        .with_tooltip(not_pushed())
         .child(
             Icon::new(IconName::CloudUpload)
                 .icon_size(IconSize::XSmall)
@@ -366,6 +377,7 @@ pub(crate) fn distance(id: impl Into<SharedString>, upstream: GitUpstream) -> An
 }
 
 fn picker(
+    id: &'static str,
     icon: AnyElement,
     label: SharedString,
     width: Pixels,
@@ -373,6 +385,9 @@ fn picker(
     hover: gpui::Hsla,
 ) -> AnyElement {
     div()
+        // GPUI only draws a hover right away on an element with an ID.
+        .id(id)
+        .debug_selector(|| id.into())
         .h(px(26.))
         .max_w(width)
         .flex()
@@ -442,8 +457,8 @@ pub(crate) fn chips(refs: &[GitRef], head: Option<&str>, max: usize, cx: &App) -
     let refs = ordered(refs, head);
     let chip = |icon: Option<IconName>, text: String, color: Color| {
         div()
-            .flex_none()
-            .max_w(px(120.))
+            .min_w(px(40.))
+            .max_w(px(220.))
             .h(px(16.))
             .flex()
             .items_center()
@@ -460,19 +475,29 @@ pub(crate) fn chips(refs: &[GitRef], head: Option<&str>, max: usize, cx: &App) -
                         .truncate(true),
                 ),
             )
-            .into_any_element()
     };
     let hidden = refs.len().saturating_sub(max);
     (refs.iter().take(max))
         .map(|found| match found.kind {
-            GitRefKind::Tag => chip(Some(IconName::Tag), found.name.clone(), Color::Warning),
-            GitRefKind::Branch if Some(found.name.as_str()) == head => {
-                chip(Some(IconName::Check), found.name.clone(), Color::Success)
+            GitRefKind::Tag => {
+                chip(Some(IconName::Tag), found.name.clone(), Color::Warning).into_any_element()
             }
-            GitRefKind::Branch => chip(Some(IconName::GitBranch), found.name.clone(), Color::Info),
-            _ => chip(None, found.name.clone(), Color::Muted),
+            GitRefKind::Branch if Some(found.name.as_str()) == head => chip(
+                Some(IconName::GitBranch),
+                found.name.clone(),
+                Color::Default,
+            )
+            .id("current-branch")
+            .with_tooltip(Tooltip::new("Current branch"))
+            .into_any_element(),
+            GitRefKind::Branch => {
+                chip(Some(IconName::GitBranch), found.name.clone(), Color::Info).into_any_element()
+            }
+            _ => chip(None, found.name.clone(), Color::Muted).into_any_element(),
         })
-        .chain((hidden > 0).then(|| chip(None, format!("+{hidden}"), Color::Muted)))
+        .chain(
+            (hidden > 0).then(|| chip(None, format!("+{hidden}"), Color::Muted).into_any_element()),
+        )
         .collect()
 }
 
