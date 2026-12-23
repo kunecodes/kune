@@ -1,4 +1,4 @@
-use std::{ops::Range, sync::Arc};
+use std::{ops::Range, path::PathBuf, sync::Arc};
 
 use client::{Client, ClientError, FileText, FileWatch, FilesChanged, LinkedImage};
 use gpui::{
@@ -28,7 +28,9 @@ pub(crate) enum Content {
     Loading,
     Text,
     Image(LinkedImage),
-    Message(SharedString),
+    // Its size.
+    NotText(u64),
+    Failed(SharedString),
 }
 
 enum Loaded {
@@ -188,12 +190,12 @@ impl FileView {
                 }
             }
             Loaded::Image(image) => self.content = Content::Image(image),
-            Loaded::NotText { size } => self.content = Content::Message(not_text(size)),
+            Loaded::NotText { size } => self.content = Content::NotText(size),
             // Out of reach for now; what's shown is still the best there is. A reconnect loads it
             // again.
             Loaded::Failed(ClientError::Disconnected | ClientError::Timeout)
                 if matches!(self.content, Content::Text | Content::Image(_)) => {}
-            Loaded::Failed(error) => self.content = Content::Message(failure(error)),
+            Loaded::Failed(error) => self.content = Content::Failed(failure(error)),
         }
         if focused {
             window.focus(&self.focus_handle(cx), cx);
@@ -328,21 +330,39 @@ impl FileView {
         });
     }
 
+    // On this device's disk.
+    pub(crate) fn local_path(&self, cx: &App) -> Option<PathBuf> {
+        if !self.client.is_local() {
+            return None;
+        }
+        let store = self.client.host_store();
+        let folder = store.read(cx).folder(self.root)?.as_path().to_owned();
+        Some(
+            self.path
+                .split('/')
+                .fold(folder, |path, name| path.join(name)),
+        )
+    }
+
     fn header(&self, cx: &Context<Self>) -> impl IntoElement + use<> {
         let mut tooltip = Tooltip::new("Find").side(Side::Bottom);
         if let Some(keys) = keymap::keys_for(&Find, cx) {
             tooltip = tooltip.keybinding(keys_text(&keys));
         }
+        let local = match self.content {
+            Content::Failed(_) => None,
+            _ => self.local_path(cx),
+        };
         div()
             .flex_none()
             .h(px(32.))
             .flex()
             .items_center()
-            .gap(px(8.))
+            .gap(px(2.))
             .pl(px(12.))
             .pr(px(6.))
             .child(
-                div().flex_1().min_w_0().child(
+                div().flex_1().min_w_0().pr(px(6.)).child(
                     Text::new(self.path.clone())
                         .size(TextSize::Small)
                         .color(Color::Muted)
@@ -357,6 +377,13 @@ impl FileView {
                             true => this.close_search(window, cx),
                             false => this.find(window, cx),
                         })),
+                )
+            })
+            .when_some(local, |el, path| {
+                el.child(
+                    button("file-open-default", IconName::OpenNewTab)
+                        .with_tooltip(Tooltip::new("Open in default app").side(Side::Bottom))
+                        .on_click(move |_, _, cx| cx.open_with_system(&path)),
                 )
             })
     }
@@ -437,7 +464,8 @@ impl FileView {
         match &self.content {
             // Usually too short to say anything.
             Content::Loading => div().into_any_element(),
-            Content::Message(text) => message(text.clone()),
+            Content::NotText(size) => message(not_text(*size)),
+            Content::Failed(text) => message(text.clone()),
             Content::Image(image) => div()
                 .size_full()
                 .p(px(16.))
@@ -539,7 +567,7 @@ fn holds(changed: &str, path: &str) -> bool {
         .is_some_and(|rest| changed.is_empty() || rest.is_empty() || rest.starts_with('/'))
 }
 
-fn not_text(size: u64) -> SharedString {
+pub(crate) fn not_text(size: u64) -> SharedString {
     if size > MAX_FILE_TEXT {
         let mb = size as f64 / (1024. * 1024.);
         format!("Too large to show ({mb:.1} MB)").into()

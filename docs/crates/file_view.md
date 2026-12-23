@@ -7,13 +7,15 @@ The text engine is `gpui-base`'s `EditorState` and its `Editor` element: a rope,
 ## Map
 
 - `src/lib.rs`: `init`: the engine's setup (`init_editor`, `style_scrollbars`), and the `Find`, `FindNext` and `FindPrevious` commands in the `FileView` context.
-- `src/view.rs`: `FileView`: `load` and `loaded`, `set_text`, `go_to_line`, the search (`find`, `search_changed`, `go_to_match`, `reveal`), and what's shown (`Content`). `failure` and `not_text` have the messages.
+- `src/view.rs`: `FileView`: `load` and `loaded`, `set_text`, `go_to_line`, the search (`find`, `search_changed`, `go_to_match`, `reveal`), the `header`, and what's shown (`Content`). `failure` and `not_text` have the messages.
 - `src/change.rs`: `changes`, the lines that differ between two texts, and `moved`, where an offset went.
 - `src/highlighter.rs`: `SyntaxHighlighter`, the engine's `InputHighlighter` on top of [`markdown`](markdown.md)'s `LineHighlighter`. `ThemeStyles` gives its tokens their colors.
 
 ## How it works
 
 **Loading.** `load` → `Client::read_file` → `loaded`. If there's no text and the name is an image's, it asks `Client::linked_image`. The way from a click to here is [Opening a file](../architecture.md#opening-a-file).
+
+**Opening it elsewhere.** The header's button hands `local_path` to the system. It's only there for files on this device (`HostStore::folder` has the root), and also for those that can't be shown here.
 
 **Following the disk.** The view holds a `FileWatch`. A `FilesChanged` with the file, a folder it's in, or `rescan` loads it again. `set_text` replaces only the lines that differ, so the selection, the place in the file and the colors stay. A change during a load sets `stale`, which loads once more after it.
 

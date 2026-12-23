@@ -905,6 +905,17 @@ fn file_menu(this: WeakEntity<FileTree>, target: Target, cx: &App) -> Menu {
                 })),
         )
         .separator()
+        .when(local && !target.directory, |menu| {
+            menu.item(
+                MenuItem::new("Open in Default App")
+                    .icon(IconName::OpenNewTab)
+                    .on_click(action(|this, target, _, cx| {
+                        if let Some(path) = this.absolute(&target.path) {
+                            cx.open_with_system(Path::new(&path));
+                        }
+                    })),
+            )
+        })
         .when(local, |menu| {
             menu.item(
                 MenuItem::new(REVEAL_LABEL)

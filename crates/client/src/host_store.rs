@@ -2,8 +2,8 @@ use std::cmp::Reverse;
 
 use gpui::{Context, EventEmitter};
 use protocol::{
-    HarnessId, HarnessInfo, HostEvent, HostState, Project, ProjectId, Thread, ThreadId,
-    ThreadStatus,
+    FileRoot, HarnessId, HarnessInfo, HostEvent, HostPath, HostState, Project, ProjectId, Thread,
+    ThreadId, ThreadStatus,
 };
 
 #[derive(Default)]
@@ -67,6 +67,14 @@ impl HostStore {
 
     pub fn thread(&self, id: ThreadId) -> Option<&Thread> {
         self.state.threads.iter().find(|t| t.id == id)
+    }
+
+    // `None` if the project, or the thread's worktree, is gone.
+    pub fn folder(&self, root: FileRoot) -> Option<&HostPath> {
+        match root.thread_id {
+            Some(thread) => Some(&self.thread(thread)?.worktree.as_ref()?.path),
+            None => Some(&self.project(root.project_id)?.root),
+        }
     }
 
     pub fn children(&self, id: ThreadId) -> impl Iterator<Item = &Thread> {

@@ -130,7 +130,8 @@ fn shown(view: &FileView, cx: &App) -> String {
         Content::Loading => String::new(),
         Content::Text => view.editor.read(cx).text().to_string(),
         Content::Image(image) => format!("{}x{}", image.width, image.height),
-        Content::Message(text) => text.to_string(),
+        Content::NotText(size) => crate::view::not_text(*size).to_string(),
+        Content::Failed(text) => text.to_string(),
     }
 }
 
@@ -169,6 +170,20 @@ async fn shows_text_and_says_why_it_cant(cx: &mut TestAppContext) {
         let (view, cx) = open(&setup, path, None, cx);
         shows(wanted, &view, cx).await;
     }
+}
+
+#[gpui::test]
+async fn knows_where_its_file_is(cx: &mut TestAppContext) {
+    let setup = setup(cx).await;
+    setup.write("src/a.rs", "fn a() {}\n");
+    let (view, cx) = open(&setup, "src/a.rs", None, cx);
+    shows("fn a() {}\n", &view, cx).await;
+    let path = view.read_with(cx, |view, cx| view.local_path(cx)).unwrap();
+    let written = setup.folder.path().join("src").join("a.rs");
+    assert_eq!(
+        fs::canonicalize(path).unwrap(),
+        fs::canonicalize(written).unwrap()
+    );
 }
 
 #[gpui::test]

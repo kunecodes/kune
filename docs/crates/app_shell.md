@@ -96,7 +96,7 @@ The mark is the progress (`Welcome::target`): its left half is the agent, its ri
 - `active_terminal` waits for `Workspace::is_restored`: before that no tab is active, and the shell would start in the home folder.
 - A click in the center moves focus out of the right sidebar (in `Workbench::render`), or `CloseTab` would keep closing the sidebar's tabs.
 - Top bar buttons need `.occlude()`, or Windows treats them as part of the drag area.
-- Paths in the file tree are relative to its root, with `/` between names. Only `absolute` turns them into the host's style. Reveal and Copy Path exist only for this device: another host's paths mean nothing here.
+- Paths in the file tree are relative to its root, with `/` between names. Only `absolute` turns them into the host's style. Open in Default App, Reveal and Copy Path exist only for this device: another host's paths mean nothing here.
 - A new name or rename is committed on blur too, so `finish_new` and `finish_rename` take the edit out before they blur the field.
 - Closing the file tree drops its entity, with its open folders and its watch.
 
