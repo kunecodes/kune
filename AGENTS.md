@@ -81,7 +81,7 @@ Code comments, commit messages and PR descriptions stay brief.
 
 ## Git
 
-- Work goes to `dev`. `main` is what's live: pushing it [deploys the server](docs/server.md#deploying).
+- Work goes to `dev`. `main` is what's live: pushing it [releases the app and deploys the server](docs/crates/updater.md#making-a-release).
 - Never commit unless the user explicitly asks.
 - Conventional Commits with a short subject; a body only when truly needed.
 - Never add a `Co-Authored-By` trailer or any other attribution.

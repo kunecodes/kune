@@ -11,6 +11,7 @@ Finds new versions of Kune, installs one when the user says so, and carries the 
 - `src/install.rs`: `Installation` (what's on disk), `Staging`, `Swapped`.
 - `src/handoff.rs`: `Successor` (the new process, seen from the old one), `Predecessor` (the other way), `Baton`, `Stand`.
 - `scripts/release.ts`: makes a release's files.
+- `.github/workflows/release.yml`: makes and publishes a release, with `ci.yml` for the tests.
 - `scripts/installer.iss`: the Windows installer, for Inno Setup.
 - `scripts/dmg.ts`: the macOS installer: `makeDmg`, `layout` (how Finder shows its window), `dsStore`.
 
@@ -38,9 +39,18 @@ Finds new versions of Kune, installs one when the user says so, and carries the 
 ## Making a release
 
 1. Set the version in `crates/kune/Cargo.toml`, for Preview one like `0.5.0-preview.1`: a build can't see `--prerelease`, and would start on Stable.
-2. On each system, from the same commit: `bun scripts/release.ts pack`. Windows needs Inno Setup 7 for it: `winget install JRSoftware.InnoSetup.7`. Collect the files in `dist/<version>/` on one machine.
-3. There, once: `bun scripts/release.ts sign`, with the key in `~/.kune-release/update-key.pem` or `$KUNE_UPDATE_KEY`.
-4. Publish the folder's files as `v<version>`, with `--prerelease` for Preview: `gh release create v<version> dist/<version>/*`.
+2. Push it to `main`. That runs `release.yml`, which tests, packs for Windows and Apple Silicon, and drafts the release.
+3. Edit the draft's notes on GitHub: the app shows the first five list items (`Release::highlights`).
+4. Approve the run. It signs the files, deploys the server and, once that's healthy, publishes the draft.
+
+`plan` decides what a push ships: the app when its version has no `v<version>` tag yet, which a draft doesn't, and the server with it; otherwise only a [changed server](../server.md#deploying), without an approval. So a server fix goes out alone only while the version on `main` is a released one.
+
+- To try the builds without releasing, run `release.yml` by hand on another branch: it only tests and packs.
+- When something fails, re-run the failed jobs. If it needs a commit, push that and reject the old run: `sign` refuses one that `main` has moved past.
+- The update key is a secret of the `release` environment, which only `main` can use and which waits for the approval. Never make it a repository secret: any workflow could read it then.
+- `pack` uses no build cache, and actions are pinned to commits, since what they touch ends up on people's computers.
+
+By hand: `bun scripts/release.ts pack` on each system, from the same commit (Windows needs `winget install JRSoftware.InnoSetup.7`), collect `dist/<version>/` on one machine, `bun scripts/release.ts sign` there, with the key in `~/.kune-release/update-key.pem` or `$KUNE_UPDATE_KEY`, and `gh release create v<version> dist/<version>/*`, with `--prerelease` for Preview.
 
 The Windows files aren't signed, so SmartScreen can warn about them.
 
@@ -76,7 +86,7 @@ The Windows files aren't signed, so SmartScreen can warn about them.
 
 1. Get a test key: `bun scripts/release.ts key ~/.kune-release/update-test-key.pem` prints its public half. Never sign a test with the real one.
 2. In a separate clone, `pack` an older and a newer version, both with `KUNE_UPDATE_REPO=kunecodes/kune-updater-test` and `KUNE_UPDATE_PUBLIC_KEY=<public half>` set, since a build has them compiled in.
-3. `KUNE_UPDATE_KEY="$(cat ~/.kune-release/update-test-key.pem)" bun scripts/release.ts sign` for the newer one, and publish it there.
+3. With the same `KUNE_UPDATE_PUBLIC_KEY`, `KUNE_UPDATE_KEY="$(cat ~/.kune-release/update-test-key.pem)" bun scripts/release.ts sign` for the newer one, and publish it there.
 4. Start the older one with `KUNE_HOME` set to an empty folder, so your own threads aren't touched; on macOS `open -n --env KUNE_HOME=<folder> <path>/Kune.app`. The log in its `logs/` tells each step.
 
 Also worth trying: a signed release whose executable exits at once (Kune has to come back in the old version; Preview's `0.2.0-preview.1` there does that), and one whose archive was changed after signing (it has to be refused, like `0.1.2`).
