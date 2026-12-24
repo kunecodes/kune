@@ -2,7 +2,7 @@
 // Builds the macOS app bundle: target/release/Kune.app, or target/debug/Kune Dev.app with --dev.
 // Usage: bun scripts/bundle.ts [--dev]
 
-import { copyFileSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { copyFileSync, existsSync, mkdirSync, readFileSync, utimesSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 
 const root = join(import.meta.dir, "..");
@@ -46,7 +46,9 @@ export function writeBundle(dev: boolean, executable: string, icns: string): str
   mkdirSync(join(contents, "Resources"), { recursive: true });
   const binary = join(contents, "MacOS", "kune");
   copyFileSync(executable, binary);
-  copyFileSync(icns, join(contents, "Resources", "AppIcon.icns"));
+  const icon = join(contents, "Resources", "AppIcon.icns");
+  const iconChanged = !existsSync(icon) || !readFileSync(icon).equals(readFileSync(icns));
+  if (iconChanged) copyFileSync(icns, icon);
   writeFileSync(
     join(contents, "Info.plist"),
     `<?xml version="1.0" encoding="UTF-8"?>
@@ -70,8 +72,19 @@ export function writeBundle(dev: boolean, executable: string, icns: string): str
 </plist>
 `,
   );
+  // The Dock caches icons per bundle until the bundle's date changes; an icon replaced
+  // inside it keeps showing the old one, so touch the bundle and re-register it.
+  if (iconChanged) {
+    const app = join(contents, "..");
+    const now = new Date();
+    utimesSync(app, now, now);
+    Bun.spawnSync([LSREGISTER, "-f", app]);
+  }
   return binary;
 }
+
+const LSREGISTER =
+  "/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister";
 
 if (import.meta.main) {
   if (process.platform !== "darwin") {
