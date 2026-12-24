@@ -26,7 +26,7 @@ const REPO: &str = match option_env!("KUNE_UPDATE_REPO") {
 };
 const PUBLIC_KEY: &str = match option_env!("KUNE_UPDATE_PUBLIC_KEY") {
     Some(key) => key,
-    None => "2NrQ1MbiIKQ1oGVpGksvu1M7naABeafwnrY/jAjdMBY=",
+    None => "gm6jWHmVyrjbkMQ1ihMdXlFI8BDHwd4p7wSJKC3iuT4=",
 };
 
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(15);
