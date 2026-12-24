@@ -121,6 +121,8 @@ If the harness no longer has a conversation it was asked to resume (`HarnessOutp
 
 `Interrupt` ends the turn and keeps the session. Before an update, `Host::stop_threads_for_update` ends every session without waiting for its harness, the working ones as `EndReason::Updated`, after storing what their unfinished items have so far. `Host::shutdown` closes the store too (`Shared::close_store`): the app outlives its host then, and may have to put a copy of the database back. `StopThread` ends the session: `Owner::stop` sends `HarnessInput::Stop` and answers once `end_session` has run. `Process` closes stdin, reads what's left and kills the child after a grace, which must stay shorter than `HostConfig::stop_grace`, when the owner drops the session.
 
+`Host::shutdown` doesn't end sessions: the runtime drops their tasks and their threads' in any order. `Shared::close` comes first, so an owner that sees its session go (`Shared::is_closing`) stops without recording a crash, and `end_stale_sessions` ends the session at the next start.
+
 With `take_back`, a turn interrupted before the agent answered is undone: `Owner::withdraw` records `TurnWithdrawn` before the `TurnCompleted`, and `HarnessInput::Forget` takes it out of the agent's conversation.
 
 ### A checkpoint

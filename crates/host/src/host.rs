@@ -216,6 +216,7 @@ fn run(runtime: Runtime, stop: oneshot::Receiver<()>, core: Shared) {
     runtime.block_on(async {
         let _ = stop.await;
     });
+    core.close();
     core.close_terminals();
     runtime.shutdown_timeout(RUNTIME_SHUTDOWN_TIMEOUT);
     core.close_store();

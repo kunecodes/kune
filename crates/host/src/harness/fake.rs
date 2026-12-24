@@ -13,7 +13,10 @@ use protocol::{
     ThreadEvent, Timestamp, ToolCall, ToolKind, TurnId, TurnOutcome, Usage, UsageLimit,
 };
 use serde_json::{Value, json};
-use tokio::sync::{mpsc, oneshot};
+use tokio::{
+    sync::{mpsc, oneshot},
+    task::AbortHandle,
+};
 
 use super::{
     CodeSubmitter, GenerateOptions, Generation, Harness, HarnessCheck, HarnessError, HarnessFuture,
@@ -52,6 +55,7 @@ pub struct FakeSessions {
     forgotten: Mutex<Vec<ItemId>>,
     opened: Mutex<Vec<(Option<String>, bool)>>,
     histories: Mutex<Vec<Option<String>>>,
+    task: Mutex<Option<AbortHandle>>,
 }
 
 // Counts a session until it's dropped, so also when the host's runtime goes.
@@ -93,6 +97,13 @@ impl FakeSessions {
     // The history that came with each message.
     pub fn histories(&self) -> Vec<Option<String>> {
         lock(&self.histories).clone()
+    }
+
+    // Drops the last one's task, as the host's runtime does when it goes.
+    pub fn vanish(&self) {
+        if let Some(task) = lock(&self.task).take() {
+            task.abort();
+        }
     }
 
     // Calls one of Kune's tools over HTTP as the last session's agent, and blocks until it
@@ -332,10 +343,11 @@ impl Harness for FakeHarness {
         };
         *lock(&self.sessions.mcp) = options.mcp;
         let running = Running::new(self.sessions.clone());
-        tokio::spawn(async move {
+        let task = tokio::spawn(async move {
             let _running = running;
             script.run().await;
         });
+        *lock(&self.sessions.task) = Some(task.abort_handle());
         Ok(session)
     }
 

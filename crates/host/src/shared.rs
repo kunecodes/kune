@@ -2,7 +2,10 @@ use std::{
     collections::HashMap,
     panic,
     path::PathBuf,
-    sync::{Arc, Mutex, PoisonError},
+    sync::{
+        Arc, Mutex, PoisonError,
+        atomic::{AtomicBool, Ordering},
+    },
     time::Duration,
 };
 
@@ -372,18 +375,34 @@ pub(crate) fn set_idle(store: &Store, threads: &mut [Thread]) -> Result<(), Stor
 }
 
 #[derive(Clone)]
-pub(crate) struct Shared(Arc<Mutex<Core>>);
+pub(crate) struct Shared {
+    core: Arc<Mutex<Core>>,
+    // Outside the lock: threads read it while the runtime goes down.
+    closing: Arc<AtomicBool>,
+}
 
 impl Shared {
     pub fn new(core: Core) -> Self {
-        Self(Arc::new(Mutex::new(core)))
+        Self {
+            core: Arc::new(Mutex::new(core)),
+            closing: Arc::default(),
+        }
+    }
+
+    // Before the runtime goes, and the sessions' tasks with it, in any order.
+    pub fn close(&self) {
+        self.closing.store(true, Ordering::Release);
+    }
+
+    pub fn is_closing(&self) -> bool {
+        self.closing.load(Ordering::Acquire)
     }
 
     pub async fn with<R: Send + 'static>(
         &self,
         f: impl FnOnce(&mut Core) -> R + Send + 'static,
     ) -> Result<R, HostError> {
-        let core = self.0.clone();
+        let core = self.core.clone();
         let task = tokio::task::spawn_blocking(move || {
             f(&mut core.lock().unwrap_or_else(PoisonError::into_inner))
         });
@@ -400,7 +419,7 @@ impl Shared {
     }
 
     pub fn close_terminals(&self) {
-        let core = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        let core = self.core.lock().unwrap_or_else(PoisonError::into_inner);
         let terminals = core.terminals.clone();
         drop(core);
         terminals.close_all();
@@ -408,7 +427,7 @@ impl Shared {
 
     /// Skipped if a task that outlived the runtime still holds the lock.
     pub fn close_store(&self) {
-        let Ok(mut core) = self.0.try_lock() else {
+        let Ok(mut core) = self.core.try_lock() else {
             tracing::warn!("store busy at shutdown, leaving it open");
             return;
         };

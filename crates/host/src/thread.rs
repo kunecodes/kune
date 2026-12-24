@@ -457,6 +457,10 @@ impl Owner {
                     self.answer_ask(approval_id, ApprovalDecision::Deny).await;
                 }
                 Next::Msg(None) => break,
+                // The runtime took the session, which isn't a crash. The next start ends it.
+                Next::Output(None | Some(HarnessOutput::Exited(_))) if self.shared.is_closing() => {
+                    break;
+                }
                 Next::Output(output) => self.on_output(output).await,
                 Next::Flush => self.flush(),
                 Next::CacheExpiring(expiry) => self.compact_idle(expiry).await,

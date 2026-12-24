@@ -699,6 +699,36 @@ mod tests {
         commands::handle(&d.shared, command).await.unwrap();
     }
 
+    #[tokio::test]
+    async fn a_session_that_vanishes_has_crashed_unless_the_host_is_closing() {
+        for closing in [false, true] {
+            let harness = crate::FakeHarness::new().holding();
+            let sessions = harness.sessions();
+            let d = delegation_with(harness).await;
+            let id = d.caller.id;
+            let owner = d.shared.owner(id).await.unwrap();
+            if closing {
+                d.shared.close();
+            }
+            sessions.vanish();
+            until(async || match closing {
+                true => owner.state().await.err().map(drop),
+                false => owner.state().await.unwrap().sessions[0].ended_at.map(drop),
+            })
+            .await;
+            let stored = (d.shared)
+                .with(move |core| core.store.thread_state(id))
+                .await
+                .unwrap()
+                .unwrap();
+            let reason = &stored.sessions[0].end_reason;
+            match closing {
+                true => assert_eq!(*reason, None, "left for the next start to end"),
+                false => assert!(matches!(reason, Some(EndReason::Crashed { .. }))),
+            }
+        }
+    }
+
     fn start(d: &Delegation, prompt: &str) -> tokio::task::JoinHandle<Result<Thread, String>> {
         let (backend, origin, new) = (d.backend.clone(), d.origin, new(prompt));
         tokio::spawn(async move { backend.start(origin, new).await })
