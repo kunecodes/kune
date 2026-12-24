@@ -80,7 +80,7 @@ impl Successor {
         let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))?;
         listener.set_nonblocking(true)?;
         let token = token()?;
-        let mut child = Command::new(executable)
+        let mut child = command(executable)
             .arg(ARGUMENT)
             .arg(format!("{}:{token}", listener.local_addr()?.port()))
             .stdin(Stdio::null())
@@ -133,6 +133,29 @@ impl Successor {
         let _ = self.child.kill();
         let _ = self.child.wait();
     }
+}
+
+fn command(executable: &Path) -> Command {
+    #[cfg_attr(not(unix), allow(unused_mut))]
+    let mut command = Command::new(executable);
+    // macOS blocks signals on the background threads this runs on. The new version would inherit
+    // that and never quit on SIGTERM, and neither would anything it starts.
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::CommandExt as _;
+        // SAFETY: only calls what's allowed between fork and exec.
+        unsafe {
+            command.pre_exec(|| {
+                let mut none = std::mem::zeroed();
+                libc::sigemptyset(&mut none);
+                match libc::pthread_sigmask(libc::SIG_SETMASK, &none, std::ptr::null_mut()) {
+                    0 => Ok(()),
+                    error => Err(io::Error::from_raw_os_error(error)),
+                }
+            });
+        }
+    }
+    command
 }
 
 fn accept(
@@ -328,5 +351,26 @@ mod tests {
         let missing = Path::new("no-such-program-for-kune");
         let started = Successor::start(missing, &Baton::default(), Duration::from_secs(1));
         assert!(started.is_err());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn the_new_version_can_be_told_to_quit() {
+        use std::os::unix::process::ExitStatusExt as _;
+
+        let status = thread::spawn(|| {
+            // As on the background threads `Successor::start` runs on.
+            // SAFETY: only changes this thread's mask.
+            unsafe {
+                let mut all = std::mem::zeroed();
+                libc::sigfillset(&mut all);
+                libc::pthread_sigmask(libc::SIG_BLOCK, &all, std::ptr::null_mut());
+            }
+            command(Path::new("/bin/sh"))
+                .args(["-c", "kill -TERM $$; exit 0"])
+                .status()
+                .unwrap()
+        });
+        assert_eq!(status.join().unwrap().signal(), Some(libc::SIGTERM));
     }
 }

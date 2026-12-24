@@ -28,6 +28,7 @@ imagesize = { version = "0.15", default-features = false, features = ["gif", "jp
 interprocess = "2.4.11"
 jiff = "0.2.46"
 keyring = "4.2.0"
+libc = "0.2"
 merman = { version = "0.13.1", features = ["parity-svg"] }
 notify = "8"
 percent-encoding = "2.3.2"

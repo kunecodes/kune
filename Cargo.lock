@@ -8378,6 +8378,7 @@ dependencies = [
  "getrandom 0.4.4",
  "gpui",
  "hex",
+ "libc",
  "protocol",
  "ring",
  "rustls",

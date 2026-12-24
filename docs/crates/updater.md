@@ -56,6 +56,7 @@ A macOS app for other people also needs `KUNE_CODESIGN_IDENTITY` and notarizing.
 - Debug builds don't check or update (`UpdateError::Unsupported`).
 - The staging folder (`.kune-update`) is beside the app because putting a version in place has to be a rename, and to find out before downloading that Kune can't write there. Windows can rename a running executable but not delete it, so the new version deletes the old one (`clean_up`).
 - `Staging` deletes its folder when dropped, `Swapped` doesn't: the running version is in it.
+- `Successor::start` clears the new process's signal mask: it runs on a background thread, where macOS blocks signals, and Kune and all its agents would inherit that and ignore SIGTERM.
 - `Protocol` versions of the old and new process never meet: the handoff doesn't use `protocol`.
 - GitHub answers 404 for a private repository, so nothing can be found until it's public.
 - It also caches the list of releases for a minute, so a release published just now may not be found yet.

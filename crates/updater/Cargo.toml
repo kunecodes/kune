@@ -25,6 +25,9 @@ thiserror.workspace = true
 tracing.workspace = true
 ureq.workspace = true
 
+[target.'cfg(unix)'.dependencies]
+libc.workspace = true
+
 [dev-dependencies]
 gpui = { workspace = true, features = ["test-support"] }
 settings = { path = "../settings", features = ["test-support"] }
