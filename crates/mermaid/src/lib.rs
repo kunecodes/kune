@@ -72,6 +72,14 @@ fn draw(source: &str, theme: &Theme, fonts: &SvgRenderer) -> Result<Diagram, Err
         .with_environment(environment)
         .with_native_theme(selection(theme)?);
     let source = &readable(source);
+    // Reads the system's fonts the first time, which can take longer than `TIMEOUT` on its own.
+    let font = SvgTextFont {
+        family: SANS,
+        size: 16.,
+        weight: "400",
+        style: "normal",
+    };
+    fonts.measure_text_width("a", &font).ok();
     let control = OperationControl::new().with_deadline(TIMEOUT);
     // Mermaid's newer look, the default of the other renderer below, puts shadows under boxes.
     let look = MermaidConfig::from_value(json!({ "look": "classic" }));
