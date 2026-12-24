@@ -375,6 +375,9 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         git(dir.path(), &["init", "-q", "-b", "main"]).await;
         git(dir.path(), &["config", "core.autocrlf", "false"]).await;
+        // For what's run without `git`: a merge stops when git doesn't know who you are.
+        git(dir.path(), &["config", "user.name", "t"]).await;
+        git(dir.path(), &["config", "user.email", "t@example.com"]).await;
         std::fs::write(dir.path().join("a.txt"), "one").unwrap();
         git(dir.path(), &["add", "."]).await;
         git(dir.path(), &["commit", "-q", "-m", "one"]).await;
