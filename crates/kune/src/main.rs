@@ -1,9 +1,11 @@
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 
+use anyhow::Context as _;
 use app_shell::AppShell;
 use assets::Assets;
 use gpui::{App, AppContext, QuitMode, Task, TaskExt, WindowHandle, WindowOptions, px, size};
 use gpui_platform::application;
+use identity::Identity;
 use settings::Settings;
 use updater::{Predecessor, Stand};
 
@@ -13,36 +15,31 @@ mod local_host;
 mod native;
 mod restart;
 mod single_instance;
+mod startup_error;
 
 fn main() {
-    paths::ensure_dirs().expect("failed to create Kune data directories");
+    let dirs = paths::ensure_dirs().context("failed to create Kune's folders");
     let _log_guard = logging::init("kune");
     installed::announce();
     // Started by an update: the lock is the old version's until its window is ours.
     let predecessor = Predecessor::connect();
     let instance = match &predecessor {
-        Some(_) => None,
+        Some(_) => Ok(None),
         None => match single_instance::acquire(single_instance::Message::Activate) {
-            Ok(Some(instance)) => Some(instance),
             Ok(None) => {
                 tracing::info!("Kune is already running; activated it");
                 return;
             }
-            Err(err) => {
-                tracing::error!("{err:#}");
-                std::process::exit(1);
-            }
+            acquired => acquired,
         },
     };
-    let identity = identity::Identity::load_or_create().expect("failed to load device identity");
-    tracing::info!(device_id = %identity.id(), name = identity.name(), "loaded device identity");
-    let device = account::DeviceInfo {
-        id: identity.id(),
-        name: identity.name().to_owned(),
-        public_key: identity.public_key(),
-        version: env!("CARGO_PKG_VERSION").into(),
+    let (instance, identity) = match dirs.and(instance) {
+        Ok(instance) => (
+            instance,
+            Identity::load_or_create().context("failed to load the device identity"),
+        ),
+        Err(err) => (None, Err(err)),
     };
-    let this_device = devices::ThisDevice::new(&identity);
 
     application()
         .with_assets(Assets)
@@ -56,13 +53,21 @@ fn main() {
                 instance.serve(cx);
             }
             settings::init(cx);
-            if let Err(err) = local_host::init(identity, cx) {
-                tracing::error!("{err:#}");
-                cx.quit();
-                return;
-            }
+            let started = identity.and_then(|identity| start_host(identity, cx));
             theme::init(cx);
             ui::init(cx);
+            let (device, this_device) = match started {
+                Ok(started) => started,
+                Err(err) => {
+                    tracing::error!("couldn't start: {err:#}");
+                    match predecessor {
+                        // It goes back to its own version and says so itself.
+                        Some(_) => cx.quit(),
+                        None => startup_error::show(&err, cx),
+                    }
+                    return;
+                }
+            };
             link_preview::init(cx);
             command_palette::init(cx);
             sidebar::init(cx);
@@ -86,6 +91,22 @@ fn main() {
                 }
             }
         });
+}
+
+fn start_host(
+    identity: Identity,
+    cx: &mut App,
+) -> anyhow::Result<(account::DeviceInfo, devices::ThisDevice)> {
+    tracing::info!(device_id = %identity.id(), name = identity.name(), "loaded device identity");
+    let device = account::DeviceInfo {
+        id: identity.id(),
+        name: identity.name().to_owned(),
+        public_key: identity.public_key(),
+        version: env!("CARGO_PKG_VERSION").into(),
+    };
+    let this_device = devices::ThisDevice::new(&identity);
+    local_host::init(identity, cx)?;
+    Ok((device, this_device))
 }
 
 // `stand`: the window of the version before, to open this one over.

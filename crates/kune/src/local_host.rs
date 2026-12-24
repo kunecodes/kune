@@ -13,8 +13,8 @@ use client::{ClientInfo, Connection, HostInfo, Hosts, Transport, TransportError}
 use futures::{FutureExt, future::BoxFuture};
 use gpui::{App, Global};
 use host::{
-    AutoCompact, Caller, ClaudeCode, Codex, FakeHarness, Host, HostConfig, Shell, WorktreeConfig,
-    WorktreeLocation,
+    AutoCompact, Caller, ClaudeCode, Codex, FakeHarness, Host, HostConfig, HostError, Shell,
+    WorktreeConfig, WorktreeLocation,
 };
 use identity::Identity;
 use protocol::{HarnessId, WorktreeBase, WorktreeOptions};
@@ -58,7 +58,19 @@ pub fn init(identity: Identity, cx: &mut App) -> anyhow::Result<()> {
         .shell(shell(cx))
         .watch_usage(true);
     let mut applied = device.harness_paths.clone();
-    let host = Arc::new(Host::start(config).context("failed to start the host")?);
+    let host = Host::start(config).map_err(|err| {
+        let what = match &err {
+            HostError::Store(_) => {
+                format!(
+                    "failed to open the database {}",
+                    paths::host_db_file().display()
+                )
+            }
+            _ => "failed to start the host".into(),
+        };
+        anyhow::Error::new(err).context(what)
+    })?;
+    let host = Arc::new(host);
     cx.set_global(LocalHost(host.clone()));
     cx.observe_global::<DeviceSettings>(move |cx| {
         let paths = &cx.device_settings().harness_paths;
