@@ -134,9 +134,17 @@ function installer(executable: string, images: string) {
   console.log(`✓ dist/${version}/${name}.exe`);
 }
 
+// The one the packed builds trust, as in crates/updater/src/source.rs.
+function trustedKey(): string {
+  const source = readFileSync(join(root, "crates/updater/src/source.rs"), "utf8");
+  const built = source.match(/"KUNE_UPDATE_PUBLIC_KEY"[^}]*None => "([^"]+)"/)?.[1];
+  return process.env.KUNE_UPDATE_PUBLIC_KEY ?? built ?? fail("no public key in source.rs");
+}
+
 function signAll() {
   const file = join(homedir(), ".kune-release", "update-key.pem");
   const pem = process.env.KUNE_UPDATE_KEY ?? (existsSync(file) ? readFileSync(file, "utf8") : fail(`no key: ${file}`));
+  if (publicHalf(pem) !== trustedKey()) fail(`this key is for ${publicHalf(pem)}, but Kune trusts ${trustedKey()}`);
   const files: Record<string, { name: string; size: number; sha256: string }> = {};
   for (const name of existsSync(dist) ? readdirSync(dist) : []) {
     const found = name.match(/^kune-.+-((?:windows|macos|linux)-(?:x86_64|aarch64))\.tar\.gz$/);
