@@ -2237,9 +2237,18 @@ async fn a_pasted_image_is_uploaded_and_sent_with_the_message(cx: &mut TestAppCo
         )))
     });
     view.update_in(cx, |view, window, cx| view.focus_composer(window, cx));
+    // The upload can be done before `dispatch_action` returns, so look at each step.
+    let sendable = Rc::<RefCell<Vec<bool>>>::default();
+    let watching = cx.update(|_, cx| {
+        let sendable = sendable.clone();
+        cx.observe(&view, move |view, cx| {
+            sendable.borrow_mut().push(view.read(cx).can_send(cx));
+        })
+    });
     cx.dispatch_action(ui::Paste);
-    assert!(!view.read_with(cx, |view, cx| view.can_send(cx)));
     cx.condition(&view, |view, cx| view.can_send(cx)).await;
+    assert_eq!(sendable.borrow().first(), Some(&false), "it uploads first");
+    drop(watching);
 
     cx.simulate_input("What's this?");
     cx.simulate_keystrokes("enter");
