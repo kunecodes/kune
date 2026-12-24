@@ -186,6 +186,23 @@ fn wait_for_bounds(
     }
 }
 
+// For what waits on git: `condition` gives up too soon for that on a busy machine.
+fn wait_for_store(
+    store: &gpui::Entity<client::ThreadStore>,
+    cx: &mut VisualTestContext,
+    ready: impl Fn(&client::ThreadStore) -> bool,
+) {
+    let deadline = std::time::Instant::now() + Duration::from_secs(10);
+    loop {
+        cx.run_until_parked();
+        if store.read_with(cx, |store, _| ready(store)) {
+            return;
+        }
+        assert!(std::time::Instant::now() < deadline, "timed out");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+}
+
 fn assistant(text: &str) -> ItemKind {
     ItemKind::AssistantMessage { text: text.into() }
 }
@@ -1538,14 +1555,13 @@ async fn run_thread(
     view.update_in(cx, |view, window, cx| view.focus_composer(window, cx));
     cx.simulate_input("First");
     cx.simulate_keystrokes("enter");
-    cx.condition(&store, move |store, _| {
+    wait_for_store(&store, cx, |store| {
         let replied = match store.items().last().map(|item| &item.kind) {
             Some(ItemKind::AssistantMessage { text }) => !text.is_empty(),
             _ => false,
         };
         store.items().len() == items && store.active_turn().is_some() && replied
-    })
-    .await;
+    });
     cx.run_until_parked();
     (setup, view, store, thread.id, cx)
 }
@@ -2749,6 +2765,122 @@ fn git(folder: &std::path::Path, args: &[&str]) {
 fn init_repo(folder: &std::path::Path) {
     git(folder, &["init", "-q", "-b", "main"]);
     git(folder, &["commit", "-q", "--allow-empty", "-m", "one"]);
+}
+
+#[cfg(debug_assertions)]
+#[gpui::test]
+async fn a_finished_turn_lists_the_files_it_changed(cx: &mut TestAppContext) {
+    let harness = FakeHarness::with_reply("Done").holding();
+    let setup = setup(harness, cx).await;
+    cx.update(|cx| cx.set_reduce_motion(true));
+    // The project is a folder in the repository.
+    let top = setup._dir.path().to_owned();
+    let folder = top.join("project");
+    init_repo(&top);
+    // The host keeps its own files there.
+    std::fs::write(top.join(".gitignore"), "/*\n!/project\n!/above.txt\n").unwrap();
+    std::fs::write(folder.join("a.rs"), "let a = 1;\n").unwrap();
+    let (setup, view, store, thread_id, cx) = run_thread(setup, 2, cx).await;
+    let turn = store.read_with(cx, |store, _| store.active_turn().unwrap().turn_id);
+    let start = format!("refs/kune/checkpoints/{thread_id}/{turn}/start");
+    let deadline = std::time::Instant::now() + Duration::from_secs(20);
+    let kept = || {
+        let found = std::process::Command::new("git")
+            .args(["rev-parse", "--verify", "--quiet", &start])
+            .current_dir(&top)
+            .output();
+        found.unwrap().status.success()
+    };
+    while !kept() {
+        assert!(std::time::Instant::now() < deadline, "no checkpoint");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+
+    let lines: String = (1..=30).map(|n| format!("line {n}\n")).collect();
+    std::fs::write(folder.join("a.rs"), "let a = 2;\n").unwrap();
+    std::fs::write(folder.join("b.txt"), lines).unwrap();
+    std::fs::write(top.join("above.txt"), "x\n").unwrap();
+    let row = |name: String| -> &'static str { format!("{name}-{turn}").leak() };
+    let part = |rest: &str| -> &'static str { format!("changed-{turn}-{rest}").leak() };
+    assert!(cx.debug_bounds(row("changes".into())).is_none());
+    interrupt(thread_id, cx).await;
+    wait_for_store(&store, cx, |store| store.active_turn().is_none());
+    let changes = store.read_with(cx, |store, _| store.changes()[&turn]);
+    assert_eq!((changes.files, changes.added, changes.removed), (3, 32, 1));
+
+    wait_for_bounds(row("changes".into()), cx);
+    settle(cx);
+    assert!(cx.debug_bounds(part("0")).is_none(), "closed at first");
+    let line = cx.debug_bounds(row("changes".into())).unwrap();
+    cx.simulate_click(line.center(), Default::default());
+    wait_for_bounds(part("0"), cx);
+
+    let found = cx
+        .update(|_, cx| Client::local(cx).turn_changes(thread_id, turn, cx))
+        .await
+        .unwrap();
+    assert_eq!(found.prefix, "project/");
+    let place = |path: &str| {
+        let is_it = |file: &protocol::GitCommitFile| file.path == path;
+        found.files.iter().position(is_it).unwrap()
+    };
+    let (a, b, above) = (
+        place("project/a.rs"),
+        place("project/b.txt"),
+        place("above.txt"),
+    );
+    let opened = Rc::new(RefCell::new(Vec::new()));
+    cx.update(|_, cx| {
+        let opened = opened.clone();
+        cx.subscribe(&view, move |_, event: &ThreadViewEvent, _| {
+            if let ThreadViewEvent::OpenFile { path, .. } = event {
+                opened.borrow_mut().push(path.clone());
+            }
+        })
+        .detach();
+    });
+    let button = wait_for_bounds(part(&format!("{a}-open")), cx);
+    cx.simulate_click(button.center(), Default::default());
+    assert_eq!(*opened.borrow(), ["a.rs"]);
+    assert!(cx.debug_bounds(part(&format!("{above}-open"))).is_none());
+
+    // One after the other: a diff that comes during a click could move the rows.
+    let click = |ix: usize, cx: &mut VisualTestContext| {
+        let file = cx.debug_bounds(part(&ix.to_string())).unwrap();
+        cx.simulate_click(file.center(), Default::default());
+    };
+    let show_all: &'static str = format!("changed-diff-{turn}-{b}-show-all").leak();
+    click(b, cx);
+    wait_for_bounds(show_all, cx);
+    settle(cx);
+    click(a, cx);
+    let copy = |cx: &mut VisualTestContext| {
+        let file = cx.debug_bounds(part(&b.to_string())).unwrap();
+        let below = gpui::point(file.center().x, file.bottom() + gpui::px(40.));
+        cx.simulate_click(below, Default::default());
+        cx.simulate_keystrokes(match cfg!(target_os = "macos") {
+            true => "cmd-a cmd-c",
+            false => "ctrl-a ctrl-c",
+        });
+        cx.read_from_clipboard().unwrap().text().unwrap()
+    };
+    let mut cut = copy(cx);
+    while !cut.contains("let a = 1;\nlet a = 2;\nline 1\n") {
+        assert!(std::time::Instant::now() < deadline, "{cut}");
+        settle(cx);
+        cut = copy(cx);
+    }
+    assert!(cut.contains("line 24") && !cut.contains("line 25"), "{cut}");
+    let bar = cx.debug_bounds(show_all).unwrap();
+    cx.simulate_click(bar.center(), Default::default());
+    cx.run_until_parked();
+    assert!(copy(cx).contains("line 29\nline 30"));
+
+    let line = cx.debug_bounds(row("changes".into())).unwrap();
+    cx.simulate_click(line.center(), Default::default());
+    cx.run_until_parked();
+    assert!(cx.debug_bounds(part("0")).is_none());
+    setup.host.shutdown().await;
 }
 
 #[cfg(debug_assertions)]

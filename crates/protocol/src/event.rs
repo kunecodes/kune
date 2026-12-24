@@ -4,7 +4,7 @@ use crate::{
     ids::{ApprovalId, ItemId, ProjectId, SessionId, ThreadId, Timestamp, TurnId},
     model::{
         Approval, ApprovalDecision, BackgroundTask, ContextUsage, EndReason, Goal, HarnessInfo,
-        Item, Project, Session, Subagent, Thread, TurnOutcome, Usage,
+        Item, Project, Session, Subagent, Thread, TurnChanges, TurnOutcome, Usage,
     },
 };
 
@@ -46,6 +46,12 @@ pub enum ThreadEvent {
         outcome: TurnOutcome,
         usage: Usage,
         at: Timestamp,
+    },
+    // Added in 0.52. Just before the turn ends, and only if files changed; which ones is
+    // `Command::GetTurnChanges`.
+    TurnChanged {
+        turn_id: TurnId,
+        changes: TurnChanges,
     },
     // Added in 0.28. The user took its message back before the agent answered (see
     // `Command::Interrupt`): the turn's items go.

@@ -32,6 +32,7 @@ use crate::{
     ThreadStatusIcon, ThreadView,
     attachments::{self, Thumbnails},
     blocks::{Block, Fold, Folds, RunKind, is_plumbing},
+    changes::{self, Changes},
     code_files::CodeFiles,
     context,
     diagrams::{self, Diagrams},
@@ -50,7 +51,7 @@ const AVATAR: Pixels = px(28.);
 // Lines up a row's body with the text after its glyph.
 const INDENT: Pixels = px(22.);
 const TEXT: Pixels = px(13.);
-const NOTE: Pixels = px(12.);
+pub(crate) const NOTE: Pixels = px(12.);
 // Output past this folds into a "N more lines" line.
 pub(crate) const MAX_LINES: usize = 24;
 const PEEK_LINES: usize = 3;
@@ -100,6 +101,7 @@ pub(crate) struct Timeline<'a> {
     pub diffs: &'a HashMap<ItemId, OpenDiff>,
     /// Diffs shown past `MAX_LINES`.
     pub whole_diffs: &'a HashSet<ItemId>,
+    pub changes: &'a Changes,
     pub viewing: bool,
 }
 
@@ -148,7 +150,7 @@ impl Timeline<'_> {
 
     /// A fold's body as much as it shows: whole once settled, cut to its openness while it
     /// moves, nothing while closed. `content` is only built when some of it shows.
-    fn body(&self, fold: Fold, content: impl FnOnce() -> AnyElement) -> Option<AnyElement> {
+    pub fn body(&self, fold: Fold, content: impl FnOnce() -> AnyElement) -> Option<AnyElement> {
         let openness = self.openness(fold);
         if openness <= 0. {
             return None;
@@ -184,6 +186,7 @@ pub(crate) fn is_line(block: &Block, items: &[Item], subagents: &[SubagentState]
             _ => false,
         },
         Block::Worked { .. }
+        | Block::Changes { .. }
         | Block::Footer { .. }
         | Block::Interrupted(_)
         | Block::Worktree(_)
@@ -232,6 +235,7 @@ pub(crate) fn render_block(
                 cx,
             )
         }
+        Block::Changes { turn, changes, .. } => changes::render(*turn, *changes, timeline, cx),
         Block::Footer { turn, answer } => {
             footer(*turn, &timeline.items[answer.clone()], timeline, cx)
         }
@@ -832,7 +836,7 @@ fn render_note(note: Note, cx: &App) -> AnyElement {
     }
 }
 
-fn counts(change: Change, cx: &App) -> gpui::Div {
+pub(crate) fn counts(change: Change, cx: &App) -> gpui::Div {
     let colors = &cx.theme().colors;
     div()
         .flex_none()

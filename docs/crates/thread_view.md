@@ -15,6 +15,7 @@ Timeline:
 - `timeline.rs`: draws a block. `render_block` is the entry, `Timeline` the context it gets. `tool_row` is a call's line, `tool_body` what it opens onto, `Row` any one-line row, `cut_short` the "Show more" of long cards and messages. Messages are `user_message`, `assistant_message`, `reasoning`.
 - `tools.rs`: reads tool calls, without UI. Wording (`verbs`, `kune_tool`, `codex_step`), `title`, `invocation`, `copy_text`, diffs (`edits`, `diff`, `change`), parsers for the Kune tools' answers (`waited`, `listed_threads`, `read_thread`…), `is_denied`, `failure`, `duration`.
 - `motion.rs`: folds opening and closing (`Motion`, `Heights`, `reveal`). `arrival.rs`: new rows coming in, and the shelf's card changing what it shows (`Arrivals`, `rise`).
+- `changes.rs`: the line under a turn that changed files, the files it opens onto and their diffs (`Changes`, `render`). `file_diff`, a changed file's diff or why there's none, is also [`git_history`](git_history.md)'s.
 - `diagrams.rs`: mermaid diagrams in messages, drawn in the background by [`mermaid`](mermaid.md) (`load`, `diagram`).
 - `subagent_bar.rs`: what a subagent's view has in place of the composer.
 
@@ -76,6 +77,10 @@ In file order, roughly:
 4. The list asks `render_row` for the rows in view. It loads images, diagrams and previews, makes open diffs, feeds the item's `Markdown`, and calls `timeline::render_block`. Spacing, hover and the arrival motion are added around that.
 
 `row_text` gives what a row copies when it isn't drawn, with the same offsets.
+
+### What a turn changed
+
+`ThreadStore::changes` has the counts of every finished turn that changed files, and `blocks` puts a `Block::Changes` with them between the answer and its footer. Only a click loads more: `toggle_changes` the files (`Client::turn_changes`), `toggle_changed_file` one's text before and after (`Client::read_turn_file`). A turn's changes never change, so both are kept until the view closes; a failure is asked again on the next click. Where they come from is the [host's](host.md#a-checkpoint).
 
 ### Sending
 
@@ -193,6 +198,7 @@ Timeline:
 - A delta must re-measure only a row or two. Whatever changes a row's height without changing its block has to call `mark_dirty` or remeasure the list, or the old height stays.
 - `blocks::splice` also redraws a changed block's neighbours, since spacing depends on them.
 - A row's agent comes from its item's session, since a thread can change agent: `Timeline::harness` isn't always the thread's.
+- `Block::Changes` has no item, so its folds (`Fold::Changes`, `Fold::File`) remeasure its row (`remeasure_changes`) instead of `mark_dirty`. All its files are one row, which is why it shows only some at first.
 - `Block::Source` is added by `sync_blocks` too. The `Handoff` item a continued thread starts with is hidden, as it says the same.
 - `Block::Worktree` stays under the first message. It isn't an item: `sync_blocks` adds it when the thread has a worktree of its own (`worktree_branch`), so one shared with the thread that started it, or the one it continues, shows none.
 - A `BackgroundEnded` item (`background_marker`) that came while the answer was written goes under the turn's footer, or the answer would lose it. One in the middle of the work folds with it. So it is with a goal's verdict (`GoalChecked`, `blocks::goes_under`).

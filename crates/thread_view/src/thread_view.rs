@@ -53,6 +53,7 @@ use crate::{
     attachments::{self, ImageRef, Pending, PendingState, Thumbnail, Thumbnails},
     background::{self, Running},
     blocks::{self, Block, Fold, Folds},
+    changes::Changes,
     code_files::CodeFiles,
     commands::{self, SKILL_ICON, SlashCommand},
     composer::{self, ComposerPlace, SendMode, Shape},
@@ -506,6 +507,7 @@ pub struct ThreadView {
     // Of edits and writes, worked out when their row first shows open.
     diffs: HashMap<ItemId, OpenDiff>,
     whole_diffs: HashSet<ItemId>,
+    pub(crate) changes: Changes,
     // Over the whole timeline, a row per block.
     selection: TextSelection,
     // Answers on their way or given: the buttons stay off until the approval is gone.
@@ -814,6 +816,7 @@ impl ThreadView {
             markdown: HashMap::new(),
             diffs: HashMap::new(),
             whole_diffs: HashSet::new(),
+            changes: Changes::default(),
             selection,
             answering: HashSet::new(),
             questions: None,
@@ -1428,12 +1431,18 @@ impl ThreadView {
                     ),
                 };
                 let working = self.working(cx);
+                // A subagent's items can have the turn of the thread's own.
+                let changes = match self.subagent_call() {
+                    None => Cow::Borrowed(store.read(cx).changes()),
+                    Some(_) => Cow::Owned(HashMap::new()),
+                };
                 blocks::blocks(
                     self.items(cx),
                     active,
                     &interrupted,
                     &shown,
                     &working,
+                    &changes,
                     reasoning,
                 )
             }
@@ -1572,6 +1581,19 @@ impl ThreadView {
         cx.notify();
     }
 
+    // The row with what the turn changed has another height now.
+    pub(crate) fn changes_resized(&self, turn: TurnId, cx: &mut Context<Self>) {
+        self.remeasure_changes(turn);
+        cx.notify();
+    }
+
+    fn remeasure_changes(&self, turn: TurnId) {
+        let is_it = |block: &Block| matches!(block, Block::Changes { turn: of, .. } if *of == turn);
+        if let Some(row) = self.blocks.iter().rposition(is_it) {
+            self.list.remeasure_items(row..row + 1);
+        }
+    }
+
     fn mark_fold_dirty(&mut self, fold: Fold, cx: &App) {
         let mut items = self.items(cx).iter();
         let index = match fold {
@@ -1579,6 +1601,8 @@ impl ThreadView {
                 items.position(|item| item.id == id)
             }
             Fold::Turn(turn) => items.position(|item| item.turn_id == Some(turn)),
+            // Its row has no item of its own.
+            Fold::Changes(turn) | Fold::File(turn, _) => return self.remeasure_changes(turn),
         };
         if let Some(index) = index {
             self.mark_dirty(index);
@@ -1731,6 +1755,9 @@ impl ThreadView {
     fn message_key(&self, ix: usize, items: &[Item]) -> Option<MessageKey> {
         match self.blocks.get(ix)? {
             Block::Footer { turn, .. } => Some(MessageKey::Answer(*turn)),
+            Block::Changes { turn, .. } => (self.blocks.get(ix + 1))
+                .is_some_and(|next| matches!(next, Block::Footer { .. }))
+                .then_some(MessageKey::Answer(*turn)),
             Block::Item(item_ix) => {
                 let item = items.get(*item_ix)?;
                 match item.kind {
@@ -1738,7 +1765,7 @@ impl ThreadView {
                     ItemKind::AssistantMessage { .. } => {
                         match self.blocks[ix + 1..]
                             .iter()
-                            .find(|b| !matches!(b, Block::Item(_)))
+                            .find(|b| !matches!(b, Block::Item(_) | Block::Changes { .. }))
                         {
                             Some(Block::Footer { turn, answer }) if answer.contains(item_ix) => {
                                 Some(MessageKey::Answer(*turn))
@@ -4081,6 +4108,10 @@ impl ThreadView {
     // drawn.
     fn row_text(&self, row: usize, cx: &App) -> Option<RowContent> {
         let block = self.blocks.get(row)?;
+        if let Block::Changes { turn, .. } = block {
+            let text = self.changes.text(*turn, |fold| self.shows(fold))?;
+            return Some(RowContent::Text(text));
+        }
         let items = self.items(cx);
         let diffs: Vec<String> = (self.open_diffs(block, items).into_iter())
             .map(|(id, call)| {
@@ -4190,6 +4221,7 @@ impl ThreadView {
             link_previews: (cx.settings().link_previews).then_some(&self.link_previews),
             diffs: &self.diffs,
             whole_diffs: &self.whole_diffs,
+            changes: &self.changes,
             viewing: self.viewer.as_ref().is_some_and(|viewer| viewer.open),
         };
         let content = timeline::render_block(block, &timeline, markdown, cx);
@@ -4218,6 +4250,7 @@ impl ThreadView {
             Some(key) => {
                 let id = match block {
                     Block::Footer { turn, .. } => format!("footer-{turn}"),
+                    Block::Changes { turn, .. } => format!("changes-row-{turn}"),
                     _ => format!("row-{}", items[block.items().start].id),
                 };
                 let block = block.clone();

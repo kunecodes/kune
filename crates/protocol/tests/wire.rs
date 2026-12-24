@@ -242,7 +242,7 @@ fn golden_client_messages() {
         },
         json!({
             "type": "hello",
-            "version": { "major": 0, "minor": 51 },
+            "version": { "major": 0, "minor": 52 },
             "device_id": ID_1,
             "client_name": "MacBook",
             "client_version": "0.1.0",
@@ -622,6 +622,46 @@ fn golden_client_messages() {
         json!({ "type": "commit_file", "new": "text" }),
     );
     golden(
+        Command::GetTurnChanges {
+            thread_id: THREAD,
+            turn_id: TurnId::from_uuid(uuid(2)),
+        },
+        json!({ "type": "get_turn_changes", "thread_id": ID_1, "turn_id": ID_2 }),
+    );
+    golden(
+        Command::ReadTurnFile {
+            thread_id: THREAD,
+            turn_id: TurnId::from_uuid(uuid(2)),
+            path: "new.rs".into(),
+            from: Some("old.rs".into()),
+        },
+        json!({
+            "type": "read_turn_file",
+            "thread_id": ID_1,
+            "turn_id": ID_2,
+            "path": "new.rs",
+            "from": "old.rs",
+        }),
+    );
+    golden(
+        Reply::TurnChanges {
+            prefix: "app/".into(),
+            files: vec![GitCommitFile {
+                path: "app/a.png".into(),
+                from: None,
+                status: GitStatus::New,
+                lines: None,
+            }],
+            more: false,
+        },
+        json!({
+            "type": "turn_changes",
+            "prefix": "app/",
+            "files": [{ "path": "app/a.png", "status": "new" }],
+            "more": false,
+        }),
+    );
+    golden(
         Command::FindFiles {
             root: FileRoot {
                 project_id: PROJECT,
@@ -829,7 +869,7 @@ fn golden_host_messages() {
         },
         json!({
             "type": "welcome",
-            "version": { "major": 0, "minor": 51 },
+            "version": { "major": 0, "minor": 52 },
             "host_id": ID_2,
             "host_name": "Studio",
             "host_version": "0.1.0",
@@ -1708,6 +1748,30 @@ fn snapshots_preserve_interrupted_turns_and_accept_older_snapshots() {
     let turn = TurnId::generate();
     state.interrupted_turns.insert(turn);
     snapshot["interrupted_turns"] = json!([turn]);
+    golden(state, snapshot);
+}
+
+#[test]
+fn a_turns_changes_are_kept_by_its_id() {
+    let changes = TurnChanges {
+        files: 3,
+        added: 10,
+        removed: 2,
+    };
+    let turn_id = TurnId::from_uuid(uuid(2));
+    let counts = json!({ "files": 3, "added": 10, "removed": 2 });
+    golden(
+        ThreadEvent::TurnChanged { turn_id, changes },
+        json!({ "type": "turn_changed", "turn_id": ID_2, "changes": counts }),
+    );
+    let mut state = ThreadState::new(THREAD);
+    let mut snapshot = serde_json::to_value(&state).unwrap();
+    assert!(snapshot.get("changes").is_none());
+    let changed = ThreadEvent::TurnChanged { turn_id, changes };
+    state.apply(Seq(1), &changed).unwrap();
+    assert_eq!(state.changes[&turn_id], changes);
+    snapshot["seq"] = json!(1);
+    snapshot["changes"] = json!({ ID_2: counts });
     golden(state, snapshot);
 }
 

@@ -208,6 +208,14 @@ pub struct GitLines {
     pub removed: u32,
 }
 
+// Added in 0.52. How much a turn changed in its thread's repository, whoever did it meanwhile.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Serialize, Deserialize)]
+pub struct TurnChanges {
+    pub files: u32,
+    pub added: u32,
+    pub removed: u32,
+}
+
 // Added in 0.51. Which commits to list: these and all before them.
 #[derive(Clone, PartialEq, Eq, Debug, Default, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]

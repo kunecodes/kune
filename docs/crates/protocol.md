@@ -46,6 +46,7 @@ Each gets one `Reply`; the ones without a type below get `Reply::Ok`.
 | Files | `BrowseFolders` → `Folders` (any folder on the host), `ListRecentFolders` → `RecentFolders` (where the agents were used), `ListDirectory` → `Entries`, `ReadFile` → `File` (text up to `MAX_FILE_TEXT`), `WriteFile` → `Written` (only over the `version` it was read with), `ReadCommitted` → `Committed` (the same file in the last commit), `ListChanges` → `Changes` (the files that differ from it), `SearchFiles` → `FileMatches`, `FindFiles` → `FilesFound` (the files that paths in a text mean, one answer per path), `CreateEntry`, `RenameEntry`, `TrashEntry` |
 | Branches | `ListBranches` → `Branches`, `SwitchBranch`, `CreateBranch` |
 | History | `GetRepository` → `Repository` (`None` for a folder that's in none), `ListCommits` → `Commits` (a page of them, or what a `query` finds), `GetCommit` → `Commit` (its message and files), `ReadCommitFile` → `CommitFile` (a file before and after it) |
+| A turn's changes | `GetTurnChanges` → `TurnChanges` (the files), `ReadTurnFile` → `CommitFile` (one before and after the turn). For turns with a `TurnChanged` event |
 | Terminals | `OpenTerminal`, `CloseTerminal`. What's typed and new sizes aren't commands but `ClientMessage`s, see below |
 
 ### Events
@@ -53,7 +54,7 @@ Each gets one `Reply`; the ones without a type below get `Reply::Ok`.
 - `HostEvent`: `ProjectAdded`, `ProjectUpdated`, `ProjectRemoved`, `ThreadCreated`, `ThreadUpdated`, `ThreadRemoved`, `HarnessUpdated`. They carry the whole record.
 - `ThreadEvent`, by what they're about:
   - Sessions: `SessionStarted` (also sent again when more is known about it), `SessionEnded`
-  - Turns: `TurnStarted`, `TurnCompleted`, `TurnWithdrawn` (the message was taken back)
+  - Turns: `TurnStarted`, `TurnCompleted`, `TurnWithdrawn` (the message was taken back), `TurnChanged` (how much it changed, just before it ends; none if it changed nothing)
   - Items: `ItemStarted`, `ItemCompleted`
   - Approvals: `ApprovalRequested`, `ApprovalResolved`
   - Subagents: `SubagentUpdated`, `SubagentItem`
@@ -77,7 +78,7 @@ Each gets one `Reply`; the ones without a type below get `Reply::Ok`.
 - `apply_delta` drops deltas for items that are finished or not there.
 - `SessionStarted` with another model than the last session's (`Session::is_with`) clears `context`: the new one's is unknown.
 - `SessionEnded` also ends what the session left open: items in progress and running subagents become `Interrupted`, its approvals, background tasks and the active turn go. With `EndReason::Updated` that turn counts as interrupted. The goal stays, since it's part of the harness's conversation; a new session's `SessionStarted` drops it, and the harness reports it again if it's still there.
-- `TurnWithdrawn` removes the turn's items. `TurnCompleted` adds its usage and remembers interrupted turns.
+- `TurnChanged` goes in `changes`, by its turn. `TurnWithdrawn` removes the turn's items. `TurnCompleted` adds its usage and remembers interrupted turns.
 - A suggested prompt is ignored while a turn runs, and the next turn clears it.
 - A subagent is named by the `call` that started it. Its items live in its `SubagentState`, never among the thread's. `all_items` goes over both.
 

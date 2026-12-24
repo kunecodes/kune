@@ -1370,10 +1370,10 @@ impl Owner {
                     TurnOutcome::Interrupted if take_back => self.withdraw(turn_id).await,
                     _ => None,
                 };
-                // Before the event, so whoever sees the turn end finds both.
+                // Before the event, so whoever sees the turn end finds both, and what changed.
                 match withdrawn {
                     Some(_) => self.checkpoints.forget().await,
-                    None => self.checkpoints.end().await,
+                    None => self.end_checkpoints().await,
                 }
                 self.emit_logged(event).await;
                 self.deny_asks().await;
@@ -1411,6 +1411,13 @@ impl Owner {
                 };
                 self.end_session(reason).await;
             }
+        }
+    }
+
+    async fn end_checkpoints(&mut self) {
+        if let Some((turn_id, changes)) = self.checkpoints.end().await {
+            self.emit_logged(ThreadEvent::TurnChanged { turn_id, changes })
+                .await;
         }
     }
 
@@ -1469,7 +1476,7 @@ impl Owner {
         if !self.resending {
             self.outgoing = None;
         }
-        self.checkpoints.end().await;
+        self.end_checkpoints().await;
         let event = ThreadEvent::SessionEnded {
             session_id: running.session.id,
             reason,

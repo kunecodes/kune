@@ -14,7 +14,7 @@ pub use log::{
     Commit, CommitFile, Ref, RefKind, Repository, Tips, commit, file_in_commit, log, repository,
     search_log,
 };
-pub use snapshot::{drop_snapshots, keep_snapshot, snapshot};
+pub use snapshot::{drop_snapshots, file_in_snapshots, keep_snapshot, snapshot, snapshot_changes};
 pub use worktree::{
     add_worktree, branch_names, default_branch, delete_branch, forget_worktree, ignored_files,
     is_clean, is_pushed, rename_branch, restore_worktree, slug,

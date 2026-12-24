@@ -8,7 +8,7 @@ Under `crates/git/src`:
 
 - `lib.rs`: `run` (every command goes through it or `run_with`, which takes another index and stdin), `GitError` with `message()` and its `known` phrases, and branches: `toplevel`, `git_dir`, `head`, `branches`, `switch`, `track`, `create`. `committed`: a file as it is in the last commit. `status`: what differs from it, as a `Status` per path.
 - `log.rs`: history, read only. `repository`: HEAD, the remote's page (`remote_url`), how far it is from its upstream, and commits per week. `log` a page of commits from some `Tips`, `search_log`, `commit` (its message and files), `file_in_commit` (a file before and after it).
-- `snapshot.rs`: `snapshot`, all files as they are now as a tree in the repository, without touching the user's index, branch or files. `keep_snapshot` names one under `refs/kune/checkpoints/`, `drop_snapshots` drops the names in a folder.
+- `snapshot.rs`: `snapshot`, all files as they are now as a tree in the repository, without touching the user's index, branch or files. `keep_snapshot` names one under `refs/kune/checkpoints/`, `drop_snapshots` drops the names in a folder. `snapshot_changes` lists what differs between two kept ones, `file_in_snapshots` reads a file in both.
 - `worktree.rs`: `slug`, `default_branch`, `add_worktree`, `restore_worktree`, `forget_worktree`, `is_clean`, `is_pushed`, `rename_branch`, `delete_branch`, `ignored_files`.
 
 Used by the host's `branches.rs` (branch commands, the git stream), `files.rs`, `history.rs`, `worktrees.rs`, `checkpoints.rs`, and `commands.rs` (a project's root).

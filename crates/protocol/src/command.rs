@@ -1,7 +1,7 @@
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    ids::{ApprovalId, ItemId, ProjectId, TerminalId, ThreadId},
+    ids::{ApprovalId, ItemId, ProjectId, TerminalId, ThreadId, TurnId},
     model::{
         ApprovalDecision, Attachment, ContentBlock, DirEntry, FileMatch, FileRoot, ForkedFrom,
         GitBranch, GitChange, GitCommit, GitCommitFile, GitHead, GitRepository, GitTips, HarnessId,
@@ -319,6 +319,19 @@ pub enum Command {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         from: Option<String>,
     },
+    // Added in 0.52. The files a turn with a `TurnChanged` changed.
+    GetTurnChanges {
+        thread_id: ThreadId,
+        turn_id: TurnId,
+    },
+    // Added in 0.52. One of those, before and after the turn: a `Reply::CommitFile`.
+    ReadTurnFile {
+        thread_id: ThreadId,
+        turn_id: TurnId,
+        path: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        from: Option<String>,
+    },
     // Files whose relative path has every word of `query`, best first, up to 500.
     SearchFiles {
         root: FileRoot,
@@ -491,6 +504,14 @@ pub enum Reply {
     // Added in 0.51. A merge's files are what it changed on the branch it was made on.
     Commit {
         message: String,
+        // Only the first 2,000.
+        files: Vec<GitCommitFile>,
+        more: bool,
+    },
+    // Added in 0.52.
+    TurnChanges {
+        // The project's folder in the repository, as `GitRepository` has it.
+        prefix: String,
         // Only the first 2,000.
         files: Vec<GitCommitFile>,
         more: bool,

@@ -71,6 +71,8 @@ pub(crate) fn check(caller: Caller, command: &Command) -> Result<(), HostError> 
         | Command::ListCommits { .. }
         | Command::GetCommit { .. }
         | Command::ReadCommitFile { .. }
+        | Command::GetTurnChanges { .. }
+        | Command::ReadTurnFile { .. }
         | Command::WriteFile { .. }
         | Command::SearchFiles { .. }
         | Command::FindFiles { .. }
@@ -294,6 +296,16 @@ mod tests {
             Command::ReadCommitFile {
                 root,
                 id: "1be0242".into(),
+                path: "lib.rs".into(),
+                from: None,
+            },
+            Command::GetTurnChanges {
+                thread_id,
+                turn_id: TurnId::generate(),
+            },
+            Command::ReadTurnFile {
+                thread_id,
+                turn_id: TurnId::generate(),
                 path: "lib.rs".into(),
                 from: None,
             },

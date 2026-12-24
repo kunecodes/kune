@@ -26,6 +26,15 @@ pub struct CommitDetails {
     pub more: bool,
 }
 
+// From `Client::turn_changes`. `more`: not all of the files are here.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub struct ChangedFiles {
+    // Of the project's folder in the repository, where the files' paths start.
+    pub prefix: String,
+    pub files: Vec<GitCommitFile>,
+    pub more: bool,
+}
+
 // From `Client::watch_git`: where the root's HEAD is, kept current by the host. Notifies when it
 // changes.
 pub struct GitWatch {

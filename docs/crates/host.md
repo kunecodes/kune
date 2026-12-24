@@ -30,7 +30,7 @@ Paths are under `crates/host/src`.
 - `terminals.rs`: `Terminals`, the shells open in terminals; `Log`, the output kept for reconnecting; `Shell`, the one to run, and `command`, how each is started and its environment.
 - `files.rs`: `root` (a `FileRoot` to its folder), the file commands (`list`, `read`, `write`, `committed`, `changes`, `search`, `find`, `create`, `rename`, `trash`), and `Watch` for the files stream.
 - `branches.rs`: `list`, `switch` (also creates), and `HeadWatch` for the git stream. It watches `HEAD.lock` too: a commit doesn't change HEAD itself.
-- `checkpoints.rs`: `Checkpoints`, a thread's files before and after each turn; `remove`, for a removed project's.
+- `checkpoints.rs`: `Checkpoints`, a thread's files before and after each turn; `changes` and `file`, what differs between the two; `remove`, for a removed project's.
 - `history.rs`: a repository's `repository`, `commits`, `details` of one, and a `file` before and after it, each with its limit. A folder that's in no repository is no error for `repository`.
 - `worktrees.rs`: `WorktreeConfig`, `WorktreeLocation`; `create`, `undo`, `ensure`, `remove_archived`, `remove_all`, `rename`.
 - `attachments.rs`: files in `attachments_dir`: `store` (an upload), `keep` (bytes the host has), `read`, `exists`, `media_type`.
@@ -124,11 +124,14 @@ With `take_back`, a turn interrupted before the agent answered is undone: `Owner
 
 ### A checkpoint
 
-Every turn in a git repository has two trees in it: `refs/kune/checkpoints/<thread ID>/<turn ID>/start` and `…/end`. What changed in the turn is `git diff-tree -r <start> <end>`; between a turn's end and the next one's start it was someone else. The refs are the only record: no event or database row has them, and the protocol doesn't know them yet.
+Every turn in a git repository has two trees in it: `refs/kune/checkpoints/<thread ID>/<turn ID>/start` and `…/end`. What changed in the turn is `git diff-tree -r <start> <end>`; between a turn's end and the next one's start it was someone else. The trees are only in the refs. `ThreadEvent::TurnChanged` has the counts, so a client can show them without asking.
 
 1. `send_message` takes one right before the message goes out (`before_message`), and `on_output` keeps it as the start once `TurnStarted` names the turn (`start`). A turn the agent starts by itself gets one taken then.
-2. `TurnCompleted` takes the end (`end`) before the event goes out, so a client that sees a turn end finds both. A session that ends during a turn does the same in `end_session`.
+2. `TurnCompleted` takes the end (`end`) before the event goes out, so a client that sees a turn end finds both. `end` also compares them, and `end_checkpoints` records `TurnChanged` if files differ. A session that ends during a turn does the same in `end_session`.
 3. `forget` drops a withdrawn turn's. `RemoveProject` drops those of all its threads.
+4. `GetTurnChanges` and `ReadTurnFile` read them (`changes`, `file`) from the project's folder, since a thread's worktree may be gone and all worktrees share refs.
+
+They are of the whole repository, so a turn's changes include what the user or another agent did in the same folder meanwhile.
 
 ### An approval
 

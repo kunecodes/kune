@@ -1,7 +1,11 @@
-use std::{collections::HashSet, ops::Range};
+use std::{
+    collections::{HashMap, HashSet},
+    ops::Range,
+};
 
 use protocol::{
-    Handoff, HandoffReason, Item, ItemId, ItemKind, ItemStatus, ToolCall, ToolKind, TurnId,
+    Handoff, HandoffReason, Item, ItemId, ItemKind, ItemStatus, ToolCall, ToolKind, TurnChanges,
+    TurnId,
 };
 
 use crate::tools;
@@ -17,6 +21,10 @@ pub(crate) enum Fold {
     Run(ItemId),
     /// A finished turn's work behind "Worked for".
     Turn(TurnId),
+    // The files a finished turn changed.
+    Changes(TurnId),
+    // The diff of one of those, by its place among them.
+    File(TurnId, usize),
 }
 
 // Each fold starts closed, or open for tool calls and runs while `expand_tool_calls` is on;
@@ -79,15 +87,30 @@ pub(crate) enum RunKind {
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub(crate) enum Block {
     Item(usize),
-    Run { kind: RunKind, items: Range<usize> },
-    Worked { turn: TurnId, items: Range<usize> },
+    Run {
+        kind: RunKind,
+        items: Range<usize>,
+    },
+    Worked {
+        turn: TurnId,
+        items: Range<usize>,
+    },
     // Under a running turn, after all the items.
     Status(usize),
     Interrupted(usize),
     // Under the first message of a thread that got a worktree, from while it's being made.
     Worktree(usize),
+    // Under a finished turn that changed files, before its footer.
+    Changes {
+        turn: TurnId,
+        at: usize,
+        changes: TurnChanges,
+    },
     // Under a finished turn's answer: the messages after its last bit of work.
-    Footer { turn: TurnId, answer: Range<usize> },
+    Footer {
+        turn: TurnId,
+        answer: Range<usize>,
+    },
     // First in a thread that continues another.
     Source,
 }
@@ -97,7 +120,10 @@ impl Block {
         match self {
             Block::Item(ix) => *ix..*ix + 1,
             Block::Run { items, .. } | Block::Worked { items, .. } => items.clone(),
-            Block::Status(at) | Block::Interrupted(at) | Block::Worktree(at) => *at..*at,
+            Block::Status(at)
+            | Block::Interrupted(at)
+            | Block::Worktree(at)
+            | Block::Changes { at, .. } => *at..*at,
             Block::Footer { answer, .. } => answer.clone(),
             Block::Source => 0..0,
         }
@@ -108,13 +134,14 @@ impl Block {
 /// fetches, edits and writes, and commands, except that a running command keeps its own row.
 /// A finished turn's work up to its last answer folds behind "Worked for", which `open` can
 /// open. Plumbing has no rows, nor do thoughts without `reasoning`. `working` are the calls
-/// whose subagents still run.
+/// whose subagents still run, `changes` what finished turns changed.
 pub(crate) fn blocks(
     items: &[Item],
     active: Option<TurnId>,
     interrupted: &HashSet<TurnId>,
     open: &HashSet<Fold>,
     working: &HashSet<ItemId>,
+    changes: &HashMap<TurnId, TurnChanges>,
     reasoning: bool,
 ) -> Vec<Block> {
     let shown = |item: &Item| match &item.kind {
@@ -141,6 +168,10 @@ pub(crate) fn blocks(
                     .filter(|&ix| ix > start)
                     .unwrap_or(end);
                 finished_turn(items, start..after, turn, open, &shown, &kept, &mut blocks);
+                if let Some(changes) = changes.get(&turn).copied() {
+                    let at = after;
+                    blocks.push(Block::Changes { turn, at, changes });
+                }
                 footer(items, start..after, turn, &mut blocks);
                 let last = &items[after - 1];
                 let stopped = last.status == ItemStatus::Interrupted;
@@ -375,7 +406,16 @@ mod tests {
         open: &HashSet<Fold>,
         reasoning: bool,
     ) -> Vec<Block> {
-        super::blocks(items, active, interrupted, open, &HashSet::new(), reasoning)
+        let (working, changes) = (HashSet::new(), HashMap::new());
+        super::blocks(
+            items,
+            active,
+            interrupted,
+            open,
+            &working,
+            &changes,
+            reasoning,
+        )
     }
 
     use ItemStatus::{Completed as Done, InProgress as Live};
@@ -633,7 +673,15 @@ mod tests {
         let working = HashSet::from([items[2].id]);
         let none = HashSet::new();
         assert_eq!(
-            super::blocks(&items, None, &none, &HashSet::new(), &working, true),
+            super::blocks(
+                &items,
+                None,
+                &none,
+                &HashSet::new(),
+                &working,
+                &HashMap::new(),
+                true
+            ),
             [
                 Block::Item(0),
                 Block::Worked { turn, items: 1..3 },
@@ -727,6 +775,57 @@ mod tests {
                 Block::Item(5),
                 Block::Footer { turn, answer: 5..6 },
                 Block::Item(6),
+            ]
+        );
+    }
+
+    #[test]
+    fn what_a_turn_changed_goes_between_its_answer_and_the_footer() {
+        let (first, stopped, live) = (TurnId::generate(), TurnId::generate(), TurnId::generate());
+        let changes = TurnChanges {
+            files: 1,
+            added: 2,
+            removed: 0,
+        };
+        let items = vec![
+            user(first),
+            tool(first, Edit, Done),
+            answer(first),
+            user(stopped),
+            tool(stopped, Edit, Done),
+            user(live),
+        ];
+        let none = HashSet::new();
+        let changed = HashMap::from([first, stopped, live].map(|turn| (turn, changes)));
+        let line = |turn, at| Block::Changes { turn, at, changes };
+        assert_eq!(
+            super::blocks(
+                &items,
+                Some(live),
+                &HashSet::from([stopped]),
+                &HashSet::new(),
+                &none,
+                &changed,
+                true
+            ),
+            [
+                Block::Item(0),
+                Block::Worked {
+                    turn: first,
+                    items: 1..2
+                },
+                Block::Item(2),
+                line(first, 3),
+                Block::Footer {
+                    turn: first,
+                    answer: 2..3
+                },
+                Block::Item(3),
+                Block::Item(4),
+                line(stopped, 5),
+                Block::Interrupted(5),
+                Block::Item(5),
+                Block::Status(6),
             ]
         );
     }

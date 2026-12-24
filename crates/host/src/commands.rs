@@ -366,6 +366,15 @@ pub(crate) async fn handle(core: &Shared, command: Command) -> Result<Reply, Hos
             let root = files::root(core, root).await?;
             history::file(&root, &id, &path, from.as_deref()).await
         }
+        Command::GetTurnChanges { thread_id, turn_id } => {
+            checkpoints::changes(core, thread_id, turn_id).await
+        }
+        Command::ReadTurnFile {
+            thread_id,
+            turn_id,
+            path,
+            from,
+        } => checkpoints::file(core, thread_id, turn_id, &path, from.as_deref()).await,
         Command::SearchFiles {
             root,
             query,

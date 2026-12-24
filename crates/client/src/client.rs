@@ -14,14 +14,14 @@ use protocol::{
     DirEntry, ErrorCode, FileRoot, ForkedFrom, GitChange, GitCommitFile, GitRepository, GitTips,
     HarnessId, HarnessInfo, Hidden, HostMessage, HostPath, ItemId, NewSession, Project,
     ProjectIcon, ProjectId, ProtocolError, ProtocolVersion, RecentFolder, Reply, RequestId,
-    RunConfig, Secret, Seq, Skill, Stream, TerminalId, TerminalSize, Thread, ThreadId,
+    RunConfig, Secret, Seq, Skill, Stream, TerminalId, TerminalSize, Thread, ThreadId, TurnId,
     WorktreeOptions,
 };
 use tokio::sync::mpsc::{self, error::TrySendError};
 
 use crate::{
-    Branches, ClientError, CommitDetails, Commits, Connection, FileMatches, FileText, FileWatch,
-    FilesChanged, GitWatch, HostStore, Hosts, ProjectRef, Refusal, Terminal, ThreadRef,
+    Branches, ChangedFiles, ClientError, CommitDetails, Commits, Connection, FileMatches, FileText,
+    FileWatch, FilesChanged, GitWatch, HostStore, Hosts, ProjectRef, Refusal, Terminal, ThreadRef,
     ThreadStore, Transport, TransportError,
 };
 
@@ -899,6 +899,48 @@ impl Client {
         let command = Command::ReadCommitFile {
             root,
             id,
+            path: file.path.clone(),
+            from: file.from.clone(),
+        };
+        self.request_as(command, cx, |reply| match reply {
+            Reply::CommitFile { old, new } => Some([old, new]),
+            _ => None,
+        })
+    }
+
+    // For a turn in `ThreadStore::changes`.
+    pub fn turn_changes(
+        &self,
+        thread_id: ThreadId,
+        turn_id: TurnId,
+        cx: &App,
+    ) -> Task<Result<ChangedFiles, ClientError>> {
+        let command = Command::GetTurnChanges { thread_id, turn_id };
+        self.request_as(command, cx, |reply| match reply {
+            Reply::TurnChanges {
+                prefix,
+                files,
+                more,
+            } => Some(ChangedFiles {
+                prefix,
+                files,
+                more,
+            }),
+            _ => None,
+        })
+    }
+
+    // The file's text before and after the turn; see `Reply::CommitFile`.
+    pub fn read_turn_file(
+        &self,
+        thread_id: ThreadId,
+        turn_id: TurnId,
+        file: &GitCommitFile,
+        cx: &App,
+    ) -> Task<Result<[Option<String>; 2], ClientError>> {
+        let command = Command::ReadTurnFile {
+            thread_id,
+            turn_id,
             path: file.path.clone(),
             from: file.from.clone(),
         };

@@ -105,7 +105,7 @@ impl HistoryView {
         let file = file.clone();
         let load = cx.spawn(async move |this, cx| {
             let made = match read.await {
-                Ok(texts) => diff_of(&file, texts),
+                Ok(texts) => thread_view::file_diff(&file, texts),
                 Err(error) => Err(message(error, &client)),
             };
             let (diff, highlighting) = match made {
@@ -550,21 +550,6 @@ fn file_items(
         })
         .separator()
         .item(copy_item("Copy path", file.path.clone()))
-}
-
-// Or why there's none to show.
-fn diff_of(file: &GitCommitFile, [old, new]: [Option<String>; 2]) -> Result<Diff, SharedString> {
-    let diff = match (file.status, old, new) {
-        (GitStatus::New, _, Some(new)) => Diff::created(&file.path, &new),
-        (GitStatus::Deleted, Some(old), _) => Diff::between(&file.path, &old, ""),
-        (_, Some(old), Some(new)) => Diff::between(&file.path, &old, &new),
-        _ => return Err("Not a text file, or too large to show".into()),
-    };
-    match diff.hunks().is_empty() {
-        false => Ok(diff),
-        true if file.from.is_some() => Err("Only renamed".into()),
-        true => Err("No lines changed".into()),
-    }
 }
 
 fn split(path: &str) -> (&str, &str) {

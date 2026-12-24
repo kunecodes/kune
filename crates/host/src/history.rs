@@ -81,15 +81,7 @@ pub(crate) async fn commits(
 
 pub(crate) async fn details(root: &Path, id: &str) -> Result<Reply, HostError> {
     let (message, files) = git::commit(root, id).await.map_err(refused)?;
-    let more = files.len() > MAX_FILES;
-    let files = (files.into_iter().take(MAX_FILES))
-        .map(|file| GitCommitFile {
-            path: file.path,
-            from: file.from,
-            status: files::status(file.status),
-            lines: (file.lines).map(|(added, removed)| GitLines { added, removed }),
-        })
-        .collect();
+    let (files, more) = changed(files);
     Ok(Reply::Commit {
         message,
         files,
@@ -103,7 +95,26 @@ pub(crate) async fn file(
     path: &str,
     from: Option<&str>,
 ) -> Result<Reply, HostError> {
-    let found = git::file_in_commit(root, id, path, from).await;
+    sides(git::file_in_commit(root, id, path, from).await)
+}
+
+// And whether there are more than these.
+pub(crate) fn changed(files: Vec<git::CommitFile>) -> (Vec<GitCommitFile>, bool) {
+    let more = files.len() > MAX_FILES;
+    let files = (files.into_iter().take(MAX_FILES))
+        .map(|file| GitCommitFile {
+            path: file.path,
+            from: file.from,
+            status: files::status(file.status),
+            lines: (file.lines).map(|(added, removed)| GitLines { added, removed }),
+        })
+        .collect();
+    (files, more)
+}
+
+pub(crate) fn sides(
+    found: Result<[Option<Vec<u8>>; 2], git::GitError>,
+) -> Result<Reply, HostError> {
     let [old, new] = found
         .map_err(refused)?
         .map(|bytes| files::committed_text(&bytes?));

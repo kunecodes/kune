@@ -4,7 +4,11 @@ use std::{
     path::Path,
 };
 
-use crate::{GitError, git_dir, run, run_with, toplevel};
+use crate::{
+    CommitFile, GitError, git_dir,
+    log::{blob, files},
+    run, run_raw, run_with, toplevel,
+};
 
 const REFS: &str = "refs/kune/checkpoints";
 // New files over this are left out: git would keep all of every version.
@@ -60,6 +64,38 @@ pub async fn keep_snapshot(path: &Path, name: &str, tree: &str) -> Result<(), Gi
     // The tree itself, not a commit of it: `git log --all` would show those.
     run(path, &["update-ref", &format!("{REFS}/{name}"), tree]).await?;
     Ok(())
+}
+
+// What differs between two kept ones, with paths from the repository's top.
+pub async fn snapshot_changes(
+    path: &Path,
+    [old, new]: [&str; 2],
+) -> Result<Vec<CommitFile>, GitError> {
+    let (old, new) = (format!("{REFS}/{old}"), format!("{REFS}/{new}"));
+    let args = [
+        "diff-tree",
+        "-r",
+        "-M",
+        "-z",
+        "--raw",
+        "--numstat",
+        &old,
+        &new,
+    ];
+    Ok(files(&run_raw(path, &args).await?))
+}
+
+// A file in each of two kept ones, by its path from the repository's top. `None` where it isn't
+// there.
+pub async fn file_in_snapshots(
+    path: &Path,
+    [old, new]: [&str; 2],
+    file: &str,
+    from: Option<&str>,
+) -> Result<[Option<Vec<u8>>; 2], GitError> {
+    let old = format!("{REFS}/{old}:{}", from.unwrap_or(file));
+    let new = format!("{REFS}/{new}:{file}");
+    Ok([blob(path, &old).await?, blob(path, &new).await?])
 }
 
 // Those in any of `folders`: `a` has `a/b` and `a/b/c`.
@@ -132,7 +168,7 @@ async fn blocking<R: Send + 'static>(
 mod tests {
     use super::*;
     use crate::{
-        create,
+        Status, create,
         tests::{git, repo},
     };
 
@@ -140,7 +176,7 @@ mod tests {
         snapshot(path).await.unwrap().unwrap()
     }
 
-    async fn files(path: &Path, tree: &str) -> String {
+    async fn listed(path: &Path, tree: &str) -> String {
         let args = ["-c", "core.quotePath=false", "ls-tree", "-r", "--name-only"];
         run(path, &[&args[..], &[tree]].concat()).await.unwrap()
     }
@@ -186,7 +222,7 @@ mod tests {
         let before = run(path, &status).await.unwrap();
         let tree = taken(&sub).await;
         assert_eq!(
-            files(path, &tree).await,
+            listed(path, &tree).await,
             ".gitignore\na b/ä.txt\na.txt\nstaged.txt"
         );
         assert_eq!(content(path, &tree, "staged.txt").await, "three");
@@ -229,9 +265,9 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         assert_eq!(snapshot(dir.path()).await.unwrap(), None);
         git(dir.path(), &["init", "-q"]).await;
-        assert_eq!(files(dir.path(), &taken(dir.path()).await).await, "");
+        assert_eq!(listed(dir.path(), &taken(dir.path()).await).await, "");
         std::fs::write(dir.path().join("a.txt"), "a").unwrap();
-        assert_eq!(files(dir.path(), &taken(dir.path()).await).await, "a.txt");
+        assert_eq!(listed(dir.path(), &taken(dir.path()).await).await, "a.txt");
 
         let dir = repo().await;
         let path = dir.path();
@@ -242,7 +278,7 @@ mod tests {
         std::fs::write(path.join("a.txt"), "ours").unwrap();
         git(path, &["commit", "-q", "-am", "ours"]).await;
         assert!(run(path, &["merge", "other"]).await.is_err());
-        assert_eq!(files(path, &taken(path).await).await, "a.txt");
+        assert_eq!(listed(path, &taken(path).await).await, "a.txt");
         let unmerged = run(path, &["ls-files", "-u"]).await.unwrap();
         assert!(!unmerged.is_empty());
     }
@@ -255,11 +291,69 @@ mod tests {
         std::fs::remove_file(path.join("a.txt")).unwrap();
         std::fs::create_dir(path.join("a.txt")).unwrap();
         std::fs::write(path.join("a.txt/b"), "b").unwrap();
-        assert_eq!(files(path, &taken(path).await).await, "a.txt/b");
+        assert_eq!(listed(path, &taken(path).await).await, "a.txt/b");
         git(path, &["add", "."]).await;
         std::fs::remove_dir_all(path.join("a.txt")).unwrap();
         std::fs::write(path.join("a.txt"), "one").unwrap();
         assert_eq!(taken(path).await, file);
+    }
+
+    #[tokio::test]
+    async fn two_kept_ones_are_compared() {
+        let dir = repo().await;
+        let path = dir.path();
+        let long = "a line\n".repeat(20);
+        std::fs::write(path.join("old ä.txt"), &long).unwrap();
+        std::fs::write(path.join("gone.txt"), "1\n2\n").unwrap();
+        keep_snapshot(path, "t/start", &taken(path).await)
+            .await
+            .unwrap();
+        std::fs::create_dir(path.join("sub")).unwrap();
+        std::fs::rename(path.join("old ä.txt"), path.join("sub/new.txt")).unwrap();
+        std::fs::remove_file(path.join("gone.txt")).unwrap();
+        std::fs::write(path.join("a.txt"), "one\ntwo\n").unwrap();
+        std::fs::write(path.join("c.bin"), [0, 1]).unwrap();
+        keep_snapshot(path, "t/end", &taken(path).await)
+            .await
+            .unwrap();
+
+        let both = ["t/start", "t/end"];
+        // From a folder below the top too, as a project can be in one.
+        let found = snapshot_changes(&path.join("sub"), both).await.unwrap();
+        let file = |path: &str, from: Option<&str>, status, lines| CommitFile {
+            path: path.into(),
+            from: from.map(str::to_owned),
+            status,
+            lines,
+        };
+        assert_eq!(
+            found,
+            [
+                file("a.txt", None, Status::Modified, Some((2, 1))),
+                file("c.bin", None, Status::New, None),
+                file("gone.txt", None, Status::Deleted, Some((0, 2))),
+                file(
+                    "sub/new.txt",
+                    Some("old ä.txt"),
+                    Status::Modified,
+                    Some((0, 0))
+                ),
+            ]
+        );
+        assert_eq!(snapshot_changes(path, ["t/end"; 2]).await.unwrap(), []);
+        assert!(snapshot_changes(path, ["t/end", "t/none"]).await.is_err());
+
+        let texts = async |file: &str, from: Option<&str>| {
+            let sub = path.join("sub");
+            (file_in_snapshots(&sub, both, file, from).await.unwrap())
+                .map(|bytes| bytes.map(|bytes| String::from_utf8(bytes).unwrap()))
+        };
+        let same = Some(long);
+        assert_eq!(
+            texts("sub/new.txt", Some("old ä.txt")).await,
+            [same.clone(), same]
+        );
+        assert_eq!(texts("gone.txt", None).await, [Some("1\n2\n".into()), None]);
     }
 
     #[tokio::test]
@@ -274,7 +368,7 @@ mod tests {
         let log = run(path, &["log", "--all", "--format=%s"]).await.unwrap();
         assert_eq!(log, "one");
         run(path, &["gc", "-q", "--prune=now"]).await.unwrap();
-        assert_eq!(files(path, &tree).await, "a.txt\nnew.txt");
+        assert_eq!(listed(path, &tree).await, "a.txt\nnew.txt");
 
         drop_snapshots(path, &["one".into(), "none".into()])
             .await

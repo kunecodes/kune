@@ -29,8 +29,8 @@ pub use model::{
     HostPath, Item, ItemKind, ItemStatus, LineRange, MAX_ATTACHMENT, MAX_FILE_TEXT, ModelInfo,
     NewSession, Project, ProjectIcon, Question, QuestionOption, RecentFolder, RunConfig, Secret,
     SecretRequest, Session, Skill, SkillScope, Subagent, Thread, ThreadStatus, ToolCall, ToolKind,
-    TurnOutcome, Usage, UsageForecast, UsageLimit, Worktree, WorktreeBase, WorktreeOptions,
-    file_mention, same_model, secret_name,
+    TurnChanges, TurnOutcome, Usage, UsageForecast, UsageLimit, Worktree, WorktreeBase,
+    WorktreeOptions, file_mention, same_model, secret_name,
 };
 pub use state::{ActiveTurn, Gap, HostState, SubagentState, Suggestion, ThreadState};
 pub use terminal::{TerminalData, TerminalSize};

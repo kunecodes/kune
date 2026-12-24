@@ -1,4 +1,4 @@
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 use serde::{Deserialize, Serialize};
 
@@ -7,7 +7,7 @@ use crate::{
     ids::{ItemId, Seq, SessionId, ThreadId, Timestamp, TurnId},
     model::{
         Approval, BackgroundTask, ContextUsage, EndReason, Goal, HarnessInfo, Item, ItemKind,
-        ItemStatus, Project, Session, Subagent, Thread, TurnOutcome, Usage,
+        ItemStatus, Project, Session, Subagent, Thread, TurnChanges, TurnOutcome, Usage,
     },
 };
 
@@ -62,6 +62,9 @@ pub struct ThreadState {
     pub active_turn: Option<ActiveTurn>,
     #[serde(default, skip_serializing_if = "HashSet::is_empty")]
     pub interrupted_turns: HashSet<TurnId>,
+    // Of the turns that changed files. Added in 0.52.
+    #[serde(default, skip_serializing_if = "HashMap::is_empty")]
+    pub changes: HashMap<TurnId, TurnChanges>,
     /// Summed over every completed turn.
     pub usage: Usage,
     // The latest `ContextUpdated`. Added in 0.10.
@@ -110,6 +113,7 @@ impl ThreadState {
             pending_approvals: Vec::new(),
             active_turn: None,
             interrupted_turns: HashSet::new(),
+            changes: HashMap::new(),
             usage: Usage::default(),
             context: None,
             suggestion: None,
@@ -220,6 +224,9 @@ impl ThreadState {
                 {
                     self.active_turn = None;
                 }
+            }
+            ThreadEvent::TurnChanged { turn_id, changes } => {
+                self.changes.insert(*turn_id, *changes);
             }
             ThreadEvent::TurnWithdrawn { turn_id } => {
                 self.items.retain(|item| item.turn_id != Some(*turn_id));

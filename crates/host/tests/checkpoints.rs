@@ -4,7 +4,10 @@ use std::{path::Path, process, time::Duration};
 
 use common::*;
 use host::{FakeHarness, Host};
-use protocol::{Command, Project, Thread, ThreadEvent, ThreadState, TurnId};
+use protocol::{
+    Command, GitCommitFile, GitLines, GitStatus, Project, Reply, Thread, ThreadEvent, ThreadState,
+    TurnChanges, TurnId,
+};
 use tempfile::TempDir;
 
 struct Setup {
@@ -67,13 +70,13 @@ impl Setup {
         self.client.follow(&mut self.state, over).await
     }
 
-    async fn interrupt(&mut self, take_back: bool) {
+    async fn interrupt(&mut self, take_back: bool) -> Vec<ThreadEvent> {
         let command = Command::Interrupt {
             thread_id: self.thread.id,
             take_back,
         };
         self.client.ok(command).await.unwrap();
-        self.ended().await;
+        self.ended().await
     }
 
     fn all(&self) -> Vec<String> {
@@ -151,6 +154,70 @@ async fn a_message_taken_back_leaves_none() {
     s.started(turn).await;
     s.interrupt(true).await;
     assert!(s.state.items.is_empty());
+    assert!(s.state.changes.is_empty());
     assert!(s.all().is_empty());
+    s.host.shutdown().await;
+}
+
+#[tokio::test]
+async fn a_turn_says_what_it_changed() {
+    let mut s = setup(FakeHarness::new().holding()).await;
+    s.write("a.txt", "one\ntwo\n");
+    let first = s.send().await;
+    s.started(first).await;
+    s.write("a.txt", "one\n2\n3\n");
+    s.write("new.txt", "new\n");
+    let events = s.interrupt(false).await;
+    let changes = TurnChanges {
+        files: 2,
+        added: 3,
+        removed: 1,
+    };
+    let at = |wanted: fn(&ThreadEvent) -> bool| events.iter().position(wanted).unwrap();
+    let changed = at(|event| matches!(event, ThreadEvent::TurnChanged { .. }));
+    assert!(changed < at(|event| matches!(event, ThreadEvent::TurnCompleted { .. })));
+    assert_eq!(s.state.changes[&first], changes);
+
+    let second = s.send().await;
+    s.started(second).await;
+    s.interrupt(false).await;
+    assert!(!s.state.changes.contains_key(&second), "nothing changed");
+
+    // Later changes aren't the turn's.
+    s.write("a.txt", "later");
+    let thread_id = s.thread.id;
+    let get = |turn_id| Command::GetTurnChanges { thread_id, turn_id };
+    let file = |path: &str, status, added, removed| GitCommitFile {
+        path: path.into(),
+        from: None,
+        status,
+        lines: Some(GitLines { added, removed }),
+    };
+    assert_eq!(
+        s.client.request(get(first)).await.unwrap(),
+        Reply::TurnChanges {
+            prefix: String::new(),
+            files: vec![
+                file("a.txt", GitStatus::Modified, 2, 1),
+                file("new.txt", GitStatus::New, 1, 0),
+            ],
+            more: false,
+        }
+    );
+    let read = Command::ReadTurnFile {
+        thread_id,
+        turn_id: first,
+        path: "a.txt".into(),
+        from: None,
+    };
+    assert_eq!(
+        s.client.request(read).await.unwrap(),
+        Reply::CommitFile {
+            old: Some("one\ntwo\n".into()),
+            new: Some("one\n2\n3\n".into()),
+        }
+    );
+    let gone = s.client.request(get(TurnId::generate())).await.unwrap_err();
+    assert_eq!(gone.message, "What this turn changed isn’t kept anymore");
     s.host.shutdown().await;
 }

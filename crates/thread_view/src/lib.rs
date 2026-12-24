@@ -4,6 +4,7 @@ mod arrival;
 mod attachments;
 mod background;
 mod blocks;
+mod changes;
 mod code_files;
 mod commands;
 mod composer;
@@ -30,6 +31,7 @@ mod usage_notice;
 use gpui::{App, actions};
 use keymap::Command;
 
+pub use changes::file_diff;
 pub use composer::ComposerPlace;
 pub use drafts::{DraftId, DraftKey, DraftSummary, Drafts, Kept, flush_drafts, init_drafts};
 pub use status::ThreadStatusIcon;

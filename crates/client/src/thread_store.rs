@@ -1,10 +1,13 @@
-use std::{collections::HashSet, ops::Range};
+use std::{
+    collections::{HashMap, HashSet},
+    ops::Range,
+};
 
 use gpui::{Context, EventEmitter};
 use protocol::{
     ActiveTurn, Approval, BackgroundTask, ContextUsage, Goal, Item, ItemId, ItemKind, ItemStatus,
     Seq, Session, SubagentState, Suggestion, ThreadDelta, ThreadEvent, ThreadId, ThreadState,
-    ToolCall, TurnId, Usage,
+    ToolCall, TurnChanges, TurnId, Usage,
 };
 
 /// Views of the same thread share one store; the subscription ends when the last drops it.
@@ -113,6 +116,11 @@ impl ThreadStore {
 
     pub fn interrupted_turns(&self) -> &HashSet<TurnId> {
         &self.state.interrupted_turns
+    }
+
+    // Of the finished turns that changed files.
+    pub fn changes(&self) -> &HashMap<TurnId, TurnChanges> {
+        &self.state.changes
     }
 
     // The turn's message, if it's the last turn and the agent has shown nothing for it yet.

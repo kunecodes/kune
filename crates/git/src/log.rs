@@ -191,7 +191,7 @@ pub async fn file_in_commit(
     Ok([blob(path, &old).await?, blob(path, &new).await?])
 }
 
-async fn blob(path: &Path, name: &str) -> Result<Option<Vec<u8>>, GitError> {
+pub(crate) async fn blob(path: &Path, name: &str) -> Result<Option<Vec<u8>>, GitError> {
     match run_raw(path, &["cat-file", "blob", name]).await {
         Ok(bytes) => Ok(Some(bytes)),
         Err(GitError::Failed { .. }) => Ok(None),
@@ -288,7 +288,7 @@ async fn mark_unpushed(path: &Path, commits: &mut [Commit]) -> Result<(), GitErr
 
 // Every file's `:<modes> <blobs> <letter>` entry first, then its counts, each followed by its
 // path, or by two for a rename.
-fn files(listed: &[u8]) -> Vec<CommitFile> {
+pub(crate) fn files(listed: &[u8]) -> Vec<CommitFile> {
     let listed = String::from_utf8_lossy(listed);
     let mut parts = listed.split('\0');
     let mut files: Vec<CommitFile> = Vec::new();

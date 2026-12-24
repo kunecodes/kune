@@ -3,9 +3,9 @@ use std::{
     time::Duration,
 };
 
-use protocol::{ProjectId, ThreadId, TurnId};
+use protocol::{ProjectId, Reply, ThreadId, TurnChanges, TurnId};
 
-use crate::{HostError, shared::Shared};
+use crate::{HostError, branches::refused, history, shared::Shared};
 
 // Messages and the ends of turns wait for a checkpoint, but not longer than this.
 const LIMIT: Duration = Duration::from_secs(5);
@@ -17,8 +17,8 @@ pub(crate) struct Checkpoints {
     folder: PathBuf,
     // Taken before a message went out, for the turn it starts.
     before: Option<String>,
-    // The turn that has a start and no end yet.
-    turn: Option<TurnId>,
+    // The turn that has a start and no end yet, and the start.
+    turn: Option<(TurnId, String)>,
     // It takes too long here.
     off: bool,
 }
@@ -49,22 +49,46 @@ impl Checkpoints {
         if let Some(tree) = tree
             && self.keep(turn, "start", &tree).await
         {
-            self.turn = Some(turn);
+            self.turn = Some((turn, tree));
         }
     }
 
-    pub async fn end(&mut self) {
+    // Gives back the turn and what it changed, if it did.
+    pub async fn end(&mut self) -> Option<(TurnId, TurnChanges)> {
         self.before = None;
-        if let Some(turn) = self.turn.take()
-            && let Some(tree) = self.take().await
-        {
-            self.keep(turn, "end", &tree).await;
+        let (turn, start) = self.turn.take()?;
+        let end = self.take().await?;
+        if !self.keep(turn, "end", &end).await || start == end {
+            return None;
         }
+        let names = names(self.thread_id, turn);
+        let compared = git::snapshot_changes(&self.folder, both(&names));
+        let files = match tokio::time::timeout(LIMIT, compared).await {
+            Ok(Ok(files)) => files,
+            Ok(Err(error)) => {
+                tracing::warn!(thread_id = %self.thread_id, %error, "couldn't compare checkpoints");
+                return None;
+            }
+            Err(_) => {
+                tracing::warn!(thread_id = %self.thread_id, "comparing checkpoints takes too long");
+                return None;
+            }
+        };
+        let lines = |count: fn((u32, u32)) -> u32| {
+            (files.iter().filter_map(|file| file.lines))
+                .fold(0, |sum: u32, lines| sum.saturating_add(count(lines)))
+        };
+        let changes = TurnChanges {
+            files: files.len() as u32,
+            added: lines(|(added, _)| added),
+            removed: lines(|(_, removed)| removed),
+        };
+        (changes.files > 0).then_some((turn, changes))
     }
 
     // The turn was withdrawn.
     pub async fn forget(&mut self) {
-        if let Some(turn) = self.turn.take() {
+        if let Some((turn, _)) = self.turn.take() {
             let turn = format!("{}/{turn}", self.thread_id);
             if let Err(error) = git::drop_snapshots(&self.folder, &[turn]).await {
                 tracing::warn!(thread_id = %self.thread_id, %error, "couldn't drop a checkpoint");
@@ -99,6 +123,62 @@ impl Checkpoints {
         }
         kept.is_ok()
     }
+}
+
+// As `keep` names them.
+fn names(thread_id: ThreadId, turn: TurnId) -> [String; 2] {
+    ["start", "end"].map(|which| format!("{thread_id}/{turn}/{which}"))
+}
+
+fn both([start, end]: &[String; 2]) -> [&str; 2] {
+    [start, end]
+}
+
+pub(crate) async fn changes(
+    core: &Shared,
+    thread_id: ThreadId,
+    turn: TurnId,
+) -> Result<Reply, HostError> {
+    let root = root(core, thread_id).await?;
+    let found = git::snapshot_changes(&root, both(&names(thread_id, turn))).await;
+    let found = found.map_err(|error| match error {
+        git::GitError::Failed { .. } => {
+            tracing::info!(%thread_id, %error, "no checkpoints to compare");
+            HostError::NotFound("What this turn changed isn’t kept anymore".into())
+        }
+        error => refused(error),
+    })?;
+    let prefix = git::run(&root, &["rev-parse", "--show-prefix"]).await;
+    let (files, more) = history::changed(found);
+    Ok(Reply::TurnChanges {
+        prefix: prefix.map_err(refused)?,
+        files,
+        more,
+    })
+}
+
+pub(crate) async fn file(
+    core: &Shared,
+    thread_id: ThreadId,
+    turn: TurnId,
+    path: &str,
+    from: Option<&str>,
+) -> Result<Reply, HostError> {
+    let root = root(core, thread_id).await?;
+    let names = names(thread_id, turn);
+    history::sides(git::file_in_snapshots(&root, both(&names), path, from).await)
+}
+
+// The project's folder: a worktree may be gone, and they all share the checkpoints.
+async fn root(core: &Shared, thread_id: ThreadId) -> Result<PathBuf, HostError> {
+    core.with(move |core| {
+        let state = &core.state;
+        let thread = state.threads.iter().find(|t| t.id == thread_id)?;
+        let project = (state.projects.iter()).find(|p| p.id == thread.project_id)?;
+        Some(project.root.as_path().to_owned())
+    })
+    .await?
+    .ok_or_else(|| HostError::NotFound(format!("no thread {thread_id}")))
 }
 
 pub(crate) async fn of_project(
