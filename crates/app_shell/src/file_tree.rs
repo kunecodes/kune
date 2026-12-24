@@ -824,7 +824,7 @@ impl FileTree {
                 };
                 return line
                     .child(div().w(px(16.)).flex_none())
-                    .child(icon.icon_size(px(18.)))
+                    .child(icon.icon_size(px(14.)))
                     .child(
                         div()
                             .ml(px(6.))
@@ -872,7 +872,7 @@ impl FileTree {
                     )
                 },
             ))
-            .child(icon.icon_size(px(18.)))
+            .child(icon.icon_size(px(14.)))
             .map(|line| match renaming {
                 Some(input) => line.child(div().ml(px(6.)).flex_1().min_w_0().child(input)),
                 None => line.child(
@@ -913,7 +913,7 @@ impl FileTree {
                 cx.listener(move |this, _, _, cx| this.open_file(path.clone(), cx))
             })
             .with_tooltip(Tooltip::new(found.path.clone()))
-            .child(FileIcon::new(name).icon_size(px(18.)))
+            .child(FileIcon::new(name).icon_size(px(14.)))
             .child(
                 div()
                     .min_w_0()
