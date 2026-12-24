@@ -59,7 +59,7 @@ If the new version exits, hangs or shows nothing in time, `hand_over` kills it, 
 
 - `bun scripts/dev.ts`: rebuilds and relaunches on changes in `crates/` and `assets/`, except `assets/themes/`, which debug builds reload live. It runs a copy of the binary so Windows can rebuild while the app is open. A failed build keeps the old app running.
 - `bun scripts/bundle.ts [--dev]`: the macOS app bundle. `dev.ts` uses its `cargoBuild` and, on macOS, its `writeBundle`.
-- `bun scripts/release.ts`: a release's files, the Windows installer included; see [`updater`](updater.md#making-a-release).
+- `bun scripts/release.ts`: a release's files, the installers included; see [`updater`](updater.md#making-a-release).
 - `cargo run -p kune` works without the scripts, but not while `dev.ts` has the app open: the new process only activates that one and exits.
 
 ## Changing things
@@ -78,7 +78,7 @@ If the new version exits, hangs or shows nothing in time, `hand_over` kills it, 
 - On Windows a window without a frame yet is transparent, so the old one shows through until the new one has drawn. The system's animation for opening windows would show the seam, so `native` turns it off.
 - The lock decides who is primary, not the socket: a leftover socket file is stale and gets overwritten. If listening fails the app still runs, but later launches can't reach it.
 - The IDs in `app_identity.rs` and `scripts/bundle.ts` must match.
-- macOS: `gpui_platform` needs `font-kit`, or no text renders. `runtime_shaders` avoids needing Xcode's Metal Toolchain. `bundle.ts` signs ad hoc; distribution still needs a Developer ID and notarization.
+- macOS: `gpui_platform` needs `font-kit`, or no text renders. `runtime_shaders` avoids needing Xcode's Metal Toolchain. `bundle.ts` signs ad hoc; for a release, see [`updater`](updater.md#making-a-release).
 - Windows: without the app identity (AppUserModelID), notifications have no name or icon. GPUI loads the window icon from resource 1, which `build.rs` embeds.
 - Linux: no app icon yet (needs a `.desktop` file).
 

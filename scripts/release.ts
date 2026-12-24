@@ -8,10 +8,11 @@
 // docs/crates/updater.md says how the files are used.
 
 import { createHash, createPrivateKey, createPublicKey, generateKeyPairSync, sign } from "node:crypto";
-import { existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
 import { cargoBuild, writeBundle } from "./bundle";
+import { makeDmg } from "./dmg";
 
 const root = join(import.meta.dir, "..");
 const manifest = Bun.TOML.parse(readFileSync(join(root, "crates/kune/Cargo.toml"), "utf8")) as {
@@ -56,10 +57,8 @@ async function pack() {
     if (!build.icns) fail("no icon");
     writeBundle(false, join(release, "kune"), build.icns!);
     payload = "Kune.app";
-    // Set for a release other Macs can open; that one still needs notarizing.
-    const identity = process.env.KUNE_CODESIGN_IDENTITY ?? "-";
-    const hardened = identity === "-" ? [] : ["--options", "runtime", "--timestamp"];
-    run("codesign", "--force", ...hardened, "--sign", identity, join(release, payload));
+    codesign(join(release, payload));
+    notarize(join(release, payload));
   }
   mkdirSync(dist, { recursive: true });
   const name = `kune-${version}-${target}.tar.gz`;
@@ -72,6 +71,46 @@ async function pack() {
   if (archive.exitCode !== 0) fail("tar");
   console.log(`✓ dist/${version}/${name}`);
   if (process.platform === "win32") installer(join(release, payload), build.images ?? fail("no icon"));
+  if (process.platform === "darwin") diskImage(join(release, payload));
+}
+
+// A Developer ID Application certificate's name. Without one the app is signed ad hoc: it runs, but
+// other Macs block it until the user allows it in System Settings.
+const identity = process.env.KUNE_CODESIGN_IDENTITY;
+// Made with `xcrun notarytool store-credentials <profile>`.
+const notary = process.env.KUNE_NOTARY_PROFILE;
+
+function codesign(path: string) {
+  const developer = identity ? ["--timestamp", "--options", "runtime"] : [];
+  run("codesign", "--force", ...developer, "--sign", identity ?? "-", path);
+  run("codesign", "--verify", "--strict", path);
+}
+
+// Has Apple check it, and attaches the answer, so it opens offline too.
+function notarize(path: string) {
+  if (!notary) return;
+  if (!identity) fail("notarizing needs KUNE_CODESIGN_IDENTITY too");
+  let upload = path;
+  if (path.endsWith(".app")) {
+    upload = `${path}.zip`;
+    run("ditto", "-c", "-k", "--keepParent", path, upload);
+  }
+  run("xcrun", "notarytool", "submit", upload, "--keychain-profile", notary!, "--wait");
+  if (upload !== path) rmSync(upload);
+  // Fails if Apple turned it down, which `submit` doesn't.
+  run("xcrun", "stapler", "staple", path);
+}
+
+// Only for the first install, like the Windows installer.
+function diskImage(app: string) {
+  const name = `kune-${version}-${target}.dmg`;
+  const path = join(dist, name);
+  makeDmg(app, path);
+  if (identity) codesign(path);
+  notarize(path);
+  console.log(`✓ dist/${version}/${name}`);
+  if (!identity) console.warn("! signed ad hoc: other Macs block it until it's allowed in System Settings");
+  else if (!notary) console.warn("! not notarized: other Macs block it until it's allowed in System Settings");
 }
 
 // Only for the first install; updates use the archive.

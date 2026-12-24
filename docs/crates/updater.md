@@ -12,6 +12,7 @@ Finds new versions of Kune, installs one when the user says so, and carries the 
 - `src/handoff.rs`: `Successor` (the new process, seen from the old one), `Predecessor` (the other way), `Baton`, `Stand`.
 - `scripts/release.ts`: makes a release's files.
 - `scripts/installer.iss`: the Windows installer, for Inno Setup.
+- `scripts/dmg.ts`: the macOS installer: `makeDmg`, `layout` (how Finder shows its window), `dsStore`.
 
 ## How it works
 
@@ -30,6 +31,8 @@ Finds new versions of Kune, installs one when the user says so, and carries the 
 
 **The Windows installer**, `kune-<version>-windows-<arch>-setup.exe`, is only for the first install; the updater never uses it, so it isn't in the manifest. It puts `kune.exe` in `%LOCALAPPDATA%\Programs\Kune`, without administrator rights, because the updater has to write beside the app. It refuses to go back a version: an older Kune doesn't open a newer database. The uninstaller asks whether to delete `~/.kune` and the keychain's secrets too; a silent one keeps them. What it needs from the running app is in [`kune`](kune.md)'s `installed.rs`.
 
+**The macOS installer**, `kune-<version>-macos-<arch>.dmg`, is a disk image with `Kune.app` and a link to `/Applications`. It's only for the first install too, and not in the manifest. `makeDmg` writes the `.DS_Store` with the window's size, color and icon places itself, since scripting Finder for it needs a screen and a permission.
+
 ## Making a release
 
 1. Set the version in `crates/kune/Cargo.toml`.
@@ -37,14 +40,17 @@ Finds new versions of Kune, installs one when the user says so, and carries the 
 3. There, once: `bun scripts/release.ts sign`, with the key in `~/.kune-release/update-key.pem` or `$KUNE_UPDATE_KEY`.
 4. Publish the folder's files as `v<version>`, with `--prerelease` for Preview: `gh release create v<version> dist/<version>/*`.
 
-A macOS app for other people also needs `KUNE_CODESIGN_IDENTITY` and notarizing. The Windows files aren't signed, so SmartScreen can warn about them.
+The Windows files aren't signed, so SmartScreen can warn about them.
 
-**Still to make: the macOS installer.** A `.dmg` with `Kune.app` and a link to `/Applications`, made in `pack` after the `codesign` step and named `kune-<version>-macos-<arch>.dmg`. Dragging the app out of it also avoids `Translocated`. With a Developer ID, notarize and staple the app before packing it into both the archive and the `.dmg`, then the `.dmg` itself.
+**Signing for macOS.** `pack` signs ad hoc unless told otherwise, and macOS blocks a downloaded app signed that way until the user presses Open Anyway in System Settings › Privacy & Security. For one that just opens, on a Mac with a "Developer ID Application" certificate, which takes a paid Apple Developer account:
+
+1. Once: `xcrun notarytool store-credentials kune`, with the Apple ID, team and an app-specific password.
+2. `KUNE_CODESIGN_IDENTITY="Developer ID Application: …" KUNE_NOTARY_PROFILE=kune bun scripts/release.ts pack`. It signs with the hardened runtime, has Apple notarize the app, staples that to it, packs it into both the archive and the `.dmg`, then does the same with the `.dmg`.
 
 ## Changing things
 
 - **The signing key**: `PUBLIC_KEY`. Installed copies only trust the key they were built with, so a new key needs a release signed with the old one that carries it. Losing the private key means nobody can update.
-- **Trying updates out**: build with `KUNE_UPDATE_REPO` and `KUNE_UPDATE_PUBLIC_KEY` set to a test repository and a key from `bun scripts/release.ts key <file>`.
+- **Trying updates out**: see [Tests](#tests).
 - **The app's ID on Windows** (`codes.kune.Kune`): the installer's `AppId` and mutex, `installed.rs` and `app_identity.rs` have to match. Changing it makes installed copies a different app.
 - **A keychain entry or a data folder**: the uninstaller deletes them by name, in `CurUninstallStepChanged`.
 - **A field in the handoff**: add it to `Baton` or `Stand`. The two versions can be far apart, so never remove or rename one; both have defaults for what's missing. The same goes for the manifest, `--updated-from` and the archives' names: every installed version reads them.
@@ -64,4 +70,11 @@ A macOS app for other people also needs `KUNE_CODESIGN_IDENTITY` and notarizing.
 
 ## Tests
 
-`cargo test -p updater`: picking releases, signatures, downloads against a small HTTP server, swapping files, and the handoff's messages. The restart itself has to be tried with two real builds.
+`cargo test -p updater`: picking releases, signatures, downloads against a small HTTP server, swapping files, and the handoff's messages. The restart itself has to be tried with two real builds, against [kunecodes/kune-updater-test](https://github.com/kunecodes/kune-updater-test):
+
+1. Get a test key: `bun scripts/release.ts key ~/.kune-release/update-test-key.pem` prints its public half. Never sign a test with the real one.
+2. In a separate clone, `pack` an older and a newer version, both with `KUNE_UPDATE_REPO=kunecodes/kune-updater-test` and `KUNE_UPDATE_PUBLIC_KEY=<public half>` set, since a build has them compiled in.
+3. `KUNE_UPDATE_KEY="$(cat ~/.kune-release/update-test-key.pem)" bun scripts/release.ts sign` for the newer one, and publish it there.
+4. Start the older one with `KUNE_HOME` set to an empty folder, so your own threads aren't touched; on macOS `open -n --env KUNE_HOME=<folder> <path>/Kune.app`. The log in its `logs/` tells each step.
+
+Also worth trying: a signed release whose executable exits at once (Kune has to come back in the old version; Preview's `0.2.0-preview.1` there does that), and one whose archive was changed after signing (it has to be refused, like `0.1.2`).
