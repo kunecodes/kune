@@ -119,8 +119,14 @@ async fn wait(
             .await;
         std::thread::sleep(Duration::from_millis(10));
     }
-    let shown = view.read_with(cx, shown);
-    panic!("never got there, still at {shown:?}");
+    let (shown, preview) = view.read_with(cx, |view, cx| {
+        let preview = view.shown_preview().map(|preview| {
+            let preview = preview.read(cx);
+            (preview.shown_pictures(), preview.shown_diagrams())
+        });
+        (shown(view, cx), preview)
+    });
+    panic!("never got there, still at {shown:?}, with pictures and diagrams {preview:?}");
 }
 
 async fn shows(wanted: &str, view: &Entity<FileView>, cx: &mut VisualTestContext) {
