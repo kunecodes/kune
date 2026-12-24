@@ -5,7 +5,7 @@ Finds new versions of Kune, installs one when the user says so, and carries the 
 ## Map
 
 - `src/updater.rs`: `Updater`, a global entity (`init`, `Updater::global`): `check`, `update`, `cancel`, and what the UI reads: `available`, `job` (`Job`), `is_ahead`, `checked`, `check_error`. `UpdaterEvent`. `working`: the threads an update would stop.
-- `src/release.rs`: GitHub's releases, `newest` (which one a channel gets), `Release::highlights`.
+- `src/release.rs`: GitHub's releases, `newest` (which one a channel gets), `build_channel` (which one a build came from), `Release::highlights`.
 - `src/source.rs`: `Source`: the HTTP side, blocking. `REPO`, `PUBLIC_KEY`, `Progress`.
 - `src/manifest.rs`: `Manifest::verify`, `target`.
 - `src/install.rs`: `Installation` (what's on disk), `Staging`, `Swapped`.
@@ -19,6 +19,8 @@ Finds new versions of Kune, installs one when the user says so, and carries the 
 **A release** is a GitHub release tagged `v<version>` with, for each system, `kune-<version>-<os>-<arch>.tar.gz` (`kune.exe`, `Kune.app` or `kune` at its root), plus `update.json` and `update.json.sig`. The manifest names the version and each file's size and SHA-256, and is what's signed (ed25519), so a signed file can't pass for another version or system. A release without all of these isn't offered. One marked as a pre-release, or with a version like `0.5.0-preview.1`, is Preview's only.
 
 **Checking.** A few seconds after start and every hour while `check_for_updates` is on, and on a press or a change of channel. `newest` takes the channel's highest version and `available` only one above the running version, so going back to Stable never downgrades (`is_ahead`).
+
+**The channel** starts as the one the build came from: Preview for a version like `0.5.0-preview.1`, otherwise Stable. It's saved in `device.json` from then on, so someone on Preview stays there when they get a finished version, and installing a preview over a Stable copy doesn't switch it.
 
 **Updating.** `update(When)` → `Installation::stage` makes an empty folder beside the app → a thread of its own runs `Source::download` and `Staging::unpack` → `downloaded` → `restart` at once, or `Job::Waiting` until `working` has been empty for `SETTLE`. `restart` swaps the app on disk (`Staging::swap`) and emits `UpdaterEvent::Restart`; `crates/kune/src/restart.rs` takes it from there. Any failure before that leaves everything as it was and emits `Failed`.
 
@@ -35,7 +37,7 @@ Finds new versions of Kune, installs one when the user says so, and carries the 
 
 ## Making a release
 
-1. Set the version in `crates/kune/Cargo.toml`.
+1. Set the version in `crates/kune/Cargo.toml`, for Preview one like `0.5.0-preview.1`: a build can't see `--prerelease`, and would start on Stable.
 2. On each system, from the same commit: `bun scripts/release.ts pack`. Windows needs Inno Setup 7 for it: `winget install JRSoftware.InnoSetup.7`. Collect the files in `dist/<version>/` on one machine.
 3. There, once: `bun scripts/release.ts sign`, with the key in `~/.kune-release/update-key.pem` or `$KUNE_UPDATE_KEY`.
 4. Publish the folder's files as `v<version>`, with `--prerelease` for Preview: `gh release create v<version> dist/<version>/*`.

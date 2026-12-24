@@ -32,6 +32,7 @@ The dialog is [`settings_ui`](settings_ui.md), a crate of its own because `theme
 - `show_rail_usage` is read by [`app_shell`](app_shell.md)'s rail.
 - `auto_cleanup`, `cleanup_days` and the device's `kept_threads` are for the [sidebar](sidebar.md)'s cleanup.
 - `welcomed` (device) keeps [`app_shell`](app_shell.md)'s welcome screen from showing again.
+- `update_channel` (device) is for the [updater](updater.md). Its default is the channel the build came from, which `init` is told, so `UpdateChannel::default()` isn't always Stable.
 - `window` belongs to [`platform`](platform.md), `workbench` to [`app_shell`](app_shell.md), `tabs` to [`workspace`](workspace.md).
 
 ## Changing things

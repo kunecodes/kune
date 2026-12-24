@@ -52,6 +52,14 @@ impl Release {
     }
 }
 
+// Where a build of this version came from.
+pub fn build_channel(version: &str) -> UpdateChannel {
+    match Version::parse(version) {
+        Ok(version) if !version.pre.is_empty() => UpdateChannel::Preview,
+        _ => UpdateChannel::Stable,
+    }
+}
+
 // The channel's newest version, whether or not it's newer than this one. Releases without an
 // update for this system don't count.
 pub(crate) fn newest(
@@ -130,6 +138,12 @@ mod tests {
         let mut caught_up = releases();
         caught_up.push(release("v0.5.0", false, FILES));
         assert_eq!(found(caught_up, UpdateChannel::Preview).unwrap(), "0.5.0");
+    }
+
+    #[test]
+    fn preview_versions_come_from_preview() {
+        assert_eq!(build_channel("0.5.0-preview.1"), UpdateChannel::Preview);
+        assert_eq!(build_channel("0.5.0"), UpdateChannel::Stable);
     }
 
     #[test]

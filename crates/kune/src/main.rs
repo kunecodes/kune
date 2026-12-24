@@ -52,7 +52,7 @@ fn main() {
             if let Some(instance) = instance {
                 instance.serve(cx);
             }
-            settings::init(cx);
+            settings::init(updater::build_channel(env!("CARGO_PKG_VERSION")), cx);
             let started = identity.and_then(|identity| start_host(identity, cx));
             theme::init(cx);
             ui::init(cx);

@@ -73,8 +73,9 @@ impl Settings for App {
     }
 }
 
-/// Call before anything reads settings.
-pub fn init(cx: &mut App) {
+/// Call before anything reads settings. `channel` is the one this build came from.
+pub fn init(channel: UpdateChannel, cx: &mut App) {
+    let _ = device::BUILD_CHANNEL.set(channel);
     let path = paths::settings_file();
     let stamp = file::stamp(path);
     let (settings, writable) = load::<SyncedSettings>(path);
@@ -323,6 +324,19 @@ mod tests {
                 }
             ]
         );
+    }
+
+    #[test]
+    fn the_update_channel_starts_as_the_builds() {
+        let _ = device::BUILD_CHANNEL.set(UpdateChannel::Preview);
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("device.json");
+        let channel = || load::<DeviceSettings>(&path).0.update_channel;
+        assert_eq!(channel(), UpdateChannel::Preview);
+        fs::write(&path, r#"{ "welcomed": true }"#).unwrap();
+        assert_eq!(channel(), UpdateChannel::Preview);
+        fs::write(&path, r#"{ "update_channel": "stable" }"#).unwrap();
+        assert_eq!(channel(), UpdateChannel::Stable);
     }
 
     #[test]

@@ -1,6 +1,7 @@
 use std::{
     collections::BTreeMap,
     path::{Path, PathBuf},
+    sync::OnceLock,
 };
 
 use gpui::{Bounds, Global, Pixels, point, px, size};
@@ -72,13 +73,21 @@ pub enum WorktreeLocation {
     },
 }
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum UpdateChannel {
-    #[default]
     Stable,
     // Stable's versions too, when they're newer.
     Preview,
+}
+
+// The channel this build came from, set by `init`.
+pub(crate) static BUILD_CHANNEL: OnceLock<UpdateChannel> = OnceLock::new();
+
+impl Default for UpdateChannel {
+    fn default() -> Self {
+        BUILD_CHANNEL.get().copied().unwrap_or(Self::Stable)
+    }
 }
 
 // What terminals on this device run.
