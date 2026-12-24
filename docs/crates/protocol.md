@@ -23,7 +23,7 @@ The wire types shared by hosts, clients and the relay, and the reducer that turn
 `model.rs` by topic:
 
 - Files and git: `HostPath`, `FileRoot`, `DirEntry`, `FileMatch`, `GitHead`, `GitBranch`, `GitChange`, `GitStatus`
-- History: `GitRepository` with its `GitUpstream`, `GitCommit`, `GitRef`, `GitCommitFile`, `GitLines`, `GitTips` (where a list of commits starts)
+- History: `GitRepository` with its `GitUpstream`, `GitCommit`, `GitRef`, `GitCommitFile`, `GitLines`, `GitTips` (where a list of commits starts), `ChangesScope` (what changed files are compared with)
 - Harnesses: `HarnessId`, `HarnessInfo`, `HarnessStatus`, `HarnessAccount`, `HarnessActivity`, `HarnessUsage` with its `UsageLimit`s and `UsageForecast`, `ModelInfo`, `Effort`, `Access`, `RunConfig`, `Skill`, `SkillScope`
 - Projects and threads: `Project`, `ProjectIcon`, `RecentFolder`, `Thread`, `ThreadStatus`, `Hidden`, `ForkedFrom`, `Worktree`, `WorktreeOptions`, `WorktreeBase`, `NewSession`
 - Timeline: `Session`, `EndReason`, `Item`, `ItemStatus`, `ItemKind`, `ToolCall`, `ToolKind`, `Compaction`, `Handoff`, `HandoffReason`, `BackgroundTask`, `BackgroundEnded`, `Goal`, `GoalCheck`, `GoalVerdict`, `Subagent`
@@ -47,6 +47,7 @@ Each gets one `Reply`; the ones without a type below get `Reply::Ok`.
 | Branches | `ListBranches` → `Branches`, `SwitchBranch`, `CreateBranch` |
 | History | `GetRepository` → `Repository` (`None` for a folder that's in none), `ListCommits` → `Commits` (a page of them, or what a `query` finds), `GetCommit` → `Commit` (its message and files), `ReadCommitFile` → `CommitFile` (a file before and after it) |
 | A turn's changes | `GetTurnChanges` → `TurnChanges` (the files), `ReadTurnFile` → `CommitFile` (one before and after the turn). For turns with a `TurnChanged` event |
+| Changed files | `GetChangedFiles` → `ChangedFiles` (the files, and the default branch's name for `ChangesScope::Branch`), `ReadChangedFile` → `CommitFile` (one before and after). Paths are from the repository's top, `prefix` is the root in it |
 | Terminals | `OpenTerminal`, `CloseTerminal`. What's typed and new sizes aren't commands but `ClientMessage`s, see below |
 
 ### Events

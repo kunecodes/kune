@@ -5,8 +5,8 @@ use std::{path::Path, process, time::Duration};
 use common::*;
 use host::{FakeHarness, Host};
 use protocol::{
-    Command, GitCommitFile, GitLines, GitStatus, Project, Reply, Thread, ThreadEvent, ThreadState,
-    TurnChanges, TurnId,
+    ChangesScope, Command, FileRoot, GitCommitFile, GitLines, GitStatus, Project, Reply, Thread,
+    ThreadEvent, ThreadState, TurnChanges, TurnId,
 };
 use tempfile::TempDir;
 
@@ -219,5 +219,119 @@ async fn a_turn_says_what_it_changed() {
     );
     let gone = s.client.request(get(TurnId::generate())).await.unwrap_err();
     assert_eq!(gone.message, "What this turn changed isn’t kept anymore");
+    s.host.shutdown().await;
+}
+
+#[tokio::test]
+async fn files_are_compared_with_the_last_commit_the_branch_and_turns() {
+    let mut s = setup(FakeHarness::new().holding()).await;
+    let git = |args: &[&str]| {
+        let who = ["-c", "user.name=t", "-c", "user.email=t@example.com"];
+        self::git(s.root.path(), &[&who[..], args].concat())
+    };
+    git(&["symbolic-ref", "HEAD", "refs/heads/main"]);
+    git(&["config", "core.autocrlf", "true"]);
+    s.write("a.txt", "one\r\ntwo\r\n");
+    git(&["add", "."]);
+    git(&["commit", "-q", "-m", "one"]);
+    git(&["switch", "-q", "-c", "feature"]);
+    s.write("b.txt", "b\r\n");
+    git(&["add", "."]);
+    git(&["commit", "-q", "-m", "two"]);
+
+    let first = s.send().await;
+    s.started(first).await;
+    s.write("a.txt", "one\r\n2\r\n");
+    s.interrupt(false).await;
+    s.write("c.txt", "user\n");
+    let second = s.send().await;
+    s.started(second).await;
+    s.write("a.txt", "1\r\n2\r\n");
+    s.interrupt(false).await;
+
+    let root = FileRoot {
+        project_id: s.project.id,
+        thread_id: Some(s.thread.id),
+    };
+    let turns = |first, last| ChangesScope::Turns {
+        thread_id: s.thread.id,
+        first,
+        last,
+    };
+    let file = |path: &str, status, added, removed| GitCommitFile {
+        path: path.into(),
+        from: None,
+        status,
+        lines: Some(GitLines { added, removed }),
+    };
+    let new = |path: &str| file(path, GitStatus::New, 1, 0);
+    let edited = |lines| file("a.txt", GitStatus::Modified, lines, lines);
+    let text = |lines: [&str; 2]| Some(format!("{}\n{}\n", lines[0], lines[1]));
+    let old = text(["one", "two"]);
+    for (scope, files, base, before) in [
+        (
+            ChangesScope::Uncommitted,
+            vec![edited(2), new("c.txt")],
+            None,
+            &old,
+        ),
+        (
+            ChangesScope::Branch,
+            vec![edited(2), new("b.txt"), new("c.txt")],
+            Some("main"),
+            &old,
+        ),
+        (
+            turns(second, second),
+            vec![edited(1)],
+            None,
+            &text(["one", "2"]),
+        ),
+        (
+            turns(first, second),
+            vec![edited(2), new("c.txt")],
+            None,
+            &old,
+        ),
+    ] {
+        assert_eq!(
+            s.client
+                .request(Command::GetChangedFiles { root, scope })
+                .await
+                .unwrap(),
+            Reply::ChangedFiles {
+                prefix: String::new(),
+                files,
+                more: false,
+                base: base.map(str::to_owned),
+            },
+            "{scope:?}"
+        );
+        let read = Command::ReadChangedFile {
+            root,
+            scope,
+            path: "a.txt".into(),
+            from: None,
+        };
+        assert_eq!(
+            s.client.request(read).await.unwrap(),
+            Reply::CommitFile {
+                old: before.clone(),
+                new: text(["1", "2"]),
+            },
+            "{scope:?}"
+        );
+    }
+
+    std::fs::remove_file(s.root.path().join("a.txt")).unwrap();
+    let read = |path: &str| Command::ReadChangedFile {
+        root,
+        scope: ChangesScope::Uncommitted,
+        path: path.into(),
+        from: None,
+    };
+    let gone = Reply::CommitFile { old, new: None };
+    assert_eq!(s.client.request(read("a.txt")).await.unwrap(), gone);
+    assert!(s.client.request(read("../a.txt")).await.is_err());
     s.host.shutdown().await;
 }

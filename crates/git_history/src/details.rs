@@ -3,17 +3,17 @@ use std::{collections::HashMap, rc::Rc};
 use client::CommitDetails;
 use diff::{Diff, DiffView};
 use gpui::{
-    AnyElement, App, Context, Hsla, InteractiveElement, IntoElement, ListAlignment, ListState,
+    AnyElement, App, Context, InteractiveElement, IntoElement, ListAlignment, ListState,
     ParentElement, SharedString, StatefulInteractiveElement, Styled, Task, WeakEntity, Window, div,
-    img, list, prelude::FluentBuilder, px,
+    list, prelude::FluentBuilder, px,
 };
-use protocol::{GitCommit, GitCommitFile, GitLines, GitStatus, Timestamp};
+use protocol::{GitCommit, GitCommitFile, GitStatus, Timestamp};
 use settings::Settings;
 use theme::ActiveTheme;
 use ui::{
-    Avatar, Button, ButtonSize, ButtonVariant, Color, CopyButton, DropdownMenu, Icon, IconName,
-    IconSize, Menu, MenuItem, Scrollbar, Spinner, Text, TextSelection, TextSize, Tooltip,
-    TooltipExt, relative_time_long,
+    Avatar, Button, ButtonSize, ButtonVariant, Color, CopyButton, DropdownMenu, IconName, Menu,
+    MenuItem, Scrollbar, Spinner, Text, TextSelection, TextSize, Tooltip, TooltipExt,
+    relative_time_long,
 };
 use workspace::{Mention, OpenFile, Workspace};
 
@@ -22,10 +22,9 @@ use crate::{
         chips, commit_items, copy_item, header, link_item, loading, muted, page, row_menu, short,
         subject,
     },
+    files::{FIRST_LINES, counts, file_row, renamed, total},
     view::{HistoryEvent, HistoryView, Loaded, Page, message},
 };
-
-const FIRST_LINES: usize = 400;
 
 pub(crate) struct Details {
     pub commit: Rc<GitCommit>,
@@ -293,16 +292,7 @@ impl HistoryView {
             (n, false) => format!("{n} files changed"),
             (n, true) => format!("The first {n} files changed"),
         };
-        let lines = found.files.iter().filter_map(|file| file.lines).fold(
-            GitLines {
-                added: 0,
-                removed: 0,
-            },
-            |sum, lines| GitLines {
-                added: sum.added + lines.added,
-                removed: sum.removed + lines.removed,
-            },
-        );
+        let lines = total(&found.files);
         div()
             .w_full()
             .px(px(14.))
@@ -361,71 +351,15 @@ impl HistoryView {
     ) -> AnyElement {
         let hover = cx.theme().colors.hover;
         let open = details.open.get(&ix);
-        let (folder, name) = split(&file.path);
         let id = SharedString::from(format!("{}:{}", details.commit.id, file.path));
         let marked = self.menu_for.as_ref() == Some(&id);
-        let color = match file.status {
-            GitStatus::New => Color::Success,
-            GitStatus::Deleted => Color::Danger,
-            _ => Color::Default,
-        };
-        let renamed = (file.from.as_ref()).map(|from| format!("{from} → {}", file.path));
-        let row = div()
-            .id(("history-file", ix))
+        let row = file_row(("history-file", ix), file, open.is_some(), cx)
             .debug_selector(|| format!("file-{ix}"))
-            .h(px(28.))
-            .w_full()
-            .flex()
-            .items_center()
-            .gap(px(6.))
-            .pl(px(6.))
-            .pr(px(8.))
-            .rounded(px(5.))
-            .cursor_pointer()
-            .hover(move |style| style.bg(hover))
             .when(marked, |row| row.bg(hover))
-            .when_some(renamed.filter(|_| !marked), |row, renamed| {
+            .when_some(renamed(file).filter(|_| !marked), |row, renamed| {
                 row.with_tooltip(Tooltip::new(renamed))
             })
             .on_click(cx.listener(move |this, _, _, cx| this.toggle_file(ix, cx)))
-            .child(
-                Icon::new(match open {
-                    Some(_) => IconName::ChevronDown,
-                    None => IconName::ChevronRight,
-                })
-                .icon_size(IconSize::XSmall)
-                .color(Color::Muted),
-            )
-            .child(
-                img(assets::file_icon(name, false))
-                    .size(px(16.))
-                    .flex_none(),
-            )
-            .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .flex()
-                    .items_center()
-                    .gap(px(6.))
-                    .child(
-                        div().flex_none().max_w_full().child(
-                            Text::new(name.to_owned())
-                                .size(TextSize::Small)
-                                .color(color)
-                                .strikethrough(file.status == GitStatus::Deleted)
-                                .truncate(true),
-                        ),
-                    )
-                    .child(
-                        div().min_w_0().child(
-                            Text::new(folder.to_owned())
-                                .size(TextSize::XSmall)
-                                .color(Color::Muted)
-                                .truncate(true),
-                        ),
-                    ),
-            )
             .children(file.lines.map(|lines| counts(lines, cx)));
         let row = {
             let file = file.clone();
@@ -550,22 +484,4 @@ fn file_items(
         })
         .separator()
         .item(copy_item("Copy path", file.path.clone()))
-}
-
-fn split(path: &str) -> (&str, &str) {
-    path.rsplit_once('/').unwrap_or(("", path))
-}
-
-fn counts(lines: GitLines, cx: &App) -> impl IntoElement + use<> {
-    let syntax = &cx.theme().syntax;
-    let count = |sign: &str, n: u32, color: Hsla| {
-        (n > 0).then(|| div().text_color(color).child(format!("{sign}{n}")))
-    };
-    div()
-        .flex_none()
-        .flex()
-        .gap(px(5.))
-        .text_size(TextSize::XSmall.px())
-        .children(count("+", lines.added, syntax.inserted))
-        .children(count("−", lines.removed, syntax.deleted))
 }

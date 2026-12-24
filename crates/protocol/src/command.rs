@@ -3,10 +3,10 @@ use serde::{Deserialize, Serialize};
 use crate::{
     ids::{ApprovalId, ItemId, ProjectId, TerminalId, ThreadId, TurnId},
     model::{
-        ApprovalDecision, Attachment, ContentBlock, DirEntry, FileMatch, FileRoot, ForkedFrom,
-        GitBranch, GitChange, GitCommit, GitCommitFile, GitHead, GitRepository, GitTips, HarnessId,
-        HarnessInfo, Hidden, HostPath, NewSession, Project, ProjectIcon, RecentFolder, RunConfig,
-        Secret, Skill, Thread, WorktreeOptions,
+        ApprovalDecision, Attachment, ChangesScope, ContentBlock, DirEntry, FileMatch, FileRoot,
+        ForkedFrom, GitBranch, GitChange, GitCommit, GitCommitFile, GitHead, GitRepository,
+        GitTips, HarnessId, HarnessInfo, Hidden, HostPath, NewSession, Project, ProjectIcon,
+        RecentFolder, RunConfig, Secret, Skill, Thread, WorktreeOptions,
     },
     terminal::TerminalSize,
 };
@@ -332,6 +332,19 @@ pub enum Command {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         from: Option<String>,
     },
+    // Added in 0.53. The files that differ from what `scope` says.
+    GetChangedFiles {
+        root: FileRoot,
+        scope: ChangesScope,
+    },
+    // Added in 0.53. One of those, before and after: a `Reply::CommitFile`.
+    ReadChangedFile {
+        root: FileRoot,
+        scope: ChangesScope,
+        path: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        from: Option<String>,
+    },
     // Files whose relative path has every word of `query`, best first, up to 500.
     SearchFiles {
         root: FileRoot,
@@ -515,6 +528,17 @@ pub enum Reply {
         // Only the first 2,000.
         files: Vec<GitCommitFile>,
         more: bool,
+    },
+    // Added in 0.53.
+    ChangedFiles {
+        // The project's folder in the repository, as `GitRepository` has it.
+        prefix: String,
+        // Only the first 2,000.
+        files: Vec<GitCommitFile>,
+        more: bool,
+        // The branch they're compared with, for `ChangesScope::Branch`.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        base: Option<String>,
     },
     // Added in 0.51. `None` where there's no such file, or what's there isn't text or too large.
     CommitFile {

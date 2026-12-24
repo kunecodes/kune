@@ -46,6 +46,7 @@ actions!(
         ReopenTab,
         ShowThreads,
         ShowWelcome,
+        ToggleChanges,
         ToggleCommandPalette,
         ToggleLeftSidebar,
         ToggleFileTree,
@@ -156,6 +157,11 @@ pub fn init(cx: &mut App) {
                 .keywords("toggle shell console command line powershell bash")
                 .group("Workbench")
                 .default_keys("ctrl-`"),
+            command("Changes", ToggleChanges)
+                .description("Goes to the files that changed, or hides them")
+                .keywords("toggle git diff review uncommitted turn branch")
+                .group("Workbench")
+                .default_keys("secondary-shift-d"),
             command("Git history", ToggleHistory)
                 .description("Goes to the project’s commits, or hides them")
                 .keywords("toggle log commits branches github graph changes repository")

@@ -237,6 +237,18 @@ pub(crate) fn committed_text(bytes: &[u8]) -> Option<String> {
     }
 }
 
+// What `read` gives as its text, or `None` where there's no such file.
+pub(crate) fn text(root: &Path, path: &str) -> Result<Option<String>, HostError> {
+    // Git has where a link leads, not what's there.
+    if !fs::symlink_metadata(join(root, path)?).is_ok_and(|metadata| metadata.is_file()) {
+        return Ok(None);
+    }
+    match read(root, path)? {
+        Reply::File { text, .. } => Ok(text),
+        _ => Ok(None),
+    }
+}
+
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum Encoding {
     Utf8,

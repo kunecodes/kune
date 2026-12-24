@@ -30,7 +30,8 @@ Paths are under `crates/host/src`.
 - `terminals.rs`: `Terminals`, the shells open in terminals; `Log`, the output kept for reconnecting; `Shell`, the one to run, and `command`, how each is started and its environment.
 - `files.rs`: `root` (a `FileRoot` to its folder), the file commands (`list`, `read`, `write`, `committed`, `changes`, `search`, `find`, `create`, `rename`, `trash`), and `Watch` for the files stream.
 - `branches.rs`: `list`, `switch` (also creates), and `HeadWatch` for the git stream. It watches `HEAD.lock` too: a commit doesn't change HEAD itself.
-- `checkpoints.rs`: `Checkpoints`, a thread's files before and after each turn; `changes` and `file`, what differs between the two; `remove`, for a removed project's.
+- `checkpoints.rs`: `Checkpoints`, a thread's files before and after each turn; `changes` and `file`, what differs between the start of one turn and the end of the same or a later one; `remove`, for a removed project's.
+- `changes.rs`: what differs from a `ChangesScope`: `list` the files, `file` one's text before and now. The scopes with turns go to `checkpoints.rs`, the others compare the working files with a commit. `of_turn` answers `GetTurnChanges`.
 - `history.rs`: a repository's `repository`, `commits`, `details` of one, and a `file` before and after it, each with its limit. A folder that's in no repository is no error for `repository`.
 - `worktrees.rs`: `WorktreeConfig`, `WorktreeLocation`; `create`, `undo`, `ensure`, `remove_archived`, `remove_all`, `rename`.
 - `attachments.rs`: files in `attachments_dir`: `store` (an upload), `keep` (bytes the host has), `read`, `exists`, `media_type`.
@@ -129,7 +130,7 @@ Every turn in a git repository has two trees in it: `refs/kune/checkpoints/<thre
 1. `send_message` takes one right before the message goes out (`before_message`), and `on_output` keeps it as the start once `TurnStarted` names the turn (`start`). A turn the agent starts by itself gets one taken then.
 2. `TurnCompleted` takes the end (`end`) before the event goes out, so a client that sees a turn end finds both. `end` also compares them, and `end_checkpoints` records `TurnChanged` if files differ. A session that ends during a turn does the same in `end_session`.
 3. `forget` drops a withdrawn turn's. `RemoveProject` drops those of all its threads.
-4. `GetTurnChanges` and `ReadTurnFile` read them (`changes`, `file`) from the project's folder, since a thread's worktree may be gone and all worktrees share refs.
+4. `GetTurnChanges`, `ReadTurnFile`, and `GetChangedFiles` and `ReadChangedFile` with `ChangesScope::Turns` read them (`changes`, `file`) from the project's folder, since a thread's worktree may be gone and all worktrees share refs.
 
 They are of the whole repository, so a turn's changes include what the user or another agent did in the same folder meanwhile.
 

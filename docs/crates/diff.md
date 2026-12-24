@@ -17,6 +17,7 @@ One file's changes: worked out with `similar`, highlighted, and drawn as a singl
 - A short diff is highlighted as it's made. A longer one starts out plain: the caller runs `take_highlighting` on a background thread and hands the result to `set_highlights` (`ThreadView::make_diffs`).
 - Each side is highlighted whole with `markdown::highlight_code`, then cut into lines, so strings and comments spanning lines keep their color.
 - `DiffView::max_lines` and `on_show_all` are controlled: the caller remembers whether all of it shows (`ThreadView::show_whole_diff`).
+- `DiffView::on_add_line` puts a `+` on the line under the pointer (`with_add`), for lines that are in the new file and have a number.
 
 ## Changing things
 

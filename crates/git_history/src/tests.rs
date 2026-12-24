@@ -1,3 +1,5 @@
+mod changes;
+
 use std::{cell::Cell, fs, path::Path, rc::Rc, sync::Arc, time::Duration};
 
 use client::{
@@ -9,7 +11,7 @@ use gpui::{
     Entity, Modifiers, MouseButton, TestAppContext, VisualTestContext, WindowHandle, point, px,
     size,
 };
-use host::{Host, HostConfig};
+use host::{FakeHarness, Host, HostConfig};
 use identity::Identity;
 use protocol::GitTips;
 use settings::{DeviceSettings, SyncedSettings};
@@ -28,6 +30,14 @@ impl Transport for InProcess {
         let host::Connection { tx, rx } = self.0.connect();
         futures::future::ready(Ok(Connection { tx, rx })).boxed()
     }
+}
+
+struct Started {
+    dir: TempDir,
+    folder: TempDir,
+    client: Client,
+    project: ProjectRef,
+    host: Arc<Host>,
 }
 
 struct Setup {
@@ -55,11 +65,8 @@ fn commit(folder: &Path, file: &str, text: &str, message: &str) {
     git(folder, &["commit", "-q", "-m", message]);
 }
 
-// Shows the only project, whose folder is made by `make`.
-async fn setup(
-    make: impl FnOnce(&Path),
-    cx: &mut TestAppContext,
-) -> (Setup, &mut VisualTestContext) {
+// A host with one project, whose folder is made by `make`.
+async fn start(make: impl FnOnce(&Path), cx: &mut TestAppContext) -> Started {
     // The host answers from its own threads.
     cx.executor().allow_parking();
     let dir = tempfile::tempdir().unwrap();
@@ -76,7 +83,8 @@ async fn setup(
         name: "test host".into(),
         local: true,
     };
-    let config = HostConfig::new(identity, dir.path().join("host.db"));
+    let config =
+        HostConfig::new(identity, dir.path().join("host.db")).harness(FakeHarness::new().holding());
     let host = Arc::new(Host::start(config).unwrap());
     cx.update(|cx| {
         settings::init_in_memory(SyncedSettings::default(), DeviceSettings::default(), cx);
@@ -93,6 +101,22 @@ async fn setup(
     let path = folder.path().to_str().unwrap().into();
     let project = cx.update(|cx| client.create_project(path, None, cx));
     let project = client.project_ref(project.await.unwrap().id);
+    Started {
+        dir,
+        folder,
+        client,
+        project,
+        host,
+    }
+}
+
+// Shows the only project.
+async fn setup(
+    make: impl FnOnce(&Path),
+    cx: &mut TestAppContext,
+) -> (Setup, &mut VisualTestContext) {
+    let started = start(make, cx).await;
+    let project = started.project;
     let window: WindowHandle<HistoryView> = cx.add_window(|window, cx| {
         Workspace::init(window, cx);
         HistoryView::new(window, cx)
@@ -105,11 +129,11 @@ async fn setup(
         view.pick(Some(project), window, cx);
     });
     let setup = Setup {
-        _dir: dir,
-        folder,
+        _dir: started.dir,
+        folder: started.folder,
         project,
         view,
-        _host: host,
+        _host: started.host,
     };
     (setup, cx)
 }

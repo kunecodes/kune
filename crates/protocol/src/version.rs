@@ -13,7 +13,7 @@ pub struct ProtocolVersion {
 impl ProtocolVersion {
     pub const CURRENT: Self = Self {
         major: 0,
-        minor: 52,
+        minor: 53,
     };
 
     /// Minor versions only add things the other side can ignore, so only majors must match.

@@ -147,6 +147,13 @@ Kune's own tools ask the same way with no harness involved: `host/src/mcp_backen
 2. `git_history/src/view.rs: load` → `Client::repository`, `list_branches` and `list_commits` → `host/src/history.rs` → `git/src/log.rs`, which runs `git log`.
 3. A click on a commit → `git_history/src/details.rs: open_commit` → `Client::commit_details`, and a click on a file in it → `Client::read_commit_file`, both sides of its diff.
 
+### Looking at what changed
+
+1. The Changes tab (`app_shell/src/right_sidebar.rs: active_changes`) is a `ChangesView`, which follows the active tab's folder and thread.
+2. `git_history/src/changes.rs: load_if_stale` → `Client::changed_files` with a `ChangesScope` → `host/src/changes.rs: list` → `git/src/changes.rs` for the files as they are now, or `host/src/checkpoints.rs` for turns.
+3. Drawing a file that's open → `read_if_stale` → `Client::read_changed_file`, both sides of its diff.
+4. `FileWatch` and `GitWatch` say when it may be different by now, and it loads again if it's on screen.
+
 ### Adding a file to the chat
 
 1. The file viewer's right-click menu or shortcut emits `FileViewEvent::AddToChat` with the selected lines → `RightSidebar` passes it on as a `Mention` → `app_shell/src/workbench.rs` makes room for the chat if the sidebar is maximized → `Workspace::mention`. The file tree's Add to Chat calls that directly.

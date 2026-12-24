@@ -22,8 +22,8 @@ use crate::{
     ActivateLastTab, ActivateTab1, ActivateTab2, ActivateTab3, ActivateTab4, ActivateTab5,
     ActivateTab6, ActivateTab7, ActivateTab8, AddProject, CONTEXT, Category, CloseTab, GoBack,
     GoForward, NewThread, NextTab, PanelKind, PreviousTab, ReopenTab, ShowThreads, ShowWelcome,
-    ToggleCommandPalette, ToggleFileTree, ToggleHistory, ToggleLeftSidebar, ToggleRightSidebar,
-    ToggleRightSidebarMaximized, ToggleSettings, ToggleTerminal,
+    ToggleChanges, ToggleCommandPalette, ToggleFileTree, ToggleHistory, ToggleLeftSidebar,
+    ToggleRightSidebar, ToggleRightSidebarMaximized, ToggleSettings, ToggleTerminal,
     approval::approval_dialog,
     connection::ConnectionToast,
     layout::Panel,
@@ -465,6 +465,10 @@ impl AppShell {
         self.toggle_tab(PanelKind::Terminal, window, cx);
     }
 
+    fn toggle_changes(&mut self, _: &ToggleChanges, window: &mut Window, cx: &mut Context<Self>) {
+        self.toggle_tab(PanelKind::Changes, window, cx);
+    }
+
     fn toggle_history(&mut self, _: &ToggleHistory, window: &mut Window, cx: &mut Context<Self>) {
         self.toggle_tab(PanelKind::History, window, cx);
     }
@@ -599,6 +603,7 @@ impl Render for AppShell {
             .on_action(cx.listener(Self::toggle_left_sidebar))
             .on_action(cx.listener(Self::toggle_right_sidebar))
             .on_action(cx.listener(Self::toggle_terminal))
+            .on_action(cx.listener(Self::toggle_changes))
             .on_action(cx.listener(Self::toggle_history))
             .on_action(cx.listener(Self::toggle_right_sidebar_maximized))
             .on_action(cx.listener(Self::toggle_settings))

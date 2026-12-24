@@ -21,16 +21,16 @@ pub use ids::{
 pub use message::{ClientMessage, HostMessage, Stream};
 pub use model::{
     Access, ActionDetail, ActionRequest, Approval, ApprovalDecision, Attachment, AttachmentKind,
-    BackgroundEnded, BackgroundTask, Compaction, CompactionTrigger, ContentBlock, ContextUsage,
-    DEFAULT_THREAD_TITLE, DirEntry, Effort, EndReason, FileMatch, FileRoot, ForkedFrom, GitBranch,
-    GitChange, GitCommit, GitCommitFile, GitHead, GitLines, GitRef, GitRefKind, GitRepository,
-    GitStatus, GitTips, GitUpstream, Goal, GoalCheck, GoalVerdict, Handoff, HandoffReason,
-    HarnessAccount, HarnessActivity, HarnessId, HarnessInfo, HarnessStatus, HarnessUsage, Hidden,
-    HostPath, Item, ItemKind, ItemStatus, LineRange, MAX_ATTACHMENT, MAX_FILE_TEXT, ModelInfo,
-    NewSession, Project, ProjectIcon, Question, QuestionOption, RecentFolder, RunConfig, Secret,
-    SecretRequest, Session, Skill, SkillScope, Subagent, Thread, ThreadStatus, ToolCall, ToolKind,
-    TurnChanges, TurnOutcome, Usage, UsageForecast, UsageLimit, Worktree, WorktreeBase,
-    WorktreeOptions, file_mention, same_model, secret_name,
+    BackgroundEnded, BackgroundTask, ChangesScope, Compaction, CompactionTrigger, ContentBlock,
+    ContextUsage, DEFAULT_THREAD_TITLE, DirEntry, Effort, EndReason, FileMatch, FileRoot,
+    ForkedFrom, GitBranch, GitChange, GitCommit, GitCommitFile, GitHead, GitLines, GitRef,
+    GitRefKind, GitRepository, GitStatus, GitTips, GitUpstream, Goal, GoalCheck, GoalVerdict,
+    Handoff, HandoffReason, HarnessAccount, HarnessActivity, HarnessId, HarnessInfo, HarnessStatus,
+    HarnessUsage, Hidden, HostPath, Item, ItemKind, ItemStatus, LineRange, MAX_ATTACHMENT,
+    MAX_FILE_TEXT, ModelInfo, NewSession, Project, ProjectIcon, Question, QuestionOption,
+    RecentFolder, RunConfig, Secret, SecretRequest, Session, Skill, SkillScope, Subagent, Thread,
+    ThreadStatus, ToolCall, ToolKind, TurnChanges, TurnOutcome, Usage, UsageForecast, UsageLimit,
+    Worktree, WorktreeBase, WorktreeOptions, file_mention, same_model, secret_name,
 };
 pub use state::{ActiveTurn, Gap, HostState, SubagentState, Suggestion, ThreadState};
 pub use terminal::{TerminalData, TerminalSize};

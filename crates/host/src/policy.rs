@@ -73,6 +73,8 @@ pub(crate) fn check(caller: Caller, command: &Command) -> Result<(), HostError> 
         | Command::ReadCommitFile { .. }
         | Command::GetTurnChanges { .. }
         | Command::ReadTurnFile { .. }
+        | Command::GetChangedFiles { .. }
+        | Command::ReadChangedFile { .. }
         | Command::WriteFile { .. }
         | Command::SearchFiles { .. }
         | Command::FindFiles { .. }
@@ -93,8 +95,9 @@ pub(crate) fn check(caller: Caller, command: &Command) -> Result<(), HostError> 
 #[cfg(test)]
 mod tests {
     use protocol::{
-        ApprovalDecision, ApprovalId, ErrorCode, FileRoot, ForkedFrom, GitTips, HarnessId,
-        HostPath, ItemId, ProjectId, RunConfig, Secret, TerminalId, TerminalSize, ThreadId, TurnId,
+        ApprovalDecision, ApprovalId, ChangesScope, ErrorCode, FileRoot, ForkedFrom, GitTips,
+        HarnessId, HostPath, ItemId, ProjectId, RunConfig, Secret, TerminalId, TerminalSize,
+        ThreadId, TurnId,
     };
 
     use super::*;
@@ -306,6 +309,16 @@ mod tests {
             Command::ReadTurnFile {
                 thread_id,
                 turn_id: TurnId::generate(),
+                path: "lib.rs".into(),
+                from: None,
+            },
+            Command::GetChangedFiles {
+                root,
+                scope: ChangesScope::Branch,
+            },
+            Command::ReadChangedFile {
+                root,
+                scope: ChangesScope::Uncommitted,
                 path: "lib.rs".into(),
                 from: None,
             },

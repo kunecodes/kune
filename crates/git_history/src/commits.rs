@@ -376,7 +376,7 @@ pub(crate) fn distance(id: impl Into<SharedString>, upstream: GitUpstream) -> An
         .into_any_element()
 }
 
-fn picker(
+pub(crate) fn picker(
     id: &'static str,
     icon: AnyElement,
     label: SharedString,

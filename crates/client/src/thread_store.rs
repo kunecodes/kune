@@ -123,6 +123,16 @@ impl ThreadStore {
         &self.state.changes
     }
 
+    // The first and the last of those.
+    pub fn changed_turns(&self) -> Option<[TurnId; 2]> {
+        let changed = |item: &Item| {
+            item.turn_id
+                .filter(|turn| self.changes().contains_key(turn))
+        };
+        let first = self.items().iter().find_map(changed)?;
+        Some([first, self.items().iter().rev().find_map(changed)?])
+    }
+
     // The turn's message, if it's the last turn and the agent has shown nothing for it yet.
     pub fn unanswered(&self, turn_id: TurnId) -> Option<&Item> {
         self.state.unanswered(turn_id)

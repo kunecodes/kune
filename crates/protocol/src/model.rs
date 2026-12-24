@@ -233,6 +233,25 @@ pub enum GitTips {
     Unknown,
 }
 
+// Added in 0.53. What a root's files are compared with.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum ChangesScope {
+    // The last commit.
+    Uncommitted,
+    // Where the branch started from the default one, uncommitted changes included.
+    Branch,
+    // Not as they are now: from the start of a thread's turn to the end of the same or a later one.
+    // Both need a `TurnChanged`.
+    Turns {
+        thread_id: ThreadId,
+        first: TurnId,
+        last: TurnId,
+    },
+    #[serde(other)]
+    Unknown,
+}
+
 pub const DEFAULT_THREAD_TITLE: &str = "New thread";
 
 /// A string, not an enum, so a newer host can offer harnesses an older client doesn't know.

@@ -61,7 +61,7 @@ impl Checkpoints {
         if !self.keep(turn, "end", &end).await || start == end {
             return None;
         }
-        let names = names(self.thread_id, turn);
+        let names = names(self.thread_id, [turn, turn]);
         let compared = git::snapshot_changes(&self.folder, both(&names));
         let files = match tokio::time::timeout(LIMIT, compared).await {
             Ok(Ok(files)) => files,
@@ -125,47 +125,51 @@ impl Checkpoints {
     }
 }
 
-// As `keep` names them.
-fn names(thread_id: ThreadId, turn: TurnId) -> [String; 2] {
-    ["start", "end"].map(|which| format!("{thread_id}/{turn}/{which}"))
+// As `keep` names them: the start of the first turn and the end of the last.
+fn names(thread_id: ThreadId, [first, last]: [TurnId; 2]) -> [String; 2] {
+    [
+        format!("{thread_id}/{first}/start"),
+        format!("{thread_id}/{last}/end"),
+    ]
 }
 
 fn both([start, end]: &[String; 2]) -> [&str; 2] {
     [start, end]
 }
 
+// What the thread's files were changed by from the one turn to the other, and the project's place in
+// the repository.
 pub(crate) async fn changes(
     core: &Shared,
     thread_id: ThreadId,
-    turn: TurnId,
-) -> Result<Reply, HostError> {
+    turns: [TurnId; 2],
+) -> Result<(String, Vec<git::CommitFile>), HostError> {
     let root = root(core, thread_id).await?;
-    let found = git::snapshot_changes(&root, both(&names(thread_id, turn))).await;
+    let found = git::snapshot_changes(&root, both(&names(thread_id, turns))).await;
     let found = found.map_err(|error| match error {
         git::GitError::Failed { .. } => {
             tracing::info!(%thread_id, %error, "no checkpoints to compare");
-            HostError::NotFound("What this turn changed isn’t kept anymore".into())
+            let what = match turns {
+                [first, last] if first == last => "What this turn changed",
+                _ => "What this chat changed",
+            };
+            HostError::NotFound(format!("{what} isn’t kept anymore"))
         }
         error => refused(error),
     })?;
     let prefix = git::run(&root, &["rev-parse", "--show-prefix"]).await;
-    let (files, more) = history::changed(found);
-    Ok(Reply::TurnChanges {
-        prefix: prefix.map_err(refused)?,
-        files,
-        more,
-    })
+    Ok((prefix.map_err(refused)?, found))
 }
 
 pub(crate) async fn file(
     core: &Shared,
     thread_id: ThreadId,
-    turn: TurnId,
+    turns: [TurnId; 2],
     path: &str,
     from: Option<&str>,
 ) -> Result<Reply, HostError> {
     let root = root(core, thread_id).await?;
-    let names = names(thread_id, turn);
+    let names = names(thread_id, turns);
     history::sides(git::file_in_snapshots(&root, both(&names), path, from).await)
 }
 

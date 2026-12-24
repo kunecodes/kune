@@ -1,3 +1,4 @@
+mod changes;
 mod log;
 mod snapshot;
 mod worktree;
@@ -10,6 +11,7 @@ use std::{
 
 use tokio::{io::AsyncWriteExt, process::Command};
 
+pub use changes::{Base, base, changes_since, file_at};
 pub use log::{
     Commit, CommitFile, Ref, RefKind, Repository, Tips, commit, file_in_commit, log, repository,
     search_log,
@@ -30,8 +32,8 @@ pub enum GitError {
     BranchName(String),
     #[error("{0:?} isn't a commit's ID")]
     CommitId(String),
-    #[error("couldn't make a copy of the index")]
-    Index(#[source] io::Error),
+    #[error("couldn't read or copy the repository's files")]
+    Files(#[source] io::Error),
 }
 
 impl GitError {
@@ -178,6 +180,14 @@ async fn run_with(
         });
     }
     Ok(output.stdout)
+}
+
+async fn blocking<R: Send + 'static>(
+    f: impl FnOnce() -> io::Result<R> + Send + 'static,
+) -> Result<R, GitError> {
+    let done = tokio::task::spawn_blocking(f).await;
+    done.unwrap_or_else(|error| Err(io::Error::other(error)))
+        .map_err(GitError::Files)
 }
 
 /// Fails with `Failed` if `path` isn't inside a work tree.

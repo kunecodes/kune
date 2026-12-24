@@ -1,5 +1,7 @@
+mod changes;
 mod commits;
 mod details;
+mod files;
 mod graph;
 mod links;
 mod repositories;
@@ -7,4 +9,5 @@ mod repositories;
 mod tests;
 mod view;
 
+pub use changes::ChangesView;
 pub use view::{Ask, HistoryEvent, HistoryView};

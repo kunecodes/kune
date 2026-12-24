@@ -10,7 +10,7 @@ use tokio::task::JoinSet;
 use crate::{
     HostError, attachments,
     branches::{self, Target},
-    checkpoints, files,
+    changes, checkpoints, files,
     harness::GenerateOptions,
     history, images, project_icon, providers, recent_folders,
     secrets::MAX_SECRET,
@@ -367,14 +367,24 @@ pub(crate) async fn handle(core: &Shared, command: Command) -> Result<Reply, Hos
             history::file(&root, &id, &path, from.as_deref()).await
         }
         Command::GetTurnChanges { thread_id, turn_id } => {
-            checkpoints::changes(core, thread_id, turn_id).await
+            changes::of_turn(core, thread_id, turn_id).await
         }
         Command::ReadTurnFile {
             thread_id,
             turn_id,
             path,
             from,
-        } => checkpoints::file(core, thread_id, turn_id, &path, from.as_deref()).await,
+        } => {
+            let turns = [turn_id, turn_id];
+            checkpoints::file(core, thread_id, turns, &path, from.as_deref()).await
+        }
+        Command::GetChangedFiles { root, scope } => changes::list(core, root, scope).await,
+        Command::ReadChangedFile {
+            root,
+            scope,
+            path,
+            from,
+        } => changes::file(core, root, scope, path, from.as_deref()).await,
         Command::SearchFiles {
             root,
             query,

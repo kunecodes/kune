@@ -5,7 +5,7 @@ use std::{
 };
 
 use crate::{
-    CommitFile, GitError, git_dir,
+    CommitFile, GitError, blocking, git_dir,
     log::{blob, files},
     run, run_raw, run_with, toplevel,
 };
@@ -154,14 +154,6 @@ fn small_files(root: &Path, listed: &[u8]) -> Vec<u8> {
         }
     }
     small
-}
-
-async fn blocking<R: Send + 'static>(
-    f: impl FnOnce() -> io::Result<R> + Send + 'static,
-) -> Result<R, GitError> {
-    let done = tokio::task::spawn_blocking(f).await;
-    done.unwrap_or_else(|error| Err(io::Error::other(error)))
-        .map_err(GitError::Index)
 }
 
 #[cfg(test)]

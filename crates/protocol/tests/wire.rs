@@ -242,7 +242,7 @@ fn golden_client_messages() {
         },
         json!({
             "type": "hello",
-            "version": { "major": 0, "minor": 52 },
+            "version": { "major": 0, "minor": 53 },
             "device_id": ID_1,
             "client_name": "MacBook",
             "client_version": "0.1.0",
@@ -661,6 +661,55 @@ fn golden_client_messages() {
             "more": false,
         }),
     );
+    let root = FileRoot {
+        project_id: PROJECT,
+        thread_id: None,
+    };
+    golden(
+        Command::GetChangedFiles {
+            root,
+            scope: ChangesScope::Turns {
+                thread_id: THREAD,
+                first: TurnId::from_uuid(uuid(2)),
+                last: TurnId::from_uuid(uuid(3)),
+            },
+        },
+        json!({
+            "type": "get_changed_files",
+            "root": { "project_id": ID_2 },
+            "scope": { "type": "turns", "thread_id": ID_1, "first": ID_2, "last": ID_3 },
+        }),
+    );
+    golden(
+        Command::ReadChangedFile {
+            root,
+            scope: ChangesScope::Uncommitted,
+            path: "new.rs".into(),
+            from: Some("old.rs".into()),
+        },
+        json!({
+            "type": "read_changed_file",
+            "root": { "project_id": ID_2 },
+            "scope": { "type": "uncommitted" },
+            "path": "new.rs",
+            "from": "old.rs",
+        }),
+    );
+    golden(
+        Reply::ChangedFiles {
+            prefix: "app/".into(),
+            files: Vec::new(),
+            more: false,
+            base: Some("origin/main".into()),
+        },
+        json!({
+            "type": "changed_files",
+            "prefix": "app/",
+            "files": [],
+            "more": false,
+            "base": "origin/main",
+        }),
+    );
     golden(
         Command::FindFiles {
             root: FileRoot {
@@ -869,7 +918,7 @@ fn golden_host_messages() {
         },
         json!({
             "type": "welcome",
-            "version": { "major": 0, "minor": 52 },
+            "version": { "major": 0, "minor": 53 },
             "host_id": ID_2,
             "host_name": "Studio",
             "host_version": "0.1.0",
@@ -2455,6 +2504,8 @@ fn unknown_variants_decode_instead_of_failing() {
     assert_eq!(kind, GitRefKind::Unknown);
     let tips: GitTips = serde_json::from_value(json!({ "type": "tag", "name": "v1" })).unwrap();
     assert_eq!(tips, GitTips::Unknown);
+    let scope: ChangesScope = serde_json::from_value(json!({ "type": "staged" })).unwrap();
+    assert_eq!(scope, ChangesScope::Unknown);
 
     let command: ClientMessage = serde_json::from_value(json!({
         "type": "request",

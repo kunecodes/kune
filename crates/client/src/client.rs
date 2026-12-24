@@ -10,9 +10,9 @@ use futures::{
 };
 use gpui::{App, AppContext, AsyncApp, Entity, Image, ImageFormat, Task, WeakEntity};
 use protocol::{
-    ApprovalDecision, ApprovalId, Attachment, ClientMessage, Command, ContentBlock, DeviceId,
-    DirEntry, ErrorCode, FileRoot, ForkedFrom, GitChange, GitCommitFile, GitRepository, GitTips,
-    HarnessId, HarnessInfo, Hidden, HostMessage, HostPath, ItemId, NewSession, Project,
+    ApprovalDecision, ApprovalId, Attachment, ChangesScope, ClientMessage, Command, ContentBlock,
+    DeviceId, DirEntry, ErrorCode, FileRoot, ForkedFrom, GitChange, GitCommitFile, GitRepository,
+    GitTips, HarnessId, HarnessInfo, Hidden, HostMessage, HostPath, ItemId, NewSession, Project,
     ProjectIcon, ProjectId, ProtocolError, ProtocolVersion, RecentFolder, Reply, RequestId,
     RunConfig, Secret, Seq, Skill, Stream, TerminalId, TerminalSize, Thread, ThreadId, TurnId,
     WorktreeOptions,
@@ -925,6 +925,7 @@ impl Client {
                 prefix,
                 files,
                 more,
+                base: None,
             }),
             _ => None,
         })
@@ -941,6 +942,50 @@ impl Client {
         let command = Command::ReadTurnFile {
             thread_id,
             turn_id,
+            path: file.path.clone(),
+            from: file.from.clone(),
+        };
+        self.request_as(command, cx, |reply| match reply {
+            Reply::CommitFile { old, new } => Some([old, new]),
+            _ => None,
+        })
+    }
+
+    // The files that differ, by what they're compared with.
+    pub fn changed_files(
+        &self,
+        root: FileRoot,
+        scope: ChangesScope,
+        cx: &App,
+    ) -> Task<Result<ChangedFiles, ClientError>> {
+        let command = Command::GetChangedFiles { root, scope };
+        self.request_as(command, cx, |reply| match reply {
+            Reply::ChangedFiles {
+                prefix,
+                files,
+                more,
+                base,
+            } => Some(ChangedFiles {
+                prefix,
+                files,
+                more,
+                base,
+            }),
+            _ => None,
+        })
+    }
+
+    // The file's text before and after; see `Reply::CommitFile`.
+    pub fn read_changed_file(
+        &self,
+        root: FileRoot,
+        scope: ChangesScope,
+        file: &GitCommitFile,
+        cx: &App,
+    ) -> Task<Result<[Option<String>; 2], ClientError>> {
+        let command = Command::ReadChangedFile {
+            root,
+            scope,
             path: file.path.clone(),
             from: file.from.clone(),
         };

@@ -15,7 +15,7 @@ App:
 - `thread_view`: a thread's timeline and composer
 - `terminal`: a shell's screen and input
 - `file_view`: a file's text, to read and edit, or its picture
-- `git_history`: repositories' commits, as a graph and one by one
+- `git_history`: repositories' commits, as a graph and one by one; the files changed since a commit or by a chat
 - `settings_ui`: the settings dialog
 - `command_palette`: search over chats, projects and commands
 - `model_picker`, `project_picker`: pickers
@@ -57,7 +57,7 @@ Base: `settings`, `paths`, `logging`.
 
 ## Assets
 
-- Icons are [Solar](https://icon-sets.iconify.design/solar/) SVGs. Add only ones you use: `bun scripts/icon.ts [--flip] <icon>[=<file-name>]`. Our own: `spinner`, `tab`, `kune`, `worktree`, `sidebar-*-filled`; brand marks: `claude`, `openai`, `github`.
+- Icons are [Solar](https://icon-sets.iconify.design/solar/) SVGs. Add only ones you use: `bun scripts/icon.ts [--flip] <icon>[=<file-name>]`. Our own: `spinner`, `tab`, `kune`, `worktree`, `changes`, `chevrons-down-up`, `sidebar-*-filled`; brand marks: `claude`, `openai`, `github`.
 - Sounds are made by `bun scripts/sounds.ts`; change them there, not the files.
 
 ## Docs
