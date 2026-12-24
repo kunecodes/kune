@@ -4,14 +4,14 @@ use client::{ChangedFiles, Client, ClientError, FilePlace};
 use diff::{Diff, DiffView};
 use gpui::{
     AnyElement, Context, ElementId, InteractiveElement, IntoElement, ParentElement, Pixels,
-    SharedString, StatefulInteractiveElement, Styled, Task, Transformation, div, img,
+    SharedString, StatefulInteractiveElement, Styled, Task, Transformation, div,
     prelude::FluentBuilder, px, radians,
 };
 use protocol::{GitCommitFile, GitStatus, TurnChanges, TurnId};
 use theme::ActiveTheme;
 use ui::{
-    Button, ButtonSize, ButtonVariant, Color, Icon, IconName, IconSize, Spinner, Text, TextSize,
-    Tooltip, TooltipExt, keep_press,
+    Button, ButtonSize, ButtonVariant, Color, FileIcon, Icon, IconName, IconSize, Spinner, Text,
+    TextSize, Tooltip, TooltipExt, keep_press,
 };
 
 use crate::{
@@ -387,11 +387,7 @@ fn file_row(
             row.with_tooltip(Tooltip::new(renamed))
         })
         .on_click(cx.listener(move |this, _, _, cx| this.toggle_changed_file(turn, ix, cx)))
-        .child(
-            img(assets::file_icon(name, false))
-                .size(px(16.))
-                .flex_none(),
-        )
+        .child(FileIcon::new(name))
         .child(
             div()
                 .flex_1()

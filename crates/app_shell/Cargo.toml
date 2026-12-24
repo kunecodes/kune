@@ -6,7 +6,6 @@ license.workspace = true
 
 [dependencies]
 account = { path = "../account" }
-assets = { path = "../assets" }
 gpui.workspace = true
 tracing.workspace = true
 client = { path = "../client" }

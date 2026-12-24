@@ -102,6 +102,10 @@ impl Theme {
         Self::builtin(DEFAULT).expect("missing built-in theme: dark")
     }
 
+    pub fn is_light(&self) -> bool {
+        self.colors.bg.l > 0.5
+    }
+
     /// The built-in theme `assets/themes/<name>.json`, if there is one.
     pub fn builtin(name: &str) -> Option<Self> {
         let (_, json) = THEMES.iter().find(|(stem, _)| *stem == name)?;
@@ -199,5 +203,11 @@ mod tests {
         for (name, _) in THEMES {
             Theme::builtin(name);
         }
+    }
+
+    #[test]
+    fn light_theme_is_light() {
+        assert!(Theme::builtin("light").unwrap().is_light());
+        assert!(!Theme::dark().is_light());
     }
 }

@@ -242,7 +242,6 @@ name = "app_shell"
 version = "0.1.0"
 dependencies = [
  "account",
- "assets",
  "client",
  "command_palette",
  "devices",
@@ -1543,7 +1542,6 @@ dependencies = [
 name = "diff"
 version = "0.1.0"
 dependencies = [
- "assets",
  "gpui",
  "markdown 0.1.0",
  "similar",
@@ -2371,7 +2369,6 @@ dependencies = [
 name = "git_history"
 version = "0.1.0"
 dependencies = [
- "assets",
  "client",
  "diff",
  "futures",
@@ -7850,7 +7847,6 @@ dependencies = [
 name = "thread_view"
 version = "0.1.0"
 dependencies = [
- "assets",
  "client",
  "diff",
  "futures",

@@ -40,10 +40,10 @@ use settings::{
 };
 use theme::{ActiveTheme, Theme};
 use ui::{
-    Button, ButtonSize, ButtonVariant, Color, Glide, Icon, IconName, IconSize, InputSize, Lightbox,
-    LightboxImage, Paste, Presence, RowContent, Rows, SHELF_MOTION, Scrollbar, Shelf, ShelfItem,
-    Spinner, Text, TextInput, TextInputEvent, TextSelection, TextSize, Tooltip, TooltipExt,
-    ease_out_cubic, keep_press,
+    Button, ButtonSize, ButtonVariant, Color, FileIcon, Glide, Icon, IconName, IconSize, InputSize,
+    Lightbox, LightboxImage, Paste, Presence, RowContent, Rows, SHELF_MOTION, Scrollbar, Shelf,
+    ShelfItem, Spinner, Text, TextInput, TextInputEvent, TextSelection, TextSize, Tooltip,
+    TooltipExt, ease_out_cubic, keep_press,
 };
 
 use crate::{
@@ -4912,17 +4912,16 @@ fn drop_overlay(cx: &App) -> impl IntoElement {
 }
 
 // A mentioned file's text, label and icon.
-fn file_pill(
-    path: &str,
-    directory: bool,
-    lines: Option<LineRange>,
-) -> (String, String, &'static str) {
+fn file_pill(path: &str, directory: bool, lines: Option<LineRange>) -> (String, String, FileIcon) {
     let name = path.rsplit(['/', '\\']).next().unwrap_or(path);
     let label = match lines {
         Some(lines) => format!("{name}:{lines}"),
         None => name.to_owned(),
     };
-    let icon = assets::file_icon(name, directory);
+    let icon = match directory {
+        true => FileIcon::folder(false),
+        false => FileIcon::new(name),
+    };
     (file_mention(path, lines), label, icon)
 }
 

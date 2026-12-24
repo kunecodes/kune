@@ -1,10 +1,10 @@
 use gpui::{
     App, Div, ElementId, Hsla, InteractiveElement, IntoElement, ParentElement, Stateful, Styled,
-    div, img, px,
+    div, px,
 };
 use protocol::{GitCommitFile, GitLines, GitStatus};
 use theme::ActiveTheme;
-use ui::{Color, Icon, IconName, IconSize, Text, TextSize};
+use ui::{Color, FileIcon, Icon, IconName, IconSize, Text, TextSize};
 
 pub(crate) const ROW: gpui::Pixels = px(28.);
 // Of a file's diff, until the rest is asked for.
@@ -44,11 +44,7 @@ pub(crate) fn file_row(
             .icon_size(IconSize::XSmall)
             .color(Color::Muted),
         )
-        .child(
-            img(assets::file_icon(name, false))
-                .size(px(16.))
-                .flex_none(),
-        )
+        .child(FileIcon::new(name))
         .child(
             div()
                 .flex_1()

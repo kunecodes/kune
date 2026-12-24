@@ -9,7 +9,6 @@ futures.workspace = true
 gpui.workspace = true
 percent-encoding.workspace = true
 tracing.workspace = true
-assets = { path = "../assets" }
 client = { path = "../client" }
 diff = { path = "../diff" }
 project_icon = { path = "../project_icon" }

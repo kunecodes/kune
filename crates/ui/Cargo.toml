@@ -5,10 +5,10 @@ edition.workspace = true
 license.workspace = true
 
 [dependencies]
+assets = { path = "../assets" }
 gpui.workspace = true
 theme = { path = "../theme" }
 unicode-segmentation.workspace = true
 
 [dev-dependencies]
 gpui = { workspace = true, features = ["test-support"] }
-assets = { path = "../assets" }

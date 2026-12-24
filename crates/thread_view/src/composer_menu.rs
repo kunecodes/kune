@@ -8,13 +8,13 @@ use gpui::{
     AnyElement, App, Context, Div, Entity, EventEmitter, Focusable, InteractiveElement,
     IntoElement, KeyBinding, MouseButton, ParentElement, Pixels, ScrollStrategy, SharedString,
     StatefulInteractiveElement, Styled, Subscription, Task, UniformListScrollHandle, Window,
-    actions, div, img, prelude::FluentBuilder, px, relative, uniform_list,
+    actions, div, prelude::FluentBuilder, px, relative, uniform_list,
 };
 use protocol::{FileRoot, Skill, SkillScope};
 use theme::ActiveTheme;
 use ui::{
-    Color, Icon, IconName, SHELF_MOTION, Scrollbar, Shelf, Text, TextInput, TextInputEvent,
-    TextSize, ease_out_cubic, inert,
+    Color, FileIcon, Icon, IconName, SHELF_MOTION, Scrollbar, Shelf, Text, TextInput,
+    TextInputEvent, TextSize, ease_out_cubic, inert,
 };
 
 use crate::{
@@ -718,9 +718,7 @@ impl ComposerMenu {
         let entry = &self.matches[ix];
         let (icon, label) = match entry {
             Entry::File(_) => {
-                let icon = img(assets::file_icon(entry.name(), false))
-                    .size(px(16.))
-                    .flex_none();
+                let icon = FileIcon::new(entry.name());
                 (icon.into_any_element(), entry.name().to_owned())
             }
             Entry::Secret(name) => (entry_icon(SECRET_ICON), name.clone()),

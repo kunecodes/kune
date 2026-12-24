@@ -1,33 +1,50 @@
-mod symbols;
-
 use std::borrow::Cow;
 
 use anyhow::Result;
 use gpui::{App, AssetSource, SharedString};
 use rust_embed::RustEmbed;
 
+macro_rules! icon {
+    ($name:literal) => {
+        FileIcon {
+            dark: concat!("file-icons/dark/", $name, ".svg"),
+            light: concat!("file-icons/light/", $name, ".svg"),
+        }
+    };
+}
+
+mod file_icons;
+
 #[derive(RustEmbed)]
 #[folder = "../../assets"]
 #[include = "icons/**/*"]
-#[include = "file-icons/*"]
+#[include = "file-icons/**/*"]
 #[include = "fonts/*.ttf"]
 #[include = "sounds/*.wav"]
 pub struct Assets;
 
-pub fn file_icon(name: &str, directory: bool) -> &'static str {
+/// Paths of an icon for dark and light themes. Draw it with `ui::FileIcon`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct FileIcon {
+    pub dark: &'static str,
+    pub light: &'static str,
+}
+
+pub fn folder_icon(open: bool) -> FileIcon {
+    match open {
+        true => icon!("folder-open-duo"),
+        false => icon!("folder-duo"),
+    }
+}
+
+pub fn file_icon(name: &str) -> FileIcon {
     let name = name.to_ascii_lowercase();
-    if directory {
-        return symbols::folder(&name);
-    }
-    if name == "agents.md" {
-        return "file-icons/agents.svg";
-    }
-    symbols::filename(&name)
+    file_icons::filename(&name)
         .or_else(|| {
             name.match_indices('.')
-                .find_map(|(i, _)| symbols::extension(&name[i + 1..]))
+                .find_map(|(i, _)| file_icons::extension(&name[i + 1..]))
         })
-        .unwrap_or("file-icons/document.svg")
+        .unwrap_or(icon!("default"))
 }
 
 impl Assets {
@@ -70,21 +87,36 @@ mod tests {
 
     #[test]
     fn file_icons() {
-        for (name, dir, expected) in [
-            ("main.RS", false, "rust"),
-            ("app.tsx", false, "react-ts"),
-            ("app.test.ts", false, "ts-test"),
-            ("package.json", false, "node"),
-            ("AGENTS.md", false, "agents"),
-            ("agents.md", false, "agents"),
-            ("my.agents.md", false, "markdown"),
-            ("agents.md", true, "folder"),
-            ("unknown", false, "document"),
-            ("unknown", true, "folder"),
+        for (name, expected) in [
+            ("main.RS", "lang-rust"),
+            ("app.tsx", "react"),
+            ("app.test.ts", "lang-typescript-test-duo"),
+            ("package.json", "npm"),
+            ("AGENTS.md", "agents"),
+            ("my.agents.md", "lang-markdown"),
+            ("Cargo.toml", "gear"),
+            (".env.local", "gear"),
+            ("Cargo.lock", "lock"),
+            ("bun.lock", "bun-duo"),
+            ("LICENSE", "license"),
+            ("Main.java", "code-block-duo"),
+            ("unknown", "default"),
         ] {
-            let path = file_icon(name, dir);
-            assert_eq!(path, format!("file-icons/{expected}.svg"));
-            assert!(Assets.load(path).unwrap().is_some());
+            let icon = file_icon(name);
+            assert_eq!(icon.dark, format!("file-icons/dark/{expected}.svg"));
+            assert_eq!(icon.light, format!("file-icons/light/{expected}.svg"));
+        }
+    }
+
+    #[test]
+    fn file_icons_are_embedded() {
+        let used = include_str!("file_icons.rs").split("icon!(\"").skip(1);
+        let used = used.map(|rest| rest.split('"').next().unwrap());
+        for name in used.chain(["default", "folder-duo", "folder-open-duo"]) {
+            for mode in ["dark", "light"] {
+                let path = format!("file-icons/{mode}/{name}.svg");
+                assert!(Assets.load(&path).unwrap().is_some(), "{path}");
+            }
         }
     }
 

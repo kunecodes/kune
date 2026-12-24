@@ -2,14 +2,14 @@ use std::{ops::Range, rc::Rc};
 
 use gpui::{
     AnyElement, App, Div, ElementId, HighlightStyle, Hsla, InteractiveElement, IntoElement,
-    ParentElement, Pixels, SharedString, StatefulInteractiveElement, Styled, Window, div, img,
+    ParentElement, Pixels, SharedString, StatefulInteractiveElement, Styled, Window, div,
     prelude::FluentBuilder, px,
 };
 use markdown::token_style;
 use theme::{ActiveTheme, Theme};
 use ui::{
-    Icon, IconName, IconSize, MONOSPACE, Scrollbar, ScrollbarSize, TextSelection, TextSize,
-    keep_press,
+    FileIcon, Icon, IconName, IconSize, MONOSPACE, Scrollbar, ScrollbarSize, TextSelection,
+    TextSize, keep_press,
 };
 
 use crate::{Diff, Hunk, Line, LineKind};
@@ -316,11 +316,7 @@ fn header(path: SharedString, diff: &Diff, cx: &App) -> Div {
         .border_color(theme.colors.border)
         .text_size(TextSize::Small.px())
         .whitespace_nowrap()
-        .child(
-            img(assets::file_icon(name, false))
-                .flex_none()
-                .size(px(14.)),
-        )
+        .child(FileIcon::new(name).icon_size(px(14.)))
         .child(
             div()
                 .flex_1()

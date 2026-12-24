@@ -10,15 +10,15 @@ use gpui::{
     AnyElement, App, AppContext, ClipboardItem, Context, Div, Entity, Focusable, FontWeight,
     InteractiveElement, IntoElement, ParentElement, Render, ScrollStrategy, SharedString, Stateful,
     StatefulInteractiveElement, Styled, Subscription, Task, UniformListScrollHandle, WeakEntity,
-    Window, div, img, prelude::FluentBuilder, px, uniform_list,
+    Window, div, prelude::FluentBuilder, px, uniform_list,
 };
 use protocol::{DeviceId, DirEntry, FileRoot, GitChange, GitStatus, HostPath};
 use settings::Settings;
 use theme::ActiveTheme;
 use ui::{
-    Button, ButtonSize, ButtonVariant, Color, ContextMenu, Icon, IconName, IconSize, InputSize,
-    Menu, MenuItem, Modal, ModalWidth, Scrollbar, Text, TextInput, TextInputEvent, TextSize,
-    Tooltip, TooltipExt,
+    Button, ButtonSize, ButtonVariant, Color, ContextMenu, FileIcon, Icon, IconName, IconSize,
+    InputSize, Menu, MenuItem, Modal, ModalWidth, Scrollbar, Text, TextInput, TextInputEvent,
+    TextSize, Tooltip, TooltipExt,
 };
 use workspace::{Mention, OpenFile, Workspace};
 
@@ -38,14 +38,12 @@ struct Entry {
     path: String,
     name: SharedString,
     directory: bool,
-    icon: &'static str,
 }
 
 impl Entry {
     fn new(dir: &str, entry: DirEntry) -> Self {
         Self {
             hidden: entry.hidden,
-            icon: assets::file_icon(&entry.name, entry.directory),
             path: join(dir, &entry.name),
             name: entry.name.into(),
             directory: entry.directory,
@@ -821,12 +819,12 @@ impl FileTree {
                     return line.into_any_element();
                 };
                 let icon = match draft.kind {
-                    NewKind::File => assets::file_icon("", false),
-                    NewKind::Folder => assets::file_icon("", true),
+                    NewKind::File => FileIcon::new(""),
+                    NewKind::Folder => FileIcon::folder(false),
                 };
                 return line
                     .child(div().w(px(16.)).flex_none())
-                    .child(img(icon).size(px(18.)).flex_none())
+                    .child(icon.icon_size(px(18.)))
                     .child(
                         div()
                             .ml(px(6.))
@@ -838,6 +836,10 @@ impl FileTree {
             }
         };
         let expanded = self.open.contains_key(&item.path);
+        let icon = match item.directory {
+            true => FileIcon::folder(expanded),
+            false => FileIcon::new(&item.name),
+        };
         // What's changed in an open folder shows on the files themselves.
         let status = (self.changes.get(&item.path)).filter(|_| !(item.directory && expanded));
         let renaming = self
@@ -870,7 +872,7 @@ impl FileTree {
                     )
                 },
             ))
-            .child(img(item.icon).size(px(18.)).flex_none())
+            .child(icon.icon_size(px(18.)))
             .map(|line| match renaming {
                 Some(input) => line.child(div().ml(px(6.)).flex_1().min_w_0().child(input)),
                 None => line.child(
@@ -911,11 +913,7 @@ impl FileTree {
                 cx.listener(move |this, _, _, cx| this.open_file(path.clone(), cx))
             })
             .with_tooltip(Tooltip::new(found.path.clone()))
-            .child(
-                img(assets::file_icon(name, false))
-                    .size(px(18.))
-                    .flex_none(),
-            )
+            .child(FileIcon::new(name).icon_size(px(18.)))
             .child(
                 div()
                     .min_w_0()

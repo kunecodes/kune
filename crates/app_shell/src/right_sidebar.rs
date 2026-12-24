@@ -6,7 +6,7 @@ use git_history::{Ask, ChangesView, HistoryEvent, HistoryView};
 use gpui::{
     AnyElement, App, AppContext, Context, Entity, EventEmitter, FocusHandle, Focusable,
     InteractiveElement, IntoElement, MouseButton, ParentElement, Render, ScrollHandle,
-    SharedString, StatefulInteractiveElement, Styled, WeakEntity, Window, div, img,
+    SharedString, StatefulInteractiveElement, Styled, WeakEntity, Window, div,
     prelude::FluentBuilder, px,
 };
 use protocol::{DeviceId, FileRoot};
@@ -14,9 +14,9 @@ use settings::{SavedFile, Settings};
 use terminal::{TerminalView, TerminalViewEvent};
 use theme::{ActiveTheme, ThemeColors};
 use ui::{
-    Button, ButtonSize, ButtonVariant, Color, ContextMenu, DropdownMenu, Icon, IconName, IconSize,
-    Menu, MenuItem, Modal, ModalWidth, SansFont, Side, Text, TextSize, Tooltip, TooltipExt,
-    keys_text,
+    Button, ButtonSize, ButtonVariant, Color, ContextMenu, DropdownMenu, FileIcon, Icon, IconName,
+    IconSize, Menu, MenuItem, Modal, ModalWidth, SansFont, Side, Text, TextSize, Tooltip,
+    TooltipExt, keys_text,
 };
 use workspace::{Mention, OpenFile, Workspace};
 
@@ -960,9 +960,7 @@ impl Render for DraggedPanelTab {
 
 fn tab_icon(kind: PanelKind, title: &str, color: Color) -> AnyElement {
     match kind {
-        PanelKind::File => (img(assets::file_icon(title, false)).size(px(16.)))
-            .flex_none()
-            .into_any_element(),
+        PanelKind::File => FileIcon::new(title).into_any_element(),
         _ => Icon::new(kind.icon())
             .icon_size(IconSize::Small)
             .color(color)

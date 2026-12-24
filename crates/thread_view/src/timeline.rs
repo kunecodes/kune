@@ -2169,7 +2169,7 @@ pub(crate) fn message_pills(content: &[ContentBlock]) -> (String, Vec<ui::Pill>)
         Some(ui::Pill::new(
             range,
             name.to_owned(),
-            assets::file_icon(split_mention(name).0, false),
+            ui::FileIcon::new(split_mention(name).0),
         ))
     });
     let mut pills: Vec<ui::Pill> = command.into_iter().chain(files).chain(named).collect();

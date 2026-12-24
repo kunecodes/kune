@@ -3,12 +3,12 @@ use std::{ops::Range, sync::Arc};
 use gpui::{
     AnyElement, App, AvailableSpace, Bounds, Context, Font, IndentAdjustment, InteractiveElement,
     IntoElement, LineFragment, LineLayout, ParentElement, Pixels, Point, SharedString, Styled,
-    Window, WrapBoundary, WrappedLine, WrappedLineLayout, div, img, px, size,
+    Window, WrapBoundary, WrappedLine, WrappedLineLayout, div, px, size,
 };
 use theme::ActiveTheme;
 
 use super::{EditKind, TextInput, TextLayout, plain_run};
-use crate::{Color, Icon, IconName, Text, TextSize};
+use crate::{Color, FileIcon, Icon, IconName, Text, TextSize};
 
 const ICON: Pixels = px(16.);
 const GAP: Pixels = px(4.);
@@ -18,13 +18,13 @@ const LABEL: TextSize = TextSize::Medium;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PillIcon {
-    Image(&'static str),
+    File(FileIcon),
     Icon(IconName),
 }
 
-impl From<&'static str> for PillIcon {
-    fn from(path: &'static str) -> Self {
-        Self::Image(path)
+impl From<FileIcon> for PillIcon {
+    fn from(icon: FileIcon) -> Self {
+        Self::File(icon)
     }
 }
 
@@ -287,7 +287,7 @@ pub(crate) fn prepaint(
             .overflow_hidden()
             .bg(colors.hover)
             .child(match pill.icon {
-                PillIcon::Image(path) => img(path).size(ICON).flex_none().into_any_element(),
+                PillIcon::File(icon) => icon.icon_size(ICON).into_any_element(),
                 PillIcon::Icon(name) => Icon::new(name)
                     .size(ICON)
                     .color(Color::Muted)
