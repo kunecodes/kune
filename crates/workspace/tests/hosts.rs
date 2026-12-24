@@ -650,6 +650,7 @@ async fn back_and_forward_go_through_a_subagent(cx: &mut TestAppContext) {
     };
     let setup = setup_with(TabsState::default(), harness, cx).await;
     let (workspace, cx) = open_workspace(cx);
+    cx.update(|_, cx| cx.set_reduce_motion(true));
     let thread = create_thread(setup.other, cx).await;
     workspace.update_in(cx, |workspace, window, cx| {
         workspace.open_thread(thread, false, window, cx);
@@ -661,8 +662,12 @@ async fn back_and_forward_go_through_a_subagent(cx: &mut TestAppContext) {
         let view = workspace.tabs()[0].view().read(cx);
         view.store().unwrap().clone()
     });
+    // The reply too: it moves the subagent's row, and a click would miss it.
     cx.condition(&store, |store, _| {
-        (store.subagents().first()).is_some_and(|state| !state.items.is_empty())
+        let replied = store.items().iter().any(
+            |item| matches!(&item.kind, ItemKind::AssistantMessage { text } if text == "Done"),
+        );
+        replied && (store.subagents().first()).is_some_and(|state| !state.items.is_empty())
     })
     .await;
     cx.run_until_parked();
