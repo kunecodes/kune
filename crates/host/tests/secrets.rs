@@ -159,8 +159,6 @@ async fn a_secret_is_asked_for_even_at_full_access_and_goes_only_to_its_file() {
     );
     let placeholder = Some("sk_test_…".to_owned());
     assert_eq!(approval.secret, Some(SecretRequest { placeholder }));
-    let host = agent.client.subscribe().await;
-    assert_eq!(host.threads[0].status, ThreadStatus::AwaitingApproval);
 
     for command in [
         resolve(id, approval.id, ApprovalDecision::Allow),
@@ -171,6 +169,10 @@ async fn a_secret_is_asked_for_even_at_full_access_and_goes_only_to_its_file() {
         let refused = agent.client.ok(command).await.unwrap_err();
         assert_eq!(refused.code, ErrorCode::InvalidRequest);
     }
+    // The status follows the approval's event; the refusals above waited for it.
+    let host = agent.client.subscribe().await;
+    assert_eq!(host.threads[0].status, ThreadStatus::AwaitingApproval);
+
     let save = provide(id, approval.id, VALUE);
     agent.client.ok(save.clone()).await.unwrap();
     let result = call.await.unwrap();
