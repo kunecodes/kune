@@ -23,9 +23,9 @@ use protocol::{
 use settings::{Settings, TimeFormat};
 use theme::ActiveTheme;
 use ui::{
-    Button, ButtonSize, ButtonVariant, Color, CopyButton, Icon, IconName, IconSize, LabeledDivider,
-    MONOSPACE, MarkSpinner, MarkSpinnerMode, Shimmer, Text, TextSelection, TextSize, Tooltip,
-    TooltipExt, harness_icon, keep_press, relative_time,
+    Button, ButtonSize, ButtonVariant, Color, CopyButton, FileIcon, Icon, IconName, IconSize,
+    LabeledDivider, MONOSPACE, MarkSpinner, MarkSpinnerMode, SANS, Shimmer, Text, TextSelection,
+    TextSize, Tooltip, TooltipExt, harness_icon, keep_press, relative_time,
 };
 
 use crate::{
@@ -57,9 +57,13 @@ pub(crate) const MAX_LINES: usize = 24;
 const PEEK_LINES: usize = 3;
 // A card taller than this (about ten lines) shows that much until "Show more".
 const CARD_HEIGHT: Pixels = px(200.);
-// Calls quicker than this don't say how long they took.
+// Calls quicker than this don't say how long they took, unless they're open.
 const SLOW_MS: i64 = 3000;
-const FILES_SHOWN: usize = 3;
+// As wide as "Searching", so what most rows name starts at the same place.
+const VERB: Pixels = px(60.);
+// How far a hovered row's fill reaches past its text.
+const FILL: Pixels = px(8.);
+const NAMES_SHOWN: usize = 3;
 const SOURCE_CHARS: usize = 32;
 const BACKGROUND_CHARS: usize = 48;
 const HANDOFF: &str = "Context handoff";
@@ -561,9 +565,19 @@ pub(crate) fn turn_status(status: &TurnStatus, elapsed: bool, cx: &App) -> AnyEl
 
 enum Target {
     Text(SharedString),
+    Code(SharedString),
     Soft(SharedString),
-    Path(String),
+    // By its name alone.
+    File(String),
     Files(Vec<(String, Change)>),
+    Commands(Vec<Command>),
+}
+
+// Commands of a run that go by the same name.
+struct Command {
+    name: String,
+    times: usize,
+    failed: bool,
 }
 
 enum Note {
@@ -578,7 +592,13 @@ struct Row {
     icon: IconName,
     verb: SharedString,
     live: bool,
+    // The icon's, when the call failed or waits for the user.
+    tint: Option<Color>,
     target: Option<Target>,
+    // What was found or changed, right after the target; then where, or with what.
+    details: Vec<Note>,
+    aside: Option<SharedString>,
+    // How it went, at the row's end.
     notes: Vec<Note>,
     // How open it is, and what a click does, for a row that opens.
     toggle: Option<(f32, Fold)>,
@@ -593,7 +613,10 @@ impl Row {
             icon,
             verb: verb.into(),
             live: false,
+            tint: None,
             target: None,
+            details: Vec::new(),
+            aside: None,
             notes: Vec::new(),
             toggle: None,
             copy: None,
@@ -609,7 +632,7 @@ impl Row {
 
         let icon = Icon::new(self.icon)
             .icon_size(IconSize::Small)
-            .color(Color::Muted)
+            .color(self.tint.unwrap_or(Color::Muted))
             .when(openness.is_some(), |icon| {
                 icon.when(open, |icon| icon.text_color(transparent_black()))
                     .group_hover(group.clone(), |style| style.text_color(transparent_black()))
@@ -646,16 +669,36 @@ impl Row {
         let verb = if self.live {
             Shimmer::new(format!("{}-verb", self.id), self.verb).into_any_element()
         } else {
-            div()
-                .flex_none()
-                .text_color(colors.muted)
-                .child(self.verb)
-                .into_any_element()
+            self.verb.into_any_element()
         };
+        let verb = div()
+            .flex_none()
+            .min_w(VERB)
+            .text_color(colors.muted)
+            .child(verb);
 
         let target = self
             .target
             .map(|target| render_target(target, &group, timeline, cx));
+        let details = self.details.into_iter().map(|note| {
+            div()
+                .flex_none()
+                .text_size(NOTE)
+                .text_color(faint(cx))
+                .child(render_note(note, cx))
+        });
+        let aside = self.aside.map(|aside| {
+            let mut aside = div()
+                .min_w_0()
+                .truncate()
+                .text_size(NOTE)
+                .text_color(faint(cx))
+                .child(aside);
+            // It's cut before the target is.
+            aside.style().flex_shrink = Some(1000.);
+            aside
+        });
+        let opens = self.toggle.is_some();
         let notes = div()
             .ml_auto()
             .pl(px(10.))
@@ -681,11 +724,11 @@ impl Row {
             div().debug_selector(move || selector).child(button)
         });
         let copy = self.copy.map(|(label, text)| {
-            let bg = colors.bg;
+            let bg = if opens { colors.raised } else { colors.bg };
             div()
                 .absolute()
                 .top_0()
-                .right_0()
+                .right(if opens { FILL / 2. } else { px(0.) })
                 .h(ROW_HEIGHT)
                 .flex()
                 .items_center()
@@ -714,7 +757,6 @@ impl Row {
             .group(group)
             .relative()
             .h(ROW_HEIGHT)
-            .w_full()
             .min_w_0()
             .flex()
             .items_center()
@@ -722,13 +764,20 @@ impl Row {
             .text_size(TEXT)
             .whitespace_nowrap()
             .when_some(self.toggle, |row, (_, fold)| {
+                let fill = colors.raised;
                 keep_press(row)
+                    .mx(-FILL)
+                    .px(FILL)
+                    .rounded(px(6.))
+                    .hover(move |style| style.bg(fill))
                     .cursor_pointer()
                     .on_click(cx.listener(move |this, _, _, cx| this.toggle(fold, cx)))
             })
             .child(glyph)
             .child(verb)
             .children(target)
+            .children(details)
+            .children(aside)
             .child(notes)
             .children(copy)
             .into_any_element()
@@ -772,52 +821,83 @@ fn render_target(
             .text_color(soft(cx))
             .group_hover(group.clone(), |style| style.text_color(text))
     };
+    let icon = |name: &str| FileIcon::new(name).icon_size(GLYPH);
     match target {
         Target::Text(label) => bright(div()).truncate().child(label).into_any_element(),
+        Target::Code(code) => bright(div())
+            .truncate()
+            .font_family(MONOSPACE)
+            .text_size(NOTE)
+            .child(code)
+            .into_any_element(),
         Target::Soft(label) => div()
             .min_w_0()
             .truncate()
             .text_color(colors.muted)
             .child(label)
             .into_any_element(),
-        Target::Path(path) => {
-            let (dir, name) = tools::split_path(&path, timeline.root);
-            bright(div())
-                .flex()
-                .child(div().min_w_0().truncate().text_color(faint(cx)).child(dir))
-                .child(div().flex_none().child(name))
-                .into_any_element()
-        }
-        Target::Files(files) => {
-            let hidden = files.len().saturating_sub(FILES_SHOWN);
+        Target::File(name) => bright(div())
+            .flex()
+            .items_center()
+            .gap(px(6.))
+            .child(icon(&name))
+            .child(div().min_w_0().truncate().child(name))
+            .into_any_element(),
+        Target::Files(files) => names(files, cx, |(path, change)| {
+            let (_, name) = tools::split_path(&path, timeline.root);
             div()
-                .min_w_0()
-                .overflow_hidden()
-                .flex()
-                .items_center()
-                .gap(px(14.))
-                .children(files.into_iter().take(FILES_SHOWN).map(|(path, change)| {
-                    let (_, name) = tools::split_path(&path, timeline.root);
-                    div()
-                        .flex_none()
-                        .flex()
-                        .items_center()
-                        .gap(px(6.))
-                        .child(bright(div()).child(name))
-                        .child(counts(change, cx))
-                }))
-                .when(hidden > 0, |this| {
+                .child(icon(&name))
+                .child(bright(div()).child(name))
+                .when(change != Change::default(), |this| {
+                    this.child(counts(change, cx))
+                })
+        }),
+        Target::Commands(commands) => names(commands, cx, |command| {
+            let name = match command.failed {
+                true => div().text_color(colors.danger),
+                false => bright(div()),
+            };
+            div()
+                .child(
+                    name.font_family(MONOSPACE)
+                        .text_size(NOTE)
+                        .child(command.name),
+                )
+                .when(command.times > 1, |this| {
                     this.child(
                         div()
-                            .flex_none()
                             .text_size(NOTE)
                             .text_color(faint(cx))
-                            .child(format!("+{hidden}")),
+                            .child(format!("×{}", command.times)),
                     )
                 })
-                .into_any_element()
-        }
+        }),
     }
+}
+
+// The first few side by side, and how many more there are.
+fn names<T>(all: Vec<T>, cx: &App, draw: impl Fn(T) -> gpui::Div) -> AnyElement {
+    let hidden = all.len().saturating_sub(NAMES_SHOWN);
+    div()
+        .min_w_0()
+        .overflow_hidden()
+        .flex()
+        .items_center()
+        .gap(px(14.))
+        .children(
+            (all.into_iter().take(NAMES_SHOWN))
+                .map(|one| draw(one).flex_none().flex().items_center().gap(px(6.))),
+        )
+        .when(hidden > 0, |this| {
+            this.child(
+                div()
+                    .flex_none()
+                    .text_size(NOTE)
+                    .text_color(faint(cx))
+                    .child(format!("+{hidden}")),
+            )
+        })
+        .into_any_element()
 }
 
 fn render_note(note: Note, cx: &App) -> AnyElement {
@@ -1031,10 +1111,23 @@ fn tool_row(item: &Item, call: &ToolCall, timeline: &Timeline) -> Row {
             (!wording.target.is_empty()).then(|| Target::Text(wording.target.into()))
         }
         (None, ToolKind::Read | ToolKind::Edit | ToolKind::Write) => Some(match &path {
-            Some(path) => Target::Path(path.clone()),
+            Some(path) => {
+                let (dir, name) = tools::split_path(path, timeline.root);
+                let dir = dir.trim_end_matches('/');
+                row.aside = (!dir.is_empty()).then(|| dir.to_owned().into());
+                Target::File(name)
+            }
             None => Target::Text(tools::title(call).into()),
         }),
-        (None, _) => Some(Target::Text(tools::title(call).into())),
+        (None, ToolKind::Shell) => Some(Target::Code(tools::title(call).into())),
+        (None, ToolKind::Search) => {
+            row.aside = tools::search_scope(call, timeline.root).map(Into::into);
+            Some(Target::Code(tools::title(call).into()))
+        }
+        (None, _) => {
+            row.aside = tools::argument(call).map(Into::into);
+            Some(Target::Text(tools::title(call).into()))
+        }
     };
     row.copy = tools::copy_text(call);
     if matches!(call.tool, ToolKind::Read | ToolKind::Edit | ToolKind::Write) {
@@ -1047,22 +1140,29 @@ fn tool_row(item: &Item, call: &ToolCall, timeline: &Timeline) -> Row {
     let output = call.output.as_deref();
     match call.tool {
         ToolKind::Read => row
-            .notes
+            .details
             .extend(tools::read_range(call).map(|r| Note::Faint(r.into()))),
         ToolKind::Edit | ToolKind::Write if !failed => {
-            row.notes.push(Note::Counts(tools::change(call)))
+            let change = tools::change(call);
+            row.details
+                .extend((change != Change::default()).then_some(Note::Counts(change)))
         }
-        ToolKind::Search if !live && !failed => row.notes.extend(
+        ToolKind::Search if !live && !failed => row.details.extend(
             output
                 .and_then(tools::search_hits)
                 .map(|h| Note::Faint(h.into())),
         ),
         _ => {}
     }
-    let slow = item_duration(item).filter(|ms| timeline.elapsed && *ms >= SLOW_MS);
-    if let Some(ms) = slow {
-        row.notes.push(Note::Faint(tools::duration(ms).into()));
-    }
+    let open = call.tool == ToolKind::Shell && timeline.openness(Fold::Tool(item.id)) > 0.;
+    // How long it slept is what the row names.
+    let sleeps = call.tool == ToolKind::Other && call.name == "sleep";
+    let took = item_duration(item).filter(|_| timeline.elapsed && !sleeps);
+    row.notes.extend(match took {
+        Some(ms) if ms >= SLOW_MS => Some(Note::Faint(tools::duration(ms).into())),
+        Some(ms) if open => Some(Note::Faint(format!("{:.1}s", ms as f64 / 1000.).into())),
+        _ => None,
+    });
     let question = call.tool == ToolKind::Question;
     let secret = tools::asks_for_secret(call);
     if timeline.awaiting.contains(&item.id) && live {
@@ -1072,6 +1172,7 @@ fn tool_row(item: &Item, call: &ToolCall, timeline: &Timeline) -> Row {
             "needs approval"
         };
         row.notes.push(Note::Warning(note.into()));
+        row.tint = Some(Color::Warning);
     }
     match item.status {
         ItemStatus::Failed if tools::is_denied(output) => {
@@ -1086,7 +1187,10 @@ fn tool_row(item: &Item, call: &ToolCall, timeline: &Timeline) -> Row {
         ItemStatus::Completed if tools::asks_for_approval(call) => {
             row.notes.push(Note::Faint("approved".into()))
         }
-        ItemStatus::Failed => row.notes.push(Note::Danger(tools::failure(output).into())),
+        ItemStatus::Failed => {
+            row.notes.push(Note::Danger(tools::failure(output).into()));
+            row.tint = Some(Color::Danger);
+        }
         ItemStatus::Interrupted => row.notes.push(Note::Faint("stopped".into())),
         _ => {}
     }
@@ -1171,10 +1275,10 @@ fn tool_body(
         return Some(sent_body(item.id, sent, error, timeline, cx));
     }
     match call.tool {
-        ToolKind::Shell => Some(shell_body(item, call, cx)),
+        ToolKind::Shell => Some(shell_body(item, call, timeline, cx)),
         ToolKind::Read | ToolKind::Edit | ToolKind::Write => {
             let output = output.filter(|_| failed)?;
-            Some(output_box(None, Some(output), true, cx))
+            Some(call_body(None, Some(output), true, cx))
         }
         ToolKind::Question if !tools::asked(call).is_empty() => {
             let error = output.filter(|_| failed && !tools::is_denied(output));
@@ -1182,12 +1286,16 @@ fn tool_body(
         }
         _ => {
             // What Kune's own tools were asked is mostly IDs: noise beside an answer.
-            let invocation = tools::invocation(call)
-                .filter(|_| output.is_none() || tools::kune_tool(call).is_none());
-            if invocation.is_none() && output.is_none() {
+            let asked = output.is_none() || tools::kune_tool(call).is_none();
+            let input = match tools::fields(call).filter(|_| asked) {
+                Some(fields) => Some(fields_input(item.id, fields, timeline, cx)),
+                None => (tools::invocation(call).filter(|_| asked))
+                    .map(|text| text_input(item.id, None, text, timeline, cx)),
+            };
+            if input.is_none() && output.is_none() {
                 return None;
             }
-            Some(output_box(invocation.as_deref(), output, failed, cx))
+            Some(call_body(input, output, failed, cx))
         }
     }
 }
@@ -1213,61 +1321,108 @@ fn diff_body(
         .into_any_element()
 }
 
-fn shell_body(item: &Item, call: &ToolCall, cx: &App) -> AnyElement {
-    let colors = &cx.theme().colors;
+// The whole command, then what it printed. How it went is on the row.
+fn shell_body(
+    item: &Item,
+    call: &ToolCall,
+    timeline: &Timeline,
+    cx: &Context<ThreadView>,
+) -> AnyElement {
     let failed = item.status == ItemStatus::Failed && !tools::is_denied(call.output.as_deref());
-    let command = format!("$ {}", tools::command(call));
     let output = call.output.as_deref().filter(|o| !o.trim().is_empty());
-    let took = (item_duration(item))
-        .filter(|_| cx.settings().show_elapsed_time)
-        .map(|ms| format!("{:.1}s", ms as f64 / 1000.));
-    let footer = (failed || took.is_some()).then(|| {
-        div()
-            .h(px(28.))
-            .px(px(12.))
-            .flex()
-            .items_center()
-            .gap(px(12.))
-            .border_t_1()
-            .border_color(colors.border)
-            .text_size(NOTE)
-            .text_color(colors.muted)
-            .when(failed, |this| {
-                this.child(
-                    div()
-                        .text_color(colors.danger)
-                        .child(tools::failure(call.output.as_deref())),
-                )
-            })
-            .children(took)
-    });
+    let command = tools::full_command(call).to_owned();
     boxed(cx)
-        .child(
-            code(cx)
-                .child(line(command).text_color(colors.text))
-                .children(output.map(|output| lines(output, true, !failed, failed, cx))),
+        .child(text_input(item.id, Some("$"), command, timeline, cx))
+        .children(
+            output.map(|output| under_input(cx).child(lines(output, true, !failed, failed, cx))),
         )
-        .children(footer)
         .into_any_element()
 }
 
-fn output_box(
-    invocation: Option<&str>,
+fn call_body(
+    input: Option<AnyElement>,
     output: Option<&str>,
     failed: bool,
     cx: &App,
 ) -> AnyElement {
-    let colors = &cx.theme().colors;
+    let section = match input {
+        Some(_) => under_input(cx),
+        None => code(cx),
+    };
     boxed(cx)
+        .children(input)
+        .children(output.map(|text| section.child(lines(text, false, false, failed, cx))))
+        .into_any_element()
+}
+
+fn under_input(cx: &App) -> gpui::Div {
+    code(cx).border_t_1().border_color(cx.theme().colors.border)
+}
+
+// What a call was given, as it was written, after a mark if it has one.
+fn text_input(
+    id: ItemId,
+    mark: Option<&'static str>,
+    text: String,
+    timeline: &Timeline,
+    cx: &Context<ThreadView>,
+) -> AnyElement {
+    let (body, more) = cut_card(id, div().child(text), timeline, cx);
+    code(cx)
         .child(
-            code(cx)
-                .gap(px(6.))
-                .children(
-                    invocation
-                        .map(|text| lines(text, false, false, false, cx).text_color(colors.text)),
-                )
-                .children(output.map(|text| lines(text, false, false, failed, cx))),
+            div()
+                .flex()
+                .children(mark.map(|mark| div().flex_none().w(px(16.)).child(mark)))
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .text_color(cx.theme().colors.text)
+                        .child(body)
+                        .children(more.map(|more| div().font_family(SANS).child(more))),
+                ),
         )
+        .into_any_element()
+}
+
+// A call's inputs, a name and a value each, the names in a column as wide as they need.
+fn fields_input(
+    id: ItemId,
+    fields: Vec<(String, String)>,
+    timeline: &Timeline,
+    cx: &Context<ThreadView>,
+) -> AnyElement {
+    let colors = &cx.theme().colors;
+    let longest = (fields.iter()).map(|(name, _)| name.chars().count()).max();
+    let names = px((longest.unwrap_or_default() as f32 * 7.5).clamp(56., 160.));
+    let rows = fields.into_iter().map(|(name, value)| {
+        div()
+            .flex()
+            .gap(px(12.))
+            .child(
+                div()
+                    .flex_none()
+                    .w(names)
+                    .truncate()
+                    .text_color(colors.muted)
+                    .child(name),
+            )
+            .child(div().flex_1().min_w_0().child(value))
+    });
+    let body = div()
+        .flex()
+        .flex_col()
+        .gap(px(2.))
+        .text_size(TextSize::Medium.px())
+        .line_height(px(20.))
+        .text_color(colors.text)
+        .children(rows);
+    let (body, more) = cut_card(id, body, timeline, cx);
+    div()
+        .px(px(12.))
+        .py(px(8.))
+        .child(body)
+        .children(more)
         .into_any_element()
 }
 
@@ -1860,6 +2015,16 @@ fn peek(output: &str, cx: &App) -> Option<AnyElement> {
     )
 }
 
+// Each file once, however it was written, with its changes added up.
+fn add_file(files: &mut Vec<(String, Change)>, call: &ToolCall, change: Change) {
+    let path = tools::path_of(call).unwrap_or_else(|| tools::title(call));
+    let key = |path: &str| path.replace('\\', "/").to_lowercase();
+    match files.iter_mut().find(|(known, _)| key(known) == key(&path)) {
+        Some((_, total)) => *total += change,
+        None => files.push((path, change)),
+    }
+}
+
 fn run(kind: RunKind, items: &[Item], timeline: &Timeline, cx: &Context<ThreadView>) -> AnyElement {
     let first = &items[0];
     let fold = Fold::Run(first.id);
@@ -1883,7 +2048,6 @@ fn run(kind: RunKind, items: &[Item], timeline: &Timeline, cx: &Context<ThreadVi
                     .count()
             };
             let summary = [
-                (count(&[ToolKind::Read]), "file", "files"),
                 (count(&[ToolKind::Search]), "search", "searches"),
                 (count(&[ToolKind::Fetch]), "page", "pages"),
             ]
@@ -1892,13 +2056,23 @@ fn run(kind: RunKind, items: &[Item], timeline: &Timeline, cx: &Context<ThreadVi
             .map(|(n, one, many)| tools::plural(n, one, many))
             .collect::<Vec<_>>()
             .join(", ");
+            let mut files = Vec::new();
+            for (_, call) in calls.iter().filter(|(_, call)| call.tool == ToolKind::Read) {
+                add_file(&mut files, call, Change::default());
+            }
             let mut row = Row::new(
                 format!("run-{}", first.id),
                 IconName::Binoculars,
                 if live { "Exploring" } else { "Explored" },
             );
             row.live = live;
-            row.target = Some(Target::Soft(summary.into()));
+            if files.is_empty() {
+                row.target = Some(Target::Soft(summary.into()));
+            } else {
+                row.target = Some(Target::Files(files));
+                row.details
+                    .extend((!summary.is_empty()).then(|| Note::Faint(summary.into())));
+            }
             row
         }
         RunKind::Edits => {
@@ -1909,22 +2083,14 @@ fn run(kind: RunKind, items: &[Item], timeline: &Timeline, cx: &Context<ThreadVi
                 (false, true) => "Wrote",
                 (false, false) => "Edited",
             };
-            let mut files: Vec<(String, Change)> = Vec::new();
+            let mut files = Vec::new();
             for (item, call) in &calls {
-                let path = tools::path_of(call).unwrap_or_else(|| tools::title(call));
                 let change = if item.status == ItemStatus::Failed {
                     Change::default()
                 } else {
                     tools::change(call)
                 };
-                let key = path.replace('\\', "/").to_lowercase();
-                match files
-                    .iter_mut()
-                    .find(|(p, _)| p.replace('\\', "/").to_lowercase() == key)
-                {
-                    Some((_, total)) => *total += change,
-                    None => files.push((path, change)),
-                }
+                add_file(&mut files, call, change);
             }
             let mut row = Row::new(format!("run-{}", first.id), IconName::ToolEdit, verb);
             row.live = live;
@@ -1932,19 +2098,29 @@ fn run(kind: RunKind, items: &[Item], timeline: &Timeline, cx: &Context<ThreadVi
             row
         }
         RunKind::Commands => {
-            let denied = (calls.iter())
-                .filter(|(item, call)| {
-                    item.status == ItemStatus::Failed && tools::is_denied(call.output.as_deref())
-                })
-                .count();
-            let failed = (calls.iter())
-                .filter(|(item, _)| item.status == ItemStatus::Failed)
-                .count()
-                - denied;
+            let (mut failed, mut denied) = (0, 0);
+            let mut commands: Vec<Command> = Vec::new();
+            for (item, call) in &calls {
+                let fails = item.status == ItemStatus::Failed;
+                let refused = fails && tools::is_denied(call.output.as_deref());
+                let fails = fails && !refused;
+                failed += usize::from(fails);
+                denied += usize::from(refused);
+                let name = tools::command_name(call);
+                match commands.iter_mut().find(|command| command.name == name) {
+                    Some(command) => {
+                        command.times += 1;
+                        command.failed |= fails;
+                    }
+                    None => commands.push(Command {
+                        name,
+                        times: 1,
+                        failed: fails,
+                    }),
+                }
+            }
             let mut row = Row::new(format!("run-{}", first.id), IconName::ToolShell, "Ran");
-            row.target = Some(Target::Soft(
-                tools::plural(calls.len(), "command", "commands").into(),
-            ));
+            row.target = Some(Target::Commands(commands));
             if failed > 0 {
                 row.notes
                     .push(Note::Danger(format!("{failed} failed").into()));

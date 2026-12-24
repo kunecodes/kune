@@ -1413,6 +1413,67 @@ async fn edits_and_writes_open_onto_their_diffs(cx: &mut TestAppContext) {
     setup.host.shutdown().await;
 }
 
+#[cfg(debug_assertions)]
+#[gpui::test]
+async fn an_opened_call_shows_all_it_was_given_behind_show_more(cx: &mut TestAppContext) {
+    let call = |name: &str, tool, input| ToolCall {
+        name: name.into(),
+        title: String::new(),
+        tool,
+        input,
+        output: Some("done".into()),
+    };
+    let long: String = (1..=30).map(|n| format!("echo {n}\n")).collect();
+    let calls = vec![
+        call(
+            "Bash",
+            ToolKind::Shell,
+            serde_json::json!({ "command": "echo 1\necho 2" }),
+        ),
+        call(
+            "mcp__github__create_issue",
+            ToolKind::Other,
+            serde_json::json!({ "body": long, "title": "Rows" }),
+        ),
+        call(
+            "Bash",
+            ToolKind::Shell,
+            serde_json::json!({ "command": long }),
+        ),
+    ];
+    let harness = FakeHarness::with_reply("Working").calling(calls).holding();
+    let (setup, _view, store, thread_id, cx) = running_thread(harness, 5, cx).await;
+    cx.update(|_, cx| cx.set_reduce_motion(true));
+    let ids: Vec<_> = store.read_with(cx, |store, _| {
+        store.items().iter().map(|item| item.id).collect()
+    });
+    cx.simulate_resize(gpui::size(gpui::px(1000.), gpui::px(2400.)));
+    for id in &ids[1..4] {
+        let row = cx.debug_bounds(format!("tool-{id}").leak()).unwrap();
+        cx.simulate_click(row.center(), Default::default());
+        cx.run_until_parked();
+        // It's known to be long a frame after it's measured.
+        cx.update(|window, _| window.refresh());
+        cx.run_until_parked();
+    }
+
+    let more = |ix: usize| -> &'static str { format!("card-{}-more", ids[ix]).leak() };
+    let row: &str = format!("tool-{}", ids[3]).leak();
+    assert!(cx.debug_bounds(more(1)).is_none());
+    assert!(cx.debug_bounds(more(2)).is_some());
+    let toggle = cx.debug_bounds(more(3)).unwrap();
+    let cut = toggle.top() - cx.debug_bounds(row).unwrap().bottom();
+    assert!(cut > gpui::px(190.) && cut < gpui::px(230.), "{cut:?}");
+
+    cx.simulate_click(toggle.center(), Default::default());
+    cx.run_until_parked();
+    let whole = cx.debug_bounds(more(3)).unwrap().top() - cx.debug_bounds(row).unwrap().bottom();
+    assert!(whole > gpui::px(18. * 30.), "{whole:?}");
+
+    interrupt(thread_id, cx).await;
+    setup.host.shutdown().await;
+}
+
 #[gpui::test]
 async fn a_long_answer_from_another_thread_is_cut_until_show_more(cx: &mut TestAppContext) {
     let wait = |answer: String| ToolCall {
