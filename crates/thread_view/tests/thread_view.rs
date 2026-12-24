@@ -187,10 +187,10 @@ fn wait_for_bounds(
 }
 
 // For what waits on git: `condition` gives up too soon for that on a busy machine.
-fn wait_for_store(
-    store: &gpui::Entity<client::ThreadStore>,
+fn wait_for_store<T: 'static>(
+    store: &gpui::Entity<T>,
     cx: &mut VisualTestContext,
-    ready: impl Fn(&client::ThreadStore) -> bool,
+    ready: impl Fn(&T) -> bool,
 ) {
     let deadline = std::time::Instant::now() + Duration::from_secs(10);
     loop {
@@ -2990,8 +2990,7 @@ async fn a_draft_starts_in_a_worktree_named_after_its_title(cx: &mut TestAppCont
         thread_id: None,
     };
     let git = cx.update(|_, cx| Client::local(cx).watch_git(root, cx));
-    cx.condition(&git, |git, _| git.has_commit() == Some(true))
-        .await;
+    wait_for_store(&git, cx, |git| git.has_commit() == Some(true));
     view.update_in(cx, |view, window, cx| view.focus_composer(window, cx));
     cx.simulate_input("hey the login is broken");
 
@@ -3010,14 +3009,13 @@ async fn a_draft_starts_in_a_worktree_named_after_its_title(cx: &mut TestAppCont
     });
 
     cx.simulate_keystrokes("enter");
-    cx.condition(&host_store, |store, _| {
+    wait_for_store(&host_store, cx, |store| {
         let threads = store.threads(project).active;
         threads.first().is_some_and(|thread| {
             thread.title == "Fix the login"
                 && (thread.worktree.as_ref()).is_some_and(|tree| tree.branch == "max/fix-the-login")
         })
-    })
-    .await;
+    });
     let path = host_store.read_with(cx, |store, _| {
         let thread = store.threads(project).active[0].clone();
         thread.worktree.unwrap().path
@@ -3072,8 +3070,7 @@ async fn sent_to_a_worktree<'a>(
         thread_id: None,
     };
     let git = cx.update(|_, cx| Client::local(cx).watch_git(root, cx));
-    cx.condition(&git, |git, _| git.has_commit() == Some(true))
-        .await;
+    wait_for_store(&git, cx, |git| git.has_commit() == Some(true));
     view.update_in(cx, |view, window, cx| view.focus_composer(window, cx));
     cx.simulate_input("Hi");
     wait_for_bounds("start-composer", cx);
@@ -3094,8 +3091,7 @@ async fn a_thread_shows_while_its_worktree_is_made(cx: &mut TestAppContext) {
     cx.simulate_input("And then");
 
     std::fs::write(gate, "").unwrap();
-    cx.condition(&view, |view, _| view.thread_id().is_some())
-        .await;
+    wait_for_store(&view, cx, |view| view.thread_id().is_some());
     let store = view.read_with(cx, |view, _| view.store().unwrap().clone());
     loop {
         cx.run_until_parked();
@@ -3195,10 +3191,9 @@ async fn a_tab_closed_while_its_worktree_is_made_still_sends(cx: &mut TestAppCon
 
     std::fs::write(gate, "").unwrap();
     let host_store = cx.update(|_, cx| Client::local(cx).host_store());
-    cx.condition(&host_store, |store, _| {
+    wait_for_store(&host_store, cx, |store| {
         (store.threads(project).active.first()).is_some_and(|thread| thread.title == "Hi")
-    })
-    .await;
+    });
     let thread = host_store.read_with(cx, |store, _| store.threads(project).active[0].id);
     let store = cx.update(|_, cx| Client::local(cx).open_thread(thread, cx));
     cx.condition(&store, |store, _| {
