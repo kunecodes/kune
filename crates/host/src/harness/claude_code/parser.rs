@@ -1236,7 +1236,7 @@ pub(super) fn tool_call(name: String, input: Value) -> ToolCall {
 pub(super) fn tool_kind(name: &str) -> ToolKind {
     match name {
         ASK => ToolKind::Question,
-        "Bash" => ToolKind::Shell,
+        "Bash" | "PowerShell" => ToolKind::Shell,
         "Read" => ToolKind::Read,
         "Edit" | "MultiEdit" => ToolKind::Edit,
         "Write" => ToolKind::Write,
@@ -1250,7 +1250,7 @@ pub(super) fn tool_kind(name: &str) -> ToolKind {
 // A one-line summary of a call: the command, path, pattern or URL it acts on.
 pub(super) fn tool_title(name: &str, input: &Value) -> String {
     let field = match name {
-        "Bash" => "command",
+        "Bash" | "PowerShell" => "command",
         "Read" | "Edit" | "MultiEdit" | "Write" => "file_path",
         "NotebookEdit" => "notebook_path",
         "Grep" | "Glob" => "pattern",

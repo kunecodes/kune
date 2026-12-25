@@ -863,6 +863,15 @@ fn approvals_answer_with_control_responses() {
 }
 
 #[test]
+fn both_shell_tools_are_named_by_their_command() {
+    for name in ["Bash", "PowerShell"] {
+        let call = tool_call(name.into(), json!({ "command": "git status\ngit diff" }));
+        assert_eq!(call.tool, ToolKind::Shell);
+        assert_eq!(call.title, "git status");
+    }
+}
+
+#[test]
 fn a_message_taken_back_is_rewound_by_its_id() {
     let mut parser = Parser::new(SessionId::generate(), None);
     let message = ItemId::generate();
