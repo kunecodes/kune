@@ -31,6 +31,7 @@ pub struct FakeHarness {
     hold: bool,
     silent: bool,
     ask: bool,
+    insist: Option<String>,
     calls: Vec<ToolCall>,
     subagent: Option<Vec<ItemKind>>,
     background: Option<(ItemStatus, BackgroundEnded)>,
@@ -163,6 +164,7 @@ impl FakeHarness {
             hold: false,
             silent: false,
             ask: false,
+            insist: None,
             calls: Vec::new(),
             subagent: None,
             background: None,
@@ -219,6 +221,12 @@ impl FakeHarness {
     // allowed for the session or the access is full.
     pub fn asking(mut self) -> Self {
         self.ask = true;
+        self
+    }
+
+    // Like `asking`, but every time and with full access too, for this reason.
+    pub fn insisting(mut self, reason: impl Into<String>) -> Self {
+        self.insist = Some(reason.into());
         self
     }
 
@@ -327,6 +335,7 @@ impl Harness for FakeHarness {
             hold: self.hold,
             silent: self.silent,
             ask: self.ask,
+            insist: self.insist.clone(),
             calls: self.calls.clone(),
             subagent: self.subagent.clone(),
             background: self.background.clone(),
@@ -454,6 +463,7 @@ struct Script {
     hold: bool,
     silent: bool,
     ask: bool,
+    insist: Option<String>,
     calls: Vec<ToolCall>,
     subagent: Option<Vec<ItemKind>>,
     background: Option<(ItemStatus, BackgroundEnded)>,
@@ -562,8 +572,8 @@ impl Script {
             return self.complete(turn_id, TurnOutcome::Interrupted).await;
         }
 
-        if self.ask
-            && self.access != Some(Access::FullAccess)
+        let asks = self.ask && self.access != Some(Access::FullAccess);
+        if (asks || self.insist.is_some())
             && let Answer::Interrupted = self.ask_approval(turn_id).await?
         {
             return self.complete(turn_id, TurnOutcome::Interrupted).await;
@@ -742,6 +752,8 @@ impl Script {
             questions: Vec::new(),
             secret: None,
             action: None,
+            reason: self.insist.clone(),
+            once: self.insist.is_some(),
         };
         let approval_id = approval.id;
         self.event(ThreadEvent::ApprovalRequested(approval)).await?;

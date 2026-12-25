@@ -1026,6 +1026,8 @@ impl Owner {
             questions: Vec::new(),
             secret,
             action: ask.action,
+            reason: None,
+            once: false,
         };
         let approval_id = approval.id;
         self.asks.insert(approval_id, waiter);

@@ -334,6 +334,7 @@ One `claude -p` stream-json process per session.
 
 - Undocumented: `--permission-prompt-tool stdio` (approvals arrive as `can_use_tool` requests), `--thinking-display summarized` (newer models send empty thinking otherwise), `rewind_conversation` (for `Forget`, by the item ID sent as the message's `uuid`).
 - `--permission-mode` is always passed, so a user's own default can't skip approvals. `--allow-dangerously-skip-permissions` only lets a session switch to full access later. `AskUserQuestion` asks in every mode, bypass included.
+- Claude asks before an `rm` it finds dangerous even with full access, e.g. a relative wildcard after a `cd`. `decision_reason` says why (`Approval::reason`); ordinary prompts have none. Without `permission_suggestions` it can't remember a yes, so the approval is `once`.
 - The MCP token goes in a private temp file, never on the command line, where anyone on the machine could read it.
 - `cli::command` removes `CLAUDECODE` from the environment, which is set when Kune itself runs inside Claude Code. Sessions and `generate` don't.
 - A `/name` only runs when it starts the text, so text goes before the list of attachments.

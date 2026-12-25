@@ -1255,6 +1255,18 @@ pub struct Approval {
     // question, `detail` why. A yes is for this once, so there's no allowing it for the session.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub action: Option<ActionRequest>,
+    // Added in 0.54. Why the harness asks, when it says so, e.g. despite full access.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
+    // Added in 0.54. The harness can't remember a yes, so there's no allowing it for the session.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub once: bool,
+}
+
+impl Approval {
+    pub fn can_allow_for_session(&self) -> bool {
+        !self.once && self.action.is_none() && self.questions.is_empty() && self.secret.is_none()
+    }
 }
 
 #[derive(Clone, PartialEq, Eq, Debug, Serialize, Deserialize)]

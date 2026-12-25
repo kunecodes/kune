@@ -1513,6 +1513,34 @@ fn answers_are_kept_on_the_question_call() {
 }
 
 #[test]
+fn an_approval_says_why_and_whether_a_yes_can_last() {
+    let ask = |extra: Value| {
+        let mut request = json!({
+            "subtype": "can_use_tool",
+            "tool_name": "Bash",
+            "input": { "command": "cd out && rm -f sheets/*" },
+        });
+        let fields = request.as_object_mut().unwrap();
+        fields.extend(extra.as_object().unwrap().clone());
+        let line = json!({ "type": "control_request", "request_id": "r", "request": request });
+        let actions = Parser::new(SessionId::generate(), None).line(&line.to_string());
+        match &actions.outputs[..] {
+            [HarnessOutput::Event(ThreadEvent::ApprovalRequested(approval))] => approval.clone(),
+            other => panic!("expected one approval: {other:?}"),
+        }
+    };
+    let why = "Dangerous rm operation on 'sheets/*'";
+    let guarded = ask(json!({ "decision_reason": why, "permission_suggestions": [] }));
+    assert_eq!(guarded.reason.as_deref(), Some(why));
+    assert!(!guarded.can_allow_for_session());
+
+    let rule = json!({ "type": "addRules", "rules": [], "behavior": "allow" });
+    let plain = ask(json!({ "permission_suggestions": [rule] }));
+    assert_eq!(plain.reason, None);
+    assert!(plain.can_allow_for_session());
+}
+
+#[test]
 fn skipped_questions_are_denied() {
     let mut parser = Parser::new(SessionId::generate(), None);
     let actions = parser.line(ASK_REQUEST);

@@ -352,11 +352,13 @@ pub(super) enum ControlRequest {
         #[serde(default)]
         display_name: Option<String>,
         #[serde(default)]
-        input: Value,
+        input: Box<Value>,
         #[serde(default)]
         description: Option<String>,
         #[serde(default)]
         permission_suggestions: Vec<Value>,
+        #[serde(default)]
+        decision_reason: Option<String>,
         #[serde(default)]
         tool_use_id: Option<String>,
     },

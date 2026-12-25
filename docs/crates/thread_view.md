@@ -144,7 +144,7 @@ An approval and the offer to compact share `ShelfKey::Card`: when one takes over
 
 `shown_approval` picks one at a time: the thread's own first, then those of threads its agent started. `sync_children` keeps those threads' stores open while they wait. `approval_card` draws it as a plain card, a `QuestionForm` or a `SecretForm`, on the shelf above the composer.
 
-Answers go through `send_answer` with `Client::resolve_approval`, or `Client::provide_secret` for a secret. `answering` keeps the buttons off until the approval is gone (`prune_answering`). The allow actions do nothing for questions and secrets; only denying works on every kind. One with an `action` has its own button label and can't be allowed for the session.
+Answers go through `send_answer` with `Client::resolve_approval`, or `Client::provide_secret` for a secret. `answering` keeps the buttons off until the approval is gone (`prune_answering`). The allow actions do nothing for questions and secrets; only denying works on every kind. One with an `action` has its own button label. "Allow for session" is there only if `Approval::can_allow_for_session`; the harness's `reason` for asking, if any, is below the detail.
 
 A `SecretForm` gives the value for the session, or asks for a name first (`name_secret`) and saves it to the project: `submit_secret` then calls `Client::save_secret` and `Client::provide_saved_secret`.
 

@@ -105,6 +105,7 @@ The steps across crates for a command, an event, an item kind or a thread field 
 - `TerminalOutput::replay`: a client has had this output before and answered what it asks of a terminal. Don't answer again.
 - An `Approval` with `questions` or `secret` isn't asking for permission.
 - An `Approval` with `action` is one the agent asks for by itself (`request_approval`). It's answered like any other, but never for the session. A client from before 0.40 shows only its `title` and `detail`.
+- `Approval::reason` is why the harness asks, `detail` what the call does. Ask `can_allow_for_session` instead of reading `once`: actions, questions and secrets can't be either.
 - `ProvideSecret` is separate from `ResolveApproval` so that the value can't reach a harness or an event. `Secret` leaves it out of `Debug`.
 - Values only go to the host. `Project::secrets` has the names, sorted, and `ContentBlock::Secret::path` is the host's to fill: it ignores one from a client, which could be any file.
 - `HarnessInfo::fit` makes any `RunConfig` valid for a harness. `RunConfig::needs_restart` says whether a change needs a new process; access applies to a running one.

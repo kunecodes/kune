@@ -3633,14 +3633,13 @@ impl ThreadView {
     }
 
     // The card shows the first pending approval; the actions answer that one. Questions take
-    // answers and a secret its value, so only denying (skipping) works on them. What an agent
-    // asks for by itself can't be allowed for the session.
+    // answers and a secret its value, so only denying (skipping) works on them.
     fn answer_shown(&mut self, decision: ApprovalDecision, cx: &mut Context<Self>) {
         let shown = self.shown_approval(cx).filter(|shown| {
             let approval = &shown.approval;
             match decision {
                 ApprovalDecision::Deny => true,
-                ApprovalDecision::AllowForSession if approval.action.is_some() => false,
+                ApprovalDecision::AllowForSession => approval.can_allow_for_session(),
                 _ => approval.questions.is_empty() && approval.secret.is_none(),
             }
         });
@@ -3791,6 +3790,7 @@ impl ThreadView {
         }
         self.questions = None;
         let id = approval.id;
+        let for_session = approval.can_allow_for_session();
         let button = |element_id: &'static str, label: SharedString, decision, variant| {
             Button::new(element_id)
                 .debug_selector(move || element_id.into())
@@ -3822,6 +3822,11 @@ impl ThreadView {
                     .detail
                     .map(|detail| Text::new(detail).size(TextSize::Small).color(Color::Muted)),
             )
+            .children(approval.reason.map(|reason| {
+                div()
+                    .debug_selector(|| "approval-reason".into())
+                    .child(Text::new(reason).size(TextSize::Small).color(Color::Muted))
+            }))
             .children((approval.action.as_ref()).map(|action| action::body(action, window)))
             .action(button(
                 "approval-deny",
@@ -3829,7 +3834,7 @@ impl ThreadView {
                 ApprovalDecision::Deny,
                 ButtonVariant::Ghost,
             ))
-            .when(approval.action.is_none(), |this| {
+            .when(for_session, |this| {
                 this.action(button(
                     "approval-allow-session",
                     "Allow for session".into(),

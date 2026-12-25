@@ -129,6 +129,8 @@ pub fn fake_session() -> Vec<Step> {
             questions: Vec::new(),
             secret: None,
             action: None,
+            reason: Some("Can't tell what it would remove".into()),
+            once: true,
         })),
         Event(ApprovalResolved {
             approval_id: APPROVAL,

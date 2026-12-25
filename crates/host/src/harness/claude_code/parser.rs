@@ -1019,6 +1019,7 @@ impl Parser {
             input,
             description,
             permission_suggestions,
+            decision_reason,
             tool_use_id,
         } = request
         else {
@@ -1067,12 +1068,15 @@ impl Parser {
             questions: questions.clone(),
             secret: None,
             action: None,
+            reason: decision_reason.filter(|reason| !reason.trim().is_empty()),
+            // Without suggestions there's nothing for `session_permissions` to keep.
+            once: questions.is_empty() && permission_suggestions.is_empty(),
         };
         self.approvals.push(PendingApproval {
             id: approval.id,
             request_id,
             item_id,
-            input,
+            input: *input,
             suggestions: permission_suggestions,
             questions,
         });

@@ -242,7 +242,7 @@ fn golden_client_messages() {
         },
         json!({
             "type": "hello",
-            "version": { "major": 0, "minor": 53 },
+            "version": { "major": 0, "minor": 54 },
             "device_id": ID_1,
             "client_name": "MacBook",
             "client_version": "0.1.0",
@@ -918,7 +918,7 @@ fn golden_host_messages() {
         },
         json!({
             "type": "welcome",
-            "version": { "major": 0, "minor": 53 },
+            "version": { "major": 0, "minor": 54 },
             "host_id": ID_2,
             "host_name": "Studio",
             "host_version": "0.1.0",
@@ -2045,6 +2045,36 @@ fn golden_action_request() {
         },
         json!({ "label": "Deploy" }),
     );
+}
+
+#[test]
+fn golden_approval_reason() {
+    let approval = |reason: Option<&str>, once| Approval {
+        id: APPROVAL,
+        session_id: SESSION,
+        item_id: None,
+        title: "Bash: rm -f out/*".into(),
+        detail: None,
+        requested_at: at(1),
+        questions: Vec::new(),
+        secret: None,
+        action: None,
+        reason: reason.map(Into::into),
+        once,
+    };
+    let old = json!({
+        "id": APPROVAL,
+        "session_id": SESSION,
+        "item_id": null,
+        "title": "Bash: rm -f out/*",
+        "detail": null,
+        "requested_at": at(1),
+    });
+    let mut new = old.clone();
+    new["reason"] = json!("Dangerous rm operation");
+    new["once"] = json!(true);
+    golden(approval(None, false), old);
+    golden(approval(Some("Dangerous rm operation"), true), new);
 }
 
 #[test]

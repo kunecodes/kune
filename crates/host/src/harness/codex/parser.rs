@@ -841,6 +841,8 @@ impl Parser {
             questions: Vec::new(),
             secret: None,
             action: None,
+            reason: None,
+            once: false,
         };
         self.approvals.push(Pending {
             id: approval.id,
@@ -902,6 +904,8 @@ impl Parser {
             questions: asked.clone(),
             secret: None,
             action: None,
+            reason: None,
+            once: false,
         };
         self.questions.push(Asked {
             id: approval.id,

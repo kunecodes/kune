@@ -1155,6 +1155,56 @@ async fn cards_change_over_buttons_that_hold_still(cx: &mut TestAppContext) {
 
 #[cfg(debug_assertions)]
 #[gpui::test]
+async fn an_approval_that_cant_last_says_why_and_is_allowed_once(cx: &mut TestAppContext) {
+    let harness = FakeHarness::new().insisting("Can't tell what it would remove");
+    let setup = setup(harness, cx).await;
+    let config = RunConfig {
+        access: Some(Access::FullAccess),
+        ..RunConfig::default()
+    };
+    let thread = cx
+        .update(|cx| {
+            Client::local(cx).create_thread(
+                setup.project.id,
+                FakeHarness::id(),
+                None,
+                None,
+                config,
+                cx,
+            )
+        })
+        .await
+        .unwrap();
+    let host_store = cx.update(|cx| Client::local(cx).host_store());
+    cx.condition(&host_store, |store, _| store.thread(thread.id).is_some())
+        .await;
+    let (view, cx) =
+        cx.add_window_view(|window, cx| ThreadView::new(Client::local(cx), thread.id, window, cx));
+    let store = view.read_with(cx, |view, _| view.store().unwrap().clone());
+    cx.condition(&store, |store, _| !store.is_loading()).await;
+    cx.update(|_, cx| cx.set_reduce_motion(true));
+    view.update_in(cx, |view, window, cx| view.focus_composer(window, cx));
+    cx.simulate_input("Clear the sheets");
+    cx.simulate_keystrokes("enter");
+    cx.condition(&store, |store, _| store.pending_approvals().len() == 1)
+        .await;
+    settle(cx);
+    assert!(cx.debug_bounds("approval-reason").is_some());
+    assert!(cx.debug_bounds("approval-allow-session").is_none());
+    cx.dispatch_action(AllowApprovalForSession);
+    settle(cx);
+    let pending = store.read_with(cx, |store, _| store.pending_approvals().len());
+    assert_eq!(pending, 1, "only once at a time");
+
+    let allow = cx.debug_bounds("approval-allow").unwrap();
+    cx.simulate_click(allow.center(), Default::default());
+    cx.condition(&store, |store, _| store.pending_approvals().is_empty())
+        .await;
+    setup.host.shutdown().await;
+}
+
+#[cfg(debug_assertions)]
+#[gpui::test]
 async fn an_agents_own_request_is_allowed_once(cx: &mut TestAppContext) {
     let harness = FakeHarness::new().holding();
     let sessions = harness.sessions();

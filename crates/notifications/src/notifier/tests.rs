@@ -92,6 +92,8 @@ impl Setup {
             questions,
             secret: None,
             action: None,
+            reason: None,
+            once: false,
         }];
     }
 
