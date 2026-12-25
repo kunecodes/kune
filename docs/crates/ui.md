@@ -102,6 +102,8 @@ Inside `text_input.rs`:
 
 ## Floating
 
+What floats is listed by `covers` (`covers.rs`), for a native window GPUI can't draw over: `Placement`, `FillWindow` and toasts report themselves, and something that uses none of them has to call `cover`.
+
 Everything floating is painted with `gpui::deferred`. A higher priority is on top: panel handles 0; popovers, menus and modals 1; the lightbox and pickers' side cards 2; submenus from 2 up by level; toasts 3.
 
 **`Tooltip`** (`tooltip.rs`). `.with_tooltip(Tooltip::new("Name"))` from `TooltipExt`, on a `Button` or any `div` with an ID. Fill `.keybinding` from `keymap::keys_for`, so it follows rebinds; `tooltip` in `crates/app_shell/src/lib.rs` does it for an action.

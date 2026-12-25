@@ -24,7 +24,7 @@ A tab's content is always a `ThreadView` from [`thread_view`](thread_view.md), w
 
 It activates the tab already showing the thread, or one showing a subagent of it (which goes back to the thread), else uses the active tab, or a new one with `new_tab`. `open_subagent` (from `ThreadViewEvent::OpenSubagent`) and `open_draft` work alike. Links in messages go to the browser (in [`markdown`](markdown.md)) or open a file; no URL opens a thread.
 
-`open_file` only emits `WorkspaceEvent::OpenFile`: files show in the right sidebar, which this crate doesn't know. See [Opening a file](../architecture.md#opening-a-file). `mention` puts a file in the active tab's message, or says with a toast why it can't.
+`open_file` only emits `WorkspaceEvent::OpenFile`: files show in the right sidebar, which this crate doesn't know. See [Opening a file](../architecture.md#opening-a-file). `OpenPage` does the same for [a page an agent made](html_page.md). `mention` puts a file in the active tab's message, or says with a toast why it can't.
 
 Underneath, `open_tab` adds a tab, and `go_to` shows a location in a tab and activates it (`navigate` does that for the active tab, `activate` for what a tab shows already). Both end in `changed`. `show` swaps a tab's view. `create_view` is the only place views are made and subscribed to. It gives them all the same `ComposerPlace`, so the composer [slides](thread_view.md#the-composers-place) from one to the next.
 

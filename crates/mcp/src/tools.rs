@@ -112,6 +112,20 @@ const TOOLS: &[Tool] = &[
         read_only: true,
     },
     Tool {
+        name: "render_html",
+        description: "Gives the user an HTML page you wrote: an interactive chart, a diagram, a \
+            mockup, a small tool to try things in. It shows as a card in your Kune thread, right \
+            where you call it, with a picture of the top of the page as it first looks; a click opens the page live beside the chat. Use it when seeing or \
+            trying something beats reading about it, not for plain text. The page must be one \
+            self-contained document: inline all CSS, JavaScript, images and data, as it has no \
+            network and can't load CDNs or files. It opens in a panel about 400 to 700 pixels \
+            wide, so make it responsive, and set your own background and text colors; \
+            `prefers-color-scheme` follows the app's theme. At most about 1 MB. To change a page, \
+            call this again with the whole new document.",
+        input_schema: render_html_schema,
+        read_only: true,
+    },
+    Tool {
         name: "request_secret",
         description: "Asks the user for a key, token or password, without its value showing up in \
             the chat. Always use it instead of asking for one in chat. They get a card with your \
@@ -284,6 +298,23 @@ fn show_image_schema() -> Value {
     })
 }
 
+fn render_html_schema() -> Value {
+    json!({
+        "type": "object",
+        "properties": {
+            "title": {
+                "type": "string",
+                "description": "What the page is, in a few words, e.g. \"Build times by crate\".",
+            },
+            "html": {
+                "type": "string",
+                "description": "The whole HTML document.",
+            },
+        },
+        "required": ["title", "html"],
+    })
+}
+
 fn request_secret_schema() -> Value {
     json!({
         "type": "object",
@@ -403,6 +434,7 @@ pub(crate) async fn call(
             "wait_thread" => wait_thread(backend, &args).await,
             "stop_thread" => stop_thread(backend, origin, &args).await,
             "show_image" => show_image(backend, origin, &args).await,
+            "render_html" => render_html(&args),
             "request_secret" => request_secret(backend, origin, &args).await,
             "request_approval" => request_approval(backend, origin, &args).await,
             other => Err(format!("unknown tool: {other}")),
@@ -761,6 +793,16 @@ async fn show_image(
         .filter(|caption| !caption.is_empty());
     let shown = backend.show_image(origin, path).await?;
     Ok(shown.answer(caption.as_deref()))
+}
+
+// The timeline takes the page from the call itself, so there's nothing for the host to do.
+fn render_html(args: &Args<'_>) -> Result<Value, String> {
+    for name in ["title", "html"] {
+        if args.required::<String>(name)?.trim().is_empty() {
+            return Err(format!("invalid argument {name}: it's empty"));
+        }
+    }
+    Ok(json!({ "shown": "as a card in the thread; the user opens it when they want to" }))
 }
 
 async fn request_secret(

@@ -256,6 +256,7 @@ async fn whoami_over_http() {
             "wait_thread",
             "stop_thread",
             "show_image",
+            "render_html",
             "request_secret",
             "request_approval"
         ]

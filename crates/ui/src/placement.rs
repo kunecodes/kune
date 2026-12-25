@@ -8,6 +8,8 @@ use gpui::{
     IntoElement, LayoutId, Pixels, Point, Size, Style, Styled, Window, canvas, point, px,
 };
 
+use crate::covers::cover;
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Side {
     #[default]
@@ -292,6 +294,7 @@ impl Element for Placement {
             Target::Parent(_) => bounds,
         };
         let origin = self.origin(target, child_bounds.size, window.viewport_size());
+        cover(Bounds::new(origin, child_bounds.size), false, window);
         window.with_element_offset(origin - child_bounds.origin, |window| {
             self.child.prepaint(window, cx)
         });

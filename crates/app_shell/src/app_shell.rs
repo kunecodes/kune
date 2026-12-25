@@ -5,7 +5,7 @@ use command_palette::CommandPalette;
 use gpui::{
     AppContext, Context, DismissEvent, Entity, FocusHandle, InteractiveElement, IntoElement,
     MouseButton, NavigationDirection, ParentElement, Render, StyleRefinement, Styled, Subscription,
-    Window, div, prelude::FluentBuilder,
+    Window, canvas, div, prelude::FluentBuilder,
 };
 use notifications::{Notifier, NotifierEvent};
 use platform::{TITLE_BAR_HEIGHT, TitleBar};
@@ -539,6 +539,19 @@ impl AppShell {
     }
 }
 
+// Runs in every frame, as nothing here is cached, and after it: only then is it known what's
+// on screen.
+fn sync_pages(hidden: bool) -> impl IntoElement {
+    canvas(
+        |_, _, _| {},
+        move |_, _, window, cx| {
+            window.defer(cx, move |window, cx| html_page::sync(hidden, window, cx));
+        },
+    )
+    .absolute()
+    .size_0()
+}
+
 impl Render for AppShell {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let pose = self.step_transition(window, cx);
@@ -739,5 +752,6 @@ impl Render for AppShell {
             .children(approval_dialog(cx))
             .when(!busy, |this| this.child(ui::toast_layer(cx)))
             .children(platform::resize_handles(window))
+            .child(sync_pages(busy || open || shown > 0. || waiting))
     }
 }

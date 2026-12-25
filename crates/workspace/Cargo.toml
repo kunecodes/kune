@@ -6,6 +6,7 @@ license.workspace = true
 
 [dependencies]
 gpui.workspace = true
+html_page = { path = "../html_page" }
 tracing.workspace = true
 client = { path = "../client" }
 project_icon = { path = "../project_icon" }

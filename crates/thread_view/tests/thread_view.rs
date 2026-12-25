@@ -1052,6 +1052,43 @@ async fn edits_and_writes_open_onto_their_diffs(cx: &mut TestAppContext) {
     setup.host.shutdown().await;
 }
 
+#[cfg(all(debug_assertions, windows))]
+#[gpui::test]
+async fn a_page_the_agent_made_opens_from_its_card(cx: &mut TestAppContext) {
+    let call = |html: &str| ToolCall {
+        name: "mcp__kune__render_html".into(),
+        title: String::new(),
+        tool: ToolKind::Other,
+        input: serde_json::json!({ "title": " Build times ", "html": html }),
+        output: None,
+    };
+    let harness = FakeHarness::with_reply("Working").calling(vec![call("<p>1")]);
+    let setup = setup(harness, cx).await;
+    let (setup, view, store, _, cx) = run_thread_until(setup, cx, |store| {
+        store.active_turn().is_none() && store.items().len() >= 3
+    })
+    .await;
+    let id = store.read_with(cx, |store, _| store.items()[1].id);
+    let events = Rc::new(RefCell::new(Vec::new()));
+    let _events = cx.update(|_, cx| {
+        let events = events.clone();
+        cx.subscribe(&view, move |_, event: &ThreadViewEvent, _| {
+            events.borrow_mut().push(event.clone())
+        })
+    });
+
+    let card = wait_for_bounds(format!("shown-page-{id}").leak(), cx);
+    cx.simulate_click(card.center(), Default::default());
+    cx.run_until_parked();
+    let page = html_page::Page {
+        key: id.to_string().into(),
+        title: "Build times".into(),
+        html: "<p>1".into(),
+    };
+    assert_eq!(*events.borrow(), [ThreadViewEvent::OpenPage(page)]);
+    setup.host.shutdown().await;
+}
+
 // A thread on a harness that holds each turn open until it's interrupted, with "First" sent
 // and its turn running.
 async fn busy_thread(
@@ -1098,6 +1135,27 @@ async fn run_thread(
     protocol::ThreadId,
     &mut VisualTestContext,
 ) {
+    run_thread_until(setup, cx, |store| {
+        let replied = match store.items().last().map(|item| &item.kind) {
+            Some(ItemKind::AssistantMessage { text }) => !text.is_empty(),
+            _ => false,
+        };
+        store.items().len() == items && store.active_turn().is_some() && replied
+    })
+    .await
+}
+
+async fn run_thread_until(
+    setup: Setup,
+    cx: &mut TestAppContext,
+    ready: impl Fn(&client::ThreadStore) -> bool,
+) -> (
+    Setup,
+    gpui::Entity<ThreadView>,
+    gpui::Entity<client::ThreadStore>,
+    protocol::ThreadId,
+    &mut VisualTestContext,
+) {
     let thread = cx
         .update(|cx| {
             Client::local(cx).create_thread(
@@ -1121,13 +1179,7 @@ async fn run_thread(
     view.update_in(cx, |view, window, cx| view.focus_composer(window, cx));
     cx.simulate_input("First");
     cx.simulate_keystrokes("enter");
-    wait_for_store(&store, cx, |store| {
-        let replied = match store.items().last().map(|item| &item.kind) {
-            Some(ItemKind::AssistantMessage { text }) => !text.is_empty(),
-            _ => false,
-        };
-        store.items().len() == items && store.active_turn().is_some() && replied
-    });
+    wait_for_store(&store, cx, ready);
     cx.run_until_parked();
     (setup, view, store, thread.id, cx)
 }

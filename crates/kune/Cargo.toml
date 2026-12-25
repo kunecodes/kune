@@ -20,6 +20,7 @@ command_palette = { path = "../command_palette" }
 devices = { path = "../devices" }
 file_view = { path = "../file_view" }
 host = { path = "../host" }
+html_page = { path = "../html_page" }
 identity = { path = "../identity" }
 keymap = { path = "../keymap" }
 link_preview = { path = "../link_preview" }

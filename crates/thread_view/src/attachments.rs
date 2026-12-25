@@ -6,15 +6,19 @@ use gpui::{
     ObjectFit, ParentElement, Pixels, SharedString, StatefulInteractiveElement, Styled,
     StyledImage, div, img, linear_color_stop, linear_gradient, prelude::FluentBuilder, px, white,
 };
+use html_page::{PICTURE_WIDTH, Page, PagePicture};
 use markdown::ImageLink;
-use protocol::{Attachment, AttachmentKind, HostPath, ItemId, MAX_ATTACHMENT};
+use protocol::{Attachment, AttachmentKind, HostPath, Item, ItemId, MAX_ATTACHMENT};
 use theme::ActiveTheme;
 use ui::{
-    Color, FileIcon, Icon, IconName, IconSize, MONOSPACE, Spinner, Text, TextSize, Tooltip,
-    TooltipExt,
+    Button, ButtonSize, ButtonVariant, Color, FileIcon, Icon, IconName, IconSize, MONOSPACE,
+    Spinner, Text, TextSize, Tooltip, TooltipExt, keep_press,
 };
 
-use crate::{ThreadView, secret_scan, tools::ShownImage};
+use crate::{
+    ThreadView, ThreadViewEvent, secret_scan,
+    tools::{ShownImage, shown_page},
+};
 
 const CARD_WIDTH: Pixels = px(124.);
 const CARD_HEIGHT: Pixels = px(88.);
@@ -455,6 +459,90 @@ pub(crate) fn shown_image(
             div()
                 .max_w_full()
                 .child(Text::new(caption).size(TextSize::Small).color(Color::Muted))
+        }))
+        .into_any_element()
+}
+
+// Pages the agent made (`render_html`) one after another. A click opens one beside the chat.
+pub(crate) fn page_cards(items: &[Item], cx: &Context<ThreadView>) -> AnyElement {
+    div()
+        .py(px(4.))
+        .flex()
+        .flex_wrap()
+        .gap(CARD_GAP)
+        .children((items.iter()).filter_map(|item| Some(page_card(item.id, shown_page(item)?, cx))))
+        .into_any_element()
+}
+
+fn page_card(id: ItemId, page: Page, cx: &Context<ThreadView>) -> AnyElement {
+    let colors = &cx.theme().colors;
+    let group = SharedString::from(format!("shown-page-{id}"));
+    let open = html_page::is_open(&page.key, cx);
+    let lit = colors.muted.opacity(0.6);
+    let in_browser = html_page::EMBEDS.then(|| {
+        let page = page.clone();
+        let button = Button::new(ElementId::Name(format!("page-browser-{id}").into()))
+            .icon(IconName::OpenNewTab)
+            .variant(ButtonVariant::Ghost)
+            .size(ButtonSize::XSmall)
+            .with_tooltip(Tooltip::new("Open in browser"))
+            .on_click(move |_, _, cx| {
+                cx.stop_propagation();
+                html_page::open_in_browser(&page, cx);
+            });
+        div()
+            .absolute()
+            .top(px(6.))
+            .right(px(6.))
+            .rounded(px(6.))
+            .bg(colors.bg.opacity(0.85))
+            .opacity(0.)
+            .group_hover(group.clone(), |style| style.opacity(1.))
+            .child(keep_press(button))
+    });
+    let footer = div()
+        .h(px(28.))
+        .px(px(9.))
+        .flex()
+        .items_center()
+        .gap(GAP)
+        .rounded_b(PICTURE_RADIUS)
+        .border_t_1()
+        .border_color(colors.border)
+        .bg(colors.raised)
+        .child(
+            Icon::new(IconName::Globe)
+                .icon_size(IconSize::XSmall)
+                .text_color(if open { colors.text } else { colors.muted }),
+        )
+        .child(
+            div().flex_1().min_w_0().child(
+                Text::new(page.title.clone())
+                    .size(TextSize::Small)
+                    .truncate(true),
+            ),
+        );
+    keep_press(div().id(ElementId::Name(group.clone())))
+        .debug_selector({
+            let id = group.clone();
+            move || id.to_string()
+        })
+        .group(group)
+        .relative()
+        .flex_none()
+        .flex()
+        .flex_col()
+        .rounded(RADIUS)
+        .border_1()
+        .border_color(if open { lit } else { colors.border })
+        .cursor_pointer()
+        .hover(move |style| style.border_color(lit))
+        .child(PagePicture::new(page.clone(), PICTURE_RADIUS))
+        .child(footer.w(PICTURE_WIDTH))
+        .children(in_browser)
+        .on_click(cx.listener(move |_, _, _, cx| match html_page::EMBEDS {
+            true => cx.emit(ThreadViewEvent::OpenPage(page.clone())),
+            false => html_page::open_in_browser(&page, cx),
         }))
         .into_any_element()
 }

@@ -115,6 +115,7 @@ pub enum ThreadViewEvent {
         path: String,
         line: Option<u32>,
     },
+    OpenPage(html_page::Page),
 }
 
 #[derive(Clone)]
@@ -4402,7 +4403,9 @@ impl ThreadView {
         let before = ix.checked_sub(1).and_then(|prev| self.blocks.get(prev));
         let after = self.blocks.get(ix + 1);
         let arrived = match block {
-            Block::Item(_) | Block::Run { .. } => self.arrivals.item(items[block.items().start].id),
+            Block::Item(_) | Block::Pages(_) | Block::Run { .. } => {
+                self.arrivals.item(items[block.items().start].id)
+            }
             Block::Echo(_) => echo.and_then(|message| self.arrivals.item(message.id)),
             _ => None,
         };

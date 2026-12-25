@@ -9,10 +9,12 @@ pub enum PanelKind {
     File,
     Changes,
     History,
+    // One an agent made. It isn't saved, so it has no `id` to come back from.
+    Page,
 }
 
 impl PanelKind {
-    // The ones that open empty: a file's is opened with it.
+    // The ones that open empty: a file's or a page's is opened with it.
     pub const ALL: &[PanelKind] = &[PanelKind::Terminal, PanelKind::Changes, PanelKind::History];
 
     pub fn label(self) -> &'static str {
@@ -21,6 +23,7 @@ impl PanelKind {
             PanelKind::File => "File",
             PanelKind::Changes => "Changes",
             PanelKind::History => "History",
+            PanelKind::Page => "Page",
         }
     }
 
@@ -30,6 +33,7 @@ impl PanelKind {
             PanelKind::File => IconName::File,
             PanelKind::Changes => IconName::Changes,
             PanelKind::History => IconName::History,
+            PanelKind::Page => IconName::Globe,
         }
     }
 
@@ -37,7 +41,7 @@ impl PanelKind {
     pub fn keys(self, cx: &App) -> Option<SharedString> {
         let action: &dyn Action = match self {
             PanelKind::Terminal => &NewTerminal,
-            PanelKind::File => return None,
+            PanelKind::File | PanelKind::Page => return None,
             PanelKind::Changes => &ToggleChanges,
             PanelKind::History => &ToggleHistory,
         };
@@ -51,6 +55,7 @@ impl PanelKind {
             PanelKind::File => "file",
             PanelKind::Changes => "changes",
             PanelKind::History => "history",
+            PanelKind::Page => "page",
         }
     }
 

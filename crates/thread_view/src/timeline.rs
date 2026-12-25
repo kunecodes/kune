@@ -175,7 +175,7 @@ fn subagent_of(id: ItemId, subagents: &[SubagentState]) -> Option<&SubagentState
     subagents.iter().find(|state| state.subagent.call == id)
 }
 
-/// Rows that are one line: tool calls, folds of them and thoughts sit flush, with no gap.
+/// Rows that sit flush, with no gap: tool calls, folds of them and thoughts.
 pub(crate) fn is_line(block: &Block, items: &[Item], subagents: &[SubagentState]) -> bool {
     match block {
         Block::Run { .. } | Block::Status(_) => true,
@@ -187,7 +187,8 @@ pub(crate) fn is_line(block: &Block, items: &[Item], subagents: &[SubagentState]
             ItemKind::Reasoning { .. } => true,
             _ => false,
         },
-        Block::Echo(_)
+        Block::Pages(_)
+        | Block::Echo(_)
         | Block::Worked { .. }
         | Block::Changes { .. }
         | Block::Footer { .. }
@@ -228,6 +229,7 @@ pub(crate) fn render_block(
                 .into_any_element(),
             _ => div().into_any_element(),
         },
+        Block::Pages(items) => attachments::page_cards(&timeline.items[items.clone()], cx),
         Block::Run { kind, items } => run(*kind, &timeline.items[items.clone()], timeline, cx),
         Block::Worked { turn, items } => {
             let took =

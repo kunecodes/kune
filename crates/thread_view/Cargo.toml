@@ -6,6 +6,7 @@ license.workspace = true
 
 [dependencies]
 gpui.workspace = true
+html_page = { path = "../html_page" }
 image.workspace = true
 jiff.workspace = true
 serde.workspace = true

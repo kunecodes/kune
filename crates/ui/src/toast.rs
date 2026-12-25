@@ -15,6 +15,7 @@ use theme::ActiveTheme;
 use crate::{
     Button, ButtonSize, ButtonVariant, Color, Icon, IconName, IconSize, Spinner, Text, TextSize,
     animation::{self, Presence},
+    covers::cover_probe,
 };
 
 // Cards coming and going move the stack, so they take longer than a fade.
@@ -300,6 +301,7 @@ impl Entry {
                     .h(px(20.))
                     .child(status),
             )
+            .child(cover_probe())
             .child(body)
             .child(
                 Button::new("dismiss-toast")

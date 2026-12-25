@@ -69,6 +69,7 @@ fn main() {
                 }
             };
             link_preview::init(cx);
+            html_page::init(cx);
             command_palette::init(cx);
             sidebar::init(cx);
             keymap::init(cx);

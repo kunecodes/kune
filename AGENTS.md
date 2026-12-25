@@ -15,6 +15,7 @@ App:
 - `thread_view`: a thread's timeline and composer
 - `terminal`: a shell's screen and input
 - `file_view`: a file's text, to read and edit, or its picture
+- `html_page`: HTML pages agents made, live in the right sidebar
 - `git_history`: repositories' commits, as a graph and one by one; the files changed since a commit or by a chat
 - `settings_ui`: the settings dialog
 - `command_palette`: search over chats, projects and commands

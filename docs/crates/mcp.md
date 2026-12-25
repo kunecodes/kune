@@ -29,7 +29,7 @@ A new tool:
 4. `INSTRUCTIONS`, if agents should think of it unprompted.
 5. `kune_tool` in `thread_view`'s `tools.rs`, or it shows under its raw name.
 
-A new field in an answer is free: agents read JSON. `thread_view` also reads some answers (`show_image`, the thread tools), so check its `tools.rs` before renaming one.
+A new field in an answer is free: agents read JSON. `render_html` never reaches the host: `thread_view` takes the page from the call's input ([`html_page`](html_page.md)), so its `title` and `html` can't be renamed either. `thread_view` also reads some answers (`show_image`, the thread tools), so check its `tools.rs` before renaming one.
 
 ## Gotchas
 

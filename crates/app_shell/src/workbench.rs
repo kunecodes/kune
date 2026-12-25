@@ -4,6 +4,7 @@ use gpui::{
     MouseButton, ParentElement, Pixels, Render, StyleRefinement, Styled, Window, div,
     prelude::FluentBuilder, px, transparent_black,
 };
+use html_page::Page;
 use platform::TITLE_BAR_HEIGHT;
 use settings::Settings;
 use sidebar::Sidebar;
@@ -99,6 +100,7 @@ impl Workbench {
             window,
             |this, _, event, window, cx| match event {
                 WorkspaceEvent::OpenFile(file) => this.open_file(file.clone(), window, cx),
+                WorkspaceEvent::OpenPage(page) => this.open_page(page.clone(), window, cx),
                 WorkspaceEvent::ActiveTabChanged => {}
             },
         )
@@ -304,6 +306,13 @@ impl Workbench {
             self.toggle(Panel::RightSidebar, window, cx);
         }
         (self.right_sidebar).update(cx, |sidebar, cx| sidebar.open_file(file, window, cx));
+    }
+
+    fn open_page(&mut self, page: Page, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.shows(Panel::RightSidebar, window) {
+            self.toggle(Panel::RightSidebar, window, cx);
+        }
+        (self.right_sidebar).update(cx, |sidebar, cx| sidebar.open_page(page, window, cx));
     }
 
     // Keeps the order of the others.

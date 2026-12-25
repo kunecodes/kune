@@ -65,9 +65,13 @@ usvg = { version = "0.49", default-features = false }
 uuid = { version = "1.29.3", features = ["v7", "serde"] }
 webpki-roots = "1.0.12"
 which = "8.0.7"
+# The versions `lb-wry` is built on.
+webview2-com = "0.38"
+windows-core = "0.61"
 windows = "0.62.2"
 windows-registry = "0.6.1"
 windows-sys = "0.61.2"
+wry = { package = "lb-wry", version = "=0.53.3", default-features = false, features = ["protocol"] }
 x25519-dalek = { version = "3.0.0", features = ["static_secrets"] }
 zeroize = "1.9.2"
 

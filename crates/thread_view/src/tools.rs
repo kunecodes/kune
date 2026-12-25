@@ -2,6 +2,7 @@ use std::ops::{AddAssign, Range};
 
 use client::under;
 use diff::Diff;
+use html_page::Page;
 use protocol::{
     HarnessId, Item, ItemKind, ItemStatus, SubagentState, ThreadStatus, Timestamp, ToolCall,
     ToolKind,
@@ -122,6 +123,15 @@ pub(crate) fn kune_tool(call: &ToolCall) -> Option<Wording> {
                 .map(|path| split_path(&path, None).1)
                 .unwrap_or_else(|| "an image".into()),
         },
+        // Once it's done, the page's card takes the row's place.
+        "render_html" => Wording {
+            live: "Making",
+            done: "Made",
+            target: (str_field(call, "title").map(str::trim))
+                .filter(|title| !title.is_empty())
+                .unwrap_or("a page")
+                .to_owned(),
+        },
         "request_secret" => Wording {
             live: "Asking for",
             done: "Asked for",
@@ -173,6 +183,29 @@ pub(crate) fn shown_image(item: &Item) -> Option<ShownImage> {
         caption: answer["caption"].as_str().map(str::to_owned),
         width: side(&image["width"])? as f32,
         height: side(&image["height"])? as f32,
+    })
+}
+
+/// Whether it made a page: a finished `render_html` call.
+pub(crate) fn is_page(item: &Item) -> bool {
+    matches!(&item.kind, ItemKind::ToolCall(call)
+        if item.status == ItemStatus::Completed
+            && call.name.strip_prefix(KUNE_TOOLS) == Some("render_html")
+            && str_field(call, "title").is_some()
+            && str_field(call, "html").is_some())
+}
+
+pub(crate) fn shown_page(item: &Item) -> Option<Page> {
+    let ItemKind::ToolCall(call) = &item.kind else {
+        return None;
+    };
+    if !is_page(item) {
+        return None;
+    }
+    Some(Page {
+        key: item.id.to_string().into(),
+        title: str_field(call, "title")?.trim().to_owned().into(),
+        html: str_field(call, "html")?.to_owned().into(),
     })
 }
 

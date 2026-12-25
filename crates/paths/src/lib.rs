@@ -112,6 +112,17 @@ pub fn link_previews_dir() -> &'static Path {
     &PATH
 }
 
+pub fn webview_dir() -> &'static Path {
+    static PATH: LazyLock<PathBuf> = LazyLock::new(|| home_dir().join("cache").join("webview"));
+    &PATH
+}
+
+pub fn page_pictures_dir() -> &'static Path {
+    static PATH: LazyLock<PathBuf> =
+        LazyLock::new(|| home_dir().join("cache").join("page_pictures"));
+    &PATH
+}
+
 pub fn app_icon_file() -> &'static Path {
     static PATH: LazyLock<PathBuf> = LazyLock::new(|| home_dir().join("icon.png"));
     &PATH

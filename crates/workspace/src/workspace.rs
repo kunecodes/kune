@@ -149,6 +149,7 @@ pub enum WorkspaceEvent {
     ActiveTabChanged,
     /// The workspace doesn't show files itself.
     OpenFile(OpenFile),
+    OpenPage(html_page::Page),
 }
 
 pub struct Workspace {
@@ -840,6 +841,9 @@ impl Workspace {
                     self.open_file(file, cx);
                 }
                 return;
+            }
+            ThreadViewEvent::OpenPage(ref page) => {
+                return cx.emit(WorkspaceEvent::OpenPage(page.clone()));
             }
             ThreadViewEvent::OpenSubagent(thread, call) => {
                 return self.open_subagent(thread, call, window, cx);

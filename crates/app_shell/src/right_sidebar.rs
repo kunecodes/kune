@@ -9,6 +9,7 @@ use gpui::{
     SharedString, StatefulInteractiveElement, Styled, WeakEntity, Window, div,
     prelude::FluentBuilder, px,
 };
+use html_page::{HtmlPage, Page};
 use protocol::{DeviceId, FileRoot};
 use settings::{SavedFile, Settings};
 use terminal::{TerminalView, TerminalViewEvent};
@@ -108,6 +109,7 @@ pub struct PanelTab {
     // Also from when it's first shown.
     changes: Option<Entity<ChangesView>>,
     history: Option<Entity<HistoryView>>,
+    page: Option<Entity<HtmlPage>>,
 }
 
 impl PanelTab {
@@ -131,6 +133,9 @@ impl PanelTab {
         if let Some(file) = &self.file {
             let path = &file.place.path;
             return path.rsplit('/').next().unwrap_or(path).to_owned().into();
+        }
+        if let Some(page) = &self.page {
+            return page.read(cx).page().title.clone();
         }
         match self.number {
             1 => self.kind.label().into(),
@@ -184,6 +189,7 @@ impl RightSidebar {
                             Some(place.filter(|place| place.exists(cx))?)
                         }
                         PanelKind::Terminal | PanelKind::Changes | PanelKind::History => None,
+                        PanelKind::Page => return None,
                     };
                     Some((Some(ix), kind, place))
                 })
@@ -282,6 +288,21 @@ impl RightSidebar {
         self.activate(self.tabs[ix].id, window, cx);
     }
 
+    // Goes to the page's tab if it has one.
+    pub fn open_page(&mut self, page: Page, window: &mut Window, cx: &mut Context<Self>) {
+        let open = (self.tabs.iter()).position(|tab| {
+            (tab.page.as_ref()).is_some_and(|open| open.read(cx).page().key == page.key)
+        });
+        let ix = open.unwrap_or_else(|| {
+            self.push(PanelKind::Page, None);
+            self.tabs.len() - 1
+        });
+        if open.is_none() {
+            self.tabs[ix].page = Some(cx.new(|cx| HtmlPage::new(page, window, cx)));
+        }
+        self.activate(self.tabs[ix].id, window, cx);
+    }
+
     pub fn activate(&mut self, id: PanelTabId, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(ix) = self.index_of(id)
             && self.active != Some(ix)
@@ -371,6 +392,8 @@ impl RightSidebar {
             changes.focus_handle(cx)
         } else if let Some(history) = self.active_history(window, cx) {
             history.focus_handle(cx)
+        } else if let Some(page) = self.active_tab().and_then(|tab| tab.page.as_ref()) {
+            page.focus_handle(cx)
         } else {
             self.focus_handle.clone()
         };
@@ -693,21 +716,26 @@ impl RightSidebar {
             }),
             changes: None,
             history: None,
+            page: None,
         });
         self.next_id += 1;
     }
 
     fn save(&self, cx: &mut Context<Self>) {
-        let ids = (self.tabs.iter())
+        let saved = |tab: &&PanelTab| tab.kind != PanelKind::Page;
+        let ids = (self.tabs.iter().filter(saved))
             .map(|tab| tab.kind.id().to_owned())
             .collect();
         let files = (self.tabs.iter())
             .filter_map(|tab| Some(tab.file.as_ref()?.place.save(cx)))
             .collect();
+        let active = (self.active_tab().filter(saved)).and_then(|active| {
+            (self.tabs.iter().filter(saved)).position(|tab| tab.id == active.id)
+        });
         cx.update_device_settings(|settings| {
             settings.workbench.right_tabs = Some(ids);
             settings.workbench.right_files = files;
-            settings.workbench.right_active_tab = self.active;
+            settings.workbench.right_active_tab = active;
         });
         cx.notify();
     }
@@ -727,6 +755,9 @@ impl Render for RightSidebar {
                 PanelKind::File => (div().size_full().children(file)).into_any_element(),
                 PanelKind::Changes => (div().size_full().children(changes)).into_any_element(),
                 PanelKind::History => (div().size_full().children(history)).into_any_element(),
+                PanelKind::Page => {
+                    (div().size_full().children(tab.page.clone())).into_any_element()
+                }
             },
             None => empty_state(&this, &colors, cx).into_any_element(),
         };
@@ -1557,6 +1588,47 @@ mod tests {
             assert_eq!(saved.recent_files, recent);
         });
         assert_eq!(shown(&sidebar, cx), [true, true]);
+    }
+
+    #[gpui::test]
+    fn a_page_has_one_tab_that_isnt_saved(cx: &mut TestAppContext) {
+        let (sidebar, _connections, cx) = setup(cx);
+        let page = |key: &str| Page {
+            key: key.to_owned().into(),
+            title: format!("Page {key}").into(),
+            html: "<p>".into(),
+        };
+        let open = |key: &str, cx: &mut VisualTestContext| {
+            sidebar.update_in(cx, |sidebar, window, cx| {
+                sidebar.open_page(page(key), window, cx)
+            });
+            cx.run_until_parked();
+        };
+        open("a", cx);
+        sidebar.update_in(cx, |sidebar, window, cx| {
+            sidebar.open(PanelKind::Terminal, window, cx);
+        });
+        let saved = |cx: &mut VisualTestContext| {
+            cx.update(|_, cx| {
+                let saved = &cx.device_settings().workbench;
+                (saved.right_tabs.clone().unwrap(), saved.right_active_tab)
+            })
+        };
+        let terminals = vec!["terminal".to_owned(); 2];
+        assert_eq!(saved(cx), (terminals.clone(), Some(1)));
+
+        open("a", cx);
+        let titles = ["Terminal", "Page a", "Terminal 2"].map(str::to_owned);
+        assert_eq!(tabs(&sidebar, cx), (titles.to_vec(), Some(1)));
+        assert_eq!(saved(cx), (terminals, None));
+        cx.update(|window, cx| {
+            let page = sidebar.read(cx).tabs[1].page.clone().unwrap();
+            assert!(page.focus_handle(cx).is_focused(window));
+        });
+        open("b", cx);
+        assert_eq!(tabs(&sidebar, cx).0.len(), 4);
+        cx.simulate_keystrokes("ctrl-w");
+        assert_eq!(tabs(&sidebar, cx).0.len(), 3);
     }
 
     #[gpui::test]
