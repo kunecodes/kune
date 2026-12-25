@@ -27,6 +27,8 @@ use crate::CloseTab;
 const CONTEXT: &str = "RightSidebar";
 const DEFAULT_TABS: &[PanelKind] = &[PanelKind::Terminal];
 const TAB_STRIP_HEIGHT: gpui::Pixels = px(40.);
+// More than the palette lists, as it leaves out those whose project is gone.
+const RECENT_FILES: usize = 30;
 const EMPTY_ROW_GROUP: &str = "right-sidebar-empty-row";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -42,22 +44,11 @@ pub(crate) struct FilePlace {
 
 impl FilePlace {
     fn restore(saved: &SavedFile, cx: &App) -> Option<Self> {
-        let host = match &saved.host_id {
-            Some(id) => id.parse().ok()?,
-            None => Client::local(cx).host_id(),
-        };
-        let thread_id = match &saved.thread_id {
-            Some(id) => Some(id.parse().ok()?),
-            None => None,
-        };
-        let root = FileRoot {
-            project_id: saved.project_id.parse().ok()?,
-            thread_id,
-        };
-        (!saved.path.is_empty()).then(|| Self {
-            host,
-            root,
-            path: saved.path.clone(),
+        let file = OpenFile::restore(saved, cx)?;
+        Some(Self {
+            host: file.client.host_id(),
+            root: file.root,
+            path: file.path,
         })
     }
 
@@ -298,6 +289,15 @@ impl RightSidebar {
             self.active = Some(ix);
             self.save(cx);
         }
+        if let Some(place) = self.active_file() {
+            let file = place.save(cx);
+            cx.update_device_settings(|settings| {
+                let recent = &mut settings.workbench.recent_files;
+                recent.retain(|other| *other != file);
+                recent.insert(0, file);
+                recent.truncate(RECENT_FILES);
+            });
+        }
         self.focus_active(window, cx);
     }
 
@@ -320,6 +320,17 @@ impl RightSidebar {
             }
         }
         Unsaved::global(cx).update(cx, |unsaved, cx| unsaved.moved(&from, to, cx));
+        let mut recent: Vec<SavedFile> = Vec::new();
+        for saved in &cx.device_settings().workbench.recent_files {
+            let moved = FilePlace::restore(saved, cx)
+                .and_then(|place| place.key().moved(&from, to))
+                .map(|key| FilePlace::from_key(key).save(cx));
+            let file = moved.unwrap_or_else(|| saved.clone());
+            if !recent.contains(&file) {
+                recent.push(file);
+            }
+        }
+        cx.update_device_settings(|settings| settings.workbench.recent_files = recent);
         self.save(cx);
     }
 
@@ -1357,6 +1368,32 @@ mod tests {
         assert_eq!(tabs(&sidebar, cx).0[1..], ["a.rs"]);
     }
 
+    #[gpui::test]
+    fn recent_files_are_remembered(cx: &mut TestAppContext) {
+        let (sidebar, _connections, cx) = setup(cx);
+        let root = FileRoot {
+            project_id: ProjectId::generate(),
+            thread_id: None,
+        };
+        let recent = |cx: &mut VisualTestContext| {
+            cx.update(|_, cx| {
+                let recent = cx.device_settings().workbench.recent_files.iter();
+                recent.map(|file| file.path.clone()).collect::<Vec<_>>()
+            })
+        };
+        for path in ["a.rs", "b.rs", "a.rs", "c.rs"] {
+            open(&sidebar, root, path, cx);
+        }
+        assert_eq!(recent(cx), ["c.rs", "a.rs", "b.rs"]);
+
+        sidebar.update_in(cx, |sidebar, window, cx| {
+            let b = sidebar.tabs[2].id;
+            sidebar.activate(b, window, cx);
+            sidebar.close(b, window, cx);
+        });
+        assert_eq!(recent(cx), ["b.rs", "c.rs", "a.rs"]);
+    }
+
     // Reads get "a\n", and writes what `write` says.
     fn answer(connection: &mut FakeConnection, write: Option<Option<&str>>) -> usize {
         let mut written = 0;
@@ -1514,8 +1551,10 @@ mod tests {
                 files.collect::<Vec<_>>(),
                 [("src2/b.rs", false), ("lib/a.rs", true)]
             );
-            let saved = &cx.device_settings().workbench.right_files;
-            assert_eq!(saved[1].path, "lib/a.rs");
+            let saved = &cx.device_settings().workbench;
+            assert_eq!(saved.right_files[1].path, "lib/a.rs");
+            let recent = [saved_file(root, "lib/a.rs"), saved_file(root, "src2/b.rs")];
+            assert_eq!(saved.recent_files, recent);
         });
         assert_eq!(shown(&sidebar, cx), [true, true]);
     }

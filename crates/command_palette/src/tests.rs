@@ -1,4 +1,9 @@
-use std::{cell::Cell, rc::Rc, sync::Arc, time::Duration};
+use std::{
+    cell::{Cell, RefCell},
+    rc::Rc,
+    sync::Arc,
+    time::Duration,
+};
 
 use client::{
     Client, ClientInfo, Connection, ConnectionStatus, HostInfo, ProjectRef, ThreadRef, Transport,
@@ -12,11 +17,12 @@ use gpui::{
 use host::{FakeHarness, Host, HostConfig};
 use identity::Identity;
 use keymap::Command;
-use settings::{DeviceSettings, SyncedSettings};
+use protocol::FileRoot;
+use settings::{DeviceSettings, SavedFile, Settings, SyncedSettings};
 use tempfile::TempDir;
 use theme::Theme;
 use thread_view::Drafts;
-use workspace::{Location, Workspace};
+use workspace::{Location, Workspace, WorkspaceEvent};
 
 use crate::{
     CommandPalette, NEW_TAB_KEYS,
@@ -178,7 +184,9 @@ impl Fixture {
     fn search(&self, query: &str, cx: &mut VisualTestContext) -> Vec<(String, Vec<String>)> {
         cx.update(|window, cx| {
             let threads = entries::by_recency(cx);
-            let sections = entries::sections(query, &threads, Some(self.project), window, cx);
+            let files = entries::recent_files(cx);
+            let sections =
+                entries::sections(query, &threads, &files, Some(self.project), window, cx);
             let labels = |section: &Section| {
                 (section.entries.iter())
                     .map(|entry| entry.label.to_string())
@@ -233,6 +241,50 @@ async fn lists_recent_chats_then_searches_everything(cx: &mut TestAppContext) {
         [section("Commands", &["Settings"])]
     );
     assert!(fixture.search("> login", cx).is_empty());
+}
+
+#[gpui::test]
+async fn recent_files_open_again(cx: &mut TestAppContext) {
+    let (fixture, cx) = setup(cx).await;
+    let file = |project_id: String, path: &str| SavedFile {
+        project_id,
+        path: path.into(),
+        ..SavedFile::default()
+    };
+    let project = fixture.project.project;
+    cx.update(|_, cx| {
+        cx.update_device_settings(|settings| {
+            settings.workbench.recent_files = vec![
+                file(protocol::ProjectId::generate().to_string(), "gone.rs"),
+                file(project.to_string(), "src/main.rs"),
+                file(project.to_string(), "README.md"),
+            ];
+        })
+    });
+    let opened = Rc::new(RefCell::new(Vec::new()));
+    let _events = cx.update(|_, cx| {
+        let opened = opened.clone();
+        cx.subscribe(&Workspace::global(cx), move |_, event, _| {
+            if let WorkspaceEvent::OpenFile(file) = event {
+                opened.borrow_mut().push((file.root, file.path.clone()));
+            }
+        })
+    });
+
+    fixture.open(cx);
+    assert_eq!(
+        fixture.search("", cx)[1],
+        section("Recent files", &["main.rs", "README.md"])
+    );
+    // Past the two chats.
+    cx.simulate_keystrokes("down down enter");
+    cx.run_until_parked();
+    let root = FileRoot {
+        project_id: project,
+        thread_id: None,
+    };
+    assert_eq!(*opened.borrow(), [(root, "src/main.rs".to_owned())]);
+    assert!(!fixture.root.read_with(cx, |root, _| root.open));
 }
 
 #[gpui::test]

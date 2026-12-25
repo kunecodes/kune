@@ -34,6 +34,8 @@ The sidebar itself is in [`sidebar`](sidebar.md), the center in [`workspace`](wo
 
 Closing a tab goes through `close_all`. Files with unsaved edits (`Unsaved` in [`file_view`](file_view.md)) go into `closing`, and `close_dialog` asks about them one by one: `save_and_close` waits for `FileViewEvent::Saved`, `discard_and_close` drops the edits, and `keep_open` ends it all. Quitting doesn't ask, as unsaved edits come back. Renaming in the file tree takes tabs and edits along (`file_moved`).
 
+`activate`, which every file that's opened goes through, puts the file first in `recent_files` of `WorkbenchState`, which the [palette](command_palette.md) lists. `file_moved` renames it there too.
+
 After a restart each terminal gets a new shell, and each file opens again from its `FilePlace` (device, `FileRoot` and path; not the place in it). `RightSidebar::new` drops saved tabs of a kind that doesn't exist and files of a device that's no longer paired. `drop_gone_files` drops the ones whose project or worktree is gone, once their host has said which it has. A file on a device that's offline stays.
 
 **File tree**, for the active tab's worktree or project:

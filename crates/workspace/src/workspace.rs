@@ -8,7 +8,7 @@ use gpui::{
 };
 use project_icon::ProjectIcons;
 use protocol::{DeviceId, FileRoot, ForkedFrom, HarnessId, HostPath, ItemId, LineRange, TurnId};
-use settings::{SavedTab, Settings, TabsState};
+use settings::{SavedFile, SavedTab, Settings, TabsState};
 use thread_view::{
     ComposerPlace, DraftId, DraftKey, Drafts, Kept, ThreadTarget, ThreadView, ThreadViewEvent,
 };
@@ -106,6 +106,30 @@ pub struct OpenFile {
     pub path: String,
     /// To go to, counting from 1.
     pub line: Option<u32>,
+}
+
+impl OpenFile {
+    // `None` if its device isn't paired anymore, or what's saved makes no sense.
+    pub fn restore(saved: &SavedFile, cx: &App) -> Option<Self> {
+        let client = match &saved.host_id {
+            Some(id) => Client::for_host(id.parse().ok()?, cx)?,
+            None => Client::local(cx),
+        };
+        let thread_id = match &saved.thread_id {
+            Some(id) => Some(id.parse().ok()?),
+            None => None,
+        };
+        let root = FileRoot {
+            project_id: saved.project_id.parse().ok()?,
+            thread_id,
+        };
+        (!saved.path.is_empty()).then(|| Self {
+            client,
+            root,
+            path: saved.path.clone(),
+            line: None,
+        })
+    }
 }
 
 /// A file or folder for the agent to look at.

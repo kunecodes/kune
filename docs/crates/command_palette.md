@@ -11,10 +11,10 @@ One search over chats, projects and the registered [`keymap`](keymap.md) command
 
 ## How it works
 
-1. On opening, `PaletteView::set_open` clears the query and takes `by_recency`, every host's threads with the latest first.
-2. `sections` runs again on every render, selection by key, and confirm. Without a query it lists `recent` chats, a placeholder for recent files, and the commands. With one it calls `commands`, `chats` and `projects`, puts the section with the best match first (commands on a tie), and adds the "ask" entry last. A query starting with `>` searches only commands.
+1. On opening, `PaletteView::set_open` clears the query and takes `by_recency`, every host's threads with the latest first, and `recent_files`.
+2. `sections` runs again on every render, selection by key, and confirm. Without a query it lists `recent` chats, the recent files (`file_entry`) and the commands. With one it calls `commands`, `chats` and `projects`, puts the section with the best match first (commands on a tie), and adds the "ask" entry last. A query starting with `>` searches only commands.
 3. Each source gives its texts to `score` as `Field`s; lower is better. Every word of the query has to match some field. A field's `cost` ranks it below more telling ones, and only `fuzzy` fields match with letters left out. `ranked` sorts and cuts.
-4. `confirm` picks the entry by its index across all sections. A command is dispatched from the focused input; anything else calls `Workspace::open_thread`, `new_thread` or `new_thread_with_text`.
+4. `confirm` picks the entry by its index across all sections. A command is dispatched from the focused input; anything else calls `Workspace::open_thread`, `open_file`, `new_thread` or `new_thread_with_text`.
 
 ## Changing things
 
@@ -27,7 +27,7 @@ One search over chats, projects and the registered [`keymap`](keymap.md) command
 - Commands dispatch from inside the palette, so it has to be rendered inside the views that handle them. Ones without a handler on the focus path, or with `.in_palette(false)`, aren't listed. That leaves out commands only a thread's view handles.
 - Threads keep the order they had on opening, or working ones would move rows from under the selection.
 - Recent chats leave out the thread on screen, archived and hidden ones; a search finds them all.
-- "Recent files" is a placeholder until files can be opened.
+- Recent files are kept by [`app_shell`](app_shell.md)'s `RightSidebar`, in `workbench.recent_files` of `device.json`. Those whose project, worktree or device is gone aren't listed; a deleted file still is. A search doesn't look through them.
 - `init` has to run after `ui::init`: opening in a new tab is bound as deep as the text input's own binding of the same keys, and the later one wins.
 
 ## Tests

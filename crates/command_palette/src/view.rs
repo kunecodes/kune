@@ -8,7 +8,7 @@ use theme::ActiveTheme;
 use ui::{
     Color, IconName, InputSize, Kbd, KbdSize, Scrollbar, Text, TextInput, TextInputEvent, TextSize,
 };
-use workspace::Workspace;
+use workspace::{OpenFile, Workspace};
 
 use crate::{
     CONTEXT, DismissHandler, OpenInNewTab, SelectFirst, SelectLast, SelectNext, SelectPrev,
@@ -27,6 +27,7 @@ pub(crate) struct PaletteView {
     open: bool,
     // As they were on opening: a thread that's working would move rows from under the selection.
     threads: Vec<ThreadRef>,
+    files: Vec<OpenFile>,
     pub(crate) project: Option<ProjectRef>,
     pub(crate) on_dismiss: Option<DismissHandler>,
     _query_events: Subscription,
@@ -57,6 +58,7 @@ impl PaletteView {
             scroll: ScrollHandle::new(),
             open: false,
             threads: Vec::new(),
+            files: Vec::new(),
             project: None,
             on_dismiss: None,
             _query_events,
@@ -67,6 +69,7 @@ impl PaletteView {
     pub(crate) fn set_open(&mut self, open: bool, window: &mut Window, cx: &mut Context<Self>) {
         if open && !self.open {
             self.threads = entries::by_recency(cx);
+            self.files = entries::recent_files(cx);
             self.query.update(cx, |query, cx| query.set_text("", cx));
             self.select(0, window, cx);
             // The modal focuses its panel on the first frame; take focus after that.
@@ -78,7 +81,7 @@ impl PaletteView {
 
     fn sections(&self, window: &Window, cx: &App) -> Vec<Section> {
         let query = self.query.read(cx).value();
-        entries::sections(query, &self.threads, self.project, window, cx)
+        entries::sections(query, &self.threads, &self.files, self.project, window, cx)
     }
 
     fn select(&mut self, ix: usize, window: &mut Window, cx: &mut Context<Self>) {
@@ -133,6 +136,8 @@ impl PaletteView {
         Workspace::global(cx).update(cx, |workspace, cx| {
             match target {
                 Target::Command(_) => return,
+                // Takes the focus itself.
+                Target::File(file) => return workspace.open_file(file, cx),
                 Target::Thread(thread) => workspace.open_thread(thread, new_tab, window, cx),
                 Target::NewThread(project) => workspace.new_thread(project, window, cx),
                 Target::Ask(project, text) => {
@@ -274,6 +279,7 @@ impl Render for PaletteView {
                 hint("enter", "Open"),
                 hint("secondary-enter", "Open in a new tab"),
             ],
+            Some(Target::File(_)) => vec![hint("enter", "Open")],
             Some(Target::NewThread(_) | Target::Ask(..)) => vec![hint("enter", "Start a chat")],
             None => Vec::new(),
         };

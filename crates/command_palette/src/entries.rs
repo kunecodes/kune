@@ -5,9 +5,10 @@ use gpui::{Action, AnyElement, App, IntoElement, SharedString, Window};
 use keymap::Command;
 use project_icon::ProjectIcon;
 use protocol::{ThreadStatus, Timestamp};
+use settings::Settings;
 use thread_view::ThreadStatusIcon;
-use ui::{Color, Icon, IconName, IconSize, relative_time};
-use workspace::{Location, Workspace};
+use ui::{Color, FileIcon, Icon, IconName, IconSize, relative_time};
+use workspace::{Location, OpenFile, Workspace};
 
 use crate::matching::{Field, score};
 
@@ -20,6 +21,7 @@ pub(crate) const COMMANDS_ONLY: char = '>';
 pub(crate) enum Target {
     Command(Box<dyn Action>),
     Thread(ThreadRef),
+    File(OpenFile),
     NewThread(ProjectRef),
     // A new thread with this written in it.
     Ask(ProjectRef, SharedString),
@@ -28,6 +30,7 @@ pub(crate) enum Target {
 pub(crate) enum Mark {
     Icon(IconName),
     Thread(ThreadStatusIcon),
+    File(FileIcon),
     Project(ProjectRef),
 }
 
@@ -39,6 +42,7 @@ impl Mark {
                 .color(Color::Muted)
                 .into_any_element(),
             Mark::Thread(icon) => icon.into_any_element(),
+            Mark::File(icon) => icon.into_any_element(),
             Mark::Project(project) => ProjectIcon::new(project).into_any_element(),
         }
     }
@@ -82,10 +86,18 @@ pub(crate) fn by_recency(cx: &App) -> Vec<ThreadRef> {
     threads.into_iter().map(|(_, thread)| thread).collect()
 }
 
-// `threads` as `by_recency` had them when the palette opened.
+// The last one opened first.
+pub(crate) fn recent_files(cx: &App) -> Vec<OpenFile> {
+    (cx.device_settings().workbench.recent_files.iter())
+        .filter_map(|saved| OpenFile::restore(saved, cx))
+        .collect()
+}
+
+// `threads` and `files` as `by_recency` and `recent_files` had them when the palette opened.
 pub(crate) fn sections(
     query: &str,
     threads: &[ThreadRef],
+    files: &[OpenFile],
     project: Option<ProjectRef>,
     window: &Window,
     cx: &App,
@@ -97,8 +109,11 @@ pub(crate) fn sections(
     }
     let query = written.to_lowercase();
     if query.is_empty() {
-        let mut files = Section::new("Recent files", Vec::new());
-        files.empty = Some("Files you open will show up here");
+        let files = files.iter().filter_map(|file| file_entry(file, cx));
+        let mut files = Section::new("Recent files", files.take(RECENT).collect());
+        if files.entries.is_empty() {
+            files.empty = Some("Files you open will show up here");
+        }
         let (_, commands) = commands(&query, window, cx);
         return filled([
             Section::new("Recent chats", recent(threads, cx)),
@@ -253,6 +268,33 @@ fn thread_entry(id: ThreadRef, cx: &App) -> Option<Entry> {
         mark: Mark::Thread(ThreadStatusIcon::new(status).harness(thread.harness.clone())),
         label: thread.title.clone().into(),
         description: None,
+        note: Some(note.join(" · ").into()),
+        keys: None,
+    })
+}
+
+// `None` once its project or worktree is gone.
+fn file_entry(file: &OpenFile, cx: &App) -> Option<Entry> {
+    let store = file.client.host_store();
+    let store = store.read(cx);
+    store.folder(file.root)?;
+    let project = store.project(file.root.project_id);
+    let branch = (file.root.thread_id)
+        .and_then(|id| Some(store.thread(id)?.worktree.as_ref()?.branch.clone()));
+    let host = (!file.client.is_local()).then(|| file.client.host().name.clone());
+    let note: Vec<String> = (project.map(|project| project.name.clone()).into_iter())
+        .chain(branch)
+        .chain(host)
+        .collect();
+    let (folder, name) = match file.path.rsplit_once('/') {
+        Some((folder, name)) => (Some(folder), name),
+        None => (None, file.path.as_str()),
+    };
+    Some(Entry {
+        target: Target::File(file.clone()),
+        mark: Mark::File(FileIcon::new(name)),
+        label: name.to_owned().into(),
+        description: folder.map(|folder| folder.to_owned().into()),
         note: Some(note.join(" · ").into()),
         keys: None,
     })

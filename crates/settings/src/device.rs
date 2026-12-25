@@ -132,6 +132,9 @@ pub struct WorkbenchState {
     pub right_files: Vec<SavedFile>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub right_active_tab: Option<usize>,
+    // The last one opened first.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub recent_files: Vec<SavedFile>,
 }
 
 impl WorkbenchState {
