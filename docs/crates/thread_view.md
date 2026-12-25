@@ -12,7 +12,7 @@ What a workspace tab shows: a thread, a new thread's draft, or a subagent's read
 Timeline:
 
 - `blocks.rs`: `blocks` derives the rows (`Block`) from items, `splice` says which changed. `Fold` and `Folds` are what's open. `run_kind`, `finished_turn`, `stays_in_view` and `is_plumbing` decide what folds or hides.
-- `timeline.rs`: draws a block. `render_block` is the entry, `Timeline` the context it gets. `tool_row` is a call's line, `tool_body` what it opens onto, `run` a fold of several calls, `Row` any one-line row ([its parts](#a-tool-calls-row)), `cut_short` the "Show more" of long cards and messages. Messages are `user_message`, `assistant_message`, `reasoning`.
+- `timeline.rs`: draws a block. `render_block` is the entry, `Timeline` the context it gets. `tool_row` is a call's line, `tool_body` what it opens onto, `Row` any one-line row, `cut_short` the "Show more" of long cards and messages. Messages are `user_message`, `assistant_message`, `reasoning`.
 - `tools.rs`: reads tool calls, without UI. Wording (`verbs`, `kune_tool`, `codex_step`), `title`, `invocation`, `copy_text`, diffs (`edits`, `diff`, `change`), parsers for the Kune tools' answers (`waited`, `listed_threads`, `read_thread`…), `is_denied`, `failure`, `duration`.
 - `motion.rs`: folds opening and closing (`Motion`, `Heights`, `reveal`). `arrival.rs`: new rows coming in, and the shelf's card changing what it shows (`Arrivals`, `rise`).
 - `changes.rs`: the line under a turn that changed files, the files it opens onto and their diffs (`Changes`, `render`). `file_diff`, a changed file's diff or why there's none, is also [`git_history`](git_history.md)'s.
@@ -77,14 +77,6 @@ In file order, roughly:
 4. The list asks `render_row` for the rows in view. It loads images, diagrams and previews, makes open diffs, feeds the item's `Markdown`, and calls `timeline::render_block`. Spacing, hover and the arrival motion are added around that.
 
 `row_text` gives what a row copies when it isn't drawn, with the same offsets.
-
-### A tool call's row
-
-`Row` has, from the left: the icon (`tint` when it failed or waits for the user), the verb, the `target`, `details` (what was found or changed: counts, a line range, hits), the `aside` (where, or with what: a folder, `tools::search_scope`, `tools::argument`), and at its end `notes`, how it went (time, exit code, denied). The aside is cut before the target when there's no room.
-
-A run names what's in it: files by name, commands by `tools::command_name`, the same ones once with how many times.
-
-An opened command shows all of it (`tools::full_command`) and leaves the exit code and time to the row, which says even a short time while it's open. Other calls show their inputs by name (`tools::fields`) over the output.
 
 ### What a turn changed
 
