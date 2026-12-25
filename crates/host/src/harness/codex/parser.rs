@@ -843,6 +843,7 @@ impl Parser {
             action: None,
             reason: None,
             once: false,
+            computer_use: false,
         };
         self.approvals.push(Pending {
             id: approval.id,
@@ -906,6 +907,7 @@ impl Parser {
             action: None,
             reason: None,
             once: false,
+            computer_use: false,
         };
         self.questions.push(Asked {
             id: approval.id,

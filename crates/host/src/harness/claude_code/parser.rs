@@ -1115,6 +1115,7 @@ impl Parser {
             reason: decision_reason.filter(|reason| !reason.trim().is_empty()),
             // Without suggestions there's nothing for `session_permissions` to keep.
             once: questions.is_empty() && permission_suggestions.is_empty(),
+            computer_use: false,
         };
         self.approvals.push(PendingApproval {
             id: approval.id,

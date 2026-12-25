@@ -767,6 +767,7 @@ impl Script {
             action: None,
             reason: self.insist.clone(),
             once: self.insist.is_some(),
+            computer_use: false,
         };
         let approval_id = approval.id;
         self.event(ThreadEvent::ApprovalRequested(approval)).await?;

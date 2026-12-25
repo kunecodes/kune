@@ -874,6 +874,37 @@ async fn an_agents_own_request_is_allowed_once(cx: &mut TestAppContext) {
     setup.host.shutdown().await;
 }
 
+// Only lists what's open, which needs a system computer use works on.
+#[cfg(windows)]
+#[gpui::test]
+async fn using_apps_is_asked_on_one_row(cx: &mut TestAppContext) {
+    let harness = FakeHarness::new().holding();
+    let sessions = harness.sessions();
+    let (setup, _view, store, _, cx) = running_thread(harness, 2, cx).await;
+    cx.update(|_, cx| cx.set_reduce_motion(true));
+    setup.host.set_computer_use(Some(host::CursorLook::DARK));
+    let call =
+        std::thread::spawn(move || sessions.call_tool("list_windows", serde_json::json!({})));
+    cx.condition(&store, |store, _| store.pending_approvals().len() == 1)
+        .await;
+    settle(cx);
+    assert!(cx.debug_bounds("approval-allow").is_none(), "no card too");
+    let deny = cx.debug_bounds("apps-deny").unwrap();
+    let allow = cx.debug_bounds("apps-allow").unwrap();
+    let shelf = cx.debug_bounds("composer-shelf").unwrap();
+    assert!(allow.left() >= deny.right());
+    assert!(allow.right() < shelf.right() && allow.top() > shelf.top());
+
+    cx.simulate_click(allow.center(), Default::default());
+    cx.condition(&store, |store, _| store.pending_approvals().is_empty())
+        .await;
+    let result = call.join().unwrap();
+    assert_ne!(result["isError"], true, "{result}");
+    settle(cx);
+    assert!(cx.debug_bounds("apps-allow").is_none());
+    setup.host.shutdown().await;
+}
+
 #[cfg(debug_assertions)]
 fn saved_file(setup: &Setup, name: &str) -> std::path::PathBuf {
     (setup._dir.path().join("project-secrets"))

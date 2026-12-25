@@ -59,7 +59,7 @@ Base: `settings`, `paths`, `logging`.
 
 ## Assets
 
-- Icons are [Solar](https://icon-sets.iconify.design/solar/) SVGs. Add only ones you use: `bun scripts/icon.ts [--flip] <icon>[=<file-name>]`. Our own: `spinner`, `tab`, `kune`, `worktree`, `changes`, `chevrons-down-up`, `sidebar-*-filled`; brand marks: `claude`, `openai`, `github`.
+- Icons are [Solar](https://icon-sets.iconify.design/solar/) SVGs. Add only ones you use: `bun scripts/icon.ts [--flip] <icon>[=<file-name>]`. Our own: `spinner`, `tab`, `kune`, `worktree`, `changes`, `chevrons-down-up`, `pointer`, `sidebar-*-filled`; brand marks: `claude`, `openai`, `github`.
 - Sounds are made by `bun scripts/sounds.ts`; change them there, not the files.
 
 ## Docs

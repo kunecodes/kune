@@ -65,7 +65,7 @@ In file order, roughly:
 - **Saved drafts:** `draft_key`, `keep_draft`, `drop_draft`, `clear_draft`, `write_draft`, `load_draft`, `load_previews`.
 - **Approvals:** `answer`, `name_secret`, `submit_secret`, `send_answer`, `sync_children`, `shown_approval`, `answer_shown`, the question steps (`pick_option`, `next_question`…), `approval_card`.
 - **Menu and config:** `open_menu`, `opens_menu`, `harness_id`, `slash_commands`, `list_skills`; `harness_config`, `access_trigger`, `cycle_access`, `model_picker`, `pick_model`, `set_config`, `configure`.
-- **Rendering:** `row_text`, `markdown_text`, `render_row`, `header`, `timeline`, `start_screen`, `connection_banner`, `composer_card`, `shelf`, `shelf_rows`, `source_row`, `source_item`, `usage_row`, `usage_item`, `composer_footer`, `composer_box`, `render`.
+- **Rendering:** `row_text`, `markdown_text`, `render_row`, `header`, `timeline`, `start_screen`, `connection_banner`, `composer_card`, `apps_item`, `shelf`, `shelf_rows`, `source_row`, `source_item`, `usage_row`, `usage_item`, `composer_footer`, `composer_box`, `render`.
 - **Free functions:** `file_pill`, `auto_title`, `generate_title`, `text_generation_model`.
 
 ## How it works
@@ -138,6 +138,8 @@ An approval and the offer to compact share `ShelfKey::Card`: when one takes over
 ### Approvals, questions and secrets
 
 `shown_approval` picks one at a time: the thread's own first, then those of threads its agent started. `sync_children` keeps those threads' stores open while they wait. `approval_card` draws it as a plain card, a `QuestionForm` or a `SecretForm`, on the shelf above the composer.
+
+Whether an agent may use the device's apps (`Approval::computer_use`) is a single row instead of a card (`apps_item`).
 
 Answers go through `send_answer` with `Client::resolve_approval`, or `Client::provide_secret` for a secret. `answering` keeps the buttons off until the approval is gone (`prune_answering`). The allow actions do nothing for questions and secrets; only denying works on every kind. One with an `action` has its own button label. "Allow for session" is there only if `Approval::can_allow_for_session`; the harness's `reason` for asking, if any, is below the detail.
 

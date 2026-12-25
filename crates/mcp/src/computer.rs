@@ -13,8 +13,9 @@ pub(crate) const TOOLS: &[Tool] = &[
     Tool {
         name: "list_windows",
         description: "The open windows on this computer, topmost first: each one's ID, app and \
-            title. A window without a title belongs to an app you haven't been allowed to use \
-            yet. Kune's own windows aren't listed.",
+            title. Kune's own windows aren't listed. The first time you use any of these tools, the \
+            user is asked to let this thread use their apps. If they decline, don't try to get at \
+            them in another way.",
         input_schema: no_arguments,
         read_only: true,
     },
@@ -22,15 +23,14 @@ pub(crate) const TOOLS: &[Tool] = &[
         name: "read_window",
         description: "A window's elements as an outline. Those you can use have a ref, like \
             [e12 click], for `use_window`; a ref keeps working for as long as the element is \
-            there. The first time you want an app, the user is asked to let this thread use it. \
-            If they decline, don't try to get at it in another way.",
+            there.",
         input_schema: window_schema,
         read_only: true,
     },
     Tool {
         name: "screenshot_window",
         description: "A picture of a window, for what `read_window` can't tell: how it looks, \
-            images, apps that show no elements. Asks the user like `read_window` does.",
+            images, apps that show no elements.",
         input_schema: window_schema,
         read_only: true,
     },
@@ -38,7 +38,7 @@ pub(crate) const TOOLS: &[Tool] = &[
         name: "use_window",
         description: "Clicks, writes and scrolls in apps, in the background: the user keeps their \
             mouse and keyboard. Only `type` and `press` can't: they bring the app to the front for \
-            a moment, once the user pauses, and need their OK the first time. So use `set_text` \
+            a moment, once the user pauses. So use `set_text` \
             and `click` where they do, and keys for the rest: shortcuts, enter, editors, adding \
             to a text. Does the actions in order, stops at the first that fails, and \
             answers with what changed: ~ for changed elements, + for new ones, - for gone ones. \

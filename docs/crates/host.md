@@ -45,7 +45,7 @@ Paths are under `crates/host/src`.
 - `providers.rs`: each harness's CLI for the settings page: `load`, `refresh`, `sign_in`, `submit_code`, `cancel_sign_in`, `sign_out`, `update`.
 - `usage.rs`: how much of each harness's limits is gone, and whether it will last: `watch`, `due`, `refresh`, `record`, `forecast`, `forget`.
 - `mcp_backend.rs`: `McpBackend`, the host's side of the [`mcp`](mcp.md) tools.
-- `computer.rs`: `Computer`, what each thread's agent does in this device's apps through [`computer_use`](computer_use.md): its cursor, the apps it may use, and stopping it. `Hands` is one tool call's use of it.
+- `computer.rs`: `Computer`, what each thread's agent does in this device's apps through [`computer_use`](computer_use.md): its cursor, whether the user lets it, and stopping it. `Hands` is one tool call's use of it.
 - `harness.rs`: the interface to an agent: `Harness`, `StartOptions`, `HarnessSession` and `SessionIo` (the two ends of a session's channels), `HarnessInput`, `HarnessOutput`, `SignIn`, `AutoCompact`, `HarnessError`.
 - `harness/process.rs`: `Process` runs a session's child process and drives a `Protocol`, the adapter's I/O-free parser, whose methods return `Actions` (outputs for the host, lines for stdin, a crash, marks, a `Lookup`). A `Lookup` is how a parser gets something read from elsewhere without doing I/O: `Process` runs it beside the session and hands what it found to `Protocol::looked_up`.
 - `harness/cli.rs`: shared by the CLIs: `Binary` (path asked for, path found, version; `find_quickly` looks on `PATH`, then in `install_dirs`; `find` then asks the login shell), `command` (starts a CLI, with the login shell's `PATH`), `http_get`, `sign_in_page`, `signed_in`, `complaint` (the error worth showing in what a command printed).
@@ -152,7 +152,7 @@ They are of the whole repository, so a turn's changes include what the user or a
 
 1. Computer use is on while `Computer` has a look for the cursors (`HostConfig::computer_use`, `Host::set_computer_use`). `Setup` and `LaunchSpec` carry whether it is, since a session lists its tools once.
 2. A tool call gets its thread's `Hands` (`Computer::hands`), which starts the thread's `computer_use::Agent` the first time. The next call of that thread waits until they're gone.
-3. `McpBackend::window` finds the window's app and asks the user if the thread hasn't used it yet: an `Ask` with an `action`, so full access doesn't skip it. Meanwhile the cursor says so (`Hands::waiting`). A yes is kept by the app's program for that thread until the host stops; a no until the thread's next turn. Typing and shortcuts take the user's focus, so they're asked about on their own (`Use::Keys`), before any of the call's actions.
+3. A thread's first call of any of these tools asks the user (`McpBackend::hands`): an `Ask` with an `action`, so full access doesn't skip it, and `computer_use`, so clients ask it in their own way. A yes (`Permission`) is for that thread and covers all apps, typing included, until the host stops; a no lasts until the thread's next turn. It used to be asked per app, and again for typing: going back to Kune each time was too much.
 4. `Owner` tells `Computer` what the thread does: `begin_turn`, `end_turn` (hides the cursor), `halt` (an interrupt or stop: ends even a half-done list of actions and refuses calls until the next turn), `end_session` and `forget`.
 
 ### A project's secrets

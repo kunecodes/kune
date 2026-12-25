@@ -41,11 +41,10 @@ pub(super) fn windows() -> Result<Vec<Window>, Error> {
         .filter_map(|hwnd| {
             let title = title(hwnd);
             (!title.is_empty()).then(|| {
-                let path = app(hwnd);
+                let app = app(hwnd).map_or_else(|| "Unknown app".into(), |path| name(&path));
                 Window {
                     id: hwnd.0 as usize as u32,
-                    app: path.as_deref().map_or_else(|| "Unknown app".into(), name),
-                    path,
+                    app,
                     title,
                     focused: hwnd == focused,
                     minimized: unsafe { IsIconic(hwnd) }.as_bool(),

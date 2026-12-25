@@ -88,6 +88,8 @@ pub(crate) struct Ask {
     pub detail: Option<String>,
     // Set for what the agent itself wants a yes to, which is always asked.
     pub action: Option<ActionRequest>,
+    // Whether to use the device's apps, which clients ask in their own way.
+    pub computer_use: bool,
 }
 
 #[derive(Debug)]
@@ -1048,6 +1050,7 @@ impl Owner {
             action: ask.action,
             reason: None,
             once: false,
+            computer_use: ask.computer_use,
         };
         let approval_id = approval.id;
         self.asks.insert(approval_id, waiter);

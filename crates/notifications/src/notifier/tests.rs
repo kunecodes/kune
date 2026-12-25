@@ -93,6 +93,7 @@ impl Setup {
             action: None,
             reason: None,
             once: false,
+            computer_use: false,
         }];
     }
 

@@ -131,6 +131,7 @@ pub fn fake_session() -> Vec<Step> {
             action: None,
             reason: Some("Can't tell what it would remove".into()),
             once: true,
+            computer_use: false,
         })),
         Event(ApprovalResolved {
             approval_id: APPROVAL,

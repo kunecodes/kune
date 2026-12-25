@@ -1,11 +1,10 @@
 use std::{
-    collections::{HashMap, HashSet},
+    collections::HashMap,
     hash::{DefaultHasher, Hash, Hasher},
-    path::{Path, PathBuf},
     sync::{Arc, Mutex, MutexGuard, PoisonError},
 };
 
-use computer_use::{Agent, CursorStyle, Error, Look, Title};
+use computer_use::{Agent, CursorStyle, Error, Look};
 use protocol::ThreadId;
 use tokio::{sync::OwnedMutexGuard, task::spawn_blocking};
 
@@ -24,8 +23,8 @@ const COLORS: [[u8; 3]; 8] = [
     [0x9a, 0xa5, 0xf5],
 ];
 
-// What the threads' agents do in this device's apps: each thread's cursor, and the apps the user
-// let it use. Outside `Core`'s lock, so stopping an agent never waits.
+// What the threads' agents do in this device's apps: each thread's cursor, and whether the user
+// lets it. Outside `Core`'s lock, so stopping an agent never waits.
 #[derive(Clone, Default)]
 pub(crate) struct Computer(Arc<Mutex<State>>);
 
@@ -39,29 +38,21 @@ struct State {
 #[derive(Default)]
 struct Desk {
     agent: Option<Arc<Agent>>,
-    // By program. The thread's for as long as the host runs.
-    allowed: HashSet<(PathBuf, Use)>,
-    // Not asked about again in the same turn.
-    declined: HashSet<(PathBuf, Use)>,
+    permission: Permission,
     // Stopped until the thread's next turn.
     halted: bool,
     calls: Arc<tokio::sync::Mutex<()>>,
 }
 
-// What the user is asked to allow, each on its own.
-#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
-pub(crate) enum Use {
-    // Its windows, and clicking, writing and scrolling in them in the background.
-    App,
-    // Typing and shortcuts, which take the user's focus for a moment.
-    Keys,
-}
-
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+// Whether the user lets the thread use their apps, all of them at once.
+#[derive(Clone, Copy, Default, PartialEq, Eq, Debug)]
 pub(crate) enum Permission {
-    Allowed,
-    Declined,
+    #[default]
     Unasked,
+    // For as long as the host runs.
+    Allowed,
+    // Not asked about again in the same turn.
+    Declined,
 }
 
 impl Computer {
@@ -135,7 +126,9 @@ impl Computer {
     pub fn begin_turn(&self, thread_id: ThreadId) {
         self.with(thread_id, |desk| {
             desk.halted = false;
-            desk.declined.clear();
+            if desk.permission == Permission::Declined {
+                desk.permission = Permission::Unasked;
+            }
         });
     }
 
@@ -214,43 +207,14 @@ impl Hands {
             .map_err(told)
     }
 
-    pub fn permission(&self, app: &Path, use_: Use) -> Permission {
-        let app = &(app.to_owned(), use_);
+    pub fn permission(&self) -> Permission {
         let state = self.0.computer.lock();
-        match state.threads.get(&self.0.thread_id) {
-            Some(desk) if desk.allowed.contains(app) => Permission::Allowed,
-            Some(desk) if desk.declined.contains(app) => Permission::Declined,
-            _ => Permission::Unasked,
-        }
+        let desk = state.threads.get(&self.0.thread_id);
+        desk.map_or(Permission::Unasked, |desk| desk.permission)
     }
 
-    pub fn answer(&self, app: PathBuf, use_: Use, allowed: bool) {
-        self.0.computer.with(self.0.thread_id, |desk| {
-            if !allowed {
-                desk.declined.insert((app, use_));
-                return;
-            }
-            // Typing in an app without seeing it would be no use.
-            desk.allowed.insert((app.clone(), Use::App));
-            desk.allowed.insert((app, use_));
-        });
-    }
-
-    // Says so beside the cursor until it's dropped.
-    pub fn waiting(&self) -> Waiting {
-        self.0.agent.set_title(Some(Title {
-            text: "Needs your OK".into(),
-            waiting: true,
-        }));
-        Waiting(self.0.agent.clone())
-    }
-}
-
-pub(crate) struct Waiting(Arc<Agent>);
-
-impl Drop for Waiting {
-    fn drop(&mut self) {
-        self.0.set_title(None);
+    pub fn answer(&self, permission: Permission) {
+        (self.0.computer).with(self.0.thread_id, |desk| desk.permission = permission);
     }
 }
 

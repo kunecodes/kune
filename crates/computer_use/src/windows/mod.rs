@@ -46,7 +46,7 @@ use crate::{
 };
 use act::Outcome;
 pub(crate) use cursor::Cursor;
-use keyboard::Keyboard;
+use keyboard::{Busy, Keyboard};
 
 const PUMP_TIMEOUT_MS: u32 = 1500;
 const ENABLE_LIMIT: Duration = Duration::from_millis(500);
@@ -150,23 +150,6 @@ impl Worker {
     pub fn screenshot(&self, window: u32) -> Result<Screenshot, Error> {
         self.cursor.show();
         capture::window(ready(window)?)
-    }
-
-    /// Elements that are gone are left out: acting on them says so. A window that can't be told
-    /// about is an error instead, since whether to type in it is decided by this.
-    pub fn targeted(&self, targets: &[Target]) -> Result<Vec<Window>, Error> {
-        let ids: Vec<u32> = (targets.iter())
-            .filter_map(|target| match target {
-                Target::Element(reference) => Some(self.seen(reference).ok()?.window),
-                Target::Window(window) => Some(*window),
-            })
-            .collect();
-        let mut windows = list::windows()?;
-        if let Some(gone) = (ids.iter()).find(|id| !windows.iter().any(|w| w.id == **id)) {
-            return Err(Error::NoWindow(*gone));
-        }
-        windows.retain(|window| ids.contains(&window.id));
-        Ok(windows)
     }
 
     pub fn act(&mut self, actions: Vec<Action>) -> Result<Report, Error> {
@@ -327,9 +310,13 @@ impl Worker {
             _ => {
                 // The focus goes back first, or this would count as where to return to.
                 *keyboard = None;
-                let taken = Keyboard::take(target, &going, &|| {
+                let taken = Keyboard::take(target, &going, &|busy| {
+                    let text = match busy {
+                        Busy::Person => "Pause mouse and keyboard so I can type",
+                        Busy::Agent => "Waiting for another agent to type",
+                    };
                     self.cursor.set_title(Some(Title {
-                        text: "Waiting to type".into(),
+                        text: text.into(),
                         waiting: true,
                     }));
                 });

@@ -242,7 +242,7 @@ fn golden_client_messages() {
         },
         json!({
             "type": "hello",
-            "version": { "major": 0, "minor": 55 },
+            "version": { "major": 0, "minor": 56 },
             "device_id": ID_1,
             "client_name": "MacBook",
             "client_version": "0.1.0",
@@ -918,7 +918,7 @@ fn golden_host_messages() {
         },
         json!({
             "type": "welcome",
-            "version": { "major": 0, "minor": 55 },
+            "version": { "major": 0, "minor": 56 },
             "host_id": ID_2,
             "host_name": "Studio",
             "host_version": "0.1.0",
@@ -1870,6 +1870,7 @@ fn golden_approval_reason() {
         action: None,
         reason: reason.map(Into::into),
         once,
+        computer_use: false,
     };
     let old = json!({
         "id": APPROVAL,
@@ -1882,8 +1883,15 @@ fn golden_approval_reason() {
     let mut new = old.clone();
     new["reason"] = json!("Dangerous rm operation");
     new["once"] = json!(true);
-    golden(approval(None, false), old);
+    golden(approval(None, false), old.clone());
     golden(approval(Some("Dangerous rm operation"), true), new);
+    let mut apps = old;
+    apps["computer_use"] = json!(true);
+    let asked = Approval {
+        computer_use: true,
+        ..approval(None, false)
+    };
+    golden(asked, apps);
 }
 
 #[test]

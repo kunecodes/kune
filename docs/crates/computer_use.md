@@ -1,6 +1,6 @@
 # computer_use
 
-Lets an agent see and use the apps on this computer with a cursor of its own, without taking the person's mouse or focus. Windows only so far. The [host](host.md#using-apps) starts one `Agent` per thread and decides which apps it may use; the tools are in [`mcp`](mcp.md). The design follows [agent-desktop](https://github.com/vercel-labs/agent-desktop); no code of it is here.
+Lets an agent see and use the apps on this computer with a cursor of its own, without taking the person's mouse or focus. Windows only so far. The [host](host.md#using-apps) starts one `Agent` per thread, once the person lets the thread use their apps; the tools are in [`mcp`](mcp.md). The design follows [agent-desktop](https://github.com/vercel-labs/agent-desktop); no code of it is here.
 
 ## Map
 
@@ -13,7 +13,7 @@ Under `crates/computer_use`:
 - `src/error.rs`: `Error`; agents read its messages.
 - `src/unsupported.rs`: the `Worker` of systems without one.
 - `src/windows/`: the `Worker` for Windows (`mod.rs`), and what it's made of: `list.rs` (windows and their apps), `tree.rs` (reading elements), `act.rs` (clicking, writing, scrolling), `keyboard.rs` (`Keyboard`, typing and shortcuts), `capture.rs` (screenshots), `cursor.rs` (showing cursors), `title.rs` (`Card`, the title beside one) and `paint.rs` (drawing them).
-- `examples/mcp.rs`: tools over stdio, to try the crate with any agent outside Kune. It asks nobody before using an app.
+- `examples/mcp.rs`: tools over stdio, to try the crate with any agent outside Kune. It asks nobody first.
 
 ## How it works
 
@@ -23,7 +23,7 @@ Under `crates/computer_use`:
 4. `Worker::settle` then reads the window until it stops changing and answers with `changes` against what the agent knew, so it needn't read again.
 5. All agents' cursors are drawn by one thread (`Stage`). Each `Actor` says when it needs its next frame: at once while it moves or fades, and otherwise not until it has to hide (`REST` after the agent last used an app). `Agent::hide` hides it sooner; using an app again brings it back where it was.
 6. `Agent::set_title` puts a few words beside the pointer: `Card::pose` works out how they look at a moment, and `Sprite::frame` draws that. A light passes over a title whose agent is `waiting` for the person. While there's a title the cursor doesn't hide by itself.
-7. `Type` and `Press` are the only actions that need the person's focus. `Worker::send_keys` takes the `Keyboard`: it waits until the person pauses, brings the app to the front and gives the focus back when dropped. Several such actions in a row share it; any other action, and the end of the list, gives it back first.
+7. `Type` and `Press` are the only actions that need the person's focus. `Worker::send_keys` takes the `Keyboard`: it waits until the person pauses, brings the app to the front and gives the focus back when dropped. While it waits, the title says what the person can do about it (`Busy`): pause, or nothing if another agent is typing. Several such actions in a row share it; any other action, and the end of the list, gives it back first.
 8. `Agent::stop` sets a flag that `Worker::going` checks before each step, between moving the cursor and acting, and while waiting. It stays set until `resume`, so a job that was about to start fails too.
 
 ## Changing things
@@ -40,21 +40,20 @@ Under `crates/computer_use`:
 - `SetAutoSetFocus(false)` is what keeps apps in the background. It's on by default, and every action would then bring its app to the front.
 - Typing and key presses can't be done in the background: Windows gives them to the focused window, and Chromium ignores posted ones. `set_text` replaces a field's whole text instead.
 - What an agent types must never land in another app: `Keyboard::focused` compares the front window's app before every piece of text and every shortcut. By app and not by process, as Store apps share `ApplicationFrameHost`.
-- Shortcuts that reach outside the app are refused, or an OK for one app would be one for all: `win+r` runs anything. Shortcuts that other apps have registered can't be known; the check before the next one stops at what they opened.
+- Shortcuts that reach outside the app are refused, as they would act on whatever the person is doing: `win+r` runs anything. Shortcuts that other apps have registered can't be known; the check before the next one stops at what they opened.
 - One `SendInput` call can't be interrupted by the person's own keys, so a shortcut goes in one, modifiers up again included.
 - Keys an app hasn't read when the focus moves on are lost, and slow apps take a while. So `Keyboard::send_and_wait` ends each piece with an unassigned key (`MARKER`) and waits until the app has read it, which threads that share their input can see. Where that doesn't show, it waits `READ_GUESS`.
 - Reading a key isn't handling it. Notepad's editor (`RichEditD2DPT`) reads keys at once, but only later looks up which character each one was, whether Ctrl is still down and whether Enter is. Sent quickly, text came out as its last character over and over, and ctrl+s typed an s. It also drops characters that come soon after a key, one at a time or as posted `WM_CHAR`s. So `Keyboard::write` gives that editor its text with `EM_REPLACESEL` (`insert`), and `Keyboard::press_one` holds every shortcut for `HOLD`. Other apps get real keys, one character at a time.
 - `Keyboard::write` compares the field's text in the end and fails with `Error::Differs`, so that an agent isn't told "Done" about garbled text. `Worker::focused_text` has none for Chromium, whose text follows late, for passwords, and for apps without a `ValuePattern`, so there it goes unnoticed.
 - Known problem: in Clock's "Add new timer" dialog, ctrl+a and delete in the name field closed the dialog. Why isn't known, nor whether other Store apps do it.
 - Windows lets only the process with the latest input change the front window, so `to_front` sends an empty mouse move first. It counts as input, and so do an agent's keys: `OURS` keeps them from looking like the person's.
-- `Agent::typed_in` is what the host asks the person about, so it fails rather than leave out a window it can't tell the app of.
 - `Invoke` returns only when the app has handled the click. A classic button that opens a dialog would block reading that app until the dialog closes, so `press_native_button` posts what the button would send. Others that block give `Stop::Busy`.
 - A dialog disables its owner's window but not the elements in it, and posted clicks still get through. `Worker::unblocked` is what stops the rest of a list from clicking behind a dialog that an earlier step opened.
 - `find` compares an element's name with what the agent last read, since the app may have changed it. Lists reuse elements for other rows, so an item's name is part of its `Key`.
 - Some elements have no ID (rows of classic lists), and get their parent's with their place in it.
 - Classic checkboxes offer `Invoke` too, which does nothing: toggle first.
 - Chromium builds its tree once someone asks and shows a fraction of it at first, so the first read of a window waits for it to settle.
-- A Store app's window belongs to `ApplicationFrameHost`; `list::app` finds the app through a child window, which is missing for a moment after it opens. `Window::path` is `None` then, never the host's own: a yes to that would cover every Store app.
+- A Store app's window belongs to `ApplicationFrameHost`; `list::app` finds the app through a child window, which is missing for a moment after it opens. It's an "Unknown app" then, and can't be typed in: by the host's own name, every Store app would count as the same one.
 - Apps that draw their own interface without accessibility, like Kune and Zed, show almost nothing to `read`. Screenshots work, but there's no clicking by position.
 - The cursor is above all windows, so it's drawn over whatever covers the window it works in. Screenshots leave it out.
 - GDI fits small text to whole pixels, so `draw_text` draws it larger and averages. Geist is loaded for this process only.
@@ -62,4 +61,4 @@ Under `crates/computer_use`:
 
 ## Tests
 
-`cargo test -p computer_use` covers the outline, the cursor's way, its title and its drawing. `cargo test -p computer_use --test keyboard -- --ignored` types in a small window of its own and in a new tab of Notepad, and takes the keyboard for a few seconds. Ask the person first. The rest needs a real desktop too: the host has a test of the whole way (`an_app_is_used_once_the_user_allows_it_and_until_they_stop_it`, run with `cargo test -p host --lib an_app_is_used -- --ignored`), or build the example with `cargo build -p computer_use --example mcp` and give `target/debug/examples/mcp.exe <rrggbb> [light]` to an agent as an MCP server.
+`cargo test -p computer_use` covers the outline, the cursor's way, its title and its drawing. `cargo test -p computer_use --test keyboard -- --ignored` types in a small window of its own and in a new tab of Notepad, and takes the keyboard for a few seconds. Ask the person first. The rest needs a real desktop too: the host has a test of the whole way (`an_app_is_used_until_the_user_stops_it`, run with `cargo test -p host --lib an_app_is_used -- --ignored`), or build the example with `cargo build -p computer_use --example mcp` and give `target/debug/examples/mcp.exe <rrggbb> [light]` to an agent as an MCP server.

@@ -12,7 +12,6 @@ mod os;
 mod outline;
 
 use std::{
-    path::PathBuf,
     sync::{
         Arc,
         atomic::{AtomicBool, Ordering},
@@ -77,8 +76,6 @@ impl Look {
 pub struct Window {
     pub id: u32,
     pub app: String,
-    /// The app's program, unless there's no telling.
-    pub path: Option<PathBuf>,
     pub title: String,
     pub focused: bool,
     pub minimized: bool,
@@ -230,20 +227,6 @@ impl Agent {
 
     pub fn screenshot(&self, window: u32) -> Result<Screenshot, Error> {
         self.run(move |worker| worker.screenshot(window))
-    }
-
-    /// Which windows the actions would send keys to.
-    pub fn typed_in(&self, actions: &[Action]) -> Result<Vec<Window>, Error> {
-        let targets: Vec<Target> = (actions.iter())
-            .filter_map(|action| match action {
-                Action::Type { into, .. } | Action::Press { into, .. } => Some(into.clone()),
-                _ => None,
-            })
-            .collect();
-        match targets.is_empty() {
-            true => Ok(Vec::new()),
-            false => self.run(move |worker| worker.targeted(&targets)),
-        }
     }
 
     /// In order, stopping at the first that fails.

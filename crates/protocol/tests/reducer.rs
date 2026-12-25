@@ -170,6 +170,7 @@ fn ending_a_session_drops_its_pending_approvals_and_turn() {
             action: None,
             reason: None,
             once: false,
+            computer_use: false,
         }),
     ];
     for (seq, event) in (1..).map(Seq).zip(&events) {

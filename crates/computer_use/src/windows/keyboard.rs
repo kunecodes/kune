@@ -38,7 +38,7 @@ use crate::{
 /// How long the person must have left the keyboard and mouse alone.
 const PAUSE: Duration = Duration::from_millis(700);
 const PAUSE_LIMIT: Duration = Duration::from_secs(20);
-/// When to start telling them what the agent waits for.
+/// When to start telling them what the agent waits for, as most pauses come sooner.
 const PATIENCE: Duration = Duration::from_millis(1500);
 const FRONT_LIMIT: Duration = Duration::from_millis(600);
 const POLL: Duration = Duration::from_millis(20);
@@ -59,6 +59,13 @@ const HOLD: Duration = Duration::from_millis(40);
 /// Between shortcuts, as each can open something that takes the focus.
 const BETWEEN: Duration = Duration::from_millis(60);
 
+/// Who else is using the keyboard.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Busy {
+    Person,
+    Agent,
+}
+
 /// There's one keyboard focus for all agents.
 static KEYBOARD: Mutex<()> = Mutex::new(());
 /// When the last input was, if it was an agent's: those count for the system too.
@@ -78,11 +85,11 @@ impl Keyboard {
     pub fn take(
         window: HWND,
         going: &dyn Fn() -> Result<(), Error>,
-        waiting: &dyn Fn(),
+        waiting: &dyn Fn(Busy),
     ) -> Result<Self, Error> {
         let app = list::app(window).ok_or(Error::NotFocused)?;
         let start = Instant::now();
-        let mut told = false;
+        let mut told = None;
         let turn = loop {
             going()?;
             let turn = match KEYBOARD.try_lock() {
@@ -90,15 +97,20 @@ impl Keyboard {
                 Err(TryLockError::Poisoned(turn)) => Some(turn.into_inner()),
                 Err(TryLockError::WouldBlock) => None,
             };
-            if let Some(turn) = turn.filter(|_| person_paused()) {
-                break turn;
-            }
+            let busy = match turn {
+                Some(turn) if person_paused() => break turn,
+                Some(turn) => {
+                    drop(turn);
+                    Busy::Person
+                }
+                None => Busy::Agent,
+            };
             if start.elapsed() >= PAUSE_LIMIT {
                 return Err(Error::PersonTyping);
             }
-            if start.elapsed() >= PATIENCE && !told {
-                told = true;
-                waiting();
+            if start.elapsed() >= PATIENCE && told != Some(busy) {
+                told = Some(busy);
+                waiting(busy);
             }
             thread::sleep(POLL);
         };

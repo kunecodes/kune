@@ -17,11 +17,12 @@ use client::{
 };
 use diff::Diff;
 use gpui::{
-    AnyElement, App, AppContext, AsyncApp, ClipboardEntry, Context, Div, ElementId, Entity,
+    AnyElement, App, AppContext, AsyncApp, ClipboardEntry, Context, Div, Easing, ElementId, Entity,
     EventEmitter, ExternalPaths, FocusHandle, Focusable, FollowMode, FontWeight, Image,
     InteractiveElement, IntoElement, ListAlignment, ListState, MouseButton, ParentElement,
     PathPromptOptions, Pixels, Render, SharedString, StatefulInteractiveElement, Styled,
-    Subscription, Task, Window, div, list, prelude::FluentBuilder, px,
+    Subscription, Task, TimedTransformation, Transformation, Window, div, list,
+    prelude::FluentBuilder, px, size,
 };
 use link_preview::LinkPreview;
 use markdown::Markdown;
@@ -78,6 +79,8 @@ use crate::{
 const SIDE_PADDING: Pixels = px(20.);
 // The composer's way between the middle of the start screen and under the timeline.
 const COMPOSER_GLIDE: Duration = Duration::from_millis(320);
+// How often the pointer on the question about using apps clicks.
+const CLICKS: Duration = Duration::from_millis(2600);
 // Kept between the composer's menu and the top of the view.
 const MENU_GAP: Pixels = px(8.);
 // How long a running turn sits with nothing live before its status says "Thinking": the gap
@@ -4019,6 +4022,9 @@ impl ThreadView {
             return Some(form.card(busy, cx));
         }
         self.questions = None;
+        if approval.computer_use {
+            return Some(self.apps_item(thread_id, approval.id, from, busy, cx));
+        }
         let id = approval.id;
         let for_session = approval.can_allow_for_session();
         let button = |element_id: &'static str, label: SharedString, decision, variant| {
@@ -4079,6 +4085,76 @@ impl ThreadView {
                 ButtonVariant::Accent,
             ));
         Some(item)
+    }
+
+    // Whether an agent may use the device's apps.
+    fn apps_item(
+        &self,
+        thread_id: ThreadId,
+        id: ApprovalId,
+        from: Option<SharedString>,
+        busy: bool,
+        cx: &mut Context<Self>,
+    ) -> ShelfItem {
+        let host = self.host_store.read(cx);
+        let agent = match host.thread(thread_id).map(|thread| &thread.harness) {
+            Some(id) if *id == HarnessId::CLAUDE_CODE => "Claude".to_owned(),
+            Some(id) => (host.harness(id)).map_or_else(|| id.to_string(), |h| h.name.clone()),
+            None => "this agent".to_owned(),
+        };
+        let button = |name: &'static str, label: &'static str, decision, variant| {
+            Button::new(name)
+                .debug_selector(move || name.into())
+                .label(label)
+                .size(ButtonSize::Small)
+                .variant(variant)
+                .disabled(busy)
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    this.answer(thread_id, id, decision, Vec::new(), cx);
+                    this.focus_composer(window, cx);
+                }))
+        };
+        let pointer = Icon::new(IconName::Pointer)
+            .icon_size(IconSize::Small)
+            .when(!cx.reduce_motion(), |icon| {
+                let click = Transformation::scale(size(0.84, 0.84));
+                icon.timed_transform(
+                    (TimedTransformation::new(CLICKS).to(click)).with_easing(Easing::Heartbeat),
+                )
+            });
+        let about = Tooltip::new("Works in them with its own cursor")
+            .meta("To type, it waits until you pause")
+            .side(ui::Side::Top);
+        let detail = from.map_or_else(
+            || "It sees all open windows".into(),
+            |from| SharedString::from(format!("From {from}")),
+        );
+        ShelfItem::with_mark(pointer, format!("Let {agent} use your apps?"))
+            .detail(detail)
+            .end(
+                div()
+                    .flex_none()
+                    // The row stays as low as those with smaller buttons.
+                    .my(px(-2.))
+                    .mr(px(-4.))
+                    .flex()
+                    .gap(px(4.))
+                    .child(button(
+                        "apps-deny",
+                        "Not now",
+                        ApprovalDecision::Deny,
+                        ButtonVariant::Ghost,
+                    ))
+                    .child(
+                        button(
+                            "apps-allow",
+                            "Allow",
+                            ApprovalDecision::Allow,
+                            ButtonVariant::Accent,
+                        )
+                        .with_tooltip(about),
+                    ),
+            )
     }
 
     fn open_menu(&mut self, trigger: char, at: usize, cx: &mut Context<Self>) {

@@ -33,7 +33,7 @@ pub struct DeviceSettings {
     pub update_channel: UpdateChannel,
     // Off, new versions are only looked for when asked to.
     pub check_for_updates: bool,
-    // Lets agents see and use this device's apps, each once the user allows it.
+    // Lets agents see and use this device's apps, each thread once the user allows it.
     pub computer_use: bool,
 }
 

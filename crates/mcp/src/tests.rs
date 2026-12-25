@@ -176,7 +176,6 @@ fn window(id: u32, app: &str, title: &str) -> Window {
     Window {
         id,
         app: app.into(),
-        path: None,
         title: title.into(),
         focused: id == 7,
         minimized: false,

@@ -1261,6 +1261,10 @@ pub struct Approval {
     // Added in 0.54. The harness can't remember a yes, so there's no allowing it for the session.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub once: bool,
+    // Added in 0.56. The agent asks to use the apps on the host's device. `action` is set too, for
+    // clients that don't know this.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub computer_use: bool,
 }
 
 impl Approval {

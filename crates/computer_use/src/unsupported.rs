@@ -1,6 +1,6 @@
 use std::sync::{Arc, atomic::AtomicBool};
 
-use crate::{Action, CursorStyle, Error, Look, Report, Screenshot, Target, Title, Window};
+use crate::{Action, CursorStyle, Error, Look, Report, Screenshot, Title, Window};
 
 pub(crate) enum Worker {}
 
@@ -29,10 +29,6 @@ impl Worker {
     }
 
     pub fn screenshot(&self, _: u32) -> Result<Screenshot, Error> {
-        match *self {}
-    }
-
-    pub fn targeted(&self, _: &[Target]) -> Result<Vec<Window>, Error> {
         match *self {}
     }
 
