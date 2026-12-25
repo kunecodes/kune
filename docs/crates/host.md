@@ -126,6 +126,8 @@ If the harness no longer has a conversation it was asked to resume (`HarnessOutp
 
 When Windows shuts down or signs out, it can end the agents' processes before Kune is told to quit. They exit with `ENDED_BY_WINDOWS`, which `Process::exited` reports as `EndReason::Stopped`, not a crash.
 
+`WithdrawMessage` takes back a steered message the agent hasn't read yet (`HarnessInput::Withdraw`). Nothing is reported: if it was too late, the message's item comes as usual. Only Claude Code has such messages; Codex takes a steer at once.
+
 With `take_back`, a turn interrupted before the agent answered is undone: `Owner::withdraw` records `TurnWithdrawn` before the `TurnCompleted`, and `HarnessInput::Forget` takes it out of the agent's conversation.
 
 ### A checkpoint
@@ -342,7 +344,8 @@ One `claude -p` stream-json process per session.
 - A `/name` only runs when it starts the text, so text goes before the list of attachments.
 - A handoff's history is a text block before the message's: one block starting with `/name` still runs the command.
 - `--fork-session` takes the new conversation's ID from `--session-id`. Resuming one that's gone prints a `result` with `startup_failure_reason` `resume_target_not_found`, only once a message was sent.
-- A steered message is echoed (`isReplay`) when Claude takes it in, matched by content; its item waits for that. Steers left at the `result` become the next turn.
+- A steered message is echoed (`isReplay`) when Claude takes it in, matched by content; its item waits for that. Steers left at the `result` become the next turn, after an interrupt too.
+- `cancel_async_message` drops an unread steer by the `uuid` it was sent with. The answer's `cancelled` is false if Claude has it already. Until it comes, the steer stays in `Parser::steers` with `withdrawing` set, and a `result` doesn't start a turn for it, as none would follow.
 - Claude only reports the context window in a turn's `result`, so until the first one it comes from `models::context_window`, by the model `init` names. Not from the `get_context_usage` control request: that gives the auto-compact window. A new catalog model with another window goes in there.
 - A compaction's `post_tokens` leaves out the system prompt and tools, so the next call's prompt replaces it.
 - It compacts a fixed margin short of its auto-compact window, so the window passed is that much past the point picked.

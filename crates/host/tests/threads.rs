@@ -5,9 +5,9 @@ use std::time::Duration;
 use common::*;
 use host::{FakeHarness, Host};
 use protocol::{
-    Command, ContextUsage, EndReason, ErrorCode, HarnessId, HostEvent, HostMessage, ItemKind,
-    ItemStatus, ProjectId, RunConfig, Seq, ThreadEvent, ThreadId, ThreadState, ThreadStatus,
-    TurnOutcome,
+    Command, ContextUsage, EndReason, ErrorCode, HarnessId, HostEvent, HostMessage, ItemId,
+    ItemKind, ItemStatus, ProjectId, RunConfig, Seq, ThreadEvent, ThreadId, ThreadState,
+    ThreadStatus, TurnOutcome,
 };
 use tempfile::TempDir;
 
@@ -558,6 +558,50 @@ async fn a_steered_message_goes_into_the_running_turn() {
         .await
         .unwrap();
     client.follow(&mut state, turn_done).await;
+    host.shutdown().await;
+}
+
+#[tokio::test]
+async fn an_unread_steered_message_can_be_withdrawn() {
+    let harness = FakeHarness::with_reply("Working").holding().reading_late();
+    let (_dir, host) = start_with(|config| config.harness(harness));
+    let mut client = Client::connect(&host).await;
+    let (_root, thread) = fake_thread(&mut client).await;
+    client.subscribe_thread(thread.id, None).await;
+    let mut state = client.thread_snapshot().await;
+    client.send_message(thread.id, "hi").await.unwrap();
+    client.follow(&mut state, |s| s.items.len() == 2).await;
+
+    let message_id = ItemId::generate();
+    let steer = |id, message| Command::SendMessage {
+        thread_id: thread.id,
+        content: text(message),
+        message_id: Some(id),
+        steer: true,
+        suggest: false,
+    };
+    let withdraw = Command::WithdrawMessage {
+        thread_id: thread.id,
+        message_id,
+    };
+    client.ok(steer(message_id, "not this")).await.unwrap();
+    client.ok(steer(ItemId::generate(), "this")).await.unwrap();
+    client.ok(withdraw.clone()).await.unwrap();
+    client.ok(withdraw).await.unwrap();
+    client
+        .ok(Command::Interrupt {
+            thread_id: thread.id,
+            take_back: false,
+        })
+        .await
+        .unwrap();
+    client.follow(&mut state, |s| s.items.len() == 4).await;
+    assert_eq!(
+        state.items[2].kind,
+        ItemKind::UserMessage {
+            content: text("this")
+        }
+    );
     host.shutdown().await;
 }
 

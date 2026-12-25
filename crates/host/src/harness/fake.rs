@@ -37,6 +37,7 @@ pub struct FakeHarness {
     background: Option<(ItemStatus, BackgroundEnded)>,
     left: Vec<(String, ToolCall)>,
     ignore_stop: bool,
+    read_late: bool,
     fail_updates: bool,
     skills: Vec<Skill>,
     suggestion: Option<String>,
@@ -169,6 +170,7 @@ impl FakeHarness {
             background: None,
             left: Vec::new(),
             ignore_stop: false,
+            read_late: false,
             fail_updates: false,
             skills: Vec::new(),
             suggestion: None,
@@ -276,6 +278,13 @@ impl FakeHarness {
         self
     }
 
+    // Steered messages wait for the turn to end and start the next one, as when Claude Code makes
+    // no tool call after them.
+    pub fn reading_late(mut self) -> Self {
+        self.read_late = true;
+        self
+    }
+
     // Sessions only end when the host drops them.
     pub fn ignoring_stop(mut self) -> Self {
         self.ignore_stop = true;
@@ -338,6 +347,8 @@ impl Harness for FakeHarness {
             context_used: 0,
             context: self.context,
             ignore_stop: self.ignore_stop,
+            read_late: self.read_late,
+            unread: Vec::new(),
             suggestion: self.suggestion.clone().filter(|_| options.suggest),
             input: io.input,
             output: io.output,
@@ -466,6 +477,8 @@ struct Script {
     context_used: u64,
     context: Option<(u64, Duration)>,
     ignore_stop: bool,
+    read_late: bool,
+    unread: Vec<(ItemId, Vec<ContentBlock>)>,
     suggestion: Option<String>,
     input: mpsc::Receiver<HarnessInput>,
     output: mpsc::Sender<HarnessOutput>,
@@ -475,6 +488,13 @@ struct Script {
 impl Script {
     async fn run(mut self) {
         let end = loop {
+            if !self.unread.is_empty() {
+                let (id, content) = self.unread.remove(0);
+                match self.turn(id, content).await {
+                    Ok(()) => continue,
+                    Err(end) => break end,
+                }
+            }
             let result = match self.input.recv().await {
                 Some(HarnessInput::UserMessage {
                     id,
@@ -818,6 +838,9 @@ impl Script {
         loop {
             match self.input.recv().await {
                 Some(HarnessInput::Interrupt) => return Ok(()),
+                Some(HarnessInput::Withdraw { message }) => {
+                    self.unread.retain(|(id, _)| *id != message)
+                }
                 Some(HarnessInput::ClearGoal) => return self.set_goal(None).await,
                 Some(HarnessInput::StopBackground { call }) => {
                     self.stop_background(Some(turn_id), call).await?
@@ -840,6 +863,10 @@ impl Script {
         id: ItemId,
         content: Vec<ContentBlock>,
     ) -> Result<(), End> {
+        if self.read_late {
+            self.unread.push((id, content));
+            return Ok(());
+        }
         let kind = ItemKind::UserMessage { content };
         let message = Item {
             id,

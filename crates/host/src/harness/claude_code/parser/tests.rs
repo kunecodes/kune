@@ -972,6 +972,51 @@ fn steers_show_where_claude_takes_them_in() {
     assert_eq!(users, texts);
 }
 
+// Asks Claude to drop "a", steered into a running turn, and ends the turn before Claude's answer if
+// `ends_first`. What comes of it, up to the turn after.
+fn withdrawing(cancelled: bool, ends_first: bool) -> Vec<String> {
+    let mut parser = Parser::new(SessionId::generate(), None);
+    let mut outputs = feed(&mut parser, &[]);
+    let id = ItemId::generate();
+    let sent = json(&parser.steer(id, text_content("a")).stdin[0]);
+    assert_eq!(sent["uuid"], json!(id));
+    assert!(parser.withdraw(ItemId::generate()).stdin.is_empty());
+    let request = json(&parser.withdraw(id).stdin[0]);
+    assert!(parser.withdraw(id).stdin.is_empty());
+    assert_eq!(
+        request["request"],
+        json!({ "subtype": "cancel_async_message", "message_uuid": id })
+    );
+    let answer = json!({
+        "type": "control_response",
+        "response": {
+            "subtype": "success",
+            "request_id": request["request_id"],
+            "response": { "cancelled": cancelled },
+        },
+    })
+    .to_string();
+    let lines = match ends_first {
+        true => [DONE, &answer],
+        false => [&answer, DONE],
+    };
+    for line in lines {
+        outputs.extend(parser.line(line).outputs);
+    }
+    assert!(parser.steers.is_empty());
+    labels(&outputs)
+}
+
+#[test]
+fn a_withdrawn_steer_is_gone_once_claude_dropped_it() {
+    let turn = ["turn_started", "completed user", "turn_completed Completed"];
+    let read = [&turn[..], &["turn_started", "completed user"]].concat();
+    for ends_first in [true, false] {
+        assert_eq!(withdrawing(true, ends_first), turn);
+        assert_eq!(withdrawing(false, ends_first), read);
+    }
+}
+
 fn text_content(text: &str) -> Vec<ContentBlock> {
     vec![ContentBlock::Text { text: text.into() }]
 }

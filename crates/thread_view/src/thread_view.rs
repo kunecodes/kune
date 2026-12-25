@@ -259,6 +259,8 @@ struct Steering {
     // Of its row on the shelf: the one it had in the queue, if it's from there.
     id: usize,
     preview: String,
+    // The host has it, so it can be taken back.
+    sent: bool,
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -316,6 +318,8 @@ enum ShelfRow {
 
 struct MessageButtons {
     steer: bool,
+    // Stop the turn and send it.
+    interrupt: bool,
 }
 
 // What a send takes out of the composer, and puts back if it fails.
@@ -547,6 +551,8 @@ pub struct ThreadView {
     queue_held: bool,
     // Steered into the turn, until the agent takes them in.
     steering: Vec<Steering>,
+    // Stopped for a message on the shelf. Stopping again could hit the turn that message starts.
+    stopped_for_message: Option<TurnId>,
     // The last message sent from here, as it was written, until the agent answers it.
     last_sent: Option<(ItemId, Outgoing)>,
     // A turn being stopped before the agent answered, and its message, which comes back to the
@@ -852,6 +858,7 @@ impl ThreadView {
             next_queued: 0,
             queue_held: false,
             steering: Vec::new(),
+            stopped_for_message: None,
             last_sent: None,
             taking_back: None,
             error: None,
@@ -2213,6 +2220,64 @@ impl ThreadView {
         cx.notify();
     }
 
+    fn can_stop_for_message(&self, cx: &App) -> bool {
+        let turn = (self.store()).and_then(|store| Some(store.read(cx).active_turn()?.turn_id));
+        turn.is_some()
+            && turn != self.stopped_for_message
+            && !self.sending
+            && self.unconfirmed.is_none()
+    }
+
+    // Stops the turn, so a queued message goes next. A steered one the agent already has, and
+    // goes on with by itself.
+    pub(crate) fn stop_and_send(&mut self, id: usize, cx: &mut Context<Self>) {
+        if !self.can_stop_for_message(cx) {
+            return;
+        }
+        if let Some(index) = self.queue.iter().position(|queued| queued.id == id) {
+            let queued = self.queue.remove(index);
+            self.enqueue(0, id, queued.outgoing, true);
+            self.queue_held = false;
+        } else if !self.steering.iter().any(|steering| steering.id == id) {
+            return;
+        }
+        self.stopped_for_message =
+            (self.store()).and_then(|store| Some(store.read(cx).active_turn()?.turn_id));
+        self.list.set_follow_mode(FollowMode::Tail);
+        self.interrupt_turn(false, cx);
+        cx.notify();
+    }
+
+    pub(crate) fn remove_message(&mut self, id: usize, cx: &mut Context<Self>) {
+        match self.steering.iter().find(|steering| steering.id == id) {
+            Some(steering) => self.withdraw_steered(steering.message_id, cx),
+            None => self.remove_queued(id, cx),
+        }
+    }
+
+    // If the agent has read it by then, it shows up in the timeline instead.
+    fn withdraw_steered(&mut self, message_id: ItemId, cx: &mut Context<Self>) {
+        let Some(thread_id) = self.thread_id() else {
+            return;
+        };
+        let withdrawn = self.client.withdraw_message(thread_id, message_id, cx);
+        cx.spawn(async move |this, cx| {
+            let result = withdrawn.await;
+            this.update(cx, |this, cx| {
+                match result {
+                    Ok(()) => (this.steering).retain(|steering| steering.message_id != message_id),
+                    Err(err) => {
+                        tracing::warn!(%thread_id, "couldn't take back a message: {err}");
+                        this.error = Some(err.to_string().into());
+                    }
+                }
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+    }
+
     // Into the running turn now, instead of after it.
     pub(crate) fn steer_queued(&mut self, id: usize, cx: &mut Context<Self>) {
         let Some(thread_id) = self.thread_id() else {
@@ -2239,6 +2304,7 @@ impl ThreadView {
             message_id: attempt.message_id,
             id,
             preview: attempt.outgoing.preview(),
+            sent: false,
         });
         self.list.set_follow_mode(FollowMode::Tail);
         self.try_send(attempt, cx);
@@ -2409,32 +2475,36 @@ impl ThreadView {
 
     fn message_rows(&self, cx: &App) -> Vec<(ShelfKey, ShelfRow)> {
         let can_steer = self.turn_running(cx) && !self.sending && self.unconfirmed.is_none();
+        let interrupt = self.can_stop_for_message(cx);
         let mut rows: Vec<_> = (self.queue.iter())
             .map(|queued| {
                 let row = ShelfRow::Message {
                     preview: queued.outgoing.preview(),
                     buttons: Some(MessageButtons {
                         steer: can_steer && !queued.outgoing.is_command(),
+                        interrupt,
                     }),
                 };
                 (ShelfKey::Message(queued.id), row)
             })
             .collect();
-        // Already with the agent, so they can't be taken back. One from the queue stays where
-        // it was in it.
+        // One from the queue stays where it was in it.
         let place = |key| self.shelf.iter().position(|row| row.key == key);
         for steering in &self.steering {
             let key = ShelfKey::Message(steering.id);
             let index = match place(key) {
                 Some(at) => (rows.iter())
                     .position(|(other, _)| place(*other).is_none_or(|other| other > at)),
-                None => (rows.iter()).position(|(_, row)| {
-                    matches!(row, ShelfRow::Message { buttons, .. } if buttons.is_some())
+                None => (rows.iter()).position(|(key, _)| {
+                    (self.queue.iter()).any(|queued| ShelfKey::Message(queued.id) == *key)
                 }),
             };
             let row = ShelfRow::Message {
                 preview: steering.preview.clone(),
-                buttons: None,
+                buttons: steering.sent.then_some(MessageButtons {
+                    steer: false,
+                    interrupt,
+                }),
             };
             rows.insert(index.unwrap_or(rows.len()), (key, row));
         }
@@ -2502,31 +2572,46 @@ impl ThreadView {
         cx: &mut Context<Self>,
     ) -> ShelfItem {
         let item = ShelfItem::new(IconName::Clock, preview.to_owned());
-        let Some(MessageButtons { steer }) = buttons else {
+        let Some(MessageButtons { steer, interrupt }) = buttons else {
             return item;
         };
         let steer = steer.then(|| {
             Button::new(("queued-steer", id))
-                .icon(IconName::ArrowUp)
+                .icon(IconName::ArrowRight)
                 .size(ButtonSize::XSmall)
                 .variant(ButtonVariant::Ghost)
                 .on_click(cx.listener(move |this, _, _, cx| this.steer_queued(id, cx)))
-                .with_tooltip(Tooltip::new("Send now").side(ui::Side::Top))
+                .with_tooltip(Tooltip::new("Steer").side(ui::Side::Top))
         });
-        let remove = Button::new(("queued-remove", id))
+        let interrupt = interrupt.then(|| {
+            let button = Button::new(("message-interrupt", id))
+                .icon(IconName::ArrowUp)
+                .size(ButtonSize::XSmall)
+                .variant(ButtonVariant::Ghost)
+                .on_click(cx.listener(move |this, _, _, cx| this.stop_and_send(id, cx)))
+                .with_tooltip(Tooltip::new("Stop and send").side(ui::Side::Top));
+            div()
+                .debug_selector(|| format!("message-interrupt-{id}"))
+                .child(button)
+        });
+        let remove = Button::new(("message-remove", id))
             .icon(IconName::WindowClose)
             .size(ButtonSize::XSmall)
             .variant(ButtonVariant::Ghost)
-            .on_click(cx.listener(move |this, _, _, cx| this.remove_queued(id, cx)))
+            .on_click(cx.listener(move |this, _, _, cx| this.remove_message(id, cx)))
             .with_tooltip(Tooltip::new("Remove").side(ui::Side::Top));
         item.end(
             div()
-                .debug_selector(|| format!("queued-{id}"))
                 .flex()
                 .items_center()
                 .gap(px(2.))
                 .children(steer)
-                .child(remove),
+                .children(interrupt)
+                .child(
+                    div()
+                        .debug_selector(|| format!("message-remove-{id}"))
+                        .child(remove),
+                ),
         )
     }
 
@@ -2757,12 +2842,16 @@ impl ThreadView {
         self.sending = false;
         if attempt.steer {
             let message_id = attempt.message_id;
-            if !(self.steering.iter()).any(|steering| steering.message_id == message_id) {
+            let known = (self.steering.iter_mut()).find(|s| s.message_id == message_id);
+            if let Some(steering) = known {
+                steering.sent = true;
+            } else {
                 let id = attempt.queued.unwrap_or_else(|| self.next_queued());
                 self.steering.push(Steering {
                     message_id,
                     id,
                     preview: attempt.outgoing.preview(),
+                    sent: true,
                 });
             }
         } else {

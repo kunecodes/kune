@@ -47,6 +47,7 @@ pub(crate) fn check(caller: Caller, command: &Command) -> Result<(), HostError> 
         | Command::PrepareSession { .. }
         | Command::SendMessage { .. }
         | Command::Interrupt { .. }
+        | Command::WithdrawMessage { .. }
         | Command::StopThread { .. }
         | Command::StopBackground { .. }
         | Command::ClearGoal { .. }
@@ -212,6 +213,10 @@ mod tests {
             Command::Interrupt {
                 thread_id,
                 take_back: false,
+            },
+            Command::WithdrawMessage {
+                thread_id,
+                message_id: ItemId::generate(),
             },
             Command::StopThread { thread_id },
             Command::StopBackground {

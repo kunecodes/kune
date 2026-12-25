@@ -168,6 +168,12 @@ pub enum Command {
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         take_back: bool,
     },
+    // Added in 0.55. Takes back a steered message the agent hasn't read yet. One it has read, or
+    // that its harness can't take back, still shows up in the thread. Safe to repeat.
+    WithdrawMessage {
+        thread_id: ThreadId,
+        message_id: ItemId,
+    },
     StopThread {
         thread_id: ThreadId,
     },

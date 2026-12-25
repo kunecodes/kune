@@ -242,7 +242,7 @@ fn golden_client_messages() {
         },
         json!({
             "type": "hello",
-            "version": { "major": 0, "minor": 54 },
+            "version": { "major": 0, "minor": 55 },
             "device_id": ID_1,
             "client_name": "MacBook",
             "client_version": "0.1.0",
@@ -918,7 +918,7 @@ fn golden_host_messages() {
         },
         json!({
             "type": "welcome",
-            "version": { "major": 0, "minor": 54 },
+            "version": { "major": 0, "minor": 55 },
             "host_id": ID_2,
             "host_name": "Studio",
             "host_version": "0.1.0",
@@ -1997,6 +1997,10 @@ fn every_message_round_trips() {
         request(Command::Interrupt {
             thread_id: THREAD,
             take_back: false,
+        }),
+        request(Command::WithdrawMessage {
+            thread_id: THREAD,
+            message_id: ItemId::from_uuid(uuid(2)),
         }),
         request(Command::StopThread { thread_id: THREAD }),
         request(Command::StopBackground {

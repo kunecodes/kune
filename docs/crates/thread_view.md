@@ -55,7 +55,7 @@ In file order, roughly:
 - **State checks:** `turn_running`, `agent_working`, `follows_up`, `has_draft`, `can_send`; further down `loading` and `starting`, whether the start screen shows.
 - **Suggested prompt and placeholder:** `suggestion`, `take_suggestion`, `dismiss_suggestion`, `moment`, `sync_placeholder`.
 - **Sending:** `take_outgoing`, `send`, `try_send`, `show_echo`, `sync_echo`, `drop_echo`, `become_thread`, `send_unseen`, `sent`, `failed`, `restore`, `confirm_sent`, `retry`, `take_back`; `continue_elsewhere`; `prepare` starts the agent early.
-- **Queue:** `enqueue`, `drain_queue`, `steer_queued`, `remove_queued`, `message_rows`, `message_item`.
+- **Queue:** `enqueue`, `drain_queue`, `stop_and_send`, `remove_message`, `withdraw_steered`, `steer_queued`, `remove_queued`, `message_rows`, `message_item`.
 - **Background work:** `background_item`, `toggle_background`, `stop_background`.
 - **The goal:** `goal_row`, `toggle_goal`, `clear_goal`.
 - **Idle compaction:** `cache_expiry`, `compaction_offer`, `compaction_item`, `compact`.
@@ -94,6 +94,8 @@ In file order, roughly:
 **A lost reply** (`ClientError::Disconnected` or `Timeout`): the message may have arrived, so it stays in `unconfirmed`, and in the timeline, and is never resent by itself. `confirm_sent` runs on every host or store change, looking for the thread, then the message. `unconfirmed_notice` offers Retry, with the same IDs so the host can tell it's the same one, or Edit, which takes it back.
 
 **Queue:** `drain_queue` runs on every store, host and connection change, and sends one message once nothing runs or is on its way. `steering` holds steered messages until their items arrive; one from the queue is in it from the moment it's sent. A queued message keeps its ID wherever it goes (`Attempt::queued`, `Steering::id`), so its row on the shelf stays the same one.
+
+Both kinds of row have "Stop and send" (`stop_and_send`) and "Remove" (`remove_message`). Stopping puts a queued message first; a steered one the agent already has and goes on with by itself. Removing a steered one asks the host (`Client::withdraw_message`), and if the agent has read it by then, it shows in the timeline.
 
 **Starting early:** while something is being written, `prepare` calls `Client::prepare_session`, as agents take seconds to come up. It repeats, since the host ends a session nothing comes for.
 

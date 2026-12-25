@@ -1652,7 +1652,8 @@ impl Protocol for Parser {
                 answers,
             } => self.resolve(approval_id, decision, answers),
             HarnessInput::ClearGoal => self.clear_goal(),
-            HarnessInput::Stop => Actions::default(),
+            // Codex has a steered message as soon as it's sent.
+            HarnessInput::Withdraw { .. } | HarnessInput::Stop => Actions::default(),
         }
     }
 

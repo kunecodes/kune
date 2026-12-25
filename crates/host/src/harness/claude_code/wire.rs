@@ -47,6 +47,9 @@ pub(super) enum Line {
     ControlCancelRequest {
         request_id: String,
     },
+    ControlResponse {
+        response: ControlResponse,
+    },
     // With `--prompt-suggestions`, some time after a turn's `result`.
     PromptSuggestion {
         suggestion: String,
@@ -366,6 +369,14 @@ pub(super) enum ControlRequest {
     Other,
 }
 
+// Claude's answer to a request of Kune's.
+#[derive(Debug, Deserialize)]
+pub(super) struct ControlResponse {
+    pub request_id: String,
+    #[serde(default)]
+    pub response: Value,
+}
+
 #[derive(Debug, Deserialize)]
 struct AskInput {
     #[serde(default)]
@@ -432,8 +443,14 @@ pub(super) fn user_message(
     .to_string()
 }
 
-pub(super) fn user_line(content: Value) -> String {
-    json!({ "type": "user", "message": { "role": "user", "content": content } }).to_string()
+// With `id` as the message's own too, so `cancel_message` can name it.
+pub(super) fn user_line(id: ItemId, content: Value) -> String {
+    json!({
+        "type": "user",
+        "uuid": id,
+        "message": { "role": "user", "content": content },
+    })
+    .to_string()
 }
 
 pub(super) fn user_content(content: &[ContentBlock]) -> Value {
@@ -523,6 +540,16 @@ pub(super) fn interrupt(request_id: &str) -> String {
         "type": "control_request",
         "request_id": request_id,
         "request": { "subtype": "interrupt" },
+    })
+    .to_string()
+}
+
+// Drops a message Claude hasn't read yet; `cancelled` in the answer says whether it did.
+pub(super) fn cancel_message(request_id: &str, message: ItemId) -> String {
+    json!({
+        "type": "control_request",
+        "request_id": request_id,
+        "request": { "subtype": "cancel_async_message", "message_uuid": message },
     })
     .to_string()
 }

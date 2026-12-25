@@ -532,6 +532,20 @@ impl Client {
         self.request_as(command, cx, ok)
     }
 
+    // A steered message the agent hasn't read yet. If it has, it shows up in the thread anyway.
+    pub fn withdraw_message(
+        &self,
+        thread_id: ThreadId,
+        message_id: ItemId,
+        cx: &App,
+    ) -> Task<Result<(), ClientError>> {
+        let command = Command::WithdrawMessage {
+            thread_id,
+            message_id,
+        };
+        self.request_as(command, cx, ok)
+    }
+
     pub fn stop_background(
         &self,
         thread_id: ThreadId,

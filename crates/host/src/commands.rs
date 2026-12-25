@@ -241,6 +241,10 @@ pub(crate) async fn handle(core: &Shared, command: Command) -> Result<Reply, Hos
             thread_id,
             take_back,
         } => thread_command(core, thread_id, ThreadCommand::Interrupt { take_back }).await,
+        Command::WithdrawMessage {
+            thread_id,
+            message_id,
+        } => thread_command(core, thread_id, ThreadCommand::Withdraw { message_id }).await,
         Command::StopThread { thread_id } => {
             core.with(move |core| core.warm.discard(thread_id)).await?;
             core.owner(thread_id).await?.stop().await?;

@@ -207,6 +207,10 @@ pub enum HarnessInput {
         answers: Vec<Vec<String>>,
     },
     Interrupt,
+    // A `Steer` the agent shouldn't read after all, if it hasn't yet.
+    Withdraw {
+        message: ItemId,
+    },
     // Ends a `BackgroundTask` it reported, by its call.
     StopBackground {
         call: ItemId,

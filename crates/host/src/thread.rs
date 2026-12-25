@@ -47,6 +47,9 @@ pub(crate) enum ThreadCommand {
     Interrupt {
         take_back: bool,
     },
+    Withdraw {
+        message_id: ItemId,
+    },
     StopBackground {
         call: ItemId,
     },
@@ -605,6 +608,7 @@ impl Owner {
         if self.stopping.is_some() {
             return match command {
                 ThreadCommand::Interrupt { .. }
+                | ThreadCommand::Withdraw { .. }
                 | ThreadCommand::StopBackground { .. }
                 | ThreadCommand::ClearGoal
                 | ThreadCommand::SyncAccess
@@ -669,6 +673,18 @@ impl Owner {
                 self.send_input(HarnessInput::Interrupt)?;
                 self.outgoing = None;
                 self.take_back = take_back;
+                return Ok(());
+            }
+            ThreadCommand::Withdraw { message_id } => {
+                if let Some(outgoing) = &mut self.outgoing {
+                    outgoing.steers.retain(|(id, _)| *id != message_id);
+                }
+                let read = (self.state.items.iter()).any(|item| item.id == message_id);
+                if !read && self.session.is_some() {
+                    self.send_input(HarnessInput::Withdraw {
+                        message: message_id,
+                    })?;
+                }
                 return Ok(());
             }
             ThreadCommand::StopBackground { call } => {

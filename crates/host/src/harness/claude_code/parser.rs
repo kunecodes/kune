@@ -81,6 +81,8 @@ struct Steer {
     id: ItemId,
     content: Vec<ContentBlock>,
     sent: Value,
+    // The request that asks Claude to drop it, until it's answered.
+    withdrawing: Option<String>,
 }
 
 struct Turn {
@@ -175,9 +177,46 @@ impl Parser {
         }
         let mut actions = Actions::default();
         let sent = wire::user_content(&content);
-        actions.stdin.push(wire::user_line(sent.clone()));
-        self.steers.push(Steer { id, content, sent });
+        actions.stdin.push(wire::user_line(id, sent.clone()));
+        self.steers.push(Steer {
+            id,
+            content,
+            sent,
+            withdrawing: None,
+        });
         actions
+    }
+
+    // It stays in `steers` until Claude says it's dropped: Claude may be reading it already.
+    fn withdraw(&mut self, message: ItemId) -> Actions {
+        let mut actions = Actions::default();
+        let request_id = self.request_id();
+        // Asked twice, Claude says it dropped nothing the second time.
+        let steer = (self.steers.iter_mut())
+            .find(|steer| steer.id == message && steer.withdrawing.is_none());
+        if let Some(steer) = steer {
+            (actions.stdin).push(wire::cancel_message(&request_id, message));
+            steer.withdrawing = Some(request_id);
+        }
+        actions
+    }
+
+    fn control_response(&mut self, answer: wire::ControlResponse, actions: &mut Actions) {
+        let Some(index) = (self.steers.iter())
+            .position(|steer| steer.withdrawing.as_ref() == Some(&answer.request_id))
+        else {
+            return;
+        };
+        if answer.response["cancelled"] == true {
+            self.steers.remove(index);
+            return;
+        }
+        self.steers[index].withdrawing = None;
+        // The turn ended meanwhile, so it's in the next one.
+        if self.turn.is_none() {
+            let steer = self.steers.remove(index);
+            self.steered(steer, actions);
+        }
     }
 
     fn replayed(&mut self, content: Value, actions: &mut Actions) {
@@ -450,7 +489,7 @@ impl Parser {
         };
         let idle = match &parsed {
             Line::System(system) => system.subtype != "init",
-            Line::Attachment { .. } | Line::Other => true,
+            Line::Attachment { .. } | Line::ControlResponse { .. } | Line::Other => true,
             _ => false,
         };
         if !idle {
@@ -502,6 +541,7 @@ impl Parser {
                 request_id,
                 request,
             } => self.control_request(request_id, request, &mut actions),
+            Line::ControlResponse { response } => self.control_response(response, &mut actions),
             Line::ControlCancelRequest { request_id } => {
                 if let Some(pending) = self.take_approval(|a| a.request_id == request_id) {
                     actions.event(resolved(pending.id, ApprovalDecision::Deny));
@@ -962,7 +1002,11 @@ impl Parser {
             },
             at: Timestamp::now(),
         });
-        for steer in std::mem::take(&mut self.steers) {
+        let (withdrawing, next): (Vec<_>, Vec<_>) = std::mem::take(&mut self.steers)
+            .into_iter()
+            .partition(|steer| steer.withdrawing.is_some());
+        self.steers = withdrawing;
+        for steer in next {
             self.steered(steer, actions);
         }
     }
@@ -1169,6 +1213,7 @@ impl Protocol for Parser {
                 answers,
             } => self.resolve(approval_id, decision, answers),
             HarnessInput::Interrupt => self.interrupt(),
+            HarnessInput::Withdraw { message } => self.withdraw(message),
             HarnessInput::StopBackground { call } => self.stop_background(call),
             HarnessInput::ClearGoal => self.clear_goal(),
             HarnessInput::Forget { message } => self.forget(message),

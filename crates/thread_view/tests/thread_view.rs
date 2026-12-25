@@ -1338,6 +1338,68 @@ async fn a_steered_message_goes_into_the_running_turn(cx: &mut TestAppContext) {
     setup.host.shutdown().await;
 }
 
+#[cfg(debug_assertions)]
+fn click(selector: &'static str, cx: &mut VisualTestContext) {
+    wait_for_bounds(selector, cx);
+    settle(cx);
+    let at = cx.debug_bounds(selector).expect(selector).center();
+    cx.simulate_click(at, gpui::Modifiers::default());
+}
+
+#[cfg(debug_assertions)]
+#[gpui::test]
+async fn an_unread_steered_message_can_be_removed_or_sent_at_once(cx: &mut TestAppContext) {
+    let harness = FakeHarness::with_reply("Working").holding().reading_late();
+    let (setup, _view, store, thread_id, cx) = running_thread(harness, 2, cx).await;
+    cx.update(|_, cx| {
+        cx.set_reduce_motion(true);
+        cx.update_settings(|settings| settings.follow_up = FollowUp::Steer);
+    });
+    for text in ["Second", "Third"] {
+        cx.simulate_input(text);
+        cx.simulate_keystrokes("enter");
+        settle(cx);
+    }
+    wait_for_bounds("message-interrupt-1", cx);
+
+    click("message-remove-0", cx);
+    settle(cx);
+    assert_eq!(user_texts(&store, cx), ["First"]);
+    click("message-interrupt-1", cx);
+    wait_for_store(&store, cx, |store| {
+        store.items().len() == 4 && store.active_turn().is_some()
+    });
+    store.read_with(cx, |store, _| {
+        assert_eq!(store.items()[1].status, ItemStatus::Interrupted);
+    });
+    assert_eq!(user_texts(&store, cx), ["First", "Third"]);
+
+    interrupt(thread_id, cx).await;
+    wait_for_store(&store, cx, |store| store.active_turn().is_none());
+    settle(cx);
+    assert_eq!(user_texts(&store, cx), ["First", "Third"]);
+    setup.host.shutdown().await;
+}
+
+#[cfg(debug_assertions)]
+#[gpui::test]
+async fn a_queued_message_can_stop_the_turn_and_go_first(cx: &mut TestAppContext) {
+    let (setup, view, store, thread_id, cx) = busy_thread(FollowUp::Queue, cx).await;
+    cx.update(|_, cx| cx.set_reduce_motion(true));
+    for text in ["Second", "Third"] {
+        cx.simulate_input(text);
+        cx.simulate_keystrokes("enter");
+    }
+    click("message-interrupt-1", cx);
+    wait_for_store(&store, cx, |store| {
+        store.items().len() == 4 && store.active_turn().is_some()
+    });
+    assert_eq!(user_texts(&store, cx), ["First", "Third"]);
+    assert_eq!(view.read_with(cx, |view, _| view.queued()), 1);
+    interrupt(thread_id, cx).await;
+    setup.host.shutdown().await;
+}
+
 #[gpui::test]
 async fn an_interrupting_message_stops_the_turn_and_goes_next(cx: &mut TestAppContext) {
     let (setup, _view, store, thread_id, cx) = busy_thread(FollowUp::Interrupt, cx).await;
