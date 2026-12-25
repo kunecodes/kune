@@ -16,6 +16,11 @@ on:
 permissions:
   contents: read
 
+# A new push stops the run before it, but never one release.yml started.
+concurrency:
+  group: ci-${{ (github.event_name == 'workflow_dispatch' || github.ref == 'refs/heads/main') && github.run_id || github.ref }}
+  cancel-in-progress: true
+
 defaults:
   run:
     shell: bash
