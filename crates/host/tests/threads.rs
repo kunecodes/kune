@@ -191,6 +191,32 @@ async fn a_new_config_restarts_the_session_at_the_next_message() {
 }
 
 #[tokio::test]
+async fn turning_on_computer_use_restarts_the_session_at_the_next_message() {
+    let (_dir, host) = fake("Done");
+    let mut client = Client::connect(&host).await;
+    let (_root, thread) = fake_thread(&mut client).await;
+    client.subscribe_thread(thread.id, None).await;
+    let mut state = client.thread_snapshot().await;
+    client.send_message(thread.id, "hi").await.unwrap();
+    client.follow(&mut state, turn_done).await;
+
+    for (look, sessions) in [
+        (Some(host::CursorLook::DARK), 2),
+        (Some(host::CursorLook::LIGHT), 2),
+        (None, 3),
+    ] {
+        host.set_computer_use(look);
+        let items = state.items.len() + 2;
+        client.send_message(thread.id, "again").await.unwrap();
+        client
+            .follow(&mut state, |s| turn_done(s) && s.items.len() == items)
+            .await;
+        assert_eq!(state.sessions.len(), sessions);
+    }
+    host.shutdown().await;
+}
+
+#[tokio::test]
 async fn a_later_subscriber_gets_a_snapshot_and_a_resubscriber_gets_a_replay() {
     let (_dir, host) = fake("Done");
     let mut client = Client::connect(&host).await;

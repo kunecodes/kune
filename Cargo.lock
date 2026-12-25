@@ -3272,6 +3272,7 @@ name = "host"
 version = "0.1.0"
 dependencies = [
  "base64 0.23.1",
+ "computer_use",
  "file_search",
  "git",
  "identity",
@@ -4528,7 +4529,9 @@ dependencies = [
 name = "mcp"
 version = "0.1.0"
 dependencies = [
+ "base64 0.23.1",
  "bytes",
+ "computer_use",
  "getrandom 0.4.4",
  "hex",
  "http-body-util",

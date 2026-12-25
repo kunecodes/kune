@@ -136,7 +136,7 @@ fn call(agent: &Agent, params: &Value) -> Result<Value> {
             agent.set_title((!words.is_empty()).then(|| Title {
                 text: words.into(),
                 waiting: args["waiting"].as_bool().unwrap_or_default(),
-            }))?;
+            }));
             text("Done.".into())
         }
         other => bail!("there's no tool called {other}"),
@@ -191,9 +191,17 @@ fn told(count: usize, report: &Report) -> String {
              look at what it opened."
         ),
     };
-    if !report.changes.is_empty() {
+    let mut changes = report.changes.clone();
+    for window in &report.new_windows {
+        let line = format!(
+            "New window {}: {} {:?}\n",
+            window.id, window.app, window.title
+        );
+        changes.push_str(&line);
+    }
+    if !changes.is_empty() {
         text.push_str(" What changed:\n");
-        text.push_str(report.changes.trim_end());
+        text.push_str(changes.trim_end());
     } else if done > 0 {
         text.push_str(" Nothing changed that shows.");
     }

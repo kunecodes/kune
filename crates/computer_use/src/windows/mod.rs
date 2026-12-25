@@ -9,6 +9,10 @@ mod tree;
 use std::{
     collections::{HashMap, HashSet},
     fmt::Write,
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
     thread,
     time::{Duration, Instant},
 };
@@ -33,12 +37,12 @@ use windows::Win32::{
 use windows::core::HRESULT;
 
 use crate::{
-    Action, CursorStyle, Error, Report, Screenshot, Stop, Title, Window,
+    Action, CursorStyle, Error, Report, Screenshot, Stop, Window,
     motion::Point,
     outline::{Outline, changes, outline, quoted},
 };
 use act::Outcome;
-use cursor::Cursor;
+pub(crate) use cursor::Cursor;
 
 const PUMP_TIMEOUT_MS: u32 = 1500;
 const ENABLE_LIMIT: Duration = Duration::from_millis(500);
@@ -54,6 +58,7 @@ const UIA_TIMEOUT: HRESULT = HRESULT(UIA_E_TIMEOUT as i32);
 pub(crate) struct Worker {
     automation: IUIAutomation,
     cursor: Cursor,
+    stopped: Arc<AtomicBool>,
     pages: HashMap<u32, Page>,
     seen: HashMap<u32, Seen>,
     next_number: u32,
@@ -79,7 +84,7 @@ struct Seen {
 }
 
 impl Worker {
-    pub fn new(style: CursorStyle) -> Result<Self, Error> {
+    pub fn new(style: CursorStyle, stopped: Arc<AtomicBool>) -> Result<Self, Error> {
         // Everything here is in physical pixels, whatever the process is set to.
         unsafe { SetThreadDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2) };
         let com = Com::init()?;
@@ -95,6 +100,7 @@ impl Worker {
         Ok(Self {
             automation: automation.into(),
             cursor: Cursor::new(style)?,
+            stopped,
             pages: HashMap::new(),
             seen: HashMap::new(),
             next_number: 1,
@@ -102,8 +108,15 @@ impl Worker {
         })
     }
 
-    pub fn set_title(&self, title: Option<Title>) {
-        self.cursor.set_title(title);
+    pub fn cursor(&self) -> Cursor {
+        self.cursor.clone()
+    }
+
+    pub fn going(&self) -> Result<(), Error> {
+        match self.stopped.load(Ordering::SeqCst) {
+            true => Err(Error::Cancelled),
+            false => Ok(()),
+        }
     }
 
     pub fn windows(&self) -> Result<Vec<Window>, Error> {
@@ -111,6 +124,7 @@ impl Worker {
     }
 
     pub fn read(&mut self, window: u32) -> Result<String, Error> {
+        self.cursor.show();
         let closed: Vec<_> = (self.pages.keys().copied())
             .filter(|window| !list::is_open(hwnd(*window)))
             .collect();
@@ -127,6 +141,7 @@ impl Worker {
     }
 
     pub fn screenshot(&self, window: u32) -> Result<Screenshot, Error> {
+        self.cursor.show();
         capture::window(ready(window)?)
     }
 
@@ -156,8 +171,8 @@ impl Worker {
 
         let mut changes = String::new();
         // An app that's busy with a click can't be read.
-        if !matches!(stopped, Some(Stop::Busy)) {
-            for window in windows {
+        if !matches!(stopped, Some(Stop::Busy | Stop::Failed(Error::Cancelled))) {
+            for &window in &windows {
                 match self.settle(window) {
                     Ok(changed) => changes.push_str(&changed),
                     Err(Error::NoWindow(_)) => {
@@ -170,18 +185,24 @@ impl Worker {
                 }
             }
         }
-        if done > 0 {
-            for new in list::windows()? {
-                if !before.iter().any(|window| window.id == new.id) {
-                    let title = quoted(&new.title);
-                    let _ = writeln!(changes, "New window {}: {} {title}", new.id, new.app);
-                }
+        let mut apps: Vec<String> = Vec::new();
+        for window in before.iter().filter(|window| windows.contains(&window.id)) {
+            if !apps.contains(&window.app) {
+                apps.push(window.app.clone());
             }
         }
+        let mut new_windows = if done > 0 {
+            list::windows()?
+        } else {
+            Vec::new()
+        };
+        new_windows.retain(|new| !before.iter().any(|window| window.id == new.id));
         Ok(Report {
             done,
             stopped,
+            apps,
             changes,
+            new_windows,
         })
     }
 
@@ -194,11 +215,13 @@ impl Worker {
             element: reference, ..
         }) = action;
         // What the last action does can take a moment to enable the next one's element.
+        self.going()?;
         let patience = Instant::now() + if quick { ENABLE_LIMIT } else { Duration::ZERO };
         let seen = loop {
             match self.find(reference) {
                 Err(Error::Disabled(_)) if Instant::now() < patience => {
                     thread::sleep(SETTLE_STEP);
+                    self.going()?;
                 }
                 found => break found?,
             }
@@ -208,7 +231,7 @@ impl Worker {
             Action::Click { .. } => {
                 let press =
                     act::click_action(element).ok_or_else(|| unable(reference, seen, "clicked"))?;
-                self.go_to(seen, quick);
+                self.go_to(seen, quick)?;
                 self.unblocked(reference, seen)?;
                 let outcome = act::bounded(element, press);
                 self.cursor.press();
@@ -218,7 +241,7 @@ impl Worker {
                 if !act::editable(element) {
                     return Err(unable(reference, seen, "written in"));
                 }
-                self.go_to(seen, quick);
+                self.go_to(seen, quick)?;
                 self.unblocked(reference, seen)?;
                 self.cursor.press();
                 if !act::set_text(element, text)? {
@@ -229,7 +252,7 @@ impl Worker {
             Action::Scroll { direction, .. } => {
                 let area = act::scroll_area(&self.automation, element)
                     .ok_or_else(|| unable(reference, seen, "scrolled"))?;
-                self.go_to(seen, quick);
+                self.go_to(seen, quick)?;
                 act::scroll(&area, *direction)?;
                 Outcome::Done
             }
@@ -305,6 +328,7 @@ impl Worker {
         thread::sleep(SETTLE_STEP);
         let mut last = self.look(window)?;
         loop {
+            self.going()?;
             let reading = Instant::now();
             thread::sleep(SETTLE_STEP);
             let next = self.look(window)?;
@@ -356,13 +380,14 @@ impl Worker {
         }
     }
 
-    /// Moves the cursor there first, so a person sees where the agent is about to act.
-    fn go_to(&self, seen: &Seen, quick: bool) {
+    /// Moves the cursor there first, so a person sees where the agent is about to act, and can
+    /// stop it.
+    fn go_to(&self, seen: &Seen, quick: bool) -> Result<(), Error> {
         let Ok(at) = (unsafe { seen.element.CurrentBoundingRectangle() }) else {
-            return;
+            return Ok(());
         };
         let Some(frame) = list::frame(unsafe { GetAncestor(seen.host, GA_ROOT) }) else {
-            return;
+            return Ok(());
         };
         let visible = RECT {
             left: at.left.max(frame.left),
@@ -377,6 +402,13 @@ impl Worker {
             };
             self.cursor.travel(to, quick);
         }
+        self.going()
+    }
+}
+
+impl Drop for Worker {
+    fn drop(&mut self) {
+        self.cursor.leave();
     }
 }
 

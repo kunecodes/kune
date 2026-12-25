@@ -1,17 +1,19 @@
 use std::{path::PathBuf, sync::Arc, time::Duration};
 
+use computer_use::{Action, Report, Screenshot, Window};
 use identity::Identity;
 use mcp::{ApprovalAsk, Backend, Device, McpFuture, NewThread, Origin, SecretAsk, ShownImage};
 use protocol::{
-    ApprovalDecision, Command, ContentBlock, EndReason, FileRoot, HostEvent, HostState, RunConfig,
-    SecretRequest, Seq, SessionId, Thread, ThreadEvent, ThreadId, ThreadState, ThreadStatus,
-    Timestamp,
+    ActionDetail, ActionRequest, ApprovalDecision, Command, ContentBlock, EndReason, FileRoot,
+    HostEvent, HostState, RunConfig, SecretRequest, Seq, SessionId, Thread, ThreadEvent, ThreadId,
+    ThreadState, ThreadStatus, Timestamp,
 };
 use tokio::sync::broadcast::error::RecvError;
 
 use crate::{
     HostError,
     commands::{self, Checkout, NewThread as CreateThread},
+    computer::{self, Hands, Permission},
     files, images,
     shared::Shared,
     thread::{Ask, ThreadHandle},
@@ -264,6 +266,84 @@ impl McpBackend {
             .map_err(|_| "Couldn't read the image.")?
     }
 
+    // The window and the hands to use it with, once the user lets the thread use its app.
+    async fn window(
+        &self,
+        origin: Origin,
+        tool: &'static str,
+        id: u32,
+    ) -> Result<(Hands, Window), String> {
+        let hands = self.core.computer.hands(origin.thread_id).await?;
+        let window = (hands.run(|agent| agent.windows()).await?.into_iter())
+            .find(|window| window.id == id)
+            .ok_or_else(|| computer::told(computer_use::Error::NoWindow(id)))?;
+        let Some(path) = window.path.clone() else {
+            return Err(
+                "Kune can't tell which app that window belongs to, so you can't use it. If it \
+                 just opened, try again in a moment."
+                    .into(),
+            );
+        };
+        let app = title_case(&window.app);
+        let declined = || {
+            format!(
+                "{DECLINED} Do without {app}, and don't ask to use it again unless they say so."
+            )
+        };
+        match hands.permission(&path) {
+            Permission::Allowed => return Ok((hands, window)),
+            Permission::Declined => return Err(declined()),
+            Permission::Unasked => {}
+        }
+        let ask = Ask {
+            session_id: origin.session_id,
+            tool,
+            title: format!("Let this thread use {app}?"),
+            detail: Some(
+                "It can see the app's windows, and click, write and scroll in them.".into(),
+            ),
+            action: Some(ActionRequest {
+                label: "Allow".into(),
+                details: vec![ActionDetail {
+                    label: "App".into(),
+                    value: path.to_string_lossy().into_owned(),
+                    code: true,
+                }],
+                warning: None,
+            }),
+        };
+        let waiting = hands.waiting();
+        let answer = self.ask(origin, ask).await;
+        drop(waiting);
+        match answer {
+            Ok(()) => {
+                hands.answer(path, true);
+                Ok((hands, window))
+            }
+            Err(error) if error == DECLINED => {
+                hands.answer(path, false);
+                Err(declined())
+            }
+            Err(error) => Err(error),
+        }
+    }
+
+    // Titles say what the user is reading or writing, so only of apps the thread may use.
+    async fn windows(&self, origin: Origin) -> Result<Vec<Window>, String> {
+        let hands = self.core.computer.hands(origin.thread_id).await?;
+        let mut windows = hands.run(|agent| agent.windows()).await?;
+        hide_titles(&hands, &mut windows);
+        Ok(windows)
+    }
+
+    // Asks nothing: an agent has refs only to elements of windows it was let to read.
+    async fn act(&self, origin: Origin, actions: Vec<Action>) -> Result<Report, String> {
+        let hands = self.core.computer.hands(origin.thread_id).await?;
+        let mut report = hands.run(move |agent| agent.act(actions)).await?;
+        hide_titles(&hands, &mut report.new_windows);
+        Ok(report)
+    }
+
     // Where the thread runs: its worktree or its project's folder.
     async fn folder(&self, thread_id: ThreadId) -> Result<PathBuf, String> {
         let thread = self.thread_record(thread_id).await?;
@@ -278,6 +358,23 @@ impl McpBackend {
         (self.threads().await?.into_iter())
             .find(|thread| thread.id == thread_id)
             .ok_or_else(|| format!("No thread {thread_id} on this device."))
+    }
+}
+
+fn hide_titles(hands: &Hands, windows: &mut [Window]) {
+    for window in windows {
+        let path = window.path.as_deref();
+        if path.is_none_or(|path| hands.permission(path) != Permission::Allowed) {
+            window.title.clear();
+        }
+    }
+}
+
+fn title_case(app: &str) -> String {
+    let mut chars = app.chars();
+    match chars.next() {
+        Some(first) => first.to_uppercase().chain(chars).collect(),
+        None => String::new(),
     }
 }
 
@@ -419,6 +516,52 @@ impl Backend for McpBackend {
             action: Some(ask.action),
         };
         Box::pin(async move { this.ask(origin, ask).await })
+    }
+
+    fn uses_computer(&self) -> bool {
+        self.core.computer.is_on()
+    }
+
+    fn list_windows(&self, origin: Origin) -> McpFuture<Result<Vec<Window>, String>> {
+        let this = self.clone();
+        Box::pin(async move { this.windows(origin).await })
+    }
+
+    fn read_window(
+        &self,
+        origin: Origin,
+        window: u32,
+    ) -> McpFuture<Result<(Window, String), String>> {
+        let this = self.clone();
+        Box::pin(async move {
+            let (hands, window) = this.window(origin, "read_window", window).await?;
+            let id = window.id;
+            let outline = hands.run(move |agent| agent.read(id)).await?;
+            Ok((window, outline))
+        })
+    }
+
+    fn screenshot_window(
+        &self,
+        origin: Origin,
+        window: u32,
+    ) -> McpFuture<Result<(Window, Screenshot), String>> {
+        let this = self.clone();
+        Box::pin(async move {
+            let (hands, window) = this.window(origin, "screenshot_window", window).await?;
+            let id = window.id;
+            let screenshot = hands.run(move |agent| agent.screenshot(id)).await?;
+            Ok((window, screenshot))
+        })
+    }
+
+    fn use_window(
+        &self,
+        origin: Origin,
+        actions: Vec<Action>,
+    ) -> McpFuture<Result<Report, String>> {
+        let this = self.clone();
+        Box::pin(async move { this.act(origin, actions).await })
     }
 
     // On the host's events: done when the turn ends, not while it waits for the user.
@@ -998,5 +1141,127 @@ mod tests {
                 .await
                 .is_err()
         );
+    }
+
+    #[tokio::test]
+    async fn computer_use_is_off_until_turned_on() {
+        let d = delegation().await;
+        assert!(!d.backend.uses_computer());
+        let refused = d.backend.list_windows(d.origin).await.unwrap_err();
+        assert_eq!(refused, computer::OFF);
+        let refused = d.backend.read_window(d.origin, 1).await.unwrap_err();
+        assert_eq!(refused, computer::OFF);
+        d.shared.computer.set(Some(crate::CursorLook::DARK));
+        assert!(d.backend.uses_computer());
+        d.shared.close();
+        assert!(!d.backend.uses_computer());
+    }
+
+    #[cfg(windows)]
+    const FIXTURE: &str = "\
+        Add-Type -AssemblyName System.Windows.Forms; \
+        $f = New-Object Windows.Forms.Form; $f.Text = 'Kune test window'; \
+        $c = New-Object Windows.Forms.CheckBox; $c.Text = 'Agree'; $f.Controls.Add($c); \
+        [void]$f.ShowDialog()";
+
+    // Opens a small window and uses it, on a real desktop: `cargo test -p host -- --ignored`.
+    #[cfg(windows)]
+    #[tokio::test]
+    #[ignore]
+    async fn an_app_is_used_once_the_user_allows_it_and_until_they_stop_it() {
+        use std::os::windows::process::CommandExt;
+
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        struct Fixture(std::process::Child);
+        impl Drop for Fixture {
+            fn drop(&mut self) {
+                let _ = self.0.kill();
+            }
+        }
+        let _fixture = Fixture(
+            std::process::Command::new("powershell")
+                .args(["-NoProfile", "-Command", FIXTURE])
+                .creation_flags(CREATE_NO_WINDOW)
+                .spawn()
+                .unwrap(),
+        );
+
+        let d = delegation().await;
+        d.shared.computer.set(Some(crate::CursorLook::DARK));
+        let config = RunConfig {
+            access: Some(protocol::Access::FullAccess),
+            ..RunConfig::default()
+        };
+        let command = Command::SetThreadConfig {
+            thread_id: d.caller.id,
+            config,
+        };
+        commands::handle(&d.shared, command).await.unwrap();
+
+        let agent = computer_use::Agent::start(computer_use::CursorStyle {
+            color: [0; 3],
+            look: crate::CursorLook::DARK,
+        })
+        .unwrap();
+        let id = until(async || {
+            let windows = agent.windows().unwrap();
+            let window = windows.iter().find(|w| w.title == "Kune test window");
+            window.map(|window| window.id)
+        })
+        .await;
+        drop(agent);
+        let listed = async || {
+            let windows = d.backend.list_windows(d.origin).await.unwrap();
+            windows.into_iter().find(|w| w.id == id).unwrap()
+        };
+        assert_eq!(listed().await.title, "", "not before it's allowed");
+
+        let task = tokio::spawn(d.backend.read_window(d.origin, id));
+        let approval = pending(&d.backend, d.caller.id).await;
+        assert_eq!(approval.title, "Let this thread use Powershell?");
+        answer(&d, approval.id, ApprovalDecision::Deny).await;
+        assert!(task.await.unwrap().unwrap_err().starts_with(DECLINED));
+        let again = d.backend.read_window(d.origin, id).await.unwrap_err();
+        assert!(again.starts_with(DECLINED), "without asking: {again}");
+        d.shared.computer.begin_turn(d.caller.id);
+
+        let task = tokio::spawn(d.backend.read_window(d.origin, id));
+        let approval = pending(&d.backend, d.caller.id).await;
+        answer(&d, approval.id, ApprovalDecision::Allow).await;
+        let (_, outline) = task.await.unwrap().unwrap();
+        assert_eq!(listed().await.title, "Kune test window");
+        let checkbox = (outline.lines().find(|line| line.contains("Agree")))
+            .and_then(|line| line.split_once('[')?.1.split([' ', ']']).next())
+            .unwrap_or_else(|| panic!("no checkbox in {outline}"))
+            .to_owned();
+        let click = || Action::Click {
+            element: checkbox.clone(),
+        };
+        let report = (d.backend.use_window(d.origin, vec![click()]).await).unwrap();
+        assert_eq!(report.done, 1);
+        assert_eq!(report.apps, ["powershell"]);
+        assert!(!report.changes.is_empty());
+
+        let task = tokio::spawn((d.backend).use_window(d.origin, vec![click(); 500]));
+        tokio::time::sleep(Duration::from_millis(700)).await;
+        let stopping = std::time::Instant::now();
+        let interrupt = Command::Interrupt {
+            thread_id: d.caller.id,
+            take_back: false,
+        };
+        commands::handle(&d.shared, interrupt).await.unwrap();
+        let report = task.await.unwrap().unwrap();
+        assert!(stopping.elapsed() < Duration::from_millis(500));
+        assert!((1..500).contains(&report.done), "{report:?}");
+        assert!(matches!(
+            report.stopped,
+            Some(computer_use::Stop::Failed(computer_use::Error::Cancelled))
+        ));
+
+        d.shared.computer.halt(d.caller.id);
+        let halted = d.backend.list_windows(d.origin).await.unwrap_err();
+        assert!(halted.contains("stopped"), "{halted}");
+        d.shared.computer.set(None);
+        assert!(d.backend.list_windows(d.origin).await.is_err());
     }
 }

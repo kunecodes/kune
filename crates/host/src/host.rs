@@ -8,7 +8,7 @@ use tokio::{
 };
 
 use crate::{
-    AutoCompact, Caller, HostConfig, HostError, Shell, Store, WorktreeConfig,
+    AutoCompact, Caller, CursorLook, HostConfig, HostError, Shell, Store, WorktreeConfig,
     connection::{self, Connection},
     mcp_backend::McpBackend,
     providers,
@@ -55,6 +55,7 @@ impl Host {
         core.auto_compact = config.auto_compact;
         core.compact_idle = config.compact_idle;
         core.shell = config.shell;
+        core.computer.set(config.computer_use);
         let core = Shared::new(core);
         let identity = Arc::new(config.identity);
         let runtime = runtime::Builder::new_multi_thread()
@@ -146,6 +147,12 @@ impl Host {
         self.runtime.spawn(async move {
             let _ = (core.with(move |core| core.compact_idle = compact_idle)).await;
         });
+    }
+
+    // `None` is off, which stops agents using apps at once. Open threads get or lose the tools at
+    // their next message.
+    pub fn set_computer_use(&self, look: Option<CursorLook>) {
+        self.core.computer.set(look);
     }
 
     // For the terminals opened from now on.

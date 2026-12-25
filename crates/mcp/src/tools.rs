@@ -8,7 +8,7 @@ use protocol::{
 use serde::de::DeserializeOwned;
 use serde_json::{Map, Value, json};
 
-use crate::{ApprovalAsk, Backend, NewThread, Origin, SecretAsk, TOOL_TIMEOUT};
+use crate::{ApprovalAsk, Backend, NewThread, Origin, SecretAsk, TOOL_TIMEOUT, computer};
 
 const DEFAULT_READ_LIMIT: usize = 30;
 const MAX_READ_LIMIT: usize = 200;
@@ -17,11 +17,11 @@ const MAX_TEXT: usize = 4000;
 // Of one entry read by its ID.
 const MAX_WHOLE: usize = 50_000;
 
-struct Tool {
-    name: &'static str,
-    description: &'static str,
-    input_schema: fn() -> Value,
-    read_only: bool,
+pub(crate) struct Tool {
+    pub name: &'static str,
+    pub description: &'static str,
+    pub input_schema: fn() -> Value,
+    pub read_only: bool,
 }
 
 const TOOLS: &[Tool] = &[
@@ -166,7 +166,7 @@ const UNTIL_DONE: Duration = Duration::from_secs(TOOL_TIMEOUT.as_secs() - 60);
 // For a stopped thread to wind down, so the reply says whether it has.
 const STOP_WAIT: Duration = Duration::from_secs(10);
 
-fn no_arguments() -> Value {
+pub(crate) fn no_arguments() -> Value {
     json!({ "type": "object", "properties": {} })
 }
 
@@ -398,8 +398,9 @@ fn request_approval_schema() -> Value {
     })
 }
 
-pub(crate) fn list() -> Vec<Value> {
-    (TOOLS.iter())
+pub(crate) fn list(uses_computer: bool) -> Vec<Value> {
+    let computer = if uses_computer { computer::TOOLS } else { &[] };
+    (TOOLS.iter().chain(computer))
         .map(|tool| {
             json!({
                 "name": tool.name,
@@ -412,7 +413,7 @@ pub(crate) fn list() -> Vec<Value> {
 }
 
 pub(crate) fn has(name: &str) -> bool {
-    TOOLS.iter().any(|tool| tool.name == name)
+    (TOOLS.iter().chain(computer::TOOLS)).any(|tool| tool.name == name)
 }
 
 // A failed call, bad arguments included, is a result with `isError`, which the agent reads and
@@ -424,6 +425,12 @@ pub(crate) async fn call(
     arguments: Option<&Value>,
 ) -> Value {
     let result = match Args::new(arguments) {
+        Ok(args) if computer::TOOLS.iter().any(|tool| tool.name == name) => {
+            return match computer::call(backend, origin, name, &args).await {
+                Ok(content) => json!({ "content": content, "isError": false }),
+                Err(message) => failure(&message),
+            };
+        }
         Ok(args) => match name {
             "whoami" => whoami(backend, origin).await,
             "list_threads" => list_threads(backend, origin, &args).await,

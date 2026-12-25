@@ -318,6 +318,7 @@ struct Running {
     config: RunConfig,
     suggest: bool,
     auto_compact: AutoCompact,
+    computer_use: bool,
     // The conversation it was started to resume or copy.
     continues: Option<String>,
     // It's in a copy of the conversation this thread continues, so it knows all of it.
@@ -335,6 +336,7 @@ impl Running {
         self.session.harness != setup.harness_id
             || self.suggest != suggest
             || self.auto_compact != setup.auto_compact
+            || self.computer_use != setup.computer_use
             || self.config.needs_restart(&setup.config)
     }
 }
@@ -477,6 +479,7 @@ impl Owner {
             }
         }
         self.flush();
+        self.shared.computer.forget(self.thread_id);
         if let Some(running) = self.session.take() {
             let _ = running.input.try_send(HarnessInput::Stop);
         }
@@ -670,6 +673,7 @@ impl Owner {
                 if !turn_running || self.session.is_none() {
                     return Err(HostError::InvalidState("no turn is running".into()));
                 }
+                self.shared.computer.halt(self.thread_id);
                 self.send_input(HarnessInput::Interrupt)?;
                 self.outgoing = None;
                 self.take_back = take_back;
@@ -1144,6 +1148,7 @@ impl Owner {
             stopping.waiting.push(reply);
             return;
         }
+        self.shared.computer.halt(self.thread_id);
         let sent = running.input.try_send(HarnessInput::Stop);
         self.stopping = Some(Stopping {
             deadline: Instant::now() + self.stop_grace,
@@ -1270,6 +1275,7 @@ impl Owner {
             mcp: self.mcp.clone(),
             suggest,
             auto_compact: setup.auto_compact,
+            computer_use: setup.computer_use,
         })
     }
 
@@ -1338,6 +1344,7 @@ impl Owner {
             config: launched.config,
             suggest: launched.suggest,
             auto_compact: launched.auto_compact,
+            computer_use: launched.computer_use,
             continues,
             copied,
             input: launched.input,
@@ -1374,6 +1381,7 @@ impl Owner {
             Some(HarnessOutput::Event(ThreadEvent::ItemCompleted(item)))
                 if self.idle_compaction == Some(item.id) => {}
             Some(HarnessOutput::Event(event @ ThreadEvent::TurnStarted { turn_id, .. })) => {
+                self.shared.computer.begin_turn(self.thread_id);
                 self.emit_logged(event).await;
                 // Nobody sent the message of an idle compaction, and it changes no files.
                 if self.idle_compaction.is_none() {
@@ -1387,6 +1395,7 @@ impl Owner {
                 else {
                     return self.emit_logged(event).await;
                 };
+                self.shared.computer.end_turn(self.thread_id);
                 let take_back = std::mem::take(&mut self.take_back);
                 let withdrawn = match outcome {
                     TurnOutcome::Interrupted if take_back => self.withdraw(turn_id).await,
@@ -1491,6 +1500,7 @@ impl Owner {
         let Some(running) = self.session.take() else {
             return;
         };
+        self.shared.computer.end_session(self.thread_id);
         // The reducer drops the session's approvals; their waiters get no answer, a denial.
         self.asks.clear();
         self.allowed.clear();

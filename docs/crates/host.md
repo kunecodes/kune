@@ -10,7 +10,7 @@ Paths are under `crates/host/src`.
 
 - `lib.rs`: the public API, all re-exports.
 - `config.rs`: `HostConfig`, everything the host needs from outside. The app fills it in `crates/kune/src/local_host.rs`; the host never reads the `settings` crate.
-- `host.rs`: `Host`: `start`, `connect`, `connect_as`, `stop_threads_for_update`, `shutdown`, and the app's live settings: `set_harness_path`, `set_worktrees`, `set_auto_compact`, `set_compact_idle`.
+- `host.rs`: `Host`: `start`, `connect`, `connect_as`, `stop_threads_for_update`, `shutdown`, and the app's live settings: `set_harness_path`, `set_worktrees`, `set_auto_compact`, `set_compact_idle`, `set_shell`, `set_computer_use`.
 - `connection.rs`: `Connection` (the client's pair of channels), `serve` (handshake, requests, subscriptions), `subscribe_host`, `forward_thread`, `watch_files`.
 - `policy.rs`: `Caller` (`Local` or `Remote`) and `check`, what each may do.
 - `commands.rs`: `handle`, one match over every `Command`. Project, thread and folder commands are done here (`create_project`, `create_thread` with its `NewThread` and `Checkout`, `fork_source`, `update_thread`, `sync_access`, `browse_folders`, `list_skills`, `generate_text`); the rest goes to the modules below or, through `thread_command`, to the thread's owner.
@@ -45,6 +45,7 @@ Paths are under `crates/host/src`.
 - `providers.rs`: each harness's CLI for the settings page: `load`, `refresh`, `sign_in`, `submit_code`, `cancel_sign_in`, `sign_out`, `update`.
 - `usage.rs`: how much of each harness's limits is gone, and whether it will last: `watch`, `due`, `refresh`, `record`, `forecast`, `forget`.
 - `mcp_backend.rs`: `McpBackend`, the host's side of the [`mcp`](mcp.md) tools.
+- `computer.rs`: `Computer`, what each thread's agent does in this device's apps through [`computer_use`](computer_use.md): its cursor, the apps it may use, and stopping it. `Hands` is one tool call's use of it.
 - `harness.rs`: the interface to an agent: `Harness`, `StartOptions`, `HarnessSession` and `SessionIo` (the two ends of a session's channels), `HarnessInput`, `HarnessOutput`, `SignIn`, `AutoCompact`, `HarnessError`.
 - `harness/process.rs`: `Process` runs a session's child process and drives a `Protocol`, the adapter's I/O-free parser, whose methods return `Actions` (outputs for the host, lines for stdin, a crash, marks, a `Lookup`). A `Lookup` is how a parser gets something read from elsewhere without doing I/O: `Process` runs it beside the session and hands what it found to `Protocol::looked_up`.
 - `harness/cli.rs`: shared by the CLIs: `Binary` (path asked for, path found, version; `find_quickly` looks on `PATH`, then in `install_dirs`; `find` then asks the login shell), `command` (starts a CLI, with the login shell's `PATH`), `http_get`, `sign_in_page`, `signed_in`, `complaint` (the error worth showing in what a command printed).
@@ -146,6 +147,13 @@ They are of the whole repository, so a turn's changes include what the user or a
 - From the agent: the parser keeps the CLI's request and reports `ApprovalRequested`; the status becomes `AwaitingApproval`. `ResolveApproval` goes through `Owner::command` to the parser, which answers the CLI and reports `ApprovalResolved`. The owner never resolves one itself.
 - From Kune (an MCP tool that needs the user): `ThreadHandle::ask` or `ask_secret`, then `Owner::show_ask` puts it on the agent's running `mcp__kune__<tool>` call. The owner answers these itself (`answer_ask`). They're denied if the caller stops waiting or the turn ends.
 - A secret's value (`ProvideSecret`) goes through `provide_secret` to a file the session owns. No event, log or database row has it. `ProvideSavedSecret` answers with the file of one the project has (`SecretAnswer::Saved`), which outlives the session.
+
+### Using apps
+
+1. Computer use is on while `Computer` has a look for the cursors (`HostConfig::computer_use`, `Host::set_computer_use`). `Setup` and `LaunchSpec` carry whether it is, since a session lists its tools once.
+2. A tool call gets its thread's `Hands` (`Computer::hands`), which starts the thread's `computer_use::Agent` the first time. The next call of that thread waits until they're gone.
+3. `McpBackend::window` finds the window's app and asks the user if the thread hasn't used it yet: an `Ask` with an `action`, so full access doesn't skip it. Meanwhile the cursor says so (`Hands::waiting`). A yes is kept by the app's program for that thread until the host stops; a no until the thread's next turn.
+4. `Owner` tells `Computer` what the thread does: `begin_turn`, `end_turn` (hides the cursor), `halt` (an interrupt or stop: ends even a half-done list of actions and refuses calls until the next turn), `end_session` and `forget`.
 
 ### A project's secrets
 
@@ -389,6 +397,9 @@ One `codex app-server` per session: JSON-RPC lines without the `"jsonrpc"` field
 - `show_image` only reads from the thread's folder: a remote device may be looking.
 - `request_secret` always asks, full access included. The file is readable by this user only and goes when the session ends. Codex's Windows sandbox user can't read it, so such commands run outside the sandbox. It's refused if the secrets folder is inside the thread's.
 - `request_approval` always asks too, and a yes is for that call only: `Owner::ask` lets nothing with an `Ask::action` through on its own, not even after an older client answers "allow for session".
+- `use_window` doesn't ask: an agent only has refs to elements of windows it was let to read, and they go with the session's `Agent`. Anything that gives refs or pictures another way has to go through `McpBackend::window`.
+- Titles of windows are left out (`hide_titles`) until the thread may use the app: they say what the user is reading or writing.
+- `Computer` is outside `Core`'s lock, so that stopping an agent never waits.
 - A project's secrets are plain files that only this user can read, like the session's: agents need to read them from a shell. The path is the same for as long as the name is there, so what an agent was told earlier stays right after a restart or a new value.
 - `handoff.rs` passes the paths on to the next agent, but `read_thread` gives other agents only the names.
 

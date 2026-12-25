@@ -5,7 +5,7 @@ The app binary: startup, single instance, the in-process host, the main window. 
 ## Map
 
 - `src/main.rs`: `main`, the whole startup sequence and the window options.
-- `src/local_host.rs`: the only place that knows both [`host`](host.md) and [`client`](client.md). `init` starts the `Host` and calls `client::init` over `InProcessTransport`; `remote_callers` lets paired devices into it; `harnesses` registers the agents; `worktrees`, `auto_compact`, `compact_idle` and `shell` turn settings into host config; `start_second_host`, `shutdown`.
+- `src/local_host.rs`: the only place that knows both [`host`](host.md) and [`client`](client.md). `init` starts the `Host` and calls `client::init` over `InProcessTransport`; `remote_callers` lets paired devices into it; `harnesses` registers the agents; `worktrees`, `auto_compact`, `compact_idle`, `shell` and `computer_use` turn settings into host config; `start_second_host`, `shutdown`.
 - `src/startup_error.rs`: `show`, the window that says why Kune couldn't start and opens the logs.
 - `src/single_instance.rs`: `acquire`, `Primary::serve`, `Message`, `handle`.
 - `src/restart.rs`: restarting into an update: `init` and `hand_over` in the old process, `take_over` in the new one, `Database` (the copy to go back to), `clean_up`.
@@ -29,8 +29,8 @@ Then inside `run`:
 
 1. `app_identity::set`, before any window opens, then `Primary::serve`, which keeps the lock in a global.
 2. `settings::init`, first of the `init`s: the host config, `theme` and `keymap` read settings.
-3. `start_host`, for `local_host::init`, which sets the `Hosts` global that views and `devices` use. Skipped if there's an error from before.
-4. `theme` and `ui`. Then, if anything so far failed, `startup_error::show` instead of the rest; in a process started by an update, just quitting, so that `hand_over` goes back to the old version.
+3. `theme`, then `start_host`, for `local_host::init`, which sets the `Hosts` global that views and `devices` use, and takes the agents' cursors' colors from the theme. Skipped if there's an error from before.
+4. `ui`. Then, if anything so far failed, `startup_error::show` instead of the rest; in a process started by an update, just quitting, so that `hand_over` goes back to the old version.
 5. `link_preview`, then `command_palette` and `sidebar`, which bind keys. The palette's bindings must come after `ui::init`'s: at the same depth the later one wins.
 6. `keymap::init`, then `account::init`, then `devices::init`, which needs `Account`, `Hosts` and `remote_callers`. If `devices::init` fails, the app runs without remote access, so use `Devices::try_global`.
 7. `updater::init`, before the window: the shell observes it. `app_shell::init` and `thread_view::init`, which register their commands with [`keymap`](keymap.md). `thread_view::init_drafts` and `file_view::init_unsaved` must run before the window opens: `Drafts::global` and `Unsaved::global` otherwise make a store that's never saved.

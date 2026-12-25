@@ -53,8 +53,8 @@ fn main() {
                 instance.serve(cx);
             }
             settings::init(updater::build_channel(env!("CARGO_PKG_VERSION")), cx);
-            let started = identity.and_then(|identity| start_host(identity, cx));
             theme::init(cx);
+            let started = identity.and_then(|identity| start_host(identity, cx));
             ui::init(cx);
             let (device, this_device) = match started {
                 Ok(started) => started,

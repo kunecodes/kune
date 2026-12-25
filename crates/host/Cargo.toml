@@ -6,6 +6,7 @@ license.workspace = true
 
 [dependencies]
 base64.workspace = true
+computer_use = { path = "../computer_use" }
 file_search = { path = "../file_search" }
 git = { path = "../git" }
 identity = { path = "../identity" }

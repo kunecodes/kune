@@ -5,7 +5,9 @@ edition.workspace = true
 license.workspace = true
 
 [dependencies]
+base64.workspace = true
 bytes.workspace = true
+computer_use = { path = "../computer_use" }
 getrandom.workspace = true
 hex.workspace = true
 http-body-util.workspace = true

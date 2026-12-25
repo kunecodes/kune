@@ -28,6 +28,8 @@ pub enum Error {
     Denied,
     #[error("computer use isn't available on this system yet")]
     Unsupported,
+    #[error("the person stopped it")]
+    Cancelled,
     #[error("computer use has stopped")]
     Stopped,
     #[error("{0}")]

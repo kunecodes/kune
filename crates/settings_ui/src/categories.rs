@@ -14,7 +14,9 @@ use gpui::{
 };
 use model_picker::{ModelPicker, TriggerState, harness_mark};
 use protocol::{HarnessId, RunConfig};
-use settings::{ChatWidth, FollowUp, ModelRef, SendKey, Settings, SyncedSettings, TimeFormat};
+use settings::{
+    ChatWidth, DeviceSettings, FollowUp, ModelRef, SendKey, Settings, SyncedSettings, TimeFormat,
+};
 use theme::{ActiveTheme, Theme};
 
 use ui::{
@@ -42,7 +44,11 @@ const GROUPS: &[Group] = &[
     },
     Group {
         label: "Agents",
-        categories: &[Category::Providers, Category::Threads],
+        categories: &[
+            Category::Providers,
+            Category::Threads,
+            Category::ComputerUse,
+        ],
         dev_only: false,
     },
     Group {
@@ -82,6 +88,7 @@ pub(crate) enum Category {
     Providers,
     Projects,
     Threads,
+    ComputerUse,
     Worktrees,
     Account,
     Devices,
@@ -103,6 +110,7 @@ impl Category {
             Category::Providers => "Providers",
             Category::Projects => "Projects",
             Category::Threads => "Threads",
+            Category::ComputerUse => "Computer use",
             Category::Worktrees => "Worktrees",
             Category::Account => "Account",
             Category::Devices => "Devices",
@@ -120,6 +128,7 @@ impl Category {
             Category::Providers => IconName::Plug,
             Category::Projects => IconName::Folder,
             Category::Threads => IconName::ChatRound,
+            Category::ComputerUse => IconName::Cursor,
             Category::Worktrees => IconName::Worktree,
             Category::Account => IconName::User,
             Category::Devices => IconName::Devices,
@@ -307,6 +316,11 @@ impl Category {
                 )
                 .section("Timeline"),
             ],
+            Category::ComputerUse => vec![Item::new(
+                "Let agents use apps",
+                &["desktop", "windows", "screen", "cursor", "click", "control"],
+                computer_use_row,
+            )],
             Category::Worktrees => crate::worktrees::items(),
             Category::Account => crate::account::items(cx),
             Category::Devices => crate::devices::items(cx),
@@ -772,6 +786,30 @@ pub(crate) fn switch_row(
         move |cx| set(default, cx),
         Switch::new(SharedString::from(format!("settings-switch-{label}")))
             .checked(on)
+            .on_change(move |on, _, cx| set(on, cx)),
+    )
+}
+
+fn computer_use_row(cx: &App) -> AnyElement {
+    let on = cx.device_settings().computer_use;
+    let default = DeviceSettings::default().computer_use;
+    let set = |on: bool, cx: &mut App| {
+        cx.update_device_settings(|settings| settings.computer_use = on);
+        cx.refresh_windows();
+    };
+    let unavailable = cfg!(target_os = "linux");
+    setting_row(
+        "Let agents use apps",
+        if unavailable {
+            "Not available on Linux yet"
+        } else {
+            "In the background with a cursor of their own. Each thread asks before it uses an app"
+        },
+        on != default,
+        move |cx| set(default, cx),
+        Switch::new("settings-switch-computer-use")
+            .checked(on)
+            .disabled(unavailable)
             .on_change(move |on, _, cx| set(on, cx)),
     )
 }

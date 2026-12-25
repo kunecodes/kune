@@ -15,7 +15,7 @@ kune ─► app_shell ─► sidebar, command_palette, notifications ─► work
  │          └──────► terminal, file_view ─► client
  ├────► devices ─► account, client, identity, remote ─► protocol
  └────► host ─► mcp, identity ─► protocol
-          └───► git, file_search (no crates of ours)
+          └───► git, file_search, computer_use (no crates of ours)
 ```
 
 - `protocol` depends on no other crate. `host`, `mcp` and `remote` have no GPUI; `identity` and `paths` don't either.
@@ -99,7 +99,7 @@ If the agent wasn't there for all of the conversation, because the thread went t
 2. `ThreadView::shown_approval` takes the thread's first pending approval, or a child thread's (`sync_children`), and shows its card.
 3. `ThreadView::answer` → `send_answer` → `Client::resolve_approval` → `Owner::command` → `HarnessInput::ResolveApproval` → the adapter answers the CLI and emits `ApprovalResolved`, which removes the card.
 
-Kune's own tools ask the same way with no harness involved: `host/src/mcp_backend.rs: approve` → `ThreadHandle::ask` → `Owner::show_ask`, answered by `answer_ask`. A secret comes back through `ProvideSecret` → `Owner::provide_secret`, so it never reaches the harness or the store.
+Kune's own tools ask the same way with no harness involved: `host/src/mcp_backend.rs: approve` → `ThreadHandle::ask` → `Owner::show_ask`, answered by `answer_ask`. A secret comes back through `ProvideSecret` → `Owner::provide_secret`, so it never reaches the harness or the store. The first use of an app is asked from `McpBackend::window` ([Using apps](crates/host.md#using-apps)).
 
 ### A project's secret
 

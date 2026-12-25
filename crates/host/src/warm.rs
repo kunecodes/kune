@@ -38,6 +38,7 @@ pub(crate) struct LaunchSpec {
     pub mcp: Option<mcp::Server>,
     pub suggest: bool,
     pub auto_compact: AutoCompact,
+    pub computer_use: bool,
 }
 
 pub(crate) struct Launched {
@@ -45,6 +46,7 @@ pub(crate) struct Launched {
     pub config: RunConfig,
     pub suggest: bool,
     pub auto_compact: AutoCompact,
+    pub computer_use: bool,
     pub input: mpsc::Sender<HarnessInput>,
     pub output: mpsc::Receiver<HarnessOutput>,
     // What it said while it waited.
@@ -81,6 +83,7 @@ impl LaunchSpec {
             config: self.config.clone(),
             suggest: self.suggest,
             auto_compact: self.auto_compact,
+            computer_use: self.computer_use,
             input,
             output,
             said: Vec::new(),
@@ -98,6 +101,7 @@ impl LaunchSpec {
             config: self.config.clone(),
             suggest: self.suggest,
             auto_compact: self.auto_compact,
+            computer_use: self.computer_use,
         }
     }
 }
@@ -125,6 +129,7 @@ struct Wanted {
     config: RunConfig,
     suggest: bool,
     auto_compact: AutoCompact,
+    computer_use: bool,
 }
 
 impl Wanted {
@@ -135,6 +140,7 @@ impl Wanted {
             && self.fork == other.fork
             && self.suggest == other.suggest
             && self.auto_compact == other.auto_compact
+            && self.computer_use == other.computer_use
             && !self.config.needs_restart(&other.config)
     }
 }

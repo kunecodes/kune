@@ -3,7 +3,7 @@ use std::{collections::HashMap, path::PathBuf, sync::Arc, time::Duration};
 use identity::Identity;
 use protocol::{HarnessId, WorktreeOptions};
 
-use crate::{AutoCompact, Harness, Shell, WorktreeConfig, WorktreeLocation};
+use crate::{AutoCompact, CursorLook, Harness, Shell, WorktreeConfig, WorktreeLocation};
 
 pub struct HostConfig {
     pub identity: Identity,
@@ -22,6 +22,8 @@ pub struct HostConfig {
     pub auto_compact: HashMap<HarnessId, AutoCompact>,
     // Compact big idle threads by itself, just before their prompt cache expires.
     pub compact_idle: bool,
+    // Lets agents use this device's apps, each with a cursor that looks like this.
+    pub computer_use: Option<CursorLook>,
     // What terminals run; `None` is this device's usual one.
     pub shell: Option<Shell>,
     // Ask the agents in use how much of their limits is gone, every few minutes. Off, that's only
@@ -60,6 +62,7 @@ impl HostConfig {
             harnesses: Vec::new(),
             auto_compact: HashMap::new(),
             compact_idle: false,
+            computer_use: None,
             shell: None,
             watch_usage: false,
             stop_grace: Self::STOP_GRACE,
@@ -93,6 +96,11 @@ impl HostConfig {
 
     pub fn compact_idle(mut self, compact_idle: bool) -> Self {
         self.compact_idle = compact_idle;
+        self
+    }
+
+    pub fn computer_use(mut self, look: Option<CursorLook>) -> Self {
+        self.computer_use = look;
         self
     }
 

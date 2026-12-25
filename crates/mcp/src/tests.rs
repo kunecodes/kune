@@ -1,5 +1,6 @@
 use std::{sync::Mutex, time::Duration};
 
+use computer_use::Stop;
 use protocol::{
     ContentBlock, Effort, HarnessId, HostState, Item, ItemId, ItemKind, ItemStatus, Project,
     ProjectId, RunConfig, Thread, ThreadStatus, Timestamp, ToolCall, ToolKind,
@@ -22,6 +23,8 @@ struct Fake {
     stopped: Mutex<Vec<ThreadId>>,
     secrets: Mutex<Vec<SecretAsk>>,
     approvals: Mutex<Vec<ApprovalAsk>>,
+    uses_computer: bool,
+    actions: Mutex<Vec<Action>>,
 }
 
 impl Backend for Fake {
@@ -114,9 +117,69 @@ impl Backend for Fake {
         Box::pin(async move { answer })
     }
 
+    fn uses_computer(&self) -> bool {
+        self.uses_computer
+    }
+
+    fn list_windows(&self, _: Origin) -> McpFuture<Result<Vec<Window>, String>> {
+        Box::pin(async { Ok(vec![window(7, "notepad", "Notes"), window(8, "mail", "")]) })
+    }
+
+    fn read_window(&self, _: Origin, id: u32) -> McpFuture<Result<(Window, String), String>> {
+        Box::pin(async move {
+            match id {
+                7 => Ok((
+                    window(7, "notepad", "Notes"),
+                    "text \"Hi\" [e1 write]".into(),
+                )),
+                _ => Err("The user declined.".into()),
+            }
+        })
+    }
+
+    fn screenshot_window(
+        &self,
+        _: Origin,
+        id: u32,
+    ) -> McpFuture<Result<(Window, Screenshot), String>> {
+        let shot = Screenshot {
+            png: vec![1, 2, 3],
+            width: 640,
+            height: 480,
+        };
+        Box::pin(async move { Ok((window(id, "notepad", "Notes"), shot)) })
+    }
+
+    // The second action fails, if there is one.
+    fn use_window(&self, _: Origin, actions: Vec<Action>) -> McpFuture<Result<Report, String>> {
+        let stopped = (actions.len() > 1)
+            .then(|| Stop::Failed(computer_use::Error::UnknownElement("e9".into())));
+        self.actions.lock().unwrap().extend(actions);
+        Box::pin(async {
+            Ok(Report {
+                done: 1,
+                stopped,
+                apps: vec!["notepad".into()],
+                changes: "~ text \"Bye\"\n".into(),
+                new_windows: vec![window(9, "mail", "")],
+            })
+        })
+    }
+
     fn settle(&self, thread_id: ThreadId, timeout: Duration) -> McpFuture<()> {
         self.settled.lock().unwrap().push((thread_id, timeout));
         Box::pin(async {})
+    }
+}
+
+fn window(id: u32, app: &str, title: &str) -> Window {
+    Window {
+        id,
+        app: app.into(),
+        path: None,
+        title: title.into(),
+        focused: id == 7,
+        minimized: false,
     }
 }
 
@@ -171,6 +234,8 @@ fn fake() -> (Fake, Origin) {
         stopped: Mutex::default(),
         secrets: Mutex::default(),
         approvals: Mutex::default(),
+        uses_computer: false,
+        actions: Mutex::default(),
     };
     (fake, origin)
 }
@@ -816,4 +881,66 @@ fn endpoints_keep_the_token_out_of_logs() {
         token: "secret".into(),
     };
     assert!(!format!("{endpoint:?}").contains("secret"));
+}
+
+#[tokio::test]
+async fn computer_use_is_offered_only_while_its_on() {
+    let (mut fake, origin) = fake();
+    for on in [false, true] {
+        fake.uses_computer = on;
+        let list = jsonrpc::handle(&fake, origin, request(1, "tools/list", json!({}))).await;
+        let list = list.unwrap()["result"]["tools"].to_string();
+        let init = jsonrpc::handle(&fake, origin, request(1, "initialize", json!({}))).await;
+        let init = init.unwrap()["result"]["instructions"].to_string();
+        for tool in computer::TOOLS {
+            assert_eq!(list.contains(&format!("\"{}\"", tool.name)), on);
+            assert_eq!(init.contains(tool.name), on);
+        }
+    }
+}
+
+#[tokio::test]
+async fn using_an_app() {
+    let (fake, origin) = fake();
+    let call = async |name: &str, arguments: Value| {
+        let params = json!({ "name": name, "arguments": arguments });
+        let reply = jsonrpc::handle(&fake, origin, request(1, "tools/call", params)).await;
+        reply.unwrap()["result"].take()
+    };
+    let text = |result: &Value| result["content"][0]["text"].as_str().unwrap().to_owned();
+
+    let list = call("list_windows", json!({})).await;
+    assert_eq!(text(&list), "7 notepad \"Notes\" focused\n8 mail");
+    let read = call("read_window", json!({ "window": 7 })).await;
+    assert_eq!(text(&read), "App: notepad\ntext \"Hi\" [e1 write]");
+    let declined = call("read_window", json!({ "window": 8 })).await;
+    assert_eq!(declined["isError"], true);
+    let shot = call("screenshot_window", json!({ "window": 7 })).await;
+    assert_eq!(text(&shot), "App: notepad\n640 x 480 pixels");
+    assert_eq!(
+        shot["content"][1],
+        json!({ "type": "image", "data": "AQID", "mimeType": "image/png" })
+    );
+
+    let actions = json!({ "actions": [
+        { "do": "set_text", "element": "e1", "text": "Bye" },
+        { "do": "scroll", "element": "e9", "direction": "down" },
+    ] });
+    let used = call("use_window", actions).await;
+    assert_eq!(
+        text(&used),
+        "App: notepad\nDid 1 of 2. Action 2 failed: there's no e9, or not anymore; read the \
+         window again. What changed:\n~ text \"Bye\"\nNew window 9 mail"
+    );
+    assert!(matches!(
+        fake.actions.lock().unwrap().as_slice(),
+        [Action::SetText { .. }, Action::Scroll { .. }]
+    ));
+    for bad in [
+        json!({}),
+        json!({ "actions": [] }),
+        json!({ "actions": [{ "do": "set_text", "element": "e1" }] }),
+    ] {
+        assert_eq!(call("use_window", bad).await["isError"], true);
+    }
 }

@@ -40,7 +40,7 @@ Hosts and agents:
 - `client`: the only layer between views and hosts
 - `mcp`: Kune's MCP server for the agents
 - `git`, `file_search`: used by the host
-- `computer_use`: lets agents use the apps on this computer with their own cursor; a prototype nothing uses yet
+- `computer_use`: lets agents use the apps on this computer with their own cursor; Windows only so far
 
 Account and devices:
 

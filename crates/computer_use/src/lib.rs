@@ -10,11 +10,21 @@ mod os;
 #[cfg(any(windows, test))]
 mod outline;
 
-use std::{sync::mpsc, thread};
+use std::{
+    path::PathBuf,
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+        mpsc,
+    },
+    thread,
+};
 
 pub use error::Error;
 
-use os::Worker;
+use os::{Cursor, Worker};
+
+pub const SUPPORTED: bool = cfg!(windows);
 
 #[derive(Clone, Debug)]
 pub struct CursorStyle {
@@ -32,7 +42,7 @@ pub struct Title {
 }
 
 /// The colors all agents' cursors share, from Kune's theme.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Look {
     pub pointer: [u8; 3],
     pub edge: [u8; 3],
@@ -65,6 +75,8 @@ impl Look {
 pub struct Window {
     pub id: u32,
     pub app: String,
+    /// The app's program, unless there's no telling.
+    pub path: Option<PathBuf>,
     pub title: String,
     pub focused: bool,
     pub minimized: bool,
@@ -104,8 +116,12 @@ pub struct Report {
     pub done: usize,
     /// Why the rest weren't.
     pub stopped: Option<Stop>,
+    /// The apps it acted in.
+    pub apps: Vec<String>,
     /// What's different since the agent last read the windows it acted in, for it to read.
     pub changes: String,
+    /// Opened meanwhile, by any app.
+    pub new_windows: Vec<Window>,
 }
 
 #[derive(Debug)]
@@ -121,30 +137,60 @@ type Job = Box<dyn FnOnce(&mut Worker) + Send>;
 /// One agent's hands: its cursor, and the elements it has seen. Calls block, and take turns.
 pub struct Agent {
     jobs: mpsc::Sender<Job>,
+    cursor: Cursor,
+    stopped: Arc<AtomicBool>,
 }
 
 impl Agent {
+    // Without a `Worker` for the system, nothing after making one can run.
+    #[cfg_attr(not(windows), allow(unused_assignments, unused_mut, unused_variables))]
     pub fn start(cursor: CursorStyle) -> Result<Self, Error> {
         let (jobs, queue) = mpsc::channel::<Job>();
         let (ready, started) = mpsc::channel();
+        let stopped = Arc::new(AtomicBool::new(false));
+        let flag = stopped.clone();
         thread::Builder::new()
             .name("computer-use".into())
             .spawn(move || {
-                let mut worker = match Worker::new(cursor) {
+                let mut worker = match Worker::new(cursor, flag) {
                     Ok(worker) => worker,
                     Err(error) => {
                         let _ = ready.send(Err(error));
                         return;
                     }
                 };
-                let _ = ready.send(Ok(()));
+                let _ = ready.send(Ok(worker.cursor()));
                 while let Ok(job) = queue.recv() {
                     job(&mut worker);
                 }
             })
             .map_err(|error| Error::Os(error.to_string()))?;
-        started.recv().map_err(|_| Error::Stopped)??;
-        Ok(Self { jobs })
+        let cursor = started.recv().map_err(|_| Error::Stopped)??;
+        Ok(Self {
+            jobs,
+            cursor,
+            stopped,
+        })
+    }
+
+    /// Ends what it's doing, even halfway through a list of actions, and hides its cursor. Every
+    /// call fails until `resume`.
+    pub fn stop(&self) {
+        self.stopped.store(true, Ordering::SeqCst);
+        self.cursor.hide();
+    }
+
+    pub fn resume(&self) {
+        self.stopped.store(false, Ordering::SeqCst);
+    }
+
+    /// Until the agent uses an app again. It comes back where it was.
+    pub fn hide(&self) {
+        self.cursor.hide();
+    }
+
+    pub fn set_look(&self, look: Look) {
+        self.cursor.set_look(look);
     }
 
     /// Topmost first.
@@ -168,11 +214,8 @@ impl Agent {
 
     /// Shows a title beside the cursor, or takes it away. The cursor stays while it has one. An
     /// agent that hasn't moved its cursor yet shows it once it does.
-    pub fn set_title(&self, title: Option<Title>) -> Result<(), Error> {
-        self.run(move |worker| {
-            worker.set_title(title);
-            Ok(())
-        })
+    pub fn set_title(&self, title: Option<Title>) {
+        self.cursor.set_title(title);
     }
 
     fn run<T: Send + 'static>(
@@ -182,9 +225,20 @@ impl Agent {
         let (answer, answered) = mpsc::channel();
         self.jobs
             .send(Box::new(move |worker| {
-                let _ = answer.send(job(worker));
+                let result = worker.going().and_then(|()| job(worker));
+                // It may have moved its cursor just after being stopped.
+                if worker.going().is_err() {
+                    worker.cursor().hide();
+                }
+                let _ = answer.send(result);
             }))
             .map_err(|_| Error::Stopped)?;
         answered.recv().map_err(|_| Error::Stopped)?
+    }
+}
+
+impl Drop for Agent {
+    fn drop(&mut self) {
+        self.stop();
     }
 }

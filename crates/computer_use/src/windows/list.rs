@@ -1,4 +1,7 @@
-use std::path::Path;
+use std::{
+    path::{Path, PathBuf},
+    sync::LazyLock,
+};
 
 use windows::{
     Win32::{
@@ -24,6 +27,10 @@ use crate::{Error, Window};
 /// Hosts the windows of Store apps, whose own process only owns a child window.
 const FRAME_HOST: &str = "ApplicationFrameHost";
 
+/// This app's own, which no agent may use: it could give itself the person's OK.
+static OWN_NAME: LazyLock<Option<String>> =
+    LazyLock::new(|| std::env::current_exe().ok().map(|path| name(&path)));
+
 pub(super) fn windows() -> Result<Vec<Window>, Error> {
     let mut handles: Vec<HWND> = Vec::new();
     unsafe { EnumWindows(Some(collect), LPARAM(&raw mut handles as isize)) }?;
@@ -33,12 +40,16 @@ pub(super) fn windows() -> Result<Vec<Window>, Error> {
         .filter(|&hwnd| is_app_window(hwnd))
         .filter_map(|hwnd| {
             let title = title(hwnd);
-            (!title.is_empty()).then(|| Window {
-                id: hwnd.0 as usize as u32,
-                app: app(hwnd),
-                title,
-                focused: hwnd == focused,
-                minimized: unsafe { IsIconic(hwnd) }.as_bool(),
+            (!title.is_empty()).then(|| {
+                let path = app(hwnd);
+                Window {
+                    id: hwnd.0 as usize as u32,
+                    app: path.as_deref().map_or_else(|| "Unknown app".into(), name),
+                    path,
+                    title,
+                    focused: hwnd == focused,
+                    minimized: unsafe { IsIconic(hwnd) }.as_bool(),
+                }
             })
         })
         .collect())
@@ -57,7 +68,22 @@ fn is_app_window(hwnd: HWND) -> bool {
     let tool = unsafe { GetWindowLongW(hwnd, GWL_EXSTYLE) } as u32 & WS_EX_TOOLWINDOW.0 != 0;
     // Suspended Store apps and windows on other desktops are visible but cloaked.
     let cloaked = attribute::<u32>(hwnd, DWMWA_CLOAKED).is_some_and(|cloaked| cloaked != 0);
-    unsafe { IsWindowVisible(hwnd) }.as_bool() && !tool && !cloaked && class(hwnd) != "Progman"
+    unsafe { IsWindowVisible(hwnd) }.as_bool()
+        && !tool
+        && !cloaked
+        && class(hwnd) != "Progman"
+        && !is_own(hwnd)
+}
+
+/// Another copy of it counts too.
+fn is_own(hwnd: HWND) -> bool {
+    let process = process(hwnd);
+    let same_name = || {
+        let theirs = process_path(process).map(|path| name(&path));
+        let own = OWN_NAME.as_deref();
+        (theirs.as_deref().zip(own)).is_some_and(|(theirs, own)| theirs.eq_ignore_ascii_case(own))
+    };
+    process == std::process::id() || same_name()
 }
 
 /// Without the invisible borders that Windows counts as part of a window.
@@ -91,11 +117,11 @@ fn title(hwnd: HWND) -> String {
     String::from_utf16_lossy(&text[..length as usize])
 }
 
-fn app(hwnd: HWND) -> String {
+fn app(hwnd: HWND) -> Option<PathBuf> {
     let host = process(hwnd);
-    let name = process_name(host).unwrap_or_default();
-    if name != FRAME_HOST {
-        return name;
+    let path = process_path(host)?;
+    if name(&path) != FRAME_HOST {
+        return Some(path);
     }
     let mut children: Vec<HWND> = Vec::new();
     let _ = unsafe {
@@ -107,8 +133,7 @@ fn app(hwnd: HWND) -> String {
     };
     (children.into_iter().map(process))
         .find(|&process| process != host)
-        .and_then(process_name)
-        .unwrap_or(name)
+        .and_then(process_path)
 }
 
 fn process(hwnd: HWND) -> u32 {
@@ -117,7 +142,14 @@ fn process(hwnd: HWND) -> u32 {
     process
 }
 
-fn process_name(process: u32) -> Option<String> {
+fn name(path: &Path) -> String {
+    path.file_stem()
+        .unwrap_or_default()
+        .to_string_lossy()
+        .into_owned()
+}
+
+fn process_path(process: u32) -> Option<PathBuf> {
     let mut path = [0; 1024];
     let mut length = path.len() as u32;
     unsafe {
@@ -131,6 +163,5 @@ fn process_name(process: u32) -> Option<String> {
         let _ = CloseHandle(handle);
         read.ok()?;
     }
-    let path = String::from_utf16_lossy(&path[..length as usize]);
-    Some(Path::new(&path).file_stem()?.to_string_lossy().into_owned())
+    Some(String::from_utf16_lossy(&path[..length as usize]).into())
 }

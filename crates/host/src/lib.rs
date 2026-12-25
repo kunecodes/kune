@@ -3,6 +3,7 @@ mod branches;
 mod changes;
 mod checkpoints;
 mod commands;
+mod computer;
 mod config;
 mod connection;
 mod error;
@@ -27,6 +28,7 @@ mod usage;
 mod warm;
 mod worktrees;
 
+pub use computer_use::Look as CursorLook;
 pub use config::HostConfig;
 pub use connection::Connection;
 pub use error::HostError;

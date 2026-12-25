@@ -46,7 +46,7 @@ use super::{
     title::Card,
 };
 use crate::{
-    CursorStyle, Error, Title,
+    CursorStyle, Error, Look, Title,
     motion::{Path, Point},
 };
 
@@ -56,14 +56,15 @@ const ARRIVAL_LIMIT: Duration = Duration::from_millis(1200);
 /// Short, so it's there to see by its first click.
 const FADE_IN: Duration = Duration::from_millis(100);
 const FADE_OUT: Duration = Duration::from_millis(250);
-/// How long it stays after the agent's last move. It comes back where it was.
-const REST: Duration = Duration::from_secs(12);
+/// How long it stays after the agent last used an app. It comes back where it was.
+const REST: Duration = Duration::from_secs(60);
 
 static NEXT: AtomicU64 = AtomicU64::new(0);
 static STAGE: OnceLock<Option<Stage>> = OnceLock::new();
 
 /// An agent's own cursor: a picture above everything that no click can hit.
-pub(super) struct Cursor {
+#[derive(Clone)]
+pub(crate) struct Cursor {
     id: u64,
     stage: &'static Stage,
 }
@@ -79,6 +80,9 @@ enum Cue {
     Travel(Point, bool, mpsc::Sender<()>),
     Press,
     Title(Option<Title>),
+    Look(Look),
+    Show,
+    Hide,
     Leave,
 }
 
@@ -105,10 +109,21 @@ impl Cursor {
     pub fn set_title(&self, title: Option<Title>) {
         self.stage.cue(self.id, Cue::Title(title));
     }
-}
 
-impl Drop for Cursor {
-    fn drop(&mut self) {
+    pub fn set_look(&self, look: Look) {
+        self.stage.cue(self.id, Cue::Look(look));
+    }
+
+    /// Where it was, if it has been anywhere yet.
+    pub fn show(&self) {
+        self.stage.cue(self.id, Cue::Show);
+    }
+
+    pub fn hide(&self) {
+        self.stage.cue(self.id, Cue::Hide);
+    }
+
+    pub fn leave(&self) {
         self.stage.cue(self.id, Cue::Leave);
     }
 }
@@ -169,19 +184,9 @@ fn perform(queue: &mpsc::Receiver<(u64, Cue)>) {
                 Cue::Leave => {
                     actors.remove(&id);
                 }
-                Cue::Travel(to, quick, arrived) => {
+                cue => {
                     if let Some(actor) = actors.get_mut(&id) {
-                        actor.travel(to, quick, arrived, now);
-                    }
-                }
-                Cue::Press => {
-                    if let Some(actor) = actors.get_mut(&id) {
-                        actor.press(now);
-                    }
-                }
-                Cue::Title(title) => {
-                    if let Some(actor) = actors.get_mut(&id) {
-                        actor.set_title(title, now);
+                        actor.take(cue, now);
                     }
                 }
             }
@@ -216,7 +221,7 @@ struct Actor {
     pressed: Option<Instant>,
     shown: Option<Instant>,
     card: Card,
-    last_move: Instant,
+    hide_at: Instant,
     last_frame: Instant,
     next_frame: Instant,
 }
@@ -233,10 +238,43 @@ impl Actor {
             pressed: None,
             shown: None,
             card: Card::new(now),
-            last_move: now,
+            hide_at: now,
             last_frame: now,
             next_frame: now,
         })
+    }
+
+    fn take(&mut self, cue: Cue, now: Instant) {
+        match cue {
+            Cue::Travel(to, quick, arrived) => self.travel(to, quick, arrived, now),
+            Cue::Press => self.press(now),
+            Cue::Title(title) => self.set_title(title, now),
+            Cue::Look(look) if look == self.style.look => {}
+            Cue::Look(look) => {
+                self.style.look = look;
+                self.sprite = None;
+                self.next_frame = now;
+            }
+            Cue::Show => self.show(now),
+            Cue::Hide => self.hide(now),
+            Cue::Enter(_) | Cue::Leave => {}
+        }
+    }
+
+    fn show(&mut self, now: Instant) {
+        if self.at.is_some() {
+            self.hide_at = now + REST;
+            self.next_frame = now;
+            self.shown.get_or_insert(now);
+            self.window.raise();
+        }
+    }
+
+    fn hide(&mut self, now: Instant) {
+        // Dropping how it tells of its arrival lets an action that waits for that go on.
+        self.travel = None;
+        self.set_title(None, now);
+        self.hide_at = self.hide_at.min(now);
     }
 
     fn travel(&mut self, to: Point, quick: bool, arrived: mpsc::Sender<()>, now: Instant) {
@@ -245,23 +283,19 @@ impl Actor {
             x: to.x + 140.0,
             y: to.y + 100.0,
         });
-        self.last_move = now;
-        self.next_frame = now;
-        self.shown.get_or_insert(now);
-        self.window.raise();
+        self.at = Some(from);
+        self.show(now);
         if from.distance(to) < 1.0 || !animations() {
             self.at = Some(to);
             self.travel = None;
             let _ = arrived.send(());
         } else {
-            self.at = Some(from);
             self.travel = Some((Path::new(from, to, quick), now, arrived));
         }
     }
 
     fn press(&mut self, now: Instant) {
-        self.last_move = now;
-        self.next_frame = now;
+        self.show(now);
         if self.at.is_some() && animations() {
             self.pressed = Some(now);
         }
@@ -271,9 +305,8 @@ impl Actor {
         self.card.set(title, now);
         self.last_frame = now;
         self.next_frame = now;
-        if self.card.has_title() && self.at.is_some() {
-            self.shown.get_or_insert(now);
-            self.window.raise();
+        if self.card.has_title() {
+            self.show(now);
         }
     }
 
@@ -290,7 +323,7 @@ impl Actor {
                     at = path.end();
                     let _ = arrived.send(());
                     self.travel = None;
-                    self.last_move = now;
+                    self.hide_at = now + REST;
                 }
             }
             self.at = Some(at);
@@ -298,15 +331,15 @@ impl Actor {
         self.pressed = self.pressed.filter(|pressed| now - *pressed < PRESS);
 
         if self.card.has_title() {
-            self.last_move = now;
+            self.hide_at = now + REST;
         }
-        let resting = now - self.last_move;
+        let hiding = now.checked_duration_since(self.hide_at);
         let part = |time: Duration, of: Duration| (time.as_secs_f32() / of.as_secs_f32()).min(1.0);
         let mut opacity = part(now - shown, FADE_IN);
-        if self.travel.is_none() && resting >= REST {
-            opacity = opacity.min(1.0 - part(resting - REST, FADE_OUT));
+        if let Some(hiding) = hiding.filter(|_| self.travel.is_none()) {
+            opacity = opacity.min(1.0 - part(hiding, FADE_OUT));
         }
-        if opacity <= 0.0 && resting >= REST {
+        if opacity <= 0.0 && hiding.is_some() {
             self.window.hide();
             self.shown = None;
             return None;
@@ -316,11 +349,12 @@ impl Actor {
         let moving = self.travel.is_some()
             || self.pressed.is_some()
             || now - shown < FADE_IN
-            || resting >= REST;
+            || hiding.is_some();
         let wait = if moving {
             Duration::ZERO
         } else {
-            (self.card.wait()).map_or(REST - resting, |wait| wait.min(REST - resting))
+            let left = self.hide_at - now;
+            (self.card.wait()).map_or(left, |wait| wait.min(left))
         };
         self.last_frame = now;
         self.next_frame = now + wait;

@@ -17,6 +17,7 @@ use tokio::sync::broadcast;
 
 use crate::{
     HostError, Store, StoreError,
+    computer::Computer,
     handoff::{Agent, Inherited},
     harness::{AutoCompact, ENDED_BY_WINDOWS, Harness},
     providers::ActiveSignIn,
@@ -38,6 +39,8 @@ pub(crate) struct Setup {
     // Fitted to the harness.
     pub config: RunConfig,
     pub auto_compact: AutoCompact,
+    // Whether its agent has the tools to use this device's apps.
+    pub computer_use: bool,
 }
 
 impl Setup {
@@ -62,6 +65,7 @@ pub(crate) struct Core {
     owners: HashMap<ThreadId, ThreadHandle>,
     pub warm: warm::Pool,
     pub terminals: Terminals,
+    pub computer: Computer,
     // What terminals run; `None` is this device's usual one.
     pub shell: Option<Shell>,
     pub attachments_dir: PathBuf,
@@ -110,6 +114,7 @@ impl Core {
             compact_idle: false,
             warm: warm::Pool::default(),
             terminals: Terminals::default(),
+            computer: Computer::default(),
             shell: None,
             attachments_dir,
             secrets,
@@ -148,6 +153,7 @@ impl Core {
             harness,
             harness_id: thread.harness.clone(),
             auto_compact: self.auto_compact(&thread.harness),
+            computer_use: self.computer.is_on(),
         })
     }
 
@@ -276,6 +282,7 @@ impl Core {
         })?;
         Ok(LaunchSpec {
             auto_compact: self.auto_compact(&new.harness),
+            computer_use: self.computer.is_on(),
             thread_id,
             project_id: new.project_id,
             harness_id: new.harness,
@@ -388,6 +395,7 @@ fn ended_by_windows(store: &Store, thread_id: ThreadId) -> bool {
 #[derive(Clone)]
 pub(crate) struct Shared {
     core: Arc<Mutex<Core>>,
+    pub computer: Computer,
     // Outside the lock: threads read it while the runtime goes down.
     closing: Arc<AtomicBool>,
 }
@@ -395,6 +403,7 @@ pub(crate) struct Shared {
 impl Shared {
     pub fn new(core: Core) -> Self {
         Self {
+            computer: core.computer.clone(),
             core: Arc::new(Mutex::new(core)),
             closing: Arc::default(),
         }
@@ -403,6 +412,7 @@ impl Shared {
     // Before the runtime goes, and the sessions' tasks with it, in any order.
     pub fn close(&self) {
         self.closing.store(true, Ordering::Release);
+        self.computer.set(None);
     }
 
     pub fn is_closing(&self) -> bool {

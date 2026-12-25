@@ -11,16 +11,17 @@ use std::{
 use anyhow::Context as _;
 use client::{ClientInfo, Connection, HostInfo, Hosts, Transport, TransportError};
 use futures::{FutureExt, future::BoxFuture};
-use gpui::{App, Global};
+use gpui::{App, Global, Hsla, Rgba};
 use host::{
-    AutoCompact, Caller, ClaudeCode, Codex, FakeHarness, Host, HostConfig, HostError, Shell,
-    WorktreeConfig, WorktreeLocation,
+    AutoCompact, Caller, ClaudeCode, Codex, CursorLook, FakeHarness, Host, HostConfig, HostError,
+    Shell, WorktreeConfig, WorktreeLocation,
 };
 use identity::Identity;
 use protocol::{HarnessId, WorktreeBase, WorktreeOptions};
 use settings::{
     DeviceSettings, IdleCompact, Settings as _, SyncedSettings, TerminalShell, WorktreeStart,
 };
+use theme::{ActiveTheme as _, Theme};
 
 /// GPUI only waits 200 ms for quit handlers; stopping the host can take longer.
 const SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(3);
@@ -38,7 +39,7 @@ impl Transport for InProcessTransport {
     }
 }
 
-/// Call after `settings::init`.
+/// Call after `settings::init` and `theme::init`.
 pub fn init(identity: Identity, cx: &mut App) -> anyhow::Result<()> {
     let info = ClientInfo {
         device_id: identity.id(),
@@ -56,6 +57,7 @@ pub fn init(identity: Identity, cx: &mut App) -> anyhow::Result<()> {
         .auto_compact(auto_compact(cx))
         .compact_idle(compact_idle(cx))
         .shell(shell(cx))
+        .computer_use(computer_use(cx))
         .watch_usage(true);
     let mut applied = device.harness_paths.clone();
     let host = Host::start(config).map_err(|err| {
@@ -96,6 +98,16 @@ pub fn init(identity: Identity, cx: &mut App) -> anyhow::Result<()> {
         }
     })
     .detach();
+    let applied = Rc::new(RefCell::new(computer_use(cx)));
+    let sync = move |cx: &mut App| {
+        let look = computer_use(cx);
+        if *applied.borrow() != look {
+            cx.global::<LocalHost>().0.set_computer_use(look);
+            applied.replace(look);
+        }
+    };
+    cx.observe_global::<DeviceSettings>(sync.clone()).detach();
+    cx.observe_global::<Theme>(sync).detach();
     let applied = Rc::new(RefCell::new(worktrees(cx)));
     let sync = move |cx: &mut App| {
         let config = worktrees(cx);
@@ -186,6 +198,31 @@ fn shell(cx: &App) -> Option<Shell> {
         TerminalShell::Program { path } => Some(Shell::Program(path.clone())),
         TerminalShell::Wsl { distribution } => Some(Shell::Wsl(distribution.clone())),
     }
+}
+
+// How agents' cursors look, while agents may use this device's apps.
+fn computer_use(cx: &App) -> Option<CursorLook> {
+    if !(cfg!(windows) && cx.device_settings().computer_use) {
+        return None;
+    }
+    let theme = cx.theme();
+    let colors = &theme.colors;
+    Some(CursorLook {
+        pointer: rgb(colors.text),
+        edge: rgb(colors.bg),
+        card: rgb(match theme.is_light() {
+            true => colors.bg,
+            false => colors.raised,
+        }),
+        border: rgb(colors.border),
+        text: rgb(colors.text),
+        muted: rgb(colors.muted),
+    })
+}
+
+fn rgb(color: Hsla) -> [u8; 3] {
+    let Rgba { r, g, b, .. } = color.into();
+    [r, g, b].map(|part| (part * 255.).round() as u8)
 }
 
 fn compact_idle(cx: &App) -> bool {

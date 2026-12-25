@@ -147,6 +147,26 @@ pub(crate) fn kune_tool(call: &ToolCall) -> Option<Wording> {
             target: (call.input.get("title").and_then(Value::as_str))
                 .map_or_else(String::new, |title| title.trim().to_owned()),
         },
+        "list_windows" => Wording {
+            live: "Looking at",
+            done: "Looked at",
+            target: "the open windows".into(),
+        },
+        "read_window" => Wording {
+            live: "Reading",
+            done: "Read",
+            target: used_app(call),
+        },
+        "screenshot_window" => Wording {
+            live: "Looking at",
+            done: "Looked at",
+            target: used_app(call),
+        },
+        "use_window" => Wording {
+            live: "Using",
+            done: "Used",
+            target: used_app(call),
+        },
         other => Wording {
             live: "Calling",
             done: "Called",
@@ -842,6 +862,18 @@ pub(crate) fn search_hits(output: &str) -> Option<String> {
     Some(plural(count, "result", "results"))
 }
 
+// Answers about an app start with a line naming it (`mcp`'s `computer.rs`).
+fn used_app(call: &ToolCall) -> String {
+    let name = (call.output.as_deref())
+        .and_then(|output| output.lines().next()?.strip_prefix("App: "))
+        .unwrap_or("an app");
+    let mut chars = name.chars();
+    match chars.next() {
+        Some(first) if name != "an app" => first.to_uppercase().chain(chars).collect(),
+        _ => name.to_owned(),
+    }
+}
+
 pub(crate) fn asks_for_secret(call: &ToolCall) -> bool {
     call.name.strip_prefix(KUNE_TOOLS) == Some("request_secret")
 }
@@ -1080,6 +1112,11 @@ mod tests {
             (approval.done, approval.target.as_str()),
             ("Asked for approval", "Drop the table?")
         );
+        let mut used = call(ToolKind::Other, "mcp__kune__use_window", json!({}));
+        assert_eq!(kune_tool(&used).unwrap().target, "an app");
+        used.output = Some("App: notepad\nDone.".into());
+        let used = kune_tool(&used).unwrap();
+        assert_eq!((used.done, used.target.as_str()), ("Used", "Notepad"));
         let later = kune_tool(&call(ToolKind::Other, "mcp__kune__later", json!({}))).unwrap();
         assert_eq!((later.done, later.target.as_str()), ("Called", "later"));
         assert_eq!(
