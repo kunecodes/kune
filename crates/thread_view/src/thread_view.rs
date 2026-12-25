@@ -236,6 +236,14 @@ struct Attempt {
     queued: Option<usize>,
 }
 
+// A message on its way, as the timeline shows it until the thread has it: starting the agent and
+// taking a checkpoint come first, which can take seconds.
+struct Echo {
+    message: Item,
+    // The thread it starts gets a worktree.
+    worktree: bool,
+}
+
 // Sent while the agent works, waiting for its turn to end.
 struct Queued {
     id: usize,
@@ -560,9 +568,7 @@ pub struct ThreadView {
     // Created from this view's draft: nothing to load, so the start screen stays until the
     // first item arrives instead of flashing a spinner.
     fresh: bool,
-    // The message a new thread with a worktree starts with, shown until the thread has it:
-    // making the worktree and starting the agent in it take a while.
-    setup: Option<Entity<Item>>,
+    echo: Option<Echo>,
     // The placeholder and the keys after it, as the composer has them.
     prompting: (SharedString, Option<SharedString>),
     // The turn whose suggestion the user dismissed, or answered with a message of their own.
@@ -846,7 +852,7 @@ impl ThreadView {
             arrived_previews: Vec::new(),
             viewer: None,
             fresh: false,
-            setup: None,
+            echo: None,
             prompting: (PLACEHOLDER.into(), None),
             dismissed_suggestion: None,
             dismissed_compaction: None,
@@ -1115,10 +1121,8 @@ impl ThreadView {
     ) -> Opened {
         let store = client.open_thread(thread_id, cx);
         let _subscriptions = [
-            cx.observe(&store, |this, store, cx| {
-                if !store.read(cx).items().is_empty() {
-                    this.setup = None;
-                }
+            cx.observe(&store, |this, _, cx| {
+                this.sync_echo(cx);
                 this.prune_answering(cx);
                 this.blocks_stale = true;
                 this.confirm_sent(cx);
@@ -1182,10 +1186,9 @@ impl ThreadView {
         }
     }
 
-    fn setting_up<'a>(&self, cx: &'a App) -> Option<&'a Item> {
-        let message = self.setup.as_ref()?.read(cx);
-        let arrived = (self.store()).is_some_and(|store| !store.read(cx).items().is_empty());
-        (!arrived).then_some(message)
+    // Whether the host is known to be at it, so the timeline can say so.
+    fn echo_in_progress(&self) -> bool {
+        self.echo.is_some() && self.unconfirmed.is_none()
     }
 
     // Of the worktree made for this thread, not one it shares with the thread that started it or
@@ -1206,9 +1209,6 @@ impl ThreadView {
 
     // What the timeline shows: the thread's items, or its subagent's.
     pub(crate) fn items<'a>(&self, cx: &'a App) -> &'a [Item] {
-        if let Some(message) = self.setting_up(cx) {
-            return std::slice::from_ref(message);
-        }
         match (self.store(), self.subagent_call()) {
             (None, _) => &[],
             (Some(store), None) => store.read(cx).items(),
@@ -1366,7 +1366,7 @@ impl ThreadView {
         if !cx.reduce_motion()
             && let Some(items) = self.items(cx).get(range)
         {
-            let shown = self.setup.as_ref().map(|message| message.read(cx).id);
+            let shown = self.echo.as_ref().map(|echo| echo.message.id);
             (self.arrivals).inserted(items.iter().filter(|item| Some(item.id) != shown));
         }
     }
@@ -1414,10 +1414,6 @@ impl ThreadView {
         );
         let reasoning = cx.settings().show_reasoning;
         let mut blocks = match self.store() {
-            store if self.setting_up(cx).is_some() => {
-                let status = store.map(|_| Block::Status(1));
-                std::iter::once(Block::Item(0)).chain(status).collect()
-            }
             Some(store) => {
                 let active = self.active_turn(cx).map(|(turn, _)| turn);
                 let interrupted = match self.subagent_call() {
@@ -1448,11 +1444,21 @@ impl ThreadView {
             }
             None => Vec::new(),
         };
-        if matches!(self.mode, Mode::Draft(_)) || self.worktree_branch(cx).is_some() {
+        if self.echo.is_some() {
+            let at = self.items(cx).len();
+            let status = matches!(blocks.last(), Some(Block::Status(_)));
+            blocks.insert(blocks.len() - status as usize, Block::Echo(at));
+            if !status && self.echo_in_progress() && self.store().is_some() {
+                blocks.push(Block::Status(at));
+            }
+        }
+        let making = self.echo_in_progress() && self.echo.as_ref().is_some_and(|e| e.worktree);
+        if making || self.worktree_branch(cx).is_some() {
             let items = self.items(cx);
-            let first = blocks.iter().position(|block| {
-                matches!(block, Block::Item(ix)
-                    if matches!(items[*ix].kind, ItemKind::UserMessage { .. }))
+            let first = blocks.iter().position(|block| match block {
+                Block::Item(ix) => matches!(items[*ix].kind, ItemKind::UserMessage { .. }),
+                Block::Echo(_) => true,
+                _ => false,
             });
             if let Some(row) = first {
                 let at = blocks[row].items().end;
@@ -1693,10 +1699,10 @@ impl ThreadView {
             let tail = (items.len(), items.last().map(|item| (item.id, item.status)));
             (started_at, tail, self.waiting(cx), live)
         });
-        // The worktree is there, the agent isn't yet.
-        let starting = (self.setting_up(cx))
-            .filter(|_| self.store().is_some())
-            .map(|message| message.created_at);
+        // The host has the message, its turn hasn't started yet.
+        let starting = (self.echo.as_ref())
+            .filter(|_| self.echo_in_progress() && self.store().is_some())
+            .map(|echo| echo.message.created_at);
         let listed = self.background_open
             && (self.store()).is_some_and(|store| !store.read(cx).background().is_empty());
         // Without a turn, only one that waits shows a time.
@@ -1718,7 +1724,10 @@ impl ThreadView {
         }
         let Some((since, tail, waiting, live)) = running else {
             self.turn_status = starting.map(|since| TurnStatus {
-                label: "Starting",
+                label: match self.session_open(cx) {
+                    true => "Working",
+                    false => "Starting",
+                },
                 since,
                 waiting: false,
             });
@@ -1755,6 +1764,7 @@ impl ThreadView {
     fn message_key(&self, ix: usize, items: &[Item]) -> Option<MessageKey> {
         match self.blocks.get(ix)? {
             Block::Footer { turn, .. } => Some(MessageKey::Answer(*turn)),
+            Block::Echo(_) => (self.echo.as_ref()).map(|echo| MessageKey::Message(echo.message.id)),
             Block::Changes { turn, .. } => (self.blocks.get(ix + 1))
                 .is_some_and(|next| matches!(next, Block::Footer { .. }))
                 .then_some(MessageKey::Answer(*turn)),
@@ -2545,6 +2555,10 @@ impl ThreadView {
     // so the host can tell a retry from a new message.
     fn try_send(&mut self, mut attempt: Attempt, cx: &mut Context<Self>) {
         self.sending = true;
+        // One steered in shows on the shelf until the agent takes it in.
+        if !attempt.steer {
+            self.show_echo(&attempt, cx);
+        }
         cx.notify();
         if let Some(draft) = &attempt.draft
             && let Some(project_id) = draft.project_id
@@ -2578,9 +2592,6 @@ impl ThreadView {
                     cx,
                 ),
             };
-            if draft.worktree.is_some() {
-                self.show_setup(&attempt, cx);
-            }
             let client = self.client.clone();
             cx.spawn(async move |this, cx| {
                 let result = created.await;
@@ -2630,8 +2641,13 @@ impl ThreadView {
         .detach();
     }
 
-    // Under the ID the thread will have it by, so its row stays the same one.
-    fn show_setup(&mut self, attempt: &Attempt, cx: &mut Context<Self>) {
+    // Under the ID the thread will have it by, so it doesn't come in again once it's there.
+    fn show_echo(&mut self, attempt: &Attempt, cx: &mut Context<Self>) {
+        self.blocks_stale = true;
+        // Another step or try of the same message.
+        if (self.echo.as_ref()).is_some_and(|echo| echo.message.id == attempt.message_id) {
+            return;
+        }
         let kind = ItemKind::UserMessage {
             content: attempt.outgoing.content(),
         };
@@ -2642,8 +2658,23 @@ impl ThreadView {
         if !cx.reduce_motion() {
             self.arrivals.inserted([&message]);
         }
-        self.setup = Some(cx.new(|_| message));
-        self.sync_blocks(cx);
+        let worktree = (attempt.draft.as_ref()).is_some_and(|draft| draft.worktree.is_some());
+        self.echo = Some(Echo { message, worktree });
+    }
+
+    fn sync_echo(&mut self, cx: &App) {
+        let Some((echo, store)) = self.echo.as_ref().zip(self.store()) else {
+            return;
+        };
+        let items = store.read(cx).items();
+        if items.iter().rev().any(|item| item.id == echo.message.id) {
+            self.drop_echo();
+        }
+    }
+
+    fn drop_echo(&mut self) {
+        self.echo = None;
+        self.blocks_stale = true;
     }
 
     fn become_thread(
@@ -2701,16 +2732,15 @@ impl ThreadView {
     fn failed(&mut self, err: ClientError, attempt: Attempt, cx: &mut Context<Self>) {
         self.sending = false;
         (self.steering).retain(|steering| steering.message_id != attempt.message_id);
-        if self.setup.take().is_some() {
-            self.blocks_stale = true;
-        }
         if matches!(err, ClientError::Disconnected | ClientError::Timeout) {
             tracing::info!(target = ?self.target(), "the message may not have been sent: {err}");
             self.unconfirmed = Some(attempt);
+            self.blocks_stale = true;
             self.confirm_sent(cx);
             cx.notify();
             return;
         }
+        self.drop_echo();
         // The agent started again before it got there (its status hadn't caught up): it waits
         // for this turn instead.
         let busy =
@@ -2789,6 +2819,7 @@ impl ThreadView {
 
     fn take_back(&mut self, cx: &mut Context<Self>) {
         if let Some(attempt) = self.unconfirmed.take() {
+            self.drop_echo();
             self.restore(attempt.outgoing, cx);
         }
     }
@@ -2813,11 +2844,15 @@ impl ThreadView {
                         .child(Text::new(text).size(TextSize::Small).color(Color::Warning)),
                 )
                 .child(
-                    Button::new("unconfirmed-take-back")
-                        .label("Edit")
-                        .size(ButtonSize::Small)
-                        .variant(ButtonVariant::Ghost)
-                        .on_click(cx.listener(|this, _, _, cx| this.take_back(cx))),
+                    div()
+                        .debug_selector(|| "unconfirmed-take-back".into())
+                        .child(
+                            Button::new("unconfirmed-take-back")
+                                .label("Edit")
+                                .size(ButtonSize::Small)
+                                .variant(ButtonVariant::Ghost)
+                                .on_click(cx.listener(|this, _, _, cx| this.take_back(cx))),
+                        ),
                 )
                 .child(
                     div().debug_selector(|| "unconfirmed-retry".into()).child(
@@ -2996,10 +3031,12 @@ impl ThreadView {
     }
 
     fn load_thumbnails(&mut self, ix: usize, cx: &mut Context<Self>) {
-        let Some(Block::Item(item_ix)) = self.blocks.get(ix) else {
-            return;
+        let item = match self.blocks.get(ix) {
+            Some(Block::Item(item_ix)) => self.items(cx).get(*item_ix),
+            Some(Block::Echo(_)) => self.echo.as_ref().map(|echo| &echo.message),
+            _ => None,
         };
-        let Some(item) = self.items(cx).get(*item_ix) else {
+        let Some(item) = item else {
             return;
         };
         let images = match &item.kind {
@@ -3151,7 +3188,8 @@ impl ThreadView {
     // Among every image in the thread, sent or shown by the agent. Files its messages link to
     // are only in it once loaded: they may well be gone by now.
     pub(crate) fn view(&mut self, image: &ImageRef, cx: &mut Context<Self>) {
-        let shown: Vec<(ImageRef, SharedString)> = (self.items(cx).iter())
+        let echo = self.echo.as_ref().map(|echo| &echo.message);
+        let shown: Vec<(ImageRef, SharedString)> = (self.items(cx).iter().chain(echo))
             .flat_map(item_images)
             .filter(|(image, _)| match (image, self.thumbnails.get(image)) {
                 (ImageRef::Stored(_), thumbnail) => !matches!(thumbnail, Some(Thumbnail::Failed)),
@@ -3309,6 +3347,7 @@ impl ThreadView {
 
     // Ahead of anything written meanwhile, whose pills then become their text.
     fn put_back(&mut self, outgoing: Outgoing, cx: &mut Context<Self>) {
+        self.drop_echo();
         let written = self.composer.read(cx).value().trim().to_owned();
         self.composer.update(cx, |composer, cx| {
             if written.is_empty() {
@@ -4091,12 +4130,13 @@ impl ThreadView {
     }
 
     fn loading(&self, cx: &App) -> bool {
-        self.setting_up(cx).is_none()
-            && self.store().is_none_or(|store| store.read(cx).is_loading())
+        // A new thread has nothing before the message on its way.
+        let shows_echo = self.echo.is_some() && (self.fresh || self.store().is_none());
+        !shows_echo && self.store().is_none_or(|store| store.read(cx).is_loading())
     }
 
     fn starting(&self, cx: &App) -> bool {
-        if self.setting_up(cx).is_some() {
+        if self.echo.is_some() {
             return false;
         }
         match &self.mode {
@@ -4130,10 +4170,11 @@ impl ThreadView {
         if !diffs.is_empty() {
             return Some(RowContent::Text(diffs.join("\n")));
         }
-        let Block::Item(ix) = block else {
-            return None;
+        let item = match block {
+            Block::Item(ix) => items.get(*ix)?,
+            Block::Echo(_) => &self.echo.as_ref()?.message,
+            _ => return None,
         };
-        let item = items.get(*ix)?;
         if let ItemKind::UserMessage { content } = &item.kind {
             return Some(RowContent::Text(timeline::user_text(content)));
         }
@@ -4200,8 +4241,10 @@ impl ThreadView {
             .filter_map(|approval| approval.item_id)
             .collect();
         let now = Instant::now();
+        let echo = self.echo.as_ref().map(|echo| &echo.message);
         let timeline = Timeline {
             items,
+            echo,
             subagents,
             sessions: store.map_or(&[][..], |store| store.sessions()),
             harness,
@@ -4241,6 +4284,7 @@ impl ThreadView {
         let after = self.blocks.get(ix + 1);
         let arrived = match block {
             Block::Item(_) | Block::Run { .. } => self.arrivals.item(items[block.items().start].id),
+            Block::Echo(_) => echo.and_then(|message| self.arrivals.item(message.id)),
             _ => None,
         };
         let content = match arrived {
@@ -4256,7 +4300,10 @@ impl ThreadView {
                 let id = match block {
                     Block::Footer { turn, .. } => format!("footer-{turn}"),
                     Block::Changes { turn, .. } => format!("changes-row-{turn}"),
-                    _ => format!("row-{}", items[block.items().start].id),
+                    _ => match key {
+                        MessageKey::Message(id) => format!("row-{id}"),
+                        MessageKey::Answer(_) => format!("row-{}", items[block.items().start].id),
+                    },
                 };
                 let block = block.clone();
                 row.id(ElementId::Name(id.into()))
@@ -4689,7 +4736,7 @@ impl ThreadView {
             SendMode::Send {
                 enabled: self.can_send(cx),
                 // The timeline says what it waits for then.
-                sending: self.sending && self.setup.is_none(),
+                sending: self.sending && self.echo.is_none(),
                 label,
             }
         };

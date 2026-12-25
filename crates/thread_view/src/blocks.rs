@@ -95,6 +95,8 @@ pub(crate) enum Block {
         turn: TurnId,
         items: Range<usize>,
     },
+    // The message on its way, after all the items: the thread doesn't have it yet.
+    Echo(usize),
     // Under a running turn, after all the items.
     Status(usize),
     Interrupted(usize),
@@ -120,7 +122,8 @@ impl Block {
         match self {
             Block::Item(ix) => *ix..*ix + 1,
             Block::Run { items, .. } | Block::Worked { items, .. } => items.clone(),
-            Block::Status(at)
+            Block::Echo(at)
+            | Block::Status(at)
             | Block::Interrupted(at)
             | Block::Worktree(at)
             | Block::Changes { at, .. } => *at..*at,

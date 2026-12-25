@@ -731,6 +731,8 @@ async fn a_drafts_first_message_creates_the_thread(cx: &mut TestAppContext) {
     view.update_in(cx, |view, window, cx| view.focus_composer(window, cx));
     cx.simulate_input("Add a dark theme");
     cx.simulate_keystrokes("enter");
+    #[cfg(debug_assertions)]
+    assert!(cx.debug_bounds("start-composer").is_none());
     cx.condition(&host_store, |store, _| {
         store.threads(project_id).active.len() == 1
     })
@@ -2364,6 +2366,8 @@ async fn a_message_that_never_arrived_is_sent_once_on_retry(cx: &mut TestAppCont
     let (setup, _view, store, cx) = lossy_thread(Loss::Request, cx).await;
     reconnect(cx).await;
     assert_eq!(user_messages(&store, cx), 0);
+    #[cfg(debug_assertions)]
+    assert!(cx.debug_bounds("message-echo").is_some());
 
     let retry = cx.debug_bounds("unconfirmed-retry").unwrap();
     cx.simulate_click(retry.center(), Default::default());
@@ -2373,7 +2377,23 @@ async fn a_message_that_never_arrived_is_sent_once_on_retry(cx: &mut TestAppCont
     .await;
     cx.run_until_parked();
     assert!(cx.debug_bounds("unconfirmed-retry").is_none());
+    assert!(cx.debug_bounds("message-echo").is_none());
     assert_eq!(user_messages(&store, cx), 1);
+    setup.host.shutdown().await;
+}
+
+#[cfg(debug_assertions)]
+#[gpui::test]
+async fn a_message_shows_before_the_thread_has_it_until_its_taken_back(cx: &mut TestAppContext) {
+    let (setup, view, store, cx) = lossy_thread(Loss::Request, cx).await;
+    assert_eq!(user_messages(&store, cx), 0);
+    assert!(cx.debug_bounds("message-echo").is_some());
+
+    let edit = cx.debug_bounds("unconfirmed-take-back").unwrap();
+    cx.simulate_click(edit.center(), Default::default());
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("message-echo").is_none());
+    assert_eq!(composer_text(&view, cx), "Ship it");
     setup.host.shutdown().await;
 }
 

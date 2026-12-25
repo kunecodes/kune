@@ -44,7 +44,7 @@ Shared with other crates:
 
 In file order, roughly:
 
-- **Types:** `ThreadTarget`, `ThreadViewEvent`, `Draft`, `Opened`, `Attempt` (a message on its way), `Queued`, `Outgoing` (what a send takes out of the composer), `Mode`, `ChatLayout`.
+- **Types:** `ThreadTarget`, `ThreadViewEvent`, `Draft`, `Opened`, `Attempt` (a message on its way), `Echo` (how the timeline shows it), `Queued`, `Outgoing` (what a send takes out of the composer), `Mode`, `ChatLayout`.
 - **Making a view:** `new`, `subagent`, `draft`, `open_draft`, then `build`, which wires the composer, menu and settings; `observe_host`; `open` subscribes to the thread's store.
 - **A draft's choices:** `move_draft`, `continue_from`, `drop_source`, `toggle_worktree`, `pick_base`, `draft_worktree`, `set_client` (another host), `project_picker`; further down `draft_harness`, `default_base`.
 - **What it shows:** `target`, `store`, `items`, `active_turn`, `working`, `files`; `source` and `source_thread` (what it continues); for subagents `subagent_call`, `shown_subagent`, `subagent_title`, `subagent_status`.
@@ -53,7 +53,7 @@ In file order, roughly:
 - **Status, hover, copy:** `update_turn_status`, `hover_row`, `message_key`, `mark_copied`.
 - **State checks:** `turn_running`, `agent_working`, `follows_up`, `has_draft`, `can_send`; further down `loading` and `starting`, whether the start screen shows.
 - **Suggested prompt:** `suggestion`, `take_suggestion`, `dismiss_suggestion`, `sync_placeholder`.
-- **Sending:** `take_outgoing`, `send`, `try_send`, `show_setup`, `become_thread`, `send_unseen`, `sent`, `failed`, `restore`, `confirm_sent`, `retry`, `take_back`; `continue_elsewhere`; `prepare` starts the agent early.
+- **Sending:** `take_outgoing`, `send`, `try_send`, `show_echo`, `sync_echo`, `drop_echo`, `become_thread`, `send_unseen`, `sent`, `failed`, `restore`, `confirm_sent`, `retry`, `take_back`; `continue_elsewhere`; `prepare` starts the agent early.
 - **Queue:** `enqueue`, `drain_queue`, `steer_queued`, `remove_queued`, `message_rows`, `message_item`.
 - **Background work:** `background_item`, `toggle_background`, `stop_background`.
 - **The goal:** `goal_row`, `toggle_goal`, `clear_goal`.
@@ -87,10 +87,10 @@ In file order, roughly:
 1. Enter calls `send`. `take_outgoing` empties the composer into an `Outgoing`, whose `content` is the message's `ContentBlock`s and whose `from_content` reads them back.
 2. While the agent works (`follows_up`), `settings.follow_up` decides. Queue adds it to the queue. Steer sends it into the turn, unless it's a command or others already wait. Interrupt puts it first and stops the turn.
 3. Otherwise it becomes an `Attempt` with its thread and message IDs. From a draft, `try_send` first calls `Client::create_thread` (with `WorktreeOptions` for a worktree); `become_thread` turns the view into the thread and emits `ThreadViewEvent::Created`; then `try_send` runs again for `Client::send_message`.
-4. With a worktree, `show_setup` keeps the message in `setup` and the view leaves the start screen at once. While `setting_up`, `items` is that message alone, with `Block::Worktree` under it, and "Starting" too once the worktree is there, until the agent is up. The thread's own item takes over under the same ID; `failed` goes back to the start screen. A tab closed meanwhile still sends (`send_unseen`).
+4. The message shows at once: the host only has an item for it after starting the agent and taking a [checkpoint](host.md#a-checkpoint). `try_send` keeps it in `echo` (`show_echo`), and `sync_blocks` puts `Block::Echo` after the items, which it isn't one of, with "Starting" or "Working" under it. A new thread leaves the start screen with it, and has `Block::Worktree` under it if it gets one. `sync_echo` drops it once the thread's own item, with the same ID, is there; `failed`, `take_back` and `put_back` drop it too. A steered message has none: it shows on the shelf. A tab closed meanwhile still sends (`send_unseen`).
 5. `sent` starts the auto title and drains the queue. `failed` puts the message back (`restore`), or at the front of the queue, which then waits for the user (`queue_held`).
 
-**A lost reply** (`ClientError::Disconnected` or `Timeout`): the message may have arrived, so it stays in `unconfirmed` and is never resent by itself. `confirm_sent` runs on every host or store change, looking for the thread, then the message. `unconfirmed_notice` offers Retry, with the same IDs so the host can tell it's the same one, or Edit, which takes it back.
+**A lost reply** (`ClientError::Disconnected` or `Timeout`): the message may have arrived, so it stays in `unconfirmed`, and in the timeline, and is never resent by itself. `confirm_sent` runs on every host or store change, looking for the thread, then the message. `unconfirmed_notice` offers Retry, with the same IDs so the host can tell it's the same one, or Edit, which takes it back.
 
 **Queue:** `drain_queue` runs on every store, host and connection change, and sends one message once nothing runs or is on its way. `steering` holds steered messages until their items arrive; one from the queue is in it from the moment it's sent. A queued message keeps its ID wherever it goes (`Attempt::queued`, `Steering::id`), so its row on the shelf stays the same one.
 

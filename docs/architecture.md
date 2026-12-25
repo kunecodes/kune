@@ -89,7 +89,7 @@ Meanwhile `host/src/providers.rs: load` looks up which agents are installed and 
 8. `connection.rs: forward_thread` → `client.rs: apply_run` → `ThreadStore::apply_event` / `apply_delta` → `ThreadStoreEvent`.
 9. `ThreadView::on_store_event` marks rows dirty; `sync_blocks` turns items into rows (`blocks.rs: blocks`) and splices the list; `timeline.rs: render_block` draws them.
 
-The reply to `SendMessage` only says the host took it. Everything on screen comes from events.
+The reply to `SendMessage` only says the host took it. Everything on screen comes from events, except the message itself until its item arrives (`ThreadView::show_echo`), as steps 4 to 7 can take seconds.
 
 If the agent wasn't there for all of the conversation, because the thread went to another model or continues another thread, `Owner::hand_off` sends what it missed along with the message: [a handoff](crates/host.md#a-handoff).
 

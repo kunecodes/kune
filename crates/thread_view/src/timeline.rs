@@ -67,6 +67,8 @@ const HANDOFF: &str = "Context handoff";
 /// What the rows read besides their own item: the thread around them.
 pub(crate) struct Timeline<'a> {
     pub items: &'a [Item],
+    /// The message on its way, for `Block::Echo`.
+    pub echo: Option<&'a Item>,
     // The whole thread's, whichever items these are.
     pub subagents: &'a [SubagentState],
     pub sessions: &'a [Session],
@@ -185,7 +187,8 @@ pub(crate) fn is_line(block: &Block, items: &[Item], subagents: &[SubagentState]
             ItemKind::Reasoning { .. } => true,
             _ => false,
         },
-        Block::Worked { .. }
+        Block::Echo(_)
+        | Block::Worked { .. }
         | Block::Changes { .. }
         | Block::Footer { .. }
         | Block::Interrupted(_)
@@ -218,6 +221,13 @@ pub(crate) fn render_block(
                 ItemKind::Unknown => div().into_any_element(),
             }
         }
+        Block::Echo(_) => match timeline.echo.map(|item| (item, &item.kind)) {
+            Some((item, ItemKind::UserMessage { content })) => div()
+                .debug_selector(|| "message-echo".into())
+                .child(user_message(item, content, timeline, cx))
+                .into_any_element(),
+            _ => div().into_any_element(),
+        },
         Block::Run { kind, items } => run(*kind, &timeline.items[items.clone()], timeline, cx),
         Block::Worked { turn, items } => {
             let took =
