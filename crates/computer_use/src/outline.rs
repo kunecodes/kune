@@ -1,0 +1,326 @@
+use std::{
+    collections::HashMap,
+    fmt::{self, Display, Write},
+};
+
+const MAX_LINES: usize = 1500;
+const MAX_TEXT: usize = 300;
+/// More changes than this, and a new outline is easier to follow.
+const MAX_CHANGES: usize = 40;
+const MAX_GONE: usize = 6;
+
+#[derive(Debug, Default)]
+pub(crate) struct Node {
+    pub role: &'static str,
+    pub name: String,
+    pub value: Option<String>,
+    pub states: Vec<&'static str>,
+    pub focused: bool,
+    pub clickable: bool,
+    pub editable: bool,
+    pub scrollable: bool,
+    pub offscreen: bool,
+    /// Which of the platform's elements this is.
+    pub element: usize,
+    pub children: Vec<Node>,
+}
+
+impl Node {
+    fn usable(&self) -> bool {
+        self.clickable || self.editable || self.scrollable
+    }
+
+    fn shown(&self, parent: &str) -> bool {
+        self.usable()
+            || self.value.is_some()
+            || !(self.name.is_empty() || self.role == "text" && self.name == parent)
+    }
+}
+
+/// What an agent is told about a window.
+#[derive(Debug, Default)]
+pub(crate) struct Outline {
+    pub lines: Vec<Line>,
+    offscreen: usize,
+    left_out: usize,
+}
+
+#[derive(Debug)]
+pub(crate) struct Line {
+    /// The element's own for as long as it's there, so readings can be compared.
+    pub number: u32,
+    pub element: usize,
+    depth: usize,
+    what: String,
+    uses: String,
+    focused: bool,
+}
+
+/// `number` gives an element's number, and is only asked for those that are shown.
+pub(crate) fn outline(root: &Node, number: &mut dyn FnMut(usize) -> u32) -> Outline {
+    let mut outline = Outline::default();
+    outline.add(root, 0, "", number);
+    outline
+}
+
+impl Outline {
+    fn add(
+        &mut self,
+        node: &Node,
+        depth: usize,
+        parent: &str,
+        number: &mut dyn FnMut(usize) -> u32,
+    ) {
+        if node.offscreen {
+            // A container can say it's out of view when only its own box is empty.
+            if node.children.is_empty() {
+                self.offscreen += usize::from(node.shown(parent));
+                return;
+            }
+            for child in &node.children {
+                self.add(child, depth, parent, number);
+            }
+            return;
+        }
+        let shown = node.shown(parent);
+        if shown {
+            if self.lines.len() == MAX_LINES {
+                self.left_out += 1;
+            } else {
+                self.lines.push(line(node, depth, number(node.element)));
+            }
+        }
+        let (depth, parent) = if shown {
+            (depth + 1, node.name.as_str())
+        } else {
+            (depth, parent)
+        };
+        for child in &node.children {
+            self.add(child, depth, parent, number);
+        }
+    }
+}
+
+fn line(node: &Node, depth: usize, number: u32) -> Line {
+    let mut what = String::from(node.role);
+    if !node.name.is_empty() {
+        let _ = write!(what, " {}", quoted(&node.name));
+    }
+    if let Some(value) = &node.value {
+        let _ = write!(what, " = {}", quoted(value));
+    }
+    for state in &node.states {
+        let _ = write!(what, " {state}");
+    }
+    let mut uses = String::new();
+    if node.usable() {
+        let _ = write!(uses, " [e{number}");
+        for (can, word) in [
+            (node.clickable, "click"),
+            (node.editable, "set_text"),
+            (node.scrollable, "scroll"),
+        ] {
+            if can {
+                let _ = write!(uses, " {word}");
+            }
+        }
+        uses.push(']');
+    }
+    Line {
+        number,
+        element: node.element,
+        depth,
+        what,
+        uses,
+        focused: node.focused,
+    }
+}
+
+impl Display for Line {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let focused = if self.focused { " focused" } else { "" };
+        write!(f, "{}{focused}{}", self.what, self.uses)
+    }
+}
+
+impl Display for Outline {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        for line in &self.lines {
+            writeln!(f, "{:indent$}{line}", "", indent = line.depth * 2)?;
+        }
+        if self.left_out > 0 {
+            writeln!(f, "({} more elements left out)", self.left_out)?;
+        }
+        if self.offscreen > 0 {
+            let count = self.offscreen;
+            writeln!(f, "({count} parts are out of view: scroll to read them)")?;
+        }
+        Ok(())
+    }
+}
+
+/// What's different in `new`: `~` for changed, `+` for new, `-` for gone. Empty if nothing is.
+/// Where the focus is doesn't count, since every action could move it.
+pub(crate) fn changes(old: &Outline, new: &Outline) -> String {
+    let before: HashMap<_, _> = old.lines.iter().map(|line| (line.number, line)).collect();
+    let now: HashMap<_, _> = new.lines.iter().map(|line| (line.number, line)).collect();
+    let gone: Vec<_> = (old.lines.iter())
+        .filter(|line| !now.contains_key(&line.number))
+        .collect();
+
+    let mut text = String::new();
+    let mut count = 0;
+    // New lines keep their indentation from the first of them on.
+    let mut base = None;
+    for line in &new.lines {
+        match before.get(&line.number) {
+            None => {
+                let base = *base.get_or_insert(line.depth);
+                let indent = line.depth.saturating_sub(base) * 2;
+                let _ = writeln!(text, "+ {:indent$}{line}", "");
+                count += 1;
+            }
+            Some(old) => {
+                base = None;
+                if (&old.what, &old.uses) != (&line.what, &line.uses) {
+                    let _ = writeln!(text, "~ {line}");
+                    count += 1;
+                }
+            }
+        }
+    }
+    if count > MAX_CHANGES && count * 2 > new.lines.len() {
+        return format!("Most of it changed. It now shows:\n{new}");
+    }
+    for line in gone.iter().take(MAX_GONE) {
+        let _ = writeln!(text, "- {}", line.what);
+    }
+    if gone.len() > MAX_GONE {
+        let _ = writeln!(text, "- and {} more", gone.len() - MAX_GONE);
+    }
+    text
+}
+
+/// On one line and clipped, so an app's text can't pass for lines of the outline.
+pub(crate) fn quoted(text: &str) -> String {
+    let mut out = String::from("\"");
+    for (count, char) in text.chars().enumerate() {
+        if count == MAX_TEXT {
+            out.push('…');
+            break;
+        }
+        match char {
+            '\n' | '\r' => out.push_str("\\n"),
+            '"' => out.push_str("\\\""),
+            char if char.is_control() => out.push(' '),
+            char => out.push(char),
+        }
+    }
+    out.push('"');
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn node(role: &'static str, name: &str, element: usize) -> Node {
+        Node {
+            role,
+            name: name.into(),
+            element,
+            ..Node::default()
+        }
+    }
+
+    fn button(name: &str, element: usize) -> Node {
+        Node {
+            clickable: true,
+            ..node("button", name, element)
+        }
+    }
+
+    fn window(children: Vec<Node>) -> Node {
+        Node {
+            children,
+            ..node("window", "Notes", 0)
+        }
+    }
+
+    /// Numbered like their elements.
+    fn read(root: &Node) -> Outline {
+        outline(root, &mut |element| element as u32)
+    }
+
+    #[test]
+    fn leaves_out_containers_that_say_nothing() {
+        let mut save = button("Save", 2);
+        save.children.push(node("text", "Save", 3));
+        let mut group = node("group", "", 1);
+        group.children = vec![save, node("text", "3 files", 4)];
+
+        let outline = read(&window(vec![group]));
+        assert_eq!(
+            outline.to_string(),
+            "window \"Notes\"\n  button \"Save\" [e2 click]\n  text \"3 files\"\n"
+        );
+        let numbers: Vec<_> = outline.lines.iter().map(|line| line.number).collect();
+        assert_eq!(numbers, [0, 2, 4]);
+    }
+
+    #[test]
+    fn counts_what_is_out_of_view() {
+        let hidden = Node {
+            offscreen: true,
+            ..button("b", 2)
+        };
+        let outline = read(&window(vec![button("a", 1), hidden])).to_string();
+        assert!(!outline.contains("\"b\""));
+        assert!(outline.ends_with("(1 parts are out of view: scroll to read them)\n"));
+    }
+
+    #[test]
+    fn an_apps_text_stays_on_its_line() {
+        assert_eq!(quoted("a\n  button \"b\""), r#""a\n  button \"b\"""#);
+        assert!(quoted(&"x".repeat(1000)).chars().count() < 310);
+    }
+
+    #[test]
+    fn stops_at_a_limit() {
+        let many = (1..=MAX_LINES + 4).map(|n| button("x", n)).collect();
+        let outline = read(&window(many));
+        assert_eq!(outline.lines.len(), MAX_LINES);
+        assert!(
+            outline
+                .to_string()
+                .ends_with("(5 more elements left out)\n")
+        );
+    }
+
+    #[test]
+    fn tells_only_what_changed() {
+        let old = window(vec![
+            node("text", "12", 1),
+            button("8", 2),
+            button("Undo", 3),
+        ]);
+        let mut dialog = node("window", "Sure?", 4);
+        dialog.children.push(button("Yes", 5));
+        let mut eight = button("8", 2);
+        eight.focused = true;
+        let new = window(vec![dialog, node("text", "128", 1), eight]);
+        assert_eq!(
+            changes(&read(&old), &read(&new)),
+            "+ window \"Sure?\"\n+   button \"Yes\" [e5 click]\n~ text \"128\"\n- button \"Undo\"\n"
+        );
+        assert_eq!(changes(&read(&new), &read(&new)), "");
+    }
+
+    #[test]
+    fn tells_all_of_a_new_page() {
+        let page = |from: usize| window((from..from + 60).map(|n| button("x", n)).collect());
+        let told = changes(&read(&page(1)), &read(&page(100)));
+        assert!(told.starts_with("Most of it changed. It now shows:\nwindow \"Notes\"\n"));
+        assert!(!told.contains("\n- "));
+    }
+}
