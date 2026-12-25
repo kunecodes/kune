@@ -5,6 +5,7 @@ mod fake;
 mod process;
 mod questions;
 mod recent;
+mod shell_path;
 mod suggestion;
 mod timing;
 

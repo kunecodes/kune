@@ -3102,6 +3102,7 @@ dependencies = [
  "identity",
  "imagesize",
  "jiff 0.2.46",
+ "libc",
  "mcp",
  "notify",
  "percent-encoding",

@@ -2,7 +2,7 @@ use std::{path::Path, process::Stdio, time::Duration};
 
 use protocol::Effort;
 use serde::Deserialize;
-use tokio::{io::AsyncWriteExt, process::Command};
+use tokio::io::AsyncWriteExt;
 
 use super::ClaudeCode;
 use crate::harness::{GenerateOptions, HarnessError};
@@ -37,7 +37,7 @@ struct Output {
 }
 
 pub(super) async fn run(binary: &Path, options: GenerateOptions) -> Result<String, HarnessError> {
-    let mut command = Command::new(binary);
+    let mut command = crate::harness::cli::command(binary);
     command
         .args(ARGS)
         .args(config_args(&options))
@@ -46,8 +46,6 @@ pub(super) async fn run(binary: &Path, options: GenerateOptions) -> Result<Strin
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .kill_on_drop(true);
-    #[cfg(windows)]
-    command.creation_flags(super::CREATE_NO_WINDOW);
     let mut child = command.spawn().map_err(|source| HarnessError::Spawn {
         name: ClaudeCode::NAME.to_owned(),
         source,

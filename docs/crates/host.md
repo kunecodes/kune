@@ -47,7 +47,8 @@ Paths are under `crates/host/src`.
 - `mcp_backend.rs`: `McpBackend`, the host's side of the [`mcp`](mcp.md) tools.
 - `harness.rs`: the interface to an agent: `Harness`, `StartOptions`, `HarnessSession` and `SessionIo` (the two ends of a session's channels), `HarnessInput`, `HarnessOutput`, `SignIn`, `AutoCompact`, `HarnessError`.
 - `harness/process.rs`: `Process` runs a session's child process and drives a `Protocol`, the adapter's I/O-free parser, whose methods return `Actions` (outputs for the host, lines for stdin, a crash, marks, a `Lookup`). A `Lookup` is how a parser gets something read from elsewhere without doing I/O: `Process` runs it beside the session and hands what it found to `Protocol::looked_up`.
-- `harness/cli.rs`: shared by the CLIs: `Binary` (path asked for, path found, version; `find` looks on `PATH`, then in `install_dirs`), `CREATE_NO_WINDOW`, `http_get`, `sign_in_page`, `signed_in`, `complaint` (the error worth showing in what a command printed).
+- `harness/cli.rs`: shared by the CLIs: `Binary` (path asked for, path found, version; `find_quickly` looks on `PATH`, then in `install_dirs`; `find` then asks the login shell), `command` (starts a CLI, with the login shell's `PATH`), `http_get`, `sign_in_page`, `signed_in`, `complaint` (the error worth showing in what a command printed).
+- `harness/shell_path.rs`: the login shell's `PATH`: `get` (read once), `refresh`. Nothing on Windows.
 - `harness/recent.rs`: reading the CLIs' session logs, for each one's own `recent.rs`.
 - `harness/questions.rs`: `answer_map`. `harness/suggestion.rs`: `clean`. `harness/timing.rs`: `Timing`, which logs where a session's time goes from the `Mark`s.
 - `harness/fake.rs`: `FakeHarness`, scripted, for tests and debug builds.
@@ -321,10 +322,11 @@ Signing out forgets the limits and the samples (`forget`), as the next account's
 ### All harnesses
 
 - Adapters make turn and item IDs and never send session events; those are the owner's.
-- Every command needs `CREATE_NO_WINDOW` (or a console flashes up) and `kill_on_drop`.
+- Start every CLI with `harness/cli.rs`'s `command`, which gives it the `PATH` it needs and, on Windows, keeps a console from flashing up. It needs `kill_on_drop` too.
 - An update that failed isn't followed by a check, which would replace its error.
 - TLS uses rustls on `ring`: aws-lc-rs needs CMake and NASM on Windows.
 - An installer changes `PATH` only for programs started later, and on macOS an app opened from the Finder never has the shell's. `install_dirs` is why an agent installed while Kune runs is still found.
+- Finding a CLI isn't enough: npm's and Bun's `codex` is a script that needs `node` on `PATH`. So `shell_path.rs` asks the login shell for its `PATH`, once, and again in `Binary::locate` when a CLI isn't found elsewhere. A slow profile makes that slow, so `Binary::new` and `set_path` don't look there; `Harness::load` and `check` do.
 
 ### Claude Code
 

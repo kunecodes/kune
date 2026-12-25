@@ -139,17 +139,18 @@ impl Harness for Codex {
     }
 
     fn load(&self) -> HarnessFuture<bool> {
-        let binary = self.binary.found();
+        let binary = self.binary.clone();
         let catalog = self.catalog.clone();
         Box::pin(async move {
-            let Some(binary) = binary else {
+            let found_now = binary.load().await;
+            let Some(binary) = binary.found() else {
                 return false;
             };
             match Probe::start(&binary).await {
-                Ok(mut probe) => Self::refresh_models(&mut probe, &catalog).await,
+                Ok(mut probe) => Self::refresh_models(&mut probe, &catalog).await || found_now,
                 Err(error) => {
                     tracing::debug!(%error, "couldn't start codex to list its models");
-                    false
+                    found_now
                 }
             }
         })

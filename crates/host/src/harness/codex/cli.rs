@@ -36,14 +36,12 @@ const START_BACKOFF: Duration = Duration::from_millis(250);
 static STARTING: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
 pub(super) fn command(binary: &Path) -> Command {
-    let mut command = Command::new(binary);
+    let mut command = cli::command(binary);
     command
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .kill_on_drop(true);
-    #[cfg(windows)]
-    command.creation_flags(crate::harness::cli::CREATE_NO_WINDOW);
     command
 }
 

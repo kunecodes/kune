@@ -18,11 +18,8 @@ use std::{
 use protocol::{HarnessId, HarnessInfo, HarnessStatus, HostPath, Skill, UsageLimit};
 use serde_json::json;
 use tempfile::NamedTempFile;
-use tokio::process::Command;
 
 use self::parser::Parser;
-#[cfg(windows)]
-use super::cli::CREATE_NO_WINDOW;
 use super::{
     GenerateOptions, Generation, Harness, HarnessCheck, HarnessError, HarnessFuture, HarnessOutput,
     HarnessSession, RecentUse, SignIn, StartOptions, cli::Binary, process::Process,
@@ -111,6 +108,11 @@ impl Harness for ClaudeCode {
             (tokio::task::spawn_blocking(find).await)
                 .map_err(|error| HarnessError::Failed(format!("Couldn't list skills: {error}")))
         })
+    }
+
+    fn load(&self) -> HarnessFuture<bool> {
+        let binary = self.binary.clone();
+        Box::pin(async move { binary.load().await })
     }
 
     fn check(&self) -> HarnessFuture<HarnessCheck> {
@@ -207,7 +209,7 @@ impl Harness for ClaudeCode {
                 })
                 .ok()
         });
-        let mut command = Command::new(binary);
+        let mut command = super::cli::command(&binary);
         command.args(ARGS);
         if options.suggest {
             command.args(["--prompt-suggestions", "true"]);
@@ -233,8 +235,6 @@ impl Harness for ClaudeCode {
         for dir in options.add_dirs.iter().filter(|dir| dir.is_dir()) {
             command.arg("--add-dir").arg(dir);
         }
-        #[cfg(windows)]
-        command.creation_flags(CREATE_NO_WINDOW);
         let child = command.spawn().map_err(|source| HarnessError::Spawn {
             name: Self::NAME.to_owned(),
             source,

@@ -7,17 +7,17 @@ use std::{
 
 use tokio::{
     io::{AsyncRead, AsyncReadExt},
-    process::Child,
+    process::{Child, Command},
 };
 
-use super::HarnessError;
+use super::{HarnessError, shell_path};
 
 const SIGN_IN_START_TIMEOUT: Duration = Duration::from_secs(30);
 const SIGN_IN_TIMEOUT: Duration = Duration::from_secs(10 * 60);
 
 // Without this, a GUI app spawning a console program flashes a window.
 #[cfg(windows)]
-pub(super) const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
 // A harness's CLI: the path asked for (`None`: `command` on `PATH`), the binary found there, and
 // its version once known.
@@ -35,7 +35,7 @@ impl Binary {
         let binary = Self {
             command,
             path: Arc::new(RwLock::new(path.map(Path::to_owned))),
-            found: Arc::new(RwLock::new(find(command, path))),
+            found: Arc::new(RwLock::new(find_quickly(command, path))),
             version: Arc::new(RwLock::new(None)),
         };
         if let Some(found) = binary.found() {
@@ -69,10 +69,23 @@ impl Binary {
     }
 
     pub(super) fn set_path(&self, path: Option<PathBuf>) {
-        let found = find(self.command, path.as_deref());
+        let found = find_quickly(self.command, path.as_deref());
         *write(&self.path) = path;
         *write(&self.found) = found;
         *write(&self.version) = None;
+    }
+
+    // For the host's start: looks where `new` didn't, if that found nothing. `true` when it's there.
+    pub(super) async fn load(&self) -> bool {
+        if self.found().is_some() {
+            return false;
+        }
+        let Ok(found) = self.locate().await else {
+            return false;
+        };
+        let version = tokio::task::spawn_blocking(move || read_version(&found)).await;
+        self.set_version(version.ok().flatten());
+        true
     }
 
     // Looks for it again, since it may have been installed or moved; again if `set_path`
@@ -97,7 +110,19 @@ impl Binary {
     }
 }
 
+// Blocking: may ask the login shell for its `PATH`.
 fn find(command: &str, path: Option<&Path>) -> Option<PathBuf> {
+    find_quickly(command, path).or_else(|| {
+        if path.is_some() {
+            return None;
+        }
+        which::which_in_global(command, shell_path::refresh())
+            .ok()?
+            .next()
+    })
+}
+
+fn find_quickly(command: &str, path: Option<&Path>) -> Option<PathBuf> {
     if let Some(path) = path {
         return which::which(path).ok();
     }
@@ -111,13 +136,14 @@ fn find_in(command: &str, dirs: Vec<PathBuf>) -> Option<PathBuf> {
     which::which_in_global(command, Some(dirs)).ok()?.next()
 }
 
-// Where the CLIs' installers, Homebrew and npm put them. `PATH` can lack these: an app opened
+// Where the CLIs' installers, Homebrew, npm and Bun put them. `PATH` can lack these: an app opened
 // from the Finder doesn't get the shell's, and one that's running keeps the `PATH` from before an
 // installer changed it.
 fn install_dirs() -> Vec<PathBuf> {
     let mut dirs = Vec::new();
     if let Some(home) = std::env::home_dir() {
         dirs.push(home.join(".local/bin"));
+        dirs.push(home.join(".bun/bin"));
     }
     if cfg!(windows) {
         if let Some(local) = std::env::var_os("LOCALAPPDATA") {
@@ -140,15 +166,24 @@ fn write<T>(lock: &RwLock<T>) -> RwLockWriteGuard<'_, T> {
     lock.write().unwrap_or_else(|e| e.into_inner())
 }
 
+// Every start of a CLI goes through this, for the `PATH` it and what it runs need.
+pub(super) fn command(binary: &Path) -> Command {
+    let mut command = Command::new(binary);
+    if let Some(path) = shell_path::get() {
+        command.env("PATH", path);
+    }
+    #[cfg(windows)]
+    command.creation_flags(CREATE_NO_WINDOW);
+    command
+}
+
 // Blocking: `<binary> --version`, for a harness's first `info()`.
 fn read_version(binary: &Path) -> Option<String> {
-    let mut command = std::process::Command::new(binary);
+    let mut command = command(binary).into_std();
     command
         .arg("--version")
         .stdin(Stdio::null())
         .stderr(Stdio::null());
-    #[cfg(windows)]
-    std::os::windows::process::CommandExt::creation_flags(&mut command, CREATE_NO_WINDOW);
     let output = command.output().ok()?;
     parse_version(&String::from_utf8_lossy(&output.stdout))
 }
