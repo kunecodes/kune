@@ -1,4 +1,7 @@
+use gpui::{Action, App, SharedString};
 use ui::IconName;
+
+use crate::{NewTerminal, ToggleChanges, ToggleHistory};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PanelKind {
@@ -28,6 +31,17 @@ impl PanelKind {
             PanelKind::Changes => IconName::Changes,
             PanelKind::History => IconName::History,
         }
+    }
+
+    // The shortcut that opens one.
+    pub fn keys(self, cx: &App) -> Option<SharedString> {
+        let action: &dyn Action = match self {
+            PanelKind::Terminal => &NewTerminal,
+            PanelKind::File => return None,
+            PanelKind::Changes => &ToggleChanges,
+            PanelKind::History => &ToggleHistory,
+        };
+        keymap::keys_for(action, cx)
     }
 
     // Saved in `device.json`; don't rename.

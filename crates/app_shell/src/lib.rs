@@ -40,6 +40,7 @@ actions!(
         CloseTab,
         GoBack,
         GoForward,
+        NewTerminal,
         NewThread,
         NextTab,
         PreviousTab,
@@ -53,8 +54,7 @@ actions!(
         ToggleHistory,
         ToggleRightSidebar,
         ToggleRightSidebarMaximized,
-        ToggleSettings,
-        ToggleTerminal
+        ToggleSettings
     ]
 );
 
@@ -152,11 +152,11 @@ pub fn init(cx: &mut App) {
                 .keywords("fullscreen expand")
                 .group("Workbench")
                 .default_keys("secondary-alt-shift-b"),
-            command("Terminal", ToggleTerminal)
-                .description("Goes to the terminal, or hides it")
-                .keywords("toggle shell console command line powershell bash")
+            command("New terminal", NewTerminal)
+                .description("Opens a new terminal")
+                .keywords("shell console command line powershell bash create tab")
                 .group("Workbench")
-                .default_keys("ctrl-`"),
+                .default_keys("secondary-shift-j"),
             command("Changes", ToggleChanges)
                 .description("Goes to the files that changed, or hides them")
                 .keywords("toggle git diff review uncommitted turn branch")

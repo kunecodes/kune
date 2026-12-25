@@ -14,9 +14,9 @@ use settings::{SavedFile, Settings};
 use terminal::{TerminalView, TerminalViewEvent};
 use theme::{ActiveTheme, ThemeColors};
 use ui::{
-    Button, ButtonSize, ButtonVariant, Color, ContextMenu, DropdownMenu, FileIcon, Icon, IconName,
-    IconSize, Menu, MenuItem, Modal, ModalWidth, SansFont, Side, Text, TextSize, Tooltip,
-    TooltipExt, keys_text,
+    Button, ButtonVariant, Color, ContextMenu, DropdownMenu, FileIcon, Icon, IconName, IconSize,
+    Menu, MenuItem, Modal, ModalWidth, SansFont, Side, Text, TextSize, Tooltip, TooltipExt,
+    keys_text,
 };
 use workspace::{Mention, OpenFile, Workspace};
 
@@ -27,6 +27,7 @@ use crate::CloseTab;
 const CONTEXT: &str = "RightSidebar";
 const DEFAULT_TABS: &[PanelKind] = &[PanelKind::Terminal];
 const TAB_STRIP_HEIGHT: gpui::Pixels = px(40.);
+const EMPTY_ROW_GROUP: &str = "right-sidebar-empty-row";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct PanelTabId(u64);
@@ -716,7 +717,7 @@ impl Render for RightSidebar {
                 PanelKind::Changes => (div().size_full().children(changes)).into_any_element(),
                 PanelKind::History => (div().size_full().children(history)).into_any_element(),
             },
-            None => empty_state(&this).into_any_element(),
+            None => empty_state(&this, &colors, cx).into_any_element(),
         };
 
         div()
@@ -863,53 +864,78 @@ fn new_tab_menu(this: &WeakEntity<RightSidebar>) -> impl IntoElement {
                     .into_any_element(),
             }
         })
-        .menu(move |_, _| {
+        .menu(move |_, cx| {
             PanelKind::ALL.iter().fold(Menu::new(), |menu, kind| {
                 let this = this.clone();
                 let kind = *kind;
-                menu.item(MenuItem::new(kind.label()).icon(kind.icon()).on_click(
-                    move |window, cx| {
-                        this.update(cx, |this, cx| this.open(kind, window, cx)).ok();
-                    },
-                ))
+                let mut item = MenuItem::new(kind.label()).icon(kind.icon());
+                if let Some(keys) = kind.keys(cx) {
+                    item = item.keybinding(keys_text(&keys));
+                }
+                menu.item(item.on_click(move |window, cx| {
+                    this.update(cx, |this, cx| this.open(kind, window, cx)).ok();
+                }))
             })
         })
 }
 
-fn empty_state(this: &WeakEntity<RightSidebar>) -> impl IntoElement {
+fn empty_state(
+    this: &WeakEntity<RightSidebar>,
+    colors: &ThemeColors,
+    cx: &App,
+) -> impl IntoElement {
+    let (hover, text) = (colors.hover, colors.text);
+    let rows = PanelKind::ALL.iter().map(|kind| {
+        let this = this.clone();
+        let kind = *kind;
+        div()
+            .id(kind.id())
+            .group(EMPTY_ROW_GROUP)
+            .h(px(32.))
+            .flex()
+            .items_center()
+            .gap(px(8.))
+            .px(px(10.))
+            .rounded(px(6.))
+            .cursor_pointer()
+            .hover(move |style| style.bg(hover.opacity(0.6)))
+            .on_click(move |_, window, cx| {
+                this.update(cx, |this, cx| this.open(kind, window, cx)).ok();
+            })
+            .child(
+                Icon::new(kind.icon())
+                    .icon_size(IconSize::Small)
+                    .color(Color::Muted)
+                    .group_hover(EMPTY_ROW_GROUP, move |style| style.text_color(text)),
+            )
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .child(Text::new(kind.label()).size(TextSize::Small).truncate(true)),
+            )
+            .children(kind.keys(cx).map(|keys| {
+                div().flex_none().child(
+                    Text::new(keys_text(&keys))
+                        .size(TextSize::XSmall)
+                        .color(Color::Muted),
+                )
+            }))
+    });
     div()
         .size_full()
         .flex()
-        .flex_col()
         .items_center()
         .justify_center()
-        .gap(px(12.))
-        .child(
-            Text::new("No open tabs")
-                .size(TextSize::Small)
-                .color(Color::Muted),
-        )
+        .p(px(16.))
         .child(
             div()
+                .w_full()
+                .max_w(px(260.))
                 .flex()
-                .flex_wrap()
-                .justify_center()
-                .gap(px(4.))
-                .children(PanelKind::ALL.iter().map(|kind| {
-                    let this = this.clone();
-                    let kind = *kind;
-                    Button::new(SharedString::from(format!(
-                        "right-sidebar-open-{}",
-                        kind.id()
-                    )))
-                    .icon(kind.icon())
-                    .label(kind.label())
-                    .variant(ButtonVariant::Ghost)
-                    .size(ButtonSize::Small)
-                    .on_click(move |_, window, cx| {
-                        this.update(cx, |this, cx| this.open(kind, window, cx)).ok();
-                    })
-                })),
+                .flex_col()
+                .gap(px(2.))
+                .children(rows),
         )
 }
 

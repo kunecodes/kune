@@ -21,9 +21,9 @@ use workspace::Workspace;
 use crate::{
     ActivateLastTab, ActivateTab1, ActivateTab2, ActivateTab3, ActivateTab4, ActivateTab5,
     ActivateTab6, ActivateTab7, ActivateTab8, AddProject, CONTEXT, Category, CloseTab, GoBack,
-    GoForward, NewThread, NextTab, PanelKind, PreviousTab, ReopenTab, ShowThreads, ShowWelcome,
-    ToggleChanges, ToggleCommandPalette, ToggleFileTree, ToggleHistory, ToggleLeftSidebar,
-    ToggleRightSidebar, ToggleRightSidebarMaximized, ToggleSettings, ToggleTerminal,
+    GoForward, NewTerminal, NewThread, NextTab, PanelKind, PreviousTab, ReopenTab, ShowThreads,
+    ShowWelcome, ToggleChanges, ToggleCommandPalette, ToggleFileTree, ToggleHistory,
+    ToggleLeftSidebar, ToggleRightSidebar, ToggleRightSidebarMaximized, ToggleSettings,
     approval::approval_dialog,
     connection::ConnectionToast,
     layout::Panel,
@@ -461,8 +461,17 @@ impl AppShell {
         self.toggle_panel(Panel::FileTree, window, cx);
     }
 
-    fn toggle_terminal(&mut self, _: &ToggleTerminal, window: &mut Window, cx: &mut Context<Self>) {
-        self.toggle_tab(PanelKind::Terminal, window, cx);
+    fn new_terminal(&mut self, _: &NewTerminal, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.workbench.read(cx).shows(Panel::RightSidebar, window) {
+            self.toggle_panel(Panel::RightSidebar, window, cx);
+        }
+        let workbench = self.workbench.read(cx);
+        if workbench.shows(Panel::RightSidebar, window) {
+            let right_sidebar = workbench.right_sidebar().clone();
+            right_sidebar.update(cx, |sidebar, cx| {
+                sidebar.open(PanelKind::Terminal, window, cx)
+            });
+        }
     }
 
     fn toggle_changes(&mut self, _: &ToggleChanges, window: &mut Window, cx: &mut Context<Self>) {
@@ -602,7 +611,7 @@ impl Render for AppShell {
             .on_action(cx.listener(Self::toggle_file_tree))
             .on_action(cx.listener(Self::toggle_left_sidebar))
             .on_action(cx.listener(Self::toggle_right_sidebar))
-            .on_action(cx.listener(Self::toggle_terminal))
+            .on_action(cx.listener(Self::new_terminal))
             .on_action(cx.listener(Self::toggle_changes))
             .on_action(cx.listener(Self::toggle_history))
             .on_action(cx.listener(Self::toggle_right_sidebar_maximized))
