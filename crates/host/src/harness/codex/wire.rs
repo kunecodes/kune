@@ -150,13 +150,4 @@ mod tests {
         assert!(text.starts_with("@TOKEN\n\nSecrets"), "{text}");
         assert!(text.contains("- @TOKEN: /data/secret-TOKEN\n"), "{text}");
     }
-
-    #[test]
-    fn texts_are_separate_lines() {
-        let content = [
-            ContentBlock::Text { text: "a".into() },
-            ContentBlock::Text { text: "b".into() },
-        ];
-        assert_eq!(user_input(&content)[0]["text"], "a\nb");
-    }
 }

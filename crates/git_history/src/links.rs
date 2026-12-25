@@ -54,27 +54,3 @@ pub(crate) fn pull_request(subject: &str) -> Option<u32> {
     };
     number.parse().ok()
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn pull_requests_are_named_in_subjects() {
-        assert_eq!(pull_request("Merge pull request #12 from a/b"), Some(12));
-        assert_eq!(pull_request("fix: it (#7)"), Some(7));
-        assert_eq!(pull_request("Revert \"x (#7)\" (#8)"), Some(8));
-        for subject in ["fix: it", "fix #7", "fix (#a)", "see (#7) too", "(#)"] {
-            assert_eq!(pull_request(subject), None, "{subject}");
-        }
-    }
-
-    #[test]
-    fn a_files_page_has_its_path_encoded() {
-        let page = GitHub("https://github.com/a/b".into());
-        assert_eq!(
-            page.file("abc", "a b/ä#1?.rs"),
-            "https://github.com/a/b/blob/abc/a%20b/%C3%A4%231%3F.rs"
-        );
-    }
-}

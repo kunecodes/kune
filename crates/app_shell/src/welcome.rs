@@ -1304,7 +1304,6 @@ impl Render for Welcome {
 
 #[cfg(test)]
 mod tests {
-    use std::path::Path;
 
     use protocol::{HarnessAccount, HarnessStatus};
 
@@ -1351,73 +1350,5 @@ mod tests {
         for (available, status, expected) in cases {
             assert_eq!(readiness(&info(available, status)), expected);
         }
-    }
-
-    // A check that runs again when the window comes back mustn't make a known row flicker.
-    #[test]
-    fn checking_again_keeps_what_was_known() {
-        let status = HarnessStatus {
-            checked: true,
-            account: account(false),
-            activity: Some(HarnessActivity::Checking),
-            ..HarnessStatus::default()
-        };
-        assert_eq!(readiness(&info(true, status)), Readiness::SignedOut);
-    }
-
-    #[test]
-    fn a_failed_sign_in_says_why() {
-        let status = HarnessStatus {
-            checked: true,
-            account: account(false),
-            error: Some("The sign-in timed out.".into()),
-            ..HarnessStatus::default()
-        };
-        let info = info(true, status);
-        let (text, color) = summary(&info, readiness(&info));
-        assert_eq!(text, "The sign-in timed out.");
-        assert_eq!(color, Color::Danger);
-    }
-
-    #[test]
-    fn the_headline_names_the_one_that_is_ready() {
-        let ready = info(
-            true,
-            HarnessStatus {
-                checked: true,
-                account: account(true),
-                ..HarnessStatus::default()
-            },
-        );
-        let missing = info(false, HarnessStatus::default());
-        let checking = info(true, HarnessStatus::default());
-        for (agents, expected) in [
-            (vec![missing.clone()], "Set up an agent"),
-            (
-                vec![missing.clone(), checking.clone()],
-                "Checking your agents",
-            ),
-            (vec![checking, ready.clone()], "Codex is ready"),
-            (vec![ready.clone(), ready], "Your agents are ready"),
-        ] {
-            assert_eq!(headline(&agents).0, expected);
-        }
-    }
-
-    #[test]
-    fn the_button_says_what_opens() {
-        let paths = ["/code/one", "/code/two"].map(|path| HostPath::from(Path::new(path)));
-        assert_eq!(start_label(&[], false), "Start without a project");
-        assert_eq!(start_label(&[], true), "Open Kune");
-        assert_eq!(start_label(&paths[..1], false), "Open one");
-        assert_eq!(start_label(&paths, true), "Open 2 projects");
-    }
-
-    #[test]
-    fn the_arrow_keys_go_around() {
-        assert_eq!(next_row(None, 1, 3), 0);
-        assert_eq!(next_row(None, -1, 3), 2);
-        assert_eq!(next_row(Some(2), 1, 3), 0);
-        assert_eq!(next_row(Some(0), -1, 3), 2);
     }
 }

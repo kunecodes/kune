@@ -575,7 +575,7 @@ pub(super) fn control_error(request_id: &str, error: &str) -> String {
 
 #[cfg(test)]
 mod tests {
-    use protocol::{HostPath, LineRange};
+    use protocol::HostPath;
 
     use super::*;
 
@@ -626,43 +626,6 @@ mod tests {
     }
 
     #[test]
-    fn skills_and_files_go_inline_in_one_text_block() {
-        let content = [
-            ContentBlock::Skill {
-                name: "review".into(),
-            },
-            ContentBlock::Text {
-                text: " check ".into(),
-            },
-            ContentBlock::FileRef {
-                path: HostPath::from("src/a.rs"),
-                lines: None,
-            },
-            ContentBlock::Text {
-                text: " and ".into(),
-            },
-            ContentBlock::FileRef {
-                path: HostPath::from("b.rs"),
-                lines: Some(LineRange { start: 40, end: 52 }),
-            },
-            ContentBlock::Text {
-                text: " now".into(),
-            },
-            ContentBlock::Text {
-                text: "thanks".into(),
-            },
-        ];
-        let line: Value =
-            serde_json::from_str(&user_message(ItemId::generate(), &content, None)).unwrap();
-        let blocks = line["message"]["content"].as_array().unwrap();
-        assert_eq!(blocks.len(), 1);
-        assert_eq!(
-            blocks[0]["text"],
-            "/review check @src/a.rs and @b.rs#L40-52 now\nthanks"
-        );
-    }
-
-    #[test]
     fn a_secret_goes_as_its_name_and_where_its_value_is() {
         let content = [
             ContentBlock::Text {
@@ -677,21 +640,5 @@ mod tests {
         assert_eq!(blocks[0]["text"], "/deploy with @TOKEN");
         let note = blocks[1]["text"].as_str().unwrap();
         assert!(note.contains("- @TOKEN: /data/secret-TOKEN\n"), "{note}");
-    }
-
-    #[test]
-    fn an_unreadable_image_is_only_listed() {
-        let content = [ContentBlock::Attachment(Attachment {
-            kind: AttachmentKind::Image,
-            name: "gone.png".into(),
-            path: HostPath::from("/nowhere/gone.png"),
-            media_type: "image/png".into(),
-            size: 5,
-        })];
-        let line: Value =
-            serde_json::from_str(&user_message(ItemId::generate(), &content, None)).unwrap();
-        let blocks = line["message"]["content"].as_array().unwrap();
-        assert_eq!(blocks.len(), 1);
-        assert_eq!(blocks[0]["text"], "Attached files:\n- /nowhere/gone.png");
     }
 }

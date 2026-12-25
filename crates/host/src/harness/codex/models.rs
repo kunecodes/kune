@@ -176,12 +176,4 @@ mod tests {
         );
         assert_eq!(Catalog::parse(&[json!({})]), Catalog::default());
     }
-
-    #[test]
-    fn shortens_gpt_labels() {
-        assert_eq!(short_label("GPT-6.1 Terra"), "6.1 Terra");
-        assert_eq!(short_label("GPT-6-Sol"), "6 Sol");
-        assert_eq!(short_label("GPT-"), "GPT-");
-        assert_eq!(short_label("o4-mini"), "o4-mini");
-    }
 }

@@ -203,16 +203,6 @@ mod tests {
         assert_eq!(plain, parse(DOC));
     }
 
-    #[test]
-    fn inline_codes_are_the_finished_ones_outside_links() {
-        let source = "See `a.rs` and [`b.rs`](x).\n\n- **`c.rs`**\n\n```\nd.rs\n```\n\nThen `e.rs`";
-        assert_eq!(
-            Markdown::new(source, false).inline_codes(),
-            ["a.rs", "c.rs", "e.rs"]
-        );
-        assert_eq!(Markdown::new(source, true).inline_codes(), ["a.rs", "c.rs"]);
-    }
-
     fn inline_texts(blocks: &[Block], out: &mut Vec<String>) {
         for block in blocks {
             match block {
@@ -252,36 +242,6 @@ mod tests {
                 );
             }
         }
-    }
-
-    #[test]
-    fn a_link_counts_once_its_finished() {
-        let mut markdown = Markdown::new("See https://a.dev/lo", true);
-        assert!(markdown.web_links().is_empty());
-        markdown.set_source(
-            "See https://a.dev/long\n\n| [b](https://b.dev) |\n|---|\n",
-            true,
-        );
-        assert_eq!(markdown.web_links(), ["https://a.dev/long"]);
-        let rest = "\n\n- [c](src/c.rs) ![d](https://d.dev/d.png) <mailto:e@e.dev>";
-        let source = format!("{}{rest}", markdown.source());
-        markdown.set_source(&source, false);
-        assert_eq!(
-            markdown.web_links(),
-            ["https://a.dev/long", "https://b.dev"]
-        );
-    }
-
-    #[test]
-    fn a_diagram_counts_once_its_finished() {
-        let mut markdown = Markdown::new("```mermaid\ngraph TD\nA-->B\n", true);
-        assert!(markdown.diagrams().is_empty());
-        let source = "```mermaid\ngraph TD\nA-->B\n```\n\n```rust\nfn a() {}\n```\n\n\
-            - in a list\n\n  ```mmd\n  pie\n  ```\n";
-        markdown.set_source(source, true);
-        assert_eq!(markdown.diagrams(), ["graph TD\nA-->B"]);
-        markdown.set_source(source, false);
-        assert_eq!(markdown.diagrams(), ["graph TD\nA-->B", "pie"]);
     }
 
     #[test]

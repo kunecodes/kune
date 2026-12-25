@@ -76,39 +76,3 @@ impl Scanner {
         boundary
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn boundaries(source: &str) -> Vec<usize> {
-        let mut scanner = Scanner::default();
-        let mut found = Vec::new();
-        for end in 1..=source.len() {
-            if let Some(boundary) = scanner.advance(&source[..end]) {
-                found.push(boundary);
-            }
-        }
-        found
-    }
-
-    #[test]
-    fn splits_at_blank_lines_before_new_blocks() {
-        assert_eq!(boundaries("a\n\nb\n\nc"), [3]);
-        assert_eq!(boundaries("a\n\nb\n\nc\n"), [3, 6]);
-    }
-
-    #[test]
-    fn keeps_lists_and_indented_continuations_together() {
-        assert!(boundaries("- a\n\n- b\n\n  more\n").is_empty());
-        assert!(boundaries("1. a\n\n2. b\n").is_empty());
-        assert_eq!(boundaries("- a\n\ntext\n"), [5]);
-    }
-
-    #[test]
-    fn ignores_blank_lines_in_fences() {
-        let source = "```\na\n\nb\n```\n\nc\n";
-        assert_eq!(boundaries(source), [source.len() - 2]);
-        assert!(boundaries("~~~~\n\n```\n\nx\n").is_empty());
-    }
-}

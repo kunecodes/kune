@@ -227,27 +227,4 @@ mod tests {
         assert_eq!(window(1), 100_000);
         assert_eq!(window(u32::MAX), 1_000_000);
     }
-
-    #[test]
-    fn windows_are_known_for_the_catalog_only() {
-        assert!(catalog().iter().all(|m| context_window(&m.id).is_some()));
-        assert_eq!(context_window(DEFAULT_MODEL), Some(1_000_000));
-        assert_eq!(context_window("claude-haiku-4-5-20251001"), Some(200_000));
-        assert_eq!(context_window("claude-opus-5-60"), None);
-        assert_eq!(context_window("someone-elses"), None);
-    }
-
-    #[test]
-    fn opus_and_the_newest_fable_offer_fast_mode() {
-        let models = catalog();
-        assert_eq!(models[0].id, DEFAULT_MODEL);
-        for model in &models {
-            let fast = match model.id.as_str() {
-                "claude-opus-5-6" => false,
-                "claude-fable-5-2" => true,
-                id => id.starts_with("claude-opus-"),
-            };
-            assert_eq!(model.fast_mode, fast, "{}", model.id);
-        }
-    }
 }

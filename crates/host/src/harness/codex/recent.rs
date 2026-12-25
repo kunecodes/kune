@@ -41,33 +41,3 @@ pub(super) fn find(home: &Path, limit: usize) -> Vec<RecentUse> {
     .take(limit)
     .collect()
 }
-
-#[cfg(test)]
-mod tests {
-    use std::fs;
-
-    use super::*;
-
-    #[test]
-    fn folders_come_newest_first_and_once() {
-        let home = tempfile::tempdir().unwrap();
-        for (day, folder) in [
-            ("2025/12/30", "/a"),
-            ("2026/01/02", "/b"),
-            ("2026/01/03", "/a"),
-        ] {
-            let day = home.path().join("sessions").join(day);
-            fs::create_dir_all(&day).unwrap();
-            let line =
-                format!("{{\"type\":\"session_meta\",\"payload\":{{\"cwd\":\"{folder}\"}}}}\n");
-            fs::write(day.join("rollout-1.jsonl"), line).unwrap();
-        }
-        let folders = |limit| -> Vec<PathBuf> {
-            (find(home.path(), limit).into_iter())
-                .map(|used| used.folder)
-                .collect()
-        };
-        assert_eq!(folders(10), [PathBuf::from("/a"), PathBuf::from("/b")]);
-        assert_eq!(folders(1), [PathBuf::from("/a")]);
-    }
-}

@@ -279,4 +279,4 @@ Inside: `Segment` is one text of this frame, `State` the range, `Mode` whether i
 
 ## Tests
 
-`cargo test -p ui`. Beside the code, for selection, text input, toasts, placement, menus, keycaps and more. A test that renders needs the theme set first: `cx.set_global(theme::Theme::dark())`. `Presence`, `Rows` and `AnimatedHeight` run on real time, not on the test clock: a test steps them with `Window::simulate_next_frame`, or sets reduce motion.
+`cargo test -p ui`. Beside the code, for selection, text input, toasts, placement, rows and icons. A test that renders needs the theme set first: `cx.set_global(theme::Theme::dark())`. `Presence`, `Rows` and `AnimatedHeight` run on real time, not on the test clock: a test steps them with `Window::simulate_next_frame`, or sets reduce motion.

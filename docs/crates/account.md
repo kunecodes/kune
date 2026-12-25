@@ -30,4 +30,4 @@ The optional Kune account on this device: browser sign-in to the [server](../ser
 - `SignIn` and `SignOut` are deliberately not keymap commands.
 - Server: `KUNE_SERVER_URL`, else `localhost:8787` in debug and `https://api.kune.codes` in release.
 
-`cargo test -p account` covers the API, callback, PKCE and store. The `Account` entity itself has no tests.
+`cargo test -p account` covers the callback, PKCE and store. The `Account` entity itself has no tests.

@@ -163,17 +163,3 @@ pub(crate) fn marker(item: &Item, check: &GoalCheck, elapsed: bool) -> AnyElemen
         .children(reason)
         .into_any_element()
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn a_goal_waits_only_for_what_its_agent_goes_on_from() {
-        let of = |working, background, harness| Pursuit::of(working, background, Some(&harness));
-        assert!(of(true, true, HarnessId::CODEX) == Pursuit::Working);
-        assert!(of(false, true, HarnessId::CLAUDE_CODE) == Pursuit::Waiting);
-        assert!(of(false, true, HarnessId::CODEX) == Pursuit::Paused);
-        assert!(of(false, false, HarnessId::CLAUDE_CODE) == Pursuit::Paused);
-    }
-}

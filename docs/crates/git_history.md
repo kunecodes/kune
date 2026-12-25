@@ -54,4 +54,4 @@ Two tabs in the right sidebar of [`app_shell`](app_shell.md). History: a reposit
 
 ## Tests
 
-`cargo test -p git_history`: `src/tests.rs` lists, searches and opens commits of a real `Host` and repository, and needs `git` on `PATH`. `src/tests/changes.rs` does the same for the Changes tab, with turns of a `FakeHarness`. The lanes, the links and the order of branches are tested where they are.
+`cargo test -p git_history`: `src/tests.rs` lists, searches and opens commits of a real `Host` and repository, and needs `git` on `PATH`. `src/tests/changes.rs` does the same for the Changes tab, with turns of a `FakeHarness`. The lanes are tested in `graph.rs`.

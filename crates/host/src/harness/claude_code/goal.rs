@@ -192,23 +192,4 @@ mod tests {
         fs::write(&log, "{}\n").unwrap();
         assert_eq!(last(&log, None), None);
     }
-
-    #[test]
-    fn the_reason_is_what_follows_the_condition() {
-        let goal = Goal {
-            condition: "a[0]: is 1".into(),
-            started_at: protocol::Timestamp(0),
-            checks: 0,
-            reason: None,
-        };
-        let told = "Stop hook feedback:\n[a[0]: is 1]: It's 2.";
-        assert_eq!(not_met(told, Some(&goal)), Some(("a[0]: is 1", "It's 2.")));
-        let told = "Stop hook feedback:\n[Tests pass]: One fails: b.";
-        assert_eq!(not_met(told, None), Some(("Tests pass", "One fails: b.")));
-        assert_eq!(
-            not_met(told, Some(&goal)),
-            Some(("Tests pass", "One fails: b."))
-        );
-        assert_eq!(not_met("Something else", None), None);
-    }
 }

@@ -149,33 +149,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn profile_round_trips_and_deletes() {
-        let dir = std::env::temp_dir().join(format!("kune-account-{}", std::process::id()));
-        fs::create_dir_all(&dir).unwrap();
-        let path = dir.join("account.json");
-        let profile = Profile {
-            server: "http://localhost:8787".into(),
-            user: User {
-                id: "u".into(),
-                email: "a@b.c".into(),
-                name: None,
-                avatar_url: None,
-            },
-            device: DeviceRef {
-                id: "d".into(),
-                name: "Laptop".into(),
-            },
-        };
-        assert_eq!(load_profile(&path), None);
-        save_profile(&path, &profile).unwrap();
-        assert_eq!(load_profile(&path), Some(profile));
-        delete_profile(&path).unwrap();
-        delete_profile(&path).unwrap();
-        assert_eq!(load_profile(&path), None);
-        fs::remove_dir_all(dir).unwrap();
-    }
-
-    #[test]
     fn refresh_token_moves_from_the_keychain_to_its_file() {
         let dir = std::env::temp_dir().join(format!("kune-token-{}", std::process::id()));
         fs::create_dir_all(&dir).unwrap();

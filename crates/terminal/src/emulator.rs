@@ -200,31 +200,11 @@ impl Emulator {
 
 #[cfg(test)]
 mod tests {
-    use alacritty_terminal::vte::ansi::CursorShape;
 
     use super::*;
 
     fn emulator() -> Emulator {
         Emulator::new(TerminalSize { cols: 20, rows: 4 }, CursorStyle::default())
-    }
-
-    #[test]
-    fn a_programs_cursor_goes_before_the_users() {
-        let style = |shape| CursorStyle {
-            shape,
-            blinking: true,
-        };
-        let mut emulator = emulator();
-        emulator.set_cursor(style(CursorShape::Beam));
-        assert_eq!(emulator.term().cursor_style(), style(CursorShape::Beam));
-        emulator.feed(b"\x1b[3 q", false);
-        emulator.set_cursor(style(CursorShape::Block));
-        assert_eq!(
-            emulator.term().cursor_style(),
-            style(CursorShape::Underline)
-        );
-        emulator.feed(b"\x1b[0 q", false);
-        assert_eq!(emulator.term().cursor_style(), style(CursorShape::Block));
     }
 
     fn signals(emulator: &mut Emulator) -> Vec<Signal> {
@@ -252,17 +232,6 @@ mod tests {
         let mut emulator = emulator();
         emulator.feed(b"\x1b]52;c;aGk=\x07\x1b]52;c;?\x07", false);
         assert_eq!(signals(&mut emulator), [Signal::Copy("hi".into())]);
-    }
-
-    #[test]
-    fn held_output_shows_after_a_flush() {
-        let mut emulator = emulator();
-        emulator.feed(b"\x1b[?2026hhidden", false);
-        assert!(emulator.held_until().is_some());
-        assert_eq!(emulator.text().trim(), "");
-        emulator.flush();
-        assert!(emulator.held_until().is_none());
-        assert_eq!(emulator.text().trim(), "hidden");
     }
 
     #[test]

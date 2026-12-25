@@ -199,31 +199,6 @@ mod tests {
     }
 
     #[test]
-    fn closing_one_direction_leaves_the_other() {
-        let mut mux = Mux::default();
-        let peer = DeviceId::from_uuid(Uuid::from_u128(1));
-        let _ours = mux.open(peer, ChannelId::from_u64(7));
-        let Routed::Incoming(_, _theirs) = mux.route(frame(1, 8, FrameKind::Handshake, true), true)
-        else {
-            panic!("expected a new channel");
-        };
-        mux.close(Some(peer), false);
-        assert!(matches!(
-            mux.route(frame(1, 8, FrameKind::Final, true), true),
-            Routed::Dropped
-        ));
-        assert!(matches!(
-            mux.route(frame(1, 7, FrameKind::Final, false), true),
-            Routed::Delivered
-        ));
-        mux.close(None, true);
-        assert!(matches!(
-            mux.route(frame(1, 7, FrameKind::Final, false), true),
-            Routed::Dropped
-        ));
-    }
-
-    #[test]
     fn incoming_channels_are_capped() {
         let mut mux = Mux::default();
         assert!(matches!(

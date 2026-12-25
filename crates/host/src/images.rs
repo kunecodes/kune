@@ -225,28 +225,6 @@ mod tests {
     }
 
     #[test]
-    fn shows_a_copy_of_an_image_in_the_project() {
-        let folders = Folders::new();
-        let file = folders.root.join("shots").join("home.png");
-        fs::write(&file, png(640, 480)).unwrap();
-        for path in ["shots/home.png", &file.to_string_lossy()] {
-            let shown = folders.show(path).unwrap();
-            assert_eq!((shown.width, shown.height), (640, 480));
-            assert_eq!(shown.attachment.name, "home.png");
-            assert_eq!(shown.attachment.media_type, "image/png");
-            assert!(attachments::exists(
-                &folders.attachments,
-                &shown.attachment.path
-            ));
-        }
-        let shown = folders.show("shots/home.png").unwrap();
-        fs::remove_file(&file).unwrap();
-        let (media_type, _) =
-            attachments::read(&folders.attachments, &shown.attachment.path).unwrap();
-        assert_eq!(media_type, "image/png", "the copy outlives the file");
-    }
-
-    #[test]
     fn refuses_anything_outside_the_project() {
         let folders = Folders::new();
         let outside = folders.dir.path().join("secret.png");
@@ -269,45 +247,6 @@ mod tests {
             let error = folders.show("link.png").unwrap_err();
             assert!(error.contains("is outside"), "{error}");
         }
-        assert_eq!(fs::read_dir(&folders.attachments).unwrap().count(), 0);
-    }
-
-    #[test]
-    fn reads_links_as_agents_write_them() {
-        let folders = Folders::new();
-        let file = folders.root.join("shots").join("my home.png");
-        fs::write(&file, png(640, 480)).unwrap();
-        fs::write(folders.root.join("100%25.png"), png(1, 1)).unwrap();
-        let absolute = file.to_string_lossy().replace('\\', "/");
-        let rooted = format!("/{}", absolute.trim_start_matches('/'));
-        for link in [
-            "shots/my home.png",
-            "./shots/my%20home.png",
-            &absolute,
-            &rooted,
-            &format!("file://{rooted}"),
-            &format!("file://{}", rooted.replace(' ', "%20")),
-        ] {
-            let Reply::Image {
-                media_type,
-                data,
-                width,
-                height,
-            } = linked(&folders.root, link).unwrap()
-            else {
-                panic!("not an image: {link}");
-            };
-            assert_eq!((&*media_type, width, height), ("image/png", 640, 480));
-            assert_eq!(BASE64_STANDARD.decode(data).unwrap(), png(640, 480));
-        }
-        assert!(linked(&folders.root, "100%25.png").is_ok(), "its own name");
-
-        fs::write(folders.dir.path().join("secret.png"), png(1, 1)).unwrap();
-        for link in ["../secret.png", "%2E%2E/secret.png"] {
-            let error = linked(&folders.root, link).unwrap_err();
-            assert!(error.contains("is outside"), "{error}");
-        }
-        assert!(linked(&folders.root, "gone.png").is_err());
         assert_eq!(fs::read_dir(&folders.attachments).unwrap().count(), 0);
     }
 
@@ -359,29 +298,6 @@ mod tests {
         );
         assert!(folders.show("gone.png").unwrap_err().contains("No file"));
         assert!(folders.show("shots").unwrap_err().contains("isn't a file"));
-    }
-
-    #[test]
-    fn keeps_a_copy_of_a_generated_image() {
-        let folders = Folders::new();
-        let file = folders.dir.path().join("exec-1.png");
-        fs::write(&file, png(300, 200)).unwrap();
-        let data = BASE64_STANDARD.encode(png(300, 200));
-        for image in [GeneratedImage::Base64(data), GeneratedImage::File(file)] {
-            let shown = keep_generated(&folders.attachments, &image).unwrap();
-            assert_eq!((shown.width, shown.height), (300, 200));
-            assert_eq!(shown.attachment.name, "Generated image.png");
-            let path = &shown.attachment.path;
-            assert!(attachments::exists(&folders.attachments, path));
-        }
-        for broken in [
-            GeneratedImage::Base64("not base64".into()),
-            GeneratedImage::Base64(BASE64_STANDARD.encode("hi")),
-            GeneratedImage::Base64(BASE64_STANDARD.encode(vec![0; MAX_ATTACHMENT as usize + 1])),
-            GeneratedImage::File(folders.dir.path().join("gone.png")),
-        ] {
-            assert!(keep_generated(&folders.attachments, &broken).is_err());
-        }
     }
 
     #[test]

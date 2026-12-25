@@ -32,7 +32,6 @@ futures.workspace = true
 gpui = { workspace = true, features = ["test-support"] }
 host = { path = "../host" }
 identity = { path = "../identity" }
-link_preview = { path = "../link_preview", features = ["test-support"] }
 settings = { path = "../settings", features = ["test-support"] }
 tempfile.workspace = true
 tokio = { workspace = true, features = ["sync"] }

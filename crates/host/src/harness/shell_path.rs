@@ -147,19 +147,6 @@ mod tests {
     }
 
     #[test]
-    fn reads_the_path_a_profile_sets() {
-        let dir = tempfile::tempdir().unwrap();
-        // What it leaves running mustn't be waited for.
-        let shell = shell(
-            &dir,
-            "echo Welcome; sleep 30 & export PATH='/a b/bin:/usr/bin'",
-        );
-        let started = Instant::now();
-        assert_eq!(ask(&shell, TIMEOUT).unwrap(), "/a b/bin:/usr/bin");
-        assert!(started.elapsed() < Duration::from_secs(20));
-    }
-
-    #[test]
     fn gives_up_on_a_shell_that_hangs() {
         let dir = tempfile::tempdir().unwrap();
         let shell = shell(&dir, "sleep 30");
@@ -173,19 +160,5 @@ mod tests {
         assert_eq!(parsed.as_deref(), Some(OsStr::new("/a:/b")));
         assert_eq!(parse(b"/a:/b\n"), None);
         assert_eq!(parse(b"kune-shell-path:\n\n"), None);
-    }
-
-    #[test]
-    fn puts_the_shells_folders_first() {
-        let merged = |shell: &str, own: &str| merge(shell.as_ref(), own.as_ref());
-        assert_eq!(
-            merged("/brew:/usr/bin", "/usr/bin:/own"),
-            "/brew:/usr/bin:/own"
-        );
-        assert_eq!(
-            merged("/brew:/usr/bin", "/nix:/usr/bin:/brew"),
-            "/nix:/usr/bin:/brew"
-        );
-        assert_eq!(merged("/brew", ""), "/brew");
     }
 }

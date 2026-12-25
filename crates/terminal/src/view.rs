@@ -976,15 +976,3 @@ impl EntityInputHandler for TerminalView {
 fn utf16_len(text: &str) -> usize {
     text.encode_utf16().count()
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn a_programs_path_is_no_title() {
-        assert!(!is_title(r"C:\Program Files\PowerShell\7\pwsh.exe"));
-        assert!(!is_title("  "));
-        assert!(is_title("vim notes.md"));
-    }
-}

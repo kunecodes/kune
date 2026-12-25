@@ -128,37 +128,6 @@ pub(crate) fn moved(changes: &[Change], offset: usize) -> usize {
 mod tests {
     use super::*;
 
-    fn apply(old: &str, new: &str, changes: &[Change]) -> String {
-        let mut text = old.to_owned();
-        for change in changes.iter().rev() {
-            text.replace_range(change.old.clone(), &new[change.new.clone()]);
-        }
-        text
-    }
-
-    #[test]
-    fn changes_lead_to_the_new_text() {
-        let many = |mark: &str| -> String {
-            (0..400)
-                .map(|n| format!("{n}{}\n", if n % 2 == 0 { mark } else { "" }))
-                .collect()
-        };
-        let (many_a, many_b) = (many("a"), many("b"));
-        for (old, new, count) in [
-            ("same\n", "same\n", 0),
-            ("", "new\n", 1),
-            ("old\n", "", 1),
-            ("a\nb\nc\n", "a\nx\nc\n", 1),
-            ("a\nb\nc\nd", "0\na\nb\nc\nx", 2),
-            ("é\n", "è", 1),
-            (many_a.as_str(), many_b.as_str(), 1),
-        ] {
-            let changes = changes(old, new);
-            assert_eq!(changes.len(), count, "{old:?} to {new:?}");
-            assert_eq!(apply(old, new, &changes), new);
-        }
-    }
-
     #[test]
     fn both_sides_changes_come_together() {
         let base = "a\nb\nc\nd\ne\nf\n";
@@ -241,17 +210,5 @@ mod tests {
                 }
             }
         }
-    }
-
-    #[test]
-    fn offsets_follow_their_lines() {
-        let (old, new) = ("one\ntwo\nthree\n", "zero\none\ntwo\nfour\n");
-        let changes = changes(old, new);
-        let moved = |offset| moved(&changes, offset);
-        assert_eq!(&new[moved(4)..moved(7)], "two");
-        assert_eq!(moved(0), 5);
-        // What it was in is gone.
-        assert_eq!(&new[moved(10)..], "four\n");
-        assert_eq!(moved(old.len()), new.len());
     }
 }

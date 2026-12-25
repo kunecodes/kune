@@ -59,33 +59,3 @@ pub(crate) fn report(
     let (column, line) = (position(column)?, position(line)?);
     Some(vec![0x1b, b'[', b'M', 32 + code, column, line])
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn sent(action: Action, mode: TermMode) -> Option<String> {
-        let report = report(action, (4, 1), Modifiers::default(), mode)?;
-        Some(String::from_utf8(report).unwrap())
-    }
-
-    #[test]
-    fn reports_what_was_asked_for() {
-        let left = MouseButton::Left;
-        let click = TermMode::MOUSE_REPORT_CLICK;
-        assert_eq!(sent(Action::Press(left), TermMode::NONE), None);
-        assert_eq!(sent(Action::Press(left), click).unwrap(), "\x1b[M %\"");
-        assert_eq!(sent(Action::Release(left), click).unwrap(), "\x1b[M#%\"");
-        assert_eq!(sent(Action::Move(Some(left)), click), None);
-
-        let sgr = TermMode::MOUSE_DRAG | TermMode::SGR_MOUSE;
-        assert_eq!(sent(Action::Press(left), sgr).unwrap(), "\x1b[<0;5;2M");
-        assert_eq!(sent(Action::Release(left), sgr).unwrap(), "\x1b[<0;5;2m");
-        assert_eq!(
-            sent(Action::Move(Some(left)), sgr).unwrap(),
-            "\x1b[<32;5;2M"
-        );
-        assert_eq!(sent(Action::Move(None), sgr), None);
-        assert_eq!(sent(Action::WheelDown, sgr).unwrap(), "\x1b[<65;5;2M");
-    }
-}

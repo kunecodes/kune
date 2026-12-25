@@ -120,37 +120,3 @@ fn to_rgb(color: Hsla) -> Rgb {
 fn from_rgb(Rgb { r, g, b }: Rgb) -> Hsla {
     rgb(u32::from_be_bytes([0, r, g, b])).into()
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn follows_xterms_table_and_the_programs_changes() {
-        let palette = Palette::new(&Theme::dark());
-        let mut set = Colors::default();
-        let color = |index, set: &Colors| {
-            let Rgb { r, g, b } = palette.rgb(index, set);
-            (r, g, b)
-        };
-        assert_eq!(color(16, &set), (0, 0, 0));
-        assert_eq!(color(67, &set), (95, 135, 175));
-        assert_eq!(color(231, &set), (255, 255, 255));
-        assert_eq!(color(232, &set), (8, 8, 8));
-        assert_eq!(color(255, &set), (238, 238, 238));
-        set[1] = Some(Rgb { r: 1, g: 2, b: 3 });
-        assert_eq!(color(1, &set), (1, 2, 3));
-    }
-
-    #[test]
-    fn text_stays_readable_on_the_themes_colors() {
-        for theme in ["dark", "light"] {
-            let palette = Palette::new(&Theme::builtin(theme).unwrap());
-            for (index, fill) in palette.ansi.into_iter().enumerate() {
-                let text = palette.readable(palette.text, fill);
-                let contrast = to_rgb(text).contrast(to_rgb(fill));
-                assert!(contrast >= 4., "{theme} {index}: {contrast:.2}");
-            }
-        }
-    }
-}

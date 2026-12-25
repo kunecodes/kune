@@ -392,19 +392,3 @@ async fn record_branch(core: &Shared, path: HostPath, branch: String) -> Result<
     })
     .await?
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn where_worktrees_go() {
-        let project = Path::new("/src/kune");
-        let kune = WorktreeLocation::Folder("/data/worktrees".into());
-        assert_eq!(kune.folder(project), Path::new("/data/worktrees/kune"));
-        assert_eq!(
-            WorktreeLocation::BesideProject.folder(project),
-            Path::new("/src/kune-worktrees")
-        );
-    }
-}

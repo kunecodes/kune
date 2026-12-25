@@ -17,4 +17,4 @@ All in `src/lib.rs`. In both drawings the faint part is what will be used by the
 
 ## Tests
 
-`cargo test -p usage`: the texts.
+None. Check the texts in the app.

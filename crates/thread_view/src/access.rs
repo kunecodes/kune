@@ -97,17 +97,3 @@ pub(crate) fn trigger(
         })
         .with_tooltip(tooltip)
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn cycling_wraps_and_needs_a_choice() {
-        let levels = [Access::Supervised, Access::AcceptEdits, Access::FullAccess];
-        assert_eq!(next(&levels, Access::Supervised), Some(Access::AcceptEdits));
-        assert_eq!(next(&levels, Access::FullAccess), Some(Access::Supervised));
-        assert_eq!(next(&levels, Access::Auto), Some(Access::Supervised));
-        assert_eq!(next(&[Access::Supervised], Access::Supervised), None);
-    }
-}

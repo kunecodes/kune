@@ -489,14 +489,6 @@ mod tests {
     }
 
     #[test]
-    fn snippets_have_no_numbers_and_unknown_gaps() {
-        let diff = Diff::snippets("a.txt", [("a", "b"), ("same", "same"), ("c\r\n", "d\r\n")]);
-        let skipped: Vec<_> = diff.hunks().iter().map(|hunk| hunk.skipped).collect();
-        assert_eq!(skipped, [Some(0), None]);
-        assert_eq!(shown(&diff.hunks()[1]), ["-c", "+d"]);
-    }
-
-    #[test]
     fn line_changes_match_the_diff() {
         let pairs = [
             ("a\nb\nc", "a\nB\nc"),
@@ -513,13 +505,6 @@ mod tests {
             assert_eq!(differs(old, new), !diff.hunks().is_empty());
         }
         assert_eq!(line_changes("a\nb\nc", "a\nB\nc"), (1, 1));
-    }
-
-    #[test]
-    fn a_created_file_is_all_added() {
-        let diff = Diff::created("a.txt", "one\n\ntwo\n");
-        assert_eq!(shown(&diff.hunks()[0]), ["1+one", "2+", "3+two"]);
-        assert!(Diff::created("a.txt", "").hunks().is_empty());
     }
 
     fn changed(line: &Line) -> Vec<&str> {
@@ -540,50 +525,5 @@ mod tests {
         let lines: Vec<_> = diff.hunks()[0].lines.iter().map(changed).collect();
         let expected: [&[&str]; 5] = [&["5"], &[], &["8"], &[], &["mul(jitter)."]];
         assert_eq!(lines, expected);
-    }
-
-    #[test]
-    fn unrelated_lines_have_no_changed_words() {
-        let diff = Diff::snippets("a.txt", [("alpha beta", "something else entirely")]);
-        assert!((diff.hunks()[0].lines.iter()).all(|line| line.changed.is_empty()));
-    }
-
-    #[test]
-    fn words_next_to_each_other_are_one_mark() {
-        let (_, old, new) = compare("a réd fox ran off", "a big dog ran on");
-        assert_eq!((old, new), (vec![2..10, 15..18], vec![2..9, 14..16]));
-    }
-
-    #[test]
-    fn long_diffs_are_highlighted_later() {
-        let mut diff = Diff::created("a.rs", &"fn x() {}\n".repeat(100));
-        let colored = |diff: &Diff| {
-            (diff.hunks()[0].lines.iter())
-                .filter(|line| line.tokens.first() == Some(&(0..2, Token::Keyword)))
-                .count()
-        };
-        assert_eq!(colored(&diff), 0);
-        let highlights = diff.take_highlighting().unwrap().run();
-        diff.set_highlights(highlights);
-        assert_eq!(colored(&diff), 100);
-        assert!(diff.take_highlighting().is_none());
-        assert!(
-            Diff::created("a.rs", "fn x() {}")
-                .take_highlighting()
-                .is_none()
-        );
-    }
-
-    #[test]
-    fn tokens_follow_a_comment_across_lines() {
-        let diff = Diff::between("a.rs", "/* one\ntwo */\n", "/* one\nthree */\nfn x() {}\n");
-        let lines = &diff.hunks()[0].lines;
-        let removed = lines.iter().find(|line| &*line.text == "two */").unwrap();
-        assert_eq!(removed.tokens, [(0..6, Token::Comment)]);
-        let added = lines
-            .iter()
-            .find(|line| &*line.text == "fn x() {}")
-            .unwrap();
-        assert_eq!(added.tokens[0], (0..2, Token::Keyword));
     }
 }

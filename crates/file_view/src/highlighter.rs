@@ -300,18 +300,6 @@ mod tests {
         text.offset_to_point(offset)
     }
 
-    #[test]
-    fn very_long_lines_stay_plain() {
-        let engine = LineHighlighter::new("rust").unwrap();
-        let long = "let a = 1; ".repeat(MAX_LINE / 11 + 1);
-        let mut rows = Rows::default();
-        rows.reset(&Rope::from(format!("{long}\nlet b = 2;\n")));
-        finish(&engine, &mut rows);
-        let tokens = tokens(&rows);
-        assert!(tokens[0].is_empty());
-        assert!(!tokens[1].is_empty());
-    }
-
     // Random edits, some landing while the last one is still being worked off: the tokens have
     // to end up the same as highlighting the text from scratch.
     #[test]

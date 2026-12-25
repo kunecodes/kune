@@ -32,4 +32,4 @@ One search over chats, projects and the registered [`keymap`](keymap.md) command
 
 ## Tests
 
-`cargo test -p command_palette`: `src/tests.rs` runs the palette in a window with a real host, `matching.rs` tests the scores.
+`cargo test -p command_palette`: `src/tests.rs` runs the palette in a window with a real host.

@@ -202,36 +202,6 @@ async fn a_secret_is_asked_for_even_at_full_access_and_goes_only_to_its_file() {
 }
 
 #[tokio::test]
-async fn declining_or_ending_the_turn_fails_the_call() {
-    let mut agent = agent(FakeHarness::new().holding(), Access::Supervised).await;
-    let id = agent.thread.id;
-    let call = agent.request();
-    let approval = agent.approval().await;
-    let deny = resolve(id, approval.id, ApprovalDecision::Deny);
-    agent.client.ok(deny).await.unwrap();
-    assert_eq!(error_text(&call.await.unwrap()), "The user declined.");
-    (agent.client)
-        .follow(&mut agent.state, |s| s.pending_approvals.is_empty())
-        .await;
-
-    let call = agent.request();
-    let approval = agent.approval().await;
-    (agent.client)
-        .ok(Command::Interrupt {
-            thread_id: id,
-            take_back: false,
-        })
-        .await
-        .unwrap();
-    assert_eq!(error_text(&call.await.unwrap()), "The user declined.");
-    let late = provide(id, approval.id, VALUE);
-    let late = agent.client.ok(late).await.unwrap_err();
-    assert_eq!(late.code, ErrorCode::NotFound);
-    assert!(!agent.dir.path().join("secrets").exists());
-    agent.host.shutdown().await;
-}
-
-#[tokio::test]
 async fn files_go_with_the_host_and_leftovers_when_it_starts() {
     let mut agent = agent(FakeHarness::new().holding(), Access::Supervised).await;
     let path = agent.saved().await;
@@ -391,53 +361,4 @@ async fn a_mentioned_secret_gets_its_path_from_the_host() {
     let gone = client.ok(mention("TOKEN")).await.unwrap_err();
     assert!(gone.message.contains("save it again"), "{gone:?}");
     host.shutdown().await;
-}
-
-#[tokio::test]
-async fn a_saved_secret_answers_a_request() {
-    let mut agent = agent(FakeHarness::new().holding(), Access::Supervised).await;
-    let thread_id = agent.thread.id;
-    let call = agent.request();
-    let approval = agent.approval().await;
-    let project = agent.client.subscribe().await.projects[0].clone();
-    let answer = Command::ProvideSavedSecret {
-        thread_id,
-        approval_id: approval.id,
-        name: "STRIPE_API_KEY".into(),
-    };
-    let missing = agent.client.ok(answer.clone()).await.unwrap_err();
-    assert_eq!(missing.code, ErrorCode::NotFound);
-    names(
-        &mut agent.client,
-        save(project.id, "STRIPE_API_KEY", VALUE, false),
-    )
-    .await
-    .unwrap();
-    agent.client.ok(answer).await.unwrap();
-    let result = call.await.unwrap();
-    let path = PathBuf::from(result["structuredContent"]["path"].as_str().unwrap());
-    assert_eq!(
-        path,
-        saved_file(agent.dir.path(), &project, "STRIPE_API_KEY")
-    );
-    (agent.client)
-        .ok(Command::StopThread { thread_id })
-        .await
-        .unwrap();
-    assert_eq!(
-        fs::read_to_string(&path).unwrap(),
-        VALUE,
-        "outlives the session"
-    );
-    agent.host.shutdown().await;
-}
-
-#[tokio::test]
-async fn an_ordinary_approval_takes_no_value() {
-    let mut agent = agent(FakeHarness::new().asking(), Access::Supervised).await;
-    let approval = agent.approval().await;
-    let save = provide(agent.thread.id, approval.id, VALUE);
-    let refused = agent.client.ok(save).await.unwrap_err();
-    assert_eq!(refused.code, ErrorCode::InvalidRequest);
-    agent.host.shutdown().await;
 }

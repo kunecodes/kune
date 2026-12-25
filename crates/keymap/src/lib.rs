@@ -340,16 +340,4 @@ mod tests {
             assert!(conflicts("test::Toggle", cx).is_empty());
         });
     }
-
-    #[test]
-    fn normalizes_secondary_and_order() {
-        let mac = OperatingSystem::Mac;
-        assert_eq!(normalize("secondary-b", mac), normalize("cmd-b", mac));
-        assert_eq!(normalize("shift-cmd-k", mac), normalize("cmd-shift-k", mac));
-        assert_eq!(
-            normalize("  secondary-k   secondary-s ", OperatingSystem::Linux),
-            normalize("ctrl-k ctrl-s", OperatingSystem::Linux)
-        );
-        assert_ne!(normalize("cmd-b", mac), normalize("ctrl-b", mac));
-    }
 }

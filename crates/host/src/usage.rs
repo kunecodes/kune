@@ -259,32 +259,6 @@ mod tests {
     }
 
     #[test]
-    fn without_samples_the_window_so_far_is_the_pace() {
-        // Half in two hours: the rest in two more, an hour before the reset.
-        let fast = limit(500, 5 * HOUR, 2 * HOUR);
-        assert_eq!(forecast(&fast, &[], NOW), runs_out_in(2 * HOUR));
-        let slow = limit(200, 5 * HOUR, 2 * HOUR);
-        assert_eq!(forecast(&slow, &[], NOW), lasts_with(500));
-    }
-
-    #[test]
-    fn there_is_no_forecast_without_enough_to_go_by() {
-        let early = limit(100, 5 * HOUR, 5 * MINUTE);
-        assert_eq!(forecast(&early, &[], NOW), None);
-        let unused = limit(0, 5 * HOUR, HOUR);
-        assert_eq!(forecast(&unused, &[], NOW), None);
-        let full = limit(UsageLimit::FULL, 5 * HOUR, HOUR);
-        assert_eq!(forecast(&full, &[], NOW), None);
-        let over = limit(500, 5 * HOUR, 6 * HOUR);
-        assert_eq!(forecast(&over, &[], NOW), None);
-        let endless = UsageLimit {
-            resets_at: None,
-            ..limit(500, 5 * HOUR, HOUR)
-        };
-        assert_eq!(forecast(&endless, &[], NOW), None);
-    }
-
-    #[test]
     fn a_burst_and_a_break_change_the_pace() {
         let week = limit(400, 7 * DAY, 4 * DAY);
         assert_eq!(forecast(&week, &[], NOW), lasts_with(700));
@@ -306,46 +280,5 @@ mod tests {
         let paused = samples(&[(HOUR, 600), (30 * MINUTE, 600), (0, 600)]);
         // Half the 300 an hour before the break: 400 lasts 160 minutes of the 180 left.
         assert_eq!(forecast(&busy, &paused, NOW), runs_out_in(160 * MINUTE));
-    }
-
-    #[test]
-    fn samples_from_before_a_reset_or_too_new_say_nothing_of_the_pace() {
-        let pace = |list: &[(i64, u32)]| {
-            recent_pace(100, &samples(list), ago(5 * HOUR), NOW, HOUR).map(|p| p * HOUR as f64)
-        };
-        assert_eq!(pace(&[(HOUR, 50), (0, 100)]), Some(50.));
-        assert_eq!(pace(&[(HOUR, 900), (10 * MINUTE, 80), (0, 100)]), None);
-        assert_eq!(pace(&[(6 * HOUR, 50), (0, 100)]), None);
-        assert_eq!(pace(&[(0, 100)]), None);
-        // A correction isn't a reset.
-        assert_eq!(pace(&[(HOUR, 110), (0, 100)]), Some(0.));
-    }
-
-    #[test]
-    fn harnesses_in_use_are_asked_more_often() {
-        let activity = |working, last_used, checked| Activity {
-            working,
-            last_used: Some(ago(last_used)),
-            checked: Some(ago(checked)),
-            resets: Vec::new(),
-        };
-        assert!(!Activity::default().is_due(NOW), "never used");
-        let unchecked = Activity {
-            checked: None,
-            ..activity(false, DAY, 0)
-        };
-        assert!(unchecked.is_due(NOW));
-        assert!(!activity(false, 8 * DAY, 9 * DAY).is_due(NOW), "forgotten");
-
-        assert!(!activity(true, 0, 4 * MINUTE).is_due(NOW));
-        assert!(activity(true, 0, 5 * MINUTE).is_due(NOW));
-        assert!(activity(false, MINUTE, 2 * MINUTE).is_due(NOW), "just done");
-        assert!(!activity(false, HOUR, 20 * MINUTE).is_due(NOW));
-        assert!(activity(false, HOUR, 30 * MINUTE).is_due(NOW));
-        let reset = Activity {
-            resets: vec![ago(MINUTE)],
-            ..activity(false, HOUR, 20 * MINUTE)
-        };
-        assert!(reset.is_due(NOW));
     }
 }

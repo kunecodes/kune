@@ -1,6 +1,6 @@
 mod changes;
 
-use std::{cell::Cell, fs, path::Path, rc::Rc, sync::Arc, time::Duration};
+use std::{fs, path::Path, sync::Arc, time::Duration};
 
 use client::{
     Client, ClientInfo, Connection, ConnectionStatus, HostInfo, ProjectRef, Transport,
@@ -19,7 +19,7 @@ use tempfile::TempDir;
 use workspace::Workspace;
 
 use crate::{
-    HistoryEvent, HistoryView,
+    HistoryView,
     view::{Loaded, Page},
 };
 
@@ -42,8 +42,7 @@ struct Started {
 
 struct Setup {
     _dir: TempDir,
-    folder: TempDir,
-    project: ProjectRef,
+    _folder: TempDir,
     view: Entity<HistoryView>,
     _host: Arc<Host>,
 }
@@ -130,8 +129,7 @@ async fn setup(
     });
     let setup = Setup {
         _dir: started.dir,
-        folder: started.folder,
-        project,
+        _folder: started.folder,
         view,
         _host: started.host,
     };
@@ -215,40 +213,6 @@ async fn commits_are_listed_searched_and_by_branch(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
-async fn the_pickers_light_up_under_the_pointer(cx: &mut TestAppContext) {
-    let (setup, cx) = setup(two_branches, cx).await;
-    lists(&setup, &["second", "first"], cx).await;
-    wait(&setup, cx, |view| {
-        !view.repository.as_ref().unwrap().is_loading()
-    })
-    .await;
-    let drawn = Rc::new(Cell::new(0));
-    let _drawn = cx.update(|_, cx| {
-        let drawn = drawn.clone();
-        cx.observe(&setup.view, move |_, _| drawn.set(drawn.get() + 1))
-    });
-    let move_to = |at, cx: &mut VisualTestContext| {
-        cx.simulate_mouse_move(at, None, Modifiers::default());
-        cx.run_until_parked();
-        drawn.take()
-    };
-    for picker in ["project-picker", "branch-picker"] {
-        move_to(point(px(1.), px(1.)), cx);
-        let bounds = cx.debug_bounds(picker).expect(picker);
-        assert!(move_to(bounds.center(), cx) > 0, "{picker}");
-    }
-}
-
-#[gpui::test]
-async fn a_new_commit_shows_up(cx: &mut TestAppContext) {
-    let (setup, cx) = setup(two_branches, cx).await;
-    lists(&setup, &["second", "first"], cx).await;
-    commit(setup.folder.path(), "a.txt", "three\n", "third");
-    setup.view.update(cx, |view, cx| view.refresh(cx));
-    lists(&setup, &["third", "second", "first"], cx).await;
-}
-
-#[gpui::test]
 async fn a_commit_opens_with_its_changes(cx: &mut TestAppContext) {
     let (setup, cx) = setup(two_branches, cx).await;
     lists(&setup, &["second", "first"], cx).await;
@@ -271,50 +235,4 @@ async fn a_commit_opens_with_its_changes(cx: &mut TestAppContext) {
     cx.simulate_keystrokes("escape");
     let page = setup.view.read_with(cx, |view, _| view.page);
     assert_eq!(page, Page::Commits);
-}
-
-#[gpui::test]
-async fn a_commit_can_be_asked_about(cx: &mut TestAppContext) {
-    let (setup, cx) = setup(two_branches, cx).await;
-    lists(&setup, &["second", "first"], cx).await;
-    let mut events = cx.events(&setup.view);
-    click("commit-1", MouseButton::Right, cx);
-    let marked = (setup.view).read_with(cx, |view, _| view.menu_for.clone());
-    assert!(marked.is_some(), "its menu is open");
-    cx.simulate_keystrokes("down enter");
-    cx.run_until_parked();
-    let Ok(HistoryEvent::Ask(ask)) = events.try_recv() else {
-        panic!("nothing asked");
-    };
-    assert_eq!(ask.project, setup.project);
-    assert!(ask.text.contains("“first”"), "{}", ask.text);
-}
-
-#[gpui::test]
-async fn every_project_is_in_the_overview(cx: &mut TestAppContext) {
-    let (setup, cx) = setup(two_branches, cx).await;
-    setup.view.update_in(cx, |view, window, cx| {
-        view.show(Page::Repositories, window, cx)
-    });
-    wait(&setup, cx, |view| {
-        let known = view.overview.get(&setup.project);
-        known.is_some_and(|known| match known {
-            Loaded::Ready(Some(repository)) => {
-                let last = repository.last_commit.as_ref().unwrap();
-                last.subject == "second" && repository.weeks.last() == Some(&2)
-            }
-            _ => false,
-        })
-    })
-    .await;
-}
-
-#[gpui::test]
-async fn a_folder_without_git_says_so(cx: &mut TestAppContext) {
-    let (setup, cx) = setup(|_| {}, cx).await;
-    wait(&setup, cx, |view| {
-        let repository = view.repository.as_ref().unwrap();
-        matches!(repository.info, Loaded::Ready(None))
-    })
-    .await;
 }

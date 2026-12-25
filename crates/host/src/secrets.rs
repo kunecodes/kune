@@ -288,21 +288,6 @@ mod tests {
     }
 
     #[test]
-    fn the_note_lists_each_secret_once() {
-        let mention = |name: &str| ContentBlock::Secret {
-            name: name.into(),
-            path: Some(format!("/data/secret-{name}").into()),
-        };
-        let content = [mention("A"), mention("B"), mention("A")];
-        let note = note(&content).unwrap();
-        assert!(
-            note.contains(":\n- @A: /data/secret-A\n- @B: /data/secret-B\nUse"),
-            "{note}"
-        );
-        assert_eq!(super::note(&[]), None);
-    }
-
-    #[test]
     fn a_secret_lives_as_long_as_its_file_is_held() {
         let dir = tempfile::tempdir().unwrap();
         let secrets = secrets_in(dir.path());

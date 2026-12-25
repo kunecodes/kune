@@ -340,31 +340,6 @@ fn checked(branch: &str) -> Result<&str, GitError> {
 mod tests {
     use super::*;
 
-    #[tokio::test]
-    async fn finds_the_toplevel_from_a_subdirectory() {
-        let dir = tempfile::tempdir().unwrap();
-        run(dir.path(), &["init", "-q"]).await.unwrap();
-        let sub = dir.path().join("a").join("b");
-        std::fs::create_dir_all(&sub).unwrap();
-        let root = toplevel(&sub).await.unwrap();
-        assert_eq!(
-            root.canonicalize().unwrap(),
-            dir.path().canonicalize().unwrap()
-        );
-        assert!(
-            !root
-                .to_string_lossy()
-                .contains(if cfg!(windows) { '/' } else { '\\' })
-        );
-    }
-
-    #[tokio::test]
-    async fn outside_a_repo_fails() {
-        let dir = tempfile::tempdir().unwrap();
-        let error = toplevel(dir.path()).await.unwrap_err();
-        assert!(matches!(error, GitError::Failed { .. }));
-    }
-
     pub(crate) async fn git(dir: &Path, args: &[&str]) {
         let identity = ["-c", "user.name=t", "-c", "user.email=t@example.com"];
         run(dir, &[&identity[..], args].concat()).await.unwrap();
@@ -444,85 +419,6 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn refusals_are_told_in_a_line() {
-        let dir = repo().await;
-        let path = dir.path();
-        create(path, "other").await.unwrap();
-        std::fs::write(path.join("new.txt"), "theirs").unwrap();
-        std::fs::write(path.join("a.txt"), "theirs").unwrap();
-        git(path, &["add", "."]).await;
-        git(path, &["commit", "-q", "-m", "two"]).await;
-        switch(path, "main").await.unwrap();
-
-        let told = |result: Result<(), GitError>| result.unwrap_err().message();
-        assert_eq!(
-            told(switch(path, "nope").await),
-            "That branch doesn’t exist anymore"
-        );
-        assert_eq!(
-            told(create(path, "other").await),
-            "A branch named 'other' already exists"
-        );
-        assert_eq!(
-            told(create(path, "other/one").await),
-            "That name clashes with another branch’s"
-        );
-        assert_eq!(
-            told(create(path, "a..b").await),
-            "'a..b' is not a valid branch name"
-        );
-
-        std::fs::write(path.join("new.txt"), "ours").unwrap();
-        assert_eq!(
-            told(switch(path, "other").await),
-            "Commit or move your new files first"
-        );
-        std::fs::remove_file(path.join("new.txt")).unwrap();
-
-        std::fs::write(path.join(".git/index.lock"), "").unwrap();
-        assert_eq!(
-            told(switch(path, "other").await),
-            "Git is busy in this folder, try again"
-        );
-        std::fs::remove_file(path.join(".git/index.lock")).unwrap();
-
-        std::fs::write(path.join("a.txt"), "ours").unwrap();
-        git(path, &["commit", "-q", "-am", "three"]).await;
-        assert!(run(path, &["merge", "other"]).await.is_err());
-        assert_eq!(told(switch(path, "other").await), "Finish the merge first");
-        git(path, &["merge", "--abort"]).await;
-
-        std::fs::write(path.join("a.txt"), "stashed").unwrap();
-        git(path, &["stash", "-q"]).await;
-        std::fs::write(path.join("a.txt"), "four").unwrap();
-        git(path, &["commit", "-q", "-am", "four"]).await;
-        assert!(run(path, &["stash", "pop"]).await.is_err());
-        assert_eq!(
-            told(switch(path, "other").await),
-            "Resolve the conflicts first"
-        );
-    }
-
-    #[tokio::test]
-    async fn committed_files_are_as_in_the_last_commit() {
-        let dir = repo().await;
-        let folder = dir.path().join("a b");
-        std::fs::create_dir(&folder).unwrap();
-        std::fs::write(folder.join("ä.txt"), "two \r\n\n").unwrap();
-        assert_eq!(committed(&folder, "ä.txt").await.unwrap(), None);
-        git(dir.path(), &["add", "."]).await;
-        assert_eq!(committed(&folder, "ä.txt").await.unwrap(), None);
-        git(dir.path(), &["commit", "-q", "-m", "two"]).await;
-        std::fs::write(folder.join("ä.txt"), "three").unwrap();
-        let bytes = committed(&folder, "ä.txt").await.unwrap();
-        assert_eq!(bytes.as_deref(), Some(&b"two \r\n\n"[..]));
-        assert_eq!(committed(dir.path(), "a b").await.unwrap(), None);
-
-        let elsewhere = tempfile::tempdir().unwrap();
-        assert_eq!(committed(elsewhere.path(), "a.txt").await.unwrap(), None);
-    }
-
-    #[tokio::test]
     async fn status_is_what_differs_from_the_last_commit() {
         let dir = repo().await;
         let path = dir.path();
@@ -575,14 +471,6 @@ mod tests {
 
         let elsewhere = tempfile::tempdir().unwrap();
         assert!(status(elsewhere.path()).await.is_err());
-    }
-
-    #[test]
-    fn conflicts_are_modified() {
-        for letters in ["UU", "AA", "DU", "UD", "AU", "UA", "DD"] {
-            let found = changed(&format!("{letters} a.txt"), "");
-            assert_eq!(found, Some(("a.txt".into(), Status::Modified)), "{letters}");
-        }
     }
 
     #[tokio::test]

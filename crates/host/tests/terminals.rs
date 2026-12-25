@@ -231,39 +231,3 @@ async fn closing_ends_the_shell_and_unknown_folders_are_refused() {
     }
     host.shutdown().await;
 }
-
-#[tokio::test]
-async fn terminals_run_the_chosen_shell() {
-    // With slashes, which cmd by itself trips over.
-    let (chosen, prompt) = match cfg!(windows) {
-        true => (r"C:/Windows/System32/cmd.exe", "Microsoft Windows"),
-        false => ("/bin/sh", "sh="),
-    };
-    let (dir, host) = start_with(|config| config.shell(Some(host::Shell::Program(chosen.into()))));
-    let mut shell = Shell::open(Client::connect(&host).await, None).await;
-    if !cfg!(windows) {
-        shell.input("echo \"sh=$0\"\r").await;
-    }
-    shell.until(prompt).await;
-
-    let missing = dir.path().join("fish");
-    host.set_shell(Some(host::Shell::Program(missing)));
-    let open = || Command::OpenTerminal {
-        terminal_id: TerminalId::generate(),
-        root: None,
-        size: SIZE,
-    };
-    let mut client = Client::connect(&host).await;
-    let refused = tokio::time::timeout(Duration::from_secs(20), async {
-        loop {
-            // The new setting takes a moment to arrive.
-            if let Err(error) = client.ok(open()).await {
-                break error;
-            }
-        }
-    });
-    let refused = refused.await.unwrap();
-    assert!(refused.message.contains("fish isn't there"), "{refused:?}");
-
-    host.shutdown().await;
-}

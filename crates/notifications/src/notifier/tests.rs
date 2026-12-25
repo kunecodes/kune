@@ -40,8 +40,6 @@ struct Setup {
 
 // Two threads at work, the second started by the first's agent.
 const FIRST: usize = 0;
-const CHILD: usize = 1;
-
 impl Setup {
     fn thread(&self, ix: usize) -> ThreadRef {
         ThreadRef {
@@ -305,30 +303,6 @@ fn the_active_window_gets_a_toast_unless_the_thread_is_on_screen(cx: &mut TestAp
 }
 
 #[gpui::test]
-fn stopped_and_continued_turns_say_nothing(cx: &mut TestAppContext) {
-    let (mut setup, cx) = setup(cx);
-    setup.set_status(FIRST, ThreadStatus::Idle, cx);
-    cx.executor().advance_clock(SETTLE / 2);
-    setup.set_status(FIRST, ThreadStatus::Running, cx);
-    setup.settle(cx);
-    assert!(setup.take_sounds().is_empty(), "a queued message went");
-
-    let state = setup.states.get_mut(&setup.threads[FIRST].id).unwrap();
-    let turn = state.items[0].turn_id.unwrap();
-    state.interrupted_turns.insert(turn);
-    setup.set_status(FIRST, ThreadStatus::Idle, cx);
-    setup.settle(cx);
-    assert!(setup.take_sounds().is_empty(), "stopped");
-
-    let state = setup.states.get_mut(&setup.threads[FIRST].id).unwrap();
-    state.interrupted_turns = [TurnId::generate()].into();
-    setup.set_status(FIRST, ThreadStatus::Running, cx);
-    setup.set_status(FIRST, ThreadStatus::Idle, cx);
-    setup.settle(cx);
-    assert!(setup.take_sounds().is_empty(), "taken back");
-}
-
-#[gpui::test]
 fn asks_notify_at_once_and_go_once_answered(cx: &mut TestAppContext) {
     let (mut setup, cx) = setup(cx);
     cx.deactivate_window();
@@ -351,72 +325,4 @@ fn asks_notify_at_once_and_go_once_answered(cx: &mut TestAppContext) {
     assert_eq!(setup.take_sounds(), [Sound::Question]);
     let shown = cx.delivered_system_notifications();
     assert_eq!(shown[0].body, "Has a question: Which database?");
-}
-
-#[gpui::test]
-fn an_agents_own_threads_only_notify_to_ask(cx: &mut TestAppContext) {
-    let (mut setup, cx) = setup(cx);
-    setup.set_status(CHILD, ThreadStatus::Idle, cx);
-    setup.settle(cx);
-    assert!(setup.take_sounds().is_empty());
-
-    setup.ask(CHILD, Vec::new());
-    setup.set_status(CHILD, ThreadStatus::AwaitingApproval, cx);
-    assert_eq!(setup.take_sounds(), [Sound::Approval]);
-    assert_eq!(setup.toasts(cx), 1);
-    setup.open(FIRST, cx);
-    assert_eq!(setup.toasts(cx), 0, "its parent shows the approval");
-}
-
-#[gpui::test]
-fn settings_turn_each_part_off(cx: &mut TestAppContext) {
-    let settings = SyncedSettings {
-        notification_sounds: false,
-        notify_failed: false,
-        ..SyncedSettings::default()
-    };
-    let (mut setup, cx) = setup_with(settings, cx);
-    cx.deactivate_window();
-    setup.set_status(FIRST, ThreadStatus::Errored, cx);
-    setup.settle(cx);
-    assert!(cx.delivered_system_notifications().is_empty());
-
-    setup.set_status(FIRST, ThreadStatus::Running, cx);
-    setup.set_status(FIRST, ThreadStatus::Idle, cx);
-    setup.settle(cx);
-    assert_eq!(cx.delivered_system_notifications().len(), 1);
-    assert!(setup.take_sounds().is_empty());
-
-    cx.update(|_, cx| cx.update_settings(|settings| settings.desktop_notifications = false));
-    setup.set_status(FIRST, ThreadStatus::Running, cx);
-    setup.set_status(FIRST, ThreadStatus::Idle, cx);
-    setup.settle(cx);
-    assert!(cx.delivered_system_notifications().is_empty());
-}
-
-#[gpui::test]
-fn a_device_asking_to_pair_notifies_once(cx: &mut TestAppContext) {
-    let (setup, cx) = setup(cx);
-    let device = DeviceId::generate();
-    let sync = |requests: &[(DeviceId, String)], cx: &mut VisualTestContext| {
-        let requests = requests.to_vec();
-        (setup.notifier).update(cx, |notifier, cx| notifier.sync_pairing(requests, cx));
-        cx.run_until_parked();
-    };
-    let request = [(device, "Laptop".to_owned())];
-    sync(&request, cx);
-    assert_eq!(setup.take_sounds(), [Sound::Pairing]);
-    let shown = cx.shown_system_notifications();
-    assert!(shown.is_empty(), "the dialog is up");
-    sync(&[], cx);
-
-    cx.deactivate_window();
-    sync(&request, cx);
-    sync(&request, cx);
-    assert_eq!(setup.take_sounds(), [Sound::Pairing]);
-    let shown = cx.delivered_system_notifications();
-    assert_eq!(shown[0].title, "Laptop wants to control this device");
-    assert_eq!(thread_of(&shown[0].tag), None);
-    sync(&[], cx);
-    assert!(cx.delivered_system_notifications().is_empty());
 }

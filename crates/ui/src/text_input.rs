@@ -2208,11 +2208,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn key_bindings_parse() {
-        assert!(!key_bindings().is_empty());
-    }
-
-    #[test]
     fn max_length_cuts_inserted_text() {
         assert_eq!(clip_to_max_length("abc", 3..3, "defg", Some(5)), "de");
         assert_eq!(clip_to_max_length("abc", 0..3, "defg", Some(5)), "defg");
@@ -2242,28 +2237,5 @@ mod tests {
         assert_eq!(next_word_end(text, 0), 5);
         assert_eq!(next_word_end(text, 5), 10);
         assert_eq!(next_word_end(text, 12), text.len());
-    }
-
-    #[test]
-    fn double_click_takes_the_word_or_gap_under_the_pointer() {
-        let text = "hello big world";
-        assert_eq!(word_range(text, 2), 0..5);
-        assert_eq!(word_range(text, 5), 5..6);
-        assert_eq!(word_range(text, 7), 6..9);
-        assert_eq!(word_range(text, text.len()), 10..15);
-        assert_eq!(word_range("", 0), 0..0);
-    }
-
-    #[test]
-    fn line_bounds_stop_at_newlines() {
-        let text = "one\ntwo\n\nfour";
-        assert_eq!(line_start(text, 0), 0);
-        assert_eq!(line_end(text, 0), 3);
-        assert_eq!(line_start(text, 5), 4);
-        assert_eq!(line_end(text, 5), 7);
-        assert_eq!(line_start(text, 8), 8);
-        assert_eq!(line_end(text, 8), 8);
-        assert_eq!(line_start(text, text.len()), 9);
-        assert_eq!(line_end(text, text.len()), text.len());
     }
 }

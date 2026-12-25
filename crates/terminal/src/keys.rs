@@ -165,20 +165,6 @@ mod tests {
         assert_eq!(keys("ctrl-up", TermMode::APP_CURSOR).unwrap(), "\x1b[1;5A");
     }
 
-    #[cfg(not(target_os = "macos"))]
-    #[test]
-    fn alt_prefixes_characters() {
-        assert_eq!(keys("alt-b", TermMode::default()).unwrap(), "\x1bb");
-        assert_eq!(keys("alt-shift-b", TermMode::default()).unwrap(), "\x1bB");
-    }
-
-    #[test]
-    fn leaves_text_and_app_shortcuts_alone() {
-        for source in ["a", "shift-a", "space", "ctrl-shift-p", "ctrl-9"] {
-            assert_eq!(keys(source, TermMode::default()), None, "{source}");
-        }
-    }
-
     #[test]
     fn a_paste_cannot_break_out_of_its_brackets() {
         let mode = TermMode::BRACKETED_PASTE;

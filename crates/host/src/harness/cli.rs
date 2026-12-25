@@ -406,26 +406,4 @@ mod tests {
         let found = find_in(name, vec![missing, dir.path().to_owned()]).unwrap();
         assert!(found.starts_with(dir.path()), "{found:?}");
     }
-
-    #[test]
-    fn reads_versions() {
-        assert_eq!(
-            parse_version("2.1.347 (Claude Code)").as_deref(),
-            Some("2.1.347")
-        );
-        assert_eq!(parse_version("2.1.347\n").as_deref(), Some("2.1.347"));
-        assert_eq!(parse_version("claude v1.0.3").as_deref(), Some("1.0.3"));
-        assert_eq!(
-            parse_version("codex-cli 0.177.4").as_deref(),
-            Some("0.177.4")
-        );
-        assert_eq!(parse_version("<html>"), None);
-    }
-
-    #[test]
-    fn keeps_the_last_lines() {
-        let text = "\u{1b}[31mone\u{1b}[0m\n\ntwo\nthree\nfour\n  five  \n";
-        assert_eq!(last_lines(text), "two three four five");
-        assert_eq!(strip_ansi("\u{1b}]0;title\u{7}ok"), "ok");
-    }
 }

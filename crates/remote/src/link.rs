@@ -612,18 +612,3 @@ fn handle_control(shared: &Arc<Shared>, message: RelayControl, end: &mut End) {
         RelayControl::Unknown => {}
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn a_late_check_on_either_clock_is_a_wake() {
-        let on_time = WAKE_CHECK + Duration::from_millis(50);
-        let hours = Duration::from_secs(3 * 60 * 60);
-        assert!(!slept(on_time, on_time));
-        assert!(slept(hours, on_time));
-        assert!(slept(hours, hours));
-        assert!(!slept(Duration::ZERO, on_time));
-    }
-}

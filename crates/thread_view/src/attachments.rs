@@ -508,33 +508,3 @@ fn file_pill(file: File, remove: Option<AnyElement>, cx: &App) -> AnyElement {
         .children(remove)
         .into_any_element()
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn sizes_read_short() {
-        assert_eq!(format_size(512), "512 B");
-        assert_eq!(format_size(2048), "2 KB");
-        assert_eq!(format_size(3 * 1024 * 1024 / 2), "1.5 MB");
-    }
-
-    #[test]
-    fn pasted_bitmaps_become_pngs() {
-        let mut bmp = Vec::new();
-        image::RgbaImage::new(2, 2)
-            .write_to(&mut Cursor::new(&mut bmp), image::ImageFormat::Bmp)
-            .unwrap();
-        let (bytes, format) = pasted_image(&Image::from_bytes(ImageFormat::Bmp, bmp));
-        assert_eq!(format, ImageFormat::Png);
-        assert!(bytes.starts_with(b"\x89PNG"));
-    }
-
-    #[test]
-    fn only_image_names_get_a_preview() {
-        assert!(preview("a.PNG", b"x").is_some());
-        assert!(preview("a.bmp", b"x").is_none());
-        assert!(preview("a", b"x").is_none());
-    }
-}

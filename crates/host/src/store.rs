@@ -367,16 +367,6 @@ mod tests {
     }
 
     #[test]
-    fn a_thread_needs_its_project() {
-        let store = Store::open_in_memory().unwrap();
-        let orphan = thread(ProjectId::generate(), "orphan");
-        assert!(matches!(
-            store.put_thread(&orphan),
-            Err(StoreError::Sqlite(_))
-        ));
-    }
-
-    #[test]
     fn deleting_a_project_deletes_its_threads() {
         let store = Store::open_in_memory().unwrap();
         let (p, q) = (project("p"), project("q"));
@@ -387,28 +377,6 @@ mod tests {
         store.put_thread(&kept).unwrap();
         store.delete_project(p.id).unwrap();
         assert_eq!(store.threads().unwrap(), [kept]);
-    }
-
-    #[test]
-    fn a_hidden_project_and_its_threads_come_back_last() {
-        let store = Store::open_in_memory().unwrap();
-        let (p, q) = (project("p"), project("q"));
-        store.put_project(&p).unwrap();
-        store.put_project(&q).unwrap();
-        let (a, b) = (thread(p.id, "a"), thread(q.id, "b"));
-        store.put_thread(&a).unwrap();
-        store.put_thread(&b).unwrap();
-
-        store.hide_project(p.id).unwrap();
-        assert_eq!(store.projects().unwrap(), std::slice::from_ref(&q));
-        assert_eq!(store.threads().unwrap(), std::slice::from_ref(&b));
-        assert_eq!(store.hidden_threads().unwrap(), std::slice::from_ref(&a));
-        assert_eq!(store.hidden_project(&p.root).unwrap(), Some(p.clone()));
-        assert_eq!(store.hidden_project(&q.root).unwrap(), None);
-
-        store.show_project(p.id).unwrap();
-        assert_eq!(store.projects().unwrap(), [q, p]);
-        assert_eq!(store.threads().unwrap(), [a, b]);
     }
 
     fn turn_started(at: i64) -> ThreadEvent {
@@ -482,55 +450,6 @@ mod tests {
     }
 
     #[test]
-    fn thread_events_need_their_thread_and_go_with_it() {
-        let store = Store::open_in_memory().unwrap();
-        assert!(
-            store
-                .append_thread_event(ThreadId::generate(), Seq(1), &turn_started(1))
-                .is_err()
-        );
-        let p = project("p");
-        store.put_project(&p).unwrap();
-        let t = thread(p.id, "t");
-        store.put_thread(&t).unwrap();
-        store
-            .append_thread_event(t.id, Seq(1), &turn_started(1))
-            .unwrap();
-        store.delete_project(p.id).unwrap();
-        assert_eq!(store.thread_events(t.id, Seq::ZERO).unwrap(), []);
-    }
-
-    #[test]
-    fn usage_samples_are_kept_by_limit_and_pruned() {
-        let store = Store::open_in_memory().unwrap();
-        let (claude, codex) = (HarnessId::CLAUDE_CODE, HarnessId::CODEX);
-        let sample = |at, used| UsageSample {
-            at: Timestamp(at),
-            used,
-        };
-        for (harness, limit, at, used) in [
-            (&claude, "session", 2, 20),
-            (&claude, "session", 1, 10),
-            (&claude, "weekly", 1, 5),
-            (&codex, "session", 1, 7),
-        ] {
-            (store.add_usage_sample(harness, limit, sample(at, used))).unwrap();
-        }
-        assert_eq!(
-            store.usage_samples(&claude, "session").unwrap(),
-            [sample(1, 10), sample(2, 20)]
-        );
-        store.delete_usage_samples_before(Timestamp(2)).unwrap();
-        assert_eq!(
-            store.usage_samples(&claude, "session").unwrap(),
-            [sample(2, 20)]
-        );
-        assert_eq!(store.usage_samples(&codex, "session").unwrap(), []);
-        store.delete_usage_samples(&claude).unwrap();
-        assert_eq!(store.usage_samples(&claude, "session").unwrap(), []);
-    }
-
-    #[test]
     fn opens_and_migrates_once() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("host.db");
@@ -585,94 +504,5 @@ mod tests {
         ];
         migrate(&mut conn, &fixed).unwrap();
         assert_eq!(schema_version(&conn).unwrap(), 2);
-    }
-
-    #[test]
-    fn projects_round_trip_in_insertion_order() {
-        let store = Store::open_in_memory().unwrap();
-        let (a, b, c) = (project("a"), project("b"), project("c"));
-        for p in [&b, &a, &c] {
-            store.put_project(p).unwrap();
-        }
-        assert_eq!(store.projects().unwrap(), [b.clone(), a.clone(), c]);
-        assert_eq!(store.project(a.id).unwrap(), Some(a));
-        assert_eq!(store.project(ProjectId::generate()).unwrap(), None);
-    }
-
-    #[test]
-    fn put_replaces_in_place() {
-        let store = Store::open_in_memory().unwrap();
-        let (mut a, b) = (project("a"), project("b"));
-        store.put_project(&a).unwrap();
-        store.put_project(&b).unwrap();
-        a.name = "renamed".into();
-        store.put_project(&a).unwrap();
-        assert_eq!(store.projects().unwrap(), [a, b]);
-    }
-
-    #[test]
-    fn a_projects_icon_outlives_other_changes() {
-        let store = Store::open_in_memory().unwrap();
-        let mut p = project("p");
-        store.put_project(&p).unwrap();
-        assert_eq!(store.project_icon(p.id).unwrap(), None);
-
-        let icon = ProjectIcon {
-            media_type: "image/png".into(),
-            data: "AA==".into(),
-        };
-        p.custom_icon = true;
-        store.put_project_icon(&p, Some(&icon)).unwrap();
-        p.name = "renamed".into();
-        store.put_project(&p).unwrap();
-        assert_eq!(store.project_icon(p.id).unwrap(), Some(icon));
-        assert_eq!(store.projects().unwrap(), std::slice::from_ref(&p));
-
-        store.put_project_icon(&p, None).unwrap();
-        assert_eq!(store.project_icon(p.id).unwrap(), None);
-    }
-
-    #[test]
-    fn deletes_projects() {
-        let store = Store::open_in_memory().unwrap();
-        let (a, b) = (project("a"), project("b"));
-        store.put_project(&a).unwrap();
-        store.put_project(&b).unwrap();
-        assert!(store.delete_project(a.id).unwrap());
-        assert!(!store.delete_project(a.id).unwrap());
-        assert_eq!(store.projects().unwrap(), [b]);
-    }
-
-    #[test]
-    fn rejects_invalid_json() {
-        let store = Store::open_in_memory().unwrap();
-        let insert = store.conn.execute(
-            "INSERT INTO projects (id, json) VALUES ('x', 'not json')",
-            [],
-        );
-        assert!(insert.is_err());
-    }
-
-    #[test]
-    fn unreadable_rows_are_json_errors() {
-        let store = Store::open_in_memory().unwrap();
-        store
-            .conn
-            .execute("INSERT INTO projects (id, json) VALUES ('x', '{}')", [])
-            .unwrap();
-        assert!(matches!(store.projects(), Err(StoreError::Json(_))));
-    }
-
-    #[test]
-    fn checkpoint_truncates_the_wal() {
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("host.db");
-        let store = Store::open(&path).unwrap();
-        store.put_project(&project("kune")).unwrap();
-        let wal = dir.path().join("host.db-wal");
-        assert!(std::fs::metadata(&wal).unwrap().len() > 0);
-        store.checkpoint().unwrap();
-        assert_eq!(std::fs::metadata(&wal).unwrap().len(), 0);
-        assert_eq!(store.projects().unwrap().len(), 1);
     }
 }

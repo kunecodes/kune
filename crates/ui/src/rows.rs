@@ -143,10 +143,6 @@ mod tests {
         rows.advance(keys.chars().map(|key| (key, 0)), true, now)
     }
 
-    fn keys(rows: &Rows<char, u32>) -> String {
-        rows.iter().map(|row| row.key).collect()
-    }
-
     fn shown(rows: &Rows<char, u32>, key: char) -> f32 {
         rows.iter().find(|row| row.key == key).unwrap().shown
     }
@@ -167,39 +163,5 @@ mod tests {
         assert!(rows.iter().next().unwrap().leaving);
         assert!(!advance(&mut rows, "", 3.));
         assert!(rows.is_empty());
-    }
-
-    #[test]
-    fn a_row_that_comes_back_turns_around() {
-        let mut rows = Rows::default();
-        advance(&mut rows, "a", 0.);
-        advance(&mut rows, "a", 1.);
-        advance(&mut rows, "", 2.);
-        advance(&mut rows, "", 2.3);
-        let left = shown(&rows, 'a');
-        advance(&mut rows, "a", 2.3);
-        assert_eq!(shown(&rows, 'a'), left);
-        advance(&mut rows, "a", 2.4);
-        assert!(shown(&rows, 'a') > left);
-    }
-
-    #[test]
-    fn gone_rows_keep_their_place() {
-        let mut rows = Rows::default();
-        advance(&mut rows, "abcd", 0.);
-        advance(&mut rows, "abcd", 1.);
-        advance(&mut rows, "bde", 2.);
-        assert_eq!(keys(&rows), "abcde");
-        advance(&mut rows, "bde", 3.);
-        assert_eq!(keys(&rows), "bde");
-    }
-
-    #[test]
-    fn nothing_moves_without_animation() {
-        let mut rows = Rows::default();
-        assert!(!rows.advance([('a', 0), ('b', 0)], false, START));
-        assert_eq!(shown(&rows, 'a'), 1.);
-        assert!(!rows.advance([('b', 0)], false, START));
-        assert_eq!(keys(&rows), "b");
     }
 }

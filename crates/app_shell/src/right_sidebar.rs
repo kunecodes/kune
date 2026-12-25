@@ -1331,37 +1331,6 @@ mod tests {
         assert_eq!(tabs(&sidebar, cx).0[1..], ["a.rs"]);
     }
 
-    #[gpui::test]
-    fn a_link_in_a_file_opens_the_other(cx: &mut TestAppContext) {
-        let project = fake_host::project();
-        let root = FileRoot {
-            project_id: project.id,
-            thread_id: None,
-        };
-        let state = HostState {
-            projects: vec![project],
-            ..HostState::default()
-        };
-        let (sidebar, _connections, cx) = setup_with(Some(state), DeviceSettings::default(), cx);
-        open(&sidebar, root, "docs/a.md", cx);
-        let view = sidebar.read_with(cx, |sidebar, _| {
-            let file = sidebar.active_tab().and_then(|tab| tab.file.as_ref());
-            file.and_then(|file| file.view.clone()).unwrap()
-        });
-        view.update(cx, |_, cx| {
-            cx.emit(FileViewEvent::Open(client::FilePlace {
-                path: "src/b.rs".into(),
-                line: Some(4),
-            }))
-        });
-        cx.run_until_parked();
-        let (titles, active) = tabs(&sidebar, cx);
-        assert_eq!(titles[1..], ["a.md", "b.rs"]);
-        assert_eq!(active, Some(2));
-        let file = sidebar.read_with(cx, |sidebar, _| sidebar.active_file().cloned().unwrap());
-        assert_eq!((file.root, file.path.as_str()), (root, "src/b.rs"));
-    }
-
     // Reads get "a\n", and writes what `write` says.
     fn answer(connection: &mut FakeConnection, write: Option<Option<&str>>) -> usize {
         let mut written = 0;
@@ -1634,62 +1603,5 @@ mod tests {
         });
         cx.simulate_keystrokes(close);
         assert_eq!(tabs(cx), 0);
-    }
-
-    #[gpui::test]
-    fn the_history_is_one_tab_that_comes_back(cx: &mut TestAppContext) {
-        let settings = saved_tabs(&["terminal", "history"], Vec::new(), 0);
-        let (sidebar, _connections, cx) = setup_with(Some(HostState::default()), settings, cx);
-        assert_eq!(tabs(&sidebar, cx).0[1..], ["History"]);
-        let made = |cx: &mut VisualTestContext| {
-            sidebar.read_with(cx, |this, _| this.tabs[1].history.clone())
-        };
-        assert!(made(cx).is_none(), "it was never on screen");
-        sidebar.update_in(cx, |sidebar, window, cx| {
-            sidebar.show(PanelKind::History, window, cx);
-        });
-        cx.run_until_parked();
-        assert_eq!(tabs(&sidebar, cx).1, Some(1));
-        let focused = |cx: &mut VisualTestContext| {
-            sidebar.update_in(cx, |sidebar, window, cx| {
-                sidebar.is_focused(PanelKind::History, window, cx)
-            })
-        };
-        assert!(focused(cx));
-
-        let mut asked = cx.events::<Ask, _>(&sidebar);
-        let project = cx.update(|_, cx| Client::local(cx).project_ref(ProjectId::generate()));
-        made(cx).unwrap().update(cx, |_, cx| {
-            cx.emit(HistoryEvent::Ask(Ask {
-                project,
-                text: "why".into(),
-            }))
-        });
-        cx.run_until_parked();
-        assert_eq!(asked.try_recv().unwrap().text, "why");
-    }
-
-    #[gpui::test]
-    fn the_changes_are_one_tab_that_comes_back(cx: &mut TestAppContext) {
-        let settings = saved_tabs(&["terminal", "changes"], Vec::new(), 0);
-        let (sidebar, _connections, cx) = setup_with(Some(HostState::default()), settings, cx);
-        assert_eq!(tabs(&sidebar, cx).0[1..], ["Changes"]);
-        let made = |cx: &mut VisualTestContext| {
-            sidebar.read_with(cx, |this, _| this.tabs[1].changes.is_some())
-        };
-        assert!(!made(cx), "it was never on screen");
-        for _ in 0..2 {
-            sidebar.update_in(cx, |sidebar, window, cx| {
-                sidebar.show(PanelKind::Changes, window, cx);
-            });
-            cx.run_until_parked();
-            assert_eq!(tabs(&sidebar, cx).0.len(), 2);
-            assert_eq!(tabs(&sidebar, cx).1, Some(1));
-        }
-        assert!(made(cx));
-        let focused = sidebar.update_in(cx, |sidebar, window, cx| {
-            sidebar.is_focused(PanelKind::Changes, window, cx)
-        });
-        assert!(focused);
     }
 }

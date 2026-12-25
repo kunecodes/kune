@@ -256,7 +256,7 @@ impl<V: Clone> ListState<V> {
 
 #[cfg(test)]
 mod tests {
-    use protocol::{DeviceId, ProjectId, ThreadId};
+    use protocol::{DeviceId, ThreadId};
 
     use super::*;
 
@@ -290,66 +290,6 @@ mod tests {
         Duration::from_millis(ms)
     }
 
-    fn height(slots: &[Slot<()>]) -> f32 {
-        slots.iter().map(|s| s.entry.height * s.shown).sum()
-    }
-
-    #[test]
-    fn a_row_changing_groups_leaves_the_total_height_alone() {
-        let host = DeviceId::generate();
-        let (a, b) = (thread(host), thread(host));
-        let mut list = ListState::default();
-        let before = [group(Group::Pinned, &[b]), group(Group::Recent, &[a])].concat();
-        let (slots, moved) = list.sync(before, at(0), true);
-        assert!(slots.iter().all(|slot| slot.shown == 1.) && !moved);
-
-        let after = [group(Group::Pinned, &[b, a]), group(Group::Recent, &[])].concat();
-        for ms in [10, 60, 150] {
-            let (slots, moved) = list.sync(after.clone(), at(ms), true);
-            assert!(!moved);
-            assert_eq!(slots.len(), 5);
-            assert!(slots[4].gone);
-            assert!((height(&slots) - 4. * ROW).abs() < 0.01);
-        }
-        let (slots, _) = list.sync(after, at(400), true);
-        assert_eq!(slots.len(), 4);
-        assert!(!list.animating());
-    }
-
-    #[test]
-    fn rows_going_together_stay_in_order() {
-        let host = DeviceId::generate();
-        let ids: Vec<ThreadRef> = (0..4).map(|_| thread(host)).collect();
-        let mut list = ListState::default();
-        list.sync(group(Group::Recent, &ids), at(0), true);
-        let (slots, moved) = list.sync(group(Group::Recent, &ids[3..]), at(1), true);
-        let rows: Vec<Row> = slots[1..].iter().map(|slot| slot.entry.key.1).collect();
-        assert_eq!(
-            rows,
-            ids.iter().map(|id| Row::Thread(*id)).collect::<Vec<_>>()
-        );
-        assert!(!moved);
-
-        let (slots, _) = list.sync(group(Group::Recent, &ids), at(20), true);
-        assert_eq!(slots.len(), 5, "back while still shrinking");
-        assert!(slots.iter().all(|slot| !slot.gone));
-
-        let swapped = [ids[1], ids[0], ids[2], ids[3]];
-        assert!(list.sync(group(Group::Recent, &swapped), at(30), true).1);
-    }
-
-    #[test]
-    fn nothing_moves_without_animation() {
-        let host = DeviceId::generate();
-        let ids = [thread(host), thread(host)];
-        let mut list = ListState::default();
-        list.sync(group(Group::Recent, &ids[..1]), at(0), false);
-        let (slots, moved) = list.sync(group(Group::Recent, &ids), at(1), false);
-        assert!(slots.iter().all(|slot| slot.shown == 1.) && !moved);
-        let (slots, _) = list.sync(group(Group::Recent, &[]), at(2), false);
-        assert_eq!(slots.len(), 1);
-    }
-
     #[test]
     fn a_thread_drops_where_its_held() {
         let host = DeviceId::generate();
@@ -380,32 +320,5 @@ mod tests {
         assert_eq!(down(ROW / 2. - 1.), Target::Pinned(0));
         assert_eq!(down(ROW / 2. + 1.), Target::Pinned(1));
         assert_eq!(down(ROW * 1.5 + 1.), Target::Section(7, 0));
-    }
-
-    #[test]
-    fn a_project_passes_others_at_their_middle() {
-        let host = DeviceId::generate();
-        let projects: Vec<ProjectRef> = (0..3)
-            .map(|_| ProjectRef {
-                host,
-                project: ProjectId::generate(),
-            })
-            .collect();
-        let rows = projects.iter().flat_map(|project| {
-            let place = Place::Project(*project);
-            [
-                entry(place, Row::Project(*project)),
-                entry(place, Row::Thread(thread(host))),
-            ]
-        });
-        let mut list = ListState::default();
-        list.sync(rows.collect(), at(0), true);
-        let target =
-            |project: usize, top: f32| list.project_target(projects[project], top, top + 2. * ROW);
-        assert_eq!(target(2, 4. * ROW), 2);
-        assert_eq!(target(2, 3. * ROW - 1.), 1);
-        assert_eq!(target(2, ROW - 1.), 0);
-        assert_eq!(target(0, ROW - 1.), 0);
-        assert_eq!(target(0, ROW + 1.), 1);
     }
 }

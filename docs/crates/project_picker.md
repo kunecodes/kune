@@ -38,4 +38,4 @@ The composer's chip with a thread's project and branch, and its device when it's
 
 ## Tests
 
-`rows.rs` has unit tests for the rows. The card is tested where it's used: `the_project_picker_switches_branches_and_moves_the_draft` in `crates/thread_view/tests/thread_view.rs`, and `the_pickers_side_card_moves_from_row_to_row` in `crates/workspace/tests/hosts.rs`.
+The card is tested where it's used: `the_project_picker_switches_branches_and_moves_the_draft` in `crates/thread_view/tests/thread_view.rs`.

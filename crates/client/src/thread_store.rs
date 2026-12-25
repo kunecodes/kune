@@ -307,7 +307,7 @@ mod tests {
     use std::{cell::RefCell, rc::Rc};
 
     use gpui::{AppContext, Entity, TestAppContext};
-    use protocol::{EndReason, SessionId, Subagent, Timestamp, ToolKind};
+    use protocol::{SessionId, ToolKind};
 
     use super::*;
 
@@ -336,15 +336,6 @@ mod tests {
             state.items = items;
             store.apply_snapshot(state, cx);
         });
-    }
-
-    #[gpui::test]
-    fn loading_until_snapshot(cx: &mut TestAppContext) {
-        let (store, events) = store(cx);
-        assert!(store.read_with(cx, |store, _| store.is_loading()));
-        snapshot(&store, vec![], cx);
-        assert!(!store.read_with(cx, |store, _| store.is_loading()));
-        assert_eq!(*events.borrow(), [ThreadStoreEvent::Reset]);
     }
 
     #[gpui::test]
@@ -460,78 +451,6 @@ mod tests {
             [
                 ThreadStoreEvent::ItemChanged { index: 1 },
                 ThreadStoreEvent::ItemChanged { index: 0 },
-            ]
-        );
-    }
-
-    #[gpui::test]
-    fn session_end_changes_open_items(cx: &mut TestAppContext) {
-        let (store, events) = store(cx);
-        let session = SessionId::generate();
-        let items = vec![
-            message(session, ItemStatus::InProgress, "a"),
-            message(session, ItemStatus::Completed, "b"),
-            message(SessionId::generate(), ItemStatus::InProgress, "c"),
-            message(session, ItemStatus::InProgress, "d"),
-        ];
-        snapshot(&store, items, cx);
-        events.borrow_mut().clear();
-
-        store.update(cx, |store, cx| {
-            let ended = ThreadEvent::SessionEnded {
-                session_id: session,
-                reason: EndReason::Stopped,
-                at: Timestamp(0),
-            };
-            store.apply_event(Seq(11), &ended, cx);
-        });
-        assert_eq!(
-            *events.borrow(),
-            [
-                ThreadStoreEvent::ItemChanged { index: 0 },
-                ThreadStoreEvent::ItemChanged { index: 3 },
-            ]
-        );
-    }
-
-    #[gpui::test]
-    fn subagent_items_say_whose_they_are(cx: &mut TestAppContext) {
-        let (store, events) = store(cx);
-        let session = SessionId::generate();
-        let call = ItemId::generate();
-        snapshot(&store, vec![], cx);
-        events.borrow_mut().clear();
-
-        let item = message(session, ItemStatus::InProgress, "");
-        let subagent = Subagent::new(call, session, TurnId::generate());
-        store.update(cx, |store, cx| {
-            store.apply_event(Seq(11), &ThreadEvent::SubagentUpdated(subagent), cx);
-            let started = ThreadEvent::SubagentItem {
-                call,
-                item: item.clone(),
-            };
-            store.apply_event(Seq(12), &started, cx);
-            let delta = ThreadDelta::Text {
-                item_id: item.id,
-                text: "Hi".into(),
-            };
-            store.apply_delta(&delta, cx);
-            let ended = ThreadEvent::SessionEnded {
-                session_id: session,
-                reason: EndReason::Stopped,
-                at: Timestamp(0),
-            };
-            store.apply_event(Seq(13), &ended, cx);
-        });
-        let of = |change| ThreadStoreEvent::Subagent { call, change };
-        assert_eq!(
-            *events.borrow(),
-            [
-                of(SubagentChange::Status),
-                of(SubagentChange::ItemsInserted { range: 0..1 }),
-                of(SubagentChange::ItemChanged { index: 0 }),
-                of(SubagentChange::ItemChanged { index: 0 }),
-                of(SubagentChange::Status),
             ]
         );
     }

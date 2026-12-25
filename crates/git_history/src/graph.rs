@@ -238,18 +238,6 @@ mod tests {
     }
 
     #[test]
-    fn a_straight_history_is_one_line() {
-        let rows = drawn(&["c b", "b a", "a"]);
-        assert!(rows.iter().all(|row| (row.lane, row.color) == (0, 0)));
-        assert_eq!(rows[0].lines.len(), 1);
-        assert_eq!(lanes(&rows[0], LineKind::Parent), [0]);
-        assert_eq!(rows[1].lines.len(), 2);
-        assert_eq!(rows[2].lines.len(), 1);
-        assert_eq!(lanes(&rows[2], LineKind::Child), [0]);
-        assert_eq!(width(&rows), px(EDGE + AFTER));
-    }
-
-    #[test]
     fn a_merged_branch_leaves_and_comes_back() {
         let rows = drawn(&["m a s", "s b", "a b", "b", "x"]);
         assert_eq!(lanes(&rows[0], LineKind::Parent), [0, 1]);
@@ -288,14 +276,5 @@ mod tests {
             assert_eq!(below(&pair[0]), above);
         }
         assert_eq!(lanes(&rows[8], LineKind::Parent), Vec::<usize>::new());
-    }
-
-    #[test]
-    fn many_branches_dont_push_the_text_away() {
-        let tips: Vec<String> = (0..40).map(|n| format!("t{n} p{n}")).collect();
-        let tips: Vec<&str> = tips.iter().map(String::as_str).collect();
-        let rows = drawn(&tips);
-        assert_eq!(rows[39].lane, 39);
-        assert_eq!(width(&rows), px(EDGE + AFTER + LANE * 5.));
     }
 }

@@ -47,4 +47,4 @@ Agent messages as they stream: `pulldown-cmark` into a small block tree, re-pars
 
 ## Tests
 
-Unit tests in each module but `render.rs`. In `stream.rs`, `streaming_ends_up_the_same_as_parsing_at_once` and `markup_never_shows_while_streaming` feed `DOC` in a character at a time: add new syntax to `DOC`. `cargo test -p markdown`.
+Unit tests in `parse.rs`, `stream.rs`, `repair.rs`, `highlight.rs` and `document.rs`. In `stream.rs`, `streaming_ends_up_the_same_as_parsing_at_once` and `markup_never_shows_while_streaming` feed `DOC` in a character at a time: add new syntax to `DOC`. `cargo test -p markdown`.

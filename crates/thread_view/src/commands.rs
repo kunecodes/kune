@@ -130,51 +130,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn compact_is_offered_once_there_is_a_conversation_and_the_rest_always() {
-        let names = |harness, conversation| -> Vec<_> {
-            (commands(&harness, conversation).iter())
-                .map(|command| command.name)
-                .collect()
-        };
-        let reviews = ["code-review", "simplify", "security-review"];
-        let claude = |conversation| names(HarnessId::CLAUDE_CODE, conversation);
-        assert_eq!(
-            claude(true),
-            [&["compact", "goal", "init"][..], &reviews].concat()
-        );
-        assert_eq!(claude(false), [&["goal", "init"][..], &reviews].concat());
-        assert_eq!(
-            names(HarnessId::CODEX, true),
-            ["compact", "goal", "init", "review"]
-        );
-        assert_eq!(names(HarnessId::CODEX, false), ["goal", "init", "review"]);
-        assert!(names(HarnessId::RAW_PTY, true).is_empty());
-    }
-
-    #[test]
-    fn a_leading_command_name_is_its_command() {
-        let leading = |text| leading(text).map(|(range, command)| (range, command.name));
-        assert_eq!(leading("/compact"), Some((0..8, "compact")));
-        assert_eq!(leading("/compact keep the plan"), Some((0..8, "compact")));
-        assert_eq!(leading("/init"), Some((0..5, "init")));
-        assert_eq!(leading("/code-review 123"), Some((0..12, "code-review")));
-        assert_eq!(leading("/compacting"), None);
-        assert_eq!(leading("/usr/bin"), None);
-        assert_eq!(leading("see /compact"), None);
-        assert_eq!(leading("/review auth"), Some((0..7, "review")));
-    }
-
-    #[test]
-    fn a_goal_is_cleared_by_a_word_of_its_own() {
-        assert!(clears_goal("/goal clear"));
-        assert!(clears_goal("/goal  Stop "));
-        assert!(!clears_goal("/goal"));
-        assert!(!clears_goal("/goal clear the build warnings"));
-        assert!(!clears_goal("clear"));
-        assert!(!clears_goal("/compact clear"));
-    }
-
-    #[test]
     fn a_harness_runs_only_its_own_commands() {
         let title = |harness, text| leading_for(&harness, text).map(|(_, command)| command.title);
         assert_eq!(

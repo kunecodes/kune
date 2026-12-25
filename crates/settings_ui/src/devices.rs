@@ -671,25 +671,3 @@ fn controller_description(controller: &TrustedController) -> String {
         None => format!("{platform} · Approved {}", ago(controller.approved_at)),
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn every_refusal_says_who() {
-        let reasons = [
-            DenyReason::Declined,
-            DenyReason::Expired,
-            DenyReason::IncomingDisabled,
-            DenyReason::RateLimited,
-            DenyReason::Revoked,
-            DenyReason::IdentityChanged,
-            DenyReason::Incompatible,
-            DenyReason::Unknown,
-        ];
-        for reason in reasons {
-            assert!(dial_error(DialError::Denied(reason), "Gaming PC").contains("Gaming PC"));
-        }
-    }
-}

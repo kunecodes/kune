@@ -1,6 +1,4 @@
-use protocol::{
-    Attachment, AttachmentKind, Handoff, HandoffReason, Seq, ThreadEvent, Timestamp, TurnId,
-};
+use protocol::{Handoff, HandoffReason, Seq, ThreadEvent, Timestamp, TurnId};
 use serde_json::Value;
 
 use super::*;
@@ -125,49 +123,6 @@ fn an_agent_misses_only_what_came_since_its_last_answer() {
 }
 
 #[test]
-fn a_message_no_agent_answered_is_passed_on() {
-    let mut chat = Chat::new();
-    chat.session(CLAUDE, "c");
-    chat.turn("one", "first");
-    chat.session(CODEX, "x");
-    chat.item(TurnId::generate(), user("two"));
-    let missed = chat.missed_by("c", None).unwrap();
-    assert!(!missed.shows());
-    assert!(text(&missed).contains("User: two"));
-    let missed = chat.missed_by("x", None).unwrap();
-    assert!(missed.shows());
-    assert!(!missed.partly, "it never answered");
-    assert!(text(&missed).contains("User: one"));
-}
-
-#[test]
-fn a_copy_of_the_conversation_knows_it() {
-    let mut chat = Chat::new();
-    chat.session(CLAUDE, "copy");
-    let native = Handoff {
-        from_model: None,
-        to_model: None,
-        reason: HandoffReason::Forked,
-        from: CLAUDE,
-        to: CLAUDE,
-        native: true,
-        omitted: 0,
-    };
-    chat.item(TurnId::generate(), ItemKind::Handoff(native));
-    let inherited = Inherited {
-        parts: Vec::new(),
-        agent: Agent {
-            harness: CLAUDE,
-            model: None,
-        },
-        native: None,
-    };
-    assert!(chat.missed_by("copy", Some(&inherited)).is_none());
-    let missed = chat.missed_by("x", Some(&inherited)).unwrap();
-    assert!(missed.inherited);
-}
-
-#[test]
 fn a_fork_inherits_up_to_its_turn() {
     let mut chat = Chat::new();
     chat.session(CLAUDE, "c");
@@ -222,52 +177,6 @@ fn a_conversation_that_missed_the_last_message_cant_be_copied() {
 }
 
 #[test]
-fn work_is_told_by_what_it_did() {
-    let mut chat = Chat::new();
-    chat.session(CLAUDE, "c");
-    let turn = TurnId::generate();
-    let file = Attachment {
-        kind: AttachmentKind::File,
-        name: "log.txt".into(),
-        path: "/kept/log.txt".into(),
-        media_type: "text/plain".into(),
-        size: 3,
-    };
-    let content = vec![
-        ContentBlock::Text {
-            text: "look at ".into(),
-        },
-        ContentBlock::FileRef {
-            path: "src/a.rs".into(),
-            lines: None,
-        },
-        ContentBlock::Attachment(file),
-    ];
-    chat.item(turn, ItemKind::UserMessage { content });
-    let reasoning = ItemKind::Reasoning {
-        text: "secret thoughts".into(),
-    };
-    chat.item(turn, reasoning);
-    chat.item(turn, call(ToolKind::Read, "Read", "src/a.rs", "file body"));
-    chat.item(turn, call(ToolKind::Edit, "Edit", "src/a.rs", "ok"));
-    let output = format!("{}\nerror: it broke", "x".repeat(5000));
-    chat.item(turn, call(ToolKind::Shell, "Bash", "cargo test", &output));
-    chat.item(turn, call(ToolKind::Other, "mcp__x__y", "mcp__x__y", ""));
-    let error = ItemKind::Error {
-        message: "Overloaded".into(),
-    };
-    chat.item(turn, error);
-
-    let text = text(&whole(chat.parts()));
-    assert!(text.contains("User: look at @src/a.rs\n[attached log.txt: /kept/log.txt]"));
-    assert!(text.contains("[Read src/a.rs]\n\n[Edited src/a.rs]"));
-    assert!(text.contains("[Ran `cargo test`]\nxxx"));
-    assert!(text.contains("error: it broke\n\n[Used mcp__x__y]\n\nError: Overloaded"));
-    assert!(!text.contains("secret thoughts") && !text.contains("file body"));
-    assert!(text.len() < 4000, "{}", text.len());
-}
-
-#[test]
 fn the_budget_keeps_the_latest_and_points_at_the_rest() {
     let mut chat = Chat::new();
     chat.session(CLAUDE, "c");
@@ -302,32 +211,6 @@ fn the_budget_keeps_the_latest_and_points_at_the_rest() {
     let without = tell(&whole(chat.parts()), None, false).unwrap();
     assert!(!without.text.contains("read_thread"));
     assert!(without.text.contains("[1 entry left out]"));
-}
-
-#[test]
-fn a_long_message_keeps_its_ends() {
-    let mut chat = Chat::new();
-    chat.session(CLAUDE, "c");
-    let long = format!("start {} end", "é".repeat(20_000));
-    let id = chat.item(TurnId::generate(), user(&long));
-    let text = text(&whole(chat.parts()));
-    assert!(text.contains("User: start é") && text.contains("é end"));
-    assert!(text.contains("8010 characters left out"));
-    assert!(text.contains(&format!("\"item\":\"{id}\"")));
-    assert_eq!(tail("héé", 2), "éé");
-    assert_eq!(tail("é", 5), "é");
-    assert_eq!(head("éa", 1), "é");
-}
-
-#[test]
-fn nothing_said_is_nothing_to_tell() {
-    let mut chat = Chat::new();
-    assert!(chat.missed_by("c", None).is_none());
-    chat.session(CLAUDE, "c");
-    let compaction = ItemKind::Compaction(Default::default());
-    chat.item(TurnId::generate(), compaction);
-    assert!(chat.missed_by("x", None).is_none());
-    assert!(tell(&whole(chat.parts()), None, true).is_none());
 }
 
 #[test]

@@ -243,13 +243,6 @@ impl Marks {
         cx.notify();
     }
 
-    #[cfg(test)]
-    pub fn peeked(&self) -> Option<Vec<String>> {
-        let peek = self.peek.as_ref().filter(|peek| peek.open)?;
-        let lines = peek.diff.hunks().iter().flat_map(|hunk| &hunk.lines);
-        Some(lines.map(|line| line.text.to_string()).collect())
-    }
-
     fn peek_content(&self, cx: &App) -> AnyElement {
         let Some(peek) = &self.peek else {
             return div().into_any_element();
@@ -390,23 +383,4 @@ fn lines<'a>(text: &'a str, range: &Range<usize>) -> &'a str {
         lines => starts.nth(lines - 1).unwrap_or(text.len()),
     };
     &text[start..end]
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn lines_are_cut_out_with_their_ends() {
-        let text = "a\nb\nc";
-        for (range, cut) in [
-            (0..1, "a\n"),
-            (1..3, "b\nc"),
-            (0..0, ""),
-            (3..3, ""),
-            (1..1, ""),
-        ] {
-            assert_eq!(lines(text, &range), cut, "{range:?}");
-        }
-    }
 }

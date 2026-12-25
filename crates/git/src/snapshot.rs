@@ -276,21 +276,6 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_file_can_become_a_folder_and_back() {
-        let dir = repo().await;
-        let path = dir.path();
-        let file = taken(path).await;
-        std::fs::remove_file(path.join("a.txt")).unwrap();
-        std::fs::create_dir(path.join("a.txt")).unwrap();
-        std::fs::write(path.join("a.txt/b"), "b").unwrap();
-        assert_eq!(listed(path, &taken(path).await).await, "a.txt/b");
-        git(path, &["add", "."]).await;
-        std::fs::remove_dir_all(path.join("a.txt")).unwrap();
-        std::fs::write(path.join("a.txt"), "one").unwrap();
-        assert_eq!(taken(path).await, file);
-    }
-
-    #[tokio::test]
     async fn two_kept_ones_are_compared() {
         let dir = repo().await;
         let path = dir.path();

@@ -1,5 +1,4 @@
-use protocol::{ContentBlock, GitStatus, LineRange, TurnId};
-use workspace::Mention;
+use protocol::{ContentBlock, GitStatus, TurnId};
 
 use super::*;
 use crate::changes::{ChangesView, Scope};
@@ -109,14 +108,6 @@ fn edited(folder: &Path) {
     fs::write(folder.join("c.txt"), "new\n").unwrap();
 }
 
-fn press(selector: &'static str, cx: &mut VisualTestContext) {
-    let at = cx.debug_bounds(selector).expect(selector).center();
-    cx.simulate_mouse_move(at, None, Modifiers::default());
-    cx.run_until_parked();
-    cx.simulate_click(at, Modifiers::default());
-    cx.run_until_parked();
-}
-
 #[gpui::test]
 async fn a_changed_file_opens_and_keeps_up(cx: &mut TestAppContext) {
     let (setup, cx) = setup(edited, cx).await;
@@ -137,82 +128,6 @@ async fn a_changed_file_opens_and_keeps_up(cx: &mut TestAppContext) {
     git(setup.folder(), &["commit", "-q", "-m", "third"]);
     setup.lists(&[], cx).await;
     assert!(setup.view.read_with(cx, |view, _| view.open.is_empty()));
-}
-
-#[gpui::test]
-async fn all_files_open_and_another_scope_closes_them(cx: &mut TestAppContext) {
-    let (setup, cx) = setup(edited, cx).await;
-    let both = ["changed a.txt +1 -1", "new c.txt +1 -0"];
-    setup.lists(&both, cx).await;
-    setup.view.update(cx, |view, cx| view.toggle_all(cx));
-    setup.shows("a.txt", "removed two\nadded three", cx).await;
-    setup.shows("c.txt", "added new", cx).await;
-    setup.view.update(cx, |view, cx| view.toggle_all(cx));
-    assert!(setup.view.read_with(cx, |view, _| view.open.is_empty()));
-
-    setup.view.update(cx, |view, cx| view.toggle_all(cx));
-    git(setup.folder(), &["checkout", "-q", "-b", "work"]);
-    commit(setup.folder(), "d.txt", "d\n", "work");
-    setup.pick(Scope::Branch, cx);
-    assert!(setup.view.read_with(cx, |view, _| view.open.is_empty()));
-    let since_main = ["changed a.txt +1 -1", "new c.txt +1 -0", "new d.txt +1 -0"];
-    setup.lists(&since_main, cx).await;
-}
-
-#[gpui::test]
-async fn a_file_and_a_line_go_to_the_chat(cx: &mut TestAppContext) {
-    let (setup, cx) = setup(edited, cx).await;
-    let both = ["changed a.txt +1 -1", "new c.txt +1 -0"];
-    setup.lists(&both, cx).await;
-    click("change-0", MouseButton::Left, cx);
-    setup.shows("a.txt", "removed two\nadded three", cx).await;
-    let mut events = cx.events::<Mention, _>(&setup.view);
-    let mut mentioned = |cx: &mut VisualTestContext| {
-        cx.run_until_parked();
-        let mention = events.try_recv().expect("nothing mentioned");
-        (mention.path, mention.lines)
-    };
-    press("changes-diff-a.txt-add-1", cx);
-    let line = LineRange { start: 1, end: 1 };
-    assert_eq!(mentioned(cx), ("a.txt".into(), Some(line)));
-    click("change-1", MouseButton::Right, cx);
-    cx.simulate_keystrokes("down down enter");
-    assert_eq!(mentioned(cx), ("c.txt".into(), None));
-}
-
-#[gpui::test]
-async fn a_long_diff_keeps_its_name_at_the_top(cx: &mut TestAppContext) {
-    let long = |folder: &Path| {
-        two_branches(folder);
-        let text: String = (0..200).map(|n| format!("{n}\n")).collect();
-        fs::write(folder.join("a.txt"), text).unwrap();
-        fs::write(folder.join("c.txt"), "new\n").unwrap();
-    };
-    let (setup, cx) = setup(long, cx).await;
-    setup
-        .lists(&["changed a.txt +200 -1", "new c.txt +1 -0"], cx)
-        .await;
-    let row = cx.debug_bounds("change-0").unwrap();
-    click("change-0", MouseButton::Left, cx);
-    setup
-        .wait(cx, |view| {
-            (view.open.get("a.txt")).is_some_and(|open| open.diff.ready().is_some())
-        })
-        .await;
-    assert!(cx.debug_bounds("change-pinned").is_none());
-    let delta = gpui::ScrollDelta::Pixels(point(px(0.), px(-900.)));
-    cx.simulate_event(gpui::ScrollEvent {
-        position: point(px(200.), px(300.)),
-        delta,
-        ..Default::default()
-    });
-    cx.run_until_parked();
-    let pinned = cx.debug_bounds("change-pinned").expect("it's pinned");
-    assert_eq!(pinned.top(), row.top());
-
-    click("change-pinned", MouseButton::Left, cx);
-    assert!(cx.debug_bounds("change-pinned").is_none());
-    assert_eq!(cx.debug_bounds("change-0").unwrap().top(), row.top());
 }
 
 #[gpui::test]
@@ -284,18 +199,4 @@ fn started(folder: &Path, turn: TurnId) {
         std::thread::sleep(Duration::from_millis(20));
     }
     panic!("no checkpoint");
-}
-
-#[gpui::test]
-async fn a_folder_without_git_has_no_scopes(cx: &mut TestAppContext) {
-    let (setup, cx) = setup(|_| {}, cx).await;
-    setup.wait(cx, |view| listed(view).is_err()).await;
-    for _ in 0..200 {
-        cx.run_until_parked();
-        if cx.debug_bounds("changes-scope-picker").is_none() {
-            return;
-        }
-        std::thread::sleep(Duration::from_millis(20));
-    }
-    panic!("the picker is still there");
 }

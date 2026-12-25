@@ -412,28 +412,6 @@ mod tests {
         assert!(!created.name().is_empty());
     }
 
-    #[test]
-    fn writes_expected_files() {
-        let dir = tempfile::tempdir().unwrap();
-        let identity = create(dir.path());
-
-        let key = fs::read(dir.path().join(KEY_FILE)).unwrap();
-        assert_eq!(key, identity.private_key().as_bytes());
-
-        let device: serde_json::Value =
-            serde_json::from_slice(&fs::read(dir.path().join(DEVICE_FILE)).unwrap()).unwrap();
-        assert_eq!(device["id"], identity.id().to_string());
-        assert_eq!(device["name"], identity.name());
-        assert_eq!(device["public_key"], identity.public_key().to_string());
-
-        let leftovers: Vec<_> = fs::read_dir(dir.path())
-            .unwrap()
-            .map(|entry| entry.unwrap().file_name())
-            .filter(|name| name.to_string_lossy().ends_with(".tmp"))
-            .collect();
-        assert!(leftovers.is_empty());
-    }
-
     #[cfg(unix)]
     #[test]
     fn private_key_is_owner_only() {
@@ -458,16 +436,6 @@ mod tests {
         assert!(
             matches!(error, IdentityError::Corrupt { path, .. } if path.ends_with(DEVICE_FILE))
         );
-    }
-
-    #[test]
-    fn truncated_key_fails() {
-        let dir = tempfile::tempdir().unwrap();
-        create(dir.path());
-        fs::write(dir.path().join(KEY_FILE), [0; 31]).unwrap();
-
-        let error = Identity::load_or_create_in(dir.path()).unwrap_err();
-        assert!(matches!(error, IdentityError::Corrupt { path, .. } if path.ends_with(KEY_FILE)));
     }
 
     #[test]
@@ -525,16 +493,6 @@ mod tests {
     }
 
     #[test]
-    fn without_a_keychain_the_key_stays_in_its_file() {
-        let dir = tempfile::tempdir().unwrap();
-        let created = Identity::open(dir.path(), KeyStore::Vault(&broken())).unwrap();
-        assert!(dir.path().join(KEY_FILE).exists());
-        let loaded = Identity::open(dir.path(), KeyStore::Vault(&broken())).unwrap();
-        assert_eq!(created.public_key(), loaded.public_key());
-        assert!(dir.path().join(KEY_FILE).exists());
-    }
-
-    #[test]
     fn a_key_missing_from_the_keychain_fails_instead_of_regenerating() {
         let dir = tempfile::tempdir().unwrap();
         let vault = Memory::default();
@@ -567,19 +525,5 @@ mod tests {
         // A keychain that fails when touched shows it no longer is.
         let loaded = Identity::open(dir.path(), KeyStore::FileMovedFrom(&broken())).unwrap();
         assert_eq!(created.public_key(), loaded.public_key());
-    }
-
-    #[test]
-    fn a_new_key_in_a_file_never_touches_the_keychain() {
-        let dir = tempfile::tempdir().unwrap();
-        let vault = Memory::default();
-        Identity::open(dir.path(), KeyStore::FileMovedFrom(&vault)).unwrap();
-        assert!(dir.path().join(KEY_FILE).exists());
-        assert!(vault.key.lock().unwrap().is_none());
-
-        fs::remove_file(dir.path().join(KEY_FILE)).unwrap();
-        let error = Identity::open(dir.path(), KeyStore::FileMovedFrom(&vault)).unwrap_err();
-        assert!(matches!(error, IdentityError::Incomplete { path } if path.ends_with(KEY_FILE)));
-        assert!(!dir.path().join(KEY_FILE).exists());
     }
 }

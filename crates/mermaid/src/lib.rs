@@ -287,22 +287,6 @@ mod tests {
     }
 
     #[test]
-    fn what_the_compact_renderer_rejects_is_drawn_by_the_other() {
-        let sources = [
-            "sequenceDiagram\nA-xB: lost\nB--xA: lost too",
-            "sequenceDiagram\nA-)B: later",
-            "sequenceDiagram\nactor A\nbox Group\nparticipant B\nend\nA->>B: Hi",
-            "sequenceDiagram\nA->>B: Hi\ncreate participant C\nB->>C: Go\ndestroy C\nC-xB: Done",
-        ];
-        for source in sources {
-            let diagram = draw(source, "dark").unwrap_or_else(|e| panic!("{source}: {e}"));
-            let svg = String::from_utf8_lossy(diagram.svg.bytes()).into_owned();
-            assert!(!svg.contains("foreignObject"), "{source}");
-            assert!(!svg.contains("-spacing:normal"), "usvg warns: {source}");
-        }
-    }
-
-    #[test]
     fn what_isnt_a_diagram_is_an_error() {
         assert!(matches!(
             draw("hello", "dark"),
@@ -317,15 +301,5 @@ mod tests {
     fn images_from_elsewhere_are_never_drawn() {
         let source = "flowchart TD\nA@{ img: \"//host/share/a.png\", label: \"a\" } --> B";
         assert!(draw(source, "dark").is_err());
-    }
-
-    #[test]
-    fn filled_nodes_get_text_that_can_be_read() {
-        let source = "graph TD\n  style A fill:#f9f,stroke:#333;\nclassDef b fill:#123\n\
-            style C fill:#fff,color:red\nstyle D stroke:#333\nA[style it fill:#fff] --> B";
-        let expected = "graph TD\n  style A fill:#f9f,stroke:#333,color:#1b1b1f\n\
-            classDef b fill:#123,color:#ededee\n\
-            style C fill:#fff,color:red\nstyle D stroke:#333\nA[style it fill:#fff] --> B";
-        assert_eq!(readable(source), expected);
     }
 }

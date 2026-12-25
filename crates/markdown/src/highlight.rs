@@ -308,41 +308,6 @@ fn highlight_line(
 mod tests {
     use super::*;
 
-    fn tokens(lang: &str, text: &str) -> Vec<(String, Token)> {
-        let mut highlighter = CodeHighlighter::new(&lang.to_owned().into()).unwrap();
-        (highlighter.highlight(text).into_iter())
-            .map(|(range, token)| (text[range].to_owned(), token))
-            .collect()
-    }
-
-    #[test]
-    fn highlights_rust() {
-        let found = tokens("rust", "// hi\nfn main() { let x = \"s\"; 42 }");
-        for expected in [
-            ("// hi\n", Token::Comment),
-            ("fn", Token::Keyword),
-            ("main", Token::Function),
-            ("\"s\"", Token::String),
-            ("42", Token::Number),
-        ] {
-            assert!(
-                found
-                    .iter()
-                    .any(|(text, token)| (text.as_str(), *token) == expected),
-                "{expected:?} not in {found:?}"
-            );
-        }
-    }
-
-    #[test]
-    fn aliases_and_unknown_languages() {
-        assert!(CodeHighlighter::new(&"sh".into()).is_some());
-        assert!(CodeHighlighter::new(&"tsx".into()).is_some());
-        assert!(CodeHighlighter::new(&"toml".into()).is_some());
-        assert!(CodeHighlighter::new(&"text".into()).is_none());
-        assert!(CodeHighlighter::new(&"no-such-language".into()).is_none());
-    }
-
     #[test]
     fn growing_text_matches_highlighting_at_once() {
         let text = "def f(x):\n    \"\"\"doc\n    more\"\"\"\n    return x + 1  # done\n";

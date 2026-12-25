@@ -4,7 +4,7 @@ The title and icon of pages agents link to, fetched on its own threads and cache
 
 ## Map
 
-- `src/lib.rs`: `init` (the global and the worker threads), `load` (a shared task per URL), `loaded` (the result if it's there already), `LinkPreview`. `find` is what a worker does: cache, fetch, or the old copy. `preload` is for other crates' tests (`test-support`).
+- `src/lib.rs`: `init` (the global and the worker threads), `load` (a shared task per URL), `loaded` (the result if it's there already), `LinkPreview`. `find` is what a worker does: cache, fetch, or the old copy.
 - `src/fetch.rs`: `target` decides what may be requested at all, `PublicResolver` where a connection may go. `Fetcher::page` gets a page's title and icon, `Fetcher::icon` an icon, remembered by its URL.
 - `src/html.rs`: `parse`, a small scanner for a page's title and icon links, best first.
 - `src/icon.rs`: `decode` (shrunk, squared, with limits) and `LinkIcon`, whose `lightness` tells `markdown` when a mark would vanish on the background.
@@ -34,4 +34,4 @@ Without `init` (tests) nothing is fetched.
 
 ## Tests
 
-Unit tests in each module but `lib.rs`; `fetch.rs` runs against a local server. `cargo test -p link_preview -- --ignored` asks a few real sites.
+Unit tests in `fetch.rs`, against a local server, and `icon.rs`. `cargo test -p link_preview -- --ignored` asks a few real sites.

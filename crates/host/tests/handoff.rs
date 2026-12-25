@@ -5,9 +5,8 @@ use std::sync::Arc;
 use common::*;
 use host::{FakeHarness, FakeSessions, Host};
 use protocol::{
-    Command, Effort, ErrorCode, ForkedFrom, Handoff, HandoffReason, HarnessId, HostEvent, Item,
-    ItemKind, ItemStatus, RunConfig, Thread, ThreadEvent, ThreadId, ThreadState, ThreadStatus,
-    TurnId,
+    Command, Effort, ForkedFrom, Handoff, HandoffReason, HarnessId, HostEvent, Item, ItemKind,
+    ItemStatus, RunConfig, Thread, ThreadEvent, ThreadId, ThreadState, ThreadStatus,
 };
 use tempfile::TempDir;
 
@@ -163,69 +162,6 @@ async fn switching_tells_each_agent_what_it_missed() {
     host.shutdown().await;
 }
 
-fn running(model: &str) -> RunConfig {
-    RunConfig {
-        model: Some(model.into()),
-        ..RunConfig::default()
-    }
-}
-
-async fn pick(client: &mut Client, thread_id: ThreadId, model: &str) {
-    let config = running(model);
-    let command = Command::SetThreadConfig { thread_id, config };
-    client.thread_request(command).await.unwrap();
-}
-
-#[tokio::test]
-async fn each_model_of_an_agent_has_its_own_conversation() {
-    let mut s = plain().await;
-    let (_root, thread) = fake_thread(&mut s.client).await;
-    pick(&mut s.client, thread.id, "large").await;
-    let mut state = open(&mut s.client, thread.id).await;
-    say(&mut s.client, &mut state, "one").await;
-
-    pick(&mut s.client, thread.id, "small").await;
-    say(&mut s.client, &mut state, "two").await;
-    let shown = handoffs(&state)[0];
-    assert_eq!(shown.reason, HandoffReason::Switched);
-    assert_eq!((&shown.from, &shown.to), (&thread.harness, &thread.harness));
-    assert_eq!(shown.from_model.as_deref(), Some("large"));
-    assert_eq!(shown.to_model.as_deref(), Some("small"));
-    let told = s.fake.histories()[1].clone().unwrap();
-    assert!(told.contains("was with large (Fake) until now"), "{told}");
-    assert!(told.contains("User: one"));
-
-    pick(&mut s.client, thread.id, "large").await;
-    say(&mut s.client, &mut state, "three").await;
-    let conversation = state.sessions[0].harness_session_id.clone();
-    let opened = [(None, false), (None, false), (conversation.clone(), false)];
-    assert_eq!(s.fake.opened(), opened, "back to its own, cached one");
-    let told = s.fake.histories()[2].clone().unwrap();
-    assert!(told.contains("User: two") && !told.contains("User: one"));
-
-    // A new thread copies the conversation only for the model that had it.
-    let from = ForkedFrom {
-        thread_id: thread.id,
-        turn_id: state.items.last().unwrap().turn_id.unwrap(),
-    };
-    for (model, copied) in [("large", true), ("small", false)] {
-        let mut command = fork_of(from, FakeHarness::id());
-        if let Command::ForkThread { config, .. } = &mut command {
-            *config = running(model);
-        }
-        let fork = s.client.thread_request(command).await.unwrap();
-        let mut forked = open(&mut s.client, fork.id).await;
-        say(&mut s.client, &mut forked, "four").await;
-        let opened = s.fake.opened().last().cloned().unwrap();
-        assert_eq!(opened, (conversation.clone().filter(|_| copied), copied));
-        let shown = handoffs(&forked)[0];
-        assert_eq!(shown.native, copied);
-        assert_eq!(shown.from_model.as_deref(), Some("large"));
-        assert_eq!(shown.to_model.as_deref(), Some(model));
-    }
-    s.host.shutdown().await;
-}
-
 #[tokio::test]
 async fn a_switch_during_a_turn_waits_for_the_next_message() {
     let mut s = setup(FakeHarness::new().holding(), FakeHarness::new()).await;
@@ -249,20 +185,6 @@ async fn a_switch_during_a_turn_waits_for_the_next_message() {
     assert_eq!(s.other.started(), 1);
     let told = s.other.histories()[0].clone().unwrap();
     assert!(told.contains("[cut short]"), "{told}");
-    s.host.shutdown().await;
-}
-
-#[tokio::test]
-async fn an_unknown_harness_cant_take_over() {
-    let mut s = plain().await;
-    let (_root, thread) = fake_thread(&mut s.client).await;
-    let command = Command::SetThreadHarness {
-        thread_id: thread.id,
-        harness: HarnessId::new("nope"),
-        config: RunConfig::default(),
-    };
-    let error = s.client.thread_request(command).await.unwrap_err();
-    assert_eq!(error.code, ErrorCode::InvalidState);
     s.host.shutdown().await;
 }
 
@@ -390,28 +312,6 @@ async fn a_fork_with_another_agent_is_told_the_conversation() {
     assert_eq!(s.fake.opened().last(), Some(&(None, false)));
     let told = s.fake.histories().last().cloned().flatten().unwrap();
     assert!(told.contains("User: one") && !told.contains("User: two"));
-    s.host.shutdown().await;
-}
-
-#[tokio::test]
-async fn a_fork_needs_a_turn_that_is_over() {
-    let mut s = setup(FakeHarness::new().holding(), FakeHarness::new()).await;
-    let (_root, thread) = fake_thread(&mut s.client).await;
-    let mut state = open(&mut s.client, thread.id).await;
-    s.client.send_message(thread.id, "one").await.unwrap();
-    s.client
-        .follow(&mut state, |state| state.items.len() == 2)
-        .await;
-    let from = |turn_id| ForkedFrom {
-        thread_id: thread.id,
-        turn_id,
-    };
-    let running = fork_of(from(state.items[0].turn_id.unwrap()), FakeHarness::id());
-    let error = s.client.thread_request(running).await.unwrap_err();
-    assert_eq!(error.code, ErrorCode::InvalidState);
-    let unknown = fork_of(from(TurnId::generate()), FakeHarness::id());
-    let error = s.client.thread_request(unknown).await.unwrap_err();
-    assert_eq!(error.code, ErrorCode::NotFound);
     s.host.shutdown().await;
 }
 

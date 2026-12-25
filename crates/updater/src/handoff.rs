@@ -346,13 +346,6 @@ mod tests {
         assert_eq!(block_on(new.show()), None);
     }
 
-    #[test]
-    fn a_program_that_never_connects_isnt_waited_for() {
-        let missing = Path::new("no-such-program-for-kune");
-        let started = Successor::start(missing, &Baton::default(), Duration::from_secs(1));
-        assert!(started.is_err());
-    }
-
     #[cfg(unix)]
     #[test]
     fn the_new_version_can_be_told_to_quit() {

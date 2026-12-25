@@ -34,4 +34,4 @@ One file's changes: worked out with `similar`, highlighted, and drawn as a singl
 - All lines given are drawn, not just the visible ones, so big diffs need `max_lines`.
 - The gutter stays put while the code scrolls sideways, so both columns need rows of the same heights.
 
-Unit tests are in both files: `cargo test -p diff`.
+Unit tests are in `model.rs`: `cargo test -p diff`.

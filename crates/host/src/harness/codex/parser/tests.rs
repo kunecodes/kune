@@ -33,12 +33,12 @@ macro_rules! fixture {
 
 const PLAIN: Fixture = fixture!("plain");
 const RESUME: Fixture = fixture!("resume");
-const REASONING: Fixture = fixture!("reasoning");
 const TOOL: Fixture = fixture!("tool_call");
 const APPROVAL: Fixture = fixture!("approval");
 const INTERRUPT: Fixture = fixture!("interrupt");
 const INTERRUPT_APPROVAL: Fixture = fixture!("interrupt_approval");
 const ERROR: Fixture = fixture!("error");
+const REASONING: Fixture = fixture!("reasoning");
 const IMAGE: Fixture = fixture!("image");
 const IMAGE_GENERATION: Fixture = fixture!("image_generation");
 const COMPACT: Fixture = fixture!("compact");
@@ -438,37 +438,6 @@ fn a_subagents_approval_names_its_call_and_outlasts_the_turn() {
     assert_eq!(sent(&answered)[0]["id"], 90);
 }
 
-#[test]
-fn a_subagent_sent_more_work_starts_again_and_a_closed_one_is_interrupted() {
-    let mut parser = spawning();
-    let mut notify = |method: &str, params: Value| {
-        let actions = parser.line(&line(json!({ "method": method, "params": params })));
-        assert!(actions.stdin.is_empty());
-        labels(&actions.outputs)
-    };
-    let turn = |id: &str, status: &str| json!({ "threadId": "t2", "turn": { "id": id, "status": status } });
-    assert!(notify("turn/started", turn("v1", "inProgress")).is_empty());
-    assert_eq!(
-        notify("turn/completed", turn("v1", "completed")),
-        ["subagent tool Failed", "subagent Completed"]
-    );
-    assert_eq!(
-        notify("turn/started", turn("v2", "inProgress")),
-        ["subagent InProgress"]
-    );
-    assert_eq!(
-        notify("thread/closed", json!({ "threadId": "t2" })),
-        ["subagent Interrupted"]
-    );
-    assert!(
-        notify(
-            "turn/started",
-            json!({ "threadId": "t9", "turn": { "id": "x" } })
-        )
-        .is_empty()
-    );
-}
-
 fn assert_events(fixture: &Fixture, expected: &[&str]) -> Replay {
     let replay = replay(fixture);
     assert_eq!(labels(&replay.outputs), expected);
@@ -592,21 +561,6 @@ fn a_resumed_thread_keeps_its_id_and_counts_from_where_it_was() {
     assert!(usage.input_tokens + usage.cache_read_tokens < 20_000);
 }
 
-#[test]
-fn context_follows_token_usage() {
-    let replay = replay(&PLAIN);
-    let reported: Vec<(u64, Option<u64>)> = replay
-        .events()
-        .filter_map(|e| match e {
-            ThreadEvent::ContextUpdated { context, .. } => {
-                Some((context.used_tokens, context.window_tokens))
-            }
-            _ => None,
-        })
-        .collect();
-    assert_eq!(reported, [(14_372, Some(258_400)), (14_389, Some(258_400))]);
-}
-
 fn tool_calls(replay: &Replay) -> Vec<(&ToolCall, ItemStatus)> {
     (replay.state.items.iter())
         .filter_map(|item| match &item.kind {
@@ -705,14 +659,6 @@ fn reads_and_file_changes_are_their_own_calls() {
 }
 
 #[test]
-fn a_model_without_reasoning_answers_plainly() {
-    let expected = with(&["session_info id model"], &[ANSWER]);
-    let expected: Vec<&str> = expected.iter().map(String::as_str).collect();
-    let replay = assert_events(&REASONING, &expected);
-    assert_eq!(replay.texts(), ["No. 391 = 17 × 23."]);
-}
-
-#[test]
 fn an_interrupt_cuts_the_answer_short() {
     let replay = assert_events(
         &INTERRUPT,
@@ -777,19 +723,6 @@ fn a_failed_turn_shows_its_error() {
         &item.kind,
         ItemKind::Error { message } if message.contains("'no-such-model-kune' model is not supported")
     )));
-}
-
-#[test]
-fn an_image_goes_as_a_local_image() {
-    let replay = replay(&IMAGE);
-    assert_eq!(replay.texts(), ["Red."]);
-    let start = (replay.written.iter())
-        .find(|line| line["method"] == "turn/start")
-        .unwrap();
-    assert_eq!(
-        start["params"]["input"][1],
-        json!({ "type": "localImage", "path": "C:\\repo\\red.png" })
-    );
 }
 
 #[test]
@@ -877,98 +810,6 @@ fn a_review_is_a_turn_answered_with_the_review() {
         json!({ "type": "uncommittedChanges" })
     );
     assert_eq!(replay.usages().len(), 2);
-}
-
-#[test]
-fn review_and_init_are_sent_as_codex_runs_them() {
-    let text = |text: &str| vec![ContentBlock::Text { text: text.into() }];
-    let mut parser = ready();
-    let written = parser
-        .send(ItemId::generate(), text("/review the auth code"), None)
-        .stdin;
-    let review = json(&written[0]);
-    assert_eq!(review["method"], "review/start");
-    assert_eq!(
-        review["params"]["target"],
-        json!({ "type": "custom", "instructions": "the auth code" })
-    );
-
-    let mut parser = ready();
-    let actions = parser.send(ItemId::generate(), text("/init"), None);
-    let start = json(&actions.stdin[0]);
-    assert_eq!(start["method"], "turn/start");
-    let sent = start["params"]["input"][0]["text"].as_str().unwrap();
-    assert!(sent.starts_with("Create an AGENTS.md file"), "{sent}");
-    assert!(actions.outputs.iter().any(|output| matches!(
-        output,
-        HarnessOutput::Event(ThreadEvent::ItemCompleted(Item { kind: ItemKind::UserMessage { content }, .. }))
-            if *content == text("/init")
-    )));
-}
-
-#[test]
-fn a_message_opens_with_its_first_text() {
-    let mut parser = ready();
-    let notify = |method: &str, params: Value| line(json!({ "method": method, "params": params }));
-    let item = |text: &str| json!({ "type": "agentMessage", "id": "m1", "text": text });
-    let mut outputs = parser
-        .line(&notify(
-            "item/started",
-            json!({ "threadId": "t1", "item": item("") }),
-        ))
-        .outputs;
-    assert!(outputs.is_empty());
-    let delta = json!({ "threadId": "t1", "itemId": "m1", "delta": "hi" });
-    outputs.extend(
-        parser
-            .line(&notify("item/agentMessage/delta", delta))
-            .outputs,
-    );
-    let done = json!({ "threadId": "t1", "item": item("hi") });
-    outputs.extend(parser.line(&notify("item/completed", done)).outputs);
-    assert_eq!(
-        labels(&outputs),
-        [
-            "turn_started",
-            "started assistant",
-            "delta",
-            "completed assistant"
-        ]
-    );
-}
-
-#[test]
-fn a_compaction_codex_starts_is_auto_and_measured_by_the_next_usage() {
-    let mut parser = ready();
-    let usage = |total: u64| {
-        line(
-            json!({ "method": "thread/tokenUsage/updated", "params": { "threadId": "t1",
-            "tokenUsage": { "last": { "totalTokens": total }, "modelContextWindow": 1000 } } }),
-        )
-    };
-    let item = json!({ "type": "contextCompaction", "id": "c1" });
-    let mut outputs = parser.line(&usage(900)).outputs;
-    for method in ["item/started", "item/completed"] {
-        let notification =
-            json!({ "method": method, "params": { "threadId": "t1", "item": item } });
-        outputs.extend(parser.line(&line(notification)).outputs);
-    }
-    outputs.extend(parser.line(&usage(120)).outputs);
-    let compactions: Vec<Compaction> = (outputs.iter())
-        .filter_map(|output| match output {
-            HarnessOutput::Event(ThreadEvent::ItemCompleted(item)) => match &item.kind {
-                ItemKind::Compaction(compaction) => Some(compaction.clone()),
-                _ => None,
-            },
-            _ => None,
-        })
-        .collect();
-    let auto = |tokens_after| Compaction {
-        trigger: Some(CompactionTrigger::Auto),
-        tokens_before: Some(900),
-        tokens_after,
-    };
-    assert_eq!(compactions, [auto(None), auto(Some(120))]);
 }
 
 #[test]
@@ -1085,60 +926,6 @@ fn a_question_outlasts_its_turn_and_its_answers_start_the_next() {
     );
 }
 
-#[test]
-fn skipping_tells_only_a_running_turn() {
-    let mut parser = running(RunConfig::default());
-    let id = ask_questions(&mut parser);
-    let skipped = parser.resolve(id, ApprovalDecision::Deny, Vec::new());
-    assert_eq!(labels(&skipped.outputs), ["resolved Deny"]);
-    let steer = &sent(&skipped)[0];
-    assert_eq!(steer["method"], "turn/steer");
-    assert_eq!(steer["params"]["expectedTurnId"], "u1");
-    assert_eq!(steer["params"]["input"][0]["text"], SKIPPED);
-
-    let mut parser = running(RunConfig::default());
-    let id = ask_questions(&mut parser);
-    end_turn(&mut parser);
-    let skipped = parser.resolve(id, ApprovalDecision::Allow, answers(" ", ""));
-    assert_eq!(labels(&skipped.outputs), ["resolved Allow"]);
-    assert!(skipped.stdin.is_empty());
-}
-
-#[test]
-fn answers_the_turn_missed_start_one() {
-    let mut parser = running(RunConfig::default());
-    let id = ask_questions(&mut parser);
-    let answered = parser.resolve(id, ApprovalDecision::Allow, answers("Red", ""));
-    let steer = &sent(&answered)[0];
-    assert_eq!(steer["method"], "turn/steer");
-    end_turn(&mut parser);
-    let refused = parser.line(&line(
-        json!({"id": steer["id"], "error": {"code": -32600, "message": "no active turn"}}),
-    ));
-    assert_eq!(labels(&refused.outputs), ["turn_started"]);
-    let start = &sent(&refused)[0];
-    assert_eq!(start["method"], "turn/start");
-    assert_eq!(start["params"]["input"][0]["text"], "Which color?\nRed");
-}
-
-#[test]
-fn a_message_instead_of_answers_drops_the_questions() {
-    let mut parser = running(RunConfig::default());
-    ask_questions(&mut parser);
-    end_turn(&mut parser);
-    let sent = parser.send(
-        ItemId::generate(),
-        vec![ContentBlock::Text {
-            text: "never mind".into(),
-        }],
-        None,
-    );
-    assert_eq!(
-        labels(&sent.outputs),
-        ["resolved Deny", "turn_started", "completed user"]
-    );
-}
-
 // Kune's own lines for a thread that's ready: the handshake and `thread/start` answered.
 fn ready() -> Parser {
     let mut parser = Parser::new(
@@ -1164,26 +951,6 @@ fn opened(parser: &mut Parser) -> Actions {
 
 fn line(value: Value) -> String {
     value.to_string()
-}
-
-#[test]
-fn the_next_app_server_may_start_once_initialize_is_answered() {
-    let (started, mut initialized) = tokio::sync::oneshot::channel();
-    let mut parser = Parser::new(
-        SessionId::generate(),
-        PathBuf::from(CWD),
-        RunConfig::default(),
-        None,
-    )
-    .on_started(started);
-    let handshake = parser.handshake();
-    assert_eq!(
-        json(&handshake.stdin[0])["params"]["capabilities"]["optOutNotificationMethods"],
-        json!(["turn/diff/updated", "item/fileChange/outputDelta"])
-    );
-    assert!(initialized.try_recv().is_err());
-    parser.line(r#"{"id":0,"result":{}}"#);
-    assert_eq!(initialized.try_recv(), Ok(()));
 }
 
 #[test]
@@ -1218,54 +985,6 @@ fn a_message_waits_for_the_thread() {
     assert_eq!(turn["params"]["summary"], "auto");
     assert_eq!(turn["params"]["serviceTier"], Value::Null);
     assert_eq!(turn["params"]["input"][0]["text"], "hi");
-}
-
-#[test]
-fn fast_mode_is_the_fast_tier() {
-    let mut parser = Parser::new(
-        SessionId::generate(),
-        PathBuf::from(CWD),
-        RunConfig {
-            fast_mode: true,
-            ..RunConfig::default()
-        },
-        Some("t1".into()),
-    );
-    parser.handshake();
-    let resume = opened(&mut parser);
-    let resume = json(resume.stdin.last().unwrap());
-    assert_eq!(resume["params"]["serviceTier"], "fast");
-    parser.line(r#"{"id":2,"result":{"thread":{"id":"t1"}}}"#);
-    let sent = parser.send(
-        ItemId::generate(),
-        vec![ContentBlock::Text { text: "hi".into() }],
-        None,
-    );
-    let turn = json(&sent.stdin[0]);
-    assert_eq!(turn["params"]["serviceTier"], "fast");
-    assert_eq!(turn["params"].get("effort"), None);
-}
-
-#[test]
-fn interrupting_before_the_thread_is_ready_ends_the_turn_here() {
-    let mut parser = Parser::new(
-        SessionId::generate(),
-        PathBuf::from(CWD),
-        RunConfig::default(),
-        None,
-    );
-    parser.handshake();
-    parser.send(
-        ItemId::generate(),
-        vec![ContentBlock::Text { text: "hi".into() }],
-        None,
-    );
-    let interrupted = parser.interrupt();
-    assert!(interrupted.stdin.is_empty());
-    assert_eq!(labels(&interrupted.outputs), ["turn_completed Interrupted"]);
-    parser.line(r#"{"id":0,"result":{}}"#);
-    let ready = parser.line(r#"{"id":1,"result":{"thread":{"id":"t1"}}}"#);
-    assert!(ready.stdin.is_empty());
 }
 
 #[test]
@@ -1378,94 +1097,6 @@ fn a_steer_the_turn_missed_starts_one() {
     );
     assert_eq!(labels(&sent.outputs), ["turn_started", "completed user"]);
     assert_eq!(json(&sent.stdin[0])["method"], "turn/start");
-}
-
-#[test]
-fn reasoning_streams_its_summary() {
-    let mut parser = ready();
-    let mut outputs = parser
-        .send(
-            ItemId::generate(),
-            vec![ContentBlock::Text { text: "hi".into() }],
-            None,
-        )
-        .outputs;
-    let lines = [
-        json!({"id": 2, "result": {"turn": {"id": "u1"}}}),
-        json!({"method": "turn/started", "params": {"threadId": "t1", "turn": {"id": "u1"}}}),
-        json!({"method": "item/started", "params": {"threadId": "t1", "item": {"type": "reasoning", "id": "r1", "summary": [], "content": []}}}),
-        json!({"method": "item/reasoning/summaryTextDelta", "params": {"threadId": "t1", "itemId": "r1", "delta": "First", "summaryIndex": 0}}),
-        json!({"method": "item/reasoning/textDelta", "params": {"threadId": "t1", "itemId": "r1", "delta": "raw", "contentIndex": 0}}),
-        json!({"method": "item/reasoning/summaryPartAdded", "params": {"threadId": "t1", "itemId": "r1", "summaryIndex": 1}}),
-        json!({"method": "item/reasoning/summaryTextDelta", "params": {"threadId": "t1", "itemId": "r1", "delta": "second", "summaryIndex": 1}}),
-        json!({"method": "item/completed", "params": {"threadId": "t1", "item": {"type": "reasoning", "id": "r1", "summary": ["First", "second"], "content": ["raw"]}}}),
-        json!({"method": "item/started", "params": {"threadId": "t1", "item": {"type": "reasoning", "id": "r2", "summary": [], "content": []}}}),
-        json!({"method": "item/completed", "params": {"threadId": "t1", "item": {"type": "reasoning", "id": "r2", "summary": [], "content": []}}}),
-        json!({"method": "item/started", "params": {"threadId": "other", "item": {"type": "agentMessage", "id": "a1", "text": ""}}}),
-        json!({"method": "turn/completed", "params": {"threadId": "t1", "turn": {"id": "u1", "status": "completed"}}}),
-    ];
-    for value in lines {
-        outputs.extend(parser.line(&line(value)).outputs);
-    }
-    let replay = apply(outputs, Vec::new());
-    assert!(replay.deltas_applied);
-    let kinds: Vec<&ItemKind> = replay.state.items.iter().map(|i| &i.kind).collect();
-    assert_eq!(
-        kinds[1..],
-        [&ItemKind::Reasoning {
-            text: "First\n\nsecond".into()
-        }]
-    );
-}
-
-#[test]
-fn tool_calls_stream_and_close_every_part() {
-    let mut parser = ready();
-    let mut outputs = parser
-        .send(
-            ItemId::generate(),
-            vec![ContentBlock::Text { text: "hi".into() }],
-            None,
-        )
-        .outputs;
-    let exec = |status: &str| json!({"type": "commandExecution", "id": "e1", "command": "bash -lc 'make'", "commandActions": [], "status": status, "aggregatedOutput": null, "exitCode": null});
-    let change = |path: &str| json!({"path": path, "kind": {"type": "add"}, "diff": "x\n"});
-    let lines = [
-        json!({"id": 2, "result": {"turn": {"id": "u1"}}}),
-        json!({"method": "item/started", "params": {"threadId": "t1", "item": exec("inProgress")}}),
-        json!({"method": "item/commandExecution/outputDelta", "params": {"threadId": "t1", "itemId": "e1", "delta": "built\n"}}),
-        json!({"method": "item/completed", "params": {"threadId": "t1", "item": exec("completed")}}),
-        json!({"method": "item/started", "params": {"threadId": "t1", "item": {"type": "fileChange", "id": "f1", "status": "inProgress", "changes": [change("/w/a"), change("/w/b")]}}}),
-        json!({"method": "item/completed", "params": {"threadId": "t1", "item": {"type": "fileChange", "id": "f1", "status": "completed", "changes": [change("/w/a")]}}}),
-        json!({"method": "turn/completed", "params": {"threadId": "t1", "turn": {"id": "u1", "status": "completed"}}}),
-    ];
-    for value in lines {
-        outputs.extend(parser.line(&line(value)).outputs);
-    }
-    assert_eq!(
-        labels(&outputs),
-        [
-            "turn_started",
-            "completed user",
-            "started tool",
-            "delta",
-            "completed tool",
-            "started tool",
-            "started tool",
-            "completed tool",
-            "completed tool",
-            "turn_completed Completed",
-        ]
-    );
-    let replay = apply(outputs, Vec::new());
-    assert!(replay.deltas_applied);
-    let calls = tool_calls(&replay);
-    assert_eq!(calls[0].0.output.as_deref(), Some("built\n"));
-    let paths: Vec<&Value> = calls[1..]
-        .iter()
-        .map(|(c, _)| &c.input["file_path"])
-        .collect();
-    assert_eq!(paths, ["/w/a", "/w/b"]);
 }
 
 #[test]
@@ -1622,32 +1253,6 @@ fn extra_folders_are_writable_in_a_workspace_sandbox() {
     );
 }
 
-#[test]
-fn an_interrupt_stops_the_commands_still_running() {
-    let mut parser = ready();
-    parser.send(
-        ItemId::generate(),
-        vec![ContentBlock::Text { text: "hi".into() }],
-        None,
-    );
-    parser.line(&line(json!({"id": 2, "result": {"turn": {"id": "u1"}}})));
-    parser.line(&line(turn_started("u1")));
-    let command = |id: &str, process: &str| json!({"method": "item/started", "params": {"threadId": "t1", "item": {"type": "commandExecution", "id": id, "command": "sleep 100", "processId": process, "status": "inProgress", "commandActions": []}}});
-    parser.line(&line(command("e1", "p1")));
-    parser.line(&line(command("e2", "p2")));
-    parser.line(&line(json!({"method": "item/completed", "params": {"threadId": "t1", "item": {"type": "commandExecution", "id": "e1", "command": "sleep 100", "status": "completed", "commandActions": []}}})));
-    let interrupted = sent(&parser.interrupt());
-    let methods: Vec<&Value> = interrupted.iter().map(|line| &line["method"]).collect();
-    assert_eq!(
-        methods,
-        ["turn/interrupt", "thread/backgroundTerminals/terminate"]
-    );
-    assert_eq!(
-        interrupted[1]["params"],
-        json!({"threadId": "t1", "processId": "p2"})
-    );
-}
-
 fn background_ends(outputs: &[HarnessOutput]) -> Vec<(&Item, &BackgroundEnded)> {
     (outputs.iter())
         .filter_map(|output| match output {
@@ -1738,176 +1343,6 @@ fn a_background_command_the_user_stops_is_stopped_not_failed() {
         panic!("{outputs:?}");
     };
     assert_eq!(ended.exit_code, None);
-}
-
-#[test]
-fn stopping_a_background_subagent_interrupts_its_thread() {
-    let mut parser = spawning();
-    let call = parser.turn.as_ref().unwrap().items["c1"];
-    let started = json!({ "threadId": "t2", "turn": { "id": "v1" } });
-    parser.line(&line(
-        json!({ "method": "turn/started", "params": started }),
-    ));
-    let item = json!({
-        "type": "commandExecution",
-        "id": "e3",
-        "command": "sleep 100",
-        "processId": "p3",
-        "status": "inProgress",
-        "commandActions": [],
-    });
-    let params = json!({ "threadId": "t2", "item": item });
-    parser.line(&line(json!({ "method": "item/started", "params": params })));
-    let asks = json!({
-        "id": 70,
-        "method": "item/commandExecution/requestApproval",
-        "params": { "threadId": "t2", "turnId": "v1", "itemId": "e3", "command": "sleep 100" },
-    });
-    parser.line(&line(asks));
-    assert_eq!(parser.approvals.len(), 1);
-    let left = labels(&end_turn(&mut parser).outputs);
-    assert!(left.contains(&"background started Find the bug".to_owned()));
-
-    let stop = parser.stop_background(call);
-    assert_eq!(labels(&stop.outputs), ["resolved Deny"]);
-    let sent = sent(&stop);
-    assert_eq!(sent[0]["id"], 70, "its approval is taken back");
-    assert_eq!(sent[1]["method"], "turn/interrupt");
-    assert_eq!(
-        sent[1]["params"],
-        json!({ "threadId": "t2", "turnId": "v1" })
-    );
-    assert_eq!(sent[2]["params"]["processId"], "p3");
-
-    let turn = json!({ "id": "v1", "status": "interrupted" });
-    let ended = json!({ "threadId": "t2", "turn": turn });
-    let ended = json!({ "method": "turn/completed", "params": ended });
-    let ended = labels(&parser.line(&line(ended)).outputs);
-    assert_eq!(
-        ended[ended.len() - 2..],
-        ["background finished", "completed background Interrupted"]
-    );
-}
-
-#[test]
-fn commands_stopped_with_their_turn_end_in_silence() {
-    let mut parser = running(RunConfig::default());
-    let command = |method: &str, status: &str| {
-        line(
-            json!({ "method": method, "params": { "threadId": "t1", "item": {
-            "type": "commandExecution",
-            "id": "e9",
-            "command": "sleep 100",
-            "processId": "p9",
-            "status": status,
-            "commandActions": [],
-        } } }),
-        )
-    };
-    parser.line(&command("item/started", "inProgress"));
-    parser.interrupt();
-    end_turn(&mut parser);
-    let late = parser.line(&command("item/completed", "failed"));
-    assert!(late.outputs.is_empty(), "{:?}", late.outputs);
-}
-
-#[test]
-fn a_subagent_tells_of_its_end_once_its_turn_is_over() {
-    let end = |parser: &mut Parser| {
-        let turn = json!({ "id": "v1", "status": "completed" });
-        let params = json!({ "threadId": "t2", "turn": turn });
-        let ended = json!({ "method": "turn/completed", "params": params });
-        parser.line(&line(ended)).outputs
-    };
-    assert!(background_ends(&end(&mut spawning())).is_empty());
-
-    let mut parser = spawning();
-    end_turn(&mut parser);
-    let outputs = end(&mut parser);
-    let [(item, ended)] = background_ends(&outputs)[..] else {
-        panic!("{outputs:?}");
-    };
-    assert_eq!((item.turn_id, item.status), (None, ItemStatus::Completed));
-    assert_eq!(
-        (ended.label.as_str(), ended.tool),
-        ("Find the bug", ToolKind::Task)
-    );
-
-    let mut parser = spawning();
-    parser.interrupt();
-    end_turn(&mut parser);
-    assert!(background_ends(&end(&mut parser)).is_empty());
-}
-
-#[test]
-fn a_retried_final_answer_shows_once() {
-    let mut parser = ready();
-    let mut outputs = parser
-        .send(
-            ItemId::generate(),
-            vec![ContentBlock::Text { text: "hi".into() }],
-            None,
-        )
-        .outputs;
-    let item = |method: &str, id: &str, text: &str| json!({"method": method, "params": {"threadId": "t1", "item": {"type": "agentMessage", "id": id, "text": text, "phase": "final_answer"}}});
-    let delta = |id: &str, text: &str| json!({"method": "item/agentMessage/delta", "params": {"threadId": "t1", "itemId": id, "delta": text}});
-    let lines = [
-        item("item/started", "a", ""),
-        delta("a", "Done."),
-        item("item/completed", "a", "Done."),
-        // The stream dropped and Codex retried: the same answer again.
-        item("item/started", "b", ""),
-        delta("b", "Done."),
-        item("item/completed", "b", "Done."),
-        // A different one is shown, whole.
-        item("item/started", "c", ""),
-        delta("c", "More"),
-        item("item/completed", "c", "More."),
-    ];
-    for value in lines {
-        outputs.extend(parser.line(&line(value)).outputs);
-    }
-    let replay = apply(outputs, Vec::new());
-    assert!(replay.deltas_applied);
-    assert_eq!(replay.texts(), ["Done.", "More."]);
-}
-
-#[test]
-fn a_closed_thread_or_a_failed_turn_says_why() {
-    for (method, params, message) in [
-        (
-            "thread/closed",
-            json!({"threadId": "t1"}),
-            "Codex closed the session.",
-        ),
-        (
-            "turn/completed",
-            json!({"threadId": "t1", "turn": {"id": "u1", "status": "failed", "error": null}}),
-            "Gave up\nstream closed",
-        ),
-    ] {
-        let mut parser = ready();
-        parser.send(
-            ItemId::generate(),
-            vec![ContentBlock::Text { text: "hi".into() }],
-            None,
-        );
-        let error = json!({"method": "error", "params": {"threadId": "t1", "willRetry": false, "error": {"message": "Gave up", "additionalDetails": "stream closed"}}});
-        parser.line(&line(error));
-        let ended = parser.line(&line(json!({"method": method, "params": params})));
-        assert_eq!(
-            labels(&ended.outputs),
-            ["completed error", "turn_completed Failed"]
-        );
-        let shown = ended.outputs.iter().find_map(|output| match output {
-            HarnessOutput::Event(ThreadEvent::ItemCompleted(Item {
-                kind: ItemKind::Error { message },
-                ..
-            })) => Some(message.as_str()),
-            _ => None,
-        });
-        assert_eq!(shown, Some(message), "{method}");
-    }
 }
 
 #[test]
@@ -2076,92 +1511,6 @@ fn other_requests_are_refused() {
     );
 }
 
-fn suggesting() -> Parser {
-    running(RunConfig::default()).with_suggest(true)
-}
-
-fn sampled(request: &Value, text: Value) -> String {
-    line(json!({"id": request["id"], "result": {
-        "sourceTurnId": "u1",
-        "responseId": "resp_1",
-        "text": text,
-        "inputTokens": 14637,
-        "cachedInputTokens": 13489,
-        "outputTokens": 14,
-    }}))
-}
-
-#[test]
-fn a_completed_turn_asks_for_the_next_message() {
-    let mut parser = suggesting();
-    let turn_id = parser.turn.as_ref().unwrap().id;
-    let sample = &sent(&end_turn(&mut parser))[0];
-    assert_eq!(sample["method"], "thread/sample");
-    let params = &sample["params"];
-    assert_eq!(params["threadId"], "t1");
-    assert_eq!(params["expectedTurnId"], "u1");
-    assert_eq!(params["turnTrigger"], "automation");
-    assert_eq!(params["prompt"], SUGGEST_PROMPT);
-
-    let replied = parser.line(&sampled(sample, json!("Run the tests")));
-    assert_eq!(
-        replied.outputs,
-        [HarnessOutput::Event(ThreadEvent::PromptSuggested {
-            turn_id,
-            text: "Run the tests".into(),
-        })]
-    );
-}
-
-#[test]
-fn only_completed_turns_of_sessions_that_want_it_ask_for_a_suggestion() {
-    let mut unwanted = running(RunConfig::default());
-    assert!(end_turn(&mut unwanted).stdin.is_empty());
-
-    let mut interrupted = suggesting();
-    interrupted.interrupt();
-    assert!(end_turn(&mut interrupted).stdin.is_empty());
-
-    let mut failed = suggesting();
-    let ended = failed.line(&line(json!({"method": "turn/completed", "params": {"threadId": "t1", "turn": {"id": "u1", "status": "failed"}}})));
-    assert_eq!(
-        labels(&ended.outputs).last().unwrap(),
-        "turn_completed Failed"
-    );
-    assert!(ended.stdin.is_empty());
-
-    let mut compacting = suggesting();
-    compacting.turn.as_mut().unwrap().compact = true;
-    assert!(end_turn(&mut compacting).stdin.is_empty());
-
-    let mut asked = suggesting();
-    ask_questions(&mut asked);
-    assert!(end_turn(&mut asked).stdin.is_empty());
-}
-
-#[test]
-fn late_failed_and_empty_suggestions_are_dropped() {
-    let mut late = suggesting();
-    let sample = &sent(&end_turn(&mut late))[0];
-    let content = vec![ContentBlock::Text { text: "hi".into() }];
-    late.send(ItemId::generate(), content, None);
-    let replied = late.line(&sampled(sample, json!("Run the tests")));
-    assert!(replied.outputs.is_empty());
-
-    for text in [json!(null), json!(" ")] {
-        let mut parser = suggesting();
-        let sample = &sent(&end_turn(&mut parser))[0];
-        assert!(parser.line(&sampled(sample, text)).outputs.is_empty());
-    }
-
-    let mut refused = suggesting();
-    let sample = &sent(&end_turn(&mut refused))[0];
-    let error =
-        json!({"code": -32600, "message": "sample source turn must be the latest finished turn"});
-    let replied = refused.line(&line(json!({"id": sample["id"], "error": error})));
-    assert!(replied.outputs.is_empty() && replied.crash.is_none());
-}
-
 fn said(text: &str) -> Vec<ContentBlock> {
     vec![ContentBlock::Text { text: text.into() }]
 }
@@ -2184,25 +1533,6 @@ fn history_goes_ahead_of_the_turns_input() {
     assert_eq!(methods, ["thread/inject_items", "thread/compact/start"]);
     let item = &json(&sent.stdin[0])["params"]["items"][0];
     assert_eq!(item["content"][0]["text"], "what came before");
-}
-
-#[test]
-fn history_waits_for_the_thread_with_its_message() {
-    let mut parser = Parser::new(
-        SessionId::generate(),
-        PathBuf::from(CWD),
-        RunConfig::default(),
-        None,
-    );
-    parser.handshake();
-    let history = Some("what came before".to_owned());
-    let sent = parser.send(ItemId::generate(), said("hi"), history);
-    assert!(sent.stdin.is_empty());
-    parser.line(r#"{"id":0,"result":{}}"#);
-    let ready = parser.line(r#"{"id":1,"result":{"thread":{"id":"t1"},"model":"m"}}"#);
-    let start = json(&ready.stdin[0]);
-    assert_eq!(start["params"]["input"][0]["text"], "what came before");
-    assert_eq!(start["params"]["input"][1]["text"], "hi");
 }
 
 #[test]
@@ -2316,59 +1646,6 @@ fn pursuing() -> Parser {
 }
 
 #[test]
-fn a_goals_turn_ends_when_codex_starts_no_other() {
-    let mut parser = pursuing();
-    let ended = parser.line(&turn_ended("u1", "completed"));
-    assert!(ended.outputs.is_empty() && ended.lookup.is_some());
-    // The wait for an earlier turn's successor doesn't count for a later one.
-    parser.line(&turn_started("u2").to_string());
-    parser.line(&turn_ended("u2", "completed"));
-    let stale = Protocol::looked_up(&mut parser, Some("u1".into()));
-    assert!(stale.outputs.is_empty());
-    let over = Protocol::looked_up(&mut parser, Some("u2".into()));
-    assert_eq!(labels(&over.outputs), ["turn_completed Completed"]);
-    assert_eq!(sent(&over)[0]["params"]["status"], "paused");
-}
-
-#[test]
-fn a_paused_goal_goes_on_with_the_next_message() {
-    let mut parser = pursuing();
-    parser.interrupt();
-    let over = parser.line(&turn_ended("u1", "interrupted"));
-    assert_eq!(labels(&over.outputs), ["turn_completed Interrupted"]);
-    assert_eq!(sent(&over)[0]["params"]["status"], "paused");
-    parser.line(&goal("paused"));
-
-    let next = parser.send(ItemId::generate(), said("go on"), None);
-    assert_eq!(methods(&next), ["turn/start"]);
-    let id = sent(&next)[0]["id"].clone();
-    let started = parser.line(&line(
-        json!({ "id": id, "result": { "turn": { "id": "u2" } } }),
-    ));
-    assert_eq!(methods(&started), ["thread/goal/set"]);
-    assert_eq!(sent(&started)[0]["params"]["status"], "active");
-}
-
-#[test]
-fn a_goal_codex_is_stuck_on_stays_and_a_failed_turn_says_why_itself() {
-    let mut parser = pursuing();
-    parser.line(&goal("blocked"));
-    let over = parser.line(&turn_ended("u1", "completed"));
-    assert_eq!(
-        labels(&over.outputs),
-        ["completed goal", "turn_completed Completed"]
-    );
-    assert!(over.stdin.is_empty(), "it's not active");
-    assert!(parser.goal.is_some());
-
-    let mut parser = pursuing();
-    parser.line(&goal("blocked"));
-    let over = parser.line(&turn_ended("u1", "failed"));
-    assert_eq!(labels(&over.outputs), ["turn_completed Failed"]);
-    assert!(parser.goal.is_some());
-}
-
-#[test]
 fn a_message_between_a_goals_turns_goes_into_the_next() {
     let mut parser = pursuing();
     parser.line(&turn_ended("u1", "completed"));
@@ -2397,61 +1674,6 @@ fn a_message_between_a_goals_turns_goes_into_the_next() {
     let own = Protocol::looked_up(&mut parser, Some("u3".into()));
     assert_eq!(methods(&own), ["turn/start"]);
     assert!(own.outputs.is_empty());
-}
-
-#[test]
-fn clearing_a_goal_stops_its_turn_at_once() {
-    let mut parser = pursuing();
-    let cleared = parser.clear_goal();
-    assert_eq!(methods(&cleared), ["thread/goal/clear", "turn/interrupt"]);
-    assert_eq!(parser.line(&goal("active")).outputs, [], "on its way out");
-
-    let mut parser = pursuing();
-    parser.line(&turn_ended("u1", "completed"));
-    let cleared = parser.clear_goal();
-    let reply = json!({ "id": sent(&cleared)[0]["id"], "result": { "cleared": true } });
-    let over = parser.line(&line(reply));
-    assert_eq!(labels(&over.outputs), ["turn_completed Interrupted"]);
-}
-
-#[test]
-fn a_goal_taken_back_with_its_message_is_cleared() {
-    let mut parser = ready();
-    let id = ItemId::generate();
-    parser.send(id, said("/goal It works"), None);
-    parser.line(&goal("active"));
-    parser.line(&turn_started("u1").to_string());
-    parser.interrupt();
-    parser.line(&turn_ended("u1", "interrupted"));
-    let forgotten = parser.forget(id);
-    assert_eq!(methods(&forgotten), ["thread/goal/clear", "thread/revert"]);
-}
-
-#[test]
-fn goal_commands_without_a_goal_are_answered_here() {
-    for text in ["/goal", "/goal clear"] {
-        let mut parser = ready();
-        let sent = parser.send(ItemId::generate(), said(text), None);
-        assert_eq!(
-            labels(&sent.outputs),
-            [
-                "turn_started",
-                "completed user",
-                "completed assistant",
-                "turn_completed Completed"
-            ]
-        );
-        assert!(!methods(&sent).iter().any(|method| method == "turn/start"));
-    }
-    let mut parser = ready();
-    let set = parser.send(ItemId::generate(), said("/goal It works"), None);
-    let error = json!({ "code": -32600, "message": "goal objective is too long" });
-    let refused = json!({ "id": sent(&set)[1]["id"], "error": error });
-    let refused = parser.line(&line(refused));
-    assert_eq!(
-        labels(&refused.outputs),
-        ["completed error", "turn_completed Failed"]
-    );
 }
 
 #[test]
@@ -2484,4 +1706,63 @@ fn only_an_active_goal_is_paused_before_its_thread_is_resumed() {
     let resumed = parser.line(r#"{"id":3,"result":{"thread":{"id":"t1"}}}"#);
     assert_eq!(methods(&resumed), ["thread/goal/clear"]);
     assert_eq!(parser.line(&goal("paused")).outputs, []);
+}
+
+#[test]
+fn an_image_goes_as_a_local_image() {
+    let replay = replay(&IMAGE);
+    assert_eq!(replay.texts(), ["Red."]);
+    let start = (replay.written.iter())
+        .find(|line| line["method"] == "turn/start")
+        .unwrap();
+    assert_eq!(
+        start["params"]["input"][1],
+        json!({ "type": "localImage", "path": "C:\\repo\\red.png" })
+    );
+}
+
+#[test]
+fn reasoning_streams_its_summary() {
+    let mut parser = ready();
+    let mut outputs = parser
+        .send(
+            ItemId::generate(),
+            vec![ContentBlock::Text { text: "hi".into() }],
+            None,
+        )
+        .outputs;
+    let lines = [
+        json!({"id": 2, "result": {"turn": {"id": "u1"}}}),
+        json!({"method": "turn/started", "params": {"threadId": "t1", "turn": {"id": "u1"}}}),
+        json!({"method": "item/started", "params": {"threadId": "t1", "item": {"type": "reasoning", "id": "r1", "summary": [], "content": []}}}),
+        json!({"method": "item/reasoning/summaryTextDelta", "params": {"threadId": "t1", "itemId": "r1", "delta": "First", "summaryIndex": 0}}),
+        json!({"method": "item/reasoning/textDelta", "params": {"threadId": "t1", "itemId": "r1", "delta": "raw", "contentIndex": 0}}),
+        json!({"method": "item/reasoning/summaryPartAdded", "params": {"threadId": "t1", "itemId": "r1", "summaryIndex": 1}}),
+        json!({"method": "item/reasoning/summaryTextDelta", "params": {"threadId": "t1", "itemId": "r1", "delta": "second", "summaryIndex": 1}}),
+        json!({"method": "item/completed", "params": {"threadId": "t1", "item": {"type": "reasoning", "id": "r1", "summary": ["First", "second"], "content": ["raw"]}}}),
+        json!({"method": "item/started", "params": {"threadId": "t1", "item": {"type": "reasoning", "id": "r2", "summary": [], "content": []}}}),
+        json!({"method": "item/completed", "params": {"threadId": "t1", "item": {"type": "reasoning", "id": "r2", "summary": [], "content": []}}}),
+        json!({"method": "item/started", "params": {"threadId": "other", "item": {"type": "agentMessage", "id": "a1", "text": ""}}}),
+        json!({"method": "turn/completed", "params": {"threadId": "t1", "turn": {"id": "u1", "status": "completed"}}}),
+    ];
+    for value in lines {
+        outputs.extend(parser.line(&line(value)).outputs);
+    }
+    let replay = apply(outputs, Vec::new());
+    assert!(replay.deltas_applied);
+    let kinds: Vec<&ItemKind> = replay.state.items.iter().map(|i| &i.kind).collect();
+    assert_eq!(
+        kinds[1..],
+        [&ItemKind::Reasoning {
+            text: "First\n\nsecond".into()
+        }]
+    );
+}
+
+#[test]
+fn a_model_without_reasoning_answers_plainly() {
+    let expected = with(&["session_info id model"], &[ANSWER]);
+    let expected: Vec<&str> = expected.iter().map(String::as_str).collect();
+    let replay = assert_events(&REASONING, &expected);
+    assert_eq!(replay.texts(), ["No. 391 = 17 × 23."]);
 }

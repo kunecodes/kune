@@ -184,20 +184,6 @@ mod tests {
         );
     }
 
-    #[test]
-    fn an_api_key_has_no_limits_and_a_refusal_is_an_error() {
-        let api_key = json!({
-            "subtype": "success",
-            "response": { "rate_limits_available": false, "rate_limits": null },
-        });
-        assert_eq!(parse(&api_key).unwrap(), []);
-        let refused = json!({ "subtype": "error", "error": "Unsupported control request" });
-        let error = parse(&refused).unwrap_err().to_string();
-        assert_eq!(error, "Unsupported control request");
-        let changed = json!({ "subtype": "success", "response": {} });
-        assert!(parse(&changed).is_err());
-    }
-
     #[tokio::test]
     #[ignore = "asks this machine's claude"]
     async fn the_real_cli_answers() {

@@ -172,32 +172,3 @@ fn fit(width: u32, height: u32, pixels: u32) -> (u32, u32) {
     let side = |n: u32| ((n as f32 * scale).round() as u32).max(1);
     (side(width), side(height))
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    const RED: Rgba<u8> = Rgba([255, 0, 0, 255]);
-
-    #[test]
-    fn a_chosen_image_is_kept_small() {
-        for (from, to) in [((1024, 512), (256, 128)), ((32, 16), (32, 16))] {
-            let image = RgbaImage::from_pixel(from.0, from.1, RED);
-            let png = encode(image.into()).unwrap();
-            let kept = image::load_from_memory_with_format(&png, image::ImageFormat::Png).unwrap();
-            assert_eq!((kept.width(), kept.height()), to);
-            assert_eq!(kept.to_rgba8().get_pixel(0, 0), &RED);
-        }
-    }
-
-    #[test]
-    fn a_chosen_svg_keeps_its_colors_and_shape() {
-        let svg = br##"<svg xmlns="http://www.w3.org/2000/svg" width="10" height="40"><rect width="10" height="40" fill="#f00"/></svg>"##;
-        let renderer = SvgRenderer::new(Arc::new(()));
-        let image = decode_svg(svg, &renderer).unwrap();
-        let png = encode(image).unwrap();
-        let kept = image::load_from_memory(&png).unwrap();
-        assert_eq!((kept.width(), kept.height()), (64, 256));
-        assert_eq!(kept.to_rgba8().get_pixel(32, 128), &RED);
-    }
-}

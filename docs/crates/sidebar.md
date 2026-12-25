@@ -75,4 +75,4 @@ Threads drop into the pins, a section or back home (`Target`). Projects reorder 
 
 ## Tests
 
-`cargo test -p sidebar`. Grouping and moves are tested in `model.rs`, animation and drop targets in `list.rs`, without a window. `src/sidebar/tests.rs` drives a real sidebar and an in-process host with mouse and keys; a row's debug selector is its `Row` in debug format.
+`cargo test -p sidebar`. Grouping and moves are tested in `model.rs`, drop targets in `list.rs`, without a window. `src/sidebar/tests.rs` drives a real sidebar and an in-process host with mouse and keys; a row's debug selector is its `Row` in debug format.

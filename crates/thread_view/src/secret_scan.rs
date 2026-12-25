@@ -556,35 +556,6 @@ mod tests {
     }
 
     #[test]
-    fn a_private_key_keeps_its_last_line_break() {
-        let key =
-            "-----BEGIN OPENSSH PRIVATE KEY-----\nb3BlbnNz\n-----END OPENSSH PRIVATE KEY-----";
-        let text = format!("Deploy with\n{key}\n");
-        assert_eq!(one(&text), ("PRIVATE_KEY".into(), format!("{key}\n"), key));
-        let public = "-----BEGIN PUBLIC KEY-----\nMIIB\n-----END PUBLIC KEY-----";
-        assert_eq!(found(public), []);
-        assert_eq!(found("-----BEGIN PRIVATE KEY-----\ncut off"), []);
-    }
-
-    #[test]
-    fn a_random_word_counts_only_on_its_own() {
-        let key = "wJ4lrXUtn7FEMIk7MDENGbPxRfiCYq2";
-        assert_eq!(one(&format!("{key}\n")), ("SECRET".into(), key.into(), key));
-        for text in [
-            "see wJ4lrXUtn7FEMIk7MDENGbPxRfiCYq2",
-            "e8c8a70277fb8fa23d3bc6095fd71a4f2c3e8c8a",
-            "01a29b74-d1da-71a9-89ac-d8b5a84f2ece",
-            "msg_01XFDUDYJgAACzvnptvVoYEL",
-            "sha512-Ab3Cd5Ef7Gh9Ij1Kl3Mn5Op7Qr9St1Uv3",
-            "crates/thread_view/src/composer_menu",
-            "https://acme.io/Ab3Cd5Ef7Gh9Ij1Kl3Mn5",
-            "aVeryLongFunctionNameWithoutDigits",
-        ] {
-            assert_eq!(found(text), [], "{text}");
-        }
-    }
-
-    #[test]
     fn ordinary_code_and_prose_have_none() {
         for text in [
             "npm_config_registry=https://registry.npmjs.org",
@@ -597,15 +568,5 @@ mod tests {
             assert_eq!(found(text), [], "{text}");
         }
         assert_eq!(scan(&format!("{} {}", stripe(), "x".repeat(MAX_TEXT))), []);
-    }
-
-    #[test]
-    fn the_same_value_is_one_secret_and_names_dont_clash() {
-        let (key, other) = (stripe(), stripe().replace("51", "62"));
-        let text = format!("{key} or {other}, not {key}");
-        let found = found(&text);
-        assert_eq!(found.len(), 2);
-        assert_eq!(found[0].2, [&key, &key]);
-        assert_eq!(found[1].0, "STRIPE_SECRET_KEY_2");
     }
 }

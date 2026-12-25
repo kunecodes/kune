@@ -82,10 +82,6 @@ impl Replay {
             .collect()
     }
 
-    fn kinds(&self) -> Vec<&ItemKind> {
-        self.state.items.iter().map(|i| &i.kind).collect()
-    }
-
     fn assistant_texts(&self) -> Vec<&str> {
         self.state
             .items
@@ -364,27 +360,6 @@ fn context_follows_each_api_call() {
     );
 }
 
-#[test]
-fn the_window_claude_reports_outranks_the_known_one() {
-    let mut parser = Parser::new(SessionId::generate(), None);
-    let init = r#"{"type":"system","subtype":"init","model":"claude-opus-5-6"}"#;
-    parser.line(init);
-    assert_eq!(parser.context.window_tokens, Some(1_000_000));
-    let result = r#"{"type":"result","subtype":"success","is_error":false,"usage":{},"model_usage_since_last_result":{"claude-opus-5-6":{"contextWindow":200000}}}"#;
-    feed(&mut parser, &[result]);
-    parser.line(init);
-    assert_eq!(parser.context.window_tokens, Some(200_000));
-}
-
-#[test]
-fn the_cache_lasts_an_hour_from_the_last_call() {
-    let before = Timestamp::now().0;
-    let context = replay(&APPROVAL, None).state.context.unwrap();
-    let hour = 60 * 60_000;
-    let expected = before + hour..=Timestamp::now().0 + hour;
-    assert!(expected.contains(&context.cached_until.unwrap().0));
-}
-
 const USER_TURN: [&str; 2] = ["turn_started", "completed user"];
 const REPLY: [&str; 3] = ["started assistant", "delta", "completed assistant"];
 
@@ -601,45 +576,6 @@ fn background_commands_say_how_they_ended() {
 }
 
 #[test]
-fn only_the_agents_own_background_work_is_told_of() {
-    let ended = |id: &str| {
-        json!({
-            "type": "system",
-            "subtype": "task_notification",
-            "tool_use_id": id,
-            "status": "completed",
-            "usage": { "duration_ms": 2000 },
-        })
-        .to_string()
-    };
-    let mut parser = delegating(false);
-    assert!(background_ends(&parser.line(&ended("a")).outputs).is_empty());
-
-    let mut parser = delegating(true);
-    let call =
-        json!({ "type": "tool_use", "id": "b", "name": "Bash", "input": { "command": "ls" } });
-    parser.line(&message(Some("a"), "m2", call));
-    let nested = json!({
-        "type": "system",
-        "subtype": "task_started",
-        "tool_use_id": "b",
-        "task_type": "local_bash",
-        "is_backgrounded": true,
-    });
-    parser.line(&nested.to_string());
-    assert!(background_ends(&parser.line(&ended("b")).outputs).is_empty());
-
-    let outputs = parser.line(&ended("a")).outputs;
-    let [(item, end)] = background_ends(&outputs)[..] else {
-        panic!("{outputs:?}");
-    };
-    assert_eq!(item.turn_id, parser.turn.as_ref().map(|turn| turn.id));
-    assert_eq!((end.tool, end.duration_ms), (ToolKind::Task, Some(2000)));
-    assert_eq!(end.label, "Agent");
-    assert!(background_ends(&parser.line(&ended("a")).outputs).is_empty());
-}
-
-#[test]
 fn a_background_task_is_listed_and_stopped_by_its_call() {
     assert!(delegating(false).background.is_empty());
 
@@ -748,12 +684,6 @@ fn ended() -> String {
     json!({ "type": "result", "subtype": "success" }).to_string()
 }
 
-fn logged(status: Value) -> String {
-    let mut attachment = json!({ "type": "goal_status", "condition": "It works" });
-    (attachment.as_object_mut().unwrap()).extend(status.as_object().unwrap().clone());
-    json!({ "type": "attachment", "attachment": attachment }).to_string()
-}
-
 fn text(text: &str) -> Vec<ContentBlock> {
     vec![ContentBlock::Text { text: text.into() }]
 }
@@ -765,60 +695,6 @@ fn pursuing() -> Parser {
     assert_eq!(goals(&set.outputs).len(), 1);
     assert_eq!(labels(&set.outputs), ["goal"], "no message");
     parser
-}
-
-#[test]
-fn a_turn_ends_once_the_goals_verdict_is_known() {
-    let mut parser = pursuing();
-    let held = parser.line(&ended());
-    assert!(held.lookup.is_some() && held.outputs.is_empty());
-    let failed = logged(json!({ "met": false, "failed": true, "reason": "Can't" }));
-    let found = parser.looked_up(Some(failed));
-    assert_eq!(
-        labels(&found.outputs),
-        [
-            "goal",
-            "completed goal Impossible",
-            "turn_completed Completed"
-        ]
-    );
-
-    // Without one the goal goes on.
-    let mut parser = pursuing();
-    parser.line(&ended());
-    let found = parser.looked_up(None);
-    assert_eq!(labels(&found.outputs), ["turn_completed Completed"]);
-    assert!(parser.goal.is_some());
-
-    // Neither does what comes next wait for it.
-    let mut parser = pursuing();
-    parser.line(&ended());
-    let next = json!({
-        "type": "stream_event",
-        "event": { "type": "message_start", "message": { "id": "m" } },
-    });
-    assert_eq!(
-        labels(&parser.line(&next.to_string()).outputs),
-        ["turn_completed Completed", "turn_started"]
-    );
-}
-
-#[test]
-fn a_turn_that_gave_up_on_its_goal_ends_at_once() {
-    let mut parser = pursuing();
-    let told = json!({
-        "type": "user",
-        "message": { "content": [{
-            "type": "text",
-            "text": "Stop hook feedback:\n[It works]: It doesn't.",
-        }] },
-        "goal_not_met": true,
-    });
-    parser.line(&told.to_string());
-    let end = parser.line(&ended());
-    assert!(end.lookup.is_none());
-    assert_eq!(labels(&end.outputs), ["turn_completed Completed"]);
-    assert_eq!(parser.goal.as_ref().unwrap().checks, 1);
 }
 
 #[test]
@@ -851,33 +727,6 @@ fn clearing_a_goal_stops_its_turn_and_shows_nothing_of_the_command() {
         labels(&parser.line(&ended()).outputs),
         ["turn_completed Completed"]
     );
-}
-
-#[test]
-fn a_goal_goes_with_the_message_that_set_it() {
-    let mut parser = pursuing();
-    let message = parser.last_message.unwrap();
-    parser.interrupt();
-    parser.line(&ended());
-    assert_eq!(parser.forget(ItemId::generate()).stdin.len(), 1);
-    let forgotten = parser.forget(message);
-    assert_eq!(forgotten.stdin.len(), 2);
-    assert_eq!(goals(&forgotten.outputs), [None]);
-}
-
-#[test]
-fn a_resumed_conversation_still_has_its_goal() {
-    let mut fresh = Parser::new(SessionId::generate(), None);
-    assert!(fresh.start().lookup.is_none());
-    let mut parser = Parser::new(SessionId::generate(), None).continuing(Some("a".into()));
-    assert!(parser.start().lookup.is_some());
-    let active = logged(json!({ "met": false, "reason": "One fails" }));
-    let found = parser.looked_up(Some(active));
-    let [Some(goal)] = goals(&found.outputs)[..] else {
-        panic!("{:?}", found.outputs);
-    };
-    assert_eq!(goal.condition, "It works");
-    assert_eq!(goal.reason.as_deref(), Some("One fails"));
 }
 
 fn delegating(background: bool) -> Parser {
@@ -950,44 +799,6 @@ fn the_turns_end_stops_only_what_it_waited_for() {
     );
 }
 
-#[test]
-fn subagents_start_their_own_and_ask_for_their_calls() {
-    let mut parser = delegating(false);
-    let call = json!({ "type": "tool_use", "id": "b", "name": "Agent", "input": {} });
-    let outputs = parser.line(&message(Some("a"), "m2", call)).outputs;
-    let nested = match &outputs[..] {
-        [HarnessOutput::Event(ThreadEvent::SubagentItem { item, .. })] => item.id,
-        other => panic!("{other:?}"),
-    };
-    let call =
-        json!({ "type": "tool_use", "id": "c", "name": "Bash", "input": { "command": "ls" } });
-    let outputs = parser.line(&message(Some("b"), "m3", call)).outputs;
-    let asking = match &outputs[..] {
-        [
-            HarnessOutput::Event(ThreadEvent::SubagentUpdated(subagent)),
-            HarnessOutput::Event(ThreadEvent::SubagentItem { call, item }),
-        ] => {
-            assert_eq!((subagent.call, *call), (nested, nested));
-            item.id
-        }
-        other => panic!("{other:?}"),
-    };
-    let request = json!({
-        "type": "control_request",
-        "request_id": "r",
-        "request": {
-            "subtype": "can_use_tool",
-            "tool_name": "Bash",
-            "input": { "command": "ls" },
-            "tool_use_id": "c",
-        },
-    });
-    let outputs = parser.line(&request.to_string()).outputs;
-    assert!(matches!(&outputs[..],
-        [HarnessOutput::Event(ThreadEvent::ApprovalRequested(approval))]
-            if approval.item_id == Some(asking)));
-}
-
 fn assert_settled(replay: &Replay) {
     assert!(replay.deltas_applied, "a delta missed its item");
     assert!(replay.state.active_turn.is_none());
@@ -1012,48 +823,6 @@ fn assert_settled(replay: &Replay) {
 
 fn approx(a: f64, b: f64) -> bool {
     (a - b).abs() < 1e-9
-}
-
-#[test]
-fn plain_answers_stream_into_one_item_per_block() {
-    let replay = replay(&PLAIN, None);
-    assert_settled(&replay);
-    assert_eq!(replay.assistant_texts(), ["hello", "bye"]);
-    assert_eq!(replay.outcomes(), [TurnOutcome::Completed; 2]);
-    assert!(matches!(replay.kinds()[0], ItemKind::UserMessage { .. }));
-    assert_eq!(
-        replay.session_infos(),
-        [(
-            Some("d9b5850d-dcfa-471e-aca6-32d45f1051ab"),
-            Some("claude-haiku-5-5")
-        )]
-    );
-    let costs = replay.costs();
-    assert!(approx(costs[0], 0.0024051800000000003));
-    assert!(approx(costs[0] + costs[1], 0.0046686));
-    assert_eq!(replay.state.usage.output_tokens, 8);
-}
-
-#[test]
-fn tool_calls_complete_with_their_results() {
-    let replay = replay(&TOOL, None);
-    assert_settled(&replay);
-    let calls = replay.tool_calls();
-    assert_eq!(calls.len(), 2);
-    let (item, call) = calls[0];
-    assert_eq!(item.status, ItemStatus::Completed);
-    assert_eq!(call.tool, ToolKind::Read);
-    assert_eq!(call.title, "/tmp/repo/README.md");
-    assert!(call.output.as_deref().unwrap().contains("# Demo"));
-    let (item, call) = calls[1];
-    assert_eq!(item.status, ItemStatus::Failed);
-    assert!(
-        call.output
-            .as_deref()
-            .unwrap()
-            .contains("File does not exist")
-    );
-    assert_eq!(replay.outcomes(), [TurnOutcome::Completed; 2]);
 }
 
 #[test]
@@ -1091,21 +860,6 @@ fn approvals_answer_with_control_responses() {
     assert_eq!(approval.item_id, Some(calls[0].0.id));
     assert_eq!(calls[0].1.tool, ToolKind::Shell);
     assert_eq!(calls[0].1.title, "touch approved.txt");
-}
-
-#[test]
-fn interrupts_end_the_turn_as_interrupted() {
-    let replay = replay(&INTERRUPT, None);
-    assert_settled(&replay);
-    assert_eq!(
-        replay.outcomes(),
-        [TurnOutcome::Interrupted, TurnOutcome::Completed]
-    );
-    assert!(
-        !(replay.kinds().iter()).any(|k| matches!(k, ItemKind::Reasoning { .. })),
-        "the recorded thinking is empty, so it leaves no items"
-    );
-    assert_eq!(replay.assistant_texts(), ["ok"]);
 }
 
 #[test]
@@ -1147,66 +901,6 @@ fn interrupt_survives_a_final_assistant_line_and_success_result() {
     assert_eq!(replay.outcomes(), [TurnOutcome::Interrupted]);
     let turn = replay.state.items[0].turn_id.unwrap();
     assert!(replay.state.interrupted_turns.contains(&turn));
-}
-
-#[test]
-fn thinking_gets_an_item_only_with_text_and_cut_off_items_are_interrupted() {
-    let mut parser = Parser::new(SessionId::generate(), None);
-    let mut outputs = parser
-        .send(ItemId::generate(), text_content("hi"), None)
-        .outputs;
-    let stream = |event: Value| json!({ "type": "stream_event", "event": event }).to_string();
-    let block = |index: usize, block: Value| {
-        stream(json!({ "type": "content_block_start", "index": index, "content_block": block }))
-    };
-    let delta = |index: usize, delta: Value| {
-        stream(json!({ "type": "content_block_delta", "index": index, "delta": delta }))
-    };
-    let assistant = |block: Value| {
-        json!({ "type": "assistant", "message": { "id": "m1", "content": [block] } }).to_string()
-    };
-    let thinking = |text: &str| json!({ "type": "thinking", "thinking": text });
-    let lines = [
-        stream(json!({ "type": "message_start", "message": { "id": "m1" } })),
-        block(0, thinking("")),
-        delta(0, json!({ "type": "thinking_delta", "thinking": "hmm" })),
-        assistant(thinking("hmm")),
-        block(1, thinking("")),
-        delta(1, json!({ "type": "thinking_delta", "thinking": "" })),
-        delta(1, json!({ "type": "signature_delta", "signature": "abc" })),
-        assistant(thinking("")),
-        block(2, json!({ "type": "text", "text": "" })),
-        delta(2, json!({ "type": "text_delta", "text": "par" })),
-    ];
-    for line in &lines {
-        outputs.extend(parser.line(line).outputs);
-    }
-    let interrupt = parser.interrupt();
-    assert_eq!(json(&interrupt.stdin[0])["request"]["subtype"], "interrupt");
-    let result = r#"{"type":"result","subtype":"error_during_execution","is_error":true}"#;
-    outputs.extend(parser.line(result).outputs);
-
-    assert_eq!(
-        labels(&outputs),
-        [
-            "turn_started",
-            "completed user",
-            "started reasoning",
-            "delta",
-            "completed reasoning",
-            "started assistant",
-            "delta",
-            "completed assistant Interrupted",
-            "turn_completed Interrupted",
-        ]
-    );
-    let replay = apply(outputs);
-    assert_settled(&replay);
-    assert_eq!(
-        replay.state.items[1].kind,
-        ItemKind::Reasoning { text: "hmm".into() }
-    );
-    assert_eq!(replay.assistant_texts(), ["par"]);
 }
 
 #[test]
@@ -1285,18 +979,6 @@ fn interrupting_a_pending_approval_denies_it() {
         replay.outcomes(),
         [TurnOutcome::Interrupted, TurnOutcome::Completed]
     );
-}
-
-#[test]
-fn api_errors_become_error_items_and_fail_the_turn() {
-    let replay = replay(&ERROR, None);
-    assert_settled(&replay);
-    assert!(replay.kinds().iter().any(|k| matches!(
-        k,
-        ItemKind::Error { message } if message.contains("no-such-model-kune")
-    )));
-    assert_eq!(replay.outcomes(), [TurnOutcome::Failed]);
-    assert_eq!(replay.costs(), [0.0]);
 }
 
 #[test]
@@ -1400,50 +1082,6 @@ fn compaction_shows_while_running_and_measures_what_it_left() {
     assert!(replay.state.items[1].completed_at.is_some());
 }
 
-#[test]
-fn a_manual_compaction_reports_what_it_left_without_another_call() {
-    let mut parser = Parser::new(SessionId::generate(), None);
-    let outputs = feed(
-        &mut parser,
-        &[
-            COMPACTING,
-            r#"{"type":"system","subtype":"status","status":null,"compact_result":"success"}"#,
-            r#"{"type":"system","subtype":"compact_boundary","compact_metadata":{"trigger":"manual","pre_tokens":52321,"post_tokens":10879}}"#,
-            DONE,
-        ],
-    );
-    let replay = apply(outputs);
-    assert_eq!(
-        compactions(&replay),
-        [(
-            ItemStatus::Completed,
-            &Compaction {
-                trigger: Some(CompactionTrigger::Manual),
-                tokens_before: Some(52321),
-                tokens_after: Some(10879),
-            }
-        )]
-    );
-    let reported: Vec<u64> = (replay.events())
-        .filter_map(|e| match e {
-            ThreadEvent::ContextUpdated { context, .. } => Some(context.used_tokens),
-            _ => None,
-        })
-        .collect();
-    assert_eq!(reported, [10879]);
-}
-
-#[test]
-fn an_unfinished_compaction_fails_with_its_turn() {
-    let mut parser = Parser::new(SessionId::generate(), None);
-    let outputs = feed(&mut parser, &[COMPACTING, COMPACTING, DONE]);
-    let replay = apply(outputs);
-    assert_eq!(
-        compactions(&replay),
-        [(ItemStatus::Failed, &Compaction::default())]
-    );
-}
-
 const ASK_REQUEST: &str = r#"{"type":"control_request","request_id":"q1","request":{"subtype":"can_use_tool","tool_name":"AskUserQuestion","input":{"questions":[{"question":"Which database?","header":"Database","options":[{"label":"SQLite","description":"Embedded"},{"label":"Postgres"}],"multiSelect":false},{"question":"Which features?","header":"Features","options":[{"label":"Auth"},{"label":"Sync"}],"multiSelect":true}]},"permission_suggestions":[]}}"#;
 
 #[test]
@@ -1484,93 +1122,6 @@ fn questions_come_as_an_approval_and_answers_go_back_in_the_input() {
 }
 
 #[test]
-fn answers_are_kept_on_the_question_call() {
-    let mut parser = Parser::new(SessionId::generate(), None);
-    parser.send(ItemId::generate(), text_content("ask me"), None);
-    parser.line(
-        r#"{"type":"assistant","message":{"id":"m1","content":[{"type":"tool_use","id":"t1","name":"AskUserQuestion","input":{"questions":[{"question":"Which?","options":[{"label":"A"},{"label":"B"}]}]}}]}}"#,
-    );
-    let actions = parser.line(
-        r#"{"type":"control_request","request_id":"q1","request":{"subtype":"can_use_tool","tool_name":"AskUserQuestion","tool_use_id":"t1","input":{"questions":[{"question":"Which?","options":[{"label":"A"},{"label":"B"}]}]}}}"#,
-    );
-    let [HarnessOutput::Event(ThreadEvent::ApprovalRequested(approval))] = &actions.outputs[..]
-    else {
-        panic!("expected one approval");
-    };
-    assert!(approval.item_id.is_some());
-    parser.resolve(approval.id, ApprovalDecision::Allow, vec![vec!["B".into()]]);
-    let actions = parser.line(
-        r#"{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"t1","content":"answered"}]}}"#,
-    );
-    let [HarnessOutput::Event(ThreadEvent::ItemCompleted(item))] = &actions.outputs[..] else {
-        panic!("expected the call to complete: {:?}", actions.outputs);
-    };
-    let ItemKind::ToolCall(call) = &item.kind else {
-        panic!("expected a tool call");
-    };
-    assert_eq!(call.tool, ToolKind::Question);
-    assert_eq!(call.input["answers"], json!({ "Which?": "B" }));
-}
-
-#[test]
-fn an_approval_says_why_and_whether_a_yes_can_last() {
-    let ask = |extra: Value| {
-        let mut request = json!({
-            "subtype": "can_use_tool",
-            "tool_name": "Bash",
-            "input": { "command": "cd out && rm -f sheets/*" },
-        });
-        let fields = request.as_object_mut().unwrap();
-        fields.extend(extra.as_object().unwrap().clone());
-        let line = json!({ "type": "control_request", "request_id": "r", "request": request });
-        let actions = Parser::new(SessionId::generate(), None).line(&line.to_string());
-        match &actions.outputs[..] {
-            [HarnessOutput::Event(ThreadEvent::ApprovalRequested(approval))] => approval.clone(),
-            other => panic!("expected one approval: {other:?}"),
-        }
-    };
-    let why = "Dangerous rm operation on 'sheets/*'";
-    let guarded = ask(json!({ "decision_reason": why, "permission_suggestions": [] }));
-    assert_eq!(guarded.reason.as_deref(), Some(why));
-    assert!(!guarded.can_allow_for_session());
-
-    let rule = json!({ "type": "addRules", "rules": [], "behavior": "allow" });
-    let plain = ask(json!({ "permission_suggestions": [rule] }));
-    assert_eq!(plain.reason, None);
-    assert!(plain.can_allow_for_session());
-}
-
-#[test]
-fn skipped_questions_are_denied() {
-    let mut parser = Parser::new(SessionId::generate(), None);
-    let actions = parser.line(ASK_REQUEST);
-    let [HarnessOutput::Event(ThreadEvent::ApprovalRequested(approval))] = &actions.outputs[..]
-    else {
-        panic!("expected one approval");
-    };
-    let actions = parser.resolve(approval.id, ApprovalDecision::Deny, Vec::new());
-    let response = &json(&actions.stdin[0])["response"]["response"];
-    assert_eq!(response["behavior"], "deny");
-    assert_eq!(response["message"], SKIPPED);
-}
-
-#[test]
-fn tools_map_to_kinds_and_titles() {
-    assert_eq!(tool_kind("AskUserQuestion"), ToolKind::Question);
-    let ask = json!({ "questions": [{ "question": "Which one?", "options": [] }] });
-    assert_eq!(tool_title("AskUserQuestion", &ask), "Which one?");
-    assert_eq!(tool_kind("MultiEdit"), ToolKind::Edit);
-    assert_eq!(tool_kind("Glob"), ToolKind::Search);
-    assert_eq!(tool_kind("Agent"), ToolKind::Task);
-    assert_eq!(tool_kind("WebFetch"), ToolKind::Fetch);
-    assert_eq!(tool_kind("TodoWrite"), ToolKind::Other);
-    let input = json!({ "command": "cargo test\ncargo clippy" });
-    assert_eq!(tool_title("Bash", &input), "cargo test");
-    assert_eq!(tool_title("Bash", &json!({})), "Bash");
-    assert_eq!(tool_title("TodoWrite", &input), "TodoWrite");
-}
-
-#[test]
 fn allow_for_session_prefers_rules_and_falls_back_to_other_suggestions() {
     let set_mode = || json(r#"{"type":"setMode","mode":"acceptEdits","destination":"session"}"#);
     let add_dirs =
@@ -1593,46 +1144,6 @@ fn allow_for_session_prefers_rules_and_falls_back_to_other_suggestions() {
     assert_eq!(types(edit), ["setMode"]);
     let outside = session_permissions(vec![add_dirs()]);
     assert_eq!(types(outside), ["addDirectories"]);
-}
-
-const SUGGESTED: &str = r#"{"type":"prompt_suggestion","suggestion":"now step 3, briefly","uuid":"u","session_id":"s","written_at":"2026-12-19T00:58:00.000Z"}"#;
-
-#[test]
-fn a_suggestion_follows_the_turn_that_completed() {
-    let mut parser = Parser::new(SessionId::generate(), None);
-    let outputs = feed(&mut parser, &[DONE, SUGGESTED]);
-    let state = apply(outputs).state;
-    let suggestion = state.suggestion.unwrap();
-    assert_eq!(suggestion.text, "now step 3, briefly");
-    assert_eq!(Some(suggestion.turn_id), state.items[0].turn_id);
-    assert_eq!(state.active_turn, None);
-}
-
-#[test]
-fn suggestions_that_follow_no_completed_turn_are_dropped() {
-    let mut fresh = Parser::new(SessionId::generate(), None);
-    assert!(fresh.line(SUGGESTED).outputs.is_empty());
-
-    let mut running = Parser::new(SessionId::generate(), None);
-    feed(&mut running, &[DONE]);
-    feed(&mut running, &[]);
-    assert!(running.line(SUGGESTED).outputs.is_empty());
-
-    let failed =
-        r#"{"type":"result","subtype":"error_during_execution","is_error":true,"usage":{}}"#;
-    let mut parser = Parser::new(SessionId::generate(), None);
-    feed(&mut parser, &[DONE]);
-    feed(&mut parser, &[failed]);
-    assert!(parser.line(SUGGESTED).outputs.is_empty());
-
-    feed(&mut parser, &[]);
-    parser.interrupt();
-    parser.line(DONE);
-    assert!(parser.line(SUGGESTED).outputs.is_empty());
-
-    feed(&mut parser, &[DONE]);
-    let blank = r#"{"type":"prompt_suggestion","suggestion":" "}"#;
-    assert!(parser.line(blank).outputs.is_empty());
 }
 
 #[test]

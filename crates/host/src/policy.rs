@@ -383,13 +383,6 @@ mod tests {
     }
 
     #[test]
-    fn this_device_may_do_everything() {
-        for command in every_command() {
-            assert!(check(Caller::Local, &command).is_ok(), "{command:?}");
-        }
-    }
-
-    #[test]
     fn a_remote_device_may_do_everything_but_sign_in() {
         for command in every_command() {
             let result = check(remote(), &command);

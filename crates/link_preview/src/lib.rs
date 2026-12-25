@@ -70,13 +70,6 @@ pub fn init(cx: &mut App) {
     });
 }
 
-#[cfg(any(test, feature = "test-support"))]
-pub fn preload(url: impl Into<SharedString>, preview: LinkPreview, cx: &mut App) {
-    cx.default_global::<LinkPreviews>()
-        .loaded
-        .insert(url.into(), Task::ready(preview).shared());
-}
-
 // Once per URL while the app runs, unless the site couldn't be reached. `None` without `init`.
 pub fn load(url: &SharedString, cx: &mut App) -> Option<Loading> {
     let previews = cx.try_global::<LinkPreviews>()?;

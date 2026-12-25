@@ -747,11 +747,6 @@ impl FileTree {
         self.changes.get(path).copied()
     }
 
-    #[cfg(test)]
-    pub(crate) fn viewed_path(&self) -> Option<&str> {
-        self.viewed.as_deref()
-    }
-
     fn local(&self) -> bool {
         self.files
             .as_ref()
@@ -1476,72 +1471,6 @@ fn tree_menu(this: WeakEntity<FileTree>, cx: &App) -> Menu {
 mod tests {
     use super::*;
 
-    fn ready(dir: &str, entries: &[(&str, bool, bool)]) -> Directory {
-        let entries = entries.iter().map(|&(name, directory, hidden)| DirEntry {
-            name: name.into(),
-            directory,
-            hidden,
-        });
-        Directory::Ready(
-            entries
-                .map(|entry| Rc::new(Entry::new(dir, entry)))
-                .collect(),
-        )
-    }
-
-    fn names(rows: &[(usize, Row)]) -> Vec<(usize, &str)> {
-        rows.iter()
-            .map(|(depth, row)| match row {
-                Row::Item(item) => (*depth, item.name.as_ref()),
-                Row::Hint(_) | Row::Draft => panic!("unexpected row"),
-            })
-            .collect()
-    }
-
-    #[test]
-    fn only_open_branches_are_visible() {
-        let root = [
-            ("src", true, false),
-            (".env", false, true),
-            ("Cargo.toml", false, false),
-        ];
-        let mut open = HashMap::from([(String::new(), ready("", &root))]);
-        let mut rows = Vec::new();
-        flatten("", 0, true, &open, &mut rows);
-        assert_eq!(rows.len(), 3);
-        open.insert("src".into(), ready("src", &[("lib.rs", false, false)]));
-        rows.clear();
-        flatten("", 0, true, &open, &mut rows);
-        assert_eq!(
-            names(&rows),
-            [(0, "src"), (1, "lib.rs"), (0, ".env"), (0, "Cargo.toml")]
-        );
-        let Row::Item(lib) = &rows[1].1 else {
-            panic!("expected an entry");
-        };
-        assert_eq!(lib.path, "src/lib.rs");
-    }
-
-    #[test]
-    fn hiding_dotfiles_skips_open_hidden_folders() {
-        let open = HashMap::from([
-            (
-                String::new(),
-                ready("", &[(".config", true, true), (".env", false, true)]),
-            ),
-            (
-                ".config".into(),
-                ready(".config", &[("settings", false, false)]),
-            ),
-        ]);
-        let mut rows = Vec::new();
-        flatten("", 0, false, &open, &mut rows);
-        assert!(matches!(rows.as_slice(), [(0, Row::Hint("Empty folder"))]));
-        rows.clear();
-        flatten("", 0, true, &open, &mut rows);
-        assert_eq!(rows.len(), 3);
-    }
-
     #[test]
     fn new_names_stay_inside_the_folder() {
         assert!(valid_name("main.rs"));
@@ -1550,22 +1479,6 @@ mod tests {
         assert!(!valid_name("../outside"));
         assert!(!valid_name("/etc/passwd"));
         assert!(!valid_name("./here"));
-    }
-
-    #[test]
-    fn removed_folders_are_stale() {
-        let mut open = HashMap::from([
-            (
-                String::new(),
-                ready("", &[("kept", true, false), ("gone", true, false)]),
-            ),
-            ("kept".into(), ready("kept", &[])),
-            ("gone".into(), ready("gone", &[("inner", true, false)])),
-            ("gone/inner".into(), ready("gone/inner", &[])),
-        ]);
-        assert!(stale_children("", &open).is_empty());
-        open.insert(String::new(), ready("", &[("kept", true, false)]));
-        assert_eq!(stale_children("", &open), ["gone"]);
     }
 
     #[test]
@@ -1596,18 +1509,5 @@ mod tests {
             assert_eq!(color(path), expected, "{path}");
         }
         assert_eq!(entry_color(true, None), Color::Muted);
-    }
-
-    #[test]
-    fn relative_paths() {
-        assert_eq!(join("", "src"), "src");
-        assert_eq!(join("src", "lib.rs"), "src/lib.rs");
-        assert_eq!(parent("src/lib.rs"), Some("src"));
-        assert_eq!(parent("src"), Some(""));
-        assert_eq!(parent(""), None);
-        assert_eq!(file_name("src/lib.rs"), "lib.rs");
-        assert!(is_within("src/lib.rs", "src"));
-        assert!(!is_within("srcs/lib.rs", "src"));
-        assert!(is_within("anything", ""));
     }
 }

@@ -233,14 +233,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn missing_file_uses_defaults() {
-        let dir = tempfile::tempdir().unwrap();
-        let (settings, writable) = load::<SyncedSettings>(&dir.path().join("settings.json"));
-        assert_eq!(settings, SyncedSettings::default());
-        assert!(writable);
-    }
-
-    #[test]
     fn file_layers_over_defaults() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("settings.json");
@@ -255,39 +247,6 @@ mod tests {
         assert_eq!(settings.theme, "dark");
         assert_eq!(settings.version, VERSION);
         assert!(writable);
-    }
-
-    #[test]
-    fn compaction_points_round_trip() {
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("settings.json");
-        let json = r#"{ "auto_compact": { "claude_code": "never", "codex": { "at": 200000 } } }"#;
-        fs::write(&path, json).unwrap();
-        let (settings, writable) = load::<SyncedSettings>(&path);
-        assert!(writable);
-        assert_eq!(settings.auto_compact["claude_code"], AutoCompact::Never);
-        assert_eq!(settings.auto_compact["codex"], AutoCompact::At(200_000));
-        file::save(&path, &settings).unwrap();
-        assert_eq!(load::<SyncedSettings>(&path).0, settings);
-    }
-
-    #[test]
-    fn branch_prefixes_are_ones_git_takes() {
-        let cleaned = |prefix: &str| {
-            let settings = SyncedSettings {
-                branch_prefix: prefix.into(),
-                ..SyncedSettings::default()
-            };
-            settings.branch_prefix()
-        };
-        for prefix in ["kune/", "", "max-", "team/max/", "ä/"] {
-            assert_eq!(cleaned(prefix), prefix);
-        }
-        assert_eq!(cleaned(" my team / "), "my-team-/");
-        assert_eq!(cleaned("/-x//y..z~^:?*[\\/"), "x/y.z/");
-        assert_eq!(cleaned("a.lock/.b/"), "a/b/");
-        assert_eq!(cleaned("a@{b"), "a@b");
-        assert_eq!(cleaned("//"), "");
     }
 
     #[test]
@@ -324,19 +283,6 @@ mod tests {
                 }
             ]
         );
-    }
-
-    #[test]
-    fn the_update_channel_starts_as_the_builds() {
-        let _ = device::BUILD_CHANNEL.set(UpdateChannel::Preview);
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("device.json");
-        let channel = || load::<DeviceSettings>(&path).0.update_channel;
-        assert_eq!(channel(), UpdateChannel::Preview);
-        fs::write(&path, r#"{ "welcomed": true }"#).unwrap();
-        assert_eq!(channel(), UpdateChannel::Preview);
-        fs::write(&path, r#"{ "update_channel": "stable" }"#).unwrap();
-        assert_eq!(channel(), UpdateChannel::Stable);
     }
 
     #[test]

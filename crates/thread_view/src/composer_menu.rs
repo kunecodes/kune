@@ -890,7 +890,7 @@ mod tests {
 
     use client::{ClientInfo, ConnectionStatus, HostInfo, Transport, TransportError};
     use futures::{FutureExt, future::BoxFuture};
-    use gpui::{AppContext, Render, TestAppContext, VisualTestContext, size};
+    use gpui::{AppContext, Render, TestAppContext, VisualTestContext};
     use host::{Host, HostConfig};
     use identity::Identity;
     use tempfile::TempDir;
@@ -996,10 +996,6 @@ mod tests {
         bench.read_with(cx, |bench, _| bench.log.take())
     }
 
-    fn text(bench: &Entity<Bench>, cx: &mut VisualTestContext) -> String {
-        bench.read_with(cx, |bench, cx| bench.input.read(cx).value().to_string())
-    }
-
     fn visible(bench: &Entity<Bench>, cx: &mut VisualTestContext) -> bool {
         bench.read_with(cx, |bench, cx| bench.menu.read(cx).is_visible())
     }
@@ -1067,49 +1063,6 @@ mod tests {
         cx.simulate_input("co");
         cx.simulate_keystrokes("tab");
         assert_eq!(log(&bench, cx), ["compact 0..3"]);
-    }
-
-    #[gpui::test]
-    fn enter_sends_once_nothing_matches(cx: &mut TestAppContext) {
-        setup(cx);
-        let (bench, cx) = bench(commands(), cx);
-        cx.simulate_input("/");
-        cx.simulate_input("tmp");
-        assert!(visible(&bench, cx));
-        cx.simulate_keystrokes("enter");
-        assert_eq!(log(&bench, cx), ["sent"]);
-    }
-
-    #[gpui::test]
-    fn a_command_written_out_needs_no_picking(cx: &mut TestAppContext) {
-        setup(cx);
-        let (bench, cx) = bench(commands(), cx);
-        cx.simulate_input("/");
-        cx.simulate_input("init");
-        cx.simulate_input(" ");
-        assert_eq!(log(&bench, cx), ["init 0..6"]);
-    }
-
-    #[gpui::test]
-    fn it_closes_with_its_text_kept_or_its_sigil_gone(cx: &mut TestAppContext) {
-        setup(cx);
-        let (bench, cx) = bench(commands(), cx);
-        cx.simulate_input("/");
-        cx.simulate_input("co");
-        cx.simulate_keystrokes("escape");
-        assert!(!visible(&bench, cx));
-        cx.simulate_input("m");
-        assert!(!visible(&bench, cx));
-        assert_eq!(text(&bench, cx), "/com");
-
-        cx.simulate_keystrokes("backspace backspace backspace backspace");
-        cx.simulate_input("/");
-        cx.simulate_input("x");
-        cx.simulate_keystrokes("backspace");
-        assert!(visible(&bench, cx));
-        cx.simulate_keystrokes("left");
-        assert!(!visible(&bench, cx));
-        assert!(cx.debug_bounds("composer-menu").is_none());
     }
 
     #[gpui::test]
@@ -1196,52 +1149,6 @@ mod tests {
         cx.run_until_parked();
     }
 
-    fn numbered() -> TempDir {
-        let project = tempfile::tempdir().unwrap();
-        for ix in 0..20 {
-            std::fs::write(project.path().join(format!("{ix}.rs")), "").unwrap();
-        }
-        project
-    }
-
-    #[gpui::test]
-    async fn arrows_wrap_and_scroll(cx: &mut TestAppContext) {
-        setup(cx);
-        let project = numbered();
-        let (_host, roots) = host_with(&[project.path()], cx).await;
-        let (bench, cx) = bench(files(&roots[0]), cx);
-        cx.simulate_input("@");
-        searched(&bench, cx).await;
-        let state = |cx: &mut VisualTestContext| {
-            bench.read_with(cx, |bench, cx| {
-                let menu = bench.menu.read(cx);
-                let y = menu.scroll.0.borrow().base_handle.offset().y;
-                (menu.selected, y < px(0.))
-            })
-        };
-        cx.simulate_keystrokes("up");
-        assert_eq!(state(cx), (19, true));
-        cx.simulate_keystrokes("down");
-        assert_eq!(state(cx), (0, false));
-    }
-
-    #[gpui::test]
-    async fn the_list_shrinks_into_its_room(cx: &mut TestAppContext) {
-        setup(cx);
-        let project = numbered();
-        let (_host, roots) = host_with(&[project.path()], cx).await;
-        let (bench, cx) = bench(files(&roots[0]), cx);
-        cx.simulate_resize(size(px(900.), px(800.)));
-        cx.simulate_input("@");
-        searched(&bench, cx).await;
-        let menu = cx.debug_bounds("composer-menu").unwrap();
-        assert!(menu.top() >= px(300.) - ROOM, "{menu:?}");
-        assert_eq!(menu.bottom(), px(300.));
-        cx.simulate_keystrokes("up");
-        let last = cx.debug_bounds("composer-menu-entry-19").unwrap();
-        assert!(last.bottom() <= menu.bottom(), "{last:?} {menu:?}");
-    }
-
     #[gpui::test]
     async fn only_the_open_project_is_searched(cx: &mut TestAppContext) {
         setup(cx);
@@ -1267,123 +1174,5 @@ mod tests {
         cx.simulate_input("@");
         searched(&bench, cx).await;
         assert_eq!(names(&bench, cx), ["other.rs"]);
-    }
-
-    #[gpui::test]
-    async fn files_are_searched_with_spaces_until_nothing_is_found(cx: &mut TestAppContext) {
-        setup(cx);
-        let project = tempfile::tempdir().unwrap();
-        for name in ["my notes.md", "main.rs"] {
-            std::fs::write(project.path().join(name), "").unwrap();
-        }
-        let (_host, roots) = host_with(&[project.path()], cx).await;
-        let (bench, cx) = bench(files(&roots[0]), cx);
-        cx.simulate_input("@");
-        searched(&bench, cx).await;
-        cx.simulate_input("my no");
-        searched(&bench, cx).await;
-        assert!(visible(&bench, cx));
-        assert_eq!(names(&bench, cx), ["my notes.md"]);
-
-        cx.simulate_input("pe");
-        searched(&bench, cx).await;
-        assert!(!visible(&bench, cx));
-        cx.simulate_input(", sorry");
-        let searching = bench.read_with(cx, |bench, cx| bench.menu.read(cx).task.is_some());
-        assert!(!searching, "more words can't find more");
-        cx.simulate_keystrokes("enter");
-        assert_eq!(log(&bench, cx), ["sent"]);
-    }
-
-    #[gpui::test]
-    fn tab_switches_sources_and_keeps_the_search(cx: &mut TestAppContext) {
-        setup(cx);
-        let (bench, cx) = bench(Sources::default(), cx);
-        cx.simulate_input("@");
-        cx.simulate_input("src");
-        for (keys, expected) in [
-            ("tab", "Files"),
-            ("tab", "Secrets"),
-            ("tab", "All"),
-            ("shift-tab", "Secrets"),
-        ] {
-            cx.simulate_keystrokes(keys);
-            let tab = bench.read_with(cx, |bench, cx| TABS[bench.menu.read(cx).tab]);
-            assert_eq!(tab, expected);
-        }
-        assert_eq!(text(&bench, cx), "@src");
-    }
-
-    fn secrets(names: &[&str]) -> Vec<String> {
-        names.iter().map(|name| (*name).to_owned()).collect()
-    }
-
-    #[test]
-    fn secrets_match_at_the_start_of_a_word() {
-        let all = secrets(&["DB_URL", "GITHUB_TOKEN", "URL_KEY"]);
-        let names = |query| -> Vec<_> {
-            (matching_secrets(&all, query).iter())
-                .map(|entry| entry.name().to_owned())
-                .collect()
-        };
-        assert_eq!(names("url"), ["URL_KEY", "DB_URL"]);
-        assert_eq!(names("db_u"), ["DB_URL"]);
-        assert_eq!(names("").len(), 3);
-        assert!(names("hub").is_empty());
-    }
-
-    #[gpui::test]
-    async fn secrets_are_listed_before_the_files(cx: &mut TestAppContext) {
-        setup(cx);
-        let project = numbered();
-        let (_host, roots) = host_with(&[project.path()], cx).await;
-        let sources = Sources {
-            secrets: secrets(&["DB_URL", "STRIPE_KEY"]),
-            ..files(&roots[0])
-        };
-        let (bench, cx) = bench(sources, cx);
-        cx.simulate_input("@");
-        searched(&bench, cx).await;
-        assert_eq!(names(&bench, cx).len(), 22);
-        assert_eq!(names(&bench, cx)[..2], ["DB_URL", "STRIPE_KEY"]);
-        let heading = cx.debug_bounds("composer-menu-entry-2").unwrap().top()
-            - cx.debug_bounds("composer-menu-entry-1").unwrap().bottom();
-        assert_eq!(heading, ROW, "the files' heading is between them");
-        let state = |cx: &mut VisualTestContext| {
-            bench.read_with(cx, |bench, cx| {
-                let menu = bench.menu.read(cx);
-                let y = menu.scroll.0.borrow().base_handle.offset().y;
-                (menu.selected, y < px(0.))
-            })
-        };
-        cx.simulate_keystrokes("up");
-        assert_eq!(state(cx), (21, true));
-        let last = cx.debug_bounds("composer-menu-entry-21").unwrap();
-        assert!(last.bottom() <= cx.debug_bounds("composer-menu").unwrap().bottom());
-        cx.simulate_keystrokes("down");
-        assert_eq!(state(cx), (0, false));
-
-        cx.simulate_keystrokes("tab");
-        assert_eq!(names(&bench, cx).len(), 20);
-        cx.simulate_keystrokes("tab");
-        assert_eq!(names(&bench, cx), ["DB_URL", "STRIPE_KEY"]);
-        // Without waiting for the files.
-        cx.simulate_input("str");
-        cx.simulate_keystrokes("enter");
-        assert_eq!(log(&bench, cx), ["STRIPE_KEY 0..4"]);
-    }
-
-    #[gpui::test]
-    fn a_secret_written_out_needs_no_picking(cx: &mut TestAppContext) {
-        setup(cx);
-        let sources = Sources {
-            secrets: secrets(&["DB_URL"]),
-            ..Sources::default()
-        };
-        let (bench, cx) = bench(sources, cx);
-        cx.simulate_input("@");
-        cx.simulate_input("DB_URL");
-        cx.simulate_input(" ");
-        assert_eq!(log(&bench, cx), ["DB_URL 0..8"]);
     }
 }

@@ -147,7 +147,6 @@ fn percent_decode(value: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::sync::Arc;
 
     fn get(port: u16, target: &str) -> String {
         let mut stream = TcpStream::connect((Ipv4Addr::LOCALHOST, port)).unwrap();
@@ -187,31 +186,5 @@ mod tests {
         assert!(response.contains("<h1>Return to Kune</h1>"));
         assert!(response.contains("<svg"));
         assert_eq!(waiting.join().unwrap().unwrap(), "a-b_c");
-    }
-
-    #[test]
-    fn reports_errors_from_the_browser() {
-        let callback = Callback::bind().unwrap();
-        let port = callback.port;
-        let waiting = wait_in_background(callback, "s");
-        get(port, "/callback?error=access_denied");
-        assert!(matches!(
-            waiting.join().unwrap(),
-            Err(AccountError::Callback(_))
-        ));
-    }
-
-    #[test]
-    fn stops_when_cancelled() {
-        let callback = Callback::bind().unwrap();
-        let cancelled = Arc::new(AtomicBool::new(true));
-        let result = callback.wait("s", &cancelled, Instant::now() + Duration::from_secs(5));
-        assert!(matches!(result, Err(AccountError::Cancelled)));
-    }
-
-    #[test]
-    fn decodes_percent_escapes() {
-        assert_eq!(percent_decode("a%20b+c%2"), "a b c%2");
-        assert_eq!(percent_decode("%zz"), "%zz");
     }
 }

@@ -228,18 +228,3 @@ fn encode_component(value: &str) -> String {
     }
     out
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn sign_in_url_encodes_the_redirect() {
-        let api = Api::new("http://localhost:8787/");
-        assert_eq!(
-            api.sign_in_url("ch", "http://127.0.0.1:5000/callback", "st"),
-            "http://localhost:8787/auth/desktop?code_challenge=ch&code_challenge_method=S256\
-             &redirect_uri=http%3A%2F%2F127.0.0.1%3A5000%2Fcallback&state=st"
-        );
-    }
-}

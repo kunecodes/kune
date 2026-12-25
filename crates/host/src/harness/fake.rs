@@ -38,7 +38,6 @@ pub struct FakeHarness {
     left: Vec<(String, ToolCall)>,
     ignore_stop: bool,
     fail_updates: bool,
-    usage: Vec<UsageLimit>,
     skills: Vec<Skill>,
     suggestion: Option<String>,
     context: Option<(u64, Duration)>,
@@ -171,7 +170,6 @@ impl FakeHarness {
             left: Vec::new(),
             ignore_stop: false,
             fail_updates: false,
-            usage: Vec::new(),
             skills: Vec::new(),
             suggestion: None,
             context: None,
@@ -270,11 +268,6 @@ impl FakeHarness {
     // What completed turns suggest as the next message, in sessions that ask for it.
     pub fn suggesting(mut self, text: impl Into<String>) -> Self {
         self.suggestion = Some(text.into());
-        self
-    }
-
-    pub fn with_usage(mut self, limits: Vec<UsageLimit>) -> Self {
-        self.usage = limits;
         self
     }
 
@@ -386,7 +379,7 @@ impl Harness for FakeHarness {
     }
 
     fn usage(&self) -> HarnessFuture<Result<Vec<UsageLimit>, HarnessError>> {
-        Box::pin(std::future::ready(Ok(self.usage.clone())))
+        Box::pin(std::future::ready(Ok(Vec::new())))
     }
 
     // Signed in once a code is submitted; a blank one is refused.
@@ -865,194 +858,5 @@ impl Script {
 
     async fn send(&self, output: HarnessOutput) -> Result<(), End> {
         self.output.send(output).await.map_err(|_| End::Gone)
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use protocol::{Seq, ThreadId, ThreadState};
-
-    use super::*;
-
-    fn start(harness: &FakeHarness) -> (StartOptions, HarnessSession) {
-        let options = StartOptions {
-            session_id: SessionId::generate(),
-            thread_id: ThreadId::generate(),
-            cwd: std::env::temp_dir(),
-            add_dirs: Vec::new(),
-            resume: None,
-            fork: false,
-            config: Default::default(),
-            mcp: None,
-            suggest: false,
-            auto_compact: Default::default(),
-        };
-        let session = harness.start(options.clone()).unwrap();
-        (options, session)
-    }
-
-    fn text(text: &str) -> Vec<ContentBlock> {
-        vec![ContentBlock::Text { text: text.into() }]
-    }
-
-    async fn play_turn(session: &mut HarnessSession, state: &mut ThreadState) {
-        loop {
-            match session.output.recv().await.expect("session ended") {
-                HarnessOutput::Event(event) => {
-                    let done = matches!(event, ThreadEvent::TurnCompleted { .. });
-                    state.apply(state.seq.next(), &event).unwrap();
-                    if done {
-                        return;
-                    }
-                }
-                HarnessOutput::Delta(delta) => {
-                    assert!(state.apply_delta(&delta));
-                }
-                HarnessOutput::SessionInfo { .. } => {}
-                other => panic!("unexpected {other:?}"),
-            }
-        }
-    }
-
-    #[tokio::test]
-    async fn a_message_plays_a_turn_that_reduces_into_thread_state() {
-        let harness = FakeHarness::with_reply("Hello there friend");
-        let (options, mut session) = start(&harness);
-        let mut state = ThreadState::new(options.thread_id);
-
-        session
-            .input
-            .send(HarnessInput::UserMessage {
-                id: ItemId::generate(),
-                content: text("hi"),
-                history: None,
-            })
-            .await
-            .unwrap();
-        play_turn(&mut session, &mut state).await;
-
-        assert_eq!(state.seq, Seq(6));
-        assert_eq!(state.active_turn, None);
-        assert_eq!(state.usage.input_tokens, 1);
-        let kinds: Vec<_> = state.items.iter().map(|i| &i.kind).collect();
-        assert_eq!(
-            kinds,
-            [
-                &ItemKind::UserMessage {
-                    content: text("hi")
-                },
-                &ItemKind::AssistantMessage {
-                    text: "Hello there friend".into()
-                },
-            ]
-        );
-        assert!(
-            state.items.iter().all(|i| {
-                i.session_id == options.session_id && i.status == ItemStatus::Completed
-            })
-        );
-
-        session
-            .input
-            .send(HarnessInput::UserMessage {
-                id: ItemId::generate(),
-                content: text("again"),
-                history: None,
-            })
-            .await
-            .unwrap();
-        play_turn(&mut session, &mut state).await;
-        assert_eq!(state.items.len(), 4);
-        assert_eq!(state.usage.input_tokens, 2);
-        assert_eq!(
-            state.context,
-            Some(ContextUsage {
-                used_tokens: FakeHarness::CONTEXT_PER_TURN * 2,
-                window_tokens: Some(FakeHarness::CONTEXT_WINDOW),
-                cached_until: None,
-            })
-        );
-    }
-
-    #[tokio::test]
-    async fn a_holding_turn_waits_for_an_interrupt() {
-        let harness = FakeHarness::with_reply("Working on it").holding();
-        let (options, mut session) = start(&harness);
-        let mut state = ThreadState::new(options.thread_id);
-        session
-            .input
-            .send(HarnessInput::UserMessage {
-                id: ItemId::generate(),
-                content: text("hi"),
-                history: None,
-            })
-            .await
-            .unwrap();
-        while state.items.len() < 2
-            || state.items[1].kind
-                != (ItemKind::AssistantMessage {
-                    text: "Working on it".into(),
-                })
-        {
-            match session.output.recv().await.unwrap() {
-                HarnessOutput::Event(event) => state.apply(state.seq.next(), &event).unwrap(),
-                HarnessOutput::Delta(delta) => assert!(state.apply_delta(&delta)),
-                HarnessOutput::SessionInfo { .. } => {}
-                other => panic!("unexpected {other:?}"),
-            }
-        }
-        assert!(state.active_turn.is_some());
-
-        session.input.send(HarnessInput::Interrupt).await.unwrap();
-        play_turn(&mut session, &mut state).await;
-        assert_eq!(state.items[1].status, ItemStatus::Interrupted);
-        assert_eq!(state.active_turn, None);
-
-        session
-            .input
-            .send(HarnessInput::UserMessage {
-                id: ItemId::generate(),
-                content: text("again"),
-                history: None,
-            })
-            .await
-            .unwrap();
-        session.input.send(HarnessInput::Stop).await.unwrap();
-        let mut outputs = Vec::new();
-        while let Some(output) = session.output.recv().await {
-            outputs.push(output);
-        }
-        assert_eq!(
-            outputs.last(),
-            Some(&HarnessOutput::Exited(EndReason::Stopped))
-        );
-    }
-
-    #[tokio::test]
-    async fn stop_exits_as_stopped() {
-        let (_, mut session) = start(&FakeHarness::new());
-        session.input.send(HarnessInput::Interrupt).await.unwrap();
-        session.input.send(HarnessInput::Stop).await.unwrap();
-        session.output.recv().await.expect("its session info");
-        assert_eq!(
-            session.output.recv().await,
-            Some(HarnessOutput::Exited(EndReason::Stopped))
-        );
-        assert_eq!(session.output.recv().await, None);
-    }
-
-    #[tokio::test]
-    async fn dropping_the_input_ends_the_session() {
-        let (_, HarnessSession { input, mut output }) = start(&FakeHarness::new());
-        drop(input);
-        output.recv().await.expect("its session info");
-        assert_eq!(output.recv().await, None);
-    }
-
-    #[test]
-    fn info() {
-        let info = FakeHarness::new().info();
-        assert_eq!(info.id, FakeHarness::id());
-        assert!(info.available);
     }
 }

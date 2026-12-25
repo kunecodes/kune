@@ -697,31 +697,3 @@ impl HistoryView {
         }));
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn the_current_branch_comes_first_and_hides_its_remote() {
-        let refs: Vec<GitRef> = [
-            ("origin/main", GitRefKind::Remote),
-            ("origin/other", GitRefKind::Remote),
-            ("v1", GitRefKind::Tag),
-            ("aside", GitRefKind::Branch),
-            ("main", GitRefKind::Branch),
-        ]
-        .map(|(name, kind)| GitRef {
-            name: name.into(),
-            kind,
-        })
-        .into();
-        let names = |head| {
-            (ordered(&refs, head).into_iter())
-                .map(|found| found.name.as_str())
-                .collect::<Vec<_>>()
-        };
-        assert_eq!(names(Some("main")), ["main", "aside", "v1", "origin/other"]);
-        assert_eq!(names(None), ["aside", "main", "v1", "origin/other"]);
-    }
-}

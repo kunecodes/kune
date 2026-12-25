@@ -18,4 +18,4 @@ To look for icons in more places, change the host's `find`.
 - `image` gives nothing when `show_project_icons` is off.
 - The letter is a painted glyph (`centered`): layout rounds text boxes to whole pixels, which shows at this size.
 
-`cargo test -p project_icon`: `read`'s scaling and colors.
+No tests. The files it reads are found by the host's `project_icon.rs`.

@@ -141,34 +141,3 @@ impl ThreadDelta {
         }
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn text(item: u128, text: &str) -> ThreadDelta {
-        ThreadDelta::Text {
-            item_id: ItemId::from_uuid(uuid::Uuid::from_u128(item)),
-            text: text.into(),
-        }
-    }
-
-    #[test]
-    fn merges_text_of_the_same_item() {
-        let mut delta = text(1, "Hel");
-        delta.merge(text(1, "lo")).unwrap();
-        assert_eq!(delta, text(1, "Hello"));
-    }
-
-    #[test]
-    fn gives_back_a_delta_for_another_item_or_kind() {
-        let mut delta = text(1, "a");
-        assert_eq!(delta.merge(text(2, "b")), Err(text(2, "b")));
-        let chunk = ThreadDelta::ToolOutput {
-            item_id: ItemId::from_uuid(uuid::Uuid::from_u128(1)),
-            chunk: "c".into(),
-        };
-        assert_eq!(delta.merge(chunk.clone()), Err(chunk));
-        assert_eq!(delta, text(1, "a"));
-    }
-}

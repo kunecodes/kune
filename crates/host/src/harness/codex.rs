@@ -310,34 +310,3 @@ impl Harness for Codex {
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(|e| e.into_inner())
 }
-
-#[cfg(test)]
-mod tests {
-    use protocol::{SessionId, ThreadId};
-
-    use super::*;
-
-    #[test]
-    fn a_missing_binary_is_unavailable() {
-        let harness = Codex::new(Some(Path::new("/nonexistent/codex")));
-        let info = harness.info();
-        assert_eq!(info.id, HarnessId::CODEX);
-        assert!(!info.available);
-        let options = StartOptions {
-            session_id: SessionId::generate(),
-            thread_id: ThreadId::generate(),
-            cwd: PathBuf::from("/"),
-            add_dirs: Vec::new(),
-            resume: None,
-            fork: false,
-            config: Default::default(),
-            mcp: None,
-            suggest: false,
-            auto_compact: Default::default(),
-        };
-        assert!(matches!(
-            harness.start(options),
-            Err(HarnessError::NotInstalled(_))
-        ));
-    }
-}

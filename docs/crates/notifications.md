@@ -38,4 +38,4 @@ Tells the user when a thread they aren't looking at finishes, fails or needs the
 
 ## Tests
 
-`cargo test -p notifications`: `src/notifier/tests.rs` plays a host over a fake transport and records sounds through `with_player`; `message.rs` and `sound.rs` test text and the queue.
+`cargo test -p notifications`: `src/notifier/tests.rs` plays a host over a fake transport and records sounds through `with_player`; `sound.rs` checks that every sound decodes.

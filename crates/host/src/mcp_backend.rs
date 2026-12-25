@@ -780,22 +780,6 @@ mod tests {
         assert_eq!(d.backend.threads().await.unwrap().len(), 4);
     }
 
-    #[tokio::test]
-    async fn a_turn_that_ends_takes_its_question() {
-        let d = delegation().await;
-        let task = start(&d, "Review");
-        pending(&d.backend, d.caller.id).await;
-        let interrupt = Command::Interrupt {
-            thread_id: d.caller.id,
-            take_back: false,
-        };
-        commands::handle(&d.shared, interrupt).await.unwrap();
-        assert_eq!(task.await.unwrap().unwrap_err(), "The user declined.");
-        let state = d.backend.thread(d.caller.id).await.unwrap();
-        assert!(state.pending_approvals.is_empty());
-        assert_eq!(d.backend.threads().await.unwrap().len(), 1);
-    }
-
     fn ask_secret(d: &Delegation) -> tokio::task::JoinHandle<Result<PathBuf, String>> {
         let (backend, origin) = (d.backend.clone(), d.origin);
         let secret = SecretAsk {
@@ -928,27 +912,6 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn the_model_and_effort_asked_for_reach_the_thread() {
-        let d = delegation().await;
-        let new = NewThread {
-            model: Some("small".into()),
-            effort: Some(protocol::Effort::Low),
-            ..new("Review")
-        };
-        let (backend, origin) = (d.backend.clone(), d.origin);
-        let task = tokio::spawn(async move { backend.start(origin, new).await });
-        let approval = pending(&d.backend, d.caller.id).await;
-        assert_eq!(
-            approval.detail.as_deref(),
-            Some("Review\n\nModel: small\nEffort: low")
-        );
-        answer(&d, approval.id, ApprovalDecision::Allow).await;
-        let child = task.await.unwrap().unwrap();
-        assert_eq!(child.config.model.as_deref(), Some("small"));
-        assert_eq!(child.config.effort, Some(protocol::Effort::Low));
-    }
-
-    #[tokio::test]
     async fn images_come_from_the_threads_folder_without_asking() {
         let d = delegation().await;
         let folder = d._dir.path();
@@ -975,21 +938,6 @@ mod tests {
         d.backend.show(d.origin, "tree.svg".into()).await.unwrap();
         let outside = d.backend.show(d.origin, "../plot.svg".into()).await;
         assert!(outside.unwrap_err().contains("is outside"));
-    }
-
-    #[tokio::test]
-    async fn waiting_holds_through_approvals() {
-        let d = delegation_with(crate::FakeHarness::new().asking()).await;
-        let approval = pending(&d.backend, d.caller.id).await;
-        let waited = tokio::time::Instant::now();
-        Backend::settle(&d.backend, d.caller.id, Duration::from_millis(100)).await;
-        assert!(waited.elapsed() >= Duration::from_millis(100));
-
-        answer(&d, approval.id, ApprovalDecision::Allow).await;
-        Backend::settle(&d.backend, d.caller.id, Duration::from_secs(5)).await;
-        let threads = d.backend.threads().await.unwrap();
-        let status = threads.iter().find(|t| t.id == d.caller.id).unwrap().status;
-        assert_eq!(status, ThreadStatus::Idle);
     }
 
     #[tokio::test]

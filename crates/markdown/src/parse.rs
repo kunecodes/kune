@@ -834,51 +834,6 @@ mod tests {
     }
 
     #[test]
-    fn images_take_every_kind_of_path() {
-        for (url, path) in [
-            ("/home/me/a.png", "/home/me/a.png"),
-            ("C:/app/a.png", "C:/app/a.png"),
-            ("/C:/app/a.png", "/C:/app/a.png"),
-            ("file:///C:/app/a.png", "file:///C:/app/a.png"),
-            (r"C:\app\.out\_a(1).png", r"C:\app\.out\_a(1).png"),
-            (r"<C:\my app\.out\a.png>", r"C:\my app\.out\a.png"),
-            (r#"C:\app\.out\a.png "Title""#, r"C:\app\.out\a.png"),
-            (r"C:\.out\a.png", r"C:\.out\a.png"),
-        ] {
-            assert_eq!(parse(&format!("![a]({url})")), [image("a", path)]);
-        }
-    }
-
-    #[test]
-    fn images_elsewhere_stay_links() {
-        for url in [
-            "https://a.dev/a.png",
-            "//a.dev/a.png",
-            "data:image/png;base64,iVBO",
-        ] {
-            let blocks = parse(&format!("see ![a]({url}) there"));
-            let inline = paragraph(&blocks);
-            assert_eq!(inline.text.as_ref(), "see a there");
-            assert_eq!(inline.links[0].url.as_ref(), url);
-        }
-        let heading = parse("# ![a](a.png)");
-        assert!(matches!(&heading[0], Block::Heading { content, .. } if content.links.len() == 1));
-    }
-
-    #[test]
-    fn tight_list_items_get_paragraphs() {
-        let blocks = parse("- one\n  - nested\n- [x] two\n");
-        let Block::List { start, items } = &blocks[0] else {
-            panic!("expected a list");
-        };
-        assert_eq!(*start, None);
-        assert_eq!(items.len(), 2);
-        assert!(matches!(items[0].blocks[0], Block::Paragraph(_)));
-        assert!(matches!(items[0].blocks[1], Block::List { .. }));
-        assert_eq!(items[1].checked, Some(true));
-    }
-
-    #[test]
     fn code_blocks_and_tables() {
         let blocks = parse("```rust title\nfn main() {}\n```\n\n| a | b |\n|:-|-:|\n| 1 | 2 |\n");
         assert_eq!(

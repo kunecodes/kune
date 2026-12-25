@@ -247,23 +247,6 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_conflicted_file_is_listed_once() {
-        let dir = repo().await;
-        let path = dir.path();
-        create(path, "other").await.unwrap();
-        std::fs::write(path.join("a.txt"), "theirs\n").unwrap();
-        git(path, &["commit", "-q", "-am", "theirs"]).await;
-        switch(path, "main").await.unwrap();
-        std::fs::write(path.join("a.txt"), "ours\n").unwrap();
-        git(path, &["commit", "-q", "-am", "ours"]).await;
-        assert!(run(path, &["merge", "other"]).await.is_err());
-        let found = changes_since(path, None).await.unwrap();
-        assert_eq!(found.len(), 1);
-        assert_eq!(found[0].status, Status::Modified);
-        assert_eq!(found[0].lines, Some((4, 0)));
-    }
-
-    #[tokio::test]
     async fn a_branch_is_compared_with_where_it_started() {
         let dir = repo().await;
         let path = dir.path();

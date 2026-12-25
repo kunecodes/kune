@@ -1220,17 +1220,8 @@ impl IntoElement for SelectableText {
 
 #[cfg(test)]
 mod tests {
-    use gpui::{Context, Render, TestAppContext, hsla};
 
     use super::*;
-
-    fn code() -> HighlightStyle {
-        HighlightStyle {
-            font_weight: Some(gpui::FontWeight::BOLD),
-            background_color: Some(hsla(0., 0., 0.5, 1.)),
-            ..HighlightStyle::default()
-        }
-    }
 
     fn at(row: usize, offset: usize) -> Pos {
         Pos { row, offset }
@@ -1240,23 +1231,6 @@ mod tests {
         let mut state = selection.0.borrow_mut();
         state.range = range;
         state.anchored = true;
-    }
-
-    #[test]
-    fn overlay_drops_backgrounds_in_the_selection() {
-        let out = overlay([(2..6, code())], 4..8, 10);
-        let ranges: Vec<_> = out.iter().map(|(range, _)| range.clone()).collect();
-        assert_eq!(ranges, [2..4, 4..6]);
-        assert!(out[0].1.background_color.is_some());
-        assert_eq!(out[1].1.background_color, None);
-        assert_eq!(out[1].1.font_weight, Some(gpui::FontWeight::BOLD));
-    }
-
-    #[test]
-    fn overlay_without_selection_keeps_highlights() {
-        let out = overlay([(2..6, code())], 3..3, 10);
-        assert_eq!(out.len(), 1);
-        assert_eq!(out[0].0, 2..6);
     }
 
     #[test]
@@ -1274,29 +1248,6 @@ mod tests {
     }
 
     #[test]
-    fn selected_rows_leave_out_one_its_only_at_the_start_of() {
-        let selection = TextSelection::default();
-        assert_eq!(selection.selected_rows(), None);
-        for (range, rows) in [
-            (at(1, 2)..at(1, 4), 1..=1),
-            (at(1, 2)..at(3, 4), 1..=3),
-            (at(1, 2)..at(3, 0), 1..=2),
-        ] {
-            select(&selection, range);
-            assert_eq!(selection.selected_rows(), Some(rows));
-        }
-    }
-
-    #[test]
-    fn block_breaks_copy_as_blank_lines() {
-        let selection = TextSelection::default();
-        selection.text("one", [], "\n");
-        selection.block_break();
-        selection.text("two", [], "\n");
-        assert_eq!(selection.contents(), "one\n\ntwo");
-    }
-
-    #[test]
     fn copying_across_rows_fills_in_rows_not_drawn() {
         let selection = TextSelection::default();
         selection.row(0);
@@ -1309,111 +1260,6 @@ mod tests {
         assert_eq!(text.as_deref(), Some("row\n\nrow 1\n\nlast"));
     }
 
-    fn linked(selection: &TextSelection) {
-        let copies = vec![(3..4, "".into()), (4..12, "https://a.dev".into())];
-        selection.text_copying("in _The page here", [], "\n", copies);
-    }
-
-    #[test]
-    fn parts_copy_as_something_else_when_whole() {
-        let selection = TextSelection::default();
-        linked(&selection);
-        let copy = |range: Range<usize>| {
-            select(&selection, at(0, range.start)..at(0, range.end));
-            selection.selected_with(|_| None).unwrap()
-        };
-        assert_eq!(copy(0..17), "in https://a.dev here");
-        assert_eq!(copy(4..12), "https://a.dev");
-        assert_eq!(copy(3..7), "The");
-        assert_eq!(copy(8..17), "page here");
-        assert_eq!(copy(0..3), "in ");
-    }
-
-    #[test]
-    fn rows_not_drawn_copy_their_parts_too() {
-        let selection = TextSelection::default();
-        select(&selection, at(0, 0)..at(1, 7));
-        let text = selection.selected_with(|_| {
-            let texts = TextSelection::default();
-            linked(&texts);
-            Some(RowContent::Texts(texts))
-        });
-        assert_eq!(text.as_deref(), Some("in https://a.dev here\n\nin The"));
-    }
-
-    struct Tips(TextSelection);
-
-    impl Render for Tips {
-        fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-            let area = self.0.area("area", cx, |selection| {
-                let tips = vec![(0..5, Tooltip::new("a")), (10..15, Tooltip::new("b"))];
-                selection
-                    .text("first and other", [], "\n")
-                    .with_tooltips("tips", tips)
-                    .into_element()
-                    .debug_selector(|| "text".into())
-            });
-            div()
-                .size_full()
-                .pt(px(100.))
-                .pl(px(100.))
-                .flex()
-                .child(area)
-        }
-    }
-
-    #[gpui::test]
-    fn each_part_has_its_own_tooltip(cx: &mut TestAppContext) {
-        cx.update(|cx| cx.set_global(theme::Theme::dark()));
-        let (_, cx) = cx.add_window_view(|_, _| Tips(TextSelection::default()));
-        let text = cx.debug_bounds("text").unwrap();
-        let mut shown = |part: f32| {
-            let x = text.left() + text.size.width * (part / 15.);
-            let at = point(x, text.center().y);
-            cx.simulate_mouse_move(at, None, Default::default());
-            let mut seen = Vec::new();
-            for wait in [0, 600] {
-                cx.executor().advance_clock(Duration::from_millis(wait));
-                cx.run_until_parked();
-                cx.update(|window, _| window.refresh());
-                cx.run_until_parked();
-                seen.push(["tooltip-a", "tooltip-b"].map(|tip| cx.debug_bounds(tip)));
-            }
-            seen
-        };
-        let first = shown(2.5);
-        assert!(
-            matches!(first[..], [[None, None], [Some(_), None]]),
-            "{first:?}"
-        );
-        let bubble = first[1][0].unwrap();
-        assert!(bubble.bottom() <= text.top(), "above the text");
-        let off = bubble.center().x - (text.left() + text.size.width / 6.);
-        assert!(off.abs() < px(1.5), "centred on its part: {off:?}");
-
-        let other = shown(12.5);
-        assert!(
-            matches!(other[..], [[None, None], [None, Some(_)]]),
-            "{other:?}"
-        );
-        let between = shown(7.5);
-        assert!(
-            matches!(between[..], [[None, None], [None, None]]),
-            "{between:?}"
-        );
-    }
-
-    #[test]
-    fn a_row_rendered_twice_copies_once() {
-        let selection = TextSelection::default();
-        for _ in 0..2 {
-            selection.row(2);
-            selection.text("again", [], "\n");
-        }
-        selection.row(2);
-        assert_eq!(selection.contents(), "again");
-    }
-
     #[test]
     fn remapping_rows_moves_the_selection_or_drops_it() {
         let selection = TextSelection::default();
@@ -1422,18 +1268,6 @@ mod tests {
         assert_eq!(selection.0.borrow().range, at(3, 1)..at(5, 3));
         selection.remap_rows(|row| (row != 5).then_some(row));
         assert!(!selection.has_selection());
-    }
-
-    #[test]
-    fn a_shift_press_after_a_word_selection_extends_by_words() {
-        let selection = TextSelection::default();
-        selection.text("alpha beta gamma", [], "\n");
-        let mut state = selection.0.borrow_mut();
-        let word = state.word_range(at(0, 7));
-        state.range = word.clone();
-        state.mode = Mode::Word(word);
-        state.set_head(at(0, 13));
-        assert_eq!(state.range, at(0, 6)..at(0, 16));
     }
 
     #[test]

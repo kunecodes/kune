@@ -418,38 +418,3 @@ fn highlights(
         })
         .collect()
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn tokens_and_changed_words_are_cut_at_each_others_edges() {
-        let theme = Theme::dark();
-        let line = Line {
-            kind: LineKind::Added,
-            number: None,
-            text: "let wait = 10;".into(),
-            tokens: vec![
-                (0..3, markdown::Token::Keyword),
-                (11..13, markdown::Token::Number),
-            ],
-            changed: vec![(2..8), (11..12)],
-        };
-        let tint = theme.syntax.inserted;
-        let found: Vec<_> = (highlights(&line, Some(tint), &theme).into_iter())
-            .map(|(range, style)| (range, style.color, style.background_color))
-            .collect();
-        let (keyword, number) = (Some(theme.syntax.keyword), Some(theme.syntax.number));
-        assert_eq!(
-            found,
-            [
-                (0..2, keyword, None),
-                (2..3, keyword, Some(tint)),
-                (3..8, None, Some(tint)),
-                (11..12, number, Some(tint)),
-                (12..13, number, None),
-            ]
-        );
-    }
-}

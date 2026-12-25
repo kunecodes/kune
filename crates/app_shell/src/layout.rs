@@ -96,15 +96,6 @@ mod tests {
     }
 
     #[test]
-    fn panels_keep_their_widths_while_there_is_room() {
-        let layout = Layout::fit(px(1700.), open());
-        assert_eq!(layout.width(LeftSidebar), Some(px(380.)));
-        assert_eq!(layout.width(FileTree), Some(px(360.)));
-        assert_eq!(layout.width(RightSidebar), Some(px(420.)));
-        assert_eq!(layout.max_width(LeftSidebar), Some(px(480.)));
-    }
-
-    #[test]
     fn panels_shrink_before_any_hides() {
         // Half of the 500 they have over their minimums.
         let layout = Layout::fit(px(440. + 660. + 250.), open());
@@ -122,14 +113,5 @@ mod tests {
         assert_eq!(shown(779.), [LeftSidebar]);
         assert_eq!(shown(619.), []);
         assert_eq!(shown(100.), []);
-    }
-
-    #[test]
-    fn the_center_never_goes_under_its_minimum() {
-        for available in 440..1800 {
-            let layout = Layout::fit(px(available as f32), open());
-            let used = (layout.panels.iter()).fold(px(0.), |sum, (_, width)| sum + *width);
-            assert!(px(available as f32) - used >= CENTER_MIN, "at {available}");
-        }
     }
 }

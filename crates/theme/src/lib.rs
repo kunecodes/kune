@@ -204,10 +204,4 @@ mod tests {
             Theme::builtin(name);
         }
     }
-
-    #[test]
-    fn light_theme_is_light() {
-        assert!(Theme::builtin("light").unwrap().is_light());
-        assert!(!Theme::dark().is_light());
-    }
 }

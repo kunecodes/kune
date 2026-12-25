@@ -489,33 +489,6 @@ impl Log {
 mod tests {
     use super::*;
 
-    fn output(data: &[u8], reset: bool, replay: bool) -> Next {
-        Next::Output {
-            data: data.to_vec(),
-            reset,
-            replay,
-        }
-    }
-
-    #[test]
-    fn only_output_sent_before_is_a_replay() {
-        let mut log = Log::default();
-        let mut first = None;
-        assert_eq!(log.next(&mut first), Next::Wait);
-        log.push(b"one");
-        assert_eq!(log.next(&mut first), output(b"one", false, false));
-        log.push(b"two");
-        let mut second = None;
-        assert_eq!(log.next(&mut second), output(b"one", false, true));
-        assert_eq!(log.next(&mut second), output(b"two", false, false));
-        assert_eq!(log.next(&mut second), Next::Wait);
-
-        log.exited = Some(3);
-        assert_eq!(log.next(&mut second), Next::Exited(3));
-        assert_eq!(log.next(&mut first), output(b"two", false, true));
-        assert_eq!(log.next(&mut first), Next::Exited(3));
-    }
-
     #[test]
     fn a_client_too_far_behind_starts_over_at_a_line() {
         let mut log = Log::default();

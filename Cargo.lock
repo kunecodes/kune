@@ -3994,7 +3994,6 @@ dependencies = [
  "serde",
  "serde_json",
  "sha2",
- "tempfile",
  "tracing",
  "ureq",
  "url",

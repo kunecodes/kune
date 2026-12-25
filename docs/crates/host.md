@@ -393,4 +393,4 @@ One `codex app-server` per session: JSON-RPC lines without the `"jsonrpc"` field
 - `tests/` drives a real `Host` over `Connection`s, one file per area (`threads.rs`, `checkpoints.rs`, `approvals.rs`, `warm.rs`, `worktrees.rs`, `handoff.rs`, …), with a `FakeHarness` whose builder picks the script (`holding`, `asking`, `calling`, `delegating`, …) and the `Client` helper in `tests/common/mod.rs`.
 - `tests/claude_code.rs` and `tests/codex.rs` are their own fake CLIs (`harness = false`): the binary plays the CLI when started as one, replaying a fixture. Add new tests to its `TESTS`; helpers are in `tests/common/fake_cli.rs`.
 - Parser tests (`harness/*/parser/tests.rs`) replay recordings from `tests/fixtures`. Codex's `replay` also checks that every request Kune makes matches the recorded one.
-- `mcp_backend.rs`, `store.rs`, `policy.rs`, `warm.rs` and most small modules have unit tests beside the code.
+- `mcp_backend.rs`, `store.rs`, `policy.rs`, `secrets.rs` and some small modules have unit tests beside the code.

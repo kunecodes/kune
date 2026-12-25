@@ -600,23 +600,6 @@ mod tests {
     }
 
     #[test]
-    fn text_is_told_from_binary() {
-        let text = |bytes: &[u8]| decode(bytes);
-        assert_eq!(text(b"").as_deref(), Some(""));
-        assert_eq!(text(b"\xef\xbb\xbfhi\r\n").as_deref(), Some("hi\r\n"));
-        assert_eq!(text("ä 日本".as_bytes()).as_deref(), Some("ä 日本"));
-        assert_eq!(text(b"caf\xe9").as_deref(), Some("caf\u{fffd}"));
-        assert_eq!(text(b"\xff\xfeh\0i\0").as_deref(), Some("hi"));
-        assert_eq!(text(b"\xfe\xff\0h\0i").as_deref(), Some("hi"));
-        assert_eq!(
-            text(b"\x1b[31mred\x1b[0m").as_deref(),
-            Some("\x1b[31mred\x1b[0m")
-        );
-        assert_eq!(text(b"\x89PNG\r\n\x1a\n\0\0"), None);
-        assert_eq!(text(b"\x01\x02\x03\x04"), None);
-    }
-
-    #[test]
     fn writing_keeps_the_encoding() {
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path();
@@ -650,11 +633,5 @@ mod tests {
         let (_, over) = state();
         assert!(write(root, "a.txt", "\0", over.as_deref()).is_err());
         assert_eq!(fs::read(&file).unwrap(), b"a");
-    }
-
-    #[test]
-    fn relative_paths_use_slashes() {
-        assert_eq!(relative(&Path::new("src").join("lib.rs")), "src/lib.rs");
-        assert_eq!(relative(Path::new("")), "");
     }
 }

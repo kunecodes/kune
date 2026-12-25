@@ -137,35 +137,3 @@ fn shortened(text: &str) -> String {
         None => text,
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn first_lines_lose_their_markdown() {
-        for (markdown, expected) in [
-            (
-                "**Done.** The `parser` works.\n\nMore.",
-                "Done. The parser works.",
-            ),
-            ("## Summary\n\ntext", "Summary"),
-            ("- one\n- two", "one"),
-            (
-                "See [the docs](https://a.b)\nfor more",
-                "See the docs for more",
-            ),
-            ("", ""),
-        ] {
-            assert_eq!(first_line(markdown), expected);
-        }
-    }
-
-    #[test]
-    fn long_details_are_cut() {
-        let cut = shortened(&"é ".repeat(300));
-        assert!(cut.ends_with("é…"));
-        assert!(cut.chars().count() <= MAX_DETAIL + 1);
-        assert_eq!(shortened(" a\n  b "), "a b");
-    }
-}

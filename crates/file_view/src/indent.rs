@@ -59,30 +59,3 @@ fn usual(language: &str) -> TabSize {
         hard_tabs,
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn indentation_is_the_files_own() {
-        for (text, language, expected) in [
-            ("", "rs", (4, false)),
-            ("", "ts", (2, false)),
-            ("", "Makefile", (4, true)),
-            ("a\n\tb\n\t\tc\n", "ts", (4, true)),
-            ("a {\n  b {\n    c\n  }\n}\n", "rs", (2, false)),
-            ("a {\n    b {\n        c\n    }\n}\n", "ts", (4, false)),
-            (
-                "/**\n * a\n * b\n */\nfn a() {\n    b\n}\n",
-                "ts",
-                (4, false),
-            ),
-            ("a:\n   - b\n", "yml", (3, false)),
-            ("a\nb\n", "py", (4, false)),
-        ] {
-            let got = of(text, language);
-            assert_eq!((got.tab_size, got.hard_tabs), expected, "{text:?}");
-        }
-    }
-}

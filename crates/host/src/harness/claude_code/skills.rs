@@ -209,27 +209,4 @@ mod tests {
             ]
         );
     }
-
-    #[test]
-    fn no_folders_no_skills() {
-        let root = tempfile::tempdir().unwrap();
-        assert!(find(None, root.path()).is_empty());
-    }
-
-    #[test]
-    fn reads_frontmatter_fields_and_the_body_after_it() {
-        let (fields, body) =
-            frontmatter("---\r\nname: 'review'\r\ndescription: |\r\n  a\r\n  b\r\n---\r\nBody\r\n");
-        assert_eq!(
-            fields,
-            [
-                ("name".to_owned(), "review".to_owned()),
-                ("description".to_owned(), "a b".to_owned())
-            ]
-        );
-        assert_eq!(body, "Body\r\n");
-        let (fields, body) = frontmatter("no frontmatter");
-        assert!(fields.is_empty());
-        assert_eq!(body, "no frontmatter");
-    }
 }

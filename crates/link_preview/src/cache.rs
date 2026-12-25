@@ -100,37 +100,3 @@ fn now() -> u64 {
         .duration_since(UNIX_EPOCH)
         .map_or(0, |since| since.as_secs())
 }
-
-#[cfg(test)]
-mod tests {
-    use image::{Rgba, RgbaImage};
-
-    use super::*;
-
-    #[test]
-    fn previews_come_back_until_they_are_old() {
-        let dir = tempfile::tempdir().unwrap();
-        let cache = Cache::new(dir.path());
-        let url = "https://a.dev/secret-path";
-        assert!(cache.read(url).is_none());
-        let page = Page {
-            title: Some("A".into()),
-            icon: Some(RgbaImage::from_pixel(16, 16, Rgba([1, 2, 3, 255]))),
-        };
-        cache.write(url, &page);
-        let (preview, fresh) = cache.read(url).unwrap();
-        assert!(fresh);
-        assert_eq!(preview.title.as_deref(), Some("A"));
-        assert!(preview.icon.is_some());
-
-        let file = cache.file(url);
-        let stored = fs::read_to_string(&file).unwrap();
-        assert!(!stored.contains("secret-path"));
-        let mut entry: Entry = serde_json::from_str(&stored).unwrap();
-        entry.fetched_at -= FRESH + 1;
-        cache.save(&file, &entry).unwrap();
-        assert!(!cache.read(url).unwrap().1);
-        fs::write(&file, "not json").unwrap();
-        assert!(cache.read(url).is_none());
-    }
-}

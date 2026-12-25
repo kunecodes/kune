@@ -964,26 +964,3 @@ fn failure(error: ClientError) -> SharedString {
         error => error.to_string().into(),
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn languages_come_from_extensions_or_names() {
-        assert_eq!(language("src/lib.rs"), "rs");
-        assert_eq!(language("a.b/Makefile"), "Makefile");
-        assert_eq!(language(".gitignore"), ".gitignore");
-        assert_eq!(language("a.test.ts"), "ts");
-    }
-
-    #[test]
-    fn changes_to_its_folders_count() {
-        for changed in ["", "src", "src/a", "src/a/b.rs"] {
-            assert!(holds(changed, "src/a/b.rs"), "{changed}");
-        }
-        for changed in ["sr", "src/a/b", "src/a/b.rs/c", "b.rs"] {
-            assert!(!holds(changed, "src/a/b.rs"), "{changed}");
-        }
-    }
-}

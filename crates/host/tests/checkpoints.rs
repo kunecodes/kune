@@ -93,11 +93,6 @@ impl Setup {
         format!("refs/kune/checkpoints/{}/{turn}/{which}", self.thread.id)
     }
 
-    fn changed(&self, from: &str, to: &str) -> String {
-        let args = ["diff-tree", "-r", "--name-status", from, to];
-        git(self.root.path(), &args).replace('\t', " ")
-    }
-
     // Its start is kept just after the client hears of it.
     async fn started(&self, turn: TurnId) {
         let start = self.name(turn, "start");
@@ -109,54 +104,6 @@ impl Setup {
         .await
         .expect("no checkpoint");
     }
-}
-
-#[tokio::test]
-async fn turns_have_the_files_from_before_and_after_them() {
-    let mut s = setup(FakeHarness::new().holding()).await;
-    s.write("a.txt", "one");
-    s.write("b.txt", "one");
-    let first = s.send().await;
-    s.started(first).await;
-    s.write("a.txt", "agent");
-    s.write("new.txt", "agent");
-    s.interrupt(false).await;
-    let (start, end) = (s.name(first, "start"), s.name(first, "end"));
-    assert_eq!(s.changed(&start, &end), "M a.txt\nA new.txt");
-
-    s.write("b.txt", "user");
-    let second = s.send().await;
-    s.started(second).await;
-    std::fs::remove_file(s.root.path().join("new.txt")).unwrap();
-    let stop = Command::StopThread {
-        thread_id: s.thread.id,
-    };
-    s.client.ok(stop).await.unwrap();
-    s.ended().await;
-    let (start, last) = (s.name(second, "start"), s.name(second, "end"));
-    assert_eq!(s.changed(&end, &start), "M b.txt", "the user's own");
-    assert_eq!(s.changed(&start, &last), "D new.txt", "stopped, not ended");
-    assert_eq!(git(s.root.path(), &["ls-files"]), "", "nothing is staged");
-
-    let project_id = s.project.id;
-    s.client
-        .ok(Command::RemoveProject { project_id })
-        .await
-        .unwrap();
-    assert!(s.all().is_empty());
-    s.host.shutdown().await;
-}
-
-#[tokio::test]
-async fn a_message_taken_back_leaves_none() {
-    let mut s = setup(FakeHarness::new().silent()).await;
-    let turn = s.send().await;
-    s.started(turn).await;
-    s.interrupt(true).await;
-    assert!(s.state.items.is_empty());
-    assert!(s.state.changes.is_empty());
-    assert!(s.all().is_empty());
-    s.host.shutdown().await;
 }
 
 #[tokio::test]

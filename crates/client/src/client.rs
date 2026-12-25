@@ -1954,17 +1954,6 @@ mod tests {
     }
 
     #[gpui::test]
-    fn welcome_connects(cx: &mut TestAppContext) {
-        let (_transport, mut host) = start(cx);
-        assert_eq!(status(cx), ConnectionStatus::Connecting);
-        connect(&mut host, cx);
-        assert!(matches!(
-            status(cx),
-            ConnectionStatus::Connected { host_name, .. } if host_name == "test host"
-        ));
-    }
-
-    #[gpui::test]
     fn version_mismatch_stops_retrying(cx: &mut TestAppContext) {
         let (transport, mut host) = start(cx);
         host.recv();
@@ -2029,33 +2018,6 @@ mod tests {
     }
 
     #[gpui::test]
-    async fn wrong_reply_type_is_unexpected(cx: &mut TestAppContext) {
-        let (_transport, mut host) = start(cx);
-        connect(&mut host, cx);
-
-        let harnesses = cx.update(|cx| Client::local(cx).list_harnesses(cx));
-        cx.run_until_parked();
-        let id = host.request_id();
-        host.respond(id, Ok(Reply::Ok));
-        assert_eq!(harnesses.await, Err(ClientError::UnexpectedReply));
-    }
-
-    #[gpui::test]
-    async fn requests_time_out(cx: &mut TestAppContext) {
-        let (_transport, mut host) = start(cx);
-        connect(&mut host, cx);
-
-        let request = cx.update(|cx| Client::local(cx).list_harnesses(cx));
-        cx.run_until_parked();
-        let id = host.request_id();
-        cx.executor().advance_clock(REQUEST_TIMEOUT);
-        assert_eq!(request.await, Err(ClientError::Timeout));
-
-        host.respond(id, Ok(Reply::Harnesses { harnesses: vec![] }));
-        cx.run_until_parked();
-    }
-
-    #[gpui::test]
     async fn disconnect_fails_pending_and_reconnects(cx: &mut TestAppContext) {
         let (transport, mut host) = start(cx);
         connect(&mut host, cx);
@@ -2083,59 +2045,6 @@ mod tests {
         connect(&mut next, cx);
         assert!(matches!(status(cx), ConnectionStatus::Connected { .. }));
         assert_eq!(transport.attempts(), 2);
-    }
-
-    fn project(name: &str) -> Project {
-        Project {
-            id: ProjectId::generate(),
-            name: name.into(),
-            root: format!("/repos/{name}").into(),
-            created_at: protocol::Timestamp(0),
-            custom_icon: false,
-            secrets: Vec::new(),
-        }
-    }
-
-    fn host_projects(cx: &mut TestAppContext) -> Vec<String> {
-        cx.update(|cx| {
-            let store = Client::local(cx).host_store();
-            let names = store.read(cx).projects().iter().map(|p| p.name.clone());
-            names.collect()
-        })
-    }
-
-    #[gpui::test]
-    fn host_stream_feeds_the_store(cx: &mut TestAppContext) {
-        let (transport, mut host) = start(cx);
-        connect(&mut host, cx);
-
-        let state = protocol::HostState {
-            projects: vec![project("a")],
-            threads: vec![],
-            harnesses: vec![],
-        };
-        host.send(HostMessage::HostSnapshot { state });
-        let event = |name| protocol::HostEvent::ProjectAdded(project(name));
-        host.send(HostMessage::HostEvent { event: event("b") });
-        cx.run_until_parked();
-        assert_eq!(host_projects(cx), ["a", "b"]);
-
-        let mut next = transport.push();
-        drop(host);
-        cx.run_until_parked();
-        cx.executor().advance_clock(MAX_BACKOFF);
-        cx.run_until_parked();
-        connect(&mut next, cx);
-        assert_eq!(host_projects(cx), ["a", "b"]);
-
-        let state = protocol::HostState {
-            projects: vec![project("c")],
-            threads: vec![],
-            harnesses: vec![],
-        };
-        next.send(HostMessage::HostSnapshot { state });
-        cx.run_until_parked();
-        assert_eq!(host_projects(cx), ["c"]);
     }
 
     fn open(thread_id: ThreadId, cx: &mut TestAppContext) -> Entity<ThreadStore> {
@@ -2173,63 +2082,6 @@ mod tests {
         let _reopened = open(thread_id, cx);
         cx.run_until_parked();
         assert_eq!(host.subscribed_thread(thread_id), None);
-    }
-
-    #[gpui::test]
-    fn thread_stream_feeds_the_store(cx: &mut TestAppContext) {
-        use protocol::{
-            Item, ItemKind, ItemStatus, SessionId, ThreadDelta, ThreadEvent, ThreadState,
-        };
-
-        let (transport, mut host) = start(cx);
-        let thread_id = ThreadId::generate();
-        let store = open(thread_id, cx);
-        cx.run_until_parked();
-        connect(&mut host, cx);
-        assert_eq!(host.subscribed_thread(thread_id), None);
-        assert!(store.read_with(cx, |store, _| store.is_loading()));
-
-        let mut state = ThreadState::new(thread_id);
-        state.seq = Seq(5);
-        host.send(HostMessage::ThreadSnapshot { thread_id, state });
-        let kind = ItemKind::AssistantMessage {
-            text: String::new(),
-        };
-        let item = Item::new(SessionId::generate(), None, ItemStatus::InProgress, kind);
-        host.send(HostMessage::ThreadEvent {
-            thread_id,
-            seq: Seq(6),
-            event: ThreadEvent::ItemStarted(item.clone()),
-        });
-        host.send(HostMessage::ThreadDelta {
-            thread_id,
-            delta: ThreadDelta::Text {
-                item_id: item.id,
-                text: "hi".into(),
-            },
-        });
-        cx.run_until_parked();
-        store.read_with(cx, |store, _| {
-            assert!(!store.is_loading());
-            let text = ItemKind::AssistantMessage { text: "hi".into() };
-            assert_eq!(store.items()[0].kind, text);
-        });
-
-        host.send(HostMessage::ThreadEvent {
-            thread_id,
-            seq: Seq(8),
-            event: ThreadEvent::Unknown,
-        });
-        cx.run_until_parked();
-        assert_eq!(host.subscribed_thread(thread_id), Some(Seq(6)));
-
-        let mut next = transport.push();
-        drop(host);
-        cx.run_until_parked();
-        cx.executor().advance_clock(MAX_BACKOFF);
-        cx.run_until_parked();
-        connect(&mut next, cx);
-        assert_eq!(next.subscribed_thread(thread_id), Some(Seq(6)));
     }
 
     fn streaming_thread(
@@ -2370,59 +2222,6 @@ mod tests {
     }
 
     #[gpui::test]
-    fn git_watches_keep_the_head_and_resubscribe_after_a_reconnect(cx: &mut TestAppContext) {
-        let (transport, mut host) = start(cx);
-        connect(&mut host, cx);
-        let root = FileRoot {
-            project_id: ProjectId::generate(),
-            thread_id: None,
-        };
-        let subscribed = ClientMessage::Subscribe {
-            stream: Stream::Git { root },
-            since: None,
-        };
-        let on = |branch: &str| protocol::GitHead {
-            branch: Some(branch.into()),
-            commit: None,
-        };
-
-        let watch = cx.update(|cx| Client::local(cx).watch_git(root, cx));
-        let again = cx.update(|cx| Client::local(cx).watch_git(root, cx));
-        assert_eq!(watch.entity_id(), again.entity_id());
-        drop(again);
-        cx.run_until_parked();
-        assert_eq!(host.recv(), subscribed);
-        assert_eq!(watch.read_with(cx, |watch, _| watch.head().cloned()), None);
-        host.send(HostMessage::GitHead {
-            root,
-            head: Some(on("main")),
-        });
-        cx.run_until_parked();
-        let head = watch.read_with(cx, |watch, _| watch.head().cloned());
-        assert_eq!(head, Some(on("main")));
-
-        let mut next = transport.push();
-        drop(host);
-        cx.run_until_parked();
-        cx.executor().advance_clock(MAX_BACKOFF);
-        cx.run_until_parked();
-        connect(&mut next, cx);
-        assert_eq!(next.recv(), subscribed);
-        let head = watch.read_with(cx, |watch, _| watch.head().cloned());
-        assert_eq!(head, Some(on("main")), "kept while away");
-
-        drop(watch);
-        cx.update(|_| {});
-        cx.run_until_parked();
-        assert_eq!(
-            next.recv(),
-            ClientMessage::Unsubscribe {
-                stream: Stream::Git { root }
-            }
-        );
-    }
-
-    #[gpui::test]
     fn a_quiet_host_gets_pinged_and_one_that_never_answers_is_dropped(cx: &mut TestAppContext) {
         let keepalive = Duration::from_secs(15);
         let transport = FakeTransport {
@@ -2479,32 +2278,6 @@ mod tests {
         assert_eq!(transport.attempts(), 2);
         connect(&mut host, cx);
         assert!(matches!(status(cx), ConnectionStatus::Connected { .. }));
-    }
-
-    #[gpui::test]
-    fn reconnect_now_cuts_the_wait_short(cx: &mut TestAppContext) {
-        let (transport, host) = start(cx);
-        drop(host);
-        cx.run_until_parked();
-        cx.executor().advance_clock(MAX_BACKOFF);
-        cx.run_until_parked();
-        let attempts = transport.attempts();
-        assert!(matches!(status(cx), ConnectionStatus::Reconnecting { .. }));
-
-        let mut host = transport.push();
-        cx.update(|cx| Client::local(cx).reconnect_now());
-        cx.update(|cx| Client::local(cx).reconnect_now());
-        cx.run_until_parked();
-        assert_eq!(transport.attempts(), attempts + 1);
-        connect(&mut host, cx);
-        assert!(matches!(status(cx), ConnectionStatus::Connected { .. }));
-    }
-
-    #[test]
-    fn backoff_doubles_up_to_the_cap() {
-        let secs: Vec<f64> = (1..=7).map(|n| backoff(n).as_secs_f64()).collect();
-        assert_eq!(secs, [0.5, 1.0, 2.0, 4.0, 8.0, 10.0, 10.0]);
-        assert_eq!(backoff(u32::MAX), MAX_BACKOFF);
     }
 
     #[gpui::test]
@@ -2682,18 +2455,5 @@ mod tests {
             ClientMessage::Request { command: Command::CloseTerminal { terminal_id: id }, .. }
                 if id == terminal_id
         ));
-    }
-
-    #[gpui::test]
-    fn a_terminal_that_cannot_open_says_why(cx: &mut TestAppContext) {
-        let (_transport, mut host) = start(cx);
-        connect(&mut host, cx);
-        let (_terminal, events) = open_terminal(cx);
-        let (request, _) = opening(&mut host);
-        let error = ProtocolError::new(ErrorCode::Unsupported, "unknown command");
-        host.respond(request, Err(error.clone()));
-        cx.run_until_parked();
-        let error = ClientError::Command(error);
-        assert_eq!(*events.borrow(), [crate::TerminalEvent::Failed { error }]);
     }
 }

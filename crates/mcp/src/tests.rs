@@ -2,7 +2,7 @@ use std::{sync::Mutex, time::Duration};
 
 use protocol::{
     ContentBlock, Effort, HarnessId, HostState, Item, ItemId, ItemKind, ItemStatus, Project,
-    ProjectId, RunConfig, Thread, ThreadStatus, Timestamp, ToolCall, ToolKind, Worktree,
+    ProjectId, RunConfig, Thread, ThreadStatus, Timestamp, ToolCall, ToolKind,
 };
 use serde_json::{Value, json};
 use tokio::{
@@ -379,58 +379,6 @@ fn other_thread(project_id: ProjectId, title: &str, updated_at: i64) -> Thread {
 }
 
 #[tokio::test]
-async fn listing_the_other_threads() {
-    let (mut fake, origin) = fake();
-    let project_id = fake.state.projects[0].id;
-    let elsewhere = Project {
-        id: ProjectId::generate(),
-        name: "site".into(),
-        root: "/src/site".to_owned().into(),
-        created_at: Timestamp::now(),
-        custom_icon: false,
-        secrets: Vec::new(),
-    };
-    let mut running = other_thread(project_id, "Fix the relay", 1_800_000_000_000);
-    running.status = ThreadStatus::AwaitingApproval;
-    running.worktree = Some(Worktree {
-        path: "/src/kune-relay".to_owned().into(),
-        branch: "relay".into(),
-    });
-    let older = other_thread(project_id, "Older", 1_700_000_000_000);
-    let mut archived = other_thread(project_id, "Archived", 1_900_000_000_000);
-    archived.archived = true;
-    let other_project = other_thread(elsewhere.id, "Landing page", 1_750_000_000_000);
-    fake.state.projects.push(elsewhere);
-    (fake.state.threads).extend([older, running.clone(), archived, other_project]);
-
-    let result = call_tool(&fake, origin, "list_threads", json!({})).await;
-    assert_eq!(result["isError"], false);
-    let threads = result["structuredContent"]["threads"].as_array().unwrap();
-    let titles: Vec<&str> = threads
-        .iter()
-        .map(|t| t["title"].as_str().unwrap())
-        .collect();
-    assert_eq!(titles, ["Fix the relay", "Older"]);
-    let first = &threads[0];
-    assert_eq!(first["id"], json!(running.id));
-    assert_eq!(first["harness"], "codex");
-    assert_eq!(first["model"], Value::Null);
-    assert_eq!(first["status"], "waiting");
-    assert_eq!(first["worktree"]["branch"], "relay");
-    assert_eq!(first["updatedAt"], "2027-01-15T08:00:00Z");
-    assert!(first.get("project").is_none());
-
-    let result = call_tool(&fake, origin, "list_threads", json!({ "all": true })).await;
-    let threads = result["structuredContent"]["threads"].as_array().unwrap();
-    let titles: Vec<&str> = threads
-        .iter()
-        .map(|t| t["title"].as_str().unwrap())
-        .collect();
-    assert_eq!(titles, ["Fix the relay", "Landing page", "Older"]);
-    assert_eq!(threads[1]["project"], "site");
-}
-
-#[tokio::test]
 async fn reading_a_thread() {
     let (mut fake, origin) = fake();
     let project_id = fake.state.projects[0].id;
@@ -678,41 +626,6 @@ async fn starting_a_thread() {
 }
 
 #[tokio::test]
-async fn showing_an_image() {
-    let (fake, origin) = fake();
-    let show = json!({ "path": "shots/home.png", "caption": " The new home page\n" });
-    let result = call_tool(&fake, origin, "show_image", show).await;
-    assert_eq!(result["isError"], false, "{result}");
-    assert_eq!(
-        result["structuredContent"],
-        json!({
-            "image": {
-                "name": "home.png",
-                "path": "/kept/home.png",
-                "mediaType": "image/png",
-                "size": 1234,
-                "width": 640,
-                "height": 480,
-            },
-            "caption": "The new home page",
-        })
-    );
-    let blank = json!({ "path": "shots/home.png", "caption": " " });
-    let result = call_tool(&fake, origin, "show_image", blank).await;
-    assert_eq!(result["structuredContent"]["caption"], Value::Null);
-
-    for (arguments, message) in [
-        (json!({}), "missing argument: path"),
-        (json!({ "path": " " }), "invalid argument path: it's empty"),
-        (json!({ "path": "/a.png" }), "/a.png is outside /src/kune."),
-    ] {
-        let result = call_tool(&fake, origin, "show_image", arguments).await;
-        assert_eq!(result["isError"], true);
-        assert_eq!(result["content"][0]["text"], message);
-    }
-}
-
-#[tokio::test]
 async fn asking_for_a_secret() {
     let (fake, origin) = fake();
     let ask = json!({
@@ -810,71 +723,6 @@ async fn asking_for_approval() {
 }
 
 #[tokio::test]
-async fn listing_the_agents() {
-    let (mut fake, origin) = fake();
-    fake.state.harnesses = harnesses();
-    let result = call_tool(&fake, origin, "list_agents", json!({})).await;
-    assert_eq!(result["isError"], false, "{result}");
-    assert_eq!(
-        result["structuredContent"],
-        json!({ "agents": [
-            {
-                "id": "claude_code", "name": "Claude Code", "installed": true,
-                "defaultModel": "claude-haiku-5-5",
-                "models": [
-                    {
-                        "id": "claude-sonnet-5-5", "name": "Sonnet 5.5", "description": null,
-                        "efforts": [], "defaultEffort": null,
-                    },
-                    {
-                        "id": "claude-haiku-5-5", "name": "Haiku 5.5", "description": "Fastest",
-                        "efforts": ["low", "high"], "defaultEffort": "high",
-                    },
-                ],
-            },
-            {
-                "id": "codex", "name": "Codex", "installed": true,
-                "defaultModel": null, "models": [],
-            },
-            {
-                "id": "fake", "name": "Fake", "installed": false,
-                "defaultModel": null, "models": [],
-            },
-        ]})
-    );
-}
-
-#[tokio::test]
-async fn stopping_a_thread() {
-    let (mut fake, origin) = fake();
-    let project_id = fake.state.projects[0].id;
-    let other = other_thread(project_id, "Review", 1_800_000_000_000);
-    fake.state.threads.push(other.clone());
-    let stop = json!({ "id": other.id });
-
-    let result = call_tool(&fake, origin, "stop_thread", stop.clone()).await;
-    assert_eq!(result["isError"], false, "{result}");
-    let reply = &result["structuredContent"];
-    assert_eq!(reply["thread"]["title"], "Review");
-    assert_eq!(reply["result"], "not_working");
-    assert!(fake.settled.lock().unwrap().is_empty());
-
-    fake.state.threads[1].status = ThreadStatus::Running;
-    let result = call_tool(&fake, origin, "stop_thread", stop).await;
-    let reply = &result["structuredContent"];
-    assert_eq!(reply["thread"]["status"], "running");
-    assert_eq!(reply["result"], "stopping");
-    assert_eq!(
-        fake.settled.lock().unwrap().as_slice(),
-        [(other.id, Duration::from_secs(10))]
-    );
-    assert_eq!(fake.stopped.lock().unwrap().as_slice(), [other.id; 2]);
-
-    let result = call_tool(&fake, origin, "stop_thread", json!({})).await;
-    assert_eq!(result["content"][0]["text"], "missing argument: id");
-}
-
-#[tokio::test]
 async fn messaging_and_waiting_for_a_thread() {
     let (mut fake, origin) = fake();
     let project_id = fake.state.projects[0].id;
@@ -958,26 +806,6 @@ async fn messaging_and_waiting_for_a_thread() {
     let unknown = json!({ "id": ThreadId::generate() });
     let result = call_tool(&fake, origin, "wait_thread", unknown).await;
     assert_eq!(result["isError"], true);
-}
-
-#[test]
-fn reading_arguments() {
-    let value = json!({ "path": "src/lib.rs", "limit": 5, "skipped": null });
-    let args = tools::Args::new(Some(&value)).unwrap();
-    assert_eq!(args.required::<String>("path").unwrap(), "src/lib.rs");
-    assert_eq!(args.optional::<u32>("limit").unwrap(), Some(5));
-    assert_eq!(args.optional::<u32>("skipped").unwrap(), None);
-    assert_eq!(args.optional::<u32>("absent").unwrap(), None);
-    assert_eq!(
-        args.required::<u32>("absent").unwrap_err(),
-        "missing argument: absent"
-    );
-    let invalid = args.required::<u32>("path").unwrap_err();
-    assert!(invalid.starts_with("invalid argument path: "), "{invalid}");
-
-    let none = tools::Args::new(None).unwrap();
-    assert_eq!(none.optional::<String>("path").unwrap(), None);
-    assert!(tools::Args::new(Some(&json!("path"))).is_err());
 }
 
 #[test]

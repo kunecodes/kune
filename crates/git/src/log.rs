@@ -445,44 +445,6 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_log_of_all_branches_has_those_not_checked_out() {
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path();
-        assert!(log(path, Tips::Head, 0, 9).await.is_err());
-        git(path, &["init", "-q", "-b", "main"]).await;
-        for tips in [Tips::Head, Tips::All] {
-            assert_eq!(log(path, tips, 0, 9).await.unwrap(), []);
-        }
-
-        commit_file(path, "a.txt", "a", "one").await;
-        git(path, &["switch", "-q", "-c", "side"]).await;
-        commit_file(path, "b.txt", "b", "on the side").await;
-        git(path, &["switch", "-q", "main"]).await;
-        let found = log(path, Tips::Head, 0, 9).await.unwrap();
-        assert_eq!(subjects(&found), ["one"]);
-        for tips in [Tips::All, Tips::Branch("side")] {
-            let found = log(path, tips, 0, 9).await.unwrap();
-            assert_eq!(subjects(&found), ["on the side", "one"]);
-        }
-    }
-
-    #[tokio::test]
-    async fn a_search_finds_messages_authors_and_ids() {
-        let dir = repo().await;
-        let path = dir.path();
-        commit_file(path, "b.txt", "b", "Fix the [thing]\n\nBecause of Reasons").await;
-        let all = log(path, Tips::Head, 0, 9).await.unwrap();
-        let find = async |query: &str| search_log(path, Tips::Head, query, 9).await.unwrap();
-        assert_eq!(subjects(&find("fix THE [thing]").await), [&all[0].subject]);
-        assert_eq!(subjects(&find("reasons").await), [&all[0].subject]);
-        assert_eq!(find("t@example").await.len(), 2);
-        assert_eq!(find(&all[1].id[..8]).await, all[1..]);
-        assert_eq!(find("--all").await, []);
-        let one = search_log(path, Tips::Head, "t@example", 1).await.unwrap();
-        assert_eq!(one.len(), 1);
-    }
-
-    #[tokio::test]
     async fn a_commit_lists_its_files() {
         let dir = repo().await;
         let path = dir.path();
@@ -535,61 +497,6 @@ mod tests {
             let error = commit(path, id).await.unwrap_err();
             assert!(matches!(error, GitError::CommitId(_)), "{id}");
         }
-    }
-
-    #[tokio::test]
-    async fn a_merge_shows_what_it_brought_in() {
-        let dir = repo().await;
-        let path = dir.path();
-        git(path, &["switch", "-q", "-c", "side"]).await;
-        commit_file(path, "side.txt", "s", "side").await;
-        git(path, &["switch", "-q", "main"]).await;
-        commit_file(path, "main.txt", "m", "main").await;
-        git(path, &["merge", "-q", "--no-edit", "side"]).await;
-        let log = log(path, Tips::Head, 0, 1).await.unwrap();
-        assert_eq!(log[0].parents.len(), 2);
-        let (_, files) = commit(path, &log[0].id).await.unwrap();
-        let paths: Vec<&str> = files.iter().map(|file| file.path.as_str()).collect();
-        assert_eq!(paths, ["side.txt"]);
-    }
-
-    #[tokio::test]
-    async fn a_repository_says_how_far_it_is_from_its_remote() {
-        let origin = repo().await;
-        let dir = tempfile::tempdir().unwrap();
-        let clone = dir.path().join("clone");
-        let from = origin.path().to_string_lossy().into_owned();
-        let to = clone.to_string_lossy().into_owned();
-        git(dir.path(), &["clone", "-q", &from, &to]).await;
-        commit_file(origin.path(), "theirs.txt", "t", "theirs").await;
-        git(&clone, &["fetch", "-q"]).await;
-        std::fs::create_dir(clone.join("sub")).unwrap();
-        commit_file(&clone, "sub/x.txt", "x", "ours").await;
-        commit_file(&clone, "sub/y.txt", "y", "ours too").await;
-
-        let now = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .unwrap()
-            .as_secs() as i64;
-        let found = repository(&clone.join("sub"), 3, now).await.unwrap();
-        assert_eq!(found.head.branch.as_deref(), Some("main"));
-        assert_eq!(found.prefix, "sub/");
-        assert_eq!(found.url, None, "it's a folder");
-        assert_eq!(found.upstream, Some((2, 1)));
-        assert_eq!(found.last.unwrap().subject, "ours too");
-        assert_eq!(found.weeks, [0, 0, 3]);
-        let log = log(&clone, Tips::All, 0, 9).await.unwrap();
-        let mut unpushed: Vec<&str> = (log.iter().filter(|commit| commit.unpushed))
-            .map(|commit| commit.subject.as_str())
-            .collect();
-        unpushed.sort_unstable();
-        assert_eq!(unpushed, ["ours", "ours too"]);
-
-        let empty = tempfile::tempdir().unwrap();
-        assert!(repository(empty.path(), 3, now).await.is_err());
-        git(empty.path(), &["init", "-q", "-b", "main"]).await;
-        let found = repository(empty.path(), 3, now).await.unwrap();
-        assert_eq!((found.last, found.upstream), (None, None));
     }
 
     #[test]

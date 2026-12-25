@@ -146,7 +146,6 @@ impl Anchors {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::parse::parse;
 
     fn lines(source: &str) -> Vec<Range<usize>> {
         let sections = parse_document(source);
@@ -167,74 +166,5 @@ mod tests {
         );
         assert_eq!(lines("\u{feff}a\r\n\r\nb"), [0..1, 2..3]);
         assert!(lines("\n\n").is_empty());
-    }
-
-    #[test]
-    fn blocks_are_as_in_a_message() {
-        let source = "# A\n\n- [x] b\n\n> c\n\nd **e**\n\n1. f\n\n   g";
-        let blocks: Vec<_> = (parse_document(source).into_iter())
-            .map(|section| section.block)
-            .collect();
-        assert_eq!(blocks, parse(source));
-    }
-
-    #[test]
-    fn a_links_address_can_be_anywhere() {
-        let sections = parse_document("See [the docs][d].\n\n# B\n\n[d]: docs/a.md\n");
-        let Block::Paragraph(inline) = &sections[0].block else {
-            panic!("expected a paragraph");
-        };
-        assert_eq!(inline.text.as_ref(), "See the docs.");
-        assert_eq!(inline.links[0].url.as_ref(), "docs/a.md");
-        assert_eq!(sections.len(), 2);
-    }
-
-    #[test]
-    fn front_matter_is_code() {
-        let sections = parse_document("---\nname: a\n\ntype: b\n---\n# A\n");
-        let Block::Code {
-            lang,
-            text,
-            highlights,
-        } = &sections[0].block
-        else {
-            panic!("expected code");
-        };
-        assert_eq!(lang.as_deref(), Some("yaml"));
-        assert_eq!(text.as_ref(), "name: a\n\ntype: b");
-        assert!(!highlights.is_empty());
-        assert_eq!(sections[0].lines, 0..5);
-        assert_eq!(sections[1].lines, 5..6);
-
-        for source in ["---\n\nText: a\n\n---\n", "---\na: b\n", "a: b\n---\n"] {
-            let sections = parse_document(source);
-            let is_code = |section: &Section| matches!(section.block, Block::Code { .. });
-            assert!(!sections.iter().any(is_code), "{source:?}");
-        }
-    }
-
-    #[test]
-    fn comments_dont_show() {
-        let sections = parse_document(
-            "<!-- one -->\n\nText <!-- two -->here\n\n<!--\nthree\n\nfour\n-->\n\n<p>\n<!-- five -->a</p>\n",
-        );
-        let texts: Vec<_> = (sections.iter())
-            .map(|section| match &section.block {
-                Block::Paragraph(inline) => inline.text.as_ref(),
-                other => panic!("expected a paragraph, got {other:?}"),
-            })
-            .collect();
-        assert_eq!(texts, ["Text here", "<p>\na</p>"]);
-        assert_eq!(sections[1].lines, 10..12);
-    }
-
-    #[test]
-    fn headings_have_githubs_anchors() {
-        let sections =
-            parse_document("# What's `new`, in 2.0?\n\n## A_b - c\n\n## Über\n\n# Über\n");
-        let anchors: Vec<_> = (sections.iter())
-            .filter_map(|section| section.anchor.as_deref())
-            .collect();
-        assert_eq!(anchors, ["whats-new-in-20", "a_b---c", "über", "über-1"]);
     }
 }

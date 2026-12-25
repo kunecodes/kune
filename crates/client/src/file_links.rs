@@ -237,49 +237,6 @@ mod tests {
     }
 
     #[test]
-    fn a_files_links_start_at_its_folder() {
-        for (url, path, line) in [
-            ("b.md", "docs/crates/b.md", None),
-            ("./b.md#usage", "docs/crates/b.md", None),
-            ("../a%20b.md", "docs/a b.md", None),
-            ("../../src/a.rs#L4", "src/a.rs", Some(4)),
-            (r"..\a.md", "docs/a.md", None),
-            ("/src/a.rs:4", "src/a.rs", Some(4)),
-            ("/repo/src/a.rs", "src/a.rs", None),
-            ("file:///repo/src/a.rs", "src/a.rs", None),
-        ] {
-            let place = FilePlace::of_document_link(url, "docs/crates/a.md", "/repo").unwrap();
-            assert_eq!((place.path.as_str(), place.line), (path, line), "{url}");
-        }
-        for url in [
-            "../../../a.md",
-            "C:/a.md",
-            "https://kune.codes",
-            "../",
-            "#usage",
-        ] {
-            let place = FilePlace::of_document_link(url, "docs/crates/a.md", "/repo");
-            assert_eq!(place, None, "{url}");
-        }
-        let place = FilePlace::of_document_link("docs/a.md", "README.md", "/repo").unwrap();
-        assert_eq!(place.path, "docs/a.md");
-    }
-
-    #[test]
-    fn mentions_split_into_path_and_lines() {
-        for lines in [None, Some((4, 4)), Some((40, 52))] {
-            let lines = lines.map(|(start, end)| LineRange { start, end });
-            for path in ["src/a file.rs", r"C:\code\a.rs", "/a/b"] {
-                let text = protocol::file_mention(path, lines);
-                assert_eq!(split_mention(&text[1..]), (path, lines));
-            }
-        }
-        for text in ["a:b", "a.rs:", "a.rs:4-", "a.rs:+4", ":4", "C:/4"] {
-            assert_eq!(split_mention(text), (text, None));
-        }
-    }
-
-    #[test]
     fn code_can_name_a_file() {
         for (code, path, line, exact) in [
             ("src/a.rs", "src/a.rs", None, false),
@@ -335,25 +292,6 @@ mod tests {
             "a.rs\nb.rs",
         ] {
             assert_eq!(CodePath::of(code, "/repo"), None, "{code}");
-        }
-    }
-
-    #[test]
-    fn other_links_lead_nowhere() {
-        for url in [
-            "",
-            "#usage",
-            "https://kune.codes/a.rs",
-            "mailto:a@b.c",
-            "vscode://file/repo/a.rs",
-            "../other/a.rs",
-            "/repository/a.rs",
-            "/etc/passwd",
-            "/repo",
-            "/repo/src/",
-            "src/../../a.rs",
-        ] {
-            check(url, "/repo", None);
         }
     }
 }

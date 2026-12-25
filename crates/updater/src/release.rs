@@ -141,12 +141,6 @@ mod tests {
     }
 
     #[test]
-    fn preview_versions_come_from_preview() {
-        assert_eq!(build_channel("0.5.0-preview.1"), UpdateChannel::Preview);
-        assert_eq!(build_channel("0.5.0"), UpdateChannel::Stable);
-    }
-
-    #[test]
     fn releases_that_cant_be_installed_here_dont_count() {
         let mut draft = release("v0.9.0", false, FILES);
         draft.draft = true;

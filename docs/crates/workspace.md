@@ -75,4 +75,4 @@ Underneath, `open_tab` adds a tab, and `go_to` shows a location in a tab and act
 
 ## Tests
 
-`cargo test -p workspace`: `tests/hosts.rs` runs a window against two real hosts with a `FakeHarness`. It covers drafts, subagents, history across tabs, reopening, restoring, hosts that go away, and a strip too narrow for its tabs.
+`cargo test -p workspace`: `tests/hosts.rs` runs a window against two real hosts with a `FakeHarness`. It covers drafts, history across tabs, reopening, restoring and hosts that go away.

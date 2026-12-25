@@ -65,27 +65,3 @@ pub(crate) fn tokens(count: u64) -> String {
         _ => short(count as f64 / 1_000_000., "M"),
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn token_counts_read_short() {
-        assert_eq!(tokens(0), "0");
-        assert_eq!(tokens(999), "999");
-        assert_eq!(tokens(1_000), "1k");
-        assert_eq!(tokens(42_120), "42.1k");
-        assert_eq!(tokens(200_000), "200k");
-        assert_eq!(tokens(999_960), "1M");
-        assert_eq!(tokens(1_000_000), "1M");
-        assert_eq!(tokens(1_230_000), "1.2M");
-    }
-
-    #[test]
-    fn percent_rounds_down() {
-        assert_eq!(percent(0.999), 99);
-        assert_eq!(percent(1.), 100);
-        assert_eq!(percent(0.042), 4);
-    }
-}

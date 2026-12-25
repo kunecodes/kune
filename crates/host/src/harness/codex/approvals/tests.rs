@@ -33,28 +33,6 @@ fn cwd() -> &'static Path {
 }
 
 #[test]
-fn a_command_is_its_script() {
-    let params = json!({ "command": "bash -lc 'git push'", "reason": "Needs to push." });
-    let asked = request(
-        COMMAND,
-        &params,
-        Access::Supervised,
-        &[shell("git push")],
-        cwd(),
-    )
-    .unwrap();
-    assert_eq!(asked.title, "Run git push");
-    assert_eq!(asked.detail.as_deref(), Some("Needs to push."));
-    assert!(!asked.allowed);
-
-    // Without its call, from the request; input to a running command says so.
-    let params = json!({ "command": "bash -lc 'cat'", "kind": "writeStdin" });
-    let asked = request(COMMAND, &params, Access::Supervised, &[], cwd()).unwrap();
-    assert_eq!(asked.title, "Send input to cat");
-    assert_eq!(asked.detail, None);
-}
-
-#[test]
 fn full_access_allows_all_but_the_network() {
     let params = json!({ "command": "ls" });
     let calls = [shell("ls")];

@@ -27,4 +27,4 @@ Embeds the icons, file icons, fonts and sounds in `assets/` and serves them as G
 
 ## Tests
 
-`cargo test -p assets` for the lookups. `cargo test -p ui` checks that every `IconName` is embedded, `cargo test -p notifications` that every sound decodes.
+None here. `cargo test -p ui` checks that every `IconName` is embedded, `cargo test -p notifications` that every sound decodes.

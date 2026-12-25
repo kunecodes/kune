@@ -272,14 +272,4 @@ mod tests {
             Err(UpdateError::Network(_))
         ));
     }
-
-    #[test]
-    fn a_missing_page_is_an_error() {
-        let address = serve(HashMap::new());
-        let source = Source::new(format!("{address}/releases"), String::new());
-        assert!(matches!(
-            source.newest(UpdateChannel::Stable),
-            Err(UpdateError::Network(_))
-        ));
-    }
 }

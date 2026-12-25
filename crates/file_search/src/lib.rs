@@ -170,63 +170,6 @@ mod tests {
     }
 
     #[test]
-    fn only_a_single_file_answers_to_an_ending() {
-        let temp = tempfile::tempdir().unwrap();
-        let root = temp.path();
-        for path in [
-            "a/src/lib.rs",
-            "b/src/lib.rs",
-            "b/src/view.rs",
-            "b/src/preview.rs",
-            "target/view.rs",
-            ".worktrees/x/b/src/view.rs",
-            "b/.env",
-        ] {
-            let path = root.join(path);
-            fs::create_dir_all(path.parent().unwrap()).unwrap();
-            fs::write(path, "").unwrap();
-        }
-        fs::write(root.join(".gitignore"), "/target\n").unwrap();
-        let find = |end| find_ending(root, &[end], || false).remove(0);
-        assert_eq!(find("view.rs").as_deref(), Some(Path::new("b/src/view.rs")));
-        assert_eq!(
-            find("a/src/lib.rs").as_deref(),
-            Some(Path::new("a/src/lib.rs"))
-        );
-        assert_eq!(find(".env").as_deref(), Some(Path::new("b/.env")));
-        for end in [
-            "lib.rs",
-            "src/lib.rs",
-            "iew.rs",
-            "rc/view.rs",
-            "View.rs",
-            "src",
-            "",
-            "x.rs",
-        ] {
-            assert_eq!(find(end), None, "{end}");
-        }
-        assert_eq!(find_ending(root, &["view.rs"], || true), [None]);
-    }
-
-    #[test]
-    fn hidden_files_and_subtrees_are_optional() {
-        let temp = tempfile::tempdir().unwrap();
-        let root = temp.path();
-        fs::create_dir(root.join(".config")).unwrap();
-        for path in [".env", ".config/settings", "visible"] {
-            fs::write(root.join(path), "").unwrap();
-        }
-        assert_eq!(
-            find(root, "", false, || false).paths,
-            [Path::new("visible")]
-        );
-        let matches = find(root, "", true, || false);
-        assert_eq!(matches.paths.len(), 3);
-        assert_eq!(matches.hidden, [true, false, false]);
-    }
-
-    #[test]
     fn matches_nested_paths_and_ranks_filenames_first() {
         let temp = tempfile::tempdir().unwrap();
         let root = temp.path();

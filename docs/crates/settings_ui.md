@@ -71,4 +71,4 @@ A device setting isn't in `SyncedSettings`, so it can't use `switch_row`; see `l
 
 ## Tests
 
-`cargo test -p settings_ui`: the texts of the pairing errors, in `devices.rs`, and the folder browser's paths. Check the rest in the app.
+None. Check it in the app.

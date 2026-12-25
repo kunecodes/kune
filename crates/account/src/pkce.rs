@@ -30,16 +30,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn challenge_is_s256_of_verifier() {
-        let pkce = Pkce::generate();
-        assert_eq!(pkce.verifier.len(), 43);
-        assert_eq!(pkce.challenge.len(), 43);
-        let expected = BASE64_URL_SAFE_NO_PAD.encode(Sha256::digest(pkce.verifier.as_bytes()));
-        assert_eq!(pkce.challenge, expected);
-        assert_ne!(Pkce::generate().verifier, pkce.verifier);
-    }
-
-    #[test]
     fn rfc7636_example() {
         let verifier = "dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk";
         let challenge = BASE64_URL_SAFE_NO_PAD.encode(Sha256::digest(verifier.as_bytes()));

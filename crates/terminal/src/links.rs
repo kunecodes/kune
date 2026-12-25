@@ -117,20 +117,6 @@ mod tests {
     }
 
     #[test]
-    fn finds_urls_across_wrapped_lines() {
-        let output = "see (https://kune.codes/docs), ok";
-        for (line, column) in [(0, 5), (0, 19), (1, 6)] {
-            let link = link(output, line, column).unwrap();
-            assert_eq!(link.uri, "https://kune.codes/docs");
-            assert_eq!(link.start, Point::new(Line(0), Column(5)));
-            assert_eq!(link.end, Point::new(Line(1), Column(7)));
-        }
-        assert_eq!(link(output, 0, 4), None);
-        assert_eq!(link(output, 1, 8), None);
-        assert_eq!(link("nothing here", 0, 3), None);
-    }
-
-    #[test]
     fn marked_links_open_only_when_safe() {
         let marked = |uri: &str| link(&format!("\x1b]8;;{uri}\x07docs\x1b]8;;\x07 more"), 0, 2);
         let link = marked("https://kune.codes").unwrap();

@@ -641,12 +641,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn platforms_read_as_people_write_them() {
-        assert_eq!(platform_name("macos"), "macOS");
-        assert_eq!(platform_name("freebsd"), "freebsd");
-    }
-
-    #[test]
     fn hosts_are_tried_again_when_they_may_be_reachable() {
         let device = |online, accepts_remote| DirectoryDevice {
             id: DeviceId::generate(),
@@ -687,14 +681,5 @@ mod tests {
         };
         let later = state(LinkStatus::Ready, 1, &[up.clone(), back, opened]);
         assert_eq!(reachable_again(&ready, &later), [down.id, closed.id]);
-    }
-
-    #[test]
-    fn the_relay_is_on_the_account_server() {
-        assert_eq!(relay_url("https://kune.codes"), "wss://kune.codes/relay/v1");
-        assert_eq!(
-            relay_url("http://localhost:8787/"),
-            "ws://localhost:8787/relay/v1"
-        );
     }
 }

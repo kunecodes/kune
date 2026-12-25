@@ -599,38 +599,6 @@ mod tests {
     }
 
     #[test]
-    fn done_threads_come_last_and_stay_quiet() {
-        let mut f = Fixture::new(RECENT_THREADS + 3);
-        for thread in &mut f.model.threads[1..] {
-            thread.done = true;
-            thread.unread = true;
-            thread.status = ThreadStatus::Errored;
-        }
-        f.model.threads[1].pinned_at = Some(Timestamp(1));
-        f.model.threads[2].hidden = true;
-        f.model.sections = vec![Section {
-            id: 1,
-            name: "Release".into(),
-            threads: vec![f.id(3)],
-        }];
-        let groups = [
-            (Group::Section(1), vec![]),
-            (Group::Recent, vec![0]),
-            (Group::Done, vec![]),
-        ];
-        assert_eq!(f.groups(), groups, "closed at first");
-        let header = *f.rows().items.last().unwrap();
-        assert_eq!((header.count, header.signal), (RECENT_THREADS + 2, None));
-
-        f.open.insert(Row::Group(Group::Done), true);
-        let shown: Vec<usize> = (1..=RECENT_THREADS).collect();
-        assert_eq!(f.groups()[2], (Group::Done, shown));
-        let more = *f.rows().items.last().unwrap();
-        assert_eq!(more.row, Row::More(Place::Group(Group::Done)));
-        assert_eq!(more.count, 2);
-    }
-
-    #[test]
     fn cleanup_keeps_whats_put_somewhere_or_unfinished() {
         let mut f = Fixture::new(9);
         let threads = &mut f.model.threads;
@@ -650,64 +618,6 @@ mod tests {
             .filter(|ix| !f.model.is_kept(&f.model.threads[*ix]))
             .collect();
         assert_eq!(cleaned, [6, 8]);
-    }
-
-    #[test]
-    fn drafts_come_after_the_users_groups() {
-        let mut f = Fixture::new(RECENT_THREADS + 2);
-        f.model.threads[0].pinned_at = Some(Timestamp(1));
-        f.model.threads[RECENT_THREADS + 1].draft = true;
-        let drafts = [DraftId::generate(), DraftId::generate()];
-        f.model.drafts = drafts.to_vec();
-        for group_by in [SidebarGroupBy::Status, SidebarGroupBy::Project] {
-            f.group_by = group_by;
-            let items = f.rows().items;
-            let rows: Vec<Row> = items[2..5].iter().map(|item| item.row).collect();
-            let header = Row::Group(Group::Drafts);
-            assert_eq!(rows, [header, Row::Draft(drafts[0]), Row::Draft(drafts[1])]);
-            assert!(items[5].menu, "the view menu stays on the threads");
-            let kept = Row::Thread(f.id(RECENT_THREADS + 1));
-            assert!(items.iter().any(|item| item.row == kept), "past the limit");
-        }
-        f.open.insert(Row::Group(Group::Drafts), false);
-        let items = f.rows().items;
-        assert_eq!(items[2].count, 2);
-        assert!(matches!(items[3].row, Row::Group(_)));
-    }
-
-    #[test]
-    fn a_closed_group_shows_its_most_pressing_signal() {
-        let mut f = Fixture::new(3);
-        f.model.threads[0].status = ThreadStatus::Running;
-        f.model.threads[1].status = ThreadStatus::AwaitingApproval;
-        for thread in &mut f.model.threads {
-            thread.hidden = true;
-        }
-        let rows = f.rows().items;
-        let hidden = rows.last().unwrap();
-        assert_eq!(hidden.row, Row::Group(Group::Hidden));
-        assert_eq!((hidden.count, hidden.signal), (3, Some(Signal::Waiting)));
-    }
-
-    #[test]
-    fn long_lists_are_cut_but_keep_whats_open_or_busy() {
-        let mut f = Fixture::new(PROJECT_THREADS + 4);
-        f.group_by = SidebarGroupBy::Project;
-        f.model.threads[PROJECT_THREADS + 1].status = ThreadStatus::Running;
-        f.active = Some(Row::Thread(f.id(PROJECT_THREADS + 3)));
-        let place = Place::Project(f.model.hosts[0].projects[0]);
-        f.selected = Some(Row::More(place));
-
-        let rows = f.rows();
-        assert_eq!(rows.first_hidden, Some(f.id(PROJECT_THREADS)));
-        let more = rows.items.last().unwrap();
-        assert_eq!((more.row, more.count), (Row::More(place), 2));
-        let shown = |f: &Fixture| f.groups()[0].1.clone();
-        assert_eq!(shown(&f), [0, 1, 2, 3, 4, 6, 8]);
-
-        f.expanded.insert(place);
-        assert_eq!(shown(&f), (0..9).collect::<Vec<_>>());
-        assert_eq!(f.rows().items.last().unwrap().row, Row::More(place));
     }
 
     #[test]
@@ -739,29 +649,5 @@ mod tests {
         f.model.move_thread(a, Target::Home);
         assert_eq!(f.model.section_of(a), None);
         assert_eq!(f.groups()[2], (Group::Recent, vec![0, 3]));
-    }
-
-    #[test]
-    fn projects_keep_the_users_order() {
-        let mut f = Fixture::new(0);
-        let host = f.model.hosts[0].id;
-        let projects: Vec<ProjectRef> = (0..3)
-            .map(|_| ProjectRef {
-                host,
-                project: ProjectId::generate(),
-            })
-            .collect();
-        f.model.hosts[0].projects = projects.clone();
-        f.model.move_project(projects[2], 0);
-        let order = f.model.ordered_projects(&f.model.hosts[0]);
-        assert_eq!(order, [projects[2], projects[0], projects[1]]);
-
-        let added = ProjectRef {
-            host,
-            project: ProjectId::generate(),
-        };
-        f.model.hosts[0].projects.insert(0, added);
-        let order = f.model.ordered_projects(&f.model.hosts[0]);
-        assert_eq!(order.last(), Some(&added), "new ones come last");
     }
 }

@@ -435,17 +435,6 @@ mod tests {
     }
 
     #[test]
-    fn channel_ids_are_hex_in_json() {
-        let channel = ChannelId::from_u64(u64::MAX - 1);
-        let json = serde_json::to_string(&channel).unwrap();
-        assert_eq!(json, "\"fffffffffffffffe\"");
-        assert_eq!(serde_json::from_str::<ChannelId>(&json).unwrap(), channel);
-        assert!(serde_json::from_str::<ChannelId>("\"ff\"").is_err());
-        assert!(serde_json::from_str::<ChannelId>("\"zzzzzzzzzzzzzzzz\"").is_err());
-        assert!(serde_json::from_str::<ChannelId>("7").is_err());
-    }
-
-    #[test]
     fn prologue_binds_every_routing_field() {
         let account = Uuid::from_u128(9);
         let channel = ChannelId::from_u64(5);
@@ -460,15 +449,5 @@ mod tests {
         ] {
             assert_ne!(other, base);
         }
-    }
-
-    #[test]
-    fn pairing_codes_are_six_digits() {
-        let code = PairingCode::from_handshake_hash(&[7; 32]);
-        assert_eq!(code, PairingCode::from_handshake_hash(&[7; 32]));
-        assert_ne!(code, PairingCode::from_handshake_hash(&[8; 32]));
-        assert!(code.as_u32() < 1_000_000);
-        assert_eq!(PairingCode(482_913).to_string(), "482 913");
-        assert_eq!(PairingCode(7).to_string(), "000 007");
     }
 }

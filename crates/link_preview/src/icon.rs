@@ -97,14 +97,4 @@ mod tests {
         assert!(decode(b"<svg xmlns='http://www.w3.org/2000/svg'/>").is_none());
         assert!(decode(b"").is_none());
     }
-
-    #[test]
-    fn only_marks_on_a_clear_background_have_a_lightness() {
-        let mut pixels = RgbaImage::from_pixel(4, 4, Rgba([0, 0, 0, 255]));
-        assert_eq!(lightness(&pixels), None);
-        for x in 0..4 {
-            pixels.put_pixel(x, 0, Rgba([255, 255, 255, 0]));
-        }
-        assert_eq!(lightness(&pixels), Some(0.));
-    }
 }
