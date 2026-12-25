@@ -50,7 +50,7 @@ use crate::{
     AcceptSuggestion, AllowApproval, AllowApprovalForSession, CONTEXT, CycleAccess, DenyApproval,
     Interrupt, StopSession, access, action,
     arrival::{self, Arrivals},
-    attachments::{self, ImageRef, Pending, PendingState, Thumbnail, Thumbnails},
+    attachments::{self, ImageRef, Pending, PendingState, Preview, Thumbnail, Thumbnails},
     background::{self, Running},
     blocks::{self, Block, Fold, Folds},
     changes::Changes,
@@ -390,7 +390,7 @@ impl Outgoing {
                         name: attachment.name.clone().into(),
                         size: attachment.size,
                         preview: (thumbnails.get(&stored))
-                            .and_then(Thumbnail::image)
+                            .and_then(Thumbnail::preview)
                             .cloned(),
                         bytes: None,
                         state: PendingState::Ready(attachment.clone()),
@@ -1921,7 +1921,7 @@ impl ThreadView {
             draft: self.composer.read(cx).snapshot(),
             attachments: std::mem::take(&mut self.attachments),
         };
-        // The timeline shows the sent images from what the composer already has.
+        // The timeline shows the sent files from what the composer already has.
         for pending in &outgoing.attachments {
             if let (PendingState::Ready(attachment), Some(preview)) =
                 (&pending.state, &pending.preview)
@@ -2955,13 +2955,13 @@ impl ThreadView {
             0 => format!("Pasted image.{}", format.extension()),
             n => format!("Pasted image {}.{}", n + 1, format.extension()),
         };
-        let preview = Arc::new(Image::from_bytes(format, bytes.clone()));
+        let preview = Preview::Image(Arc::new(Image::from_bytes(format, bytes.clone())));
         let id = self.add_pending(name, bytes.len() as u64, Some(preview.clone()));
         self.upload(id, Arc::new(bytes), Some(preview), cx);
         self.focus_composer(window, cx);
     }
 
-    fn add_pending(&mut self, name: String, size: u64, preview: Option<Arc<Image>>) -> usize {
+    fn add_pending(&mut self, name: String, size: u64, preview: Option<Preview>) -> usize {
         let id = self.next_attachment;
         self.next_attachment += 1;
         self.attachments.push(Pending {
@@ -2979,7 +2979,7 @@ impl ThreadView {
         &mut self,
         id: usize,
         bytes: Arc<Vec<u8>>,
-        preview: Option<Arc<Image>>,
+        preview: Option<Preview>,
         cx: &mut Context<Self>,
     ) {
         let Some(pending) = self.attachments.iter_mut().find(|p| p.id == id) else {
@@ -3048,8 +3048,24 @@ impl ThreadView {
             }
             _ => item_images(item),
         };
+        let files = match &item.kind {
+            ItemKind::UserMessage { content } => (content.iter())
+                .filter_map(|block| match block {
+                    ContentBlock::Attachment(attachment)
+                        if attachments::may_have_snippet(attachment) =>
+                    {
+                        Some(attachment.path.clone())
+                    }
+                    _ => None,
+                })
+                .collect(),
+            _ => Vec::new(),
+        };
         for (image, _) in images {
             self.load_thumbnail(image, cx);
+        }
+        for path in files {
+            self.load_file_snippet(path, cx);
         }
     }
 
@@ -3060,7 +3076,10 @@ impl ThreadView {
         let loading = match &image {
             ImageRef::Stored(path) => {
                 let loading = self.client.attachment_image(path.clone(), cx);
-                cx.spawn(async move |_, _| Ok(loading.await?.map(Thumbnail::Ready)))
+                cx.spawn(async move |_, _| {
+                    let image = loading.await?;
+                    Ok(image.map(|image| Thumbnail::Ready(Preview::Image(image))))
+                })
             }
             ImageRef::Linked(_, url) => {
                 let Some((root, _)) = self.files(cx) else {
@@ -3070,13 +3089,35 @@ impl ThreadView {
                 cx.spawn(async move |_, _| Ok(loading.await?.map(Thumbnail::Linked)))
             }
         };
+        self.keep_thumbnail(image, loading, cx);
+    }
+
+    fn load_file_snippet(&mut self, path: HostPath, cx: &mut Context<Self>) {
+        let file = ImageRef::Stored(path.clone());
+        if self.thumbnails.contains_key(&file) {
+            return;
+        }
+        let loading = self.client.attachment(path, cx);
+        let loading = cx.spawn(async move |_, _| {
+            let snippet = attachments::snippet(&loading.await?);
+            Ok(snippet.map(|text| Thumbnail::Ready(Preview::Text(text))))
+        });
+        self.keep_thumbnail(file, loading, cx);
+    }
+
+    fn keep_thumbnail(
+        &mut self,
+        image: ImageRef,
+        loading: Task<Result<Option<Thumbnail>, client::ClientError>>,
+        cx: &mut Context<Self>,
+    ) {
         self.thumbnails.insert(image.clone(), Thumbnail::Loading);
         cx.spawn(async move |this, cx| {
-            let loaded: Result<_, client::ClientError> = loading.await;
+            let loaded = loading.await;
             let thumbnail = match loaded {
                 Ok(thumbnail) => thumbnail.unwrap_or(Thumbnail::Failed),
                 Err(err) => {
-                    tracing::warn!(?image, "couldn't load an image: {err}");
+                    tracing::warn!(?image, "couldn't load an attachment or image: {err}");
                     Thumbnail::Failed
                 }
             };
@@ -3212,7 +3253,7 @@ impl ThreadView {
         let pending: Vec<(usize, ViewerImage)> = (self.attachments.iter())
             .filter(|pending| pending.kind() == AttachmentKind::Image)
             .filter_map(|pending| {
-                let image = pending.preview.clone()?;
+                let image = pending.preview.as_ref()?.image()?.clone();
                 let name = pending.name.clone();
                 Some((pending.id, ViewerImage::Local { image, name }))
             })
@@ -3462,22 +3503,34 @@ impl ThreadView {
             let PendingState::Ready(attachment) = &pending.state else {
                 continue;
             };
-            if pending.preview.is_some() || attachment.kind != AttachmentKind::Image {
+            if pending.preview.is_some() {
                 continue;
             }
             let id = pending.id;
-            let loading = self.client.attachment_image(attachment.path.clone(), cx);
+            let path = attachment.path.clone();
+            let loading = if attachment.kind == AttachmentKind::Image {
+                let loading = self.client.attachment_image(path, cx);
+                cx.spawn(async move |_, _| Ok(loading.await?.map(Preview::Image)))
+            } else if attachments::may_have_snippet(attachment) {
+                let loading = self.client.attachment(path, cx);
+                cx.spawn(async move |_, _| {
+                    Ok(attachments::snippet(&loading.await?).map(Preview::Text))
+                })
+            } else {
+                continue;
+            };
             cx.spawn(async move |this, cx| {
-                let image = match loading.await {
-                    Ok(image) => image,
+                let loaded: Result<_, client::ClientError> = loading.await;
+                let preview = match loaded {
+                    Ok(preview) => preview,
                     Err(err) => {
-                        tracing::warn!("couldn't load a draft's image: {err}");
+                        tracing::warn!("couldn't load a draft's attachment: {err}");
                         return;
                     }
                 };
                 this.update(cx, |this, cx| {
                     if let Some(pending) = this.attachments.iter_mut().find(|p| p.id == id) {
-                        pending.preview = image;
+                        pending.preview = preview;
                         cx.notify();
                     }
                 })

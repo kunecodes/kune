@@ -2,28 +2,59 @@ use std::{collections::HashMap, io::Cursor, path::Path, sync::Arc};
 
 use client::LinkedImage;
 use gpui::{
-    AnyElement, App, Context, ElementId, Image, ImageFormat, InteractiveElement, IntoElement,
+    AnyElement, App, Context, Div, ElementId, Image, ImageFormat, InteractiveElement, IntoElement,
     ObjectFit, ParentElement, Pixels, SharedString, StatefulInteractiveElement, Styled,
-    StyledImage, div, img, prelude::FluentBuilder, px, white,
+    StyledImage, div, img, linear_color_stop, linear_gradient, prelude::FluentBuilder, px, white,
 };
 use markdown::ImageLink;
 use protocol::{Attachment, AttachmentKind, HostPath, ItemId, MAX_ATTACHMENT};
 use theme::ActiveTheme;
-use ui::{Color, Icon, IconName, IconSize, Spinner, Text, TextSize, Tooltip, TooltipExt};
+use ui::{
+    Color, FileIcon, Icon, IconName, IconSize, MONOSPACE, Spinner, Text, TextSize, Tooltip,
+    TooltipExt,
+};
 
-use crate::{ThreadView, tools::ShownImage};
+use crate::{ThreadView, secret_scan, tools::ShownImage};
 
-pub(crate) const CHIP: Pixels = px(56.);
-const THUMBNAIL: Pixels = px(96.);
+const CARD_WIDTH: Pixels = px(124.);
+const CARD_HEIGHT: Pixels = px(88.);
+const FOOTER: Pixels = px(26.);
+// Two rows of cards and half of a third, which says there's more to scroll to.
+const STRIP_MAX: Pixels = px(228.);
+const SNIPPET_TEXT: Pixels = px(6.5);
+const SNIPPET_LINE: Pixels = px(9.);
+// What fits on a card.
+const SNIPPET_LINES: usize = 6;
+const SNIPPET_COLUMNS: usize = 48;
+// How much of a file is looked at for its first lines.
+const SNIPPET_BYTES: usize = 4096;
+// A sent file comes from the host whole, so a big one isn't fetched for its first lines.
+const SNIPPET_FETCH_MAX: u64 = 256 * 1024;
 // An image the agent shows: at most this tall, and never a sliver.
 const SHOWN_HEIGHT: Pixels = px(360.);
 const SHOWN_MIN: Pixels = px(24.);
-const PILL: Pixels = px(30.);
-const PILL_WIDTH: Pixels = px(200.);
 const RADIUS: Pixels = px(10.);
 // Of a picture inside a 1px border: `overflow_hidden` clips to a rectangle, so it rounds itself.
 const PICTURE_RADIUS: Pixels = px(9.);
 const GAP: Pixels = px(6.);
+const CARD_GAP: Pixels = px(8.);
+
+// What a card shows of a file.
+#[derive(Clone)]
+pub(crate) enum Preview {
+    Image(Arc<Image>),
+    // Its first lines.
+    Text(SharedString),
+}
+
+impl Preview {
+    pub fn image(&self) -> Option<&Arc<Image>> {
+        match self {
+            Preview::Image(image) => Some(image),
+            Preview::Text(_) => None,
+        }
+    }
+}
 
 // An attachment in the composer: read, then uploaded to the host, before it can be sent.
 #[derive(Clone)]
@@ -31,7 +62,7 @@ pub(crate) struct Pending {
     pub id: usize,
     pub name: SharedString,
     pub size: u64,
-    pub preview: Option<Arc<Image>>,
+    pub preview: Option<Preview>,
     // Once read, to upload again if its draft moves to another host.
     pub bytes: Option<Arc<Vec<u8>>>,
     pub state: PendingState,
@@ -48,13 +79,13 @@ impl Pending {
     pub fn kind(&self) -> AttachmentKind {
         match &self.state {
             PendingState::Ready(attachment) => attachment.kind,
-            _ if self.preview.is_some() => AttachmentKind::Image,
+            _ if matches!(self.preview, Some(Preview::Image(_))) => AttachmentKind::Image,
             _ => AttachmentKind::File,
         }
     }
 }
 
-// An image on the host.
+// An image on the host, or an attached file with text to show.
 #[derive(Clone, PartialEq, Eq, Hash, Debug)]
 pub(crate) enum ImageRef {
     // In the attachments, where it never changes.
@@ -66,16 +97,23 @@ pub(crate) enum ImageRef {
 
 pub(crate) enum Thumbnail {
     Loading,
-    Ready(Arc<Image>),
+    Ready(Preview),
     // With its own size in pixels, which only the file itself says.
     Linked(LinkedImage),
     Failed,
 }
 
 impl Thumbnail {
+    pub fn preview(&self) -> Option<&Preview> {
+        match self {
+            Thumbnail::Ready(preview) => Some(preview),
+            _ => None,
+        }
+    }
+
     pub fn image(&self) -> Option<&Arc<Image>> {
         match self {
-            Thumbnail::Ready(image) => Some(image),
+            Thumbnail::Ready(preview) => preview.image(),
             Thumbnail::Linked(linked) => Some(&linked.image),
             Thumbnail::Loading | Thumbnail::Failed => None,
         }
@@ -117,19 +155,6 @@ pub(crate) fn pasted_image(image: &Image) -> (Vec<u8>, ImageFormat) {
     }
 }
 
-// A preview for a file the user picked, if its name says it's an image models take.
-pub(crate) fn preview(name: &str, bytes: &[u8]) -> Option<Arc<Image>> {
-    let ext = Path::new(name).extension()?.to_str()?.to_ascii_lowercase();
-    let format = match ext.as_str() {
-        "png" => ImageFormat::Png,
-        "jpg" | "jpeg" => ImageFormat::Jpeg,
-        "gif" => ImageFormat::Gif,
-        "webp" => ImageFormat::Webp,
-        _ => return None,
-    };
-    Some(Arc::new(Image::from_bytes(format, bytes.to_vec())))
-}
-
 pub(crate) fn format_size(bytes: u64) -> String {
     const KB: f64 = 1024.;
     let bytes = bytes as f64;
@@ -142,93 +167,129 @@ pub(crate) fn format_size(bytes: u64) -> String {
     }
 }
 
-// The composer's row of attachments, above the field.
+// A preview for a file the user picked: an image models take, by its name, or its first lines.
+pub(crate) fn preview(name: &str, bytes: &[u8]) -> Option<Preview> {
+    let ext = Path::new(name)
+        .extension()
+        .and_then(|ext| ext.to_str())
+        .map(str::to_ascii_lowercase);
+    let format = match ext.as_deref() {
+        Some("png") => ImageFormat::Png,
+        Some("jpg" | "jpeg") => ImageFormat::Jpeg,
+        Some("gif") => ImageFormat::Gif,
+        Some("webp") => ImageFormat::Webp,
+        _ => return snippet(bytes).map(Preview::Text),
+    };
+    let image = Image::from_bytes(format, bytes.to_vec());
+    Some(Preview::Image(Arc::new(image)))
+}
+
+// A file's first lines. `None` if it isn't text, or has a secret, which shouldn't be on screen.
+pub(crate) fn snippet(bytes: &[u8]) -> Option<SharedString> {
+    let head = &bytes[..bytes.len().min(SNIPPET_BYTES)];
+    if head.contains(&0) || head.starts_with(b"%PDF") {
+        return None;
+    }
+    let text = match str::from_utf8(head) {
+        Ok(text) => text,
+        // The cut went through a character.
+        Err(err) if err.error_len().is_none() && head.len() < bytes.len() => {
+            str::from_utf8(&head[..err.valid_up_to()]).ok()?
+        }
+        Err(_) => return None,
+    };
+    let text = text.trim_start_matches('\u{feff}');
+    if !secret_scan::scan(text).is_empty() {
+        return None;
+    }
+    let lines: Vec<String> = (text.lines())
+        .skip_while(|line| line.trim().is_empty())
+        .take(SNIPPET_LINES)
+        .map(|line| {
+            (line.replace('\t', "    ").chars())
+                .filter(|c| !c.is_control())
+                .take(SNIPPET_COLUMNS)
+                .collect()
+        })
+        .collect();
+    (!lines.is_empty()).then(|| lines.join("\n").into())
+}
+
+// Whether to fetch a file from the host to show its first lines.
+pub(crate) fn may_have_snippet(attachment: &Attachment) -> bool {
+    attachment.kind == AttachmentKind::File
+        && attachment.size <= SNIPPET_FETCH_MAX
+        && attachment.media_type != "application/pdf"
+}
+
+// The composer's attachments, above the field.
 pub(crate) fn composer_strip(pending: &[Pending], cx: &Context<ThreadView>) -> AnyElement {
     div()
-        .flex()
-        .flex_wrap()
-        .items_center()
-        .gap(GAP)
-        .children(pending.iter().map(|pending| composer_chip(pending, cx)))
+        .id("composer-attachments")
+        .max_h(STRIP_MAX)
+        .overflow_y_scroll()
+        .child(
+            div()
+                .flex()
+                .flex_wrap()
+                .gap(CARD_GAP)
+                .children(pending.iter().map(|pending| composer_card(pending, cx))),
+        )
         .into_any_element()
 }
 
-fn composer_chip(pending: &Pending, cx: &Context<ThreadView>) -> AnyElement {
+fn composer_card(pending: &Pending, cx: &Context<ThreadView>) -> AnyElement {
     let id = pending.id;
     let group = SharedString::from(format!("composer-attachment-{id}"));
-    let uploading = matches!(pending.state, PendingState::Uploading);
     let failed = match &pending.state {
         PendingState::Failed(error) => Some(error.clone()),
         _ => None,
     };
     let colors = &cx.theme().colors;
-    let (hover, text) = (colors.hover, colors.text);
-    let remove = |size: Pixels| {
-        div()
-            .id(ElementId::Name(format!("{group}-remove").into()))
-            .flex_none()
-            .size(size)
-            .rounded(px(4.))
-            .flex()
-            .items_center()
-            .justify_center()
-            .cursor_pointer()
-            .on_click(cx.listener(move |this, _, _, cx| {
-                cx.stop_propagation();
-                this.remove_attachment(id, cx)
-            }))
-            .with_tooltip(Tooltip::new("Remove"))
+    let is_image = pending.kind() == AttachmentKind::Image;
+    let preview = (pending.preview.as_ref())
+        .filter(|preview| failed.is_none() && (is_image || preview.image().is_none()));
+    let state = match &pending.state {
+        PendingState::Uploading => CardState::Busy,
+        PendingState::Ready(_) => CardState::Ready,
+        PendingState::Failed(_) => CardState::Failed,
     };
-    let body = match (&pending.preview, pending.kind()) {
-        (Some(preview), AttachmentKind::Image) => {
-            let tile = image_tile(ImageState::Ready(preview.clone()), CHIP, uploading, cx);
-            let remove = remove(px(18.))
-                .absolute()
-                .top(px(4.))
-                .right(px(4.))
-                .rounded_full()
-                .bg(colors.bg.opacity(0.75))
-                .opacity(0.)
-                .group_hover(group.clone(), |style| style.opacity(1.))
-                .child(
-                    Icon::new(IconName::WindowClose)
-                        .icon_size(IconSize::XSmall)
-                        .text_color(text),
-                );
-            div()
-                .id(ElementId::Name(format!("{group}-view").into()))
-                .relative()
-                .cursor_pointer()
-                .on_click(cx.listener(move |this, _, _, cx| this.view_pending_image(id, cx)))
-                .child(tile)
-                .child(remove)
-                .into_any_element()
-        }
-        _ => {
-            let remove = remove(px(18.))
-                .hover(move |style| style.bg(hover))
-                .opacity(0.)
-                .group_hover(group.clone(), |style| style.opacity(1.))
-                .child(
-                    Icon::new(IconName::WindowClose)
-                        .icon_size(IconSize::XSmall)
-                        .color(Color::Muted),
-                );
-            let file = File {
-                name: pending.name.clone(),
-                size: pending.size,
-                failed: failed.is_some(),
-                busy: uploading,
-            };
-            file_pill(file, Some(remove.into_any_element()), cx)
-        }
-    };
-    div()
+    let viewable = preview.is_some_and(|preview| preview.image().is_some());
+    let remove = div()
+        .id(ElementId::Name(format!("{group}-remove").into()))
+        .absolute()
+        .top(px(4.))
+        .right(px(4.))
+        .size(px(18.))
+        .rounded_full()
+        .flex()
+        .items_center()
+        .justify_center()
+        .bg(colors.bg.opacity(0.75))
+        .opacity(0.)
+        .group_hover(group.clone(), |style| style.opacity(1.))
+        .cursor_pointer()
+        .on_click(cx.listener(move |this, _, _, cx| {
+            cx.stop_propagation();
+            this.remove_attachment(id, cx)
+        }))
+        .with_tooltip(Tooltip::new("Remove"))
+        .child(
+            Icon::new(IconName::WindowClose)
+                .icon_size(IconSize::XSmall)
+                .text_color(colors.text),
+        );
+    file_card(&pending.name, preview, state, cx)
         .id(ElementId::Name(group.clone()))
         .group(group)
-        .flex_none()
-        .child(body)
-        .when_some(failed, |this, error| this.with_tooltip(Tooltip::new(error)))
+        .child(remove)
+        .when(viewable, |this| {
+            this.cursor_pointer()
+                .on_click(cx.listener(move |this, _, _, cx| this.view_pending_image(id, cx)))
+        })
+        .with_tooltip(Tooltip::new(failed.unwrap_or_else(|| {
+            format!("{}, {}", pending.name, format_size(pending.size)).into()
+        })))
         .into_any_element()
 }
 
@@ -242,9 +303,8 @@ pub(crate) fn message_attachments(
     div()
         .flex()
         .flex_wrap()
-        .items_center()
         .justify_end()
-        .gap(GAP)
+        .gap(CARD_GAP)
         .children(attachments.iter().map(|attachment| {
             let stored = ImageRef::Stored(attachment.path.clone());
             let thumbnail = thumbnails.get(&stored);
@@ -257,16 +317,13 @@ pub(crate) fn message_attachments(
                         (Some(Thumbnail::Failed), _) => ImageState::Failed,
                         _ => ImageState::Loading,
                     };
-                    image_tile(state, THUMBNAIL, false, cx)
+                    image_tile(state, cx)
                 }
                 _ => {
-                    let file = File {
-                        name: attachment.name.clone().into(),
-                        size: attachment.size,
-                        failed: false,
-                        busy: false,
-                    };
-                    file_pill(file, None, cx)
+                    // Not the image of a file that's only named like one.
+                    let preview = (thumbnail.and_then(Thumbnail::preview))
+                        .filter(|preview| preview.image().is_none());
+                    file_card(&attachment.name, preview, CardState::Ready, cx).into_any_element()
                 }
             };
             div()
@@ -278,7 +335,8 @@ pub(crate) fn message_attachments(
                 // GPUI keeps a tooltip up while the mouse is inside its element's bounds, even
                 // under the viewer's backdrop.
                 .when(!viewing, |this| {
-                    this.with_tooltip(Tooltip::new(attachment.name.clone()))
+                    let size = format_size(attachment.size);
+                    this.with_tooltip(Tooltip::new(format!("{}, {size}", attachment.name)))
                 })
                 .when(viewable, |this| {
                     this.cursor_pointer()
@@ -407,11 +465,13 @@ enum ImageState {
     Failed,
 }
 
-fn image_tile(state: ImageState, size: Pixels, busy: bool, cx: &App) -> AnyElement {
+// A sent image: as big as a card, all picture.
+fn image_tile(state: ImageState, cx: &App) -> AnyElement {
     let colors = &cx.theme().colors;
     let tile = div()
         .relative()
-        .size(size)
+        .w(CARD_WIDTH)
+        .h(CARD_HEIGHT)
         .rounded(RADIUS)
         .overflow_hidden()
         .border_1()
@@ -420,7 +480,7 @@ fn image_tile(state: ImageState, size: Pixels, busy: bool, cx: &App) -> AnyEleme
         .flex()
         .items_center()
         .justify_center();
-    let tile = match state {
+    match state {
         ImageState::Ready(image) => tile.child(
             img(image)
                 .absolute()
@@ -436,75 +496,163 @@ fn image_tile(state: ImageState, size: Pixels, busy: bool, cx: &App) -> AnyEleme
                 .icon_size(IconSize::Medium)
                 .color(Color::Muted),
         ),
-    };
-    tile.when(busy, |this| {
-        this.child(
-            div()
+    }
+    .into_any_element()
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum CardState {
+    Ready,
+    Busy,
+    Failed,
+}
+
+// What's in the file, or its icon, over its name.
+fn file_card(name: &str, preview: Option<&Preview>, state: CardState, cx: &App) -> Div {
+    let colors = &cx.theme().colors;
+    let failed = state == CardState::Failed;
+    let busy = state == CardState::Busy;
+    let content = match preview {
+        Some(Preview::Image(image)) => Some(
+            img(image.clone())
                 .absolute()
                 .top_0()
                 .left_0()
                 .size_full()
-                .bg(colors.bg.opacity(0.5))
-                .flex()
-                .items_center()
-                .justify_center()
-                .child(Spinner::new().size(IconSize::Small)),
-        )
-    })
-    .into_any_element()
-}
-
-struct File {
-    name: SharedString,
-    size: u64,
-    failed: bool,
-    busy: bool,
-}
-
-// One line: icon, name, size, and the remove button in the composer.
-fn file_pill(file: File, remove: Option<AnyElement>, cx: &App) -> AnyElement {
-    let colors = &cx.theme().colors;
-    let icon = match file.busy {
-        true => Spinner::new()
-            .size(IconSize::XSmall)
-            .color(Color::Muted)
-            .into_any_element(),
-        false => Icon::new(IconName::File)
-            .icon_size(IconSize::Small)
-            .color(if file.failed {
-                Color::Danger
-            } else {
-                Color::Muted
-            })
-            .into_any_element(),
+                .rounded_t(PICTURE_RADIUS)
+                .object_fit(ObjectFit::Cover)
+                .into_any_element(),
+        ),
+        Some(Preview::Text(text)) => Some(snippet_text(text.clone(), cx).into_any_element()),
+        None if failed => Some(
+            Icon::new(IconName::DangerCircle)
+                .icon_size(IconSize::Large)
+                .color(Color::Danger)
+                .into_any_element(),
+        ),
+        None if busy => None,
+        None => Some(FileIcon::new(name).icon_size(px(22.)).into_any_element()),
     };
-    let detail = match file.failed {
-        true => Text::new("Failed").color(Color::Danger),
-        false => Text::new(format_size(file.size)).color(Color::Muted),
-    };
-    div()
-        .h(PILL)
-        .max_w(PILL_WIDTH)
+    // The icon is already above the name when there's nothing else to show.
+    let has_icon = matches!(preview, Some(Preview::Text(_)));
+    let footer = div()
+        .flex_none()
+        .h(FOOTER)
+        .px(px(7.))
         .flex()
         .items_center()
-        .gap(px(6.))
-        .pl(px(8.))
-        .pr(if remove.is_some() { px(5.) } else { px(10.) })
-        .rounded(px(8.))
+        .gap(px(5.))
+        .rounded_b(PICTURE_RADIUS)
+        .border_t_1()
+        .border_color(colors.border)
+        .bg(colors.raised)
+        .when(has_icon, |this| {
+            this.child(FileIcon::new(name).icon_size(px(13.)))
+        })
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .overflow_hidden()
+                .whitespace_nowrap()
+                .text_ellipsis_middle()
+                .text_size(TextSize::XSmall.px())
+                .text_color(colors.text)
+                .child(SharedString::from(name.to_owned())),
+        );
+    div()
+        .relative()
+        .flex_none()
+        .w(CARD_WIDTH)
+        .h(CARD_HEIGHT)
+        .flex()
+        .flex_col()
+        .rounded(RADIUS)
         .border_1()
-        .border_color(if file.failed {
+        .border_color(if failed {
             colors.danger.opacity(0.5)
         } else {
             colors.border
         })
-        .bg(colors.raised)
-        .child(icon)
+        .bg(colors.bg)
         .child(
             div()
-                .min_w_0()
-                .child(Text::new(file.name).size(TextSize::Small).truncate(true)),
+                .relative()
+                .flex_1()
+                .min_h_0()
+                .overflow_hidden()
+                .flex()
+                .items_center()
+                .justify_center()
+                .children(content)
+                .when(busy, |this| {
+                    this.child(
+                        div()
+                            .absolute()
+                            .top_0()
+                            .left_0()
+                            .size_full()
+                            .rounded_t(PICTURE_RADIUS)
+                            .bg(colors.bg.opacity(0.5))
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .child(Spinner::new().size(IconSize::Small)),
+                    )
+                }),
         )
-        .child(div().flex_none().child(detail.size(TextSize::XSmall)))
-        .children(remove)
-        .into_any_element()
+        .child(footer)
+}
+
+fn snippet_text(text: SharedString, cx: &App) -> Div {
+    let colors = &cx.theme().colors;
+    div()
+        .absolute()
+        .top_0()
+        .left_0()
+        .size_full()
+        .child(
+            div()
+                .mx(px(8.))
+                .mt(px(7.))
+                .overflow_hidden()
+                .whitespace_nowrap()
+                .font_family(MONOSPACE)
+                .text_size(SNIPPET_TEXT)
+                .line_height(SNIPPET_LINE)
+                .text_color(colors.muted)
+                .child(text),
+        )
+        .child(
+            div()
+                .absolute()
+                .bottom_0()
+                .left_0()
+                .w_full()
+                .h(px(30.))
+                .bg(linear_gradient(
+                    180.,
+                    linear_color_stop(colors.bg.opacity(0.), 0.),
+                    linear_color_stop(colors.bg, 1.),
+                )),
+        )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_snippet_is_text_without_secrets() {
+        assert_eq!(
+            snippet(b"\nfn a() {\r\n\tb();\n}").as_deref(),
+            Some("fn a() {\n    b();\n}")
+        );
+        assert!(snippet(b"\x00\x01").is_none());
+        // Cut in the middle of a character.
+        let long = format!("a{}", "\u{e9}".repeat(SNIPPET_BYTES));
+        assert!(snippet(long.as_bytes()).is_some());
+        let key = ["sk_", "live_", "51Hx9fKq2mNp8RtVw3Yz"].concat();
+        assert!(snippet(format!("KEY={key}").as_bytes()).is_none());
+    }
 }

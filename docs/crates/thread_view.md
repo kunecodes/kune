@@ -24,7 +24,7 @@ Composer:
 - `composer.rs`: the box. `Shape` morphs between one row and two; `send_button`, `attach_button`, and the `measure_*` helpers.
 - `composer_menu.rs`: `ComposerMenu`, the list for `@`, `/` and `$`.
 - `commands.rs`: the slash commands per harness (`SlashCommand`, `commands`, `leading`, `leading_for`), and `clears_goal`.
-- `attachments.rs`: `Pending` files, `Thumbnails`, and how files and images draw, in the composer and in messages.
+- `attachments.rs`: `Pending` files, their `Preview` (an image, or a text file's first lines from `snippet`), `Thumbnails`, and how files and images draw, in the composer (`composer_strip`) and in messages (`message_attachments`). Both draw files as a `file_card`.
 - `access.rs`: the access trigger. `context.rs`: the context meter, a ring with its percentage if `show_context_percentage` is on. `updates.rs`: checking for and offering harness updates on the start screen.
 - `background.rs`: the shelf's row for what runs in the background (`running`, `item`).
 - `goal.rs`: the shelf's row for the goal (`item`, `Pursuit`), and how its checks draw in the timeline (`marker`).
@@ -59,7 +59,7 @@ In file order, roughly:
 - **The goal:** `goal_row`, `toggle_goal`, `clear_goal`.
 - **Idle compaction:** `cache_expiry`, `compaction_offer`, `compaction_item`, `compact`.
 - **Attachments:** `pick_files`, `paste`, `drop_files`, `attach_paths`, `attach_image`, `add_pending`, `upload`, `attachment_failed`, `remove_attachment`.
-- **Images and links in rows:** `load_thumbnails`, `load_diagrams`, `diagram_drawn`, `load_link_previews`, `load_code_files` (in `code_files.rs`), `view_image`, `view_diagram`, `open_viewer`, `viewer`.
+- **Images and links in rows:** `load_thumbnails`, `load_file_snippet`, `load_diagrams`, `diagram_drawn`, `load_link_previews`, `load_code_files` (in `code_files.rs`), `view_image`, `view_diagram`, `open_viewer`, `viewer`.
 - **Stopping:** `interrupt`, `stop_turn`, `unanswered`, `sync_taken_back`, `put_back`, `interrupt_turn`, `stop_session`.
 - **Saved drafts:** `draft_key`, `keep_draft`, `drop_draft`, `clear_draft`, `write_draft`, `load_draft`, `load_previews`.
 - **Approvals:** `answer`, `name_secret`, `submit_secret`, `send_answer`, `sync_children`, `shown_approval`, `answer_shown`, the question steps (`pick_option`, `next_question`…), `approval_card`.
@@ -118,7 +118,7 @@ When sent, `Outgoing::content` makes an `@` pill a `ContentBlock::FileRef` (with
 
 ### Attachments
 
-Every way in ends in `add_pending` and `upload`, which sends the bytes to the thread's host. `can_send` waits until all are `PendingState::Ready`. Sent images draw from the host's copy (`ImageRef::Stored`). Images a message links to (`ImageRef::Linked`) are loaded per message.
+Every way in ends in `add_pending` and `upload`, which sends the bytes to the thread's host. `can_send` waits until all are `PendingState::Ready`. Sent files draw from the host's copy (`ImageRef::Stored`), or from the composer's preview if they were sent from this view (`take_outgoing`). Images a message links to (`ImageRef::Linked`) are loaded per message.
 
 ### The composer's place
 
@@ -226,6 +226,7 @@ Sending and drafts:
 - A draft that continues a thread is kept in `Drafts` even with nothing written, or reopening its tab would lose what it continues. `Drafts::summary` leaves it out of lists until something is.
 - Moving a draft to another project drops what it continues.
 - A picked model, effort or access becomes the default for new drafts, and so does a harness picked in a draft, but not one picked in a thread. `draft_harness` stands in for one that isn't installed or is turned off.
+- A file's first lines aren't shown if `scan` finds a secret in them; it gets its icon instead. `GetAttachment` has no ranges, so only small files are fetched for their lines (`may_have_snippet`).
 - Pasted bitmaps become PNG: models don't take BMP.
 - A host never checks its harnesses for updates by itself. Drafts ask it to, at most every `CHECK_EVERY`, as a check runs every CLI.
 
