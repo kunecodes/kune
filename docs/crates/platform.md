@@ -1,6 +1,6 @@
 # platform
 
-Window chrome per platform, since the native title bar is hidden everywhere, and the main window's saved position.
+Window chrome per platform, since the native title bar is hidden everywhere, the main window's saved position, and the dot on the taskbar icon.
 
 ## Map
 
@@ -9,6 +9,7 @@ Window chrome per platform, since the native title bar is hidden everywhere, and
 - `src/resize_handles.rs`: `resize_handles`, the window's edges on Linux. The last child in `AppShell::render`.
 - `src/window_options.rs`: `window_options`, what `crates/kune/src/main.rs` opens the window with.
 - `src/window_state.rs`: `restore_window_bounds` before opening, `persist_window_state` after. Saved as `window` in `device.json`; after an update the bounds come from the old process's `window_state`.
+- `src/taskbar_badge.rs`: `TaskbarBadge`, the dot over the app's icon in Windows' taskbar; does nothing elsewhere. [`notifications`](notifications.md) decides when it shows.
 
 ## Gotchas
 
@@ -19,5 +20,8 @@ Window chrome per platform, since the native title bar is hidden everywhere, and
 - Saved bounds are used only if the same display with the same bounds is connected; otherwise the window is centred at its saved size, limited to the display.
 - macOS never reports `maximized`, so there the window comes back at its size only.
 - There's one saved state, for the one main window. A second window would need its own.
+- Explorer forgets the dot when it restarts, and ignores one set before the window has its taskbar button. So `TaskbarBadge` subclasses the window and sets it again on `TaskbarButtonCreated`.
+- `TaskbarBadge::set` posts a message instead of calling Explorer: that call runs other window messages, which mustn't reach GPUI in the middle of an update.
+- Windows doesn't show the dot with small taskbar buttons or with badges turned off in its taskbar settings.
 
 No tests; check changes on each platform.

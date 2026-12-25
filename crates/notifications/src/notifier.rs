@@ -10,9 +10,11 @@ use gpui::{
     App, Context, Entity, EventEmitter, SharedString, Subscription, SystemNotification, Task,
     Window,
 };
+use platform::TaskbarBadge;
 use protocol::{DeviceId, ThreadId, ThreadStatus};
 use settings::{Settings, SyncedSettings};
-use ui::{Toast, ToastId};
+use theme::Theme;
+use ui::{Color, Toast, ToastId};
 use workspace::Workspace;
 
 use crate::{
@@ -35,7 +37,8 @@ pub enum NotifierEvent {
 
 // Tells the user when a thread finishes, fails or needs them, on any host, and when a device
 // asks to control this one: a sound, with a system notification while the window isn't active
-// or a toast while it is. A thread the user is looking at says nothing.
+// or a toast while it is. A thread the user is looking at says nothing. Also sets the dot on the
+// taskbar icon.
 pub struct Notifier {
     workspace: Entity<Workspace>,
     play: PlaySound,
@@ -45,6 +48,7 @@ pub struct Notifier {
     settling: HashMap<ThreadRef, Task<()>>,
     shown: HashMap<ThreadRef, Option<ToastId>>,
     pairing: HashSet<DeviceId>,
+    badge: TaskbarBadge,
     hosts: Vec<Subscription>,
     _subscriptions: Vec<Subscription>,
 }
@@ -69,6 +73,7 @@ impl Notifier {
                 this.window_active = window.is_window_active();
                 this.clear_viewed(cx);
             }),
+            cx.observe_global::<Theme>(|this, cx| this.sync_badge(cx)),
         ];
         if let Some(devices) = Devices::try_global(cx) {
             subscriptions.push(cx.observe(&devices, |this, devices, cx| {
@@ -93,6 +98,7 @@ impl Notifier {
             settling: HashMap::new(),
             shown: HashMap::new(),
             pairing: HashSet::new(),
+            badge: TaskbarBadge::new(window),
             hosts: Vec::new(),
             _subscriptions: subscriptions,
         };
@@ -116,7 +122,8 @@ impl Notifier {
             .map(|client| {
                 let host = client.host_id();
                 cx.subscribe(&client.host_store(), move |this, store, event, cx| {
-                    this.on_host_event(host, &store, *event, cx)
+                    this.on_host_event(host, &store, *event, cx);
+                    this.sync_badge(cx);
                 })
             })
             .collect();
@@ -126,6 +133,7 @@ impl Notifier {
                 self.on_host_event(client.host_id(), &store, HostStoreEvent::Snapshot, cx);
             }
         }
+        self.sync_badge(cx);
     }
 
     fn on_host_event(
@@ -366,8 +374,33 @@ impl Notifier {
         .detach();
     }
 
+    fn sync_badge(&mut self, cx: &mut Context<Self>) {
+        let color = self.has_unseen(cx).then(|| Color::Info.hsla(cx));
+        self.badge.set(color);
+    }
+
+    // Whether a thread that isn't on screen is unread or waits for the user.
+    fn has_unseen(&self, cx: &App) -> bool {
+        Hosts::global(cx).read(cx).clients().any(|client| {
+            let host = client.host_id();
+            (client.host_store().read(cx).all_threads().iter()).any(|thread| {
+                let unseen = match thread.status {
+                    ThreadStatus::AwaitingApproval => true,
+                    // An agent's own threads report to it.
+                    _ => thread.unread && thread.parent.is_none(),
+                };
+                let id = ThreadRef {
+                    host,
+                    thread: thread.id,
+                };
+                unseen && !thread.archived && !thread.muted && !self.is_viewed(id, cx)
+            })
+        })
+    }
+
     fn clear_viewed(&mut self, cx: &mut Context<Self>) {
         self.mark_viewed(cx);
+        self.sync_badge(cx);
         let viewed: Vec<ThreadRef> = (self.shown.keys().copied())
             .filter(|thread| self.is_viewed(*thread, cx))
             .collect();

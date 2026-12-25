@@ -19,7 +19,7 @@ App:
 - `settings_ui`: the settings dialog
 - `command_palette`: search over chats, projects and commands
 - `model_picker`, `project_picker`: pickers
-- `notifications`: sounds, toasts and system notifications
+- `notifications`: sounds, toasts, system notifications and the taskbar dot
 
 Shared UI:
 

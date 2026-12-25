@@ -1,6 +1,6 @@
 # notifications
 
-Tells the user when a thread they aren't looking at finishes, fails or needs them, on any host, and when a device asks to pair: a sound, with a system notification while the window isn't active or a toast while it is.
+Tells the user when a thread they aren't looking at finishes, fails or needs them, on any host, and when a device asks to pair: a sound, with a system notification while the window isn't active or a toast while it is. Also sets the dot on Windows' taskbar icon.
 
 ## Map
 
@@ -18,6 +18,8 @@ Tells the user when a thread they aren't looking at finishes, fails or needs the
 6. A click emits `NotifierEvent::Activated`, and `AppShell::on_notification` opens the thread.
 
 `sync_pairing` does the same for device requests; in the active window the pairing dialog is enough, so only the sound plays. `clear_viewed` runs when the workspace or the window's activation changes: it takes back what's now on screen, and marks that thread read.
+
+`sync_badge` sets the taskbar dot ([`platform`](platform.md)'s `TaskbarBadge`) whenever threads, what's on screen or the theme change. `has_unseen` decides: a thread that isn't on screen is unread or waits for the user. It goes by the threads as they are, not by what was notified, so it's also right at launch and doesn't depend on the notification settings.
 
 ## Changing things
 
@@ -38,4 +40,4 @@ Tells the user when a thread they aren't looking at finishes, fails or needs the
 
 ## Tests
 
-`cargo test -p notifications`: `src/notifier/tests.rs` plays a host over a fake transport and records sounds through `with_player`; `sound.rs` checks that every sound decodes.
+`cargo test -p notifications`: `src/notifier/tests.rs` plays a host over a fake transport and records sounds through `with_player`; the dot is checked through `TaskbarBadge::is_shown`; `sound.rs` checks that every sound decodes.

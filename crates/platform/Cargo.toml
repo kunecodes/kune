@@ -9,3 +9,8 @@ gpui.workspace = true
 settings = { path = "../settings" }
 theme = { path = "../theme" }
 ui = { path = "../ui" }
+
+[target.'cfg(windows)'.dependencies]
+raw-window-handle.workspace = true
+tracing.workspace = true
+windows = { workspace = true, features = ["Win32_Foundation", "Win32_System_Com", "Win32_UI_HiDpi", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging"] }

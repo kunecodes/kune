@@ -4917,6 +4917,7 @@ dependencies = [
  "devices",
  "futures",
  "gpui",
+ "platform",
  "protocol",
  "pulldown-cmark",
  "rodio",
@@ -5911,9 +5912,12 @@ name = "platform"
 version = "0.1.0"
 dependencies = [
  "gpui",
+ "raw-window-handle",
  "settings",
  "theme",
+ "tracing",
  "ui",
+ "windows 0.62.2",
 ]
 
 [[package]]

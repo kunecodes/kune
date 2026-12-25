@@ -40,6 +40,7 @@ struct Setup {
 
 // Two threads at work, the second started by the first's agent.
 const FIRST: usize = 0;
+const CHILD: usize = 1;
 impl Setup {
     fn thread(&self, ix: usize) -> ThreadRef {
         ThreadRef {
@@ -101,6 +102,10 @@ impl Setup {
             workspace.open_thread(thread, false, window, cx)
         });
         self.serve(cx);
+    }
+
+    fn badged(&self, cx: &mut VisualTestContext) -> bool {
+        (self.notifier).read_with(cx, |notifier, _| notifier.badge.is_shown())
     }
 
     fn take_sounds(&self) -> Vec<Sound> {
@@ -325,4 +330,30 @@ fn asks_notify_at_once_and_go_once_answered(cx: &mut TestAppContext) {
     assert_eq!(setup.take_sounds(), [Sound::Question]);
     let shown = cx.delivered_system_notifications();
     assert_eq!(shown[0].body, "Has a question: Which database?");
+}
+
+#[gpui::test]
+fn the_taskbar_dot_shows_while_something_is_unseen(cx: &mut TestAppContext) {
+    let (mut setup, cx) = setup(cx);
+    assert!(!setup.badged(cx));
+
+    setup.threads[FIRST].unread = true;
+    setup.set_status(FIRST, ThreadStatus::Idle, cx);
+    assert!(setup.badged(cx));
+    setup.open(FIRST, cx);
+    assert!(!setup.badged(cx), "on screen");
+    setup.threads[FIRST].unread = false;
+    setup.set_status(FIRST, ThreadStatus::Idle, cx);
+
+    cx.deactivate_window();
+    assert!(!setup.badged(cx));
+    setup.set_status(CHILD, ThreadStatus::AwaitingApproval, cx);
+    assert!(setup.badged(cx), "an agent's own thread asks");
+    setup.set_status(CHILD, ThreadStatus::Idle, cx);
+    assert!(!setup.badged(cx));
+
+    setup.threads[FIRST].unread = true;
+    setup.threads[FIRST].muted = true;
+    setup.set_status(FIRST, ThreadStatus::Idle, cx);
+    assert!(!setup.badged(cx), "muted");
 }

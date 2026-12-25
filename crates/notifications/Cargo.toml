@@ -9,10 +9,12 @@ assets = { path = "../assets" }
 client = { path = "../client" }
 devices = { path = "../devices" }
 gpui.workspace = true
+platform = { path = "../platform" }
 protocol = { path = "../protocol" }
 pulldown-cmark.workspace = true
 rodio.workspace = true
 settings = { path = "../settings" }
+theme = { path = "../theme" }
 tracing.workspace = true
 ui = { path = "../ui" }
 workspace = { path = "../workspace" }
@@ -21,5 +23,4 @@ workspace = { path = "../workspace" }
 futures.workspace = true
 gpui = { workspace = true, features = ["test-support"] }
 settings = { path = "../settings", features = ["test-support"] }
-theme = { path = "../theme" }
 tokio = { workspace = true, features = ["sync"] }
