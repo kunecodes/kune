@@ -68,9 +68,49 @@ impl Path {
     }
 }
 
+/// A value that follows another, a little behind.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Spring {
+    pub at: f32,
+    speed: f32,
+}
+
+impl Spring {
+    pub fn new(at: f32) -> Self {
+        Self { at, speed: 0.0 }
+    }
+
+    pub fn follow(&mut self, to: f32, stiffness: f32, damping: f32, elapsed: Duration) {
+        // In small steps, or a slow frame would throw it off.
+        let steps = (elapsed.as_secs_f32() / 0.004).ceil().max(1.0);
+        let step = elapsed.as_secs_f32() / steps;
+        for _ in 0..steps as u32 {
+            self.speed += ((to - self.at) * stiffness - self.speed * damping) * step;
+            self.at += self.speed * step;
+        }
+    }
+
+    /// Whether it's there and stays, give or take `slack`.
+    pub fn rests_at(&self, to: f32, slack: f32) -> bool {
+        (to - self.at).abs() < slack && self.speed.abs() < slack * 20.0
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_spring_gets_there_at_any_frame_rate() {
+        for frame in [4, 16, 50] {
+            let mut spring = Spring::new(0.0);
+            for _ in 0..800 / frame {
+                spring.follow(100.0, 520.0, 36.0, Duration::from_millis(frame));
+                assert!(spring.at < 110.0, "{frame} ms: {}", spring.at);
+            }
+            assert!(spring.rests_at(100.0, 0.5), "{frame} ms: {}", spring.at);
+        }
+    }
 
     const FROM: Point = Point { x: 10.0, y: 20.0 };
     const TO: Point = Point { x: 900.0, y: 400.0 };

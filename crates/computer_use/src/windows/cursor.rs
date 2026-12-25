@@ -41,19 +41,25 @@ use windows::{
     core::{BOOL, PCWSTR, w},
 };
 
-use super::paint::Sprite;
+use super::paint::{LEASH, PRESS, Pose, Sprite};
 use crate::{
     CursorStyle, Error,
-    motion::{Path, Point},
+    motion::{Path, Point, Spring},
 };
 
 const CLASS: PCWSTR = w!("KuneAgentCursor");
 /// An action never waits longer than this for its cursor.
 const ARRIVAL_LIMIT: Duration = Duration::from_millis(1200);
-const RIPPLE: Duration = Duration::from_millis(420);
-const FADE: Duration = Duration::from_millis(250);
+/// Short, so it's there to see by its first click.
+const FADE_IN: Duration = Duration::from_millis(100);
+const FADE_OUT: Duration = Duration::from_millis(250);
 /// How long it stays after the agent's last move. It comes back where it was.
 const REST: Duration = Duration::from_secs(12);
+/// How long after a move the name tucks away.
+const QUIET: Duration = Duration::from_millis(800);
+const MARK_PERIOD: Duration = Duration::from_millis(2400);
+/// Between frames while only the mark moves, like Kune's `MarkSpinner`.
+const MARK_FRAME: Duration = Duration::from_millis(33);
 
 static NEXT: AtomicU64 = AtomicU64::new(0);
 static STAGE: OnceLock<Option<Stage>> = OnceLock::new();
@@ -202,11 +208,18 @@ struct Actor {
     pressed: Option<Instant>,
     shown: Option<Instant>,
     last_move: Instant,
-    drawn: bool,
+    /// The card, in screen pixels: it trails the pointer.
+    card: Option<[Spring; 2]>,
+    /// How much of the name is out, from 0 to 1.
+    name: Spring,
+    began: Instant,
+    last_frame: Instant,
+    next_frame: Instant,
 }
 
 impl Actor {
     fn new(style: CursorStyle) -> Result<Self, Error> {
+        let now = Instant::now();
         Ok(Self {
             window: Layer::new()?,
             style,
@@ -215,8 +228,12 @@ impl Actor {
             travel: None,
             pressed: None,
             shown: None,
-            last_move: Instant::now(),
-            drawn: false,
+            last_move: now,
+            card: None,
+            name: Spring::new(1.0),
+            began: now,
+            last_frame: now,
+            next_frame: now,
         })
     }
 
@@ -227,7 +244,7 @@ impl Actor {
             y: to.y + 100.0,
         });
         self.last_move = now;
-        self.drawn = false;
+        self.next_frame = now;
         self.shown.get_or_insert(now);
         self.window.raise();
         if from.distance(to) < 1.0 || !animations() {
@@ -242,6 +259,7 @@ impl Actor {
 
     fn press(&mut self, now: Instant) {
         self.last_move = now;
+        self.next_frame = now;
         if self.at.is_some() && animations() {
             self.pressed = Some(now);
         }
@@ -250,6 +268,9 @@ impl Actor {
     /// Draws the frame for `now` and says how long until the next: zero while something moves.
     fn draw(&mut self, now: Instant) -> Option<Duration> {
         let (shown, mut at) = (self.shown?, self.at?);
+        if now < self.next_frame {
+            return Some(self.next_frame - now);
+        }
         if let Some((path, started, arrived)) = &self.travel {
             match path.at(now - *started) {
                 Some(point) => at = point,
@@ -261,62 +282,96 @@ impl Actor {
                 }
             }
             self.at = Some(at);
-            self.drawn = false;
         }
-        let ripple = (self.pressed)
-            .map(|pressed| (now - pressed).as_secs_f32() / RIPPLE.as_secs_f32())
-            .filter(|spread| *spread < 1.0);
-        if self.pressed.is_some() {
-            self.drawn = false;
-        }
-        if ripple.is_none() {
-            self.pressed = None;
-        }
+        self.pressed = self.pressed.filter(|pressed| now - *pressed < PRESS);
 
         let resting = now - self.last_move;
-        let part = |time: Duration| (time.as_secs_f32() / FADE.as_secs_f32()).min(1.0);
-        let mut opacity = part(now - shown);
+        let part = |time: Duration, of: Duration| (time.as_secs_f32() / of.as_secs_f32()).min(1.0);
+        let mut opacity = part(now - shown, FADE_IN);
         if self.travel.is_none() && resting >= REST {
-            opacity = opacity.min(1.0 - part(resting - REST));
+            opacity = opacity.min(1.0 - part(resting - REST, FADE_OUT));
         }
         if opacity <= 0.0 && resting >= REST {
             self.window.hide();
             self.shown = None;
             return None;
         }
-        let moving = self.travel.is_some()
+
+        let animated = animations();
+        let trailing = self.paint(at, opacity, animated, now);
+        let moving = trailing
+            || self.travel.is_some()
             || self.pressed.is_some()
-            || now - shown < FADE
+            || now - shown < FADE_IN
             || resting >= REST;
-        if !self.drawn || moving {
-            self.paint(at, ripple, opacity);
-            self.drawn = !moving;
-        }
-        // One more frame after the last change, or it would stay as it was halfway.
-        if moving || !self.drawn {
-            Some(Duration::ZERO)
+        let wait = if moving {
+            Duration::ZERO
+        } else if animated {
+            MARK_FRAME.min(REST - resting)
+        } else if resting < QUIET {
+            QUIET - resting
         } else {
-            Some(REST - resting)
-        }
+            REST - resting
+        };
+        self.last_frame = now;
+        self.next_frame = now + wait;
+        Some(wait)
     }
 
-    fn paint(&mut self, at: Point, ripple: Option<f32>, opacity: f32) {
+    /// Whether the card or the name is still on its way.
+    fn paint(&mut self, at: Point, opacity: f32, animated: bool, now: Instant) -> bool {
         let point = POINT {
             x: at.x.round() as i32,
             y: at.y.round() as i32,
         };
         let dpi = dpi(point);
-        if self.sprite.as_ref().is_none_or(|(drawn, _)| *drawn != dpi) {
-            self.sprite = Sprite::new(&self.style, dpi as f32 / 96.0).map(|sprite| (dpi, sprite));
+        let scale = dpi as f32 / 96.0;
+        let out = if self.travel.is_some() || now - self.last_move < QUIET {
+            1.0
+        } else {
+            0.0
+        };
+        let card = self.card.get_or_insert([at.x, at.y].map(Spring::new));
+        if animated {
+            // It slept if it's been longer than that.
+            let elapsed = (now - self.last_frame).min(Duration::from_millis(50));
+            card[0].follow(at.x, 520.0, 36.0, elapsed);
+            card[1].follow(at.y, 520.0, 36.0, elapsed);
+            self.name.follow(out, 260.0, 30.0, elapsed);
+            let (x, y) = (card[0].at - at.x, card[1].at - at.y);
+            let short = (LEASH * scale / x.hypot(y).max(f32::EPSILON)).min(1.0);
+            card[0].at = at.x + x * short;
+            card[1].at = at.y + y * short;
+        } else {
+            *card = [at.x, at.y].map(Spring::new);
+            self.name = Spring::new(out);
         }
-        if let Some((_, sprite)) = &self.sprite {
+        let trailing = !(card[0].rests_at(at.x, 0.5)
+            && card[1].rests_at(at.y, 0.5)
+            && self.name.rests_at(out, 0.004));
+
+        let pose = Pose {
+            card: (card[0].at - at.x, card[1].at - at.y),
+            name: self.name.at,
+            mark: animated.then(|| {
+                let round = (now - self.began).as_secs_f32() / MARK_PERIOD.as_secs_f32();
+                round.fract()
+            }),
+            pressed: self.pressed.map(|pressed| now - pressed),
+        };
+        if self.sprite.as_ref().is_none_or(|(drawn, _)| *drawn != dpi) {
+            self.sprite = Some((dpi, Sprite::new(&self.style, scale)));
+        }
+        if let Some((_, sprite)) = &self.sprite
+            && let Some(picture) = sprite.frame(&pose)
+        {
             let corner = POINT {
                 x: point.x - sprite.tip(),
                 y: point.y - sprite.tip(),
             };
-            self.window
-                .show(corner, sprite.frame(ripple), (opacity * 255.0) as u8);
+            self.window.show(corner, picture, (opacity * 255.0) as u8);
         }
+        trailing
     }
 }
 

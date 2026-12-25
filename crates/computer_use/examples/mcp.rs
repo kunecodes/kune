@@ -1,11 +1,11 @@
 //! Computer use as an MCP server over stdio, to try the crate with any agent before Kune has
-//! tools for it: `cargo run -p computer_use --example mcp -- <label> <rrggbb>`.
+//! tools for it: `cargo run -p computer_use --example mcp -- <label> <rrggbb> [light]`.
 
 use std::io::{BufRead, Write};
 
 use anyhow::{Context, Result, anyhow, bail};
 use base64::{Engine, prelude::BASE64_STANDARD};
-use computer_use::{Action, Agent, CursorStyle, Direction, Report, Stop};
+use computer_use::{Action, Agent, CursorStyle, Direction, Look, Report, Stop};
 use serde_json::{Value, json};
 
 const INSTRUCTIONS: &str = "See and use the apps on this computer without taking the person's \
@@ -17,12 +17,16 @@ const INSTRUCTIONS: &str = "See and use the apps on this computer without taking
 fn main() -> Result<()> {
     let mut args = std::env::args().skip(1);
     let label = args.next().unwrap_or_else(|| "Agent".into());
-    let color = args.next().unwrap_or_else(|| "4f7cff".into());
-    let color = u32::from_str_radix(&color, 16).context("the color should look like 4f7cff")?;
+    let color = args.next().unwrap_or_else(|| "7fb8f0".into());
+    let color = u32::from_str_radix(&color, 16).context("the color should look like 7fb8f0")?;
     let [_, r, g, b] = color.to_be_bytes();
     let agent = Agent::start(CursorStyle {
         label,
         color: [r, g, b],
+        look: match args.next().as_deref() {
+            Some("light") => Look::LIGHT,
+            _ => Look::DARK,
+        },
     })?;
 
     let mut out = std::io::stdout().lock();

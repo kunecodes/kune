@@ -19,7 +19,36 @@ use os::Worker;
 #[derive(Clone, Debug)]
 pub struct CursorStyle {
     pub label: String,
+    /// The agent's own, to tell it from others.
     pub color: [u8; 3],
+    pub look: Look,
+}
+
+/// The colors all agents' cursors share, from Kune's theme.
+#[derive(Clone, Copy, Debug)]
+pub struct Look {
+    pub pointer: [u8; 3],
+    pub edge: [u8; 3],
+    pub card: [u8; 3],
+    pub border: [u8; 3],
+    pub text: [u8; 3],
+}
+
+impl Look {
+    pub const DARK: Self = Self {
+        pointer: [0xe6, 0xee, 0xee],
+        edge: [0x13, 0x13, 0x15],
+        card: [0x1e, 0x1e, 0x21],
+        border: [0x2e, 0x2e, 0x32],
+        text: [0xed, 0xed, 0xee],
+    };
+    pub const LIGHT: Self = Self {
+        pointer: [0x1b, 0x1b, 0x1f],
+        edge: [0xfc, 0xfc, 0xfd],
+        card: [0xff, 0xff, 0xff],
+        border: [0xde, 0xde, 0xe2],
+        text: [0x1b, 0x1b, 0x1f],
+    };
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
