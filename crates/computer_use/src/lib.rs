@@ -1,4 +1,5 @@
 mod error;
+mod keys;
 #[cfg(any(windows, test))]
 mod motion;
 #[cfg(not(windows))]
@@ -21,6 +22,7 @@ use std::{
 };
 
 pub use error::Error;
+pub use keys::Keys;
 
 use os::{Cursor, Worker};
 
@@ -100,14 +102,37 @@ pub enum Direction {
 #[derive(Clone, Debug)]
 pub enum Action {
     /// Selects items, and opens and closes menus.
-    Click { element: String },
+    Click {
+        element: String,
+    },
     /// Replaces all of a field's text.
-    SetText { element: String, text: String },
+    SetText {
+        element: String,
+        text: String,
+    },
     /// By one page.
     Scroll {
         element: String,
         direction: Direction,
     },
+    /// At the caret. Like `Press`, it brings the app to the front for a moment, as only the
+    /// focused window gets keys. Line breaks press enter.
+    Type {
+        into: Target,
+        text: String,
+    },
+    Press {
+        into: Target,
+        keys: Keys,
+    },
+}
+
+/// What gets the keys.
+#[derive(Clone, Debug)]
+pub enum Target {
+    Element(String),
+    /// Whatever in it has the focus.
+    Window(u32),
 }
 
 /// How a list of actions went.
@@ -205,6 +230,20 @@ impl Agent {
 
     pub fn screenshot(&self, window: u32) -> Result<Screenshot, Error> {
         self.run(move |worker| worker.screenshot(window))
+    }
+
+    /// Which windows the actions would send keys to.
+    pub fn typed_in(&self, actions: &[Action]) -> Result<Vec<Window>, Error> {
+        let targets: Vec<Target> = (actions.iter())
+            .filter_map(|action| match action {
+                Action::Type { into, .. } | Action::Press { into, .. } => Some(into.clone()),
+                _ => None,
+            })
+            .collect();
+        match targets.is_empty() {
+            true => Ok(Vec::new()),
+            false => self.run(move |worker| worker.targeted(&targets)),
+        }
     }
 
     /// In order, stopping at the first that fails.

@@ -152,7 +152,7 @@ They are of the whole repository, so a turn's changes include what the user or a
 
 1. Computer use is on while `Computer` has a look for the cursors (`HostConfig::computer_use`, `Host::set_computer_use`). `Setup` and `LaunchSpec` carry whether it is, since a session lists its tools once.
 2. A tool call gets its thread's `Hands` (`Computer::hands`), which starts the thread's `computer_use::Agent` the first time. The next call of that thread waits until they're gone.
-3. `McpBackend::window` finds the window's app and asks the user if the thread hasn't used it yet: an `Ask` with an `action`, so full access doesn't skip it. Meanwhile the cursor says so (`Hands::waiting`). A yes is kept by the app's program for that thread until the host stops; a no until the thread's next turn.
+3. `McpBackend::window` finds the window's app and asks the user if the thread hasn't used it yet: an `Ask` with an `action`, so full access doesn't skip it. Meanwhile the cursor says so (`Hands::waiting`). A yes is kept by the app's program for that thread until the host stops; a no until the thread's next turn. Typing and shortcuts take the user's focus, so they're asked about on their own (`Use::Keys`), before any of the call's actions.
 4. `Owner` tells `Computer` what the thread does: `begin_turn`, `end_turn` (hides the cursor), `halt` (an interrupt or stop: ends even a half-done list of actions and refuses calls until the next turn), `end_session` and `forget`.
 
 ### A project's secrets
@@ -397,7 +397,7 @@ One `codex app-server` per session: JSON-RPC lines without the `"jsonrpc"` field
 - `show_image` only reads from the thread's folder: a remote device may be looking.
 - `request_secret` always asks, full access included. The file is readable by this user only and goes when the session ends. Codex's Windows sandbox user can't read it, so such commands run outside the sandbox. It's refused if the secrets folder is inside the thread's.
 - `request_approval` always asks too, and a yes is for that call only: `Owner::ask` lets nothing with an `Ask::action` through on its own, not even after an older client answers "allow for session".
-- `use_window` doesn't ask: an agent only has refs to elements of windows it was let to read, and they go with the session's `Agent`. Anything that gives refs or pictures another way has to go through `McpBackend::window`.
+- `use_window` asks only about typing: an agent only has refs to elements of windows it was let to read, and they go with the session's `Agent`. Anything that gives refs or pictures another way has to go through `McpBackend::window`. Typing can name a window instead of a ref, so its OK includes the app's.
 - Titles of windows are left out (`hide_titles`) until the thread may use the app: they say what the user is reading or writing.
 - `Computer` is outside `Core`'s lock, so that stopping an agent never waits.
 - A project's secrets are plain files that only this user can read, like the session's: agents need to read them from a shell. The path is the same for as long as the name is there, so what an agent was told earlier stays right after a restart or a new value.

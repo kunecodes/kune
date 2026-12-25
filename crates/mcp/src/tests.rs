@@ -1,6 +1,6 @@
 use std::{sync::Mutex, time::Duration};
 
-use computer_use::Stop;
+use computer_use::{Stop, Target};
 use protocol::{
     ContentBlock, Effort, HarnessId, HostState, Item, ItemId, ItemKind, ItemStatus, Project,
     ProjectId, RunConfig, Thread, ThreadStatus, Timestamp, ToolCall, ToolKind,
@@ -925,21 +925,36 @@ async fn using_an_app() {
     let actions = json!({ "actions": [
         { "do": "set_text", "element": "e1", "text": "Bye" },
         { "do": "scroll", "element": "e9", "direction": "down" },
+        { "do": "type", "element": "e1", "text": "Hi" },
+        { "do": "press", "window": 7, "keys": "ctrl+s" },
     ] });
     let used = call("use_window", actions).await;
     assert_eq!(
         text(&used),
-        "App: notepad\nDid 1 of 2. Action 2 failed: there's no e9, or not anymore; read the \
+        "App: notepad\nDid 1 of 4. Action 2 failed: there's no e9, or not anymore; read the \
          window again. What changed:\n~ text \"Bye\"\nNew window 9 mail"
     );
     assert!(matches!(
         fake.actions.lock().unwrap().as_slice(),
-        [Action::SetText { .. }, Action::Scroll { .. }]
+        [
+            Action::SetText { .. },
+            Action::Scroll { .. },
+            Action::Type {
+                into: Target::Element(_),
+                ..
+            },
+            Action::Press {
+                into: Target::Window(7),
+                ..
+            },
+        ]
     ));
     for bad in [
         json!({}),
         json!({ "actions": [] }),
         json!({ "actions": [{ "do": "set_text", "element": "e1" }] }),
+        json!({ "actions": [{ "do": "type", "text": "Hi" }] }),
+        json!({ "actions": [{ "do": "press", "window": 7, "keys": "win+r" }] }),
     ] {
         assert_eq!(call("use_window", bad).await["isError"], true);
     }

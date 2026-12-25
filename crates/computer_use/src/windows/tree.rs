@@ -37,6 +37,7 @@ const PROPERTIES: &[UIA_PROPERTY_ID] = &[
     UIA_IsOffscreenPropertyId,
     UIA_IsPasswordPropertyId,
     UIA_HasKeyboardFocusPropertyId,
+    UIA_IsKeyboardFocusablePropertyId,
     UIA_IsInvokePatternAvailablePropertyId,
     UIA_IsTogglePatternAvailablePropertyId,
     UIA_IsExpandCollapsePatternAvailablePropertyId,
@@ -189,6 +190,9 @@ impl Reading {
             scrollable: flag(UIA_IsScrollPatternAvailablePropertyId)
                 && (flag(UIA_ScrollHorizontallyScrollablePropertyId)
                     || flag(UIA_ScrollVerticallyScrollablePropertyId)),
+            typable: matches!(role, "field" | "document")
+                && flag(UIA_IsKeyboardFocusablePropertyId)
+                && !(has_value && flag(UIA_ValueIsReadOnlyPropertyId)),
             focused: flag(UIA_HasKeyboardFocusPropertyId),
             offscreen: flag(UIA_IsOffscreenPropertyId),
             element: self.found.len(),

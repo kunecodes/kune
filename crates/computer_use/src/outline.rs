@@ -19,6 +19,8 @@ pub(crate) struct Node {
     pub clickable: bool,
     pub editable: bool,
     pub scrollable: bool,
+    /// Takes typing, unlike `editable` not always all of its text at once.
+    pub typable: bool,
     pub offscreen: bool,
     /// Which of the platform's elements this is.
     pub element: usize,
@@ -27,7 +29,7 @@ pub(crate) struct Node {
 
 impl Node {
     fn usable(&self) -> bool {
-        self.clickable || self.editable || self.scrollable
+        self.clickable || self.editable || self.scrollable || self.typable
     }
 
     fn shown(&self, parent: &str) -> bool {
@@ -118,6 +120,7 @@ fn line(node: &Node, depth: usize, number: u32) -> Line {
         for (can, word) in [
             (node.clickable, "click"),
             (node.editable, "set_text"),
+            (node.typable, "type"),
             (node.scrollable, "scroll"),
         ] {
             if can {

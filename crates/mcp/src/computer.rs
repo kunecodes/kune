@@ -1,5 +1,5 @@
 use base64::{Engine, prelude::BASE64_STANDARD};
-use computer_use::{Action, Direction, Report, Stop, Window};
+use computer_use::{Action, Direction, Keys, Report, Stop, Target, Window};
 use serde::Deserialize;
 use serde_json::{Value, json};
 
@@ -37,7 +37,10 @@ pub(crate) const TOOLS: &[Tool] = &[
     Tool {
         name: "use_window",
         description: "Clicks, writes and scrolls in apps, in the background: the user keeps their \
-            mouse and keyboard. Does the actions in order, stops at the first that fails, and \
+            mouse and keyboard. Only `type` and `press` can't: they bring the app to the front for \
+            a moment, once the user pauses, and need their OK the first time. So use `set_text` \
+            and `click` where they do, and keys for the rest: shortcuts, enter, editors, adding \
+            to a text. Does the actions in order, stops at the first that fails, and \
             answers with what changed: ~ for changed elements, + for new ones, - for gone ones. \
             Put every step you're already sure of in one call, like all fields of a form, and read \
             the window again only when the answer isn't enough. Before something that can't be \
@@ -69,22 +72,34 @@ fn use_window_schema() -> Value {
                 "items": {
                     "type": "object",
                     "properties": {
-                        "do": { "type": "string", "enum": ["click", "set_text", "scroll"] },
+                        "do": { "type": "string", "enum": ["click", "set_text", "scroll", "type", "press"] },
                         "element": {
                             "type": "string",
                             "description": "A ref from `read_window`, like e12.",
                         },
+                        "window": {
+                            "type": "integer",
+                            "description": "For type and press, instead of an element: whatever \
+                                has the focus in this window, or in its open dialog.",
+                        },
                         "text": {
                             "type": "string",
-                            "description": "For set_text: replaces all of the field's text.",
+                            "description": "For set_text: replaces all of the field's text. For type: goes in at \
+                                the caret, and line breaks press enter, which sends in many chats.",
                         },
                         "direction": {
                             "type": "string",
                             "enum": ["up", "down", "left", "right"],
                             "description": "For scroll, by a page.",
                         },
+                        "keys": {
+                            "type": "string",
+                            "description": "For press: one shortcut or several with spaces \
+                                between, like ctrl+s or \"ctrl+end enter\". Not those for the \
+                                whole computer, like win or alt+tab.",
+                        },
                     },
-                    "required": ["do", "element"],
+                    "required": ["do"],
                     "additionalProperties": false,
                 },
             },
@@ -97,9 +112,27 @@ fn use_window_schema() -> Value {
 #[derive(Deserialize)]
 #[serde(tag = "do", rename_all = "snake_case")]
 enum Step {
-    Click { element: String },
-    SetText { element: String, text: String },
-    Scroll { element: String, direction: Way },
+    Click {
+        element: String,
+    },
+    SetText {
+        element: String,
+        text: String,
+    },
+    Scroll {
+        element: String,
+        direction: Way,
+    },
+    Type {
+        element: Option<String>,
+        window: Option<u32>,
+        text: String,
+    },
+    Press {
+        element: Option<String>,
+        window: Option<u32>,
+        keys: String,
+    },
 }
 
 #[derive(Deserialize)]
@@ -111,11 +144,38 @@ enum Way {
     Right,
 }
 
-impl From<Step> for Action {
-    fn from(step: Step) -> Self {
-        match step {
+fn target(element: Option<String>, window: Option<u32>) -> Result<Target, String> {
+    match (element, window) {
+        (Some(element), None) => Ok(Target::Element(element)),
+        (None, Some(window)) => Ok(Target::Window(window)),
+        _ => Err("invalid argument actions: type and press need an element or a window".into()),
+    }
+}
+
+impl TryFrom<Step> for Action {
+    type Error = String;
+
+    fn try_from(step: Step) -> Result<Self, String> {
+        Ok(match step {
             Step::Click { element } => Self::Click { element },
             Step::SetText { element, text } => Self::SetText { element, text },
+            Step::Type {
+                element,
+                window,
+                text,
+            } => Self::Type {
+                into: target(element, window)?,
+                text,
+            },
+            Step::Press {
+                element,
+                window,
+                keys,
+            } => Self::Press {
+                into: target(element, window)?,
+                keys: Keys::parse(&keys)
+                    .map_err(|error| format!("invalid argument actions: {error}"))?,
+            },
             Step::Scroll { element, direction } => Self::Scroll {
                 element,
                 direction: match direction {
@@ -125,7 +185,7 @@ impl From<Step> for Action {
                     Way::Right => Direction::Right,
                 },
             },
-        }
+        })
     }
 }
 
@@ -169,7 +229,10 @@ pub(crate) async fn call(
                 return Err("invalid argument actions: there are none".into());
             }
             let count = steps.len();
-            let actions = steps.into_iter().map(Action::from).collect();
+            let actions = steps
+                .into_iter()
+                .map(Action::try_from)
+                .collect::<Result<_, _>>()?;
             let report = backend.use_window(origin, actions).await?;
             let told = told(count, &report);
             if report.done == 0 {

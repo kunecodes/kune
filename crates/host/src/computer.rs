@@ -40,12 +40,21 @@ struct State {
 struct Desk {
     agent: Option<Arc<Agent>>,
     // By program. The thread's for as long as the host runs.
-    allowed: HashSet<PathBuf>,
+    allowed: HashSet<(PathBuf, Use)>,
     // Not asked about again in the same turn.
-    declined: HashSet<PathBuf>,
+    declined: HashSet<(PathBuf, Use)>,
     // Stopped until the thread's next turn.
     halted: bool,
     calls: Arc<tokio::sync::Mutex<()>>,
+}
+
+// What the user is asked to allow, each on its own.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+pub(crate) enum Use {
+    // Its windows, and clicking, writing and scrolling in them in the background.
+    App,
+    // Typing and shortcuts, which take the user's focus for a moment.
+    Keys,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -205,7 +214,8 @@ impl Hands {
             .map_err(told)
     }
 
-    pub fn permission(&self, app: &Path) -> Permission {
+    pub fn permission(&self, app: &Path, use_: Use) -> Permission {
+        let app = &(app.to_owned(), use_);
         let state = self.0.computer.lock();
         match state.threads.get(&self.0.thread_id) {
             Some(desk) if desk.allowed.contains(app) => Permission::Allowed,
@@ -214,13 +224,15 @@ impl Hands {
         }
     }
 
-    pub fn answer(&self, app: PathBuf, allowed: bool) {
+    pub fn answer(&self, app: PathBuf, use_: Use, allowed: bool) {
         self.0.computer.with(self.0.thread_id, |desk| {
-            if allowed {
-                desk.allowed.insert(app);
-            } else {
-                desk.declined.insert(app);
+            if !allowed {
+                desk.declined.insert((app, use_));
+                return;
             }
+            // Typing in an app without seeing it would be no use.
+            desk.allowed.insert((app.clone(), Use::App));
+            desk.allowed.insert((app, use_));
         });
     }
 

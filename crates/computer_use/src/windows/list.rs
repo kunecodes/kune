@@ -76,7 +76,7 @@ fn is_app_window(hwnd: HWND) -> bool {
 }
 
 /// Another copy of it counts too.
-fn is_own(hwnd: HWND) -> bool {
+pub(super) fn is_own(hwnd: HWND) -> bool {
     let process = process(hwnd);
     let same_name = || {
         let theirs = process_path(process).map(|path| name(&path));
@@ -117,7 +117,7 @@ fn title(hwnd: HWND) -> String {
     String::from_utf16_lossy(&text[..length as usize])
 }
 
-fn app(hwnd: HWND) -> Option<PathBuf> {
+pub(super) fn app(hwnd: HWND) -> Option<PathBuf> {
     let host = process(hwnd);
     let path = process_path(host)?;
     if name(&path) != FRAME_HOST {

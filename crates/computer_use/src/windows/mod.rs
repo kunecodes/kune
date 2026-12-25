@@ -1,6 +1,7 @@
 mod act;
 mod capture;
 mod cursor;
+mod keyboard;
 mod list;
 mod paint;
 mod title;
@@ -24,12 +25,14 @@ use windows::Win32::{
     },
     UI::{
         Accessibility::{
-            CUIAutomation8, IUIAutomation, IUIAutomation2, IUIAutomationElement, UIA_E_TIMEOUT,
+            CUIAutomation8, IUIAutomation, IUIAutomation2, IUIAutomationElement,
+            IUIAutomationValuePattern, UIA_E_TIMEOUT, UIA_ValuePatternId,
         },
         HiDpi::{DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, SetThreadDpiAwarenessContext},
         Input::KeyboardAndMouse::IsWindowEnabled,
         WindowsAndMessaging::{
-            GA_ROOT, GetAncestor, IsIconic, SMTO_ABORTIFHUNG, SendMessageTimeoutW, WM_NULL,
+            GA_ROOT, GetAncestor, GetLastActivePopup, IsIconic, SMTO_ABORTIFHUNG,
+            SendMessageTimeoutW, WM_NULL,
         },
     },
 };
@@ -37,15 +40,19 @@ use windows::Win32::{
 use windows::core::HRESULT;
 
 use crate::{
-    Action, CursorStyle, Error, Report, Screenshot, Stop, Window,
+    Action, CursorStyle, Error, Report, Screenshot, Stop, Target, Title, Window,
     motion::Point,
     outline::{Outline, changes, outline, quoted},
 };
 use act::Outcome;
 pub(crate) use cursor::Cursor;
+use keyboard::Keyboard;
 
 const PUMP_TIMEOUT_MS: u32 = 1500;
 const ENABLE_LIMIT: Duration = Duration::from_millis(500);
+/// How long an element gets to take the focus.
+const FOCUS_LIMIT: Duration = Duration::from_millis(400);
+const FOCUS_PARENTS: usize = 12;
 const SETTLE_STEP: Duration = Duration::from_millis(40);
 /// How long an action gets to change something before it counts as changing nothing.
 const REACT_LIMIT: Duration = Duration::from_millis(300);
@@ -145,13 +152,31 @@ impl Worker {
         capture::window(ready(window)?)
     }
 
+    /// Elements that are gone are left out: acting on them says so. A window that can't be told
+    /// about is an error instead, since whether to type in it is decided by this.
+    pub fn targeted(&self, targets: &[Target]) -> Result<Vec<Window>, Error> {
+        let ids: Vec<u32> = (targets.iter())
+            .filter_map(|target| match target {
+                Target::Element(reference) => Some(self.seen(reference).ok()?.window),
+                Target::Window(window) => Some(*window),
+            })
+            .collect();
+        let mut windows = list::windows()?;
+        if let Some(gone) = (ids.iter()).find(|id| !windows.iter().any(|w| w.id == **id)) {
+            return Err(Error::NoWindow(*gone));
+        }
+        windows.retain(|window| ids.contains(&window.id));
+        Ok(windows)
+    }
+
     pub fn act(&mut self, actions: Vec<Action>) -> Result<Report, Error> {
         let before = list::windows()?;
         let mut done = 0;
         let mut stopped = None;
         let mut windows = Vec::new();
+        let mut keyboard = None;
         for action in &actions {
-            match self.step(action, done > 0) {
+            match self.step(action, done > 0, &mut keyboard) {
                 Ok((window, outcome)) => {
                     done += 1;
                     if !windows.contains(&window) {
@@ -168,6 +193,8 @@ impl Worker {
                 }
             }
         }
+
+        drop(keyboard);
 
         let mut changes = String::new();
         // An app that's busy with a click can't be read.
@@ -206,14 +233,22 @@ impl Worker {
         })
     }
 
-    fn step(&self, action: &Action, quick: bool) -> Result<(u32, Outcome), Error> {
-        let (Action::Click { element: reference }
-        | Action::SetText {
-            element: reference, ..
-        }
-        | Action::Scroll {
-            element: reference, ..
-        }) = action;
+    fn step(
+        &self,
+        action: &Action,
+        quick: bool,
+        keyboard: &mut Option<Keyboard>,
+    ) -> Result<(u32, Outcome), Error> {
+        let reference = match action {
+            Action::Click { element }
+            | Action::SetText { element, .. }
+            | Action::Scroll { element, .. } => element,
+            Action::Type { into, .. } | Action::Press { into, .. } => {
+                let window = self.send_keys(action, into, quick, keyboard)?;
+                return Ok((window, Outcome::Done));
+            }
+        };
+        *keyboard = None;
         // What the last action does can take a moment to enable the next one's element.
         self.going()?;
         let patience = Instant::now() + if quick { ENABLE_LIMIT } else { Duration::ZERO };
@@ -256,8 +291,112 @@ impl Worker {
                 act::scroll(&area, *direction)?;
                 Outcome::Done
             }
+            Action::Type { .. } | Action::Press { .. } => unreachable!("sent above"),
         };
         Ok((seen.window, outcome))
+    }
+
+    /// Taking the keyboard only for the first of several in a row.
+    fn send_keys(
+        &self,
+        action: &Action,
+        into: &Target,
+        quick: bool,
+        keyboard: &mut Option<Keyboard>,
+    ) -> Result<u32, Error> {
+        self.going()?;
+        let (window, target) = match into {
+            Target::Element(reference) => {
+                let seen = self.find(reference)?;
+                if !unsafe { seen.element.CurrentIsKeyboardFocusable() }?.as_bool() {
+                    return Err(Error::NoKeys(describe(reference, seen)));
+                }
+                self.go_to(seen, quick)?;
+                self.unblocked(reference, seen)?;
+                (seen.window, unsafe { GetAncestor(seen.host, GA_ROOT) })
+            }
+            // Its dialog, if one is open.
+            Target::Window(window) => (*window, unsafe { GetLastActivePopup(ready(*window)?) }),
+        };
+        let going = || self.going();
+        let keyboard = match keyboard {
+            Some(taken) if taken.is_for(target) => {
+                taken.bring(target)?;
+                taken
+            }
+            _ => {
+                // The focus goes back first, or this would count as where to return to.
+                *keyboard = None;
+                let taken = Keyboard::take(target, &going, &|| {
+                    self.cursor.set_title(Some(Title {
+                        text: "Waiting to type".into(),
+                        waiting: true,
+                    }));
+                });
+                self.cursor.set_title(None);
+                keyboard.insert(taken?)
+            }
+        };
+        if let Target::Element(reference) = into {
+            self.focus(reference, self.seen(reference)?)?;
+            self.cursor.press();
+        }
+        match action {
+            Action::Type { text, .. } => keyboard.write(text, &|| self.focused_text(), &going)?,
+            Action::Press { keys, .. } => keyboard.press(&keys.0, &going)?,
+            _ => {}
+        }
+        Ok(window)
+    }
+
+    /// Fails unless the element, or something in it, really has the focus.
+    fn focus(&self, reference: &str, seen: &Seen) -> Result<(), Error> {
+        let start = Instant::now();
+        unsafe { seen.element.SetFocus() }?;
+        while !self.has_focus(&seen.element) {
+            if start.elapsed() >= FOCUS_LIMIT {
+                return Err(Error::NoKeys(describe(reference, seen)));
+            }
+            thread::sleep(SETTLE_STEP);
+        }
+        Ok(())
+    }
+
+    fn has_focus(&self, element: &IUIAutomationElement) -> bool {
+        let within = || -> windows::core::Result<bool> {
+            unsafe {
+                let walker = self.automation.RawViewWalker()?;
+                let mut focused = self.automation.GetFocusedElement()?;
+                for _ in 0..FOCUS_PARENTS {
+                    if self
+                        .automation
+                        .CompareElements(&focused, element)?
+                        .as_bool()
+                    {
+                        return Ok(true);
+                    }
+                    focused = walker.GetParentElement(&focused)?;
+                }
+                Ok(false)
+            }
+        };
+        within().unwrap_or(false)
+    }
+
+    /// The text of the field with the focus, if it can be told soon after each key. Chromium's
+    /// follows late, and it needs no waiting for.
+    fn focused_text(&self) -> Option<String> {
+        unsafe {
+            let element = self.automation.GetFocusedElement().ok()?;
+            if element.CurrentFrameworkId().ok()? == "Chrome"
+                || element.CurrentIsPassword().ok()?.as_bool()
+            {
+                return None;
+            }
+            let value: IUIAutomationValuePattern =
+                element.GetCurrentPatternAs(UIA_ValuePatternId).ok()?;
+            Some(value.CurrentValue().ok()?.to_string())
+        }
     }
 
     /// Reads the window without telling the agent yet.
@@ -349,11 +488,15 @@ impl Worker {
         Ok(changed)
     }
 
+    fn seen(&self, reference: &str) -> Result<&Seen, Error> {
+        (reference.trim_start_matches('e').parse().ok())
+            .and_then(|number| self.seen.get(&number))
+            .ok_or_else(|| Error::UnknownElement(reference.into()))
+    }
+
     /// The element of `reference`, if it's still what the agent read about.
     fn find(&self, reference: &str) -> Result<&Seen, Error> {
-        let seen = (reference.trim_start_matches('e').parse().ok())
-            .and_then(|number| self.seen.get(&number))
-            .ok_or_else(|| Error::UnknownElement(reference.into()))?;
+        let seen = self.seen(reference)?;
         ready(seen.window)?;
         let stale = || Error::Stale(reference.into());
         let name = unsafe { seen.element.CurrentName() }.map_err(|error| match error.into() {

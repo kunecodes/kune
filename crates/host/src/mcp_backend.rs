@@ -13,7 +13,7 @@ use tokio::sync::broadcast::error::RecvError;
 use crate::{
     HostError,
     commands::{self, Checkout, NewThread as CreateThread},
-    computer::{self, Hands, Permission},
+    computer::{self, Hands, Permission, Use},
     files, images,
     shared::Shared,
     thread::{Ask, ThreadHandle},
@@ -277,6 +277,19 @@ impl McpBackend {
         let window = (hands.run(|agent| agent.windows()).await?.into_iter())
             .find(|window| window.id == id)
             .ok_or_else(|| computer::told(computer_use::Error::NoWindow(id)))?;
+        self.allow(origin, tool, &hands, &window, Use::App).await?;
+        Ok((hands, window))
+    }
+
+    // Asks the user, unless they've answered already.
+    async fn allow(
+        &self,
+        origin: Origin,
+        tool: &'static str,
+        hands: &Hands,
+        window: &Window,
+        use_: Use,
+    ) -> Result<(), String> {
         let Some(path) = window.path.clone() else {
             return Err(
                 "Kune can't tell which app that window belongs to, so you can't use it. If it \
@@ -285,23 +298,31 @@ impl McpBackend {
             );
         };
         let app = title_case(&window.app);
-        let declined = || {
-            format!(
-                "{DECLINED} Do without {app}, and don't ask to use it again unless they say so."
-            )
+        let (title, detail, instead) = match use_ {
+            Use::App => (
+                format!("Let this thread use {app}?"),
+                "It can see the app's windows, and click, write and scroll in them.",
+                format!("Do without {app}"),
+            ),
+            Use::Keys => (
+                format!("Let this thread type in {app}?"),
+                "It can type and press shortcuts there. The app comes to the front each time, \
+                 once you pause, and then you're back where you were.",
+                format!("Do without typing and shortcuts in {app}"),
+            ),
         };
-        match hands.permission(&path) {
-            Permission::Allowed => return Ok((hands, window)),
-            Permission::Declined => return Err(declined()),
+        let declined =
+            format!("{DECLINED} {instead}, and don't ask to use it again unless they say so.");
+        match hands.permission(&path, use_) {
+            Permission::Allowed => return Ok(()),
+            Permission::Declined => return Err(declined),
             Permission::Unasked => {}
         }
         let ask = Ask {
             session_id: origin.session_id,
             tool,
-            title: format!("Let this thread use {app}?"),
-            detail: Some(
-                "It can see the app's windows, and click, write and scroll in them.".into(),
-            ),
+            title,
+            detail: Some(detail.into()),
             action: Some(ActionRequest {
                 label: "Allow".into(),
                 details: vec![ActionDetail {
@@ -317,12 +338,12 @@ impl McpBackend {
         drop(waiting);
         match answer {
             Ok(()) => {
-                hands.answer(path, true);
-                Ok((hands, window))
+                hands.answer(path, use_, true);
+                Ok(())
             }
             Err(error) if error == DECLINED => {
-                hands.answer(path, false);
-                Err(declined())
+                hands.answer(path, use_, false);
+                Err(declined)
             }
             Err(error) => Err(error),
         }
@@ -336,10 +357,17 @@ impl McpBackend {
         Ok(windows)
     }
 
-    // Asks nothing: an agent has refs only to elements of windows it was let to read.
+    // Asks only about keys: an agent has refs only to elements of windows it was let to read.
     async fn act(&self, origin: Origin, actions: Vec<Action>) -> Result<Report, String> {
         let hands = self.core.computer.hands(origin.thread_id).await?;
-        let mut report = hands.run(move |agent| agent.act(actions)).await?;
+        let actions = Arc::new(actions);
+        let typing = actions.clone();
+        for window in hands.run(move |agent| agent.typed_in(&typing)).await? {
+            (self.allow(origin, "use_window", &hands, &window, Use::Keys)).await?;
+        }
+        let mut report = hands
+            .run(move |agent| agent.act(Arc::unwrap_or_clone(actions)))
+            .await?;
         hide_titles(&hands, &mut report.new_windows);
         Ok(report)
     }
@@ -364,7 +392,7 @@ impl McpBackend {
 fn hide_titles(hands: &Hands, windows: &mut [Window]) {
     for window in windows {
         let path = window.path.as_deref();
-        if path.is_none_or(|path| hands.permission(path) != Permission::Allowed) {
+        if path.is_none_or(|path| hands.permission(path, Use::App) != Permission::Allowed) {
             window.title.clear();
         }
     }
@@ -1241,6 +1269,25 @@ mod tests {
         assert_eq!(report.done, 1);
         assert_eq!(report.apps, ["powershell"]);
         assert!(!report.changes.is_empty());
+
+        let press = || Action::Press {
+            into: computer_use::Target::Element(checkbox.clone()),
+            keys: computer_use::Keys::parse("space").unwrap(),
+        };
+        let task = tokio::spawn((d.backend).use_window(d.origin, vec![press()]));
+        let approval = pending(&d.backend, d.caller.id).await;
+        assert_eq!(approval.title, "Let this thread type in Powershell?");
+        answer(&d, approval.id, ApprovalDecision::Deny).await;
+        assert!(task.await.unwrap().unwrap_err().starts_with(DECLINED));
+        let clicked = d.backend.use_window(d.origin, vec![click()]).await;
+        assert_eq!(clicked.unwrap().done, 1, "clicking is still fine");
+        d.shared.computer.begin_turn(d.caller.id);
+        let task = tokio::spawn((d.backend).use_window(d.origin, vec![press()]));
+        let approval = pending(&d.backend, d.caller.id).await;
+        answer(&d, approval.id, ApprovalDecision::Allow).await;
+        assert!(!task.await.unwrap().unwrap().changes.is_empty());
+        let again = d.backend.use_window(d.origin, vec![press()]).await;
+        assert_eq!(again.unwrap().done, 1, "without asking");
 
         let task = tokio::spawn((d.backend).use_window(d.origin, vec![click(); 500]));
         tokio::time::sleep(Duration::from_millis(700)).await;

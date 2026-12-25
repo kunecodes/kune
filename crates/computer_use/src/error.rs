@@ -24,6 +24,26 @@ pub enum Error {
         element: String,
         action: &'static str,
     },
+    #[error("there's no key called {0}; use names like ctrl+s, enter or f5")]
+    UnknownKey(String),
+    #[error("{0} isn't for the app but for the whole computer, so you can't press it")]
+    SystemKeys(String),
+    #[error(
+        "the person is busy at their computer, and typing would interrupt them; do without it or try again later"
+    )]
+    PersonTyping,
+    #[error(
+        "the app took the text, but it reads differently there, which may be the app correcting it; read the window to check"
+    )]
+    Differs,
+    #[error("{0} doesn't take keys; type in the window itself instead")]
+    NoKeys(String),
+    #[error("the window couldn't be brought to the front to type in it")]
+    NotFocused,
+    #[error(
+        "another app came to the front, so the typing stopped; read the window to see how far it got"
+    )]
+    FocusLost,
     #[error("Windows refused; the app may be running as administrator")]
     Denied,
     #[error("computer use isn't available on this system yet")]

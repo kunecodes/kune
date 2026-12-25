@@ -5,7 +5,9 @@ use std::io::{BufRead, Write};
 
 use anyhow::{Context, Result, anyhow, bail};
 use base64::{Engine, prelude::BASE64_STANDARD};
-use computer_use::{Action, Agent, CursorStyle, Direction, Look, Report, Stop, Title};
+use computer_use::{
+    Action, Agent, CursorStyle, Direction, Keys, Look, Report, Stop, Target, Title,
+};
 use serde_json::{Value, json};
 
 const INSTRUCTIONS: &str = "See and use the apps on this computer without taking the person's \
@@ -70,16 +72,18 @@ fn tools() -> Value {
     let action = json!({
         "type": "object",
         "properties": {
-            "do": { "type": "string", "enum": ["click", "set_text", "scroll"] },
+            "do": { "type": "string", "enum": ["click", "set_text", "scroll", "type", "press"] },
             "element": { "type": "string", "description": "A ref, like e12" },
-            "text": { "type": "string", "description": "For set_text: replaces all of the field's" },
+            "window": { "type": "integer", "description": "For type and press, instead of element: into whatever has the focus in it" },
+            "text": { "type": "string", "description": "For set_text: replaces all of the field's; for type: goes in at the caret" },
+            "keys": { "type": "string", "description": "For press, like ctrl+s" },
             "direction": {
                 "type": "string",
                 "enum": ["up", "down", "left", "right"],
                 "description": "For scroll, by a page",
             },
         },
-        "required": ["do", "element"],
+        "required": ["do"],
     });
     json!({ "tools": [
         tool("list_windows", "The open windows, topmost first.", json!({})),
@@ -155,15 +159,29 @@ fn action(from: &Value) -> Result<Action> {
             .map(String::from)
             .ok_or_else(|| anyhow!("an action's {key} is missing"))
     };
-    let element = string("element")?;
+    let into = || match from["window"].as_u64() {
+        Some(id) => Ok(Target::Window(u32::try_from(id)?)),
+        None => string("element").map(Target::Element),
+    };
+    let element = || string("element");
     Ok(match string("do")?.as_str() {
-        "click" => Action::Click { element },
+        "click" => Action::Click {
+            element: element()?,
+        },
+        "type" => Action::Type {
+            into: into()?,
+            text: string("text")?,
+        },
+        "press" => Action::Press {
+            into: into()?,
+            keys: Keys::parse(&string("keys")?)?,
+        },
         "set_text" => Action::SetText {
-            element,
+            element: element()?,
             text: string("text")?,
         },
         "scroll" => Action::Scroll {
-            element,
+            element: element()?,
             direction: match string("direction")?.as_str() {
                 "up" => Direction::Up,
                 "down" => Direction::Down,
