@@ -42,6 +42,7 @@ use windows::{
 };
 
 use super::{
+    escape::Escapes,
     paint::{PRESS, Sprite},
     title::Card,
 };
@@ -81,6 +82,7 @@ enum Cue {
     Press,
     Title(Option<Title>),
     Look(Look),
+    OnEscape(Box<dyn Fn() + Send>),
     Show,
     Hide,
     Leave,
@@ -112,6 +114,11 @@ impl Cursor {
 
     pub fn set_look(&self, look: Look) {
         self.stage.cue(self.id, Cue::Look(look));
+    }
+
+    /// Runs on the thread that draws, so it may not wait for anything.
+    pub fn on_escape(&self, stop: Box<dyn Fn() + Send>) {
+        self.stage.cue(self.id, Cue::OnEscape(stop));
     }
 
     /// Where it was, if it has been anywhere yet.
@@ -171,6 +178,7 @@ unsafe extern "system" fn window_proc(
 
 fn perform(queue: &mpsc::Receiver<(u64, Cue)>) {
     let mut actors: HashMap<u64, Actor> = HashMap::new();
+    let mut escapes = Escapes::new(CLASS);
     loop {
         let now = Instant::now();
         while let Ok((id, cue)) = queue.try_recv() {
@@ -192,6 +200,9 @@ fn perform(queue: &mpsc::Receiver<(u64, Cue)>) {
             }
         }
 
+        // Never what the person types while no agent uses their apps.
+        escapes.listen(actors.values().any(Actor::can_stop));
+
         let next = (actors.values_mut().filter_map(|actor| actor.draw(now))).min();
         match next {
             Some(Duration::ZERO) => {
@@ -207,6 +218,12 @@ fn perform(queue: &mpsc::Receiver<(u64, Cue)>) {
         }
         let mut message = MSG::default();
         while unsafe { PeekMessageW(&mut message, None, 0, 0, PM_REMOVE) }.as_bool() {
+            if escapes.twice(&message) {
+                let now = Instant::now();
+                for actor in actors.values_mut().filter(|actor| actor.can_stop()) {
+                    actor.stop(now);
+                }
+            }
             unsafe { DispatchMessageW(&message) };
         }
     }
@@ -215,6 +232,7 @@ fn perform(queue: &mpsc::Receiver<(u64, Cue)>) {
 struct Actor {
     window: Layer,
     style: CursorStyle,
+    on_escape: Option<Box<dyn Fn() + Send>>,
     sprite: Option<(u32, Sprite)>,
     at: Option<Point>,
     travel: Option<(Path, Instant, mpsc::Sender<()>)>,
@@ -232,6 +250,7 @@ impl Actor {
         Ok(Self {
             window: Layer::new()?,
             style,
+            on_escape: None,
             sprite: None,
             at: None,
             travel: None,
@@ -255,10 +274,22 @@ impl Actor {
                 self.sprite = None;
                 self.next_frame = now;
             }
+            Cue::OnEscape(stop) => self.on_escape = Some(stop),
             Cue::Show => self.show(now),
             Cue::Hide => self.hide(now),
             Cue::Enter(_) | Cue::Leave => {}
         }
+    }
+
+    fn can_stop(&self) -> bool {
+        self.shown.is_some() && self.on_escape.is_some()
+    }
+
+    fn stop(&mut self, now: Instant) {
+        if let Some(stop) = &self.on_escape {
+            stop();
+        }
+        self.hide(now);
     }
 
     fn show(&mut self, now: Instant) {

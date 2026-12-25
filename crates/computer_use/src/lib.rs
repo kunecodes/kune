@@ -202,6 +202,16 @@ impl Agent {
         self.cursor.hide();
     }
 
+    /// Stops it when the person presses escape twice, in any app, while its cursor shows. `then`
+    /// runs right after, and may not wait for anything.
+    pub fn stop_on_escape(&self, then: impl Fn() + Send + 'static) {
+        let stopped = self.stopped.clone();
+        self.cursor.on_escape(Box::new(move || {
+            stopped.store(true, Ordering::SeqCst);
+            then();
+        }));
+    }
+
     pub fn resume(&self) {
         self.stopped.store(false, Ordering::SeqCst);
     }

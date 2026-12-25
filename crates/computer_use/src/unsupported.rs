@@ -42,6 +42,10 @@ impl Cursor {
         match *self {}
     }
 
+    pub fn on_escape(&self, _: Box<dyn Fn() + Send>) {
+        match *self {}
+    }
+
     pub fn set_look(&self, _: Look) {
         match *self {}
     }

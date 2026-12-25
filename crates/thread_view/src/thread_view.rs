@@ -4126,7 +4126,7 @@ impl ThreadView {
             .meta("To type, it waits until you pause")
             .side(ui::Side::Top);
         let detail = from.map_or_else(
-            || "It sees all open windows".into(),
+            || "Sees all open windows. Esc twice stops it".into(),
             |from| SharedString::from(format!("From {from}")),
         );
         ShelfItem::with_mark(pointer, format!("Let {agent} use your apps?"))

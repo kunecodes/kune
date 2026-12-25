@@ -1123,6 +1123,21 @@ mod tests {
         assert!(!d.backend.uses_computer());
     }
 
+    #[tokio::test]
+    async fn escape_ends_the_turn() {
+        let d = delegation().await;
+        d.shared.computer.set(Some(crate::CursorLook::DARK));
+        tokio::spawn(computer::stop_on_escape(d.shared.clone()));
+        tokio::task::yield_now().await;
+        let status = async || {
+            let threads = d.backend.threads().await.unwrap();
+            (threads.iter().find(|t| t.id == d.caller.id).unwrap()).status
+        };
+        assert_eq!(status().await, ThreadStatus::Running);
+        d.shared.computer.escape(d.caller.id);
+        until(async || (status().await == ThreadStatus::Idle).then_some(())).await;
+    }
+
     // Only looks at what's open, so it needs no desktop to itself.
     #[cfg(windows)]
     #[tokio::test]

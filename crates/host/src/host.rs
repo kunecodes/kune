@@ -8,7 +8,7 @@ use tokio::{
 };
 
 use crate::{
-    AutoCompact, Caller, CursorLook, HostConfig, HostError, Shell, Store, WorktreeConfig,
+    AutoCompact, Caller, CursorLook, HostConfig, HostError, Shell, Store, WorktreeConfig, computer,
     connection::{self, Connection},
     mcp_backend::McpBackend,
     providers,
@@ -69,6 +69,7 @@ impl Host {
         if config.watch_usage {
             runtime.spawn(usage::watch(core.clone()));
         }
+        runtime.spawn(computer::stop_on_escape(core.clone()));
         let handle = runtime.handle().clone();
         let (stop_tx, stop_rx) = oneshot::channel();
         let (stopped_tx, stopped_rx) = oneshot::channel();

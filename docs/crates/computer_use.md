@@ -12,12 +12,12 @@ Under `crates/computer_use`:
 - `src/keys.rs`: `Keys::parse`, reading shortcuts like `ctrl+s`, and `Chord::reaches_out`, those agents may not press.
 - `src/error.rs`: `Error`; agents read its messages.
 - `src/unsupported.rs`: the `Worker` of systems without one.
-- `src/windows/`: the `Worker` for Windows (`mod.rs`), and what it's made of: `list.rs` (windows and their apps), `tree.rs` (reading elements), `act.rs` (clicking, writing, scrolling), `keyboard.rs` (`Keyboard`, typing and shortcuts), `capture.rs` (screenshots), `cursor.rs` (showing cursors), `title.rs` (`Card`, the title beside one) and `paint.rs` (drawing them).
+- `src/windows/`: the `Worker` for Windows (`mod.rs`), and what it's made of: `list.rs` (windows and their apps), `tree.rs` (reading elements), `act.rs` (clicking, writing, scrolling), `keyboard.rs` (`Keyboard`, typing and shortcuts), `capture.rs` (screenshots), `cursor.rs` (showing cursors), `escape.rs` (`Escapes`, hearing escape pressed twice), `title.rs` (`Card`, the title beside one) and `paint.rs` (drawing them).
 - `examples/mcp.rs`: tools over stdio, to try the crate with any agent outside Kune. It asks nobody first.
 
 ## How it works
 
-1. `Agent::start` spawns a thread that owns the `Worker`; every call is a job for it, so one agent's calls take turns and agents don't wait for each other. The cursor's calls (`stop`, `hide`, `set_title`, `set_look`) skip the queue: they go straight to the thread that draws it.
+1. `Agent::start` spawns a thread that owns the `Worker`; every call is a job for it, so one agent's calls take turns and agents don't wait for each other. The cursor's calls (`stop`, `stop_on_escape`, `hide`, `set_title`, `set_look`) skip the queue: they go straight to the thread that draws it.
 2. `Worker::look` gets the window's whole tree with one cached UI Automation request (`tree::read_once`), and `outline` numbers what it shows. An element keeps its number for as long as it's there (`tree::Key`), and numbers are never used again. `Worker::tell` remembers what the agent now knows.
 3. `Agent::act` takes a list, so an agent needn't think between steps it's sure of: that's most of the time a task takes. `Worker::step` finds the ref's element (`find`), moves the cursor there and waits for it (`Cursor::travel`, quicker after the first), then asks the app itself to do it (`act::click_action`).
 4. `Worker::settle` then reads the window until it stops changing and answers with `changes` against what the agent knew, so it needn't read again.
@@ -25,6 +25,7 @@ Under `crates/computer_use`:
 6. `Agent::set_title` puts a few words beside the pointer: `Card::pose` works out how they look at a moment, and `Sprite::frame` draws that. A light passes over a title whose agent is `waiting` for the person. While there's a title the cursor doesn't hide by itself.
 7. `Type` and `Press` are the only actions that need the person's focus. `Worker::send_keys` takes the `Keyboard`: it waits until the person pauses, brings the app to the front and gives the focus back when dropped. While it waits, the title says what the person can do about it (`Busy`): pause, or nothing if another agent is typing. Several such actions in a row share it; any other action, and the end of the list, gives it back first.
 8. `Agent::stop` sets a flag that `Worker::going` checks before each step, between moving the cursor and acting, and while waiting. It stays set until `resume`, so a job that was about to start fails too.
+9. Escape twice, in any app, stops every agent whose cursor shows and that has `Agent::stop_on_escape`. `Escapes` listens on the thread that draws the cursors, which then sets the agent's flag, runs its callback and hides it.
 
 ## Changing things
 
@@ -41,6 +42,9 @@ Under `crates/computer_use`:
 - Typing and key presses can't be done in the background: Windows gives them to the focused window, and Chromium ignores posted ones. `set_text` replaces a field's whole text instead.
 - What an agent types must never land in another app: `Keyboard::focused` compares the front window's app before every piece of text and every shortcut. By app and not by process, as Store apps share `ApplicationFrameHost`.
 - Shortcuts that reach outside the app are refused, as they would act on whatever the person is doing: `win+r` runs anything. Shortcuts that other apps have registered can't be known; the check before the next one stops at what they opened.
+- `Escapes` only listens while a cursor shows, so what the person types otherwise never gets here. It uses raw input and not a hook: a hook makes every key on the computer wait for it. The app in front gets the escapes too.
+- An agent's own escapes don't count: they come from no device while the keyboard is taken (`keyboard::in_use`). Having no device isn't enough by itself, as remapping tools send keys that way too.
+- Windows doesn't pass on keys pressed in an app running as administrator, so escape doesn't stop agents from there.
 - One `SendInput` call can't be interrupted by the person's own keys, so a shortcut goes in one, modifiers up again included.
 - Keys an app hasn't read when the focus moves on are lost, and slow apps take a while. So `Keyboard::send_and_wait` ends each piece with an unassigned key (`MARKER`) and waits until the app has read it, which threads that share their input can see. Where that doesn't show, it waits `READ_GUESS`.
 - Reading a key isn't handling it. Notepad's editor (`RichEditD2DPT`) reads keys at once, but only later looks up which character each one was, whether Ctrl is still down and whether Enter is. Sent quickly, text came out as its last character over and over, and ctrl+s typed an s. It also drops characters that come soon after a key, one at a time or as posted `WM_CHAR`s. So `Keyboard::write` gives that editor its text with `EM_REPLACESEL` (`insert`), and `Keyboard::press_one` holds every shortcut for `HOLD`. Other apps get real keys, one character at a time.

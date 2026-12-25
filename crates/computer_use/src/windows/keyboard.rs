@@ -80,6 +80,11 @@ pub(super) struct Keyboard {
     _turn: MutexGuard<'static, ()>,
 }
 
+/// Whether an agent is typing.
+pub(super) fn in_use() -> bool {
+    matches!(KEYBOARD.try_lock(), Err(TryLockError::WouldBlock))
+}
+
 impl Keyboard {
     /// Waits for the person to pause. `waiting` is called if that takes a while.
     pub fn take(

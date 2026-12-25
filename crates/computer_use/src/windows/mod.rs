@@ -1,6 +1,7 @@
 mod act;
 mod capture;
 mod cursor;
+mod escape;
 mod keyboard;
 mod list;
 mod paint;

@@ -1,12 +1,17 @@
 use std::{
     collections::HashMap,
     hash::{DefaultHasher, Hash, Hasher},
-    sync::{Arc, Mutex, MutexGuard, PoisonError},
+    sync::{Arc, Mutex, MutexGuard, PoisonError, Weak},
 };
 
 use computer_use::{Agent, CursorStyle, Error, Look};
-use protocol::ThreadId;
-use tokio::{sync::OwnedMutexGuard, task::spawn_blocking};
+use protocol::{Command, ThreadId};
+use tokio::{
+    sync::{OwnedMutexGuard, mpsc},
+    task::spawn_blocking,
+};
+
+use crate::{commands, shared::Shared};
 
 pub(crate) const OFF: &str = "Computer use is turned off in Kune's settings.";
 const HALTED: &str = "The user stopped you.";
@@ -33,6 +38,8 @@ struct State {
     // `None` while it's turned off.
     look: Option<Look>,
     threads: HashMap<ThreadId, Desk>,
+    // Tells `stop_on_escape`.
+    escaped: Option<mpsc::UnboundedSender<ThreadId>>,
 }
 
 #[derive(Default)]
@@ -101,7 +108,14 @@ impl Computer {
             None => {
                 let look = self.lock().look.ok_or(OFF)?;
                 let color = color(thread_id);
-                Arc::new(Agent::start(CursorStyle { color, look }).map_err(told)?)
+                let agent = Agent::start(CursorStyle { color, look }).map_err(told)?;
+                let state = Arc::downgrade(&self.0);
+                agent.stop_on_escape(move || {
+                    if let Some(state) = Weak::upgrade(&state) {
+                        Self(state).escape(thread_id);
+                    }
+                });
+                Arc::new(agent)
             }
         };
         let mut state = self.lock();
@@ -151,6 +165,14 @@ impl Computer {
         });
     }
 
+    // The user pressed escape twice, in whatever app. The agent stops before its turn does.
+    pub(crate) fn escape(&self, thread_id: ThreadId) {
+        self.halt(thread_id);
+        if let Some(escaped) = &self.lock().escaped {
+            let _ = escaped.send(thread_id);
+        }
+    }
+
     // The next session's agent hasn't read any window yet, so it starts over.
     pub fn end_session(&self, thread_id: ThreadId) {
         self.with(thread_id, |desk| {
@@ -178,6 +200,21 @@ impl Desk {
     fn end(&mut self) {
         if let Some(agent) = self.agent.take() {
             agent.stop();
+        }
+    }
+}
+
+// Ends the turns of agents the user stopped with escape, for as long as the host runs.
+pub(crate) async fn stop_on_escape(shared: Shared) {
+    let (escaped, mut stopped) = mpsc::unbounded_channel();
+    shared.computer.lock().escaped = Some(escaped);
+    while let Some(thread_id) = stopped.recv().await {
+        let interrupt = Command::Interrupt {
+            thread_id,
+            take_back: false,
+        };
+        if let Err(error) = commands::handle(&shared, interrupt).await {
+            tracing::debug!(%thread_id, %error, "no turn to end after escape");
         }
     }
 }
