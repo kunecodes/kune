@@ -12,6 +12,8 @@ use tracing_subscriber::{
     EnvFilter, filter::LevelFilter, fmt, layer::SubscriberExt, util::SubscriberInitExt,
 };
 
+const MAX_LOG_FILES: usize = 14;
+
 type Worker = Arc<Mutex<Option<WorkerGuard>>>;
 
 #[must_use = "file logs are lost unless the guard lives until exit"]
@@ -33,6 +35,7 @@ pub fn init(component: &str) -> Guard {
         .rotation(Rotation::DAILY)
         .filename_prefix(component)
         .filename_suffix("log")
+        .max_log_files(MAX_LOG_FILES)
         .build(paths::logs_dir())
     {
         Ok(appender) => {

@@ -36,7 +36,7 @@ Transports live elsewhere: `InProcessTransport` in `kune/src/local_host.rs`, `Re
 3. The read loop takes all messages that are waiting and gives them to `apply_run`, which applies them in one update, so entities notify once per batch.
 4. When it ends, `disconnect` fails every request still waiting with `ClientError::Disconnected`. Stores keep what they had until the next snapshot.
 
-I/O errors retry with backoff. A `Refusal` (signed out, pairing needed, revoked…) or a version mismatch can't be fixed by retrying: the status becomes `Disconnected` and waits for `reconnect_now`.
+I/O errors retry with backoff. `run` logs an I/O error or a rejection only when it differs from the last one logged, starting over after a connection that got a welcome. A `Refusal` (signed out, pairing needed, revoked…) or a version mismatch can't be fixed by retrying: the status becomes `Disconnected` and waits for `reconnect_now`.
 
 ### Requests
 

@@ -1505,6 +1505,7 @@ async fn run(
     cx: &mut AsyncApp,
 ) {
     let mut attempt = 0;
+    let mut logged_error = None;
     loop {
         let ended = match transport.connect().await {
             Ok(connection) => {
@@ -1513,13 +1514,20 @@ async fn run(
             }
             Err(TransportError::Refused(refusal)) => Ended::Refused(refusal),
             Err(TransportError::Io(error)) => {
-                tracing::warn!(%error, "couldn't connect to the host");
+                let reason = Some(error.to_string());
+                if logged_error != reason {
+                    tracing::warn!(%error, "couldn't connect to the host");
+                    logged_error = reason.clone();
+                }
                 Ended::Closed {
                     welcomed: false,
-                    reason: Some(error.to_string()),
+                    reason,
                 }
             }
         };
+        if matches!(ended, Ended::Closed { welcomed: true, .. }) {
+            logged_error = None;
+        }
         attempt = match ended {
             Ended::Closed { welcomed: true, .. } => 1,
             Ended::Closed { .. } => attempt + 1,
@@ -1528,7 +1536,11 @@ async fn run(
         // `None` waits for `reconnect_now` alone.
         let wait = match ended {
             Ended::Rejected(error) => {
-                tracing::warn!(%error, "host rejected the connection");
+                let reason = Some(error.to_string());
+                if logged_error != reason {
+                    tracing::warn!(%error, "host rejected the connection");
+                    logged_error = reason;
+                }
                 let fatal = error.code == ErrorCode::VersionMismatch;
                 let error = ClientError::Rejected(error);
                 inner.set_status(ConnectionStatus::Disconnected { error }, cx);
