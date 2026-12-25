@@ -40,7 +40,8 @@ Dropping the future `Link::dial` returned aborts the channel. While `accept` wai
 
 **When connections end**
 
-- `SignedOut`, `Removed` and `Incompatible` wait for `reconnect_now`; the rest reconnects with jittered backoff. A first rejected token is retried at once with a fresh one; only a second in a row means `SignedOut`. No token for now (`TokenError::Unavailable`) is retried like a lost connection; `TokenError::SignedOut` stops.
+- `SignedOut`, `Removed` and `Incompatible` wait for `reconnect_now`; the rest reconnects with jittered backoff. A first rejected token is retried at once with a fresh one (`TokenSource::token` is told which was rejected); only a second in a row means `SignedOut`.
+- `TokenError::Unavailable` (no new token for now, such as offline) is retried like a lost socket. Only `TokenError::SignedOut` stops the link: right after waking the network often isn't back yet.
 - `close::SUPERSEDED` (another socket took over) waits a minute, so two instances of one device don't fight.
 - Every `Presence` closes the channels with that device: its socket changed.
 - `Link::close_incoming` and `close_outgoing` cut off a device that was just revoked or forgotten.

@@ -50,11 +50,22 @@ impl Device {
     }
 }
 
-pub struct Tokens(pub Mutex<Result<String, TokenError>>);
+pub struct Tokens {
+    pub current: Mutex<Result<String, TokenError>>,
+    // Handed out once the relay refuses the current one.
+    pub next: Mutex<Option<String>>,
+}
 
 impl TokenSource for Tokens {
-    fn token(&self) -> BoxFuture<'static, Result<String, TokenError>> {
-        let token = self.0.lock().unwrap().clone();
+    fn token(&self, rejected: Option<String>) -> BoxFuture<'static, Result<String, TokenError>> {
+        let mut current = self.current.lock().unwrap();
+        if rejected.is_some()
+            && current.as_ref().ok() == rejected.as_ref()
+            && let Some(next) = self.next.lock().unwrap().take()
+        {
+            *current = Ok(next);
+        }
+        let token = current.clone();
         async move { token }.boxed()
     }
 }
@@ -148,7 +159,10 @@ pub fn start_with(
     token: String,
     gatekeeper: Option<Arc<dyn Gatekeeper>>,
 ) -> Started {
-    let tokens = Arc::new(Tokens(Mutex::new(Ok(token))));
+    let tokens = Arc::new(Tokens {
+        current: Mutex::new(Ok(token)),
+        next: Mutex::default(),
+    });
     let link = Link::start(LinkConfig {
         url: url.into(),
         account,

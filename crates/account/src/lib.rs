@@ -10,7 +10,7 @@ use std::{
         Arc,
         atomic::{AtomicBool, Ordering},
     },
-    time::{Duration, Instant},
+    time::{Duration, Instant, SystemTime},
 };
 
 use futures::{FutureExt as _, channel::oneshot, future::Shared};
@@ -65,8 +65,32 @@ pub struct Account {
 
 struct Session {
     access: String,
-    expires_at: Instant,
+    expiry: Expiry,
     refresh: String,
+}
+
+// Monotonic time stops during sleep on macOS and Linux, and the wall clock can be set back, so
+// the first to run out counts.
+struct Expiry {
+    monotonic: Instant,
+    wall: SystemTime,
+}
+
+impl Expiry {
+    fn after(lifetime: Duration) -> Self {
+        Self {
+            monotonic: Instant::now() + lifetime,
+            wall: SystemTime::now() + lifetime,
+        }
+    }
+
+    fn is_current(&self) -> bool {
+        self.is_current_at(Instant::now(), SystemTime::now())
+    }
+
+    fn is_current_at(&self, monotonic: Instant, wall: SystemTime) -> bool {
+        self.monotonic > monotonic + EXPIRY_MARGIN && self.wall > wall + EXPIRY_MARGIN
+    }
 }
 
 struct PendingSignIn {
@@ -311,7 +335,7 @@ impl Account {
             return Task::ready(Err(AccountError::SignedOut));
         }
         if let Some(session) = &self.session
-            && session.expires_at > Instant::now() + EXPIRY_MARGIN
+            && session.expiry.is_current()
         {
             return Task::ready(Ok(session.access.clone()));
         }
@@ -324,6 +348,20 @@ impl Account {
             }
         };
         cx.spawn(async move |_, _| refreshing.await)
+    }
+
+    // A token other than `rejected`, which the server refused before it was due to expire.
+    pub fn replace_token(
+        &mut self,
+        rejected: &str,
+        cx: &mut Context<Self>,
+    ) -> Task<Result<String, AccountError>> {
+        if let Some(session) = &mut self.session
+            && session.access == rejected
+        {
+            session.expiry = Expiry::after(Duration::ZERO);
+        }
+        self.access_token(cx)
     }
 
     // In the account's device directory. `accepts_remote` only for this device.
@@ -430,7 +468,7 @@ impl Account {
         .detach();
         self.session = Some(Session {
             access: tokens.access_token,
-            expires_at: Instant::now() + Duration::from_secs(tokens.expires_in),
+            expiry: Expiry::after(Duration::from_secs(tokens.expires_in)),
             refresh: tokens.refresh_token,
         });
         self.state = AccountState::SignedIn(profile);
@@ -508,9 +546,7 @@ impl Account {
 
 fn end_session(api: &Api, session: Option<Session>) {
     let access = match session {
-        Some(session) if session.expires_at > Instant::now() + EXPIRY_MARGIN => {
-            Some(session.access)
-        }
+        Some(session) if session.expiry.is_current() => Some(session.access),
         session => session
             .map(|session| session.refresh)
             .or_else(|| store::load_refresh_token().ok().flatten())
@@ -540,5 +576,21 @@ fn avatar_size(url: &str) -> String {
         format!("{url}{separator}s=64")
     } else {
         url.to_owned()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_token_expires_during_sleep() {
+        let hour = Duration::from_secs(60 * 60);
+        let expiry = Expiry::after(hour);
+        let (monotonic, wall) = (Instant::now(), SystemTime::now());
+
+        assert!(expiry.is_current_at(monotonic, wall));
+        assert!(!expiry.is_current_at(monotonic, wall + 2 * hour));
+        assert!(!expiry.is_current_at(monotonic + 2 * hour, wall));
     }
 }

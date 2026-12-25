@@ -8,7 +8,7 @@ use std::{
     time::Instant,
 };
 
-use account::Account;
+use account::{Account, AccountError};
 use client::{HostInfo, Hosts};
 use futures::{
     FutureExt, StreamExt,
@@ -442,14 +442,14 @@ impl Devices {
         };
 
         let tokens = cx.spawn(async move |_, cx| {
-            while let Some(reply) = tokens_rx.next().await {
-                let token =
-                    cx.update(|cx| Account::global(cx).update(cx, |a, cx| a.access_token(cx)));
-                let token = token.await.map_err(|error| match error.is_temporary() {
-                    true => TokenError::Unavailable,
-                    false => TokenError::SignedOut,
+            while let Some(TokenRequest { rejected, reply }) = tokens_rx.next().await {
+                let token = cx.update(|cx| {
+                    Account::global(cx).update(cx, |account, cx| match rejected {
+                        Some(rejected) => account.replace_token(&rejected, cx),
+                        None => account.access_token(cx),
+                    })
                 });
-                let _ = reply.send(token);
+                let _ = reply.send(token.await.map_err(token_error));
             }
         });
         let mut state = link.state();
@@ -592,7 +592,7 @@ fn relay_url(server: &str) -> String {
 }
 
 fn log_failure(
-    task: Task<Result<(), account::AccountError>>,
+    task: Task<Result<(), AccountError>>,
     what: &'static str,
     cx: &mut Context<Devices>,
 ) {
@@ -605,25 +605,48 @@ fn log_failure(
 }
 
 // The link asks for a token from its own thread; the account lives on GPUI's.
-struct AccountTokens(fmpsc::UnboundedSender<oneshot::Sender<Result<String, TokenError>>>);
+struct AccountTokens(fmpsc::UnboundedSender<TokenRequest>);
+
+struct TokenRequest {
+    rejected: Option<String>,
+    reply: oneshot::Sender<Result<String, TokenError>>,
+}
+
+fn token_error(error: AccountError) -> TokenError {
+    match error.is_temporary() {
+        true => TokenError::Unavailable,
+        false => TokenError::SignedOut,
+    }
+}
 
 impl remote::TokenSource for AccountTokens {
-    fn token(&self) -> BoxFuture<'static, Result<String, TokenError>> {
+    fn token(&self, rejected: Option<String>) -> BoxFuture<'static, Result<String, TokenError>> {
         let (reply, answer) = oneshot::channel();
-        let sent = self.0.unbounded_send(reply).is_ok();
-        async move {
-            if !sent {
-                return Err(TokenError::SignedOut);
-            }
-            answer.await.unwrap_or(Err(TokenError::SignedOut))
-        }
-        .boxed()
+        // Not sent, the reply is dropped and the answer with it.
+        let _ = self.0.unbounded_send(TokenRequest { rejected, reply });
+        async move { answer.await.unwrap_or(Err(TokenError::SignedOut)) }.boxed()
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn being_offline_isnt_being_signed_out() {
+        let offline = AccountError::Network {
+            server: "https://api.kune.codes".into(),
+            reason: "dns".into(),
+        };
+        assert_eq!(token_error(offline), TokenError::Unavailable);
+        assert_eq!(
+            token_error(AccountError::Rejected {
+                code: Some("invalid_grant".into()),
+                message: "ended".into(),
+            }),
+            TokenError::SignedOut
+        );
+    }
 
     #[test]
     fn hosts_are_tried_again_when_they_may_be_reachable() {

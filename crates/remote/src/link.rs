@@ -48,8 +48,8 @@ pub struct Connection {
 }
 
 pub trait TokenSource: Send + Sync + 'static {
-    // A current access token.
-    fn token(&self) -> BoxFuture<'static, Result<String, TokenError>>;
+    // A current access token, and not `rejected`, the last one the relay refused.
+    fn token(&self, rejected: Option<String>) -> BoxFuture<'static, Result<String, TokenError>>;
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -287,13 +287,18 @@ async fn run(
 ) {
     let mut attempt = 0;
     let mut auth_failures = 0;
+    let mut rejected = None;
     loop {
         shared.set_status(LinkStatus::Connecting { attempt });
-        let outcome = match tokens.token().await {
+        let outcome = match tokens.token(rejected.clone()).await {
             Err(TokenError::SignedOut) => Outcome::Stop(LinkStatus::SignedOut),
-            Err(TokenError::Unavailable) => Outcome::Retry(backoff(attempt)),
+            Err(TokenError::Unavailable) => {
+                tracing::debug!("couldn't get an access token for the relay");
+                Outcome::Retry(backoff(attempt))
+            }
             Ok(token) => match socket::connect(&url, &token).await {
                 Err(ConnectError::Unauthorized) => {
+                    rejected = Some(token);
                     auth_failures += 1;
                     if auth_failures >= 2 {
                         Outcome::Stop(LinkStatus::SignedOut)
@@ -327,6 +332,7 @@ async fn run(
                         EndReason::Lost => Outcome::Retry(backoff(attempt)),
                         EndReason::Closed(code) => match code {
                             close::SIGNED_OUT => {
+                                rejected = Some(token);
                                 auth_failures += 1;
                                 if auth_failures >= 2 {
                                     Outcome::Stop(LinkStatus::SignedOut)

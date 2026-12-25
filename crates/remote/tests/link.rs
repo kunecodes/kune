@@ -146,8 +146,46 @@ async fn a_session_that_ended_signs_the_link_out() {
     wait_for(&host.link, |state| state.status == LinkStatus::SignedOut).await;
 
     let (_, fresh) = fake.add_device("a", &pc).await;
-    *host.tokens.0.lock().unwrap() = Ok(fresh);
+    *host.tokens.current.lock().unwrap() = Ok(fresh);
     host.link.reconnect_now();
+    ready(&host.link).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_refused_token_is_replaced() {
+    let fake = Fake::start().await;
+    let pc = Device::new();
+    let (account, token) = fake.add_device("a", &pc).await;
+    let host = start(&fake.url(), account, &pc, token.clone(), None);
+    let first = ready(&host.link).await;
+
+    let (_, fresh) = fake.add_device("a", &pc).await;
+    *host.tokens.next.lock().unwrap() = Some(fresh);
+    fake.relay.forget_token(&token);
+    host.link.reconnect_now();
+    wait_for(&host.link, |state| {
+        assert_ne!(state.status, LinkStatus::SignedOut);
+        state.status == LinkStatus::Ready && state.epoch > first.epoch
+    })
+    .await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_unreachable_account_is_tried_again() {
+    let fake = Fake::start().await;
+    let pc = Device::new();
+    let (account, token) = fake.add_device("a", &pc).await;
+    let host = start(&fake.url(), account, &pc, token.clone(), None);
+    ready(&host.link).await;
+
+    *host.tokens.current.lock().unwrap() = Err(TokenError::Unavailable);
+    host.link.reconnect_now();
+    wait_for(
+        &host.link,
+        |state| matches!(state.status, LinkStatus::Connecting { attempt } if attempt >= 2),
+    )
+    .await;
+    *host.tokens.current.lock().unwrap() = Ok(token);
     ready(&host.link).await;
 }
 
@@ -157,7 +195,7 @@ async fn signed_out_without_a_token() {
     let pc = Device::new();
     let (account, token) = fake.add_device("a", &pc).await;
     let host = start(&fake.url(), account, &pc, token, None);
-    *host.tokens.0.lock().unwrap() = Err(TokenError::SignedOut);
+    *host.tokens.current.lock().unwrap() = Err(TokenError::SignedOut);
     host.link.reconnect_now();
     wait_for(&host.link, |state| state.status == LinkStatus::SignedOut).await;
 }
@@ -170,14 +208,14 @@ async fn without_a_token_for_now_the_link_keeps_trying() {
     let (account, token) = fake.add_device("a", &pc).await;
     let host = start(&fake.url(), account, &pc, token.clone(), None);
     ready(&host.link).await;
-    *host.tokens.0.lock().unwrap() = Err(TokenError::Unavailable);
+    *host.tokens.current.lock().unwrap() = Err(TokenError::Unavailable);
     fake.relay.close(account, pc.id, 1011);
     wait_for(
         &host.link,
         |state| matches!(state.status, LinkStatus::Connecting { attempt } if attempt >= 2),
     )
     .await;
-    *host.tokens.0.lock().unwrap() = Ok(token);
+    *host.tokens.current.lock().unwrap() = Ok(token);
     ready(&host.link).await;
 }
 
