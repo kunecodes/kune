@@ -134,6 +134,9 @@ struct Shown {
     prepainted: Cell<bool>,
     align: Cell<TextAlign>,
     font_size: Cell<Pixels>,
+    // What its ancestors let show, e.g. of a message cut short: the rest is laid out too, under
+    // what follows.
+    clip: Cell<Bounds<Pixels>>,
 }
 
 impl Segment {
@@ -793,7 +796,7 @@ impl State {
 
     // The text position nearest `position`, as zgx finds it: the shown text closest by
     // rows, then across; on it where it shows, else at its start above it or its end
-    // below it. Text the area clips is entered at its visible edge.
+    // below it. Clipped text is entered at its visible edge.
     fn pos_at(&self, position: Point<Pixels>) -> Option<Pos> {
         let area = self.bounds?;
         let distance = |at: Pixels, start: Pixels, end: Pixels| {
@@ -807,7 +810,8 @@ impl State {
         };
         let mut best: Option<(&Segment, Bounds<Pixels>, (f32, f32))> = None;
         for segment in self.segments.iter().filter(|s| s.shown.prepainted.get()) {
-            let visible = segment.layout.bounds().intersect(&area);
+            let visible = segment.shown.clip.get().intersect(&area);
+            let visible = segment.layout.bounds().intersect(&visible);
             if visible.size.width <= px(0.) || visible.size.height <= px(0.) {
                 continue;
             }
@@ -1192,6 +1196,7 @@ impl SelectableText {
                         aligned.align.set(style.text_align);
                         let font_size = style.font_size.to_pixels(window.rem_size());
                         aligned.font_size.set(font_size);
+                        aligned.clip.set(window.content_mask().bounds);
                         window.insert_hitbox(bounds, HitboxBehavior::Normal)
                     },
                     move |_, hitbox, window, cx| {
@@ -1220,8 +1225,10 @@ impl IntoElement for SelectableText {
 
 #[cfg(test)]
 mod tests {
+    use gpui::{Context, Render};
 
     use super::*;
+    use crate::Pill;
 
     fn at(row: usize, offset: usize) -> Pos {
         Pos { row, offset }
@@ -1275,5 +1282,47 @@ mod tests {
         assert_eq!(slice("héllo", 0, 2), "h");
         assert_eq!(slice("abc", 1, usize::MAX), "bc");
         assert_eq!(slice("abc", 5, 9), "");
+    }
+
+    struct CutShort(TextSelection);
+
+    impl Render for CutShort {
+        fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+            let hidden = "hidden\n".repeat(20);
+            let cut = |text: Div| div().flex_none().h(px(40.)).overflow_hidden().child(text);
+            self.0.area("area", cx, |selection| {
+                div()
+                    .w(px(300.))
+                    .line_height(px(20.))
+                    .flex()
+                    .flex_col()
+                    .gap(px(20.))
+                    .child(cut(selection.text(hidden.clone(), [], "\n").into_element()))
+                    .child(cut(selection.text_with_pills(
+                        hidden,
+                        vec![Pill::new(0..6, "hidden", crate::IconName::File)],
+                    )))
+                    .child(selection.text("first", [], "\n"))
+                    .child(selection.text("second", [], "\n"))
+            })
+        }
+    }
+
+    // The cut texts are laid out whole, under "first", "second" and the gaps around them.
+    #[gpui::test]
+    fn text_cut_short_takes_no_presses_past_its_cut(cx: &mut gpui::TestAppContext) {
+        cx.update(|cx| cx.set_global(theme::Theme::dark()));
+        let selection = TextSelection::default();
+        let view = selection.clone();
+        let (_, cx) = cx.add_window_view(|_, _| CutShort(view));
+        let none = gpui::Modifiers::default();
+        for (gap, expected) in [(115., "first\n"), (145., "\n")] {
+            let (from, to) = (point(px(1.), px(165.)), point(px(1.), px(gap)));
+            cx.simulate_mouse_down(from, MouseButton::Left, none);
+            cx.simulate_mouse_move(to, MouseButton::Left, none);
+            let text = cx.update(|_, cx| selection.selected_text(cx));
+            assert_eq!(text.as_deref(), Some(expected), "at {gap}");
+            cx.simulate_mouse_up(to, MouseButton::Left, none);
+        }
     }
 }

@@ -196,6 +196,7 @@ impl Element for InlineText {
         );
         self.inline.bounds.set(bounds);
         self.inline.shaped.replace(Some(shaped));
+        self.shown.clip.set(window.content_mask().bounds);
         self.shown.prepainted.set(true);
         elements
     }

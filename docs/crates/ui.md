@@ -254,7 +254,7 @@ Over a virtual `list`, rows not drawn have no texts, so give it more:
 
 Call sites: `crates/markdown/src/render.rs` (one area, or the caller's), `crates/thread_view/src/thread_view.rs` (the list).
 
-Inside: `Segment` is one text of this frame, `State` the range, `Mode` whether it grows by character, word or line. `begin` and `drag` handle the mouse, `follow_pointer` scrolls, `copy_row` collects the text. A list measures a row and then draws it, so `pass` keeps its texts from counting twice. GPUI's `TextLayout` panics when read before it's laid out, so only segments already prepainted are asked for positions. `selection/inline.rs` lays out text with pills, `selection/shape.rs` the highlight's rounded shape.
+Inside: `Segment` is one text of this frame, `State` the range, `Mode` whether it grows by character, word or line. `begin` and `drag` handle the mouse, `follow_pointer` scrolls, `copy_row` collects the text. A list measures a row and then draws it, so `pass` keeps its texts from counting twice. GPUI's `TextLayout` panics when read before it's laid out, so only segments already prepainted are asked for positions. A text cut short (a collapsed message) is laid out whole, under what follows it, so `Shown::clip` keeps `pos_at` to the part that shows. `selection/inline.rs` lays out text with pills, `selection/shape.rs` the highlight's rounded shape.
 
 ## Changing things
 
