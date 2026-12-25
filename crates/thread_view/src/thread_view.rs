@@ -2,6 +2,7 @@ use std::{
     borrow::Cow,
     cell::Cell,
     collections::{BTreeMap, HashMap, HashSet},
+    hash::{DefaultHasher, Hash, Hasher},
     mem,
     ops::Range,
     path::PathBuf,
@@ -63,6 +64,7 @@ use crate::{
     drafts::{DraftId, DraftKey, Drafts, Kept, Start},
     goal::{self, Pursuit},
     motion::{self, Heights, Measured, Motion},
+    placeholder::Moment,
     questions::QuestionForm,
     secret::{SECRET_ICON, SecretForm, save_error},
     secret_paste::SecretPaste,
@@ -82,7 +84,6 @@ const MENU_GAP: Pixels = px(8.);
 // between one call ending and the next starting would otherwise blink it in and out.
 const IDLE: Duration = Duration::from_secs(2);
 // How often writing on keeps the agent started early waiting; the host ends it after 5 minutes.
-const PLACEHOLDER: &str = "Ask anything";
 const PREPARE_AGAIN: Duration = Duration::from_secs(60);
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
@@ -571,6 +572,10 @@ pub struct ThreadView {
     echo: Option<Echo>,
     // The placeholder and the keys after it, as the composer has them.
     prompting: (SharedString, Option<SharedString>),
+    // Which of the moment's lines the placeholder is. Starts from the draft's or thread's ID, so
+    // chats differ, and goes on to the next whenever the moment changes.
+    moment: Moment,
+    line_pick: usize,
     // The turn whose suggestion the user dismissed, or answered with a message of their own.
     dismissed_suggestion: Option<TurnId>,
     // The cache expiry that compacting was last offered for, once answered or written past.
@@ -724,7 +729,6 @@ impl ThreadView {
                 .start_trigger('/')
                 .bordered(false)
                 .filled(false)
-                .placeholder(PLACEHOLDER)
         });
 
         let menu = cx.new(|cx| ComposerMenu::new(composer.clone(), window, cx));
@@ -793,6 +797,13 @@ impl ThreadView {
             ),
         ];
 
+        let mut hasher = DefaultHasher::new();
+        match &mode {
+            Mode::Draft(draft) => draft.id.hash(&mut hasher),
+            Mode::Thread(opened) => opened.thread_id.hash(&mut hasher),
+        }
+        let line_pick = hasher.finish() as usize;
+
         Self {
             client,
             mode,
@@ -853,7 +864,9 @@ impl ThreadView {
             viewer: None,
             fresh: false,
             echo: None,
-            prompting: (PLACEHOLDER.into(), None),
+            prompting: (SharedString::default(), None),
+            moment: Moment::New,
+            line_pick,
             dismissed_suggestion: None,
             dismissed_compaction: None,
             goal_open: false,
@@ -1896,14 +1909,49 @@ impl ThreadView {
         }
     }
 
+    fn moment(&self, cx: &App) -> Moment {
+        // On its way: what comes next isn't known yet.
+        if self.sending {
+            return self.moment;
+        }
+        if self.follows_up(cx) {
+            return match cx.settings().follow_up {
+                FollowUp::Steer if self.queue.is_empty() => Moment::Steer,
+                FollowUp::Interrupt if self.agent_working(cx) => Moment::Interrupt,
+                _ => Moment::Queue,
+            };
+        }
+        let Some(store) = self.store() else {
+            return match self.source(cx) {
+                Some(_) => Moment::Reply,
+                None => Moment::New,
+            };
+        };
+        let store = store.read(cx);
+        let stopped = (store.last_finished_turn())
+            .is_some_and(|turn| store.interrupted_turns().contains(&turn));
+        match stopped {
+            true => Moment::Stopped,
+            false => Moment::Reply,
+        }
+    }
+
     // Before the composer's shape is worked out, which depends on it.
     fn sync_placeholder(&mut self, cx: &mut Context<Self>) {
+        let moment = self.moment(cx);
+        if self.moment != moment {
+            self.moment = moment;
+            self.line_pick = self.line_pick.wrapping_add(1);
+        }
         let prompting = match self.suggestion(cx) {
             Some(suggestion) => (
                 suggestion.text.clone().into(),
                 keymap::keys_for(&AcceptSuggestion, cx),
             ),
-            None => (PLACEHOLDER.into(), None),
+            None => {
+                let line = (self.moment).line(self.line_pick, |sigil| self.opens_menu(sigil, cx));
+                (line.into(), None)
+            }
         };
         if self.prompting == prompting {
             return;
@@ -3968,15 +4016,33 @@ impl ThreadView {
         }
     }
 
-    fn slash_commands(&self, cx: &App) -> Vec<SlashCommand> {
+    // Whether `open_menu` has something to show for it.
+    fn opens_menu(&self, trigger: char, cx: &App) -> bool {
+        match trigger {
+            '@' => self.files(cx).is_some(),
+            '/' => !self.slash_commands(cx).is_empty(),
+            '$' => {
+                let host = self.host_store.read(cx);
+                (self.harness_id(cx))
+                    .and_then(|harness| host.harness(&harness))
+                    .is_some_and(|harness| harness.skills)
+            }
+            _ => false,
+        }
+    }
+
+    fn harness_id(&self, cx: &App) -> Option<HarnessId> {
         let host = self.host_store.read(cx);
-        let harness = match &self.mode {
+        match &self.mode {
             Mode::Draft(draft) => Some(Self::draft_harness(draft, host, cx)),
             Mode::Thread(opened) => {
                 (host.thread(opened.thread_id)).map(|thread| thread.harness.clone())
             }
-        };
-        harness.map_or_else(Vec::new, |harness| {
+        }
+    }
+
+    fn slash_commands(&self, cx: &App) -> Vec<SlashCommand> {
+        (self.harness_id(cx)).map_or_else(Vec::new, |harness| {
             commands::commands(&harness, !self.blocks.is_empty())
         })
     }

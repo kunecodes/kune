@@ -23,6 +23,7 @@ Composer:
 
 - `composer.rs`: the box. `Shape` morphs between one row and two; `send_button`, `attach_button`, and the `measure_*` helpers.
 - `composer_menu.rs`: `ComposerMenu`, the list for `@`, `/` and `$`.
+- `placeholder.rs`: the composer's placeholder lines by `Moment` (new chat, reply, stopped, and one per `FollowUp`). A line with a sigil in it is a tip, shown only if `opens_menu` says its menu opens.
 - `commands.rs`: the slash commands per harness (`SlashCommand`, `commands`, `leading`, `leading_for`), and `clears_goal`.
 - `attachments.rs`: `Pending` files, their `Preview` (an image, or a text file's first lines from `snippet`), `Thumbnails`, and how files and images draw, in the composer (`composer_strip`) and in messages (`message_attachments`). Both draw files as a `file_card`.
 - `access.rs`: the access trigger. `context.rs`: the context meter, a ring with its percentage if `show_context_percentage` is on. `updates.rs`: checking for and offering harness updates on the start screen.
@@ -52,7 +53,7 @@ In file order, roughly:
 - **Folds and diffs:** `toggle`, `settle`, `shows`, `make_diffs`, `show_whole_diff`, `worked_motion`.
 - **Status, hover, copy:** `update_turn_status`, `hover_row`, `message_key`, `mark_copied`.
 - **State checks:** `turn_running`, `agent_working`, `follows_up`, `has_draft`, `can_send`; further down `loading` and `starting`, whether the start screen shows.
-- **Suggested prompt:** `suggestion`, `take_suggestion`, `dismiss_suggestion`, `sync_placeholder`.
+- **Suggested prompt and placeholder:** `suggestion`, `take_suggestion`, `dismiss_suggestion`, `moment`, `sync_placeholder`.
 - **Sending:** `take_outgoing`, `send`, `try_send`, `show_echo`, `sync_echo`, `drop_echo`, `become_thread`, `send_unseen`, `sent`, `failed`, `restore`, `confirm_sent`, `retry`, `take_back`; `continue_elsewhere`; `prepare` starts the agent early.
 - **Queue:** `enqueue`, `drain_queue`, `steer_queued`, `remove_queued`, `message_rows`, `message_item`.
 - **Background work:** `background_item`, `toggle_background`, `stop_background`.
@@ -63,7 +64,7 @@ In file order, roughly:
 - **Stopping:** `interrupt`, `stop_turn`, `unanswered`, `sync_taken_back`, `put_back`, `interrupt_turn`, `stop_session`.
 - **Saved drafts:** `draft_key`, `keep_draft`, `drop_draft`, `clear_draft`, `write_draft`, `load_draft`, `load_previews`.
 - **Approvals:** `answer`, `name_secret`, `submit_secret`, `send_answer`, `sync_children`, `shown_approval`, `answer_shown`, the question steps (`pick_option`, `next_question`…), `approval_card`.
-- **Menu and config:** `open_menu`, `slash_commands`, `list_skills`; `harness_config`, `access_trigger`, `cycle_access`, `model_picker`, `pick_model`, `set_config`, `configure`.
+- **Menu and config:** `open_menu`, `opens_menu`, `harness_id`, `slash_commands`, `list_skills`; `harness_config`, `access_trigger`, `cycle_access`, `model_picker`, `pick_model`, `set_config`, `configure`.
 - **Rendering:** `row_text`, `markdown_text`, `render_row`, `header`, `timeline`, `start_screen`, `connection_banner`, `composer_card`, `shelf`, `shelf_rows`, `source_row`, `source_item`, `usage_row`, `usage_item`, `composer_footer`, `composer_box`, `render`.
 - **Free functions:** `file_pill`, `auto_title`, `generate_title`, `text_generation_model`.
 

@@ -14,6 +14,7 @@ mod diagrams;
 mod drafts;
 mod goal;
 mod motion;
+mod placeholder;
 mod questions;
 mod secret;
 mod secret_paste;
