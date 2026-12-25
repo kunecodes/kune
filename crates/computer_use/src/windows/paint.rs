@@ -1,8 +1,8 @@
-use std::{f32::consts::PI, sync::OnceLock, time::Duration};
+use std::{sync::OnceLock, time::Duration};
 
 use tiny_skia::{
-    ColorU8, FillRule, FilterQuality, IntSize, LineJoin, Paint, Path, PathBuilder, Pattern, Pixmap,
-    Rect, SpreadMode, Stroke, StrokeDash, Transform,
+    Color, FillRule, FilterQuality, GradientStop, IntSize, LineJoin, LinearGradient, Mask, Paint,
+    Path, PathBuilder, Pattern, Pixmap, PixmapPaint, Point, Rect, SpreadMode, Stroke, Transform,
 };
 use windows::{
     Win32::{
@@ -20,66 +20,66 @@ use windows::{
 
 use crate::{CursorStyle, Look};
 
-/// How far the card may trail behind.
-pub(super) const LEASH: f32 = 16.0;
 pub(super) const PRESS: Duration = Duration::from_millis(420);
+/// On every side of the tip: the pointer and a click's ring fit in it.
+const ROOM: f32 = 24.0;
 
 const FONT: &[u8] = include_bytes!("../../../../assets/fonts/Geist-Medium.ttf");
 const FONT_SIZE: f32 = 12.0;
-const MAX_LABEL: usize = 32;
-
-/// Around the tip, for a click's ring.
-const ROOM: f32 = 24.0;
-const CARD_AT: (f32, f32) = (14.0, 18.0);
-/// The card's height, and its width without the name.
-const CARD: f32 = 26.0;
-const CARD_RADIUS: f32 = 9.0;
-const NAME_PADDING: f32 = 9.0;
+const CARD_AT: (f32, f32) = (14.0, 19.0);
+const CARD_HEIGHT: f32 = 24.0;
+const CARD_RADIUS: f32 = 8.0;
+const CARD_PADDING: f32 = 9.0;
 /// How far the card's shadow spreads, and how much lower than the card it is.
 const SHADOW: (f32, f32) = (12.0, 4.0);
 const SHADOW_LAYERS: usize = 10;
+/// Half of the light's width.
+const LIGHT: f32 = 34.0;
 
-// The mark's centre line, in the units of `assets/logo/logo.svg`, as in `ui`'s `mark_spinner.rs`.
-const MARK_SIZE: f32 = 15.0 / 396.0;
-const MARK_CENTER: f32 = 256.0;
-const MARK_STROKE: f32 = 60.0;
-const MARK_LENGTH: f32 = 2.0 * 124.0 + 2.0 * PI * 84.0 + 24.0;
-const TRACK_OPACITY: f32 = 0.16;
+/// A title's text at one scale.
+pub(super) struct Words(Mask);
 
-/// An agent's cursor at one scale: a pointer, and a card with the Kune mark and the agent's name.
+impl Words {
+    pub fn new(text: &str, scale: f32) -> Option<Self> {
+        draw_text(text, FONT_SIZE * scale).map(Self)
+    }
+
+    pub fn width(&self) -> f32 {
+        self.0.width() as f32
+    }
+}
+
+/// How the card looks in one frame. Lengths are in pixels.
+pub(super) struct CardPose<'a> {
+    /// From its place beside the pointer.
+    pub offset: (f32, f32),
+    pub width: f32,
+    /// From 0 to 1, and a little over as it springs.
+    pub open: f32,
+    pub words: Vec<Shown<'a>>,
+}
+
+pub(super) struct Shown<'a> {
+    pub words: &'a Words,
+    pub shift: f32,
+    pub opacity: f32,
+    /// Where the light passing over it is, from its left edge.
+    pub light: Option<f32>,
+}
+
+/// An agent's cursor at one scale.
 pub(super) struct Sprite {
     color: [u8; 3],
     look: Look,
     scale: f32,
-    name: Option<Pixmap>,
-}
-
-/// What of a cursor moves.
-pub(super) struct Pose {
-    /// How far the card is from its place, in pixels.
-    pub card: (f32, f32),
-    /// How much of the name is out, from 0 to 1.
-    pub name: f32,
-    /// How far the mark is in drawing itself, from 0 to 1. Whole without.
-    pub mark: Option<f32>,
-    /// Since the last click.
-    pub pressed: Option<Duration>,
 }
 
 impl Sprite {
     pub fn new(style: &CursorStyle, scale: f32) -> Self {
-        let label = style.label.trim();
-        let label = match label.char_indices().nth(MAX_LABEL) {
-            Some((end, _)) => format!("{}…", label[..end].trim_end()),
-            None => label.to_string(),
-        };
         Self {
             color: style.color,
             look: style.look,
             scale,
-            name: (!label.is_empty())
-                .then(|| draw_text(&label, FONT_SIZE * scale, style.look.text))
-                .flatten(),
         }
     }
 
@@ -88,114 +88,157 @@ impl Sprite {
         (ROOM * self.scale).round() as i32
     }
 
-    fn name_width(&self) -> f32 {
-        (self.name.as_ref()).map_or(0.0, |name| name.width() as f32 + NAME_PADDING * self.scale)
-    }
-
-    pub fn frame(&self, pose: &Pose) -> Option<Pixmap> {
-        let least = ROOM + LEASH + CARD + SHADOW.0;
-        let width = (least + CARD_AT.0) * self.scale + self.name_width();
-        let height = (least + CARD_AT.1 + SHADOW.1) * self.scale;
-        let mut frame = Pixmap::new(width.ceil() as u32, height.ceil() as u32)?;
-        self.draw_card(&mut frame, pose)?;
-        if let Some(pressed) = pose.pressed {
+    /// `pressed` is the time since the last click.
+    pub fn frame(&self, pressed: Option<Duration>, card: Option<&CardPose>) -> Option<Pixmap> {
+        let side = 2.0 * self.tip() as f32;
+        let mut size = (side, side);
+        if let Some(card) = card {
+            // More than it takes, since the card grows a little too far as it opens.
+            let around = (ROOM + SHADOW.0 + SHADOW.1 + 4.0) * self.scale;
+            let right = around + CARD_AT.0 * self.scale + card.offset.0 + card.width * 1.1;
+            let height = CARD_AT.1 + CARD_HEIGHT * 1.1;
+            let bottom = around + height * self.scale + card.offset.1;
+            size = (side.max(right), side.max(bottom));
+        }
+        let mut frame = Pixmap::new(size.0.ceil() as u32, size.1.ceil() as u32)?;
+        if let Some(card) = card {
+            self.draw_card(&mut frame, card)?;
+        }
+        if let Some(pressed) = pressed {
             self.draw_ring(&mut frame, pressed);
         }
-        self.draw_pointer(&mut frame, pose.pressed)?;
+        self.draw_pointer(&mut frame, pressed)?;
         Some(frame)
     }
 
-    fn draw_card(&self, frame: &mut Pixmap, pose: &Pose) -> Option<()> {
+    fn draw_card(&self, frame: &mut Pixmap, pose: &CardPose) -> Option<()> {
         let scale = self.scale;
-        // On whole pixels, or the text and the border would blur.
-        let x = (self.tip() as f32 + CARD_AT.0 * scale + pose.card.0).round();
-        let y = (self.tip() as f32 + CARD_AT.1 * scale + pose.card.1).round();
-        let height = (CARD * scale).round();
-        let out = (self.name_width() * pose.name.clamp(0.0, 1.0)).round();
-        let width = height + out;
-        let radius = CARD_RADIUS * scale;
+        let around = (SHADOW.0 * scale).ceil();
+        let lower = (SHADOW.1 * scale).round();
+        let (width, height) = (pose.width.round(), (CARD_HEIGHT * scale).round());
+        let mut card = Pixmap::new(
+            (width + 2.0 * around) as u32,
+            (height + 2.0 * around + lower) as u32,
+        )?;
         let still = Transform::identity();
-
+        let radius = CARD_RADIUS * scale;
+        let shape = |grow: f32| {
+            rounded(
+                around - grow,
+                around - grow,
+                width + 2.0 * grow,
+                height + 2.0 * grow,
+                radius + grow,
+            )
+        };
         for layer in 0..SHADOW_LAYERS {
             let grow = SHADOW.0 * scale * (1.0 - layer as f32 / SHADOW_LAYERS as f32);
             // Denser closer to the card, like a blurred shadow.
             let opacity = 0.22 * (2 * layer + 1) as f32 / SHADOW_LAYERS.pow(2) as f32;
-            let shape = rounded(
-                x - grow,
-                y - grow,
-                width + 2.0 * grow,
-                height + 2.0 * grow,
-                radius + grow,
-            )?;
-            let below = Transform::from_translate(0.0, SHADOW.1 * scale);
-            frame.fill_path(
-                &shape,
+            let below = Transform::from_translate(0.0, lower);
+            card.fill_path(
+                &shape(grow)?,
                 &solid([0; 3], opacity),
                 FillRule::Winding,
                 below,
                 None,
             );
         }
-        let line = scale.round().max(1.0);
-        let outer = rounded(x, y, width, height, radius)?;
-        let inner = rounded(
-            x + line,
-            y + line,
+        let line = border_width(scale);
+        let (border, fill) = (solid(self.look.border, 1.0), solid(self.look.card, 1.0));
+        card.fill_path(&shape(0.0)?, &border, FillRule::Winding, still, None);
+        card.fill_path(&shape(-line)?, &fill, FillRule::Winding, still, None);
+
+        let inside = Rect::from_xywh(
+            around + line,
+            around + line,
             width - 2.0 * line,
             height - 2.0 * line,
-            radius - line,
         )?;
-        let (border, card) = (solid(self.look.border, 1.0), solid(self.look.card, 1.0));
-        frame.fill_path(&outer, &border, FillRule::Winding, still, None);
-        frame.fill_path(&inner, &card, FillRule::Winding, still, None);
-
-        self.draw_mark(frame, (x + height / 2.0, y + height / 2.0), pose.mark)?;
-
-        let shown = out - line;
-        if let (Some(name), true) = (&self.name, shown >= 1.0) {
-            let top = y + ((height - name.height() as f32) / 2.0).round();
-            let paint = Paint {
-                shader: Pattern::new(
-                    name.as_ref(),
-                    SpreadMode::Pad,
-                    FilterQuality::Nearest,
-                    1.0,
-                    Transform::from_translate(x + height, top),
-                ),
-                ..Paint::default()
-            };
-            let area = Rect::from_xywh(
-                x + height,
-                top,
-                shown.min(name.width() as f32),
-                name.height() as f32,
-            )?;
-            frame.fill_rect(area, &paint, still, None);
+        for shown in &pose.words {
+            self.draw_words(&mut card, shown, inside, height);
         }
+
+        // On whole pixels once open, or the text and the border would blur.
+        let at = |place: f32, offset: f32| (self.tip() as f32 + place * scale + offset).round();
+        let (x, y) = (at(CARD_AT.0, pose.offset.0), at(CARD_AT.1, pose.offset.1));
+        let resting = (pose.open - 1.0).abs() < 0.004;
+        let grown = if resting { 1.0 } else { 0.6 + 0.4 * pose.open };
+        // It grows out of the pointer.
+        let from = around - 4.0 * scale;
+        let place = Transform::from_translate(-from, -from)
+            .post_scale(grown, grown)
+            .post_translate(x - around + from, y - around + from);
+        let paint = PixmapPaint {
+            opacity: (pose.open * 1.5).clamp(0.0, 1.0),
+            quality: if resting {
+                FilterQuality::Nearest
+            } else {
+                FilterQuality::Bilinear
+            },
+            ..PixmapPaint::default()
+        };
+        frame.draw_pixmap(0, 0, card.as_ref(), &paint, place, None);
         Some(())
     }
 
-    fn draw_mark(&self, frame: &mut Pixmap, center: (f32, f32), round: Option<f32>) -> Option<()> {
-        let mark = mark()?;
-        let place = Transform::from_translate(-MARK_CENTER, -MARK_CENTER)
-            .post_scale(MARK_SIZE * self.scale, MARK_SIZE * self.scale)
-            .post_translate(center.0, center.1);
-        let whole = Stroke {
-            width: MARK_STROKE,
-            ..Stroke::default()
+    /// Only the part of it that's `inside` the card.
+    fn draw_words(
+        &self,
+        card: &mut Pixmap,
+        shown: &Shown,
+        inside: Rect,
+        height: f32,
+    ) -> Option<()> {
+        let mask = &shown.words.0;
+        let mut words = Pixmap::new(mask.width(), mask.height())?;
+        let color = |[r, g, b]: [u8; 3]| Color::from_rgba8(r, g, b, 255);
+        match shown.light {
+            None => words.fill(color(self.look.text)),
+            Some(light) => {
+                let (muted, half) = (color(self.look.muted), LIGHT * self.scale);
+                let shader = LinearGradient::new(
+                    Point::from_xy(light - half, 0.0),
+                    Point::from_xy(light + half, 0.0),
+                    vec![
+                        GradientStop::new(0.0, muted),
+                        GradientStop::new(0.5, color(self.look.text)),
+                        GradientStop::new(1.0, muted),
+                    ],
+                    SpreadMode::Pad,
+                    Transform::identity(),
+                )?;
+                let paint = Paint {
+                    shader,
+                    ..Paint::default()
+                };
+                let all = Rect::from_xywh(0.0, 0.0, mask.width() as f32, mask.height() as f32)?;
+                words.fill_rect(all, &paint, Transform::identity(), None);
+            }
+        }
+        words.apply_mask(mask);
+
+        let border = border_width(self.scale);
+        let x = inside.x() - border + (CARD_PADDING * self.scale).round();
+        let middle = inside.y() - border + (height - mask.height() as f32) / 2.0;
+        let y = (middle + shown.shift).round();
+        let area = Rect::from_xywh(x, y, mask.width() as f32, mask.height() as f32)?;
+        let paint = Paint {
+            shader: Pattern::new(
+                words.as_ref(),
+                SpreadMode::Pad,
+                FilterQuality::Nearest,
+                shown.opacity,
+                Transform::from_translate(x, y),
+            ),
+            ..Paint::default()
         };
-        let Some(round) = round else {
-            frame.stroke_path(&mark, &solid(self.color, 1.0), &whole, place, None);
-            return Some(());
-        };
-        let track = solid(self.color, TRACK_OPACITY);
-        frame.stroke_path(&mark, &track, &whole, place, None);
-        let (dashes, opacity) = strokes(round);
-        let drawn = Stroke {
-            dash: StrokeDash::new(dashes.map(|part| part * MARK_LENGTH).to_vec(), 0.0),
-            ..whole
-        };
-        frame.stroke_path(&mark, &solid(self.color, opacity), &drawn, place, None);
+        card.fill_rect(
+            area.intersect(&inside)?,
+            &paint,
+            Transform::identity(),
+            None,
+        );
         Some(())
     }
 
@@ -239,40 +282,6 @@ impl Sprite {
     }
 }
 
-/// What to draw of the mark's line, as dashes and gaps in parts of its length, and how opaque:
-/// two strokes grow from the ends, join in the middle and leave the way they came.
-fn strokes(round: f32) -> ([f32; 4], f32) {
-    let ease = |x: f32| {
-        let x = x.clamp(0.0, 1.0);
-        x * x * (3.0 - 2.0 * x)
-    };
-    let drawn = ease(round / 0.42) / 2.0;
-    let gone = ease((round - 0.54) / 0.38) / 2.0;
-    let opacity = ease(round / 0.18) * (1.0 - ease((round - 0.78) / 0.14));
-    let dashes = if drawn >= 0.5 {
-        // One stroke once joined: two would leave a seam in the middle.
-        [0.0, gone, 1.0 - 2.0 * gone, 2.0]
-    } else {
-        [drawn, 1.0 - 2.0 * drawn, drawn, 2.0]
-    };
-    (dashes, opacity)
-}
-
-fn mark() -> Option<Path> {
-    // Of a quarter circle's radius, how far its curve's handles reach.
-    let reach = 84.0 * 0.5523;
-    let mut path = PathBuilder::new();
-    path.move_to(88.0, 144.0);
-    path.line_to(88.0, 268.0);
-    path.cubic_to(88.0, 268.0 + reach, 172.0 - reach, 352.0, 172.0, 352.0);
-    path.cubic_to(172.0 + reach, 352.0, 256.0, 268.0 + reach, 256.0, 268.0);
-    path.line_to(256.0, 244.0);
-    path.cubic_to(256.0, 244.0 - reach, 340.0 - reach, 160.0, 340.0, 160.0);
-    path.cubic_to(340.0 + reach, 160.0, 424.0, 244.0 - reach, 424.0, 244.0);
-    path.line_to(424.0, 368.0);
-    path.finish()
-}
-
 fn pointer() -> Option<Path> {
     let mut path = PathBuilder::new();
     path.move_to(0.6, 0.2);
@@ -311,6 +320,11 @@ fn rounded(x: f32, y: f32, width: f32, height: f32, radius: f32) -> Option<Path>
     path.finish()
 }
 
+/// How wide the card's border is.
+fn border_width(scale: f32) -> f32 {
+    scale.round().max(1.0)
+}
+
 fn solid([r, g, b]: [u8; 3], opacity: f32) -> Paint<'static> {
     let mut paint = Paint {
         anti_alias: true,
@@ -322,7 +336,7 @@ fn solid([r, g, b]: [u8; 3], opacity: f32) -> Paint<'static> {
 
 /// GDI draws no alpha, so the text is drawn white on black and its brightness taken for coverage.
 /// Drawn larger and averaged, since GDI fits small text to whole pixels, which looks rough.
-fn draw_text(text: &str, size: f32, [r, g, b]: [u8; 3]) -> Option<Pixmap> {
+fn draw_text(text: &str, size: f32) -> Option<Mask> {
     const LARGER: i32 = 4;
     static LOADED: OnceLock<()> = OnceLock::new();
     LOADED.get_or_init(|| {
@@ -355,7 +369,7 @@ fn draw_text(text: &str, size: f32, [r, g, b]: [u8; 3]) -> Option<Pixmap> {
         let format = DT_SINGLELINE | DT_NOPREFIX;
         let mut area = RECT::default();
         DrawTextW(dc, &mut text, &mut area, format | DT_CALCRECT);
-        let picture = (|| {
+        let mask = (|| {
             let across = |length: i32| (length + LARGER - 1) / LARGER;
             let small = IntSize::from_wh(across(area.right) as u32, across(area.bottom) as u32)?;
             let width = small.width() as i32 * LARGER;
@@ -381,26 +395,26 @@ fn draw_text(text: &str, size: f32, [r, g, b]: [u8; 3]) -> Option<Pixmap> {
             DrawTextW(dc, &mut text, &mut area, format);
             let _ = GdiFlush();
             let large = std::slice::from_raw_parts(bits.cast::<[u8; 4]>(), (width * height) as _);
-            let mut picture = Pixmap::new(small.width(), small.height())?;
-            let row = small.width() as usize;
             let larger = LARGER as usize;
-            for (at, pixel) in picture.pixels_mut().iter_mut().enumerate() {
-                let (x, y) = (at % row * larger, at / row * larger);
-                let sum: u32 = (y..y + larger)
-                    .flat_map(|y| &large[y * width as usize + x..][..larger])
-                    .map(|pixel| u32::from(pixel[1]))
-                    .sum();
-                let coverage = (sum / (LARGER * LARGER) as u32) as u8;
-                *pixel = ColorU8::from_rgba(r, g, b, coverage).premultiply();
-            }
+            let coverage = (0..(small.height() * small.width()) as usize)
+                .map(|at| {
+                    let row = small.width() as usize;
+                    let (x, y) = (at % row * larger, at / row * larger);
+                    let sum: u32 = (y..y + larger)
+                        .flat_map(|y| &large[y * width as usize + x..][..larger])
+                        .map(|pixel| u32::from(pixel[1]))
+                        .sum();
+                    (sum / (LARGER * LARGER) as u32) as u8
+                })
+                .collect();
             SelectObject(dc, old_bitmap);
             let _ = DeleteObject(bitmap.into());
-            Some(picture)
+            Mask::from_vec(coverage, small)
         })();
         SelectObject(dc, old_font);
         let _ = DeleteObject(font.into());
         let _ = DeleteDC(dc);
-        picture
+        mask
     }
 }
 
@@ -408,16 +422,8 @@ fn draw_text(text: &str, size: f32, [r, g, b]: [u8; 3]) -> Option<Pixmap> {
 mod tests {
     use super::*;
 
-    const REST: Pose = Pose {
-        card: (0.0, 0.0),
-        name: 1.0,
-        mark: None,
-        pressed: None,
-    };
-
-    fn sprite(label: &str, scale: f32) -> Sprite {
+    fn sprite(scale: f32) -> Sprite {
         let style = CursorStyle {
-            label: label.into(),
             color: [90, 120, 255],
             look: Look::DARK,
         };
@@ -425,71 +431,85 @@ mod tests {
     }
 
     #[test]
-    fn a_label_makes_room_for_itself() {
-        let width = |label, scale| sprite(label, scale).frame(&REST).unwrap().width();
-        let named = width("Fix the login page", 1.0);
-        assert!(named > width("", 1.0) + 60);
-        assert!(width("Fix the login page", 2.0) > named * 3 / 2);
-        let long = "Fix the login page and everything else that is broken";
-        assert!(width(long, 1.0) < 2 * named + 60);
-    }
-
-    #[test]
     fn the_tip_is_drawn_and_the_corner_is_not() {
-        let sprite = sprite("Kune", 1.0);
-        let frame = sprite.frame(&REST).unwrap();
+        let sprite = sprite(1.0);
+        let frame = sprite.frame(None, None).unwrap();
         let tip = sprite.tip() as u32;
         assert_eq!(frame.pixel(tip + 4, tip + 4).unwrap().alpha(), 255);
         assert_eq!(frame.pixel(0, 0).unwrap().alpha(), 0);
     }
 
     #[test]
-    fn the_name_tucks_away() {
-        let sprite = sprite("Fix the login page", 1.0);
-        let opaque = |name| {
-            let frame = sprite.frame(&Pose { name, ..REST }).unwrap();
-            let pixels = frame.pixels().iter();
-            pixels.filter(|pixel| pixel.alpha() == 255).count()
-        };
-        assert!(opaque(1.0) > opaque(0.5) + 500);
-        assert!(opaque(0.5) > opaque(0.0) + 500);
+    fn stays_inside_its_picture() {
+        for scale in [1.0, 1.25, 1.5, 2.0] {
+            let sprite = sprite(scale);
+            for pressed in [None, Some(0), Some(90), Some(200), Some(400)] {
+                let frame = sprite
+                    .frame(pressed.map(Duration::from_millis), None)
+                    .unwrap();
+                let last = frame.width() - 1;
+                for at in 0..=last {
+                    for (x, y) in [(at, 0), (at, last), (0, at), (last, at)] {
+                        let alpha = frame.pixel(x, y).unwrap().alpha();
+                        assert_eq!(alpha, 0, "{pressed:?} at {scale} is cut off at {x}, {y}");
+                    }
+                }
+            }
+        }
+    }
+
+    fn pose<'a>(words: &'a Words, offset: (f32, f32), open: f32) -> CardPose<'a> {
+        CardPose {
+            offset,
+            width: words.width() + 27.0,
+            open,
+            words: vec![Shown {
+                words,
+                shift: 0.0,
+                opacity: 1.0,
+                light: None,
+            }],
+        }
     }
 
     #[test]
-    fn stays_inside_its_picture() {
-        let sprite = sprite("Fix the login page", 1.5);
-        let far = LEASH * 1.5;
-        for card in [(far, 0.0), (0.0, far), (-far, 0.0), (0.0, -far)] {
-            let pressed = Some(PRESS / 2);
-            let pose = Pose {
-                card,
-                pressed,
-                ..REST
-            };
-            let frame = sprite.frame(&pose).unwrap();
-            let (right, bottom) = (frame.width() - 1, frame.height() - 1);
-            let edges = (0..=right)
-                .flat_map(|x| [(x, 0), (x, bottom)])
-                .chain((0..=bottom).flat_map(|y| [(0, y), (right, y)]));
-            for (x, y) in edges {
-                let alpha = frame.pixel(x, y).unwrap().alpha();
-                assert!(alpha < 16, "{card:?} is cut off at {x}, {y}: {alpha}");
+    fn a_card_fits_in_its_picture() {
+        let sprite = sprite(1.5);
+        let words = Words::new("Needs your OK", 1.5).unwrap();
+        for offset in [(21.0, 0.0), (0.0, 21.0), (-21.0, 0.0), (0.0, -21.0)] {
+            for open in [0.4, 1.0, 1.08] {
+                let card = pose(&words, offset, open);
+                let frame = sprite.frame(None, Some(&card)).unwrap();
+                let (right, bottom) = (frame.width() - 1, frame.height() - 1);
+                let edges = (0..=right)
+                    .flat_map(|x| [(x, 0), (x, bottom)])
+                    .chain((0..=bottom).flat_map(|y| [(0, y), (right, y)]));
+                for (x, y) in edges {
+                    let alpha = frame.pixel(x, y).unwrap().alpha();
+                    assert!(
+                        alpha < 8,
+                        "{offset:?} {open} is cut off at {x}, {y}: {alpha}"
+                    );
+                }
             }
         }
     }
 
     #[test]
-    fn the_mark_joins_without_a_jump() {
-        let inked = |round| {
-            let ([first, _, second, _], opacity) = strokes(round);
-            (first + second) * opacity
+    fn the_light_brightens_the_text_under_it() {
+        let sprite = sprite(1.0);
+        let words = Words::new("mmmmmmmmmmmmmmmmmmmm", 1.0).unwrap();
+        let brightest = |light: f32, from: f32| {
+            let mut card = pose(&words, (0.0, 0.0), 1.0);
+            card.words[0].light = Some(light);
+            let frame = sprite.frame(None, Some(&card)).unwrap();
+            let left = sprite.tip() as f32 + CARD_AT.0 + CARD_PADDING + from;
+            let area = (0..20).flat_map(|x| (0..CARD_HEIGHT as u32).map(move |y| (x, y)));
+            let top = sprite.tip() as u32 + CARD_AT.1 as u32;
+            area.map(|(x, y)| frame.pixel(left as u32 + x, top + y).unwrap().green())
+                .max()
         };
-        let mut last = inked(0.0);
-        for step in 0..=200 {
-            let now = inked(step as f32 / 200.0);
-            assert!((now - last).abs() < 0.06, "at {step}: {now} after {last}");
-            last = now;
-        }
-        assert!(last < 0.01);
+        assert!(brightest(10.0, 0.0) > brightest(10.0, 100.0));
+        assert!(brightest(110.0, 0.0) < brightest(110.0, 100.0));
     }
 }

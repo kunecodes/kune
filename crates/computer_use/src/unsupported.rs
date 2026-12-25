@@ -1,4 +1,4 @@
-use crate::{Action, CursorStyle, Error, Report, Screenshot, Window};
+use crate::{Action, CursorStyle, Error, Report, Screenshot, Title, Window};
 
 pub(crate) enum Worker {}
 
@@ -20,6 +20,10 @@ impl Worker {
     }
 
     pub fn act(&mut self, _: Vec<Action>) -> Result<Report, Error> {
+        match *self {}
+    }
+
+    pub fn set_title(&self, _: Option<Title>) {
         match *self {}
     }
 }

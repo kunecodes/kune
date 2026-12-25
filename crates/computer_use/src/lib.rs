@@ -18,10 +18,17 @@ use os::Worker;
 
 #[derive(Clone, Debug)]
 pub struct CursorStyle {
-    pub label: String,
     /// The agent's own, to tell it from others.
     pub color: [u8; 3],
     pub look: Look,
+}
+
+/// What a cursor says beside it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Title {
+    pub text: String,
+    /// Whether the agent can't go on until the person does something.
+    pub waiting: bool,
 }
 
 /// The colors all agents' cursors share, from Kune's theme.
@@ -32,6 +39,7 @@ pub struct Look {
     pub card: [u8; 3],
     pub border: [u8; 3],
     pub text: [u8; 3],
+    pub muted: [u8; 3],
 }
 
 impl Look {
@@ -41,6 +49,7 @@ impl Look {
         card: [0x1e, 0x1e, 0x21],
         border: [0x2e, 0x2e, 0x32],
         text: [0xed, 0xed, 0xee],
+        muted: [0x8e, 0x8e, 0x94],
     };
     pub const LIGHT: Self = Self {
         pointer: [0x1b, 0x1b, 0x1f],
@@ -48,6 +57,7 @@ impl Look {
         card: [0xff, 0xff, 0xff],
         border: [0xde, 0xde, 0xe2],
         text: [0x1b, 0x1b, 0x1f],
+        muted: [0x62, 0x62, 0x6a],
     };
 }
 
@@ -154,6 +164,15 @@ impl Agent {
     /// In order, stopping at the first that fails.
     pub fn act(&self, actions: Vec<Action>) -> Result<Report, Error> {
         self.run(move |worker| worker.act(actions))
+    }
+
+    /// Shows a title beside the cursor, or takes it away. The cursor stays while it has one. An
+    /// agent that hasn't moved its cursor yet shows it once it does.
+    pub fn set_title(&self, title: Option<Title>) -> Result<(), Error> {
+        self.run(move |worker| {
+            worker.set_title(title);
+            Ok(())
+        })
     }
 
     fn run<T: Send + 'static>(

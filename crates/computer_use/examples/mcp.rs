@@ -1,11 +1,11 @@
 //! Computer use as an MCP server over stdio, to try the crate with any agent before Kune has
-//! tools for it: `cargo run -p computer_use --example mcp -- <label> <rrggbb> [light]`.
+//! tools for it: `cargo run -p computer_use --example mcp -- <rrggbb> [light]`.
 
 use std::io::{BufRead, Write};
 
 use anyhow::{Context, Result, anyhow, bail};
 use base64::{Engine, prelude::BASE64_STANDARD};
-use computer_use::{Action, Agent, CursorStyle, Direction, Look, Report, Stop};
+use computer_use::{Action, Agent, CursorStyle, Direction, Look, Report, Stop, Title};
 use serde_json::{Value, json};
 
 const INSTRUCTIONS: &str = "See and use the apps on this computer without taking the person's \
@@ -16,12 +16,10 @@ const INSTRUCTIONS: &str = "See and use the apps on this computer without taking
 
 fn main() -> Result<()> {
     let mut args = std::env::args().skip(1);
-    let label = args.next().unwrap_or_else(|| "Agent".into());
     let color = args.next().unwrap_or_else(|| "7fb8f0".into());
     let color = u32::from_str_radix(&color, 16).context("the color should look like 7fb8f0")?;
     let [_, r, g, b] = color.to_be_bytes();
     let agent = Agent::start(CursorStyle {
-        label,
         color: [r, g, b],
         look: match args.next().as_deref() {
             Some("light") => Look::LIGHT,
@@ -94,6 +92,10 @@ fn tools() -> Value {
              changed: ~ for changed elements, + for new, - for gone. Put all the steps you already \
              know in one call, like every key of a sum or every field of a form.",
             json!({ "actions": { "type": "array", "items": action, "minItems": 1 } })),
+        tool("set_title",
+            "Shows a few words beside your cursor, like \"Needs your OK\", or takes them away when \
+             empty. waiting is for when you can't go on until the person does something.",
+            json!({ "text": { "type": "string" }, "waiting": { "type": "boolean" } })),
     ] })
 }
 
@@ -128,6 +130,14 @@ fn call(agent: &Agent, params: &Value) -> Result<Value> {
             let actions = actions.iter().map(action).collect::<Result<Vec<_>>>()?;
             let count = actions.len();
             text(told(count, &agent.act(actions)?))
+        }
+        "set_title" => {
+            let words = args["text"].as_str().context("text is missing")?;
+            agent.set_title((!words.is_empty()).then(|| Title {
+                text: words.into(),
+                waiting: args["waiting"].as_bool().unwrap_or_default(),
+            }))?;
+            text("Done.".into())
         }
         other => bail!("there's no tool called {other}"),
     };

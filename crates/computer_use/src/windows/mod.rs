@@ -3,6 +3,7 @@ mod capture;
 mod cursor;
 mod list;
 mod paint;
+mod title;
 mod tree;
 
 use std::{
@@ -32,7 +33,7 @@ use windows::Win32::{
 use windows::core::HRESULT;
 
 use crate::{
-    Action, CursorStyle, Error, Report, Screenshot, Stop, Window,
+    Action, CursorStyle, Error, Report, Screenshot, Stop, Title, Window,
     motion::Point,
     outline::{Outline, changes, outline, quoted},
 };
@@ -99,6 +100,10 @@ impl Worker {
             next_number: 1,
             _com: com,
         })
+    }
+
+    pub fn set_title(&self, title: Option<Title>) {
+        self.cursor.set_title(title);
     }
 
     pub fn windows(&self) -> Result<Vec<Window>, Error> {
