@@ -18,6 +18,7 @@ use protocol::{
 };
 use tokio::sync::mpsc;
 
+pub(crate) use self::process::ENDED_BY_WINDOWS;
 pub use self::{
     claude_code::ClaudeCode,
     codex::Codex,

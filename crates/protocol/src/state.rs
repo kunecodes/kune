@@ -192,7 +192,7 @@ impl ThreadState {
                     .retain(|a| a.session_id != *session_id);
                 self.background.retain(|t| t.session_id != *session_id);
                 let turn = (self.active_turn).take_if(|turn| turn.session_id == *session_id);
-                if *reason == EndReason::Updated {
+                if matches!(reason, EndReason::Stopped | EndReason::Updated) {
                     self.interrupted_turns.extend(turn.map(|turn| turn.turn_id));
                 }
             }

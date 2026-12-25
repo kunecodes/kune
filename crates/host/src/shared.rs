@@ -10,15 +10,15 @@ use std::{
 };
 
 use protocol::{
-    HarnessId, HarnessInfo, HarnessStatus, Hidden, HostEvent, HostState, NewSession, RunConfig,
-    Thread, ThreadId, ThreadStatus, Timestamp,
+    EndReason, HarnessId, HarnessInfo, HarnessStatus, Hidden, HostEvent, HostState, NewSession,
+    RunConfig, Thread, ThreadId, ThreadStatus, Timestamp,
 };
 use tokio::sync::broadcast;
 
 use crate::{
     HostError, Store, StoreError,
     handoff::{Agent, Inherited},
-    harness::{AutoCompact, Harness},
+    harness::{AutoCompact, ENDED_BY_WINDOWS, Harness},
     providers::ActiveSignIn,
     secrets::Secrets,
     terminals::{Shell, Terminals},
@@ -363,15 +363,26 @@ impl Core {
 // approval is idle now.
 pub(crate) fn set_idle(store: &Store, threads: &mut [Thread]) -> Result<(), StoreError> {
     for thread in threads {
-        if matches!(
-            thread.status,
-            ThreadStatus::Running | ThreadStatus::AwaitingApproval
-        ) {
+        let idle = match thread.status {
+            ThreadStatus::Running | ThreadStatus::AwaitingApproval => true,
+            ThreadStatus::Errored => ended_by_windows(store, thread.id),
+            _ => false,
+        };
+        if idle {
             thread.status = ThreadStatus::Idle;
             store.put_thread(thread)?;
         }
     }
     Ok(())
+}
+
+// Up to 0.1.0-preview.1, a Windows shutdown was stored as a crash.
+fn ended_by_windows(store: &Store, thread_id: ThreadId) -> bool {
+    let Ok(state) = store.thread_state(thread_id) else {
+        return false;
+    };
+    let reason = state.sessions.last().and_then(|s| s.end_reason.as_ref());
+    matches!(reason, Some(EndReason::Crashed { code, .. }) if *code == Some(ENDED_BY_WINDOWS))
 }
 
 #[derive(Clone)]

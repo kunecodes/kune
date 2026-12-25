@@ -124,6 +124,8 @@ If the harness no longer has a conversation it was asked to resume (`HarnessOutp
 
 `Host::shutdown` doesn't end sessions: the runtime drops their tasks and their threads' in any order. `Shared::close` comes first, so an owner that sees its session go (`Shared::is_closing`) stops without recording a crash, and `end_stale_sessions` ends the session at the next start.
 
+When Windows shuts down or signs out, it can end the agents' processes before Kune is told to quit. They exit with `ENDED_BY_WINDOWS`, which `Process::exited` reports as `EndReason::Stopped`, not a crash.
+
 With `take_back`, a turn interrupted before the agent answered is undone: `Owner::withdraw` records `TurnWithdrawn` before the `TurnCompleted`, and `HarnessInput::Forget` takes it out of the agent's conversation.
 
 ### A checkpoint
@@ -262,7 +264,7 @@ Signing out forgets the limits and the samples (`forget`), as the next account's
 - `Shared::with` runs on the blocking pool, since it may touch SQLite. Never hold the lock across an await.
 - Store first, then `emit`: no client may see a change a crash would lose.
 - Rows are protocol types as JSON.
-- No session outlives the host: at start, threads stored as working become idle (`set_idle`), and each owner ends the sessions its log still has open (`end_stale_sessions`).
+- No session outlives the host: at start, threads stored as working become idle (`set_idle`, which also clears errors that older versions stored for a Windows shutdown), and each owner ends the sessions its log still has open (`end_stale_sessions`).
 - `unread` is set when a turn ends, except on threads agents started: those report to their agent. Marking, muting, pinning, hiding and a new config leave `updated_at` alone, or lists would reorder.
 - A hidden project (`HideProject`) and its threads stay in the store but out of `HostState`; `CreateProject` in the same folder brings them back.
 - Retries: a `thread_id` or `message_id` the host already has is answered as done, since the first reply may have been lost.

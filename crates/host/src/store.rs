@@ -314,9 +314,10 @@ fn from_json<T: DeserializeOwned>(json: &str) -> Result<T, StoreError> {
 
 #[cfg(test)]
 mod tests {
-    use protocol::{SessionId, ThreadStatus, TurnId};
+    use protocol::{EndReason, Session, SessionId, ThreadStatus, TurnId};
 
     use super::*;
+    use crate::{harness::ENDED_BY_WINDOWS, shared::set_idle};
 
     fn project(name: &str) -> Project {
         Project {
@@ -447,6 +448,49 @@ mod tests {
             store.thread_state(t.id),
             Err(StoreError::Gap { thread_id, .. }) if thread_id == t.id
         ));
+    }
+
+    #[test]
+    fn only_a_crash_that_was_a_windows_shutdown_becomes_idle() {
+        let store = Store::open_in_memory().unwrap();
+        let p = project("p");
+        store.put_project(&p).unwrap();
+        for (code, expected) in [
+            (ENDED_BY_WINDOWS, ThreadStatus::Idle),
+            (1, ThreadStatus::Errored),
+        ] {
+            let mut t = thread(p.id, "t");
+            t.status = ThreadStatus::Errored;
+            store.put_thread(&t).unwrap();
+            let session_id = SessionId::generate();
+            let events = [
+                ThreadEvent::SessionStarted(Session {
+                    id: session_id,
+                    thread_id: t.id,
+                    harness: HarnessId::CLAUDE_CODE,
+                    harness_session_id: None,
+                    model: None,
+                    picked_model: None,
+                    started_at: Timestamp(1),
+                    ended_at: None,
+                    end_reason: None,
+                }),
+                ThreadEvent::SessionEnded {
+                    session_id,
+                    reason: EndReason::Crashed {
+                        code: Some(code),
+                        message: None,
+                    },
+                    at: Timestamp(2),
+                },
+            ];
+            for (seq, event) in (1..).map(Seq).zip(&events) {
+                store.append_thread_event(t.id, seq, event).unwrap();
+            }
+            let mut threads = [t];
+            set_idle(&store, &mut threads).unwrap();
+            assert_eq!(threads[0].status, expected);
+        }
     }
 
     #[test]

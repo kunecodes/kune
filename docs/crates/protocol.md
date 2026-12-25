@@ -78,7 +78,7 @@ Each gets one `Reply`; the ones without a type below get `Reply::Ok`.
 - `ThreadState::apply` ignores an event it already has and returns a `Gap` when one is missing: resubscribe with `since: state.seq`. An unknown event still moves `seq` on.
 - `apply_delta` drops deltas for items that are finished or not there.
 - `SessionStarted` with another model than the last session's (`Session::is_with`) clears `context`: the new one's is unknown.
-- `SessionEnded` also ends what the session left open: items in progress and running subagents become `Interrupted`, its approvals, background tasks and the active turn go. With `EndReason::Updated` that turn counts as interrupted. The goal stays, since it's part of the harness's conversation; a new session's `SessionStarted` drops it, and the harness reports it again if it's still there.
+- `SessionEnded` also ends what the session left open: items in progress and running subagents become `Interrupted`, its approvals, background tasks and the active turn go. With `EndReason::Stopped` or `Updated` that turn counts as interrupted. The goal stays, since it's part of the harness's conversation; a new session's `SessionStarted` drops it, and the harness reports it again if it's still there.
 - `TurnChanged` goes in `changes`, by its turn. `TurnWithdrawn` removes the turn's items. `TurnCompleted` adds its usage and remembers interrupted turns.
 - A suggested prompt is ignored while a turn runs, and the next turn clears it.
 - A subagent is named by the `call` that started it. Its items live in its `SubagentState`, never among the thread's. `all_items` goes over both.

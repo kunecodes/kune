@@ -190,6 +190,7 @@ fn ending_a_session_drops_its_pending_approvals_and_turn() {
         .unwrap();
     assert!(state.pending_approvals.is_empty());
     assert_eq!(state.active_turn, None);
+    assert_eq!(state.interrupted_turns.len(), 1);
     assert_eq!(state.sessions[0].end_reason, Some(EndReason::Stopped));
 }
 

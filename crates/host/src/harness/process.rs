@@ -22,6 +22,9 @@ use crate::harness::{HarnessInput, HarnessOutput, SessionIo};
 const STOP_GRACE: Duration = Duration::from_secs(2);
 const STDERR_FLUSH: Duration = Duration::from_secs(1);
 const STDERR_TAIL_LINES: usize = 20;
+// `DBG_TERMINATE_PROCESS`: Windows ended it to shut down or sign out, often before Kune is told
+// to quit.
+pub(crate) const ENDED_BY_WINDOWS: i32 = 0x4001_0004;
 
 // What a protocol wants done: lines for the CLI's stdin, outputs for the host, and `crash`
 // to end the session (the CLI is killed and the session ends as crashed with this message).
@@ -221,6 +224,7 @@ impl<P: Protocol> Process<P> {
         let _ = tokio::time::timeout(STDERR_FLUSH, &mut self.stderr).await;
         match status {
             Ok(status) if status.success() => EndReason::Completed,
+            Ok(status) if status.code() == Some(ENDED_BY_WINDOWS) => EndReason::Stopped,
             Ok(status) => EndReason::Crashed {
                 code: status.code(),
                 message: Some(self.crash_message(status)),

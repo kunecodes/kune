@@ -134,6 +134,7 @@ const ACCOUNT: &str = r#"{
 //   the end
 // - `exit`: exits at once
 // - `crash`: reads a line, prints two lines to stderr, exits with 3
+// - `shutdown`: exits as if Windows ended it to shut down
 // - `hang`: ignores stdin for 30 s
 // - anything else: reads (and logs) stdin to the end
 fn fake_claude(args: &[String]) -> ExitCode {
@@ -177,6 +178,7 @@ fn fake_claude(args: &[String]) -> ExitCode {
             eprintln!("boom");
             return ExitCode::from(3);
         }
+        "shutdown" => std::process::exit(0x4001_0004),
         "hang" => std::thread::sleep(Duration::from_secs(30)),
         _ => lines
             .map_while(Result::ok)
@@ -422,6 +424,18 @@ async fn reports_its_version_and_exits_completed_or_crashed() {
             message: Some("first\nboom".into())
         }))
     );
+
+    // Elsewhere an exit code is a single byte.
+    if cfg!(windows) {
+        let dir = tempfile::tempdir().unwrap();
+        behave(dir.path(), "shutdown");
+        let mut session = claude.start(options(dir.path())).unwrap();
+        let outputs = until(&mut session.output, exited).await;
+        assert_eq!(
+            outputs.last(),
+            Some(&HarnessOutput::Exited(EndReason::Stopped))
+        );
+    }
 }
 
 async fn stopping_kills_a_session_that_ignores_stdin() {
