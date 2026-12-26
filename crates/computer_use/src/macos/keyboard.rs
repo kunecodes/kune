@@ -116,13 +116,20 @@ impl Keyboard {
         self.window.id == window.id
     }
 
-    /// Makes it the app's main window, which only changes its place among the others.
+    /// Makes it the app's main window. That raises it, though not to the front.
     fn aim(&self) -> Result<(), Error> {
+        let window = &self.window.element;
+        // A Chrome that was never in front has a main window, but drops keys until it's set.
+        let hears = Element::app(self.window.pid)
+            .get("AXFocusedUIElement")
+            .is_ok();
+        if window.flag("AXMain") && hears {
+            return Ok(());
+        }
         let start = Instant::now();
         loop {
-            // Also if it is already: a Chrome that was never in front drops keys until then.
-            let _ = self.window.element.set_flag("AXMain", true);
-            if self.window.element.flag("AXMain") {
+            let _ = window.set_flag("AXMain", true);
+            if window.flag("AXMain") {
                 return Ok(());
             }
             if start.elapsed() >= MAIN_LIMIT {

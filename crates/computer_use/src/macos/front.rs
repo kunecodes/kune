@@ -13,6 +13,8 @@ use super::{
 
 const FRONT_LIMIT: Duration = Duration::from_millis(600);
 const POLL: Duration = Duration::from_millis(5);
+const RAISE_LIMIT: Duration = Duration::from_millis(400);
+const RAISE_TRIES: usize = 3;
 
 /// The app the person is in.
 pub(super) fn app() -> Option<i32> {
@@ -90,16 +92,27 @@ impl Stand {
         {
             bring(front);
         }
-        let now = above(self.window, self.pid);
-        let is_above = |window: &Shown| now.iter().any(|other| other.id == window.id);
-        let shown = list::on_screen();
-        let below: Vec<&Shown> = (self.above.iter())
-            .filter(|window| !is_above(window) && shown.iter().any(|other| other.id == window.id))
-            .collect();
-        // The lowest first, so that they end up as they were.
-        for window in below.into_iter().rev() {
-            raise(window, &shown);
+        for _ in 0..RAISE_TRIES {
+            let shown = list::on_screen();
+            let order: Vec<&Shown> = (self.above.iter())
+                .filter(|window| shown.iter().any(|other| other.id == window.id))
+                .collect();
+            if self.is_in(&order, &shown) {
+                return;
+            }
+            // The lowest first, so that they end up as they were.
+            for (at, window) in order.iter().enumerate().rev() {
+                let next = order.get(at + 1).map_or(self.window, |next| next.id);
+                raise(window, next, &shown);
+            }
         }
+    }
+
+    /// Whether these are in this order, with the window below them.
+    fn is_in(&self, order: &[&Shown], shown: &[Shown]) -> bool {
+        let place = |id| shown.iter().position(|window| window.id == id);
+        let ids = order.iter().map(|window| window.id).chain([self.window]);
+        ids.map(place).is_sorted()
     }
 }
 
@@ -115,9 +128,24 @@ fn above(id: u32, pid: i32) -> Vec<Shown> {
 }
 
 /// Among the windows, without giving its app the focus. It never gets over the front app's.
-fn raise(window: &Shown, shown: &[Shown]) {
+fn raise(window: &Shown, over: u32, shown: &[Shown]) {
+    let is_over = || {
+        let mut now = list::on_screen().into_iter();
+        now.find_map(|other| (other.id == window.id || other.id == over).then_some(other.id))
+            == Some(window.id)
+    };
+    if is_over() {
+        return;
+    }
     let own = list::handles(window.pid, shown);
-    if let Some(handle) = own.iter().find(|handle| handle.id == window.id) {
-        let _ = handle.element.perform("AXRaise");
+    // What isn't a window to accessibility, like a bubble, comes along with one that is.
+    let Some(handle) = own.iter().find(|handle| handle.id == window.id) else {
+        return;
+    };
+    let _ = handle.element.perform("AXRaise");
+    // Some apps do it later, by when the next one would be there.
+    let start = Instant::now();
+    while start.elapsed() < RAISE_LIMIT && !is_over() {
+        thread::sleep(POLL);
     }
 }

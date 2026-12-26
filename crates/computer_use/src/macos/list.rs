@@ -131,8 +131,7 @@ pub(super) fn all() -> Vec<Found> {
 pub(super) fn find(id: u32) -> Result<Handle, Error> {
     access::check(Access::Accessibility)?;
     let missing = Error::NoWindow(id);
-    let shown = info(CGWindowListOption::OptionIncludingWindow, id);
-    let Some(window) = shown.into_iter().find(|window| window.id == id) else {
+    let Some(window) = by_id(id) else {
         return Err(missing);
     };
     let pid = window.pid;
@@ -155,8 +154,17 @@ pub(super) fn find(id: u32) -> Result<Handle, Error> {
 }
 
 pub(super) fn is_gone(id: u32) -> bool {
-    let shown = info(CGWindowListOption::OptionIncludingWindow, id);
-    !shown.iter().any(|window| window.id == id)
+    by_id(id).is_none()
+}
+
+fn by_id(id: u32) -> Option<Shown> {
+    // The quicker one leaves out minimized windows.
+    [
+        CGWindowListOption::OptionIncludingWindow,
+        CGWindowListOption::OptionAll,
+    ]
+    .into_iter()
+    .find_map(|option| (info(option, id).into_iter()).find(|window| window.id == id))
 }
 
 /// All windows of an app that people would call one.
