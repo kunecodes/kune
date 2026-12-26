@@ -279,9 +279,17 @@ impl McpBackend {
             Permission::Declined => return Err(declined()),
             Permission::Unasked => {}
         }
-        let detail = "It can see your open windows, and click, write and use the keyboard in them, \
-                      with a cursor of its own. To type, it brings the app to the front once you \
-                      pause, and then you're back where you were.";
+        let detail = match hands.may_type() {
+            true => {
+                "It can see your open windows, and click, write and use the keyboard in them, \
+                 with a cursor of its own. To type, it brings the app to the front once you \
+                 pause, and then you're back where you were."
+            }
+            false => {
+                "It can see your open windows, and click and fill in fields in them, with a cursor \
+                 of its own."
+            }
+        };
         let ask = Ask {
             session_id: origin.session_id,
             tool,
@@ -534,6 +542,11 @@ impl Backend for McpBackend {
         let this = self.clone();
         Box::pin(async move {
             let hands = this.hands(origin, "use_window").await?;
+            let types =
+                |action: &Action| matches!(action, Action::Type { .. } | Action::Press { .. });
+            if actions.iter().any(types) && !hands.may_type() {
+                return Err(computer::NO_KEYS.into());
+            }
             hands.run(move |agent| agent.act(actions)).await
         })
     }
@@ -1125,7 +1138,7 @@ mod tests {
         assert_eq!(refused, computer::OFF);
         let refused = d.backend.read_window(d.origin, 1).await.unwrap_err();
         assert_eq!(refused, computer::OFF);
-        d.shared.computer.set(Some(crate::CursorLook::DARK));
+        d.shared.computer.set(Some(crate::CursorLook::DARK.into()));
         assert!(d.backend.uses_computer());
         d.shared.close();
         assert!(!d.backend.uses_computer());
@@ -1134,7 +1147,7 @@ mod tests {
     #[tokio::test]
     async fn escape_ends_the_turn() {
         let d = delegation().await;
-        d.shared.computer.set(Some(crate::CursorLook::DARK));
+        d.shared.computer.set(Some(crate::CursorLook::DARK.into()));
         tokio::spawn(computer::stop_on_escape(d.shared.clone()));
         tokio::task::yield_now().await;
         let status = async || {
@@ -1151,7 +1164,7 @@ mod tests {
     #[tokio::test]
     async fn the_first_use_of_apps_asks_for_all_of_them() {
         let d = delegation().await;
-        d.shared.computer.set(Some(crate::CursorLook::DARK));
+        d.shared.computer.set(Some(crate::CursorLook::DARK.into()));
         let list = || tokio::spawn(d.backend.list_windows(d.origin));
 
         let task = list();
@@ -1171,6 +1184,37 @@ mod tests {
         d.backend.list_windows(d.origin).await.unwrap();
         let gone = d.backend.read_window(d.origin, 1).await.unwrap_err();
         assert!(!gone.starts_with(DECLINED), "{gone}");
+    }
+
+    #[cfg(windows)]
+    #[tokio::test]
+    async fn settings_skip_the_question_and_turn_off_typing() {
+        let d = delegation().await;
+        let mut settings = crate::ComputerUse::from(crate::CursorLook::DARK);
+        settings.ask = false;
+        settings.typing = false;
+        d.shared.computer.set(Some(settings.clone()));
+        d.backend.list_windows(d.origin).await.unwrap();
+        let press = || {
+            let press = Action::Press {
+                into: computer_use::Target::Window(1),
+                keys: computer_use::Keys::parse("enter").unwrap(),
+            };
+            d.backend.use_window(d.origin, vec![press])
+        };
+        assert_eq!(press().await.unwrap_err(), computer::NO_KEYS);
+
+        settings.typing = true;
+        d.shared.computer.set(Some(settings.clone()));
+        let tried = press().await.unwrap();
+        assert_eq!(tried.done, 0, "there's no window 1");
+
+        settings.ask = true;
+        d.shared.computer.set(Some(settings));
+        let task = tokio::spawn(d.backend.list_windows(d.origin));
+        let approval = pending(&d.backend, d.caller.id).await;
+        answer(&d, approval.id, ApprovalDecision::Deny).await;
+        assert!(task.await.unwrap().is_err());
     }
 
     #[cfg(windows)]
@@ -1203,7 +1247,7 @@ mod tests {
         );
 
         let d = delegation().await;
-        d.shared.computer.set(Some(crate::CursorLook::DARK));
+        d.shared.computer.set(Some(crate::CursorLook::DARK.into()));
         let config = RunConfig {
             access: Some(protocol::Access::FullAccess),
             ..RunConfig::default()

@@ -41,6 +41,7 @@ impl Worker {
             }
             Open::App(name) => match apps::find(&name) {
                 Ok(app) => {
+                    app.allowed()?;
                     let (own, other): (Vec<_>, Vec<_>) = open
                         .into_iter()
                         .partition(|window| app.owns(hwnd(window.id)));

@@ -205,7 +205,7 @@ async fn turning_on_computer_use_restarts_the_session_at_the_next_message() {
         (Some(host::CursorLook::LIGHT), 2),
         (None, 3),
     ] {
-        host.set_computer_use(look);
+        host.set_computer_use(look.map(host::ComputerUse::from));
         let items = state.items.len() + 2;
         client.send_message(thread.id, "again").await.unwrap();
         client

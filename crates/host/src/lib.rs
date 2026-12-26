@@ -28,8 +28,8 @@ mod usage;
 mod warm;
 mod worktrees;
 
-pub use computer_use::Look as CursorLook;
-pub use config::HostConfig;
+pub use computer_use::{KnownApp, Look as CursorLook};
+pub use config::{ComputerUse, HostConfig};
 pub use connection::Connection;
 pub use error::HostError;
 pub use harness::{

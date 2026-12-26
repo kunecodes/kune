@@ -153,7 +153,7 @@ impl Keyboard {
     /// windows least of all.
     fn focused(&self) -> Result<(), Error> {
         let front = unsafe { GetForegroundWindow() };
-        match !front.is_invalid() && !list::is_own(front) && self.is_for(front) {
+        match !front.is_invalid() && !list::is_off_limits(front) && self.is_for(front) {
             true => Ok(()),
             false => Err(Error::FocusLost),
         }

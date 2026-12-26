@@ -14,6 +14,10 @@ pub enum Error {
     #[error("{0} runs commands, so you can't open it; use your own tools for those")]
     Terminal(String),
     #[error(
+        "the person doesn't let agents use {0}; do without it, and don't look for a way around"
+    )]
+    AppBlocked(String),
+    #[error(
         "{0} was started but shows no window yet; it may need longer or something from the person, so list the windows in a moment and don't start it again"
     )]
     NoWindowYet(String),

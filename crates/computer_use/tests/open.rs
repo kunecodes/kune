@@ -66,6 +66,21 @@ fn opens_an_app_behind_the_others() {
     assert!(matches!(refused("Command Prompt"), Error::Terminal(_)));
     assert!(matches!(refused("Zyxwvut 4711"), Error::NoApp(_)));
 
+    let known = |name: &str| {
+        let apps = computer_use::apps().unwrap();
+        apps.into_iter().find(|app| app.name == name)
+    };
+    let map = known(APP).unwrap();
+    computer_use::block(vec![map, known("Calculator").unwrap()]);
+    assert!(known(APP).is_none());
+    assert!(!agent.windows().unwrap().iter().any(is_it));
+    assert!(matches!(agent.read(id), Err(Error::NoWindow(_))));
+    assert!(matches!(agent.screenshot(id), Err(Error::NoWindow(_))));
+    assert!(matches!(refused(APP), Error::AppBlocked(_)));
+    assert!(matches!(refused("Calculator"), Error::AppBlocked(_)));
+    computer_use::block(Vec::new());
+    assert!(agent.windows().unwrap().iter().any(is_it));
+
     // From the Store, whose windows take the front before they show.
     let is_it = |window: &Window| window.app == "Calculator";
     let open = agent.windows().unwrap();
@@ -77,6 +92,9 @@ fn opens_an_app_behind_the_others() {
         assert_eq!(started.how, How::Started);
         assert!(is_it(&started.windows[0]), "{started:?}");
         assert_ne!(unsafe { GetForegroundWindow() }, window);
+        computer_use::block(vec![known("Calculator").unwrap()]);
+        assert!(!agent.windows().unwrap().iter().any(is_it));
+        computer_use::block(Vec::new());
         drop(closed);
         thread::sleep(Duration::from_secs(1));
     }

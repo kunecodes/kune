@@ -13,8 +13,8 @@ use client::{ClientInfo, Connection, HostInfo, Hosts, Transport, TransportError}
 use futures::{FutureExt, future::BoxFuture};
 use gpui::{App, Global, Hsla, Rgba};
 use host::{
-    AutoCompact, Caller, ClaudeCode, Codex, CursorLook, FakeHarness, Host, HostConfig, HostError,
-    Shell, WorktreeConfig, WorktreeLocation,
+    AutoCompact, Caller, ClaudeCode, Codex, ComputerUse, CursorLook, FakeHarness, Host, HostConfig,
+    HostError, KnownApp, Shell, WorktreeConfig, WorktreeLocation,
 };
 use identity::Identity;
 use protocol::{HarnessId, WorktreeBase, WorktreeOptions};
@@ -100,10 +100,10 @@ pub fn init(identity: Identity, cx: &mut App) -> anyhow::Result<()> {
     .detach();
     let applied = Rc::new(RefCell::new(computer_use(cx)));
     let sync = move |cx: &mut App| {
-        let look = computer_use(cx);
-        if *applied.borrow() != look {
-            cx.global::<LocalHost>().0.set_computer_use(look);
-            applied.replace(look);
+        let wanted = computer_use(cx);
+        if *applied.borrow() != wanted {
+            (cx.global::<LocalHost>().0).set_computer_use(wanted.clone());
+            applied.replace(wanted);
         }
     };
     cx.observe_global::<DeviceSettings>(sync.clone()).detach();
@@ -200,14 +200,31 @@ fn shell(cx: &App) -> Option<Shell> {
     }
 }
 
-// How agents' cursors look, while agents may use this device's apps.
-fn computer_use(cx: &App) -> Option<CursorLook> {
-    if !(cfg!(windows) && cx.device_settings().computer_use) {
+// While agents may use this device's apps.
+fn computer_use(cx: &App) -> Option<ComputerUse> {
+    let device = cx.device_settings();
+    if !(cfg!(windows) && device.computer_use) {
         return None;
     }
+    let blocked = (device.blocked_apps.iter().cloned())
+        .map(|app| KnownApp {
+            name: app.name,
+            ids: app.ids,
+            programs: app.programs,
+        })
+        .collect();
+    Some(ComputerUse {
+        look: cursor_look(cx),
+        ask: device.computer_use_asks,
+        typing: device.computer_use_types,
+        blocked,
+    })
+}
+
+fn cursor_look(cx: &App) -> CursorLook {
     let theme = cx.theme();
     let colors = &theme.colors;
-    Some(CursorLook {
+    CursorLook {
         pointer: rgb(colors.text),
         edge: rgb(colors.bg),
         card: rgb(match theme.is_light() {
@@ -217,7 +234,7 @@ fn computer_use(cx: &App) -> Option<CursorLook> {
         border: rgb(colors.border),
         text: rgb(colors.text),
         muted: rgb(colors.muted),
-    })
+    }
 }
 
 fn rgb(color: Hsla) -> [u8; 3] {

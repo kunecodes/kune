@@ -16,9 +16,9 @@ pub(crate) const TOOLS: &[Tool] = &[
     Tool {
         name: "list_windows",
         description: "The open windows on this computer, topmost first: each one's ID, app and \
-            title. Kune's own windows aren't listed. The first time you use any of these tools, the \
-            user is asked to let this thread use their apps. If they decline, don't try to get at \
-            them in another way.",
+            title. Kune's own windows aren't listed, nor those of apps the user keeps you out of. The first \
+            time you use any of these tools, the user may be asked to let this thread use their \
+            apps. If they decline, don't try to get at them in another way.",
         input_schema: no_arguments,
         read_only: true,
     },

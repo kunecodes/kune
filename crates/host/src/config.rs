@@ -3,6 +3,8 @@ use std::{collections::HashMap, path::PathBuf, sync::Arc, time::Duration};
 use identity::Identity;
 use protocol::{HarnessId, WorktreeOptions};
 
+use computer_use::KnownApp;
+
 use crate::{AutoCompact, CursorLook, Harness, Shell, WorktreeConfig, WorktreeLocation};
 
 pub struct HostConfig {
@@ -22,8 +24,8 @@ pub struct HostConfig {
     pub auto_compact: HashMap<HarnessId, AutoCompact>,
     // Compact big idle threads by itself, just before their prompt cache expires.
     pub compact_idle: bool,
-    // Lets agents use this device's apps, each with a cursor that looks like this.
-    pub computer_use: Option<CursorLook>,
+    // Lets agents use this device's apps.
+    pub computer_use: Option<ComputerUse>,
     // What terminals run; `None` is this device's usual one.
     pub shell: Option<Shell>,
     // Ask the agents in use how much of their limits is gone, every few minutes. Off, that's only
@@ -31,6 +33,28 @@ pub struct HostConfig {
     pub watch_usage: bool,
     // How long a stopped session gets to exit before the host drops it.
     pub stop_grace: Duration,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ComputerUse {
+    pub look: CursorLook,
+    // Each thread, before it first uses them.
+    pub ask: bool,
+    // Typing and shortcuts, which need the user's focus.
+    pub typing: bool,
+    // As if they weren't there.
+    pub blocked: Vec<KnownApp>,
+}
+
+impl From<CursorLook> for ComputerUse {
+    fn from(look: CursorLook) -> Self {
+        Self {
+            look,
+            ask: true,
+            typing: true,
+            blocked: Vec::new(),
+        }
+    }
 }
 
 impl HostConfig {
@@ -99,8 +123,8 @@ impl HostConfig {
         self
     }
 
-    pub fn computer_use(mut self, look: Option<CursorLook>) -> Self {
-        self.computer_use = look;
+    pub fn computer_use(mut self, computer_use: Option<ComputerUse>) -> Self {
+        self.computer_use = computer_use;
         self
     }
 

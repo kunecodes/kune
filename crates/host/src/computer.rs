@@ -4,16 +4,18 @@ use std::{
     sync::{Arc, Mutex, MutexGuard, PoisonError, Weak},
 };
 
-use computer_use::{Agent, CursorStyle, Error, Look};
+use computer_use::{Agent, CursorStyle, Error};
 use protocol::{Command, ThreadId};
 use tokio::{
     sync::{OwnedMutexGuard, mpsc},
     task::spawn_blocking,
 };
 
-use crate::{commands, shared::Shared};
+use crate::{ComputerUse, commands, shared::Shared};
 
 pub(crate) const OFF: &str = "Computer use is turned off in Kune's settings.";
+pub(crate) const NO_KEYS: &str = "Typing and pressing keys are turned off in Kune's settings, so \
+    nothing was done. Use `set_text` and `click` instead, or tell the user what needs keys.";
 const HALTED: &str = "The user stopped you.";
 
 // Clear of each other on light and dark apps.
@@ -36,7 +38,7 @@ pub(crate) struct Computer(Arc<Mutex<State>>);
 #[derive(Default)]
 struct State {
     // `None` while it's turned off.
-    look: Option<Look>,
+    settings: Option<ComputerUse>,
     threads: HashMap<ThreadId, Desk>,
     // Tells `stop_on_escape`.
     escaped: Option<mpsc::UnboundedSender<ThreadId>>,
@@ -64,13 +66,17 @@ pub(crate) enum Permission {
 
 impl Computer {
     pub fn is_on(&self) -> bool {
-        self.lock().look.is_some()
+        self.lock().settings.is_some()
     }
 
     // `None` turns it off, which also stops whatever agents are doing.
-    pub fn set(&self, look: Option<Look>) {
+    pub fn set(&self, settings: Option<ComputerUse>) {
+        if let Some(settings) = &settings {
+            computer_use::block(settings.blocked.clone());
+        }
+        let look = settings.as_ref().map(|settings| settings.look);
         let mut state = self.lock();
-        state.look = look;
+        state.settings = settings;
         for desk in state.threads.values_mut() {
             match look {
                 Some(look) => {
@@ -87,7 +93,7 @@ impl Computer {
     pub async fn hands(&self, thread_id: ThreadId) -> Result<Hands, String> {
         let calls = {
             let mut state = self.lock();
-            state.look.ok_or(OFF)?;
+            state.settings.as_ref().ok_or(OFF)?;
             state.threads.entry(thread_id).or_default().calls.clone()
         };
         let calls = calls.lock_owned().await;
@@ -106,7 +112,7 @@ impl Computer {
         let agent = match started {
             Some(agent) => agent,
             None => {
-                let look = self.lock().look.ok_or(OFF)?;
+                let look = self.lock().settings.as_ref().ok_or(OFF)?.look;
                 let color = color(thread_id);
                 let agent = Agent::start(CursorStyle { color, look }).map_err(told)?;
                 let state = Arc::downgrade(&self.0);
@@ -119,7 +125,7 @@ impl Computer {
             }
         };
         let mut state = self.lock();
-        let look = state.look.ok_or(OFF)?;
+        let look = state.settings.as_ref().ok_or(OFF)?.look;
         let desk = state.threads.entry(thread_id).or_default();
         if desk.halted {
             return Err(HALTED.into());
@@ -246,8 +252,16 @@ impl Hands {
 
     pub fn permission(&self) -> Permission {
         let state = self.0.computer.lock();
+        if (state.settings.as_ref()).is_some_and(|settings| !settings.ask) {
+            return Permission::Allowed;
+        }
         let desk = state.threads.get(&self.0.thread_id);
         desk.map_or(Permission::Unasked, |desk| desk.permission)
+    }
+
+    pub fn may_type(&self) -> bool {
+        let state = self.0.computer.lock();
+        (state.settings.as_ref()).is_some_and(|settings| settings.typing)
     }
 
     pub fn answer(&self, permission: Permission) {

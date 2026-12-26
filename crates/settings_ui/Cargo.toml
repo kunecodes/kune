@@ -8,6 +8,7 @@ license.workspace = true
 gpui.workspace = true
 account = { path = "../account" }
 client = { path = "../client" }
+computer_use = { path = "../computer_use" }
 devices = { path = "../devices" }
 keymap = { path = "../keymap" }
 model_picker = { path = "../model_picker" }

@@ -18,6 +18,7 @@ mod sketch;
 mod view;
 
 use std::{
+    path::PathBuf,
     sync::{
         Arc,
         atomic::{AtomicBool, Ordering},
@@ -32,6 +33,26 @@ pub use keys::Keys;
 use os::{Cursor, Worker};
 
 pub const SUPPORTED: bool = cfg!(windows);
+
+/// An app on this computer, and what its windows are known by.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct KnownApp {
+    pub name: String,
+    /// The system's IDs for it. Several versions can share a name.
+    pub ids: Vec<String>,
+    pub programs: Vec<PathBuf>,
+}
+
+/// Those that are installed or have a window open, by name, without the blocked ones. Takes about
+/// half a second.
+pub fn apps() -> Result<Vec<KnownApp>, Error> {
+    os::known_apps()
+}
+
+/// The apps no agent may see, open or use from now on, in place of those before.
+pub fn block(apps: Vec<KnownApp>) {
+    os::block(apps);
+}
 
 #[derive(Clone, Debug)]
 pub struct CursorStyle {

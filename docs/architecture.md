@@ -23,6 +23,7 @@ kune ─► app_shell ─► sidebar, command_palette, notifications ─► work
 - `devices` is the GPUI side of `remote`, and the only crate that adds remote hosts to `client`'s `Hosts`.
 - `sidebar` opens `settings_ui`, through an action that `app_shell` handles, and adds and removes projects with its `FolderBrowser` and `remove_project`.
 - Shared UI sits under the views: `ui` ─► `theme` ─► `settings` ─► `paths`. `markdown` and `diff` know nothing of threads. `model_picker` doesn't know `client`; `project_picker` and `project_icon` do.
+- `settings_ui` uses `computer_use` only to list the apps the person can block.
 - `keymap` depends only on `settings`. The crates that own commands register them with it.
 - `server/` shares no code with the crates. It parses the relay frame header and speaks `RelayControl` by hand, see [Relay](crates/protocol.md#relay).
 

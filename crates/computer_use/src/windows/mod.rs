@@ -51,6 +51,7 @@ use crate::{
     outline::{Outline, changes, outline, quoted},
 };
 use act::Outcome;
+pub(crate) use apps::{block, known_apps};
 use capture::Frame;
 pub(crate) use cursor::Cursor;
 use keyboard::{Busy, Keyboard};

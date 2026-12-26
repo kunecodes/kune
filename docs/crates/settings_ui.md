@@ -5,7 +5,8 @@ The settings dialog: categories on the left, rows on the right, one search over 
 ## Map
 
 - `src/lib.rs`: `SettingsModal`, rendered by `AppShell` with its `settings_open`, sized as a fraction of the window between a minimum and maximum (`WIDTH`, `MIN_WIDTH`, …); `show_devices` and `ShowDeviceSettings`, which open it on Devices; `show_usage` and `OpenSettings`, on Providers.
-- `src/categories.rs`: `GROUPS`, `Category`, `Item`, the shared rows, `font_size_row`, `choose_file` (the system's dialog), and the rows of Appearance, Notifications, Keyboard, Threads, Computer use and Files.
+- `src/categories.rs`: `GROUPS`, `Category`, `Item`, the shared rows, `font_size_row`, `choose_file` (the system's dialog), and the rows of Appearance, Notifications, Keyboard, Threads and Files.
+- `src/apps.rs`: Computer use: `items`, `device_switch_row`, and the apps that are blocked, with the `Picker` to add one. It lists apps with `computer_use::apps` itself, as they're this device's.
 - `src/view.rs`: `SettingsView`: sidebar, search, and `blocks`, which groups items into cards.
 - `src/providers.rs`: Providers: `page`, made of `agents` and `usage` (the "Usage" card under it). `agents`: the "Agents" card listing every `Agent` (`agent_row`, `summary`), each with its on/off switch (`disabled_harnesses`) and expanding, animated by its `AgentFold`, onto its settings (`agent_settings`: account, version, binary, compaction). `SignInPanel` for the sign-in's code, also used by the [welcome screen](app_shell.md).
 - `src/projects.rs`: Projects: the list of every host's (`items`, a `project_row` each) and a project's own page (`project_items`): `NameRow`, `IconRow`, `RemoveRow`. `HostHeading` has each host's "Add project". `remove_project` is also the [sidebar](sidebar.md)'s, and `removal_note` is for its dialog; `RemoveRow` has shorter words of its own.
@@ -47,7 +48,7 @@ A project's secrets are listed from `Project::secrets`. Values are only ever sen
 2. For on / off, `switch_row` with a getter and setter; it knows the default and resets by itself. Else `setting_row` with the control, whether it differs from the default, and the reset. Copy `time_format_row` for a `Select`, `notification_volume_row` for a `Slider`, `text_row` for text.
 3. Nothing for the search or the reset dot.
 
-A device setting isn't in `SyncedSettings`, so it can't use `switch_row`; see `location_row`, `shell_row` and, for on / off, `computer_use_row`.
+A device setting isn't in `SyncedSettings`, so it can't use `switch_row`; see `location_row`, `shell_row` and, for on / off, `device_switch_row` in `apps.rs`.
 
 **A category**: a `Category` variant, its arms in `label`, `icon` and `items`, and its place in `GROUPS`. With many rows, give it a file with an `items` function. A `dev_only` group shows in debug builds only.
 

@@ -150,11 +150,12 @@ They are of the whole repository, so a turn's changes include what the user or a
 
 ### Using apps
 
-1. Computer use is on while `Computer` has a look for the cursors (`HostConfig::computer_use`, `Host::set_computer_use`). `Setup` and `LaunchSpec` carry whether it is, since a session lists its tools once.
+1. Computer use is on while `Computer` has its settings, a `ComputerUse` (`HostConfig::computer_use`, `Host::set_computer_use`). `Setup` and `LaunchSpec` carry whether it is, since a session lists its tools once.
 2. A tool call gets its thread's `Hands` (`Computer::hands`), which starts the thread's `computer_use::Agent` the first time. The next call of that thread waits until they're gone.
-3. A thread's first call of any of these tools asks the user (`McpBackend::hands`): an `Ask` with an `action`, so full access doesn't skip it, and `computer_use`, so clients ask it in their own way. A yes (`Permission`) is for that thread and covers all apps, typing included, until the host stops; a no lasts until the thread's next turn. It used to be asked per app, and again for typing: going back to Kune each time was too much.
-4. `Owner` tells `Computer` what the thread does: `begin_turn`, `end_turn` (hides the cursor), `halt` (an interrupt or stop: ends even a half-done list of actions and refuses calls until the next turn), `end_session` and `forget`.
-5. Escape pressed twice comes the other way: `Computer::escape` halts the agent at once, and `computer::stop_on_escape`, a task of the host's, ends its turn like the stop button does.
+3. A thread's first call of any of these tools asks the user (`McpBackend::hands`): an `Ask` with an `action`, so full access doesn't skip it, and `computer_use`, so clients ask it in their own way. A yes (`Permission`) is for that thread and covers all apps, typing included, until the host stops; a no lasts until the thread's next turn. It used to be asked per app, and again for typing: going back to Kune each time was too much. With `ComputerUse::ask` off, nobody is asked (`Hands::permission`).
+4. With `ComputerUse::typing` off, `use_window` refuses a list with `Type` or `Press` before doing any of it. Blocked apps are left to the engine (`computer_use::block`).
+5. `Owner` tells `Computer` what the thread does: `begin_turn`, `end_turn` (hides the cursor), `halt` (an interrupt or stop: ends even a half-done list of actions and refuses calls until the next turn), `end_session` and `forget`.
+6. Escape pressed twice comes the other way: `Computer::escape` halts the agent at once, and `computer::stop_on_escape`, a task of the host's, ends its turn like the stop button does.
 
 ### A project's secrets
 

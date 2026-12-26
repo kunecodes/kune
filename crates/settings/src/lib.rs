@@ -8,7 +8,7 @@ use gpui::{App, Global, Task};
 use serde::de::DeserializeOwned;
 
 pub use device::{
-    DeviceSettings, DisplayState, Rect, SavedFile, SavedTab, TabsState, TerminalShell,
+    BlockedApp, DeviceSettings, DisplayState, Rect, SavedFile, SavedTab, TabsState, TerminalShell,
     UpdateChannel, WindowMode, WindowState, WorkbenchState, WorktreeLocation,
 };
 pub use synced::{

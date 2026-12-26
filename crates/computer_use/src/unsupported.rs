@@ -1,6 +1,14 @@
 use std::sync::{Arc, atomic::AtomicBool};
 
-use crate::{Action, CursorStyle, Error, Look, Open, Opened, Report, Screenshot, Title, Window};
+use crate::{
+    Action, CursorStyle, Error, KnownApp, Look, Open, Opened, Report, Screenshot, Title, Window,
+};
+
+pub(crate) fn known_apps() -> Result<Vec<KnownApp>, Error> {
+    Err(Error::Unsupported)
+}
+
+pub(crate) fn block(_: Vec<KnownApp>) {}
 
 pub(crate) enum Worker {}
 

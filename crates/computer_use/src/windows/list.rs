@@ -31,6 +31,7 @@ use windows::{
     core::{BOOL, HSTRING, PWSTR, w},
 };
 
+use super::apps;
 use crate::{Error, Window, names};
 
 pub(super) const CHROMIUM: &str = "Chrome_WidgetWin_";
@@ -92,7 +93,7 @@ pub(super) fn popups(owner: HWND) -> Vec<HWND> {
             && belongs_to(hwnd, owner)
             && !through
             && !is_cloaked(hwnd)
-            && !is_own(hwnd)
+            && !is_off_limits(hwnd)
     });
     handles
 }
@@ -116,11 +117,16 @@ fn is_app_window(hwnd: HWND) -> bool {
         && !tool
         && !is_cloaked(hwnd)
         && class(hwnd) != "Progman"
-        && !is_own(hwnd)
+        && !is_off_limits(hwnd)
+}
+
+/// Counts as not there for agents.
+pub(super) fn is_off_limits(hwnd: HWND) -> bool {
+    is_own(hwnd) || apps::is_blocked(hwnd)
 }
 
 /// Another copy of it counts too.
-pub(super) fn is_own(hwnd: HWND) -> bool {
+fn is_own(hwnd: HWND) -> bool {
     let process = process(hwnd);
     process == std::process::id() || process_path(process).is_some_and(|path| is_own_program(&path))
 }
@@ -218,7 +224,7 @@ fn name(path: &Path) -> String {
 
 /// What a program calls itself, as its file is often named otherwise: Settings is
 /// `SystemSettings.exe` and Helium `chrome.exe`.
-fn called(path: &Path) -> String {
+pub(super) fn called(path: &Path) -> String {
     static CALLED: LazyLock<Mutex<HashMap<PathBuf, String>>> = LazyLock::new(Mutex::default);
     let mut known = CALLED.lock().unwrap_or_else(PoisonError::into_inner);
     if let Some(called) = known.get(path) {

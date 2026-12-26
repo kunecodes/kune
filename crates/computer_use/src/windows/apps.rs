@@ -1,7 +1,7 @@
 use std::{
     ffi::OsStr,
     path::{Path, PathBuf},
-    sync::{Mutex, PoisonError, mpsc},
+    sync::{Mutex, PoisonError, RwLock, mpsc},
     thread,
     time::{Duration, Instant},
 };
@@ -30,7 +30,7 @@ use windows::{
 };
 
 use super::list;
-use crate::{Error, names};
+use crate::{Error, KnownApp, names};
 
 /// The first listing after signing in can take a few seconds.
 const LIST_LIMIT: Duration = Duration::from_secs(10);
@@ -67,6 +67,104 @@ pub(super) struct App {
 static LISTED: Mutex<Option<(Instant, Vec<Installed>)>> = Mutex::new(None);
 const LISTED_FOR: Duration = Duration::from_secs(10 * 60);
 
+static BLOCKED: RwLock<Vec<KnownApp>> = RwLock::new(Vec::new());
+
+pub(crate) fn block(apps: Vec<KnownApp>) {
+    *BLOCKED.write().unwrap_or_else(PoisonError::into_inner) = apps;
+}
+
+pub(super) fn is_blocked(window: HWND) -> bool {
+    let blocked = BLOCKED.read().unwrap_or_else(PoisonError::into_inner);
+    if blocked.is_empty() {
+        return false;
+    }
+    let (id, path) = (list::app_id(window), list::app(window));
+    (blocked.iter()).any(|app| app.covers(id.as_deref(), path.as_deref()))
+}
+
+pub(crate) fn known_apps() -> Result<Vec<KnownApp>, Error> {
+    let mut known: Vec<KnownApp> = Vec::new();
+    for app in installed()? {
+        if !app.name.to_lowercase().contains("uninstall") {
+            add(&mut known, app.name, Some(app.id), app.program);
+        }
+    }
+    let open = in_shell(|| {
+        let windows = list::windows()?.into_iter().map(|window| {
+            let hwnd = HWND(window.id as usize as *mut _);
+            (window.app, list::app_id(hwnd), list::app(hwnd))
+        });
+        Ok(windows.collect::<Vec<_>>())
+    })?;
+    let open = (open.recv_timeout(LIST_LIMIT)).unwrap_or_else(|_| Ok(Vec::new()))?;
+    for (name, id, path) in open {
+        let is_known = (known.iter()).any(|app| app.covers(id.as_deref(), path.as_deref()));
+        if !is_known && path.is_some() {
+            add(&mut known, name, id, path);
+        }
+    }
+    known.retain(|app| !app.is_blocked());
+    known.sort_by_cached_key(|app| app.name.to_lowercase());
+    Ok(known)
+}
+
+fn add(known: &mut Vec<KnownApp>, name: String, id: Option<String>, program: Option<PathBuf>) {
+    let at = known.iter().position(|app| app.name == name);
+    let at = at.unwrap_or_else(|| {
+        known.push(KnownApp {
+            name,
+            ..KnownApp::default()
+        });
+        known.len() - 1
+    });
+    known[at].ids.extend(id);
+    known[at].programs.extend(program);
+}
+
+impl KnownApp {
+    /// Rather too much than too little, as it's what keeps agents out.
+    fn covers(&self, id: Option<&str>, path: Option<&Path>) -> bool {
+        if id.is_some_and(|id| self.ids.iter().any(|own| own.eq_ignore_ascii_case(id))) {
+            return true;
+        }
+        let Some(path) = path else {
+            return false;
+        };
+        self.programs.iter().any(|program| {
+            if lowercase(path) == lowercase(program) {
+                return true;
+            }
+            // Discord's entry starts `Update.exe`, which starts the app from a folder below it.
+            let starter = (program.file_stem()).is_some_and(|s| s.eq_ignore_ascii_case("update"));
+            is_beside(path, program)
+                && (starter
+                    || same_file(path, program)
+                    || list::called(path).eq_ignore_ascii_case(&self.name))
+        })
+    }
+
+    fn is_blocked(&self) -> bool {
+        let blocked = BLOCKED.read().unwrap_or_else(PoisonError::into_inner);
+        blocked.iter().any(|app| {
+            app.name == self.name
+                || self.ids.iter().any(|id| app.covers(Some(id), None))
+                || (self.programs.iter())
+                    .any(|program| !is_shared(program) && app.programs.contains(program))
+        })
+    }
+}
+
+/// Browsers start every website that's installed as an app with one program, `chrome_proxy.exe`.
+fn is_shared(program: &Path) -> bool {
+    let name = program.file_stem().unwrap_or_default().to_string_lossy();
+    name.to_lowercase().ends_with("_proxy")
+}
+
+fn same_file(path: &Path, other: &Path) -> bool {
+    let name = |path: &Path| path.file_name().map(|name| name.to_ascii_lowercase());
+    name(path) == name(other)
+}
+
 pub(super) fn find(name: &str) -> Result<App, Error> {
     let mut listed = LISTED.lock().unwrap_or_else(PoisonError::into_inner);
     if let Some((at, all)) = listed.as_ref()
@@ -96,6 +194,17 @@ fn pick(name: &str, all: Vec<Installed>) -> Result<App, Error> {
 }
 
 impl App {
+    pub fn allowed(&self) -> Result<(), Error> {
+        let mut known = Vec::new();
+        for app in self.versions.iter().cloned() {
+            add(&mut known, app.name, Some(app.id), app.program);
+        }
+        match known.iter().any(KnownApp::is_blocked) {
+            true => Err(Error::AppBlocked(self.name.clone())),
+            false => Ok(()),
+        }
+    }
+
     pub fn owns(&self, window: HWND) -> bool {
         if let Some(id) = list::app_id(window) {
             if (self.versions.iter()).any(|app| app.id.eq_ignore_ascii_case(&id)) {
@@ -115,9 +224,7 @@ impl App {
         };
         (self.versions.iter().filter_map(|app| app.program.as_ref())).any(|program| {
             // Some start a newer version of themselves from a folder beside them.
-            let newer = path.file_name().map(|name| name.to_ascii_lowercase())
-                == program.file_name().map(|name| name.to_ascii_lowercase())
-                && is_beside(&path, program);
+            let newer = same_file(&path, program) && is_beside(&path, program);
             newer || lowercase(&path) == lowercase(program)
         })
     }
@@ -258,4 +365,30 @@ fn in_shell<T: Send + 'static>(
         })
         .map_err(|error| Error::Os(error.to_string()))?;
     Ok(answered)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_blocked_app_covers_all_of_itself() {
+        let app = |name: &str, program: &str| KnownApp {
+            name: name.into(),
+            ids: vec![format!("{name}.Id")],
+            programs: vec![program.into()],
+        };
+        let runs = |app: &KnownApp, path: &str| app.covers(None, Some(Path::new(path)));
+
+        let discord = app("Discord", r"C:\Apps\Discord\Update.exe");
+        assert!(discord.covers(Some("discord.id"), None));
+        assert!(runs(&discord, r"c:\apps\discord\app-1.2\Discord.exe"));
+        assert!(!runs(&discord, r"C:\Apps\Other\Discord.exe"));
+
+        let outlook = app("Outlook", r"C:\Office\OUTLOOK.EXE");
+        assert!(runs(&outlook, r"C:\Office\outlook.exe"));
+        assert!(runs(&outlook, r"C:\Office\17\outlook.exe"));
+        assert!(!runs(&outlook, r"C:\Office\WINWORD.EXE"));
+        assert!(!outlook.covers(None, None));
+    }
 }

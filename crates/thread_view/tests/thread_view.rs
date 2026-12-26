@@ -882,7 +882,9 @@ async fn using_apps_is_asked_on_one_row(cx: &mut TestAppContext) {
     let sessions = harness.sessions();
     let (setup, _view, store, _, cx) = running_thread(harness, 2, cx).await;
     cx.update(|_, cx| cx.set_reduce_motion(true));
-    setup.host.set_computer_use(Some(host::CursorLook::DARK));
+    setup
+        .host
+        .set_computer_use(Some(host::CursorLook::DARK.into()));
     let call =
         std::thread::spawn(move || sessions.call_tool("list_windows", serde_json::json!({})));
     cx.condition(&store, |store, _| store.pending_approvals().len() == 1)

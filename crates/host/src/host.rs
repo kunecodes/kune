@@ -8,7 +8,8 @@ use tokio::{
 };
 
 use crate::{
-    AutoCompact, Caller, CursorLook, HostConfig, HostError, Shell, Store, WorktreeConfig, computer,
+    AutoCompact, Caller, ComputerUse, HostConfig, HostError, Shell, Store, WorktreeConfig,
+    computer,
     connection::{self, Connection},
     mcp_backend::McpBackend,
     providers,
@@ -152,8 +153,8 @@ impl Host {
 
     // `None` is off, which stops agents using apps at once. Open threads get or lose the tools at
     // their next message.
-    pub fn set_computer_use(&self, look: Option<CursorLook>) {
-        self.core.computer.set(look);
+    pub fn set_computer_use(&self, computer_use: Option<ComputerUse>) {
+        self.core.computer.set(computer_use);
     }
 
     // For the terminals opened from now on.

@@ -6,7 +6,7 @@ Lets an agent see and use the apps on this computer with a cursor of its own, wi
 
 Under `crates/computer_use`:
 
-- `src/lib.rs`: `Agent`, the whole API, and its types. One `Agent` is one agent: its cursor and the elements it has seen.
+- `src/lib.rs`: `Agent`, the API, and its types; `apps` and `block`, for the person's blocked apps. One `Agent` is one agent: its cursor and the elements it has seen.
 - `src/outline.rs`: `Node`; `outline`, which turns a window's elements into the text agents read, with refs; `changes`, how two of them differ; `signs`, to know elements that come back.
 - `src/sketch.rs`: `Sketch`, how a window roughly looks, to tell whether it still shows the same page.
 - `src/view.rs`: `View`, from a spot in a picture to one on the screen.
@@ -15,7 +15,7 @@ Under `crates/computer_use`:
 - `src/keys.rs`: `Keys::parse`, reading shortcuts like `ctrl+s`, and `Chord::reaches_out`, those agents may not press.
 - `src/error.rs`: `Error`; agents read its messages.
 - `src/unsupported.rs`: the `Worker` of systems without one.
-- `src/windows/`: the `Worker` for Windows (`mod.rs`), and what it's made of: `list.rs` (windows and their apps), `apps.rs` (`App`, one in the start menu: which windows are its, and launching it), `open.rs` (`Worker::open`; `Front`, keeping the person's window in front meanwhile), `tree.rs` (reading elements), `act.rs` (clicking, writing and scrolling elements), `mouse.rs` (`Hit`, clicking, dragging and scrolling at a position), `keyboard.rs` (`Keyboard`, typing and shortcuts), `capture.rs` (`Frame`, a window's picture with its open menus and dialogs, and `Seen`, what was where in it), `order.rs` (`Stand`, putting a window back that raised itself; `sleeps`, whether its picture may be old), `cursor.rs` (showing cursors), `escape.rs` (`Escapes`, hearing escape pressed twice), `title.rs` (`Card`, the title beside one) and `paint.rs` (drawing them).
+- `src/windows/`: the `Worker` for Windows (`mod.rs`), and what it's made of: `list.rs` (windows and their apps), `apps.rs` (`App`, one in the start menu: which windows are its, and launching it; `known_apps`, what the person can block, and `block`), `open.rs` (`Worker::open`; `Front`, keeping the person's window in front meanwhile), `tree.rs` (reading elements), `act.rs` (clicking, writing and scrolling elements), `mouse.rs` (`Hit`, clicking, dragging and scrolling at a position), `keyboard.rs` (`Keyboard`, typing and shortcuts), `capture.rs` (`Frame`, a window's picture with its open menus and dialogs, and `Seen`, what was where in it), `order.rs` (`Stand`, putting a window back that raised itself; `sleeps`, whether its picture may be old), `cursor.rs` (showing cursors), `escape.rs` (`Escapes`, hearing escape pressed twice), `title.rs` (`Card`, the title beside one) and `paint.rs` (drawing them).
 - `examples/mcp.rs`: tools over stdio, to try the crate with any agent outside Kune. It asks nobody first.
 
 ## How it works
@@ -39,11 +39,12 @@ Under `crates/computer_use`:
 - An action: a variant of `Action`, an arm in `Worker::step`, and what it does in `act.rs`. If it needs a new kind of element, a flag on `Node` and a word in `line` in `outline.rs`.
 - A property of elements: add it to `PROPERTIES`, or reading it from the cache fails.
 - The cursor's look: shapes in `paint.rs`, the title's movement in `title.rs`. It's only a pointer on purpose, and the title is for what the person has to know: a name or a mark that's always there looked bad. Colors come from `Look`, which Kune makes from its theme (`computer_use` in `crates/kune/src/local_host.rs`); `DARK` and `LIGHT` are for the example and tests.
-- Another system: its own `Worker` next to `windows/`, chosen in `lib.rs`; then let it through in `computer_use` in `crates/kune/src/local_host.rs`, which offers the tools on Windows only. The switch in the settings (`computer_use_row`) shows everywhere, disabled on Linux.
+- Another system: its own `Worker` next to `windows/`, chosen in `lib.rs`; then let it through in `computer_use` in `crates/kune/src/local_host.rs`, which offers the tools on Windows only. The switches in the settings (`crates/settings_ui/src/apps.rs`) show everywhere, disabled on Linux.
 
 ## Gotchas
 
-- This app's own windows, those of any copy of it included, count as not there (`list::is_own`): an agent could press Allow on its own request.
+- This app's own windows, those of any copy of it included, count as not there (`list::is_off_limits`): an agent could press Allow on its own request. So do those of blocked apps.
+- `KnownApp::covers` tells which windows are a blocked app's, by ID or program. It's wider than `App::owns`: blocking a browser also blocks the websites installed as apps with it. `block` is for the whole process, so nothing that looks at windows needs to be told.
 - An action that takes long to check or wait must call `going`, or stopping the agent isn't immediate.
 - `SetAutoSetFocus(false)` is what keeps apps in the background. It's on by default, and every action would then bring its app to the front.
 - Typing and key presses can't be done in the background: Windows gives them to the focused window, and Chromium ignores posted ones. `set_text` replaces a field's whole text instead.

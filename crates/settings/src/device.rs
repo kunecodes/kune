@@ -35,6 +35,13 @@ pub struct DeviceSettings {
     pub check_for_updates: bool,
     // Lets agents see and use this device's apps, each thread once the user allows it.
     pub computer_use: bool,
+    // Each thread, before it first uses them.
+    pub computer_use_asks: bool,
+    // Typing and shortcuts, which take the user's keyboard for a moment.
+    pub computer_use_types: bool,
+    // Those agents can't see or use.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub blocked_apps: Vec<BlockedApp>,
 }
 
 impl DeviceSettings {
@@ -58,11 +65,25 @@ impl Default for DeviceSettings {
             update_channel: UpdateChannel::default(),
             check_for_updates: true,
             computer_use: false,
+            computer_use_asks: true,
+            computer_use_types: true,
+            blocked_apps: Vec::new(),
         }
     }
 }
 
 impl Global for DeviceSettings {}
+
+// `computer_use`'s `KnownApp`.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct BlockedApp {
+    pub name: String,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub ids: Vec<String>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub programs: Vec<PathBuf>,
+}
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]

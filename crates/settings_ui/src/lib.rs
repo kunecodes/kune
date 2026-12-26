@@ -1,4 +1,5 @@
 mod account;
+mod apps;
 mod categories;
 mod devices;
 mod folder_browser;
