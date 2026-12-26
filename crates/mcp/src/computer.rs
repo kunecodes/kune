@@ -143,7 +143,7 @@ fn use_window_schema() -> Value {
                                 [x, y] of each point to go through without letting go, to draw \
                                 freely. It goes through them in a smooth curve, so a few are \
                                 enough: 8 make a circle, with the first again at the end to close \
-                                it. Turns of over 65 degrees stay sharp.",
+                                it. Turns of over 50 degrees stay sharp.",
                         },
                         "text": {
                             "type": "string",

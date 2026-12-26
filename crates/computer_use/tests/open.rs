@@ -1,4 +1,4 @@
-//! Opens Windows' Character Map, on a real desktop, and leaves the person's mouse, keyboard and
+//! Opens Windows' Character Map and Calculator, on a real desktop, and leaves the person's mouse, keyboard and
 //! front window alone: `cargo test -p computer_use --test open -- --ignored`.
 #![cfg(windows)]
 
@@ -65,4 +65,19 @@ fn opens_an_app_behind_the_others() {
     let refused = |name: &str| agent.open(Open::App(name.into())).unwrap_err();
     assert!(matches!(refused("Command Prompt"), Error::Terminal(_)));
     assert!(matches!(refused("Zyxwvut 4711"), Error::NoApp(_)));
+
+    // From the Store, whose windows take the front before they show.
+    let is_it = |window: &Window| window.app == "CalculatorApp";
+    let open = agent.windows().unwrap();
+    assert!(!open.iter().any(is_it), "close Calculator first");
+    for _ in 0..3 {
+        let started = agent.open(Open::App("Calculator".into())).unwrap();
+        let window = HWND(started.windows[0].id as usize as *mut _);
+        let closed = Closed(window);
+        assert_eq!(started.how, How::Started);
+        assert!(is_it(&started.windows[0]), "{started:?}");
+        assert_ne!(unsafe { GetForegroundWindow() }, window);
+        drop(closed);
+        thread::sleep(Duration::from_secs(1));
+    }
 }

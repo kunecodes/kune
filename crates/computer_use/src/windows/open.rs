@@ -22,6 +22,8 @@ const SHORT_CALM: Duration = Duration::from_millis(350);
 const GUESS_AFTER: Duration = Duration::from_millis(2500);
 const RESTORE_LIMIT: Duration = Duration::from_secs(3);
 const RESTORE_CALM: Duration = Duration::from_millis(400);
+/// How long a Store app may keep the front before it shows.
+const HIDDEN_LIMIT: Duration = Duration::from_secs(3);
 /// How soon after a press of the person's a window in front is their doing.
 const THEIR_DOING: Duration = Duration::from_millis(400);
 
@@ -152,7 +154,9 @@ impl Worker {
                 windows.iter().any(of_found) || app.may_own(hwnd)
             });
             let late = start.elapsed() >= OPEN_LIMIT;
-            let calm = match windows.iter().all(|&window| list::has_title_bar(window)) {
+            // A Store app's window is there a moment before the app is in it.
+            let whole = |&window: &HWND| list::has_title_bar(window) && list::app(window).is_some();
+            let calm = match windows.iter().all(whole) {
                 true => SHORT_CALM,
                 false => CALM,
             };
@@ -183,6 +187,8 @@ struct Front {
     /// What was in front at the last look, which can be something that pushed itself there.
     last: HWND,
     pressed: Option<Instant>,
+    /// Since when a window that doesn't show yet has the front.
+    hidden: Option<Instant>,
 }
 
 impl Front {
@@ -193,6 +199,7 @@ impl Front {
             window,
             last: window,
             pressed: None,
+            hidden: None,
         }
     }
 
@@ -209,6 +216,14 @@ impl Front {
         let front = unsafe { GetForegroundWindow() };
         if front.is_invalid() {
             return;
+        }
+        // Windows gives up on starting a Store app that loses the front before it shows.
+        if front != self.window && list::is_cloaked(front) {
+            if self.hidden.get_or_insert_with(Instant::now).elapsed() < HIDDEN_LIMIT {
+                return;
+            }
+        } else {
+            self.hidden = None;
         }
         if front != self.window {
             // Pressing something later isn't what brought it there, unless they click in it.

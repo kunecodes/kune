@@ -38,8 +38,9 @@ const FRAME: f32 = 16.0;
 const STROKE_PACE: f32 = 0.3;
 /// How far a curve may be from the short lines it's drawn with.
 const ROUGHNESS: f32 = 0.6;
-/// The cosine of how much a stroke can turn at a point without making a corner there: 65 degrees.
-const CORNER: f32 = 0.42;
+/// The cosine of how much a stroke can turn at a point without making a corner there: 50 degrees,
+/// as a circle of 8 points turns 45.
+const CORNER: f32 = 0.643;
 /// How far from a corner or the end a stroke's last points are. Drawing apps smooth strokes, which
 /// cuts those off unless the steps up to there get small.
 const LAST_STEPS: [f32; 5] = [31.0, 15.0, 7.0, 3.0, 1.0];
@@ -401,6 +402,18 @@ mod tests {
             let on = |value: f32| value.abs() < 0.01 || (value - 100.0).abs() < 0.01;
             assert!(on(point.x) || on(point.y), "{point:?}");
         }
+        // Like a keyboard seen from the front, whose corners turn 63 degrees.
+        let keys = [
+            at(100.0, 0.0),
+            at(134.0, 68.0),
+            at(-34.0, 68.0),
+            at(0.0, 0.0),
+        ];
+        let line = curve(at(0.0, 0.0), &keys);
+        assert!(
+            line.iter().all(|point| (-0.01..68.01).contains(&point.y)),
+            "{line:?}"
+        );
         // A long side into a round corner.
         for point in curve(
             at(0.0, 0.0),
