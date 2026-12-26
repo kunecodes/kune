@@ -50,7 +50,7 @@ A project's secrets are listed from `Project::secrets`. Values are only ever sen
 
 A device setting isn't in `SyncedSettings`, so it can't use `switch_row`; see `location_row`, `shell_row` and, for on / off, `device_switch_row` in `apps.rs`.
 
-**A category**: a `Category` variant, its arms in `label`, `icon` and `items`, and its place in `GROUPS`. With many rows, give it a file with an `items` function. A `dev_only` group shows in debug builds only.
+**A category**: a `Category` variant, its arms in `label`, `icon` and `items`, and its place in `GROUPS`. `is_beta` puts a "Beta" tag on its row in the list. With many rows, give it a file with an `items` function. A `dev_only` group shows in debug builds only.
 
 **A project's setting**: an `Item` in `project_items` (`projects.rs`), in the "General" section or a new one, drawn with `project_setting` if the host keeps it. The search doesn't cover a project's page, only the list.
 

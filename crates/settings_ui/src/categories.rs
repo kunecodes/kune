@@ -135,6 +135,10 @@ impl Category {
         }
     }
 
+    pub fn is_beta(self) -> bool {
+        matches!(self, Category::ComputerUse)
+    }
+
     pub fn items(self, cx: &App) -> Vec<Item> {
         match self {
             Category::Appearance => vec![

@@ -163,6 +163,21 @@ impl SettingsView {
                                 }),
                         )
                         .child(Text::new(category.label()))
+                        .when(category.is_beta(), |row| {
+                            row.child(
+                                div()
+                                    .ml_auto()
+                                    .px(px(6.))
+                                    .rounded_full()
+                                    .border_1()
+                                    .border_color(colors.border)
+                                    .child(
+                                        Text::new("Beta")
+                                            .size(TextSize::XSmall)
+                                            .color(Color::Muted),
+                                    ),
+                            )
+                        })
                         .on_click(cx.listener(move |this, _, _, cx| this.select(category, cx)))
                 }))
         });
