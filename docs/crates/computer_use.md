@@ -116,8 +116,11 @@ Only public calls are used. What they do in the background isn't documented, so 
 - Chrome builds a page's tree once its app was asked for its role, Electron when `AXManualAccessibility` is set. Until `AXEnhancedUserInterface` is set, and two seconds more, Chrome loses every press and says nothing (`tree::wake`). It answers that with an error, but does it. Electron's elements don't say that they can be pressed, so they get the mouse. It can also lose the first request for the focus, so `Worker::focus` asks again, and never tells what has it (`AXFocusedUIElement`).
 - A click at a spot in a page that was only seen, never read, goes by mouse, as Chrome isn't ready for presses yet (`tree::is_awake`).
 - Once a Chromium app has been in front, its pages lose emoji typed in the background, and only those: a key with two UTF-16 units counts as an input method's there. So `Keyboard::write` sends the halves one by one, and the page puts them together (`in_chromium_page`). Other apps get them whole.
+- AppKit merges moves that come faster than an app takes them, and which ones get lost is chance. So a stroke sends only its own points (`Path::steps`), none closer than `screen::stroke_frame`: 12 ms at 120 Hz, where 10 already lose some, else 16.
+- Two pictures of a window that hasn't changed can differ by a shade at its edge. `Frame`'s `==` lets that pass, or every call would wait for `SETTLE_LIMIT` and tell of a change.
+- `Glance` takes the picture after an action while the cursor is on its way to the next one; `Worker::follow` picks it up before anything else looks at the page.
 - Accessibility's windows don't tell their IDs, as the call for it isn't public. `list::handles` matches them by place and title, and keeps what it found (`KNOWN`).
-- `NSRunningApplication` sometimes doesn't know an app that runs, for a few milliseconds. Taken at its word, an agent's refs would be gone (`list::running`).
+- `NSRunningApplication` sometimes doesn't know an app that runs, for a few milliseconds. Taken at its word, an agent's refs would be gone (`list::running`). It never knows some processes with windows, like the window server; those are remembered, as asking again takes 40 ms each.
 - An open context menu takes the keyboard's focus from the person until it's closed. Escape closes it.
 - The system's own questions (`PROMPTS`) count as not there, like Kune's windows: an agent could allow itself something.
 - An app's menu bar isn't in what `read` gives. Its commands have shortcuts.

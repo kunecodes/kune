@@ -47,7 +47,7 @@ use crate::{
     Access, Action, CursorStyle, Error, Picture, Place, Report, Screenshot, Spot, Stop, Tap,
     Target, Title, Window,
     cursor::Cursor,
-    motion::{Pace, Path, Point},
+    motion::{self, Pace, Path, Point},
     outline::{Outline, changes, outline, quoted},
 };
 use act::Outcome;
@@ -585,7 +585,7 @@ impl Worker {
                 }
             }
             _ => {
-                let path = Path::stroke(place(at), &self.stroke(action, spot)?);
+                let path = Path::stroke(place(at), &self.stroke(action, spot)?, motion::FRAME);
                 self.cursor.press();
                 self.cursor.follow(path.clone());
                 hit.drag(&path, &|| self.going())?;

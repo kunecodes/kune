@@ -33,7 +33,7 @@ impl Point {
 }
 
 /// Many apps look at the mouse once a frame, and would miss a point that comes sooner.
-const FRAME: f32 = 16.0;
+pub(crate) const FRAME: f32 = 16.0;
 /// Milliseconds a stroke takes for each pixel.
 const STROKE_PACE: f32 = 0.3;
 /// How far a curve may be from the short lines it's drawn with.
@@ -90,7 +90,8 @@ impl Path {
     }
 
     /// With the button down. Straight to a single point, and in a curve through several.
-    pub fn stroke(from: Point, through: &[Point]) -> Self {
+    /// `frame` is how often apps look at the mouse, in milliseconds.
+    pub fn stroke(from: Point, through: &[Point], frame: f32) -> Self {
         if let [to] = through {
             // Slow enough to drag things with.
             let duration = (200.0 + from.distance(*to) * 0.4).min(600.0);
@@ -103,11 +104,11 @@ impl Path {
         let mut last = from;
         let mut points = vec![(from, 0.0)];
         for point in curve(from, through) {
-            now += (last.distance(point) * STROKE_PACE).max(FRAME);
+            now += (last.distance(point) * STROKE_PACE).max(frame);
             points.push((point, now));
             last = point;
         }
-        let duration = now.max(FRAME);
+        let duration = now.max(frame);
         for (_, at) in &mut points {
             *at /= duration;
         }
@@ -163,6 +164,7 @@ impl Path {
     }
 
     /// The corners it passes between two moments, which `at` alone could miss.
+    #[cfg(any(windows, test))]
     pub fn corners(&self, since: Duration, until: Duration) -> impl Iterator<Item = Point> {
         let points = match &self.shape {
             Shape::Arc { .. } => &[][..],
@@ -172,6 +174,32 @@ impl Path {
         (points.iter())
             .filter(move |(_, at)| *at > gone.start && *at <= gone.end)
             .map(|(point, _)| *point)
+    }
+
+    /// A stroke's points with when it gets to each, and more in between where they're far apart,
+    /// none sooner than `frame` after the last.
+    #[cfg(any(target_os = "macos", test))]
+    pub fn steps(&self, frame: f32) -> Vec<(Point, Duration)> {
+        let Shape::Stroke(points) = &self.shape else {
+            return Vec::new();
+        };
+        let whole = self.duration.as_secs_f32();
+        let mut steps = Vec::new();
+        for pair in points.windows(2) {
+            let ((from, start), (to, end)) = (pair[0], pair[1]);
+            // Rounding must not cost a step.
+            let count = ((end - start) * whole * 1000.0 / frame + 0.01).max(1.0) as u32;
+            steps.extend((1..=count).map(|step| {
+                let part = step as f32 / count as f32;
+                let at = Point {
+                    x: from.x + (to.x - from.x) * part,
+                    y: from.y + (to.y - from.y) * part,
+                };
+                let when = whole * (start + (end - start) * part);
+                (at, Duration::from_secs_f32(when))
+            }));
+        }
+        steps
     }
 
     /// How much of the way is done.
@@ -353,7 +381,7 @@ mod tests {
                 y: 300.0 + 100.0 * turn.sin(),
             })
             .collect();
-        let path = Path::stroke(corners[0], &corners[1..]);
+        let path = Path::stroke(corners[0], &corners[1..], FRAME);
         assert_eq!(path.at(Duration::ZERO), Some(corners[0]));
         assert_eq!(path.end(), corners[39]);
         let mut passed = Vec::new();
@@ -425,18 +453,45 @@ mod tests {
 
     #[test]
     fn a_stroke_slows_down_at_its_end() {
-        let path = Path::stroke(FROM, &[Point { x: 400.0, y: 200.0 }, TO]);
+        let path = Path::stroke(FROM, &[Point { x: 400.0, y: 200.0 }, TO], FRAME);
         let before = path.duration - Duration::from_secs_f32(FRAME / 1000.0);
         assert!(path.at(before).unwrap().distance(TO) < 3.0);
     }
 
     #[test]
     fn a_stroke_may_stay_or_go_back() {
-        let still = Path::stroke(TO, &[TO, TO]);
+        let still = Path::stroke(TO, &[TO, TO], FRAME);
         assert_eq!(still.at(still.duration / 2), Some(TO));
-        let back = Path::stroke(FROM, &[TO, FROM]);
+        let back = Path::stroke(FROM, &[TO, FROM], FRAME);
         let turned = (0..100).filter_map(|step| back.at(back.duration * step / 100));
         assert!(turned.map(|at| at.distance(TO)).any(|left| left < 10.0));
         assert_eq!(back.end(), FROM);
+    }
+
+    #[test]
+    fn steps_are_never_closer_than_a_frame() {
+        let corner = Point { x: 400.0, y: 20.0 };
+        let path = Path::stroke(FROM, &[corner, TO], 12.0);
+        let steps = path.steps(12.0);
+        let mut last = Duration::ZERO;
+        for (_, when) in &steps {
+            assert!(
+                (*when - last).as_secs_f32() > 0.0119,
+                "{when:?} after {last:?}"
+            );
+            last = *when;
+        }
+        let nearest = |to: Point| {
+            let far = steps.iter().map(|(at, _)| at.distance(to));
+            far.fold(f32::MAX, f32::min)
+        };
+        assert!(nearest(corner) < 0.01 && nearest(TO) < 0.01);
+        // Long sides have some in between, as apps smooth what's far apart.
+        assert!(
+            steps
+                .iter()
+                .zip(&steps[1..])
+                .all(|(a, b)| a.0.distance(b.0) < 90.0)
+        );
     }
 }

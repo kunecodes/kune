@@ -43,15 +43,49 @@ pub(super) struct Frame {
 /// Enough of a window to tell whether it still shows the same page.
 pub(super) struct Look(Sketch);
 
+/// How far apart a color may be in two pictures of the same: a window's edge flickers by one.
+const NOISE: u8 = 2;
+
 impl PartialEq for Frame {
     fn eq(&self, other: &Self) -> bool {
-        self.pixels == other.pixels
+        self.pixels.dimensions() == other.pixels.dimensions()
+            && (self.pixels.as_raw().chunks(4096))
+                .zip(other.pixels.as_raw().chunks(4096))
+                .all(|(own, other)| {
+                    let apart = own
+                        .iter()
+                        .zip(other)
+                        .map(|(own, other)| own.abs_diff(*other));
+                    apart.fold(0, u8::max) <= NOISE
+                })
     }
 }
 
 pub(super) fn look(window: &Handle) -> Result<Look, Error> {
     let pixels = picture(window.id, &window.area, density(&window.area))?;
     Ok(sketch(&window.title, &pixels))
+}
+
+/// How a window looks right now, while the agent goes on.
+pub(super) struct Glance {
+    window: Handle,
+    taken: Option<Taken>,
+}
+
+impl Glance {
+    pub fn at(window: Handle) -> Self {
+        let taken = targets()
+            .get(&window.id)
+            .map(|target| start(target, &window.area, density(&window.area)));
+        Self { window, taken }
+    }
+
+    pub fn look(self) -> Result<Look, Error> {
+        match self.taken.map(finish) {
+            Some(Ok(pixels)) => Ok(sketch(&self.window.title, &pixels)),
+            _ => look(&self.window),
+        }
+    }
 }
 
 fn sketch(title: &str, pixels: &RgbaImage) -> Look {
@@ -70,6 +104,15 @@ pub(super) fn window(handle: &Handle) -> Result<Frame, Error> {
         .map(|popup| (popup.id, popup.area))
         .chain([(handle.id, handle.area)])
         .collect();
+    if layers.len() == 1 {
+        return Ok(Frame {
+            pixels: on_black(own),
+            area: handle.area,
+            window: handle.area,
+            layers,
+            look,
+        });
+    }
     let area = (layers.iter()).fold(handle.area, |all, (_, at)| all.around(at));
     let length = |points: i32| (points as f32 * density).round() as i64;
     let place = |at: &Area| (length(at.left - area.left), length(at.top - area.top));
@@ -95,6 +138,15 @@ pub(super) fn window(handle: &Handle) -> Result<Frame, Error> {
         layers,
         look,
     })
+}
+
+fn on_black(mut pixels: RgbaImage) -> RgbaImage {
+    for pixel in pixels.pixels_mut().filter(|pixel| pixel.0[3] < 255) {
+        let [red, green, blue, alpha] = pixel.0;
+        let dim = |color: u8| (u32::from(color) * u32::from(alpha) / 255) as u8;
+        pixel.0 = [dim(red), dim(green), dim(blue), 255];
+    }
+    pixels
 }
 
 /// Pixels for each point, so that a window fits in the largest picture.
@@ -315,6 +367,16 @@ fn find(id: u32) -> Result<Target, Error> {
 }
 
 fn capture(target: &Target, area: &Area, density: f32) -> Result<RgbaImage, Error> {
+    finish(start(target, area, density))
+}
+
+type Taken = mpsc::Receiver<Result<RgbaImage, Error>>;
+
+fn finish(taken: Taken) -> Result<RgbaImage, Error> {
+    (taken.recv_timeout(ANSWER_LIMIT)).map_err(|_| Error::NotResponding)?
+}
+
+fn start(target: &Target, area: &Area, density: f32) -> Taken {
     let (answer, answered) = mpsc::channel();
     let done = RcBlock::new(move |image: *mut CGImage, error: *mut NSError| {
         let image = unsafe { image.as_ref() };
@@ -346,7 +408,7 @@ fn capture(target: &Target, area: &Area, density: f32) -> Result<RgbaImage, Erro
             completionHandler: &*done
         ];
     }
-    (answered.recv_timeout(ANSWER_LIMIT)).map_err(|_| Error::NotResponding)?
+    answered
 }
 
 fn described(error: *mut NSError) -> Error {
@@ -367,17 +429,53 @@ fn read(image: &CGImage) -> Result<RgbaImage, Error> {
     }
     let provider = CGImage::data_provider(Some(image)).ok_or_else(broken)?;
     let data = CGDataProvider::data(Some(&provider)).ok_or_else(broken)?;
-    let bytes = data.to_vec();
-    let mut pixels = Vec::with_capacity(width * height * 4);
-    for line in bytes.chunks(row).take(height) {
-        for pixel in line.get(..width * 4).ok_or_else(broken)?.as_chunks::<4>().0 {
-            let [blue, green, red, alpha] = *pixel;
-            let plain = |color: u8| match alpha {
-                0 | 255 => color,
-                alpha => (u32::from(color) * 255 / u32::from(alpha)).min(255) as u8,
-            };
-            pixels.extend([plain(red), plain(green), plain(blue), alpha]);
+    // Nothing else has it, so it stays as it is.
+    let bytes = unsafe { data.as_bytes_unchecked() };
+    let mut pixels = vec![0; width * height * 4];
+    for (line, out) in bytes.chunks(row).zip(pixels.chunks_mut((width * 4).max(1))) {
+        let line = line.get(..width * 4).ok_or_else(broken)?.as_chunks::<4>().0;
+        let out = out.as_chunks_mut::<4>().0;
+        for (&[blue, green, red, alpha], out) in line.iter().zip(out.iter_mut()) {
+            *out = [red, green, blue, alpha];
+        }
+        for pixel in out.iter_mut().filter(|pixel| !matches!(pixel[3], 0 | 255)) {
+            let alpha = u32::from(pixel[3]);
+            for color in &mut pixel[..3] {
+                *color = (u32::from(*color) * 255 / alpha).min(255) as u8;
+            }
         }
     }
+    if bytes.len() < row * (height.max(1) - 1) + width * 4 {
+        return Err(broken());
+    }
     RgbaImage::from_raw(width as u32, height as u32, pixels).ok_or_else(broken)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_flicker_is_no_change() {
+        let area = Area {
+            left: 0,
+            top: 0,
+            right: 8,
+            bottom: 8,
+        };
+        let frame = |shade: u8| {
+            let mut pixels = RgbaImage::from_pixel(8, 8, image::Rgba([255; 4]));
+            pixels.put_pixel(7, 7, image::Rgba([shade, shade, shade, 255]));
+            let look = sketch("", &pixels);
+            Frame {
+                pixels,
+                area,
+                window: area,
+                layers: Vec::new(),
+                look,
+            }
+        };
+        assert!(frame(200) == frame(201));
+        assert!(frame(200) != frame(210));
+    }
 }

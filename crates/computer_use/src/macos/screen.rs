@@ -21,11 +21,15 @@ use objc2_core_graphics::{
     CGDisplayCopyDisplayMode, CGDisplayMode, CGGetDisplaysWithPoint, CGImage, CGImageAlphaInfo,
     CGMainDisplayID,
 };
+use objc2_foundation::NSProcessInfo;
 use objc2_quartz_core::CATransaction;
 use tiny_skia::Pixmap;
 
 use super::escape::Escapes;
-use crate::{Error, motion::Point};
+use crate::{
+    Error,
+    motion::{self, Point},
+};
 
 const FRAME: Duration = Duration::from_millis(8);
 
@@ -75,15 +79,32 @@ pub(crate) fn density(at: Point) -> (f32, f32) {
     (scale, scale)
 }
 
-pub(super) fn scale_at(x: f64, y: f64) -> f32 {
+fn mode_at(x: f64, y: f64) -> Option<CFRetained<CGDisplayMode>> {
     let (mut display, mut count) = (0, 0);
     unsafe { CGGetDisplaysWithPoint(CGPoint::new(x, y), 1, &mut display, &mut count) };
-    let display = if count > 0 {
+    CGDisplayCopyDisplayMode(if count > 0 {
         display
     } else {
         CGMainDisplayID()
-    };
-    let mode = CGDisplayCopyDisplayMode(display);
+    })
+}
+
+/// How often apps there look at the mouse, in milliseconds. At 120 Hz they'd do so every 8, but
+/// some of a stroke's points get lost below 12.
+pub(super) fn stroke_frame(at: Point) -> f32 {
+    const FAST: f32 = 12.0;
+    let mode = mode_at(at.x.into(), at.y.into());
+    // Low power mode halves it without saying so here.
+    match CGDisplayMode::refresh_rate(mode.as_deref()) >= 100.0
+        && !NSProcessInfo::processInfo().isLowPowerModeEnabled()
+    {
+        true => FAST,
+        false => motion::FRAME,
+    }
+}
+
+pub(super) fn scale_at(x: f64, y: f64) -> f32 {
+    let mode = mode_at(x, y);
     let (points, pixels) = (
         CGDisplayMode::width(mode.as_deref()),
         CGDisplayMode::pixel_width(mode.as_deref()),

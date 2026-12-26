@@ -39,7 +39,7 @@ pub(crate) use access::{has, name as access_name, open_settings};
 use act::Outcome;
 pub(crate) use apps::{block, known_apps};
 use ax::Element;
-use capture::Frame;
+use capture::{Frame, Glance};
 use front::Stand;
 use keyboard::{Busy, Keyboard, Waiting};
 use list::Handle;
@@ -74,6 +74,8 @@ pub(crate) struct Worker {
     seen: HashMap<u32, Seen>,
     /// The latest picture the agent has of each window.
     pictures: HashMap<u32, capture::Seen>,
+    /// What the last action left its window like, for that window's picture.
+    glance: Option<(u32, Glance)>,
     /// Where the windows of the actions it's doing were among the others.
     stands: Vec<(u32, Stand)>,
     /// The windows that show a little for as long as it uses them.
@@ -111,6 +113,7 @@ impl Worker {
             pages: HashMap::new(),
             seen: HashMap::new(),
             pictures: HashMap::new(),
+            glance: None,
             stands: Vec::new(),
             peeks: Vec::new(),
             next_number: 1,
@@ -226,10 +229,11 @@ impl Worker {
                     done += 1;
                     if done < actions.len()
                         && let Action::Click { .. } | Action::Drag { .. } = action
-                        && let Some(picture) = self.pictures.get_mut(&window)
-                        && let Ok(look) = ready(window).and_then(|window| capture::look(&window))
+                        && self.pictures.contains_key(&window)
+                        && let Ok(handle) = ready(window)
                     {
-                        picture.follow(look);
+                        self.follow();
+                        self.glance = Some((window, Glance::at(handle)));
                     }
                     if !windows.contains(&window) {
                         windows.push(window);
@@ -246,6 +250,7 @@ impl Worker {
             }
         }
 
+        self.follow();
         drop(keyboard);
         self.put_back();
 
@@ -521,7 +526,18 @@ impl Worker {
         Ok((seen.window, outcome))
     }
 
+    /// Keeps the picture up with what the agent's own action changed.
+    fn follow(&mut self) {
+        if let Some((window, glance)) = self.glance.take()
+            && let Some(picture) = self.pictures.get_mut(&window)
+            && let Ok(look) = glance.look()
+        {
+            picture.follow(look);
+        }
+    }
+
     fn check_page(&mut self, window: u32) -> Result<(), Error> {
+        self.follow();
         let Some(picture) = self.pictures.get_mut(&window) else {
             return Ok(());
         };
@@ -556,10 +572,12 @@ impl Worker {
             }
             Action::Scroll { direction, .. } => hit.scroll(*direction, hit.area.size().1)?,
             _ => {
-                let path = Path::stroke(place((hit.x, hit.y)), &self.stroke(action, spot)?);
+                let from = place((hit.x, hit.y));
+                let frame = screen::stroke_frame(from);
+                let path = Path::stroke(from, &self.stroke(action, spot)?, frame);
                 self.cursor.press();
                 self.cursor.follow(path.clone());
-                hit.drag(&path, &|| self.going())?;
+                hit.drag(&path, frame, &|| self.going())?;
             }
         }
         Ok(Outcome::Done)

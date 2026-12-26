@@ -1,5 +1,5 @@
 use std::{
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     path::PathBuf,
     sync::{LazyLock, Mutex, PoisonError},
     thread,
@@ -317,14 +317,28 @@ fn describe(window: &CFDictionary<CFString, CFType>) -> Option<Shown> {
 }
 
 pub(super) fn running(pid: i32) -> Option<Running> {
+    /// Processes with windows that aren't apps, like the window server.
+    static OTHERS: LazyLock<Mutex<HashSet<i32>>> = LazyLock::new(Mutex::default);
+    let others = || OTHERS.lock().unwrap_or_else(PoisonError::into_inner);
     let find = || NSRunningApplication::runningApplicationWithProcessIdentifier(pid);
-    // For a few milliseconds now and then, macOS doesn't know an app that runs.
-    let app = find().or_else(|| {
-        (0..FIND_TRIES).find_map(|_| {
-            thread::sleep(FIND_AGAIN);
-            find()
-        })
-    })?;
+    let app = match find() {
+        Some(app) => {
+            others().remove(&pid);
+            app
+        }
+        None if others().contains(&pid) => return None,
+        // For a few milliseconds now and then, macOS doesn't know an app that runs.
+        None => {
+            let app = (0..FIND_TRIES).find_map(|_| {
+                thread::sleep(FIND_AGAIN);
+                find()
+            });
+            if app.is_none() {
+                others().insert(pid);
+            }
+            app?
+        }
+    };
     let path = |url: Option<objc2::rc::Retained<objc2_foundation::NSURL>>| {
         Some(PathBuf::from(url?.path()?.to_string()))
     };

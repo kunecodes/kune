@@ -63,26 +63,40 @@ impl Hit {
     }
 
     /// Along `path`, in step with the cursor.
-    pub fn drag(&self, path: &Path, going: &dyn Fn() -> Result<(), Error>) -> Result<(), Error> {
+    pub fn drag(
+        &self,
+        path: &Path,
+        frame: f32,
+        going: &dyn Fn() -> Result<(), Error>,
+    ) -> Result<(), Error> {
         let mut at = (f64::from(self.x), f64::from(self.y));
         let dragged = drags();
         self.send(NSEventType::LeftMouseDown, at, 0)?;
         let start = Instant::now();
-        let mut last = Duration::ZERO;
         let mut moved = || -> Result<(), Error> {
+            // AppKit merges moves that come faster than an app takes them, so a stroke is only the
+            // points that make it.
+            if path.draws() {
+                for (point, when) in path.steps(frame) {
+                    thread::sleep(when.saturating_sub(start.elapsed()));
+                    going()?;
+                    at = (point.x.into(), point.y.into());
+                    self.send(NSEventType::LeftMouseDragged, at, 0)?;
+                    self.cancel_drag_and_drop(dragged)?;
+                }
+                thread::sleep(STROKE_WAIT);
+                return self.cancel_drag_and_drop(dragged);
+            }
             loop {
                 thread::sleep(MOVE_STEP);
                 going()?;
-                let now = start.elapsed();
-                let next = path.at(now);
-                for point in path.corners(last, now).chain([next.unwrap_or(path.end())]) {
-                    at = (point.x.into(), point.y.into());
-                    self.send(NSEventType::LeftMouseDragged, at, 0)?;
-                }
-                last = now;
+                let next = path.at(start.elapsed());
+                let point = next.unwrap_or(path.end());
+                at = (point.x.into(), point.y.into());
+                self.send(NSEventType::LeftMouseDragged, at, 0)?;
                 self.cancel_drag_and_drop(dragged)?;
                 if next.is_none() {
-                    thread::sleep(if path.draws() { STROKE_WAIT } else { DROP_WAIT });
+                    thread::sleep(DROP_WAIT);
                     return self.cancel_drag_and_drop(dragged);
                 }
             }
