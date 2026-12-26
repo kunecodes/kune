@@ -175,17 +175,21 @@ impl Hit {
         self.at_client(WM_LBUTTONDOWN, 1, self.at)?;
         let start = Instant::now();
         let mut at = self.at;
+        let mut last = Duration::ZERO;
         let mut moved = || -> Result<(), Error> {
             loop {
                 thread::sleep(MOVE_STEP);
                 going()?;
-                let next = path.at(start.elapsed());
-                let point = next.unwrap_or(path.end());
-                at = POINT {
-                    x: point.x.round() as i32,
-                    y: point.y.round() as i32,
-                };
-                self.at_client(WM_MOUSEMOVE, 1, at)?;
+                let now = start.elapsed();
+                let next = path.at(now);
+                for point in path.corners(last, now).chain([next.unwrap_or(path.end())]) {
+                    at = POINT {
+                        x: point.x.round() as i32,
+                        y: point.y.round() as i32,
+                    };
+                    self.at_client(WM_MOUSEMOVE, 1, at)?;
+                }
+                last = now;
                 self.cancel_drag_and_drop()?;
                 if next.is_none() {
                     thread::sleep(DROP_WAIT);

@@ -150,7 +150,7 @@ fn uses_a_window_by_position() {
             tap(120, 130, Tap::Right),
             Action::Drag {
                 from: at(100, 100),
-                to: (200, 250),
+                through: vec![(120, 220), (200, 250)],
             },
             Action::Scroll {
                 at: Place::Spot(at(100, 100)),
@@ -174,7 +174,7 @@ fn uses_a_window_by_position() {
 
     let error = failure(Action::Drag {
         from: at(400, 100),
-        to: (500, 200),
+        through: vec![(500, 200)],
     });
     assert!(matches!(error, Error::DragAndDrop), "{error}");
     assert_eq!(fixture.heard(), ["Cancel", "dropped None"]);

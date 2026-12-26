@@ -975,6 +975,7 @@ async fn using_an_app() {
     let actions = json!({ "actions": [
         { "do": "right_click", "window": 7, "x": 3, "y": 4 },
         { "do": "drag", "window": 7, "x": 3, "y": 4, "to_x": 5, "to_y": 6 },
+        { "do": "drag", "window": 7, "x": 3, "y": 4, "points": [[5, 6], [7, 8]] },
         { "do": "scroll", "window": 7, "x": 3, "y": 4, "direction": "up" },
         { "do": "double_click", "element": "e1" },
     ] });
@@ -991,10 +992,12 @@ async fn using_an_app() {
         actions.as_slice(),
         [
             Action::Click { on: Place::Spot(on), tap: Tap::Right },
-            Action::Drag { from, to: (5, 6) },
+            Action::Drag { from, through },
+            Action::Drag { through: stroke, .. },
             Action::Scroll { at: Place::Spot(at), .. },
             Action::Click { on: Place::Element(_), tap: Tap::Double },
         ] if [on, from, at] == [&spot; 3]
+            && *through == [(5, 6)] && *stroke == [(5, 6), (7, 8)]
     ));
     for bad in [
         json!({}),
@@ -1004,6 +1007,7 @@ async fn using_an_app() {
         json!({ "actions": [{ "do": "click", "window": 7 }] }),
         json!({ "actions": [{ "do": "click", "element": "e1", "x": 1, "y": 2 }] }),
         json!({ "actions": [{ "do": "drag", "window": 7, "x": 1, "y": 2 }] }),
+        json!({ "actions": [{ "do": "drag", "window": 7, "x": 1, "y": 2, "points": [] }] }),
         json!({ "actions": [{ "do": "press", "window": 7, "keys": "win+r" }] }),
     ] {
         assert_eq!(call("use_window", bad).await["isError"], true);

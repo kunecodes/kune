@@ -109,10 +109,10 @@ pub enum Action {
         on: Place,
         tap: Tap,
     },
-    /// Holds the left button from one spot to another in the same window.
+    /// Holds the left button from a spot through others in the same window, and lets go at the last.
     Drag {
         from: Spot,
-        to: (u32, u32),
+        through: Vec<(u32, u32)>,
     },
     /// Replaces all of a field's text.
     SetText {

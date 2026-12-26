@@ -79,6 +79,7 @@ struct Stage {
 enum Cue {
     Enter(CursorStyle),
     Travel(Point, Pace, mpsc::Sender<()>),
+    Follow(Path),
     Press,
     Title(Option<Title>),
     Look(Look),
@@ -99,14 +100,14 @@ impl Cursor {
 
     /// Returns once it's there.
     pub fn travel(&self, to: Point, pace: Pace) {
-        let _ = self.set_off(to, pace).recv_timeout(ARRIVAL_LIMIT);
-    }
-
-    /// Tells when it's there.
-    pub fn set_off(&self, to: Point, pace: Pace) -> mpsc::Receiver<()> {
         let (arrived, arrival) = mpsc::channel();
         self.stage.cue(self.id, Cue::Travel(to, pace, arrived));
-        arrival
+        let _ = arrival.recv_timeout(ARRIVAL_LIMIT);
+    }
+
+    /// Without waiting for it.
+    pub fn follow(&self, path: Path) {
+        self.stage.cue(self.id, Cue::Follow(path));
     }
 
     pub fn press(&self) {
@@ -271,6 +272,7 @@ impl Actor {
     fn take(&mut self, cue: Cue, now: Instant) {
         match cue {
             Cue::Travel(to, pace, arrived) => self.travel(to, pace, arrived, now),
+            Cue::Follow(path) => self.follow(path, now),
             Cue::Press => self.press(now),
             Cue::Title(title) => self.set_title(title, now),
             Cue::Look(look) if look == self.style.look => {}
@@ -327,6 +329,16 @@ impl Actor {
             let _ = arrived.send(());
         } else {
             self.travel = Some((Path::new(from, to, pace), now, arrived));
+        }
+    }
+
+    fn follow(&mut self, path: Path, now: Instant) {
+        self.show(now);
+        if animations() {
+            // Nobody waits for it to arrive.
+            self.travel = Some((path, now, mpsc::channel().0));
+        } else {
+            self.at = Some(path.end());
         }
     }
 

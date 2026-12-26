@@ -210,6 +210,16 @@ impl Seen {
         }
     }
 
+    /// Where a spot is on the screen now, whatever shows there.
+    pub fn place(&self, hwnd: HWND, (x, y): (u32, u32)) -> Result<POINT, Error> {
+        let (x, y) = self.view.locate(x, y)?;
+        let now = bounds(hwnd)?;
+        Ok(POINT {
+            x: x + now.left - self.window.left,
+            y: y + now.top - self.window.top,
+        })
+    }
+
     /// For the picture that follows this one.
     pub fn hand_over(&self, next: &mut Self, refused: bool) {
         next.refused = refused;

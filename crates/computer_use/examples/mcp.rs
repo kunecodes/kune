@@ -80,6 +80,7 @@ fn tools() -> Value {
             "y": { "type": "integer" },
             "to_x": { "type": "integer", "description": "For drag" },
             "to_y": { "type": "integer" },
+            "points": { "type": "array", "items": { "type": "array", "items": { "type": "integer" } }, "description": "For drag, instead of to_x and to_y: [x, y] of each point to go through" },
             "text": { "type": "string", "description": "For set_text: replaces all of the field's; for type: goes in at the caret" },
             "keys": { "type": "string", "description": "For press, like ctrl+s" },
             "direction": {
@@ -200,7 +201,10 @@ fn action(from: &Value) -> Result<Action> {
         "right_click" => click(Tap::Right)?,
         "drag" => Action::Drag {
             from: spot()?,
-            to: (number("to_x")?, number("to_y")?),
+            through: match from["points"].is_array() {
+                true => serde_json::from_value(from["points"].clone())?,
+                false => vec![(number("to_x")?, number("to_y")?)],
+            },
         },
         "type" => Action::Type {
             into: into()?,

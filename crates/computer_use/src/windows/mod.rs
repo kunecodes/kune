@@ -503,17 +503,11 @@ impl Worker {
     fn use_spot(&mut self, action: &Action, spot: Spot, quick: bool) -> Result<Outcome, Error> {
         self.going()?;
         let first = self.hit(spot)?;
-        let to = match action {
-            Action::Drag { to: (x, y), .. } => {
-                if first.hears() != Hears::Messages {
-                    return Err(Error::OnlyRealMouse);
-                }
-                let (x, y) = (*x, *y);
-                let to = Spot { x, y, ..spot };
-                Some(self.locate(to)?.1)
-            }
-            _ => None,
-        };
+        if matches!(action, Action::Drag { .. }) && first.hears() != Hears::Messages {
+            return Err(Error::OnlyRealMouse);
+        }
+        // Before moving, so that a drag that can't be finished isn't started.
+        self.stroke(action, spot)?;
         let (_, at) = self.locate(spot)?;
         self.cursor.travel(place(at), pace(quick));
         self.going()?;
@@ -554,17 +548,24 @@ impl Worker {
                 }
             }
             _ => {
-                let Some(to) = to else {
-                    unreachable!("the rest are elsewhere")
-                };
-                let path = Path::new(place(at), place(to), Pace::Drag);
+                let path = Path::stroke(place(at), &self.stroke(action, spot)?);
                 self.cursor.press();
-                // It leads the way, and nothing waits for it to arrive.
-                let _arrival = self.cursor.set_off(place(to), Pace::Drag);
+                self.cursor.follow(path.clone());
                 hit.drag(&path, &|| self.going())?;
             }
         }
         Ok(Outcome::Done)
+    }
+
+    /// Where a drag goes from its first spot.
+    fn stroke(&self, action: &Action, from: Spot) -> Result<Vec<Point>, Error> {
+        let Action::Drag { through, .. } = action else {
+            return Ok(Vec::new());
+        };
+        let picture = self.pictures.get(&from.window).ok_or(Error::NoPicture)?;
+        (through.iter())
+            .map(|&spot| Ok(place(picture.place(hwnd(from.window), spot)?)))
+            .collect()
     }
 
     fn locate(&self, spot: Spot) -> Result<(HWND, POINT), Error> {

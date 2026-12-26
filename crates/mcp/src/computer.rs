@@ -102,9 +102,21 @@ fn use_window_schema() -> Value {
                         "y": { "type": "integer", "description": "The same, from its top." },
                         "to_x": {
                             "type": "integer",
-                            "description": "For drag, which goes from x and y to here.",
+                            "description": "For drag, which goes straight from x and y to here.",
                         },
                         "to_y": { "type": "integer" },
+                        "points": {
+                            "type": "array",
+                            "items": {
+                                "type": "array",
+                                "items": { "type": "integer" },
+                                "minItems": 2,
+                                "maxItems": 2,
+                            },
+                            "description": "For drag, instead of to_x and to_y: the [x, y] of \
+                                every point to go through without letting go, to draw freely. It \
+                                goes straight from one to the next, so give a curve many.",
+                        },
                         "text": {
                             "type": "string",
                             "description": "For set_text: replaces all of the field's text. For type: goes in at \
@@ -151,8 +163,9 @@ enum Step {
         window: u32,
         x: u32,
         y: u32,
-        to_x: u32,
-        to_y: u32,
+        to_x: Option<u32>,
+        to_y: Option<u32>,
+        points: Option<Vec<(u32, u32)>>,
     },
     SetText {
         element: String,
@@ -238,9 +251,19 @@ impl TryFrom<Step> for Action {
                 y,
                 to_x,
                 to_y,
+                points,
             } => Self::Drag {
                 from: Spot { window, x, y },
-                to: (to_x, to_y),
+                through: match (points, to_x, to_y) {
+                    (Some(points), None, None) if !points.is_empty() => points,
+                    (None, Some(x), Some(y)) => vec![(x, y)],
+                    _ => {
+                        return Err(
+                            "invalid argument actions: drag needs either to_x and to_y or points"
+                                .into(),
+                        );
+                    }
+                },
             },
             Step::SetText { element, text } => Self::SetText { element, text },
             Step::Type {
