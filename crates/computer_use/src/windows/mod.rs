@@ -68,6 +68,8 @@ const REACT_LIMIT: Duration = Duration::from_millis(300);
 /// Some windows never stop: videos, clocks.
 const SETTLE_LIMIT: Duration = Duration::from_millis(900);
 /// Reading a window that takes this long isn't worth repeating.
+/// How many elements of a window to remember.
+const KNOWN: usize = 3000;
 const SLOW_READING: Duration = Duration::from_millis(400);
 const UIA_TIMEOUT: HRESULT = HRESULT(UIA_E_TIMEOUT as i32);
 
@@ -91,6 +93,13 @@ pub(crate) struct Worker {
 struct Page {
     numbers: HashMap<tree::Key, u32>,
     told: Outline,
+    /// What it was told of elements, also of those that are gone.
+    known: HashMap<u32, Known>,
+}
+
+struct Known {
+    sign: u64,
+    text: String,
 }
 
 struct Seen {
@@ -183,17 +192,19 @@ impl Worker {
         let mut keyboard = None;
         let mut pictured: Vec<(u32, Frame)> = Vec::new();
         self.stands.clear();
+        // Before the first action, to see what all of them did.
+        for window in actions.iter().filter_map(|action| self.pictured(action)) {
+            if !pictured.iter().any(|(known, _)| *known == window)
+                && let Ok(frame) = ready(window).and_then(capture::window)
+            {
+                pictured.push((window, frame));
+            }
+        }
         for action in &actions {
             if let Some(window) = self.window(action)
                 && !self.stands.iter().any(|(known, _)| *known == window)
             {
                 self.stands.push((window, Stand::of(hwnd(window))));
-            }
-            if let Some(window) = self.pictured(action)
-                && !pictured.iter().any(|(known, _)| *known == window)
-                && let Ok(frame) = ready(window).and_then(capture::window)
-            {
-                pictured.push((window, frame));
             }
             let step = self.step(action, done > 0, &mut keyboard);
             if keyboard.is_none() {
@@ -433,15 +444,23 @@ impl Worker {
         // What the last action does can take a moment to enable the next one's element.
         self.going()?;
         let patience = Instant::now() + if quick { ENABLE_LIMIT } else { Duration::ZERO };
-        let seen = loop {
+        loop {
             match self.find(reference) {
-                Err(Error::Disabled(_)) if Instant::now() < patience => {
-                    thread::sleep(SETTLE_STEP);
-                    self.going()?;
+                Err(Error::Disabled(_)) if Instant::now() < patience => {}
+                Err(Error::Stale(_) | Error::UnknownElement(_)) => {
+                    if self.find_again(reference)? {
+                        continue;
+                    }
+                    if Instant::now() >= patience {
+                        break;
+                    }
                 }
-                found => break found?,
+                _ => break,
             }
-        };
+            thread::sleep(SETTLE_STEP);
+            self.going()?;
+        }
+        let seen = self.find(reference)?;
         let element = &seen.element;
         let outcome = match action {
             Action::Click { tap, .. } if *tap != Tap::Single => {
@@ -693,14 +712,31 @@ impl Worker {
         let hwnd = ready(window)?;
         let first = !self.pages.contains_key(&window);
         let (root, found) = tree::read(&self.automation, hwnd, first)?;
-        let numbers = &mut self.pages.entry(window).or_default().numbers;
+        let page = self.pages.entry(window).or_default();
+        let there: HashSet<u32> = (found.iter())
+            .filter_map(|found| page.numbers.get(&found.key).copied())
+            .collect();
+        // Apps often take elements away and make them again, which are others then.
+        let mut away: HashMap<u64, u32> = HashMap::new();
+        for (&number, known) in page
+            .known
+            .iter()
+            .filter(|(number, _)| !there.contains(number))
+        {
+            let latest = away.entry(known.sign).or_insert(number);
+            *latest = number.max(*latest);
+        }
+        let numbers = &mut page.numbers;
         let next = &mut self.next_number;
         let outline = outline(&root, &mut |element| {
             *numbers
                 .entry(found[element].key.clone())
                 .or_insert_with(|| {
-                    *next += 1;
-                    *next - 1
+                    let back = found[element].sign.and_then(|sign| away.remove(&sign));
+                    back.unwrap_or_else(|| {
+                        *next += 1;
+                        *next - 1
+                    })
                 })
         });
         Ok((outline, found))
@@ -712,6 +748,23 @@ impl Worker {
             return;
         };
         let told: HashSet<_> = outline.lines.iter().map(|line| line.element).collect();
+        for line in &outline.lines {
+            match found[line.element].sign {
+                Some(sign) => {
+                    let text = line.text();
+                    page.known.insert(line.number, Known { sign, text });
+                }
+                None => {
+                    page.known.remove(&line.number);
+                }
+            }
+        }
+        if page.known.len() > 2 * KNOWN {
+            let mut numbers: Vec<u32> = page.known.keys().copied().collect();
+            numbers.sort_unstable();
+            let oldest = numbers[numbers.len() - KNOWN];
+            page.known.retain(|number, _| *number >= oldest);
+        }
         let mut numbers = HashMap::new();
         let mut seen = HashMap::new();
         for (index, found) in found.into_iter().enumerate() {
@@ -771,10 +824,11 @@ impl Worker {
             thread::sleep(SETTLE_STEP);
             self.put_back(false);
             let next = self.look(window)?;
-            let still = changes(&last.0, &next.0).is_empty();
+            let still = changes(&last.0, &next.0, &|_| false).is_empty();
             last = next;
             let told = &self.pages[&window].told;
-            let quiet = start.elapsed() >= REACT_LIMIT || !changes(told, &last.0).is_empty();
+            let quiet =
+                start.elapsed() >= REACT_LIMIT || !changes(told, &last.0, &|_| false).is_empty();
             if still && quiet
                 || start.elapsed() >= SETTLE_LIMIT
                 || reading.elapsed() >= SLOW_READING
@@ -783,7 +837,10 @@ impl Worker {
             }
         }
         let (outline, found) = last;
-        let changed = changes(&self.pages[&window].told, &outline);
+        let page = &self.pages[&window];
+        let changed = changes(&page.told, &outline, &|line| {
+            (page.known.get(&line.number)).is_some_and(|known| known.text == line.text())
+        });
         self.tell(window, outline, found);
         Ok(changed)
     }
@@ -792,6 +849,34 @@ impl Worker {
         (reference.trim_start_matches('e').parse().ok())
             .and_then(|number| self.seen.get(&number))
             .ok_or_else(|| Error::UnknownElement(reference.into()))
+    }
+
+    /// Whether the app has put an element back that was gone, which it's found by from now on.
+    fn find_again(&mut self, reference: &str) -> Result<bool, Error> {
+        let Ok(number) = reference.trim_start_matches('e').parse::<u32>() else {
+            return Ok(false);
+        };
+        let known = (self.pages.iter())
+            .find_map(|(window, page)| Some((*window, page.known.get(&number)?.sign)));
+        let Some((window, sign)) = known else {
+            return Ok(false);
+        };
+        let (_, found) = self.look(window)?;
+        let numbers = &self.pages[&window].numbers;
+        let back = (found.into_iter())
+            .find(|found| found.sign == Some(sign) && numbers.get(&found.key) == Some(&number));
+        let Some(found) = back else {
+            return Ok(false);
+        };
+        let seen = Seen {
+            element: found.element,
+            role: found.role,
+            name: found.name,
+            window,
+            host: found.host,
+        };
+        self.seen.insert(number, seen);
+        Ok(true)
     }
 
     /// The element of `reference`, if it's still what the agent read about.

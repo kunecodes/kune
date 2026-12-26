@@ -196,8 +196,14 @@ impl Backend for Fake {
                 done: 1,
                 stopped,
                 apps: vec!["notepad".into()],
-                changes: "~ text \"Bye\"\n".into(),
-                new_windows: vec![window(9, "mail", "")],
+                changes: match picture {
+                    Some(_) => String::new(),
+                    None => "~ text \"Bye\"\n".into(),
+                },
+                new_windows: match picture {
+                    Some(_) => Vec::new(),
+                    None => vec![window(9, "mail", "")],
+                },
                 picture,
             })
         })
@@ -1002,7 +1008,7 @@ async fn using_an_app() {
     let actions = json!({ "actions": [
         { "do": "right_click", "window": 7, "x": 3, "y": 4 },
         { "do": "drag", "window": 7, "x": 3, "y": 4, "to_x": 5, "to_y": 6 },
-        { "do": "drag", "window": 7, "x": 3, "y": 4, "points": [[5, 6], [7, 8]] },
+        { "do": "drag", "window": 7, "points": [[3, 4], [5, 6], [7, 8]] },
         { "do": "scroll", "window": 7, "x": 3, "y": 4, "direction": "up" },
         { "do": "double_click", "element": "e1" },
     ] });
@@ -1035,6 +1041,8 @@ async fn using_an_app() {
         json!({ "actions": [{ "do": "click", "element": "e1", "x": 1, "y": 2 }] }),
         json!({ "actions": [{ "do": "drag", "window": 7, "x": 1, "y": 2 }] }),
         json!({ "actions": [{ "do": "drag", "window": 7, "x": 1, "y": 2, "points": [] }] }),
+        json!({ "actions": [{ "do": "drag", "window": 7, "points": [[1, 2]] }] }),
+        json!({ "actions": [{ "do": "drag", "window": 7, "to_x": 1, "to_y": 2 }] }),
         json!({ "actions": [{ "do": "press", "window": 7, "keys": "win+r" }] }),
     ] {
         assert_eq!(call("use_window", bad).await["isError"], true);

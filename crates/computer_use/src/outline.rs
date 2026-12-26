@@ -1,6 +1,7 @@
 use std::{
     collections::HashMap,
     fmt::{self, Display, Write},
+    hash::{DefaultHasher, Hash, Hasher},
 };
 
 const MAX_LINES: usize = 1500;
@@ -8,6 +9,7 @@ const MAX_TEXT: usize = 300;
 /// More changes than this, and a new outline is easier to follow.
 const MAX_CHANGES: usize = 40;
 const MAX_GONE: usize = 6;
+const MAX_BACK: usize = 4;
 
 #[derive(Debug, Default)]
 pub(crate) struct Node {
@@ -139,6 +141,13 @@ fn line(node: &Node, depth: usize, number: u32) -> Line {
     }
 }
 
+impl Line {
+    /// Without the focus, which every action could move.
+    pub fn text(&self) -> String {
+        format!("{}{}", self.what, self.uses)
+    }
+}
+
 impl Display for Line {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         let focused = if self.focused { " focused" } else { "" };
@@ -162,9 +171,72 @@ impl Display for Outline {
     }
 }
 
+/// By what to know each of `count` elements when an app takes it away and puts it back: its name,
+/// the window's, and the names of what's beside it. `None` where several look the same.
+pub(crate) fn signs(root: &Node, count: usize) -> Vec<Option<u64>> {
+    fn hash(value: impl Hash) -> u64 {
+        let mut hasher = DefaultHasher::new();
+        value.hash(&mut hasher);
+        hasher.finish()
+    }
+    /// How many names there are in it, and what they add up to.
+    fn names(node: &Node, sums: &mut Vec<(usize, u64)>) -> (usize, u64) {
+        let mut sum = match node.name.is_empty() {
+            true => (0, 0),
+            false => (1, hash((node.role, &node.name))),
+        };
+        for child in &node.children {
+            let (count, names) = names(child, sums);
+            sum = (sum.0 + count, sum.1.wrapping_add(names));
+        }
+        if let Some(own) = sums.get_mut(node.element) {
+            *own = sum;
+        }
+        sum
+    }
+    fn sign<'a>(
+        node: &'a Node,
+        above: &mut Vec<&'a Node>,
+        window: &str,
+        sums: &[(usize, u64)],
+        signs: &mut Vec<Option<u64>>,
+    ) {
+        let own = sums.get(node.element).copied().unwrap_or_default();
+        let beside = (above.iter().rev())
+            .filter_map(|above| sums.get(above.element))
+            .find(|sum| sum.0 > own.0)
+            .map(|sum| sum.1.wrapping_sub(own.1));
+        if let (Some(beside), Some(sign), false) =
+            (beside, signs.get_mut(node.element), node.name.is_empty())
+        {
+            *sign = Some(hash((node.role, &node.name, window, beside)));
+        }
+        above.push(node);
+        for child in &node.children {
+            sign_all(child, above, window, sums, signs);
+        }
+        above.pop();
+    }
+    use sign as sign_all;
+
+    let mut sums = vec![(0, 0); count];
+    names(root, &mut sums);
+    let mut signs = vec![None; count];
+    sign(root, &mut Vec::new(), &root.name, &sums, &mut signs);
+    let mut uses: HashMap<u64, usize> = HashMap::new();
+    for sign in signs.iter().flatten() {
+        *uses.entry(*sign).or_default() += 1;
+    }
+    for sign in &mut signs {
+        *sign = sign.filter(|sign| uses[sign] == 1);
+    }
+    signs
+}
+
 /// What's different in `new`: `~` for changed, `+` for new, `-` for gone. Empty if nothing is.
-/// Where the focus is doesn't count, since every action could move it.
-pub(crate) fn changes(old: &Outline, new: &Outline) -> String {
+/// Where the focus is doesn't count, since every action could move it. `known` tells what the agent
+/// has seen before just like that, which is only counted.
+pub(crate) fn changes(old: &Outline, new: &Outline, known: &dyn Fn(&Line) -> bool) -> String {
     let before: HashMap<_, _> = old.lines.iter().map(|line| (line.number, line)).collect();
     let now: HashMap<_, _> = new.lines.iter().map(|line| (line.number, line)).collect();
     let gone: Vec<_> = (old.lines.iter())
@@ -175,8 +247,10 @@ pub(crate) fn changes(old: &Outline, new: &Outline) -> String {
     let mut count = 0;
     // New lines keep their indentation from the first of them on.
     let mut base = None;
+    let mut back = Vec::new();
     for line in &new.lines {
         match before.get(&line.number) {
+            None if known(line) => back.push(line),
             None => {
                 let base = *base.get_or_insert(line.depth);
                 let indent = line.depth.saturating_sub(base) * 2;
@@ -194,6 +268,18 @@ pub(crate) fn changes(old: &Outline, new: &Outline) -> String {
     }
     if count > MAX_CHANGES && count * 2 > new.lines.len() {
         return format!("Most of it changed. It now shows:\n{new}");
+    }
+    if !back.is_empty() {
+        let few: Vec<_> = back.iter().take(MAX_BACK).map(|line| line.text()).collect();
+        let _ = write!(
+            text,
+            "+ back as before, with the same refs: {}",
+            few.join(", ")
+        );
+        if back.len() > MAX_BACK {
+            let _ = write!(text, " and {} more", back.len() - MAX_BACK);
+        }
+        text.push('\n');
     }
     for line in gone.iter().take(MAX_GONE) {
         let _ = writeln!(text, "- {}", line.what);
@@ -313,16 +399,40 @@ mod tests {
         eight.focused = true;
         let new = window(vec![dialog, node("text", "128", 1), eight]);
         assert_eq!(
-            changes(&read(&old), &read(&new)),
+            changes(&read(&old), &read(&new), &|_| false),
             "+ window \"Sure?\"\n+   button \"Yes\" [e5 click]\n~ text \"128\"\n- button \"Undo\"\n"
         );
-        assert_eq!(changes(&read(&new), &read(&new)), "");
+        assert_eq!(changes(&read(&new), &read(&new), &|_| false), "");
+        assert_eq!(
+            changes(&read(&old), &read(&new), &|line| line.number > 3),
+            "~ text \"128\"\n+ back as before, with the same refs: window \"Sure?\", \
+             button \"Yes\" [e5 click]\n- button \"Undo\"\n"
+        );
+    }
+
+    #[test]
+    fn knows_an_element_that_comes_back() {
+        let row = |mail: &str, from: usize| {
+            let mut wrapper = node("group", "", from + 2);
+            wrapper.children.push(button("Delete", from + 3));
+            let mut row = node("group", "", from);
+            row.children = vec![node("text", mail, from + 1), wrapper];
+            row
+        };
+        let sign = |rows: Vec<Node>, element: usize| signs(&window(rows), 20)[element];
+        let first = sign(vec![row("Hi", 1)], 4);
+        assert!(first.is_some());
+        // Built anew, with others beside it.
+        assert_eq!(sign(vec![row("Bye", 1), row("Hi", 5)], 8), first);
+        // The same button for something else isn't the same.
+        assert_ne!(sign(vec![row("Bye", 1)], 4), first);
+        assert_eq!(sign(vec![row("Hi", 1), row("Hi", 5)], 4), None);
     }
 
     #[test]
     fn tells_all_of_a_new_page() {
         let page = |from: usize| window((from..from + 60).map(|n| button("x", n)).collect());
-        let told = changes(&read(&page(1)), &read(&page(100)));
+        let told = changes(&read(&page(1)), &read(&page(100)), &|_| false);
         assert!(told.starts_with("Most of it changed. It now shows:\nwindow \"Notes\"\n"));
         assert!(!told.contains("\n- "));
     }

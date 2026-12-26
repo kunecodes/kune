@@ -20,7 +20,10 @@ use windows::{
 };
 
 use super::{capture, list};
-use crate::{Error, outline::Node};
+use crate::{
+    Error,
+    outline::{Node, signs},
+};
 
 const SETTLE_STEP: Duration = Duration::from_millis(300);
 const SETTLE_LEAST: Duration = Duration::from_millis(1200);
@@ -68,6 +71,8 @@ pub(super) struct Found {
     pub role: &'static str,
     pub name: String,
     pub area: RECT,
+    /// To know it by if it comes back as another element.
+    pub sign: Option<u64>,
 }
 
 /// The elements at a point, innermost first.
@@ -116,6 +121,10 @@ fn read_once(automation: &IUIAutomation, hwnd: HWND) -> Result<(Node, Vec<Found>
     };
     let mut reading = Reading::default();
     let node = reading.node(root, hwnd, vec![0]);
+    let signs = signs(&node, reading.found.len());
+    for (found, sign) in reading.found.iter_mut().zip(signs) {
+        found.sign = sign;
+    }
     Ok((node, reading.found))
 }
 
@@ -232,6 +241,7 @@ impl Reading {
             role,
             name,
             area,
+            sign: None,
         });
         if let Some(children) = children {
             let count = unsafe { children.Length() }.unwrap_or_default();

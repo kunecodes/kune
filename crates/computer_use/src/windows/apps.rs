@@ -1,9 +1,9 @@
 use std::{
     ffi::OsStr,
     path::{Path, PathBuf},
-    sync::mpsc,
+    sync::{Mutex, PoisonError, mpsc},
     thread,
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 use windows::{
@@ -63,9 +63,26 @@ pub(super) struct App {
     others: Vec<String>,
 }
 
+/// The start menu's, as listing it takes about half a second.
+static LISTED: Mutex<Option<(Instant, Vec<Installed>)>> = Mutex::new(None);
+const LISTED_FOR: Duration = Duration::from_secs(10 * 60);
+
 pub(super) fn find(name: &str) -> Result<App, Error> {
+    let mut listed = LISTED.lock().unwrap_or_else(PoisonError::into_inner);
+    if let Some((at, all)) = listed.as_ref()
+        && at.elapsed() < LISTED_FOR
+        && let Ok(app) = pick(name, all.clone())
+    {
+        return Ok(app);
+    }
+    let all = installed()?;
+    *listed = Some((Instant::now(), all.clone()));
+    drop(listed);
+    pick(name, all)
+}
+
+fn pick(name: &str, all: Vec<Installed>) -> Result<App, Error> {
     let (versions, others) = {
-        let all = installed()?;
         let names: Vec<&str> = all.iter().map(|app| app.name.as_str()).collect();
         let name = names::find(name, &names)?.to_owned();
         all.into_iter()

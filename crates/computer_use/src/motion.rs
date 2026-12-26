@@ -10,7 +10,39 @@ impl Point {
     pub fn distance(self, other: Self) -> f32 {
         (other.x - self.x).hypot(other.y - self.y)
     }
+
+    fn plus(self, other: Self, times: f32) -> Self {
+        Self {
+            x: self.x + other.x * times,
+            y: self.y + other.y * times,
+        }
+    }
+
+    /// The direction from here to there, one long.
+    fn toward(self, other: Self) -> Self {
+        let distance = self.distance(other).max(f32::EPSILON);
+        Self {
+            x: (other.x - self.x) / distance,
+            y: (other.y - self.y) / distance,
+        }
+    }
+
+    fn dot(self, other: Self) -> f32 {
+        self.x * other.x + self.y * other.y
+    }
 }
+
+/// Many apps look at the mouse once a frame, and would miss a point that comes sooner.
+const FRAME: f32 = 16.0;
+/// Milliseconds a stroke takes for each pixel.
+const STROKE_PACE: f32 = 0.3;
+/// How far a curve may be from the short lines it's drawn with.
+const ROUGHNESS: f32 = 0.6;
+/// The cosine of how much a stroke can turn at a point without making a corner there: 65 degrees.
+const CORNER: f32 = 0.42;
+/// How far from a corner or the end a stroke's last points are. Drawing apps smooth strokes, which
+/// cuts those off unless the steps up to there get small.
+const LAST_STEPS: [f32; 5] = [31.0, 15.0, 7.0, 3.0, 1.0];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Pace {
@@ -30,7 +62,7 @@ pub(crate) struct Path {
 enum Shape {
     /// Slightly bent.
     Arc { from: Point, bend: Point, to: Point },
-    /// Straight from each point to the next, with how far along each one is.
+    /// Straight from each point to the next, with when it gets to each, from 0 to 1.
     Stroke(Vec<(Point, f32)>),
 }
 
@@ -56,25 +88,37 @@ impl Path {
         }
     }
 
-    /// With the button down, and slow enough for an app to follow.
+    /// With the button down. Straight to a single point, and in a curve through several.
     pub fn stroke(from: Point, through: &[Point]) -> Self {
-        let mut length = 0.0;
+        if let [to] = through {
+            // Slow enough to drag things with.
+            let duration = (200.0 + from.distance(*to) * 0.4).min(600.0);
+            return Self {
+                shape: Shape::Stroke(vec![(from, 0.0), (*to, 1.0)]),
+                duration: Duration::from_millis(duration as u64),
+            };
+        }
+        let mut now = 0.0;
         let mut last = from;
         let mut points = vec![(from, 0.0)];
-        for &point in through {
-            length += last.distance(point);
-            points.push((point, length));
+        for point in curve(from, through) {
+            now += (last.distance(point) * STROKE_PACE).max(FRAME);
+            points.push((point, now));
             last = point;
         }
-        // Many apps look at the mouse once a frame, and would cut a corner that comes in between.
-        let (longest, corners) = match through.len() {
-            0 | 1 => (600.0, 0.0),
-            corners => (4_000.0, corners as f32 * 24.0),
-        };
+        let duration = now.max(FRAME);
+        for (_, at) in &mut points {
+            *at /= duration;
+        }
         Self {
             shape: Shape::Stroke(points),
-            duration: Duration::from_millis((200.0 + length * 0.4).min(longest).max(corners) as u64),
+            duration: Duration::from_secs_f32(duration / 1000.0),
         }
+    }
+
+    /// Whether it draws, rather than takes something somewhere.
+    pub fn draws(&self) -> bool {
+        matches!(&self.shape, Shape::Stroke(points) if points.len() != 2)
     }
 
     pub fn end(&self) -> Point {
@@ -103,13 +147,12 @@ impl Path {
                 }
             }
             Shape::Stroke(points) => {
-                let gone = part * points[points.len() - 1].1;
-                let next = points.partition_point(|(_, at)| *at <= gone);
+                let next = points.partition_point(|(_, at)| *at <= part);
                 let (last, start) = points[next.max(1) - 1];
                 let Some(&(next, end)) = points.get(next) else {
                     return Some(last);
                 };
-                let between = (gone - start) / (end - start);
+                let between = (part - start) / (end - start);
                 Point {
                     x: last.x + (next.x - last.x) * between,
                     y: last.y + (next.y - last.y) * between,
@@ -120,11 +163,11 @@ impl Path {
 
     /// The corners it passes between two moments, which `at` alone could miss.
     pub fn corners(&self, since: Duration, until: Duration) -> impl Iterator<Item = Point> {
-        let (points, length) = match &self.shape {
-            Shape::Arc { .. } => (&[][..], 0.0),
-            Shape::Stroke(points) => (&points[..], points[points.len() - 1].1),
+        let points = match &self.shape {
+            Shape::Arc { .. } => &[][..],
+            Shape::Stroke(points) => &points[..],
         };
-        let gone = self.part(since) * length..self.part(until) * length;
+        let gone = self.part(since)..self.part(until);
         (points.iter())
             .filter(move |(_, at)| *at > gone.start && *at <= gone.end)
             .map(|(point, _)| *point)
@@ -134,11 +177,88 @@ impl Path {
     fn part(&self, elapsed: Duration) -> f32 {
         let t = (elapsed.as_secs_f32() / self.duration.as_secs_f32()).min(1.0);
         match &self.shape {
-            Shape::Stroke(points) if points.len() > 2 => t,
+            Shape::Stroke(_) if self.draws() => t,
             // Minimum jerk, how hands move.
             _ => t * t * t * (10.0 - 15.0 * t + 6.0 * t * t),
         }
     }
+}
+
+/// The points after `from` of a line through all of `through`, round but for its sharp corners.
+fn curve(from: Point, through: &[Point]) -> Vec<Point> {
+    let mut points = vec![from];
+    for &point in through {
+        if points[points.len() - 1].distance(point) >= 0.5 {
+            points.push(point);
+        }
+    }
+    let count = points.len();
+    if count < 2 {
+        return Vec::new();
+    }
+    let closed = count > 3 && points[0].distance(points[count - 1]) < 4.0;
+    // Which way it goes at each point, but for ends and corners.
+    let ways: Vec<Option<Point>> = (0..count)
+        .map(|index| {
+            let (before, after) = match index {
+                0 if closed => (points[count - 2], points[1]),
+                0 => return None,
+                index if index < count - 1 => (points[index - 1], points[index + 1]),
+                _ if closed => (points[count - 2], points[1]),
+                _ => return None,
+            };
+            let at = points[index];
+            let turn = before.toward(at).dot(at.toward(after));
+            // Leaning to the farther one, so that long sides stay straight.
+            (turn > CORNER).then(|| before.toward(after))
+        })
+        .collect();
+
+    let mut line = Vec::new();
+    for index in 1..count {
+        let (start, end) = (points[index - 1], points[index]);
+        let (length, straight) = (start.distance(end), start.toward(end));
+        // An even bend, where only one side has a way to go by.
+        let mirrored = |way: Point| Point {
+            x: 2.0 * way.dot(straight) * straight.x - way.x,
+            y: 2.0 * way.dot(straight) * straight.y - way.y,
+        };
+        let (out, into) = match (ways[index - 1], ways[index]) {
+            (Some(out), Some(into)) => (out, into),
+            (Some(out), None) => (out, mirrored(out)),
+            (None, Some(into)) => (mirrored(into), into),
+            (None, None) => (straight, straight),
+        };
+        let bend = [out, into].map(|way| way.dot(straight).clamp(-1.0, 1.0).acos());
+        let steps = (length * (bend[0] + bend[1]) / (8.0 * ROUGHNESS))
+            .sqrt()
+            .ceil();
+        let steps = steps.clamp(1.0, 64.0);
+        let (a, b) = (start.plus(out, length / 3.0), end.plus(into, -length / 3.0));
+        for step in 1..steps as u32 {
+            let t = step as f32 / steps;
+            let left = 1.0 - t;
+            let along = |start: f32, a: f32, b: f32, end: f32| {
+                left.powi(3) * start
+                    + 3.0 * left * left * t * a
+                    + 3.0 * left * t * t * b
+                    + t.powi(3) * end
+            };
+            line.push(Point {
+                x: along(start.x, a.x, b.x, end.x),
+                y: along(start.y, a.y, b.y, end.y),
+            });
+        }
+        if index == count - 1 || ways[index].is_none() {
+            let last = *line.last().unwrap_or(&from);
+            let way = end.toward(last);
+            let far = last.distance(end) * 0.8;
+            let near = LAST_STEPS.into_iter().filter(|left| *left < far);
+            line.extend(near.map(|left| end.plus(way, left)));
+        }
+        line.push(end);
+    }
+    line
 }
 
 /// A value that follows another, a little behind.
@@ -232,8 +352,8 @@ mod tests {
                 y: 300.0 + 100.0 * turn.sin(),
             })
             .collect();
-        let path = Path::stroke(FROM, &corners);
-        assert_eq!(path.at(Duration::ZERO), Some(FROM));
+        let path = Path::stroke(corners[0], &corners[1..]);
+        assert_eq!(path.at(Duration::ZERO), Some(corners[0]));
         assert_eq!(path.end(), corners[39]);
         let mut passed = Vec::new();
         let mut last = Duration::ZERO;
@@ -242,7 +362,59 @@ mod tests {
             passed.extend(path.corners(last, now));
             last = now;
         }
-        assert_eq!(passed, corners);
+        let mut left = passed.iter();
+        assert!(
+            corners[1..]
+                .iter()
+                .all(|corner| left.any(|point| point == corner))
+        );
+        let middle = Point { x: 300.0, y: 300.0 };
+        let off = |point: &Point| (point.distance(middle) - 100.0).abs();
+        assert!(passed.iter().all(|point| off(point) < 1.0));
+    }
+
+    #[test]
+    fn a_few_points_make_a_round_curve() {
+        let points: Vec<Point> = (0..=8)
+            .map(|step| step as f32 / 8.0 * std::f32::consts::TAU)
+            .map(|turn| Point {
+                x: 100.0 * turn.cos(),
+                y: 100.0 * turn.sin(),
+            })
+            .collect();
+        for point in curve(points[0], &points[1..]) {
+            let radius = point.distance(Point { x: 0.0, y: 0.0 });
+            assert!((radius - 100.0).abs() < 1.5, "{radius}");
+        }
+    }
+
+    #[test]
+    fn corners_stay_sharp_and_sides_straight() {
+        let at = |x, y| Point { x, y };
+        let square = [
+            at(100.0, 0.0),
+            at(100.0, 100.0),
+            at(0.0, 100.0),
+            at(0.0, 0.0),
+        ];
+        for point in curve(at(0.0, 0.0), &square) {
+            let on = |value: f32| value.abs() < 0.01 || (value - 100.0).abs() < 0.01;
+            assert!(on(point.x) || on(point.y), "{point:?}");
+        }
+        // A long side into a round corner.
+        for point in curve(
+            at(0.0, 0.0),
+            &[at(400.0, 0.0), at(410.0, 4.0), at(414.0, 14.0)],
+        ) {
+            assert!(point.x > 400.0 || point.y.abs() < 3.0, "{point:?}");
+        }
+    }
+
+    #[test]
+    fn a_stroke_slows_down_at_its_end() {
+        let path = Path::stroke(FROM, &[Point { x: 400.0, y: 200.0 }, TO]);
+        let before = path.duration - Duration::from_secs_f32(FRAME / 1000.0);
+        assert!(path.at(before).unwrap().distance(TO) < 3.0);
     }
 
     #[test]
@@ -250,7 +422,8 @@ mod tests {
         let still = Path::stroke(TO, &[TO, TO]);
         assert_eq!(still.at(still.duration / 2), Some(TO));
         let back = Path::stroke(FROM, &[TO, FROM]);
-        assert!(back.at(back.duration / 2).unwrap().distance(TO) < 5.0);
+        let turned = (0..100).filter_map(|step| back.at(back.duration * step / 100));
+        assert!(turned.map(|at| at.distance(TO)).any(|left| left < 10.0));
         assert_eq!(back.end(), FROM);
     }
 }

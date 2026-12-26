@@ -139,9 +139,11 @@ fn use_window_schema() -> Value {
                                 "minItems": 2,
                                 "maxItems": 2,
                             },
-                            "description": "For drag, instead of to_x and to_y: the [x, y] of \
-                                every point to go through without letting go, to draw freely. It \
-                                goes straight from one to the next, so give a curve many.",
+                            "description": "For drag, instead of x, y, to_x and to_y: the \
+                                [x, y] of each point to go through without letting go, to draw \
+                                freely. It goes through them in a smooth curve, so a few are \
+                                enough: 8 make a circle, with the first again at the end to close \
+                                it. Turns of over 65 degrees stay sharp.",
                         },
                         "text": {
                             "type": "string",
@@ -187,8 +189,8 @@ enum Step {
     },
     Drag {
         window: u32,
-        x: u32,
-        y: u32,
+        x: Option<u32>,
+        y: Option<u32>,
         to_x: Option<u32>,
         to_y: Option<u32>,
         points: Option<Vec<(u32, u32)>>,
@@ -278,19 +280,26 @@ impl TryFrom<Step> for Action {
                 to_x,
                 to_y,
                 points,
-            } => Self::Drag {
-                from: Spot { window, x, y },
-                through: match (points, to_x, to_y) {
-                    (Some(points), None, None) if !points.is_empty() => points,
-                    (None, Some(x), Some(y)) => vec![(x, y)],
-                    _ => {
-                        return Err(
-                            "invalid argument actions: drag needs either to_x and to_y or points"
-                                .into(),
-                        );
-                    }
-                },
-            },
+            } => {
+                let mut spots: Vec<(u32, u32)> = x.zip(y).into_iter().collect();
+                match (points, to_x.zip(to_y)) {
+                    (Some(points), None) => spots.extend(points),
+                    (None, Some(to)) if !spots.is_empty() => spots.push(to),
+                    _ => spots.clear(),
+                }
+                if spots.len() < 2 {
+                    return Err(
+                        "invalid argument actions: drag needs either points, or x, y, \
+                                to_x and to_y"
+                            .into(),
+                    );
+                }
+                let (x, y) = spots.remove(0);
+                Self::Drag {
+                    from: Spot { window, x, y },
+                    through: spots,
+                }
+            }
             Step::SetText { element, text } => Self::SetText { element, text },
             Step::Type {
                 element,
@@ -454,7 +463,10 @@ fn told(count: usize, report: &Report) -> String {
     if let Some(picture) = &report.picture {
         let (window, size) = (picture.window, size(&picture.shot));
         text.push_str(&match picture.changed {
-            _ if picture.shot.stale => format!("\nWindow {window}, {size}."),
+            false if picture.shot.stale || !changes.is_empty() => {
+                format!("\nWindow {window}, {size}.")
+            }
+            true if picture.shot.stale => format!("\nWindow {window}, {size}."),
             true => format!("\nWindow {window} now, {size}."),
             false => format!(
                 "\nWindow {window} looks the same as before, {size}. The app may not take that in \

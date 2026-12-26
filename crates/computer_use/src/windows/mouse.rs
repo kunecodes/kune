@@ -23,6 +23,8 @@ const HOLD: Duration = Duration::from_millis(30);
 const MOVE_STEP: Duration = Duration::from_millis(12);
 /// Before letting go, as some apps only see where a drag is a moment later.
 const DROP_WAIT: Duration = Duration::from_millis(60);
+/// A frame, to draw the last of a stroke.
+const STROKE_WAIT: Duration = Duration::from_millis(17);
 const CANCEL_WAIT: Duration = Duration::from_millis(100);
 const ANSWER_LIMIT_MS: u32 = 500;
 /// About a page.
@@ -192,7 +194,7 @@ impl Hit {
                 last = now;
                 self.cancel_drag_and_drop()?;
                 if next.is_none() {
-                    thread::sleep(DROP_WAIT);
+                    thread::sleep(if path.draws() { STROKE_WAIT } else { DROP_WAIT });
                     return self.cancel_drag_and_drop();
                 }
             }

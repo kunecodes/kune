@@ -7,10 +7,10 @@ Lets an agent see and use the apps on this computer with a cursor of its own, wi
 Under `crates/computer_use`:
 
 - `src/lib.rs`: `Agent`, the whole API, and its types. One `Agent` is one agent: its cursor and the elements it has seen.
-- `src/outline.rs`: `Node`; `outline`, which turns a window's elements into the text agents read, with refs; `changes`, how two of them differ.
+- `src/outline.rs`: `Node`; `outline`, which turns a window's elements into the text agents read, with refs; `changes`, how two of them differ; `signs`, to know elements that come back.
 - `src/sketch.rs`: `Sketch`, how a window roughly looks, to tell whether it still shows the same page.
 - `src/view.rs`: `View`, from a spot in a picture to one on the screen.
-- `src/motion.rs`: `Path`, how the cursor moves, at a `Pace`; `Spring`, how its title follows.
+- `src/motion.rs`: `Path`, how the cursor moves, at a `Pace`, and strokes (`curve`, through an agent's points); `Spring`, how its title follows.
 - `src/names.rs`: `find`, which app is meant by part of its name.
 - `src/keys.rs`: `Keys::parse`, reading shortcuts like `ctrl+s`, and `Chord::reaches_out`, those agents may not press.
 - `src/error.rs`: `Error`; agents read its messages.
@@ -21,7 +21,7 @@ Under `crates/computer_use`:
 ## How it works
 
 1. `Agent::start` spawns a thread that owns the `Worker`; every call is a job for it, so one agent's calls take turns and agents don't wait for each other. The cursor's calls (`stop`, `stop_on_escape`, `hide`, `set_title`, `set_look`) skip the queue: they go straight to the thread that draws it.
-2. `Worker::look` gets the window's whole tree with one cached UI Automation request (`tree::read_once`), and `outline` numbers what it shows. An element keeps its number for as long as it's there (`tree::Key`), and numbers are never used again. `Worker::tell` remembers what the agent now knows.
+2. `Worker::look` gets the window's whole tree with one cached UI Automation request (`tree::read_once`), and `outline` numbers what it shows. An element keeps its number for as long as it's there (`tree::Key`), and numbers are never used for another one. Apps like Excalidraw remove a panel and make it anew; its elements get their old numbers back if everything around them has the same names (`signs`), and `changes` only counts them. `Worker::find_again` looks for them when a step of a list needs one. `Worker::tell` remembers what the agent now knows.
 3. `Agent::act` takes a list, so an agent needn't think between steps it's sure of: that's most of the time a task takes. `Worker::step` finds the ref's element (`find`), moves the cursor there and waits for it (`Cursor::travel`, quicker after the first), then asks the app itself to do it (`act::click_action`).
 4. `Worker::settle` then reads the window until it stops changing and answers with `changes` against what the agent knew, so it needn't read again.
 5. All agents' cursors are drawn by one thread (`Stage`). Each `Actor` says when it needs its next frame: at once while it moves or fades, and otherwise not until it has to hide (`REST` after the agent last used an app). `Agent::hide` hides it sooner; using an app again brings it back where it was.
@@ -56,13 +56,15 @@ Under `crates/computer_use`:
 - Apps are opened by their start menu entry only, never by a path: a path could be any script. Console programs and terminals are refused (`App::launch`), as an agent could type commands there past the approval its own need. One that's open already can still be used.
 - The start menu's list also has websites, documents and Steam's games (`steam://` links); `apps::read` leaves out what has no program.
 - Programs don't tell apps apart: Helium's is `chrome.exe`, and websites installed as apps run in their browser's. So `App::owns` goes by app user model ID first. A new window that nothing ties to the app counts as its own after `GUESS_AFTER`: scripts run in a program from elsewhere.
+- The start menu's list is kept (`LISTED`) and read again when a name isn't in it. A window without a title bar may be a splash, so `Worker::start` waits longer for what follows it.
 - The shell needs a single-threaded COM apartment and can hang, so listing and launching have a thread of their own (`in_shell`).
 - An app that was just opened behind maximized windows and draws with Chromium hasn't drawn anything yet, so its picture is empty.
 - Browsers and Electron apps don't draw while other windows cover them fully. They still take clicks, but their pictures are old (`Screenshot::stale`); nothing from outside makes them draw but uncovering them.
 - `Sketch::is_other_page` weighs what changed against what the window showed, since two white pages differ only in their text. With the same title it takes more, or an agent drawing one big shape on an empty canvas would count as another page. What an action changes at once is its own doing (`Seen::follow`), unless the title changed too.
 - Games and videos never look the same for long. A window that still looks different right after a refusal gave the agent a new picture is let through from then on (`Seen::moves`), until its title changes.
 - `order::has_pressed` tells the person bringing a window to the front from the app doing it. A moving mouse isn't enough: it's often just resting over that window.
-- Many apps look at the mouse once a frame, so a drag through many points (`Path::stroke`) takes at least a frame and a half for each, and `Hit::drag` sends every corner it passed between two steps.
+- Many apps look at the mouse once a frame, so a stroke (`Path::stroke`) takes at least a frame for each point, and `Hit::drag` sends every point it passed between two steps. Drawing apps also smooth strokes: a fast one is cut off at its corners and doesn't reach its end, so a closed shape isn't filled. `LAST_STEPS` slows it down there.
+- An element's sign has the names beside it on purpose: a "Delete" that comes back beside another mail must not get the old ref.
 - What an agent types must never land in another app: `Keyboard::focused` compares the front window's app before every piece of text and every shortcut. By app and not by process, as Store apps share `ApplicationFrameHost`.
 - Shortcuts that reach outside the app are refused, as they would act on whatever the person is doing: `win+r` runs anything. Shortcuts that other apps have registered can't be known; the check before the next one stops at what they opened.
 - `Escapes` only listens while a cursor shows, so what the person types otherwise never gets here. It uses raw input and not a hook: a hook makes every key on the computer wait for it. The app in front gets the escapes too.

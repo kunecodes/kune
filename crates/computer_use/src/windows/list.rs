@@ -18,10 +18,10 @@ use windows::{
         },
         UI::Shell::PropertiesSystem::{IPropertyStore, SHGetPropertyStoreForWindow},
         UI::WindowsAndMessaging::{
-            EnumChildWindows, EnumWindows, GW_OWNER, GWL_EXSTYLE, GetClassNameW,
+            EnumChildWindows, EnumWindows, GW_OWNER, GWL_EXSTYLE, GWL_STYLE, GetClassNameW,
             GetForegroundWindow, GetWindow, GetWindowLongW, GetWindowTextW,
-            GetWindowThreadProcessId, IsIconic, IsWindow, IsWindowVisible, WS_EX_TOOLWINDOW,
-            WS_EX_TRANSPARENT,
+            GetWindowThreadProcessId, IsIconic, IsWindow, IsWindowVisible, WS_CAPTION,
+            WS_EX_TOOLWINDOW, WS_EX_TRANSPARENT,
         },
     },
     core::{BOOL, PWSTR},
@@ -123,6 +123,11 @@ pub(super) fn is_own(hwnd: HWND) -> bool {
 
 pub(super) fn is_own_program(path: &Path) -> bool {
     (OWN_NAME.as_deref()).is_some_and(|own| name(path).eq_ignore_ascii_case(own))
+}
+
+pub(super) fn has_title_bar(hwnd: HWND) -> bool {
+    let style = unsafe { GetWindowLongW(hwnd, GWL_STYLE) } as u32;
+    style & WS_CAPTION.0 == WS_CAPTION.0
 }
 
 /// Without the invisible borders that Windows counts as part of a window.

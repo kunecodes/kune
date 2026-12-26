@@ -16,6 +16,8 @@ const POLL: Duration = Duration::from_millis(30);
 const OPEN_LIMIT: Duration = Duration::from_secs(25);
 /// How long an app's windows must have stayed the same: many show a splash first.
 const CALM: Duration = Duration::from_millis(900);
+/// With a title bar, which splashes don't have.
+const SHORT_CALM: Duration = Duration::from_millis(350);
 /// When a new window counts as the app's though nothing tells that it is.
 const GUESS_AFTER: Duration = Duration::from_millis(2500);
 const RESTORE_LIMIT: Duration = Duration::from_secs(3);
@@ -150,7 +152,11 @@ impl Worker {
                 windows.iter().any(of_found) || app.may_own(hwnd)
             });
             let late = start.elapsed() >= OPEN_LIMIT;
-            if !found.is_empty() && (since.elapsed() >= CALM || late) {
+            let calm = match windows.iter().all(|&window| list::has_title_bar(window)) {
+                true => SHORT_CALM,
+                false => CALM,
+            };
+            if !found.is_empty() && (since.elapsed() >= calm || late) {
                 return Ok(Opened {
                     app: app.name,
                     how: How::Started,

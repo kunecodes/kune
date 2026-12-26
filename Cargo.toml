@@ -80,3 +80,7 @@ zeroize = "1.9.2"
 # the display's rate; our own crates stay unoptimized so rebuilds stay fast.
 [profile.dev.package."*"]
 opt-level = 3
+
+# It goes through every pixel of a window for each picture, which takes seconds without.
+[profile.dev.package.computer_use]
+opt-level = 3
