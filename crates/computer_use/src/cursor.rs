@@ -9,49 +9,14 @@ use std::{
     time::{Duration, Instant},
 };
 
-use tiny_skia::Pixmap;
-use windows::{
-    Win32::{
-        Foundation::{COLORREF, HWND, LPARAM, POINT, SIZE, WPARAM},
-        Graphics::{
-            Dwm::DwmFlush,
-            Gdi::{
-                AC_SRC_ALPHA, AC_SRC_OVER, BI_RGB, BITMAPINFO, BITMAPINFOHEADER, BLENDFUNCTION,
-                CreateCompatibleDC, CreateDIBSection, DIB_RGB_COLORS, DeleteDC, DeleteObject,
-                MONITOR_DEFAULTTONEAREST, MonitorFromPoint, SelectObject,
-            },
-        },
-        System::{LibraryLoader::GetModuleHandleW, Threading::GetCurrentThreadId},
-        UI::{
-            HiDpi::{
-                DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, GetDpiForMonitor, MDT_EFFECTIVE_DPI,
-                SetThreadDpiAwarenessContext,
-            },
-            WindowsAndMessaging::{
-                CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, HWND_TOPMOST,
-                MSG, MsgWaitForMultipleObjects, PM_NOREMOVE, PM_REMOVE, PeekMessageW,
-                PostThreadMessageW, QS_ALLINPUT, RegisterClassW, SPI_GETCLIENTAREAANIMATION,
-                SW_HIDE, SW_SHOWNOACTIVATE, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SetWindowPos,
-                ShowWindow, SystemParametersInfoW, ULW_ALPHA, UpdateLayeredWindow, WM_APP,
-                WNDCLASSW, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST,
-                WS_EX_TRANSPARENT, WS_POPUP,
-            },
-        },
-    },
-    core::{BOOL, PCWSTR, w},
-};
-
-use super::{
-    escape::Escapes,
-    paint::{PRESS, Sprite},
-    title::Card,
-};
 use crate::{
     CursorStyle, Error, Look, Title,
     motion::{Pace, Path, Point},
+    os::{Layer, Screen, Waker, animations, density},
+    paint::{PRESS, Sprite},
+    title::Card,
 };
 
-const CLASS: PCWSTR = w!("KuneAgentCursor");
 /// An action never waits longer than this for its cursor.
 const ARRIVAL_LIMIT: Duration = Duration::from_millis(1200);
 /// Short, so it's there to see by its first click.
@@ -72,7 +37,7 @@ pub(crate) struct Cursor {
 
 /// The one thread that draws every agent's cursor.
 struct Stage {
-    thread: u32,
+    waker: Waker,
     cues: mpsc::Sender<(u64, Cue)>,
 }
 
@@ -144,47 +109,29 @@ impl Cursor {
 impl Stage {
     fn open() -> Option<Self> {
         let (cues, queue) = mpsc::channel();
-        let (ready, thread) = mpsc::channel();
+        let (ready, waker) = mpsc::channel();
         thread::Builder::new()
             .name("agent-cursors".into())
-            .spawn(move || unsafe {
-                SetThreadDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
-                // Makes the message queue, so cues can wake it from now on.
-                let _ = PeekMessageW(&mut MSG::default(), None, 0, 0, PM_NOREMOVE);
-                RegisterClassW(&WNDCLASSW {
-                    lpfnWndProc: Some(window_proc),
-                    hInstance: GetModuleHandleW(None).unwrap_or_default().into(),
-                    lpszClassName: CLASS,
-                    ..Default::default()
-                });
-                let _ = ready.send(GetCurrentThreadId());
-                perform(&queue);
+            .spawn(move || {
+                let (screen, waker) = Screen::open();
+                let _ = ready.send(waker);
+                perform(&queue, screen);
             })
             .ok()?;
         Some(Self {
-            thread: thread.recv().ok()?,
+            waker: waker.recv().ok()?,
             cues,
         })
     }
 
     fn cue(&self, id: u64, cue: Cue) {
         let _ = self.cues.send((id, cue));
-        let _ = unsafe { PostThreadMessageW(self.thread, WM_APP, WPARAM(0), LPARAM(0)) };
+        self.waker.wake();
     }
 }
 
-unsafe extern "system" fn window_proc(
-    hwnd: HWND,
-    message: u32,
-    w: WPARAM,
-    l: LPARAM,
-) -> windows::Win32::Foundation::LRESULT {
-    unsafe { DefWindowProcW(hwnd, message, w, l) }
-}
-
-fn perform(queue: &mpsc::Receiver<(u64, Cue)>) {
+fn perform(queue: &mpsc::Receiver<(u64, Cue)>, mut screen: Screen) {
     let mut actors: HashMap<u64, Actor> = HashMap::new();
-    let mut escapes = Escapes::new(CLASS);
     loop {
         let now = Instant::now();
         while let Ok((id, cue)) = queue.try_recv() {
@@ -207,30 +154,14 @@ fn perform(queue: &mpsc::Receiver<(u64, Cue)>) {
         }
 
         // Never what the person types while no agent uses their apps.
-        escapes.listen(actors.values().any(Actor::can_stop));
+        screen.listen(actors.values().any(Actor::can_stop));
 
         let next = (actors.values_mut().filter_map(|actor| actor.draw(now))).min();
-        match next {
-            Some(Duration::ZERO) => {
-                // Waits for the screen's next frame.
-                if unsafe { DwmFlush() }.is_err() {
-                    thread::sleep(Duration::from_millis(16));
-                }
+        if screen.wait(next) {
+            let now = Instant::now();
+            for actor in actors.values_mut().filter(|actor| actor.can_stop()) {
+                actor.stop(now);
             }
-            wait => {
-                let wait = wait.map_or(u32::MAX, |wait| wait.as_millis() as u32 + 1);
-                unsafe { MsgWaitForMultipleObjects(None, false, wait, QS_ALLINPUT) };
-            }
-        }
-        let mut message = MSG::default();
-        while unsafe { PeekMessageW(&mut message, None, 0, 0, PM_REMOVE) }.as_bool() {
-            if escapes.twice(&message) {
-                let now = Instant::now();
-                for actor in actors.values_mut().filter(|actor| actor.can_stop()) {
-                    actor.stop(now);
-                }
-            }
-            unsafe { DispatchMessageW(&message) };
         }
     }
 }
@@ -239,7 +170,7 @@ struct Actor {
     window: Layer,
     style: CursorStyle,
     on_escape: Option<Box<dyn Fn() + Send>>,
-    sprite: Option<(u32, Sprite)>,
+    sprite: Option<(f32, Sprite)>,
     at: Option<Point>,
     travel: Option<(Path, Instant, mpsc::Sender<()>)>,
     pressed: Option<Instant>,
@@ -410,148 +341,26 @@ impl Actor {
     }
 
     fn paint(&mut self, at: Point, opacity: f32, now: Instant) {
-        let point = POINT {
-            x: at.x.round() as i32,
-            y: at.y.round() as i32,
-        };
-        let dpi = dpi(point);
-        let scale = dpi as f32 / 96.0;
-        if self.sprite.as_ref().is_none_or(|(drawn, _)| *drawn != dpi) {
-            self.sprite = Some((dpi, Sprite::new(&self.style, scale)));
+        let (scale, pixels) = density(at);
+        if self
+            .sprite
+            .as_ref()
+            .is_none_or(|(drawn, _)| *drawn != scale)
+        {
+            self.sprite = Some((scale, Sprite::new(&self.style, scale)));
         }
         // It slept if it's been longer than that.
         let elapsed = (now - self.last_frame).min(Duration::from_millis(50));
-        let card = (self.card).pose(at, scale, elapsed, animations(), now);
+        let in_pixels = Point {
+            x: at.x * pixels,
+            y: at.y * pixels,
+        };
+        let card = (self.card).pose(in_pixels, scale, elapsed, animations(), now);
         let pressed = self.pressed.map(|pressed| now - pressed);
         if let Some((_, sprite)) = &self.sprite
             && let Some(picture) = sprite.frame(pressed, card.as_ref())
         {
-            let corner = POINT {
-                x: point.x - sprite.tip(),
-                y: point.y - sprite.tip(),
-            };
-            self.window.show(corner, picture, (opacity * 255.0) as u8);
+            self.window.show(at, sprite.tip(), picture, opacity);
         }
-    }
-}
-
-fn dpi(at: POINT) -> u32 {
-    let (mut x, mut y) = (96, 96);
-    let _ = unsafe {
-        let monitor = MonitorFromPoint(at, MONITOR_DEFAULTTONEAREST);
-        GetDpiForMonitor(monitor, MDT_EFFECTIVE_DPI, &mut x, &mut y)
-    };
-    x
-}
-
-fn animations() -> bool {
-    let mut on = BOOL(1);
-    let _ = unsafe {
-        SystemParametersInfoW(
-            SPI_GETCLIENTAREAANIMATION,
-            0,
-            Some((&raw mut on).cast()),
-            Default::default(),
-        )
-    };
-    on.as_bool()
-}
-
-struct Layer(HWND);
-
-impl Layer {
-    fn new() -> Result<Self, Error> {
-        // Transparent lets clicks through, and no-activate keeps it from ever taking the focus.
-        let style =
-            WS_EX_LAYERED | WS_EX_TRANSPARENT | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_TOPMOST;
-        let window = unsafe {
-            CreateWindowExW(
-                style,
-                CLASS,
-                w!(""),
-                WS_POPUP,
-                0,
-                0,
-                1,
-                1,
-                None,
-                None,
-                None,
-                None,
-            )
-        }?;
-        Ok(Self(window))
-    }
-
-    fn raise(&self) {
-        let keep = SWP_NOACTIVATE | SWP_NOMOVE | SWP_NOSIZE;
-        let _ = unsafe { SetWindowPos(self.0, Some(HWND_TOPMOST), 0, 0, 0, 0, keep) };
-    }
-
-    fn hide(&self) {
-        let _ = unsafe { ShowWindow(self.0, SW_HIDE) };
-    }
-
-    fn show(&self, corner: POINT, mut picture: Pixmap, opacity: u8) {
-        let (width, height) = (picture.width() as i32, picture.height() as i32);
-        for pixel in picture.data_mut().as_chunks_mut::<4>().0 {
-            pixel.swap(0, 2);
-        }
-        let info = BITMAPINFO {
-            bmiHeader: BITMAPINFOHEADER {
-                biSize: size_of::<BITMAPINFOHEADER>() as u32,
-                biWidth: width,
-                biHeight: -height,
-                biPlanes: 1,
-                biBitCount: 32,
-                biCompression: BI_RGB.0,
-                ..Default::default()
-            },
-            ..Default::default()
-        };
-        let blend = BLENDFUNCTION {
-            BlendOp: AC_SRC_OVER as u8,
-            SourceConstantAlpha: opacity,
-            AlphaFormat: AC_SRC_ALPHA as u8,
-            ..Default::default()
-        };
-        unsafe {
-            let dc = CreateCompatibleDC(None);
-            let mut bits = std::ptr::null_mut();
-            if let Ok(bitmap) =
-                CreateDIBSection(Some(dc), &info, DIB_RGB_COLORS, &mut bits, None, 0)
-            {
-                let data = picture.data();
-                std::ptr::copy_nonoverlapping(data.as_ptr(), bits.cast(), data.len());
-                let previous = SelectObject(dc, bitmap.into());
-                let shown = UpdateLayeredWindow(
-                    self.0,
-                    None,
-                    Some(&corner),
-                    Some(&SIZE {
-                        cx: width,
-                        cy: height,
-                    }),
-                    Some(dc),
-                    Some(&POINT::default()),
-                    COLORREF(0),
-                    Some(&blend),
-                    ULW_ALPHA,
-                );
-                if let Err(error) = shown {
-                    tracing::debug!(%error, "couldn't draw an agent's cursor");
-                }
-                SelectObject(dc, previous);
-                let _ = DeleteObject(bitmap.into());
-            }
-            let _ = DeleteDC(dc);
-            let _ = ShowWindow(self.0, SW_SHOWNOACTIVATE);
-        }
-    }
-}
-
-impl Drop for Layer {
-    fn drop(&mut self) {
-        let _ = unsafe { DestroyWindow(self.0) };
     }
 }

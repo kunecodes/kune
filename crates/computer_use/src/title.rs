@@ -1,9 +1,9 @@
 use std::time::{Duration, Instant};
 
-use super::paint::{CardPose, Shown, Words};
 use crate::{
     Title,
     motion::{Point, Spring},
+    paint::{CardPose, Shown, Words},
 };
 
 const MAX_TEXT: usize = 40;
@@ -23,7 +23,7 @@ const LIGHT_PERIOD: f32 = 2.0;
 const LIGHT_FRAME: Duration = Duration::from_millis(33);
 
 /// The card beside the pointer: opens for a title, rolls over to the next, and closes without one.
-pub(super) struct Card {
+pub(crate) struct Card {
     line: Option<Line>,
     old: Option<Line>,
     changed: Instant,

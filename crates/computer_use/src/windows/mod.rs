@@ -1,15 +1,14 @@
 mod act;
 mod apps;
 mod capture;
-mod cursor;
 mod escape;
 mod keyboard;
 mod list;
 mod mouse;
 mod open;
 mod order;
-mod paint;
-mod title;
+mod screen;
+mod text;
 mod tree;
 
 use std::{
@@ -47,16 +46,18 @@ use windows::core::HRESULT;
 use crate::{
     Action, CursorStyle, Error, Picture, Place, Report, Screenshot, Spot, Stop, Tap, Target, Title,
     Window,
+    cursor::Cursor,
     motion::{Pace, Path, Point},
     outline::{Outline, changes, outline, quoted},
 };
 use act::Outcome;
 pub(crate) use apps::{block, known_apps};
 use capture::Frame;
-pub(crate) use cursor::Cursor;
 use keyboard::{Busy, Keyboard};
 use mouse::{Hears, Hit};
 use order::Stand;
+pub(crate) use screen::{Layer, Screen, Waker, animations, density};
+pub(crate) use text::draw_text;
 
 const PUMP_TIMEOUT_MS: u32 = 1500;
 const ENABLE_LIMIT: Duration = Duration::from_millis(500);

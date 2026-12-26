@@ -1,3 +1,5 @@
+#[cfg(windows)]
+mod cursor;
 mod error;
 mod keys;
 #[cfg(any(windows, test))]
@@ -12,8 +14,14 @@ mod os;
 mod os;
 #[cfg(any(windows, test))]
 mod outline;
+#[cfg(windows)]
+mod paint;
 #[cfg(any(windows, test))]
 mod sketch;
+#[cfg(any(windows, test))]
+mod taps;
+#[cfg(windows)]
+mod title;
 #[cfg(any(windows, test))]
 mod view;
 
@@ -30,7 +38,11 @@ use std::{
 pub use error::Error;
 pub use keys::Keys;
 
-use os::{Cursor, Worker};
+#[cfg(windows)]
+use cursor::Cursor;
+#[cfg(not(windows))]
+use os::Cursor;
+use os::Worker;
 
 pub const SUPPORTED: bool = cfg!(windows);
 
