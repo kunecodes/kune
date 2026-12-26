@@ -43,6 +43,7 @@ const CHECKS: &[Check] = &[
     ("changed_window", changed_window),
     ("minimized", minimized),
     ("blocked", blocked),
+    ("stopping", stopping),
     ("escape", escape),
     ("calculator", calculator),
     ("chrome", chrome),
@@ -544,6 +545,29 @@ fn blocked() {
     }
     // Kune itself can't be used, whether it runs or not.
     assert!(!apps.iter().any(|app| app.name.starts_with("Kune")));
+}
+
+fn stopping() {
+    let fixture = Fixture::open();
+    let press = fixture.find("\"Press\"");
+    let (report, took) = thread::scope(|scope| {
+        let acting = scope.spawn(|| fixture.act(vec![click(Place::Element(press)); 500]));
+        thread::sleep(Duration::from_millis(1500));
+        let start = Instant::now();
+        fixture.agent.stop();
+        (acting.join().unwrap(), start.elapsed())
+    });
+    assert!(took < Duration::from_millis(500), "{took:?}");
+    assert!((1..500).contains(&report.done), "{}", report.done);
+    assert!(matches!(
+        report.stopped,
+        Some(Stop::Failed(Error::Cancelled))
+    ));
+    let read = fixture.agent.read(fixture.window);
+    assert!(matches!(read, Err(Error::Cancelled)), "{read:?}");
+    fixture.agent.resume();
+    fixture.agent.read(fixture.window).unwrap();
+    fixture.unnoticed();
 }
 
 /// Its own keys count as an agent's, so it has another program press them. They go to whatever
