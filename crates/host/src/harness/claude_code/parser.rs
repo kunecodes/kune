@@ -1286,7 +1286,7 @@ pub(super) fn tool_kind(name: &str) -> ToolKind {
         "Read" => ToolKind::Read,
         "Edit" | "MultiEdit" => ToolKind::Edit,
         "Write" => ToolKind::Write,
-        "Grep" | "Glob" => ToolKind::Search,
+        "Grep" | "Glob" | "WebSearch" => ToolKind::Search,
         "WebFetch" => ToolKind::Fetch,
         "Task" | "Agent" => ToolKind::Task,
         _ => ToolKind::Other,

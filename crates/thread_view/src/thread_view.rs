@@ -4458,6 +4458,12 @@ impl ThreadView {
         let item = match block {
             Block::Item(ix) => items.get(*ix)?,
             Block::Echo(_) => &self.echo.as_ref()?.message,
+            Block::Run { items: run, .. } => {
+                let texts: Vec<_> = (items.get(run.clone())?.iter())
+                    .filter_map(|item| self.markdown_text(item))
+                    .collect();
+                return (!texts.is_empty()).then(|| RowContent::Text(texts.join("\n")));
+            }
             _ => return None,
         };
         if let ItemKind::UserMessage { content } = &item.kind {
@@ -4473,14 +4479,18 @@ impl ThreadView {
         })
     }
 
-    // What an item shows as markdown: a message, an open thought, or the answer another thread
-    // gave, in an open `wait_thread` call.
+    // What an item shows as markdown: a message, an open thought, or in an open call the answer
+    // another thread gave (`wait_thread`) or a web search's summary.
     fn markdown_text<'a>(&self, item: &'a Item) -> Option<std::borrow::Cow<'a, str>> {
         match &item.kind {
             ItemKind::AssistantMessage { text } => Some(text.into()),
             ItemKind::Reasoning { text } if self.shows(Fold::Item(item.id)) => Some(text.into()),
             ItemKind::ToolCall(call) if self.shows(Fold::Tool(item.id)) => {
-                tools::waited(call)?.answer.map(Into::into)
+                let text = match tools::waited(call) {
+                    Some(waited) => waited.answer,
+                    None => tools::web_answer(call)?.summary,
+                };
+                text.map(Into::into)
             }
             _ => None,
         }
@@ -4510,15 +4520,21 @@ impl ThreadView {
         let harness = session.or_else(|| Some(&host.thread(self.thread_id()?)?.harness));
         let source = self.source_thread(cx).map(|source| source.title.as_str());
         let continues = self.subagent_call().is_none();
-        let markdown = match block {
-            Block::Item(item_ix) => {
-                let item = &items[*item_ix];
-                self.markdown_text(item).map(|text| {
-                    let markdown = self.markdown.entry(item.id).or_default();
-                    markdown.set_source(&text, item.status == ItemStatus::InProgress);
-                    &*markdown
-                })
+        let parsed = match block {
+            Block::Item(item_ix) => *item_ix..item_ix + 1,
+            Block::Run { items, .. } => items.clone(),
+            _ => 0..0,
+        };
+        let mut shows_markdown = false;
+        for item in &items[parsed] {
+            if let Some(text) = self.markdown_text(item) {
+                let markdown = self.markdown.entry(item.id).or_default();
+                markdown.set_source(&text, item.status == ItemStatus::InProgress);
+                shows_markdown = true;
             }
+        }
+        let markdown = match block {
+            Block::Item(item_ix) if shows_markdown => self.markdown.get(&items[*item_ix].id),
             _ => None,
         };
         let awaiting: HashSet<ItemId> = (store.into_iter())
@@ -4548,6 +4564,7 @@ impl ThreadView {
             copied: self.copied,
             hovered: self.hovered.as_ref().map(|(_, key)| *key),
             selection: &self.selection,
+            markdown: &self.markdown,
             thumbnails: &self.thumbnails,
             diagrams: &self.diagrams,
             code_files: &self.code_files,

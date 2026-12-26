@@ -265,6 +265,27 @@ pub(crate) fn codex_step(call: &ToolCall) -> Option<Wording> {
     }
 }
 
+// Claude Code's `WebSearch`, or Codex's `webSearch` when it isn't opening or searching a page.
+// By name, since older threads have Claude's as `ToolKind::Other`.
+fn web_query(call: &ToolCall) -> Option<&str> {
+    match call.name.as_str() {
+        "WebSearch" => str_field(call, "query"),
+        "webSearch" if call.tool == ToolKind::Search && call.input.get("path").is_none() => {
+            str_field(call, "pattern")
+        }
+        _ => None,
+    }
+    .filter(|query| !query.trim().is_empty())
+}
+
+pub(crate) fn web_search(call: &ToolCall) -> Option<Wording> {
+    web_query(call).map(|query| Wording {
+        live: "Searching the web for",
+        done: "Searched the web for",
+        target: one_line(query),
+    })
+}
+
 /// What `wait_thread` answered; `None` until it has answered readably.
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub(crate) struct Waited {
@@ -637,6 +658,10 @@ pub(crate) fn title(call: &ToolCall) -> String {
     }
 }
 
+pub(crate) fn is_mcp(name: &str) -> bool {
+    name.starts_with("mcp__")
+}
+
 /// `mcp__server__tool` as "server · tool"; other names as they are.
 fn tool_name(name: &str) -> String {
     match name
@@ -646,6 +671,53 @@ fn tool_name(name: &str) -> String {
         Some((server, tool)) => format!("{server} · {tool}"),
         None => name.to_owned(),
     }
+}
+
+// Input fields that say what a call was about, the most telling first.
+const TELLING: [&str; 20] = [
+    "query",
+    "url",
+    "uri",
+    "path",
+    "file_path",
+    "filename",
+    "title",
+    "name",
+    "summary",
+    "description",
+    "element",
+    "command",
+    "text",
+    "message",
+    "prompt",
+    "code",
+    "function",
+    "script",
+    "skill",
+    "key",
+];
+
+/// What a call that's shown by its tool's name was about, from its input. An MCP call without
+/// a telling field gives all its plain ones.
+pub(crate) fn detail(call: &ToolCall) -> Option<String> {
+    if call.tool != ToolKind::Other {
+        return None;
+    }
+    let telling = (TELLING.into_iter())
+        .filter_map(|field| str_field(call, field))
+        .map(one_line)
+        .find(|text| !text.is_empty());
+    if telling.is_some() || !is_mcp(&call.name) {
+        return telling;
+    }
+    let fields: Vec<String> = (call.input.as_object()?.iter())
+        .filter_map(|(field, value)| match value {
+            Value::String(text) if !text.trim().is_empty() => Some(format!("{field}: {text}")),
+            Value::Number(_) | Value::Bool(_) => Some(format!("{field}: {value}")),
+            _ => None,
+        })
+        .collect();
+    (!fields.is_empty()).then(|| one_line(&fields.join(", ")))
 }
 
 // The last thing a subagent said; while it works, what it does now.
@@ -669,9 +741,16 @@ pub(crate) fn subagent_preview(state: &SubagentState, root: Option<&str>) -> Str
     })
 }
 
+/// The words of a call that doesn't read by its kind.
+pub(crate) fn own_wording(call: &ToolCall) -> Option<Wording> {
+    kune_tool(call)
+        .or_else(|| codex_step(call))
+        .or_else(|| web_search(call))
+}
+
 // A call as its row words it, like "Reading main.rs".
 fn step(call: &ToolCall, status: ItemStatus, root: Option<&str>) -> String {
-    let (live, done, target) = match kune_tool(call).or_else(|| codex_step(call)) {
+    let (live, done, target) = match own_wording(call) {
         Some(wording) => (wording.live, wording.done, wording.target),
         None => {
             let (live, done) = verbs(call.tool);
@@ -679,7 +758,10 @@ fn step(call: &ToolCall, status: ItemStatus, root: Option<&str>) -> String {
                 (ToolKind::Read | ToolKind::Edit | ToolKind::Write, Some(path)) => {
                     split_path(&path, root).1
                 }
-                _ => title(call),
+                _ => match detail(call) {
+                    Some(detail) => format!("{} {detail}", title(call)),
+                    None => title(call),
+                },
             };
             (live, done, target)
         }
@@ -694,12 +776,19 @@ fn step(call: &ToolCall, status: ItemStatus, root: Option<&str>) -> String {
 // On one line, without the markdown that would show as its marks; only as much as a row fits.
 fn plain(text: &str) -> String {
     let start: String = text.chars().take(PREVIEW).collect();
-    let start = start.replace("**", "").replace('`', "");
+    one_line(&start.replace("**", "").replace('`', ""))
+}
+
+fn one_line(text: &str) -> String {
+    let start: String = text.chars().take(PREVIEW).collect();
     (start.split_whitespace().collect::<Vec<_>>()).join(" ")
 }
 
 /// What a row's copy button copies, with its tooltip.
 pub(crate) fn copy_text(call: &ToolCall) -> Option<(&'static str, String)> {
+    if let Some(query) = web_query(call) {
+        return Some(("Copy query", query.to_owned()));
+    }
     match call.tool {
         ToolKind::Read | ToolKind::Edit | ToolKind::Write => {
             path_of(call).map(|path| ("Copy path", path))
@@ -713,6 +802,9 @@ pub(crate) fn copy_text(call: &ToolCall) -> Option<(&'static str, String)> {
 
 /// What a call asked for, when its row cut it short.
 pub(crate) fn invocation(call: &ToolCall) -> Option<String> {
+    if let Some(query) = web_query(call) {
+        return Some(query.to_owned());
+    }
     let text = match call.tool {
         ToolKind::Search => {
             let pattern = str_field(call, "pattern")?;
@@ -860,7 +952,14 @@ pub(crate) fn diff(call: &ToolCall) -> Diff {
 }
 
 /// "3 files", "no matches": what a search found, from its output.
-pub(crate) fn search_hits(output: &str) -> Option<String> {
+pub(crate) fn search_hits(call: &ToolCall) -> Option<String> {
+    let output = call.output.as_deref()?;
+    if web_query(call).is_some() {
+        return web_answer(call).map(|found| plural(found.pages.len(), "result", "results"));
+    }
+    if call.tool != ToolKind::Search {
+        return None;
+    }
     let first = output.lines().next()?.trim();
     if first.starts_with("No ") {
         return Some("no matches".to_owned());
@@ -871,6 +970,69 @@ pub(crate) fn search_hits(output: &str) -> Option<String> {
     }
     let count = output.lines().filter(|l| !l.trim().is_empty()).count();
     Some(plural(count, "result", "results"))
+}
+
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub(crate) struct WebPage {
+    pub title: String,
+    pub url: String,
+    pub site: String,
+}
+
+/// What a web search found; `None` until it has answered readably.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub(crate) struct WebAnswer {
+    pub pages: Vec<WebPage>,
+    // Markdown.
+    pub summary: Option<String>,
+}
+
+// Claude Code answers with the query, the pages as JSON on a line starting "Links: ", a summary,
+// and a reminder to the agent to name its sources.
+pub(crate) fn web_answer(call: &ToolCall) -> Option<WebAnswer> {
+    web_query(call)?;
+    let output = call.output.as_deref()?;
+    let output = output
+        .rsplit_once("\nREMINDER: ")
+        .map_or(output, |(answer, _)| answer);
+    let mut lists = 0;
+    let mut pages = Vec::new();
+    let mut summary = Vec::new();
+    for line in output.lines() {
+        let list = (line.strip_prefix("Links: "))
+            .and_then(|list| serde_json::from_str::<Vec<Value>>(list.trim()).ok());
+        match list {
+            Some(list) => {
+                lists += 1;
+                pages.extend(list.iter().filter_map(web_page));
+            }
+            None if lists > 0 => summary.push(line),
+            None => {}
+        }
+    }
+    let summary = summary.join("\n").trim().to_owned();
+    (lists > 0).then_some(WebAnswer {
+        pages,
+        summary: (!summary.is_empty()).then_some(summary),
+    })
+}
+
+fn web_page(page: &Value) -> Option<WebPage> {
+    let url = page["url"].as_str()?;
+    let rest = (url.strip_prefix("https://")).or_else(|| url.strip_prefix("http://"))?;
+    let host = rest.split(['/', '?', '#']).next()?;
+    let host = host.rsplit_once('@').map_or(host, |(_, host)| host);
+    let site = host.strip_prefix("www.").unwrap_or(host);
+    let title = page["title"].as_str().map(one_line).unwrap_or_default();
+    Some(WebPage {
+        title: if title.is_empty() {
+            site.to_owned()
+        } else {
+            title
+        },
+        url: url.to_owned(),
+        site: site.to_owned(),
+    })
 }
 
 pub(crate) fn uses_apps(call: &ToolCall) -> bool {
@@ -1121,6 +1283,86 @@ mod tests {
                 removed: 0
             }
         );
+    }
+
+    #[test]
+    fn web_searches_read_by_their_query() {
+        let output = "Web search results for query: \"gpui\"\n\n\
+            Links: [{\"title\":\"A\",\"url\":\"https://a\"},{\"title\":\"B\",\"url\":\"https://b\"}]\n\n\
+            Both are about **it**.\nIn two lines.\n\n\n\
+            REMINDER: You MUST include the sources above in your response.";
+        for kind in [ToolKind::Search, ToolKind::Other] {
+            let mut search = call(kind, "WebSearch", json!({ "query": "gpui list" }));
+            assert_eq!(search_hits(&search), None);
+            search.output = Some(output.into());
+            assert_eq!(search_hits(&search).as_deref(), Some("2 results"));
+            let found = web_answer(&search).unwrap();
+            assert_eq!(
+                found.summary.as_deref(),
+                Some("Both are about **it**.\nIn two lines.")
+            );
+            assert_eq!(found.pages[1].title, "B");
+            assert_eq!(invocation(&search).as_deref(), Some("gpui list"));
+            assert_eq!(
+                step(&search, ItemStatus::Completed, None),
+                "Searched the web for gpui list"
+            );
+        }
+        let codex = json!({ "pattern": "gpui list" });
+        assert!(web_search(&call(ToolKind::Search, "webSearch", codex)).is_some());
+        let in_page = json!({ "pattern": "list", "path": "https://a" });
+        assert!(web_search(&call(ToolKind::Search, "webSearch", in_page)).is_none());
+        let grep = json!({ "pattern": "list" });
+        assert!(web_search(&call(ToolKind::Search, "Grep", grep)).is_none());
+    }
+
+    #[test]
+    fn found_pages_name_their_site_and_only_lead_to_the_web() {
+        let site = |url: &str| web_page(&json!({ "title": " ", "url": url })).map(|p| p.site);
+        assert_eq!(
+            site("https://www.kune.codes/docs?a=b").as_deref(),
+            Some("kune.codes")
+        );
+        assert_eq!(
+            site("https://kune.codes@evil.test/").as_deref(),
+            Some("evil.test")
+        );
+        assert_eq!(site("file:///C:/Windows/System32/calc.exe"), None);
+        let mut search = call(ToolKind::Search, "WebSearch", json!({ "query": "gpui" }));
+        search.output = Some("Something else".into());
+        assert_eq!(web_answer(&search), None);
+    }
+
+    #[test]
+    fn calls_shown_by_name_say_what_they_were_about() {
+        let about = |name: &str, input| detail(&call(ToolKind::Other, name, input));
+        assert_eq!(
+            about(
+                "mcp__playwright__browser_navigate",
+                json!({ "url": "https://kune.codes" })
+            )
+            .as_deref(),
+            Some("https://kune.codes")
+        );
+        assert_eq!(
+            about(
+                "mcp__playwright__browser_evaluate",
+                json!({ "function": "() => {\n  return 1\n}" })
+            )
+            .as_deref(),
+            Some("() => { return 1 }")
+        );
+        assert_eq!(
+            about(
+                "mcp__github__issue_read",
+                json!({ "issue_number": 5, "labels": [], "repo": "kune" })
+            )
+            .as_deref(),
+            Some("issue_number: 5, repo: kune")
+        );
+        assert_eq!(about("mcp__github__get_me", json!({})), None);
+        assert_eq!(about("mcp__github__get_me", Value::Null), None);
+        assert_eq!(about("TaskStop", json!({ "task_id": "b1" })), None);
     }
 
     #[test]

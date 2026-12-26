@@ -94,6 +94,8 @@ pub(crate) struct Timeline<'a> {
     pub copied: Option<MessageKey>,
     pub hovered: Option<MessageKey>,
     pub selection: &'a TextSelection,
+    /// What `ThreadView::markdown_text` gave, parsed; for the calls in a run.
+    pub markdown: &'a HashMap<ItemId, Markdown>,
     pub thumbnails: &'a Thumbnails,
     pub diagrams: &'a Diagrams,
     pub code_files: &'a CodeFiles,
@@ -573,6 +575,8 @@ pub(crate) fn turn_status(status: &TurnStatus, elapsed: bool, cx: &App) -> AnyEl
 
 enum Target {
     Text(SharedString),
+    // A tool's name and what the call was about.
+    Call(SharedString, SharedString),
     Soft(SharedString),
     Path(String),
     Files(Vec<(String, Change)>),
@@ -786,6 +790,20 @@ fn render_target(
     };
     match target {
         Target::Text(label) => bright(div()).truncate().child(label).into_any_element(),
+        Target::Call(name, detail) => div()
+            .min_w_0()
+            .overflow_hidden()
+            .flex()
+            .gap(px(8.))
+            .child(bright(div()).flex_none().child(name))
+            .child(
+                div()
+                    .min_w_0()
+                    .truncate()
+                    .text_color(colors.muted)
+                    .child(detail),
+            )
+            .into_any_element(),
         Target::Soft(label) => div()
             .min_w_0()
             .truncate()
@@ -1027,7 +1045,7 @@ fn tool_row(item: &Item, call: &ToolCall, timeline: &Timeline) -> Row {
         Some(_) => IconName::Kune,
         None => call_icon(call),
     };
-    let wording = kune.or_else(|| tools::codex_step(call));
+    let wording = tools::own_wording(call);
     let (live_verb, done_verb) = match &wording {
         Some(wording) => (wording.live, wording.done),
         None => tools::verbs(call.tool),
@@ -1047,7 +1065,13 @@ fn tool_row(item: &Item, call: &ToolCall, timeline: &Timeline) -> Row {
             Some(path) => Target::Path(path.clone()),
             None => Target::Text(tools::title(call).into()),
         }),
-        (None, _) => Some(Target::Text(tools::title(call).into())),
+        (None, _) => {
+            let title = tools::title(call).into();
+            Some(match tools::detail(call) {
+                Some(detail) => Target::Call(title, detail.into()),
+                None => Target::Text(title),
+            })
+        }
     };
     row.copy = tools::copy_text(call);
     if matches!(call.tool, ToolKind::Read | ToolKind::Edit | ToolKind::Write) {
@@ -1065,14 +1089,11 @@ fn tool_row(item: &Item, call: &ToolCall, timeline: &Timeline) -> Row {
         ToolKind::Edit | ToolKind::Write if !failed => {
             row.notes.push(Note::Counts(tools::change(call)))
         }
-        ToolKind::Search if !live && !failed => row.notes.extend(
-            output
-                .and_then(tools::search_hits)
-                .map(|h| Note::Faint(h.into())),
-        ),
-        ToolKind::Other if !failed => row
-            .notes
-            .extend(tools::steps_note(call).map(|s| Note::Faint(s.into()))),
+        ToolKind::Search | ToolKind::Other if !failed => {
+            let hits = tools::search_hits(call).filter(|_| !live);
+            let note = hits.or_else(|| tools::steps_note(call));
+            row.notes.extend(note.map(|note| Note::Faint(note.into())))
+        }
         _ => {}
     }
     let slow = item_duration(item).filter(|ms| timeline.elapsed && *ms >= SLOW_MS);
@@ -1122,6 +1143,8 @@ fn call_icon(call: &ToolCall) -> IconName {
         (ToolKind::Other, "sleep") => IconName::MoonSleep,
         (ToolKind::Other, "TaskStop") => IconName::StopCircle,
         _ if tools::is_generation(call) => IconName::Image,
+        _ if tools::web_search(call).is_some() => IconName::ToolFetch,
+        (ToolKind::Other, name) if tools::is_mcp(name) => IconName::Plug,
         (kind, _) => tool_icon(kind),
     }
 }
@@ -1175,6 +1198,9 @@ fn tool_body(
     }
     if let Some(waited) = tools::waited(call).filter(|_| !failed) {
         return Some(waited_body(item.id, waited, markdown, timeline, cx));
+    }
+    if let Some(found) = tools::web_answer(call).filter(|_| !failed) {
+        return Some(web_body(item.id, found, markdown, timeline, cx));
     }
     if let Some(agents) = tools::listed_agents(call).filter(|_| !failed) {
         return Some(agents_body(item.id, agents, timeline, cx));
@@ -1506,7 +1532,11 @@ fn read_thread_body(read: tools::ReadThread, cx: &App) -> AnyElement {
             }
             tools::ReadKind::Edit(file) => (quiet(IconName::ToolEdit), call("Edited".into(), file)),
             tools::ReadKind::Tool { kind, name, title } => {
-                (quiet(tool_icon(kind)), call(name, title))
+                let icon = match tools::is_mcp(&name) {
+                    true => IconName::Plug,
+                    false => tool_icon(kind),
+                };
+                (quiet(icon), call(name, title))
             }
             tools::ReadKind::Error(text) => (
                 Icon::new(IconName::DangerCircle)
@@ -1776,6 +1806,95 @@ fn cut_card(
     cut_short(cut, body, timeline, cx)
 }
 
+// The pages a web search found, then what the search made of them.
+fn web_body(
+    id: ItemId,
+    found: tools::WebAnswer,
+    markdown: Option<&Markdown>,
+    timeline: &Timeline,
+    cx: &Context<ThreadView>,
+) -> AnyElement {
+    let colors = &cx.theme().colors;
+    let text = colors.text;
+    let none = found.pages.is_empty().then(|| {
+        Text::new("No results")
+            .size(TextSize::Medium)
+            .color(Color::Muted)
+    });
+    let pages = found.pages.into_iter().enumerate().map(|(ix, page)| {
+        let name = SharedString::from(format!("web-{id}-{ix}"));
+        let url = page.url;
+        keep_press(
+            div()
+                .id(ElementId::Name(name.clone()))
+                .debug_selector(|| name.to_string())
+                .group(name.clone())
+                .h(px(24.))
+                .flex()
+                .items_center()
+                .gap(px(12.))
+                .whitespace_nowrap()
+                .cursor_pointer()
+                .on_click(move |_, _, cx| cx.open_url(&url))
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .truncate()
+                        .text_size(TextSize::Medium.px())
+                        .text_color(soft(cx))
+                        .group_hover(name, move |style| style.text_color(text))
+                        .child(page.title),
+                )
+                .child(
+                    div()
+                        .flex_none()
+                        .max_w(px(220.))
+                        .truncate()
+                        .text_size(NOTE)
+                        .text_color(colors.muted)
+                        .child(page.site),
+                ),
+        )
+    });
+    let summary = found.summary.map(|summary| match markdown {
+        Some(markdown) => render_markdown_in(
+            markdown,
+            format!("markdown-{id}"),
+            MarkdownStyle::default(),
+            timeline.selection,
+            Embeds {
+                open: Some(&open_link(cx)),
+                ..Embeds::default()
+            },
+            cx,
+        ),
+        None => div()
+            .text_size(TextSize::Medium.px())
+            .line_height(px(20.))
+            .child(summary)
+            .into_any_element(),
+    });
+    let body = div()
+        .flex()
+        .flex_col()
+        .children(none)
+        .children(pages)
+        .children(summary.map(|summary| {
+            div()
+                .mt(px(8.))
+                .pt(px(8.))
+                .border_t_1()
+                .border_color(colors.border)
+                .text_color(soft(cx))
+                .child(summary)
+        }));
+    let (body, more) = cut_card(id, body, timeline, cx);
+    boxed(cx)
+        .child(div().px(px(12.)).py(px(8.)).child(body).children(more))
+        .into_any_element()
+}
+
 fn boxed(cx: &App) -> gpui::Div {
     let colors = &cx.theme().colors;
     div()
@@ -1981,11 +2100,10 @@ fn run(kind: RunKind, items: &[Item], timeline: &Timeline, cx: &Context<ThreadVi
             .border_color(cx.theme().colors.border)
             .flex()
             .flex_col()
-            .children(
-                calls
-                    .iter()
-                    .map(|(item, call)| tool_call(item, call, None, timeline, cx)),
-            )
+            .children(calls.iter().map(|(item, call)| {
+                let markdown = timeline.markdown.get(&item.id);
+                tool_call(item, call, markdown, timeline, cx)
+            }))
             .into_any_element()
     });
     div()

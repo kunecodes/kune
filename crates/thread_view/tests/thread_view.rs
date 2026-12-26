@@ -1122,6 +1122,50 @@ async fn a_page_the_agent_made_opens_from_its_card(cx: &mut TestAppContext) {
     setup.host.shutdown().await;
 }
 
+#[gpui::test]
+async fn a_web_search_opens_onto_the_pages_it_found(cx: &mut TestAppContext) {
+    let search = |site: &str| ToolCall {
+        name: "WebSearch".into(),
+        title: site.into(),
+        tool: ToolKind::Search,
+        input: serde_json::json!({ "query": site }),
+        output: Some(format!(
+            "Web search results for query: \"{site}\"\n\n\
+            Links: [{{\"title\":\"A page\",\"url\":\"https://{site}/a\"}}]\n\n\
+            It's about **{site}**.\n\n\nREMINDER: You MUST include the sources above."
+        )),
+    };
+    let harness = FakeHarness::with_reply("Working")
+        .holding()
+        .calling(vec![search("one.test"), search("two.test")]);
+    let (setup, _view, store, thread_id, cx) = running_thread(harness, 4, cx).await;
+    let (first, second) =
+        store.read_with(cx, |store, _| (store.items()[1].id, store.items()[2].id));
+    cx.update(|_, cx| cx.set_reduce_motion(true));
+
+    // Two searches in a row are one line.
+    for row in [format!("run-{first}"), format!("tool-{second}")] {
+        let row = wait_for_bounds(row.leak(), cx);
+        cx.simulate_click(row.center(), Default::default());
+        cx.run_until_parked();
+    }
+    let page = wait_for_bounds(format!("web-{second}-0").leak(), cx);
+    let summary = gpui::point(page.center().x, page.bottom() + gpui::px(24.));
+    cx.simulate_click(summary, Default::default());
+    cx.simulate_keystrokes(match cfg!(target_os = "macos") {
+        true => "cmd-a cmd-c",
+        false => "ctrl-a ctrl-c",
+    });
+    let copied = cx.read_from_clipboard().unwrap().text().unwrap();
+    assert!(copied.contains("It's about two.test."), "{copied}");
+    assert!(!copied.contains("REMINDER"), "{copied}");
+
+    cx.simulate_click(page.center(), Default::default());
+    assert_eq!(cx.opened_url().as_deref(), Some("https://two.test/a"));
+    interrupt(thread_id, cx).await;
+    setup.host.shutdown().await;
+}
+
 // A thread on a harness that holds each turn open until it's interrupted, with "First" sent
 // and its turn running.
 async fn busy_thread(

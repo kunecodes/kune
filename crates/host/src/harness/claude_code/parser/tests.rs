@@ -872,6 +872,13 @@ fn both_shell_tools_are_named_by_their_command() {
 }
 
 #[test]
+fn a_web_search_is_a_search_named_by_its_query() {
+    let call = tool_call("WebSearch".into(), json!({ "query": "gpui list" }));
+    assert_eq!(call.tool, ToolKind::Search);
+    assert_eq!(call.title, "gpui list");
+}
+
+#[test]
 fn a_message_taken_back_is_rewound_by_its_id() {
     let mut parser = Parser::new(SessionId::generate(), None);
     let message = ItemId::generate();
