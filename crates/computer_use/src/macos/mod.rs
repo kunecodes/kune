@@ -545,6 +545,7 @@ impl Worker {
             Action::Click { tap, .. } => {
                 if *tap == Tap::Single
                     && let Some((element, role)) = pressable(&hit)
+                    && tree::is_awake(&element)
                     && let Some(outcome) = act::click(&element, role)
                 {
                     self.cursor.press();

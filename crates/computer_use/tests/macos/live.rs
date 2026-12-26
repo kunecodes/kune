@@ -47,6 +47,7 @@ const CHECKS: &[Check] = &[
     ("escape", escape),
     ("calculator", calculator),
     ("chrome", chrome),
+    ("only_seen", only_seen),
     ("electron", electron),
 ];
 
@@ -646,12 +647,41 @@ const PAGE: &str = "<title>Kune test page</title><button>Press</button><input pl
     document.addEventListener('scroll', () => say('scrolled'), { once: true })</script>";
 
 fn chrome() {
-    const PROGRAM: &str = "/Applications/Google Chrome.app";
-    if !PathBuf::from(PROGRAM).exists() {
-        println!("Chrome isn't installed");
-        return;
+    if let Some((folder, options)) = chrome_page("chrome", PAGE) {
+        use_page(CHROME, folder, &options);
     }
-    let folder = page_folder("chrome");
+}
+
+/// Chrome's pages lose presses for a while, unless the agent has read them.
+fn only_seen() {
+    const BUTTON: &str = "<title>Kune test page</title>\
+        <button style='position:fixed;inset:0;width:100%'\
+          onclick=\"document.title='Kune test page, pressed'\">Press</button>";
+    let Some((folder, options)) = chrome_page("seen", BUTTON) else {
+        return;
+    };
+    let _close = open_page(CHROME, folder, &options);
+    let agent = agent();
+    let window = until(|| test_page(&agent, "Kune test page"));
+    let shot = agent.screenshot(window).unwrap();
+    let middle = Place::Spot(Spot {
+        window,
+        x: shot.width / 2,
+        y: shot.height / 2,
+    });
+    let report = agent.act(vec![click(middle)]).unwrap();
+    assert!(report.stopped.is_none(), "{:?}", report.stopped);
+    until(|| test_page(&agent, "Kune test page, pressed"));
+}
+
+const CHROME: &str = "/Applications/Google Chrome.app";
+
+fn chrome_page(name: &str, page: &str) -> Option<(PathBuf, Vec<String>)> {
+    if !PathBuf::from(CHROME).exists() {
+        println!("Chrome isn't installed");
+        return None;
+    }
+    let folder = page_folder(name, page);
     let page = format!("file://{}", folder.join("page.html").display());
     let options = [
         "--no-first-run",
@@ -660,7 +690,7 @@ fn chrome() {
         "--window-size=900,700",
         &page,
     ];
-    use_page(PROGRAM, folder, &options);
+    Some((folder, options.map(String::from).into()))
 }
 
 /// There's none to count on, so it's told where one is.
@@ -674,39 +704,44 @@ fn electron() {
         println!("set KUNE_ELECTRON to an Electron.app to check it");
         return;
     };
-    let folder = page_folder("electron");
+    let folder = page_folder("electron", PAGE);
     fs::write(folder.join("main.js"), MAIN).unwrap();
     fs::write(folder.join("package.json"), r#"{"main":"main.js"}"#).unwrap();
     let app = folder.display().to_string();
-    use_page(&program, folder, &[&app]);
+    use_page(&program, folder, &[app]);
 }
 
-fn page_folder(name: &str) -> PathBuf {
+fn page_folder(name: &str, page: &str) -> PathBuf {
     let folder = std::env::temp_dir().join(format!("kune-{name}-{}", std::process::id()));
     fs::create_dir_all(&folder).unwrap();
-    fs::write(folder.join("page.html"), PAGE).unwrap();
+    fs::write(folder.join("page.html"), page).unwrap();
     folder
 }
 
-/// Opens the program on the page in the folder, which holds its profile too, and uses it.
-fn use_page(program: &str, folder: PathBuf, options: &[&str]) {
+/// Opens the program on the page in the folder, which holds its profile too.
+fn open_page(program: &str, folder: PathBuf, options: &[String]) -> Close {
     let profile = format!("--user-data-dir={}", folder.display());
-    let desk = Desk::now(&[]);
     let opened = Command::new("open")
         .args(["-gn", "-a", program, "--args", &profile])
         .args(options)
         .status();
     assert!(opened.unwrap().success());
-    let _close = Close(profile, folder);
+    Close(profile, folder)
+}
 
+fn test_page(agent: &Agent, title: &str) -> Option<u32> {
+    let windows = agent.windows().unwrap();
+    let page = windows
+        .iter()
+        .find(|window| window.title.starts_with(title));
+    Some(page?.id)
+}
+
+fn use_page(program: &str, folder: PathBuf, options: &[String]) {
+    let desk = Desk::now(&[]);
+    let _close = open_page(program, folder, options);
     let agent = agent();
-    let window = until(|| {
-        let windows = agent.windows().unwrap();
-        let page = windows
-            .iter()
-            .find(|window| window.title.starts_with("Kune test page"));
-        Some(page?.id)
-    });
+    let window = until(|| test_page(&agent, "Kune test page"));
     let outline = agent.read(window).unwrap();
     let element = |text| reference(&outline, text);
     let shot = agent.screenshot(window).unwrap();

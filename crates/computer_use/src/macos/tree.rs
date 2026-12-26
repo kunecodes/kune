@@ -135,6 +135,16 @@ pub(super) fn wait_awake(element: &Element) {
     }
 }
 
+/// Whether a press reaches it right now. Chrome doesn't know yet that its pages are used if the
+/// agent has only seen them.
+pub(super) fn is_awake(element: &Element) -> bool {
+    if element.get("ChromeAXNodeId").is_err() || !is_web(element) {
+        return true;
+    }
+    let woken = WOKEN.lock().unwrap_or_else(PoisonError::into_inner);
+    (element.pid().and_then(|pid| woken.get(&pid))).is_some_and(|since| since.elapsed() >= WAKING)
+}
+
 pub(super) fn is_web(element: &Element) -> bool {
     element.up().any(|element| element.role() == "AXWebArea")
 }
