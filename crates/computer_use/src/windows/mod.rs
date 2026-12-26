@@ -44,8 +44,8 @@ use windows::Win32::{
 use windows::core::HRESULT;
 
 use crate::{
-    Action, CursorStyle, Error, Picture, Place, Report, Screenshot, Spot, Stop, Tap, Target, Title,
-    Window,
+    Access, Action, CursorStyle, Error, Picture, Place, Report, Screenshot, Spot, Stop, Tap,
+    Target, Title, Window,
     cursor::Cursor,
     motion::{Pace, Path, Point},
     outline::{Outline, changes, outline, quoted},
@@ -74,6 +74,16 @@ const SETTLE_LIMIT: Duration = Duration::from_millis(900);
 const KNOWN: usize = 3000;
 const SLOW_READING: Duration = Duration::from_millis(400);
 const UIA_TIMEOUT: HRESULT = HRESULT(UIA_E_TIMEOUT as i32);
+
+pub(crate) fn has(_: Access) -> bool {
+    true
+}
+
+pub(crate) fn open_settings(_: Access) {}
+
+pub(crate) fn pooled(job: impl FnOnce()) {
+    job();
+}
 
 pub(crate) struct Worker {
     automation: IUIAutomation,

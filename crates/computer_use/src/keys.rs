@@ -9,6 +9,8 @@ pub(crate) struct Chord {
     pub ctrl: bool,
     pub alt: bool,
     pub shift: bool,
+    /// Only on a Mac.
+    pub cmd: bool,
     pub key: Key,
 }
 
@@ -34,6 +36,8 @@ pub(crate) enum Key {
     Right,
 }
 
+const MAC: bool = cfg!(target_os = "macos");
+
 impl Keys {
     pub fn parse(text: &str) -> Result<Self, Error> {
         let chords = (text.split_whitespace().map(chord)).collect::<Result<Vec<_>, _>>()?;
@@ -56,6 +60,7 @@ fn chord(text: &str) -> Result<Chord, Error> {
         ctrl: false,
         alt: false,
         shift: false,
+        cmd: false,
         key: Key::Enter,
     };
     for modifier in modifiers.split('+').filter(|part| !part.is_empty()) {
@@ -63,6 +68,8 @@ fn chord(text: &str) -> Result<Chord, Error> {
             "ctrl" | "control" => chord.ctrl = true,
             "alt" => chord.alt = true,
             "shift" => chord.shift = true,
+            "cmd" | "command" | "meta" | "super" if MAC => chord.cmd = true,
+            "option" | "opt" if MAC => chord.alt = true,
             "win" | "windows" | "super" | "meta" | "cmd" => {
                 return Err(Error::SystemKeys(text.into()));
             }
@@ -83,8 +90,9 @@ impl Chord {
     /// These go to the system or to launchers, so an agent let into one app could get to others.
     fn reaches_out(self) -> bool {
         match self.key {
-            Key::Tab | Key::Space => self.alt,
-            Key::Escape => self.alt || self.ctrl,
+            Key::Tab => self.alt || self.cmd,
+            Key::Space => self.alt || self.cmd || MAC && self.ctrl,
+            Key::Escape => self.alt || self.ctrl || self.cmd,
             Key::Delete => self.ctrl && self.alt,
             _ => false,
         }
@@ -130,6 +138,7 @@ mod tests {
             ctrl,
             alt,
             shift,
+            cmd: false,
             key,
         }
     }
@@ -166,11 +175,21 @@ mod tests {
     }
 
     #[test]
+    fn a_mac_has_a_key_of_its_own() {
+        let read = Keys::parse("cmd+s");
+        assert_eq!(read.is_ok(), MAC);
+        assert!(read.is_err() || read.unwrap().0[0].cmd);
+        assert_eq!(Keys::parse("option+left").is_ok(), MAC);
+    }
+
+    #[test]
     fn keys_that_leave_the_app_are_refused() {
         for keys in [
             "win",
             "win+r",
             "cmd+space",
+            "cmd+tab",
+            "cmd+alt+esc",
             "alt+tab",
             "alt+shift+tab",
             "ctrl+esc",

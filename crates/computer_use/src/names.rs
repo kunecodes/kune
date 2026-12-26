@@ -1,6 +1,7 @@
 use crate::Error;
 
 const SIMILAR: usize = 5;
+#[cfg(any(windows, test))]
 const LONGEST: usize = 40;
 
 /// The name that's meant by what an agent calls an app, which is often only part of it.
@@ -49,6 +50,7 @@ pub(crate) fn find<'a>(wanted: &str, names: &[&'a str]) -> Result<&'a str, Error
 
 /// Whether what a program says about itself is a name. Some only repeat their file's, or never
 /// filled it in.
+#[cfg(any(windows, test))]
 pub(crate) fn is_name(text: &str) -> bool {
     let lower = text.to_lowercase();
     !text.trim().is_empty()

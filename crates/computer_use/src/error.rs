@@ -1,3 +1,5 @@
+use crate::Access;
+
 /// Agents read these, so each says what to do next.
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
@@ -92,6 +94,10 @@ pub enum Error {
     FocusLost,
     #[error("Windows refused; the app may be running as administrator")]
     Denied,
+    #[error(
+        "macOS doesn't let this app do that yet; ask the person to allow it under {} in System Settings, Privacy & Security, and don't look for a way around", .0.name()
+    )]
+    NoAccess(Access),
     #[error("computer use isn't available on this system yet")]
     Unsupported,
     #[error("the person stopped it")]

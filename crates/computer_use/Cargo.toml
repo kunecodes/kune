@@ -37,6 +37,21 @@ windows = { workspace = true, features = [
   "Win32_UI_WindowsAndMessaging",
 ] }
 
+[target.'cfg(target_os = "macos")'.dependencies]
+block2 = "0.6"
+dispatch2 = "0.3"
+image.workspace = true
+objc2 = "0.6"
+objc2-app-kit = "0.3"
+objc2-application-services = "0.3"
+objc2-core-foundation = "0.3"
+objc2-core-graphics = "0.3"
+objc2-core-text = "0.3"
+objc2-foundation = "0.3"
+objc2-quartz-core = "0.3"
+tiny-skia.workspace = true
+tracing.workspace = true
+
 [dev-dependencies]
 anyhow.workspace = true
 base64.workspace = true

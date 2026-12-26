@@ -1,28 +1,31 @@
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "macos"))]
 mod cursor;
 mod error;
 mod keys;
-#[cfg(any(windows, test))]
+#[cfg(any(windows, target_os = "macos", test))]
 mod motion;
-#[cfg(any(windows, test))]
+#[cfg(any(windows, target_os = "macos", test))]
 mod names;
-#[cfg(not(windows))]
+#[cfg(target_os = "macos")]
+#[path = "macos/mod.rs"]
+mod os;
+#[cfg(not(any(windows, target_os = "macos")))]
 #[path = "unsupported.rs"]
 mod os;
 #[cfg(windows)]
 #[path = "windows/mod.rs"]
 mod os;
-#[cfg(any(windows, test))]
+#[cfg(any(windows, target_os = "macos", test))]
 mod outline;
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "macos"))]
 mod paint;
-#[cfg(any(windows, test))]
+#[cfg(any(windows, target_os = "macos", test))]
 mod sketch;
-#[cfg(any(windows, test))]
+#[cfg(any(windows, target_os = "macos", test))]
 mod taps;
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "macos"))]
 mod title;
-#[cfg(any(windows, test))]
+#[cfg(any(windows, target_os = "macos", test))]
 mod view;
 
 use std::{
@@ -38,13 +41,44 @@ use std::{
 pub use error::Error;
 pub use keys::Keys;
 
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "macos"))]
 use cursor::Cursor;
-#[cfg(not(windows))]
+#[cfg(not(any(windows, target_os = "macos")))]
 use os::Cursor;
 use os::Worker;
 
-pub const SUPPORTED: bool = cfg!(windows);
+pub const SUPPORTED: bool = cfg!(any(windows, target_os = "macos"));
+
+/// What the person has to allow in the system's settings before agents can use apps. Only macOS
+/// asks for any.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Access {
+    /// To read windows and use them.
+    Accessibility,
+    /// To take pictures of them.
+    ScreenRecording,
+}
+
+impl Access {
+    pub const ALL: [Self; 2] = [Self::Accessibility, Self::ScreenRecording];
+
+    /// As the settings call it.
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Accessibility => "Accessibility",
+            Self::ScreenRecording => "Screen & System Audio Recording",
+        }
+    }
+
+    pub fn is_missing(self) -> bool {
+        !os::has(self)
+    }
+
+    /// Opens the page of the system's settings where it's allowed.
+    pub fn open_settings(self) {
+        os::open_settings(self);
+    }
+}
 
 /// An app on this computer, and what its windows are known by.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -160,7 +194,7 @@ pub enum Action {
         direction: Direction,
     },
     /// At the caret. Like `Press`, it brings the app to the front for a moment, as only the
-    /// focused window gets keys. Line breaks press enter.
+    /// focused window gets keys. On a Mac only shortcuts do. Line breaks press enter.
     Type {
         into: Target,
         text: String,
@@ -268,7 +302,10 @@ pub struct Agent {
 
 impl Agent {
     // Without a `Worker` for the system, nothing after making one can run.
-    #[cfg_attr(not(windows), allow(unused_assignments, unused_mut, unused_variables))]
+    #[cfg_attr(
+        not(any(windows, target_os = "macos")),
+        allow(unused_assignments, unused_mut, unused_variables)
+    )]
     pub fn start(cursor: CursorStyle) -> Result<Self, Error> {
         let (jobs, queue) = mpsc::channel::<Job>();
         let (ready, started) = mpsc::channel();
@@ -286,7 +323,7 @@ impl Agent {
                 };
                 let _ = ready.send(Ok(worker.cursor()));
                 while let Ok(job) = queue.recv() {
-                    job(&mut worker);
+                    os::pooled(|| job(&mut worker));
                 }
             })
             .map_err(|error| Error::Os(error.to_string()))?;

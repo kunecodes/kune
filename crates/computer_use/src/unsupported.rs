@@ -1,7 +1,8 @@
 use std::sync::{Arc, atomic::AtomicBool};
 
 use crate::{
-    Action, CursorStyle, Error, KnownApp, Look, Open, Opened, Report, Screenshot, Title, Window,
+    Access, Action, CursorStyle, Error, KnownApp, Look, Open, Opened, Report, Screenshot, Title,
+    Window,
 };
 
 pub(crate) fn known_apps() -> Result<Vec<KnownApp>, Error> {
@@ -9,6 +10,16 @@ pub(crate) fn known_apps() -> Result<Vec<KnownApp>, Error> {
 }
 
 pub(crate) fn block(_: Vec<KnownApp>) {}
+
+pub(crate) fn has(_: Access) -> bool {
+    true
+}
+
+pub(crate) fn open_settings(_: Access) {}
+
+pub(crate) fn pooled(job: impl FnOnce()) {
+    job();
+}
 
 pub(crate) enum Worker {}
 
