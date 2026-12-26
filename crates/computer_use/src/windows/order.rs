@@ -3,7 +3,13 @@ use windows::Win32::{
     Graphics::Gdi::{
         CombineRgn, CreateRectRgnIndirect, DeleteObject, HRGN, NULLREGION, RGN_AND, RGN_DIFF,
     },
-    UI::WindowsAndMessaging::*,
+    UI::{
+        Input::KeyboardAndMouse::{
+            GetAsyncKeyState, VK_ESCAPE, VK_LBUTTON, VK_LWIN, VK_MBUTTON, VK_RBUTTON, VK_RETURN,
+            VK_RWIN, VK_TAB,
+        },
+        WindowsAndMessaging::*,
+    },
 };
 
 use super::{keyboard, list};
@@ -31,17 +37,20 @@ impl Stand {
             above: order[..at].iter().rev().find(|hwnd| !own(hwnd)).copied(),
             below: order.get(at + 1).copied(),
             front: unsafe { GetForegroundWindow() },
-            input: keyboard::last_input(),
+            input: {
+                has_pressed();
+                keyboard::last_input()
+            },
         })
     }
 
-    /// `at_once` is for right after an action, when it can only be the app that came to the front,
-    /// unless the person is pointing at it.
+    /// `at_once` is for right after an action. Later, a mouse over the window counts as the person
+    /// having brought it to the front, as other apps can take the sign that they pressed something.
     pub fn put_back(&self, at_once: bool) {
         let front = unsafe { GetForegroundWindow() };
         if front != self.front && list::belongs_to(front, self.window) {
             let person_did = keyboard::last_input() != self.input
-                && (!at_once || list::belongs_to(pointed_at(), self.window));
+                && (has_pressed() || !at_once && list::belongs_to(pointed_at(), self.window));
             if person_did {
                 return;
             }
@@ -61,6 +70,16 @@ impl Stand {
             let _ = unsafe { SetWindowPos(self.window, self.above, 0, 0, 0, 0, keep) };
         }
     }
+}
+
+/// Whether the person has pressed anything that switches windows since the last time this was asked.
+fn has_pressed() -> bool {
+    let keys = [
+        VK_LBUTTON, VK_RBUTTON, VK_MBUTTON, VK_TAB, VK_ESCAPE, VK_RETURN, VK_LWIN, VK_RWIN,
+    ];
+    // Without stopping at the first, or the others' signs would stay for next time.
+    keys.map(|key| unsafe { GetAsyncKeyState(key.0.into()) } != 0)
+        .contains(&true)
 }
 
 fn pointed_at() -> HWND {

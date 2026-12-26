@@ -11,6 +11,8 @@ mod os;
 #[cfg(any(windows, test))]
 mod outline;
 #[cfg(any(windows, test))]
+mod sketch;
+#[cfg(any(windows, test))]
 mod view;
 
 use std::{

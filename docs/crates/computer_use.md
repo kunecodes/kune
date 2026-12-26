@@ -8,6 +8,7 @@ Under `crates/computer_use`:
 
 - `src/lib.rs`: `Agent`, the whole API, and its types. One `Agent` is one agent: its cursor and the elements it has seen.
 - `src/outline.rs`: `Node`; `outline`, which turns a window's elements into the text agents read, with refs; `changes`, how two of them differ.
+- `src/sketch.rs`: `Sketch`, how a window roughly looks, to tell whether it still shows the same page.
 - `src/view.rs`: `View`, from a spot in a picture to one on the screen.
 - `src/motion.rs`: `Path`, how the cursor moves, at a `Pace`; `Spring`, how its title follows.
 - `src/keys.rs`: `Keys::parse`, reading shortcuts like `ctrl+s`, and `Chord::reaches_out`, those agents may not press.
@@ -27,8 +28,9 @@ Under `crates/computer_use`:
 7. `Type` and `Press` are the only actions that need the person's focus. `Worker::send_keys` takes the `Keyboard`: it waits until the person pauses, brings the app to the front and gives the focus back when dropped. While it waits, the title says what the person can do about it (`Busy`): pause, or nothing if another agent is typing. Several such actions in a row share it; any other action, and the end of the list, gives it back first.
 8. A `Place` is an element or a `Spot` in the agent's latest picture of a window. `Worker::use_spot` turns a spot into a point on the screen (`capture::Seen::find`, which fails if the window's size or what's at that spot has changed), finds the window that gets it (`mouse::hit`) and posts it mouse messages. Double and right clicks on elements go the same way, to the element's middle.
 9. After actions by position, `Worker::picture_after` waits until the window looks still and answers with a new picture and whether anything changed, so agents needn't ask for one. So it does for keys in a window that the agent has only seen in pictures.
-10. `Agent::stop` sets a flag that `Worker::going` checks before each step, between moving the cursor and acting, and while waiting. It stays set until `resume`, so a job that was about to start fails too.
-11. Escape twice, in any app, stops every agent whose cursor shows and that has `Agent::stop_on_escape`. `Escapes` listens on the thread that draws the cursors, which then sets the agent's flag, runs its callback and hides it.
+10. The person may switch tabs between an agent's picture and its click. So `Worker::check_page` compares the window with that picture right before a click or drag by position, and before keys in a window the agent has only seen (`capture::Seen::check`). If most of it is something else, the action fails with `Error::OtherPage`, and the answer has a new picture, as it does for the other errors about old pictures.
+11. `Agent::stop` sets a flag that `Worker::going` checks before each step, between moving the cursor and acting, and while waiting. It stays set until `resume`, so a job that was about to start fails too.
+12. Escape twice, in any app, stops every agent whose cursor shows and that has `Agent::stop_on_escape`. `Escapes` listens on the thread that draws the cursors, which then sets the agent's flag, runs its callback and hides it.
 
 ## Changing things
 
@@ -50,6 +52,9 @@ Under `crates/computer_use`:
 - Chromium hands the wheel to whatever window shows at that spot, which may be another app's. So while it's covered there, `Hit::loses_wheel` keeps the wheel from it, and its scroll area is asked instead. Its inner windows pass messages on, some twice, so they go to the outer one.
 - Some apps raise themselves when clicked, over the person's windows, without taking the focus: Chromium does at its first click. `Stand::put_back` undoes it a few milliseconds later.
 - Browsers and Electron apps don't draw while other windows cover them fully. They still take clicks, but their pictures are old (`Screenshot::stale`); nothing from outside makes them draw but uncovering them.
+- `Sketch::is_other_page` weighs what changed against what the window showed, since two white pages differ only in their text. With the same title it takes more, or an agent drawing one big shape on an empty canvas would count as another page. What an action changes at once is its own doing (`Seen::follow`), unless the title changed too.
+- Games and videos never look the same for long. A window that still looks different right after a refusal gave the agent a new picture is let through from then on (`Seen::moves`), until its title changes.
+- `order::has_pressed` tells the person bringing a window to the front from the app doing it. A moving mouse isn't enough: it's often just resting over that window.
 - What an agent types must never land in another app: `Keyboard::focused` compares the front window's app before every piece of text and every shortcut. By app and not by process, as Store apps share `ApplicationFrameHost`.
 - Shortcuts that reach outside the app are refused, as they would act on whatever the person is doing: `win+r` runs anything. Shortcuts that other apps have registered can't be known; the check before the next one stops at what they opened.
 - `Escapes` only listens while a cursor shows, so what the person types otherwise never gets here. It uses raw input and not a hook: a hook makes every key on the computer wait for it. The app in front gets the escapes too.

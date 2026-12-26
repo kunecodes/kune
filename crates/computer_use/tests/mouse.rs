@@ -27,7 +27,7 @@ impl Fixture {
         std::fs::write(&file, "").unwrap();
         let script = format!(
             "Add-Type -AssemblyName System.Windows.Forms, System.Drawing
-            function Say($t) {{ [IO.File]::AppendAllText('{}', $t + \"`n\") }}
+            function Say($t) {{ [IO.File]::AppendAllText('{0}', $t + \"`n\") }}
             Add-Type -ReferencedAssemblies System.Windows.Forms 'public class Quiet : \
              System.Windows.Forms.Form {{ protected override bool ShowWithoutActivation {{ \
              get {{ return true; }} }} }}'
@@ -47,6 +47,10 @@ impl Fixture {
               $r = $b.DoDragDrop((New-Object Windows.Forms.DataObject 'kune-test', 'x'), 'Copy')
               Say \"dropped $r\" }} }})
             $b.Add_QueryContinueDrag({{ if ($_.Action -ne 'Continue') {{ Say \"$($_.Action)\" }} }})
+            $s = New-Object Windows.Forms.Timer; $s.Interval = 50; $s.Add_Tick({{
+              if (Test-Path '{0}.page') {{ $p = [IO.File]::ReadAllText('{0}.page').Split(' ')
+                Remove-Item '{0}.page'; $f.Text = $p[0]
+                $f.BackColor = $a.BackColor = $b.BackColor = $p[1] }} }}); $s.Start()
             $f.Add_Shown({{ $f.SendToBack() }})
             [void]$f.ShowDialog()",
             file.display()
@@ -57,6 +61,18 @@ impl Fixture {
             .spawn()
             .unwrap();
         Self { app, file }
+    }
+
+    /// Shows another page, as when the person switches tabs.
+    fn turn(&self, title: &str, color: &str) {
+        let page = PathBuf::from(format!("{}.page", self.file.display()));
+        let draft = page.with_extension("draft");
+        std::fs::write(&draft, format!("{title} {color}")).unwrap();
+        std::fs::rename(draft, &page).unwrap();
+        while page.exists() {
+            thread::sleep(Duration::from_millis(10));
+        }
+        thread::sleep(Duration::from_millis(150));
     }
 
     /// What it heard since the last time.
@@ -98,7 +114,6 @@ fn uses_a_window_by_position() {
         let windows = agent.windows().unwrap();
         windows.iter().any(|w| w.id == window && w.focused)
     };
-    let at_first = focused();
     let at = |x, y| Spot { window, x, y };
     let tap = |x, y, tap| Action::Click {
         on: Place::Spot(at(x, y)),
@@ -114,6 +129,8 @@ fn uses_a_window_by_position() {
         Error::NoPicture
     ));
     agent.screenshot(window).unwrap();
+    // Some shells put it in front while it opens.
+    let at_first = focused();
     fixture.heard();
 
     let report = agent.act(vec![tap(100, 100, Tap::Single)]).unwrap();
@@ -167,5 +184,32 @@ fn uses_a_window_by_position() {
         Error::Outside
     ));
     assert!(matches!(failure(tap(200, 10, Tap::Single)), Error::Frame));
+
+    let click = || agent.act(vec![tap(100, 100, Tap::Single)]).unwrap();
+    let refused = || {
+        let report = click();
+        assert!(matches!(
+            report.stopped,
+            Some(Stop::Failed(Error::OtherPage))
+        ));
+        assert!(report.picture.is_some(), "it can go on from this one");
+        assert!(fixture.heard().is_empty());
+    };
+    let clicked = || {
+        assert!(click().stopped.is_none());
+        assert!(fixture.heard()[0].starts_with("down"));
+    };
+    fixture.turn("Feed", "Black");
+    refused();
+    clicked();
+    // One that never looks the same, like a game, is refused only once.
+    fixture.turn("Feed", "White");
+    refused();
+    fixture.turn("Feed", "Gray");
+    clicked();
+    fixture.turn("Feed", "Black");
+    clicked();
+    fixture.turn("Mail", "White");
+    refused();
     assert!(!focused() || at_first, "the front window stayed");
 }

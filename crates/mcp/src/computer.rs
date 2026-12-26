@@ -312,7 +312,7 @@ pub(crate) async fn call(
                 .collect::<Result<_, _>>()?;
             let report = backend.use_window(origin, actions).await?;
             let told = told(count, &report);
-            if report.done == 0 {
+            if report.done == 0 && report.picture.is_none() {
                 return Err(told);
             }
             let mut content = vec![text(told)];

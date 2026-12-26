@@ -24,16 +24,22 @@ pub enum Error {
         element: String,
         action: &'static str,
     },
-    #[error(
-        "there's no picture of that window yet; take a screenshot of it, as positions are in its pixels"
-    )]
+    #[error("there was no picture of that window yet, and positions are in its pixels")]
     NoPicture,
     #[error("that's outside the latest picture of the window")]
     Outside,
-    #[error("the window's size has changed since your latest picture of it; take a new one")]
+    #[error(
+        "the window's size has changed since your latest picture of it, so nothing was done there; use the new one"
+    )]
     Resized,
-    #[error("something else is at that spot by now; take a new picture")]
+    #[error(
+        "something else is at that spot by now, so nothing was done there; use the new picture"
+    )]
     Changed,
+    #[error(
+        "the window shows something else than in your latest picture, so nothing was done there; the person may be using it, so look at the new picture before going on"
+    )]
+    OtherPage,
     #[error("that's the window's frame or a scroll bar, which can't be used in the background")]
     Frame,
     #[error(

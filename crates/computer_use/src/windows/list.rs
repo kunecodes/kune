@@ -147,7 +147,7 @@ pub(super) fn class(hwnd: HWND) -> String {
     String::from_utf16_lossy(&text[..length as usize])
 }
 
-fn title(hwnd: HWND) -> String {
+pub(super) fn title(hwnd: HWND) -> String {
     let mut text = [0; 512];
     let length = unsafe { GetWindowTextW(hwnd, &mut text) };
     String::from_utf16_lossy(&text[..length as usize])

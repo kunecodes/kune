@@ -159,12 +159,16 @@ impl Worker {
         self.cursor.show();
         self.forget_closed();
         let frame = capture::window(ready(window)?)?;
-        self.show(window, frame)
+        self.show(window, frame, false)
     }
 
     /// The picture for the agent, whose positions are in it from now on.
-    fn show(&mut self, window: u32, frame: Frame) -> Result<Screenshot, Error> {
-        let (shot, seen) = frame.into_picture()?;
+    /// `refused` is for one it gets because the last wasn't of the same page.
+    fn show(&mut self, window: u32, frame: Frame, refused: bool) -> Result<Screenshot, Error> {
+        let (shot, mut seen) = frame.into_picture()?;
+        if let Some(last) = self.pictures.get(&window) {
+            last.hand_over(&mut seen, refused);
+        }
         self.pictures.insert(window, seen);
         Ok(shot)
     }
@@ -196,6 +200,13 @@ impl Worker {
             match step {
                 Ok((window, outcome)) => {
                     done += 1;
+                    if done < actions.len()
+                        && let Action::Click { .. } | Action::Drag { .. } = action
+                        && let Some(picture) = self.pictures.get_mut(&window)
+                        && let Ok(look) = ready(window).and_then(capture::look)
+                    {
+                        picture.follow(look);
+                    }
                     if !windows.contains(&window) {
                         windows.push(window);
                     }
@@ -238,8 +249,23 @@ impl Worker {
                 }
             }
         }
+        let outdated = match &stopped {
+            Some(Stop::Failed(
+                error @ (Error::NoPicture | Error::Resized | Error::Changed | Error::OtherPage),
+            )) => (self.window(&actions[done]))
+                .map(|window| (window, matches!(error, Error::OtherPage))),
+            _ => None,
+        };
         let mut picture = None;
-        if !matches!(stopped, Some(Stop::Busy | Stop::Failed(Error::Cancelled))) {
+        if let Some((window, refused)) = outdated {
+            let shot = (ready(window).and_then(capture::window))
+                .and_then(|frame| self.show(window, frame, refused));
+            picture = shot.ok().map(|shot| Picture {
+                window,
+                shot,
+                changed: true,
+            });
+        } else if !matches!(stopped, Some(Stop::Busy | Stop::Failed(Error::Cancelled))) {
             let last = (windows.iter().rev())
                 .find_map(|window| pictured.iter().position(|(known, _)| known == window));
             if let Some(last) = last {
@@ -357,13 +383,13 @@ impl Worker {
         let changed = last != *before;
         Ok(Picture {
             window,
-            shot: self.show(window, last)?,
+            shot: self.show(window, last, false)?,
             changed,
         })
     }
 
     fn step(
-        &self,
+        &mut self,
         action: &Action,
         quick: bool,
         keyboard: &mut Option<Keyboard>,
@@ -391,6 +417,12 @@ impl Worker {
                 return Ok((at.window, self.use_spot(action, *at, quick)?));
             }
             Action::Type { into, .. } | Action::Press { into, .. } => {
+                // The focus may be in something the agent has never seen.
+                if let Target::Window(window) = into
+                    && !self.pages.contains_key(window)
+                {
+                    self.check_page(*window)?;
+                }
                 let window = self.send_keys(action, into, quick, keyboard)?;
                 return Ok((window, Outcome::Done));
             }
@@ -461,7 +493,14 @@ impl Worker {
         Ok((seen.window, outcome))
     }
 
-    fn use_spot(&self, action: &Action, spot: Spot, quick: bool) -> Result<Outcome, Error> {
+    fn check_page(&mut self, window: u32) -> Result<(), Error> {
+        let Some(picture) = self.pictures.get_mut(&window) else {
+            return Ok(());
+        };
+        picture.check(capture::look(ready(window)?)?)
+    }
+
+    fn use_spot(&mut self, action: &Action, spot: Spot, quick: bool) -> Result<Outcome, Error> {
         self.going()?;
         let first = self.hit(spot)?;
         let to = match action {
@@ -479,7 +518,11 @@ impl Worker {
         self.cursor.travel(place(at), pace(quick));
         self.going()?;
         let first = !self.pages.contains_key(&spot.window);
-        // It may have changed while the cursor moved.
+        // It may have changed while the cursor moved. Scrolling does no harm on another page, and
+        // several in a row leave nothing where it was.
+        if !matches!(action, Action::Scroll { .. }) {
+            self.check_page(spot.window)?;
+        }
         let hit = self.hit(spot)?;
         match action {
             Action::Click { tap, .. } => {

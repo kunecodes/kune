@@ -12,7 +12,7 @@ use windows::Win32::{
 };
 
 use super::{list, order};
-use crate::{Error, Screenshot, view::View};
+use crate::{Error, Screenshot, sketch::Sketch, view::View};
 
 /// More than this only costs the agent tokens: models scale larger pictures down.
 const MAX_SIDE: u32 = 1568;
@@ -24,7 +24,21 @@ pub(super) struct Frame {
     window: RECT,
     /// Topmost first, the window itself last.
     layers: Vec<(HWND, RECT)>,
+    look: Look,
+}
+
+/// Enough of a window to tell whether it still shows the same page, and much quicker than a `Frame`.
+pub(super) struct Look {
+    sketch: Sketch,
     stale: bool,
+}
+
+pub(super) fn look(hwnd: HWND) -> Result<Look, Error> {
+    let print = Print::new(hwnd, &bounds(hwnd)?)?;
+    Ok(Look {
+        sketch: print.sketch(&list::title(hwnd)),
+        stale: order::sleeps(hwnd),
+    })
 }
 
 impl PartialEq for Frame {
@@ -47,6 +61,12 @@ pub(super) fn window(hwnd: HWND) -> Result<Frame, Error> {
         right: all.right.max(at.right),
         bottom: all.bottom.max(at.bottom),
     });
+    let print = Print::new(hwnd, &window)?;
+    let look = Look {
+        sketch: print.sketch(&list::title(hwnd)),
+        stale: order::sleeps(hwnd),
+    };
+    let mut print = Some(print);
     let mut pixels = RgbaImage::from_pixel(
         (area.right - area.left) as u32,
         (area.bottom - area.top) as u32,
@@ -54,15 +74,12 @@ pub(super) fn window(hwnd: HWND) -> Result<Frame, Error> {
     );
     for (layer, at) in layers.iter().rev() {
         let (x, y) = (at.left - area.left, at.top - area.top);
-        match print(*layer, at) {
-            Ok(picture) if *layer == hwnd => {
-                let picture = solid(picture);
-                imageops::replace(&mut pixels, &picture, x.into(), y.into());
-            }
-            Ok(picture) => lay(&mut pixels, picture, x as u32, y as u32),
-            Err(error) if *layer == hwnd => return Err(error),
-            // It closed meanwhile.
-            Err(_) => {}
+        // The window comes first, and what it has open is laid over it.
+        if let Some(print) = print.take() {
+            let picture = solid(print.into_picture()?);
+            imageops::replace(&mut pixels, &picture, x.into(), y.into());
+        } else if let Ok(picture) = Print::new(*layer, at).and_then(Print::into_picture) {
+            lay(&mut pixels, picture, x as u32, y as u32);
         }
     }
     Ok(Frame {
@@ -70,7 +87,7 @@ pub(super) fn window(hwnd: HWND) -> Result<Frame, Error> {
         area,
         window,
         layers,
-        stale: order::sleeps(hwnd),
+        look,
     })
 }
 
@@ -132,7 +149,7 @@ impl Frame {
             png,
             width,
             height,
-            stale: self.stale,
+            stale: self.look.stale,
         };
         let seen = Seen {
             view: View {
@@ -146,6 +163,9 @@ impl Frame {
             },
             window: self.window,
             layers: self.layers,
+            sketch: self.look.sketch,
+            refused: false,
+            moves: false,
         };
         Ok((shot, seen))
     }
@@ -156,9 +176,46 @@ pub(super) struct Seen {
     view: View,
     window: RECT,
     layers: Vec<(HWND, RECT)>,
+    /// How the window looked then, or when an action last went there.
+    sketch: Sketch,
+    /// Whether the agent got it because the one before was of another page.
+    refused: bool,
+    /// Whether it never looks the same for long, like a game or a video.
+    moves: bool,
 }
 
 impl Seen {
+    /// Fails if the window shows another page by now, as when the person has switched tabs.
+    pub fn check(&mut self, now: Look) -> Result<(), Error> {
+        let Look { sketch: now, stale } = now;
+        let same_title = self.sketch.same_title(&now);
+        // Without a picture to go by, the title has to do.
+        if self.sketch.is_other_page(&now) || stale && !same_title {
+            // Still another one right after a new picture: it does that by itself.
+            self.moves = same_title && (self.moves || self.refused);
+            if !self.moves {
+                return Err(Error::OtherPage);
+            }
+        }
+        self.refused = false;
+        self.sketch = now;
+        Ok(())
+    }
+
+    /// Right after an action, what's different is the action's doing. But with another title too,
+    /// the agent may be on a page it has never seen.
+    pub fn follow(&mut self, now: Look) {
+        if self.sketch.same_title(&now.sketch) {
+            self.sketch = now.sketch;
+        }
+    }
+
+    /// For the picture that follows this one.
+    pub fn hand_over(&self, next: &mut Self, refused: bool) {
+        next.refused = refused;
+        next.moves = self.moves && self.sketch.same_title(&next.sketch);
+    }
+
     /// The window that's at a spot in the picture, and where on the screen that is now.
     pub fn find(&self, hwnd: HWND, x: u32, y: u32) -> Result<(HWND, POINT), Error> {
         let (x, y) = self.view.locate(x, y)?;
@@ -211,24 +268,56 @@ fn whole(hwnd: HWND) -> Result<RECT, Error> {
     Ok(at)
 }
 
-/// The part of the window that's at `frame`.
-fn print(hwnd: HWND, frame: &RECT) -> Result<RgbaImage, Error> {
-    let bounds = whole(hwnd)?;
-    let (width, height) = (bounds.right - bounds.left, bounds.bottom - bounds.top);
-    if width <= 0 || height <= 0 {
-        return Err(Error::Empty);
+/// A window as Windows gives it, invisible borders included.
+struct Print {
+    /// Blue, green, red and opacity.
+    bytes: Vec<u8>,
+    size: (u32, u32),
+    /// Where its frame starts.
+    corner: (u32, u32),
+    frame: (u32, u32),
+}
+
+impl Print {
+    fn new(hwnd: HWND, frame: &RECT) -> Result<Self, Error> {
+        let bounds = whole(hwnd)?;
+        let (width, height) = (bounds.right - bounds.left, bounds.bottom - bounds.top);
+        if width <= 0 || height <= 0 {
+            return Err(Error::Empty);
+        }
+        let bytes = pixels(hwnd, width, height)?;
+        let left = (frame.left - bounds.left).clamp(0, width - 1);
+        let top = (frame.top - bounds.top).clamp(0, height - 1);
+        Ok(Self {
+            bytes,
+            size: (width as u32, height as u32),
+            corner: (left as u32, top as u32),
+            frame: (
+                (frame.right - frame.left).clamp(1, width - left) as u32,
+                (frame.bottom - frame.top).clamp(1, height - top) as u32,
+            ),
+        })
     }
-    let mut pixels = pixels(hwnd, width, height)?;
-    for pixel in pixels.as_chunks_mut::<4>().0 {
-        pixel.swap(0, 2);
+
+    fn sketch(&self, title: &str) -> Sketch {
+        Sketch::new(title, self.frame, |x, y| {
+            let row = (self.corner.1 + y) as usize * self.size.0 as usize;
+            let at = (row + (self.corner.0 + x) as usize) * 4;
+            let [blue, green, red] = [0, 1, 2].map(|color| self.bytes[at + color] as u32);
+            ((red * 3 + green * 6 + blue) / 10) as u8
+        })
     }
-    let mut picture = RgbaImage::from_raw(width as u32, height as u32, pixels)
-        .ok_or_else(|| Error::Os("the picture came out incomplete".into()))?;
-    let left = (frame.left - bounds.left).clamp(0, width - 1) as u32;
-    let top = (frame.top - bounds.top).clamp(0, height - 1) as u32;
-    let wide = (frame.right - frame.left).max(1) as u32;
-    let high = (frame.bottom - frame.top).max(1) as u32;
-    Ok(imageops::crop(&mut picture, left, top, wide, high).to_image())
+
+    fn into_picture(mut self) -> Result<RgbaImage, Error> {
+        for pixel in self.bytes.as_chunks_mut::<4>().0 {
+            pixel.swap(0, 2);
+        }
+        let mut picture = RgbaImage::from_raw(self.size.0, self.size.1, self.bytes)
+            .ok_or_else(|| Error::Os("the picture came out incomplete".into()))?;
+        let (left, top) = self.corner;
+        let (width, height) = self.frame;
+        Ok(imageops::crop(&mut picture, left, top, width, height).to_image())
+    }
 }
 
 fn pixels(hwnd: HWND, width: i32, height: i32) -> Result<Vec<u8>, Error> {
