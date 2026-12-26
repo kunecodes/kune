@@ -64,8 +64,17 @@ impl Drop for Moved {
 /// The parts of the screens that nothing over the window covers.
 fn free(window: u32) -> Vec<Area> {
     let covers = (list::on_screen().into_iter()).take_while(|other| other.id != window);
-    let mut free = displays();
+    let displays = displays();
+    let mut free = displays.clone();
+    let apps = list::all_running();
     for cover in covers {
+        // Helpers that dim or blur the screen lay a window over all of it that shows what's below.
+        let whole = displays
+            .iter()
+            .any(|display| display.within(&cover.area) == *display);
+        if whole && !apps.contains(&cover.pid) {
+            continue;
+        }
         // The Dock's window spans the whole screen, but shows only at its edge.
         if cover.layer < DOCK_LAYER || cover.layer == MENU_BAR_LAYER {
             free = free
