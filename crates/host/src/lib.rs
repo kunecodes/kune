@@ -28,7 +28,7 @@ mod usage;
 mod warm;
 mod worktrees;
 
-pub use computer_use::{KnownApp, Look as CursorLook};
+pub use computer_use::{KnownApp, Look as CursorLook, SUPPORTED as COMPUTER_USE};
 pub use config::{ComputerUse, HostConfig};
 pub use connection::Connection;
 pub use error::HostError;

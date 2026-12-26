@@ -1,6 +1,10 @@
-use std::ops::Range;
+use std::{
+    cell::RefCell,
+    ops::Range,
+    time::{Duration, Instant},
+};
 
-use computer_use::KnownApp;
+use computer_use::{Access, KnownApp};
 use gpui::{
     AnyElement, App, AppContext, Context, Entity, Focusable, InteractiveElement, IntoElement,
     KeyDownEvent, ParentElement, Pixels, RenderOnce, ScrollStrategy, SharedString,
@@ -16,19 +20,23 @@ use ui::{
 
 use crate::categories::{Item, row_with_reset, setting_row};
 
-const UNAVAILABLE: bool = cfg!(target_os = "linux");
+const UNAVAILABLE: bool = !computer_use::SUPPORTED;
 
 const WIDTH: Pixels = px(280.);
 const ROW: Pixels = px(32.);
 const ROWS: usize = 8;
 
 pub(crate) fn items(cx: &App) -> Vec<Item> {
-    let mut items = vec![
-        Item::new(
-            "Let agents use apps",
-            &["desktop", "windows", "screen", "cursor", "click", "control"],
-            use_row,
-        ),
+    let mut items = vec![Item::new(
+        "Let agents use apps",
+        &["desktop", "windows", "screen", "cursor", "click", "control"],
+        use_row,
+    )];
+    items.extend(missing().into_iter().map(|access| {
+        let keywords = vec!["permission".into(), "privacy".into(), "macos".into()];
+        Item::build(access.name(), keywords, move |_| access_row(access))
+    }));
+    items.extend([
         Item::new(
             "Ask first",
             &["permission", "approval", "allow", "apps", "confirm"],
@@ -45,7 +53,7 @@ pub(crate) fn items(cx: &App) -> Vec<Item> {
             |_| AddRow.into_any_element(),
         )
         .section("Blocked apps"),
-    ];
+    ]);
     items.extend(cx.device_settings().blocked_apps.iter().map(|app| {
         let app = app.clone();
         let label = SharedString::from(app.name.clone());
@@ -65,6 +73,46 @@ fn use_row(cx: &App) -> AnyElement {
     )
 }
 
+/// What the system doesn't allow Kune yet. Asking takes too long for every frame.
+fn missing() -> Vec<Access> {
+    const FRESH: Duration = Duration::from_secs(1);
+    thread_local! {
+        static LAST: RefCell<Option<(Instant, Vec<Access>)>> = const { RefCell::new(None) };
+    }
+    LAST.with_borrow_mut(|last| match last {
+        Some((at, missing)) if at.elapsed() < FRESH => missing.clone(),
+        _ => {
+            let missing: Vec<_> = (Access::ALL.into_iter())
+                .filter(|access| access.is_missing())
+                .collect();
+            *last = Some((Instant::now(), missing.clone()));
+            missing
+        }
+    })
+}
+
+fn access_row(access: Access) -> AnyElement {
+    let needed = match access {
+        Access::Accessibility => "Kune isn't allowed to read and use windows yet",
+        Access::ScreenRecording => {
+            "Kune isn't allowed to take pictures of windows yet. It may have to restart after"
+        }
+    };
+    let open = Button::new(SharedString::from(format!(
+        "settings-allow-{}",
+        access.name()
+    )))
+    .label("Open System Settings")
+    .variant(ButtonVariant::Outline)
+    .on_click(move |_, _, _| access.open_settings());
+    row_with_reset(
+        access.name().into(),
+        (needed.into(), Color::Warning),
+        None,
+        open,
+    )
+}
+
 fn ask_row(cx: &App) -> AnyElement {
     device_switch_row(
         "Ask first",
@@ -78,8 +126,16 @@ fn ask_row(cx: &App) -> AnyElement {
 fn type_row(cx: &App) -> AnyElement {
     device_switch_row(
         "Let agents type",
-        "Typing and shortcuts need your keyboard for a moment. Without them, agents still click, \
-         draw and fill in fields",
+        match cfg!(target_os = "macos") {
+            true => {
+                "Shortcuts bring their app to the front for a moment. Without typing and shortcuts, \
+                 agents still click, draw and fill in fields"
+            }
+            false => {
+                "Typing and shortcuts need your keyboard for a moment. Without them, agents still \
+                 click, draw and fill in fields"
+            }
+        },
         |settings| settings.computer_use_types,
         |settings, on| settings.computer_use_types = on,
         cx,

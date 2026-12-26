@@ -79,6 +79,10 @@ pub(crate) fn has(_: Access) -> bool {
     true
 }
 
+pub(crate) fn access_name(_: Access) -> &'static str {
+    ""
+}
+
 pub(crate) fn open_settings(_: Access) {}
 
 pub(crate) fn pooled(job: impl FnOnce()) {

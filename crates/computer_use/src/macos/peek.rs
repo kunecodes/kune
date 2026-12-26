@@ -10,7 +10,7 @@ const MENU_BAR_LAYER: i64 = 24;
 const DOCK_LAYER: i64 = 20;
 
 /// Chromium puts a page to sleep once other windows cover all of its own: it draws nothing, and its
-/// elements stay as they were. A single point that shows wakes it, so for as long as this lives the
+/// elements stay as they were. Apps that draw themselves often stop too. A single point that shows wakes it, so for as long as this lives the
 /// window is moved as little as that takes.
 pub(super) enum Peek {
     /// It draws as it is.
@@ -29,7 +29,7 @@ pub(super) struct Moved {
 
 impl Peek {
     pub fn of(window: &Handle) -> Self {
-        if !tree::is_chromium(window) {
+        if !tree::is_chromium(window) && !tree::draws_itself(window) {
             return Self::Awake;
         }
         let (by_x, by_y) = match shift(&window.area, &free(window.id)) {

@@ -62,12 +62,9 @@ pub enum Access {
 impl Access {
     pub const ALL: [Self; 2] = [Self::Accessibility, Self::ScreenRecording];
 
-    /// As the settings call it.
+    /// As this version of the system calls it in its settings.
     pub fn name(self) -> &'static str {
-        match self {
-            Self::Accessibility => "Accessibility",
-            Self::ScreenRecording => "Screen & System Audio Recording",
-        }
+        os::access_name(self)
     }
 
     pub fn is_missing(self) -> bool {

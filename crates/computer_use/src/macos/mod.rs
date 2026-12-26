@@ -35,7 +35,7 @@ use crate::{
     motion::{Pace, Path, Point},
     outline::{Outline, changes, outline, quoted},
 };
-pub(crate) use access::{has, open_settings};
+pub(crate) use access::{has, name as access_name, open_settings};
 use act::Outcome;
 pub(crate) use apps::{block, known_apps};
 use ax::Element;

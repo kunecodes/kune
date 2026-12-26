@@ -203,7 +203,7 @@ fn shell(cx: &App) -> Option<Shell> {
 // While agents may use this device's apps.
 fn computer_use(cx: &App) -> Option<ComputerUse> {
     let device = cx.device_settings();
-    if !(cfg!(windows) && device.computer_use) {
+    if !(host::COMPUTER_USE && device.computer_use) {
         return None;
     }
     let blocked = (device.blocked_apps.iter().cloned())

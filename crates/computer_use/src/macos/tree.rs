@@ -100,6 +100,14 @@ pub(super) fn is_chromium(window: &Handle) -> bool {
         .any(|child| child.get("ChromeAXNodeId").is_ok())
 }
 
+/// Whether all of it is drawn by the app itself, like GPUI's and games', which say nothing to
+/// accessibility.
+pub(super) fn draws_itself(window: &Handle) -> bool {
+    let children = window.element.get("AXChildren").map(|all| all.elements());
+    (children.unwrap_or_default().iter())
+        .all(|child| matches!(child.role().as_str(), "AXButton" | "AXStaticText"))
+}
+
 /// Since when each app built on Chromium has been told that its pages are being used.
 static WOKEN: LazyLock<Mutex<HashMap<i32, Instant>>> = LazyLock::new(Mutex::default);
 /// Chrome waits two seconds before it goes along.

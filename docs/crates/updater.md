@@ -54,6 +54,8 @@ By hand: `bun scripts/release.ts pack` on each system, from the same commit (Win
 
 The Windows files aren't signed, so SmartScreen can warn about them.
 
+Signed ad hoc, each update also loses the permissions the user gave Kune in macOS, like those for [computer use](computer_use.md#on-a-mac). The settings show them as missing again.
+
 **Signing for macOS.** `pack` signs ad hoc unless told otherwise, and macOS blocks a downloaded app signed that way until the user presses Open Anyway in System Settings › Privacy & Security. For one that just opens, on a Mac with a "Developer ID Application" certificate, which takes a paid Apple Developer account:
 
 1. Once: `xcrun notarytool store-credentials kune`, with the Apple ID, team and an app-specific password.
