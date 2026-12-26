@@ -170,11 +170,14 @@ pub(crate) fn kune_tool(call: &ToolCall) -> Option<Wording> {
             done: "Looked at",
             target: used_app(call),
         },
-        "use_window" => Wording {
-            live: "Using",
-            done: "Used",
-            target: used_app(call),
-        },
+        "use_window" => {
+            let (live, done) = use_verbs(call);
+            Wording {
+                live,
+                done,
+                target: used_app(call),
+            }
+        }
         other => Wording {
             live: "Calling",
             done: "Called",
@@ -870,6 +873,73 @@ pub(crate) fn search_hits(output: &str) -> Option<String> {
     Some(plural(count, "result", "results"))
 }
 
+pub(crate) fn uses_apps(call: &ToolCall) -> bool {
+    matches!(
+        call.name.strip_prefix(KUNE_TOOLS),
+        Some("list_windows" | "open_app" | "read_window" | "screenshot_window" | "use_window")
+    )
+}
+
+/// A `use_window` call's steps, and how many of them were done: all, unless its answer says
+/// "Did 1 of 4" (`mcp`'s `computer.rs`).
+fn use_steps(call: &ToolCall) -> Option<(&[Value], usize)> {
+    if call.name.strip_prefix(KUNE_TOOLS) != Some("use_window") {
+        return None;
+    }
+    let steps = call.input["actions"].as_array()?;
+    let done = (call.output.as_deref())
+        .and_then(|output| {
+            let told = output
+                .lines()
+                .take(2)
+                .find_map(|l| l.strip_prefix("Did "))?;
+            told.split_once(" of ")?.0.parse().ok()
+        })
+        .unwrap_or(steps.len());
+    Some((steps, done.min(steps.len())))
+}
+
+/// By what the steps were for: the clicks before typing are only the way there.
+fn use_verbs(call: &ToolCall) -> (&'static str, &'static str) {
+    let (steps, done) = use_steps(call).unwrap_or_default();
+    let steps = &steps[..done];
+    let any = |kinds: &[&str]| {
+        (steps.iter()).any(|step| {
+            step["do"]
+                .as_str()
+                .is_some_and(|kind| kinds.contains(&kind))
+        })
+    };
+    let drags = any(&["drag"]);
+    let types = any(&["type", "set_text"]);
+    if drags && types {
+        ("Using", "Used")
+    } else if drags && steps.iter().any(|step| step["points"].is_array()) {
+        ("Drawing in", "Drew in")
+    } else if drags {
+        ("Dragging in", "Dragged in")
+    } else if types {
+        ("Typing in", "Typed in")
+    } else if any(&["press"]) {
+        ("Pressing keys in", "Pressed keys in")
+    } else if any(&["click", "double_click", "right_click"]) {
+        ("Clicking in", "Clicked in")
+    } else if any(&["scroll"]) {
+        ("Scrolling in", "Scrolled in")
+    } else {
+        ("Using", "Used")
+    }
+}
+
+pub(crate) fn steps_note(call: &ToolCall) -> Option<String> {
+    let (steps, done) = use_steps(call)?;
+    match steps.len() {
+        count if done < count => Some(format!("{done} of {count} done")),
+        count if count > 1 => Some(plural(count, "step", "steps")),
+        _ => None,
+    }
+}
+
 // Answers about an app start with a line naming it (`mcp`'s `computer.rs`).
 fn used_app(call: &ToolCall) -> String {
     let name = (call.output.as_deref())
@@ -1125,6 +1195,32 @@ mod tests {
         used.output = Some("App: notepad\nDone.".into());
         let used = kune_tool(&used).unwrap();
         assert_eq!((used.done, used.target.as_str()), ("Used", "Notepad"));
+        let used = |steps: Value, output: Option<&str>| {
+            let input = json!({ "actions": steps });
+            let mut used = call(ToolKind::Other, "mcp__kune__use_window", input);
+            used.output = output.map(str::to_owned);
+            (kune_tool(&used).unwrap().done, steps_note(&used))
+        };
+        let click = json!({ "do": "click", "element": "e1" });
+        let write = json!({ "do": "set_text", "element": "e2", "text": "Hi" });
+        let draw = json!({ "do": "drag", "window": 1, "points": [[1, 1], [2, 2]] });
+        assert_eq!(used(json!([click]), None), ("Clicked in", None));
+        assert_eq!(used(json!([draw]), None), ("Drew in", None));
+        let both = json!([click, write]);
+        assert_eq!(
+            used(both.clone(), Some("App: Notepad\nDone.")),
+            ("Typed in", Some("2 steps".into()))
+        );
+        let stopped = "App: Notepad\nDid 1 of 2. Action 2 failed: there's no e2.";
+        assert_eq!(
+            used(both, Some(stopped)),
+            ("Clicked in", Some("1 of 2 done".into()))
+        );
+        let nothing = "Did 0 of 1. Action 1 failed: it shows another page.";
+        assert_eq!(
+            used(json!([click]), Some(nothing)),
+            ("Used", Some("0 of 1 done".into()))
+        );
         let mut opened = call(
             ToolKind::Other,
             "mcp__kune__open_app",

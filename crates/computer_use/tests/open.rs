@@ -35,7 +35,7 @@ fn opens_an_app_behind_the_others() {
         look: Look::DARK,
     })
     .unwrap();
-    let is_it = |window: &Window| window.app.eq_ignore_ascii_case("charmap");
+    let is_it = |window: &Window| window.app == APP;
     let open = agent.windows().unwrap();
     assert!(!open.iter().any(is_it), "close Character Map first");
     let by_name = || agent.open(Open::App(APP.into())).unwrap();
@@ -67,7 +67,7 @@ fn opens_an_app_behind_the_others() {
     assert!(matches!(refused("Zyxwvut 4711"), Error::NoApp(_)));
 
     // From the Store, whose windows take the front before they show.
-    let is_it = |window: &Window| window.app == "CalculatorApp";
+    let is_it = |window: &Window| window.app == "Calculator";
     let open = agent.windows().unwrap();
     assert!(!open.iter().any(is_it), "close Calculator first");
     for _ in 0..3 {

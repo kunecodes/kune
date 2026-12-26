@@ -1,6 +1,7 @@
 use crate::Error;
 
 const SIMILAR: usize = 5;
+const LONGEST: usize = 40;
 
 /// The name that's meant by what an agent calls an app, which is often only part of it.
 pub(crate) fn find<'a>(wanted: &str, names: &[&'a str]) -> Result<&'a str, Error> {
@@ -44,6 +45,17 @@ pub(crate) fn find<'a>(wanted: &str, names: &[&'a str]) -> Result<&'a str, Error
             similar: listed(&similar),
         },
     })
+}
+
+/// Whether what a program says about itself is a name. Some only repeat their file's, or never
+/// filled it in.
+pub(crate) fn is_name(text: &str) -> bool {
+    let lower = text.to_lowercase();
+    !text.trim().is_empty()
+        && text.chars().count() <= LONGEST
+        && !text.contains(char::is_control)
+        && !lower.starts_with("todo")
+        && ![".exe", ".dll"].iter().any(|end| lower.ends_with(end))
 }
 
 fn some<'a>(names: &[&'a str], fits: impl Fn(&str) -> bool) -> Vec<&'a str> {
@@ -113,6 +125,22 @@ mod tests {
             ("unityhub", "Unity Hub"),
         ] {
             assert_eq!(find(wanted, &NAMES).unwrap(), name, "{wanted}");
+        }
+    }
+
+    #[test]
+    fn tells_a_name_from_other_descriptions() {
+        assert!(["Settings", "Visual Studio Code"].into_iter().all(is_name));
+        let long = "Runs in the background and keeps everything else up to date";
+        for text in [
+            "",
+            " ",
+            "Notepad.exe",
+            "TODO: <File description>",
+            "a\nb",
+            long,
+        ] {
+            assert!(!is_name(text), "{text}");
         }
     }
 

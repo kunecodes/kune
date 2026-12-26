@@ -35,7 +35,7 @@ A new field in an answer is free: agents read JSON. `render_html` never reaches 
 ## Gotchas
 
 - The tools in `computer.rs` are listed and explained only while `Backend::uses_computer` says so. Agents list tools once, so the host restarts sessions when that changes.
-- Answers about an app start with `App: <name>`, which `thread_view`'s `used_app` reads for the row.
+- Answers about an app start with `App: <name>`, which `thread_view`'s `used_app` reads for the row. Its `use_steps` reads "Did 1 of 4".
 - `read_thread` is also how an agent looks up what a [handoff](host.md#a-handoff) left out: `from` starts at an entry, `item` gives one whole. The host's `handoff::tell` writes these arguments out, so they change together. A single `item` still comes in `entries`, which `thread_view` reads.
 - Requests with an `Origin` header or a foreign `Host` are refused: agents send neither, and it keeps browsers and DNS rebinding out.
 - A failing tool answers an `isError` result whose message the agent reads, so say how to fix the call. `Args::required` and `Args::optional` do this.

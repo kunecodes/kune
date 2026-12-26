@@ -1,6 +1,8 @@
 use std::{
+    collections::HashMap,
+    ffi::c_void,
     path::{Path, PathBuf},
-    sync::LazyLock,
+    sync::{LazyLock, Mutex, PoisonError},
 };
 
 use windows::{
@@ -10,7 +12,9 @@ use windows::{
             DWMWA_CLOAKED, DWMWA_EXTENDED_FRAME_BOUNDS, DWMWINDOWATTRIBUTE, DwmGetWindowAttribute,
         },
         Storage::{
-            EnhancedStorage::PKEY_AppUserModel_ID, Packaging::Appx::GetApplicationUserModelId,
+            EnhancedStorage::PKEY_AppUserModel_ID,
+            FileSystem::{GetFileVersionInfoSizeW, GetFileVersionInfoW, VerQueryValueW},
+            Packaging::Appx::GetApplicationUserModelId,
         },
         System::Threading::{
             OpenProcess, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION,
@@ -24,10 +28,10 @@ use windows::{
             WS_EX_TOOLWINDOW, WS_EX_TRANSPARENT,
         },
     },
-    core::{BOOL, PWSTR},
+    core::{BOOL, HSTRING, PWSTR, w},
 };
 
-use crate::{Error, Window};
+use crate::{Error, Window, names};
 
 pub(super) const CHROMIUM: &str = "Chrome_WidgetWin_";
 /// Hosts the windows of Store apps, whose own process only owns a child window.
@@ -48,7 +52,7 @@ pub(super) fn windows() -> Result<Vec<Window>, Error> {
         .filter_map(|hwnd| {
             let title = title(hwnd);
             (!title.is_empty()).then(|| {
-                let app = app(hwnd).map_or_else(|| "Unknown app".into(), |path| name(&path));
+                let app = app(hwnd).map_or_else(|| "Unknown app".into(), |path| called(&path));
                 Window {
                     id: hwnd.0 as usize as u32,
                     app,
@@ -210,6 +214,52 @@ fn name(path: &Path) -> String {
         .unwrap_or_default()
         .to_string_lossy()
         .into_owned()
+}
+
+/// What a program calls itself, as its file is often named otherwise: Settings is
+/// `SystemSettings.exe` and Helium `chrome.exe`.
+fn called(path: &Path) -> String {
+    static CALLED: LazyLock<Mutex<HashMap<PathBuf, String>>> = LazyLock::new(Mutex::default);
+    let mut known = CALLED.lock().unwrap_or_else(PoisonError::into_inner);
+    if let Some(called) = known.get(path) {
+        return called.clone();
+    }
+    let called = description(path)
+        .filter(|text| names::is_name(text))
+        .unwrap_or_else(|| name(path));
+    known.insert(path.to_owned(), called.clone());
+    called
+}
+
+fn description(path: &Path) -> Option<String> {
+    let path = HSTRING::from(path);
+    let size = unsafe { GetFileVersionInfoSizeW(&path, None) };
+    if size == 0 {
+        return None;
+    }
+    let mut info = vec![0_u8; size as usize];
+    unsafe { GetFileVersionInfoW(&path, None, size, info.as_mut_ptr().cast()) }.ok()?;
+    let mut value: *mut c_void = std::ptr::null_mut();
+    let mut length = 0;
+    unsafe {
+        let translation = w!("\\VarFileInfo\\Translation");
+        let found = VerQueryValueW(info.as_ptr().cast(), translation, &mut value, &mut length);
+        if !found.as_bool() || length < 4 {
+            return None;
+        }
+        let [language, codepage] = value.cast::<[u16; 2]>().read_unaligned();
+        let key = format!("\\StringFileInfo\\{language:04x}{codepage:04x}\\FileDescription");
+        let key = HSTRING::from(key);
+        let found = VerQueryValueW(info.as_ptr().cast(), &key, &mut value, &mut length);
+        if !found.as_bool() || length == 0 {
+            return None;
+        }
+        // The length may count the zero at the end.
+        let text = std::slice::from_raw_parts(value.cast::<u16>(), length as usize);
+        let end = text.iter().position(|&unit| unit == 0);
+        let text = String::from_utf16_lossy(&text[..end.unwrap_or(text.len())]);
+        Some(text.trim().to_owned())
+    }
 }
 
 fn process_path(process: u32) -> Option<PathBuf> {

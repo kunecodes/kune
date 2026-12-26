@@ -1023,6 +1023,7 @@ fn tool_row(item: &Item, call: &ToolCall, timeline: &Timeline) -> Row {
     let live = item.status == ItemStatus::InProgress;
     let kune = tools::kune_tool(call);
     let icon = match &kune {
+        Some(_) if tools::uses_apps(call) => IconName::Pointer,
         Some(_) => IconName::Kune,
         None => call_icon(call),
     };
@@ -1069,6 +1070,9 @@ fn tool_row(item: &Item, call: &ToolCall, timeline: &Timeline) -> Row {
                 .and_then(tools::search_hits)
                 .map(|h| Note::Faint(h.into())),
         ),
+        ToolKind::Other if !failed => row
+            .notes
+            .extend(tools::steps_note(call).map(|s| Note::Faint(s.into()))),
         _ => {}
     }
     let slow = item_duration(item).filter(|ms| timeline.elapsed && *ms >= SLOW_MS);

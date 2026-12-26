@@ -11,7 +11,7 @@ Under `crates/computer_use`:
 - `src/sketch.rs`: `Sketch`, how a window roughly looks, to tell whether it still shows the same page.
 - `src/view.rs`: `View`, from a spot in a picture to one on the screen.
 - `src/motion.rs`: `Path`, how the cursor moves, at a `Pace`, and strokes (`curve`, through an agent's points); `Spring`, how its title follows.
-- `src/names.rs`: `find`, which app is meant by part of its name.
+- `src/names.rs`: `find`, which app is meant by part of its name; `is_name`, whether a program's description is one.
 - `src/keys.rs`: `Keys::parse`, reading shortcuts like `ctrl+s`, and `Chord::reaches_out`, those agents may not press.
 - `src/error.rs`: `Error`; agents read its messages.
 - `src/unsupported.rs`: the `Worker` of systems without one.
@@ -55,6 +55,7 @@ Under `crates/computer_use`:
 - Some apps raise themselves when clicked, over the person's windows, without taking the focus: Chromium does at its first click. `Stand::put_back` undoes it a few milliseconds later.
 - Apps are opened by their start menu entry only, never by a path: a path could be any script. Console programs and terminals are refused (`App::launch`), as an agent could type commands there past the approval its own need. One that's open already can still be used.
 - The start menu's list also has websites, documents and Steam's games (`steam://` links); `apps::read` leaves out what has no program.
+- `Window::app` is what the program calls itself (`list::called`), or its file's name if that isn't a name. It's for reading only: compare apps by path or app user model ID.
 - Programs don't tell apps apart: Helium's is `chrome.exe`, and websites installed as apps run in their browser's. So `App::owns` goes by app user model ID first. A new window that nothing ties to the app counts as its own after `GUESS_AFTER`: scripts run in a program from elsewhere.
 - The start menu's list is kept (`LISTED`) and read again when a name isn't in it. A window without a title bar may be a splash, so `Worker::start` waits longer for what follows it.
 - Windows gives up on starting a Store app that loses the front before it shows: its window stays cloaked, and it's suspended for good. So `Front::keep_from` leaves the front to a cloaked window for up to `HIDDEN_LIMIT`, and what the person types in that half a second is lost.

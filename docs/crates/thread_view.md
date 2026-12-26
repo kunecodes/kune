@@ -184,7 +184,7 @@ While a title is generated, here or by `generate_title`, its thread is in the gl
 
 ## Changing things
 
-- **A Kune MCP tool's row:** its words in `tools::kune_tool`. To draw its answer, add a parser there and a body in `timeline::tool_body`. If it can open without any output or input, `has_body` must agree. The tool itself is in [`mcp`](mcp.md) (`tools.rs`) and `crates/host/src/mcp_backend.rs`.
+- **A Kune MCP tool's row:** its words in `tools::kune_tool`. Those that use apps have the agent's pointer as icon (`uses_apps`); `use_window` reads by the steps that were done (`use_verbs`, `steps_note`). To draw its answer, add a parser there and a body in `timeline::tool_body`. If it can open without any output or input, `has_body` must agree. The tool itself is in [`mcp`](mcp.md) (`tools.rs`) and `crates/host/src/mcp_backend.rs`.
 - **Another kind of tool call:** `ToolKind` in [`protocol`](protocol.md), set by the host's harness parsers. Here: `verbs`, `title`, `invocation` and `copy_text` in `tools.rs`, `tool_icon`, `tool_row` and `tool_body` in `timeline.rs`, `run_kind` in `blocks.rs`. An icon for one `ToolKind::Other` tool, by name, goes in `call_icon`.
 - **Another item kind:** `ItemKind` in `protocol`, then `render_block`, `is_line`, and `row_text` if it has text to copy.
 - **Another kind of row:** `Block`, `Block::items` and `blocks` in `blocks.rs`; `render_block` and `is_line` in `timeline.rs`; spacing in `render_row`. If hovering it should show a message's actions, `message_key`.
