@@ -1224,27 +1224,55 @@ mod tests {
         $c = New-Object Windows.Forms.CheckBox; $c.Text = 'Agree'; $f.Controls.Add($c); \
         [void]$f.ShowDialog()";
 
-    // Opens a small window and uses it, on a real desktop: `cargo test -p host -- --ignored`.
     #[cfg(windows)]
-    #[tokio::test]
-    #[ignore]
-    async fn an_app_is_used_until_the_user_stops_it() {
+    const FIXTURE_APP: &str = "powershell";
+
+    #[cfg(windows)]
+    fn fixture() -> std::process::Child {
         use std::os::windows::process::CommandExt;
 
         const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        std::process::Command::new("powershell")
+            .args(["-NoProfile", "-Command", FIXTURE])
+            .creation_flags(CREATE_NO_WINDOW)
+            .spawn()
+            .unwrap()
+    }
+
+    #[cfg(target_os = "macos")]
+    const FIXTURE_APP: &str = "kune-fixture";
+
+    #[cfg(target_os = "macos")]
+    fn fixture() -> std::process::Child {
+        const SOURCE: &str = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../computer_use/tests/macos/fixture.swift"
+        );
+        let program = std::env::temp_dir().join(FIXTURE_APP);
+        let built = std::process::Command::new("swiftc")
+            .args([SOURCE, "-o"])
+            .arg(&program)
+            .status();
+        assert!(built.unwrap().success());
+        std::process::Command::new(program)
+            .args(["/dev/null", "Kune test window"])
+            .stdin(std::process::Stdio::piped())
+            .spawn()
+            .unwrap()
+    }
+
+    // Opens a small window and uses it, on a real desktop: `cargo test -p host -- --ignored`.
+    #[cfg(any(windows, target_os = "macos"))]
+    #[tokio::test]
+    #[ignore]
+    async fn an_app_is_used_until_the_user_stops_it() {
         struct Fixture(std::process::Child);
         impl Drop for Fixture {
             fn drop(&mut self) {
                 let _ = self.0.kill();
             }
         }
-        let _fixture = Fixture(
-            std::process::Command::new("powershell")
-                .args(["-NoProfile", "-Command", FIXTURE])
-                .creation_flags(CREATE_NO_WINDOW)
-                .spawn()
-                .unwrap(),
-        );
+        let _fixture = Fixture(fixture());
 
         let d = delegation().await;
         d.shared.computer.set(Some(crate::CursorLook::DARK.into()));
@@ -1274,22 +1302,33 @@ mod tests {
         let approval = pending(&d.backend, d.caller.id).await;
         answer(&d, approval.id, ApprovalDecision::Allow).await;
         let (_, outline) = task.await.unwrap().unwrap();
-        let checkbox = (outline.lines().find(|line| line.contains("Agree")))
-            .and_then(|line| line.split_once('[')?.1.split([' ', ']']).next())
-            .unwrap_or_else(|| panic!("no checkbox in {outline}"))
-            .to_owned();
+        let element = |name: &str| {
+            (outline.lines().find(|line| line.contains(name)))
+                .and_then(|line| line.split_once('[')?.1.split([' ', ']']).next())
+                .unwrap_or_else(|| panic!("no {name} in {outline}"))
+                .to_owned()
+        };
+        let checkbox = element("Agree");
         let click = || Action::Click {
             on: computer_use::Place::Element(checkbox.clone()),
             tap: computer_use::Tap::Single,
         };
         let report = (d.backend.use_window(d.origin, vec![click()]).await).unwrap();
         assert_eq!(report.done, 1);
-        assert_eq!(report.apps, ["powershell"]);
+        assert_eq!(report.apps, [FIXTURE_APP]);
         assert!(!report.changes.is_empty());
 
-        let press = Action::Press {
-            into: computer_use::Target::Element(checkbox.clone()),
-            keys: computer_use::Keys::parse("space").unwrap(),
+        let into = computer_use::Target::Element(checkbox.clone());
+        let press = match cfg!(windows) {
+            true => Action::Press {
+                into,
+                keys: computer_use::Keys::parse("space").unwrap(),
+            },
+            // A Mac's checkboxes take no keys, unless the person has turned that on.
+            false => Action::Type {
+                into: computer_use::Target::Element(element("\"Name\"")),
+                text: "Ada".into(),
+            },
         };
         let pressed = d.backend.use_window(d.origin, vec![press]).await.unwrap();
         assert!(!pressed.changes.is_empty(), "without asking");
