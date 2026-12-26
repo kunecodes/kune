@@ -12,6 +12,15 @@ impl Point {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Pace {
+    Calm,
+    /// For one of several moves in a row.
+    Quick,
+    /// Straight, and slow enough for an app to follow.
+    Drag,
+}
+
 /// A hand's way from one point to another: a slight arc, quick in the middle.
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct Path {
@@ -22,10 +31,12 @@ pub(crate) struct Path {
 }
 
 impl Path {
-    /// `quick` for one of several moves in a row.
-    pub fn new(from: Point, to: Point, quick: bool) -> Self {
+    pub fn new(from: Point, to: Point, pace: Pace) -> Self {
         let distance = from.distance(to);
-        let arc = (distance * 0.12).min(70.0);
+        let arc = match pace {
+            Pace::Drag => 0.0,
+            _ => (distance * 0.12).min(70.0),
+        };
         let (dx, dy) = if distance > 0.0 {
             ((to.x - from.x) / distance, (to.y - from.y) / distance)
         } else {
@@ -38,10 +49,10 @@ impl Path {
                 y: (from.y + to.y) / 2.0 - dx * arc,
             },
             to,
-            duration: Duration::from_millis(if quick {
-                (50.0 + distance * 0.08).min(130.0)
-            } else {
-                (90.0 + distance * 0.15).min(280.0)
+            duration: Duration::from_millis(match pace {
+                Pace::Quick => (50.0 + distance * 0.08).min(130.0),
+                Pace::Calm => (90.0 + distance * 0.15).min(280.0),
+                Pace::Drag => (200.0 + distance * 0.4).min(600.0),
             } as u64),
         }
     }
@@ -117,7 +128,7 @@ mod tests {
 
     #[test]
     fn starts_and_ends_where_it_should() {
-        let path = Path::new(FROM, TO, false);
+        let path = Path::new(FROM, TO, Pace::Calm);
         assert_eq!(path.at(Duration::ZERO), Some(FROM));
         assert!(
             path.at(path.duration - Duration::from_millis(1))
@@ -130,7 +141,7 @@ mod tests {
 
     #[test]
     fn always_gets_closer() {
-        let path = Path::new(FROM, TO, false);
+        let path = Path::new(FROM, TO, Pace::Calm);
         let mut left = FROM.distance(TO) + 1.0;
         for step in 0..path.duration.as_millis() as u64 / 10 {
             let now = path
@@ -144,7 +155,7 @@ mod tests {
 
     #[test]
     fn staying_put_is_fine() {
-        let at = Path::new(TO, TO, true)
+        let at = Path::new(TO, TO, Pace::Quick)
             .at(Duration::from_millis(25))
             .unwrap();
         assert!(at.distance(TO) < 0.01);

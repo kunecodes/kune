@@ -10,6 +10,8 @@ mod os;
 mod os;
 #[cfg(any(windows, test))]
 mod outline;
+#[cfg(any(windows, test))]
+mod view;
 
 use std::{
     sync::{
@@ -86,6 +88,8 @@ pub struct Screenshot {
     pub png: Vec<u8>,
     pub width: u32,
     pub height: u32,
+    /// Whether it may be old: other windows cover it, and its app doesn't draw then.
+    pub stale: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -98,9 +102,15 @@ pub enum Direction {
 
 #[derive(Clone, Debug)]
 pub enum Action {
-    /// Selects items, and opens and closes menus.
+    /// A single click on an element selects items, and opens and closes menus.
     Click {
-        element: String,
+        on: Place,
+        tap: Tap,
+    },
+    /// Holds the left button from one spot to another in the same window.
+    Drag {
+        from: Spot,
+        to: (u32, u32),
     },
     /// Replaces all of a field's text.
     SetText {
@@ -109,7 +119,7 @@ pub enum Action {
     },
     /// By one page.
     Scroll {
-        element: String,
+        at: Place,
         direction: Direction,
     },
     /// At the caret. Like `Press`, it brings the app to the front for a moment, as only the
@@ -122,6 +132,27 @@ pub enum Action {
         into: Target,
         keys: Keys,
     },
+}
+
+#[derive(Clone, Debug)]
+pub enum Place {
+    Element(String),
+    Spot(Spot),
+}
+
+/// In the pixels of the agent's latest picture of a window, for apps that show no elements.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Spot {
+    pub window: u32,
+    pub x: u32,
+    pub y: u32,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Tap {
+    Single,
+    Double,
+    Right,
 }
 
 /// What gets the keys.
@@ -144,6 +175,16 @@ pub struct Report {
     pub changes: String,
     /// Opened meanwhile, by any app.
     pub new_windows: Vec<Window>,
+    /// Of the last window it used by position, or that it knows only from pictures.
+    pub picture: Option<Picture>,
+}
+
+#[derive(Debug)]
+pub struct Picture {
+    pub window: u32,
+    pub shot: Screenshot,
+    /// Whether it looks any different than before.
+    pub changed: bool,
 }
 
 #[derive(Debug)]

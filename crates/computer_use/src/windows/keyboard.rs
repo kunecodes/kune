@@ -373,7 +373,7 @@ impl Drop for Keyboard {
 
 /// Windows only lets the process with the latest input change the front window, and an empty
 /// mouse move counts.
-fn to_front(window: HWND) {
+pub(super) fn to_front(window: HWND) {
     let _ = send(&[INPUT {
         r#type: INPUT_MOUSE,
         ..Default::default()
@@ -381,7 +381,7 @@ fn to_front(window: HWND) {
     let _ = unsafe { SetForegroundWindow(window) };
 }
 
-fn last_input() -> u32 {
+pub(super) fn last_input() -> u32 {
     let mut info = LASTINPUTINFO {
         cbSize: size_of::<LASTINPUTINFO>() as u32,
         ..Default::default()

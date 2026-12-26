@@ -6,7 +6,8 @@ use std::io::{BufRead, Write};
 use anyhow::{Context, Result, anyhow, bail};
 use base64::{Engine, prelude::BASE64_STANDARD};
 use computer_use::{
-    Action, Agent, CursorStyle, Direction, Keys, Look, Report, Stop, Target, Title,
+    Action, Agent, CursorStyle, Direction, Keys, Look, Place, Report, Screenshot, Spot, Stop, Tap,
+    Target, Title,
 };
 use serde_json::{Value, json};
 
@@ -72,9 +73,13 @@ fn tools() -> Value {
     let action = json!({
         "type": "object",
         "properties": {
-            "do": { "type": "string", "enum": ["click", "set_text", "scroll", "type", "press"] },
+            "do": { "type": "string", "enum": ["click", "double_click", "right_click", "drag", "scroll", "set_text", "type", "press"] },
             "element": { "type": "string", "description": "A ref, like e12" },
-            "window": { "type": "integer", "description": "For type and press, instead of element: into whatever has the focus in it" },
+            "window": { "type": "integer", "description": "For type and press, instead of element: into whatever has the focus in it. For clicks, drag and scroll, with x and y in pixels of your latest picture of it" },
+            "x": { "type": "integer" },
+            "y": { "type": "integer" },
+            "to_x": { "type": "integer", "description": "For drag" },
+            "to_y": { "type": "integer" },
             "text": { "type": "string", "description": "For set_text: replaces all of the field's; for type: goes in at the caret" },
             "keys": { "type": "string", "description": "For press, like ctrl+s" },
             "direction": {
@@ -126,14 +131,18 @@ fn call(agent: &Agent, params: &Value) -> Result<Value> {
         "read_window" => text(agent.read(window()?)?),
         "screenshot" => {
             let shot = agent.screenshot(window()?)?;
-            let data = BASE64_STANDARD.encode(shot.png);
-            json!({ "type": "image", "data": data, "mimeType": "image/png" })
+            image(shot)
         }
         "act" => {
             let actions = args["actions"].as_array().context("actions is missing")?;
             let actions = actions.iter().map(action).collect::<Result<Vec<_>>>()?;
             let count = actions.len();
-            text(told(count, &agent.act(actions)?))
+            let report = agent.act(actions)?;
+            let told = text(told(count, &report));
+            if let Some(picture) = report.picture {
+                return Ok(json!({ "content": [told, image(picture.shot)] }));
+            }
+            told
         }
         "set_title" => {
             let words = args["text"].as_str().context("text is missing")?;
@@ -152,6 +161,11 @@ fn text(text: String) -> Value {
     json!({ "type": "text", "text": text })
 }
 
+fn image(shot: Screenshot) -> Value {
+    let data = BASE64_STANDARD.encode(shot.png);
+    json!({ "type": "image", "data": data, "mimeType": "image/png" })
+}
+
 fn action(from: &Value) -> Result<Action> {
     let string = |key: &str| {
         let value = from[key].as_str();
@@ -164,9 +178,29 @@ fn action(from: &Value) -> Result<Action> {
         None => string("element").map(Target::Element),
     };
     let element = || string("element");
+    let number = |key: &str| {
+        let value = from[key].as_u64().and_then(|value| value.try_into().ok());
+        value.ok_or_else(|| anyhow!("an action's {key} is missing"))
+    };
+    let spot = || {
+        anyhow::Ok(Spot {
+            window: number("window")?,
+            x: number("x")?,
+            y: number("y")?,
+        })
+    };
+    let on = || match from["element"].is_string() {
+        true => element().map(Place::Element),
+        false => spot().map(Place::Spot),
+    };
+    let click = |tap| anyhow::Ok(Action::Click { on: on()?, tap });
     Ok(match string("do")?.as_str() {
-        "click" => Action::Click {
-            element: element()?,
+        "click" => click(Tap::Single)?,
+        "double_click" => click(Tap::Double)?,
+        "right_click" => click(Tap::Right)?,
+        "drag" => Action::Drag {
+            from: spot()?,
+            to: (number("to_x")?, number("to_y")?),
         },
         "type" => Action::Type {
             into: into()?,
@@ -181,7 +215,7 @@ fn action(from: &Value) -> Result<Action> {
             text: string("text")?,
         },
         "scroll" => Action::Scroll {
-            element: element()?,
+            at: on()?,
             direction: match string("direction")?.as_str() {
                 "up" => Direction::Up,
                 "down" => Direction::Down,
@@ -220,8 +254,15 @@ fn told(count: usize, report: &Report) -> String {
     if !changes.is_empty() {
         text.push_str(" What changed:\n");
         text.push_str(changes.trim_end());
-    } else if done > 0 {
+    } else if done > 0 && report.picture.is_none() {
         text.push_str(" Nothing changed that shows.");
+    }
+    if let Some(picture) = &report.picture {
+        text.push_str(match picture.changed {
+            _ if picture.shot.stale => " Covered, so this may be old:",
+            true => " The window now:",
+            false => " The window looks the same as before.",
+        });
     }
     text
 }

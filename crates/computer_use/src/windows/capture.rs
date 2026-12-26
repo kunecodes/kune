@@ -2,7 +2,7 @@ use std::io::Cursor;
 
 use image::{ImageFormat, RgbaImage, imageops};
 use windows::Win32::{
-    Foundation::{HWND, RECT},
+    Foundation::{HWND, POINT, RECT},
     Graphics::Gdi::{
         BI_RGB, BITMAPINFO, BITMAPINFOHEADER, CreateCompatibleBitmap, CreateCompatibleDC,
         DIB_RGB_COLORS, DeleteDC, DeleteObject, GetDC, GetDIBits, ReleaseDC, SelectObject,
@@ -11,54 +11,227 @@ use windows::Win32::{
     UI::WindowsAndMessaging::{GetWindowRect, PW_RENDERFULLCONTENT},
 };
 
-use super::list;
-use crate::{Error, Screenshot};
+use super::{list, order};
+use crate::{Error, Screenshot, view::View};
 
 /// More than this only costs the agent tokens: models scale larger pictures down.
 const MAX_SIDE: u32 = 1568;
 
+/// A window as it was, with the menus and dialogs it had open.
+pub(super) struct Frame {
+    pixels: RgbaImage,
+    area: RECT,
+    window: RECT,
+    /// Topmost first, the window itself last.
+    layers: Vec<(HWND, RECT)>,
+    stale: bool,
+}
+
+impl PartialEq for Frame {
+    fn eq(&self, other: &Self) -> bool {
+        self.pixels == other.pixels
+    }
+}
+
 /// Works for covered windows too, and leaves out what covers them, agents' cursors included.
-pub(super) fn window(hwnd: HWND) -> Result<Screenshot, Error> {
-    let mut bounds = RECT::default();
-    unsafe { GetWindowRect(hwnd, &mut bounds) }?;
+pub(super) fn window(hwnd: HWND) -> Result<Frame, Error> {
+    let window = bounds(hwnd)?;
+    let mut layers: Vec<_> = (list::popups(hwnd).into_iter())
+        .filter_map(|popup| Some((popup, bounds(popup).ok()?)))
+        .filter(|(_, at)| overlap(at, &window))
+        .collect();
+    layers.push((hwnd, window));
+    let area = layers.iter().fold(window, |all, (_, at)| RECT {
+        left: all.left.min(at.left),
+        top: all.top.min(at.top),
+        right: all.right.max(at.right),
+        bottom: all.bottom.max(at.bottom),
+    });
+    let mut pixels = RgbaImage::from_pixel(
+        (area.right - area.left) as u32,
+        (area.bottom - area.top) as u32,
+        image::Rgba([0, 0, 0, 255]),
+    );
+    for (layer, at) in layers.iter().rev() {
+        let (x, y) = (at.left - area.left, at.top - area.top);
+        match print(*layer, at) {
+            Ok(picture) if *layer == hwnd => {
+                let picture = solid(picture);
+                imageops::replace(&mut pixels, &picture, x.into(), y.into());
+            }
+            Ok(picture) => lay(&mut pixels, picture, x as u32, y as u32),
+            Err(error) if *layer == hwnd => return Err(error),
+            // It closed meanwhile.
+            Err(_) => {}
+        }
+    }
+    Ok(Frame {
+        pixels,
+        area,
+        window,
+        layers,
+        stale: order::sleeps(hwnd),
+    })
+}
+
+fn solid(mut picture: RgbaImage) -> RgbaImage {
+    for pixel in picture.pixels_mut() {
+        pixel[3] = 255;
+    }
+    picture
+}
+
+/// Around menus with shadows or round corners, Windows gives plain black, and it's all there is of
+/// one that's closing.
+fn lay(onto: &mut RgbaImage, picture: RgbaImage, left: u32, top: u32) {
+    let (width, height) = picture.dimensions();
+    let is_black = |x, y| picture.get_pixel(x, y).0[..3] == [0; 3];
+    let mut outside = vec![false; (width * height) as usize];
+    let mut edge: Vec<(u32, u32)> = (0..width)
+        .flat_map(|x| [(x, 0), (x, height - 1)])
+        .chain((0..height).flat_map(|y| [(0, y), (width - 1, y)]))
+        .collect();
+    while let Some((x, y)) = edge.pop() {
+        let place = (y * width + x) as usize;
+        if outside[place] || !is_black(x, y) {
+            continue;
+        }
+        outside[place] = true;
+        let beside = [
+            (x.wrapping_sub(1), y),
+            (x + 1, y),
+            (x, y.wrapping_sub(1)),
+            (x, y + 1),
+        ];
+        edge.extend(beside.into_iter().filter(|&(x, y)| x < width && y < height));
+    }
+    for (x, y, pixel) in solid(picture).enumerate_pixels() {
+        if !outside[(y * width + x) as usize]
+            && let Some(under) = onto.get_pixel_mut_checked(left + x, top + y)
+        {
+            *under = *pixel;
+        }
+    }
+}
+
+impl Frame {
+    pub fn into_picture(self) -> Result<(Screenshot, Seen), Error> {
+        let mut pixels = self.pixels;
+        let longest = pixels.width().max(pixels.height());
+        if longest > MAX_SIDE {
+            let scaled = |side: u32| (side * MAX_SIDE / longest).max(1);
+            let (width, height) = (scaled(pixels.width()), scaled(pixels.height()));
+            pixels = imageops::resize(&pixels, width, height, imageops::FilterType::Triangle);
+        }
+        let (width, height) = pixels.dimensions();
+        let mut png = Vec::new();
+        pixels
+            .write_to(&mut Cursor::new(&mut png), ImageFormat::Png)
+            .map_err(|error| Error::Os(error.to_string()))?;
+        let shot = Screenshot {
+            png,
+            width,
+            height,
+            stale: self.stale,
+        };
+        let seen = Seen {
+            view: View {
+                size: (width, height),
+                area: (
+                    self.area.left,
+                    self.area.top,
+                    self.area.right - self.area.left,
+                    self.area.bottom - self.area.top,
+                ),
+            },
+            window: self.window,
+            layers: self.layers,
+        };
+        Ok((shot, seen))
+    }
+}
+
+/// What a picture showed where.
+pub(super) struct Seen {
+    view: View,
+    window: RECT,
+    layers: Vec<(HWND, RECT)>,
+}
+
+impl Seen {
+    /// The window that's at a spot in the picture, and where on the screen that is now.
+    pub fn find(&self, hwnd: HWND, x: u32, y: u32) -> Result<(HWND, POINT), Error> {
+        let (x, y) = self.view.locate(x, y)?;
+        let now = bounds(hwnd)?;
+        let size = |at: &RECT| (at.right - at.left, at.bottom - at.top);
+        if size(&now) != size(&self.window) {
+            return Err(Error::Resized);
+        }
+        let moved = (now.left - self.window.left, now.top - self.window.top);
+        let over = |layers: &[(HWND, RECT)], x, y| {
+            (layers.iter())
+                .find(|(_, at)| contains(at, x, y))
+                .map(|(layer, _)| *layer)
+        };
+        let shown = over(&self.layers, x, y).ok_or(Error::Outside)?;
+        let (x, y) = (x + moved.0, y + moved.1);
+        // Something may have opened or closed there since.
+        let there = (list::popups(hwnd).into_iter())
+            .find(|popup| bounds(*popup).is_ok_and(|at| contains(&at, x, y)))
+            .unwrap_or(hwnd);
+        if there != shown {
+            return Err(Error::Changed);
+        }
+        Ok((shown, POINT { x, y }))
+    }
+}
+
+pub(super) fn contains(at: &RECT, x: i32, y: i32) -> bool {
+    (at.left..at.right).contains(&x) && (at.top..at.bottom).contains(&y)
+}
+
+fn overlap(a: &RECT, b: &RECT) -> bool {
+    a.left < b.right && b.left < a.right && a.top < b.bottom && b.top < a.bottom
+}
+
+fn bounds(hwnd: HWND) -> Result<RECT, Error> {
+    let at = match list::frame(hwnd) {
+        Some(frame) => frame,
+        None => whole(hwnd)?,
+    };
+    match at.right > at.left && at.bottom > at.top {
+        true => Ok(at),
+        false => Err(Error::Empty),
+    }
+}
+
+fn whole(hwnd: HWND) -> Result<RECT, Error> {
+    let mut at = RECT::default();
+    unsafe { GetWindowRect(hwnd, &mut at) }?;
+    Ok(at)
+}
+
+/// The part of the window that's at `frame`.
+fn print(hwnd: HWND, frame: &RECT) -> Result<RgbaImage, Error> {
+    let bounds = whole(hwnd)?;
     let (width, height) = (bounds.right - bounds.left, bounds.bottom - bounds.top);
     if width <= 0 || height <= 0 {
         return Err(Error::Empty);
     }
-    let mut pixels = print(hwnd, width, height)?;
+    let mut pixels = pixels(hwnd, width, height)?;
     for pixel in pixels.as_chunks_mut::<4>().0 {
         pixel.swap(0, 2);
-        pixel[3] = 255;
     }
     let mut picture = RgbaImage::from_raw(width as u32, height as u32, pixels)
         .ok_or_else(|| Error::Os("the picture came out incomplete".into()))?;
-
-    if let Some(frame) = list::frame(hwnd) {
-        let left = (frame.left - bounds.left).clamp(0, width - 1) as u32;
-        let top = (frame.top - bounds.top).clamp(0, height - 1) as u32;
-        let wide = (frame.right - frame.left).max(1) as u32;
-        let high = (frame.bottom - frame.top).max(1) as u32;
-        picture = imageops::crop(&mut picture, left, top, wide, high).to_image();
-    }
-    let longest = picture.width().max(picture.height());
-    if longest > MAX_SIDE {
-        let scaled = |side: u32| (side * MAX_SIDE / longest).max(1);
-        let (width, height) = (scaled(picture.width()), scaled(picture.height()));
-        picture = imageops::resize(&picture, width, height, imageops::FilterType::Triangle);
-    }
-
-    let mut png = Vec::new();
-    picture
-        .write_to(&mut Cursor::new(&mut png), ImageFormat::Png)
-        .map_err(|error| Error::Os(error.to_string()))?;
-    Ok(Screenshot {
-        png,
-        width: picture.width(),
-        height: picture.height(),
-    })
+    let left = (frame.left - bounds.left).clamp(0, width - 1) as u32;
+    let top = (frame.top - bounds.top).clamp(0, height - 1) as u32;
+    let wide = (frame.right - frame.left).max(1) as u32;
+    let high = (frame.bottom - frame.top).max(1) as u32;
+    Ok(imageops::crop(&mut picture, left, top, wide, high).to_image())
 }
 
-fn print(hwnd: HWND, width: i32, height: i32) -> Result<Vec<u8>, Error> {
+fn pixels(hwnd: HWND, width: i32, height: i32) -> Result<Vec<u8>, Error> {
     let mut pixels = vec![0; width as usize * height as usize * 4];
     let mut info = BITMAPINFO {
         bmiHeader: BITMAPINFOHEADER {
@@ -98,5 +271,35 @@ fn print(hwnd: HWND, width: i32, height: i32) -> Result<Vec<u8>, Error> {
         Ok(pixels)
     } else {
         Err(Error::Os("the window couldn't be captured".into()))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use image::Rgba;
+
+    use super::*;
+
+    const PAGE: Rgba<u8> = Rgba([200, 200, 200, 255]);
+    const MENU: Rgba<u8> = Rgba([31, 31, 31, 255]);
+    const BLACK: Rgba<u8> = Rgba([0, 0, 0, 0]);
+
+    #[test]
+    fn a_menu_covers_only_where_it_draws() {
+        let mut page = RgbaImage::from_pixel(10, 10, PAGE);
+        // A shadow, the menu in it, and a black letter in that.
+        let menu = RgbaImage::from_fn(6, 6, |x, y| match (x, y) {
+            (3, 3) => BLACK,
+            (1..5, 1..5) => MENU,
+            _ => BLACK,
+        });
+        lay(&mut page, menu, 6, 2);
+        assert_eq!(page[(6, 2)], PAGE);
+        assert_eq!(page[(7, 3)], MENU);
+        assert_eq!(page[(9, 5)], Rgba([0, 0, 0, 255]));
+
+        let before = page.clone();
+        lay(&mut page, RgbaImage::from_pixel(5, 5, BLACK), 0, 0);
+        assert!(page == before);
     }
 }

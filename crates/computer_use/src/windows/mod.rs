@@ -4,6 +4,8 @@ mod cursor;
 mod escape;
 mod keyboard;
 mod list;
+mod mouse;
+mod order;
 mod paint;
 mod title;
 mod tree;
@@ -20,7 +22,7 @@ use std::{
 };
 
 use windows::Win32::{
-    Foundation::{E_ACCESSDENIED, HWND, RECT},
+    Foundation::{E_ACCESSDENIED, HWND, POINT, RECT},
     System::Com::{
         CLSCTX_ALL, COINIT_MULTITHREADED, CoCreateInstance, CoInitializeEx, CoUninitialize,
     },
@@ -41,13 +43,17 @@ use windows::Win32::{
 use windows::core::HRESULT;
 
 use crate::{
-    Action, CursorStyle, Error, Report, Screenshot, Stop, Target, Title, Window,
-    motion::Point,
+    Action, CursorStyle, Error, Picture, Place, Report, Screenshot, Spot, Stop, Tap, Target, Title,
+    Window,
+    motion::{Pace, Path, Point},
     outline::{Outline, changes, outline, quoted},
 };
 use act::Outcome;
+use capture::Frame;
 pub(crate) use cursor::Cursor;
 use keyboard::{Busy, Keyboard};
+use mouse::{Hears, Hit};
+use order::Stand;
 
 const PUMP_TIMEOUT_MS: u32 = 1500;
 const ENABLE_LIMIT: Duration = Duration::from_millis(500);
@@ -69,6 +75,10 @@ pub(crate) struct Worker {
     stopped: Arc<AtomicBool>,
     pages: HashMap<u32, Page>,
     seen: HashMap<u32, Seen>,
+    /// The latest picture the agent has of each window.
+    pictures: HashMap<u32, capture::Seen>,
+    /// Where the windows of the actions it's doing were among the others.
+    stands: Vec<(u32, Option<Stand>)>,
     next_number: u32,
     // Last, so COM outlives what's above.
     _com: Com,
@@ -111,6 +121,8 @@ impl Worker {
             stopped,
             pages: HashMap::new(),
             seen: HashMap::new(),
+            pictures: HashMap::new(),
+            stands: Vec::new(),
             next_number: 1,
             _com: com,
         })
@@ -133,12 +145,7 @@ impl Worker {
 
     pub fn read(&mut self, window: u32) -> Result<String, Error> {
         self.cursor.show();
-        let closed: Vec<_> = (self.pages.keys().copied())
-            .filter(|window| !list::is_open(hwnd(*window)))
-            .collect();
-        for window in closed {
-            self.forget(window);
-        }
+        self.forget_closed();
         let (outline, found) = self.look(window)?;
         if outline.lines.is_empty() {
             return Err(Error::Empty);
@@ -148,9 +155,18 @@ impl Worker {
         Ok(text)
     }
 
-    pub fn screenshot(&self, window: u32) -> Result<Screenshot, Error> {
+    pub fn screenshot(&mut self, window: u32) -> Result<Screenshot, Error> {
         self.cursor.show();
-        capture::window(ready(window)?)
+        self.forget_closed();
+        let frame = capture::window(ready(window)?)?;
+        self.show(window, frame)
+    }
+
+    /// The picture for the agent, whose positions are in it from now on.
+    fn show(&mut self, window: u32, frame: Frame) -> Result<Screenshot, Error> {
+        let (shot, seen) = frame.into_picture()?;
+        self.pictures.insert(window, seen);
+        Ok(shot)
     }
 
     pub fn act(&mut self, actions: Vec<Action>) -> Result<Report, Error> {
@@ -159,8 +175,25 @@ impl Worker {
         let mut stopped = None;
         let mut windows = Vec::new();
         let mut keyboard = None;
+        let mut pictured: Vec<(u32, Frame)> = Vec::new();
+        self.stands.clear();
         for action in &actions {
-            match self.step(action, done > 0, &mut keyboard) {
+            if let Some(window) = self.window(action)
+                && !self.stands.iter().any(|(known, _)| *known == window)
+            {
+                self.stands.push((window, Stand::of(hwnd(window))));
+            }
+            if let Some(window) = self.pictured(action)
+                && !pictured.iter().any(|(known, _)| *known == window)
+                && let Ok(frame) = ready(window).and_then(capture::window)
+            {
+                pictured.push((window, frame));
+            }
+            let step = self.step(action, done > 0, &mut keyboard);
+            if keyboard.is_none() {
+                self.put_back(true);
+            }
+            match step {
                 Ok((window, outcome)) => {
                     done += 1;
                     if !windows.contains(&window) {
@@ -179,19 +212,48 @@ impl Worker {
         }
 
         drop(keyboard);
+        self.put_back(false);
 
         let mut changes = String::new();
         // An app that's busy with a click can't be read.
         if !matches!(stopped, Some(Stop::Busy | Stop::Failed(Error::Cancelled))) {
-            for &window in &windows {
+            // One it never read has nothing to compare with, unless it has nothing else.
+            let unread = |window: &u32| {
+                !self.pages.contains_key(window)
+                    && pictured.iter().any(|(known, _)| known == window)
+            };
+            let read: Vec<u32> = (windows.iter().copied())
+                .filter(|window| !unread(window))
+                .collect();
+            for window in read {
                 match self.settle(window) {
                     Ok(changed) => changes.push_str(&changed),
                     Err(Error::NoWindow(_)) => {
                         self.forget(window);
-                        let _ = writeln!(changes, "Window {window} closed.");
+                        changes.push_str(&closed(window));
                     }
                     Err(error) => {
                         let _ = writeln!(changes, "Couldn't read the window after that: {error}.");
+                    }
+                }
+            }
+        }
+        let mut picture = None;
+        if !matches!(stopped, Some(Stop::Busy | Stop::Failed(Error::Cancelled))) {
+            let last = (windows.iter().rev())
+                .find_map(|window| pictured.iter().position(|(known, _)| known == window));
+            if let Some(last) = last {
+                let (window, before) = pictured.swap_remove(last);
+                match self.picture_after(window, &before) {
+                    Ok(after) => picture = Some(after),
+                    Err(Error::NoWindow(_)) => {
+                        self.forget(window);
+                        if !changes.contains(&closed(window)) {
+                            changes.push_str(&closed(window));
+                        }
+                    }
+                    Err(error) => {
+                        let _ = writeln!(changes, "Couldn't take a picture after that: {error}.");
                     }
                 }
             }
@@ -214,6 +276,89 @@ impl Worker {
             apps,
             changes,
             new_windows,
+            picture,
+        })
+    }
+
+    fn put_back(&self, at_once: bool) {
+        for stand in self.stands.iter().filter_map(|(_, stand)| stand.as_ref()) {
+            stand.put_back(at_once);
+        }
+    }
+
+    fn window(&self, action: &Action) -> Option<u32> {
+        match action {
+            Action::Click {
+                on: Place::Spot(at),
+                ..
+            }
+            | Action::Scroll {
+                at: Place::Spot(at),
+                ..
+            }
+            | Action::Drag { from: at, .. } => Some(at.window),
+            Action::Type {
+                into: Target::Window(window),
+                ..
+            }
+            | Action::Press {
+                into: Target::Window(window),
+                ..
+            } => Some(*window),
+            Action::Click {
+                on: Place::Element(element),
+                ..
+            }
+            | Action::Scroll {
+                at: Place::Element(element),
+                ..
+            }
+            | Action::Type {
+                into: Target::Element(element),
+                ..
+            }
+            | Action::Press {
+                into: Target::Element(element),
+                ..
+            }
+            | Action::SetText { element, .. } => Some(self.seen(element).ok()?.window),
+        }
+    }
+
+    /// The window an action is in, if the agent needs a picture to tell what it did.
+    fn pictured(&self, action: &Action) -> Option<u32> {
+        let window = self.window(action)?;
+        let by_mouse = match action {
+            Action::Click { on, tap } => matches!(on, Place::Spot(_)) || *tap != Tap::Single,
+            Action::Scroll { at, .. } => matches!(at, Place::Spot(_)),
+            Action::Drag { .. } => true,
+            _ => false,
+        };
+        let only_seen = !self.pages.contains_key(&window) && self.pictures.contains_key(&window);
+        (by_mouse || only_seen).then_some(window)
+    }
+
+    /// Waits until the window looks still.
+    fn picture_after(&mut self, window: u32, before: &Frame) -> Result<Picture, Error> {
+        let start = Instant::now();
+        let mut last = capture::window(ready(window)?)?;
+        loop {
+            self.going()?;
+            thread::sleep(SETTLE_STEP);
+            self.put_back(false);
+            let next = capture::window(ready(window)?)?;
+            let still = next == last;
+            last = next;
+            let reacted = start.elapsed() >= REACT_LIMIT || last != *before;
+            if still && reacted || start.elapsed() >= SETTLE_LIMIT {
+                break;
+            }
+        }
+        let changed = last != *before;
+        Ok(Picture {
+            window,
+            shot: self.show(window, last)?,
+            changed,
         })
     }
 
@@ -224,9 +369,27 @@ impl Worker {
         keyboard: &mut Option<Keyboard>,
     ) -> Result<(u32, Outcome), Error> {
         let reference = match action {
-            Action::Click { element }
+            Action::Click {
+                on: Place::Element(element),
+                ..
+            }
             | Action::SetText { element, .. }
-            | Action::Scroll { element, .. } => element,
+            | Action::Scroll {
+                at: Place::Element(element),
+                ..
+            } => element,
+            Action::Click {
+                on: Place::Spot(at),
+                ..
+            }
+            | Action::Scroll {
+                at: Place::Spot(at),
+                ..
+            }
+            | Action::Drag { from: at, .. } => {
+                *keyboard = None;
+                return Ok((at.window, self.use_spot(action, *at, quick)?));
+            }
             Action::Type { into, .. } | Action::Press { into, .. } => {
                 let window = self.send_keys(action, into, quick, keyboard)?;
                 return Ok((window, Outcome::Done));
@@ -247,6 +410,22 @@ impl Worker {
         };
         let element = &seen.element;
         let outcome = match action {
+            Action::Click { tap, .. } if *tap != Tap::Single => {
+                let action = match tap {
+                    Tap::Double => "double-clicked",
+                    _ => "right-clicked",
+                };
+                let middle = middle(seen).ok_or_else(|| unable(reference, seen, action))?;
+                let root = unsafe { GetAncestor(seen.host, GA_ROOT) };
+                if mouse::hit(root, middle)?.hears() == Hears::Nothing {
+                    return Err(unable(reference, seen, action));
+                }
+                self.go_to(seen, quick)?;
+                self.unblocked(reference, seen)?;
+                self.cursor.press();
+                mouse::hit(root, middle)?.tap(*tap)?;
+                Outcome::Done
+            }
             Action::Click { .. } => {
                 let press =
                     act::click_action(element).ok_or_else(|| unable(reference, seen, "clicked"))?;
@@ -275,9 +454,85 @@ impl Worker {
                 act::scroll(&area, *direction)?;
                 Outcome::Done
             }
-            Action::Type { .. } | Action::Press { .. } => unreachable!("sent above"),
+            Action::Drag { .. } | Action::Type { .. } | Action::Press { .. } => {
+                unreachable!("done above")
+            }
         };
         Ok((seen.window, outcome))
+    }
+
+    fn use_spot(&self, action: &Action, spot: Spot, quick: bool) -> Result<Outcome, Error> {
+        self.going()?;
+        let first = self.hit(spot)?;
+        let to = match action {
+            Action::Drag { to: (x, y), .. } => {
+                if first.hears() != Hears::Messages {
+                    return Err(Error::OnlyRealMouse);
+                }
+                let (x, y) = (*x, *y);
+                let to = Spot { x, y, ..spot };
+                Some(self.locate(to)?.1)
+            }
+            _ => None,
+        };
+        let (_, at) = self.locate(spot)?;
+        self.cursor.travel(place(at), pace(quick));
+        self.going()?;
+        let first = !self.pages.contains_key(&spot.window);
+        // It may have changed while the cursor moved.
+        let hit = self.hit(spot)?;
+        match action {
+            Action::Click { tap, .. } => {
+                if *tap == Tap::Single && hit.prefers_elements() {
+                    let press = tree::at(&self.automation, hit.over, first, at)?
+                        .find_map(|element| Some((act::click_action(&element)?, element)));
+                    if let Some((press, element)) = press {
+                        self.cursor.press();
+                        return act::bounded(&element, press);
+                    }
+                }
+                if hit.hears() == Hears::Nothing {
+                    return Err(Error::OnlyRealMouse);
+                }
+                self.cursor.press();
+                hit.tap(*tap)?;
+            }
+            Action::Scroll { direction, .. } => {
+                if hit.hears() == Hears::Messages && !hit.loses_wheel() {
+                    hit.scroll(*direction)?;
+                    return Ok(Outcome::Done);
+                }
+                let area = tree::at(&self.automation, hit.over, first, at)?
+                    .find_map(|element| act::scrolls(&element));
+                match area {
+                    Some(area) => act::scroll(&area, *direction)?,
+                    None if hit.loses_wheel() => return Err(Error::Covered),
+                    None => return Err(Error::OnlyRealMouse),
+                }
+            }
+            _ => {
+                let Some(to) = to else {
+                    unreachable!("the rest are elsewhere")
+                };
+                let path = Path::new(place(at), place(to), Pace::Drag);
+                self.cursor.press();
+                // It leads the way, and nothing waits for it to arrive.
+                let _arrival = self.cursor.set_off(place(to), Pace::Drag);
+                hit.drag(&path, &|| self.going())?;
+            }
+        }
+        Ok(Outcome::Done)
+    }
+
+    fn locate(&self, spot: Spot) -> Result<(HWND, POINT), Error> {
+        let window = ready(spot.window)?;
+        let picture = self.pictures.get(&spot.window).ok_or(Error::NoPicture)?;
+        picture.find(window, spot.x, spot.y)
+    }
+
+    fn hit(&self, spot: Spot) -> Result<Hit, Error> {
+        let (over, at) = self.locate(spot)?;
+        mouse::hit(over, at)
     }
 
     /// Taking the keyboard only for the first of several in a row.
@@ -443,8 +698,18 @@ impl Worker {
         self.seen.extend(seen);
     }
 
+    fn forget_closed(&mut self) {
+        let closed: Vec<_> = (self.pages.keys().chain(self.pictures.keys()).copied())
+            .filter(|window| !list::is_open(hwnd(*window)))
+            .collect();
+        for window in closed {
+            self.forget(window);
+        }
+    }
+
     fn forget(&mut self, window: u32) {
         self.pages.remove(&window);
+        self.pictures.remove(&window);
         self.seen.retain(|_, seen| seen.window != window);
     }
 
@@ -458,6 +723,7 @@ impl Worker {
             self.going()?;
             let reading = Instant::now();
             thread::sleep(SETTLE_STEP);
+            self.put_back(false);
             let next = self.look(window)?;
             let still = changes(&last.0, &next.0).is_empty();
             last = next;
@@ -514,27 +780,42 @@ impl Worker {
     /// Moves the cursor there first, so a person sees where the agent is about to act, and can
     /// stop it.
     fn go_to(&self, seen: &Seen, quick: bool) -> Result<(), Error> {
-        let Ok(at) = (unsafe { seen.element.CurrentBoundingRectangle() }) else {
-            return Ok(());
-        };
-        let Some(frame) = list::frame(unsafe { GetAncestor(seen.host, GA_ROOT) }) else {
-            return Ok(());
-        };
-        let visible = RECT {
-            left: at.left.max(frame.left),
-            top: at.top.max(frame.top),
-            right: at.right.min(frame.right),
-            bottom: at.bottom.min(frame.bottom),
-        };
-        if visible.left < visible.right && visible.top < visible.bottom {
-            let to = Point {
-                x: (visible.left + visible.right) as f32 / 2.0,
-                y: (visible.top + visible.bottom) as f32 / 2.0,
-            };
-            self.cursor.travel(to, quick);
+        if let Some(middle) = middle(seen) {
+            self.cursor.travel(place(middle), pace(quick));
         }
         self.going()
     }
+}
+
+/// Of the part of an element that's in its window.
+fn middle(seen: &Seen) -> Option<POINT> {
+    let at = unsafe { seen.element.CurrentBoundingRectangle() }.ok()?;
+    let frame = list::frame(unsafe { GetAncestor(seen.host, GA_ROOT) })?;
+    let visible = RECT {
+        left: at.left.max(frame.left),
+        top: at.top.max(frame.top),
+        right: at.right.min(frame.right),
+        bottom: at.bottom.min(frame.bottom),
+    };
+    (visible.left < visible.right && visible.top < visible.bottom).then(|| POINT {
+        x: (visible.left + visible.right) / 2,
+        y: (visible.top + visible.bottom) / 2,
+    })
+}
+
+fn place(at: POINT) -> Point {
+    Point {
+        x: at.x as f32,
+        y: at.y as f32,
+    }
+}
+
+fn pace(quick: bool) -> Pace {
+    if quick { Pace::Quick } else { Pace::Calm }
+}
+
+fn closed(window: u32) -> String {
+    format!("Window {window} closed.\n")
 }
 
 impl Drop for Worker {

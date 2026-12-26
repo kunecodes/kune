@@ -48,7 +48,7 @@ use super::{
 };
 use crate::{
     CursorStyle, Error, Look, Title,
-    motion::{Path, Point},
+    motion::{Pace, Path, Point},
 };
 
 const CLASS: PCWSTR = w!("KuneAgentCursor");
@@ -78,7 +78,7 @@ struct Stage {
 
 enum Cue {
     Enter(CursorStyle),
-    Travel(Point, bool, mpsc::Sender<()>),
+    Travel(Point, Pace, mpsc::Sender<()>),
     Press,
     Title(Option<Title>),
     Look(Look),
@@ -98,10 +98,15 @@ impl Cursor {
     }
 
     /// Returns once it's there.
-    pub fn travel(&self, to: Point, quick: bool) {
+    pub fn travel(&self, to: Point, pace: Pace) {
+        let _ = self.set_off(to, pace).recv_timeout(ARRIVAL_LIMIT);
+    }
+
+    /// Tells when it's there.
+    pub fn set_off(&self, to: Point, pace: Pace) -> mpsc::Receiver<()> {
         let (arrived, arrival) = mpsc::channel();
-        self.stage.cue(self.id, Cue::Travel(to, quick, arrived));
-        let _ = arrival.recv_timeout(ARRIVAL_LIMIT);
+        self.stage.cue(self.id, Cue::Travel(to, pace, arrived));
+        arrival
     }
 
     pub fn press(&self) {
@@ -265,7 +270,7 @@ impl Actor {
 
     fn take(&mut self, cue: Cue, now: Instant) {
         match cue {
-            Cue::Travel(to, quick, arrived) => self.travel(to, quick, arrived, now),
+            Cue::Travel(to, pace, arrived) => self.travel(to, pace, arrived, now),
             Cue::Press => self.press(now),
             Cue::Title(title) => self.set_title(title, now),
             Cue::Look(look) if look == self.style.look => {}
@@ -308,7 +313,7 @@ impl Actor {
         self.hide_at = self.hide_at.min(now);
     }
 
-    fn travel(&mut self, to: Point, quick: bool, arrived: mpsc::Sender<()>, now: Instant) {
+    fn travel(&mut self, to: Point, pace: Pace, arrived: mpsc::Sender<()>, now: Instant) {
         // The first time it comes in from close by.
         let from = self.at.unwrap_or(Point {
             x: to.x + 140.0,
@@ -321,7 +326,7 @@ impl Actor {
             self.travel = None;
             let _ = arrived.send(());
         } else {
-            self.travel = Some((Path::new(from, to, quick), now, arrived));
+            self.travel = Some((Path::new(from, to, pace), now, arrived));
         }
     }
 

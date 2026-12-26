@@ -1,5 +1,7 @@
 use base64::{Engine, prelude::BASE64_STANDARD};
-use computer_use::{Action, Direction, Keys, Report, Stop, Target, Window};
+use computer_use::{
+    Action, Direction, Keys, Place, Report, Screenshot, Spot, Stop, Tap, Target, Window,
+};
 use serde::Deserialize;
 use serde_json::{Value, json};
 
@@ -29,18 +31,21 @@ pub(crate) const TOOLS: &[Tool] = &[
     },
     Tool {
         name: "screenshot_window",
-        description: "A picture of a window, for what `read_window` can't tell: how it looks, \
-            images, apps that show no elements.",
+        description: "A picture of a window with its open menus, for what `read_window` can't \
+            tell: how it looks, images, apps that show no elements. `use_window` can click at \
+            positions in it.",
         input_schema: window_schema,
         read_only: true,
     },
     Tool {
         name: "use_window",
-        description: "Clicks, writes and scrolls in apps, in the background: the user keeps their \
+        description: "Clicks, drags, writes and scrolls in apps, in the background: the user keeps their \
             mouse and keyboard. Only `type` and `press` can't: they bring the app to the front for \
             a moment, once the user pauses. So use `set_text` \
             and `click` where they do, and keys for the rest: shortcuts, enter, editors, adding \
-            to a text. Does the actions in order, stops at the first that fails, and \
+            to a text. Prefer elements. Where there are none, as in games, drawings and some \
+            editors, give a position in your latest picture of the window; the answer then has a \
+            new one. Does the actions in order, stops at the first that fails, and \
             answers with what changed: ~ for changed elements, + for new ones, - for gone ones. \
             Put every step you're already sure of in one call, like all fields of a form, and read \
             the window again only when the answer isn't enough. Before something that can't be \
@@ -72,16 +77,34 @@ fn use_window_schema() -> Value {
                 "items": {
                     "type": "object",
                     "properties": {
-                        "do": { "type": "string", "enum": ["click", "set_text", "scroll", "type", "press"] },
+                        "do": {
+                            "type": "string",
+                            "enum": [
+                                "click", "double_click", "right_click", "drag", "scroll",
+                                "set_text", "type", "press",
+                            ],
+                        },
                         "element": {
                             "type": "string",
                             "description": "A ref from `read_window`, like e12.",
                         },
                         "window": {
                             "type": "integer",
-                            "description": "For type and press, instead of an element: whatever \
-                                has the focus in this window, or in its open dialog.",
+                            "description": "Instead of an element. With x and y, for the clicks \
+                                and scroll: that position. For type and press: whatever has the \
+                                focus in this window, or in its open dialog.",
                         },
+                        "x": {
+                            "type": "integer",
+                            "description": "In pixels of your latest picture of the window, from \
+                                its left.",
+                        },
+                        "y": { "type": "integer", "description": "The same, from its top." },
+                        "to_x": {
+                            "type": "integer",
+                            "description": "For drag, which goes from x and y to here.",
+                        },
+                        "to_y": { "type": "integer" },
                         "text": {
                             "type": "string",
                             "description": "For set_text: replaces all of the field's text. For type: goes in at \
@@ -113,14 +136,31 @@ fn use_window_schema() -> Value {
 #[serde(tag = "do", rename_all = "snake_case")]
 enum Step {
     Click {
-        element: String,
+        #[serde(flatten)]
+        on: Where,
+    },
+    DoubleClick {
+        #[serde(flatten)]
+        on: Where,
+    },
+    RightClick {
+        #[serde(flatten)]
+        on: Where,
+    },
+    Drag {
+        window: u32,
+        x: u32,
+        y: u32,
+        to_x: u32,
+        to_y: u32,
     },
     SetText {
         element: String,
         text: String,
     },
     Scroll {
-        element: String,
+        #[serde(flatten)]
+        at: Where,
         direction: Way,
     },
     Type {
@@ -133,6 +173,29 @@ enum Step {
         window: Option<u32>,
         keys: String,
     },
+}
+
+#[derive(Deserialize)]
+struct Where {
+    element: Option<String>,
+    window: Option<u32>,
+    x: Option<u32>,
+    y: Option<u32>,
+}
+
+impl TryFrom<Where> for Place {
+    type Error = String;
+
+    fn try_from(at: Where) -> Result<Self, String> {
+        match (at.element, at.window, at.x, at.y) {
+            (Some(element), _, None, None) => Ok(Self::Element(element)),
+            (None, Some(window), Some(x), Some(y)) => Ok(Self::Spot(Spot { window, x, y })),
+            _ => Err(
+                "invalid argument actions: clicks and scroll need an element, or a window, x and y"
+                    .into(),
+            ),
+        }
+    }
 }
 
 #[derive(Deserialize)]
@@ -157,7 +220,28 @@ impl TryFrom<Step> for Action {
 
     fn try_from(step: Step) -> Result<Self, String> {
         Ok(match step {
-            Step::Click { element } => Self::Click { element },
+            Step::Click { on } => Self::Click {
+                on: on.try_into()?,
+                tap: Tap::Single,
+            },
+            Step::DoubleClick { on } => Self::Click {
+                on: on.try_into()?,
+                tap: Tap::Double,
+            },
+            Step::RightClick { on } => Self::Click {
+                on: on.try_into()?,
+                tap: Tap::Right,
+            },
+            Step::Drag {
+                window,
+                x,
+                y,
+                to_x,
+                to_y,
+            } => Self::Drag {
+                from: Spot { window, x, y },
+                to: (to_x, to_y),
+            },
             Step::SetText { element, text } => Self::SetText { element, text },
             Step::Type {
                 element,
@@ -176,8 +260,8 @@ impl TryFrom<Step> for Action {
                 keys: Keys::parse(&keys)
                     .map_err(|error| format!("invalid argument actions: {error}"))?,
             },
-            Step::Scroll { element, direction } => Self::Scroll {
-                element,
+            Step::Scroll { at, direction } => Self::Scroll {
+                at: at.try_into()?,
                 direction: match direction {
                     Way::Up => Direction::Up,
                     Way::Down => Direction::Down,
@@ -213,15 +297,8 @@ pub(crate) async fn call(
         "screenshot_window" => {
             let (window, shot) =
                 (backend.screenshot_window(origin, args.required("window")?)).await?;
-            let about = format!(
-                "App: {}\n{} x {} pixels",
-                window.app, shot.width, shot.height
-            );
-            let data = BASE64_STANDARD.encode(shot.png);
-            vec![
-                text(about),
-                json!({ "type": "image", "data": data, "mimeType": "image/png" }),
-            ]
+            let about = format!("App: {}\n{}", window.app, size(&shot));
+            vec![text(about), image(shot)]
         }
         "use_window" => {
             let steps: Vec<Step> = args.required("actions")?;
@@ -238,7 +315,9 @@ pub(crate) async fn call(
             if report.done == 0 {
                 return Err(told);
             }
-            vec![text(told)]
+            let mut content = vec![text(told)];
+            content.extend(report.picture.map(|picture| image(picture.shot)));
+            content
         }
         other => return Err(format!("unknown tool: {other}")),
     })
@@ -246,6 +325,22 @@ pub(crate) async fn call(
 
 fn text(text: String) -> Value {
     json!({ "type": "text", "text": text })
+}
+
+fn image(shot: Screenshot) -> Value {
+    let data = BASE64_STANDARD.encode(shot.png);
+    json!({ "type": "image", "data": data, "mimeType": "image/png" })
+}
+
+fn size(shot: &Screenshot) -> String {
+    let mut size = format!("{} x {} pixels", shot.width, shot.height);
+    if shot.stale {
+        size.push_str(
+            ". Other windows cover it fully and its app doesn't draw then, so the picture may be \
+             old: trust `read_window`, or ask the user to uncover it",
+        );
+    }
+    size
 }
 
 fn line(window: &Window) -> String {
@@ -285,8 +380,19 @@ fn told(count: usize, report: &Report) -> String {
     if !changes.is_empty() {
         text.push_str(" What changed:\n");
         text.push_str(&changes.join("\n"));
-    } else if done > 0 {
+    } else if done > 0 && report.picture.is_none() {
         text.push_str(" Nothing changed that shows.");
+    }
+    if let Some(picture) = &report.picture {
+        let (window, size) = (picture.window, size(&picture.shot));
+        text.push_str(&match picture.changed {
+            _ if picture.shot.stale => format!("\nWindow {window}, {size}."),
+            true => format!("\nWindow {window} now, {size}."),
+            false => format!(
+                "\nWindow {window} looks the same as before, {size}. The app may not take that in \
+                 the background, so don't just repeat it."
+            ),
+        });
     }
     text
 }

@@ -14,9 +14,10 @@ use windows::{
             QueryFullProcessImageNameW,
         },
         UI::WindowsAndMessaging::{
-            EnumChildWindows, EnumWindows, GWL_EXSTYLE, GetClassNameW, GetForegroundWindow,
-            GetWindowLongW, GetWindowTextW, GetWindowThreadProcessId, IsIconic, IsWindow,
-            IsWindowVisible, WS_EX_TOOLWINDOW,
+            EnumChildWindows, EnumWindows, GW_OWNER, GWL_EXSTYLE, GetClassNameW,
+            GetForegroundWindow, GetWindow, GetWindowLongW, GetWindowTextW,
+            GetWindowThreadProcessId, IsIconic, IsWindow, IsWindowVisible, WS_EX_TOOLWINDOW,
+            WS_EX_TRANSPARENT,
         },
     },
     core::{BOOL, PWSTR},
@@ -24,16 +25,18 @@ use windows::{
 
 use crate::{Error, Window};
 
+pub(super) const CHROMIUM: &str = "Chrome_WidgetWin_";
 /// Hosts the windows of Store apps, whose own process only owns a child window.
 const FRAME_HOST: &str = "ApplicationFrameHost";
+
+const OWNERS: usize = 16;
 
 /// This app's own, which no agent may use: it could give itself the person's OK.
 static OWN_NAME: LazyLock<Option<String>> =
     LazyLock::new(|| std::env::current_exe().ok().map(|path| name(&path)));
 
 pub(super) fn windows() -> Result<Vec<Window>, Error> {
-    let mut handles: Vec<HWND> = Vec::new();
-    unsafe { EnumWindows(Some(collect), LPARAM(&raw mut handles as isize)) }?;
+    let handles = all();
     let focused = unsafe { GetForegroundWindow() };
     Ok(handles
         .into_iter()
@@ -54,6 +57,12 @@ pub(super) fn windows() -> Result<Vec<Window>, Error> {
         .collect())
 }
 
+pub(super) fn all() -> Vec<HWND> {
+    let mut handles: Vec<HWND> = Vec::new();
+    let _ = unsafe { EnumWindows(Some(collect), LPARAM(&raw mut handles as isize)) };
+    handles
+}
+
 unsafe extern "system" fn collect(hwnd: HWND, into: LPARAM) -> BOOL {
     unsafe { (*(into.0 as *mut Vec<HWND>)).push(hwnd) };
     true.into()
@@ -63,13 +72,41 @@ pub(super) fn is_open(hwnd: HWND) -> bool {
     unsafe { IsWindow(Some(hwnd)) }.as_bool() && is_app_window(hwnd)
 }
 
+/// The menus, dialogs and other windows a window has open, topmost first.
+pub(super) fn popups(owner: HWND) -> Vec<HWND> {
+    let mut handles = all();
+    handles.retain(|&hwnd| {
+        // Clicks go through some, like drawn shadows.
+        let through =
+            unsafe { GetWindowLongW(hwnd, GWL_EXSTYLE) } as u32 & WS_EX_TRANSPARENT.0 != 0;
+        hwnd != owner
+            && unsafe { IsWindowVisible(hwnd) }.as_bool()
+            && belongs_to(hwnd, owner)
+            && !through
+            && !is_cloaked(hwnd)
+            && !is_own(hwnd)
+    });
+    handles
+}
+
+pub(super) fn belongs_to(hwnd: HWND, owner: HWND) -> bool {
+    std::iter::successors(Some(hwnd), |hwnd| {
+        unsafe { GetWindow(*hwnd, GW_OWNER) }.ok()
+    })
+    .take(OWNERS)
+    .any(|hwnd| hwnd == owner)
+}
+
+/// Suspended Store apps and windows on other desktops count as visible all the same.
+pub(super) fn is_cloaked(hwnd: HWND) -> bool {
+    attribute::<u32>(hwnd, DWMWA_CLOAKED).is_some_and(|cloaked| cloaked != 0)
+}
+
 fn is_app_window(hwnd: HWND) -> bool {
     let tool = unsafe { GetWindowLongW(hwnd, GWL_EXSTYLE) } as u32 & WS_EX_TOOLWINDOW.0 != 0;
-    // Suspended Store apps and windows on other desktops are visible but cloaked.
-    let cloaked = attribute::<u32>(hwnd, DWMWA_CLOAKED).is_some_and(|cloaked| cloaked != 0);
     unsafe { IsWindowVisible(hwnd) }.as_bool()
         && !tool
-        && !cloaked
+        && !is_cloaked(hwnd)
         && class(hwnd) != "Progman"
         && !is_own(hwnd)
 }

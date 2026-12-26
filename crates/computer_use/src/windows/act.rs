@@ -200,19 +200,22 @@ pub(super) fn scroll_area(
     let walker = unsafe { automation.ControlViewWalker() }.ok()?;
     let mut element = element.clone();
     for _ in 0..SCROLL_PARENTS {
-        let area = pattern::<IUIAutomationScrollPattern>(&element, UIA_ScrollPatternId);
-        if let Some(area) = area.filter(|area| unsafe {
-            area.CurrentVerticallyScrollable()
-                .is_ok_and(|yes| yes.as_bool())
-                || area
-                    .CurrentHorizontallyScrollable()
-                    .is_ok_and(|yes| yes.as_bool())
-        }) {
+        if let Some(area) = scrolls(&element) {
             return Some(area);
         }
         element = unsafe { walker.GetParentElement(&element) }.ok()?;
     }
     None
+}
+
+pub(super) fn scrolls(element: &IUIAutomationElement) -> Option<IUIAutomationScrollPattern> {
+    let area = pattern::<IUIAutomationScrollPattern>(element, UIA_ScrollPatternId)?;
+    let can = unsafe {
+        let vertically = area.CurrentVerticallyScrollable();
+        let horizontally = area.CurrentHorizontallyScrollable();
+        [vertically, horizontally].map(|can| can.is_ok_and(|yes| yes.as_bool()))
+    };
+    can.contains(&true).then_some(area)
 }
 
 pub(super) fn scroll(area: &IUIAutomationScrollPattern, direction: Direction) -> Result<(), Error> {

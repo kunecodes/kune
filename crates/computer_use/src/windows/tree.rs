@@ -6,7 +6,7 @@ use std::{
 
 use windows::{
     Win32::{
-        Foundation::HWND,
+        Foundation::{HWND, POINT, RECT},
         System::{
             Ole::{
                 SafeArrayAccessData, SafeArrayDestroy, SafeArrayGetLBound, SafeArrayGetUBound,
@@ -19,11 +19,9 @@ use windows::{
     core::BSTR,
 };
 
-use super::list;
+use super::{capture, list};
 use crate::{Error, outline::Node};
 
-/// Chromium builds its tree only once someone asks, and first shows a fraction of it.
-const CHROMIUM: &str = "Chrome_WidgetWin_";
 const SETTLE_STEP: Duration = Duration::from_millis(300);
 const SETTLE_LEAST: Duration = Duration::from_millis(1200);
 const SETTLE_LIMIT: Duration = Duration::from_secs(5);
@@ -34,6 +32,7 @@ const PROPERTIES: &[UIA_PROPERTY_ID] = &[
     UIA_NamePropertyId,
     UIA_NativeWindowHandlePropertyId,
     UIA_IsEnabledPropertyId,
+    UIA_BoundingRectanglePropertyId,
     UIA_IsOffscreenPropertyId,
     UIA_IsPasswordPropertyId,
     UIA_HasKeyboardFocusPropertyId,
@@ -68,6 +67,20 @@ pub(super) struct Found {
     pub element: IUIAutomationElement,
     pub role: &'static str,
     pub name: String,
+    pub area: RECT,
+}
+
+/// The elements at a point, innermost first.
+pub(super) fn at(
+    automation: &IUIAutomation,
+    hwnd: HWND,
+    first: bool,
+    at: POINT,
+) -> Result<impl Iterator<Item = IUIAutomationElement>, Error> {
+    let (_, found) = read(automation, hwnd, first)?;
+    Ok((found.into_iter().rev())
+        .filter(move |found| capture::contains(&found.area, at.x, at.y))
+        .map(|found| found.element))
 }
 
 pub(super) fn read(
@@ -75,7 +88,8 @@ pub(super) fn read(
     hwnd: HWND,
     first: bool,
 ) -> Result<(Node, Vec<Found>), Error> {
-    let settles = first && list::class(hwnd).starts_with(CHROMIUM);
+    // Chromium builds its tree only once someone asks, and first shows a fraction of it.
+    let settles = first && list::class(hwnd).starts_with(list::CHROMIUM);
     let start = Instant::now();
     let mut last = read_once(automation, hwnd)?;
     while settles && start.elapsed() < SETTLE_LIMIT {
@@ -205,6 +219,7 @@ impl Reading {
         if id.is_empty() || !self.ids.insert(id.clone()) {
             id = place;
         }
+        let area = unsafe { element.CachedBoundingRectangle() }.unwrap_or_default();
         let own = unsafe { element.CachedNativeWindowHandle() }.unwrap_or_default();
         let host = if own.is_invalid() { host } else { own };
         self.found.push(Found {
@@ -216,6 +231,7 @@ impl Reading {
             element,
             role,
             name,
+            area,
         });
         if let Some(children) = children {
             let count = unsafe { children.Length() }.unwrap_or_default();

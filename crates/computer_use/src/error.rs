@@ -24,6 +24,30 @@ pub enum Error {
         element: String,
         action: &'static str,
     },
+    #[error(
+        "there's no picture of that window yet; take a screenshot of it, as positions are in its pixels"
+    )]
+    NoPicture,
+    #[error("that's outside the latest picture of the window")]
+    Outside,
+    #[error("the window's size has changed since your latest picture of it; take a new one")]
+    Resized,
+    #[error("something else is at that spot by now; take a new picture")]
+    Changed,
+    #[error("that's the window's frame or a scroll bar, which can't be used in the background")]
+    Frame,
+    #[error(
+        "this app hears only the real mouse there; read the window for an element to use instead"
+    )]
+    OnlyRealMouse,
+    #[error(
+        "another window covers that spot, and this app doesn't scroll there then; press pagedown in it instead"
+    )]
+    Covered,
+    #[error(
+        "the app turned that into a drag and drop, which would land under the person's own mouse, so it was cancelled; use cut and paste or a menu instead"
+    )]
+    DragAndDrop,
     #[error("there's no key called {0}; use names like ctrl+s, enter or f5")]
     UnknownKey(String),
     #[error("{0} isn't for the app but for the whole computer, so you can't press it")]

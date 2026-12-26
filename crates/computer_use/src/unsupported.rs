@@ -28,7 +28,7 @@ impl Worker {
         match *self {}
     }
 
-    pub fn screenshot(&self, _: u32) -> Result<Screenshot, Error> {
+    pub fn screenshot(&mut self, _: u32) -> Result<Screenshot, Error> {
         match *self {}
     }
 

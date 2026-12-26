@@ -1227,7 +1227,8 @@ mod tests {
             .unwrap_or_else(|| panic!("no checkbox in {outline}"))
             .to_owned();
         let click = || Action::Click {
-            element: checkbox.clone(),
+            on: computer_use::Place::Element(checkbox.clone()),
+            tap: computer_use::Tap::Single,
         };
         let report = (d.backend.use_window(d.origin, vec![click()]).await).unwrap();
         assert_eq!(report.done, 1);

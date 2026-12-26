@@ -1,6 +1,6 @@
 use std::{sync::Mutex, time::Duration};
 
-use computer_use::{Stop, Target};
+use computer_use::{Picture, Place, Spot, Stop, Tap, Target};
 use protocol::{
     ContentBlock, Effort, HarnessId, HostState, Item, ItemId, ItemKind, ItemStatus, Project,
     ProjectId, RunConfig, Thread, ThreadStatus, Timestamp, ToolCall, ToolKind,
@@ -146,6 +146,7 @@ impl Backend for Fake {
             png: vec![1, 2, 3],
             width: 640,
             height: 480,
+            stale: false,
         };
         Box::pin(async move { Ok((window(id, "notepad", "Notes"), shot)) })
     }
@@ -154,14 +155,33 @@ impl Backend for Fake {
     fn use_window(&self, _: Origin, actions: Vec<Action>) -> McpFuture<Result<Report, String>> {
         let stopped = (actions.len() > 1)
             .then(|| Stop::Failed(computer_use::Error::UnknownElement("e9".into())));
+        // As if the app ignored what was done by position.
+        let picture = matches!(
+            actions[0],
+            Action::Click {
+                on: Place::Spot(_),
+                ..
+            }
+        )
+        .then(|| Picture {
+            window: 7,
+            shot: Screenshot {
+                png: vec![1, 2, 3],
+                width: 640,
+                height: 480,
+                stale: false,
+            },
+            changed: false,
+        });
         self.actions.lock().unwrap().extend(actions);
-        Box::pin(async {
+        Box::pin(async move {
             Ok(Report {
                 done: 1,
                 stopped,
                 apps: vec!["notepad".into()],
                 changes: "~ text \"Bye\"\n".into(),
                 new_windows: vec![window(9, "mail", "")],
+                picture,
             })
         })
     }
@@ -937,7 +957,10 @@ async fn using_an_app() {
         fake.actions.lock().unwrap().as_slice(),
         [
             Action::SetText { .. },
-            Action::Scroll { .. },
+            Action::Scroll {
+                at: Place::Element(_),
+                ..
+            },
             Action::Type {
                 into: Target::Element(_),
                 ..
@@ -948,11 +971,39 @@ async fn using_an_app() {
             },
         ]
     ));
+    fake.actions.lock().unwrap().clear();
+    let actions = json!({ "actions": [
+        { "do": "right_click", "window": 7, "x": 3, "y": 4 },
+        { "do": "drag", "window": 7, "x": 3, "y": 4, "to_x": 5, "to_y": 6 },
+        { "do": "scroll", "window": 7, "x": 3, "y": 4, "direction": "up" },
+        { "do": "double_click", "element": "e1" },
+    ] });
+    let used = call("use_window", actions).await;
+    assert!(text(&used).contains("Window 7 looks the same as before, 640 x 480 pixels."));
+    assert_eq!(used["content"][1]["type"], "image");
+    let spot = Spot {
+        window: 7,
+        x: 3,
+        y: 4,
+    };
+    let actions = std::mem::take(&mut *fake.actions.lock().unwrap());
+    assert!(matches!(
+        actions.as_slice(),
+        [
+            Action::Click { on: Place::Spot(on), tap: Tap::Right },
+            Action::Drag { from, to: (5, 6) },
+            Action::Scroll { at: Place::Spot(at), .. },
+            Action::Click { on: Place::Element(_), tap: Tap::Double },
+        ] if [on, from, at] == [&spot; 3]
+    ));
     for bad in [
         json!({}),
         json!({ "actions": [] }),
         json!({ "actions": [{ "do": "set_text", "element": "e1" }] }),
         json!({ "actions": [{ "do": "type", "text": "Hi" }] }),
+        json!({ "actions": [{ "do": "click", "window": 7 }] }),
+        json!({ "actions": [{ "do": "click", "element": "e1", "x": 1, "y": 2 }] }),
+        json!({ "actions": [{ "do": "drag", "window": 7, "x": 1, "y": 2 }] }),
         json!({ "actions": [{ "do": "press", "window": 7, "keys": "win+r" }] }),
     ] {
         assert_eq!(call("use_window", bad).await["isError"], true);
