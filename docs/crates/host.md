@@ -398,8 +398,7 @@ One `codex app-server` per session: JSON-RPC lines without the `"jsonrpc"` field
 - `show_image` only reads from the thread's folder: a remote device may be looking.
 - `request_secret` always asks, full access included. The file is readable by this user only and goes when the session ends. Codex's Windows sandbox user can't read it, so such commands run outside the sandbox. It's refused if the secrets folder is inside the thread's.
 - `request_approval` always asks too, and a yes is for that call only: `Owner::ask` lets nothing with an `Ask::action` through on its own, not even after an older client answers "allow for session".
-- `use_window` asks only about typing: an agent only has refs to elements of windows it was let to read, and they go with the session's `Agent`. Anything that gives refs or pictures another way has to go through `McpBackend::window`. Typing can name a window instead of a ref, so its OK includes the app's.
-- Titles of windows are left out (`hide_titles`) until the thread may use the app: they say what the user is reading or writing.
+- Every computer tool has to get its `Hands` from `McpBackend::hands`, which is what asks the user. `list_windows` too: titles say what they're reading or writing.
 - `Computer` is outside `Core`'s lock, so that stopping an agent never waits.
 - A project's secrets are plain files that only this user can read, like the session's: agents need to read them from a shell. The path is the same for as long as the name is there, so what an agent was told earlier stays right after a restart or a new value.
 - `handoff.rs` passes the paths on to the next agent, but `read_thread` gives other agents only the names.

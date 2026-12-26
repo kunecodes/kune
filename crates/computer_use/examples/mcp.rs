@@ -6,8 +6,8 @@ use std::io::{BufRead, Write};
 use anyhow::{Context, Result, anyhow, bail};
 use base64::{Engine, prelude::BASE64_STANDARD};
 use computer_use::{
-    Action, Agent, CursorStyle, Direction, Keys, Look, Place, Report, Screenshot, Spot, Stop, Tap,
-    Target, Title,
+    Action, Agent, CursorStyle, Direction, Keys, Look, Open, Place, Report, Screenshot, Spot, Stop,
+    Tap, Target, Title, Window,
 };
 use serde_json::{Value, json};
 
@@ -93,6 +93,11 @@ fn tools() -> Value {
     });
     json!({ "tools": [
         tool("list_windows", "The open windows, topmost first.", json!({})),
+        tool("open_app",
+            "Opens an installed app by its name, behind the person's windows, and answers with its \
+             windows.",
+            json!({ "app": { "type": "string" } })),
+        tool("open_window", "Restores a minimized window.", json!({ "window": window })),
         tool("read_window", "A window's elements as an outline, with refs for those you can use.",
             json!({ "window": window })),
         tool("screenshot", "A picture of a window, for what read_window can't tell.",
@@ -116,18 +121,14 @@ fn call(agent: &Agent, params: &Value) -> Result<Value> {
         u32::try_from(id).context("that's not a window's ID")
     };
     let content = match params["name"].as_str().unwrap_or_default() {
-        "list_windows" => {
-            let windows = agent.windows()?.into_iter().map(|window| {
-                let mut line = format!("{} {} {:?}", window.id, window.app, window.title);
-                for (on, state) in [
-                    (window.focused, " focused"),
-                    (window.minimized, " minimized"),
-                ] {
-                    line.push_str(if on { state } else { "" });
-                }
-                line
-            });
-            text(windows.collect::<Vec<_>>().join("\n"))
+        "list_windows" => text(lines(&agent.windows()?)),
+        "open_app" | "open_window" => {
+            let opened = agent.open(match args["app"].as_str() {
+                Some(app) => Open::App(app.into()),
+                None => Open::Window(window()?),
+            })?;
+            let (app, how) = (opened.app, opened.how);
+            text(format!("{app}: {how:?}\n{}", lines(&opened.windows)))
         }
         "read_window" => text(agent.read(window()?)?),
         "screenshot" => {
@@ -156,6 +157,20 @@ fn call(agent: &Agent, params: &Value) -> Result<Value> {
         other => bail!("there's no tool called {other}"),
     };
     Ok(json!({ "content": [content] }))
+}
+
+fn lines(windows: &[Window]) -> String {
+    let lines = windows.iter().map(|window| {
+        let mut line = format!("{} {} {:?}", window.id, window.app, window.title);
+        for (on, state) in [
+            (window.focused, " focused"),
+            (window.minimized, " minimized"),
+        ] {
+            line.push_str(if on { state } else { "" });
+        }
+        line
+    });
+    lines.collect::<Vec<_>>().join("\n")
 }
 
 fn text(text: String) -> Value {

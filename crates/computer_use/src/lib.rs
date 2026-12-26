@@ -2,6 +2,8 @@ mod error;
 mod keys;
 #[cfg(any(windows, test))]
 mod motion;
+#[cfg(any(windows, test))]
+mod names;
 #[cfg(not(windows))]
 #[path = "unsupported.rs"]
 mod os;
@@ -197,6 +199,31 @@ pub enum Stop {
     Busy,
 }
 
+/// What to open.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Open {
+    /// By its name, or part of it.
+    App(String),
+    /// A minimized one.
+    Window(u32),
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Opened {
+    pub app: String,
+    pub how: How,
+    /// Topmost first.
+    pub windows: Vec<Window>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum How {
+    AlreadyOpen,
+    /// All its windows were minimized, and one isn't anymore.
+    Restored,
+    Started,
+}
+
 type Job = Box<dyn FnOnce(&mut Worker) + Send>;
 
 /// One agent's hands: its cursor, and the elements it has seen. Calls block, and take turns.
@@ -271,6 +298,12 @@ impl Agent {
     /// Topmost first.
     pub fn windows(&self) -> Result<Vec<Window>, Error> {
         self.run(|worker| worker.windows())
+    }
+
+    /// Behind the person's windows. Starts an installed app if it has no window yet, and waits for
+    /// one.
+    pub fn open(&self, what: Open) -> Result<Opened, Error> {
+        self.run(move |worker| worker.open(what))
     }
 
     /// The window's elements as an indented outline. Elements keep their refs while they're there.

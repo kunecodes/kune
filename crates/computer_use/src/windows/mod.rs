@@ -1,10 +1,12 @@
 mod act;
+mod apps;
 mod capture;
 mod cursor;
 mod escape;
 mod keyboard;
 mod list;
 mod mouse;
+mod open;
 mod order;
 mod paint;
 mod title;

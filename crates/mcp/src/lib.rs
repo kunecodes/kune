@@ -5,7 +5,7 @@ mod tools;
 
 use std::{future::Future, path::PathBuf, pin::Pin, time::Duration};
 
-use computer_use::{Action, Report, Screenshot, Window};
+use computer_use::{Action, Open, Opened, Report, Screenshot, Window};
 use protocol::{
     ActionRequest, Attachment, DeviceId, Effort, HarnessId, HostState, SessionId, Thread, ThreadId,
     ThreadState,
@@ -69,8 +69,11 @@ pub trait Backend: Send + Sync + 'static {
     // Whether agents may use this device's apps at all; the tools for it are hidden otherwise.
     fn uses_computer(&self) -> bool;
 
-    // Topmost first. A window of an app the thread wasn't let to use has no title.
+    // Topmost first.
     fn list_windows(&self, origin: Origin) -> McpFuture<Result<Vec<Window>, String>>;
+
+    // Asks like `read_window` does.
+    fn open_app(&self, origin: Origin, what: Open) -> McpFuture<Result<Opened, String>>;
 
     // The window's outline. Like `screenshot_window`, asks the user the first time a thread
     // wants to use an app, whatever its access.

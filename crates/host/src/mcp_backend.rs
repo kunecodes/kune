@@ -1,6 +1,6 @@
 use std::{path::PathBuf, sync::Arc, time::Duration};
 
-use computer_use::{Action, Report, Screenshot, Window};
+use computer_use::{Action, Open, Opened, Report, Screenshot, Window};
 use identity::Identity;
 use mcp::{ApprovalAsk, Backend, Device, McpFuture, NewThread, Origin, SecretAsk, ShownImage};
 use protocol::{
@@ -487,6 +487,14 @@ impl Backend for McpBackend {
         Box::pin(async move {
             let hands = this.hands(origin, "list_windows").await?;
             hands.run(|agent| agent.windows()).await
+        })
+    }
+
+    fn open_app(&self, origin: Origin, what: Open) -> McpFuture<Result<Opened, String>> {
+        let this = self.clone();
+        Box::pin(async move {
+            let hands = this.hands(origin, "open_app").await?;
+            hands.run(move |agent| agent.open(what)).await
         })
     }
 

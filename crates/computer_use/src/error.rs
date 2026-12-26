@@ -3,8 +3,20 @@
 pub enum Error {
     #[error("there's no open window {0}; list the windows again")]
     NoWindow(u32),
-    #[error("the window is minimized; ask the person to restore it")]
+    #[error("the window is minimized; open it with its ID first")]
     Minimized,
+    #[error("there's no app called {0:?} on this computer")]
+    NoApp(String),
+    #[error("there's no app called {name:?} on this computer; similar ones: {similar}")]
+    SimilarApps { name: String, similar: String },
+    #[error("several apps fit {name:?}; say which one: {found}")]
+    SeveralApps { name: String, found: String },
+    #[error("{0} runs commands, so you can't open it; use your own tools for those")]
+    Terminal(String),
+    #[error(
+        "{0} was started but shows no window yet; it may need longer or something from the person, so list the windows in a moment and don't start it again"
+    )]
+    NoWindowYet(String),
     #[error("the window isn't responding; wait a moment and try again")]
     NotResponding,
     #[error("the window shows no elements; take a screenshot to see it")]

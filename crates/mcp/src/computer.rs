@@ -1,6 +1,7 @@
 use base64::{Engine, prelude::BASE64_STANDARD};
 use computer_use::{
-    Action, Direction, Keys, Place, Report, Screenshot, Spot, Stop, Tap, Target, Window,
+    Action, Direction, How, Keys, Open, Opened, Place, Report, Screenshot, Spot, Stop, Tap, Target,
+    Window,
 };
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -20,6 +21,14 @@ pub(crate) const TOOLS: &[Tool] = &[
             them in another way.",
         input_schema: no_arguments,
         read_only: true,
+    },
+    Tool {
+        name: "open_app",
+        description: "Opens an installed app behind the user's windows and answers with its \
+            windows. If it has some open already, it only tells you those, and if they're all \
+            minimized, it restores one. Terminals can't be opened.",
+        input_schema: open_app_schema,
+        read_only: false,
     },
     Tool {
         name: "read_window",
@@ -63,6 +72,23 @@ fn window_schema() -> Value {
             "window": { "type": "integer", "description": "An ID from `list_windows`." },
         },
         "required": ["window"],
+        "additionalProperties": false,
+    })
+}
+
+fn open_app_schema() -> Value {
+    json!({
+        "type": "object",
+        "properties": {
+            "app": {
+                "type": "string",
+                "description": "Its name in the start menu, or part of it, like Spotify.",
+            },
+            "window": {
+                "type": "integer",
+                "description": "Instead of app: the ID of a minimized window to restore.",
+            },
+        },
         "additionalProperties": false,
     })
 }
@@ -313,6 +339,14 @@ pub(crate) async fn call(
                 false => lines.join("\n"),
             })]
         }
+        "open_app" => {
+            let what = match (args.optional("app")?, args.optional("window")?) {
+                (Some(app), None) => Open::App(app),
+                (None, Some(window)) => Open::Window(window),
+                _ => return Err("invalid arguments: give either app or window".into()),
+            };
+            vec![text(opened(&backend.open_app(origin, what).await?))]
+        }
         "read_window" => {
             let (window, outline) = (backend.read_window(origin, args.required("window")?)).await?;
             vec![text(format!("App: {}\n{outline}", window.app))]
@@ -378,6 +412,17 @@ fn line(window: &Window) -> String {
         line.push_str(if on { state } else { "" });
     }
     line
+}
+
+fn opened(opened: &Opened) -> String {
+    let how = match opened.how {
+        How::AlreadyOpen => "It was open already:",
+        How::Restored => "It was minimized, and is open behind the user's windows now:",
+        How::Started => "It's open behind the user's windows now:",
+    };
+    let mut lines = vec![format!("App: {}", opened.app), how.into()];
+    lines.extend(opened.windows.iter().map(line));
+    lines.join("\n")
 }
 
 fn told(count: usize, report: &Report) -> String {

@@ -152,6 +152,14 @@ pub(crate) fn kune_tool(call: &ToolCall) -> Option<Wording> {
             done: "Looked at",
             target: "the open windows".into(),
         },
+        "open_app" => Wording {
+            live: "Opening",
+            done: "Opened",
+            target: match (&call.output, call.input.get("app").and_then(Value::as_str)) {
+                (None, Some(app)) => app.trim().to_owned(),
+                _ => used_app(call),
+            },
+        },
         "read_window" => Wording {
             live: "Reading",
             done: "Read",
@@ -1117,6 +1125,14 @@ mod tests {
         used.output = Some("App: notepad\nDone.".into());
         let used = kune_tool(&used).unwrap();
         assert_eq!((used.done, used.target.as_str()), ("Used", "Notepad"));
+        let mut opened = call(
+            ToolKind::Other,
+            "mcp__kune__open_app",
+            json!({ "app": "helium" }),
+        );
+        assert_eq!(kune_tool(&opened).unwrap().target, "helium");
+        opened.output = Some("App: Helium\nIt was open already:".into());
+        assert_eq!(kune_tool(&opened).unwrap().target, "Helium");
         let later = kune_tool(&call(ToolKind::Other, "mcp__kune__later", json!({}))).unwrap();
         assert_eq!((later.done, later.target.as_str()), ("Called", "later"));
         assert_eq!(

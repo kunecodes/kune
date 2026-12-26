@@ -1,6 +1,6 @@
 use std::{sync::Mutex, time::Duration};
 
-use computer_use::{Picture, Place, Spot, Stop, Tap, Target};
+use computer_use::{How, Picture, Place, Spot, Stop, Tap, Target};
 use protocol::{
     ContentBlock, Effort, HarnessId, HostState, Item, ItemId, ItemKind, ItemStatus, Project,
     ProjectId, RunConfig, Thread, ThreadStatus, Timestamp, ToolCall, ToolKind,
@@ -123,6 +123,23 @@ impl Backend for Fake {
 
     fn list_windows(&self, _: Origin) -> McpFuture<Result<Vec<Window>, String>> {
         Box::pin(async { Ok(vec![window(7, "notepad", "Notes"), window(8, "mail", "")]) })
+    }
+
+    fn open_app(&self, _: Origin, what: Open) -> McpFuture<Result<Opened, String>> {
+        Box::pin(async move {
+            Ok(match what {
+                Open::App(app) => Opened {
+                    app,
+                    how: How::Started,
+                    windows: vec![window(9, "helium", "New tab")],
+                },
+                Open::Window(id) => Opened {
+                    app: "notepad".into(),
+                    how: How::Restored,
+                    windows: vec![window(id, "notepad", "Notes")],
+                },
+            })
+        })
     }
 
     fn read_window(&self, _: Origin, id: u32) -> McpFuture<Result<(Window, String), String>> {
@@ -930,6 +947,16 @@ async fn using_an_app() {
 
     let list = call("list_windows", json!({})).await;
     assert_eq!(text(&list), "7 notepad \"Notes\" focused\n8 mail");
+    let opened = call("open_app", json!({ "app": "Helium" })).await;
+    assert_eq!(
+        text(&opened),
+        "App: Helium\nIt's open behind the user's windows now:\n9 helium \"New tab\""
+    );
+    let restored = call("open_app", json!({ "window": 7 })).await;
+    assert!(text(&restored).starts_with("App: notepad\nIt was minimized"));
+    for bad in [json!({}), json!({ "app": "Helium", "window": 7 })] {
+        assert_eq!(call("open_app", bad).await["isError"], true);
+    }
     let read = call("read_window", json!({ "window": 7 })).await;
     assert_eq!(text(&read), "App: notepad\ntext \"Hi\" [e1 write]");
     let declined = call("read_window", json!({ "window": 8 })).await;

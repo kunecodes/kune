@@ -73,7 +73,7 @@ impl Stand {
 }
 
 /// Whether the person has pressed anything that switches windows since the last time this was asked.
-fn has_pressed() -> bool {
+pub(super) fn has_pressed() -> bool {
     let keys = [
         VK_LBUTTON, VK_RBUTTON, VK_MBUTTON, VK_TAB, VK_ESCAPE, VK_RETURN, VK_LWIN, VK_RWIN,
     ];
@@ -82,12 +82,27 @@ fn has_pressed() -> bool {
         .contains(&true)
 }
 
-fn pointed_at() -> HWND {
+pub(super) fn pointed_at() -> HWND {
     let mut at = POINT::default();
     unsafe {
         let _ = GetCursorPos(&mut at);
         GetAncestor(WindowFromPoint(at), GA_ROOT)
     }
+}
+
+/// Behind all others, but never one that's meant to stay on top, as it would lose that.
+pub(super) fn to_back(window: HWND) {
+    let style = WINDOW_EX_STYLE(unsafe { GetWindowLongW(window, GWL_EXSTYLE) } as u32);
+    if !style.contains(WS_EX_TOPMOST) {
+        let keep = SWP_NOACTIVATE | SWP_NOMOVE | SWP_NOSIZE | SWP_ASYNCWINDOWPOS;
+        let _ = unsafe { SetWindowPos(window, Some(HWND_BOTTOM), 0, 0, 0, 0, keep) };
+    }
+}
+
+pub(super) fn is_above(window: HWND, other: HWND) -> bool {
+    let order = shown();
+    let place = |window: HWND| order.iter().position(|&hwnd| hwnd == window);
+    (place(window).zip(place(other))).is_some_and(|(window, other)| window < other)
 }
 
 /// Topmost first.

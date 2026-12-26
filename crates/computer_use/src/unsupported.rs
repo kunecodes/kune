@@ -1,6 +1,6 @@
 use std::sync::{Arc, atomic::AtomicBool};
 
-use crate::{Action, CursorStyle, Error, Look, Report, Screenshot, Title, Window};
+use crate::{Action, CursorStyle, Error, Look, Open, Opened, Report, Screenshot, Title, Window};
 
 pub(crate) enum Worker {}
 
@@ -21,6 +21,10 @@ impl Worker {
     }
 
     pub fn windows(&self) -> Result<Vec<Window>, Error> {
+        match *self {}
+    }
+
+    pub fn open(&mut self, _: Open) -> Result<Opened, Error> {
         match *self {}
     }
 

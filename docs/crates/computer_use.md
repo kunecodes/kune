@@ -11,10 +11,11 @@ Under `crates/computer_use`:
 - `src/sketch.rs`: `Sketch`, how a window roughly looks, to tell whether it still shows the same page.
 - `src/view.rs`: `View`, from a spot in a picture to one on the screen.
 - `src/motion.rs`: `Path`, how the cursor moves, at a `Pace`; `Spring`, how its title follows.
+- `src/names.rs`: `find`, which app is meant by part of its name.
 - `src/keys.rs`: `Keys::parse`, reading shortcuts like `ctrl+s`, and `Chord::reaches_out`, those agents may not press.
 - `src/error.rs`: `Error`; agents read its messages.
 - `src/unsupported.rs`: the `Worker` of systems without one.
-- `src/windows/`: the `Worker` for Windows (`mod.rs`), and what it's made of: `list.rs` (windows and their apps), `tree.rs` (reading elements), `act.rs` (clicking, writing and scrolling elements), `mouse.rs` (`Hit`, clicking, dragging and scrolling at a position), `keyboard.rs` (`Keyboard`, typing and shortcuts), `capture.rs` (`Frame`, a window's picture with its open menus and dialogs, and `Seen`, what was where in it), `order.rs` (`Stand`, putting a window back that raised itself; `sleeps`, whether its picture may be old), `cursor.rs` (showing cursors), `escape.rs` (`Escapes`, hearing escape pressed twice), `title.rs` (`Card`, the title beside one) and `paint.rs` (drawing them).
+- `src/windows/`: the `Worker` for Windows (`mod.rs`), and what it's made of: `list.rs` (windows and their apps), `apps.rs` (`App`, one in the start menu: which windows are its, and launching it), `open.rs` (`Worker::open`; `Front`, keeping the person's window in front meanwhile), `tree.rs` (reading elements), `act.rs` (clicking, writing and scrolling elements), `mouse.rs` (`Hit`, clicking, dragging and scrolling at a position), `keyboard.rs` (`Keyboard`, typing and shortcuts), `capture.rs` (`Frame`, a window's picture with its open menus and dialogs, and `Seen`, what was where in it), `order.rs` (`Stand`, putting a window back that raised itself; `sleeps`, whether its picture may be old), `cursor.rs` (showing cursors), `escape.rs` (`Escapes`, hearing escape pressed twice), `title.rs` (`Card`, the title beside one) and `paint.rs` (drawing them).
 - `examples/mcp.rs`: tools over stdio, to try the crate with any agent outside Kune. It asks nobody first.
 
 ## How it works
@@ -31,6 +32,7 @@ Under `crates/computer_use`:
 10. The person may switch tabs between an agent's picture and its click. So `Worker::check_page` compares the window with that picture right before a click or drag by position, and before keys in a window the agent has only seen (`capture::Seen::check`). If most of it is something else, the action fails with `Error::OtherPage`, and the answer has a new picture, as it does for the other errors about old pictures.
 11. `Agent::stop` sets a flag that `Worker::going` checks before each step, between moving the cursor and acting, and while waiting. It stays set until `resume`, so a job that was about to start fails too.
 12. Escape twice, in any app, stops every agent whose cursor shows and that has `Agent::stop_on_escape`. `Escapes` listens on the thread that draws the cursors, which then sets the agent's flag, runs its callback and hides it.
+13. `Worker::open` finds the app in the start menu (`apps::find`), then tells its windows, restores one if all are minimized (`Worker::restore`), or launches it and waits (`Worker::start`) until its windows have stayed the same for a moment. Windows go behind the others, and while it waits `Front::keep_from` gives the front back whenever the app takes it, unless the person pressed something just before.
 
 ## Changing things
 
@@ -51,6 +53,11 @@ Under `crates/computer_use`:
 - Windows sends `WM_LBUTTONDBLCLK` only to windows whose class asks for it (`CS_DBLCLKS`). Others, like GPUI's, count clicks themselves and need a second plain one.
 - Chromium hands the wheel to whatever window shows at that spot, which may be another app's. So while it's covered there, `Hit::loses_wheel` keeps the wheel from it, and its scroll area is asked instead. Its inner windows pass messages on, some twice, so they go to the outer one.
 - Some apps raise themselves when clicked, over the person's windows, without taking the focus: Chromium does at its first click. `Stand::put_back` undoes it a few milliseconds later.
+- Apps are opened by their start menu entry only, never by a path: a path could be any script. Console programs and terminals are refused (`App::launch`), as an agent could type commands there past the approval its own need. One that's open already can still be used.
+- The start menu's list also has websites, documents and Steam's games (`steam://` links); `apps::read` leaves out what has no program.
+- Programs don't tell apps apart: Helium's is `chrome.exe`, and websites installed as apps run in their browser's. So `App::owns` goes by app user model ID first. A new window that nothing ties to the app counts as its own after `GUESS_AFTER`: scripts run in a program from elsewhere.
+- The shell needs a single-threaded COM apartment and can hang, so listing and launching have a thread of their own (`in_shell`).
+- An app that was just opened behind maximized windows and draws with Chromium hasn't drawn anything yet, so its picture is empty.
 - Browsers and Electron apps don't draw while other windows cover them fully. They still take clicks, but their pictures are old (`Screenshot::stale`); nothing from outside makes them draw but uncovering them.
 - `Sketch::is_other_page` weighs what changed against what the window showed, since two white pages differ only in their text. With the same title it takes more, or an agent drawing one big shape on an empty canvas would count as another page. What an action changes at once is its own doing (`Seen::follow`), unless the title changed too.
 - Games and videos never look the same for long. A window that still looks different right after a refusal gave the agent a new picture is let through from then on (`Seen::moves`), until its title changes.
@@ -83,4 +90,4 @@ Under `crates/computer_use`:
 
 ## Tests
 
-`cargo test -p computer_use` covers the outline, the cursor's way, its title and its drawing. `cargo test -p computer_use --test keyboard -- --ignored` types in a small window of its own and in a new tab of Notepad, and takes the keyboard for a few seconds. Ask the person first. `cargo test -p computer_use --test mouse -- --ignored` clicks and drags in a small window of its own, and leaves the mouse and keyboard alone. The rest needs a real desktop too: the host has a test of the whole way (`an_app_is_used_until_the_user_stops_it`, run with `cargo test -p host --lib an_app_is_used -- --ignored`), or build the example with `cargo build -p computer_use --example mcp` and give `target/debug/examples/mcp.exe <rrggbb> [light]` to an agent as an MCP server.
+`cargo test -p computer_use` covers the outline, the cursor's way, its title and its drawing. `cargo test -p computer_use --test keyboard -- --ignored` types in a small window of its own and in a new tab of Notepad, and takes the keyboard for a few seconds. Ask the person first. `cargo test -p computer_use --test mouse -- --ignored` clicks and drags in a small window of its own, and leaves the mouse and keyboard alone. `cargo test -p computer_use --test open -- --ignored` opens Character Map, and does too. The rest needs a real desktop too: the host has a test of the whole way (`an_app_is_used_until_the_user_stops_it`, run with `cargo test -p host --lib an_app_is_used -- --ignored`), or build the example with `cargo build -p computer_use --example mcp` and give `target/debug/examples/mcp.exe <rrggbb> [light]` to an agent as an MCP server.

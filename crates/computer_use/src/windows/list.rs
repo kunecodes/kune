@@ -5,14 +5,18 @@ use std::{
 
 use windows::{
     Win32::{
-        Foundation::{CloseHandle, HWND, LPARAM, RECT},
+        Foundation::{CloseHandle, ERROR_SUCCESS, HWND, LPARAM, RECT},
         Graphics::Dwm::{
             DWMWA_CLOAKED, DWMWA_EXTENDED_FRAME_BOUNDS, DWMWINDOWATTRIBUTE, DwmGetWindowAttribute,
+        },
+        Storage::{
+            EnhancedStorage::PKEY_AppUserModel_ID, Packaging::Appx::GetApplicationUserModelId,
         },
         System::Threading::{
             OpenProcess, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION,
             QueryFullProcessImageNameW,
         },
+        UI::Shell::PropertiesSystem::{IPropertyStore, SHGetPropertyStoreForWindow},
         UI::WindowsAndMessaging::{
             EnumChildWindows, EnumWindows, GW_OWNER, GWL_EXSTYLE, GetClassNameW,
             GetForegroundWindow, GetWindow, GetWindowLongW, GetWindowTextW,
@@ -114,12 +118,11 @@ fn is_app_window(hwnd: HWND) -> bool {
 /// Another copy of it counts too.
 pub(super) fn is_own(hwnd: HWND) -> bool {
     let process = process(hwnd);
-    let same_name = || {
-        let theirs = process_path(process).map(|path| name(&path));
-        let own = OWN_NAME.as_deref();
-        (theirs.as_deref().zip(own)).is_some_and(|(theirs, own)| theirs.eq_ignore_ascii_case(own))
-    };
-    process == std::process::id() || same_name()
+    process == std::process::id() || process_path(process).is_some_and(|path| is_own_program(&path))
+}
+
+pub(super) fn is_own_program(path: &Path) -> bool {
+    (OWN_NAME.as_deref()).is_some_and(|own| name(path).eq_ignore_ascii_case(own))
 }
 
 /// Without the invisible borders that Windows counts as part of a window.
@@ -170,6 +173,25 @@ pub(super) fn app(hwnd: HWND) -> Option<PathBuf> {
     (children.into_iter().map(process))
         .find(|&process| process != host)
         .and_then(process_path)
+}
+
+/// Its app user model ID, which not every window has.
+pub(super) fn app_id(hwnd: HWND) -> Option<String> {
+    let own = || unsafe {
+        let store: IPropertyStore = SHGetPropertyStoreForWindow(hwnd).ok()?;
+        let id = store.GetValue(&PKEY_AppUserModel_ID).ok()?.to_string();
+        (!id.is_empty()).then_some(id)
+    };
+    own().or_else(|| unsafe {
+        let mut id = [0; 256];
+        let mut length = id.len() as u32;
+        let handle = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, process(hwnd)).ok()?;
+        let read = GetApplicationUserModelId(handle, &mut length, Some(PWSTR(id.as_mut_ptr())));
+        let _ = CloseHandle(handle);
+        // The length counts the zero at the end.
+        (read == ERROR_SUCCESS)
+            .then(|| String::from_utf16_lossy(&id[..(length as usize).saturating_sub(1)]))
+    })
 }
 
 fn process(hwnd: HWND) -> u32 {
