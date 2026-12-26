@@ -50,7 +50,8 @@ pub(crate) use text::draw_text;
 
 const ENABLE_LIMIT: Duration = Duration::from_millis(500);
 /// How long an element gets to take the focus.
-const FOCUS_LIMIT: Duration = Duration::from_millis(400);
+const FOCUS_LIMIT: Duration = Duration::from_millis(1200);
+const FOCUS_AGAIN: Duration = Duration::from_millis(200);
 const SETTLE_STEP: Duration = Duration::from_millis(40);
 /// How long an action gets to change something before it counts as changing nothing.
 const REACT_LIMIT: Duration = Duration::from_millis(300);
@@ -652,7 +653,14 @@ impl Worker {
             }
             Action::Press { keys, .. } => {
                 let in_text = || {
-                    focused(window.pid).is_some_and(|element| {
+                    // Electron doesn't tell what has the focus.
+                    let element = focused(window.pid).or_else(|| match into {
+                        Target::Element(reference) => {
+                            Some(self.seen(reference).ok()?.element.clone())
+                        }
+                        Target::Window(_) => None,
+                    });
+                    element.is_some_and(|element| {
                         matches!(
                             element.role().as_str(),
                             "AXTextField" | "AXTextArea" | "AXComboBox"
@@ -669,14 +677,18 @@ impl Worker {
     /// Fails unless the element, or something in it, really has the focus.
     fn focus(&self, reference: &str, window: &Handle, seen: &Seen) -> Result<(), Error> {
         let start = Instant::now();
-        seen.element.set_flag("AXFocused", true)?;
-        while !has_focus(window.pid, &seen.element) {
-            if start.elapsed() >= FOCUS_LIMIT {
-                return Err(Error::NoKeys(describe(reference, seen)));
+        while start.elapsed() < FOCUS_LIMIT {
+            // Electron can lose the first one without a word.
+            seen.element.set_flag("AXFocused", true)?;
+            let asked = Instant::now();
+            while asked.elapsed() < FOCUS_AGAIN {
+                if has_focus(window.pid, &seen.element) {
+                    return Ok(());
+                }
+                thread::sleep(SETTLE_STEP);
             }
-            thread::sleep(SETTLE_STEP);
         }
-        Ok(())
+        Err(Error::NoKeys(describe(reference, seen)))
     }
 
     /// Reads the window without telling the agent yet.

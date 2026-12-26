@@ -10,7 +10,12 @@ use objc2_core_graphics::{
     CGEvent, CGEventFlags, CGEventSource, CGEventSourceStateID, CGEventType, CGMouseButton,
 };
 
-use super::{ax::Element, front, list::Handle};
+use super::{
+    ax::Element,
+    front,
+    list::Handle,
+    tree::{is_chromium, is_web},
+};
 use crate::{
     Error,
     keys::{Chord, Key},
@@ -171,15 +176,22 @@ impl Keyboard {
         going: &dyn Fn() -> Result<(), Error>,
     ) -> Result<(), Error> {
         let text = text.replace("\r\n", "\n");
+        let in_page = self.in_chromium_page();
         let chars: Vec<char> = text.chars().collect();
         for run in chars.chunks(RUN) {
             going()?;
             self.aimed()?;
             for &char in run {
                 match char {
-                    '\n' | '\r' => self.stroke(RETURN, CGEventFlags::empty(), None)?,
-                    '\t' => self.stroke(TAB, CGEventFlags::empty(), None)?,
-                    char => self.stroke(0, CGEventFlags::empty(), Some(char))?,
+                    '\n' | '\r' => self.stroke(RETURN, CGEventFlags::empty(), &[])?,
+                    '\t' => self.stroke(TAB, CGEventFlags::empty(), &[])?,
+                    char => {
+                        let mut units = [0; 2];
+                        let units = &*char.encode_utf16(&mut units);
+                        for part in units.chunks(if in_page { 1 } else { 2 }) {
+                            self.stroke(0, CGEventFlags::empty(), part)?;
+                        }
+                    }
                 }
             }
         }
@@ -223,19 +235,31 @@ impl Keyboard {
                 self.go_front(waiting)?;
             }
             self.aimed()?;
-            self.stroke(code, flags, None)?;
+            self.stroke(code, flags, &[])?;
             thread::sleep(BETWEEN);
         }
         Ok(())
     }
 
-    fn stroke(&self, code: u16, flags: CGEventFlags, char: Option<char>) -> Result<(), Error> {
+    /// Whether the keys go to a page in an app built on Chromium. Once that has been in front, it
+    /// loses emoji in the background: it takes a key with two UTF-16 units for an input method's.
+    /// It puts halves together.
+    fn in_chromium_page(&self) -> bool {
+        if !is_chromium(&self.window) {
+            return false;
+        }
+        // Electron doesn't tell what has the focus, but is all page.
+        (Element::app(self.window.pid).get("AXFocusedUIElement").ok())
+            .and_then(|focused| focused.element())
+            .is_none_or(|focused| is_web(&focused))
+    }
+
+    /// `units` are the UTF-16 of what it types, if that isn't up to the key.
+    fn stroke(&self, code: u16, flags: CGEventFlags, units: &[u16]) -> Result<(), Error> {
         for down in [true, false] {
             let event = key_event(code, down, flags)
                 .ok_or_else(|| Error::Os("the key couldn't be made".into()))?;
-            if let Some(char) = char {
-                let mut units = [0; 2];
-                let units = char.encode_utf16(&mut units);
+            if !units.is_empty() {
                 unsafe {
                     CGEvent::keyboard_set_unicode_string(
                         Some(&event),
@@ -245,7 +269,7 @@ impl Keyboard {
                 }
             }
             CGEvent::post_to_pid(self.window.pid, Some(&event));
-            thread::sleep(if char.is_some() { STROKE } else { HOLD });
+            thread::sleep(if units.is_empty() { HOLD } else { STROKE });
         }
         Ok(())
     }
