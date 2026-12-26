@@ -47,6 +47,7 @@ const CHECKS: &[Check] = &[
     ("escape", escape),
     ("calculator", calculator),
     ("chrome", chrome),
+    ("electron", electron),
 ];
 
 pub fn main() {
@@ -634,29 +635,66 @@ fn calculator() {
 }
 
 /// In a profile of its own. Its page shows what it hears.
+const PAGE: &str = "<title>Kune test page</title><button>Press</button><input placeholder=Name>\
+    <input placeholder=Other>\
+    <div id=pad style='height:3000px'></div><p id=log style='position:fixed;top:60px'>-</p>\
+    <script>const say = text => log.textContent += ' ' + text;\
+    pad.textContent = 'pad '.repeat(900);\
+    document.addEventListener('mouseup', () => getSelection().toString().length > 20 && say('selected'));\
+    for (const kind of ['click', 'dblclick', 'contextmenu'])\
+      document.addEventListener(kind, event => say(kind + event.target.tagName));\
+    document.addEventListener('scroll', () => say('scrolled'), { once: true })</script>";
+
 fn chrome() {
     const PROGRAM: &str = "/Applications/Google Chrome.app";
-    const PAGE: &str = "<title>Kune test page</title><button>Press</button><input placeholder=Name>\
-        <div id=pad style='height:3000px'>pad</div><p id=log style='position:fixed;top:60px'>-</p>\
-        <script>const say = text => log.textContent += ' ' + text;\
-        for (const kind of ['click', 'dblclick', 'contextmenu'])\
-          document.addEventListener(kind, event => say(kind + event.target.tagName));\
-        document.addEventListener('scroll', () => say('scrolled'), { once: true })</script>";
     if !PathBuf::from(PROGRAM).exists() {
         println!("Chrome isn't installed");
         return;
     }
-    let folder = std::env::temp_dir().join(format!("kune-chrome-{}", std::process::id()));
+    let folder = page_folder("chrome");
+    let page = format!("file://{}", folder.join("page.html").display());
+    let options = [
+        "--no-first-run",
+        "--no-default-browser-check",
+        "--use-mock-keychain",
+        "--window-size=900,700",
+        &page,
+    ];
+    use_page(PROGRAM, folder, &options);
+}
+
+/// There's none to count on, so it's told where one is.
+fn electron() {
+    const MAIN: &str = "const { app, BrowserWindow } = require('electron');\
+        app.whenReady().then(() => {\
+          const window = new BrowserWindow({ width: 900, height: 700, show: false });\
+          window.loadFile('page.html').then(() => window.showInactive());\
+        });";
+    let Ok(program) = std::env::var("KUNE_ELECTRON") else {
+        println!("set KUNE_ELECTRON to an Electron.app to check it");
+        return;
+    };
+    let folder = page_folder("electron");
+    fs::write(folder.join("main.js"), MAIN).unwrap();
+    fs::write(folder.join("package.json"), r#"{"main":"main.js"}"#).unwrap();
+    let app = folder.display().to_string();
+    use_page(&program, folder, &[&app]);
+}
+
+fn page_folder(name: &str) -> PathBuf {
+    let folder = std::env::temp_dir().join(format!("kune-{name}-{}", std::process::id()));
     fs::create_dir_all(&folder).unwrap();
-    let page = folder.join("page.html");
-    fs::write(&page, PAGE).unwrap();
+    fs::write(folder.join("page.html"), PAGE).unwrap();
+    folder
+}
+
+/// Opens the program on the page in the folder, which holds its profile too, and uses it.
+fn use_page(program: &str, folder: PathBuf, options: &[&str]) {
     let profile = format!("--user-data-dir={}", folder.display());
     let desk = Desk::now(&[]);
     let opened = Command::new("open")
-        .args(["-gn", "-a", PROGRAM, "--args", &profile])
-        .args(["--no-first-run", "--no-default-browser-check"])
-        .args(["--use-mock-keychain", "--window-size=900,700"])
-        .arg(format!("file://{}", page.display()))
+        .args(["-gn", "-a", program, "--args", &profile])
+        .args(options)
         .status();
     assert!(opened.unwrap().success());
     let _close = Close(profile, folder);
@@ -681,15 +719,48 @@ fn chrome() {
         on: pad.clone(),
         tap,
     };
+    let name = Target::Element(element("\"Name\""));
     // Keys first, as clicks would make up for a window that doesn't take them.
     for action in [
         Action::Type {
-            into: Target::Element(element("\"Name\"")),
-            text: "Hello wörld 👋".into(),
+            into: name.clone(),
+            text: "old".into(),
+        },
+        Action::Press {
+            into: name.clone(),
+            keys: Keys::parse("ctrl+a").unwrap(),
+        },
+        // Home has to go to the start of the line.
+        Action::Type {
+            into: name.clone(),
+            text: "wörld 👋".into(),
+        },
+        Action::Press {
+            into: name.clone(),
+            keys: Keys::parse("home").unwrap(),
+        },
+        Action::Type {
+            into: name,
+            text: "Hello ".into(),
+        },
+        Action::SetText {
+            element: element("\"Other\""),
+            text: "Set".into(),
         },
         click(Place::Element(element("\"Press\""))),
         tap(Tap::Single),
         tap(Tap::Double),
+        Action::Drag {
+            from: Spot {
+                window,
+                x: shot.width / 4,
+                y: shot.height / 2,
+            },
+            through: vec![
+                (shot.width / 2, shot.height / 2),
+                (shot.width / 2, shot.height * 3 / 5),
+            ],
+        },
         tap(Tap::Right),
         Action::Press {
             into: Target::Window(window),
@@ -701,15 +772,22 @@ fn chrome() {
         },
     ] {
         let told = format!("{action:?}");
-        let report = agent.act(vec![action]).unwrap();
+        let mut report = agent.act(vec![action.clone()]).unwrap();
+        // Chrome opens bubbles by itself, about updates for one.
+        if let Some(Stop::Failed(Error::OtherPage)) = report.stopped {
+            agent.screenshot(window).unwrap();
+            report = agent.act(vec![action]).unwrap();
+        }
         assert!(report.stopped.is_none(), "{told}: {:?}", report.stopped);
     }
     let outline = agent.read(window).unwrap();
     for heard in [
         "\"Hello wörld 👋\"",
+        "\"Set\"",
         "clickBUTTON",
         "clickDIV",
         "dblclickDIV",
+        "selected",
         "contextmenuDIV",
         "scrolled",
     ] {
